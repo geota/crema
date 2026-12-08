@@ -249,6 +249,7 @@ impl CremaCore {
         let status = follow_status(FollowInputs {
             linked: g.linked.as_deref(),
             active: self
+                .user_session
                 .shot_selections
                 .grinder_id
                 .as_deref()
@@ -280,7 +281,7 @@ impl CremaCore {
         if view.status == FollowStatus::Following
             && let Some(grind) = view.grind.clone()
         {
-            let brew = self.shot_selections.grind.clone();
+            let brew = self.user_session.shot_selections.grind.clone();
             let same = brew
                 .as_deref()
                 .is_some_and(|b| de1_domain::same_grind(b, &grind));

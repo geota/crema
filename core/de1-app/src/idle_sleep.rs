@@ -137,12 +137,18 @@ impl CremaCore {
             || self.shot_started.is_some()
             || self.post_shot_settle.is_some()
             || self.profile_upload_in_progress()
-            || self.brew_session.as_ref().is_some_and(|session| {
-                matches!(
-                    session.phase(),
-                    BrewSessionPhase::Armed | BrewSessionPhase::Running | BrewSessionPhase::Paused
-                )
-            })
+            || self
+                .user_session
+                .brew_session
+                .as_ref()
+                .is_some_and(|session| {
+                    matches!(
+                        session.phase(),
+                        BrewSessionPhase::Armed
+                            | BrewSessionPhase::Running
+                            | BrewSessionPhase::Paused
+                    )
+                })
             || self.maintenance.is_some()
     }
 

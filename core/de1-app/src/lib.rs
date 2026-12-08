@@ -590,6 +590,111 @@ pub struct SteamHotWaterTargets {
     pub hot_water: HotWaterDose,
 }
 
+// Keeping stop settings together with this session protects the reconnect
+// guard (#15 / #56): the profile's stop targets and the user's switches
+// must agree even when the next shot starts at the group head.
+/// User-owned state, independent of the DE1 link. Keep it together across
+/// reset rather than remembering a new field in the reset carry list.
+/// Link-bearing components that need a loss transition remain separate.
+#[derive(Debug)]
+struct UserSession {
+    /// The live guided-brew session, when one is armed/running — the
+    /// scale-only sibling of `monitor` (issue #10). `None` outside a
+    /// session; the shell arms one via
+    /// [`brew_session_arm`](CremaCore::brew_session_arm) and it is dropped on
+    /// completion / cancel. Deliberately NOT reset with DE1 session
+    /// state: a pourover survives a DE1 reconnect.
+    brew_session: Option<BrewSessionMonitor>,
+    /// The steam / hot-water targets and the hot-water dose the user set —
+    /// the source of every packet write and of the hot-water weight stop.
+    /// Kept apart from `steam_hotwater_settings`, which the machine echo
+    /// overwrites (review #25). User intent: kept across
+    /// [`reset`](CremaCore::reset), so a group-head pour right after one still
+    /// arms its weight stop (as #56 did for the espresso stop targets).
+    steam_hotwater_targets: Option<SteamHotWaterTargets>,
+    /// Whether to tare the connected scale automatically on shot start.
+    /// Latched flag, default `true`; the shell pushes the user pref via
+    /// [`set_auto_tare`](CremaCore::set_auto_tare). Consulted on
+    /// `ShotEvent::Started` regardless of whether the shot was initiated
+    /// via Crema or the DE1's on-machine touch (GHC) — the gating event is
+    /// the same.
+    auto_tare: bool,
+    /// Whether stop-at-weight (SAW) is enabled. Latched flag, default
+    /// `true`; the shell pushes the user pref via
+    /// [`set_stop_on_weight`](CremaCore::set_stop_on_weight). Even when `true`,
+    /// SAW only fires if a scale is connected and an effective target
+    /// weight resolves > 0 (see [`effective_target_weight`](CremaCore::effective_target_weight)).
+    stop_on_weight: bool,
+    /// Per-shot SAW kill switch: the Quick Controls yield dot, off. The shell
+    /// pushes `true` when the user turns the dot OFF, back to `false` when it
+    /// turns ON. Independent of [`stop_on_weight`](Self::stop_on_weight):
+    /// either flag suppresses SAW arming. The core clears it when the desired
+    /// profile's id changes (`DESIGN.md` §3.10), so each profile starts with
+    /// its weight target on.
+    weight_target_disabled: bool,
+    /// Opt-in: arm the profile's volume limit (SAV) even while a scale is
+    /// registered. Default `false` — the reference-app consensus treats
+    /// volume as a NO-SCALE FALLBACK only (it would otherwise routinely
+    /// pre-empt the weight target, because the integrated-flow estimate
+    /// runs ahead of true yield). Mirrors Decenza's `ignoreVolumeWithScale`
+    /// (inverted sense). Set via
+    /// [`set_volume_stop_with_scale`](CremaCore::set_volume_stop_with_scale).
+    volume_stop_with_scale: bool,
+    /// Opt-in: with no scale connected, stop at the weight target on the cup
+    /// weight estimated from the DE1's flow ([`de1_domain::flow_weight`]).
+    /// Default `false` (Decenza's "Enable virtual scale" is off by default
+    /// too). Set via [`set_flow_estimate_stop`](CremaCore::set_flow_estimate_stop).
+    flow_estimate_stop: bool,
+    /// The global maximum shot duration, seconds. `None` = no max. Set
+    /// via [`set_max_shot_duration`](CremaCore::set_max_shot_duration); the
+    /// shell binds this to a user-tunable Settings field (legacy default
+    /// 60 s).
+    max_shot_duration: Option<f32>,
+    /// The learned SAW drip model (Decenza SAW learning): per-(profile,
+    /// scale) post-stop drip history that sharpens the weight-stop
+    /// threshold shot over shot. Persistent user data — the shell seeds it
+    /// at startup ([`load_saw_model_json`](CremaCore::load_saw_model_json)) and
+    /// saves it after each shot; it survives [`reset`](CremaCore::reset) like
+    /// the scale registration.
+    saw_model: SawLearningModel,
+    /// This cup (#659): its one-off changes, their profile, the dose reading
+    /// and the last ended set. See [`cup`].
+    cup: de1_domain::CupState,
+    /// The Quick Controls the shell last passed with the desired profile;
+    /// this cup's changes go over them ([`CremaCore::cup_qc`]).
+    shell_qc: CupChanges,
+    /// When this cup's dose reading arrived, on the core's clock (not
+    /// persisted): a kept shot spends only a reading from before its start.
+    cup_reading_at: Option<Duration>,
+    /// What Brew has selected for the next shot, as the shell last handed it
+    /// in ([`set_shot_selections`](CremaCore::set_shot_selections)). User state,
+    /// so it survives a [`reset`](CremaCore::reset).
+    shot_selections: ShotSelections,
+    /// The start switches, independent of a pending start.
+    start_settings: shot_start::StartSettings,
+}
+
+impl Default for UserSession {
+    fn default() -> Self {
+        Self {
+            brew_session: None,
+            steam_hotwater_targets: None,
+            auto_tare: true,
+            stop_on_weight: true,
+            weight_target_disabled: false,
+            volume_stop_with_scale: false,
+            flow_estimate_stop: false,
+            max_shot_duration: None,
+            saw_model: SawLearningModel::default(),
+            cup: de1_domain::CupState::default(),
+            shell_qc: CupChanges::default(),
+            cup_reading_at: None,
+            shot_selections: ShotSelections::default(),
+            start_settings: shot_start::StartSettings::default(),
+        }
+    }
+}
+
 /// The headless Crema application core.
 ///
 /// One `CremaCore` tracks one machine session. The FFI bridges wrap it behind
@@ -597,14 +702,8 @@ pub struct SteamHotWaterTargets {
 /// plain, testable Rust.
 #[derive(Debug)]
 pub struct CremaCore {
+    user_session: UserSession,
     monitor: ShotMonitor,
-    /// The live guided-brew session, when one is armed/running — the
-    /// scale-only sibling of `monitor` (issue #10). `None` outside a
-    /// session; the shell arms one via
-    /// [`brew_session_arm`](Self::brew_session_arm) and it is dropped on
-    /// completion / cancel. Deliberately NOT reset with DE1 session
-    /// state: a pourover survives a DE1 reconnect.
-    brew_session: Option<BrewSessionMonitor>,
     /// Tracks hot-water and flush sessions, the sibling of `monitor`.
     water: WaterMonitor,
     /// Tracks steam sessions, eco mode, and steam-clog detection.
@@ -615,13 +714,6 @@ pub struct CremaCore {
     /// kept. With a scale its hot-water volume can be the 250 ml backstop,
     /// so no target is ever read from it (review #25).
     steam_hotwater_settings: Option<ShotSettings>,
-    /// The steam / hot-water targets and the hot-water dose the user set —
-    /// the source of every packet write and of the hot-water weight stop.
-    /// Kept apart from `steam_hotwater_settings`, which the machine echo
-    /// overwrites (review #25). User intent: kept across
-    /// [`reset`](Self::reset), so a group-head pour right after one still
-    /// arms its weight stop (as #56 did for the espresso stop targets).
-    steam_hotwater_targets: Option<SteamHotWaterTargets>,
     /// The DE1 connection the profile sync and the packet sync share — see
     /// [`packet_sync`].
     link: LinkSession,
@@ -725,13 +817,6 @@ pub struct CremaCore {
     /// start, tare landing, software re-zero. See
     /// [`de1_domain::weight_gate`].
     weight_gate: WeightSpikeGate,
-    /// Whether to tare the connected scale automatically on shot start.
-    /// Latched flag, default `true`; the shell pushes the user pref via
-    /// [`set_auto_tare`](Self::set_auto_tare). Consulted on
-    /// `ShotEvent::Started` regardless of whether the shot was initiated
-    /// via Crema or the DE1's on-machine touch (GHC) — the gating event is
-    /// the same.
-    auto_tare: bool,
     /// Tare-settling gate. `Some(t)` from an auto-tare (sent once the
     /// pre-flow reading settled, or at first flow as the fallback — see
     /// [`auto_tare_pending`](Self::auto_tare_pending); `t` is when the tare
@@ -781,12 +866,6 @@ pub struct CremaCore {
     /// The water dispensed at the last reading the spike gate passed, ml:
     /// how far a pour could have moved the cup since.
     accepted_dispensed_ml: Option<f32>,
-    /// Whether stop-at-weight (SAW) is enabled. Latched flag, default
-    /// `true`; the shell pushes the user pref via
-    /// [`set_stop_on_weight`](Self::set_stop_on_weight). Even when `true`,
-    /// SAW only fires if a scale is connected and an effective target
-    /// weight resolves > 0 (see [`effective_target_weight`](Self::effective_target_weight)).
-    stop_on_weight: bool,
     /// A link's first espresso state found the session flowing: the frame
     /// evidence it waits for before any retry (see [`stop_control`]).
     outage_check: Option<stop_control::OutageCheck>,
@@ -815,26 +894,6 @@ pub struct CremaCore {
     /// what the profile's frame timing produces — ends the pour with no
     /// stop ever fired).
     stop_triggered_this_shot: bool,
-    /// Per-shot SAW kill switch: the Quick Controls yield dot, off. The shell
-    /// pushes `true` when the user turns the dot OFF, back to `false` when it
-    /// turns ON. Independent of [`stop_on_weight`](Self::stop_on_weight):
-    /// either flag suppresses SAW arming. The core clears it when the desired
-    /// profile's id changes (`DESIGN.md` §3.10), so each profile starts with
-    /// its weight target on.
-    weight_target_disabled: bool,
-    /// Opt-in: arm the profile's volume limit (SAV) even while a scale is
-    /// registered. Default `false` — the reference-app consensus treats
-    /// volume as a NO-SCALE FALLBACK only (it would otherwise routinely
-    /// pre-empt the weight target, because the integrated-flow estimate
-    /// runs ahead of true yield). Mirrors Decenza's `ignoreVolumeWithScale`
-    /// (inverted sense). Set via
-    /// [`set_volume_stop_with_scale`](Self::set_volume_stop_with_scale).
-    volume_stop_with_scale: bool,
-    /// Opt-in: with no scale connected, stop at the weight target on the cup
-    /// weight estimated from the DE1's flow ([`de1_domain::flow_weight`]).
-    /// Default `false` (Decenza's "Enable virtual scale" is off by default
-    /// too). Set via [`set_flow_estimate_stop`](Self::set_flow_estimate_stop).
-    flow_estimate_stop: bool,
     /// This shot's flow-estimated cup weight, from its start; `None` between
     /// shots and for a shot with no dose. Shown and recorded only while no
     /// scale speaks for the cup, always marked as an estimate.
@@ -854,21 +913,9 @@ pub struct CremaCore {
     /// The flow-estimate leg stood in this shot (see
     /// `StopIntent::flow_estimate_latched`). Cleared on `ShotStarted`.
     flow_leg_latched: bool,
-    /// The global maximum shot duration, seconds. `None` = no max. Set
-    /// via [`set_max_shot_duration`](Self::set_max_shot_duration); the
-    /// shell binds this to a user-tunable Settings field (legacy default
-    /// 60 s).
-    max_shot_duration: Option<f32>,
     /// The session's auto-stop: it exists from an espresso's first flow, or a
     /// hot-water pour's start, until the mode ends (`DESIGN.md` §3.3).
     auto_stop: Option<FlowStop>,
-    /// The learned SAW drip model (Decenza SAW learning): per-(profile,
-    /// scale) post-stop drip history that sharpens the weight-stop
-    /// threshold shot over shot. Persistent user data — the shell seeds it
-    /// at startup ([`load_saw_model_json`](Self::load_saw_model_json)) and
-    /// saves it after each shot; it survives [`reset`](Self::reset) like
-    /// the scale registration.
-    saw_model: SawLearningModel,
     /// Flow calibration, measure only (#673): the ledger (persistent, like
     /// `saw_model`), the multiplier read-back and the running shot's
     /// tracking. See [`flow_calibration`].
@@ -877,18 +924,9 @@ pub struct CremaCore {
     /// (persistent, like `saw_model`; survives [`reset`](Self::reset)). See
     /// [`warmup`].
     warmup: warmup::WarmupTracker,
-    /// This cup (#659): its one-off changes, their profile, the dose reading
-    /// and the last ended set. See [`cup`].
-    cup: de1_domain::CupState,
-    /// The Quick Controls the shell last passed with the desired profile;
-    /// this cup's changes go over them ([`CremaCore::cup_qc`]).
-    shell_qc: CupChanges,
     /// The running shot's facts for this cup's end at `ShotCompleted`: its
     /// profile, when it started, and the cup at its stop. See [`cup`].
     shot_cup: Option<cup::ShotCup>,
-    /// When this cup's dose reading arrived, on the core's clock (not
-    /// persisted): a kept shot spends only a reading from before its start.
-    cup_reading_at: Option<Duration>,
     /// The set a re-send of the same profile normalised away (all of it),
     /// until the next cup change: a Save whose shell re-sent the saved
     /// profile first still reports what it saved.
@@ -1060,11 +1098,7 @@ pub struct CremaCore {
     /// started (F10) — snapshotted at `ShotStarted` from the profile sync,
     /// `None` when the DE1 holds a profile the core didn't push.
     shot_as_run: Option<AsRunShot>,
-    /// What Brew has selected for the next shot, as the shell last handed it
-    /// in ([`set_shot_selections`](Self::set_shot_selections)). User state,
-    /// so it survives a [`reset`](Self::reset).
-    shot_selections: ShotSelections,
-    /// [`Self::shot_selections`] frozen on the current shot's start
+    /// The user session's shot selections frozen on the current shot's start
     /// (REVIEW-CORE H3), whoever started it: the shot records this copy.
     shot_selections_at_start: Option<ShotSelections>,
     /// What the connected grinder reported for the current shot, chosen at
@@ -1505,12 +1539,11 @@ impl CremaCore {
     /// Create a core in the idle state.
     pub fn new() -> CremaCore {
         CremaCore {
+            user_session: UserSession::default(),
             monitor: ShotMonitor::new(),
-            brew_session: None,
             water: WaterMonitor::new(),
             steam: SteamMonitor::new(),
             steam_hotwater_settings: None,
-            steam_hotwater_targets: None,
             link: LinkSession::default(),
             session: None,
             shot_began_unseen: false,
@@ -1544,7 +1577,6 @@ impl CremaCore {
             grinder: grinder::GrinderSlot::default(),
             flow: FlowEstimator::new(FlowAlgorithm::default()),
             weight_gate: WeightSpikeGate::new(),
-            auto_tare: true,
             tare_gate: None,
             tare_fallback_sent: false,
             tare_fallback_wait_ended: None,
@@ -1556,7 +1588,6 @@ impl CremaCore {
             tare_ref_ml: 0.0,
             tare_last_g: None,
             accepted_dispensed_ml: None,
-            stop_on_weight: true,
             outage_check: None,
             last_frame: None,
             samples_without_state: false,
@@ -1564,24 +1595,16 @@ impl CremaCore {
             flush_timeout: None,
             reported_stop_targets: None,
             stop_triggered_this_shot: false,
-            weight_target_disabled: false,
-            volume_stop_with_scale: false,
-            flow_estimate_stop: false,
             flow_weight: None,
             blind_bound: None,
             no_scale_bound: None,
             estimate_kept_g: None,
             flow_weight_model_shots: None,
             flow_leg_latched: false,
-            max_shot_duration: None,
             auto_stop: None,
-            saw_model: SawLearningModel::default(),
             flow_cal: flow_calibration::FlowCal::default(),
             warmup: warmup::WarmupTracker::default(),
-            cup: de1_domain::CupState::default(),
-            shell_qc: CupChanges::default(),
             shot_cup: None,
-            cup_reading_at: None,
             cup_normalized_away: None,
             cup_ended_at: None,
             untared_cup_tripped: false,
@@ -1618,7 +1641,6 @@ impl CremaCore {
             target_hold: None,
             shot_dose_lock: None,
             shot_as_run: None,
-            shot_selections: ShotSelections::default(),
             shot_selections_at_start: None,
             shot_grinder_observed: None,
             shot_grind_ended_at: None,
@@ -1813,7 +1835,7 @@ impl CremaCore {
         // In preheat, after the zero was known on this link: the new link
         // may read from another zero, and the shot is blind at first flow
         // (X30). With auto-tare off the settle path judges it, as before.
-        if self.auto_tare
+        if self.user_session.auto_tare
             && !self.read_only
             && self.watching_preheat()
             && self.scale.codec.is_some()
@@ -1885,14 +1907,14 @@ impl CremaCore {
     /// flag is `true` *and* a scale is connected. Consulted regardless of
     /// who initiated the shot (Crema-tap or GHC-tap on the machine).
     pub fn set_auto_tare(&mut self, enabled: bool) {
-        self.auto_tare = enabled;
+        self.user_session.auto_tare = enabled;
     }
 
     /// Enable or disable stop-at-weight (default `true`). When `false`,
     /// SAW never arms even if a target weight is configured. Volume and
     /// max-time stops remain independent.
     pub fn set_stop_on_weight(&mut self, enabled: bool) {
-        self.stop_on_weight = enabled;
+        self.user_session.stop_on_weight = enabled;
         self.refresh_auto_stop_targets();
     }
 
@@ -1904,7 +1926,7 @@ impl CremaCore {
     /// this when the user toggles the QC yield dot OFF, and resets to
     /// `false` on every active-profile change.
     pub fn set_weight_target_disabled(&mut self, disabled: bool) {
-        self.weight_target_disabled = disabled;
+        self.user_session.weight_target_disabled = disabled;
         self.refresh_auto_stop_targets();
     }
 
@@ -1915,7 +1937,7 @@ impl CremaCore {
     /// firmware-side tail stop stays disarmed either way —
     /// [`upload_profile`](Self::upload_profile) always writes 0.
     pub fn set_volume_stop_with_scale(&mut self, enabled: bool) {
-        self.volume_stop_with_scale = enabled;
+        self.user_session.volume_stop_with_scale = enabled;
         self.refresh_auto_stop_targets();
     }
 
@@ -1924,7 +1946,7 @@ impl CremaCore {
     /// limit then follows the with-a-scale rule
     /// ([`set_volume_stop_with_scale`](Self::set_volume_stop_with_scale)).
     pub fn set_flow_estimate_stop(&mut self, enabled: bool) {
-        self.flow_estimate_stop = enabled;
+        self.user_session.flow_estimate_stop = enabled;
         self.refresh_auto_stop_targets();
     }
 
@@ -1967,7 +1989,7 @@ impl CremaCore {
     /// Set the global maximum shot duration, in seconds. `None` = no max.
     /// Defensive `<= 0 → None`. The legacy app default is 60 s.
     pub fn set_max_shot_duration(&mut self, seconds: Option<f32>) {
-        self.max_shot_duration = seconds.filter(|s| s.is_finite() && *s > 0.0);
+        self.user_session.max_shot_duration = seconds.filter(|s| s.is_finite() && *s > 0.0);
         self.refresh_auto_stop_targets();
     }
 
@@ -1975,7 +1997,7 @@ impl CremaCore {
     /// beside its other stores and re-seeds it at startup via
     /// [`load_saw_model_json`](Self::load_saw_model_json).
     pub fn saw_model_json(&self) -> String {
-        serde_json::to_string(&self.saw_model).unwrap_or_else(|_| "{}".to_owned())
+        serde_json::to_string(&self.user_session.saw_model).unwrap_or_else(|_| "{}".to_owned())
     }
 
     /// Seed the learned SAW drip model from its persisted blob (`None` when
@@ -1987,7 +2009,7 @@ impl CremaCore {
     /// corrupt store must never take the shot path down.
     pub fn load_saw_model_json(&mut self, json: Option<&str>) -> SawModelLoad {
         let (model, outcome) = SawLearningModel::load_json(json);
-        self.saw_model = model;
+        self.user_session.saw_model = model;
         outcome
     }
 
@@ -2050,7 +2072,7 @@ impl CremaCore {
 
     /// The weight target the user asked for: set, on, and not dotted off.
     fn weight_intent(&self) -> Option<f32> {
-        if self.stop_on_weight && !self.weight_target_disabled {
+        if self.user_session.stop_on_weight && !self.user_session.weight_target_disabled {
             self.effective_target_weight()
         } else {
             None
@@ -2063,10 +2085,10 @@ impl CremaCore {
         let intent = StopIntent {
             weight: self.weight_intent(),
             volume_limit: self.profile_volume_limit(),
-            max_time: self.max_shot_duration,
-            volume_stop_with_scale: self.volume_stop_with_scale,
+            max_time: self.user_session.max_shot_duration,
+            volume_stop_with_scale: self.user_session.volume_stop_with_scale,
             limit_from_ml: self.limit_from_ml,
-            flow_estimate: self.flow_estimate_stop && self.flow_estimate_producible(),
+            flow_estimate: self.user_session.flow_estimate_stop && self.flow_estimate_producible(),
             flow_estimate_latched: self.flow_leg_latched,
             blind_bound: self.blind_bound,
             // Locked at the shot's start, as the blind bound is; between
@@ -3234,7 +3256,7 @@ impl CremaCore {
     /// first) so a stray double-tap can't discard a live recording.
     pub fn brew_session_arm(&mut self, recipe_json: &str, start_on_pour: bool) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(session) = &self.brew_session
+        if let Some(session) = &self.user_session.brew_session
             && matches!(
                 session.phase(),
                 BrewSessionPhase::Running | BrewSessionPhase::Paused
@@ -3252,7 +3274,8 @@ impl CremaCore {
                     .codec
                     .as_ref()
                     .map_or(Duration::ZERO, |s| s.sensor_lag());
-                self.brew_session = Some(BrewSessionMonitor::new(recipe, start_on_pour, lag));
+                self.user_session.brew_session =
+                    Some(BrewSessionMonitor::new(recipe, start_on_pour, lag));
             }
             Err(e) => out.events.push(Event::DecodeError {
                 message: format!("brew_session_arm: bad recipe JSON: {e}"),
@@ -3296,7 +3319,7 @@ impl CremaCore {
     /// Drop the session without a summary (backing out of setup, or
     /// discarding a run).
     pub fn brew_session_cancel(&mut self) -> CoreOutput {
-        self.brew_session = None;
+        self.user_session.brew_session = None;
         CoreOutput::default()
     }
 
@@ -3308,7 +3331,7 @@ impl CremaCore {
     ) -> CoreOutput {
         let now = ms_to_duration(now_ms);
         let mut out = CoreOutput::default();
-        let Some(session) = self.brew_session.as_mut() else {
+        let Some(session) = self.user_session.brew_session.as_mut() else {
             return out;
         };
         let events = f(session, now);
@@ -3328,7 +3351,7 @@ impl CremaCore {
     ) {
         match event {
             BrewSessionEvent::Started => {
-                if let Some(session) = &self.brew_session {
+                if let Some(session) = &self.user_session.brew_session {
                     out.events.push(Event::BrewSessionStarted {
                         method: session.recipe().method.clone(),
                         recipe_name: session.recipe().name.clone(),
@@ -3336,7 +3359,7 @@ impl CremaCore {
                 }
             }
             BrewSessionEvent::StepChanged { step_index } => {
-                let at_ms = self.brew_session.as_ref().map_or(0, |s| {
+                let at_ms = self.user_session.brew_session.as_ref().map_or(0, |s| {
                     u32::try_from(s.elapsed(now).as_millis()).unwrap_or(u32::MAX)
                 });
                 out.events.push(Event::BrewStepChanged {
@@ -3351,7 +3374,7 @@ impl CremaCore {
                 });
             }
             BrewSessionEvent::Completed(summary) => {
-                self.brew_session = None;
+                self.user_session.brew_session = None;
                 out.events.push(Event::BrewSessionCompleted { summary });
             }
         }
@@ -3367,12 +3390,16 @@ impl CremaCore {
         now: Duration,
         out: &mut CoreOutput,
     ) {
-        if self.brew_session.is_none() {
+        if self.user_session.brew_session.is_none() {
             return;
         }
-        let events = self.brew_session.as_mut().map_or_else(Vec::new, |session| {
-            session.on_weight(now, weight, Some(flow))
-        });
+        let events = self
+            .user_session
+            .brew_session
+            .as_mut()
+            .map_or_else(Vec::new, |session| {
+                session.on_weight(now, weight, Some(flow))
+            });
         for event in events {
             self.map_brew_session_event(event, now, out);
         }
@@ -4189,7 +4216,7 @@ impl CremaCore {
     /// change mid-shot or before [`take_stored_shot`](Self::take_stored_shot)
     /// never reaches it. Kept across a [`reset`](Self::reset).
     pub fn set_shot_selections(&mut self, selections: ShotSelections) {
-        self.shot_selections = selections;
+        self.user_session.shot_selections = selections;
     }
 
     /// [`set_shot_selections`](Self::set_shot_selections) over JSON.
@@ -4349,8 +4376,9 @@ impl CremaCore {
         // Guided brew countdowns (issue #10). The shells run the tick at
         // ~250 ms only while a session is active; boundaries compute from
         // timestamps, so a coarser cadence stays correct.
-        if self.brew_session.is_some() {
+        if self.user_session.brew_session.is_some() {
             let events = self
+                .user_session
                 .brew_session
                 .as_mut()
                 .map_or_else(Vec::new, |session| session.on_tick(now));
@@ -4491,15 +4519,12 @@ impl CremaCore {
             self.finalize_shot_completed(settle, now, &mut out);
         }
         let pending_shot = self.pending_shot.take();
-        // Brew's selections are user state, like the start settings below.
-        let shot_selections = std::mem::take(&mut self.shot_selections);
         // No session survives a reset, so no stop is owed.
         out.commands.push(Command::CancelStop);
         self.stop_scale_timer_for_link_loss(&mut out);
         self.abandon_maintenance(&mut out);
         // A pending shot start is over; its settings are user config.
         self.abandon_shot_start(&mut out);
-        let start_settings = self.starter.settings;
         // The scale-button map is the user's; the rest is the scale link's,
         // which outlives a DE1 reset like the codec below.
         let scale_buttons = std::mem::take(&mut self.scale_buttons);
@@ -4514,7 +4539,6 @@ impl CremaCore {
             lost_at: None,
             ..self.link
         };
-        let steam_hotwater_targets = self.steam_hotwater_targets.take();
         // `read_only` is a device-role config (this core is a secondary mirror),
         // not session/shot state — it must survive a reset, else a reconnect
         // (the BLE manager resets the core on every disconnect) would turn the
@@ -4552,13 +4576,6 @@ impl CremaCore {
         // The grinder is a device link too, with its own drop path
         // ([`disconnect_grinder`](Self::disconnect_grinder)).
         let grinder = std::mem::take(&mut self.grinder);
-        // The scale link outlives a DE1 reset, but a fresh reading is needed
-        // before it counts again; a dead report stays reported
-        // ([`ScaleSlot::across_de1_reset`](scale_slot::ScaleSlot::across_de1_reset)).
-        // The learned SAW drip model is persistent user data, not session
-        // state — losing it on every DE1 reconnect would silently restart
-        // the learning from scratch.
-        let saw_model = std::mem::take(&mut self.saw_model);
         // The learned warm-ups are user data too; the warm-up in progress
         // went with the link (#671).
         let mut warmup = std::mem::take(&mut self.warmup);
@@ -4579,37 +4596,6 @@ impl CremaCore {
         // The low-water threshold is a user preference; the warning itself
         // re-arms for the next link.
         let water_warn_ml = self.low_water.warn_ml();
-        // The stop switches are USER INTENT — the max-time guard, the dot and
-        // the three behaviour toggles; the yield and the volume cap come from
-        // the desired profile, which the profile sync carries. A DE1 dropping and
-        // reconnecting changes none of them, and the shells hold the same
-        // values in their own state the whole time.
-        //
-        // Losing them here is issue #15's remaining half (geota/crema#56).
-        // `CremaCore::new()` defaults every target to `None`, so after a
-        // reconnect `effective_stop_targets` returned `None` outright and
-        // `arm_auto_stop_if_flowing` never built an `AutoStop` at all — the
-        // shot ran with NO stop of any kind, not even the user's max-time,
-        // and the recorded stop reason was empty. `auto_tare` and
-        // `stop_on_weight` happen to default to `true`, so the auto-tare kept
-        // firing and the scale looked healthy, which is what made this so hard
-        // to see from the outside.
-        //
-        // Only the app's own shot-start path re-pushed them
-        // (`startShotOnCoreLane`), so a shot started at the machine's GHC —
-        // how many DE1 owners start every shot — never recovered until the app
-        // was restarted. The scale codec above was carried across for exactly
-        // this bug's other half; this is the rest of it.
-        let stop_on_weight = self.stop_on_weight;
-        let auto_tare = self.auto_tare;
-        let volume_stop_with_scale = self.volume_stop_with_scale;
-        let flow_estimate_stop = self.flow_estimate_stop;
-        let weight_target_disabled = self.weight_target_disabled;
-        let max_shot_duration = self.max_shot_duration;
-        // A guided brew session is scale/timer state, not DE1 session
-        // state — the BLE managers reset the core on a DE1 drop, and a
-        // pourover mid-bloom must survive that (issue #10).
-        let brew_session = self.brew_session.take();
         // The idle-sleep timer holds user config and the idle episode (a
         // machine asleep before the drop must not be re-slept after it).
         let mut idle_sleep = std::mem::take(&mut self.idle_sleep);
@@ -4627,20 +4613,14 @@ impl CremaCore {
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
         let unknown_substates_reported = std::mem::take(&mut self.unknown_substates_reported);
-        // This cup is user state the shell persists (#659): a DE1 disconnect
-        // keeps it, with the shell's Quick Controls it goes over.
-        let cup = std::mem::take(&mut self.cup);
-        let shell_qc = self.shell_qc;
-        let cup_reading_at = self.cup_reading_at;
+        // Cup, guided run, selections, preferences and learned SAW data are
+        // carried as one user session, with no link state in it.
+        let user_session = std::mem::take(&mut self.user_session);
         *self = CremaCore::new();
-        self.cup = cup;
-        self.shell_qc = shell_qc;
-        self.cup_reading_at = cup_reading_at;
+        self.user_session = user_session;
         self.pending_shot = pending_shot;
-        self.shot_selections = shot_selections;
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
-        self.starter.settings = start_settings;
         self.scale_buttons = scale_buttons;
         self.idle_sleep = idle_sleep;
         self.schedule = schedule;
@@ -4651,7 +4631,6 @@ impl CremaCore {
         ) = schedule_pending;
         self.firmware_flash = firmware_flash;
         self.read_only = read_only;
-        self.brew_session = brew_session;
         self.scale = scale;
         self.dose_scale = dose_scale;
         self.dose_follow = dose_follow;
@@ -4663,22 +4642,14 @@ impl CremaCore {
         self.dose_buttons = dose_buttons;
         self.wall_offset_ms = wall_offset_ms;
         self.grinder = grinder;
-        self.saw_model = saw_model;
         self.warmup = warmup;
         self.flow_cal = flow_cal;
         self.active_beverage_type = active_beverage_type;
         self.step_weight = step_weight;
         self.held_activation = held_activation;
         self.low_water.set_warn_ml(water_warn_ml);
-        self.stop_on_weight = stop_on_weight;
-        self.auto_tare = auto_tare;
-        self.volume_stop_with_scale = volume_stop_with_scale;
-        self.flow_estimate_stop = flow_estimate_stop;
-        self.weight_target_disabled = weight_target_disabled;
-        self.max_shot_duration = max_shot_duration;
         self.profile_sync = profile_sync;
         self.link = link;
-        self.steam_hotwater_targets = steam_hotwater_targets;
         // The DE1's GhcInfo went with the link: no app start until the next
         // one is read (#653).
         if !self.read_only {
@@ -5714,7 +5685,7 @@ impl CremaCore {
     ///
     /// Returns whether a tare fired on this reading.
     fn evaluate_auto_tare(&mut self, raw_g: f32, now: Duration, out: &mut CoreOutput) -> bool {
-        if !self.auto_tare || self.pre_flow_unwatched {
+        if !self.user_session.auto_tare || self.pre_flow_unwatched {
             return false;
         }
         self.auto_tare_window.push(raw_g);
@@ -6176,7 +6147,7 @@ impl CremaCore {
         if self.flow_started.is_some() && !blockers.contains(&FlashBlocker::ShotInProgress) {
             blockers.push(FlashBlocker::ShotInProgress);
         }
-        if self.brew_session.is_some() || shell.guided_brew_active {
+        if self.user_session.brew_session.is_some() || shell.guided_brew_active {
             blockers.push(FlashBlocker::GuidedBrewActive);
         }
         if self.profile_upload_in_progress() {
@@ -7284,14 +7255,14 @@ impl CremaCore {
             stop_reason: self.shot_stop_reason.take(),
             final_weight,
             estimated_weight,
-            stop_on_weight: self.stop_on_weight,
-            auto_tare: self.auto_tare,
+            stop_on_weight: self.user_session.stop_on_weight,
+            auto_tare: self.user_session.auto_tare,
             // A completion always follows a start; the current selections
             // are only the backstop.
             selections: self
                 .shot_selections_at_start
                 .take()
-                .unwrap_or_else(|| self.shot_selections.clone()),
+                .unwrap_or_else(|| self.user_session.shot_selections.clone()),
             grinder_observed: self.shot_grinder_observed.take(),
             flow_multiplier,
             dose: self.shot_dose.take().map(|lock| lock.provenance(now)),
@@ -7317,7 +7288,7 @@ impl CremaCore {
                 .to_owned();
             let drip = f64::from((final_g - capture.weight_g).max(0.0));
             let overshoot = f64::from(final_g - capture.target_g);
-            self.saw_model.add_learning_point(
+            self.user_session.saw_model.add_learning_point(
                 &profile,
                 &scale_label,
                 drip,
@@ -7436,10 +7407,10 @@ impl CremaCore {
                 // What Brew had selected (REVIEW-CORE H3): frozen here, on
                 // the machine's own start, so a group-head start records the
                 // same bag, profile, grinder and grind an app start does.
-                self.shot_selections_at_start = Some(self.shot_selections.clone());
+                self.shot_selections_at_start = Some(self.user_session.shot_selections.clone());
                 // The grind before this shot, or the grinder's reading now.
                 let start_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
-                let shot_grinder = self.shot_selections.grinder_id.clone();
+                let shot_grinder = self.user_session.shot_selections.grinder_id.clone();
                 (self.shot_grinder_observed, self.shot_grind_ended_at) =
                     self.grinder_observation_for_shot(start_ms, shot_grinder.as_deref());
                 self.shot_stop_reason = None;
@@ -7461,7 +7432,7 @@ impl CremaCore {
                 match self
                     .scale
                     .last_reading_g
-                    .filter(|_| !self.auto_tare && self.scale.codec.is_some())
+                    .filter(|_| !self.user_session.auto_tare && self.scale.codec.is_some())
                 {
                     Some(zero) => self.weight_gate.rebase(zero),
                     None => self.weight_gate.reset(),
@@ -7537,11 +7508,11 @@ impl CremaCore {
                 // A flow first seen mid-pour has something in the cup already:
                 // no tare, here or at first flow (#317).
                 self.shot_began_unseen = self.began_unseen();
-                self.auto_tare_pending = self.auto_tare && !self.shot_began_unseen;
+                self.auto_tare_pending = self.user_session.auto_tare && !self.shot_began_unseen;
                 self.pre_flow_unwatched = false;
                 // With auto-tare off the user's own zero stands, unless the
                 // scale reads a load when the shot opens (§3.5).
-                if !self.auto_tare {
+                if !self.user_session.auto_tare {
                     self.take_users_zero(true);
                 }
                 self.auto_tare_window.reset();
@@ -7779,14 +7750,14 @@ impl CremaCore {
                 // operational scale; never time mode). Never the machine
                 // echo, which can carry the 250 ml backstop (review #25).
                 if kind == de1_domain::WaterSessionKind::HotWater {
-                    if !self.auto_tare {
+                    if !self.user_session.auto_tare {
                         self.take_users_zero(false);
                     }
                     // The pour's stop exists from its start (`DESIGN.md`
                     // §3.3), with its weight target and its V.
                     self.arm_hot_water_stop(now);
                     self.tare_unlanded = false;
-                    if self.auto_tare
+                    if self.user_session.auto_tare
                         && self.hot_water_stop_target_g().is_some()
                         && self.push_tare_command(out)
                     {
@@ -7916,7 +7887,7 @@ impl CremaCore {
     pub fn weight_stop_blocked_by(&self) -> Option<&'static str> {
         // Nothing configured is not "blocked".
         self.effective_target_weight()?;
-        if !self.stop_on_weight || self.weight_target_disabled {
+        if !self.user_session.stop_on_weight || self.user_session.weight_target_disabled {
             return None; // deliberately off
         }
         self.weight_blocked().map(Blocked::as_str)
@@ -7924,7 +7895,7 @@ impl CremaCore {
 
     /// Why the configured weight target isn't live, if it isn't.
     fn weight_blocked(&self) -> Option<Blocked> {
-        if !self.stop_on_weight || self.weight_target_disabled {
+        if !self.user_session.stop_on_weight || self.user_session.weight_target_disabled {
             return None;
         }
         self.resolved_legs().blocked
@@ -7933,7 +7904,7 @@ impl CremaCore {
     /// The weight row's note: what the estimate is doing in the weight leg's
     /// place, or why weight is blocked.
     pub(crate) fn weight_blocked_note(&self) -> Option<&'static str> {
-        if !self.stop_on_weight || self.weight_target_disabled {
+        if !self.user_session.stop_on_weight || self.user_session.weight_target_disabled {
             return None;
         }
         self.resolved_legs().note()
@@ -7964,7 +7935,7 @@ impl CremaCore {
             "weightConfigured": self.effective_target_weight(),
             "weightBlocked": self.weight_stop_blocked_by(),
             "weightBlockedNote": self.weight_blocked_note(),
-            "weightTargetDisabled": self.weight_target_disabled,
+            "weightTargetDisabled": self.user_session.weight_target_disabled,
         })
         .to_string()
     }
@@ -8063,16 +8034,20 @@ mod tests {
             ..de1_domain::app_settings::default_common_settings()
         };
         core.apply_common_settings(&settings);
-        assert!(!core.auto_tare);
-        assert!(!core.stop_on_weight);
-        assert!(core.volume_stop_with_scale);
-        assert_eq!(core.max_shot_duration, Some(50.0));
+        assert!(!core.user_session.auto_tare);
+        assert!(!core.user_session.stop_on_weight);
+        assert!(core.user_session.volume_stop_with_scale);
+        assert_eq!(core.user_session.max_shot_duration, Some(50.0));
         assert_eq!(core.weight_unit_pref(), WeightUnit::Ounces);
         assert_eq!(core.low_water.warn_ml(), Some(200.0));
         // The defaults put each back: max shot 0 = none, volume stop unset = off.
         core.apply_common_settings(&de1_domain::app_settings::CommonSettings::default());
-        assert!(core.auto_tare && core.stop_on_weight && !core.volume_stop_with_scale);
-        assert_eq!(core.max_shot_duration, None);
+        assert!(
+            core.user_session.auto_tare
+                && core.user_session.stop_on_weight
+                && !core.user_session.volume_stop_with_scale
+        );
+        assert_eq!(core.user_session.max_shot_duration, None);
         assert_eq!(core.weight_unit_pref(), WeightUnit::Grams);
         assert_eq!(core.low_water.warn_ml(), None);
     }
@@ -8594,7 +8569,7 @@ mod tests {
         // ...the stale watchdog is disarmed (no scale → no stale episode)...
         assert!(core.on_tick(9_999).events.is_empty());
         // ...but the user pref is untouched.
-        assert!(!core.auto_tare);
+        assert!(!core.user_session.auto_tare);
     }
 
     #[test]
@@ -9501,10 +9476,10 @@ mod tests {
         core.reset();
 
         assert_eq!(core.effective_target_weight(), Some(36.0));
-        assert_eq!(core.max_shot_duration, Some(80.0));
+        assert_eq!(core.user_session.max_shot_duration, Some(80.0));
         assert_eq!(core.profile_volume_limit(), Some(36.0));
-        assert!(core.stop_on_weight);
-        assert!(core.auto_tare);
+        assert!(core.user_session.stop_on_weight);
+        assert!(core.user_session.auto_tare);
 
         // A GHC start: nothing but the machine's own state notification.
         core.on_notification(Source::De1State, &[2, 0], 0);
@@ -9535,10 +9510,10 @@ mod tests {
         core.set_volume_stop_with_scale(true);
         core.set_weight_target_disabled(true);
         core.reset();
-        assert!(!core.stop_on_weight);
-        assert!(!core.auto_tare);
-        assert!(core.volume_stop_with_scale);
-        assert!(core.weight_target_disabled);
+        assert!(!core.user_session.stop_on_weight);
+        assert!(!core.user_session.auto_tare);
+        assert!(core.user_session.volume_stop_with_scale);
+        assert!(core.user_session.weight_target_disabled);
     }
 
     #[test]

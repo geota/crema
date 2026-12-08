@@ -323,7 +323,7 @@ impl CremaCore {
 
     /// A guided brew session is running or paused.
     fn brew_session_live(&self) -> bool {
-        self.brew_session.as_ref().is_some_and(|s| {
+        self.user_session.brew_session.as_ref().is_some_and(|s| {
             matches!(
                 s.phase(),
                 BrewSessionPhase::Running | BrewSessionPhase::Paused
@@ -424,7 +424,7 @@ impl CremaCore {
                 "Shot stopped"
             });
         }
-        if self.brew_session.as_ref().is_some_and(|s| {
+        if self.user_session.brew_session.as_ref().is_some_and(|s| {
             matches!(
                 s.phase(),
                 BrewSessionPhase::Armed | BrewSessionPhase::Running | BrewSessionPhase::Paused
