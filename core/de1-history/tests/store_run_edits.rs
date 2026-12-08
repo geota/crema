@@ -55,6 +55,7 @@ fn detach_keeps_history_and_unrelated_run_parts() {
     assert_eq!(int(&store, "SELECT in_recipe FROM shot"), 0);
     let mut expected = record();
     expected["parts"][0]["shotId"] = Value::Null;
+    expected["parts"][0]["detachedShotId"] = json!("shot:example");
     expected["parts"][0]["status"] = json!("notRun");
     expected["status"] = json!("partial");
     expected["updatedAt"] = json!(21);
@@ -159,7 +160,8 @@ fn backup_merge_keeps_newer_run_and_roundtrips_opaque_bytes() {
     assert_eq!(
         store
             .merge_runs(&[older.to_string(), opaque.clone()])
-            .unwrap(),
+            .unwrap()
+            .0,
         1
     );
     assert_eq!(store.runs_after("", 1).unwrap(), [newer]);
@@ -170,4 +172,158 @@ fn backup_merge_keeps_newer_run_and_roundtrips_opaque_bytes() {
     assert!(store.merge_runs(&invalid).is_err());
     assert_eq!(store.write_seq(), before);
     assert_eq!(store.get_run("run:additional").unwrap(), None);
+}
+
+fn detached_record() -> Value {
+    de1_domain::detach_run_shot(shot(), record(), 30)
+        .unwrap()
+        .run
+}
+
+#[test]
+fn restoring_in_either_order_never_revives_the_detached_link() {
+    for runs_first in [true, false] {
+        let d = dir();
+        let mut store = create(&file(&d, "test.db"));
+        seed(&mut store, &record());
+        let old = record().to_string();
+        let detached = detached_record().to_string();
+        if runs_first {
+            store.merge_runs(std::slice::from_ref(&detached)).unwrap();
+            store.merge_runs(&[old]).unwrap();
+        }
+        store
+            .restore_batch(&[RowIn::new(shot().to_string())])
+            .unwrap();
+        if !runs_first {
+            store.merge_runs(std::slice::from_ref(&detached)).unwrap();
+        }
+        let expected = de1_domain::detach_run_shot(shot(), record(), 30)
+            .unwrap()
+            .shot;
+        assert_eq!(row(&store), expected);
+        assert_eq!(
+            stored_run(&mut store),
+            serde_json::from_str::<Value>(&detached).unwrap()
+        );
+        // A delayed cache save also cannot bring the old ownership back.
+        store.upsert(&[RowIn::new(shot().to_string())]).unwrap();
+        assert_eq!(row(&store), expected);
+        assert!(store.derived_mismatches().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn only_a_positive_unambiguous_detach_clears_a_link() {
+    let mut no_marker = detached_record();
+    no_marker["parts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("detachedShotId");
+    let mut wrong = detached_record();
+    wrong["parts"][0]["detachedShotId"] = json!("other-shot");
+    let mut ambiguous = detached_record();
+    ambiguous["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"future","stepId":"future","shotId":"shot:example"}));
+    let mut opaque = detached_record();
+    opaque["status"] = json!({"future":true});
+    let mut wrong_step = detached_record();
+    wrong_step["parts"][0]["stepId"] = json!("different-step");
+    for rec in [no_marker, wrong, ambiguous, opaque, wrong_step] {
+        let d = dir();
+        let mut store = create(&file(&d, "test.db"));
+        seed(&mut store, &record());
+        store.merge_runs(&[rec.to_string()]).unwrap();
+        store
+            .restore_batch(&[RowIn::new(shot().to_string())])
+            .unwrap();
+        assert_eq!(row(&store), shot());
+        assert_eq!(stored_run(&mut store), rec);
+    }
+}
+
+#[test]
+fn merging_a_detach_rolls_back_both_rows_on_failure() {
+    for point in ["run.row", "upsert.row", "upsert.tags", "runs.commit"] {
+        let d = dir();
+        let mut store = create(&file(&d, "test.db"));
+        seed(&mut store, &record());
+        let seq = store.write_seq();
+        store.faults().fail_at(point, 0);
+        assert!(
+            store.merge_runs(&[detached_record().to_string()]).is_err(),
+            "{point}"
+        );
+        assert_eq!(row(&store), shot());
+        assert_eq!(stored_run(&mut store), record());
+        assert_eq!(store.write_seq(), seq);
+    }
+}
+
+#[test]
+fn neither_closed_edit_can_wrap_or_reuse_the_maximum_timestamp() {
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    let mut rec = record();
+    rec["updatedAt"] = json!(i64::MAX);
+    seed(&mut store, &rec);
+    let seq = store.write_seq();
+    assert!(store.detach_from_run("shot:example", 10).is_err());
+    assert!(
+        store
+            .run_add_measurement("run:example", None, &measurement(), 10)
+            .is_err()
+    );
+    assert_eq!(row(&store), shot());
+    assert_eq!(stored_run(&mut store), rec);
+    assert_eq!(store.write_seq(), seq);
+}
+
+#[test]
+fn run_merge_does_not_unhold_a_deleted_shot() {
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    seed(&mut store, &record());
+    let _walk = store.export_begin().unwrap();
+    store.delete(&["shot:example".into()]).unwrap();
+    store.merge_runs(&[detached_record().to_string()]).unwrap();
+    assert_eq!(int(&store, "SELECT hold_delete FROM shot"), 1);
+    assert_eq!(row(&store), shot());
+    assert_eq!(stored_run(&mut store), detached_record());
+}
+
+#[test]
+fn only_the_final_winning_run_version_reconciles_shots() {
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    seed(&mut store, &record());
+    let mut later = record();
+    later["updatedAt"] = json!(40);
+    store
+        .merge_runs(&[detached_record().to_string(), later.to_string()])
+        .unwrap();
+    assert_eq!(row(&store), shot());
+    assert_eq!(stored_run(&mut store), later);
+}
+
+#[test]
+fn run_merge_journal_replays_without_changing_rows_or_sequence() {
+    use de1_history::store::{Applied, Write};
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    seed(&mut store, &record());
+    let write = Write::MergeRuns(vec![detached_record().to_string()]);
+    let Applied::Done(written) = store.apply("tab:example", 1, 30, &write).unwrap() else {
+        panic!("not applied")
+    };
+    assert_eq!(written.change.upserted, ["shot:example"]);
+    let seq = store.write_seq();
+    assert_eq!(
+        store.apply("tab:example", 1, 40, &write).unwrap(),
+        Applied::AlreadyApplied { last: 1 }
+    );
+    assert_eq!(store.write_seq(), seq);
+    assert!(row(&store).get("run").is_none());
 }

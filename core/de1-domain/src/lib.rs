@@ -574,8 +574,8 @@ pub use replay::{
     shot_capture_context, shot_capture_context_json,
 };
 pub use run_history::{
-    DetachRunShot, LegacyRunView, detach_run_shot, legacy_run_view, legacy_run_view_json,
-    run_add_measurement,
+    DetachRunShot, LegacyRunView, clear_detached_run_ref, detach_run_shot, legacy_run_view,
+    legacy_run_view_json, run_add_measurement,
 };
 pub use run_record::{
     Measurement, MeasurementBasis, MeasurementEntry, MeasurementSource, PartDetail, PartRecord,

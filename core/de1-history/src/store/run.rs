@@ -9,12 +9,14 @@
 //! can't read (a newer build's, or a damaged one) is written back exactly as
 //! it came (opaque run rows).
 
+use std::collections::BTreeSet;
+
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::Value;
 
 use super::error::{Fail, Result, StoreError};
 use super::faults::Faults;
-use super::write::{RowIn, Written, upsert_in};
+use super::write::{Outcome, RowIn, Written, upsert_in};
 use super::{Store, TxState};
 
 /// The index columns of one run row, read from its record.
@@ -64,7 +66,7 @@ const UPSERT_RUN: &str = "INSERT INTO run (id, recipe_id, started_at, status, up
      ON CONFLICT(id) DO UPDATE SET recipe_id = excluded.recipe_id, \
      started_at = excluded.started_at, status = excluded.status, \
      updated_at = excluded.updated_at, row_json = excluded.row_json \
-     WHERE excluded.updated_at >= run.updated_at";
+     WHERE excluded.updated_at > run.updated_at";
 
 fn put_run_in(
     tx: &Transaction<'_>,
@@ -88,27 +90,87 @@ fn put_run_in(
     Ok(n > 0)
 }
 
+/// The run half of a restore. Apply only the final winning version of each
+/// id in this transaction before patching a shot. Otherwise an earlier
+/// duplicate's detach could erase a link the later winning version owns.
+pub(super) fn merge_runs_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    records: &[String],
+) -> std::result::Result<(u32, Outcome), Fail> {
+    let mut winners = BTreeSet::new();
+    let mut count = 0_u32;
+    for row in records {
+        let c = cols(row).map_err(StoreError::Refused)?;
+        if put_run_in(tx, st, f, &c, row)? {
+            winners.insert(c.id);
+            count = count.saturating_add(1);
+        }
+    }
+    let mut patches = Vec::new();
+    for id in winners {
+        let raw: String = tx
+            .prepare_cached("SELECT row_json FROM run WHERE id = ?1")?
+            .query_row([&id], |r| r.get(0))?;
+        let record: Value =
+            serde_json::from_str(&raw).map_err(|e| StoreError::Refused(e.to_string()))?;
+        for p in record
+            .get("parts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(shot_id) = p.get("detachedShotId").and_then(Value::as_str) else {
+                continue;
+            };
+            // A held or deleted shot must not come back because a run was
+            // merged. An explicit later shot restore handles those rows.
+            let raw: Option<String> = tx.prepare_cached("SELECT row_json FROM shot WHERE id = ?1 AND hold_delete = 0 AND deleted_at IS NULL")?.query_row([shot_id], |r| r.get(0)).optional()?;
+            let Some(raw) = raw else {
+                continue;
+            };
+            let Ok(mut shot) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            if de1_domain::clear_detached_run_ref(&mut shot, &record) {
+                patches.push(RowIn::new(shot.to_string()));
+            }
+        }
+    }
+    Ok((count, upsert_in(tx, st, f, &patches)?))
+}
+
+/// The positive detach invariant applies to any later row write. A stale
+/// shell save arriving after restore must not undo the detach either. This
+/// does not alter backup precedence or infer missing links.
+pub(super) fn guard_shot_ref(
+    tx: &Transaction<'_>,
+    shot: &mut Value,
+) -> std::result::Result<bool, Fail> {
+    let Some(link) = shot.get("run").and_then(de1_domain::RunRef::from_value) else {
+        return Ok(false);
+    };
+    let record: Option<String> = tx
+        .prepare_cached("SELECT row_json FROM run WHERE id = ?1")?
+        .query_row([&link.run_id], |r| r.get(0))
+        .optional()?;
+    Ok(record
+        .and_then(|r| serde_json::from_str(&r).ok())
+        .is_some_and(|record| de1_domain::clear_detached_run_ref(shot, &record)))
+}
+
 impl Store {
     /// Merges a bounded batch of raw backup run records by updatedAt in one transaction.
     /// Unknown records with an id are accepted without a typed decode.
     ///
     /// # Errors
     /// Malformed identity or a store error. No partial batch is committed.
-    pub fn merge_runs(&mut self, records: &[String]) -> Result<u32> {
-        let columns = records
-            .iter()
-            .map(|r| cols(r).map_err(StoreError::Refused))
-            .collect::<Result<Vec<_>>>()?;
+    pub fn merge_runs(&mut self, records: &[String]) -> Result<(u32, Written)> {
         self.write("runs.commit", "runs.committed", |tx, st, f| {
-            let mut count = 0_u32;
-            for (c, row) in columns.iter().zip(records) {
-                if put_run_in(tx, st, f, c, row)? {
-                    count = count.saturating_add(1);
-                }
-            }
-            Ok::<_, Fail>(count)
+            merge_runs_in(tx, st, f, records)
         })
-        .map(|(n, _)| n)
+        .map(|((n, out), st)| (n, out.written(&st)))
     }
 
     /// Keyset page of raw run records for the backup walk. No typed decode.
@@ -196,7 +258,7 @@ impl Store {
     ///
     /// A stored record with a later `updatedAt` stays (§4.4: a restore
     /// merges by `updated_at`, so an older backup never replaces a newer
-    /// record); an equal one is replaced. Answers whether the record was
+    /// record); an equal one also stays (idempotent retry). Answers whether the record was
     /// written. A record kept back writes nothing and leaves the write
     /// sequence where it was.
     ///

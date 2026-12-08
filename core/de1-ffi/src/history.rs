@@ -1418,8 +1418,8 @@ impl HistoryDb {
     /// Restore a batch of run records, merging by updatedAt.
     /// # Errors
     /// A store error class.
-    pub fn merge_runs(&self, records: Vec<String>) -> HResult<u32> {
-        self.with(|s| s.merge_runs(&records))
+    pub fn merge_runs(&self, records: Vec<String>) -> HResult<HistoryWritten> {
+        self.with(|s| s.merge_runs(&records).map(|(_, written)| written.into()))
     }
 
     /// Atomically detach a shot and its run's matching part.

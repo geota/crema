@@ -6922,6 +6922,7 @@ export interface LocalState {
 	/** Tombstones included. */
 	customMethods: string[];
 	shots: LocalShot[];
+	/** `None` on a shell without the authoritative run table. */
 	runs?: string[];
 	/** Bean ids with a stored photo. */
 	photos: string[];

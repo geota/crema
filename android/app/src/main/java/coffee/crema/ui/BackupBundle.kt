@@ -237,6 +237,7 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json, withShots: Boolean
         put("roasters", roasters)
         put("grinders", grinders)
         shots?.let { put("shots", it) }
+        snap.history.exportRuns()?.takeIf { it.isNotEmpty() }?.let { rows -> put("runs", JsonArray(rows.map { JsonPrimitive(it) })) }
         put("settings", json.parseToJsonElement(settingsJson))
         put("profileMeta", json.parseToJsonElement(profileMetaJson))
         put("recipes", recipes)
@@ -296,6 +297,8 @@ data class ParsedBackup(
     val flowCalibration: JsonObject? = null,
     /** The deleted-shots ledger's entries (#944), as the core read them, or null. */
     val deletedShots: List<coffee.crema.core.DeletedShot>? = null,
+    /** Run records keep even their original JSON bytes. */
+    val runs: List<String> = emptyList(),
 )
 
 /**
@@ -352,6 +355,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
         roasters = typed("roasters", Roaster.serializer()),
         grinders = typed("grinders", coffee.crema.core.Grinder.serializer()),
         shots = array("shots").map { row -> storedShotFromBackupJson(row, json) ?: throw BackupDecodeError("shot", idOf(row)) },
+        runs = (plan["runs"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content },
         prefs = prefs,
         common = common,
         commonRaw = commonRaw,

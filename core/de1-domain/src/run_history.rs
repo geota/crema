@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::brew::StageMark;
-use crate::run_record::{MeasurementEntry, PartDetail, RunPart, RunRecord, RunRef, RunStatus};
+use crate::run_record::{
+    MeasurementEntry, PartDetail, PartStatus, RunPart, RunRecord, RunRef, RunStatus,
+};
+
 /// Read-only legacy detail; no synthetic run id or invented measurements.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,15 +153,90 @@ pub fn detach_run_shot(
     {
         return Err("Shot has a different recipe name".into());
     }
+    // A closed step has at most one explicit detach. Do not overwrite a
+    // marker from a conflicting or future record.
+    if record["parts"][i]
+        .get("detachedShotId")
+        .is_some_and(|v| !v.is_null())
+    {
+        return Err("This step already records a detach".into());
+    }
+    let detached_id = shot_id.to_owned();
     let updated = bumped(&run, now_ms)?;
     let row = shot.as_object_mut().ok_or("Shot isn't an object")?;
     row.remove("run");
     row.remove("recipeName");
     record["parts"][i]["shotId"] = Value::Null;
+    record["parts"][i]["detachedShotId"] = json!(detached_id);
     record["parts"][i]["status"] = json!("notRun");
     record["status"] = json!("partial");
     record["updatedAt"] = json!(updated);
     Ok(DetachRunShot { shot, run: record })
+}
+
+/// Clear a stale backup link only when the winning, readable run explicitly
+/// records that exact shot's detach. A missing reverse link alone is not
+/// enough: a redone, damaged, or opaque part may still own an older shot.
+/// Other fields (including an unrelated legacy recipe name) are untouched.
+#[must_use]
+pub fn clear_detached_run_ref(shot: &mut Value, record: &Value) -> bool {
+    let Ok(run) = closed_record(record) else {
+        return false;
+    };
+    if run.status != RunStatus::Partial {
+        return false;
+    }
+    let Some(link) = shot.get("run").and_then(RunRef::from_value) else {
+        return false;
+    };
+    let Some(shot_id) = shot
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+    else {
+        return false;
+    };
+    if run.id != link.run_id
+        || shot.get("runOnly").and_then(Value::as_bool) == Some(true)
+        || shot.get("brewMethod").and_then(Value::as_str).is_some()
+    {
+        return false;
+    }
+    let Ok(i) = part_index(record, &link.step_id) else {
+        return false;
+    };
+    if !matches!(&run.parts[i], RunPart::Known(p) if p.status == PartStatus::NotRun && matches!(p.detail, PartDetail::Shot { shot_id: None }))
+        || record["parts"][i]
+            .get("detachedShotId")
+            .and_then(Value::as_str)
+            != Some(shot_id)
+    {
+        return false;
+    }
+    // Do not clear an id that another part still owns, or if two markers
+    // disagree about its step (even if one part is opaque).
+    let Some(parts) = record["parts"].as_array() else {
+        return false;
+    };
+    if parts
+        .iter()
+        .any(|p| p.get("shotId").and_then(Value::as_str) == Some(shot_id))
+        || parts
+            .iter()
+            .filter(|p| p.get("detachedShotId").and_then(Value::as_str) == Some(shot_id))
+            .count()
+            != 1
+    {
+        return false;
+    }
+    let Some(row) = shot.as_object_mut() else {
+        return false;
+    };
+    row.remove("run");
+    if row.get("recipeName").and_then(Value::as_str) == Some(&run.recipe_name) {
+        row.remove("recipeName");
+    }
+    true
 }
 
 /// Append an existing-device or typed reading to a closed run. The target

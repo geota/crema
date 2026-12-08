@@ -46,6 +46,9 @@ internal interface HistorySource {
     /** A walk over every shot a backup takes now. Blocking: off the main thread. */
     fun openWalk(): ShotWalk
 
+    /** Raw run records from the authority, or null before that store exists. */
+    fun exportRuns(): List<String>? = null
+
     /**
      * Auto-backup's "changed?" shortcut (SPEC §9): a mark every history write
      * moves, or null when this store keeps no write counter. Blocking.

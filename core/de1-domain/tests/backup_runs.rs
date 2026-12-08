@@ -52,3 +52,28 @@ fn malformed_identity_is_a_bad_line_not_a_valid_run() {
         assert!(parse_backup_line(bad.as_bytes()).is_err());
     }
 }
+
+#[test]
+fn run_backup_refuses_a_shell_without_run_storage() {
+    use de1_domain::backup_plan::{
+        LocalState, PlanCode, RestoreMode, RestoreOpts, Verdict, plan_restore,
+    };
+    let line = backup_run_line(OPAQUE).unwrap();
+    let manifest = scan_backup_bytes(line.as_bytes());
+    for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+        let local = LocalState::default();
+        let refused = plan_restore(&manifest, &local, mode, RestoreOpts::default());
+        assert_eq!(refused.verdict, Verdict::Refused);
+        assert!(refused.refusals.iter().any(|n| n.code == PlanCode::StoreUnavailable && n.store.as_deref() == Some("runs")));
+        let supported = LocalState {
+            runs: Some(vec![]),
+            ..local
+        };
+        assert!(
+            !plan_restore(&manifest, &supported, mode, RestoreOpts::default())
+                .refusals
+                .iter()
+                .any(|n| n.store.as_deref() == Some("runs"))
+        );
+    }
+}

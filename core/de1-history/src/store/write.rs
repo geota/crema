@@ -87,6 +87,8 @@ pub struct Written {
 pub enum Write {
     /// [`Store::upsert`].
     Upsert(Vec<RowIn>),
+    /// Backup run records merge before their shot rows.
+    MergeRuns(Vec<String>),
     /// [`Store::delete`].
     Delete(Vec<String>),
     /// [`Store::set_live`].
@@ -336,8 +338,13 @@ pub(crate) fn upsert_in(
 ) -> std::result::Result<Outcome, Fail> {
     let mut out = Outcome::default();
     for (i, row) in rows.iter().enumerate() {
-        let value: Value = serde_json::from_str(&row.row_json)
+        let mut value: Value = serde_json::from_str(&row.row_json)
             .map_err(|e| StoreError::Refused(format!("row {i}: not JSON: {e}")))?;
+        let row_json = if super::run::guard_shot_ref(tx, &mut value)? {
+            std::borrow::Cow::Owned(value.to_string())
+        } else {
+            std::borrow::Cow::Borrowed(row.row_json.as_str())
+        };
         let id = row_id(&value)
             .ok_or_else(|| StoreError::Refused(format!("row {i}: no id")))?
             .to_owned();
@@ -375,7 +382,7 @@ pub(crate) fn upsert_in(
         // So a held row is never "unchanged". The derive rewrite keeps its
         // own rule and never touches `hold_delete` (S6).
         let unchanged = existing.as_ref().is_some_and(|e| {
-            !e.held && e.row_json == row.row_json && e.derive_v == i64::from(DERIVE_V)
+            !e.held && e.row_json == row_json && e.derive_v == i64::from(DERIVE_V)
         });
         let rid = if let (true, Some(e)) = (unchanged, &existing) {
             e.rid
@@ -384,7 +391,7 @@ pub(crate) fn upsert_in(
                 .map_err(|_| StoreError::Refused("write_seq overflow".into()))?;
             let mut params = vec![
                 Sql::Text(id.clone()),
-                Sql::Text(row.row_json.clone()),
+                Sql::Text(row_json.into_owned()),
                 Sql::Integer(seq),
                 Sql::Integer(seq),
             ];
@@ -574,6 +581,9 @@ fn write_in(
 ) -> std::result::Result<Outcome, Fail> {
     match write {
         Write::Upsert(rows) => upsert_in(tx, st, faults, rows),
+        Write::MergeRuns(records) => {
+            super::run::merge_runs_in(tx, st, faults, records).map(|(_, out)| out)
+        }
         Write::Delete(ids) => delete_in(tx, st, faults, ids, walking),
         Write::SetLive(live) => Ok(Outcome {
             kinds: set_live_in(tx, st, live)?,

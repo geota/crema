@@ -1880,7 +1880,7 @@ class LibraryController(
     /** Snapshot the backup inputs, or null + a notice when there's nothing to
      *  back up. Custom profiles only — built-ins ship with the app, so backing
      *  them up would only create duplicates. Cheap; runs on the caller. */
-    private fun backupSnapshot(quiet: Boolean = false): BackupSnapshot? {
+    private fun backupSnapshot(quiet: Boolean = false, hasRuns: Boolean): BackupSnapshot? {
         val customs = customProfilesJson
         val s = uiState()
         // "Nothing to back up" only when EVERYTHING the bundle carries is empty /
@@ -1894,7 +1894,7 @@ class LibraryController(
         // Every row the store holds (#310 A3b), each read whole one at a time by the walk.
         val shots = historyRows()
         val noData = customs.isEmpty() && s.beans.isEmpty() && s.roasters.isEmpty() && shots.isEmpty() &&
-            userRecipes.isEmpty() && s.customMethods.isEmpty()
+            userRecipes.isEmpty() && s.customMethods.isEmpty() && !hasRuns
         val noProfileOrg = pinnedIds.isEmpty() && hiddenIds.isEmpty() &&
             s.lastRecipeByMethod.isEmpty() && s.hiddenBuiltinRecipes.isEmpty()
         // As a fresh install leaves them, by the core's rule: a first launch fills
@@ -1998,7 +1998,8 @@ class LibraryController(
         // who'd release it: release it here, so the sweep can take it (#391 review).
         var built: BackupZip? = null
         return try {
-            snapshotThenBuild(::backupSnapshot, Dispatchers.Default) { snap -> streamBackupNow(snap, kind, cancel).also { built = it } }
+            val hasRuns = historyStore.hasRunRecords()
+            snapshotThenBuild({ backupSnapshot(hasRuns = hasRuns) }, Dispatchers.Default) { snap -> streamBackupNow(snap, kind, cancel).also { built = it } }
         } catch (c: kotlinx.coroutines.CancellationException) {
             built?.release()
             throw c
@@ -2067,7 +2068,7 @@ class LibraryController(
      */
     suspend fun backupMark(): String? {
         if (!rowsReady || !deletedShotsLoaded.isCompleted) return null
-        val snap = backupSnapshot(quiet = true) ?: return null
+        val snap = backupSnapshot(quiet = true, hasRuns = historyStore.hasRunRecords()) ?: return null
         return withContext(Dispatchers.Default) {
             snap.history.writeMark()?.let { backupMark(it, backupEnvelope(snap, json, withShots = false), photosOf(snap)) }
         }
@@ -2189,6 +2190,7 @@ class LibraryController(
                 // From P3a the store keeps every row; only the legacy backend has a cap.
                 historyCapacity = historyStore.capacity?.toUInt(),
                 machineBusy = deps.machineBusy(),
+                runs = if (historyStore.supportsRuns) emptyList() else null,
                 health = listOf(
                     // A lost store takes no restore until the user chooses its way back (the banner):
                     // a merge would only go to the journal (#408 N3).
@@ -2306,6 +2308,7 @@ class LibraryController(
 
         private suspend fun applyShotRows(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? {
             val replace = plan.mode == coffee.crema.core.RestoreMode.Replace
+            if (!historyStore.restoreRuns(records.parsed.runs)) return null
             if (historyStore.usesSql) return applyShotsToStore(plan, records, replace)
             // Series first, with no change to memory.
             val first = coffee.crema.restore.nextShots(historyRows(), records.parsed.shots, plan.shots, replace, ::hasCurve, historyStore::rowFor)

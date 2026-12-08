@@ -4413,6 +4413,20 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 		typeof obj.recipeName === 'string' && obj.recipeName.trim().length > 0
 			? obj.recipeName
 			: null;
+	// Match RunRef::from_value: the link survives damaged optional step fields.
+	const runRaw = obj.run !== null && typeof obj.run === 'object' && !Array.isArray(obj.run)
+		? obj.run as Record<string, unknown>
+		: null;
+	const stepCount = (v: unknown): number =>
+		typeof v === 'number' && Number.isInteger(v) && v > 0 && v <= 0xffffffff ? v : 0;
+	const run = runRaw && typeof runRaw.runId === 'string' && runRaw.runId.length > 0
+		? {
+			runId: runRaw.runId,
+			stepId: typeof runRaw.stepId === 'string' ? runRaw.stepId : '',
+			stepNo: stepCount(runRaw.stepNo),
+			stepCount: stepCount(runRaw.stepCount)
+		}
+		: null;
 	const brewSeriesRaw = obj.brewSeries;
 	const brewSeries =
 		typeof brewSeriesRaw === 'object' &&
@@ -4512,6 +4526,8 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 			? { grindRpm: obj.grindRpm }
 			: {}),
 		...(recipeName ? { recipeName } : {}),
+		...(run ? { run } : {}),
+		...(obj.runOnly === true ? { runOnly: true } : {}),
 		...(brewSeries ? { brewSeries } : {})
 	};
 }

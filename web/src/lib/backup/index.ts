@@ -339,7 +339,7 @@ async function backupParts(): Promise<BackupParts | null> {
 	// the source reads them: a snapshot, or the walk (R1w).
 	const shots = await history.exportShots();
 	try {
-		return await backupPartsAround(shots, customProfiles, beans, roasters, settings);
+		return await backupPartsAround(shots, customProfiles, beans, roasters, settings, await history.exportRuns?.());
 	} catch (e) {
 		// Nothing of a walk outlives the backup that began it.
 		await shots.close();
@@ -353,7 +353,8 @@ async function backupPartsAround(
 	customProfiles: readonly unknown[],
 	beans: readonly Bean[],
 	roasters: readonly Roaster[],
-	settings: ReturnType<typeof getSettingsStore>
+	settings: ReturnType<typeof getSettingsStore>,
+	runs: string[] | undefined
 ): Promise<BackupParts | null> {
 	const meta = getProfileStore().backupMeta();
 	// User brew recipes (copies + own) — built-ins ship with the app and are
@@ -374,6 +375,7 @@ async function backupPartsAround(
 		roasters.length === 0 &&
 		getBeanStore().allGrinders.length === 0 &&
 		shots.total === 0 &&
+		!runs?.length &&
 		recipes.length === 0 &&
 		customMethods.length === 0;
 	const noProfileOrg =
@@ -387,6 +389,7 @@ async function backupPartsAround(
 	}
 
 	const envelope = {
+		...(runs?.length ? { runs } : {}),
 		profiles: rowStrings(customProfiles),
 		beans: rowStrings(beans),
 		roasters: rowStrings(roasters),

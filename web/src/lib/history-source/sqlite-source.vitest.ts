@@ -149,6 +149,21 @@ async function owedDeletes(source: SqliteSource, ids: string[]) {
 }
 
 describe.runIf(historyWasmBuilt)('the SQLite source (#310 R1w)', () => {
+	it('run records survive an exactly-once write and a raw backup page', async () => {
+		const { source, db, port } = await setup();
+		try {
+			const opaque = '{ "id": "run:example", "updatedAt": 20, "status": { "later": true }, "future": [null, 1] }';
+			await source.mergeRuns([opaque]);
+			const seq = await port.read<number>('writeSeq');
+			await source.mergeRuns([opaque.replace('20', '19'), opaque.replace('later', 'equal')]);
+			expect(await source.exportRuns()).toEqual([opaque]);
+			expect(await port.read<number>('writeSeq')).toBe(seq);
+		} finally {
+			db.close();
+			db.free();
+		}
+	});
+
 	// A restore that stops logs why; these stop it on purpose.
 	beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => {}));
 	it('exports every live shot whole, newest first, the same in both passes', async () => {

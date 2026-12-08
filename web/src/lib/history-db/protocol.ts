@@ -111,7 +111,8 @@ export const READS = [
 	'metaValue',
 	'migrationSourceIds',
 	'lateIds',
-	'existing'
+	'existing',
+	'runsAfter'
 ] as const;
 export type ReadName = (typeof READS)[number];
 
@@ -128,6 +129,7 @@ export type OnceName = (typeof ONCE)[number];
 /** A client's write (C4's `WriteJson`), applied through `apply` in its tab's seq order. */
 export type Write =
 	| { kind: 'upsert'; rows: { rowJson: string; pulled?: boolean }[] }
+	| { kind: 'mergeRuns'; records: string[] }
 	| { kind: 'delete'; ids: string[] }
 	| { kind: 'setLive'; live: unknown }
 	/** Stage 2: the P3 store's own late-row record, kept in `history.db` (S13). */

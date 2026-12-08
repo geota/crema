@@ -728,8 +728,15 @@ impl HistoryDb {
 
     /// Keyset page of records, preserving opaque rows.
     #[wasm_bindgen(js_name = runsAfter)]
-    pub fn runs_after(&self, after_id: &str, limit: u32) -> Result<String, JsValue> {
-        self.sync(|s| s.runs_after(after_id, limit))
+    pub fn runs_after(&self, json: &str) -> Result<String, JsValue> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Args {
+            after_id: String,
+            limit: u32,
+        }
+        let a: Args = parse(json)?;
+        self.sync(|s| s.runs_after(&a.after_id, a.limit))
     }
 
     /// Timestamp-ordered merge of raw backup records.
@@ -739,7 +746,10 @@ impl HistoryDb {
             Ok(r) => r,
             Err(e) => return Promise::reject(&e),
         };
-        self.slot(move |s| s.merge_runs(&records))
+        self.slot(move |s| {
+            s.merge_runs(&records)
+                .map(|(_, written)| WrittenJson::from(written))
+        })
     }
 
     /// Atomically detach a shot and the matching part of its run.

@@ -1233,8 +1233,8 @@ pub struct LocalState {
     /// Tombstones included.
     pub custom_methods: Vec<String>,
     pub shots: Vec<LocalShot>,
-    #[serde(default)]
-    pub runs: Vec<String>,
+    /// `None` on a shell without the authoritative run table.
+    pub runs: Option<Vec<String>>,
     /// Bean ids with a stored photo.
     pub photos: Vec<String>,
     /// Bean ids whose row names a photo that isn't there.
@@ -1274,7 +1274,7 @@ impl LocalState {
             RowStore::Profiles => &self.profiles,
             RowStore::Recipes => &self.recipes,
             RowStore::CustomMethods => &self.custom_methods,
-            RowStore::Runs => &self.runs,
+            RowStore::Runs => return self.runs.iter().flatten().map(String::as_str).collect(),
             RowStore::Shots => {
                 return self
                     .shots
@@ -1766,6 +1766,9 @@ pub fn plan_restore(
             }
             LocalHealth::Ok | LocalHealth::Absent | LocalHealth::Damaged => {}
         }
+    }
+    if !m.runs.is_empty() && local.runs.is_none() {
+        refusals.push(PlanNote::new(PlanCode::StoreUnavailable).store("runs"));
     }
     if local.machine_busy {
         refusals.push(PlanNote::new(PlanCode::MachineBusy));
