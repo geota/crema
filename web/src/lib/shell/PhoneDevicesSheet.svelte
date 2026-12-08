@@ -1,23 +1,26 @@
 <script lang="ts">
 	/**
 	 * `PhoneDevicesSheet` — the top bar's Bluetooth sheet (Android
-	 * `PhoneDevicesSheet`): the DE1 and scale with their link state and the one
-	 * action that state allows. The states and the tap policy are the rail's
+	 * `PhoneDevicesSheet`): the DE1, cup and dose scales with their link state
+	 * and the one action that state allows. The states and the tap policy are the rail's
 	 * (`rail-status.ts`), and the actions call the same `CremaApp` methods.
 	 *
-	 * A Grinder row (Beta) follows the scale when "Show in Devices and the
+	 * A Grinder row (Beta) follows the scales when "Show in Devices and the
 	 * rail" is on and one of the user's grinders connects over Bluetooth
 	 * (`#lib/grinder/devices-entry`). While connected its status names the
 	 * grind, never the battery.
 	 */
+	import ArrowsLeftRightIcon from 'phosphor-svelte/lib/ArrowsLeftRightIcon';
 	import BluetoothSlashIcon from 'phosphor-svelte/lib/BluetoothSlashIcon';
 	import FunnelIcon from 'phosphor-svelte/lib/FunnelIcon';
 	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
 	import SlidersHorizontalIcon from 'phosphor-svelte/lib/SlidersHorizontalIcon';
+	import { readLastDevices } from '#lib/ble/launch-reconnect.js';
 	import { connectBlocker } from '#lib/ble/connect-blocker.js';
 	import type { CremaApp } from '#lib/state/index.js';
 	import { railAction, railStatus, type RailDevice, type RailStatus } from '#lib/components/rail-status.js';
-	import { NO_GRINDER } from '#lib/state/ui-state.svelte.js';
+	import { shortScaleId } from '#lib/scale/dose-scale.js';
+	import { NO_DOSE_SCALE, NO_GRINDER } from '#lib/state/ui-state.svelte.js';
 	import { getGrinderLinkStore } from '#lib/grinder/connected-link.svelte.js';
 	import {
 		grinderDeviceDetail,
@@ -33,13 +36,41 @@
 
 	const ui = $derived(app?.state.current ?? null);
 	const blocker = $derived(open ? connectBlocker() : null);
+	const dose = $derived(ui?.doseScale ?? NO_DOSE_SCALE);
+	const cupStatus = $derived(railStatus(ui?.scaleState ?? 'idle'));
+	const doseStatus = $derived(railStatus(dose.state));
+	const remembered = $derived.by(() => {
+		void open;
+		void ui?.scaleState;
+		void dose.state;
+		void dose.remembered;
+		return readLastDevices();
+	});
+	const canSwap = $derived(remembered.scale !== null && remembered['dose-scale'] !== null);
+	const scalesPairing = $derived(cupStatus === 'connecting' || doseStatus === 'connecting');
+	let swapping = $state(false);
+
+	// The app-wide role question takes over from Devices, whichever screen paired the scale.
+	$effect(() => {
+		if (open && dose.askRole) onClose();
+	});
+
+	async function swapRoles(): Promise<void> {
+		if (!app || swapping) return;
+		swapping = true;
+		try {
+			await app.swapScaleRoles();
+		} finally {
+			swapping = false;
+		}
+	}
 
 	/** The status line per link status; a scale that was never there is "Not paired". */
 	function statusText(device: RailDevice, status: RailStatus): string {
 		if (status === 'connected') return 'Connected';
 		if (status === 'connecting') return 'Connecting…';
 		if (status === 'reconnecting') return 'Reconnecting…';
-		return device === 'de1' ? 'Not connected' : 'Not paired';
+		return device === 'de1' || remembered[device] !== null ? 'Not connected' : 'Not paired';
 	}
 
 	const rows = $derived.by(() => {
@@ -51,6 +82,7 @@
 						device: 'grinder' as const,
 						kind: 'Grinder',
 						name: grinderDeviceName(grinder, getGrinderLinkStore().links, linkedGrinderRecords()),
+						id: null,
 						icon: FunnelIcon,
 						status: railStatus(grinder.state),
 						detail: grinderDeviceDetail(grinder),
@@ -63,6 +95,7 @@
 				device: 'de1' as const,
 				kind: 'Machine',
 				name: ui?.de1Diagnostics.deviceName ?? 'Decent DE1',
+				id: null,
 				icon: SlidersHorizontalIcon,
 				status: railStatus(ui?.de1State ?? 'idle'),
 				detail: null,
@@ -70,11 +103,22 @@
 			},
 			{
 				device: 'scale' as const,
-				kind: 'Scale',
-				name: ui?.scaleName ?? 'Scale',
+				kind: 'Cup scale',
+				name: ui?.scaleName ?? remembered.scale?.name ?? 'Cup scale',
+				id: shortScaleId(ui?.scaleSerial ?? null, remembered.scale?.id ?? null),
 				icon: ScalesIcon,
-				status: railStatus(ui?.scaleState ?? 'idle'),
+				status: cupStatus,
 				detail: battery != null ? `${Math.round(battery)}%` : null,
+				beta: false
+			},
+			{
+				device: 'dose-scale' as const,
+				kind: 'Dose scale',
+				name: dose.name ?? remembered['dose-scale']?.name ?? 'Dose scale',
+				id: shortScaleId(null, dose.deviceId ?? remembered['dose-scale']?.id ?? null),
+				icon: ScalesIcon,
+				status: doseStatus,
+				detail: null,
 				beta: false
 			},
 			...grinderRow
@@ -89,12 +133,14 @@
 		if (!app) return;
 		if (device === 'de1') void app.connectDe1();
 		else if (device === 'scale') void app.connectScale();
+		else if (device === 'dose-scale') void app.connectDoseScale();
 		else if (ui?.grinder.problem?.kind === 'no-data') void app.reconnectGrinder();
 		else void app.connectGrinder();
 	}
 	function disconnect(device: RailDevice): void {
 		if (device === 'de1') void app?.disconnectDe1();
 		else if (device === 'scale') void app?.disconnectScale();
+		else if (device === 'dose-scale') void app?.disconnectDoseScale();
 		else void app?.disconnectGrinder();
 	}
 </script>
@@ -117,7 +163,7 @@
 			<span class={['pdev-tile', { 'is-on': on }]}><RowIcon aria-hidden="true" /></span>
 			<div class="pdev-text">
 				<span class="pdev-kind">{row.kind}{#if row.beta}<BetaChip small />{/if}</span>
-				<span class="pdev-name">{row.name}</span>
+				<span class="pdev-name">{row.name}{#if row.id}{` · ${row.id}`}{/if}</span>
 				<span class="pdev-stat">
 					<span class={['pdev-dot', { 'is-on': on }]}></span>
 					{statusText(row.device, row.status)}{#if on && row.detail}{` · ${row.detail}`}{/if}
@@ -141,13 +187,25 @@
 				<button
 					type="button"
 					class="pdev-btn is-primary"
-					disabled={!app || action === 'none'}
+					disabled={!app || action === 'none' ||
+						((row.device === 'scale' || row.device === 'dose-scale') && scalesPairing)}
 					aria-label="Pair {row.kind.toLowerCase()}"
 					onclick={() => connect(row.device)}>Pair</button
 				>
 			{/if}
 		</div>
 	{/each}
+	{#if canSwap}
+		<button
+			type="button"
+			class="pdev-btn pdev-swap"
+			disabled={!app || swapping || scalesPairing ||
+				cupStatus === 'reconnecting' || doseStatus === 'reconnecting'}
+			onclick={swapRoles}
+		>
+			<ArrowsLeftRightIcon aria-hidden="true" /> Swap roles
+		</button>
+	{/if}
 </PhoneSheet>
 
 <style>
@@ -253,6 +311,14 @@
 		font-size: 13px;
 		font-weight: 600;
 		cursor: pointer;
+	}
+	.pdev-swap {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		width: 100%;
+		margin-top: 8px;
 	}
 	.pdev-btn::before {
 		content: '';

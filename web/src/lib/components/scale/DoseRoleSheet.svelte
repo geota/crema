@@ -126,7 +126,8 @@
 	.drs-scrim {
 		position: fixed;
 		inset: 0;
-		z-index: 60;
+		/* Above the closing phone Devices sheet, below ConfirmDialog and toasts. */
+		z-index: 1020;
 		display: flex;
 		align-items: center;
 		justify-content: center;

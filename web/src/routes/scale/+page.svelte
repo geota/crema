@@ -60,11 +60,9 @@
 	import { getBeanStore } from '#lib/bean/store.svelte.js';
 	import ScaleButtonsSection from '#lib/components/scale/ScaleButtonsSection.svelte';
 	import DoseScaleCard from '#lib/components/scale/DoseScaleCard.svelte';
-	import DoseRoleSheet from '#lib/components/scale/DoseRoleSheet.svelte';
 	import ArrowsLeftRightIcon from 'phosphor-svelte/lib/ArrowsLeftRightIcon';
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
 	import { readLastDevices, supportsLaunchReconnect } from '#lib/ble/launch-reconnect.js';
-	import { scaleLabel } from '#lib/scale/dose-scale.js';
 
 	const ctx = getCremaAppContext();
 	const profiles = getProfileStore();
@@ -149,8 +147,6 @@
 	);
 	/** Swap roles: both scales remembered. */
 	const canSwap = $derived(remembered.scale !== null && remembered['dose-scale'] !== null);
-	const cupName = $derived(snap?.scaleName ?? remembered.scale?.name ?? 'Cup scale');
-	const doseName = $derived(dose.name ?? remembered['dose-scale']?.name ?? 'Dose scale');
 	/** The connected scale's model, the button map's key. */
 	const scaleModel = $derived(snap?.scaleModel ?? null);
 	/** The shared event log — the recent-activity feed. */
@@ -1089,20 +1085,6 @@
 	</div>
 	{/if}
 </div>
-
-{#if dose.askRole && app}
-	<DoseRoleSheet
-		cupLabel={scaleLabel(cupName, snap?.scaleSerial ?? null, remembered.scale?.id ?? null)}
-		{cupName}
-		cupWeight={weightG}
-		doseLabel={scaleLabel(doseName, null, dose.deviceId ?? remembered['dose-scale']?.id ?? null)}
-		{doseName}
-		doseWeight={dose.weight}
-		weightUnit={prefs.weightUnit}
-		onConfirm={(doseIsNew) => void app?.confirmDoseRole(doseIsNew)}
-		onNotNow={() => void app?.dismissDoseRole()}
-	/>
-{/if}
 
 <style>
 	.sc-page {

@@ -44,6 +44,7 @@
 	import { page } from '$app/state';
 	import ToastHost from '#lib/components/shared/ToastHost.svelte';
 	import FlowCalSheet from '#lib/components/flow-cal/FlowCalSheet.svelte';
+	import DoseRoleHost from '#lib/components/scale/DoseRoleHost.svelte';
 	import ScaleButtonPill from '#lib/components/scale/ScaleButtonPill.svelte';
 	import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 	import ConfirmDialog from '#lib/components/shared/ConfirmDialog.svelte';
@@ -383,6 +384,8 @@
 	<FlowCalSheet />
 	<!-- What a press of the scale's own button did (scale-buttons.md). -->
 	<ScaleButtonPill />
+	<!-- A newly paired dose scale can ask about roles on any screen. -->
+	<DoseRoleHost {app} />
 	<!-- The firmware-update flow (alpha) — app-wide so a running flash or its
 	     power-cycle step stays visible on every page. -->
 	<FirmwareUpdateHost {app} />
