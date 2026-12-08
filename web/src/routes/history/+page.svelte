@@ -78,7 +78,7 @@
 		type SelectionPin
 	} from '#lib/history/index.js';
 	import type { AnyShot, ManualBrewPatch, ShotRow as Row, StoredShot } from '#lib/history/index.js';
-	import { saveShotDose } from '#lib/history/dose-edit.js';
+	import { saveManualBrewEdit, saveShotDose } from '#lib/history/dose-edit.js';
 	import { ShotRow, ShotDetail, CompareOverlay } from '#lib/components/history/index.js';
 	import PhoneShotRow from '#lib/components/history/PhoneShotRow.svelte';
 	import VirtualShotList from '#lib/components/history/VirtualShotList.svelte';
@@ -678,23 +678,9 @@
 		scheduleDecentReplaceAfterEdit(id);
 	}
 	function saveManualBrew(id: string, patch: ManualBrewPatch): void {
-		const shot = liveShot(store.get(id));
-		if (!shot) return;
-		// Manual rows keep their facts editable; a dose change re-settles the
-		// bag through the core rule (credit old, debit new — a no-op when the
-		// dose is unchanged).
-		const beanId = shot.bean?.beanId ?? null;
-		if (patch.dose !== undefined) markForVisualizer(id, 'annotations');
-		if (patch.dose !== undefined && beanId) {
-			const taken = beanLibrary.resettleBean(
-				beanId,
-				shot.bagDebit ?? null,
-				shot.metadata.dose ?? null,
-				patch.dose
-			);
-			store.setBagDebit(id, taken);
-		}
-		store.updateManualBrew(id, patch);
+		if (!saveManualBrewEdit(id, patch, { history: store, beans: beanLibrary }, () => {
+			markForVisualizer(id, 'annotations');
+		})) return;
 		if (patch.dose !== undefined) {
 			syncEditToVisualizer(id);
 			scheduleDecentReplaceAfterEdit(id);
