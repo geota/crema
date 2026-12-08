@@ -1557,7 +1557,9 @@ data class BrewPickLock (
 	val note: String
 )
 
-/// What runs, for [`brew_pick_lock`].
+/// What runs, for [`brew_pick_lock`]. Both fields are required and no other
+/// is accepted (#692): a missing or misspelt one is an error, never "idle",
+/// so a verdict can't say load while something runs.
 @Serializable
 data class BrewPickLockInput (
 	/// A DE1 espresso shot is running on the machine this device shows: its
@@ -7813,7 +7815,8 @@ data class ProfileLibraryView (
 	val facetChips: List<ProfileChip>
 )
 
-/// [`profile_load_verdict`]'s input. `lock` is required.
+/// [`profile_load_verdict`]'s input. `lock` is required, and no other field
+/// is accepted (#692).
 @Serializable
 data class ProfileLoadInput (
 	/// What runs now, as [`brew_pick_lock`] reads it.
@@ -9351,7 +9354,8 @@ enum class SaveOrigin(val string: String) {
 	Import("import"),
 }
 
-/// [`save_load_plan`]'s input. Both fields are required.
+/// [`save_load_plan`]'s input. Both fields are required, and no other is
+/// accepted (#692).
 @Serializable
 data class SaveLoadInput (
 	val origin: SaveOrigin,
