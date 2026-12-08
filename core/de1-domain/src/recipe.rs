@@ -51,20 +51,6 @@
 //!   with each run of control characters and the spaces around it as one
 //!   space (`" Oat\nmilk "` → `"Oat milk"`).
 //!
-//! **What a save canonicalises** (#930). "Value-equal" holds for what this
-//! build reads as it is. Two kinds of known field are rewritten on the
-//! first save, the same way by every build, and then stay put:
-//!
-//! - **A known number is narrowed to `f32`.** A value with more than about
-//!   7 significant digits (18.123456789) reads back as its nearest `f32`
-//!   (18.123457). Recipe numbers are grams, seconds and degrees typed with a
-//!   few decimals, which `f32` holds exactly as written. Unknown fields and
-//!   Unknown steps keep their numbers as they came.
-//! - **`contents` is written canonical** ([`Contents::from_wire`]): a known
-//!   name in lower case (`"Milk"` → `"milk"`), and an Other name trimmed,
-//!   with each run of control characters and the spaces around it as one
-//!   space (`" Oat\nmilk "` → `"Oat milk"`).
-//!
 //! The shared [`Contents`], [`Target`] and [`DeviceRole`] come from
 //! [`crate::container`]; the yield is dual-scale's [`YieldTarget`].
 
@@ -2056,24 +2042,6 @@ mod tests {
         let step = RecipeStep::from_value(v.clone(), "x");
         assert!(matches!(step.kind, StepKind::Shot(_)));
         assert_eq!(to_value(&step), v);
-    }
-
-    #[test]
-    fn a_known_step_without_an_id_stays_known_and_takes_the_fallback() {
-        for id in [None, Some(json!(7)), Some(json!(null))] {
-            let mut v = shot_step();
-            match &id {
-                None => {
-                    v.as_object_mut().unwrap().remove("id");
-                }
-                Some(bad) => v["id"] = bad.clone(),
-            }
-            let step = RecipeStep::from_value(v.clone(), "s_fallback");
-            assert!(matches!(step.kind, StepKind::Shot(_)), "{id:?}");
-            assert_eq!(step.id, "s_fallback");
-            v["id"] = json!("s_fallback");
-            assert_eq!(to_value(&step), v, "{id:?}");
-        }
     }
 
     #[test]

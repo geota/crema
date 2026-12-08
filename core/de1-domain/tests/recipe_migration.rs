@@ -571,42 +571,6 @@ fn a_known_step_without_an_id_settles_in_one_load() {
 }
 
 #[test]
-fn a_known_step_without_an_id_settles_in_one_load() {
-    // #930: an import or a hand edit drops a step's id. The step reads as
-    // its kind on the first load (not as Unknown until the repaired id is
-    // written), so the load that writes the id is the only one that writes.
-    for seed in 0..200 {
-        let mut r = Rng(seed ^ 0x1d);
-        let old = old_recipe(&mut r, false);
-        let mut doc = load(&json!({"oldRecipes": [old]}))["library"][0].clone();
-        let steps = doc["steps"].as_array_mut().unwrap();
-        steps.push(machine_step(&mut r, 0));
-        for s in steps.iter_mut() {
-            let m = s.as_object_mut().unwrap();
-            m.remove("id");
-            // A stored group isn't trusted, and an import may leave it out:
-            // a step read as Unknown would be written back without it.
-            m.remove("group");
-        }
-        let ctx = format!("seed {seed}\n  in {doc}");
-        let RecipeEntry::Doc(d) = RecipeEntry::from_value(doc.clone()) else {
-            panic!("opaque: {ctx}")
-        };
-        assert!(
-            d.steps
-                .iter()
-                .all(|s| !matches!(s.kind, de1_domain::StepKind::Unknown(_)) && !s.id.is_empty()),
-            "{ctx}"
-        );
-        let first = load(&json!({"newRecipes": [doc]}));
-        assert_eq!(first["writeNew"], true, "{ctx}");
-        let again = load(&json!({"newRecipes": first["library"]}));
-        assert_eq!(again["writeNew"], false, "{ctx}");
-        assert_eq!(again["library"], first["library"], "{ctx}");
-    }
-}
-
-#[test]
 fn old_import_named_extras_remain_legacy_metadata_not_runtime_intent() {
     let legacy = json!({"id":"legacy:example","name":"Example brew","method":"pourover","doseG":15,"waterG":250,"createdAt":1,"updatedAt":1,"steps":[{"kind":"pour","targetWaterG":250,"pourSettings":{"old":"metadata"},"flowMlPerSec":"old value"}]});
     let out = load(&json!({"oldRecipes":[legacy],"now":1}));

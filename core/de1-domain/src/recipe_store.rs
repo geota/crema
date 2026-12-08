@@ -804,33 +804,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fractional_duration_rounds_and_keeps_what_was_stored() {
-        let mut v60 = old_v60();
-        v60["steps"][0]["durationS"] = json!(30.5);
-        v60["steps"][1]["durationS"] = json!(44.999_999);
-        v60["steps"][1]["legacyFields"] = json!({"x": 1});
-        let out = load(json!({"oldRecipes": [v60]}));
-        let steps = &out["library"][0]["steps"];
-        assert_eq!(steps[0]["kind"], "bloom");
-        assert_eq!(steps[0]["durationS"], 31);
-        assert_eq!(steps[0]["legacyFields"], json!({"durationS": 30.5}));
-        assert_eq!(steps[1]["durationS"], 45);
-        assert_eq!(
-            steps[1]["legacyFields"],
-            json!({"legacyFields": {"x": 1}, "durationS": 44.999_999})
-        );
-        for bad in [json!(-1.5), json!(1e12), json!("30")] {
-            let mut v = old_v60();
-            v["steps"][0]["durationS"] = bad.clone();
-            let out = load(json!({"oldRecipes": [v]}));
-            assert_eq!(
-                out["library"][0]["steps"][0]["kind"], LEGACY_STEP_KIND,
-                "{bad}"
-            );
-        }
-    }
-
-    #[test]
     fn nothing_unreadable_is_dropped() {
         let broken = json!({"id": "recipe:b", "name": "No dose", "method": "v60", "waterG": 200.0,
             "createdAt": 1, "updatedAt": 1});
