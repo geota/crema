@@ -54,7 +54,8 @@ import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import {
 	FLOW_CALIBRATION_KEY,
 	flowCalibrationRowCount,
-	readFlowCalibrationBlob
+	readFlowCalibrationBlob,
+	type FlowCalibrationRestoreResult
 } from '#lib/state/flow-calibration-store.js';
 import { deletedShotsLine, restoreDeletedShots } from '#lib/history/deleted-shots.js';
 import { visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
@@ -423,6 +424,7 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 		recipes: recipes.ownRecipes.map((r) => r.id),
 		customMethods: methods.everything.map((m) => m.id),
 		shots: await history.localShots(),
+		runs: history.mergeRuns ? [] : undefined,
 		photos: photos.have,
 		beansMissingPhoto: photos.missing,
 		profileMeta: { pinned: profileMeta.pinned, hiddenBuiltins: profileMeta.hiddenBuiltins },
@@ -483,6 +485,7 @@ export interface BackupRecords {
 	roasters: Roaster[];
 	grinders: Grinder[];
 	shots: StoredShot[];
+	runs: string[];
 	recipes: BrewRecipe[];
 	customMethods: CustomBrewMethod[];
 	settings: Record<string, unknown> | null;
@@ -496,6 +499,7 @@ export interface BackupRecords {
 
 /** A record the core's importer gives for a line: `BackupRecord`, tagged by `line`. */
 type ImportedRecord =
+	| { line: 'run'; rowJson: string }
 	| { line: 'shot'; shot: Record<string, unknown> }
 	| { line: 'bean'; bean: unknown }
 	| { line: 'roaster'; roaster: unknown }
@@ -524,6 +528,7 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 		roasters: [],
 		grinders: [],
 		shots: [],
+		runs: [],
 		recipes: [],
 		customMethods: [],
 		settings: null,
@@ -549,6 +554,9 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 			if (json === undefined) continue;
 			const r = JSON.parse(json) as ImportedRecord;
 			switch (r.line) {
+				case 'run':
+					out.runs.push(r.rowJson);
+					break;
 				case 'shot': {
 					const shot = coerceStoredShot(r.shot);
 					if (!shot) {
@@ -700,6 +708,8 @@ export type RestoreOutcome =
 			markerDropped: boolean;
 			/** The backup's deleted shots didn't all land on this device's ledger (a full localStorage). */
 			ledgerFailed: boolean;
+			/** A declined merge kept the device ledger intact. */
+			flowCalibrationKept: boolean;
 	  }
 	| { kind: 'stopped'; plan: RestorePlan; at: RestoreStep; landed: RestoreStep[] };
 
@@ -713,7 +723,7 @@ export interface SingletonSink {
 	 * with `merge` (a merge into a ledger with rows, #697) merged into the
 	 * core's and stored.
 	 */
-	flowCalibration(state: Record<string, unknown>, merge: boolean): boolean | Promise<boolean>;
+	flowCalibration(state: Record<string, unknown>, merge: boolean): FlowCalibrationRestoreResult | Promise<FlowCalibrationRestoreResult>;
 }
 
 export interface RestoreDeps {
@@ -853,6 +863,9 @@ async function holdingRestore(
 	if (!opts.expected && plan.verdict !== Verdict.Ok) return { kind: 'unconfirmed', plan };
 	// Read again, and checked again: a file changed since the plan is refused here.
 	const records = await readRecords(prepared, shotsTheRunWrites(plan));
+	if (records.runs.length && !getHistorySource().mergeRuns) {
+		throw new Error('Run history cannot be stored here. Nothing was changed.');
+	}
 
 	let started = false;
 	const free = await machineFree(locks, () => {
@@ -1018,7 +1031,12 @@ async function applyPlan(
 			// merges, then removes only what it held when the restore began
 			// (M3). Either way the restore's own rows change only the ids the
 			// plan names, and no id the backup holds is ever removed.
-			const r = await getHistorySource().restoreShots({
+			const history = getHistorySource();
+			if (records.runs.length) {
+				if (!history.mergeRuns) return false;
+				await history.mergeRuns(records.runs);
+			}
+			const r = await history.restoreShots({
 				plan: plan.shots,
 				backup: records.shots,
 				backupIds: backupShotIds(prepared),
@@ -1056,6 +1074,7 @@ async function applyPlan(
 		(records.visualizerPrefs && plan.visualizerPrefs === PlanAction.Apply) ||
 		(records.flowCalibration && plan.flowCalibration === PlanAction.Apply);
 	let singletonsSkipped = false;
+	let flowCalibrationKept = false;
 	if (wantsSingletons) {
 		if (deps.failAt === 'settings') return stopped('settings');
 		const ran = await underMachine(locks, deps.machineWaitMs ?? MACHINE_WAIT_MS, async () => {
@@ -1070,9 +1089,9 @@ async function applyPlan(
 				singletonsOk = deps.singletons.visualizerPrefs(records.visualizerPrefs) && singletonsOk;
 			}
 			if (records.flowCalibration && plan.flowCalibration === PlanAction.Apply) {
-				singletonsOk =
-					(await deps.singletons.flowCalibration(records.flowCalibration, plan.flowCalibrationMerge ?? false)) &&
-					singletonsOk;
+				const result = await deps.singletons.flowCalibration(records.flowCalibration, plan.flowCalibrationMerge ?? false);
+				flowCalibrationKept = result === 'kept';
+				singletonsOk = result !== 'failed' && singletonsOk;
 			}
 		});
 		singletonsSkipped = !ran;
@@ -1088,5 +1107,5 @@ async function applyPlan(
 		dropMarker();
 		markerDropped = true;
 	}
-	return { kind: 'done', plan, curvesFailed, singletonsSkipped, settingsApplied, markerDropped, ledgerFailed };
+	return { kind: 'done', plan, curvesFailed, singletonsSkipped, settingsApplied, markerDropped, ledgerFailed, flowCalibrationKept };
 }

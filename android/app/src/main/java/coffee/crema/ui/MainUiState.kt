@@ -738,6 +738,8 @@ data class MainUiState(
      *  same-named getters below or [cupScale]). */
     val cupScale: CupScaleUi = CupScaleUi(),
     val doseScale: DoseScaleUi = DoseScaleUi(),
+    /** Settings › Notifications (X37, #880: grouped). */
+    val notifications: NotificationsUi = NotificationsUi(),
     /**
      * Whether the scale's flow smoothing toggle is shown as on.
      *
@@ -857,6 +859,33 @@ data class RestoreReportUi(
     /** Its "Back up first" is running: Replace stays disarmed until it's done. */
     val backingUp: Boolean = false,
 )
+
+/**
+ * Settings › Notifications (X37), one group of [MainUiState] (#880): the
+ * switches ([coffee.crema.NotificationSwitches]) with Android's say. Read
+ * fresh whenever Settings resumes, since Android's side changes behind
+ * Crema's back.
+ */
+data class NotificationsUi(
+    /** Android lets Crema post at all: the Android 13+ permission granted,
+     *  and the app's notifications not switched off in Android's settings. */
+    val allowed: Boolean = true,
+    /** The master switch as stored. */
+    val master: Boolean = true,
+    /** Background wake updates as stored. */
+    val backgroundWake: Boolean = true,
+    /** The user blocked the Background wake updates channel in Android's settings. */
+    val backgroundWakeBlocked: Boolean = false,
+) {
+    /** The master switch can be changed: only while Android allows posting. */
+    val masterEnabled get() = allowed
+
+    /** Background wake updates can be changed: Android allows posting and the master is on. */
+    val backgroundWakeEnabled get() = allowed && master
+
+    /** Background wake updates as shown: a blocked channel reads as off. */
+    val backgroundWakeShown get() = backgroundWake && !backgroundWakeBlocked
+}
 
 /** The cup scale's link and identity, one group of [MainUiState] (#880). */
 data class CupScaleUi(

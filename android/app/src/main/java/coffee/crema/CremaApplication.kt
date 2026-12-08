@@ -33,6 +33,10 @@ class CremaApplication : Application(), SessionOwner {
 
     override fun endSession(reason: SessionEnd) = sessions.endSession(reason)
 
+    override fun startWindow(reason: coffee.crema.headless.WindowReason): Boolean = sessions.startWindow(reason)
+
+    override fun taskRemoved(): Boolean = sessions.taskRemoved()
+
     override fun onCreate() {
         super.onCreate()
         // Rust side: panics get their file:line + backtrace logged (even the

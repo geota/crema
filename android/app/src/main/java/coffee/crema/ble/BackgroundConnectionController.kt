@@ -7,6 +7,8 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import coffee.crema.headless.LegStart
+import coffee.crema.headless.WindowView
 
 /**
  * Decides when the [De1ConnectionService] keep-alive runs (geota/crema#65).
@@ -27,6 +29,19 @@ import androidx.core.content.ContextCompat
  * changes are tracked live via ACTION_POWER_CONNECTED / _DISCONNECTED, so
  * unplugging tears the service down even while backgrounded.
  *
+ * A headless window (session-holder deep dive §7.3, #821) adds its own leg,
+ * [startHeadlessLeg]: like the firmware leg it ignores the setting and the
+ * charging gate, and it may start from the background because the window's
+ * caller holds an exemption, consumed in the same call. The notification
+ * shows, in order of precedence, the firmware flash, the window, the
+ * keep-alive; its text changes in place, never by a restart.
+ *
+ * The wake lock ([WakeHold]) is untimed only for a firmware flash. The
+ * window's is timed to its deadline; the charging keep-alive's to
+ * [setKeepAliveLockUntil] ([KeepAliveLock], B1-wakelock), and none at all
+ * while that says so. With both legs, the later deadline. Recomputed on every
+ * leg change.
+ *
  * Single-threaded: every mutator is called on the main thread from
  * `MainViewModel`, and the power receiver is delivered on the main thread too.
  */
@@ -43,6 +58,22 @@ class BackgroundConnectionController(
     private var de1Active = false
     private var brewSessionActive = false
     private var firmwareFlashActive = false
+    private var headlessActive = false
+
+    /** A window's start holds an exemption from the background-start ban,
+     *  for the length of [startHeadlessLeg] only. */
+    private var exemptStart = false
+
+    /** The running window's notification content and its wake-lock end
+     *  (monotonic ms). */
+    private var windowView: WindowView? = null
+    private var windowLockUntil: Long? = null
+
+    /** The charging keep-alive's wake-lock end (monotonic ms); null: none. */
+    private var keepAliveLockUntil: Long? = null
+
+    /** The window's answer when the service reaches the foreground, or can't. */
+    var onServiceForeground: (Boolean) -> Unit = {}
     private var foreground = foreground
     private var backgroundStartAllowed = false
     private var plugged = isPluggedIn(context)
@@ -84,6 +115,7 @@ class BackgroundConnectionController(
     /** Unregister and ensure the service is stopped — from `onCleared`. */
     fun close() {
         runCatching { context.unregisterReceiver(powerReceiver) }
+        service.onForeground = null
         stopService()
     }
 
@@ -123,9 +155,49 @@ class BackgroundConnectionController(
             // the background, where a second startForegroundService is refused
             // and the failure path used to forget a service that was still
             // running with its wake lock (cohort review 2026-10-25, P2-2).
-            if (running) service.updateNotification(firmware = value)
+            if (running) pushMode()
             reconcile()
         }
+    }
+
+    /**
+     * A headless window's leg on. The caller holds a background-start
+     * exemption (an exact alarm, a widget tap), used here and nowhere else:
+     * the start happens inside this call. Returns whether the service is
+     * already in the foreground, started (the answer comes on
+     * [onServiceForeground]) or refused.
+     */
+    fun startHeadlessLeg(): LegStart {
+        headlessActive = true
+        service.onForeground = { ok -> onServiceForeground(ok) }
+        exemptStart = true
+        try {
+            if (running) pushMode() else reconcile()
+        } finally {
+            exemptStart = false
+        }
+        return when {
+            !running -> LegStart.Refused
+            service.inForeground -> LegStart.Running
+            else -> LegStart.Pending
+        }
+    }
+
+    /** The headless window's leg off. */
+    fun stopHeadlessLeg() {
+        if (!headlessActive) return
+        headlessActive = false
+        windowView = null
+        windowLockUntil = null
+        if (running) pushMode()
+        reconcile()
+    }
+
+    /** The window's notification content and wake-lock end, in place. */
+    fun showWindow(view: WindowView?, lockUntil: Long?) {
+        windowView = view
+        windowLockUntil = lockUntil
+        if (running) pushMode()
     }
 
     /** Whether the activity is in front, as last told. */
@@ -149,21 +221,67 @@ class BackgroundConnectionController(
     /** A companion device appeared: start the keep-alive now if it is wanted. */
     fun onCompanionPresence() = reconcile()
 
+    /**
+     * When the charging keep-alive's wake lock ends (monotonic ms, from
+     * [KeepAliveLock]); null: it holds none. Applied in place.
+     */
+    fun setKeepAliveLockUntil(until: Long?) {
+        if (keepAliveLockUntil == until) return
+        keepAliveLockUntil = until
+        if (running) pushMode()
+    }
+
+    /** The keep-alive's own legs (setting, brew session) under the charging gate. */
+    private val chargingLegs: Boolean
+        get() = ((enabled && de1Active) || brewSessionActive) && plugged
+
     private fun reconcile() {
-        val desired = firmwareFlashActive || (((enabled && de1Active) || brewSessionActive) && plugged)
+        val desired = firmwareFlashActive || headlessActive || chargingLegs
+        val wasRunning = running
         when {
             // Foreground-only start (Android 12+ background-start restriction) —
-            // unless a companion association grants the background exemption;
-            // in the target case the app is foreground on its screensaver.
-            desired && !running && (foreground || backgroundStartAllowed) -> startService()
+            // unless a companion association or a window's exemption allows a
+            // background start; in the target case the app is foreground on its
+            // screensaver.
+            desired && !running && (foreground || backgroundStartAllowed || exemptStart) -> startService()
             !desired && running -> stopService()
         }
+        // A leg came or went on a running service: its wake lock may change.
+        if (running && wasRunning) pushMode()
+    }
+
+    /** What the service shows and how it holds the wake lock now. */
+    internal fun mode(): ServiceMode {
+        val window = windowView.takeIf { headlessActive }
+        val lock = when {
+            firmwareFlashActive -> WakeHold.Untimed
+            // A window not yet shown has no deadline; it shows one at once.
+            headlessActive && windowLockUntil == null -> WakeHold.Untimed
+            else -> listOfNotNull(
+                windowLockUntil.takeIf { headlessActive },
+                keepAliveLockUntil.takeIf { chargingLegs },
+            ).maxOrNull()?.let(WakeHold::Until) ?: WakeHold.None
+        }
+        return ServiceMode(firmware = firmwareFlashActive, window = window, wakeLock = lock)
+    }
+
+    /** The mode last sent to a running service. */
+    private var shownMode: ServiceMode? = null
+
+    /** Send the mode to the running service if it changed. */
+    private fun pushMode() {
+        val next = mode()
+        if (next == shownMode) return
+        shownMode = next
+        service.update(next)
     }
 
     private fun startService() {
         running = true
         service.wanted = true
-        if (!service.start(firmware = firmwareFlashActive)) {
+        val start = mode()
+        shownMode = start
+        if (!service.start(start)) {
             // A refused start only means "not running" when no earlier
             // instance is still foreground; otherwise keep tracking it, so a
             // later gate change still stops it (and releases its wake lock).
@@ -199,6 +317,28 @@ class BackgroundConnectionController(
     }
 }
 
+/**
+ * What the keep-alive service shows and how it holds its wake lock: the
+ * firmware flash's text over the [window]'s over the keep-alive's.
+ */
+data class ServiceMode(
+    val firmware: Boolean = false,
+    val window: WindowView? = null,
+    val wakeLock: WakeHold = WakeHold.None,
+)
+
+/** How the service holds its partial wake lock. */
+sealed interface WakeHold {
+    /** For as long as the service runs: a firmware flash only. */
+    data object Untimed : WakeHold
+
+    /** Released at monotonic [atMs] (`elapsedRealtime`). */
+    data class Until(val atMs: Long) : WakeHold
+
+    /** Not held. */
+    data object None : WakeHold
+}
+
 /** What [BackgroundConnectionController] needs from the keep-alive service. */
 interface KeepAliveService {
     /** The controller still wants the service (read by it on start). */
@@ -207,13 +347,17 @@ interface KeepAliveService {
     /** The running service has called startForeground(). */
     val inForeground: Boolean
 
+    /** Called when a started service reaches the foreground (true) or its
+     *  startForeground() is refused (false). */
+    var onForeground: ((Boolean) -> Unit)?
+
     /** Ask for a foreground start; false when the platform refused it. */
-    fun start(firmware: Boolean): Boolean
+    fun start(mode: ServiceMode): Boolean
 
     fun stop()
 
-    /** Swap the running service's notification text in place. */
-    fun updateNotification(firmware: Boolean)
+    /** Swap the running service's notification and wake lock in place. */
+    fun update(mode: ServiceMode)
 }
 
 /** The real [De1ConnectionService]. */
@@ -224,12 +368,13 @@ private class AndroidKeepAliveService(private val context: Context) : KeepAliveS
 
     override val inForeground: Boolean get() = De1ConnectionService.inForeground
 
-    override fun start(firmware: Boolean): Boolean = runCatching {
-        ContextCompat.startForegroundService(
-            context,
-            Intent(context, De1ConnectionService::class.java)
-                .putExtra(De1ConnectionService.EXTRA_FIRMWARE, firmware),
-        )
+    override var onForeground: ((Boolean) -> Unit)?
+        get() = De1ConnectionService.onForeground
+        set(value) { De1ConnectionService.onForeground = value }
+
+    override fun start(mode: ServiceMode): Boolean = runCatching {
+        De1ConnectionService.mode = mode
+        ContextCompat.startForegroundService(context, Intent(context, De1ConnectionService::class.java))
     }.onFailure { Log.w(BackgroundConnectionController.TAG, "could not start background-connection service", it) }
         .isSuccess
 
@@ -237,5 +382,5 @@ private class AndroidKeepAliveService(private val context: Context) : KeepAliveS
         runCatching { context.stopService(Intent(context, De1ConnectionService::class.java)) }
     }
 
-    override fun updateNotification(firmware: Boolean) = De1ConnectionService.updateNotification(context, firmware)
+    override fun update(mode: ServiceMode) = De1ConnectionService.update(context, mode)
 }

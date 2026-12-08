@@ -1,0 +1,25 @@
+{
+	"fn": "legacy_run_view",
+	"cases": [
+		{
+			"name": "Legacy guided brew retains its name and stage marks",
+			"input": {"row": {"id": "shot:example", "recipeName": "Example filter", "brewSeries": {"stageMarks": [{"elapsedMs": 0, "stepIndex": 0, "targetWaterG": 40}, {"elapsedMs": 30000, "stepIndex": 1}]}}},
+			"expected": {"recipeName": "Example filter", "stageMarks": [{"elapsedMs": 0, "stepIndex": 0, "targetWaterG": 40.0}, {"elapsedMs": 30000, "stepIndex": 1}]}
+		},
+		{
+			"name": "Legacy name without telemetry",
+			"input": {"row": {"recipeName": "Example filter"}},
+			"expected": {"recipeName": "Example filter", "stageMarks": []}
+		},
+		{
+			"name": "Actual run supersedes legacy view",
+			"input": {"row": {"recipeName": "Example filter", "run": {"runId": "run:example"}}},
+			"expected": null
+		},
+		{
+			"name": "Unguided brew has no legacy view",
+			"input": {"row": {"brewMethod": "pourover"}},
+			"expected": null
+		}
+	]
+}

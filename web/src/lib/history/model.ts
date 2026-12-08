@@ -28,6 +28,7 @@ import type {
 import type {
 	DoseSource,
 	DoseWeighed,
+	RunRef,
 	ShotMachine as CoreShotMachine,
 	ShotSummary
 } from '#lib/core/crema-core.js';
@@ -436,6 +437,10 @@ export interface StoredShot {
 	brewMethodLabel?: string | null;
 	/** The guided-session recipe name, snapshot at completion. */
 	recipeName?: string | null;
+	/** Frozen link to the recipe run this row belongs to (core `RunRef`). */
+	run?: RunRef;
+	/** A light history row for a run with neither a shot nor a hand brew. Absent when false. */
+	runOnly?: boolean;
 	/**
 	 * Weight-only guided-session telemetry. Absent for machine shots
 	 * (their telemetry is `record.samples`) and manual logs (none at

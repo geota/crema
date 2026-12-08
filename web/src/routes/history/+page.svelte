@@ -78,7 +78,7 @@
 		type SelectionPin
 	} from '#lib/history/index.js';
 	import type { AnyShot, ManualBrewPatch, ShotRow as Row, StoredShot } from '#lib/history/index.js';
-	import { saveShotDose } from '#lib/history/dose-edit.js';
+	import { saveManualBrewEdit, saveShotDose } from '#lib/history/dose-edit.js';
 	import { ShotRow, ShotDetail, CompareOverlay } from '#lib/components/history/index.js';
 	import PhoneShotRow from '#lib/components/history/PhoneShotRow.svelte';
 	import VirtualShotList from '#lib/components/history/VirtualShotList.svelte';
@@ -678,28 +678,28 @@
 		scheduleDecentReplaceAfterEdit(id);
 	}
 	function saveManualBrew(id: string, patch: ManualBrewPatch): void {
-		const shot = liveShot(store.get(id));
-		if (!shot) return;
-		// Manual rows keep their facts editable; a dose change re-settles the
-		// bag through the core rule (credit old, debit new — a no-op when the
-		// dose is unchanged).
-		const beanId = shot.bean?.beanId ?? null;
-		if (patch.dose !== undefined && beanId) {
-			const taken = beanLibrary.resettleBean(
-				beanId,
-				shot.bagDebit ?? null,
-				shot.metadata.dose ?? null,
-				patch.dose
-			);
-			store.setBagDebit(id, taken);
+		if (!saveManualBrewEdit(id, patch, { history: store, beans: beanLibrary }, () => {
+			markForVisualizer(id, 'annotations');
+		})) return;
+		if (patch.dose !== undefined) {
+			syncEditToVisualizer(id);
+			scheduleDecentReplaceAfterEdit(id);
 		}
-		store.updateManualBrew(id, patch);
 		// A new date can move the brew out of the range: its detail stays open
 		// until a filter changes, the same way a just-saved brew's does.
 		if (patch.completedAt !== undefined) {
 			selectedId = id;
 			pin = { id, scope: filterScope };
 		}
+	}
+	/** Shot detail's dose edit: update eligible remote copies too (#899). */
+	function saveDose(id: string, doseG: number): void {
+		const shot = liveShot(store.get(id));
+		if (!shot || isManualLog(shot)) return;
+		markForVisualizer(id, 'annotations');
+		saveShotDose(id, doseG, { history: store, beans: beanLibrary });
+		syncEditToVisualizer(id);
+		scheduleDecentReplaceAfterEdit(id);
 	}
 	function deleteById(id: string, opts: { remote: boolean }): void {
 		const shot = liveShot(store.get(id));
@@ -2186,8 +2186,7 @@
 						onUpload={uploadShotTo}
 						onLogAgain={logAgainById}
 						onManualBrewEdit={saveManualBrew}
-						onShotDoseEdit={(id, doseG) =>
-							saveShotDose(id, doseG, { history: store, beans: beanLibrary })}
+						onShotDoseEdit={saveDose}
 					/>
 				{/key}
 			{:else if !phoneLayout.current}

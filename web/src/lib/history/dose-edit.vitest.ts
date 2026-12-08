@@ -9,7 +9,7 @@ import { initTestWasm } from '#lib/testing/test-init.js';
 import { DoseSource } from '#lib/core/crema-core.js';
 import { HistoryStore } from './store.svelte';
 import type { ShotMetadata, StoredShot } from './model';
-import { doseProvenanceLine, editedShotDose, saveShotDose } from './dose-edit';
+import { doseProvenanceLine, editedShotDose, saveManualBrewEdit, saveShotDose } from './dose-edit';
 
 beforeAll(async () => {
 	await initTestWasm();
@@ -114,5 +114,67 @@ describe("a machine shot's dose edit", () => {
 			dose: 17.5,
 			doseSource: DoseSource.Typed
 		});
+	});
+});
+
+describe('manual brew dose edits validate before any side effects (#899)', () => {
+	function bagged(manual: boolean): StoredShot {
+		return machineShot({ dose: 15 }, {
+			...(manual ? { brewMethod: 'v60' } : {}),
+			bean: { beanId: 'bean:1', name: 'Guji' },
+			bagDebit: 15
+		} as Partial<StoredShot>);
+	}
+
+	it.each([
+		{ manual: false, completedAt: undefined },
+		{ manual: true, completedAt: Date.now() + 86_400_000 },
+		{ manual: true, completedAt: 0 },
+		{ manual: true, completedAt: Number.NaN }
+	])('refuses $manual / $completedAt before marking, debiting or saving', ({ manual, completedAt }) => {
+		const history = new HistoryStore();
+		history.insertPulled(bagged(manual));
+		const before = history.get('shot:m');
+		const storedBefore = new HistoryStore().get('shot:m');
+		const beans = { resettleBean: vi.fn(() => 16) };
+		const mark = vi.fn();
+		const setDebit = vi.spyOn(history, 'setBagDebit');
+		const update = vi.spyOn(history, 'updateManualBrew');
+		expect(saveManualBrewEdit('shot:m', { dose: 16, completedAt }, { history, beans }, mark)).toBe(false);
+		expect(mark).not.toHaveBeenCalled();
+		expect(beans.resettleBean).not.toHaveBeenCalled();
+		expect(setDebit).not.toHaveBeenCalled();
+		expect(update).not.toHaveBeenCalled();
+		expect(history.get('shot:m')).toEqual(before);
+		expect(new HistoryStore().get('shot:m')).toEqual(storedBefore);
+	});
+
+	it('a non-dose edit still saves without marking or moving inventory', () => {
+		const history = new HistoryStore();
+		history.insertPulled(bagged(true));
+		const mark = vi.fn();
+		const beans = { resettleBean: vi.fn(() => 16) };
+		expect(saveManualBrewEdit('shot:m', { waterG: 250 }, { history, beans }, mark)).toBe(true);
+		expect(mark).not.toHaveBeenCalled();
+		expect(beans.resettleBean).not.toHaveBeenCalled();
+		const after = new HistoryStore().get('shot:m')!;
+		expect(after.metadata.waterG).toBe(250);
+		expect(after.metadata.dose).toBe(15);
+		expect(after.bagDebit).toBe(15);
+	});
+
+	it('an accepted dose edit marks first, then re-settles the bag and saves the row', () => {
+		const history = new HistoryStore();
+		history.insertPulled(bagged(true));
+		const mark = vi.fn();
+		const beans = { resettleBean: vi.fn(() => {
+			expect(mark).toHaveBeenCalledOnce();
+			return 16;
+		}) };
+		expect(saveManualBrewEdit('shot:m', { dose: 16 }, { history, beans }, mark)).toBe(true);
+		expect(beans.resettleBean).toHaveBeenCalledWith('bean:1', 15, 15, 16);
+		const after = new HistoryStore().get('shot:m')!;
+		expect(after.metadata.dose).toBe(16);
+		expect(after.bagDebit).toBe(16);
 	});
 });

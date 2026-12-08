@@ -16,6 +16,8 @@
 //! `tests/fixtures/conformance/<fn>.json`. No bridge or runner changes.
 
 use crate::recipe_edit::{recipe_dirty_json, recipe_edit_json, recipe_editor_view_json};
+use crate::recipe_import::{recipe_import_apply_json, recipe_import_preview_json};
+
 use crate::recipe_rules::{resolve_steps_json, step_end_json};
 use crate::recipe_store::recipe_store_load_json;
 use crate::recipe_templates::{recipe_from_template_json, recipe_templates_json};
@@ -32,6 +34,8 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_edit",
     "recipe_editor_view",
     "recipe_dirty",
+    "recipe_import_preview",
+    "recipe_import_apply",
     "recipe_summary",
     "recipe_armed_view",
     "validate_recipe",
@@ -40,6 +44,7 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_from_template",
     "resolve_steps",
     "step_end",
+    "legacy_run_view",
 ];
 
 /// Call the recipe function `fn_name` with a JSON input; its JSON output.
@@ -52,6 +57,9 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_edit" => recipe_edit_json(input_json),
         "recipe_editor_view" => recipe_editor_view_json(input_json),
         "recipe_dirty" => recipe_dirty_json(input_json),
+        "recipe_import_preview" => recipe_import_preview_json(input_json),
+        "recipe_import_apply" => recipe_import_apply_json(input_json),
+
         "recipe_summary" => recipe_doc_summary_json(input_json),
         "recipe_armed_view" => recipe_armed_view_json(input_json),
         "validate_recipe" => validate_recipe_json(input_json),
@@ -61,6 +69,7 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_from_template" => recipe_from_template_json(input_json),
         "resolve_steps" => resolve_steps_json(input_json),
         "step_end" => step_end_json(input_json),
+        "legacy_run_view" => crate::legacy_run_view_json(input_json),
         _ => Err(format!("recipe_call: no function `{fn_name}`")),
     }
 }

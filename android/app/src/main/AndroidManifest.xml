@@ -46,6 +46,11 @@
     <!-- Time to ready (#671): a remote's one "Ready to brew" notification,
          asked on the first tap of "Tell me when ready" (Android 13+). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- A headless window's backstop alarm (#821): exact while granted
+         (special access, never requested here); without it the window falls
+         back to an inexact allow-while-idle alarm, and its timed wake lock
+         still bounds it. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- Guided-brew cue vibration (issue #10): a normal permission, no prompt. -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
@@ -133,6 +138,14 @@
             android:name=".ble.De1ConnectionService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- A headless window's notification actions (Sleep now, Keep awake)
+             and its backstop alarm (#821). Only Crema's own immutable pending
+             intents reach it; each carries the window id, and a stale one does
+             nothing. Never builds a session. -->
+        <receiver
+            android:name=".headless.WindowActionReceiver"
+            android:exported="false" />
 
         <!-- Companion-device presence callbacks (see the permissions above).
              Bound only by the system (BIND_COMPANION_DEVICE_SERVICE). -->

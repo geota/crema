@@ -23,4 +23,8 @@ class SessionTestApp : Application(), SessionOwner {
     override fun startHeadless(): MainViewModel? = sessions.startHeadless()
 
     override fun endSession(reason: SessionEnd) = sessions.endSession(reason)
+
+    override fun startWindow(reason: coffee.crema.headless.WindowReason): Boolean = sessions.startWindow(reason)
+
+    override fun taskRemoved(): Boolean = sessions.taskRemoved()
 }

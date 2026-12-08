@@ -31,6 +31,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.io.ByteArrayOutputStream
@@ -42,6 +43,7 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+import kotlin.concurrent.withLock as withThreadLock
 
 /*
  * The shot history's store (#310 P3a, SPEC §3 and §6). Rows live in `shots.db`
@@ -1287,6 +1289,8 @@ class HistoryStore(
                 }
             }
 
+            override fun exportRuns(): List<String> = src.exportRuns()
+
             override fun writeMark(): String? = src.writeMark()
 
             override suspend fun beginRestore(): ShotsRestore = src.beginRestore()
@@ -1314,6 +1318,65 @@ class HistoryStore(
             if (page.size < 500) break
         }
         delete(wipe)
+    }
+
+    /** Only the stage-2 authority has the persistent run table. */
+    val supportsRuns: Boolean get() = mode == Mode.AUTH && auth?.db?.isClosed == false
+
+    /** Check off Main; a failed read must not make a nonempty store appear empty. */
+    suspend fun hasRunRecords(): Boolean = withContext(Dispatchers.IO) {
+        val a = auth?.takeIf { mode == Mode.AUTH } ?: return@withContext false
+        runCatching { a.db.now { it.runsAfter("", 1u).isNotEmpty() } }.getOrDefault(true)
+    }
+
+    /** Restore runs before any incoming shots; the core reconciles exact detach links. */
+    suspend fun restoreRuns(records: List<String>): Boolean = lockedOnIo {
+        if (records.isEmpty()) return@lockedOnIo true
+        val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo false
+        landed {
+            val changed = a.source.lock.withThreadLock {
+                a.db.now { it.mergeRuns(records) }
+            }.change
+            // The merge committed even if a post-commit read or checkpoint
+            // fails. A run-only restore is a history write, too.
+            checkpointed { a.db.now { it.checkpoint() } }
+            refreshRunOwnership(a, changed.upserted)
+            a.send(changed)
+            maybeSnapshot()
+        }
+    }
+
+    /** A run merge or stale shot write can remove ownership in the core.
+     * Mirror only the two ownership fields in memory; keep pending unrelated
+     * edits and staged details. Do not decode opaque rows or turn a committed
+     * write into a failed restore because a cache refresh failed. */
+    private fun refreshRunOwnership(a: HistoryAuthority, ids: List<String>) {
+        val cached = ids.filter { stored[it]?.run != null }
+        if (cached.isEmpty()) return
+        val rows = try {
+            a.db.now { it.get(cached) }
+        } catch (e: Exception) {
+            persistLine("run ownership refresh: ${e.message}; the write landed")
+            return
+        }
+        synchronized(edits) {
+            var changed = false
+            for (actual in rows) {
+                val old = stored[actual.id] ?: continue
+                val raw = runCatching { json.parseToJsonElement(actual.rowJson).jsonObject }.getOrNull() ?: continue
+                if (old.run == null || raw["run"]?.let { it != JsonNull } == true) continue
+                val name = (raw["recipeName"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val next = old.copy(run = null, recipeName = name)
+                stored[actual.id] = next
+                val pending = latest[actual.id]
+                if (pending != null && pending.run == old.run) {
+                    latest.replace(actual.id, pending, pending.copy(run = null, recipeName = if (pending.recipeName == old.recipeName) name else pending.recipeName))
+                }
+                seen[actual.id] = next
+                changed = true
+            }
+            if (changed) bumpVersion()
+        }
     }
 
     /** A restore begins (M3): `history.db`'s `write_seq` now, or null on `shots.db`. */
@@ -1388,22 +1451,29 @@ class HistoryStore(
         for (chunk in rows.chunked(250)) b.now { it.upsert(chunk) }
     }
 
-    /** The rows a truth file (a snapshot) holds, with their heavy parts. */
-    private fun rowsOf(f: File): List<HistoryRowIn> {
+    /** Restore the snapshot's raw runs and its rows with their heavy parts. */
+    private fun fillFromSnapshot(target: HistoryDbBridge, f: File) {
         val b = HistoryDbBridge.openNow(f, HistoryDbBridge.options(coffee.crema.core.HistoryRole.AUTHORITY))
         try {
-            val out = ArrayList<HistoryRowIn>()
+            var afterId = ""
+            while (true) {
+                val page = b.now { it.runsAfter(afterId, 500u) }
+                if (page.isEmpty()) break
+                target.now { it.mergeRuns(page) }
+                if (page.size < 500) break
+                afterId = (json.parseToJsonElement(page.last()).jsonObject["id"] as JsonPrimitive).content
+            }
             var after = Long.MIN_VALUE
             while (true) {
                 val page = b.now { it.idsCreatedBefore(ULong.MAX_VALUE, after, 500u) }
                 if (page.isEmpty()) break
                 val ids = page.map { it.id }
                 val heavy = b.now { it.heavy(ids) }.associateBy { it.id }
-                for (r in b.now { it.get(ids) }) out += HistoryRowIn(r.rowJson, heavy[r.id]?.let { HistoryHeavy(it.profileJson, it.brewSeriesJson) })
+                val rows = b.now { it.get(ids) }.map { r -> HistoryRowIn(r.rowJson, heavy[r.id]?.let { HistoryHeavy(it.profileJson, it.brewSeriesJson) }) }
+                target.now { it.upsert(rows) }
                 after = page.last().rid
                 if (page.size < 500) break
             }
-            return out
         } finally {
             runCatching { b.now { it.closeAll() } }
         }
@@ -2233,7 +2303,9 @@ class HistoryStore(
                     pulled.remove(id)
                 }
                 bumpVersion()
-                writeRowsLanded(writes.filterNot { it.row.id in dups }, curveless, profiles.keys)
+                val accepted = writes.filterNot { it.row.id in dups }
+                writeRowsLanded(accepted, curveless, profiles.keys)
+                refreshRunOwnership(a, accepted.filter { it.row.run != null }.map { it.row.id })
                 return
             }
         } else {
@@ -2246,6 +2318,9 @@ class HistoryStore(
             checkpointed { shotsDb.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null).use { it.moveToFirst() } }
         }
         writeRowsLanded(writes, curveless, profiles.keys)
+        auth?.takeIf { mode == Mode.AUTH }?.let { a ->
+            refreshRunOwnership(a, writes.filter { it.row.run != null }.map { it.row.id })
+        }
     }
 
     /**
@@ -2465,7 +2540,7 @@ class HistoryStore(
     suspend fun restoreSnapshot(): HistoryLoad = if (onStage2) {
         recoverAuth { b ->
             val f = listOf(stage2.snapshot, stage2.previousSnapshot).firstOrNull { it.exists() } ?: throw MigrationFailed("There's no rows snapshot")
-            fillFrom(b, rowsOf(f).asSequence())
+            fillFromSnapshot(b, f)
         }
     } else rebuild { w ->
         val snap = readSnapshot() ?: throw MigrationFailed("The rows snapshot couldn't be read")

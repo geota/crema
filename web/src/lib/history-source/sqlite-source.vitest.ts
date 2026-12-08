@@ -149,6 +149,21 @@ async function owedDeletes(source: SqliteSource, ids: string[]) {
 }
 
 describe.runIf(historyWasmBuilt)('the SQLite source (#310 R1w)', () => {
+	it('run records survive an exactly-once write and a raw backup page', async () => {
+		const { source, db, port } = await setup();
+		try {
+			const opaque = '{ "id": "run:example", "updatedAt": 20, "status": { "later": true }, "future": [null, 1] }';
+			await source.mergeRuns([opaque]);
+			const seq = await port.read<number>('writeSeq');
+			await source.mergeRuns([opaque.replace('20', '19'), opaque.replace('later', 'equal')]);
+			expect(await source.exportRuns()).toEqual([opaque]);
+			expect(await port.read<number>('writeSeq')).toBe(seq);
+		} finally {
+			db.close();
+			db.free();
+		}
+	});
+
 	// A restore that stops logs why; these stop it on purpose.
 	beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => {}));
 	it('exports every live shot whole, newest first, the same in both passes', async () => {
@@ -350,6 +365,36 @@ describe.runIf(historyWasmBuilt)('the SQLite source (#310 R1w)', () => {
 		const backup = () => [shot('s1', { metadata: { ...shot('s1').metadata, rating: 5 } }), shot('s2', { metadata: { ...shot('s2').metadata, rating: 5 } }), shot('b1'), shot('b2'), shot('b3')];
 		const replacePlan = () => plan({ add: ['b1', 'b2', 'b3'], overwrite: ['s1', 's2'], remove: ['l1', 'l2', 'l3', 'l4'] });
 		const input = () => ({ plan: replacePlan(), backup: backup(), backupIds: new Set(backup().map((s) => s.id)), replace: true });
+
+		it.each([false, true])('stale restore cannot reattach a detached shot (replace=%s)', async (replace) => {
+			const { port, details, source } = await setup();
+			const run = { runId: 'run:example', stepId: 's_example', stepNo: 1, stepCount: 1 };
+			const old = {
+				id: run.runId, recipeId: 'recipe:example', recipeName: 'Example drink', recipe: { v: 99 },
+				startedAt: 10, endedAt: 20, updatedAt: 20, status: 'complete',
+				parts: [{ kind: 'shot', stepId: run.stepId, status: 'done', shotId: 's1' }]
+			};
+			const linked = shot('s1', { run, recipeName: old.recipeName, bagDebit: 18 });
+			await seed(port, details, [linked]);
+			await source.mergeRuns([JSON.stringify(old)]);
+			const detached = {
+				...old, status: 'partial', updatedAt: 30,
+				parts: [{ ...old.parts[0], status: 'notRun', shotId: null, detachedShotId: linked.id }]
+			};
+			await source.mergeRuns([JSON.stringify(detached)]);
+			await source.mergeRuns([JSON.stringify(old)]);
+			const incoming = { ...linked, metadata: { ...linked.metadata, rating: 5 } };
+			expect(await source.restoreShots({
+				plan: replace ? plan({ overwrite: [linked.id] }) : plan({ keep: 1 }),
+				backup: [incoming], backupIds: new Set([linked.id]), replace
+			})).toEqual({ stored: true, curvesFailed: 0 });
+			const retained = (await rowsOf(port)).get(linked.id) as StoredShot;
+			expect(retained.run).toBeUndefined();
+			expect(retained.recipeName).toBeUndefined();
+			expect(retained.bagDebit).toBe(18);
+			expect(retained.metadata.rating).toBe(replace ? 5 : 3);
+			expect(await source.exportRuns()).toEqual([JSON.stringify(detached)]);
+		});
 
 		it('replaces: backup rows win, the plan’s removes go, details with them', async () => {
 			const { port, details, source } = await setup();

@@ -71,8 +71,14 @@ class ResetPushesHotWaterTest {
     @Test
     fun `erase all data resets the dose and pushes it`() {
         val vm = volume200()
-        vm.eraseAll()
-        VmHarness.idle()
-        assertResetAndPushed(vm, "erase") { prefsGone() || savedRatio() }
+        val erased = vm.eraseAll()
+        try {
+            VmHarness.idle()
+            assertResetAndPushed(vm, "erase") { prefsGone() || savedRatio() }
+        } finally {
+            // The reset packet and prefs observation can both happen before
+            // the non-cancellable disk erase releases the process-wide lock.
+            VmHarness.awaitJob("the erase finished", erased)
+        }
     }
 }

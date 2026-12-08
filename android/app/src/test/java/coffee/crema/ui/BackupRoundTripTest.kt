@@ -38,6 +38,13 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun `run lines retain opaque bytes through Android restore decoding`() {
+        val run = """{ "id":"run:example", "updatedAt":123, "status":{"future":true}, "extra":[1,null] }"""
+        val bundle = listOf(line("crema-backup/v1"), coffee.crema.core.backupRunLine(run)).joinToString("\n")
+        assertEquals(listOf(run), parseBackupBytes(bundle.toByteArray(), json, 0L).runs)
+    }
+
+    @Test
     fun `dispatches every tagged line to its record bucket`() {
         val bundle = listOf(
             line("crema-backup/v1"),

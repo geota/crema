@@ -1450,6 +1450,23 @@ pub fn time_to_ready_copy_json(input_json: String) -> Result<String, CremaError>
     de1_domain::time_to_ready_copy_json(&input_json).map_err(crema_err)
 }
 
+/// Machine overlay lines for both savers (#829), from `SaverSnapshot` and
+/// optional `TimeToReadyView`, encoded as JSON.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_status_lines_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_status_lines_json(&input_json).map_err(crema_err)
+}
+
+/// Bean overlay for both savers (#829): `SaverBeanLine` JSON or `null`.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_bean_line_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_bean_line_json(&input_json).map_err(crema_err)
+}
+
 /// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
 /// JSON in, a JSON boolean out; it waits while a shot, steam, hot water or a
 /// flush runs. See [`de1_domain::bag_prompt_shows`].
@@ -3764,6 +3781,14 @@ pub fn backup_prelude(
 pub fn backup_shot_line(shot_json: String) -> Result<String, CremaError> {
     let line = de1_domain::backup_shot_line(&shot_json).map_err(crema_err)?;
     serde_json::to_string(&line).map_err(crema_err)
+}
+
+/// One raw run backup line, with opaque contents preserved.
+/// # Errors
+/// Invalid run identity or an oversized line.
+#[uniffi::export]
+pub fn backup_run_line(row_json: String) -> Result<String, CremaError> {
+    de1_domain::backup_run_line(&row_json).map_err(crema_err)
 }
 
 /// The lines of a backup after its shots. See

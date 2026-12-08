@@ -1128,6 +1128,24 @@ pub fn time_to_ready_copy_json(input_json: &str) -> Result<String, String> {
     de1_domain::time_to_ready_copy_json(input_json)
 }
 
+/// Machine overlay lines for both savers (#829). `SaverSnapshot` and optional
+/// `TimeToReadyView` in, `SaverLine` array out, encoded as JSON.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverStatusLinesJson)]
+pub fn saver_status_lines_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_status_lines_json(input_json)
+}
+
+/// Bean overlay for both savers (#829), including the current dose's stock
+/// estimate; `SaverBeanLine` JSON or `null`.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverBeanLineJson)]
+pub fn saver_bean_line_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_bean_line_json(input_json)
+}
+
 /// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
 /// JSON in, a JSON boolean out. See `de1_domain::bag_prompt_shows`.
 ///
@@ -3592,6 +3610,14 @@ pub fn backup_prelude(
 pub fn backup_shot_line(shot_json: &str) -> Result<String, String> {
     let line = de1_domain::backup_shot_line(shot_json)?;
     serde_json::to_string(&line).map_err(|e| e.to_string())
+}
+
+/// One raw run backup line, with opaque contents preserved.
+/// # Errors
+/// Invalid run identity or an oversized line.
+#[wasm_bindgen(js_name = backupRunLine)]
+pub fn backup_run_line(row_json: &str) -> Result<String, String> {
+    de1_domain::backup_run_line(row_json)
 }
 
 /// The lines of a backup after its shots. See `de1_domain::backup_tail_jsonl`.

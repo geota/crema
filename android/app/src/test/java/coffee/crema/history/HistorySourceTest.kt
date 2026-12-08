@@ -420,7 +420,7 @@ class HistorySourceTest {
         override suspend fun applyShots(plan: RestorePlan, records: RestoreRecords): Int? =
             restoreShots(checkNotNull(target), plan, records, plan.mode == RestoreMode.Replace, beforeRemove = beforeRemove)
 
-        override suspend fun applySingletons(plan: RestorePlan, records: RestoreRecords) = true
+        override suspend fun applySingletons(plan: RestorePlan, records: RestoreRecords) = coffee.crema.restore.SingletonRestoreResult(true)
 
         override suspend fun runDeletes(deletes: MarkerDeletes): Boolean {
             val listed = withContext(Dispatchers.IO) { source.allRows() }.mapTo(HashSet()) { it.id }

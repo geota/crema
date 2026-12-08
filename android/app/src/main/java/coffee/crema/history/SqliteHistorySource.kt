@@ -7,6 +7,8 @@ import coffee.crema.restore.NextShots
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -110,6 +112,18 @@ internal class SqliteHistorySource private constructor(
     private fun encode(row: ShotRow): String = tables.rowJson(row.light(), row.summary)
 
     // ── Export (S6) ──────────────────────────────────────────────────────────
+
+    override fun exportRuns(): List<String> = lock.withLock {
+        val rows = ArrayList<String>()
+        var afterId = ""
+        while (true) {
+            val page = db.now { it.runsAfter(afterId, BATCH.toUInt()) }
+            rows += page
+            if (page.size < BATCH) break
+            afterId = Json.parseToJsonElement(page.last()).jsonObject.getValue("id").jsonPrimitive.content
+        }
+        rows
+    }
 
     override fun openWalk(): ShotWalk {
         val begun = lock.withLock {

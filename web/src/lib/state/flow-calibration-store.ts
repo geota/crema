@@ -165,35 +165,41 @@ function followOtherTabsLedger(core: FlowCalibrationCore): void {
 	});
 }
 
+/** Outcome of a restore's attempted calibration write, not a plan verdict. */
+export type FlowCalibrationRestoreResult = 'applied' | 'kept' | 'failed';
+
 /**
  * A restored backup's ledger. With `merge` (a merge into a ledger with rows,
  * #697) it's merged into the running core's and the result stored; otherwise
  * it's stored and seeded into the running core, so the next shot's save
- * doesn't overwrite it. `false` when it can't be stored. A merge with no core
- * holding the stored ledger (it's loading, or was just reset) keeps the
- * device's ledger: nothing is lost, and the restore can run again.
+ * doesn't overwrite it. A declined merge keeps this device's ledger and
+ * reports `kept`; a write that did not land reports `failed`.
  */
-export async function restoreFlowCalibration(state: Record<string, unknown>, merge = false): Promise<boolean> {
+export async function restoreFlowCalibration(state: Record<string, unknown>, merge = false): Promise<FlowCalibrationRestoreResult> {
 	const blob = JSON.stringify(state);
 	if (merge) {
 		const core = liveCore;
-		if (!core?.mergeFlowCalibrationJson || !holdsTheSeed(core) || !(await core.mergeFlowCalibrationJson(blob))) {
-			console.warn("[flow-cal] The backup's ledger wasn't merged: no core holds this device's yet");
-			return true;
+		try {
+			if (!core?.mergeFlowCalibrationJson || !holdsTheSeed(core) || !(await core.mergeFlowCalibrationJson(blob))) {
+				console.warn("[flow-cal] The backup's ledger wasn't merged: no core holds this device's yet");
+				return 'kept';
+			}
+			const merged = await core.flowCalibrationJson();
+			// A panic reset during those awaits left a fresh, empty core: its
+			// ledger must never be stored over the rows (#967 review). The device
+			// keeps its own, as a declined merge does.
+			if (!holdsTheSeed(core)) {
+				console.warn("[flow-cal] The backup's ledger wasn't merged: the core was reset during the merge");
+				return 'kept';
+			}
+			return writeRaw(FLOW_CALIBRATION_KEY, merged) ? 'applied' : 'failed';
+		} catch {
+			return 'failed';
 		}
-		const merged = await core.flowCalibrationJson();
-		// A panic reset during those awaits left a fresh, empty core: its
-		// ledger must never be stored over the rows (#967 review). The device
-		// keeps its own, as a declined merge does.
-		if (!holdsTheSeed(core)) {
-			console.warn("[flow-cal] The backup's ledger wasn't merged: the core was reset during the merge");
-			return true;
-		}
-		return writeRaw(FLOW_CALIBRATION_KEY, merged);
 	}
-	if (!writeRaw(FLOW_CALIBRATION_KEY, blob)) return false;
+	if (!writeRaw(FLOW_CALIBRATION_KEY, blob)) return 'failed';
 	if (liveCore) await seedFlowCalibration(liveCore, blob).catch(() => undefined);
-	return true;
+	return 'applied';
 }
 
 /**

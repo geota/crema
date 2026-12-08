@@ -59,6 +59,13 @@ pub const POINTS: &[&str] = &[
     "run.row",
     "run.commit",
     "run.committed",
+    "runs.commit",
+    "runs.committed",
+    "detach.run",
+    "detach.commit",
+    "detach.committed",
+    "measurement.commit",
+    "measurement.committed",
 ];
 
 /// Every store opened while this is above 0 caps its file at that many

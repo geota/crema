@@ -557,9 +557,11 @@ describe('a shot with no telemetry (#330)', () => {
 
 describe('scheduleDecentReplaceAfterEdit (shot-upload 435acabb)', () => {
 	const urls: string[] = [];
-	const capture: FetchLike = async (input) => {
+	const doses: number[] = [];
+	const capture: FetchLike = async (input, init) => {
 		posts += 1;
 		urls.push(String(input));
+		doses.push(JSON.parse(String(init?.body)).annotations.actualDoseWeight);
 		return new Response('{"id":"77"}', { status: 200 });
 	};
 	const flush = async () => {
@@ -567,14 +569,16 @@ describe('scheduleDecentReplaceAfterEdit (shot-upload 435acabb)', () => {
 	};
 	beforeEach(() => {
 		urls.length = 0;
+		doses.length = 0;
 		vi.useFakeTimers();
 	});
 
-	it('a burst of edits to an uploaded shot queues exactly one replace upload', async () => {
+	it('a burst of dose edits queues exactly one replace upload with the latest dose (#899)', async () => {
 		writeDecentAccount(linked);
-		shots.set('a', { ...shots.get('a')!, decentId: '77' });
+		shots.set('a', { ...shots.get('a')!, decentId: '77', metadata: { dose: 18 } });
 		expect(scheduleDecentReplaceAfterEdit('a', { fetchFn: capture, appVersion: 't' })).toBe(true);
 		vi.advanceTimersByTime(500);
+		shots.set('a', { ...shots.get('a')!, metadata: { dose: 18.5 } });
 		scheduleDecentReplaceAfterEdit('a', { fetchFn: capture, appVersion: 't' });
 		scheduleDecentReplaceAfterEdit('a', { fetchFn: capture, appVersion: 't' });
 		expect(posts).toBe(0); // debounced
@@ -582,6 +586,7 @@ describe('scheduleDecentReplaceAfterEdit (shot-upload 435acabb)', () => {
 		await flush();
 		expect(posts).toBe(1);
 		expect(urls[0]).toMatch(/\/support\/api\/shot_upload\?replace=1$/);
+		expect(doses).toEqual([18.5]);
 	});
 
 	it('does nothing for a never-uploaded shot, with auto-upload off, or unlinked', async () => {

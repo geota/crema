@@ -106,6 +106,21 @@ class StartModesTest {
         assertNull(app.liveSession())
     }
 
+    /** A window that ends inside the 8 s didn't crash: the next start isn't
+     *  read as a stalled boot (found on the emulator, #821). */
+    @Test
+    fun aHeadlessSessionEndingCleanlyClearsTheBootMarker() {
+        SafeMode.resetForTest()
+        idleSession { assertNotNull(app.startHeadless()) }
+        assertTrue(File(diag, "boot-in-progress").exists(), "the start marks its boot")
+        app.endSession(SessionEnd.HeadlessDone)
+        VmHarness.idle()
+        assertFalse(File(diag, "boot-in-progress").exists())
+
+        SafeMode.resetForTest() // the next process
+        assertNotNull(idleSession { assertNotNull(app.startHeadless()) })
+    }
+
     /** Row 20: a headless session running, the user opens Crema. */
     @Test
     fun openingCremaDuringAHeadlessSessionAttachesAndRunsTheHeldStartup() {

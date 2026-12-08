@@ -331,6 +331,11 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "$VM.setShotPinned(String, Boolean)" to "library data (a shot)",
     "$VM.setShotPerson(String, String, String?)" to "library data (a shot)",
     "$VM.setAppForeground(Boolean)" to "app lifecycle",
+    // This device's notification switches (#919): Android's own
+    // notification settings mirror, kept in SharedPreferences, never synced,
+    // mirrored or backed up.
+    "$VM.setNotificationsOn(Boolean)" to "device notification switch",
+    "$VM.setBackgroundWakeUpdates(Boolean)" to "device notification switch",
     "LibraryController.togglePinProfile(String)" to "library data",
     "LibraryController.setBeanImageFromUri(String, Uri)" to "library data",
     "LibraryController.toggleBeanFavourite(String)" to "library data",
@@ -352,6 +357,7 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "ConnectionController.setFirmwareFlashActive(Boolean)" to "scale pause input (a firmware flash runs)",
     "BackgroundConnectionController.setForeground(Boolean)" to "service gate input",
     "BackgroundConnectionController.setBackgroundStartAllowed(Boolean)" to "service gate input",
+    "BackgroundConnectionController.setKeepAliveLockUntil(Long?)" to "runtime wake-lock deadline (not persisted)",
 )
 
 /** Snapshot fields that are not settings: identity and bookkeeping. */

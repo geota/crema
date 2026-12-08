@@ -756,6 +756,36 @@ class HistoryFlipTest {
         s.closeForTest()
     }
 
+    @Test fun `a stale restored shot cannot bring back its detached run link or leave one in memory`() = runBlocking {
+        val link = coreJson.parseToJsonElement("""{"runId":"run:example","stepId":"s_example","stepNo":1,"stepCount":1}""")
+        val shot = shots("linked", 1).single().copy(run = link, recipeName = "Example drink", bagDebitG = 18f)
+        flipped(listOf(shot))
+        val s = store()
+        s.boot()
+        val run = """{"id":"run:example","recipeId":"recipe:example","recipeName":"Example drink","recipe":{"v":99},"startedAt":10,"endedAt":20,"updatedAt":20,"status":"complete","parts":[{"kind":"shot","stepId":"s_example","status":"done","shotId":"${shot.id}"}]}"""
+        val detached = run.replace("\"updatedAt\":20", "\"updatedAt\":30")
+            .replace("\"status\":\"complete\"", "\"status\":\"partial\"")
+            .replace("\"status\":\"done\",\"shotId\":\"${shot.id}\"", "\"status\":\"notRun\",\"shotId\":null,\"detachedShotId\":\"${shot.id}\"")
+        assertTrue(s.restoreRuns(listOf(run)))
+        assertNotNull(s.update(shot.id) { it.copy(rating = 5) })
+        assertTrue(s.restoreRuns(listOf(detached)))
+        assertNull(s.row(shot.id)?.run)
+        assertEquals(5, s.row(shot.id)?.rating, "pending unrelated edit retained")
+        assertTrue(s.flush())
+        assertTrue(s.restoreRuns(listOf(run)))
+        assertTrue(s.save(listOf(shot)))
+        assertNull(s.row(shot.id)?.run)
+        assertNull(s.row(shot.id)?.recipeName)
+        assertEquals(18f, s.row(shot.id)?.bagDebitG)
+        assertEquals(listOf(detached), s.backupSource { s.loadFull(it) }!!.exportRuns())
+        s.closeForTest()
+        val reloaded = store()
+        reloaded.boot()
+        assertNull(reloaded.row(shot.id)?.run)
+        assertEquals(listOf(detached), reloaded.backupSource { reloaded.loadFull(it) }!!.exportRuns())
+        reloaded.closeForTest()
+    }
+
     @Test fun `on history-db a restore's wipe takes only rows made before it began (M3)`() = runBlocking {
         val rows = shots("rw", 6)
         flipped(rows)
@@ -809,6 +839,52 @@ class HistoryFlipTest {
         lost.closeForTest()
         assertEquals(1, markerGeneration())
         assertEquals(historyRows(snap), historyRows(File(sqliteDir, "history-1.db")))
+    }
+
+    @Test fun `run-only restore checkpoints and snapshots opaque history without another shot write`() = runBlocking {
+        flipped(emptyList())
+        val s = store()
+        s.boot()
+        val opaque = """{ "id":"run:example", "updatedAt":50, "status":{"future":true}, "extra":[null,1] }"""
+        assertTrue(s.restoreRuns(listOf(opaque)))
+        assertTrue(s.rows().isEmpty())
+        val snapshot = File(sqliteDir, Stage2Files.SNAPSHOT_NAME)
+        assertTrue(snapshot.exists(), "a run-only write takes the daily snapshot")
+        s.closeForTest()
+        for (suffix in listOf("", "-wal", "-shm")) File(historyDb.path + suffix).delete()
+        val lost = store()
+        assertEquals(HistoryHealth.LOST, lost.boot().health)
+        val load = lost.restoreSnapshot()
+        assertEquals(HistoryHealth.OK, load.health)
+        assertTrue(load.view.isEmpty())
+        assertEquals(listOf(opaque), lost.backupSource { lost.loadFull(it) }!!.exportRuns())
+        lost.closeForTest()
+    }
+
+    @Test fun `a merged detach on an opaque shot does not fail the committed restore`() = runBlocking {
+        flipped(emptyList())
+        val raw = """{"id":"shot:future","completedAtMs":12,"durationMs":{"future":true},"recipeName":"Example drink","run":{"runId":"run:example","stepId":"s_example","stepNo":1,"stepCount":1},"extra":{"keep":true}}"""
+        assertTrue(runCatching { HistoryTables(coreJson).decodeRow(raw) }.isFailure)
+        val bridge = HistoryDbBridge.openNow(historyDb, HistoryDbBridge.options(HistoryRole.AUTHORITY))
+        try {
+            bridge.now { it.upsert(listOf(coffee.crema.core.HistoryRowIn(raw))) }
+        } finally {
+            bridge.now { it.closeAll() }
+        }
+        val s = store()
+        s.boot()
+        assertTrue(s.row("shot:future") == null, "not decoded into the cache")
+        val detached = """{"id":"run:example","recipeId":"recipe:example","recipeName":"Example drink","recipe":{"v":99},"startedAt":10,"endedAt":20,"updatedAt":30,"status":"partial","parts":[{"kind":"shot","stepId":"s_example","status":"notRun","shotId":null,"detachedShotId":"shot:future"}]}"""
+        assertTrue(s.restoreRuns(listOf(detached)), "the run and shot patches committed")
+        assertEquals(listOf(detached), s.backupSource { s.loadFull(it) }!!.exportRuns())
+        val snapshot = File(sqliteDir, Stage2Files.SNAPSHOT_NAME)
+        assertTrue(snapshot.exists())
+        s.closeForTest()
+        val expected = coreJson.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
+        for (file in listOf(historyDb, snapshot)) {
+            val actual = coreJson.parseToJsonElement(historyRows(file).getValue("shot:future").first)
+            assertEquals(kotlinx.serialization.json.JsonObject(expected - "run" - "recipeName"), actual)
+        }
     }
 
     @Test fun `a failure after the copy says done never sends a write back to shots-db`() = runBlocking {
