@@ -6,8 +6,8 @@
 # the advisory `audit` job and a nightly one that runs ONLY the relay `fuzz` job,
 # the long `model` runs and the history benchmarks and browser gate
 # (every other job is guarded against scheduled runs). It does NOT
-# deploy, and neither does a push to `main`: the web deploys to Cloudflare
-# Pages only from release.yml on a `v*.*.*` tag. See DEPLOY.md.
+# deploy, and neither does a push to `main`: the web deploys to Cloudflare Workers Static Assets
+# only from release.yml on a `v*.*.*` tag or explicit main web hotfix. See DEPLOY.md.
 #
 # The main jobs (`rust`, `web` and `android`) run in parallel for shorter
 # wall-clock time. The required checks (`rust`, `web`, `deny`) run on every
@@ -149,6 +149,8 @@ jobs:
             common
             echo 'web:'
             echo "  - 'web/**'"
+            echo "  - 'deploy/**'"
+            echo "  - '.github/workflows/release.yml'"
             echo "  - '.nvmrc'"
             echo "  - 'scripts/**'"
             # Fixtures vitest reads from the Android tests.
@@ -679,6 +681,14 @@ jobs:
       - name: Build (adapter-static)
         working-directory: web
         run: pnpm build
+
+      - name: Validate assets-only deployment
+        working-directory: deploy
+        env:
+          CF_SEND_TELEMETRY: "false"
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check
 
       # The service worker of the build above (#172), in Chromium and WebKit:
       # the shell starts offline, every wasm file is precached, Google Fonts

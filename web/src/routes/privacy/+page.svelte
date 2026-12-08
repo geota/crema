@@ -115,7 +115,7 @@
 		<h3>3.1 Automatic</h3>
 		<ul>
 			<li>
-				<strong>Cloudflare Pages (web).</strong> The web app is served from
+				<strong>Cloudflare Workers Static Assets (web).</strong> The web app is served from
 				Cloudflare's network, which handles your request for the app's files.
 				Cloudflare's <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noreferrer noopener">privacy policy</a>
 				applies.
