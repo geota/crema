@@ -1025,9 +1025,12 @@ impl RecipeRun {
 
     /// A new high on the current step's reached weight, on the scale it is
     /// weighed on, is progress.
+    /// Once the target is met, weight is no longer progress (#940): a pour
+    /// that holds for a tap after its target, on a scale drifting up, would
+    /// otherwise never time out.
     fn note_weight_progress(&mut self, role: DeviceRole, now: RunNow) {
         let i = self.current;
-        if !self.watched(i).is_some_and(|(_, on)| on == role) {
+        if self.target_met || !self.watched(i).is_some_and(|(_, on)| on == role) {
             return;
         }
         let Some(reached) = self.reached(i) else {
@@ -1047,6 +1050,14 @@ impl RecipeRun {
     pub fn tick(&mut self, now: RunNow) -> Vec<RunEvent> {
         let now = self.local(now);
         self.tick_at(now, end_reason::TIMED_OUT)
+    }
+
+    /// The old guided-brew facade had no inactivity deadline. Until the
+    /// shells consume unified close reasons and run history, drive exactly
+    /// its countdowns without silently logging a timed-out legacy session.
+    pub fn tick_legacy_brew(&mut self, now: RunNow) -> Vec<RunEvent> {
+        let now = self.local(now);
+        self.timer_tick(now)
     }
 
     fn tick_at(&mut self, now: RunNow, timeout: &str) -> Vec<RunEvent> {
@@ -1933,6 +1944,8 @@ impl RecipeRun {
             next_wake_ms: self.next_wake_ms(),
             done: self.done.clone(),
             detach_offer: self.detach.as_ref().map(|d| d.offer.clone()),
+            start_note: (self.phase == RunPhase::Armed && self.arm.start_on_pour && self.await_low)
+                .then(|| "Lift the cup or tare to start on the pour".to_owned()),
         }
     }
 

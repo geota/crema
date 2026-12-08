@@ -25,6 +25,7 @@ import coffee.crema.core.libraryArchivePlanJson
 import coffee.crema.persist.ImportLimits
 import coffee.crema.persist.ImportTooLargeException
 import coffee.crema.persist.writeZip
+import coffee.crema.restore.BackupEntryLimitException
 import coffee.crema.restore.archiveZipNames
 import coffee.crema.restore.readArchiveZipEntries
 import java.io.File
@@ -275,7 +276,10 @@ private fun startsWithLibraryHeader(bytes: ByteArray): Boolean {
  * to read from it are the core's (`archive_read_plan`), a damaged or partial
  * file is refused ([ArchiveRefused]) before anything is returned.
  */
-fun readArchive(name: String, bytes: ByteArray, nowMs: Long): ReadArchive {
+internal fun readArchive(
+    name: String, bytes: ByteArray, nowMs: Long,
+    maxZipEntries: Int = ImportLimits.MAX_ENTRIES * 2,
+): ReadArchive {
     val read = askPlan(listOf(name))
     val zip = read.openZip
     if (zip == null) {
@@ -290,7 +294,9 @@ fun readArchive(name: String, bytes: ByteArray, nowMs: Long): ReadArchive {
     val entries = try {
         file.writeBytes(bytes)
         val names = try {
-            archiveZipNames(file, ImportLimits.MAX_ENTRIES * 2)
+            archiveZipNames(file, maxZipEntries)
+        } catch (e: BackupEntryLimitException) {
+            throw ImportTooLargeException("The archive has more than ${e.maxEntries} files to import.")
         } catch (e: Exception) {
             throw ArchiveRefused("\"$name\" isn't a readable zip archive; nothing was imported.")
         }
@@ -301,7 +307,7 @@ fun readArchive(name: String, bytes: ByteArray, nowMs: Long): ReadArchive {
             .toHashSet()
         val got = try {
             readArchiveZipEntries(
-                file, wanted, ImportLimits.MAX_ENTRIES * 2,
+                file, wanted, maxZipEntries,
                 maxEntryBytes = ImportLimits.MAX_ENTRY_BYTES,
                 maxTotalBytes = ImportLimits.MAX_TOTAL_BYTES,
             )

@@ -811,6 +811,10 @@ pub struct RecipeRunView {
     pub done: Option<DoneCard>,
     /// "↺ Not part of this recipe" on the machine step just done (§3.9).
     pub detach_offer: Option<DetachOffer>,
+    /// Why an armed start-on-pour run hasn't started on a pour (#940): the
+    /// last cup is still on the cup scale, so it waits for the scale to read
+    /// under the threshold. Start stays available. `None` otherwise.
+    pub start_note: Option<String>,
 }
 
 /// "↺ Not part of this recipe" (§3.9): for a minute after a machine step is
@@ -853,6 +857,7 @@ pub fn recipe_armed_view(
         next_wake_ms: None,
         done: None,
         detach_offer: None,
+        start_note: None,
     }
 }
 

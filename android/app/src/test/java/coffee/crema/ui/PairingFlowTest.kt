@@ -154,17 +154,24 @@ class PairingFlowTest {
 
         var code = shownCode(vm, attempt = 1)
         waitFor("the first request") { h.state.value.pendingPairing != null }
+        val firstRequestId = h.state.value.pendingPairing!!.requestId
         h.submitPairingCode(wrong(code.code), canControl = true)
 
         code = shownCode(vm, attempt = 2)
         assertTrue(code.retryAfterWrongCode, "the remote says the code didn't work")
-        waitFor("the hub's second request") { h.state.value.pendingPairing?.lastWasWrong == true }
+        // The old prompt stays visible while the next attempt arrives.
+        // The remote's next code is not proof that the hub has its request.
+        waitFor("the hub's second request") {
+            h.state.value.pendingPairing?.let { it.requestId != firstRequestId && it.lastWasWrong } == true
+        }
         val second = h.state.value.pendingPairing!!
         assertTrue(wrongCodeLine(second.clientName, second.wrongCodes + 1).endsWith("(2 of 3)"), "$second")
         h.submitPairingCode(wrong(code.code), canControl = true)
 
         code = shownCode(vm, attempt = 3)
-        waitFor("the hub's third request") { h.state.value.pendingPairing?.wrongCodes == 2 }
+        waitFor("the hub's third request") {
+            h.state.value.pendingPairing?.let { it.requestId != second.requestId && it.wrongCodes == 2 } == true
+        }
         h.submitPairingCode(wrong(code.code), canControl = true)
 
         waitFor("the lockout") { h.state.value.pairingLockedSecondsLeft > 0 }

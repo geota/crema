@@ -225,6 +225,16 @@ class BeanArchiveTest {
     }
 
     @Test
+    fun `an otherwise readable archive past the entry cap gets the size message`() {
+        val zip = zipOf("Beanconqueror.json" to "{\"BEANS\":[]}", "notes.txt" to "hello")
+        assertTrue(readArchive("library.zip", zip, 1, maxZipEntries = 2).beans.isEmpty())
+        val error = assertFailsWith<coffee.crema.persist.ImportTooLargeException> {
+            readArchive("library.zip", zip, 1, maxZipEntries = 1)
+        }
+        assertEquals("The archive has more than 1 files to import.", error.message)
+    }
+
+    @Test
     fun `an older Android crema jsonl still imports`() {
         val text = File(fixtures, "beans/android-beans.crema.jsonl").readBytes()
         assertEquals(2, Shell().import("crema-beans.crema.jsonl", text).first)

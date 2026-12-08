@@ -362,13 +362,12 @@ struct FlowEntry {
     hinted: bool,
 }
 
-/// The start, the purge, the flow-entry watch and the settings.
+/// The start, the purge and the flow-entry watch (link-only).
 #[derive(Debug, Default)]
 pub(crate) struct ShotStarter {
     start: Option<Start>,
     purge_at: Option<Duration>,
     flow_entry: Option<FlowEntry>,
-    pub(crate) settings: StartSettings,
 }
 
 impl CremaCore {
@@ -479,7 +478,7 @@ impl CremaCore {
     /// Latch the start settings: the pre-shot flush, require-scale and the
     /// post-steam auto-purge. Kept across [`reset`](Self::reset).
     pub fn set_start_settings(&mut self, pre_flush: bool, require_scale: bool, steam_purge: bool) {
-        self.starter.settings = StartSettings {
+        self.user_session.start_settings = StartSettings {
             pre_flush,
             require_scale,
             steam_purge,
@@ -505,7 +504,7 @@ impl CremaCore {
                 name: profile.name.clone(),
                 count: u32::try_from(profile.segments.len()).unwrap_or(u32::MAX),
             })
-        } else if self.starter.settings.require_scale
+        } else if self.user_session.start_settings.require_scale
             && self.stops_on_weight(profile, qc)
             && !self.scale_link().is_fresh()
         {
@@ -529,7 +528,9 @@ impl CremaCore {
             };
             Some(de1_domain::resolved_yield_g(profile, &rest, None)).filter(|g| positive(*g))
         });
-        self.stop_on_weight && !self.weight_target_disabled && target.is_some()
+        self.user_session.stop_on_weight
+            && !self.user_session.weight_target_disabled
+            && target.is_some()
     }
 
     /// The DE1 holds the start's profile: the pre-flush, or Espresso.
@@ -538,7 +539,7 @@ impl CremaCore {
         // take the app's start. A group-head machine would light Flush and
         // need two presses (#808), and neither de1app nor Decenza has a
         // pre-shot flush to follow there.
-        if self.starter.settings.pre_flush && self.start_policy().core_may_start() {
+        if self.user_session.start_settings.pre_flush && self.start_policy().core_may_start() {
             self.set_start_phase(
                 Phase::Flushing {
                     started: false,
@@ -836,7 +837,7 @@ impl CremaCore {
         if self.weight_intent().is_some() && !self.scale_link().is_fresh() {
             notices.push(self.no_scale_check().into());
         }
-        if self.starter.settings.pre_flush {
+        if self.user_session.start_settings.pre_flush {
             notices.push(StartCheck::PreFlushSkipped.into());
         }
         let sync = self.profile_sync_status();
@@ -850,7 +851,7 @@ impl CremaCore {
 
     /// A steam session ended: arm the post-steam purge.
     pub(crate) fn arm_auto_purge(&mut self, out: &mut CoreOutput) {
-        if self.starter.settings.steam_purge
+        if self.user_session.start_settings.steam_purge
             && !self.read_only
             && self.start_policy().core_may_start()
             && self.starter.start.is_none()
@@ -1827,7 +1828,7 @@ mod tests {
         let mut core = connected(true);
         core.set_start_settings(true, true, true);
         let _ = core.reset();
-        let s = core.starter.settings;
+        let s = core.user_session.start_settings;
         assert!(s.pre_flush && s.require_scale && s.steam_purge);
     }
 }

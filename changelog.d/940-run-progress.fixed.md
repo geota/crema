@@ -1,0 +1,1 @@
+- Keep start-on-pour waiting visible and prevent scale drift after a reached target from delaying a recipe timeout.

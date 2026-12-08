@@ -182,7 +182,11 @@ fn profile_load_moves_ratio_not_setting() {
     core.set_test_profile_yield(Some(50.0));
     assert_eq!(ml(&core), 150.0);
     assert_eq!(
-        core.steam_hotwater_targets.as_ref().unwrap().hot_water,
+        core.user_session
+            .steam_hotwater_targets
+            .as_ref()
+            .unwrap()
+            .hot_water,
         ratio(3.0)
     );
     let mut core = connected(volume(200.0));
@@ -190,7 +194,11 @@ fn profile_load_moves_ratio_not_setting() {
     core.set_test_profile_yield(Some(50.0));
     assert_eq!(ml(&core), 200.0);
     assert_eq!(
-        core.steam_hotwater_targets.as_ref().unwrap().hot_water,
+        core.user_session
+            .steam_hotwater_targets
+            .as_ref()
+            .unwrap()
+            .hot_water,
         volume(200.0)
     );
 }
