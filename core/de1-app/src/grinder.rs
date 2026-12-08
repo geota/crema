@@ -26,7 +26,8 @@ use de1_domain::shot_grinder::{
 };
 use de1_grinder::{
     GRINDERS, GrindSession, GrindTracker, GrinderCapabilities, GrinderDriver, GrinderEvent,
-    GrinderInfo, GrinderReading, GrinderUuids, PresetSlot, RunKind, UnsupportedReason,
+    GrinderInfo, GrinderReading, GrinderUuids, GrinderWriteRefused, PresetSlot, RunKind,
+    UnsupportedReason,
 };
 use de1_scale::Scale;
 
@@ -78,6 +79,9 @@ pub(crate) struct GrinderSlot {
     /// The last shot taken with a grind, so a shell that discards it can
     /// give the grind back (review #554 S2).
     taken: Option<TakenGrind>,
+    /// The capabilities last given to the shells (at identify, then by
+    /// `GrinderCapabilitiesChanged`).
+    capabilities: Option<GrinderCapabilities>,
 }
 
 /// A grind a taken shot claimed.
@@ -154,9 +158,12 @@ impl CremaCore {
     ) -> Option<String> {
         let driver = GrinderDriver::identify(advertised_name, discovered_services);
         let model = driver.as_ref().map(|d| d.model().to_owned());
-        self.grinder.trusted = driver
+        self.grinder.capabilities = driver.as_ref().map(GrinderDriver::capabilities);
+        self.grinder.trusted = self
+            .grinder
+            .capabilities
             .as_ref()
-            .and_then(|d| d.capabilities().setting)
+            .and_then(|c| c.setting.as_ref())
             .is_some_and(|s| s.physical);
         self.grinder.driver = driver;
         self.grinder.tracker = GrindTracker::new();
@@ -186,6 +193,7 @@ impl CremaCore {
     pub fn disconnect_grinder(&mut self) -> CoreOutput {
         let mut out = CoreOutput::default();
         self.grinder.driver = None;
+        self.grinder.capabilities = None;
         self.grinder.live = false;
         self.grinder.last_reading = None;
         self.grinder.steadier.relink();
@@ -469,11 +477,10 @@ impl CremaCore {
     }
 
     /// The preset export, once per connection, at `Ready` if the grinder is
-    /// idle, else at its first idle reading. Not while writes are held back
-    /// (a read-only mirror or a firmware flash): frames that never go out
-    /// would end the link 6.5 s later.
+    /// idle, else at its first idle reading. Through the write gate like
+    /// every grinder request.
     fn request_preset_export(&mut self, now_ms: u64, out: &mut CoreOutput) {
-        if self.is_read_only() || self.firmware_locks_writes() {
+        if self.grinder_writes_allowed().is_err() {
             return;
         }
         let Some(driver) = &mut self.grinder.driver else {
@@ -482,6 +489,120 @@ impl CremaCore {
         for data in driver.preset_export_writes(now_ms).unwrap_or_default() {
             out.commands.push(Command::WriteGrinder { data });
         }
+    }
+
+    /// The one gate every grinder request passes (#687): a grinder is
+    /// connected; this core isn't a read-only mirror (another device drives
+    /// it); no DE1 firmware update holds the radio; and the driver's own
+    /// checks (confirmed firmware, a live session, nothing in flight, the
+    /// grinder idle). Held-back frames would never go out, and the unanswered
+    /// request would end the link 6.5 s later, so nothing is built.
+    ///
+    /// # Errors
+    ///
+    /// [`GrinderWriteRefused`] naming the first hold.
+    pub fn grinder_writes_allowed(&self) -> Result<(), GrinderWriteRefused> {
+        let Some(driver) = &self.grinder.driver else {
+            return Err(GrinderWriteRefused::SessionEnded);
+        };
+        if self.is_read_only() {
+            return Err(GrinderWriteRefused::ReadOnly);
+        }
+        if self.firmware_locks_writes() {
+            return Err(GrinderWriteRefused::FirmwareUpdating);
+        }
+        driver.may_write()
+    }
+
+    /// Set the grinder's grinding speed: its frames as `WriteGrinder`
+    /// commands, to write with response in order, or why nothing was sent.
+    /// The reply arrives as `GrinderWriteDone` or `GrinderWriteFailed`; none
+    /// within 6.5 s of the last frame written ends the link. Report each
+    /// frame written with [`grinder_frame_written`](Self::grinder_frame_written).
+    ///
+    /// # Errors
+    ///
+    /// [`GrinderWriteRefused`] when nothing was sent (see
+    /// [`grinder_writes_allowed`](Self::grinder_writes_allowed)).
+    pub fn set_grinder_grind_rpm(
+        &mut self,
+        rpm: u32,
+        now_ms: u64,
+    ) -> Result<CoreOutput, GrinderWriteRefused> {
+        self.grinder_write(|d| d.set_grind_rpm(rpm, now_ms))
+    }
+
+    /// Set the grinder's feeder speed, as
+    /// [`set_grinder_grind_rpm`](Self::set_grinder_grind_rpm).
+    ///
+    /// # Errors
+    ///
+    /// [`GrinderWriteRefused`] when nothing was sent.
+    pub fn set_grinder_feed_rpm(
+        &mut self,
+        rpm: u32,
+        now_ms: u64,
+    ) -> Result<CoreOutput, GrinderWriteRefused> {
+        self.grinder_write(|d| d.set_feed_rpm(rpm, now_ms))
+    }
+
+    /// Select a grinder preset or manual mode, as
+    /// [`set_grinder_grind_rpm`](Self::set_grinder_grind_rpm).
+    ///
+    /// # Errors
+    ///
+    /// [`GrinderWriteRefused`] when nothing was sent.
+    pub fn select_grinder_preset(
+        &mut self,
+        slot: PresetSlot,
+        now_ms: u64,
+    ) -> Result<CoreOutput, GrinderWriteRefused> {
+        self.grinder_write(|d| d.select_preset(slot, now_ms))
+    }
+
+    /// Every setter's path: the gate, then the driver's frames.
+    fn grinder_write(
+        &mut self,
+        build: impl FnOnce(&mut GrinderDriver) -> Result<Vec<Vec<u8>>, GrinderWriteRefused>,
+    ) -> Result<CoreOutput, GrinderWriteRefused> {
+        self.grinder_writes_allowed()?;
+        let driver = self
+            .grinder
+            .driver
+            .as_mut()
+            .ok_or(GrinderWriteRefused::SessionEnded)?;
+        let mut out = CoreOutput::default();
+        for data in build(driver)? {
+            out.commands.push(Command::WriteGrinder { data });
+        }
+        Ok(out)
+    }
+
+    /// The shell wrote one `WriteGrinder` frame at `now_ms`. A request's
+    /// reply deadline runs from its last frame written, so frames held
+    /// behind the machine's urgent writes don't eat into the wait. A no-op
+    /// for the handshake and with no grinder.
+    pub fn grinder_frame_written(&mut self, now_ms: u64) {
+        if let Some(driver) = &mut self.grinder.driver {
+            driver.frame_written(now_ms);
+        }
+    }
+
+    /// Push the capabilities to the shells when the driver's changed (its
+    /// firmware was confirmed, filling `commands`; #687).
+    fn refresh_grinder_capabilities(&mut self, out: &mut CoreOutput) {
+        let now = self
+            .grinder
+            .driver
+            .as_ref()
+            .map(GrinderDriver::capabilities);
+        if now != self.grinder.capabilities
+            && let Some(capabilities) = now.clone()
+        {
+            out.events
+                .push(Event::GrinderCapabilitiesChanged { capabilities });
+        }
+        self.grinder.capabilities = now;
     }
 
     pub(crate) fn tick_grinder(&mut self, now_ms: u64, out: &mut CoreOutput) {
@@ -504,6 +625,7 @@ impl CremaCore {
                     self.grinder.asked = None;
                     self.grinder.info = Some(info.clone());
                     out.events.push(Event::GrinderReady { info });
+                    self.refresh_grinder_capabilities(out);
                 }
                 GrinderEvent::Reading(reading) => {
                     let completed = self.grinder.tracker.on_reading(&reading);
@@ -520,6 +642,7 @@ impl CremaCore {
                 GrinderEvent::Info(info) => {
                     self.grinder.info = Some(info.clone());
                     out.events.push(Event::GrinderInfoChanged { info });
+                    self.refresh_grinder_capabilities(out);
                 }
                 GrinderEvent::Unsupported {
                     reason: UnsupportedReason::FirmwareTooOld { found, min },
@@ -536,7 +659,12 @@ impl CremaCore {
                     out.events.push(Event::GrinderWriteDone { write });
                 }
                 GrinderEvent::WriteFailed { write, error } => {
-                    out.events.push(Event::GrinderWriteFailed { write, error });
+                    let message = format!("The grinder refused {write}: {error}");
+                    out.events.push(Event::GrinderWriteFailed {
+                        write,
+                        error,
+                        message,
+                    });
                 }
                 GrinderEvent::Presets(presets) => {
                     out.events.push(Event::GrinderPresets { presets });

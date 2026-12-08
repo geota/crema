@@ -1028,8 +1028,68 @@ fn a_fail_reply_maps_its_error_code_and_frees_the_slot() {
     );
     assert!(matches!(
         &events[..],
-        [GrinderEvent::WriteFailed { error: GrinderWriteError::Other(code), .. }] if code.is_empty()
+        [GrinderEvent::WriteFailed {
+            error: GrinderWriteError::Unspecified,
+            ..
+        }]
     ));
+}
+
+#[test]
+fn a_refusal_reads_as_text() {
+    let text = |e: GrinderWriteError| e.to_string();
+    assert_eq!(text(GrinderWriteError::Unspecified), "it gave no reason");
+    assert_eq!(
+        text(GrinderWriteError::InvalidState),
+        "it can't take a change right now"
+    );
+    assert_eq!(
+        text(GrinderWriteError::Other("BAD\u{7}\nCODE".to_owned())),
+        "it answered BADCODE"
+    );
+    assert_eq!(
+        GrinderWrite::Preset {
+            slot: PresetSlot::Manual
+        }
+        .to_string(),
+        "manual mode"
+    );
+    assert_eq!(
+        GrinderWrite::FeedRpm { rpm: 40 }.to_string(),
+        "the feeder speed (40 rpm)"
+    );
+}
+
+#[test]
+fn the_reply_deadline_runs_from_the_last_frame_written() {
+    let mut driver = ready_idle();
+    driver.set_grind_rpm(1_200, 1_000).expect("sent");
+    // The frames sat behind urgent machine writes: the last went out at 4 s.
+    driver.frame_written(2_000);
+    driver.frame_written(4_000);
+    // An earlier report never pulls the deadline back.
+    driver.frame_written(3_000);
+    let mut events = Vec::new();
+    for t in (4_200..10_500).step_by(1_000) {
+        events.extend(feed(&mut driver, &period("IDLE"), 20, t));
+        events.extend(driver.tick(t + 100));
+    }
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, GrinderEvent::LinkDead { .. })),
+        "6.5 s from the last frame is 10.5 s: {events:?}"
+    );
+    let events = driver.tick(10_500);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            GrinderEvent::LinkDead {
+                reason: GrinderLinkDeadReason::WriteUnanswered
+            }
+        )),
+        "{events:?}"
+    );
 }
 
 #[test]

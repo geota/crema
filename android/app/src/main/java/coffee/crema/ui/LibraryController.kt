@@ -190,6 +190,8 @@ class LibraryController(
     private val effectiveState: () -> MainUiState = uiState,
     /** Whether Google Drive is busy now: its own state, not the UI's mirror, which can lag (REVIEW-440 R1). */
     private val driveBusy: () -> Boolean = { uiState().drive.busy },
+    /** A restore holds the engine: a backup built now would read its writes (#680). */
+    private val restoreRunning: () -> Boolean = { false },
     /** Synchronously update the UI snapshot (the VM's `_ui.update`). Keeps the rows. */
     private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
     /** Change the history or the bean library: [UiStore.edit]. */
@@ -1942,6 +1944,13 @@ class LibraryController(
         // still load isn't lost (#391 review).
         val cancel = backupRuns.start(kind)
         try {
+            // Marked running first, then the restore checked: a Replace that
+            // starts from here sees this build and waits ([backupRunning]), and
+            // one already running is seen here (#680).
+            if (restoreRunning()) {
+                notify("A restore is running. Back up once it's done.")
+                return null
+            }
             // Never back up before the rows are in (F10 validation P1-2: the
             // startup auto-backup ran during the load). Each shot's curve is
             // read as the walk reaches it (#310 P4a).
@@ -2108,8 +2117,12 @@ class LibraryController(
         val restoreMaintenance: suspend (MaintenanceState) -> Boolean,
         /** Rows in the device's flow-calibration ledger (#673), or null when unknown. */
         val flowCalibrationRows: () -> Int? = { null },
-        /** Store a backup's flow-calibration ledger and seed the core with it (#673). */
-        val restoreFlowCalibration: suspend (String) -> Boolean = { true },
+        /**
+         * Store a backup's flow-calibration ledger and seed the core with it (#673), or,
+         * with `merge` (a merge into a ledger with rows, #697), merge it into the core's
+         * and store the result.
+         */
+        val restoreFlowCalibration: suspend (blob: String, merge: Boolean) -> Boolean = { _, _ -> true },
     )
 
     /** Test seam: runs between step 7's series writes and its rows. */
@@ -2296,6 +2309,8 @@ class LibraryController(
             return ok
         }
 
+        override fun backupRunning(): String? = this@LibraryController.backupRunning()
+
         override suspend fun applyShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? =
             applyShotRows(plan, records)
 
@@ -2376,7 +2391,7 @@ class LibraryController(
                 p.maintenance?.let { ok = deps.restoreMaintenance(it) && ok }
             }
             if (plan.flowCalibration == coffee.crema.core.PlanAction.Apply) {
-                p.flowCalibration?.let { ok = deps.restoreFlowCalibration(it.toString()) && ok }
+                p.flowCalibration?.let { ok = deps.restoreFlowCalibration(it.toString(), plan.flowCalibrationMerge == true) && ok }
             }
             if (plan.visualizerPrefs == coffee.crema.core.PlanAction.Apply) {
                 p.visualizerPrefs?.let { incoming ->

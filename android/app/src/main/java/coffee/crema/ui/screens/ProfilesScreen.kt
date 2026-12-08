@@ -1,5 +1,6 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.core.ConfirmAction
 import coffee.crema.ui.grinderRailDot
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -556,7 +557,7 @@ private fun ProfileCard(
             body = coffee.crema.ui.profileDeleteBody(profile.name, linkedBags),
             confirmLabel = "Delete",
             icon = "trash",
-            danger = true,
+            action = ConfirmAction.DeleteProfile,
             onConfirm = { onDelete(); confirmDelete = false },
             onDismiss = { confirmDelete = false },
         )

@@ -493,6 +493,9 @@ export class GrinderManager {
 			await device.write(uuids.service, uuids.write, data, uuids.write_with_response);
 		} catch (error) {
 			this.callbacks.onStatus(`Grinder write was rejected: ${describeError(error)}`);
+			return;
 		}
+		// The reply deadline runs from the last frame written (#687).
+		await this.core.grinderFrameWritten(this.now()).catch(() => undefined);
 	}
 }

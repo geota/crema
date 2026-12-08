@@ -1,5 +1,6 @@
 package coffee.crema.ui.phone
 
+import coffee.crema.core.ConfirmAction
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -333,7 +334,7 @@ fun PhoneProfilesScreen(
             body = coffee.crema.ui.profileDeleteBody(p.name, ui.beans.preferringProfileCount(p.id)),
             confirmLabel = "Delete",
             icon = "trash",
-            danger = true,
+            action = ConfirmAction.DeleteProfile,
             onConfirm = { vm.deleteProfile(p.id); confirmDelete = null },
             onDismiss = { confirmDelete = null },
         )

@@ -345,6 +345,9 @@ class GrinderBleManager(
                     )
                 }
             }
+            // A request's reply deadline runs from its last frame written:
+            // urgent DE1 writes may have held this one back (#687).
+            runCatching { bridge.grinderFrameWritten(nowMs().toULong()) }
             true
         } catch (c: CancellationException) {
             if (c is UrgentWriteGate.WritePreempted) onStatus("Grinder write dropped — ${c.message}")

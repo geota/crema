@@ -30,7 +30,7 @@
 	import { exportStoredShotAsV2Json } from '#lib/history/v2-export.js';
 	import { shotFilename } from '#lib/history/model.js';
 	import { downloadBlob } from '#lib/utils/download.js';
-	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { getStorageWatch } from '#lib/history/storage-watch.svelte.js';
 	import { getHistoryReads, shotSpan } from '#lib/history/reads.svelte.js';
@@ -101,10 +101,9 @@
 	}
 
 	async function startEmpty(): Promise<void> {
-		const ok = await confirmDialog({
+		const ok = await confirmAction({ type: 'startEmptyHistory' }, {
 			message: 'Start with an empty history? The old copy and any backups stay where they are.',
 			confirmLabel: 'Start empty',
-			danger: true
 		});
 		if (ok) await run(() => history.startEmpty(), 'History starts empty.');
 	}

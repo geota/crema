@@ -84,7 +84,7 @@ import {
 import { readJson, writeJson } from '#lib/utils/storage.js';
 import type { ProfileSyncStatus } from '#lib/core/index.js';
 import { isSerialStolen } from '#lib/decent/stolen-serials.js';
-import { SAW_MODEL_KEY, seedSawModel } from './saw-model-store';
+import { reseedSawModelAfterReset, saveSawModel, seedSawModel } from './saw-model-store';
 import { saveWarmupModel, seedWarmupModel } from './warmup-model-store';
 import { saveCup, seedCup } from './cup-store';
 import { becameReady, playReadyChime, readyTitle } from '#lib/brew/time-to-ready.js';
@@ -98,7 +98,7 @@ import { cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { isAppStartedFlow } from './start-policy';
-import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
 import { canReloadNow, reloadInputsOf } from '#lib/pwa/update-gate.js';
@@ -318,8 +318,7 @@ const SCALE_LOW_BATTERY_PCT = 25;
 /** The question a user Disconnect asks while the machine pours (#320). */
 export const DISCONNECT_WHILE_POURING = {
 	message: "The machine is pouring. Disconnect, and Crema's stops won't run?",
-	confirmLabel: 'Disconnect',
-	danger: true
+	confirmLabel: 'Disconnect'
 } as const;
 
 /** The five Quick Sheet values a shot records as they were at its start. */
@@ -668,8 +667,10 @@ export class CremaApp {
 			// A fresh core has no shot to complete.
 			shotAbandoned();
 			// Its flow-calibration ledger is empty: seed the stored one back
-			// before any save can write the empty one over it (#673).
+			// before any save can write the empty one over it (#673). The SAW
+			// model the same way (#697).
 			void reseedFlowCalibrationAfterReset(core).catch(() => undefined);
+			void reseedSawModelAfterReset(core).catch(() => undefined);
 			this.coreResetNotice.onReset();
 		});
 		// Logged once with the bridge's own message as context; the per-call
@@ -1112,6 +1113,11 @@ export class CremaApp {
 				this.#linkConnectedGrinder(event.content.info.model);
 			}
 			if (event.type === 'GrinderLinkDead') this.grinder.presumeDead(event.content.reason);
+			// The firmware is confirmed: what it accepts replaces what was read
+			// at identify, before the firmware was known (#687).
+			if (event.type === 'GrinderCapabilitiesChanged') {
+				this.#patchGrinder({ capabilities: event.content.capabilities });
+			}
 			if (event.type === 'ScaleConfig' && event.content.firmware != null) {
 				// Some capabilities (a Bookoo's auto-stop, power-off and
 				// keep-awake) depend on the firmware the scale has just
@@ -1164,11 +1170,9 @@ export class CremaApp {
 			}
 			if (event.type === 'ShotCompleted') {
 				// Persist the learned SAW drip model — a weight-stopped shot
-				// just added a training sample in the core.
-				void this.core
-					.sawModelJson()
-					.then((blob) => writeJson(SAW_MODEL_KEY, blob))
-					.catch(() => undefined);
+				// just added a training sample in the core. Never a replay's
+				// (#697): its model isn't this device's.
+				void saveSawModel(this.core, { replaying: this.replayFiber !== null }).catch(() => undefined);
 			}
 			if (
 				(event.type === 'CupChanged' || event.type === 'CupEnded') &&
@@ -1771,7 +1775,7 @@ export class CremaApp {
 		// A core that can't answer (stopped after repeated panics) runs no
 		// stops: never let it block the teardown (REVIEW-399 M1).
 		const pouring = (await this.core.disconnectNeedsConfirm().catch(() => false)) === true;
-		if (pouring && !(await confirmDialog(DISCONNECT_WHILE_POURING))) return false;
+		if (pouring && !(await confirmAction({ type: 'disconnectWhilePouring' }, DISCONNECT_WHILE_POURING))) return false;
 		this.#launch.cancel('de1');
 		// No reconnect on its own this session; the next launch reconnects it (X11).
 		this.#userTookOver.de1 = true;

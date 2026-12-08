@@ -2689,6 +2689,35 @@ export interface CommonSettings {
 	webhookEvents?: WebhookEvents;
 }
 
+/** The gate an action needs before it runs. */
+export type ConfirmLevel = 
+	/** Runs at once. */
+	| { type: "none", content?: undefined }
+	/** Runs at once, and the shell offers an Undo. */
+	| { type: "undo", content?: undefined }
+	/** A yes in a dialog. */
+	| { type: "ask", content?: undefined }
+	/**
+	 * A danger dialog whose confirm stays disabled until the user types this
+	 * word.
+	 */
+	| { type: "typed", content: string };
+
+/**
+ * What an action's confirm needs: the gate, whether it shows as
+ * destructive, and how a typed word matches.
+ */
+export interface ConfirmGate {
+	level: ConfirmLevel;
+	/** The confirm button shows as destructive. */
+	danger: boolean;
+	/**
+	 * A [`ConfirmLevel::Typed`] word matches in any case. Always false for
+	 * the other levels.
+	 */
+	ignoreCase: boolean;
+}
+
 /**
  * What the user set: the mode plus every mode's value, so switching modes
  * brings each value back.
@@ -3513,6 +3542,21 @@ export type Event =
 	write: GrinderWrite;
 	/** Why the grinder said no. */
 	error: GrinderWriteError;
+	/**
+	 * Both as a person reads them, for a log line or a notice:
+	 * "The grinder refused the grinding speed (900 rpm): it can't take
+	 * a change right now".
+	 */
+	message: string;
+}}
+	/**
+	 * What the connected grinder accepts changed: its firmware was
+	 * confirmed (at `GrinderReady` or `GrinderInfoChanged`), which fills
+	 * `commands`. Replaces what `grinder_capabilities` said at identify.
+	 */
+	| { type: "GrinderCapabilitiesChanged", content: {
+	/** What it reports and accepts now. */
+	capabilities: GrinderCapabilities;
 }}
 	/** The grinder's stored presets, read once per connection. */
 	| { type: "GrinderPresets", content: {
@@ -4738,6 +4782,18 @@ export interface DeletingShot {
 	beanName?: string;
 }
 
+/**
+ * "↺ Not part of this recipe" (§3.9): for a minute after a machine step is
+ * done, its flow can be taken out of the run, this one or (on the Done
+ * card) the run that just closed.
+ */
+export interface DetachOffer {
+	runId: string;
+	stepId: string;
+	/** Wall-clock ms the offer ends at. */
+	untilMs: number;
+}
+
 /** The Details group. */
 export interface DetailsView {
 	drinker?: string;
@@ -5921,18 +5977,6 @@ export enum ForgetKind {
 export interface ForgetDeviceInput {
 	kind: ForgetKind;
 }
-
-/** The gate an action needs before it runs. */
-export type ConfirmLevel = 
-	/** Runs at once. */
-	| { type: "none", content?: undefined }
-	/** A yes in a dialog. */
-	| { type: "ask", content?: undefined }
-	/**
-	 * A danger dialog whose confirm stays disabled until the user types this
-	 * word.
-	 */
-	| { type: "typed", content: string };
 
 /**
  * The Forget dialog both shells show (#618): one source for its words.
@@ -7296,6 +7340,11 @@ export enum PlanCode {
 	UnknownKinds = "unknownKinds",
 	Duplicates = "duplicates",
 	DeletedHere = "deletedHere",
+	/**
+	 * The backup's flow calibration can't be read: this device keeps its
+	 * own (#697). A warning, never a refusal.
+	 */
+	FlowCalibrationKept = "flowCalibrationKept",
 }
 
 /** One refusal or warning. */
@@ -8006,6 +8055,13 @@ export enum StepStatus {
 	Current = "current",
 	Done = "done",
 	Skipped = "skipped",
+	/** Done again after a Redo: its new result replaced the old one. */
+	Redone = "redone",
+	/**
+	 * Its machine flow was running when the link to the DE1 was lost
+	 * (§3.9): Mark done, Redo or Skip settles it, or the flow's record does.
+	 */
+	Unconfirmed = "unconfirmed",
 	/** The run ended before the step ran. */
 	NotRun = "notRun",
 }
@@ -8016,6 +8072,8 @@ export interface StepActions {
 	skip: boolean;
 	back: boolean;
 	redo: boolean;
+	/** An Unconfirmed step: settle it as done with what was recorded. */
+	markDone: boolean;
 }
 
 /** How much an issue stops. */
@@ -8133,6 +8191,11 @@ export interface StepView {
 	actions: StepActions;
 	/** Why the last action on it was refused. */
 	refusalNote?: string;
+	/**
+	 * A line about how it ran: "Lost the DE1 during the shot", "Ran on the
+	 * previous profile".
+	 */
+	note?: string;
 	/** Its issues, in tier order (the editor's row). */
 	issues: RecipeIssue[];
 	detail?: StepDetail;
@@ -8241,6 +8304,11 @@ export enum RunPhase {
 	Done = "done",
 	/** Ended early (End, a pick, the timeout). */
 	Ended = "ended",
+	/**
+	 * Still selected but not armed: the DE1 slept while it was armed
+	 * (§3.12), so no flow counts for it until it is armed again.
+	 */
+	Parked = "parked",
 }
 
 /**
@@ -8309,6 +8377,8 @@ export interface RecipeRunView {
 	nextWakeMs?: number;
 	/** The last cup's card, on the next cup's armed view. */
 	done?: DoneCard;
+	/** "↺ Not part of this recipe" on the machine step just done (§3.9). */
+	detachOffer?: DetachOffer;
 }
 
 /** A recipe's estimated run time ([`BrewRecipe::estimated_duration`]). */
@@ -8533,8 +8603,9 @@ export interface ResolvedStep {
 	 */
 	waterG?: number;
 	/**
-	 * A Shot step's grams out: as poured, else its grams target, else its
-	 * ratio × its dose (or this cup's); `None` = the profile's.
+	 * A Shot step's target grams out: its grams target, else its ratio ×
+	 * its dose (or this cup's); `None` = the profile's. Its measured yield
+	 * instead feeds subsequent × shot Water steps.
 	 */
 	shotOutG?: number;
 	durationS?: number;
@@ -8670,9 +8741,17 @@ export interface RestorePlan {
 	visualizerPrefs: PlanAction;
 	/**
 	 * The flow-calibration ledger (#673): the backup's replaces the device's
-	 * on Replace, or on a merge into an empty one.
+	 * on Replace, or on a merge into an empty one, and merges into it on a
+	 * merge (#697, [`flow_calibration_merge`](Self::flow_calibration_merge)).
 	 */
 	flowCalibration: PlanAction;
+	/**
+	 * Apply [`flow_calibration`](Self::flow_calibration) by merging the
+	 * backup's rows into the device's ledger
+	 * ([`FlowCalibrationState::merge`](crate::flow_calibration::FlowCalibrationState::merge)),
+	 * not by replacing it.
+	 */
+	flowCalibrationMerge?: boolean;
 	/**
 	 * The deleted-shots ledger (#944, X28): Apply whenever the backup carries
 	 * one, in either mode. Applying adds its entries to the device's
@@ -8891,6 +8970,14 @@ export enum RunActionKind {
 	Redo = "redo",
 	/** End the run as Partial. */
 	End = "end",
+	/** Settle an Unconfirmed step as done with what was recorded. */
+	MarkDone = "markDone",
+	/**
+	 * "↺ Not part of this recipe": take the flow of the machine step just
+	 * done out of the run, within [`DETACH_WINDOW_MS`]. Names the offer's
+	 * run, which may be the one that just closed.
+	 */
+	Detach = "detach",
 }
 
 /**
@@ -8900,9 +8987,9 @@ export enum RunActionKind {
 export interface RunAction {
 	runId: string;
 	/**
-	 * The step the action means: the current one for Next, Skip and Back,
-	 * the done step for Redo. Run actions (Start, Pause, Resume, End) don't
-	 * need one.
+	 * The step the action means: the current one for Next, Skip, Back and
+	 * Mark done, the done (or Unconfirmed) step for Redo, the offer's step
+	 * for Detach. Run actions (Start, Pause, Resume, End) don't need one.
 	 */
 	stepId?: string;
 	action: RunActionKind;
@@ -10726,6 +10813,15 @@ export type AttentionReason =
 	why: BlockReason;
 }};
 
+/**
+ * Where a Replace restore's "Back up first" sends the backup: Google Drive
+ * when it's connected, else a file.
+ */
+export enum BackupDestination {
+	Drive = "drive",
+	File = "file",
+}
+
 /** How much is left in a bag, for the shells to warn on. */
 export type BagStock = 
 	/** No weight to track: no declared size and nothing remaining. */
@@ -10930,6 +11026,66 @@ export enum Compare {
 	/** Exit when the metric falls below the threshold. */
 	Under = "under",
 }
+
+/**
+ * An action with a gate of its own: destructive, typed or undoable. A plain
+ * question (rate this bag, apply these settings) isn't one; the shells ask
+ * it without a gate.
+ */
+export type ConfirmAction = 
+	/** Settings › Erase all data (web: Reset app). */
+	| { type: "eraseAll", content?: undefined }
+	/** A restore that replaces this device's library and history. */
+	| { type: "restoreReplace", content?: undefined }
+	/** A restore that merges into this device, when its plan asks. */
+	| { type: "restoreMerge", content?: undefined }
+	/** Reset the DE1's machine settings to factory defaults. */
+	| { type: "resetMachineSettings", content?: undefined }
+	/** Start with an empty history after the stored one couldn't open. */
+	| { type: "startEmptyHistory", content?: undefined }
+	| { type: "deleteBag", content?: undefined }
+	| { type: "deleteRoaster", content?: undefined }
+	| { type: "deleteShot", content?: undefined }
+	| { type: "deleteProfile", content?: undefined }
+	/** Hide a built-in profile: nothing is lost, and Undo brings it back. */
+	| { type: "hideBuiltinProfile", content?: undefined }
+	| { type: "deleteRecipe", content?: undefined }
+	| { type: "deleteBrewMethod", content?: undefined }
+	| { type: "removeGrinder", content?: undefined }
+	/** Delete the shots older than a day. */
+	| { type: "freeUpSpace", content?: undefined }
+	/** Delete raw Bluetooth captures past the kept limit. */
+	| { type: "deleteCaptures", content?: undefined }
+	/** Keep fewer automatic Google Drive copies, deleting the older ones. */
+	| { type: "deleteDriveCopies", content?: undefined }
+	/** Leave an editor with unsaved changes. */
+	| { type: "discardChanges", content?: undefined }
+	/** Disconnect the DE1 while it pours, so Crema's stops won't run. */
+	| { type: "disconnectWhilePouring", content?: undefined }
+	/** Forget a remembered DE1 or scale. */
+	| { type: "forgetDevice", content?: undefined }
+	/** Forget a paired remote, on the hub. */
+	| { type: "forgetRelayRemote", content?: undefined }
+	/** Forget the hub, on a remote. */
+	| { type: "forgetRelayHub", content?: undefined }
+	/** Make a new relay key, unpairing every device. */
+	| { type: "resetRelayKey", content?: undefined }
+	/** Start a descale, clean or steam-rinse cycle. */
+	| { type: "startMaintenance", content?: undefined }
+	/** Flash new DE1 firmware. */
+	| { type: "firmwareUpdate", content?: undefined }
+	/** Set the heater's mains voltage to this many volts: typed back. */
+	| { type: "setMainsVoltage", content: number }
+	/** Set the AC mains frequency to this many Hz: typed back. */
+	| { type: "setMainsFrequency", content: number }
+	/** Write a sensor calibration. */
+	| { type: "calibrateSensor", content: CalTarget }
+	/** Put a sensor's calibration back to its factory value. */
+	| { type: "resetSensorCalibration", content: CalTarget }
+	/** Set the machine-wide flow multiplier. */
+	| { type: "setFlowDefault", content?: undefined }
+	/** Put the machine-wide flow multiplier back to its default. */
+	| { type: "resetFlowDefault", content?: undefined };
 
 /** What an add or an edit gives the shell: the container, or the reason. */
 export type ContainerEdit = 
@@ -11224,7 +11380,9 @@ export type GrinderWriteError =
 	| { type: "InvalidState", content?: undefined }
 	/** The grinder doesn't know the setting (`GENE_SETTING_KEY_UNSUPPORTED`). */
 	| { type: "KeyUnsupported", content?: undefined }
-	/** Any other code, as sent (at most 80 bytes; empty when none came). */
+	/** A `fail` reply with no code. */
+	| { type: "Unspecified", content?: undefined }
+	/** Any other code, as sent (at most 80 bytes). */
 	| { type: "Other", content: string };
 
 /**

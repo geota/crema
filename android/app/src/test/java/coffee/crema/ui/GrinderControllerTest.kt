@@ -184,6 +184,33 @@ class GrinderControllerTest {
     }
 
     @Test
+    fun theConfirmedFirmwareFillsTheWriteCommandsAndARefusedWriteIsLogged() {
+        val fake = FakeGrinder()
+        val (c, _) = controller(fake)
+        ui.update { it.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
+        c.hydrate()
+        until("the handshake") { fake.writes.size == 4 }
+        until("waiting") { ui.value.connectedGrinder.status == GrinderLinkStatus.WAITING }
+        // Identified before the firmware: nothing writable yet (#687).
+        assertNull(ui.value.connectedGrinder.commands?.set_grind_rpm)
+        fake.send(FakeGrinder.base(), seq = 1)
+        fake.send(FakeGrinder.period("IDLE", 3), seq = 2)
+        until("the commands") { ui.value.connectedGrinder.commands?.set_grind_rpm != null }
+        val commands = ui.value.connectedGrinder.commands!!
+        assertEquals(500u, commands.set_grind_rpm?.min)
+        assertEquals(1_500u, commands.set_grind_rpm?.max)
+        assertEquals(10.toUByte(), commands.select_preset)
+        // A refused write reaches the log as the core words it.
+        lane.deliver(
+            """{"events":[{"type":"GrinderWriteFailed","content":{"write":{"type":"FeedRpm","content":{"rpm":65}},""" +
+                """"error":{"type":"Unspecified"},"message":"The grinder refused the feeder speed (65 rpm): it gave no reason"}}],"commands":[]}""",
+        )
+        until("the log line") { log.any { it == "The grinder refused the feeder speed (65 rpm): it gave no reason" } }
+        c.disconnect()
+        assertNull(ui.value.connectedGrinder.commands, "a disconnect forgets them")
+    }
+
+    @Test
     fun noRecordOffersToAddOneAndAddingLinksIt() {
         val fake = FakeGrinder()
         val (c, _) = controller(fake)

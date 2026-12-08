@@ -35,7 +35,7 @@ private fun counts(vararg parts: Pair<Int, String>): String? {
 private val STORE_NAMES = mapOf(
     "shots" to "shot history", "beans" to "bean library", "profiles" to "custom profiles",
     "recipes" to "brew recipes", "settings" to "settings", "maintenance" to "maintenance log",
-    "profileMeta" to "profile pins",
+    "profileMeta" to "profile pins", "flowCalibration" to "flow calibration",
 )
 
 private fun RestorePlan.note(code: PlanCode): PlanNote? = (refusals + warnings).firstOrNull { it.code == code }
@@ -74,6 +74,7 @@ private fun warningLines(plan: RestorePlan): List<String> = plan.warnings.mapNot
             else "Adds the newest $added of ${added + (w.count?.toInt() ?: 0)} shots: Crema keeps 300 for now. None of yours are removed."
         }
         PlanCode.Omitted -> "This backup left out ${plural(w.count?.toInt() ?: 0, "item")}."
+        PlanCode.FlowCalibrationKept -> "This backup's flow calibration can't be read, so this device keeps its own."
         else -> null
     }
 }
@@ -145,9 +146,18 @@ fun writtenStores(plan: RestorePlan, singletonsSkipped: Boolean): Set<String> {
     }
 }
 
+/** Replace's "Back up first" label, by where the backup goes: the core's words (#680), as web's. */
+fun backUpFirstLabel(to: coffee.crema.core.BackupDestination): String =
+    kotlinx.serialization.json.Json.decodeFromString(
+        kotlinx.serialization.serializer<String>(),
+        coffee.crema.core.backUpFirstLabelJson(kotlinx.serialization.json.Json.encodeToString(coffee.crema.core.BackupDestination.serializer(), to)),
+    )
+
 /** The line after a restore, whichever way it ended. */
 fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
     RestoreOutcome.Busy -> "A restore is already running."
+    // The words the report shows when Replace is pressed during a backup (#608 review).
+    is RestoreOutcome.BackupRunning -> "Replace waits while ${outcome.reason}."
     is RestoreOutcome.Refused -> refusalMessage(outcome.plan)
     is RestoreOutcome.Changed -> "This device changed while you were deciding. Here are the new numbers."
     is RestoreOutcome.Unconfirmed -> "Nothing was changed: this restore needs your yes first."

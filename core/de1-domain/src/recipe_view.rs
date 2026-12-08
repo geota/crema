@@ -84,6 +84,11 @@ pub enum StepStatus {
     Current,
     Done,
     Skipped,
+    /// Done again after a Redo: its new result replaced the old one.
+    Redone,
+    /// Its machine flow was running when the link to the DE1 was lost
+    /// (§3.9): Mark done, Redo or Skip settles it, or the flow's record does.
+    Unconfirmed,
     /// The run ended before the step ran.
     NotRun,
 }
@@ -97,6 +102,8 @@ pub struct StepActions {
     pub skip: bool,
     pub back: bool,
     pub redo: bool,
+    /// An Unconfirmed step: settle it as done with what was recorded.
+    pub mark_done: bool,
 }
 
 /// A Water step's amount, as the sheet edits it.
@@ -191,6 +198,9 @@ pub struct StepView {
     pub actions: StepActions,
     /// Why the last action on it was refused.
     pub refusal_note: Option<String>,
+    /// A line about how it ran: "Lost the DE1 during the shot", "Ran on the
+    /// previous profile".
+    pub note: Option<String>,
     /// Its issues, in tier order (the editor's row).
     pub issues: Vec<RecipeIssue>,
     pub detail: Option<StepDetail>,
@@ -389,6 +399,7 @@ fn step_view(
         status: StepStatus::Pending,
         actions: StepActions::default(),
         refusal_note: None,
+        note: None,
         issues: issues
             .iter()
             .filter(|i| i.step_id.as_deref() == Some(step.id.as_str()))
@@ -681,6 +692,9 @@ pub enum RunPhase {
     Done,
     /// Ended early (End, a pick, the timeout).
     Ended,
+    /// Still selected but not armed: the DE1 slept while it was armed
+    /// (§3.12), so no flow counts for it until it is armed again.
+    Parked,
 }
 
 /// A clock as an anchor (§3.2): the shell's only arithmetic is
@@ -787,6 +801,22 @@ pub struct RecipeRunView {
     pub next_wake_ms: Option<u64>,
     /// The last cup's card, on the next cup's armed view.
     pub done: Option<DoneCard>,
+    /// "↺ Not part of this recipe" on the machine step just done (§3.9).
+    pub detach_offer: Option<DetachOffer>,
+}
+
+/// "↺ Not part of this recipe" (§3.9): for a minute after a machine step is
+/// done, its flow can be taken out of the run, this one or (on the Done
+/// card) the run that just closed.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetachOffer {
+    pub run_id: String,
+    pub step_id: String,
+    /// Wall-clock ms the offer ends at.
+    #[typeshare(serialized_as = "I64")]
+    pub until_ms: u64,
 }
 
 /// The armed view of `doc` for this cup, before anything runs: every step
@@ -814,6 +844,7 @@ pub fn recipe_armed_view(
         holds: RunHolds::default(),
         next_wake_ms: None,
         done: None,
+        detach_offer: None,
     }
 }
 

@@ -1,5 +1,6 @@
 package coffee.crema.ui.components
 
+import coffee.crema.core.ConfirmAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -274,6 +275,8 @@ fun DeleteWithVisualizerDialog(
     title: String,
     body: String,
     what: String,
+    /** The delete this confirms ([ConfirmAction.DeleteBag], [ConfirmAction.DeleteShot]): its gate is the core's. */
+    action: ConfirmAction,
     remoteAvailable: Boolean,
     onConfirm: (alsoOnVisualizer: Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -284,7 +287,7 @@ fun DeleteWithVisualizerDialog(
         body = body,
         confirmLabel = "Delete",
         icon = "trash",
-        danger = true,
+        action = action,
         onConfirm = { onConfirm(remoteAvailable && alsoRemote) },
         onDismiss = onDismiss,
         extra = if (remoteAvailable) ({ AlsoDeleteOnVisualizer(alsoRemote, { alsoRemote = it }, what) }) else null,
@@ -318,7 +321,7 @@ fun RoasterDeleteDialog(
         },
         confirmLabel = "Delete",
         icon = "trash",
-        danger = true,
+        action = ConfirmAction.DeleteRoaster,
         onConfirm = { onConfirm(remote && alsoRemote, cascade && linkedBagCount > 0) },
         onDismiss = onDismiss,
         extra = {

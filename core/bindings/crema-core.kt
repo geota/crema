@@ -2545,6 +2545,40 @@ data class CommonSettings (
 	val webhookEvents: WebhookEvents? = null
 )
 
+/// The gate an action needs before it runs.
+@Serializable
+sealed class ConfirmLevel {
+	/// Runs at once.
+	@Serializable
+	@SerialName("none")
+	object None: ConfirmLevel()
+	/// Runs at once, and the shell offers an Undo.
+	@Serializable
+	@SerialName("undo")
+	object Undo: ConfirmLevel()
+	/// A yes in a dialog.
+	@Serializable
+	@SerialName("ask")
+	object Ask: ConfirmLevel()
+	/// A danger dialog whose confirm stays disabled until the user types this
+	/// word.
+	@Serializable
+	@SerialName("typed")
+	data class Typed(val content: String): ConfirmLevel()
+}
+
+/// What an action's confirm needs: the gate, whether it shows as
+/// destructive, and how a typed word matches.
+@Serializable
+data class ConfirmGate (
+	val level: ConfirmLevel,
+	/// The confirm button shows as destructive.
+	val danger: Boolean,
+	/// A [`ConfirmLevel::Typed`] word matches in any case. Always false for
+	/// the other levels.
+	val ignoreCase: Boolean
+)
+
 /// What the user set: the mode plus every mode's value, so switching modes
 /// brings each value back.
 @Serializable
@@ -3201,7 +3235,18 @@ data class EventGrinderWriteFailedInner (
 	/// What was sent.
 	val write: GrinderWrite,
 	/// Why the grinder said no.
-	val error: GrinderWriteError
+	val error: GrinderWriteError,
+	/// Both as a person reads them, for a log line or a notice:
+	/// "The grinder refused the grinding speed (900 rpm): it can't take
+	/// a change right now".
+	val message: String
+)
+
+/// Generated type representing the anonymous struct variant `GrinderCapabilitiesChanged` of the `Event` Rust enum
+@Serializable
+data class EventGrinderCapabilitiesChangedInner (
+	/// What it reports and accepts now.
+	val capabilities: GrinderCapabilities
 )
 
 /// Generated type representing the anonymous struct variant `GrinderPresets` of the `Event` Rust enum
@@ -3903,6 +3948,12 @@ sealed class Event {
 	@Serializable
 	@SerialName("GrinderWriteFailed")
 	data class GrinderWriteFailed(val content: EventGrinderWriteFailedInner): Event()
+	/// What the connected grinder accepts changed: its firmware was
+	/// confirmed (at `GrinderReady` or `GrinderInfoChanged`), which fills
+	/// `commands`. Replaces what `grinder_capabilities` said at identify.
+	@Serializable
+	@SerialName("GrinderCapabilitiesChanged")
+	data class GrinderCapabilitiesChanged(val content: EventGrinderCapabilitiesChangedInner): Event()
 	/// The grinder's stored presets, read once per connection.
 	@Serializable
 	@SerialName("GrinderPresets")
@@ -4885,6 +4936,17 @@ data class DeletingShot (
 	val completedAt: Long,
 	/// Its bag's name, as stored; `None` for a shot with no bag.
 	val beanName: String? = null
+)
+
+/// "↺ Not part of this recipe" (§3.9): for a minute after a machine step is
+/// done, its flow can be taken out of the run, this one or (on the Done
+/// card) the run that just closed.
+@Serializable
+data class DetachOffer (
+	val runId: String,
+	val stepId: String,
+	/// Wall-clock ms the offer ends at.
+	val untilMs: Long
 )
 
 /// The Details group.
@@ -6219,24 +6281,6 @@ enum class ForgetKind(val string: String) {
 data class ForgetDeviceInput (
 	val kind: ForgetKind
 )
-
-/// The gate an action needs before it runs.
-@Serializable
-sealed class ConfirmLevel {
-	/// Runs at once.
-	@Serializable
-	@SerialName("none")
-	object None: ConfirmLevel()
-	/// A yes in a dialog.
-	@Serializable
-	@SerialName("ask")
-	object Ask: ConfirmLevel()
-	/// A danger dialog whose confirm stays disabled until the user types this
-	/// word.
-	@Serializable
-	@SerialName("typed")
-	data class Typed(val content: String): ConfirmLevel()
-}
 
 /// The Forget dialog both shells show (#618): one source for its words.
 /// Each shell does its own platform step (web revokes the site's Bluetooth
@@ -7608,6 +7652,10 @@ enum class PlanCode(val string: String) {
 	Duplicates("duplicates"),
 	@SerialName("deletedHere")
 	DeletedHere("deletedHere"),
+	/// The backup's flow calibration can't be read: this device keeps its
+	/// own (#697). A warning, never a refusal.
+	@SerialName("flowCalibrationKept")
+	FlowCalibrationKept("flowCalibrationKept"),
 }
 
 /// One refusal or warning.
@@ -8346,6 +8394,13 @@ enum class StepStatus(val string: String) {
 	Done("done"),
 	@SerialName("skipped")
 	Skipped("skipped"),
+	/// Done again after a Redo: its new result replaced the old one.
+	@SerialName("redone")
+	Redone("redone"),
+	/// Its machine flow was running when the link to the DE1 was lost
+	/// (§3.9): Mark done, Redo or Skip settles it, or the flow's record does.
+	@SerialName("unconfirmed")
+	Unconfirmed("unconfirmed"),
 	/// The run ended before the step ran.
 	@SerialName("notRun")
 	NotRun("notRun"),
@@ -8357,7 +8412,9 @@ data class StepActions (
 	val next: Boolean,
 	val skip: Boolean,
 	val back: Boolean,
-	val redo: Boolean
+	val redo: Boolean,
+	/// An Unconfirmed step: settle it as done with what was recorded.
+	val markDone: Boolean
 )
 
 /// How much an issue stops.
@@ -8520,6 +8577,9 @@ data class StepView (
 	val actions: StepActions,
 	/// Why the last action on it was refused.
 	val refusalNote: String? = null,
+	/// A line about how it ran: "Lost the DE1 during the shot", "Ran on the
+	/// previous profile".
+	val note: String? = null,
 	/// Its issues, in tier order (the editor's row).
 	val issues: List<RecipeIssue>,
 	val detail: StepDetail? = null
@@ -8631,6 +8691,10 @@ enum class RunPhase(val string: String) {
 	/// Ended early (End, a pick, the timeout).
 	@SerialName("ended")
 	Ended("ended"),
+	/// Still selected but not armed: the DE1 slept while it was armed
+	/// (§3.12), so no flow counts for it until it is armed again.
+	@SerialName("parked")
+	Parked("parked"),
 }
 
 /// A clock as an anchor (§3.2): the shell's only arithmetic is
@@ -8701,7 +8765,9 @@ data class RecipeRunView (
 	/// When the core wants its next tick, on its monotonic clock.
 	val nextWakeMs: Long? = null,
 	/// The last cup's card, on the next cup's armed view.
-	val done: DoneCard? = null
+	val done: DoneCard? = null,
+	/// "↺ Not part of this recipe" on the machine step just done (§3.9).
+	val detachOffer: DetachOffer? = null
 )
 
 /// A recipe's estimated run time ([`BrewRecipe::estimated_duration`]).
@@ -8917,8 +8983,9 @@ data class ResolvedStep (
 	/// A Water step's grams: as stored, or × the shot as poured (else its
 	/// target), rounded to the gram; `None` when × the shot has no shot.
 	val waterG: Float? = null,
-	/// A Shot step's grams out: as poured, else its grams target, else its
-	/// ratio × its dose (or this cup's); `None` = the profile's.
+	/// A Shot step's target grams out: its grams target, else its ratio ×
+	/// its dose (or this cup's); `None` = the profile's. Its measured yield
+	/// instead feeds subsequent × shot Water steps.
 	val shotOutG: Float? = null,
 	val durationS: UInt? = null,
 	/// How it ends, with this cup's target.
@@ -9054,8 +9121,14 @@ data class RestorePlan (
 	val maintenance: PlanAction,
 	val visualizerPrefs: PlanAction,
 	/// The flow-calibration ledger (#673): the backup's replaces the device's
-	/// on Replace, or on a merge into an empty one.
+	/// on Replace, or on a merge into an empty one, and merges into it on a
+	/// merge (#697, [`flow_calibration_merge`](Self::flow_calibration_merge)).
 	val flowCalibration: PlanAction,
+	/// Apply [`flow_calibration`](Self::flow_calibration) by merging the
+	/// backup's rows into the device's ledger
+	/// ([`FlowCalibrationState::merge`](crate::flow_calibration::FlowCalibrationState::merge)),
+	/// not by replacing it.
+	val flowCalibrationMerge: Boolean? = null,
 	/// The deleted-shots ledger (#944, X28): Apply whenever the backup carries
 	/// one, in either mode. Applying adds its entries to the device's
 	/// ([`crate::deleted_shots::record_deleted_shots`] over both ledgers), never
@@ -9268,6 +9341,14 @@ enum class RunActionKind(val string: String) {
 	/// End the run as Partial.
 	@SerialName("end")
 	End("end"),
+	/// Settle an Unconfirmed step as done with what was recorded.
+	@SerialName("markDone")
+	MarkDone("markDone"),
+	/// "↺ Not part of this recipe": take the flow of the machine step just
+	/// done out of the run, within [`DETACH_WINDOW_MS`]. Names the offer's
+	/// run, which may be the one that just closed.
+	@SerialName("detach")
+	Detach("detach"),
 }
 
 /// A run action (§3.10): a compare-and-set on the run and, for a step
@@ -9275,9 +9356,9 @@ enum class RunActionKind(val string: String) {
 @Serializable
 data class RunAction (
 	val runId: String,
-	/// The step the action means: the current one for Next, Skip and Back,
-	/// the done step for Redo. Run actions (Start, Pause, Resume, End) don't
-	/// need one.
+	/// The step the action means: the current one for Next, Skip, Back and
+	/// Mark done, the done (or Unconfirmed) step for Redo, the offer's step
+	/// for Detach. Run actions (Start, Pause, Resume, End) don't need one.
 	val stepId: String? = null,
 	val action: RunActionKind
 )
@@ -10966,6 +11047,16 @@ sealed class AttentionReason {
 	data class Blocked(val details: AttentionReasonBlockedInner): AttentionReason()
 }
 
+/// Where a Replace restore's "Back up first" sends the backup: Google Drive
+/// when it's connected, else a file.
+@Serializable
+enum class BackupDestination(val string: String) {
+	@SerialName("drive")
+	Drive("drive"),
+	@SerialName("file")
+	File("file"),
+}
+
 /// Generated type representing the anonymous struct variant `Low` of the `BagStock` Rust enum
 @Serializable
 data class BagStockLowInner (
@@ -11282,6 +11373,126 @@ enum class Compare(val string: String) {
 	/// Exit when the metric falls below the threshold.
 	@SerialName("under")
 	Under("under"),
+}
+
+/// An action with a gate of its own: destructive, typed or undoable. A plain
+/// question (rate this bag, apply these settings) isn't one; the shells ask
+/// it without a gate.
+@Serializable
+sealed class ConfirmAction {
+	/// Settings › Erase all data (web: Reset app).
+	@Serializable
+	@SerialName("eraseAll")
+	object EraseAll: ConfirmAction()
+	/// A restore that replaces this device's library and history.
+	@Serializable
+	@SerialName("restoreReplace")
+	object RestoreReplace: ConfirmAction()
+	/// A restore that merges into this device, when its plan asks.
+	@Serializable
+	@SerialName("restoreMerge")
+	object RestoreMerge: ConfirmAction()
+	/// Reset the DE1's machine settings to factory defaults.
+	@Serializable
+	@SerialName("resetMachineSettings")
+	object ResetMachineSettings: ConfirmAction()
+	/// Start with an empty history after the stored one couldn't open.
+	@Serializable
+	@SerialName("startEmptyHistory")
+	object StartEmptyHistory: ConfirmAction()
+	@Serializable
+	@SerialName("deleteBag")
+	object DeleteBag: ConfirmAction()
+	@Serializable
+	@SerialName("deleteRoaster")
+	object DeleteRoaster: ConfirmAction()
+	@Serializable
+	@SerialName("deleteShot")
+	object DeleteShot: ConfirmAction()
+	@Serializable
+	@SerialName("deleteProfile")
+	object DeleteProfile: ConfirmAction()
+	/// Hide a built-in profile: nothing is lost, and Undo brings it back.
+	@Serializable
+	@SerialName("hideBuiltinProfile")
+	object HideBuiltinProfile: ConfirmAction()
+	@Serializable
+	@SerialName("deleteRecipe")
+	object DeleteRecipe: ConfirmAction()
+	@Serializable
+	@SerialName("deleteBrewMethod")
+	object DeleteBrewMethod: ConfirmAction()
+	@Serializable
+	@SerialName("removeGrinder")
+	object RemoveGrinder: ConfirmAction()
+	/// Delete the shots older than a day.
+	@Serializable
+	@SerialName("freeUpSpace")
+	object FreeUpSpace: ConfirmAction()
+	/// Delete raw Bluetooth captures past the kept limit.
+	@Serializable
+	@SerialName("deleteCaptures")
+	object DeleteCaptures: ConfirmAction()
+	/// Keep fewer automatic Google Drive copies, deleting the older ones.
+	@Serializable
+	@SerialName("deleteDriveCopies")
+	object DeleteDriveCopies: ConfirmAction()
+	/// Leave an editor with unsaved changes.
+	@Serializable
+	@SerialName("discardChanges")
+	object DiscardChanges: ConfirmAction()
+	/// Disconnect the DE1 while it pours, so Crema's stops won't run.
+	@Serializable
+	@SerialName("disconnectWhilePouring")
+	object DisconnectWhilePouring: ConfirmAction()
+	/// Forget a remembered DE1 or scale.
+	@Serializable
+	@SerialName("forgetDevice")
+	object ForgetDevice: ConfirmAction()
+	/// Forget a paired remote, on the hub.
+	@Serializable
+	@SerialName("forgetRelayRemote")
+	object ForgetRelayRemote: ConfirmAction()
+	/// Forget the hub, on a remote.
+	@Serializable
+	@SerialName("forgetRelayHub")
+	object ForgetRelayHub: ConfirmAction()
+	/// Make a new relay key, unpairing every device.
+	@Serializable
+	@SerialName("resetRelayKey")
+	object ResetRelayKey: ConfirmAction()
+	/// Start a descale, clean or steam-rinse cycle.
+	@Serializable
+	@SerialName("startMaintenance")
+	object StartMaintenance: ConfirmAction()
+	/// Flash new DE1 firmware.
+	@Serializable
+	@SerialName("firmwareUpdate")
+	object FirmwareUpdate: ConfirmAction()
+	/// Set the heater's mains voltage to this many volts: typed back.
+	@Serializable
+	@SerialName("setMainsVoltage")
+	data class SetMainsVoltage(val content: UShort): ConfirmAction()
+	/// Set the AC mains frequency to this many Hz: typed back.
+	@Serializable
+	@SerialName("setMainsFrequency")
+	data class SetMainsFrequency(val content: UShort): ConfirmAction()
+	/// Write a sensor calibration.
+	@Serializable
+	@SerialName("calibrateSensor")
+	data class CalibrateSensor(val content: CalTarget): ConfirmAction()
+	/// Put a sensor's calibration back to its factory value.
+	@Serializable
+	@SerialName("resetSensorCalibration")
+	data class ResetSensorCalibration(val content: CalTarget): ConfirmAction()
+	/// Set the machine-wide flow multiplier.
+	@Serializable
+	@SerialName("setFlowDefault")
+	object SetFlowDefault: ConfirmAction()
+	/// Put the machine-wide flow multiplier back to its default.
+	@Serializable
+	@SerialName("resetFlowDefault")
+	object ResetFlowDefault: ConfirmAction()
 }
 
 /// What an add or an edit gives the shell: the container, or the reason.
@@ -11730,7 +11941,11 @@ sealed class GrinderWriteError {
 	@Serializable
 	@SerialName("KeyUnsupported")
 	object KeyUnsupported: GrinderWriteError()
-	/// Any other code, as sent (at most 80 bytes; empty when none came).
+	/// A `fail` reply with no code.
+	@Serializable
+	@SerialName("Unspecified")
+	object Unspecified: GrinderWriteError()
+	/// Any other code, as sent (at most 80 bytes).
 	@Serializable
 	@SerialName("Other")
 	data class Other(val content: String): GrinderWriteError()

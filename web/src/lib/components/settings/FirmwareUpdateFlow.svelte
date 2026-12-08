@@ -18,6 +18,7 @@
 	import { FlashPhase } from '#lib/core/index.js';
 	import { FirmwareBuildStatus } from '#lib/core/crema-core.js';
 	import { firmwareBuildReport } from '#lib/firmware/build-copy.js';
+	import { gateFor, typedMatches as gateTypedMatches, typedWord } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import type { De1State } from '#lib/ble/index.js';
 	import type { FirmwareUpdateController } from '#lib/firmware/firmware-update.svelte.js';
 	import {
@@ -56,9 +57,11 @@
 	/** Connect / Disconnect on the power-cycle step (`powerCycleLinkAction`). */
 	const linkAction = $derived(flow.status ? powerCycleLinkAction(flow.status, de1State) : null);
 
-	const EXPECTED_TOKEN = 'UPDATE';
+	/** The flash's gate, from the core's table (#602): its word, in any case. */
+	const gate = gateFor({ type: 'firmwareUpdate' });
+	const EXPECTED_TOKEN = typedWord(gate) ?? '';
 	let typed = $state('');
-	const typedMatches = $derived(typed.trim().toUpperCase() === EXPECTED_TOKEN);
+	const typedMatches = $derived(gateTypedMatches(gate, typed));
 
 	const status = $derived(flow.status);
 	const selected = $derived(flow.selected);

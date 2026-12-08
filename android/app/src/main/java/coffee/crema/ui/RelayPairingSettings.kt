@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import coffee.crema.core.ConfirmAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -111,7 +112,7 @@ internal fun RelayPairingRows(ui: MainUiState, actions: RelayPairingActions, sta
             title = forgetRemoteTitle(d.name),
             body = FORGET_REMOTE_BODY,
             confirmLabel = "Forget",
-            danger = true,
+            action = ConfirmAction.ForgetRelayRemote,
             onConfirm = { forgetRemote = null; actions.forgetRemote(d.id) },
             onDismiss = { forgetRemote = null },
         )
@@ -121,7 +122,7 @@ internal fun RelayPairingRows(ui: MainUiState, actions: RelayPairingActions, sta
             title = forgetHubTitle(h.name),
             body = FORGET_HUB_BODY,
             confirmLabel = "Forget",
-            danger = true,
+            action = ConfirmAction.ForgetRelayHub,
             onConfirm = { forgetHub = null; actions.forgetHub(h.id) },
             onDismiss = { forgetHub = null },
         )
@@ -131,7 +132,7 @@ internal fun RelayPairingRows(ui: MainUiState, actions: RelayPairingActions, sta
             title = RESET_KEY_TITLE,
             body = RESET_KEY_BODY,
             confirmLabel = "Reset",
-            danger = true,
+            action = ConfirmAction.ResetRelayKey,
             onConfirm = { resetKey = false; actions.resetKey() },
             onDismiss = { resetKey = false },
         )

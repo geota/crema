@@ -1,5 +1,6 @@
 package coffee.crema.ui.components
 
+import coffee.crema.core.ConfirmAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
@@ -98,8 +99,7 @@ private fun CalibrationApplyDialog(vm: MainViewModel, ui: MainUiState, target: C
         title = "${name.replaceFirstChar(Char::uppercase)} sensor",
         body = "Calibration changes how the DE1 interprets $name readings from now on. Enter what the DE1 showed and what your reference measured, then type “$name”.",
         confirmLabel = "Apply",
-        requireTyped = name,
-        typedIgnoreCase = true,
+        action = ConfirmAction.CalibrateSensor(target),
         onConfirm = {
             refusal = vm.writeCalibration(target, unit.toCanonical(reported.toFloat()), unit.toCanonical(measured.toFloat()))
             if (refusal == null) onClose()

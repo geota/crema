@@ -1,5 +1,6 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.core.ConfirmAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -204,6 +205,7 @@ fun BeanDetailSheet(
             title = "Delete bean?",
             body = "“${bean.name}” will be removed. This can’t be undone.",
             what = "bag",
+            action = ConfirmAction.DeleteBag,
             remoteAvailable = remoteDeleteAvailable,
             onConfirm = { remote -> confirmDelete = false; onDelete(remote); onDismiss() },
             onDismiss = { confirmDelete = false },

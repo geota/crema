@@ -428,6 +428,44 @@ describe('the connected grinder over Web Bluetooth', () => {
 		}
 	});
 
+	it('the confirmed firmware fills the write commands, and each frame written restarts the reply clock (#687)', async () => {
+		const written = vi.spyOn(core, 'grinderFrameWritten');
+		try {
+			const t = await connectedApp();
+			expect(t.view().capabilities?.commands.set_grind_rpm ?? null).toBeNull();
+			await t.send(base(103_111_020), 100);
+			await t.send(period(), 200);
+			expect(t.view().capabilities?.commands.set_grind_rpm).toEqual({ min: 500, max: 1500 });
+			expect(t.view().capabilities?.commands.select_preset).toBe(10);
+			// Ready on idle sent the preset export: each of its frames was reported.
+			await settle();
+			const exportWrites = t.grinder.writes.length - 4;
+			expect(exportWrites).toBeGreaterThan(0);
+			expect(written).toHaveBeenCalledTimes(exportWrites);
+		} finally {
+			written.mockRestore();
+		}
+	});
+
+	it('logs a refused write as the core words it (#687)', async () => {
+		const t = await connectedApp();
+		const internals = t.app as unknown as { applyCoreOutput(out: CoreOutput): void };
+		internals.applyCoreOutput({
+			events: [
+				{
+					type: 'GrinderWriteFailed',
+					content: {
+						write: { type: 'FeedRpm', content: { rpm: 65 } },
+						error: { type: 'Unspecified' },
+						message: 'The grinder refused the feeder speed (65 rpm): it gave no reason'
+					}
+				}
+			],
+			commands: []
+		} as unknown as CoreOutput);
+		expect(t.log()).toContain('The grinder refused the feeder speed (65 rpm): it gave no reason');
+	});
+
 	it('holds connects while a DE1 firmware flash runs', async () => {
 		const statuses: string[] = [];
 		const m = new GrinderManager(core, {

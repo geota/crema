@@ -45,7 +45,7 @@
 	import StButton from '../StButton.svelte';
 	import MainsConfirmModal from '../MainsConfirmModal.svelte';
 	import { onMount } from 'svelte';
-	import { confirmAt, confirmDialog, RESET_APP_CONFIRM } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { appLogBody, appLogTarget, sendAppLog } from '#lib/decent/applog.js';
 	import { factoryResetLocalData } from '#lib/security/factory-reset.js';
 	import { stopHistoryDb } from '#lib/history-db/start.js';
@@ -228,11 +228,10 @@
 	async function resetMachineSettings(): Promise<void> {
 		if (!app || resetBusy) return;
 		if (
-			!(await confirmDialog({
+			!(await confirmAction({ type: 'resetMachineSettings' }, {
 				message:
 					'Reset the 7 DE1 machine settings to factory defaults? Your flow calibration stays as it is.',
 				confirmLabel: 'Reset',
-				danger: true
 			}))
 		) {
 			return;
@@ -297,7 +296,7 @@
 	async function factoryReset(): Promise<void> {
 		if (typeof window === 'undefined' || resetting) return;
 		// The highest-blast-radius action: a typed word, as on Android.
-		const ok = await confirmAt(RESET_APP_CONFIRM, {
+		const ok = await confirmAction({ type: 'eraseAll' }, {
 			title: 'Reset the Crema app on this device?',
 			message:
 				'This permanently erases from this browser:\n' +

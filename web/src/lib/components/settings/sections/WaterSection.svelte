@@ -52,6 +52,7 @@
 	import StStepper from '../StStepper.svelte';
 	import StToggle from '../StToggle.svelte';
 	import StMaintenanceRow from '../StMaintenanceRow.svelte';
+	import { gateFor } from '#lib/components/shared/confirm-dialog.svelte.js';
 
 	let { app }: { app: CremaApp | null } = $props();
 
@@ -159,6 +160,8 @@
 	// completing properly. The user marks complete manually.
 
 	type CycleKind = 'descale' | 'clean' | 'steamrinse';
+	/** A cycle's gate, from the core's table (#602): a plain yes. */
+	const cycleGate = gateFor({ type: 'startMaintenance' });
 	type CycleSpec = {
 		title: string;
 		copy: string;
@@ -657,7 +660,7 @@
 				</button>
 				<button
 					type="button"
-					class="st-btn st-btn-primary"
+					class={['st-btn', cycleGate.danger ? 'st-btn-danger' : 'st-btn-primary']}
 					onclick={confirmCycle}
 					disabled={running || !connected || !machineIdle}
 				>
