@@ -5130,7 +5130,11 @@ impl CremaCore {
         if self.shot_started.is_some()
             && let Some(estimator) = self.flow_weight.as_mut()
         {
-            estimator.add(self.hidden_pour.take(), true);
+            // The ledger's cup water takes the same credit (#921): a shot
+            // whose start reports were lost doesn't read low there either.
+            let hidden = self.hidden_pour.take();
+            estimator.add(hidden, true);
+            self.flow_cal_hidden(hidden);
         }
         if self.shot_started.is_some() {
             self.flow_cal_sample(increment_ml.min(sample.group_flow.max(0.0) * MAX_COUNTED_GAP_S));
@@ -7261,13 +7265,17 @@ impl CremaCore {
             ended_without_triggering_stop,
         });
         // Flow calibration (#673): the multiplier the shot ran with, and its
-        // ledger row, measured now the cup has settled.
+        // ledger row, measured now the cup has settled. An aborted pull the
+        // shells discard gets none (#697): a row for a shot not in history.
         let flow_multiplier = self.flow_cal_shot_finished(
             &record.samples,
             self.shot_stop_reason,
             began_unseen,
             final_weight,
         );
+        if disposition == de1_domain::ShotDisposition::DiscardAborted {
+            self.flow_cal_drop_draft();
+        }
         // The shell assembles the StoredShot from this on the event (F10).
         self.pending_shot = Some(CompletedShot {
             record,

@@ -7326,6 +7326,11 @@ export enum PlanCode {
 	UnknownKinds = "unknownKinds",
 	Duplicates = "duplicates",
 	DeletedHere = "deletedHere",
+	/**
+	 * The backup's flow calibration can't be read: this device keeps its
+	 * own (#697). A warning, never a refusal.
+	 */
+	FlowCalibrationKept = "flowCalibrationKept",
 }
 
 /** One refusal or warning. */
@@ -8700,9 +8705,17 @@ export interface RestorePlan {
 	visualizerPrefs: PlanAction;
 	/**
 	 * The flow-calibration ledger (#673): the backup's replaces the device's
-	 * on Replace, or on a merge into an empty one.
+	 * on Replace, or on a merge into an empty one, and merges into it on a
+	 * merge (#697, [`flow_calibration_merge`](Self::flow_calibration_merge)).
 	 */
 	flowCalibration: PlanAction;
+	/**
+	 * Apply [`flow_calibration`](Self::flow_calibration) by merging the
+	 * backup's rows into the device's ledger
+	 * ([`FlowCalibrationState::merge`](crate::flow_calibration::FlowCalibrationState::merge)),
+	 * not by replacing it.
+	 */
+	flowCalibrationMerge?: boolean;
 	/**
 	 * The deleted-shots ledger (#944, X28): Apply whenever the backup carries
 	 * one, in either mode. Applying adds its entries to the device's

@@ -35,7 +35,7 @@ private fun counts(vararg parts: Pair<Int, String>): String? {
 private val STORE_NAMES = mapOf(
     "shots" to "shot history", "beans" to "bean library", "profiles" to "custom profiles",
     "recipes" to "brew recipes", "settings" to "settings", "maintenance" to "maintenance log",
-    "profileMeta" to "profile pins",
+    "profileMeta" to "profile pins", "flowCalibration" to "flow calibration",
 )
 
 private fun RestorePlan.note(code: PlanCode): PlanNote? = (refusals + warnings).firstOrNull { it.code == code }
@@ -74,6 +74,7 @@ private fun warningLines(plan: RestorePlan): List<String> = plan.warnings.mapNot
             else "Adds the newest $added of ${added + (w.count?.toInt() ?: 0)} shots: Crema keeps 300 for now. None of yours are removed."
         }
         PlanCode.Omitted -> "This backup left out ${plural(w.count?.toInt() ?: 0, "item")}."
+        PlanCode.FlowCalibrationKept -> "This backup's flow calibration can't be read, so this device keeps its own."
         else -> null
     }
 }

@@ -7639,6 +7639,10 @@ enum class PlanCode(val string: String) {
 	Duplicates("duplicates"),
 	@SerialName("deletedHere")
 	DeletedHere("deletedHere"),
+	/// The backup's flow calibration can't be read: this device keeps its
+	/// own (#697). A warning, never a refusal.
+	@SerialName("flowCalibrationKept")
+	FlowCalibrationKept("flowCalibrationKept"),
 }
 
 /// One refusal or warning.
@@ -9085,8 +9089,14 @@ data class RestorePlan (
 	val maintenance: PlanAction,
 	val visualizerPrefs: PlanAction,
 	/// The flow-calibration ledger (#673): the backup's replaces the device's
-	/// on Replace, or on a merge into an empty one.
+	/// on Replace, or on a merge into an empty one, and merges into it on a
+	/// merge (#697, [`flow_calibration_merge`](Self::flow_calibration_merge)).
 	val flowCalibration: PlanAction,
+	/// Apply [`flow_calibration`](Self::flow_calibration) by merging the
+	/// backup's rows into the device's ledger
+	/// ([`FlowCalibrationState::merge`](crate::flow_calibration::FlowCalibrationState::merge)),
+	/// not by replacing it.
+	val flowCalibrationMerge: Boolean? = null,
 	/// The deleted-shots ledger (#944, X28): Apply whenever the backup carries
 	/// one, in either mode. Applying adds its entries to the device's
 	/// ([`crate::deleted_shots::record_deleted_shots`] over both ledgers), never

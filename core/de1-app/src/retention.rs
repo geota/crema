@@ -8,7 +8,8 @@
 //! the default's (see the domain module). Nothing is learned or used:
 //!
 //! - before the shell seeds the ledger, or after a blob that didn't parse;
-//! - on a remote (its own ledger isn't the hub's);
+//! - on a remote (its own ledger isn't the hub's): it shows the hub's model
+//!   and row instead, from the relay snapshot (#747);
 //! - on a machine Crema doesn't identify (no serial, a Bengle);
 //! - while "Use defaults" is set, until "Learn again".
 //!
@@ -18,7 +19,7 @@
 use de1_domain::flow_cal_control::{ActiveProfile, from_milli, write_raw};
 use de1_domain::flow_weight::{DECENZA_RETENTION, RetentionModel};
 use de1_domain::retention_fit::{
-    BASE_MIN_G, BlindBound, RetentionFit, RetentionSample, blind_bound, fit_retention,
+    BASE_MAX_G, BASE_MIN_G, BlindBound, RetentionFit, RetentionSample, blind_bound, fit_retention,
     retention_samples,
 };
 use serde::{Deserialize, Serialize};
@@ -113,9 +114,43 @@ impl CremaCore {
         blind_bound(&self.retention_samples_for(serial), dose_g?)
     }
 
+    /// On a remote, the hub's "Weight estimate model" view from its relay
+    /// snapshot (#747; `None` before one, or from an older hub): the remote's
+    /// live estimate takes the hub's model and its row shows the hub's
+    /// words, so it never shows its own default while the hub stops on a
+    /// learned one. A view that doesn't parse is none. Display only: a remote
+    /// never stops a shot.
+    pub fn set_hub_retention_json(&mut self, json: Option<&str>) {
+        self.flow_cal.hub_retention =
+            json.and_then(|j| serde_json::from_str::<RetentionView>(j).ok());
+    }
+
+    /// The hub's model on a remote, and its weighed shots when learned.
+    fn hub_retention_in_use(&self) -> Option<(RetentionModel, Option<u32>)> {
+        let hub = self
+            .flow_cal
+            .hub_retention
+            .as_ref()
+            .filter(|_| self.read_only)?;
+        if !hub.base_in_use_g.is_finite() {
+            return None;
+        }
+        let model = RetentionModel {
+            per_dose: DECENZA_RETENTION.per_dose,
+            base_g: hub.base_in_use_g.clamp(BASE_MIN_G, BASE_MAX_G),
+        };
+        let learned = hub.fit.adopted && !hub.use_defaults;
+        Some((model, learned.then_some(hub.fit.shots)))
+    }
+
     /// The model a shot starting now takes, and the weighed shots behind it
     /// when it is a learned one.
     pub(crate) fn retention_in_use(&self) -> (RetentionModel, Option<u32>) {
+        if self.read_only {
+            return self
+                .hub_retention_in_use()
+                .unwrap_or((DECENZA_RETENTION, None));
+        }
         let Some(serial) = self.flow_cal_serial() else {
             return (DECENZA_RETENTION, None);
         };
@@ -135,9 +170,22 @@ impl CremaCore {
         }
     }
 
-    /// The "Weight estimate model" row for the connected DE1.
+    /// The "Weight estimate model" row for the connected DE1. On a remote,
+    /// the hub's row, its button off (#747).
     #[must_use]
     pub fn retention_view(&self) -> RetentionView {
+        if let Some(hub) = self
+            .flow_cal
+            .hub_retention
+            .as_ref()
+            .filter(|_| self.read_only)
+        {
+            return RetentionView {
+                machine: FlowCalMachine::Remote,
+                button_enabled: false,
+                ..hub.clone()
+            };
+        }
         let machine = match self.flow_cal_machine() {
             _ if self.read_only => FlowCalMachine::Remote,
             Ok(_) if !self.flow_cal.ledger_ok => FlowCalMachine::NoLedger,
