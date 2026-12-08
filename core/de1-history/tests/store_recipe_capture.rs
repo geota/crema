@@ -628,6 +628,48 @@ fn portable_cut_does_not_rewrite_an_ordinary_row_that_later_acquires_a_link() {
 }
 
 #[test]
+fn overlapping_portable_cuts_keep_first_snapshots_during_repeated_upserts() {
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let row = |note: &str| json!({"id":SHOT,"completedAt":3,"notes":note}).to_string();
+    let original = row("Original");
+    let revised = row("First revision");
+    s.upsert(&[RowIn::new(original.clone())]).unwrap();
+    let first = s.portable_export_begin().unwrap();
+    s.upsert(&[RowIn::new(revised.clone())]).unwrap();
+    let second = s.portable_export_begin().unwrap();
+    let legacy = s.export_begin().unwrap();
+
+    // Ordinary UPSERT edits continue to work even when one or both cuts
+    // already have saved bytes for the row. Neither snapshot is replaced.
+    for note in ["Second revision", "Third revision"] {
+        let current = row(note);
+        s.upsert(&[RowIn::new(current.clone())]).unwrap();
+        assert_eq!(s.get(&[SHOT.into()]).unwrap()[0].row_json, current);
+        for (cut, snapshot) in [(first, &original), (second, &revised)] {
+            s.export_rewind(cut.token).unwrap();
+            assert_eq!(&s.export_next(cut.token, 10).unwrap()[0].row_json, snapshot);
+        }
+        s.export_rewind(legacy.token).unwrap();
+        assert_eq!(
+            s.export_next(legacy.token, 10).unwrap()[0].row_json,
+            current
+        );
+    }
+    s.export_end(first.token).unwrap();
+    let final_row = row("Final revision");
+    s.upsert(&[RowIn::new(final_row.clone())]).unwrap();
+    assert_eq!(s.get(&[SHOT.into()]).unwrap()[0].row_json, final_row);
+    s.export_rewind(second.token).unwrap();
+    assert_eq!(
+        s.export_next(second.token, 10).unwrap()[0].row_json,
+        revised
+    );
+    s.export_end(second.token).unwrap();
+    s.export_end(legacy.token).unwrap();
+}
+
+#[test]
 fn portable_cut_uses_the_same_ownership_parser_as_history() {
     let d = dir();
     let mut s = create(&file(&d, "test.db"));

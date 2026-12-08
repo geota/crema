@@ -142,6 +142,8 @@ CREATE INDEX IF NOT EXISTS temp.walk_set_rid ON walk_set(rid)";
 // first edit while this walk is open (copy-on-write, no full shot copy).
 // Legacy walks still use current rows. No permanent schema or portable
 // open record; heavy parts/series retain their existing hold semantics.
+// Explicitly skip already saved rows: the outer UPSERT's conflict policy
+// can override INSERT OR IGNORE within an SQLite trigger.
 const PORTABLE_SET: &str = "CREATE TEMP TABLE IF NOT EXISTS portable_token (
   token INTEGER PRIMARY KEY
 ) WITHOUT ROWID;
@@ -162,8 +164,11 @@ CREATE TEMP TRIGGER IF NOT EXISTS portable_row_before_update
 BEFORE UPDATE OF row_json ON main.shot
 WHEN OLD.row_json IS NOT NEW.row_json
 BEGIN
-  INSERT OR IGNORE INTO portable_row(token,rid,row_json)
-  SELECT w.token, OLD.rid, OLD.row_json FROM walk_set w JOIN portable_token p ON p.token=w.token WHERE w.rid=OLD.rid;
+  INSERT INTO portable_row(token,rid,row_json)
+  SELECT w.token, OLD.rid, OLD.row_json FROM walk_set w JOIN portable_token p ON p.token=w.token
+  WHERE w.rid=OLD.rid AND NOT EXISTS (
+      SELECT 1 FROM portable_row saved WHERE saved.token=w.token AND saved.rid=w.rid
+  );
 END;";
 
 impl Store {
