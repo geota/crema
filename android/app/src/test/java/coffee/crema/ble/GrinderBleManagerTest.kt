@@ -44,7 +44,7 @@ class GrinderBleManagerTest {
             scope = scope,
             json = json,
             log = {},
-            writeDe1 = { _, _, _, _ -> false },
+            writeDe1 = { _, _, _, _, _ -> false },
             writeScale = {},
             writeGrinder = { bytes -> manager.writeCommand(bytes) },
             profileWriteFailed = { "{}" },

@@ -39,7 +39,7 @@ class CoreLaneTest {
         scope = this,
         json = coreJson,
         log = { log += it },
-        writeDe1 = { target, _, urgent, _ -> writeDe1(target, urgent) },
+        writeDe1 = { target, _, urgent, _, guard -> if (guard?.invoke() == false) false else writeDe1(target, urgent) },
         writeScale = { scaleWrites += it.toList() },
         profileWriteFailed = { EMPTY },
         dispatcher = StandardTestDispatcher(testScheduler),
@@ -110,6 +110,23 @@ class CoreLaneTest {
     }
 
     @Test
+    fun `scheduled output rechecks authority at the actual queued write`() = runTest {
+        val lane = lane()
+        val output = CoreOutput(emptyList(), listOf(write(WriteTarget.De1RequestedState, 0x13)))
+        var valid = true
+        lane.applyOutput(output, beforeDe1Write = { valid })
+        // The output was prepared, but its owner/target/expiry changed before
+        // the write coroutine actually ran.
+        valid = false
+        advanceUntilIdle()
+        assertEquals(emptyList(), de1)
+        valid = true
+        lane.applyOutput(output, beforeDe1Write = { valid })
+        advanceUntilIdle()
+        assertEquals(listOf(WriteTarget.De1RequestedState to false), de1)
+    }
+
+    @Test
     fun `scale writes go out on their own, DE1 writes in order`() = runTest {
         val lane = lane()
         lane.applyOutput(
@@ -135,7 +152,7 @@ class CoreLaneTest {
             scope = this,
             json = coreJson,
             log = { log += it },
-            writeDe1 = { target, data, urgent, _ -> de1 += target to urgent; bytes += data.toList(); wedged.await() },
+            writeDe1 = { target, data, urgent, _, _ -> de1 += target to urgent; bytes += data.toList(); wedged.await() },
             writeScale = {},
             profileWriteFailed = { EMPTY },
             dispatcher = StandardTestDispatcher(testScheduler),
@@ -177,7 +194,7 @@ class CoreLaneTest {
             scope = this,
             json = coreJson,
             log = { log += it },
-            writeDe1 = { _, _, _, _ -> true },
+            writeDe1 = { _, _, _, _, _ -> true },
             writeScale = {},
             readState = { reads++ },
             profileWriteFailed = { EMPTY },

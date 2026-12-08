@@ -440,6 +440,47 @@ class HeadlessWindowTest {
     }
 
     @Test
+    fun a_scheduled_receipt_waits_for_both_service_and_hydration_and_cannot_be_replaced() {
+        val receipt = WakeAlarmToken("revision", "02:00:00:00:00:01", 1u, WakeInstant(0, port.wallNow()))
+        port.preflight = Preflight.Wait
+        port.leg = LegStart.Pending
+        startWake(WindowReason.ScheduledWake(0, receipt))
+        window.onLink(true)
+        assertFalse(window.scheduleReady)
+        assertFalse(port.view!!.turnOffSchedule, "don't offer an action before settings hydrate")
+        window.onServiceForeground(true)
+        assertFalse(window.scheduleReady)
+        port.preflight = Preflight.Ok
+        window.check()
+        assertTrue(window.scheduleReady)
+        assertTrue(port.view!!.turnOffSchedule)
+        assertTrue(window.canTurnOffSchedule(window.windowId))
+        assertFalse(window.canTurnOffSchedule(window.windowId + 1))
+        startWake(WindowReason.ScheduledWake(0, receipt.copy(generation = "later")))
+        assertEquals(receipt, window.scheduledReceipt)
+        window.onScheduleWoke()
+        assertFalse(window.scheduleReady)
+        assertTrue(port.wakes.isEmpty())
+        assertEquals(0, port.sleeps)
+    }
+
+    @Test
+    fun a_late_scheduled_receipt_does_not_get_a_fresh_connection_timeout() {
+        val remaining = 30_000L
+        val receipt = WakeAlarmToken("revision", "02:00:00:00:00:01", 1u,
+            WakeInstant(0, port.wallNow() - WakeAlarmTimes.grace + remaining))
+        port.leg = LegStart.Pending
+        startWake(WindowReason.ScheduledWake(0, receipt))
+        port.clock += 5_000L
+        window.onServiceForeground(true)
+        port.clock += remaining - 5_000L
+        window.onLink(true)
+        assertFalse(window.live)
+        assertFalse(window.scheduleReady)
+        assertTrue(port.wakes.isEmpty())
+    }
+
+    @Test
     fun a_scheduled_wake_the_core_never_sends_ends_quietly() {
         startWake(WindowReason.ScheduledWake(occurrenceLocalMs = 0))
         window.onLink(true)

@@ -87,6 +87,13 @@ pub const fn is_bengle_model(raw: u32) -> bool {
     raw >= 128
 }
 
+/// A known released classic DE1 model (not the unset sentinel, unknown
+/// future models, or Bengle). Required before scheduling an Android alarm.
+#[must_use]
+pub const fn is_classic_model(raw: u32) -> bool {
+    matches!(raw, 1..=7)
+}
+
 /// The Bengle end-of-shot weight register (`0x803864`): grams × 100, 0 = off;
 /// the firmware persists it and stops a shot there with its integrated scale.
 /// Bengle-only, write-only from Crema's side (de1app `set_end_of_shot_weight`,

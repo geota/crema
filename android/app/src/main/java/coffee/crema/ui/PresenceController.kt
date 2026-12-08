@@ -60,6 +60,7 @@ internal class PresenceController(
     appInForeground: Boolean = true,
     /** The user's wake / sleep schedule as the core's `MachineSchedule` JSON. */
     private val scheduleJson: () -> String = { """{"enabled":false}""" },
+    private val managedWakeTick: () -> Unit = {},
 ) {
     /** The idle-sleep timer's feed (see [IdleSleepRunner]): every input goes to
      *  the core with `elapsedRealtime`, and the output (the Sleep write, a
@@ -157,8 +158,9 @@ internal class PresenceController(
     fun scheduleTick() {
         lane.route("Schedule") {
             val utc = System.currentTimeMillis()
-            bridge.scheduleTick(ScheduleClock.localNowMs(utc), utc, SystemClock.elapsedRealtime().toULong())
+            bridge.scheduleManagedTick(ScheduleClock.localNowMs(utc), utc, SystemClock.elapsedRealtime().toULong())
         }
+        managedWakeTick()
     }
 
     // ── The idle-sleep timer ─────────────────────────────────────────────────

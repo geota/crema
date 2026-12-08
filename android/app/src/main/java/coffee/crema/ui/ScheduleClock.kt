@@ -10,8 +10,8 @@ import java.time.ZoneId
  *
  * On a classic DE1 the schedule runs on the 30 s tick while Crema is running:
  * open, or kept connected in the background while plugged in (the charging
- * keep-alive). Waking with Crema closed needs the process-scoped session and
- * its own exact-alarm design. A Bengle keeps its wake windows in its firmware,
+ * keep-alive). With exact-alarm access, a classic DE1's due wake starts the
+ * same session through a headless window. A Bengle keeps its wake windows in its firmware,
  * so it wakes with Crema closed.
  */
 object ScheduleClock {

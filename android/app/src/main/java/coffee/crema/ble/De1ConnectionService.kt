@@ -226,7 +226,10 @@ class De1ConnectionService : Service() {
                     if (window != null && window.actions) {
                         addAction(0, "Sleep now", WindowActionReceiver.pending(context, WindowActionReceiver.ACTION_SLEEP_NOW, window.windowId))
                         addAction(0, "Keep awake", WindowActionReceiver.pending(context, WindowActionReceiver.ACTION_KEEP_AWAKE, window.windowId))
-                        if (open != null) addAction(0, "Open", open)
+                        if (open != null && !window.turnOffSchedule) addAction(0, "Open", open)
+                    }
+                    if (window?.turnOffSchedule == true) {
+                        addAction(0, "Turn off schedule", WindowActionReceiver.pending(context, WindowActionReceiver.ACTION_TURN_OFF_SCHEDULE, window.windowId))
                     }
                 }
                 .setOngoing(true)

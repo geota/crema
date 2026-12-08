@@ -13,7 +13,7 @@ sealed interface WindowReason {
      * check, Q3). [occurrenceLocalMs] is the occurrence it fired for, local
      * wall-clock ms, for the core once PR 4 hands it over.
      */
-    data class ScheduledWake(val occurrenceLocalMs: Long) : WindowReason
+    data class ScheduledWake(val occurrenceLocalMs: Long, val receipt: WakeAlarmToken? = null) : WindowReason
 
     /** The widget's Wake. */
     data object WidgetWake : WindowReason
@@ -57,6 +57,7 @@ data class WindowView(
     val text: String,
     /** Sleep now, Keep awake and Open: while waking or awake. */
     val actions: Boolean,
+    val turnOffSchedule: Boolean = false,
 )
 
 /** A window notice, posted only when Background wake updates is on (X37). */
@@ -186,6 +187,7 @@ class HeadlessWindow(private val port: WindowPort) {
     private var ceiling = 0L
 
     private var startedWallMs = 0L
+    private var scheduledExpiryMs = Long.MAX_VALUE
 
     /** What [update] last showed and armed. */
     private var shownView: WindowView? = null
@@ -194,6 +196,17 @@ class HeadlessWindow(private val port: WindowPort) {
 
     /** A window is running. */
     val live: Boolean get() = phase != null
+
+    /** A scheduled receipt belongs to this window until it ends; absorbed
+     *  starts cannot replace it. Only a preflight-approved, ready Connecting
+     *  phase may authorize its wake. */
+    internal val scheduledReceipt: WakeAlarmToken?
+        get() = if (live) (reason as? WindowReason.ScheduledWake)?.receipt else null
+
+    internal val scheduleReady: Boolean
+        get() = phase == Phase.Connecting && preflightOk && linkReady && !wakeSent && port.now() < deadline
+
+    internal fun canTurnOffSchedule(id: Int): Boolean = live && id == windowId && reason is WindowReason.ScheduledWake
 
     /** A window is running and nobody has opened Crema during it: a swipe
      *  from recents is ignored (X38). */
@@ -235,8 +248,15 @@ class HeadlessWindow(private val port: WindowPort) {
         shownView = null
         shownUntil = Long.MIN_VALUE / 2
         startedWallMs = port.wallNow()
+        val receipt = (reason as? WindowReason.ScheduledWake)?.receipt
+        scheduledExpiryMs = if (receipt == null) Long.MAX_VALUE else {
+            // A late alarm doesn't get a fresh connection timeout. On this
+            // monotonic clock a rollback can't extend the received grace.
+            val remaining = (receipt.instant.atUtcMs + WakeAlarmTimes.grace - startedWallMs).coerceIn(0, WakeAlarmTimes.grace)
+            port.now() + remaining
+        }
         phase = Phase.Starting
-        deadline = port.now() + FOREGROUND_TIMEOUT_MS
+        deadline = minOf(port.now() + FOREGROUND_TIMEOUT_MS, scheduledExpiryMs)
         port.log("Headless window $windowId started: $reason")
         when (val pre = port.preflight()) {
             is Preflight.Fail -> {
@@ -347,7 +367,7 @@ class HeadlessWindow(private val port: WindowPort) {
 
     private fun connect() {
         val timeout = if (reason.sleep) SLEEP_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS
-        enter(Phase.Connecting, timeout)
+        enter(Phase.Connecting, minOf(timeout, (scheduledExpiryMs - port.now()).coerceAtLeast(0)))
     }
 
     private fun enter(next: Phase, timeout: Long) {
@@ -516,7 +536,8 @@ class HeadlessWindow(private val port: WindowPort) {
                 }
             }
         }
-        return WindowView(windowId, title, text, actions = current == Phase.Waking || current == Phase.Awake)
+        return WindowView(windowId, title, text, actions = current == Phase.Waking || current == Phase.Awake,
+            turnOffSchedule = preflightOk && reason is WindowReason.ScheduledWake)
     }
 
     private fun refusal(outcome: HeadlessOutcome): String = when (outcome) {

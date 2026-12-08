@@ -32,11 +32,12 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use de1_domain::wake_schedule::{
-    Due, MachineSchedule, SCHEDULE_GRACE_MS, firmware_wake_windows, seconds_since_sunday,
+    Due, MachineSchedule, SCHEDULE_GRACE_MS, ScheduleAction, ScheduleOccurrence,
+    firmware_wake_windows, schedule_latest_due, seconds_since_sunday,
 };
-use de1_protocol::{MachineState, MmrRegister, is_bengle_model};
+use de1_protocol::{MachineState, MmrRegister, is_bengle_model, is_classic_model};
 
-use crate::machine_requests::Initiator;
+use crate::machine_requests::{Guard, Initiator};
 use crate::{CoreOutput, CremaCore, Event, mmr_write_command};
 
 /// How often the Bengle's clock is re-sent (de1app `machine_clock_resync`,
@@ -150,6 +151,16 @@ impl BengleScheduleSync {
     }
 }
 
+/// The shell already owns the durable occurrence; this is only the core's
+/// one prepared command, fenced by the current state/request generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PreparedManagedWake {
+    occurrence: i64,
+    resolved_utc: i64,
+    model: u32,
+    target: MachineState,
+}
+
 /// Asleep or going to sleep.
 fn asleep(state: MachineState) -> bool {
     matches!(state, MachineState::Sleep | MachineState::GoingToSleep)
@@ -170,6 +181,7 @@ impl CremaCore {
         }
         self.schedule_runner.rebase(local_ms);
         self.schedule_pending_wake_until = None;
+        self.schedule_dispatch_pending = None;
         self.schedule_pending_sleep_until = None;
         self.schedule = schedule;
         // The hold follows the new schedule at once, not a tick later (review
@@ -208,21 +220,51 @@ impl CremaCore {
     /// clock `now`: a due wake or sleep, and the Bengle push and clock
     /// re-sync. Empty on a read-only mirror.
     pub fn schedule_tick(&mut self, local_ms: i64, utc_ms: i64, now: Duration) -> CoreOutput {
+        self.schedule_tick_inner(local_ms, utc_ms, now, false)
+    }
+
+    /// Android's tick: classic wakes must first win its durable occurrence
+    /// claim. Clock sleeps and the Bengle's existing schedule keep running.
+    pub fn schedule_managed_tick(
+        &mut self,
+        local_ms: i64,
+        utc_ms: i64,
+        now: Duration,
+    ) -> CoreOutput {
+        self.schedule_tick_inner(local_ms, utc_ms, now, true)
+    }
+
+    fn schedule_tick_inner(
+        &mut self,
+        local_ms: i64,
+        utc_ms: i64,
+        now: Duration,
+        managed: bool,
+    ) -> CoreOutput {
         let mut out = CoreOutput::default();
         if self.read_only {
             return out;
         }
         self.clock = self.clock.max(now);
+        let wake_in_tick = !managed || self.de1_machine_model.is_some_and(is_bengle_model);
+        if !wake_in_tick {
+            self.schedule_pending_wake_until = None;
+        }
         if let Some(due) = self.schedule_runner.tick(&self.schedule, local_ms, utc_ms) {
-            out.events.push(Event::ScheduleDue {
-                action: due.action(),
-            });
             match due {
                 Due::Wake => {
                     self.schedule_pending_sleep_until = None;
-                    self.schedule_pending_wake_until = Some(local_ms + SCHEDULE_GRACE_MS);
+                    if wake_in_tick {
+                        out.events.push(Event::ScheduleDue {
+                            action: due.action(),
+                        });
+                        self.schedule_pending_wake_until = Some(local_ms + SCHEDULE_GRACE_MS);
+                    }
                 }
                 Due::ClockSleep => {
+                    out.events.push(Event::ScheduleDue {
+                        action: due.action(),
+                    });
                     self.schedule_pending_wake_until = None;
                     self.schedule_pending_sleep_until = Some(local_ms + SCHEDULE_GRACE_MS);
                 }
@@ -235,6 +277,117 @@ impl CremaCore {
         self.maybe_push_bengle_schedule(local_ms, &mut out);
         self.maybe_resync_bengle_clock(local_ms, &mut out);
         out
+    }
+
+    /// Prepare one classic wake whose occurrence the shell has claimed
+    /// durably. The output uses the existing request gate and is not yet
+    /// accounted as a wake. The shell must accept the receipt at transport
+    /// entry; no other request or state transition can leave it standing.
+    pub fn schedule_admitted_wake(
+        &mut self,
+        occurrence: i64,
+        resolved_utc: i64,
+        expected_model: u32,
+        local_ms: i64,
+        utc_ms: i64,
+        now: Duration,
+    ) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        self.clock = self.clock.max(now);
+        if !self.managed_wake_gate(occurrence, resolved_utc, expected_model, local_ms, utc_ms)
+            || !self.schedule_runner.claim_managed_wake(occurrence)
+        {
+            return out;
+        }
+        let target = self.scheduled_wake_target();
+        if self.prepare_scheduled_state(target, &mut out) {
+            self.schedule_dispatch_pending = Some(PreparedManagedWake {
+                occurrence,
+                resolved_utc,
+                model: expected_model,
+                target,
+            });
+        }
+        out
+    }
+
+    /// Accept the prepared state command immediately before transport
+    /// dispatch. An invalidated/mismatched receipt cannot account for a wake
+    /// (not even the unattended Never cap). The occurrence stays consumed.
+    /// Returns events only, not another command.
+    pub fn schedule_accept_wake(
+        &mut self,
+        occurrence: i64,
+        resolved_utc: i64,
+        expected_model: u32,
+        local_ms: i64,
+        utc_ms: i64,
+        now: Duration,
+    ) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        let expected = PreparedManagedWake {
+            occurrence,
+            resolved_utc,
+            model: expected_model,
+            target: self.scheduled_wake_target(),
+        };
+        if self.schedule_dispatch_pending != Some(expected) {
+            return out;
+        }
+        self.schedule_dispatch_pending = None;
+        self.clock = self.clock.max(now);
+        if !self.managed_wake_gate(occurrence, resolved_utc, expected_model, local_ms, utc_ms) {
+            return out;
+        }
+        self.note_state_written(expected.target);
+        self.schedule_pending_sleep_until = None;
+        out.events.push(Event::ScheduleDue {
+            action: ScheduleAction::Wake,
+        });
+        out.events.push(Event::ScheduleWoke);
+        self.idle_sleep.note_unattended_wake();
+        out
+    }
+
+    fn managed_wake_gate(
+        &self,
+        occurrence: i64,
+        resolved_utc: i64,
+        expected_model: u32,
+        local_ms: i64,
+        utc_ms: i64,
+    ) -> bool {
+        !self.read_only
+            && is_classic_model(expected_model)
+            && self.de1_machine_model == Some(expected_model)
+            && self.link.state_seen
+            && !self.link.headless_written
+            && self.idle_sleep.link_ready()
+            && self.last_state.is_some_and(|info| asleep(info.state))
+            && self.session.is_none()
+            && !self.state_request_outstanding()
+            && !self.request_held()
+            && self.guard() == Guard::Clear
+            && !self.firmware_locks_writes()
+            && utc_ms
+                .checked_sub(resolved_utc)
+                .is_some_and(|age| (0..=SCHEDULE_GRACE_MS).contains(&age))
+            && schedule_latest_due(&self.schedule, local_ms)
+                == Some(ScheduleOccurrence {
+                    at_local_ms: occurrence,
+                    action: ScheduleAction::Wake,
+                })
+    }
+
+    fn scheduled_wake_target(&self) -> MachineState {
+        if self
+            .de1_firmware_build
+            .is_some_and(|b| b >= SCHED_IDLE_MIN_FIRMWARE)
+        {
+            MachineState::SchedIdle
+        } else {
+            MachineState::Idle
+        }
     }
 
     /// Local `local_ms` falls in a window the current schedule pushes to this
@@ -283,14 +436,7 @@ impl CremaCore {
         self.schedule_pending_wake_until = None;
         // SchedIdle from firmware 1293 (de1app `machine.tcl:1248-1254`; decaid
         // `presence_controller.dart:515`): a scheduled wake, not a user's.
-        let target = if self
-            .de1_firmware_build
-            .is_some_and(|b| b >= SCHED_IDLE_MIN_FIRMWARE)
-        {
-            MachineState::SchedIdle
-        } else {
-            MachineState::Idle
-        };
+        let target = self.scheduled_wake_target();
         if asleep(state) {
             if self.request_state(target, Initiator::Core, out) {
                 out.events.push(Event::ScheduleWoke);
@@ -660,6 +806,209 @@ mod tests {
                 secs(3)
             ))
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn managed_tick_requires_admission_and_one_occurrence_survives_reset() {
+        let due = MONDAY + 7 * H;
+        let mut core = linked(0);
+        core.de1_machine_model = Some(4);
+        core.de1_firmware_build = Some(1293);
+        core.set_machine_schedule(schedule(), MONDAY);
+        assert!(state_writes(&core.schedule_managed_tick(due, due, secs(1))).is_empty());
+        let out = core.schedule_admitted_wake(due, due, 4, due, due, secs(2));
+        assert_eq!(
+            state_writes(&out),
+            vec![vec![de1_protocol::MachineState::SchedIdle as u8]]
+        );
+        assert!(
+            !out.events.contains(&Event::ScheduleWoke),
+            "not yet dispatched"
+        );
+        assert!(!core.state_request_outstanding());
+        let accepted = core.schedule_accept_wake(due, due, 4, due, due, secs(2));
+        assert!(accepted.events.contains(&Event::ScheduleWoke));
+        assert!(
+            accepted.commands.is_empty(),
+            "the prepared write is the only command"
+        );
+        assert!(core.state_request_outstanding());
+        assert!(
+            core.schedule_accept_wake(due, due, 4, due, due, secs(2))
+                .events
+                .is_empty()
+        );
+        core.reset();
+        core.de1_machine_model = Some(4);
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 3000);
+        core.on_notification(Source::De1State, &[0, 0], 3001);
+        assert!(
+            state_writes(&core.schedule_admitted_wake(due, due, 4, due, due, secs(4))).is_empty()
+        );
+    }
+
+    #[test]
+    fn managed_dispatch_drops_newer_requests_state_transitions_edits_and_link_loss() {
+        let due = MONDAY + 7 * H;
+        for invalidate in 0..6 {
+            let mut core = linked(0);
+            core.de1_machine_model = Some(4);
+            core.de1_firmware_build = Some(1293);
+            core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+            core.set_machine_schedule(wake_only(), MONDAY);
+            let prepared = core.schedule_admitted_wake(due, due, 4, due, due, secs(1));
+            assert_eq!(state_writes(&prepared).len(), 1);
+            assert!(prepared.events.is_empty());
+            match invalidate {
+                0 => {
+                    core.request_machine_state(de1_protocol::MachineState::Sleep);
+                }
+                1 => {
+                    core.request_machine_state(de1_protocol::MachineState::Steam);
+                }
+                2 => {
+                    core.on_notification(Source::De1State, &[2, 0], 1500);
+                    core.on_notification(Source::De1State, &[0, 0], 1600);
+                }
+                3 => {
+                    let mut edit = wake_only();
+                    edit.sleeps.push(SleepTime {
+                        hour: 22,
+                        minute: 0,
+                        days: vec![],
+                        enabled: true,
+                    });
+                    core.set_machine_schedule(edit, due + 1);
+                }
+                4 => {
+                    core.idle_sleep(IdleSleepInput::Link { ready: false }, 1500);
+                    core.idle_sleep(IdleSleepInput::Link { ready: true }, 1600);
+                }
+                _ => {
+                    core.set_read_only(true);
+                    core.set_read_only(false);
+                }
+            }
+            let rejected = core.schedule_accept_wake(due, due, 4, due, due, secs(2));
+            assert!(rejected.events.is_empty(), "case {invalidate}");
+            assert!(rejected.commands.is_empty());
+        }
+    }
+
+    #[test]
+    fn managed_dispatch_expiry_drops_accounting_and_never_caps_someone_elses_wake() {
+        let due = MONDAY + 7 * H;
+        let mut core = linked(0);
+        core.de1_machine_model = Some(4);
+        core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+        core.set_machine_schedule(wake_only(), MONDAY);
+        let prepared = core.schedule_admitted_wake(due, due, 4, due, due, secs(7 * 3600));
+        assert_eq!(state_writes(&prepared).len(), 1);
+        let late = due + SCHEDULE_GRACE_MS + 1;
+        assert!(
+            core.schedule_accept_wake(due, due, 4, late, late, secs(7 * 3600 + 601))
+                .events
+                .is_empty()
+        );
+        // A rejected scheduled output must not make this independent wake
+        // unattended, even though the occurrence is already consumed.
+        state_at(&mut core, 2, late + 1000);
+        let (sleeps, _) = run_idle(&mut core, late + M, late + 3 * H);
+        assert!(sleeps.is_empty());
+    }
+
+    #[test]
+    fn managed_admission_allows_an_exact_cold_receipt_but_not_early_or_expired() {
+        let due = MONDAY + 7 * H;
+        let mut core = linked(0);
+        core.de1_machine_model = Some(4);
+        // Loading prefs after the alarm's time rebases the ordinary runner.
+        core.set_machine_schedule(schedule(), due + 1);
+        assert!(
+            state_writes(&core.schedule_admitted_wake(due, due, 4, due, due - 1, secs(1)))
+                .is_empty()
+        );
+        assert!(
+            state_writes(&core.schedule_admitted_wake(
+                due,
+                due,
+                4,
+                due + SCHEDULE_GRACE_MS + 1,
+                due + SCHEDULE_GRACE_MS + 1,
+                secs(2)
+            ))
+            .is_empty()
+        );
+        assert_eq!(
+            state_writes(&core.schedule_admitted_wake(
+                due,
+                due,
+                4,
+                due + SCHEDULE_GRACE_MS,
+                due + SCHEDULE_GRACE_MS,
+                secs(3)
+            ))
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn managed_admission_refuses_wrong_model_remote_and_newer_sleep() {
+        let due = MONDAY + 7 * H;
+        let mut core = linked(0);
+        core.set_machine_schedule(schedule(), MONDAY);
+        for model in [None, Some(0), Some(8), Some(128), Some(3)] {
+            core.de1_machine_model = model;
+            assert!(
+                state_writes(&core.schedule_admitted_wake(due, due, 4, due, due, secs(1)))
+                    .is_empty()
+            );
+        }
+        core.de1_machine_model = Some(4);
+        core.read_only = true;
+        assert!(
+            state_writes(&core.schedule_admitted_wake(due, due, 4, due, due, secs(2))).is_empty()
+        );
+        core.read_only = false;
+        let mut edited = schedule();
+        edited.sleeps.push(SleepTime {
+            hour: 7,
+            minute: 1,
+            days: vec![],
+            enabled: true,
+        });
+        core.set_machine_schedule(edited, due + 30_000);
+        assert!(
+            state_writes(&core.schedule_admitted_wake(
+                due,
+                due,
+                4,
+                due + 60_000,
+                due + 60_000,
+                secs(3)
+            ))
+            .is_empty()
+        );
+        core.set_machine_schedule(schedule(), due + 60_000);
+        core.idle_sleep(IdleSleepInput::Link { ready: false }, 4000);
+        assert!(
+            state_writes(&core.schedule_admitted_wake(
+                due,
+                due,
+                4,
+                due + 60_000,
+                due + 60_000,
+                secs(4)
+            ))
+            .is_empty()
+        );
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 5000);
+        // No rejected admission queued a wake to be sent after reconnect.
+        assert!(
+            state_writes(&core.schedule_managed_tick(due + 60_000, due + 60_000, secs(5)))
+                .is_empty()
         );
     }
 
@@ -1156,6 +1505,28 @@ mod tests {
         }
         let out = tick_at(&mut core, MONDAY + 8 * H);
         assert_eq!(state_writes(&out).len(), 1, "the 08:00 sleep time");
+    }
+
+    #[test]
+    fn managed_tick_keeps_clock_sleep_and_known_bengle_wake() {
+        for model in [1, 128] {
+            let mut core = linked(0);
+            core.de1_machine_model = Some(model);
+            let mut schedule = wake_only();
+            schedule.sleeps.push(SleepTime {
+                hour: 8,
+                minute: 0,
+                days: vec![],
+                enabled: true,
+            });
+            let push = core.set_machine_schedule(schedule, MONDAY);
+            answer(&mut core, &push, None);
+            let wake = core.schedule_managed_tick(MONDAY + 7 * H, MONDAY + 7 * H, secs(7 * 3600));
+            assert_eq!(wake.events.contains(&Event::ScheduleWoke), model == 128);
+            state_at(&mut core, 2, MONDAY + 7 * H + 2_000);
+            let sleep = core.schedule_managed_tick(MONDAY + 8 * H, MONDAY + 8 * H, secs(8 * 3600));
+            assert_eq!(state_writes(&sleep).len(), 1);
+        }
     }
 
     /// S3: a clock re-sync in flight holds back the push of an edit until

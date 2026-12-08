@@ -53,6 +53,7 @@
         <exclude domain="file" path="cup.json.bak" />
         <exclude domain="file" path="cup.json.tmp" />
         <exclude domain="sharedpref" path="crema.firmware.xml" />
+        <exclude domain="sharedpref" path="classic-wake-alarm.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="visualizer.json" />
@@ -80,5 +81,6 @@
         <exclude domain="file" path="cup.json.bak" />
         <exclude domain="file" path="cup.json.tmp" />
         <exclude domain="sharedpref" path="crema.firmware.xml" />
+        <exclude domain="sharedpref" path="classic-wake-alarm.xml" />
     </device-transfer>
 </data-extraction-rules>

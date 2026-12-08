@@ -760,6 +760,9 @@ class De1BleManager(
          *  ack names that upload, so the core drops it if a newer upload was
          *  armed in between (round-2 verification V1 P3-1). */
         ackUploadId: () -> UInt? = { null },
+        /** Only for a durably claimed scheduled wake: recheck at transport
+         * entry after the preemptible child starts, and never retry it. */
+        beforeWrite: (() -> Boolean)? = null,
     ): Boolean {
         // Count the write BEFORE checking the gate (audit r2 LOW 3): a write
         // that passes the check is then always visible to the flash's drain,
@@ -775,6 +778,7 @@ class De1BleManager(
             onStatus("Write ignored — DE1 not connected")
             return false
         }
+        var sent = true
         try {
             asDe1WriteFailure(
                 "$target write",
@@ -794,10 +798,21 @@ class De1BleManager(
                     writeWithOneRetry(d, De1Uuids.forWriteTarget(target), bytes, retriesAfterTimeout(target))
                 } else {
                     UrgentWriteGate.preemptible(coroutineContext[Job], "DE1 $target write") {
-                        writeWithOneRetry(d, De1Uuids.forWriteTarget(target), bytes, retriesAfterTimeout(target))
+                        if (beforeWrite != null) {
+                            // The owner could have changed while this coroutine
+                            // was queued. Keep the exact handle and no retry.
+                            if (device !== d || firmwareExclusive || !runCatching { beforeWrite() }.getOrDefault(false)) {
+                                sent = false
+                            } else {
+                                withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, De1Uuids.forWriteTarget(target), bytes) }
+                            }
+                        } else {
+                            writeWithOneRetry(d, De1Uuids.forWriteTarget(target), bytes, retriesAfterTimeout(target))
+                        }
                     }
                 }
             }
+            if (!sent) return false
             consecutiveWriteFailures = 0
         } catch (e: De1WriteFailedException) {
             throw e // already counted (timeout) or not a failure (preempted)

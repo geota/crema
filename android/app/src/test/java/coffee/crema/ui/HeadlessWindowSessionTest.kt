@@ -12,6 +12,17 @@ import coffee.crema.ble.De1ConnectionService
 import coffee.crema.headless.HeadlessWindow
 import coffee.crema.headless.WindowActionReceiver
 import coffee.crema.headless.WindowReason
+import coffee.crema.headless.WakeAlarms
+import coffee.crema.headless.WakeAlarmReceiver
+import coffee.crema.core.MachineSchedule
+import coffee.crema.core.WakeTime
+import coffee.crema.settings.AppPrefs
+import coffee.crema.settings.SettingsStore
+import android.app.AlarmManager
+import java.time.Instant
+import java.time.ZoneId
+import org.robolectric.shadows.ShadowAlarmManager
+import kotlinx.coroutines.runBlocking
 import android.content.Intent
 import kotlinx.coroutines.isActive
 import org.junit.After
@@ -60,6 +71,7 @@ class HeadlessWindowSessionTest {
         // The service's statics outlive a Robolectric service that never got onDestroy.
         De1ConnectionService.inForeground = false
         De1ConnectionService.wanted = false
+        WakeAlarms.wallNow = System::currentTimeMillis
         NotificationSwitches.setMaster(app, true)
         NotificationSwitches.setBackgroundWake(app, true)
     }
@@ -267,6 +279,89 @@ class HeadlessWindowSessionTest {
         runService() // no paired DE1: the window ends
         awaitWindowEnded(vm)
         assertNull(alarms.nextScheduledAlarm, "cancelled at the end")
+    }
+
+    @Test
+    fun exactAlarmStartsOneWindowBeforeHydrationAndTurnOffPersistsWithoutSleeping() {
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val now = System.currentTimeMillis()
+        val next = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).plusMinutes(2).withSecond(0).withNano(0)
+        val due = next.toInstant().toEpochMilli()
+        WakeAlarms.wallNow = { now }
+        val address = "02:00:00:00:00:01"
+        val settings = SettingsStore(app, coreJson)
+        runBlocking {
+            settings.load()
+            assertTrue(settings.save(AppPrefs(de1Address = address,
+                machineSchedule = MachineSchedule(true, listOf(WakeTime(next.hour.toUByte(), next.minute.toUByte(), enabled = true))))))
+        }
+        val config = assertNotNull(settings.committedWakeConfig())
+        WakeAlarms.observeModel(app, config, address, 1u)
+        val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
+        val armed = assertNotNull(alarms.peekNextScheduledAlarm())
+        assertEquals(due, armed.triggerAtTime)
+        val intent = shadowOf(armed.operation).savedIntent
+        WakeAlarms.wallNow = { due }
+        lateinit var vm: MainViewModel
+        VmHarness.holdingStartupLoad {
+            vm = VmHarness.buildWith {
+                WakeAlarmReceiver().onReceive(app, intent)
+                assertNotNull(app.liveSession())
+            }
+            assertEquals(HeadlessWindow.Phase.Starting, vm.windowForTest.phase)
+            assertNotNull(vm.windowForTest.scheduledReceipt)
+            assertFalse(vm.windowForTest.scheduleReady)
+            val id = vm.windowForTest.windowId
+            WakeAlarmReceiver().onReceive(app, intent)
+            assertEquals(id, vm.windowForTest.windowId, "the consumed immutable alarm cannot start another window")
+            runService()
+            VmHarness.idle()
+            assertEquals(HeadlessWindow.Phase.Connecting, vm.windowForTest.phase)
+            assertFalse(vm.windowForTest.scheduleReady, "service alone is not enough")
+        }
+        VmHarness.awaitStartupLoaded(vm)
+        assertTrue(vm.windowForTest.live)
+        assertFalse(vm.windowForTest.scheduleReady, "no READY link")
+        assertTrue(vm.windowForTest.canTurnOffSchedule(vm.windowForTest.windowId))
+        WindowActionReceiver().onReceive(app, Intent(WindowActionReceiver.ACTION_TURN_OFF_SCHEDULE)
+            .putExtra(WindowActionReceiver.EXTRA_WINDOW_ID, vm.windowForTest.windowId))
+        VmHarness.idleUntil("schedule disabled in committed prefs") { settings.committedWakeConfig()?.schedule?.enabled == false }
+        assertEquals(HeadlessWindow.Phase.Connecting, vm.windowForTest.phase, "turn off is not Sleep now")
+        assertFalse(alarms.scheduledAlarms.any { it.type == AlarmManager.RTC_WAKEUP }, "future wake cancelled")
+    }
+
+    @Test
+    fun failedScheduleSaveDisarmsAndSurfacesTheFailure() {
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val now = System.currentTimeMillis()
+        val next = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).plusMinutes(2)
+        WakeAlarms.wallNow = { now }
+        val address = "02:00:00:00:00:01"
+        val schedule = MachineSchedule(true, listOf(WakeTime(next.hour.toUByte(), next.minute.toUByte(), enabled = true)))
+        val store = SettingsStore(app, coreJson)
+        runBlocking {
+            store.load()
+            assertTrue(store.save(AppPrefs(de1Address = address, machineSchedule = schedule)))
+        }
+        val config = assertNotNull(store.committedWakeConfig())
+        WakeAlarms.observeModel(app, config, address, 1u)
+        val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
+        assertNotNull(alarms.peekNextScheduledAlarm())
+        val vm = VmHarness.buildWith { app.session(SessionMode.Activity) }
+        VmHarness.awaitStartupLoaded(vm)
+        val file = java.io.File(app.filesDir, SettingsStore.FILE_NAME)
+        coffee.crema.persist.SafeFile.closeSaves(file)
+        try {
+            vm.setMachineSchedule(schedule.copy(enabled = false))
+            VmHarness.idleUntil("schedule save failure surfaced") {
+                vm.ui.value.userMessages.any { it.contains("Couldn't save your wake schedule") }
+            }
+            assertEquals(true, store.committedWakeConfig()?.schedule?.enabled)
+            assertTrue(WakeAlarms.savePending(app))
+            assertFalse(alarms.scheduledAlarms.any { it.type == AlarmManager.RTC_WAKEUP })
+        } finally {
+            coffee.crema.persist.SafeFile.openSaves(file)
+        }
     }
 
     private companion object {

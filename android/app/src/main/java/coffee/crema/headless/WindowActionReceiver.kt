@@ -30,6 +30,7 @@ class WindowActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_SLEEP_NOW = "coffee.crema.headless.SLEEP_NOW"
         const val ACTION_KEEP_AWAKE = "coffee.crema.headless.KEEP_AWAKE"
+        const val ACTION_TURN_OFF_SCHEDULE = "coffee.crema.headless.TURN_OFF_SCHEDULE"
         const val ACTION_BACKSTOP = "coffee.crema.headless.BACKSTOP"
         const val EXTRA_WINDOW_ID = "coffee.crema.headless.WINDOW_ID"
         private const val TAG = "HeadlessWindow"
@@ -39,6 +40,7 @@ class WindowActionReceiver : BroadcastReceiver() {
         private fun requestCode(action: String) = when (action) {
             ACTION_SLEEP_NOW -> 0x5101
             ACTION_KEEP_AWAKE -> 0x5102
+            ACTION_TURN_OFF_SCHEDULE -> 0x5104
             else -> 0x5103
         }
 
@@ -48,8 +50,11 @@ class WindowActionReceiver : BroadcastReceiver() {
             requestCode(action),
             Intent(context, WindowActionReceiver::class.java)
                 .setAction(action)
-                .putExtra(EXTRA_WINDOW_ID, windowId),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                .putExtra(EXTRA_WINDOW_ID, windowId)
+                .apply {
+                    if (action == ACTION_TURN_OFF_SCHEDULE) data = android.net.Uri.fromParts("crema-window", windowId.toString(), null)
+                },
+            PendingIntent.FLAG_IMMUTABLE or (if (action == ACTION_TURN_OFF_SCHEDULE) 0 else PendingIntent.FLAG_UPDATE_CURRENT),
         )
 
         /**

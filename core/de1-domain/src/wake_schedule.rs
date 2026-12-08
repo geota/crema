@@ -291,12 +291,115 @@ fn last_occurrence(hour: u8, minute: u8, days: &[u8], local_ms: i64) -> Option<i
         return None;
     }
     let days = days_or_all(days);
-    let midnight = local_ms.div_euclid(DAY_MS) * DAY_MS;
+    let midnight = local_ms.div_euclid(DAY_MS).checked_mul(DAY_MS)?;
     let at = (i64::from(hour) * 60 + i64::from(minute)) * MINUTE_MS;
     (0..8)
-        .map(|back| midnight - back * DAY_MS + at)
+        .filter_map(|back| midnight.checked_sub(back * DAY_MS)?.checked_add(at))
         .filter(|t| *t <= local_ms && days.contains(&iso_weekday(*t)))
         .max()
+}
+
+/// The next occurrence of a valid local time strictly after `local_ms`.
+fn next_occurrence(hour: u8, minute: u8, days: &[u8], local_ms: i64) -> Option<i64> {
+    if !valid_time(hour, minute) {
+        return None;
+    }
+    let days = days_or_all(days);
+    let midnight = local_ms.div_euclid(DAY_MS).checked_mul(DAY_MS)?;
+    let at = (i64::from(hour) * 60 + i64::from(minute)) * MINUTE_MS;
+    (0..8)
+        .filter_map(|ahead| midnight.checked_add(ahead * DAY_MS)?.checked_add(at))
+        .find(|t| *t > local_ms && days.contains(&iso_weekday(*t)))
+}
+
+/// The earliest enabled wake strictly after `now_local_ms`. Its local
+/// timestamp is also the occurrence identity: duplicate rows for the same
+/// minute coalesce. The shell resolves it to a UTC instant in its zone.
+#[must_use]
+pub fn schedule_next_due(schedule: &MachineSchedule, now_local_ms: i64) -> Option<i64> {
+    if !schedule.enabled {
+        return None;
+    }
+    schedule
+        .wakes
+        .iter()
+        .filter(|w| w.enabled)
+        .filter_map(|w| next_occurrence(w.hour, w.minute, &w.days, now_local_ms))
+        .min()
+}
+
+/// An occurrence and the action selected by the existing schedule priority.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleOccurrence {
+    #[typeshare(serialized_as = "I64")]
+    pub at_local_ms: i64,
+    pub action: ScheduleAction,
+}
+
+/// The latest enabled wake or sleep at or before `now_local_ms`. A tie goes
+/// to Wake, as in `ScheduleRunner::tick`. No grace or clock lookup here:
+/// an alarm's shell resolves local timestamps to UTC (including gaps), and
+/// then checks the fixed grace from that instant.
+#[must_use]
+pub fn schedule_latest_due(
+    schedule: &MachineSchedule,
+    now_local_ms: i64,
+) -> Option<ScheduleOccurrence> {
+    if !schedule.enabled {
+        return None;
+    }
+    let wake = schedule
+        .wakes
+        .iter()
+        .filter(|w| w.enabled)
+        .filter_map(|w| last_occurrence(w.hour, w.minute, &w.days, now_local_ms))
+        .max();
+    let sleep = schedule
+        .sleeps
+        .iter()
+        .filter(|s| s.enabled)
+        .filter_map(|s| last_occurrence(s.hour, s.minute, &s.days, now_local_ms))
+        .max();
+    if let Some(at_local_ms) = wake.filter(|w| sleep.is_none_or(|s| *w >= s)) {
+        Some(ScheduleOccurrence {
+            at_local_ms,
+            action: ScheduleAction::Wake,
+        })
+    } else {
+        sleep.map(|at_local_ms| ScheduleOccurrence {
+            at_local_ms,
+            action: ScheduleAction::Sleep,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduleQuery {
+    schedule: MachineSchedule,
+    now_local_ms: i64,
+}
+
+/// JSON bridge for [`schedule_next_due`].
+///
+/// # Errors
+/// Malformed query JSON.
+pub fn schedule_next_due_json(input: &str) -> Result<String, String> {
+    let query: ScheduleQuery = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    serde_json::to_string(&schedule_next_due(&query.schedule, query.now_local_ms))
+        .map_err(|e| e.to_string())
+}
+
+/// JSON bridge for [`schedule_latest_due`].
+///
+/// # Errors
+/// Malformed query JSON.
+pub fn schedule_latest_due_json(input: &str) -> Result<String, String> {
+    let query: ScheduleQuery = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    serde_json::to_string(&schedule_latest_due(&query.schedule, query.now_local_ms))
+        .map_err(|e| e.to_string())
 }
 
 /// What the schedule asks for now.
@@ -338,6 +441,9 @@ pub struct ScheduleRunner {
     fired_wake: Option<i64>,
     /// The latest sleep occurrence fired, local ms.
     fired_sleep: Option<i64>,
+    /// Latest admitted Android wake, independent of startup/edit rebasing.
+    /// Android also records this high-water durably before dispatch.
+    managed_wake_fired: Option<i64>,
     /// The last tick's offset of the local clock from UTC, ms: an offset that
     /// grows (a spring-forward, a zone change) widens the grace by the jump,
     /// so a time inside the skipped hour still fires. A clock that merely
@@ -355,6 +461,20 @@ impl ScheduleRunner {
     pub fn rebase(&mut self, local_ms: i64) {
         self.fired_wake = Some(local_ms);
         self.fired_sleep = Some(local_ms);
+    }
+
+    /// Consume one admitted managed wake. Neither an edit nor a new link
+    /// resets this local high-water; the shell's durable copy handles a new
+    /// process. The ordinary tick's rebase is independent of this latch.
+    pub fn claim_managed_wake(&mut self, occurrence: i64) -> bool {
+        if self
+            .managed_wake_fired
+            .is_some_and(|fired| occurrence <= fired)
+        {
+            return false;
+        }
+        self.managed_wake_fired = Some(occurrence);
+        true
     }
 
     /// What is due at local `local_ms` (UTC `utc_ms`), at most one thing. A

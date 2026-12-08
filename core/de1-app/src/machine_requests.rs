@@ -186,7 +186,7 @@ impl CremaCore {
     /// window, so a late `Steam` still counts as the rinse but a cancelled
     /// request that never started lapses — and any other request supersedes
     /// it.
-    fn note_state_written(&mut self, state: MachineState) {
+    pub(crate) fn note_state_written(&mut self, state: MachineState) {
         // A flow or a maintenance cycle on its way: no flow-calibration write
         // until a report shows the machine took it (#674).
         if !matches!(state, MachineState::Idle | MachineState::Sleep) {
@@ -310,6 +310,7 @@ impl CremaCore {
         initiator: Initiator,
         out: &mut CoreOutput,
     ) {
+        self.schedule_dispatch_pending = None;
         if state == MachineState::Idle || self.guard() == Guard::Clear {
             self.request_guard.held = None;
             self.request_state(state, initiator, out);
@@ -396,6 +397,27 @@ impl CremaCore {
         initiator: Initiator,
         out: &mut CoreOutput,
     ) -> bool {
+        self.request_state_inner(state, initiator, out, true)
+    }
+
+    /// Prepare a scheduled wake through the same request gate, but don't
+    /// account for it until the shell accepts the prepared dispatch.
+    pub(crate) fn prepare_scheduled_state(
+        &mut self,
+        state: MachineState,
+        out: &mut CoreOutput,
+    ) -> bool {
+        self.request_state_inner(state, Initiator::Core, out, false)
+    }
+
+    fn request_state_inner(
+        &mut self,
+        state: MachineState,
+        initiator: Initiator,
+        out: &mut CoreOutput,
+        account: bool,
+    ) -> bool {
+        self.schedule_dispatch_pending = None;
         if self.read_only {
             return false;
         }
@@ -412,7 +434,9 @@ impl CremaCore {
         let session_open = self.session.is_some();
         if state == MachineState::Idle && session_open {
             out.commands.push(Command::Stop);
-            self.note_state_written(state);
+            if account {
+                self.note_state_written(state);
+            }
             return true;
         }
         if state == MachineState::Sleep && session_open && initiator != Initiator::User {
@@ -452,12 +476,14 @@ impl CremaCore {
             self.drive_shot_settings(out, true);
         }
         push_requested_state(state, out);
-        self.note_state_written(state);
-        if state == MachineState::HotWaterRinse {
-            self.start_on_flush_written();
-        }
-        if initiator == Initiator::User {
-            self.note_flow_requested(state);
+        if account {
+            self.note_state_written(state);
+            if state == MachineState::HotWaterRinse {
+                self.start_on_flush_written();
+            }
+            if initiator == Initiator::User {
+                self.note_flow_requested(state);
+            }
         }
         true
     }
@@ -479,6 +505,7 @@ impl CremaCore {
     /// The link is gone: a held request is for a machine that is no longer
     /// there.
     pub(crate) fn drop_held_request(&mut self) {
+        self.schedule_dispatch_pending = None;
         self.request_guard.held = None;
         self.request_guard.wake_sent = None;
     }

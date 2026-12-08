@@ -1,6 +1,16 @@
 package coffee.crema.ui.components
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import coffee.crema.headless.WakeAlarms
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
 import coffee.crema.ui.fmt
@@ -95,6 +105,7 @@ fun MachineScheduleRows(
     gate: RowGate = RowGate.Open,
     /** The hub's name, on a paired remote. */
     hubLabel: String = "the machine's device",
+    isClassic: Boolean = false,
 ) {
     if (!gate.editable) {
         // A remote shows the hub's schedule read-only (#678 item 5); it never
@@ -105,14 +116,27 @@ fun MachineScheduleRows(
     val s = schedule ?: coffee.crema.core.MachineSchedule(enabled = false)
     val wakes = s.wakes.orEmpty()
     val sleeps = s.sleeps.orEmpty()
+    val context = LocalContext.current
+    var exactAllowed by remember { mutableStateOf(WakeAlarms.exactAllowed(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { exactAllowed = WakeAlarms.exactAllowed(context) }
     val hint = SCHEDULE_HINT +
         if (isBengle) {
             " This Bengle also keeps the wake times itself, so it wakes with Crema closed, and stays awake for its window."
         } else {
-            " After a wake, the machine sleeps by Sleep after."
+            " After a wake, the machine sleeps by Sleep after." +
+                if (isClassic && exactAllowed) " Scheduled wakes continue after you close Crema." else ""
         }
     CremaSettingsRow("Wake and sleep on a schedule", hint, gate = gate) {
         CremaSwitch(s.enabled, { onChange(s.copy(enabled = it)) })
+    }
+    if (isClassic && !exactAllowed) {
+        CremaSettingsRow("Wakes only while Crema is open") {
+            CremaButton(onClick = {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.fromParts("package", context.packageName, null)))
+                }
+            }, variant = CremaButtonVariant.Tonal, label = "Allow exact alarms")
+        }
     }
     wakes.forEachIndexed { i, w ->
         fun set(next: coffee.crema.core.WakeTime) = onChange(s.copy(wakes = wakes.mapIndexed { j, x -> if (j == i) next else x }))

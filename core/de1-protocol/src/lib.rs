@@ -41,7 +41,7 @@ pub use firmware::{
 };
 pub use mmr::{
     MMR_PACKET_LEN, MmrReadReply, MmrRegister, has_cup_warmer, heater_voltage_from_raw,
-    is_bengle_model, machine_model_name,
+    is_bengle_model, is_classic_model, machine_model_name,
 };
 pub use profile::{
     EXTENSION_FRAME_INDEX_OFFSET, ExtensionFrame, FrameEncoding, FrameFlags, SHOT_FRAME_LEN,
