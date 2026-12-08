@@ -1,0 +1,398 @@
+//! Foreign recipe readers. No local library decisions or machine effects here.
+//!
+//! Source serializers pinned for the fixtures (all fixture values invented):
+//! - DSx2 c66ea05, `code/save_and_load.tcl` and `code/procs_vars.tcl`.
+//! - Decenza f85c5921, `src/history/recipestorage.cpp`,
+//!   `src/network/shotserver_recipes.cpp`, `src/mcp/mcptools_recipes.cpp`.
+//! - decaid d86e830d, `lib/src/models/data/workflow.dart`,
+//!   `workflow_context.dart`, `profile.dart` and `controllers/shot_sequencer.dart`.
+//! - xBloom API recipe dictionary, xbloom-py b18e909f `recipe_build.py`.
+//!
+//! DSx2 is a Tcl list of two dictionaries, not executable Tcl source. Decenza
+//! native/HTTP water flow is tenths of mL/s; MCP is mL/s. DSx2 and Decenza
+//! steam flow is hundredths of mL/s. Required foreign capabilities are
+//! retained in step fields and recipe-level `requires`, so a reader that
+//! cannot run them keeps the entire drink instead of dropping an ingredient.
+//! In particular `volumeMl` is not grams. The full foreign document rides
+//! `importSource` (inactive settings and other foreign metadata included).
+
+use serde_json::{Value, json};
+
+use crate::profile_import::TclDict;
+
+use super::{Draft, ProfileRef, Reference};
+
+fn text(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| !s.trim().is_empty())
+}
+
+// Recipe quantities are f32; reject nonfinite values after narrowing.
+#[expect(clippy::cast_possible_truncation)]
+fn number(v: &Value) -> Option<f32> {
+    let n = v
+        .as_f64()
+        .map(|n| n as f32)
+        .or_else(|| v.as_str()?.parse().ok())?;
+    n.is_finite().then_some(n)
+}
+
+fn positive(v: &Value) -> Option<f32> {
+    number(v).filter(|n| *n > 0.0)
+}
+
+fn shot(profile: &str, dose: Option<f32>, yield_target: Value, temp: Option<f32>) -> Value {
+    json!({"kind":"shot", "profile":{"type":"profile", "id":super::UNRESOLVED_PROFILE_ID, "name":profile},
+        "doseG": dose, "yieldTarget":yield_target, "tempOffsetC":temp})
+}
+
+/// DSx2 `code/save_and_load.tcl` at c66ea05. The workflow orders in
+/// `code/procs_vars.tcl` arrange the visible buttons; flush is maintenance,
+/// not a drink ingredient. The favourite has no embedded profile or grinder
+/// model, so neither may be silently substituted with a local one.
+pub(super) fn dsx2(source: &str) -> Result<Draft, String> {
+    let dict = TclDict::parse(source).map_err(|e| e.to_string())?;
+    let app =
+        TclDict::parse(dict.get("app").ok_or("DSx2: missing app")?).map_err(|e| e.to_string())?;
+    let skin =
+        TclDict::parse(dict.get("skin").ok_or("DSx2: missing skin")?).map_err(|e| e.to_string())?;
+    let title = app
+        .get("profile_title")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| app.get("profile").filter(|s| !s.trim().is_empty()))
+        .ok_or("DSx2: missing profile")?;
+    let workflow = skin.get("workflow").ok_or("DSx2: missing workflow")?;
+    let mut d = Draft::new("dsx2", title, json!(source));
+    d.profile = Some(ProfileRef {
+        name: title.to_owned(),
+        embedded: None,
+    });
+    let shot = shot(
+        title,
+        app.get_f32("grinder_dose_weight")
+            .filter(|g| g.is_finite() && *g > 0.0),
+        Value::Null,
+        None,
+    );
+    let water = || -> Result<Value, String> {
+        let amount = app
+            .get_f32("water_volume")
+            .filter(|g| g.is_finite() && *g > 0.0)
+            .ok_or("DSx2: missing or invalid water_volume")?;
+        Ok(
+            json!({"kind":"water", "amount":{"mode":"volumeMl", "value":amount},
+            "tempC":app.get_f32("water_temperature").filter(|n| n.is_finite()),
+            "flowMlPerSec":app.get_f32("hotwater_flow").filter(|n| n.is_finite())}),
+        )
+    };
+    match workflow {
+        "espresso" | "none" => {
+            d.steps.push(shot);
+            if workflow == "none" {
+                d.unknown_parts
+                    .push("DSx2's all-buttons layout does not specify a drink sequence".into());
+            }
+        }
+        "americano" | "long" => {
+            let water = water()?;
+            d.steps = if workflow == "long" {
+                vec![water, shot]
+            } else {
+                vec![shot, water]
+            };
+            d.require("water-volume");
+            if app.get_f32("hotwater_flow").is_some() {
+                d.require("water-flow");
+            }
+        }
+        "latte" => {
+            d.steps.push(shot);
+            d.steps.push(json!({"kind":"steam", "steamS":app.get_f32("steam_timeout").filter(|n| n.is_finite()),
+                "steamTempC":app.get_f32("steam_temperature").filter(|n| n.is_finite()),
+                "flowMlPerSec":app.get_f32("steam_flow").filter(|n| n.is_finite()).map(|n| n / 100.0),
+                "disabled":app.get("steam_disabled"), "jugSize":skin.get("jug_size"), "jugAuto":skin.get("jug_auto")}));
+            d.require("steam");
+        }
+        _ => return Err(format!("DSx2: unsupported workflow {workflow:?}")),
+    }
+    if app.get_f32("flush_seconds").is_some_and(|n| n > 0.0) {
+        d.unknown_parts
+            .push("DSx2 flush time is retained as maintenance metadata".into());
+    }
+    if let Some(grind) = app.get("grinder_setting").filter(|s| !s.trim().is_empty()) {
+        d.grind = Some(grind.to_owned());
+        d.grinder = Some(Reference::grinder(None, None, json!({})));
+    }
+    Ok(d)
+}
+
+/// Native stringified blocks are used by `Recipe::toVariantMap`; HTTP and
+/// MCP serialize the same blocks as objects. A malformed block is an error,
+/// not a silently disabled ingredient.
+fn block(v: &Value, object: &str, native: &str) -> Result<Value, String> {
+    if let Some(b) = v.get(object) {
+        return if b.is_object() {
+            Ok(b.clone())
+        } else {
+            Err(format!("{object}: expected object"))
+        };
+    }
+    match v.get(native) {
+        None | Some(Value::Null) => Ok(Value::Null),
+        Some(Value::String(s)) if s.is_empty() => Ok(Value::Null),
+        Some(Value::String(s)) => {
+            let b: Value = serde_json::from_str(s).map_err(|e| format!("{native}: {e}"))?;
+            if b.is_object() {
+                Ok(b)
+            } else {
+                Err(format!("{native}: expected object"))
+            }
+        }
+        _ => Err(format!("{native}: expected JSON string")),
+    }
+}
+
+fn active(b: &Value, key: &str) -> Result<bool, String> {
+    match b.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(active)) => Ok(*active),
+        _ => Err(format!("{key}: expected bool")),
+    }
+}
+
+/// Decenza's actual recipe JSON, not a drink type guessed from its name.
+/// See `src/network/shotserver_recipes.cpp`, `src/mcp/mcptools_recipes.cpp`,
+/// and `src/history/recipestorage.cpp`.
+pub(super) fn decenza(v: &Value) -> Result<Draft, String> {
+    let name = text(&v["name"]).ok_or("Decenza: missing name")?;
+    let title = text(&v["profileTitle"]);
+    let steam = block(v, "steam", "steamJson")?;
+    let water = block(v, "hotWater", "hotWaterJson")?;
+    let mut d = Draft::new("decenza", name, v.clone());
+    if let Some(title) = title {
+        let embedded = match v.get("profileJson") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.is_empty() => None,
+            Some(Value::String(s)) => {
+                let mut embedded: Value =
+                    serde_json::from_str(s).map_err(|e| format!("Decenza profileJson: {e}"))?;
+                if !embedded.is_object() {
+                    return Err("Decenza profileJson: expected object".into());
+                }
+                if embedded["mode"] == "direct" {
+                    // The source's direct-control semantics cannot be made a
+                    // runnable standalone local frame profile by importing it.
+                    d.require("direct-control-profile");
+                    None
+                } else {
+                    // Decenza's own recommendation is present only when its flag
+                    // is set; the shared v2 importer consumes grinder_dose_weight.
+                    if embedded["has_recommended_dose"] == true
+                        && let Some(dose) = positive(&embedded["recommended_dose"])
+                    {
+                        embedded["grinder_dose_weight"] = json!(dose);
+                    }
+                    Some(super::read_profile(&embedded.to_string())?)
+                }
+            }
+            _ => return Err("Decenza: profileJson is not a string".into()),
+        };
+        d.profile = Some(ProfileRef {
+            name: title.to_owned(),
+            embedded,
+        });
+        let grams = positive(&v["yieldG"]);
+        let ratio = positive(&v["yieldRatio"]);
+        if v.get("yieldG").is_some() && v.get("yieldRatio").is_some() {
+            return Err("Decenza: both grams and ratio yield".into());
+        }
+        let native = positive(&v["yieldValue"]);
+        let y = match (grams, ratio, text(&v["yieldMode"]), native) {
+            (Some(g), _, _, _) | (_, _, Some("absolute"), Some(g)) => {
+                json!({"mode":"grams", "value":g})
+            }
+            (_, Some(r), _, _) | (_, _, Some("ratio"), Some(r)) => {
+                json!({"mode":"ratio", "value":r})
+            }
+            _ => Value::Null,
+        };
+        d.steps.push(shot(
+            title,
+            positive(&v["doseG"]),
+            y,
+            number(&v["tempOffsetC"]),
+        ));
+    }
+    if active(&water, "hasWater")? {
+        let amount = positive(&water["volume"])
+            .or_else(|| positive(&water["volumeMl"]))
+            .ok_or("Decenza: missing or invalid water amount")?;
+        let mode = match text(&water["mode"]) {
+            Some("weight") => "grams",
+            Some("volume") => {
+                d.require("water-volume");
+                "volumeMl"
+            }
+            _ => return Err("Decenza: unsupported water mode".into()),
+        };
+        let flow =
+            number(&water["flowMlPerSec"]).or_else(|| number(&water["flowRate"]).map(|f| f / 10.0));
+        if flow.is_some() {
+            d.require("water-flow");
+        }
+        let w = json!({"kind":"water", "amount":{"mode":mode, "value":amount},
+            "tempC":number(&water["temperatureC"]), "flowMlPerSec":flow, "sourceVessel":water});
+        let index = match text(&water["order"]) {
+            None | Some("after") => d.steps.len(),
+            Some("before") => 0,
+            _ => return Err("Decenza: unsupported water order".into()),
+        };
+        d.steps.insert(index, w);
+        if let Some(n) = text(&water["vesselName"]) {
+            d.containers.push(Reference::container(
+                index,
+                n,
+                positive(&water["emptyWeightG"]),
+            ));
+        }
+    }
+    if active(&steam, "hasMilk")? {
+        let index = d.steps.len();
+        d.steps.push(
+            json!({"kind":"steam", "milkG":positive(&steam["milkWeightG"]),
+            "steamS":positive(&steam["durationSec"]), "steamTempC":number(&steam["temperatureC"]),
+            "flowMlPerSec":number(&steam["flow"]).map(|n| n / 100.0), "sourceVessel":steam}),
+        );
+        if let Some(n) = text(&steam["pitcherName"]) {
+            d.containers.push(Reference::container(
+                index,
+                n,
+                positive(&steam["pitcherWeightG"]).or_else(|| positive(&steam["emptyWeightG"])),
+            ));
+        }
+        d.require("steam");
+    }
+    if d.steps.is_empty() {
+        return Err("Decenza: no active steps".into());
+    }
+    if let Some(coffee) = text(&v["coffeeName"]).or_else(|| text(&v["bean"]["coffeeName"])) {
+        let roaster = text(&v["roasterName"]).or_else(|| text(&v["bean"]["roasterName"]));
+        d.coffee = Some(Reference::coffee(coffee, roaster));
+    }
+    if let Some(grind) = text(&v["grindPinned"]).or_else(|| text(&v["grind"]["value"])) {
+        let rpm = positive(&v["rpmPinned"]).or_else(|| positive(&v["grind"]["rpm"]));
+        d.grind = Some(grind.to_owned());
+        d.grinder = Some(Reference::grinder(
+            None,
+            None,
+            rpm.map_or(json!({}), |rpm| json!({"rpm":rpm})),
+        ));
+    }
+    Ok(d)
+}
+
+/// decaid `Workflow.toJson()` has a required embedded community-v2 profile.
+/// The water, rinse and steam objects represent saved settings, not a step
+/// sequence. Only the shot is guaranteed; retain the other settings as-is.
+pub(super) fn decaid(v: &Value) -> Result<Draft, String> {
+    let name = text(&v["name"]).ok_or("decaid: missing name")?;
+    let profile = super::read_profile(&v["profile"].to_string())?;
+    let title = profile.name.clone();
+    let c = &v["context"];
+    let mut d = Draft::new("decaid", name, v.clone());
+    d.profile = Some(ProfileRef {
+        name: title.clone(),
+        embedded: Some(profile),
+    });
+    let dose = positive(&c["targetDoseWeight"]).or_else(|| positive(&v["doseData"]["doseIn"]));
+    let y = positive(&c["targetYield"]).or_else(|| positive(&v["doseData"]["doseOut"]));
+    let mut step = shot(
+        &title,
+        dose,
+        y.map_or(Value::Null, |g| json!({"mode":"grams","value":g})),
+        None,
+    );
+    // decaid's ShotSequencer uses a context volume override before the
+    // profile's targetVolume, independently of targetYield.
+    if let Some(volume) = positive(&c["targetWaterVolume"]) {
+        step["targetVolumeMl"] = json!(volume);
+        d.require("shot-volume");
+    }
+    d.steps.push(step);
+    d.notes = text(&v["description"]).map(str::to_owned);
+    d.drinker = text(&c["drinkerName"]).map(str::to_owned);
+    if let Some(name) = text(&c["coffeeName"]).or_else(|| text(&v["coffeeData"]["name"])) {
+        d.coffee = Some(Reference::coffee(
+            name,
+            text(&c["coffeeRoaster"]).or_else(|| text(&v["coffeeData"]["roaster"])),
+        ));
+    }
+    let grinder_model = text(&c["grinderModel"]).or_else(|| text(&v["grinderData"]["model"]));
+    let grind = text(&c["grinderSetting"]).or_else(|| text(&v["grinderData"]["setting"]));
+    if grinder_model.is_some() || grind.is_some() {
+        d.grind = grind.map(str::to_owned);
+        // Foreign grinderId is a row id, not a Crema preset id. The model
+        // string may name an exact preset; otherwise match the display name.
+        d.grinder = Some(Reference::grinder(grinder_model, grinder_model, json!({})));
+    }
+    Ok(d)
+}
+
+/// xBloom's published API recipe dictionary (`xbloom-py` `recipe_build.py`):
+/// the ratio is `1:x`, each pour has its own volume/temperature/pattern/flow
+/// and trailing pause. Model a hand-followed pour and a separate wait so the
+/// timer starts *after* the pour, preserving the pattern and other settings.
+pub(super) fn xbloom(v: &Value) -> Result<Draft, String> {
+    let name = text(&v["name"]).ok_or("xBloom: missing name")?;
+    let dose = positive(&v["dose_g"]).ok_or("xBloom: invalid dose")?;
+    let ratio: f32 = text(&v["ratio"])
+        .and_then(|s| s.strip_prefix("1:"))
+        .and_then(|s| s.parse().ok())
+        .filter(|r: &f32| r.is_finite() && *r > 0.0)
+        .ok_or("xBloom: invalid ratio")?;
+    let pours = v["pours"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .ok_or("xBloom: missing pours")?;
+    let mut d = Draft::new("xbloom", name, v.clone());
+    d.brew = json!({"method":"pourover", "doseG":dose,"water":{"mode":"ratio","value":ratio}});
+    for p in pours {
+        let volume = positive(&p["volume_ml"]).ok_or("xBloom: invalid pour volume")?;
+        let pattern = match p["pattern"].as_u64() {
+            Some(1) => "centered",
+            Some(2) => "spiral",
+            Some(3) => "circular",
+            _ => return Err("xBloom: invalid pour pattern".into()),
+        };
+        d.steps.push(json!({"kind":"pour", "targetVolumeMl":volume,
+            "advance":"auto", "tempC":number(&p["temperature_c"]), "pattern":pattern,
+            "flowMlPerSec":number(&p["flow_rate"]), "agitateBefore":p["agitate_before"],
+            "agitateAfter":p["agitate_after"], "sourcePour":p}));
+        let pause = p["pause_s"]
+            .as_u64()
+            .filter(|n| *n <= u64::from(u32::MAX))
+            .ok_or("xBloom: invalid pause")?;
+        if pause > 0 {
+            d.steps
+                .push(json!({"kind":"wait", "durationS":pause,"advance":"auto"}));
+        }
+    }
+    if v["bypass_water_enabled"] == 1 {
+        let volume = positive(&v["bypass_volume_ml"]).ok_or("xBloom: invalid bypass volume")?;
+        d.steps.push(
+            json!({"kind":"pour", "targetVolumeMl":volume, "bypass":true,
+            "tempC":number(&v["bypass_temp_c"])}),
+        );
+    }
+    if let Some(grind) = positive(&v["grind_size"]) {
+        d.grind = Some(grind.to_string());
+        d.grinder = Some(Reference::grinder(
+            None,
+            Some("xBloom"),
+            number(&v["grinder_speed_rpm"]).map_or(json!({}), |rpm| json!({"rpm":rpm})),
+        ));
+    }
+    // A bypass block and per-pour temperature/flow/pattern are real semantics,
+    // not mere presentation; until the hand model carries them, keep it whole.
+    d.require("xbloom-pour-settings");
+    Ok(d)
+}

@@ -246,23 +246,26 @@ pub fn validate_recipe(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeIssue>
                         format!("{RECIPE_MAX_SHOTS} shots is the most"),
                     ));
                 }
-                if let Some(lib) = &facts.library {
-                    let (pid, name) = match &s.profile {
-                        ProfileChoice::Profile { id, name, .. } => (id, name),
-                        ProfileChoice::BeanProfile {
-                            fallback_id,
-                            fallback_name,
-                            ..
-                        } => (fallback_id, fallback_name),
-                    };
-                    if !lib.profile_ids.contains(pid) {
-                        out.push(issue(
-                            T::BlocksRun,
-                            C::ProfileMissing,
-                            id,
-                            format!("{} isn't in your profiles", name.trim()),
-                        ));
-                    }
+                let (pid, name) = match &s.profile {
+                    ProfileChoice::Profile { id, name, .. } => (id, name),
+                    ProfileChoice::BeanProfile {
+                        fallback_id,
+                        fallback_name,
+                        ..
+                    } => (fallback_id, fallback_name),
+                };
+                if pid == crate::recipe_import::UNRESOLVED_PROFILE_ID
+                    || facts
+                        .library
+                        .as_ref()
+                        .is_some_and(|lib| !lib.profile_ids.contains(pid))
+                {
+                    out.push(issue(
+                        T::BlocksRun,
+                        C::ProfileMissing,
+                        id,
+                        format!("{} isn't in your profiles", name.trim()),
+                    ));
                 }
             }
             StepKind::Water(w) => match w.amount.amount {

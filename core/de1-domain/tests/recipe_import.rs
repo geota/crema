@@ -1,0 +1,393 @@
+//! Import fixtures use the real source serializers' shapes and invented
+//! names/values. No source file is executed and no machine state is loaded.
+use de1_domain::recipe_import::{
+    ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts,
+    import_profile_fingerprint, recipe_import_apply, recipe_import_preview,
+};
+use de1_domain::{RecipeEntry, StepKind};
+use serde_json::{Value, json};
+
+const DSX2: &str = "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow espresso\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n";
+
+fn choices() -> ImportChoices {
+    ImportChoices {
+        recipe_id: "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00".into(),
+        now_ms: 1790000000000,
+        new_profile_id: Some("01910f80-7a3b-7c54-b2d1-23a4f8e9cd01".into()),
+        grind_bag_id: None,
+        references: Default::default(),
+    }
+}
+
+fn profile() -> Value {
+    json!({"version":"2", "title":"Example profile", "notes":"", "author":"", "beverage_type":"espresso", "steps":[{"name":"Pull", "temperature":92,"sensor":"coffee","pump":"pressure","transition":"fast","pressure":9,"seconds":25,"volume":0}],"target_volume":0,"target_weight":36,"target_volume_count_start":0,"tank_temperature":0})
+}
+
+#[test]
+fn dsx2_favorite_has_no_embedded_profile_and_does_not_resolve_by_title() {
+    let mut p = de1_domain::crema_profile::from_wire(
+        &de1_domain::profile_import::import_v2_json(&profile().to_string()).unwrap(),
+    );
+    p.id = "local-profile".into();
+    let library = ImportLibraryFacts {
+        recipe_names: vec!["Example profile".into(), "example PROFILE (2)".into()],
+        profiles: vec![p],
+        grinders: vec![ImportGrinder {
+            id: "grinder-1".into(),
+            preset_id: Some("hand".into()),
+            name: "Example grinder".into(),
+        }],
+        ..Default::default()
+    };
+    let preview = recipe_import_preview(DSX2.as_bytes(), &library).unwrap();
+    assert_eq!(preview.name, "Example profile (3)");
+    assert!(preview.matches.iter().all(|m| m.suggested_id.is_none()));
+    let mut decisions = choices();
+    decisions
+        .references
+        .insert("profile".into(), Some("local-profile".into()));
+    decisions
+        .references
+        .insert("grinder".into(), Some("grinder-1".into()));
+    let result = recipe_import_apply(&preview, &decisions).unwrap();
+    assert!(result.profiles.is_empty());
+    assert_eq!(result.writes.len(), 1);
+    let RecipeEntry::Doc(recipe) = &result.recipes[0] else {
+        panic!("espresso should be typed")
+    };
+    assert_eq!(recipe.steps.len(), 1);
+    let StepKind::Shot(step) = &recipe.steps[0].kind else {
+        panic!("shot step")
+    };
+    assert_eq!(step.dose_g, Some(18.0));
+    assert!(step.yield_target.is_none(), "profile owns yield");
+    assert_eq!(recipe.extra["importSource"], DSX2);
+    assert_eq!(preview.grind.as_deref(), Some("5.2"));
+    assert!(
+        recipe.grinder_settings.is_empty(),
+        "grind is never a recipe setting"
+    );
+}
+
+#[test]
+fn milk_favorite_retains_steam_and_is_unarmable() {
+    let source = DSX2.replace("workflow espresso", "workflow latte");
+    let preview = recipe_import_preview(source.as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert!(preview.needs_newer_crema);
+    let result = recipe_import_apply(&preview, &choices()).unwrap();
+    let RecipeEntry::Opaque(v) = &result.recipes[0] else {
+        panic!("milk drink must not arm")
+    };
+    assert_eq!(v["steps"][1]["kind"], "steam");
+    assert_eq!(v["steps"][1]["steamS"], 37.0);
+    assert_eq!(v["steps"][1]["flowMlPerSec"], 2.5);
+    assert_eq!(v["importSource"], source);
+}
+
+#[test]
+fn decenza_native_and_mcp_flow_units_match_and_water_order_is_explicit() {
+    let mut file = json!({"id":3,"name":"Example drink","profileTitle":"Example profile", "coffeeName":"Example coffee","roasterName":"Example roaster", "doseG":19,"yieldMode":"ratio","yieldValue":2.1,"hotWaterJson":json!({"hasWater":true,"volume":110,"mode":"weight","flowRate":65,"temperatureC":88,"order":"before","vesselName":"Example cup","emptyWeightG":123.4}).to_string()});
+    let library = ImportLibraryFacts {
+        coffees: vec![ImportCoffee {
+            coffee_key: "coffee-a".into(),
+            name: "example coffee".into(),
+            roaster: Some("Example roaster".into()),
+            bag_ids: vec!["bag-a".into()],
+        }],
+        containers: vec![
+            ImportContainer {
+                id: "cup-a".into(),
+                name: "Example cup".into(),
+                empty_weight_g: 123.4,
+            },
+            ImportContainer {
+                id: "cup-b".into(),
+                name: "Example cup".into(),
+                empty_weight_g: 90.0,
+            },
+        ],
+        ..Default::default()
+    };
+    let preview = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+    assert_eq!(
+        preview
+            .matches
+            .iter()
+            .find(|r| r.key == "container:0")
+            .unwrap()
+            .suggested_id
+            .as_deref(),
+        Some("cup-a")
+    );
+    let result = serde_json::to_value(recipe_import_apply(&preview, &choices()).unwrap()).unwrap();
+    let steps = &result["recipes"][0]["steps"];
+    assert_eq!(steps[0]["kind"], "water");
+    assert_eq!(steps[0]["flowMlPerSec"], 6.5);
+    assert_eq!(steps[0]["vesselId"], "cup-a");
+    assert_eq!(steps[1]["yieldTarget"]["mode"], "ratio");
+    assert_eq!(
+        result["recipes"][0]["usually"]["coffee"]["coffeeKey"],
+        "coffee-a"
+    );
+    file.as_object_mut().unwrap().remove("hotWaterJson");
+    file["hotWater"] = json!({"hasWater":true,"volumeMl":110,"mode":"weight","flowMlPerSec":6.5,"temperatureC":88,"order":"before"});
+    let preview = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+    let result = serde_json::to_value(recipe_import_apply(&preview, &choices()).unwrap()).unwrap();
+    assert_eq!(result["recipes"][0]["steps"][0]["flowMlPerSec"], 6.5);
+}
+
+#[test]
+fn decaid_frozen_profile_matches_by_content_without_local_ids() {
+    let file = json!({"id":"example-workflow", "name":"Example workflow","description":"A saved workflow","profile":profile(),"steamSettings":{},"hotWaterData":{},"rinseData":{},"context":{"targetDoseWeight":17,"targetYield":34,"grinderModel":"Example grinder","grinderSetting":"4"}});
+    let mut local = de1_domain::crema_profile::from_wire(
+        &de1_domain::profile_import::import_v2_json(&profile().to_string()).unwrap(),
+    );
+    let fp = import_profile_fingerprint(&local);
+    local.id = "local-p".into();
+    local.name = "Renamed".into();
+    local.segments[0].id = "other-id".into();
+    local.segments[0].name = "Renamed step".into();
+    assert_eq!(import_profile_fingerprint(&local), fp);
+    let mut another = local.clone();
+    another.segments[0].target = 8.0;
+    assert_ne!(import_profile_fingerprint(&another), fp);
+    let library = ImportLibraryFacts {
+        profiles: vec![local],
+        grinders: vec![ImportGrinder {
+            id: "g1".into(),
+            name: "Example grinder".into(),
+            preset_id: Some("hand".into()),
+        }],
+        ..Default::default()
+    };
+    let preview = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+    assert_eq!(preview.matches[0].suggested_id.as_deref(), Some("local-p"));
+    let result = recipe_import_apply(&preview, &choices()).unwrap();
+    assert!(result.profiles.is_empty());
+    let RecipeEntry::Doc(recipe) = &result.recipes[0] else {
+        panic!("workflow is a shot")
+    };
+    assert_eq!(
+        recipe.steps.len(),
+        1,
+        "stored defaults do not make drink steps"
+    );
+    assert_eq!(recipe.extra["importSource"], file);
+}
+
+#[test]
+fn xbloom_pours_keep_per_pour_settings_and_pause_after_pour() {
+    let source = json!({"id":"local-example","name":"Example filter","dose_g":15,"ratio":"1:16","water_ratio":240,"grind_size":55,"grinder_speed_rpm":80,"pour_count":2,"pours":[{"id":0,"volume_ml":40,"temperature_c":93,"pattern":1,"flow_rate":3,"pause_s":30,"agitate_before":2,"agitate_after":2},{"id":1,"volume_ml":200,"temperature_c":90,"pattern":1,"flow_rate":3,"pause_s":0,"agitate_before":2,"agitate_after":2}]});
+    let preview = recipe_import_preview(
+        source.to_string().as_bytes(),
+        &ImportLibraryFacts::default(),
+    )
+    .unwrap();
+    let output = serde_json::to_value(recipe_import_apply(&preview, &choices()).unwrap()).unwrap();
+    let recipe = &output["recipes"][0];
+    assert_eq!(recipe["steps"][0]["targetVolumeMl"], 40.0);
+    assert_eq!(recipe["steps"][1]["kind"], "wait");
+    assert_eq!(recipe["steps"][1]["durationS"], 30);
+    assert_eq!(recipe["steps"][2]["sourcePour"], source["pours"][1]);
+    assert_eq!(recipe["importSource"], source);
+}
+
+#[test]
+fn malformed_file_returns_no_preview_or_write_plan() {
+    for source in [
+        "",
+        "app { profile_title x } skin {",
+        "{\"id\":1,\"profileTitle\":\"Example\",\"name\":\"Drink\",\"hotWaterJson\":\"{oops\"}",
+        "{\"id\":1,\"profileTitle\":\"Example\",\"name\":\"Drink\",\"steam\":{\"hasMilk\":\"true\"}}",
+    ] {
+        assert!(
+            recipe_import_preview(source.as_bytes(), &ImportLibraryFacts::default()).is_err(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn imported_grind_writes_only_an_explicit_open_bag_and_selected_grinder() {
+    let library = ImportLibraryFacts {
+        coffees: vec![ImportCoffee {
+            coffee_key: "coffee-a".into(),
+            name: "Example coffee".into(),
+            roaster: None,
+            bag_ids: vec!["bag-a".into()],
+        }],
+        grinders: vec![ImportGrinder {
+            id: "grinder-a".into(),
+            name: "Example grinder".into(),
+            preset_id: Some("example".into()),
+        }],
+        ..Default::default()
+    };
+    let preview = recipe_import_preview(DSX2.as_bytes(), &library).unwrap();
+    let mut chosen = choices();
+    chosen.grind_bag_id = Some("bag-a".into());
+    assert!(
+        recipe_import_apply(&preview, &chosen).is_err(),
+        "no selected grinder"
+    );
+    chosen
+        .references
+        .insert("grinder".into(), Some("grinder-a".into()));
+    let result = serde_json::to_value(recipe_import_apply(&preview, &chosen).unwrap()).unwrap();
+    assert_eq!(
+        result["writes"][1],
+        json!({"kind":"bagGrind","bagId":"bag-a","grinderId":"grinder-a","family":"espresso","grind":"5.2"})
+    );
+    assert_eq!(result["recipes"][0]["grinderSettings"], json!([]));
+    chosen.grind_bag_id = Some("foreign-bag".into());
+    assert!(recipe_import_apply(&preview, &chosen).is_err());
+}
+
+#[test]
+fn edited_preview_does_not_make_a_milk_drink_armable() {
+    let source = DSX2.replace("workflow espresso", "workflow latte");
+    let preview = recipe_import_preview(source.as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    let mut saved = serde_json::to_value(preview).unwrap();
+    saved["needsNewerCrema"] = json!(false);
+    saved["steps"] = json!([]);
+    let result = recipe_import_apply(&serde_json::from_value(saved).unwrap(), &choices()).unwrap();
+    assert!(matches!(result.recipes[0], RecipeEntry::Opaque(_)));
+}
+
+#[test]
+fn imports_are_deterministic_for_truncated_and_varied_documents() {
+    let library = ImportLibraryFacts::default();
+    let fixture = json!({"id":1,"name":"Example","profileTitle":"Example profile","hotWater":{"hasWater":true,"volume":120,"mode":"weight","order":"after"}}).to_string();
+    for source in [DSX2.as_bytes(), fixture.as_bytes()] {
+        for len in 0..=source.len() {
+            let text = &source[..len];
+            let first = recipe_import_preview(text, &library).map(|p| {
+                serde_json::to_value(recipe_import_apply(&p, &choices()).unwrap()).unwrap()
+            });
+            let second = recipe_import_preview(text, &library).map(|p| {
+                serde_json::to_value(recipe_import_apply(&p, &choices()).unwrap()).unwrap()
+            });
+            assert_eq!(first, second);
+        }
+    }
+    // Deterministic corpus variation across optional/source fields, rather
+    // than treating all malformed JSON as one parse failure.
+    for value in [
+        json!(null),
+        json!(true),
+        json!(0),
+        json!(-1),
+        json!(123),
+        json!("123"),
+        json!({}),
+        json!([]),
+        json!("invalid"),
+    ] {
+        for key in ["hasWater", "volume", "mode", "order"] {
+            let mut v: Value = serde_json::from_str(&fixture).unwrap();
+            v["hotWater"][key] = value.clone();
+            if let Ok(p) = recipe_import_preview(v.to_string().as_bytes(), &library) {
+                let saved =
+                    serde_json::to_value(recipe_import_apply(&p, &choices()).unwrap()).unwrap();
+                assert_eq!(saved["recipes"][0]["importSource"], v);
+            }
+        }
+    }
+}
+
+#[test]
+fn unchosen_profile_is_unarmable_even_without_a_library_snapshot() {
+    let preview = recipe_import_preview(DSX2.as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert!(
+        preview
+            .matches
+            .iter()
+            .find(|m| m.key == "profile")
+            .unwrap()
+            .required
+    );
+    let result = recipe_import_apply(&preview, &choices()).unwrap();
+    let RecipeEntry::Doc(doc) = &result.recipes[0] else {
+        panic!("missing profile is editable")
+    };
+    let issues = de1_domain::validate_recipe(doc, &de1_domain::RecipeFacts::default());
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.code == de1_domain::IssueCode::ProfileMissing
+                && i.tier == de1_domain::IssueTier::BlocksRun)
+    );
+}
+
+#[test]
+fn fuzz_corpus_replays() {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/fuzz_recipe_import");
+    let mut n = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        de1_domain::recipe_import::fuzz_import(&std::fs::read(entry.unwrap().path()).unwrap());
+        n += 1;
+    }
+    assert!(n >= 8);
+}
+
+#[test]
+fn model_preset_matches_before_grinder_name() {
+    let source = json!({"id":"example-workflow","name":"Example workflow","description":"","profile":profile(),"steamSettings":{},"context":{"grinderModel":"motto","grinderSetting":"5"}});
+    let library = ImportLibraryFacts {
+        grinders: vec![
+            ImportGrinder {
+                id: "preset-match".into(),
+                name: "Example grinder".into(),
+                preset_id: Some("motto".into()),
+            },
+            ImportGrinder {
+                id: "name-match".into(),
+                name: "motto".into(),
+                preset_id: Some("other".into()),
+            },
+        ],
+        ..Default::default()
+    };
+    let preview = recipe_import_preview(source.to_string().as_bytes(), &library).unwrap();
+    assert_eq!(
+        preview
+            .matches
+            .iter()
+            .find(|m| m.key == "grinder")
+            .unwrap()
+            .suggested_id
+            .as_deref(),
+        Some("preset-match")
+    );
+}
+
+#[test]
+fn decaid_shot_volume_override_is_not_hot_water_or_weight() {
+    let source = json!({"id":"example-workflow","name":"Example workflow","description":"","profile":profile(),"steamSettings":{},"context":{"targetDoseWeight":17,"targetYield":34,"targetWaterVolume":42}});
+    let preview = recipe_import_preview(
+        source.to_string().as_bytes(),
+        &ImportLibraryFacts::default(),
+    )
+    .unwrap();
+    assert!(preview.needs_newer_crema);
+    let result = serde_json::to_value(recipe_import_apply(&preview, &choices()).unwrap()).unwrap();
+    let recipe = &result["recipes"][0];
+    assert_eq!(recipe["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(recipe["steps"][0]["targetVolumeMl"], 42.0);
+    assert_eq!(recipe["steps"][0]["yieldTarget"]["value"], 34.0);
+}
+
+#[test]
+fn import_never_overwrites_an_existing_recipe_or_uses_a_builtin_id() {
+    let c = choices();
+    let library = ImportLibraryFacts {
+        recipe_ids: vec![c.recipe_id.clone()],
+        ..Default::default()
+    };
+    let p = recipe_import_preview(DSX2.as_bytes(), &library).unwrap();
+    assert!(recipe_import_apply(&p, &c).is_err());
+    let mut c = choices();
+    c.recipe_id = "builtin:espresso".into();
+    assert!(recipe_import_apply(&p, &c).is_err());
+}

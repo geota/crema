@@ -1,0 +1,24 @@
+{
+  "id": 7,
+  "name": "Example long black",
+  "profileTitle": "Example profile",
+  "doseG": 18,
+  "yieldG": 42,
+  "bean": {
+    "coffeeName": "Example coffee",
+    "roasterName": "Example roaster"
+  },
+  "grind": {
+    "value": "4.5",
+    "rpm": 80
+  },
+  "hotWater": {
+    "hasWater": true,
+    "vesselName": "Example cup",
+    "volumeMl": 100,
+    "mode": "weight",
+    "flowMlPerSec": 6.5,
+    "temperatureC": 88,
+    "order": "before"
+  }
+}

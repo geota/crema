@@ -1,0 +1,15 @@
+{
+  "id": 3,
+  "name": "Example drink",
+  "profileTitle": "Example profile",
+  "profileJson": "{\"version\":\"2\",\"title\":\"Example profile\",\"notes\":\"\",\"author\":\"\",\"beverage_type\":\"espresso\",\"steps\":[{\"name\":\"Pull\",\"temperature\":92,\"sensor\":\"coffee\",\"pump\":\"pressure\",\"transition\":\"fast\",\"pressure\":9,\"seconds\":25,\"volume\":0}],\"target_volume\":0,\"target_weight\":36,\"target_volume_count_start\":0,\"tank_temperature\":0}",
+  "coffeeName": "Example coffee",
+  "roasterName": "Example roaster",
+  "doseG": 19,
+  "yieldMode": "ratio",
+  "yieldValue": 2.1,
+  "grindPinned": "4.5",
+  "rpmPinned": 80,
+  "steamJson": "{\"hasMilk\":true,\"milkWeightG\":125,\"pitcherName\":\"Example pitcher\",\"durationSec\":32,\"flow\":250,\"temperatureC\":150}",
+  "hotWaterJson": "{\"hasWater\":true,\"vesselName\":\"Example cup\",\"volume\":110,\"mode\":\"weight\",\"flowRate\":65,\"temperatureC\":88,\"order\":\"before\"}"
+}

@@ -1,0 +1,1583 @@
+{
+	"cases": [
+		{
+			"expected": {
+				"profiles": [],
+				"recipes": [
+					{
+						"brew": null,
+						"createdAt": 1790000000000,
+						"credit": null,
+						"deletedAt": null,
+						"drinker": null,
+						"grinderSettings": [],
+						"icon": null,
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"importSource": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow espresso\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
+						"lastUsedAt": null,
+						"name": "Example profile (3)",
+						"notes": null,
+						"pinRank": null,
+						"provenance": {
+							"format": "dsx2",
+							"type": "imported"
+						},
+						"requires": [],
+						"sourceUrl": null,
+						"steps": [
+							{
+								"doseG": 18.0,
+								"group": "machine",
+								"id": "s_ywaddz8p",
+								"kind": "shot",
+								"label": null,
+								"preinfS": null,
+								"prep": null,
+								"profile": {
+									"id": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd04",
+									"name": "Example local profile",
+									"type": "profile"
+								},
+								"requires": [],
+								"tempOffsetC": null,
+								"yieldTarget": null
+							}
+						],
+						"updatedAt": 1790000000000,
+						"usually": {
+							"coffee": null,
+							"grinderId": "grinder:example"
+						},
+						"v": 1
+					}
+				],
+				"writes": [
+					{
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"kind": "recipe"
+					},
+					{
+						"bagId": "bag:example",
+						"family": "espresso",
+						"grind": "5.2",
+						"grinderId": "grinder:example",
+						"kind": "bagGrind"
+					}
+				]
+			},
+			"input": {
+				"choices": {
+					"grindBagId": "bag:example",
+					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"nowMs": 1790000000000,
+					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+					"references": {
+						"grinder": "grinder:example",
+						"profile": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd04"
+					}
+				},
+				"preview": {
+					"clashes": [
+						"Example profile"
+					],
+					"format": "dsx2",
+					"grind": "5.2",
+					"library": {
+						"coffees": [
+							{
+								"bagIds": [
+									"bag:example"
+								],
+								"coffeeKey": "coffee:example",
+								"name": "Example coffee",
+								"roaster": "Example roaster"
+							}
+						],
+						"containers": [
+							{
+								"emptyWeightG": 123.4,
+								"id": "container:example",
+								"name": "Example cup"
+							}
+						],
+						"grinders": [
+							{
+								"id": "grinder:example",
+								"name": "Example grinder",
+								"presetId": "example"
+							}
+						],
+						"profiles": [
+							{
+								"author": "",
+								"autoTare": true,
+								"beverageType": "espresso",
+								"brewTemp": 92.0,
+								"dose": 18.0,
+								"id": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd04",
+								"lastUsed": null,
+								"maxTotalVolumeMl": 0,
+								"name": "Example local profile",
+								"notes": "",
+								"pinned": false,
+								"preinfuseStepCount": 0,
+								"roast": null,
+								"segments": [
+									{
+										"exit": null,
+										"id": "s1",
+										"limiter": null,
+										"mode": "pressure",
+										"name": "Pull",
+										"ramp": "fast",
+										"target": 9.0,
+										"temp": 92.0,
+										"tempSensor": "coffee",
+										"time": 25.0,
+										"volumeLimitMl": 0
+									}
+								],
+								"source": "builtin",
+								"stopOnWeight": true,
+								"tags": [
+									"Built-in"
+								],
+								"tankTemperatureC": 0.0,
+								"yieldOut": 36.0
+							}
+						],
+						"recipeIds": [],
+						"recipeNames": [
+							"Example profile",
+							"Example profile (2)"
+						]
+					},
+					"matches": [
+						{
+							"candidates": [
+								"01910f80-7a3b-7c54-b2d1-23a4f8e9cd04"
+							],
+							"key": "profile",
+							"name": "Example profile",
+							"required": true,
+							"suggestedId": null
+						},
+						{
+							"candidates": [
+								"grinder:example"
+							],
+							"key": "grinder",
+							"name": null,
+							"required": false,
+							"suggestedId": null
+						}
+					],
+					"name": "Example profile (3)",
+					"needsNewerCrema": false,
+					"source": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow espresso\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
+					"steps": [
+						{
+							"doseG": 18.0,
+							"kind": "shot",
+							"profile": {
+								"id": "import:unresolved-profile",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"tempOffsetC": null,
+							"yieldTarget": null
+						}
+					],
+					"unknownParts": [
+						"DSx2 flush time is retained as maintenance metadata"
+					]
+				}
+			},
+			"name": "DSx2 espresso; no profile fingerprint, explicit choice"
+		},
+		{
+			"expected": {
+				"profiles": [],
+				"recipes": [
+					{
+						"brew": null,
+						"createdAt": 1790000000000,
+						"drinker": null,
+						"grinderSettings": [],
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"importSource": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow latte\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
+						"name": "Example profile",
+						"notes": null,
+						"provenance": {
+							"format": "dsx2",
+							"type": "imported"
+						},
+						"requires": [
+							"steam"
+						],
+						"steps": [
+							{
+								"doseG": 18.0,
+								"id": "s_ywaddz8p",
+								"kind": "shot",
+								"profile": {
+									"id": "import:unresolved-profile",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"tempOffsetC": null,
+								"yieldTarget": null
+							},
+							{
+								"disabled": "0",
+								"flowMlPerSec": 2.5,
+								"id": "s_nxowcjnc",
+								"jugAuto": "1",
+								"jugSize": "s",
+								"kind": "steam",
+								"steamS": 37.0,
+								"steamTempC": 155.0
+							}
+						],
+						"updatedAt": 1790000000000,
+						"usually": {},
+						"v": 1
+					}
+				],
+				"writes": [
+					{
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"kind": "recipe"
+					}
+				]
+			},
+			"input": {
+				"choices": {
+					"grindBagId": null,
+					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"nowMs": 1790000000000,
+					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+					"references": {}
+				},
+				"preview": {
+					"clashes": [],
+					"format": "dsx2",
+					"grind": "5.2",
+					"library": {
+						"coffees": [],
+						"containers": [],
+						"grinders": [],
+						"profiles": [],
+						"recipeIds": [],
+						"recipeNames": []
+					},
+					"matches": [
+						{
+							"candidates": [],
+							"key": "profile",
+							"name": "Example profile",
+							"required": true,
+							"suggestedId": null
+						},
+						{
+							"candidates": [],
+							"key": "grinder",
+							"name": null,
+							"required": false,
+							"suggestedId": null
+						}
+					],
+					"name": "Example profile",
+					"needsNewerCrema": true,
+					"source": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow latte\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
+					"steps": [
+						{
+							"doseG": 18.0,
+							"kind": "shot",
+							"profile": {
+								"id": "import:unresolved-profile",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"tempOffsetC": null,
+							"yieldTarget": null
+						},
+						{
+							"disabled": "0",
+							"flowMlPerSec": 2.5,
+							"jugAuto": "1",
+							"jugSize": "s",
+							"kind": "steam",
+							"steamS": 37.0,
+							"steamTempC": 155.0
+						}
+					],
+					"unknownParts": [
+						"steam",
+						"DSx2 flush time is retained as maintenance metadata"
+					]
+				}
+			},
+			"name": "DSx2 latte retains unarmable Steam"
+		},
+		{
+			"expected": {
+				"profiles": [],
+				"recipes": [
+					{
+						"brew": null,
+						"createdAt": 1790000000000,
+						"drinker": null,
+						"grinderSettings": [],
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"importSource": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow long\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
+						"name": "Example profile",
+						"notes": null,
+						"provenance": {
+							"format": "dsx2",
+							"type": "imported"
+						},
+						"requires": [
+							"water-volume",
+							"water-flow"
+						],
+						"steps": [
+							{
+								"amount": {
+									"mode": "volumeMl",
+									"value": 120.0
+								},
+								"flowMlPerSec": 7.0,
+								"id": "s_ywaddz8p",
+								"kind": "water",
+								"tempC": 85.0
+							},
+							{
+								"doseG": 18.0,
+								"id": "s_nxowcjnc",
+								"kind": "shot",
+								"profile": {
+									"id": "import:unresolved-profile",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"tempOffsetC": null,
+								"yieldTarget": null
+							}
+						],
+						"updatedAt": 1790000000000,
+						"usually": {},
+						"v": 1
+					}
+				],
+				"writes": [
+					{
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"kind": "recipe"
+					}
+				]
+			},
+			"input": {
+				"choices": {
+					"grindBagId": null,
+					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"nowMs": 1790000000000,
+					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+					"references": {}
+				},
+				"preview": {
+					"clashes": [],
+					"format": "dsx2",
+					"grind": "5.2",
+					"library": {
+						"coffees": [],
+						"containers": [],
+						"grinders": [],
+						"profiles": [],
+						"recipeIds": [],
+						"recipeNames": []
+					},
+					"matches": [
+						{
+							"candidates": [],
+							"key": "profile",
+							"name": "Example profile",
+							"required": true,
+							"suggestedId": null
+						},
+						{
+							"candidates": [],
+							"key": "grinder",
+							"name": null,
+							"required": false,
+							"suggestedId": null
+						}
+					],
+					"name": "Example profile",
+					"needsNewerCrema": true,
+					"source": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow long\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
+					"steps": [
+						{
+							"amount": {
+								"mode": "volumeMl",
+								"value": 120.0
+							},
+							"flowMlPerSec": 7.0,
+							"kind": "water",
+							"tempC": 85.0
+						},
+						{
+							"doseG": 18.0,
+							"kind": "shot",
+							"profile": {
+								"id": "import:unresolved-profile",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"tempOffsetC": null,
+							"yieldTarget": null
+						}
+					],
+					"unknownParts": [
+						"water-volume",
+						"water-flow",
+						"DSx2 flush time is retained as maintenance metadata"
+					]
+				}
+			},
+			"name": "DSx2 long black retains volume-before-shot"
+		},
+		{
+			"expected": {
+				"profiles": [],
+				"recipes": [
+					{
+						"brew": null,
+						"createdAt": 1790000000000,
+						"drinker": null,
+						"grinderSettings": [
+							{
+								"grinderModel": "example",
+								"settings": {
+									"rpm": 80.0
+								}
+							}
+						],
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"importSource": {
+							"coffeeName": "Example coffee",
+							"doseG": 19,
+							"grindPinned": "4.5",
+							"hotWaterJson": "{\"hasWater\":true,\"vesselName\":\"Example cup\",\"volume\":110,\"mode\":\"weight\",\"flowRate\":65,\"temperatureC\":88,\"order\":\"before\"}",
+							"id": 3,
+							"name": "Example drink",
+							"profileJson": "{\"version\":\"2\",\"title\":\"Example profile\",\"notes\":\"\",\"author\":\"\",\"beverage_type\":\"espresso\",\"steps\":[{\"name\":\"Pull\",\"temperature\":92,\"sensor\":\"coffee\",\"pump\":\"pressure\",\"transition\":\"fast\",\"pressure\":9,\"seconds\":25,\"volume\":0}],\"target_volume\":0,\"target_weight\":36,\"target_volume_count_start\":0,\"tank_temperature\":0}",
+							"profileTitle": "Example profile",
+							"roasterName": "Example roaster",
+							"rpmPinned": 80,
+							"steamJson": "{\"hasMilk\":true,\"milkWeightG\":125,\"pitcherName\":\"Example pitcher\",\"durationSec\":32,\"flow\":250,\"temperatureC\":150}",
+							"yieldMode": "ratio",
+							"yieldValue": 2.1
+						},
+						"name": "Example drink",
+						"notes": null,
+						"provenance": {
+							"format": "decenza",
+							"type": "imported"
+						},
+						"requires": [
+							"water-flow",
+							"steam"
+						],
+						"steps": [
+							{
+								"amount": {
+									"mode": "grams",
+									"value": 110.0
+								},
+								"flowMlPerSec": 6.5,
+								"id": "s_ywaddz8p",
+								"kind": "water",
+								"sourceVessel": {
+									"flowRate": 65,
+									"hasWater": true,
+									"mode": "weight",
+									"order": "before",
+									"temperatureC": 88,
+									"vesselName": "Example cup",
+									"volume": 110
+								},
+								"tempC": 88.0,
+								"vesselId": "container:example"
+							},
+							{
+								"doseG": 19.0,
+								"id": "s_nxowcjnc",
+								"kind": "shot",
+								"profile": {
+									"id": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd04",
+									"name": "Example local profile",
+									"type": "profile"
+								},
+								"tempOffsetC": null,
+								"yieldTarget": {
+									"mode": "ratio",
+									"value": 2.0999999046325684
+								}
+							},
+							{
+								"flowMlPerSec": 2.5,
+								"id": "s_5xn66pt7",
+								"kind": "steam",
+								"milkG": 125.0,
+								"sourceVessel": {
+									"durationSec": 32,
+									"flow": 250,
+									"hasMilk": true,
+									"milkWeightG": 125,
+									"pitcherName": "Example pitcher",
+									"temperatureC": 150
+								},
+								"steamS": 32.0,
+								"steamTempC": 150.0
+							}
+						],
+						"updatedAt": 1790000000000,
+						"usually": {
+							"coffee": {
+								"coffeeKey": "coffee:example",
+								"name": "Example coffee",
+								"roaster": "Example roaster"
+							},
+							"grinderId": "grinder:example"
+						},
+						"v": 1
+					}
+				],
+				"writes": [
+					{
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"kind": "recipe"
+					},
+					{
+						"bagId": "bag:example",
+						"family": "espresso",
+						"grind": "4.5",
+						"grinderId": "grinder:example",
+						"kind": "bagGrind"
+					}
+				]
+			},
+			"input": {
+				"choices": {
+					"grindBagId": "bag:example",
+					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"nowMs": 1790000000000,
+					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+					"references": {
+						"container:0": "container:example",
+						"grinder": "grinder:example"
+					}
+				},
+				"preview": {
+					"clashes": [],
+					"format": "decenza",
+					"grind": "4.5",
+					"library": {
+						"coffees": [
+							{
+								"bagIds": [
+									"bag:example"
+								],
+								"coffeeKey": "coffee:example",
+								"name": "Example coffee",
+								"roaster": "Example roaster"
+							}
+						],
+						"containers": [
+							{
+								"emptyWeightG": 123.4,
+								"id": "container:example",
+								"name": "Example cup"
+							}
+						],
+						"grinders": [
+							{
+								"id": "grinder:example",
+								"name": "Example grinder",
+								"presetId": "example"
+							}
+						],
+						"profiles": [
+							{
+								"author": "",
+								"autoTare": true,
+								"beverageType": "espresso",
+								"brewTemp": 92.0,
+								"dose": 18.0,
+								"id": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd04",
+								"lastUsed": null,
+								"maxTotalVolumeMl": 0,
+								"name": "Example local profile",
+								"notes": "",
+								"pinned": false,
+								"preinfuseStepCount": 0,
+								"roast": null,
+								"segments": [
+									{
+										"exit": null,
+										"id": "s1",
+										"limiter": null,
+										"mode": "pressure",
+										"name": "Pull",
+										"ramp": "fast",
+										"target": 9.0,
+										"temp": 92.0,
+										"tempSensor": "coffee",
+										"time": 25.0,
+										"volumeLimitMl": 0
+									}
+								],
+								"source": "builtin",
+								"stopOnWeight": true,
+								"tags": [
+									"Built-in"
+								],
+								"tankTemperatureC": 0.0,
+								"yieldOut": 36.0
+							}
+						],
+						"recipeIds": [],
+						"recipeNames": [
+							"Example profile",
+							"Example profile (2)"
+						]
+					},
+					"matches": [
+						{
+							"candidates": [
+								"01910f80-7a3b-7c54-b2d1-23a4f8e9cd04"
+							],
+							"key": "profile",
+							"name": "Example profile",
+							"required": true,
+							"suggestedId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd04"
+						},
+						{
+							"candidates": [
+								"coffee:example"
+							],
+							"key": "coffee",
+							"name": "Example coffee",
+							"required": false,
+							"suggestedId": "coffee:example"
+						},
+						{
+							"candidates": [
+								"grinder:example"
+							],
+							"key": "grinder",
+							"name": null,
+							"required": false,
+							"suggestedId": null
+						},
+						{
+							"candidates": [
+								"container:example"
+							],
+							"key": "container:0",
+							"name": "Example cup",
+							"required": false,
+							"suggestedId": null
+						},
+						{
+							"candidates": [],
+							"key": "container:2",
+							"name": "Example pitcher",
+							"required": false,
+							"suggestedId": null
+						}
+					],
+					"name": "Example drink",
+					"needsNewerCrema": true,
+					"source": "{\n  \"id\": 3,\n  \"name\": \"Example drink\",\n  \"profileTitle\": \"Example profile\",\n  \"profileJson\": \"{\\\"version\\\":\\\"2\\\",\\\"title\\\":\\\"Example profile\\\",\\\"notes\\\":\\\"\\\",\\\"author\\\":\\\"\\\",\\\"beverage_type\\\":\\\"espresso\\\",\\\"steps\\\":[{\\\"name\\\":\\\"Pull\\\",\\\"temperature\\\":92,\\\"sensor\\\":\\\"coffee\\\",\\\"pump\\\":\\\"pressure\\\",\\\"transition\\\":\\\"fast\\\",\\\"pressure\\\":9,\\\"seconds\\\":25,\\\"volume\\\":0}],\\\"target_volume\\\":0,\\\"target_weight\\\":36,\\\"target_volume_count_start\\\":0,\\\"tank_temperature\\\":0}\",\n  \"coffeeName\": \"Example coffee\",\n  \"roasterName\": \"Example roaster\",\n  \"doseG\": 19,\n  \"yieldMode\": \"ratio\",\n  \"yieldValue\": 2.1,\n  \"grindPinned\": \"4.5\",\n  \"rpmPinned\": 80,\n  \"steamJson\": \"{\\\"hasMilk\\\":true,\\\"milkWeightG\\\":125,\\\"pitcherName\\\":\\\"Example pitcher\\\",\\\"durationSec\\\":32,\\\"flow\\\":250,\\\"temperatureC\\\":150}\",\n  \"hotWaterJson\": \"{\\\"hasWater\\\":true,\\\"vesselName\\\":\\\"Example cup\\\",\\\"volume\\\":110,\\\"mode\\\":\\\"weight\\\",\\\"flowRate\\\":65,\\\"temperatureC\\\":88,\\\"order\\\":\\\"before\\\"}\"\n}\n",
+					"steps": [
+						{
+							"amount": {
+								"mode": "grams",
+								"value": 110.0
+							},
+							"flowMlPerSec": 6.5,
+							"kind": "water",
+							"sourceVessel": {
+								"flowRate": 65,
+								"hasWater": true,
+								"mode": "weight",
+								"order": "before",
+								"temperatureC": 88,
+								"vesselName": "Example cup",
+								"volume": 110
+							},
+							"tempC": 88.0
+						},
+						{
+							"doseG": 19.0,
+							"kind": "shot",
+							"profile": {
+								"id": "import:unresolved-profile",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"tempOffsetC": null,
+							"yieldTarget": {
+								"mode": "ratio",
+								"value": 2.0999999046325684
+							}
+						},
+						{
+							"flowMlPerSec": 2.5,
+							"kind": "steam",
+							"milkG": 125.0,
+							"sourceVessel": {
+								"durationSec": 32,
+								"flow": 250,
+								"hasMilk": true,
+								"milkWeightG": 125,
+								"pitcherName": "Example pitcher",
+								"temperatureC": 150
+							},
+							"steamS": 32.0,
+							"steamTempC": 150.0
+						}
+					],
+					"unknownParts": [
+						"water-flow",
+						"steam"
+					]
+				}
+			},
+			"name": "Decenza native milk and water blocks, embedded profile"
+		},
+		{
+			"expected": {
+				"profiles": [
+					{
+						"author": "",
+						"autoTare": true,
+						"beverageType": "espresso",
+						"brewTemp": 92.0,
+						"dose": 20.0,
+						"id": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+						"lastUsed": null,
+						"maxTotalVolumeMl": 0,
+						"name": "Example profile",
+						"notes": "",
+						"pinned": false,
+						"preinfuseStepCount": 0,
+						"roast": null,
+						"segments": [
+							{
+								"exit": null,
+								"id": "s1",
+								"limiter": null,
+								"mode": "pressure",
+								"name": "Pull",
+								"ramp": "fast",
+								"target": 9.0,
+								"temp": 92.0,
+								"tempSensor": "coffee",
+								"time": 25.0,
+								"volumeLimitMl": 0
+							}
+						],
+						"source": "custom",
+						"stopOnWeight": true,
+						"tags": [],
+						"tankTemperatureC": 0.0,
+						"yieldOut": 36.0
+					}
+				],
+				"recipes": [
+					{
+						"brew": null,
+						"createdAt": 1790000000000,
+						"credit": null,
+						"deletedAt": null,
+						"drinker": null,
+						"grinderSettings": [],
+						"icon": null,
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"importSource": {
+							"doseG": 0,
+							"id": 8,
+							"name": "Example espresso",
+							"profileJson": "{\"version\":\"2\",\"title\":\"Example profile\",\"notes\":\"\",\"author\":\"\",\"beverage_type\":\"espresso\",\"steps\":[{\"name\":\"Pull\",\"temperature\":92,\"sensor\":\"coffee\",\"pump\":\"pressure\",\"transition\":\"fast\",\"pressure\":9,\"seconds\":25,\"volume\":0}],\"target_volume\":0,\"target_weight\":36,\"target_volume_count_start\":0,\"tank_temperature\":0,\"has_recommended_dose\":true,\"recommended_dose\":\"20.0\"}",
+							"profileTitle": "Example profile",
+							"yieldMode": "none",
+							"yieldValue": 0
+						},
+						"lastUsedAt": null,
+						"name": "Example espresso",
+						"notes": null,
+						"pinRank": null,
+						"provenance": {
+							"format": "decenza",
+							"type": "imported"
+						},
+						"requires": [],
+						"sourceUrl": null,
+						"steps": [
+							{
+								"doseG": null,
+								"group": "machine",
+								"id": "s_ywaddz8p",
+								"kind": "shot",
+								"label": null,
+								"preinfS": null,
+								"prep": null,
+								"profile": {
+									"id": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"requires": [],
+								"tempOffsetC": null,
+								"yieldTarget": null
+							}
+						],
+						"updatedAt": 1790000000000,
+						"usually": {
+							"coffee": null,
+							"grinderId": null
+						},
+						"v": 1
+					}
+				],
+				"writes": [
+					{
+						"id": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+						"kind": "profile"
+					},
+					{
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"kind": "recipe"
+					}
+				]
+			},
+			"input": {
+				"choices": {
+					"grindBagId": null,
+					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"nowMs": 1790000000000,
+					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+					"references": {}
+				},
+				"preview": {
+					"clashes": [],
+					"format": "decenza",
+					"grind": null,
+					"library": {
+						"coffees": [],
+						"containers": [],
+						"grinders": [],
+						"profiles": [],
+						"recipeIds": [],
+						"recipeNames": []
+					},
+					"matches": [
+						{
+							"candidates": [],
+							"key": "profile",
+							"name": "Example profile",
+							"required": true,
+							"suggestedId": null
+						}
+					],
+					"name": "Example espresso",
+					"needsNewerCrema": false,
+					"source": "{\n  \"id\": 8,\n  \"name\": \"Example espresso\",\n  \"profileTitle\": \"Example profile\",\n  \"profileJson\": \"{\\\"version\\\":\\\"2\\\",\\\"title\\\":\\\"Example profile\\\",\\\"notes\\\":\\\"\\\",\\\"author\\\":\\\"\\\",\\\"beverage_type\\\":\\\"espresso\\\",\\\"steps\\\":[{\\\"name\\\":\\\"Pull\\\",\\\"temperature\\\":92,\\\"sensor\\\":\\\"coffee\\\",\\\"pump\\\":\\\"pressure\\\",\\\"transition\\\":\\\"fast\\\",\\\"pressure\\\":9,\\\"seconds\\\":25,\\\"volume\\\":0}],\\\"target_volume\\\":0,\\\"target_weight\\\":36,\\\"target_volume_count_start\\\":0,\\\"tank_temperature\\\":0,\\\"has_recommended_dose\\\":true,\\\"recommended_dose\\\":\\\"20.0\\\"}\",\n  \"doseG\": 0,\n  \"yieldMode\": \"none\",\n  \"yieldValue\": 0\n}\n",
+					"steps": [
+						{
+							"doseG": null,
+							"kind": "shot",
+							"profile": {
+								"id": "import:unresolved-profile",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"tempOffsetC": null,
+							"yieldTarget": null
+						}
+					],
+					"unknownParts": []
+				}
+			},
+			"name": "Decenza embedded espresso saves a new profile"
+		},
+		{
+			"expected": {
+				"profiles": [],
+				"recipes": [
+					{
+						"brew": null,
+						"createdAt": 1790000000000,
+						"drinker": null,
+						"grinderSettings": [],
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"importSource": {
+							"bean": {
+								"coffeeName": "Example coffee",
+								"roasterName": "Example roaster"
+							},
+							"doseG": 18,
+							"grind": {
+								"rpm": 80,
+								"value": "4.5"
+							},
+							"hotWater": {
+								"flowMlPerSec": 6.5,
+								"hasWater": true,
+								"mode": "weight",
+								"order": "before",
+								"temperatureC": 88,
+								"vesselName": "Example cup",
+								"volumeMl": 100
+							},
+							"id": 7,
+							"name": "Example long black",
+							"profileTitle": "Example profile",
+							"yieldG": 42
+						},
+						"name": "Example long black",
+						"notes": null,
+						"provenance": {
+							"format": "decenza",
+							"type": "imported"
+						},
+						"requires": [
+							"water-flow"
+						],
+						"steps": [
+							{
+								"amount": {
+									"mode": "grams",
+									"value": 100.0
+								},
+								"flowMlPerSec": 6.5,
+								"id": "s_ywaddz8p",
+								"kind": "water",
+								"sourceVessel": {
+									"flowMlPerSec": 6.5,
+									"hasWater": true,
+									"mode": "weight",
+									"order": "before",
+									"temperatureC": 88,
+									"vesselName": "Example cup",
+									"volumeMl": 100
+								},
+								"tempC": 88.0
+							},
+							{
+								"doseG": 18.0,
+								"id": "s_nxowcjnc",
+								"kind": "shot",
+								"profile": {
+									"id": "import:unresolved-profile",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"tempOffsetC": null,
+								"yieldTarget": {
+									"mode": "grams",
+									"value": 42.0
+								}
+							}
+						],
+						"updatedAt": 1790000000000,
+						"usually": {},
+						"v": 1
+					}
+				],
+				"writes": [
+					{
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"kind": "recipe"
+					}
+				]
+			},
+			"input": {
+				"choices": {
+					"grindBagId": null,
+					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"nowMs": 1790000000000,
+					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+					"references": {}
+				},
+				"preview": {
+					"clashes": [],
+					"format": "decenza",
+					"grind": "4.5",
+					"library": {
+						"coffees": [],
+						"containers": [],
+						"grinders": [],
+						"profiles": [],
+						"recipeIds": [],
+						"recipeNames": []
+					},
+					"matches": [
+						{
+							"candidates": [],
+							"key": "profile",
+							"name": "Example profile",
+							"required": true,
+							"suggestedId": null
+						},
+						{
+							"candidates": [],
+							"key": "coffee",
+							"name": "Example coffee",
+							"required": false,
+							"suggestedId": null
+						},
+						{
+							"candidates": [],
+							"key": "grinder",
+							"name": null,
+							"required": false,
+							"suggestedId": null
+						},
+						{
+							"candidates": [],
+							"key": "container:0",
+							"name": "Example cup",
+							"required": false,
+							"suggestedId": null
+						}
+					],
+					"name": "Example long black",
+					"needsNewerCrema": true,
+					"source": "{\n  \"id\": 7,\n  \"name\": \"Example long black\",\n  \"profileTitle\": \"Example profile\",\n  \"doseG\": 18,\n  \"yieldG\": 42,\n  \"bean\": {\n    \"coffeeName\": \"Example coffee\",\n    \"roasterName\": \"Example roaster\"\n  },\n  \"grind\": {\n    \"value\": \"4.5\",\n    \"rpm\": 80\n  },\n  \"hotWater\": {\n    \"hasWater\": true,\n    \"vesselName\": \"Example cup\",\n    \"volumeMl\": 100,\n    \"mode\": \"weight\",\n    \"flowMlPerSec\": 6.5,\n    \"temperatureC\": 88,\n    \"order\": \"before\"\n  }\n}\n",
+					"steps": [
+						{
+							"amount": {
+								"mode": "grams",
+								"value": 100.0
+							},
+							"flowMlPerSec": 6.5,
+							"kind": "water",
+							"sourceVessel": {
+								"flowMlPerSec": 6.5,
+								"hasWater": true,
+								"mode": "weight",
+								"order": "before",
+								"temperatureC": 88,
+								"vesselName": "Example cup",
+								"volumeMl": 100
+							},
+							"tempC": 88.0
+						},
+						{
+							"doseG": 18.0,
+							"kind": "shot",
+							"profile": {
+								"id": "import:unresolved-profile",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"tempOffsetC": null,
+							"yieldTarget": {
+								"mode": "grams",
+								"value": 42.0
+							}
+						}
+					],
+					"unknownParts": [
+						"water-flow"
+					]
+				}
+			},
+			"name": "Decenza MCP water units"
+		},
+		{
+			"expected": {
+				"profiles": [],
+				"recipes": [
+					{
+						"brew": null,
+						"createdAt": 1790000000000,
+						"credit": null,
+						"deletedAt": null,
+						"drinker": null,
+						"grinderSettings": [],
+						"icon": null,
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"importSource": {
+							"context": {
+								"coffeeName": "Example coffee",
+								"coffeeRoaster": "Example roaster",
+								"grinderModel": "Example grinder",
+								"grinderSetting": "4",
+								"targetDoseWeight": 17,
+								"targetYield": 34
+							},
+							"description": "Example description",
+							"hotWaterData": {
+								"duration": 30,
+								"flow": 10,
+								"targetTemperature": 75,
+								"volume": 50
+							},
+							"id": "example-workflow",
+							"name": "Example workflow",
+							"profile": {
+								"author": "",
+								"beverage_type": "espresso",
+								"notes": "",
+								"steps": [
+									{
+										"name": "Pull",
+										"pressure": 9,
+										"pump": "pressure",
+										"seconds": 25,
+										"sensor": "coffee",
+										"temperature": 92,
+										"transition": "fast",
+										"volume": 0
+									}
+								],
+								"tank_temperature": 0,
+								"target_volume": 0,
+								"target_volume_count_start": 0,
+								"target_weight": 36,
+								"title": "Example profile",
+								"version": "2"
+							},
+							"rinseData": {
+								"duration": 10,
+								"flow": 6,
+								"targetTemperature": 90
+							},
+							"steamSettings": {
+								"duration": 50,
+								"flow": 0.8,
+								"stopAtTemperature": 0,
+								"targetTemperature": 150
+							}
+						},
+						"lastUsedAt": null,
+						"name": "Example workflow",
+						"notes": "Example description",
+						"pinRank": null,
+						"provenance": {
+							"format": "decaid",
+							"type": "imported"
+						},
+						"requires": [],
+						"sourceUrl": null,
+						"steps": [
+							{
+								"doseG": 17.0,
+								"group": "machine",
+								"id": "s_ywaddz8p",
+								"kind": "shot",
+								"label": null,
+								"preinfS": null,
+								"prep": null,
+								"profile": {
+									"id": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd04",
+									"name": "Example local profile",
+									"type": "profile"
+								},
+								"requires": [],
+								"tempOffsetC": null,
+								"yieldTarget": {
+									"mode": "grams",
+									"value": 34.0
+								}
+							}
+						],
+						"updatedAt": 1790000000000,
+						"usually": {
+							"coffee": {
+								"coffeeKey": "coffee:example",
+								"name": "Example coffee",
+								"roaster": "Example roaster"
+							},
+							"grinderId": "grinder:example"
+						},
+						"v": 1
+					}
+				],
+				"writes": [
+					{
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"kind": "recipe"
+					}
+				]
+			},
+			"input": {
+				"choices": {
+					"grindBagId": null,
+					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"nowMs": 1790000000000,
+					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+					"references": {}
+				},
+				"preview": {
+					"clashes": [],
+					"format": "decaid",
+					"grind": "4",
+					"library": {
+						"coffees": [
+							{
+								"bagIds": [
+									"bag:example"
+								],
+								"coffeeKey": "coffee:example",
+								"name": "Example coffee",
+								"roaster": "Example roaster"
+							}
+						],
+						"containers": [
+							{
+								"emptyWeightG": 123.4,
+								"id": "container:example",
+								"name": "Example cup"
+							}
+						],
+						"grinders": [
+							{
+								"id": "grinder:example",
+								"name": "Example grinder",
+								"presetId": "example"
+							}
+						],
+						"profiles": [
+							{
+								"author": "",
+								"autoTare": true,
+								"beverageType": "espresso",
+								"brewTemp": 92.0,
+								"dose": 18.0,
+								"id": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd04",
+								"lastUsed": null,
+								"maxTotalVolumeMl": 0,
+								"name": "Example local profile",
+								"notes": "",
+								"pinned": false,
+								"preinfuseStepCount": 0,
+								"roast": null,
+								"segments": [
+									{
+										"exit": null,
+										"id": "s1",
+										"limiter": null,
+										"mode": "pressure",
+										"name": "Pull",
+										"ramp": "fast",
+										"target": 9.0,
+										"temp": 92.0,
+										"tempSensor": "coffee",
+										"time": 25.0,
+										"volumeLimitMl": 0
+									}
+								],
+								"source": "builtin",
+								"stopOnWeight": true,
+								"tags": [
+									"Built-in"
+								],
+								"tankTemperatureC": 0.0,
+								"yieldOut": 36.0
+							}
+						],
+						"recipeIds": [],
+						"recipeNames": [
+							"Example profile",
+							"Example profile (2)"
+						]
+					},
+					"matches": [
+						{
+							"candidates": [
+								"01910f80-7a3b-7c54-b2d1-23a4f8e9cd04"
+							],
+							"key": "profile",
+							"name": "Example profile",
+							"required": true,
+							"suggestedId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd04"
+						},
+						{
+							"candidates": [
+								"coffee:example"
+							],
+							"key": "coffee",
+							"name": "Example coffee",
+							"required": false,
+							"suggestedId": "coffee:example"
+						},
+						{
+							"candidates": [
+								"grinder:example"
+							],
+							"key": "grinder",
+							"name": "Example grinder",
+							"required": false,
+							"suggestedId": "grinder:example"
+						}
+					],
+					"name": "Example workflow",
+					"needsNewerCrema": false,
+					"source": "{\n  \"id\": \"example-workflow\",\n  \"name\": \"Example workflow\",\n  \"description\": \"Example description\",\n  \"profile\": {\n    \"version\": \"2\",\n    \"title\": \"Example profile\",\n    \"notes\": \"\",\n    \"author\": \"\",\n    \"beverage_type\": \"espresso\",\n    \"steps\": [\n      {\n        \"name\": \"Pull\",\n        \"temperature\": 92,\n        \"sensor\": \"coffee\",\n        \"pump\": \"pressure\",\n        \"transition\": \"fast\",\n        \"pressure\": 9,\n        \"seconds\": 25,\n        \"volume\": 0\n      }\n    ],\n    \"target_volume\": 0,\n    \"target_weight\": 36,\n    \"target_volume_count_start\": 0,\n    \"tank_temperature\": 0\n  },\n  \"steamSettings\": {\n    \"targetTemperature\": 150,\n    \"duration\": 50,\n    \"flow\": 0.8,\n    \"stopAtTemperature\": 0\n  },\n  \"hotWaterData\": {\n    \"targetTemperature\": 75,\n    \"duration\": 30,\n    \"volume\": 50,\n    \"flow\": 10\n  },\n  \"rinseData\": {\n    \"targetTemperature\": 90,\n    \"duration\": 10,\n    \"flow\": 6\n  },\n  \"context\": {\n    \"targetDoseWeight\": 17,\n    \"targetYield\": 34,\n    \"grinderModel\": \"Example grinder\",\n    \"grinderSetting\": \"4\",\n    \"coffeeName\": \"Example coffee\",\n    \"coffeeRoaster\": \"Example roaster\"\n  }\n}\n",
+					"steps": [
+						{
+							"doseG": 17.0,
+							"kind": "shot",
+							"profile": {
+								"id": "import:unresolved-profile",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"tempOffsetC": null,
+							"yieldTarget": {
+								"mode": "grams",
+								"value": 34.0
+							}
+						}
+					],
+					"unknownParts": []
+				}
+			},
+			"name": "decaid workflow defaults do not mean active flow steps"
+		},
+		{
+			"expected": {
+				"profiles": [],
+				"recipes": [
+					{
+						"brew": {
+							"doseG": 15.0,
+							"method": "pourover",
+							"water": {
+								"mode": "ratio",
+								"value": 16.0
+							}
+						},
+						"createdAt": 1790000000000,
+						"drinker": null,
+						"grinderSettings": [],
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"importSource": {
+							"bypass_water_enabled": 2,
+							"cup_type": 1,
+							"cup_type_name": "xPod",
+							"dose_g": 15,
+							"grind_size": 55,
+							"grinder_size": 55,
+							"grinder_size_enabled": 1,
+							"grinder_speed_rpm": 80,
+							"id": "local-example",
+							"meta": {
+								"created_locally": true
+							},
+							"name": "Example filter",
+							"pour_count": 2,
+							"pours": [
+								{
+									"agitate_after": 2,
+									"agitate_before": 2,
+									"flow_rate": 3,
+									"id": 0,
+									"name": "",
+									"pattern": 1,
+									"pause_s": 30,
+									"recipe_id": 0,
+									"temperature_c": 93,
+									"volume_ml": 40
+								},
+								{
+									"agitate_after": 2,
+									"agitate_before": 2,
+									"flow_rate": 3,
+									"id": 1,
+									"name": "",
+									"pattern": 1,
+									"pause_s": 0,
+									"recipe_id": 0,
+									"temperature_c": 90,
+									"volume_ml": 200
+								}
+							],
+							"ratio": "1:16",
+							"rpm": 80,
+							"water_ratio": 240
+						},
+						"name": "Example filter",
+						"notes": null,
+						"provenance": {
+							"format": "xbloom",
+							"type": "imported"
+						},
+						"requires": [
+							"xbloom-pour-settings"
+						],
+						"steps": [
+							{
+								"advance": "auto",
+								"agitateAfter": 2,
+								"agitateBefore": 2,
+								"flowMlPerSec": 3.0,
+								"id": "s_ywaddz8p",
+								"kind": "pour",
+								"pattern": "centered",
+								"sourcePour": {
+									"agitate_after": 2,
+									"agitate_before": 2,
+									"flow_rate": 3,
+									"id": 0,
+									"name": "",
+									"pattern": 1,
+									"pause_s": 30,
+									"recipe_id": 0,
+									"temperature_c": 93,
+									"volume_ml": 40
+								},
+								"targetVolumeMl": 40.0,
+								"tempC": 93.0
+							},
+							{
+								"advance": "auto",
+								"durationS": 30,
+								"id": "s_nxowcjnc",
+								"kind": "wait"
+							},
+							{
+								"advance": "auto",
+								"agitateAfter": 2,
+								"agitateBefore": 2,
+								"flowMlPerSec": 3.0,
+								"id": "s_5xn66pt7",
+								"kind": "pour",
+								"pattern": "centered",
+								"sourcePour": {
+									"agitate_after": 2,
+									"agitate_before": 2,
+									"flow_rate": 3,
+									"id": 1,
+									"name": "",
+									"pattern": 1,
+									"pause_s": 0,
+									"recipe_id": 0,
+									"temperature_c": 90,
+									"volume_ml": 200
+								},
+								"targetVolumeMl": 200.0,
+								"tempC": 90.0
+							}
+						],
+						"updatedAt": 1790000000000,
+						"usually": {},
+						"v": 1
+					}
+				],
+				"writes": [
+					{
+						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+						"kind": "recipe"
+					}
+				]
+			},
+			"input": {
+				"choices": {
+					"grindBagId": null,
+					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"nowMs": 1790000000000,
+					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+					"references": {}
+				},
+				"preview": {
+					"clashes": [],
+					"format": "xbloom",
+					"grind": "55",
+					"library": {
+						"coffees": [],
+						"containers": [],
+						"grinders": [],
+						"profiles": [],
+						"recipeIds": [],
+						"recipeNames": []
+					},
+					"matches": [
+						{
+							"candidates": [],
+							"key": "grinder",
+							"name": "xBloom",
+							"required": false,
+							"suggestedId": null
+						}
+					],
+					"name": "Example filter",
+					"needsNewerCrema": true,
+					"source": "{\n  \"id\": \"local-example\",\n  \"name\": \"Example filter\",\n  \"dose_g\": 15,\n  \"ratio\": \"1:16\",\n  \"water_ratio\": 240,\n  \"grind_size\": 55,\n  \"grinder_size\": 55,\n  \"grinder_size_enabled\": 1,\n  \"grinder_speed_rpm\": 80,\n  \"rpm\": 80,\n  \"pour_count\": 2,\n  \"cup_type\": 1,\n  \"cup_type_name\": \"xPod\",\n  \"bypass_water_enabled\": 2,\n  \"pours\": [\n    {\n      \"id\": 0,\n      \"recipe_id\": 0,\n      \"name\": \"\",\n      \"volume_ml\": 40,\n      \"temperature_c\": 93,\n      \"pattern\": 1,\n      \"flow_rate\": 3,\n      \"pause_s\": 30,\n      \"agitate_before\": 2,\n      \"agitate_after\": 2\n    },\n    {\n      \"id\": 1,\n      \"recipe_id\": 0,\n      \"name\": \"\",\n      \"volume_ml\": 200,\n      \"temperature_c\": 90,\n      \"pattern\": 1,\n      \"flow_rate\": 3,\n      \"pause_s\": 0,\n      \"agitate_before\": 2,\n      \"agitate_after\": 2\n    }\n  ],\n  \"meta\": {\n    \"created_locally\": true\n  }\n}\n",
+					"steps": [
+						{
+							"advance": "auto",
+							"agitateAfter": 2,
+							"agitateBefore": 2,
+							"flowMlPerSec": 3.0,
+							"kind": "pour",
+							"pattern": "centered",
+							"sourcePour": {
+								"agitate_after": 2,
+								"agitate_before": 2,
+								"flow_rate": 3,
+								"id": 0,
+								"name": "",
+								"pattern": 1,
+								"pause_s": 30,
+								"recipe_id": 0,
+								"temperature_c": 93,
+								"volume_ml": 40
+							},
+							"targetVolumeMl": 40.0,
+							"tempC": 93.0
+						},
+						{
+							"advance": "auto",
+							"durationS": 30,
+							"kind": "wait"
+						},
+						{
+							"advance": "auto",
+							"agitateAfter": 2,
+							"agitateBefore": 2,
+							"flowMlPerSec": 3.0,
+							"kind": "pour",
+							"pattern": "centered",
+							"sourcePour": {
+								"agitate_after": 2,
+								"agitate_before": 2,
+								"flow_rate": 3,
+								"id": 1,
+								"name": "",
+								"pattern": 1,
+								"pause_s": 0,
+								"recipe_id": 0,
+								"temperature_c": 90,
+								"volume_ml": 200
+							},
+							"targetVolumeMl": 200.0,
+							"tempC": 90.0
+						}
+					],
+					"unknownParts": [
+						"xbloom-pour-settings"
+					]
+				}
+			},
+			"name": "xBloom pour and trailing pause fixture"
+		}
+	],
+	"fn": "recipe_import_apply"
+}

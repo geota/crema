@@ -1,0 +1,21 @@
+app {
+profile {Example profile}
+profile_title {Example profile}
+profile_filename example.tcl
+grinder_dose_weight 18
+grinder_setting 5.2
+steam_disabled 0
+steam_flow 250
+steam_temperature 155
+steam_timeout 37
+flush_seconds 3
+hotwater_flow 7.0
+water_temperature 85
+water_volume 120
+}
+skin {
+workflow espresso
+jug_size s
+jug_auto 1
+wf_grind_show 1
+}

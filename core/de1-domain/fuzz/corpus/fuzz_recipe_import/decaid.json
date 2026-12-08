@@ -1,0 +1,53 @@
+{
+  "id": "example-workflow",
+  "name": "Example workflow",
+  "description": "Example description",
+  "profile": {
+    "version": "2",
+    "title": "Example profile",
+    "notes": "",
+    "author": "",
+    "beverage_type": "espresso",
+    "steps": [
+      {
+        "name": "Pull",
+        "temperature": 92,
+        "sensor": "coffee",
+        "pump": "pressure",
+        "transition": "fast",
+        "pressure": 9,
+        "seconds": 25,
+        "volume": 0
+      }
+    ],
+    "target_volume": 0,
+    "target_weight": 36,
+    "target_volume_count_start": 0,
+    "tank_temperature": 0
+  },
+  "steamSettings": {
+    "targetTemperature": 150,
+    "duration": 50,
+    "flow": 0.8,
+    "stopAtTemperature": 0
+  },
+  "hotWaterData": {
+    "targetTemperature": 75,
+    "duration": 30,
+    "volume": 50,
+    "flow": 10
+  },
+  "rinseData": {
+    "targetTemperature": 90,
+    "duration": 10,
+    "flow": 6
+  },
+  "context": {
+    "targetDoseWeight": 17,
+    "targetYield": 34,
+    "grinderModel": "Example grinder",
+    "grinderSetting": "4",
+    "coffeeName": "Example coffee",
+    "coffeeRoaster": "Example roaster"
+  }
+}
