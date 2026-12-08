@@ -423,6 +423,7 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 		recipes: recipes.ownRecipes.map((r) => r.id),
 		customMethods: methods.everything.map((m) => m.id),
 		shots: await history.localShots(),
+		runs: history.mergeRuns ? [] : undefined,
 		photos: photos.have,
 		beansMissingPhoto: photos.missing,
 		profileMeta: { pinned: profileMeta.pinned, hiddenBuiltins: profileMeta.hiddenBuiltins },
@@ -483,6 +484,7 @@ export interface BackupRecords {
 	roasters: Roaster[];
 	grinders: Grinder[];
 	shots: StoredShot[];
+	runs: string[];
 	recipes: BrewRecipe[];
 	customMethods: CustomBrewMethod[];
 	settings: Record<string, unknown> | null;
@@ -496,6 +498,7 @@ export interface BackupRecords {
 
 /** A record the core's importer gives for a line: `BackupRecord`, tagged by `line`. */
 type ImportedRecord =
+	| { line: 'run'; rowJson: string }
 	| { line: 'shot'; shot: Record<string, unknown> }
 	| { line: 'bean'; bean: unknown }
 	| { line: 'roaster'; roaster: unknown }
@@ -524,6 +527,7 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 		roasters: [],
 		grinders: [],
 		shots: [],
+		runs: [],
 		recipes: [],
 		customMethods: [],
 		settings: null,
@@ -549,6 +553,9 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 			if (json === undefined) continue;
 			const r = JSON.parse(json) as ImportedRecord;
 			switch (r.line) {
+				case 'run':
+					out.runs.push(r.rowJson);
+					break;
 				case 'shot': {
 					const shot = coerceStoredShot(r.shot);
 					if (!shot) {
@@ -853,6 +860,9 @@ async function holdingRestore(
 	if (!opts.expected && plan.verdict !== Verdict.Ok) return { kind: 'unconfirmed', plan };
 	// Read again, and checked again: a file changed since the plan is refused here.
 	const records = await readRecords(prepared, shotsTheRunWrites(plan));
+	if (records.runs.length && !getHistorySource().mergeRuns) {
+		throw new Error('Run history cannot be stored here. Nothing was changed.');
+	}
 
 	let started = false;
 	const free = await machineFree(locks, () => {
@@ -1018,7 +1028,12 @@ async function applyPlan(
 			// merges, then removes only what it held when the restore began
 			// (M3). Either way the restore's own rows change only the ids the
 			// plan names, and no id the backup holds is ever removed.
-			const r = await getHistorySource().restoreShots({
+			const history = getHistorySource();
+			if (records.runs.length) {
+				if (!history.mergeRuns) return false;
+				await history.mergeRuns(records.runs);
+			}
+			const r = await history.restoreShots({
 				plan: plan.shots,
 				backup: records.shots,
 				backupIds: backupShotIds(prepared),

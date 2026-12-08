@@ -62,6 +62,9 @@ export interface HistorySource {
 	liveCount(): number;
 	/** The live shots for one backup. The caller always calls `close`. */
 	exportShots(): Promise<ExportShots>;
+	/** Raw portable run records; absent on a pre-authority history source. */
+	exportRuns?(): Promise<string[]>;
+	mergeRuns?(records: string[]): Promise<void>;
 	/**
 	 * The store's write counter, or null where it has none. An auto-backup's
 	 * "changed?" skips its hash when this hasn't moved since its last success

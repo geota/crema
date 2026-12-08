@@ -98,6 +98,8 @@ pub enum WriteJson {
         /// The rows.
         rows: Vec<RowJson>,
     },
+    /// `mergeRuns` (backup only).
+    MergeRuns { records: Vec<String> },
     /// `delete`.
     Delete {
         /// The ids.
@@ -120,6 +122,7 @@ impl From<WriteJson> for Write {
     fn from(w: WriteJson) -> Write {
         match w {
             WriteJson::Upsert { rows } => Write::Upsert(rows_in(rows)),
+            WriteJson::MergeRuns { records } => Write::MergeRuns(records),
             WriteJson::Delete { ids } => Write::Delete(ids),
             WriteJson::SetLive { live } => Write::SetLive(live),
             WriteJson::P3Migration { text } => Write::P3Migration(text),

@@ -246,6 +246,21 @@ export class SqliteSource implements HistorySource {
 
 	// ── Export ─────────────────────────────────────────────────────────────
 
+	async exportRuns(): Promise<string[]> {
+		const out: string[] = [];
+		let afterId = '';
+		while (true) {
+			const page = await this.#db.read<string[]>('runsAfter', { afterId, limit: 250 });
+			out.push(...page);
+			if (page.length < 250) return out;
+			afterId = JSON.parse(page[page.length - 1]).id as string;
+		}
+	}
+
+	async mergeRuns(records: string[]): Promise<void> {
+		if (records.length) landed(await this.#db.write({ kind: 'mergeRuns', records }));
+	}
+
 	async exportShots(): Promise<ExportShots> {
 		await this.settleHolds();
 		const w = await this.#db.once<Walk>('exportBegin');
