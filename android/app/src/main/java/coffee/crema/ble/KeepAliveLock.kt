@@ -1,6 +1,7 @@
 package coffee.crema.ble
 
 import coffee.crema.headless.HeadlessWindow
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * When the charging keep-alive holds its partial wake lock (B1-wakelock,
@@ -65,12 +66,11 @@ class KeepAliveLock(private val now: () -> Long) {
             sleepDueMs != null -> sleepDueMs + HeadlessWindow.CEILING_SLACK_MS
             else -> awakeSince?.plus(NO_TIMER_LOCK_MS)
         }
-        return end?.takeIf { it > now() }?.let { (it + MINUTE_MS - 1) / MINUTE_MS * MINUTE_MS }
+        val minuteMs = 1.minutes.inWholeMilliseconds
+        return end?.takeIf { it > now() }?.let { (it + minuteMs - 1) / minuteMs * minuteMs }
     }
 
     companion object {
-        private const val MINUTE_MS = 60_000L
-
         /** The reconnect's fast tier, with the lock: as long as the window's
          *  connect timeout. */
         const val RECONNECT_LOCK_MS = HeadlessWindow.CONNECT_TIMEOUT_MS
