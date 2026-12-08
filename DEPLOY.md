@@ -19,11 +19,26 @@ The tag runs `.github/workflows/release.yml`. Its `web (pwa)` job:
 3. Installs the pinned `cf` CLI from `deploy/package-lock.json` and validates that exact build using `npm run check` (no credentials or upload).
 4. With credentials present, runs `npm run deploy` in `deploy/`. No further build runs; deployment credentials are not supplied to app build tools or dependency installation.
 
-An ordinary push/merge to `main` never deploys. Manual workflow runs build artifacts only unless explicitly supplied `web_deploy_version` on `main`:
+An ordinary push/merge to `main` never deploys. After a live upload the release job compares production responses and headers with the exact build. Manual release workflow runs build artifacts only unless explicitly supplied `web_deploy_version` on `main`:
 
 ```bash
 gh workflow run release.yml --ref main -f web_deploy_version=0.10.0-web.1
 ```
+
+## Redeploy an existing published artifact
+
+For a hosting-only change or a deliberate web rollback, use the main-only `.github/workflows/redeploy-web.yml` workflow. It downloads the exact published stable web ZIP, verifies the supplied SHA-256, deploys it with the same pinned CLI and release secrets, and checks the live response bytes and headers. It does not rebuild, tag a release, publish Android, or upload to Play.
+
+```bash
+# Choose the intended stable release, and inspect/record its digest first.
+tag=v0.13.0
+gh release view "$tag" --json assets --jq '.assets[] | select(.name | endswith(".zip")) | {name,digest}'
+# Replace the placeholder with the independently verified 64-character digest.
+digest='REPLACE_WITH_SHA256'
+gh workflow run redeploy-web.yml --ref main -f release_tag="$tag" -f sha256="$digest"
+```
+
+Both publish workflows serialize their production web jobs. A rollback of the app code cannot roll back browser-local data or reverse schema migrations; verify upgrade/downgrade compatibility before deploying an older release.
 
 ### GitHub secrets
 

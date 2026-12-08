@@ -1,0 +1,97 @@
+# Redeploy an existing published PWA artifact without rebuilding or releasing
+# Android. Explicit release tag and digest prevent accidentally deploying a
+# different build. Use for hosting migrations or a deliberate web rollback.
+name: redeploy web artifact
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published stable release tag (vX.Y.Z)
+        required: true
+        type: string
+      sha256:
+        description: Expected SHA-256 of the published web ZIP (64 hex digits)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: redeploy existing PWA
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    environment: release
+    concurrency:
+      group: crema-web-production
+      queue: max
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Download and verify the published artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid stable release tag'; exit 1; }
+          [[ "$EXPECTED_SHA256" =~ ^[a-fA-F0-9]{64}$ ]] || { echo 'Invalid SHA-256'; exit 1; }
+          archive="crema-web-${TAG#v}.zip"
+          dir=$(mktemp -d)
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive" --dir "$dir"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$dir/$archive" | sha256sum --check --strict
+          test ! -e web/build
+          mkdir web/build
+          # Extract only ordinary relative files/directories into a fresh build.
+          # The archive is data, never executable configuration or a tool install.
+          python3 -I - "$dir/$archive" web/build <<'PY'
+          import pathlib, stat, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              for info in archive.infolist():
+                  path = pathlib.PurePosixPath(info.filename)
+                  mode = stat.S_IFMT(info.external_attr >> 16)
+                  if (path.is_absolute() or '..' in path.parts or '\\' in info.filename
+                          or mode not in (0, stat.S_IFREG, stat.S_IFDIR)):
+                      raise ValueError('Unexpected archive member')
+              archive.extractall(sys.argv[2])
+          PY
+
+      - name: Validate assets-only deployment
+        working-directory: deploy
+        env:
+          CF_SEND_TELEMETRY: "false"
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check
+
+      - name: Deploy the verified artifact
+        working-directory: deploy
+        env:
+          CF_SEND_TELEMETRY: "false"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?Missing release token}" "${CLOUDFLARE_ACCOUNT_ID:?Missing account id}"
+          npm run deploy -- --message "Redeploy archived Crema $TAG"
+
+      # A new deployment can take a short time to reach the edge. Retry the
+      # entire exact-build verification, but never ignore its final failure.
+      - name: Verify live production
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if node deploy/verify.mjs https://crema.maceiras.dev web/build; then exit 0; fi
+            if [ "$attempt" != 5 ]; then sleep 10; fi
+          done
+          exit 1

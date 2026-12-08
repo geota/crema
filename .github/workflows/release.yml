@@ -120,6 +120,11 @@ jobs:
     name: web (pwa)
     needs: version
     runs-on: ubuntu-26.04
+    # Serialize only production writes; keep queued tagged releases instead
+    # of canceling them when another workflow dispatch arrives.
+    concurrency:
+      group: ${{ (startsWith(github.ref, 'refs/tags/') || (github.ref == 'refs/heads/main' && inputs.web_deploy_version != '')) && 'crema-web-production' || format('web-build-{0}', github.run_id) }}
+      queue: max
     # The Cloudflare secrets live in the `release` environment (main and v* tags).
     environment: release
     steps:
@@ -241,6 +246,17 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           VERSION_NAME: ${{ needs.version.outputs.name }}
         run: npm run deploy -- --message "Crema ${VERSION_NAME} (${GITHUB_SHA})"
+
+      - name: Verify live production
+        if: >-
+          steps.cf.outputs.configured == 'true' && (startsWith(github.ref, 'refs/tags/') ||
+          (github.ref == 'refs/heads/main' && inputs.web_deploy_version != ''))
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if node deploy/verify.mjs https://crema.maceiras.dev web/build; then exit 0; fi
+            if [ "$attempt" != 5 ]; then sleep 10; fi
+          done
+          exit 1
 
   # ─────────────────────────────────────────────────────────────────────
   # Android — build the APKs (`foss`, `play`) + a Play AAB (`play`). The Rust de1-ffi cdylib (arm64) is
