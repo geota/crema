@@ -106,8 +106,14 @@ class PinRaceTest {
                 eventually(what = "the code") { dialer.state.value is PairingState.ShowCode }
                 val code = (dialer.state.value as PairingState.ShowCode).code
                 eventually(what = "the request") { rig.trust.requests.isNotEmpty() }
-                rig.trust.requests.last().enterCode(code, canControl = true)
-                eventually(what = "the outcome") { dialer.state.value is PairingState.Refused || dialer.state.value is PairingState.Failed }
+                val entered = rig.trust.requests.last().enterCode(code, canControl = true)
+                try {
+                    eventually(what = "the outcome") { dialer.state.value is PairingState.Refused || dialer.state.value is PairingState.Failed }
+                } catch (e: AssertionError) {
+                    // Distinguish reaching the failed store from waiting on
+                    // the pairing itself. ShowCode redacts the actual code.
+                    throw AssertionError("${e.message}; state ${dialer.state.value}, requests ${rig.trust.requests.size}, failures ${rig.trust.failures}, entered $entered, notSaved ${rig.trust.notSaved.size}", e)
+                }
             }
             val outcome = dialer.state.value
             assertTrue(outcome is PairingState.Refused && outcome.reason.equals("Cancelled", ignoreCase = true), "$outcome")

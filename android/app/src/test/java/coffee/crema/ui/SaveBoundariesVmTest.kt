@@ -598,13 +598,34 @@ class SaveBoundariesVmTest {
                 VmHarness.idle()
             }
         }
-        apply(vm, bridge.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), (1_000 + 250 * 49).toULong()))
-        VmHarness.idleUntil("the shot to be recorded", 5_000) { VmHarness.rows(vm).isNotEmpty() }
-        val shot = VmHarness.whole(vm, VmHarness.rows(vm).first().id)
-        assertEquals(niche.id, shot.grinderId, "the grinder at the start")
-        assertEquals("Niche Zero", shot.grinderModel, "its name, not the settings grinder")
-        VmHarness.idleUntil("the shot's row in history.db") { VmHarness.truthField(vm, shot.id, "grinderId") != null }
-        assertEquals(niche.id, VmHarness.truthField(vm, shot.id, "grinderId"))
+        // A committed history row is not the end of the core-lane shot
+        // completion. Hold the lane at its existing upload hook, after the
+        // row is published and its save launched, before autoSaveGrind.
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        VmHarness.library(vm).offeredForUpload = {
+            entered.countDown()
+            release.await()
+        }
+        try {
+            apply(vm, bridge.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), (1_000 + 250 * 49).toULong()))
+            VmHarness.idleUntil("the shot's completion to reach the held upload hook", 5_000) {
+                entered.count == 0L && VmHarness.rows(vm).isNotEmpty()
+            }
+            val shot = VmHarness.whole(vm, VmHarness.rows(vm).first().id)
+            assertEquals(niche.id, shot.grinderId, "the grinder at the start")
+            assertEquals("Niche Zero", shot.grinderModel, "its name, not the settings grinder")
+            assertEquals("16", shot.grindSetting, "the grind at the start")
+            VmHarness.idleUntil("the shot's row in history.db") { VmHarness.truthField(vm, shot.id, "grinderId") != null }
+            assertEquals(niche.id, VmHarness.truthField(vm, shot.id, "grinderId"))
+            assertNull(vm.bean("a").savedGrind(niche.id), "the row can be durable before the bag's auto-save")
+        } finally {
+            release.countDown()
+        }
+        // Wait for every completion effect, not a row the handler published
+        // on the way (#972 CI). The core-lane barrier waits for kept().
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
         // Auto-save: this device recorded the shot, so its grind is the bag's for that grinder.
         assertEquals("16", vm.bean("a").savedGrind(niche.id)?.grind)
         assertNull(vm.bean("a").savedGrind(c40.id), "not the grinder picked mid-shot")
