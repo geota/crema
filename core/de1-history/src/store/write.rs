@@ -29,7 +29,7 @@ use crate::query::Live;
 
 /// A row to write: its `row_json` (the P3 `ShotRow`, the truth), and on
 /// Android its heavy parts.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 pub struct RowIn {
     /// The row, as a JSON object with an `id`.
     pub row_json: String,
@@ -55,7 +55,7 @@ impl RowIn {
 }
 
 /// A row's heavy parts (`shot_heavy`, Android). Truth after the flip.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 pub struct Heavy {
     /// The profile, as JSON.
     pub profile_json: Option<String>,
@@ -89,6 +89,8 @@ pub enum Write {
     Upsert(Vec<RowIn>),
     /// Backup run records merge before their shot rows.
     MergeRuns(Vec<String>),
+    /// An indivisible local recipe capture, close and session checkpoint.
+    RecipeCapture(super::RecipeCaptureCommit),
     /// [`Store::delete`].
     Delete(Vec<String>),
     /// [`Store::set_live`].
@@ -584,6 +586,7 @@ fn write_in(
         Write::MergeRuns(records) => {
             super::run::merge_runs_in(tx, st, faults, records).map(|(_, out)| out)
         }
+        Write::RecipeCapture(c) => super::recipe_capture::capture_in(tx, st, faults, c),
         Write::Delete(ids) => delete_in(tx, st, faults, ids, walking),
         Write::SetLive(live) => Ok(Outcome {
             kinds: set_live_in(tx, st, live)?,

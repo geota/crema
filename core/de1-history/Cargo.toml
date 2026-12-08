@@ -16,6 +16,8 @@ authors.workspace = true
 de1-domain = { path = "../de1-domain" }
 serde.workspace = true
 serde_json.workspace = true
+# Exact immutable capture-payload replay receipt (same crate as de1-domain).
+sha2 = "0.11"
 # NFD, for the search fold (SPEC §5). Pure tables, no IO.
 unicode-normalization = "0.1.24"
 # The store (SPEC §1, decision B): SQLite compiled in, so both shells run one

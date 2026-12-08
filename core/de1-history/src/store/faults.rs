@@ -57,6 +57,7 @@ pub const POINTS: &[&str] = &[
     "late.committed",
     // The run table (recipes-unified §4.1).
     "run.row",
+    "recipe_capture.checkpoint",
     "run.commit",
     "run.committed",
     "runs.commit",

@@ -90,6 +90,21 @@ fn put_run_in(
     Ok(n > 0)
 }
 
+/// Fresh locally closed run in the capture transaction. Never merge or
+/// overwrite a record from an earlier close or an import.
+pub(super) fn insert_capture_run_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    raw: &str,
+) -> std::result::Result<(), Fail> {
+    let c = cols(raw).map_err(StoreError::Refused)?;
+    if !put_run_in(tx, st, f, &c, raw)? {
+        return Err(StoreError::Refused("Capture run already exists".into()).into());
+    }
+    Ok(())
+}
+
 /// The run half of a restore. Apply only the final winning version of each
 /// id in this transaction before patching a shot. Otherwise an earlier
 /// duplicate's detach could erase a link the later winning version owns.

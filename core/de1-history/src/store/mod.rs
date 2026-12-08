@@ -25,6 +25,7 @@ mod fts;
 mod index;
 mod late;
 mod read;
+mod recipe_capture;
 mod rewrite;
 mod run;
 mod write;
@@ -44,6 +45,9 @@ pub use fts::{FtsCheck, FtsStatus, Maintained};
 pub use index::{ABSENT_BATCH_ROWS, AbsentError, AbsentStep, IndexState, IndexWrite};
 pub use late::{HeavyOut, LateImport, LateImported, LateRows};
 pub use read::{CoffeeFacet, Destination, Facets, Page, RidRow, RowOut, SyncPage, SyncRow};
+pub use recipe_capture::{
+    CaptureCheckpoint, CaptureRevision, OpenRunProjection, OwnedShot, RecipeCaptureCommit,
+};
 pub use write::{Applied, Duplicate, Heavy, RowIn, Write, Written};
 
 use crate::change::ChangeSet;
