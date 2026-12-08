@@ -84,7 +84,7 @@ impl CremaCore {
 
     /// Advance to the next recipe step (the legacy Skip tap).
     pub fn brew_session_skip(&mut self, now_ms: u64) -> CoreOutput {
-        self.legacy_run_action(RunActionKind::Skip, now_ms, |p| p == RunPhase::Running)
+        self.legacy_run_action(RunActionKind::Next, now_ms, |p| p == RunPhase::Running)
     }
 
     /// End the session now and emit its summary.
@@ -115,7 +115,7 @@ impl CremaCore {
         if !allowed(run.phase()) {
             return out;
         }
-        let step_id = if kind == RunActionKind::Skip {
+        let step_id = if kind == RunActionKind::Next {
             run.current_index()
                 .and_then(|i| run.doc().steps.get(i))
                 .map(|s| s.id.clone())
@@ -172,7 +172,7 @@ impl CremaCore {
                             summary: BrewSessionSummary {
                                 method: brew.method.clone(),
                                 recipe_id: closed.record.recipe_id,
-                                recipe_name: closed.record.recipe_name,
+                                recipe_name: doc.name.clone(),
                                 duration_ms: closed.duration_ms,
                                 final_weight_g: closed.final_weight_g,
                                 series: closed.series,
@@ -212,8 +212,124 @@ impl CremaCore {
     pub(crate) fn tick_recipe_run(&mut self, now: Duration, out: &mut CoreOutput) {
         let at = self.recipe_now(now);
         if let Some(run) = self.user_session.recipe_run.as_mut() {
-            let events = run.tick(at);
+            let events = run.tick_legacy_brew(at);
             self.map_legacy_run_events(events, now, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use de1_domain::{BrewSessionEvent, BrewSessionMonitor};
+
+    // An old shell's stored recipe. It exercises target and timer progress,
+    // pauses, the legacy Skip (Next), and an exact summary including the
+    // original display name and all stage marks and samples.
+    const RECIPE: &str = r#"{
+        "id": "recipe:test", "name": " Test Pour ", "method": "pourover",
+        "doseG": 15, "waterG": 250,
+        "steps": [
+            {"kind": "pour", "targetWaterG": 50, "advance": "auto"},
+            {"kind": "wait", "durationS": 30, "advance": "manual"},
+            {"kind": "pour", "targetWaterG": 250, "advance": "auto"}
+        ], "createdAt": 0, "updatedAt": 0
+    }"#;
+
+    #[test]
+    fn legacy_facade_does_not_add_an_inactivity_deadline() {
+        let mut core = CremaCore::new();
+        core.brew_session_arm(RECIPE, false);
+        core.brew_session_begin(1_000);
+        let mut out = CoreOutput::default();
+        core.tick_recipe_run(Duration::from_millis(1_300_000), &mut out);
+        assert_eq!(out, CoreOutput::default());
+        assert!(
+            core.user_session
+                .recipe_run
+                .as_ref()
+                .is_some_and(|run| run.phase() == RunPhase::Running)
+        );
+        assert!(
+            core.brew_session_finish(1_301_000)
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::BrewSessionCompleted { .. }))
+        );
+    }
+
+    #[test]
+    fn legacy_facade_emits_the_monitors_exact_wire_events() {
+        let recipe: BrewRecipe = serde_json::from_str(RECIPE).unwrap();
+        let mut monitor = BrewSessionMonitor::new(recipe.clone(), false, Duration::ZERO);
+        let mut core = CremaCore::new();
+        assert_eq!(core.brew_session_arm(RECIPE, false), CoreOutput::default());
+
+        let compare = |events: Vec<BrewSessionEvent>, out: CoreOutput, at: Duration| {
+            let expected: Vec<_> = events
+                .into_iter()
+                .map(|event| match event {
+                    BrewSessionEvent::Started => Event::BrewSessionStarted {
+                        method: recipe.method.clone(),
+                        recipe_name: recipe.name.clone(),
+                    },
+                    BrewSessionEvent::StepChanged { step_index } => Event::BrewStepChanged {
+                        step_index: u32::try_from(step_index).unwrap(),
+                        at_ms: u32::try_from(at.as_millis()).unwrap(),
+                    },
+                    BrewSessionEvent::Cue { cue, step_index } => Event::BrewCueDue {
+                        cue,
+                        step_index: u32::try_from(step_index).unwrap(),
+                    },
+                    BrewSessionEvent::Completed(summary) => Event::BrewSessionCompleted { summary },
+                })
+                .collect();
+            assert_eq!(out.events, expected);
+            assert!(out.commands.is_empty());
+        };
+        let now = Duration::from_millis(1_000);
+        compare(
+            monitor.start(now),
+            core.brew_session_begin(1_000),
+            monitor.elapsed(now),
+        );
+        for (ms, weight) in [(2_000, 30.0), (3_000, 49.0), (4_000, 50.0)] {
+            let now = Duration::from_millis(ms);
+            let mut out = CoreOutput::default();
+            core.feed_brew_session_weight(weight, 1.0, now, &mut out);
+            compare(
+                monitor.on_weight(now, weight, Some(1.0)),
+                out,
+                monitor.elapsed(now),
+            );
+        }
+        monitor.pause(Duration::from_millis(5_000));
+        compare(Vec::new(), core.brew_session_pause(5_000), Duration::ZERO);
+        // Legacy had no inactivity timeout, including long pauses.
+        let now = Duration::from_millis(1_300_000);
+        let mut out = CoreOutput::default();
+        core.tick_recipe_run(now, &mut out);
+        compare(monitor.on_tick(now), out, monitor.elapsed(now));
+        monitor.resume(now);
+        compare(
+            Vec::new(),
+            core.brew_session_resume(1_300_000),
+            Duration::ZERO,
+        );
+        let now = Duration::from_millis(1_301_000);
+        compare(
+            monitor.skip(now),
+            core.brew_session_skip(1_301_000),
+            monitor.elapsed(now),
+        );
+        let now = Duration::from_millis(1_302_000);
+        let mut out = CoreOutput::default();
+        core.feed_brew_session_weight(250.0, 1.0, now, &mut out);
+        compare(
+            monitor.on_weight(now, 250.0, Some(1.0)),
+            out,
+            monitor.elapsed(now),
+        );
+        assert_eq!(core.brew_session_finish(1_303_000), CoreOutput::default());
     }
 }
