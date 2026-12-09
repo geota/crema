@@ -68,6 +68,7 @@ fn active() -> RecipeCaptureCommit {
         closed_run_json: None,
         replaced_shots: vec![],
         released_shots: vec![],
+        brew_debit: None,
         session_only: false,
     }
 }

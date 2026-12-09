@@ -28,7 +28,7 @@ pub use de1_domain::{
 /// One immutable capture of a newly kept shot (including Undo), a run close,
 /// or both, including a light whole-run row for a recipe with no shots.
 /// Existing rows and closed runs are never replaced.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RecipeCaptureCommit {
     /// Exact predecessor, or None for the first capture in this authority.
     pub expected: Option<CaptureRevision>,
@@ -47,6 +47,10 @@ pub struct RecipeCaptureCommit {
     /// an interrupted redo leaves the older row linked; a detach unlinks it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub released_shots: Vec<OwnerRelease>,
+    /// The actual live hand-brew debit plan, fingerprinted with its row.
+    /// No plan on recovered/ordinary rows (no bag effect replay).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brew_debit: Option<de1_domain::BrewDebitPlan>,
     /// A discrete session checkpoint without a capture or ownership change.
     /// It may replace an actually unused group, not merely an empty set
     /// of positive owners. The store verifies the prior group in the same
@@ -289,14 +293,33 @@ fn validate_stamp(
 /// Use the canonical raw link parser, including held or tombstoned rows:
 /// empty current positive ownership is not proof of an unused group.
 fn group_has_rows(tx: &Transaction<'_>, id: &str) -> std::result::Result<bool, Fail> {
+    group_has(tx, id, |_| true)
+}
+
+/// A whole-run row is unique even if it is held or tombstoned. A mixed run
+/// may legitimately already have older linked machine shots.
+fn group_has_summary(tx: &Transaction<'_>, id: &str) -> std::result::Result<bool, Fail> {
+    group_has(tx, id, |row| {
+        row.get("runOnly").and_then(Value::as_bool) == Some(true)
+            || row.get("brewMethod").is_some_and(|v| !v.is_null())
+    })
+}
+
+fn group_has(
+    tx: &Transaction<'_>,
+    id: &str,
+    matches: impl Fn(&Value) -> bool,
+) -> std::result::Result<bool, Fail> {
     let mut stmt = tx.prepare("SELECT row_json FROM shot")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let raw: String = row.get(0)?;
-        if serde_json::from_str::<Value>(&raw)
-            .ok()
-            .and_then(|row| row.get("run").and_then(RunRef::from_value))
-            .is_some_and(|link| link.run_id == id)
+        if let Ok(row) = serde_json::from_str::<Value>(&raw)
+            && row
+                .get("run")
+                .and_then(RunRef::from_value)
+                .is_some_and(|link| link.run_id == id)
+            && matches(&row)
         {
             return Ok(true);
         }
@@ -311,6 +334,7 @@ fn validate_session_only(
 ) -> std::result::Result<(), Fail> {
     if !c.rows.is_empty()
         || c.closed_run_json.is_some()
+        || c.brew_debit.is_some()
         || !c.replaced_shots.is_empty()
         || !c.released_shots.is_empty()
     {
@@ -571,42 +595,98 @@ fn active_release_rows(
     Ok(patches)
 }
 
-/// A whole-run row is its own exact reverse link, never a shot part. It is
-/// minted only when a genuinely empty active group closes. The same row
-/// cannot be added to a group that already has any linked (even held) row.
+/// One exact independent whole-run summary, never a positive shot part.
+/// Mixed hand brews may also close actual machine owners in this transaction.
 fn validate_summary(
     tx: &Transaction<'_>,
     previous: Option<&Receipt>,
     c: &RecipeCaptureCommit,
     closed: Option<&Value>,
 ) -> std::result::Result<Option<OwnedShot>, Fail> {
-    let Some(closed) = closed.filter(|v| v.get("summaryShotId").is_some_and(|v| !v.is_null()))
-    else {
-        return Ok(None);
+    let Some(closed) = closed else {
+        return if c.brew_debit.is_none() {
+            Ok(None)
+        } else {
+            Err(refused("Brew debit has no closing run"))
+        };
     };
     let record =
         RunRecord::from_value(closed.clone()).map_err(|_| refused("Invalid summary record"))?;
-    if c.rows.len() != 1
-        || c.rows[0].heavy.is_some()
-        || !c.released_shots.is_empty()
-        || !c.replaced_shots.is_empty()
-        || !previous
-            .and_then(|r| r.checkpoint.open_run.as_ref())
-            .is_some_and(|old| old.run_id == c.run_id && old.shots.is_empty())
-        || group_has_rows(tx, &c.run_id)?
-    {
+    let requires_brew =
+        matches!(&record.recipe, de1_domain::RecipeEntry::Doc(doc) if doc.brew.is_some());
+    let Some(id) = record.summary_shot_id.as_deref() else {
+        return if requires_brew
+            || record.resolved_brew.is_some()
+            || record.summary_brew_live
+            || c.brew_debit.is_some()
+        {
+            Err(refused("Hand-brew close requires its exact summary row"))
+        } else {
+            Ok(None)
+        };
+    };
+    let old = previous
+        .and_then(|r| r.checkpoint.open_run.as_ref())
+        .filter(|old| old.run_id == c.run_id)
+        .ok_or_else(|| refused("Summary close requires exact previous active group"))?;
+    if !c.released_shots.is_empty() {
         return Err(refused(
-            "Summary close requires an empty active group and one new row",
+            "Summary and interrupted owner release require a separate close contract",
         ));
     }
-    let actual = de1_domain::StoredShot::from_json(&c.rows[0].row_json)
+    let mut rows = c.rows.iter().filter(|row| {
+        serde_json::from_str::<Value>(&row.row_json)
+            .ok()
+            .is_some_and(|v| crate::derive::row_id(&v) == Some(id))
+    });
+    let row = rows.next().ok_or_else(|| refused("Missing summary row"))?;
+    if rows.next().is_some() || row.heavy.is_some() || row.pulled {
+        return Err(refused("Invalid or duplicate summary payload"));
+    }
+    let actual = de1_domain::StoredShot::from_json(&row.row_json)
         .map_err(|_| refused("Invalid summary row"))?;
     if actual.run_only {
-        if record.run_only_row(actual.record.duration).as_ref() != Some(&actual) {
-            return Err(refused("Run-only row does not match the closed record"));
+        if c.rows.len() != 1
+            || !c.replaced_shots.is_empty()
+            || !old.shots.is_empty()
+            || c.brew_debit.is_some()
+            || group_has_rows(tx, &c.run_id)?
+            || record.run_only_row(actual.record.duration).as_ref() != Some(&actual)
+        {
+            return Err(refused("Run-only row does not match an empty closed group"));
         }
-    } else if !record.matches_recovered_brew_row(&actual) {
-        return Err(refused("Hand-brew summary is not an exact recovery row"));
+    } else {
+        let matches = c.brew_debit.as_ref().map_or_else(
+            || record.matches_recovered_brew_row(&actual),
+            |plan| record.matches_live_brew_row(&actual, plan),
+        );
+        if !matches || group_has_summary(tx, &c.run_id)? {
+            return Err(refused("Hand-brew summary is not an exact new close row"));
+        }
+        // A same-bag component in this closing transaction must already
+        // carry its existing shot debit. The trusted shell supplies the
+        // ordered post-component balance in the summary plan, not a new
+        // speculative debit over the pre-component bag.
+        if c.brew_debit.is_some()
+            && let Some(bean_id) = actual
+                .bean
+                .as_ref()
+                .and_then(|bean| bean.bean_id.as_deref())
+        {
+            for component in &c.rows {
+                let row: Value = serde_json::from_str(&component.row_json)
+                    .map_err(|_| refused("Invalid summary component"))?;
+                if crate::derive::row_id(&row) != Some(id)
+                    && row.pointer("/bean/beanId").and_then(Value::as_str) == Some(bean_id)
+                    && !row
+                        .get("bagDebit")
+                        .and_then(Value::as_f64)
+                        .is_some_and(|g| g.is_finite() && g >= 0.0)
+                {
+                    return Err(refused("Closing component's bag effect is missing"));
+                }
+            }
+        }
     }
     let link = actual
         .run
@@ -678,13 +758,10 @@ fn validate_owners(
             )?;
         }
         if let Some(summary) = summary {
-            if !matched.is_empty() {
-                return Err(refused(
-                    "Summary cannot own machine shots in this capture contract",
-                ));
+            if !matched.insert(summary.id.clone()) {
+                return Err(refused("Summary cannot be a positive shot part"));
             }
             check_owner(tx, incoming, &summary.id, &summary.link)?;
-            matched.insert(summary.id.clone());
         }
         // A validated closing Unconfirmed release proves at least one
         // actual linked row already represents this group. Do not mint a

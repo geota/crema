@@ -4,12 +4,13 @@
 use std::time::Duration;
 
 use de1_domain::{
-    BrewRecipe, BrewSessionSummary, CaptureAuthority, CaptureCheckpoint, CaptureRevision,
-    CupChanges, CupEvent, CupState, DeviceRole, FlowEnd, IssueTier, MachineSession, MigrateCtx,
-    OpenRunProjection, OwnedShot, OwnerRelease, ProfileChoice, RecipeDoc, RecipeEntry, RecipeFacts,
-    RecipeRun, RecipeRunView, ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds,
-    RunNow, RunPhase, RunReading, ShotCaptureContext, ShotDisposition, StepGroup, StepKind,
-    StoredShot, migrate_recipe, new_run_id, validate_recipe,
+    BrewDebitBag, BrewDebitPlan, BrewRecipe, BrewSessionSummary, CaptureAuthority,
+    CaptureCheckpoint, CaptureRevision, CupChanges, CupEvent, CupState, DeviceRole, FlowEnd,
+    IssueTier, LiveBrewSummaryDraft, MachineSession, MigrateCtx, OpenRunProjection, OwnedShot,
+    OwnerRelease, ProfileChoice, RecipeDoc, RecipeEntry, RecipeFacts, RecipeRun, RecipeRunView,
+    ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds, RunNow, RunPhase,
+    RunReading, ShotCaptureContext, ShotDisposition, StepGroup, StepKind, StoredShot,
+    migrate_recipe, new_run_id, validate_recipe,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -56,9 +57,55 @@ pub struct RecipeCapturedShot {
     pub open_run: Option<OpenRunProjection>,
     /// Held positive owner(s) replaced by this exact new actual capture.
     pub replaced_shots: Vec<OwnedShot>,
+    /// The whole-run row paired with this actual closing component shot.
+    pub summary_row: Option<Box<StoredShot>>,
+    pub brew_debit: Option<BrewDebitPlan>,
+    pending_brew_summary: Option<LiveBrewSummaryDraft>,
     // Only the actual discarded payload can be kept through this Rust-only
     // handoff. Preserve its old cup facts until the Undo is consumed.
     discard_at_stop: Option<DiscardedRecipeShot>,
+}
+
+impl RecipeCapturedShot {
+    /// The actual closing component owns a frozen brew summary, but the
+    /// caller must first plan that component's own shot effects.
+    #[must_use]
+    pub fn needs_brew_summary(&self) -> bool {
+        self.pending_brew_summary.is_some()
+    }
+
+    /// Plan the summary's debit exactly once using the bag AFTER any
+    /// component-shot effect in this same ordered capture. The caller
+    /// persists both rows, both ordered effects and the checkpoint before
+    /// acknowledging this transition. No bag writes happen here.
+    ///
+    /// # Errors
+    /// No pending summary, or the wrong bag at the ordered boundary.
+    pub fn finish_brew_summary(&mut self, bag: Option<&BrewDebitBag>) -> Result<(), String> {
+        let draft = self
+            .pending_brew_summary
+            .as_mut()
+            .ok_or("No pending hand-brew summary")?;
+        if let Some(bean_id) = draft.bean_id()
+            && self
+                .shot
+                .bean
+                .as_ref()
+                .and_then(|bean| bean.bean_id.as_deref())
+                == Some(bean_id)
+            && !self
+                .shot
+                .bag_debit
+                .is_some_and(|g| g.is_finite() && g >= 0.0)
+        {
+            return Err("Plan the component shot's existing bag effect first".into());
+        }
+        let (row, plan) = draft.finish(bag)?;
+        self.summary_row = Some(Box::new(row));
+        self.brew_debit = Some(plan);
+        self.pending_brew_summary = None;
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -73,6 +120,7 @@ pub(crate) struct PendingRecipeShot {
     session_json: String,
     open_run: Option<OpenRunProjection>,
     replaced_shots: Vec<OwnedShot>,
+    brew_summary: Option<LiveBrewSummaryDraft>,
     discard_at_stop: Option<DiscardedRecipeShot>,
 }
 
@@ -88,14 +136,36 @@ pub struct RecipeSessionChange {
     pub released_shots: Vec<OwnerRelease>,
     /// The actual new whole-run summary, allocated once at closure.
     pub summary_row: Option<Box<StoredShot>>,
+    /// The exact live summary effect, absent on recovery.
+    pub brew_debit: Option<BrewDebitPlan>,
     /// A discrete checkpoint without a new row, close, or owner release.
     pub session_only: bool,
+}
+
+/// Dormant hand-side inputs to the same attributed runner. Machine flow
+/// starts and actions continue through their existing physical path.
+#[derive(Debug)]
+pub enum RecipeHandInput {
+    Action(RunAction),
+    Reading(RunReading),
+    Tick,
+}
+
+/// Sampling/cues are not durable writes. Discrete changes carry the exact
+/// checkpoint the trusted caller must acknowledge before more input.
+#[derive(Debug)]
+pub enum RecipeHandChange {
+    Observed(Vec<RunEvent>),
+    Checkpoint {
+        change: Box<RecipeSessionChange>,
+        output: CoreOutput,
+    },
 }
 
 #[derive(Debug)]
 pub(crate) enum PendingRecipeHandoff {
     Shot(Box<PendingRecipeShot>),
-    Session(RecipeSessionChange),
+    Session(Box<RecipeSessionChange>),
 }
 
 impl PendingRecipeHandoff {
@@ -167,6 +237,17 @@ fn replaced_shots(
         .collect()
 }
 
+fn live_brew_summary(
+    events: &mut [RunEvent],
+    selections: Option<&de1_domain::ShotSelections>,
+) -> Option<LiveBrewSummaryDraft> {
+    let closed = events.iter_mut().find_map(|event| match event {
+        RunEvent::Closed(closed) => Some(closed),
+        _ => None,
+    })?;
+    closed.live_brew_draft(selections?)
+}
+
 impl CremaCore {
     pub(crate) fn recipe_now(&self, now: Duration) -> RunNow {
         RunNow {
@@ -228,15 +309,18 @@ impl CremaCore {
             && !open.shots.contains(&owner)
         {
             self.pending_recipe_handoffs
-                .push_back(PendingRecipeHandoff::Session(RecipeSessionChange {
-                    run_id: open.run_id,
-                    events: Vec::new(),
-                    open_run: None,
-                    session_json: String::new(),
-                    released_shots: vec![OwnerRelease::Unconfirmed { owner }],
-                    summary_row: None,
-                    session_only: false,
-                }));
+                .push_back(PendingRecipeHandoff::Session(Box::new(
+                    RecipeSessionChange {
+                        run_id: open.run_id,
+                        events: Vec::new(),
+                        open_run: None,
+                        session_json: String::new(),
+                        released_shots: vec![OwnerRelease::Unconfirmed { owner }],
+                        summary_row: None,
+                        brew_debit: None,
+                        session_only: false,
+                    },
+                )));
         }
     }
 
@@ -307,7 +391,7 @@ impl CremaCore {
                         if shot.as_run.as_ref().is_some_and(|ran| ran.profile.id != *id)))
         });
         let before = run.open_projection();
-        let events = run.flow_ended_claimed(
+        let mut events = run.flow_ended_claimed(
             &claim,
             &FlowEnd {
                 kind: MachineSession::Shot,
@@ -321,6 +405,10 @@ impl CremaCore {
             at,
         );
         let replaced_shots = replaced_shots(before, &events, &id);
+        let brew_summary = live_brew_summary(
+            &mut events,
+            self.user_session.recipe_brew_selections.as_ref(),
+        );
         let discard_at_stop =
             (disposition == ShotDisposition::DiscardAborted).then(|| DiscardedRecipeShot {
                 id: id.clone(),
@@ -356,6 +444,7 @@ impl CremaCore {
                 session_json: String::new(),
                 open_run: None,
                 replaced_shots,
+                brew_summary,
                 discard_at_stop,
             })));
         true
@@ -419,6 +508,9 @@ impl CremaCore {
             session_json: pending.session_json,
             open_run: pending.open_run,
             replaced_shots: pending.replaced_shots,
+            summary_row: None,
+            brew_debit: None,
+            pending_brew_summary: pending.brew_summary,
             discard_at_stop: pending.discard_at_stop,
         })
     }
@@ -432,7 +524,7 @@ impl CremaCore {
             return None;
         }
         match self.pending_recipe_handoffs.pop_front()? {
-            PendingRecipeHandoff::Session(change) => Some(change),
+            PendingRecipeHandoff::Session(change) => Some(*change),
             PendingRecipeHandoff::Shot(_) => None,
         }
     }
@@ -510,6 +602,7 @@ impl CremaCore {
             session_json: self.session_state_json(at.mono_ms, at.wall_ms),
             released_shots: vec![OwnerRelease::Detach { owner, recipe_name }],
             summary_row: None,
+            brew_debit: None,
             session_only: false,
         })
     }
@@ -570,6 +663,10 @@ impl CremaCore {
             _ => None,
         });
         let at_stop = discard.at_stop;
+        capture.pending_brew_summary = live_brew_summary(
+            &mut events,
+            self.user_session.recipe_brew_selections.as_ref(),
+        );
         capture.disposition = ShotDisposition::Record;
         capture.discard_at_stop = None;
         capture.events = events;
@@ -731,6 +828,164 @@ impl CremaCore {
         self.recipe_local_checkpoint(self.recipe_now(now))
     }
 
+    /// Feed an actual hand-side action, reading or tick to the attributed
+    /// runner, never a machine-start action. Not yet exposed to either shell.
+    /// The local authority caller must drain and acknowledge every previous
+    /// handoff and keep the current bag facts ordered before this input.
+    ///
+    /// # Errors
+    /// Not an active local hand step, stale input, physical activity, an
+    /// invalid action or a summary/debit that cannot be captured exactly.
+    pub fn recipe_live_hand_input(
+        &mut self,
+        input: RecipeHandInput,
+        at: RunNow,
+        bag: Option<&BrewDebitBag>,
+    ) -> Result<RecipeHandChange, String> {
+        if self.read_only
+            || !self.user_session.recipe_attribution
+            || !self.pending_recipe_handoffs.is_empty()
+            || self
+                .pick_lock()
+                .is_some_and(|lock| lock.reason != PickLockReason::Brew)
+            || at.mono_ms < duration_to_ms(self.clock)
+        {
+            return Err("Hand input requires a quiet ordered local run".into());
+        }
+        let run = self
+            .user_session
+            .recipe_run
+            .as_ref()
+            .ok_or("No local recipe run")?;
+        let index = match run.phase() {
+            RunPhase::Armed => Some(0),
+            RunPhase::Running | RunPhase::Paused => run.current_index(),
+            _ => None,
+        };
+        if !index
+            .and_then(|i| run.doc().steps.get(i))
+            .is_some_and(|s| s.group() == StepGroup::Hand)
+        {
+            return Err("This is not an active hand step".into());
+        }
+        let before = run.open_projection();
+        let mut candidate = run.clone();
+        let discrete = matches!(input, RecipeHandInput::Action(_));
+        let mut events = match input {
+            RecipeHandInput::Action(action) => {
+                if !matches!(
+                    action.action,
+                    RunActionKind::Start
+                        | RunActionKind::Pause
+                        | RunActionKind::Resume
+                        | RunActionKind::Next
+                        | RunActionKind::Skip
+                        | RunActionKind::End
+                ) {
+                    return Err("This action needs its own ownership contract".into());
+                }
+                candidate.action(&action, at)
+            }
+            RecipeHandInput::Reading(reading) => {
+                if !reading.weight_g.is_finite() || reading.flow_g_s.is_some_and(|f| !f.is_finite())
+                {
+                    return Err("Invalid hand reading".into());
+                }
+                candidate.reading(&reading, at)
+            }
+            RecipeHandInput::Tick => candidate.tick(at),
+        };
+        if let Some(message) = events.iter().find_map(|event| match event {
+            RunEvent::Refused { message } => Some(message),
+            _ => None,
+        }) {
+            return Err(message.clone());
+        }
+        let next = candidate.open_projection();
+        let mut summary_row = None;
+        let mut brew_debit = None;
+        let closed = events.iter_mut().find_map(|event| match event {
+            RunEvent::Closed(closed) => Some(closed),
+            _ => None,
+        });
+        let (run_id, session_only) = if let Some(closed) = closed {
+            if run.doc().brew.is_some() {
+                let selections = self
+                    .user_session
+                    .recipe_brew_selections
+                    .as_ref()
+                    .ok_or("Missing frozen hand-brew selections")?;
+                let mut draft = closed
+                    .live_brew_draft(selections)
+                    .ok_or("Cannot capture the actual hand brew")?;
+                let (row, plan) = draft.finish(bag)?;
+                if !closed.record.matches_live_brew_row(&row, &plan) {
+                    return Err("Invalid live hand-brew summary".into());
+                }
+                summary_row = Some(Box::new(row));
+                brew_debit = Some(plan);
+            } else if before.as_ref().is_none_or(|old| old.shots.is_empty()) {
+                closed.record.summary_shot_id = Some(de1_domain::new_shot_id());
+                summary_row = Some(Box::new(
+                    closed
+                        .record
+                        .run_only_row(Duration::from_millis(closed.duration_ms))
+                        .ok_or("No proven run-only summary")?,
+                ));
+            }
+            (closed.record.id.clone(), false)
+        } else {
+            if before != next {
+                return Err("Hand input changed physical shot ownership".into());
+            }
+            (candidate.run_id().to_owned(), true)
+        };
+        let checkpoint = discrete
+            || !session_only
+            || events
+                .iter()
+                .any(|event| matches!(event, RunEvent::Started | RunEvent::StepChanged { .. }));
+        let now = ms_to_duration(at.mono_ms);
+        self.note_wall_clock(now, at.wall_ms);
+        self.clock = now;
+        if events
+            .iter()
+            .any(|event| matches!(event, RunEvent::Started))
+        {
+            self.user_session.recipe_reading_seq = self
+                .user_session
+                .cup
+                .dose_reading
+                .filter(|r| !r.spent)
+                .map(|r| r.seq);
+        }
+        self.user_session.recipe_run = Some(candidate);
+        let mut output = CoreOutput::default();
+        if events
+            .iter()
+            .any(|event| matches!(event, RunEvent::CupEnded))
+        {
+            // The existing M8 cup transition, not a new machine/tare path.
+            self.cup_recipe_end_at(self.user_session.cup.changes, now, &mut output);
+        }
+        if !checkpoint {
+            return Ok(RecipeHandChange::Observed(events));
+        }
+        Ok(RecipeHandChange::Checkpoint {
+            change: Box::new(RecipeSessionChange {
+                run_id,
+                events,
+                open_run: next,
+                session_json: self.session_state_json(at.mono_ms, at.wall_ms),
+                released_shots: vec![],
+                summary_row,
+                brew_debit,
+                session_only,
+            }),
+            output,
+        })
+    }
+
     /// Capture a discrete change at the current local boundary (not on
     /// every reading/tick). The store verifies unchanged positive owners.
     /// A later transition can only use the new durable stamp after ack.
@@ -756,6 +1011,7 @@ impl CremaCore {
             session_json: self.session_state_json(at.mono_ms, at.wall_ms),
             released_shots: vec![],
             summary_row: None,
+            brew_debit: None,
             session_only: true,
         })
     }
@@ -825,11 +1081,6 @@ impl CremaCore {
                 .as_ref()
                 .ok_or("Resume close has no active group")?;
             if run.doc().brew.is_some() {
-                if !old.shots.is_empty() {
-                    return Err(
-                        "Resume close needs the coordinated mixed hand-brew/shot contract".into(),
-                    );
-                }
                 let selections = snapshot
                     .recipe_brew_selections
                     .as_ref()
@@ -884,6 +1135,9 @@ impl CremaCore {
                 }
             }
         }
+        if summary_row.is_some() && !releases.is_empty() {
+            return Err("Summary and interrupted owner release need a coordinated close".into());
+        }
         let already_closed = closed.is_none()
             && next.is_none()
             && matches!(run.phase(), RunPhase::Done | RunPhase::Ended);
@@ -914,6 +1168,7 @@ impl CremaCore {
             session_json: self.session_state_json(at.mono_ms, at.wall_ms),
             released_shots: releases,
             summary_row,
+            brew_debit: None,
             session_only,
         }))
     }
@@ -1298,6 +1553,14 @@ mod tests {
     ) -> RecipeCaptureCommit {
         let revision = expected.as_ref().map_or(1, |old| old.revision + 1);
         let run_id = capture.shot.run.as_ref().unwrap().run_id.clone();
+        assert!(!capture.needs_brew_summary());
+        let mut rows = vec![RowIn::new(capture.shot.to_json().unwrap())];
+        rows.extend(
+            capture
+                .summary_row
+                .into_iter()
+                .map(|row| RowIn::new(row.to_json().unwrap())),
+        );
         RecipeCaptureCommit {
             expected,
             checkpoint: CaptureCheckpoint {
@@ -1310,9 +1573,10 @@ mod tests {
                 session_json: capture.session_json,
             },
             run_id,
-            rows: vec![RowIn::new(capture.shot.to_json().unwrap())],
+            rows,
             replaced_shots: capture.replaced_shots,
             released_shots: vec![],
+            brew_debit: capture.brew_debit,
             session_only: false,
             closed_run_json: capture.events.into_iter().find_map(|e| match e {
                 RunEvent::Closed(closed) => Some(serde_json::to_string(&closed.record).unwrap()),
@@ -1347,6 +1611,7 @@ mod tests {
             }),
             replaced_shots: vec![],
             released_shots: change.released_shots,
+            brew_debit: change.brew_debit,
             session_only: change.session_only,
         }
     }
@@ -2034,6 +2299,416 @@ mod tests {
             vec![close.closed_run_json.unwrap()]
         );
         store.export_end(after.token).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn live_brew_summary_and_component_shots_share_one_ordered_close() {
+        // Exercise hand-only, mixed hand-final and mixed shot-final runs with
+        // the actual app hand inputs and actual physical shot capture path.
+        for shot_first in [None, Some(true), Some(false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = Store::open(
+                dir.path().join("history.db"),
+                OpenOptions::new(Role::Authority).create(1),
+            )
+            .unwrap();
+            let authority = store.prepare_recipe_capture_authority().unwrap();
+            let hand = serde_json::json!({"id":"s_pour0001", "kind":"pour", "target":{"mode":"total","g":270,"on":"cupScale"}, "advance":"manual"});
+            let shot = serde_json::json!({"id":"s_shot0001", "kind":"shot", "profile":{"type":"profile","id":"profile:example","name":"Example"}, "doseG":18,"yieldTarget":{"mode":"grams","value":36}});
+            // A newer recipe may carry informational unknown instructions
+            // and skipped machine/device steps. They keep their actual
+            // ordinals and Manual fallback parts without becoming shots.
+            let unknown_hand = serde_json::json!({"id":"s_future01", "kind":"futureHand", "group":"hand", "label":"Swirl"});
+            let unknown_machine =
+                serde_json::json!({"id":"s_future02", "kind":"futureMachine", "group":"machine"});
+            let unknown_device =
+                serde_json::json!({"id":"s_future03", "kind":"futureDevice", "group":"device"});
+            let steps = match shot_first {
+                None => vec![unknown_hand, unknown_machine, unknown_device, hand],
+                Some(true) => vec![shot, unknown_hand, unknown_machine, unknown_device, hand],
+                Some(false) => vec![unknown_hand, unknown_machine, unknown_device, hand, shot],
+            };
+            let doc = RecipeDoc::from_value(serde_json::json!({"v":1,"id":"recipe:example-mixed","name":"Example coffee", "steps":steps,"brew":{"method":"pourover","doseG":18,"water":{"mode":"grams","value":270}},"createdAt":1,"updatedAt":1})).unwrap();
+            let mut core = CremaCore::new();
+            core.on_notification(crate::Source::De1State, &[2, 0], 0);
+            core.set_shot_selections(de1_domain::ShotSelections {
+                bean: Some(
+                    serde_json::from_value(
+                        serde_json::json!({"beanId":"bean:example","name":"Example bean"}),
+                    )
+                    .unwrap(),
+                ),
+                grind: Some("22".into()),
+                ..Default::default()
+            });
+            if shot_first.is_some() {
+                let mut profile = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
+                profile.id = "profile:example".into();
+                profile.dose = 18.0;
+                core.adopt_desired_profile(Some(&profile), &CupChanges::default());
+                core.hold_test_desired();
+            }
+            core.set_cup_dose_reading(18.0, Duration::ZERO, 100_000);
+            let time = |mono_ms| RunNow {
+                mono_ms,
+                wall_ms: 100_000 + mono_ms,
+            };
+            let change = core
+                .recipe_attributed_arm(
+                    doc,
+                    RunArm::default(),
+                    &RecipeFacts::default(),
+                    &authority,
+                    time(0),
+                )
+                .unwrap();
+            let mut last = session_commit(
+                change,
+                CaptureRevision {
+                    authority: authority.clone(),
+                    lineage: "local-example".into(),
+                    revision: 0,
+                },
+            );
+            last.expected = None;
+            let mut seq = 1;
+            assert!(matches!(
+                store
+                    .apply("tab", seq, 0, &Write::RecipeCapture(Box::new(last.clone())))
+                    .unwrap(),
+                Applied::Done(_)
+            ));
+            let run_id = last.run_id.clone();
+            let bag = BrewDebitBag {
+                bean_id: "bean:example".into(),
+                weight: de1_domain::BagWeight {
+                    remaining: 12.0,
+                    bag_size: 100.0,
+                },
+            };
+            let action = |action, step_id: Option<&str>| {
+                RecipeHandInput::Action(RunAction {
+                    run_id: run_id.clone(),
+                    step_id: step_id.map(str::to_owned),
+                    action,
+                })
+            };
+            let mut prior_shot = None;
+            if shot_first == Some(true) {
+                core.recipe_shot_mint = || "shot:component-before-hand".into();
+                kept_shot(&mut core, 1_000);
+                let mut capture = captured(&mut core);
+                assert!(!capture.needs_brew_summary());
+                let debit = de1_domain::shot_debit(&de1_domain::ShotDebitInput {
+                    has_bag: true,
+                    bag: Some(de1_domain::BagWeight {
+                        remaining: 30.0,
+                        bag_size: 100.0,
+                    }),
+                    dose_g: capture.shot.metadata.dose,
+                    debit: true,
+                });
+                assert_eq!(debit.remaining, Some(bag.weight.remaining));
+                capture.shot.bag_debit = debit.bag_debit;
+                prior_shot = Some(capture.shot.id.clone());
+                last = capture_commit(capture, Some(last.checkpoint.stamp), &authority);
+                seq += 1;
+                assert!(matches!(
+                    store
+                        .apply("tab", seq, 0, &Write::RecipeCapture(Box::new(last.clone())))
+                        .unwrap(),
+                    Applied::Done(_)
+                ));
+            } else {
+                let RecipeHandChange::Checkpoint { change, output } = core
+                    .recipe_live_hand_input(action(RunActionKind::Start, None), time(1_000), None)
+                    .unwrap()
+                else {
+                    panic!("start checkpoint")
+                };
+                assert!(output.commands.is_empty());
+                assert!(change.session_only && change.summary_row.is_none());
+                last = session_commit(*change, last.checkpoint.stamp);
+                seq += 1;
+                assert!(matches!(
+                    store
+                        .apply("tab", seq, 0, &Write::RecipeCapture(Box::new(last.clone())))
+                        .unwrap(),
+                    Applied::Done(_)
+                ));
+            }
+            let RecipeHandChange::Checkpoint { change, output } = core
+                .recipe_live_hand_input(
+                    action(RunActionKind::Next, Some("s_future01")),
+                    time(13_000),
+                    None,
+                )
+                .unwrap()
+            else {
+                panic!("informational hand step checkpoint")
+            };
+            assert!(output.commands.is_empty() && change.session_only);
+            last = session_commit(*change, last.checkpoint.stamp);
+            seq += 1;
+            assert!(matches!(
+                store
+                    .apply("tab", seq, 0, &Write::RecipeCapture(Box::new(last.clone())))
+                    .unwrap(),
+                Applied::Done(_)
+            ));
+            // Real live series, never a checkpoint per sample.
+            for (at, weight) in [(14_000, 100.0), (14_300, 150.0)] {
+                let RecipeHandChange::Observed(events) = core
+                    .recipe_live_hand_input(
+                        RecipeHandInput::Reading(RunReading {
+                            role: DeviceRole::CupScale,
+                            weight_g: weight,
+                            flow_g_s: Some(2.0),
+                        }),
+                        time(at),
+                        None,
+                    )
+                    .unwrap()
+                else {
+                    panic!("sample is not a write")
+                };
+                assert!(events.iter().any(|e| matches!(e, RunEvent::Sample(_))));
+            }
+            let before_cut = store.portable_export_begin().unwrap();
+            let wrong_bag = BrewDebitBag {
+                bean_id: "bean:other".into(),
+                ..bag.clone()
+            };
+            let close = if shot_first == Some(false) {
+                let RecipeHandChange::Checkpoint { change, output } = core
+                    .recipe_live_hand_input(
+                        action(RunActionKind::Next, Some("s_pour0001")),
+                        time(15_000),
+                        None,
+                    )
+                    .unwrap()
+                else {
+                    panic!("step checkpoint")
+                };
+                assert!(output.commands.is_empty() && change.session_only);
+                last = session_commit(*change, last.checkpoint.stamp);
+                seq += 1;
+                assert!(matches!(
+                    store
+                        .apply("tab", seq, 0, &Write::RecipeCapture(Box::new(last.clone())))
+                        .unwrap(),
+                    Applied::Done(_)
+                ));
+                core.recipe_shot_mint = || "shot:component-after-hand".into();
+                kept_shot(&mut core, 16_000);
+                let mut capture = captured(&mut core);
+                assert!(capture.needs_brew_summary());
+                // The same-bag closing component must already carry its
+                // existing effect, and the summary then takes the balance.
+                assert!(capture.finish_brew_summary(Some(&bag)).is_err());
+                let debit = de1_domain::shot_debit(&de1_domain::ShotDebitInput {
+                    has_bag: true,
+                    bag: Some(de1_domain::BagWeight {
+                        remaining: 30.0,
+                        bag_size: 100.0,
+                    }),
+                    dose_g: capture.shot.metadata.dose,
+                    debit: true,
+                });
+                assert_eq!(debit.remaining, Some(bag.weight.remaining));
+                capture.shot.bag_debit = debit.bag_debit;
+                assert!(capture.finish_brew_summary(Some(&wrong_bag)).is_err());
+                assert!(capture.needs_brew_summary());
+                // The caller supplies the balance after the component's own
+                // ordered effect; the summary takes only what remains.
+                capture.finish_brew_summary(Some(&bag)).unwrap();
+                assert!(capture.finish_brew_summary(Some(&bag)).is_err());
+                prior_shot = Some(capture.shot.id.clone());
+                capture_commit(capture, Some(last.checkpoint.stamp.clone()), &authority)
+            } else {
+                assert!(
+                    core.recipe_live_hand_input(
+                        action(RunActionKind::Next, Some("s_pour0001")),
+                        time(15_000),
+                        Some(&wrong_bag)
+                    )
+                    .is_err()
+                );
+                assert_eq!(
+                    core.user_session.recipe_run.as_ref().unwrap().run_id(),
+                    run_id
+                );
+                let RecipeHandChange::Checkpoint { change, output } = core
+                    .recipe_live_hand_input(
+                        action(RunActionKind::Next, Some("s_pour0001")),
+                        time(15_000),
+                        Some(&bag),
+                    )
+                    .unwrap()
+                else {
+                    panic!("close checkpoint")
+                };
+                assert!(output.commands.is_empty());
+                session_commit(*change, last.checkpoint.stamp.clone())
+            };
+            let plan = close.brew_debit.as_ref().unwrap();
+            let summary = close
+                .rows
+                .iter()
+                .find_map(|row| {
+                    let s = StoredShot::from_json(&row.row_json).ok()?;
+                    (s.id == plan.row_id).then_some(s)
+                })
+                .unwrap();
+            assert_eq!(plan.bag.as_ref(), Some(&bag));
+            assert_eq!(plan.debit.bag_debit, Some(12.0));
+            assert_eq!(plan.debit.remaining, Some(0.0));
+            assert!(plan.debit.emptied);
+            assert_eq!(summary.bag_debit, Some(12.0));
+            assert_eq!(summary.metadata.water_g, Some(150.0));
+            assert!(summary.record.samples.is_empty());
+            let series = summary.brew_series.as_ref().unwrap();
+            assert_eq!(
+                series
+                    .samples
+                    .iter()
+                    .map(|s| s.weight_g)
+                    .collect::<Vec<_>>(),
+                vec![100.0, 150.0]
+            );
+            let unknown_index = u64::from(shot_first == Some(true));
+            assert_eq!(
+                series
+                    .stage_marks
+                    .iter()
+                    .map(|m| m.step_index)
+                    .collect::<Vec<_>>(),
+                vec![unknown_index, unknown_index + 3]
+            );
+            assert_eq!(
+                u64::from(summary.run.as_ref().unwrap().step_no),
+                unknown_index + 4
+            );
+            let record: Value =
+                serde_json::from_str(close.closed_run_json.as_ref().unwrap()).unwrap();
+            assert_eq!(record["summaryShotId"], summary.id);
+            assert_eq!(record["summaryBrewLive"], true);
+            let index = usize::try_from(unknown_index).unwrap();
+            assert_eq!(record["parts"][index]["status"], "done");
+            assert_eq!(record["parts"][index + 1]["status"], "skipped");
+            assert_eq!(record["parts"][index + 2]["status"], "skipped");
+            if let Some(shot_id) = &prior_shot {
+                assert_eq!(
+                    record["parts"][if shot_first == Some(false) { 4 } else { 0 }]["shotId"]
+                        .as_str(),
+                    Some(shot_id.as_str())
+                );
+            }
+            let mut missing_plan = close.clone();
+            missing_plan.brew_debit = None;
+            let mut wrong_plan = close.clone();
+            wrong_plan.brew_debit.as_mut().unwrap().row_id = "shot:wrong".into();
+            let mut missing_summary = close.clone();
+            missing_summary
+                .rows
+                .retain(|row| StoredShot::from_json(&row.row_json).unwrap().id != summary.id);
+            let mut wrong_origin = close.clone();
+            let mut v = record.clone();
+            v.as_object_mut().unwrap().remove("summaryBrewLive");
+            wrong_origin.closed_run_json = Some(v.to_string());
+            let mut invalids = vec![missing_plan, wrong_plan, missing_summary, wrong_origin];
+            let mut invalid_part = close.clone();
+            let mut v = record.clone();
+            v["parts"][index + 1]["status"] = serde_json::json!("done");
+            invalid_part.closed_run_json = Some(v.to_string());
+            invalids.push(invalid_part);
+            for non_hand_index in [unknown_index + 1, unknown_index + 2] {
+                let mut bad_stage = close.clone();
+                let mut row = summary.clone();
+                row.brew_series.as_mut().unwrap().stage_marks[0].step_index = non_hand_index;
+                let payload = bad_stage
+                    .rows
+                    .iter_mut()
+                    .find(|r| StoredShot::from_json(&r.row_json).unwrap().id == summary.id)
+                    .unwrap();
+                payload.row_json = row.to_json().unwrap();
+                invalids.push(bad_stage);
+            }
+            if shot_first == Some(false) {
+                let mut unstamped = close.clone();
+                let component = unstamped
+                    .rows
+                    .iter_mut()
+                    .find(|row| StoredShot::from_json(&row.row_json).unwrap().id != summary.id)
+                    .unwrap();
+                let mut row: Value = serde_json::from_str(&component.row_json).unwrap();
+                assert!(row.as_object_mut().unwrap().remove("bagDebit").is_some());
+                component.row_json = row.to_string();
+                invalids.push(unstamped);
+            }
+            for wrong in invalids {
+                seq += 1;
+                assert!(matches!(
+                    store
+                        .apply("tab", seq, 0, &Write::RecipeCapture(Box::new(wrong)))
+                        .unwrap(),
+                    Applied::Refused { .. }
+                ));
+                assert!(store.recipe_capture_committed(&last).unwrap());
+                assert!(
+                    store
+                        .get(std::slice::from_ref(&summary.id))
+                        .unwrap()
+                        .is_empty()
+                );
+                assert!(store.get_run(&run_id).unwrap().is_none());
+            }
+            let write = Write::RecipeCapture(Box::new(close.clone()));
+            seq += 1;
+            store.faults().fail_at("recipe_capture.checkpoint", 0);
+            assert!(store.apply("tab", seq, 0, &write).is_err());
+            assert!(store.recipe_capture_committed(&last).unwrap());
+            store.faults().fail_at("apply.committed", 0);
+            assert!(store.apply("tab", seq, 0, &write).is_err());
+            assert!(store.recipe_capture_committed(&close).unwrap());
+            assert_eq!(store.get_run(&run_id).unwrap(), close.closed_run_json);
+            assert!(store.export_next(before_cut.token, 10).unwrap().is_empty());
+            assert!(
+                store
+                    .portable_export_runs_after(before_cut.token, "", 10)
+                    .unwrap()
+                    .is_empty()
+            );
+            store.export_end(before_cut.token).unwrap();
+            let cut = store.portable_export_begin().unwrap();
+            assert_eq!(
+                (cut.count, cut.omitted_active),
+                (1 + u32::from(prior_shot.is_some()), 0)
+            );
+            let exported = store.export_next(cut.token, 10).unwrap();
+            assert!(
+                exported
+                    .iter()
+                    .any(|r| StoredShot::from_json(&r.row_json).unwrap().id == summary.id)
+            );
+            if let Some(shot_id) = prior_shot {
+                assert!(
+                    exported
+                        .iter()
+                        .any(|r| StoredShot::from_json(&r.row_json).unwrap().id == shot_id)
+                );
+            }
+            store.export_end(cut.token).unwrap();
+            assert!(
+                core.recipe_live_hand_input(
+                    action(RunActionKind::Next, Some("s_pour0001")),
+                    time(30_000),
+                    Some(&bag)
+                )
+                .is_err()
+            );
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

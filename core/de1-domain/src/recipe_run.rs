@@ -325,6 +325,91 @@ pub struct RunClosed {
     pub final_weight_g: Option<f32>,
 }
 
+/// The actual local bag at the ordered live capture boundary. For a mixed
+/// run's final shot this is AFTER that component shot's own effect plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrewDebitBag {
+    pub bean_id: String,
+    pub weight: crate::BagWeight,
+}
+
+/// An immutable once-debit plan bound to the new actual summary ID. The
+/// history receipt fingerprints this plan; it does not itself edit bags.
+/// Shell journal/ack integration must apply it once, after the history write.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrewDebitPlan {
+    pub row_id: String,
+    pub bag: Option<BrewDebitBag>,
+    pub debit: crate::ShotDebit,
+}
+
+impl BrewDebitPlan {
+    fn for_row(row: &crate::StoredShot, bag: Option<&BrewDebitBag>) -> Option<Self> {
+        let bean_id = row.bean.as_ref().and_then(|bean| bean.bean_id.as_deref());
+        if bag.is_some_and(|b| {
+            Some(b.bean_id.as_str()) != bean_id
+                || b.bean_id.trim().is_empty()
+                || !b.weight.remaining.is_finite()
+                || b.weight.remaining < 0.0
+                || !b.weight.bag_size.is_finite()
+                || b.weight.bag_size < 0.0
+        }) {
+            return None;
+        }
+        Some(Self {
+            row_id: row.id.clone(),
+            bag: bag.cloned(),
+            debit: crate::shot_debit(&crate::ShotDebitInput {
+                has_bag: bean_id.is_some(),
+                bag: bag.map(|b| b.weight),
+                dose_g: row.metadata.dose,
+                debit: true,
+            }),
+        })
+    }
+
+    /// The actual row, exact bag identity/weight and existing debit arithmetic
+    /// must agree. A replay cannot substitute a different plan or row ID.
+    #[must_use]
+    pub fn matches(&self, row: &crate::StoredShot) -> bool {
+        Self::for_row(row, self.bag.as_ref()).as_ref() == Some(self)
+            && row.bag_debit == self.debit.bag_debit
+    }
+}
+
+/// The one actual row, allocated at live closure but not writable until the
+/// caller supplies its ordered bag facts. A failed match leaves it intact;
+/// successful completion consumes it. Never created by resume or import.
+#[derive(Debug)]
+pub struct LiveBrewSummaryDraft {
+    row: Option<crate::StoredShot>,
+}
+
+impl LiveBrewSummaryDraft {
+    /// Frozen bag identity, if selected, for ordering a closing component.
+    #[must_use]
+    pub fn bean_id(&self) -> Option<&str> {
+        self.row.as_ref()?.bean.as_ref()?.bean_id.as_deref()
+    }
+
+    /// Finish this capture once, without applying the bag change here.
+    ///
+    /// # Errors
+    /// The draft was already consumed or the bag doesn't match the frozen row.
+    pub fn finish(
+        &mut self,
+        bag: Option<&BrewDebitBag>,
+    ) -> Result<(crate::StoredShot, BrewDebitPlan), String> {
+        let row = self.row.as_ref().ok_or("Hand-brew summary already taken")?;
+        let plan = BrewDebitPlan::for_row(row, bag).ok_or("Hand-brew debit bag changed")?;
+        let mut row = self.row.take().ok_or("Hand-brew summary already taken")?;
+        row.bag_debit = plan.debit.bag_debit;
+        Ok((row, plan))
+    }
+}
+
 impl RunClosed {
     /// Build the actual hand-brew row once after local resume closes the
     /// run. Recovery carries stage marks but no samples and never debits a
@@ -334,7 +419,36 @@ impl RunClosed {
         &mut self,
         selections: &crate::ShotSelections,
     ) -> Option<crate::StoredShot> {
-        if self.record.summary_shot_id.is_some() || !self.series.samples.is_empty() {
+        if !self.series.samples.is_empty() {
+            return None;
+        }
+        let mut row = self.brew_summary_row(selections)?;
+        row.bag_debit = crate::shot_debit(&crate::ShotDebitInput {
+            has_bag: row.bean.as_ref().and_then(|b| b.bean_id.as_ref()).is_some(),
+            ..Default::default()
+        })
+        .bag_debit;
+        self.record.matches_recovered_brew_row(&row).then_some(row)
+    }
+
+    /// Freeze a live summary at the actual closure, before the next run can
+    /// replace the plan or samples. The bag change stays a separate ordered
+    /// effect of this exact row, not a replay of a recovered RunClosed.
+    #[must_use]
+    pub fn live_brew_draft(
+        &mut self,
+        selections: &crate::ShotSelections,
+    ) -> Option<LiveBrewSummaryDraft> {
+        let row = self.brew_summary_row(selections)?;
+        self.record.summary_brew_live = true;
+        Some(LiveBrewSummaryDraft { row: Some(row) })
+    }
+
+    fn brew_summary_row(
+        &mut self,
+        selections: &crate::ShotSelections,
+    ) -> Option<crate::StoredShot> {
+        if self.record.summary_shot_id.is_some() {
             return None;
         }
         let brew = self.resolved_brew.as_ref()?;
@@ -366,13 +480,14 @@ impl RunClosed {
             grinder: None,
             ..bean
         });
-        row.bag_debit = crate::shot_debit(&crate::ShotDebitInput {
-            has_bag: row.bean.as_ref().and_then(|b| b.bean_id.as_ref()).is_some(),
-            ..Default::default()
-        })
-        .bag_debit;
-        row.brew_series = Some(self.series.clone());
-        self.record.matches_recovered_brew_row(&row).then_some(row)
+        // Only hand-step stage marks belong to a hand-brew summary. Indices
+        // remain actual recipe indices, never renumbered around machine steps.
+        let mut series = self.series.clone();
+        series
+            .stage_marks
+            .retain(|mark| self.record.is_hand_brew_stage(mark.step_index));
+        row.brew_series = Some(series);
+        Some(row)
     }
 }
 
@@ -2091,6 +2206,7 @@ impl RecipeRun {
             parts,
             summary_shot_id: None,
             resolved_brew: None,
+            summary_brew_live: false,
             measured: Vec::new(),
             mirror: false,
             updated_at: wall(now),
