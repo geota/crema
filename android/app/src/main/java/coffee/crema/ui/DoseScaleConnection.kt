@@ -39,7 +39,7 @@ internal class DoseScaleConnection(
     private val bleScanner: BleScanner,
     private val transport: BleTransport,
     /** The cup scale's device (connected or remembered): never the dose scale. */
-    private val cupAddress: () -> String?,
+    private val cupAddresses: () -> List<String?>,
     /** The dose scale's heartbeat cadence, ms, from its capabilities; null = none. */
     private val heartbeatIntervalMs: () -> Long?,
     /** One dose-scale keep-alive through the core (on [coreDispatcher]). */
@@ -113,9 +113,9 @@ internal class DoseScaleConnection(
     }
 
     /** Whether [address] is the cup scale's device (one scale, one role). */
-    private fun isCupScale(address: String): Boolean = cupAddress()?.equals(address, ignoreCase = true) == true
+    private fun isCupScale(address: String): Boolean = cupAddresses().any { it?.equals(address, ignoreCase = true) == true }
 
-    private fun scanForScale(onlyAddress: String?) {
+    private fun scanForScale(onlyAddress: String) {
         if (remote) return
         if (flashHeld) {
             bringBackAfterFlash = true
@@ -138,11 +138,16 @@ internal class DoseScaleConnection(
         bleScanner.scanFor(
             SCAN_LABEL,
             { name -> prefixes.any { name.startsWith(it, ignoreCase = true) } },
-            skip = { addr -> isCupScale(addr) || (onlyAddress != null && !onlyAddress.equals(addr, ignoreCase = true)) },
+            skip = { addr -> isCupScale(addr) || !onlyAddress.equals(addr, ignoreCase = true) },
         ) { device, name ->
             scope.launch {
                 // Cancel/role changes can occur between scanner delivery and Main.
                 if (generation != scanGeneration || remote || flashHeld || doseScale.state.value != ScaleBleManager.State.SCANNING) return@launch
+                if (!onlyAddress.equals(device.address, ignoreCase = true) ||
+                    !_state.value.rememberedAddress.equals(device.address, ignoreCase = true)) {
+                    disconnect(forget = false)
+                    return@launch
+                }
                 if (isCupScale(device.address)) {
                     disconnect(forget = false)
                     appendLog("Scale is already assigned to the brew role")
@@ -157,11 +162,7 @@ internal class DoseScaleConnection(
 
     /** The role was chosen before connecting, so no post-connect role prompt. */
     fun connectSelected(match: BleTransport.ScanMatch): Boolean {
-        if (remote || flashHeld || (!doseScale.canPair() && doseScale.state.value != ScaleBleManager.State.READY) || isCupScale(match.device.address)) return false
-        if (doseScale.state.value == ScaleBleManager.State.READY) {
-            if (doseScale.connectedAddress.equals(match.device.address, ignoreCase = true)) return false
-            disconnect(forget = false)
-        }
+        if (remote || flashHeld || !doseScale.canPair() || isCupScale(match.device.address)) return false
         doseScale.autoReconnectEnabled = false
         cancelScan()
         scannedName = match.name
@@ -187,10 +188,10 @@ internal class DoseScaleConnection(
         val addr = st.rememberedAddress ?: return
         val name = st.rememberedName
         runCatching {
-            val direct = if (addr != null && !isCupScale(addr)) transport.resolveByAddress(addr, name) else null
+            val direct = if (!isCupScale(addr)) transport.resolveByAddress(addr, name) else null
             // The remembered name, else the device's own: the codec needs one.
             val codecName = name ?: direct?.name
-            if (direct != null && codecName != null) {
+            if (direct != null && codecName != null && addr.equals(direct.address, ignoreCase = true) && !isCupScale(direct.address)) {
                 cancelScan()
                 doseScale.connect(direct, codecName)
             } else {

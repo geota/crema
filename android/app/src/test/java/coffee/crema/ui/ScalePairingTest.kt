@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import coffee.crema.ble.BleTransport
 import coffee.crema.core.ScaleRole
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filter
@@ -12,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -34,8 +36,10 @@ class ScalePairingTest {
             }
         } as BleTransport
 
-        fun advertise(address: String, name: String = "BOOKOO_SC") {
-            assertTrue(seen.tryEmit(BleTransport.ScanMatch(Handle(address, name), name)))
+        fun advertise(address: String, name: String = "BOOKOO_SC"): BleTransport.ScanMatch {
+            val match = BleTransport.ScanMatch(Handle(address, name), name)
+            assertTrue(seen.tryEmit(match))
+            return match
         }
     }
 
@@ -60,9 +64,9 @@ class ScalePairingTest {
             val session = picker.state.value!!.session
             picker.choose(session, "BB:02")
             picker.choose(session, "AA:01")
-            assertEquals(listOf(role to "BB:02"), choices)
             assertNull(picker.state.value)
             runCurrent()
+            assertEquals(listOf(role to "BB:02"), choices)
             assertEquals(0, radio.seen.subscriptionCount.value)
         }
     }
@@ -114,29 +118,107 @@ class ScalePairingTest {
     }
 
     @Test
-    fun `a busy destination refusing the choice keeps the picker open`() = runTest {
+    fun `selection itself confirms exact role and handle after delayed release`() = runTest {
         val radio = Radio()
-        var attempts = 0
-        val picker = ScalePairing(this, radio.transport, { _, _ -> true }, { _, _ -> attempts++; false })
+        val release = CompletableDeferred<Boolean>()
+        val attached = mutableListOf<Pair<ScaleRole, BleTransport.ScanMatch>>()
+        val picker = ScalePairing(this, radio.transport, { _, _ -> true }, { role, match -> attached += role to match; true },
+            prepare = { release.await() }, notifyUnavailable = { error("unexpected refusal") })
+        picker.begin(ScaleRole.Cup, listOf("BOOKOO"))
+        runCurrent()
+        radio.advertise("AA:01")
+        val selected = radio.advertise("BB:02")
+        runCurrent()
+        val session = picker.state.value!!.session
+        picker.choose(session, "BB:02")
+        assertNull(picker.state.value, "no second identification prompt")
+        assertTrue(picker.pending)
+        runCurrent()
+        picker.choose(session, "AA:01")
+        picker.begin(ScaleRole.Dose, listOf("BOOKOO"))
+        assertNull(picker.state.value)
+        assertTrue(attached.isEmpty())
+        release.complete(true)
+        runCurrent()
+        assertEquals(ScaleRole.Cup, attached.single().first)
+        assertSame(selected, attached.single().second)
+        assertFalse(picker.pending)
+    }
+
+    @Test
+    fun `release failure or changed ownership prevents replacement`() = runTest {
+        for (releaseSucceeds in listOf(false, true)) {
+            val radio = Radio()
+            val release = CompletableDeferred<Boolean>()
+            var available = true
+            var notices = 0
+            var attaches = 0
+            val picker = ScalePairing(this, radio.transport, { _, _ -> available }, { _, _ -> attaches++; true },
+                prepare = { release.await() }, notifyUnavailable = { notices++ })
+            picker.begin(ScaleRole.Dose, listOf("BOOKOO"))
+            runCurrent()
+            radio.advertise("BB:02")
+            runCurrent()
+            picker.choose(picker.state.value!!.session, "BB:02")
+            runCurrent()
+            if (releaseSucceeds) available = false
+            release.complete(releaseSucceeds)
+            runCurrent()
+            assertEquals(1, notices)
+            assertEquals(0, attaches)
+            assertFalse(picker.pending)
+        }
+    }
+
+    @Test
+    fun `machine busy cancellation revokes an attachment waiting for release`() = runTest {
+        val radio = Radio()
+        val release = CompletableDeferred<Boolean>()
+        var attaches = 0
+        val picker = ScalePairing(this, radio.transport, { _, _ -> true }, { _, _ -> attaches++; true },
+            prepare = { release.await() })
+        picker.begin(ScaleRole.Dose, listOf("BOOKOO"))
+        runCurrent()
+        radio.advertise("BB:02")
+        runCurrent()
+        picker.choose(picker.state.value!!.session, "BB:02")
+        runCurrent()
+        assertTrue(picker.pending)
+        picker.cancel()
+        release.complete(true)
+        runCurrent()
+        assertEquals(0, attaches)
+        assertFalse(picker.pending)
+        assertNull(picker.state.value)
+    }
+
+    @Test
+    fun `a busy destination refusal shows an error without another selection`() = runTest {
+        val radio = Radio()
+        var notices = 0
+        val picker = ScalePairing(this, radio.transport, { _, _ -> true }, { _, _ -> false }, notifyUnavailable = { notices++ })
         picker.begin(ScaleRole.Cup, listOf("BOOKOO"))
         runCurrent()
         radio.advertise("AA:01")
         runCurrent()
         picker.choose(picker.state.value!!.session, "AA:01")
-        assertEquals(1, attempts)
-        assertEquals("That scale is no longer available.", picker.state.value?.message)
-        picker.cancel()
+        runCurrent()
+        assertEquals(1, notices)
+        assertNull(picker.state.value)
+        assertFalse(picker.pending)
     }
 
     @Test
     fun `discovery times out without choosing and releases the scan subscriber`() = runTest {
         val radio = Radio()
-        val picker = ScalePairing(this, radio.transport, { _, _ -> true }, { _, _ -> error("not selected") }, timeoutMs = 100)
+        var attaches = 0
+        val picker = ScalePairing(this, radio.transport, { _, _ -> true }, { _, _ -> attaches++; true }, timeoutMs = 100)
         picker.begin(ScaleRole.Cup, listOf("BOOKOO"))
         runCurrent()
         advanceTimeBy(101)
         runCurrent()
         assertFalse(picker.state.value!!.scanning)
+        assertEquals(0, attaches)
         assertEquals(0, radio.seen.subscriptionCount.value)
         picker.cancel()
     }

@@ -1012,18 +1012,6 @@ class MainActivity : ComponentActivity() {
                         onCancel = { viewModel.cancelScalePairing(picker.session) },
                     )
                 }
-                val identification by viewModel.scaleIdentification.state.collectAsStateWithLifecycle()
-                val identificationWeight by viewModel.scaleIdentification.weight.collectAsStateWithLifecycle()
-                val identificationReady by viewModel.scaleIdentification.ready.collectAsStateWithLifecycle()
-                identification?.takeIf { ui.scaleAssignmentIdle() }?.let { choice ->
-                    LiveReadouts(viewModel.live) { live ->
-                        coffee.crema.ui.components.ScaleIdentificationDialog(
-                            choice, ui, identificationWeight, identificationReady, live.scaleWeightG, live.doseScaleWeightG,
-                            onConfirm = { viewModel.scaleIdentification.confirm(choice) },
-                            onCancel = { viewModel.scaleIdentification.cancel(choice) },
-                        )
-                    }
-                }
                 // Hub: a remote asks to pair (relay v4) — type the code it shows.
                 // Modal over any screen; dismiss = Cancel.
                 ui.pendingPairing?.let { prompt ->

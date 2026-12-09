@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
+import coffee.crema.ble.BleTransport
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.ScaleRole
 import kotlin.test.assertFalse
@@ -94,25 +95,35 @@ class ScaleRoleAssignmentVmTest {
     }
 
     @Test
-    fun `machine side shot dismisses isolated physical identification`() {
+    fun `cancelling a replacement leaves both remembered assignments intact`() {
         val vm = build()
-        val probe = IdentificationProbeFixture()
-        val brewBefore = vm.live.value.scaleWeightG
-        val doseBefore = vm.live.value.doseScaleWeightG
-        // Synthetic isolated preview readings, not real BLE.
-        vm.scaleIdentification.begin(ScaleRole.Dose, cupAddress, "BOOKOO_SC") { probe }
-        probe.weight.value = 12f
-        VmHarness.idle()
-        assertEquals(12f, vm.scaleIdentification.weight.value)
-        assertEquals(brewBefore, vm.live.value.scaleWeightG)
-        assertEquals(doseBefore, vm.live.value.doseScaleWeightG)
-        machineStarts(vm)
-        assertNull(vm.scaleIdentification.state.value)
-        assertTrue(probe.releaseStarted)
-        probe.released.complete(true)
-        VmHarness.idle()
-        assertFalse(vm.scaleIdentification.pending)
+        val cup = field<ConnectionController>(vm)
+        val dose = field<DoseScaleConnection>(vm)
+        cup.seedRememberedScale(cupAddress, "BOOKOO_SC 0001")
+        dose.seedRemembered(doseAddress, "BOOKOO_SC 0002")
+        vm.scalePairing.begin(ScaleRole.Dose, listOf("BOOKOO"))
+        vm.cancelScalePairing(vm.scalePairing.state.value!!.session)
+        assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
+        assertEquals(doseAddress, dose.state.value.rememberedAddress)
     }
+
+    @Test
+    fun `both controllers refuse attachment of the other remembered identity`() {
+        val vm = build()
+        val cup = field<ConnectionController>(vm)
+        val dose = field<DoseScaleConnection>(vm)
+        cup.seedRememberedScale(cupAddress, "BOOKOO_SC 0001")
+        dose.seedRemembered(doseAddress, "BOOKOO_SC 0002")
+        fun match(addr: String) = BleTransport.ScanMatch(object : BleTransport.DeviceHandle {
+            override val address = addr.lowercase()
+            override val name = "BOOKOO_SC"
+        }, "BOOKOO_SC")
+        assertFalse(cup.connectSelectedScale(match(doseAddress)))
+        assertFalse(dose.connectSelected(match(cupAddress)))
+        assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
+        assertEquals(doseAddress, dose.state.value.rememberedAddress)
+    }
+
     @Test
     fun `machine side shot dismisses brew scale Forget confirmation`() {
         val vm = build()

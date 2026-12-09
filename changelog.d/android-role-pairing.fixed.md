@@ -1,1 +1,1 @@
-- Android’s Bluetooth menu and Devices distinguish Brew and Dose scales, remember their separate identities, and offer explicit pairing, reconnect, disconnect and forget actions. A same-model pairing uses a live-weight identification prompt before changing the selected role.
+- Android’s Bluetooth menu and Devices distinguish Brew and Dose scales, remember their separate identities, and offer explicit pairing, reconnect, disconnect and forget actions. Selecting a physical scale confirms only that role.

@@ -15,8 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 
 /**
- * Swap roles (#665, review-751): the other role connects a device only once
- * this role's transport let it go. [ScaleBleManager.awaitRelease] waits for
+ * Replacing a selected role waits for the previous transport to let it go. [ScaleBleManager.awaitRelease] waits for
  * the last disconnect's transport release, and gives up after its bound.
  */
 class ScaleReleaseTest {

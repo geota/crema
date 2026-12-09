@@ -117,7 +117,7 @@ class ConnectionController(
     private val onDeviceRemembered: (CompanionDevice, String) -> Unit = { _, _ -> },
     /** The dose scale's device (#665): the cup scale's scan passes over it,
      *  so one scale never holds both roles. */
-    private val doseScaleAddress: () -> String? = { null },
+    private val doseScaleAddresses: () -> List<String?> = { emptyList() },
     private val isRemote: () -> Boolean = { false },
 ) {
 
@@ -403,8 +403,11 @@ class ConnectionController(
      *  a firmware flash runs ([ScaleFlashPause]). */
     fun connectScale() = scanForScale(null)
 
+    private fun isDoseScale(address: String): Boolean = doseScaleAddresses().any { it?.equals(address, ignoreCase = true) == true }
+
     private fun scanForScale(onlyAddress: String?) {
-        if (scaleFlashPause.holdConnect()) return
+        val remote = isRemote()
+        if (scaleFlashPause.holdConnect() || (onlyAddress == null && !remote)) return
         cancelScaleScan()
         val generation = scaleScanGeneration
         scale.markScanning()
@@ -421,13 +424,17 @@ class ConnectionController(
             SCAN_LABEL_SCALE,
             { name -> prefixes.any { name.startsWith(it, ignoreCase = true) } },
             skip = { addr ->
-                doseScaleAddress()?.equals(addr, ignoreCase = true) == true ||
-                    (onlyAddress != null && !onlyAddress.equals(addr, ignoreCase = true))
+                !remote && (isDoseScale(addr) || !onlyAddress.equals(addr, ignoreCase = true))
             },
         ) { device, name ->
             scope.launch {
-                if (generation != scaleScanGeneration || scale.state.value != ScaleBleManager.State.SCANNING || scaleFlashPause.paused) return@launch
-                if (doseScaleAddress()?.equals(device.address, ignoreCase = true) == true) {
+                if (generation != scaleScanGeneration || remote != isRemote() || scale.state.value != ScaleBleManager.State.SCANNING || scaleFlashPause.paused) return@launch
+                if (!remote && (!onlyAddress.equals(device.address, ignoreCase = true) ||
+                        !_state.value.rememberedScaleAddress.equals(device.address, ignoreCase = true))) {
+                    disconnectScale()
+                    return@launch
+                }
+                if (!remote && isDoseScale(device.address)) {
                     disconnectScale()
                     appendLog("Scale is already assigned to the dose role")
                     return@launch
@@ -455,12 +462,7 @@ class ConnectionController(
     /** A user explicitly picked an advertisement, rather than letting a scan
      * choose. Recheck the destination and other slot before taking the link. */
     internal fun connectSelectedScale(match: BleTransport.ScanMatch): Boolean {
-        if (scaleFlashPause.paused || isRemote() || (!scale.canPair() && scale.state.value != ScaleBleManager.State.READY) ||
-            doseScaleAddress()?.equals(match.device.address, ignoreCase = true) == true) return false
-        if (scale.state.value == ScaleBleManager.State.READY) {
-            if (scale.connectedAddress.equals(match.device.address, ignoreCase = true)) return false
-            disconnectScale()
-        }
+        if (scaleFlashPause.paused || isRemote() || !scale.canPair() || isDoseScale(match.device.address)) return false
         scale.autoReconnectEnabled = false
         cancelScaleScan()
         scale.connect(match.device, match.name)
@@ -698,23 +700,23 @@ class ConnectionController(
     private fun directOrScanScale() {
         if (scaleFlashPause.holdConnect()) return
         val st = _state.value
-        if (st.rememberedScaleAddress == null && !isRemote()) return
+        // A remote follows its hub roster, not identities it saved while local.
+        if (isRemote()) { scanForScale(null); return }
+        val address = st.rememberedScaleAddress ?: return
         runCatching {
             val name = st.rememberedScaleName
-            val direct = if (st.rememberedScaleAddress != null && name != null &&
-                doseScaleAddress()?.equals(st.rememberedScaleAddress, ignoreCase = true) != true) {
-                transport.resolveByAddress(st.rememberedScaleAddress, name)
+            val direct = if (name != null && !isDoseScale(address)) {
+                transport.resolveByAddress(address, name)
             } else {
                 null
             }
-            if (direct != null && name != null) {
+            if (direct != null && name != null && address.equals(direct.address, ignoreCase = true) && !isDoseScale(direct.address)) {
                 cancelScaleScan()
                 scale.connect(direct, name)
             } else {
                 timeline?.mark(ScaleBleManager.TIMELINE_DEVICE, ReconnectPhase.SCAN)
-                // Local reconnects may only recover their remembered device;
-                // a remote instead attaches the scale advertised by its hub.
-                scanForScale(st.rememberedScaleAddress.takeUnless { isRemote() })
+                // Local reconnects may only recover their remembered device.
+                scanForScale(address)
             }
         }
     }

@@ -12,9 +12,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.Column
 import coffee.crema.core.MachineState
+import coffee.crema.core.ScaleRole
+import coffee.crema.ui.ScalePairing
+import coffee.crema.ui.components.ScalePairingDialog
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -260,5 +264,30 @@ class GrinderDevicesSheetTest {
         compose.onNodeWithText("Devices overlay").assertDoesNotExist()
         compose.onNodeWithText("Open devices").performClick()
         compose.onNodeWithText("Devices overlay").assertExists()
+    }
+    @Test
+    fun `same model chooser shows the occupied identity and one selection closes it`() {
+        var picker by mutableStateOf<ScalePairing.State?>(ScalePairing.State(
+            role = ScaleRole.Dose,
+            session = 1,
+            scanning = false,
+            candidates = listOf(
+                ScalePairing.Candidate("AA:BB:CC:DD:EE:01", "BOOKOO_SC", false, "Assigned to Brew scale"),
+                ScalePairing.Candidate("AA:BB:CC:DD:EE:02", "BOOKOO_SC"),
+            ),
+        ))
+        compose.setContent {
+            CremaTheme {
+                picker?.let { state ->
+                    ScalePairingDialog(state, onChoose = { address -> calls += address; picker = null }, onRetry = {}, onCancel = { picker = null })
+                }
+            }
+        }
+        compose.onNodeWithText("Pair dose scale").assertExists()
+        compose.onNodeWithText("Assigned to Brew scale").assertExists()
+        compose.onNodeWithText("BOOKOO_SC · …EE01").assertIsNotEnabled()
+        compose.onNodeWithText("BOOKOO_SC · …EE02").performClick()
+        assertEquals(listOf("AA:BB:CC:DD:EE:02"), calls)
+        compose.onNodeWithText("Pair dose scale").assertDoesNotExist()
     }
 }
