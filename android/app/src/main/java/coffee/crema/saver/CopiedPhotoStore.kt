@@ -2,7 +2,6 @@ package coffee.crema.saver
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
 import android.net.Uri
 import coffee.crema.persist.SafeFile
 import kotlinx.coroutines.CancellationException
@@ -51,7 +50,7 @@ internal const val COPIED_PHOTO_BYTES = 150L * 1024 * 1024
 internal class CopiedPhotoStore(context: Context) {
     private val app = context.applicationContext
     private val root = File(app.noBackupFilesDir, "saver/copied")
-    private val resolver = app.contentResolver
+    private val decoder = SaverImageDecoder(app, SaverImageDecoder.InputSource.Picker)
     private companion object { val lane = Mutex() }
 
     private fun dir(source: PickedPhotoSource) = File(root, source.directory)
@@ -131,8 +130,8 @@ internal class CopiedPhotoStore(context: Context) {
         }
     }
 
-    private fun encode(uri: Uri, edge: Int): ByteArray? {
-        val bitmap = decodeSaverImage(ImageDecoder.createSource(resolver, uri), edge)
+    private suspend fun encode(uri: Uri, edge: Int): ByteArray? {
+        val bitmap = decoder.uri(uri, edge)
         try {
             val out = ByteArrayOutputStream()
             // Re-encoding the decoded pixels drops EXIF/GPS and other original
@@ -147,7 +146,7 @@ internal class CopiedPhotoStore(context: Context) {
         lane.withLock {
             try {
                 val entry = file(photo.source, photo.id)
-                if (!entry.isFile) null else decodeSaverImage(ImageDecoder.createSource(entry), screenLongEdge)
+                if (!entry.isFile) null else decodeSaverFile(entry, screenLongEdge)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -168,7 +167,8 @@ internal class CopiedPhotoStore(context: Context) {
                 val directory = dir(source)
                 !directory.exists() || directory.deleteRecursively()
             }
-            outcomes.all { it }
+            val inputCleared = decoder.clear()
+            outcomes.all { it } && inputCleared
         }
     }
 

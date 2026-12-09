@@ -88,8 +88,8 @@ class SaverFolderTest {
         assertEquals(tree, initial.tree)
         assertEquals(1, initial.photos.size)
         assertEquals(setOf(tree, unrelated), app.contentResolver.persistedUriPermissions.map { it.uri }.toSet())
-        assertTrue(File(app.noBackupFilesDir, "saver/folder.uri").isFile)
-        assertFalse(File(app.filesDir, "saver/folder.uri").exists())
+        assertTrue(File(app.noBackupFilesDir, "saver/folder.json").isFile)
+        assertFalse(File(app.filesDir, "saver/folder.json").exists())
         assertTrue(folder.choose(other))
         assertEquals(setOf(other, unrelated), app.contentResolver.persistedUriPermissions.map { it.uri }.toSet())
         val derivative = File(app.cacheDir, "saver/folder/test.webp").apply {

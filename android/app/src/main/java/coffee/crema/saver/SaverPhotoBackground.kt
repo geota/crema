@@ -1,6 +1,7 @@
 package coffee.crema.saver
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -51,13 +53,23 @@ internal fun SaverPhotoBackground(
 ) {
     val folder = controller.folder
     val listing by remember(folder, library.prefs.folderOn) { if (library.prefs.folderOn) folder.listings() else flowOf(FolderListing.NotChosen) }.collectAsStateWithLifecycle(FolderListing.NotChosen)
-    val photos = remember(listing, library.copies, library.prefs) {
-        mixSaverPhotos((listing as? FolderListing.Ready)?.photos.orEmpty(), library.copies, library.prefs)
+    val authorization by remember(folder, library.prefs.folderOn) {
+        if (library.prefs.folderOn) folder.authorization() else flowOf<Uri?>(null)
+    }.collectAsStateWithLifecycle(null)
+    val authorizedTree = authorization.takeIf { library.prefs.folderOn }
+    val photos = remember(listing, library.copies, library.prefs, authorizedTree) {
+        val allowed = (listing as? FolderListing.Ready)?.takeIf { it.tree == authorizedTree }?.photos.orEmpty()
+        mixSaverPhotos(allowed, library.copies, library.prefs)
     }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val edge = with(LocalDensity.current) { maxOf(maxWidth, maxHeight).roundToPx() }.coerceIn(1, 2560)
         if (photos.isEmpty()) overlay(false)
-        else SaverPhotoPass(controller, photos, edge, fit, intervalMs, reduceMotion, overlay)
+        else key(authorizedTree) {
+            // A revoked/switched grant disposes both outgoing and incoming
+            // frames and cancels the fade, even if copies remain or the next
+            // slide would never have decoded a one-photo folder again.
+            SaverPhotoPass(controller, photos, edge, fit, intervalMs, reduceMotion, overlay)
+        }
     }
 }
 

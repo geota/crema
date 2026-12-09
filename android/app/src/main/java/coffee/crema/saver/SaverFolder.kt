@@ -1,17 +1,17 @@
 package coffee.crema.saver
 
 import android.content.Context
-import android.content.Intent
 import android.database.ContentObserver
 import android.database.Cursor
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import coffee.crema.persist.SafeFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -99,18 +99,26 @@ internal fun trimSaverCache(dir: File, cap: Long = SAVER_CACHE_BYTES) {
  *  the selected document tree is read-only. No backup/relay/settings wire data.
  *  All instances share a lane so a folder switch or erase cannot race a cache
  *  write. Provider failures are ordinary unavailable photos, not app failures. */
-internal class SaverFolder(context: Context) {
+internal class SaverFolder(context: Context, access: FolderGrantAccess = ResolverFolderGrants(context.applicationContext.contentResolver)) {
     private val app = context.applicationContext
     private val resolver = app.contentResolver
-    private val marker = File(app.noBackupFilesDir, "saver/folder.uri")
+    private val grants = SaverFolderGrants(File(app.noBackupFilesDir, "saver/folder.json"), access)
+    private val decoder = SaverImageDecoder(app, SaverImageDecoder.InputSource.Folder)
     private val cache = File(app.cacheDir, "saver/folder")
     private companion object { val lane = Mutex() }
 
-    private fun chosen(): Uri? = marker.takeIf { it.isFile }?.readText()?.let(Uri::parse)
-    private fun hasGrant(uri: Uri) = resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
-    private fun release(uri: Uri) {
-        runCatching { resolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-    }
+    private fun chosen(): Uri? = grants.selected()
+    private fun authorized(tree: Uri): Boolean = runCatching { grants.authorized(tree) }.getOrDefault(false)
+
+    /** Revocation does not reliably trigger a document notification. Cheap
+     *  exact-grant polling is independent of listing, decoding and rotation;
+     *  it deliberately does not wait on the folder lane or a slow provider. */
+    fun authorization(): Flow<Uri?> = flow {
+        while (true) {
+            emit(runCatching { chosen()?.takeIf(::authorized) }.getOrNull())
+            delay(2_000)
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     private fun folderName(tree: Uri): String? {
         val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
@@ -119,45 +127,36 @@ internal class SaverFolder(context: Context) {
         }
     }
 
-    /** Replace the one grant only after its selection is durably saved. A
-     *  refused new grant or failed write leaves the old folder usable. */
     suspend fun choose(uri: Uri): Boolean = withContext(Dispatchers.IO) {
         lane.withLock {
-            if (uri.scheme != "content" || !DocumentsContract.isTreeUri(uri)) return@withLock false
             val old = runCatching { chosen() }.getOrNull()
-            val alreadyGranted = runCatching { hasGrant(uri) }.getOrDefault(false)
-            try {
-                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (folderName(uri) == null) {
-                    if (!alreadyGranted && uri != old) release(uri)
-                    return@withLock false
-                }
-                SafeFile.write(marker, uri.toString(), keepBackup = false)
-            } catch (_: Exception) {
-                if (!alreadyGranted && uri != old) release(uri)
-                return@withLock false
-            }
-            if (old != null && old != uri) release(old)
-            if (old != uri) cache.deleteRecursively()
-            true
+            val ok = grants.choose(uri) { folderName(uri) != null }
+            if (ok && old != uri) cache.deleteRecursively()
+            ok
         }
     }
 
-    /** Remove our grant and derived cache; never modify documents in the tree. */
+    /** Invalidate selection first; retain exact failed-revocation receipts
+     *  for later erase/load. Clean derived and transient bytes even on a
+     *  grant failure; never touch the original documents. */
     suspend fun clear(): Boolean = withContext(Dispatchers.IO) {
         lane.withLock {
-            val old = runCatching { chosen() }.getOrNull()
-            if (!SafeFile.erase(marker)) return@withLock false
-            if (old != null) release(old)
-            !cache.exists() || cache.deleteRecursively()
+            val grantCleared = runCatching { grants.clear() }.getOrDefault(false)
+            val cacheCleared = !cache.exists() || cache.deleteRecursively()
+            val inputCleared = decoder.clear()
+            grantCleared && cacheCleared && inputCleared
         }
     }
 
     suspend fun list(): FolderListing = withContext(Dispatchers.IO) {
         lane.withLock {
             try {
+                runCatching { grants.reconcile() }
                 val tree = chosen() ?: return@withLock FolderListing.NotChosen
-                if (!hasGrant(tree)) return@withLock FolderListing.Missing
+                if (!authorized(tree)) {
+                    cache.deleteRecursively()
+                    return@withLock FolderListing.Missing
+                }
                 val rootId = DocumentsContract.getTreeDocumentId(tree)
                 val name = folderName(tree) ?: return@withLock FolderListing.Missing
                 val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
@@ -216,19 +215,21 @@ internal class SaverFolder(context: Context) {
     suspend fun bitmap(photo: FolderPhoto, screenLongEdge: Int): Bitmap? = withContext(Dispatchers.IO) {
         lane.withLock {
             try {
-                if (chosen() != photo.tree || !hasGrant(photo.tree)) return@withLock null
+                if (!authorized(photo.tree)) return@withLock null
                 val edge = screenLongEdge.coerceIn(1, 2560)
                 val file = File(cache, photo.cacheKey(edge) + ".webp")
                 if (photo.modifiedAtMs > 0 && file.isFile) {
-                    val decoded = runCatching { decodeSaverImage(ImageDecoder.createSource(file), edge) }.getOrNull()
+                    val decoded = runCatching { decodeSaverFile(file, edge) }.getOrNull()
                     if (decoded != null) {
+                        if (!authorized(photo.tree)) { file.delete(); decoded.recycle(); return@withLock null }
                         file.setLastModified(System.currentTimeMillis())
                         return@withLock decoded
                     }
                     file.delete()
                 }
-                val bitmap = decodeSaverImage(ImageDecoder.createSource(resolver, photo.uri), edge)
+                val bitmap = decoder.uri(photo.uri, edge)
                 currentCoroutineContext().ensureActive()
+                if (!authorized(photo.tree)) { bitmap.recycle(); return@withLock null }
                 if (photo.modifiedAtMs > 0) {
                     // A cache write failure doesn't hide a photo we can still display.
                     runCatching {
@@ -239,6 +240,7 @@ internal class SaverFolder(context: Context) {
                         }
                     }
                 }
+                if (!authorized(photo.tree)) { file.delete(); bitmap.recycle(); return@withLock null }
                 bitmap
             } catch (e: CancellationException) {
                 throw e
@@ -248,12 +250,4 @@ internal class SaverFolder(context: Context) {
         }
     }
 
-}
-
-/** Both folder and picker sources decode to the same screen-sized bounds. */
-internal fun decodeSaverImage(source: ImageDecoder.Source, edge: Int): Bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-    val (width, height) = saverImageSize(info.size.width, info.size.height, edge)
-    decoder.setTargetSize(width, height)
-    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-    decoder.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB))
 }

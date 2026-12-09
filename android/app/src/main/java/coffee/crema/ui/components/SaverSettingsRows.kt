@@ -81,6 +81,9 @@ internal fun SaverSettingsRows(controller: SaverController, style: CremaStepperS
     if (p.background == SaverBackground.Photos) {
         val listing = library.folder
         val ready = listing as? FolderListing.Ready
+        // Don't keep a decoded settings thumbnail visible after the same
+        // read grant that guards the fullscreen saver has been revoked.
+        val authorization by remember(controller.folder) { controller.folder.authorization() }.collectAsStateWithLifecycle(null)
         val count = ready?.photos?.size ?: 0
         val title = ready?.name?.let { "On-device folder · $it" } ?: "On-device folder"
         val hint = when (listing) {
@@ -127,7 +130,9 @@ internal fun SaverSettingsRows(controller: SaverController, style: CremaStepperS
                 }
             }
         }
-        val carousel = remember(ready, library.copies, p) { mixSaverPhotos(ready?.photos.orEmpty(), library.copies, p) }
+        val carousel = remember(ready, library.copies, p, authorization) {
+            mixSaverPhotos(ready?.takeIf { it.tree == authorization }?.photos.orEmpty(), library.copies, p)
+        }
         if (carousel.isNotEmpty()) CremaSettingsRow("Slideshow photos", "Newest first · only enabled sources", stacked = true) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(carousel, key = { photo -> when (photo) {

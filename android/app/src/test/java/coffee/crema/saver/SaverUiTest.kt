@@ -1,6 +1,17 @@
 package coffee.crema.saver
 
 import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract.Document
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
@@ -8,11 +19,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.material3.Text
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import coffee.crema.ui.MainUiState
@@ -34,6 +49,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowContentResolver
+import java.io.File
+import java.io.FileNotFoundException
 import kotlin.test.assertEquals
 
 @RunWith(RobolectricTestRunner::class)
@@ -86,4 +105,64 @@ class SaverUiTest {
         VmHarness.idleUntil("dismiss and restore brightness") { !visible.value && window.attributes.screenBrightness == 0.42f }
         assertEquals(0.42f, window.attributes.screenBrightness)
     }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `revoked one-photo folder drops the visible frame without waiting for rotation or relisting`() {
+        val app = RuntimeEnvironment.getApplication()
+        val original = File(app.cacheDir, "synthetic-saver-image.png")
+        val image = Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888)
+        image.eraseColor(Color.BLUE)
+        original.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        image.recycle()
+        val provider = SinglePhotoProvider(original)
+        provider.attachInfo(app, ProviderInfo().apply { authority = "test.documents" })
+        ShadowContentResolver.registerProviderInternal("test.documents", provider)
+        val tree = Uri.parse("content://test.documents/tree/folder")
+        val controller = SaverController(app, scope) { error(it) }
+        VmHarness.idleUntil("saver loaded") { controller.state.value.ready && !controller.state.value.busy }
+        controller.chooseFolder(controller.pickerToken(), tree)
+        VmHarness.idleUntil("folder selected") { !controller.state.value.busy && controller.state.value.folder is FolderListing.Ready }
+        compose.setContent {
+            CremaTheme {
+                val library by controller.state.collectAsStateWithLifecycle()
+                SaverPhotoBackground(controller, library, fit = true, intervalMs = 300_000, reduceMotion = true) { visible ->
+                    Text(if (visible) "Photo visible" else "Clock fallback")
+                }
+            }
+        }
+        VmHarness.idleUntil("one folder photo visible") {
+            compose.onAllNodesWithText("Photo visible").fetchSemanticsNodes().isNotEmpty()
+        }
+        // Revocation deliberately has no document-provider change notification.
+        // Neither a 5-minute slide nor a 15-minute re-list may be required.
+        val priorLists = provider.listCount
+        app.contentResolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        VmHarness.idleUntil("one-photo frame invalidated by grant check", timeoutMs = 7_000) {
+            compose.onAllNodesWithText("Clock fallback").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Clock fallback").assertIsDisplayed()
+        assertEquals(priorLists, provider.listCount)
+        assertEquals(true, original.exists())
+    }
+
+    private class SinglePhotoProvider(private val original: File) : ContentProvider() {
+        var listCount = 0
+        override fun onCreate() = true
+        override fun getType(uri: Uri) = if (uri.lastPathSegment == "sample") "image/png" else Document.MIME_TYPE_DIR
+        override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
+            return if (uri.lastPathSegment == "children") {
+                listCount++
+                MatrixCursor(arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED))
+                    .apply { addRow(arrayOf<Any>("sample", "image/png", 1L)) }
+            } else MatrixCursor(arrayOf(Document.COLUMN_DISPLAY_NAME)).apply { addRow(arrayOf("Synthetic folder")) }
+        }
+        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            if (mode != "r") throw FileNotFoundException("Read only")
+            return ParcelFileDescriptor.open(original, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = error("Read only")
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = error("Read only")
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = error("Read only")
+    }
+
 }

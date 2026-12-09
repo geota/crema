@@ -61,6 +61,7 @@ class CopiedPhotoStoreTest {
         }
         assertFalse(File(app.filesDir, "saver/copied").exists())
         assertTrue(app.contentResolver.persistedUriPermissions.isEmpty())
+        assertTrue(File(app.cacheDir, "saver/picker-input").listFiles().isNullOrEmpty())
         assertTrue(store.remove(photos.first()))
         assertEquals(listOf(photos.last()), store.list())
         val other = File(app.noBackupFilesDir, "saver/unrelated").apply { writeText("keep") }
@@ -99,6 +100,7 @@ class CopiedPhotoStoreTest {
         val store = CopiedPhotoStore(app)
         assertEquals(PhotoImportResult(unreadable = 1), store.add(PickedPhotoSource.Device, listOf(pickerUri), 320))
         assertTrue(store.list().isEmpty())
+        assertTrue(File(app.cacheDir, "saver/picker-input").listFiles().isNullOrEmpty())
     }
 
     @Test fun `failed atomic copy leaves no record and never modifies the original`() = runTest {

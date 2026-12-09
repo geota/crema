@@ -157,7 +157,7 @@ internal class SaverController(context: Context, private val scope: CoroutineSco
             notice(listOfNotNull(
                 "Added ${result.added}",
                 "${result.overLimit} over the 200 photos / 150 MB limit".takeIf { result.overLimit > 0 },
-                "${result.unreadable} unreadable".takeIf { result.unreadable > 0 },
+                "${result.unreadable} unreadable or too large".takeIf { result.unreadable > 0 },
                 "${result.writeFailed} couldn't be saved".takeIf { result.writeFailed > 0 },
             ).joinToString(" · "))
         }
