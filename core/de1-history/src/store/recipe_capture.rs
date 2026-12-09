@@ -371,7 +371,8 @@ fn new_links(
             || link.step_no > link.step_count
             || (value.get("runOnly").and_then(Value::as_bool) == Some(true)
                 && !summary.is_some_and(|s| s.id == id && s.link == link))
-            || value.get("brewMethod").and_then(Value::as_str).is_some()
+            || (value.get("brewMethod").and_then(Value::as_str).is_some()
+                && !summary.is_some_and(|s| s.id == id && s.link == link))
             || value.get("replay").and_then(Value::as_bool) == Some(true)
             || value.get("mirrorCopy").and_then(Value::as_bool) == Some(true)
             || value.get("deletedAt").is_some_and(|v| !v.is_null())
@@ -573,7 +574,7 @@ fn active_release_rows(
 /// A whole-run row is its own exact reverse link, never a shot part. It is
 /// minted only when a genuinely empty active group closes. The same row
 /// cannot be added to a group that already has any linked (even held) row.
-fn validate_run_only(
+fn validate_summary(
     tx: &Transaction<'_>,
     previous: Option<&Receipt>,
     c: &RecipeCaptureCommit,
@@ -595,22 +596,23 @@ fn validate_run_only(
         || group_has_rows(tx, &c.run_id)?
     {
         return Err(refused(
-            "Run-only close requires an empty active group and one new row",
+            "Summary close requires an empty active group and one new row",
         ));
     }
     let actual = de1_domain::StoredShot::from_json(&c.rows[0].row_json)
-        .map_err(|_| refused("Invalid run-only row"))?;
-    let expected = record
-        .run_only_row(actual.record.duration)
-        .ok_or_else(|| refused("Invalid run-only record"))?;
-    if actual != expected {
-        return Err(refused("Run-only row does not match the closed record"));
+        .map_err(|_| refused("Invalid summary row"))?;
+    if actual.run_only {
+        if record.run_only_row(actual.record.duration).as_ref() != Some(&actual) {
+            return Err(refused("Run-only row does not match the closed record"));
+        }
+    } else if !record.matches_recovered_brew_row(&actual) {
+        return Err(refused("Hand-brew summary is not an exact recovery row"));
     }
-    let link = expected
+    let link = actual
         .run
         .ok_or_else(|| refused("Missing summary locator"))?;
     Ok(Some(OwnedShot {
-        id: expected.id,
+        id: actual.id,
         link,
     }))
 }
@@ -677,7 +679,9 @@ fn validate_owners(
         }
         if let Some(summary) = summary {
             if !matched.is_empty() {
-                return Err(refused("Run-only summary cannot own machine shots"));
+                return Err(refused(
+                    "Summary cannot own machine shots in this capture contract",
+                ));
             }
             check_owner(tx, incoming, &summary.id, &summary.link)?;
             matched.insert(summary.id.clone());
@@ -770,7 +774,7 @@ pub(super) fn capture_in(
     {
         return Err(refused("A rearmed run cannot already own shots"));
     }
-    let summary = validate_run_only(tx, previous.as_ref(), c, closed.as_ref())?;
+    let summary = validate_summary(tx, previous.as_ref(), c, closed.as_ref())?;
     let incoming = new_links(tx, c, summary.as_ref())?;
     let patches = if c.released_shots.is_empty() || closed.is_some() {
         preserve_previous_owners(tx, previous.as_ref(), c, closed.as_ref(), &incoming)?;

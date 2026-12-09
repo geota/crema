@@ -612,6 +612,8 @@ struct UserSession {
     /// The dose reading owned by the recipe's current cup, not a newer
     /// weigh held for the next cup.
     recipe_reading_seq: Option<u64>,
+    /// Frozen hand-brew bag and grinder selections at the attributed arm.
+    recipe_brew_selections: Option<ShotSelections>,
     /// The steam / hot-water targets and the hot-water dose the user set —
     /// the source of every packet write and of the hot-water weight stop.
     /// Kept apart from `steam_hotwater_settings`, which the machine echo
@@ -687,6 +689,7 @@ impl Default for UserSession {
             recipe_run: None,
             recipe_attribution: false,
             recipe_reading_seq: None,
+            recipe_brew_selections: None,
             steam_hotwater_targets: None,
             auto_tare: true,
             stop_on_weight: true,
