@@ -29,7 +29,8 @@ use crate::query::Live;
 
 /// A row to write: its `row_json` (the P3 `ShotRow`, the truth), and on
 /// Android its heavy parts.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RowIn {
     /// The row, as a JSON object with an `id`.
     pub row_json: String,
@@ -55,7 +56,8 @@ impl RowIn {
 }
 
 /// A row's heavy parts (`shot_heavy`, Android). Truth after the flip.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Heavy {
     /// The profile, as JSON.
     pub profile_json: Option<String>,
@@ -597,13 +599,14 @@ fn write_in(
     faults: &Faults,
     write: &Write,
     walking: bool,
+    rpc: (&str, u64, i64),
 ) -> std::result::Result<Outcome, Fail> {
     match write {
         Write::Upsert(rows) => upsert_in(tx, st, faults, rows),
         Write::MergeRuns(records) => {
             super::run::merge_runs_in(tx, st, faults, records).map(|(_, out)| out)
         }
-        Write::RecipeCapture(c) => super::recipe_capture::capture_in(tx, st, faults, c),
+        Write::RecipeCapture(c) => super::recipe_capture::capture_in(tx, st, faults, c, rpc),
         Write::Delete(ids) => delete_in(tx, st, faults, ids, walking),
         Write::SetLive(live) => Ok(Outcome {
             kinds: set_live_in(tx, st, live)?,
@@ -731,7 +734,7 @@ impl Store {
             // forever (REVIEW-439 note 7).
             tx.execute_batch("SAVEPOINT apply_body")?;
             let (seq_before, dirty_before) = (st.seq, st.dirty);
-            let result = match write_in(tx, st, f, write, walking) {
+            let result = match write_in(tx, st, f, write, walking, (tab, seq, at_ms)) {
                 Ok(out) => {
                     tx.execute_batch("RELEASE apply_body")?;
                     Ok(out)

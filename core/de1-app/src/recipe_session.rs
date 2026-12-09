@@ -1569,7 +1569,8 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     use de1_history::store::{
         Applied, CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenOptions,
-        RecipeCaptureCommit, Role, RowIn, Store, Write,
+        RecipeCaptureCommit, RecipeCaptureDelivery, RecipeCaptureJournalItem, Role, RowIn, Store,
+        Write,
     };
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2934,14 +2935,62 @@ mod tests {
                 );
                 assert!(store.get_run(&run_id).unwrap().is_none());
             }
-            let write = Write::RecipeCapture(Box::new(close.clone()));
             seq += 1;
+            // The trusted shell persists the exact actual close and its
+            // debit plan before sending the write, never reconstructs it
+            // from mutable selection or telemetry on an uncertain result.
+            let pending = RecipeCaptureJournalItem {
+                tab: "tab".into(),
+                seq,
+                at_ms: 0,
+                capture: close.clone(),
+            };
+            let bytes = serde_json::to_vec(&pending).unwrap();
+            let pending: RecipeCaptureJournalItem = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(pending.capture, close);
+            assert_eq!(serde_json::to_vec(&pending).unwrap(), bytes);
+            assert_eq!(
+                store.recipe_capture_delivery(&pending).unwrap(),
+                RecipeCaptureDelivery::Ready
+            );
+            let write = Write::RecipeCapture(Box::new(pending.capture.clone()));
             store.faults().fail_at("recipe_capture.checkpoint", 0);
-            assert!(store.apply("tab", seq, 0, &write).is_err());
+            assert!(
+                store
+                    .apply(&pending.tab, pending.seq, pending.at_ms, &write)
+                    .is_err()
+            );
             assert!(store.recipe_capture_committed(&last).unwrap());
+            assert_eq!(
+                store.recipe_capture_delivery(&pending).unwrap(),
+                RecipeCaptureDelivery::Ready
+            );
             store.faults().fail_at("apply.committed", 0);
-            assert!(store.apply("tab", seq, 0, &write).is_err());
+            assert!(
+                store
+                    .apply(&pending.tab, pending.seq, pending.at_ms, &write)
+                    .is_err()
+            );
             assert!(store.recipe_capture_committed(&close).unwrap());
+            assert_eq!(
+                store.recipe_capture_delivery(&pending).unwrap(),
+                RecipeCaptureDelivery::Committed
+            );
+            let mut changed = pending.clone();
+            changed
+                .capture
+                .brew_debit
+                .as_mut()
+                .unwrap()
+                .bag
+                .as_mut()
+                .unwrap()
+                .weight
+                .remaining += 1.0;
+            assert!(matches!(
+                store.recipe_capture_delivery(&changed).unwrap(),
+                RecipeCaptureDelivery::Blocked { .. }
+            ));
             assert_eq!(store.get_run(&run_id).unwrap(), close.closed_run_json);
             assert!(store.export_next(before_cut.token, 10).unwrap().is_empty());
             assert!(

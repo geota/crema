@@ -28,7 +28,8 @@ pub use de1_domain::{
 /// One immutable capture of a newly kept shot (including Undo), a run close,
 /// or both, including a light whole-run row for a recipe with no shots.
 /// Existing rows and closed runs are never replaced.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecipeCaptureCommit {
     /// Exact predecessor, or None for the first capture in this authority.
     pub expected: Option<CaptureRevision>,
@@ -41,11 +42,11 @@ pub struct RecipeCaptureCommit {
     /// Exact former positive owners superseded by a newly captured row at
     /// the same step. Their old rows and links stay intact; only the active
     /// or closing part's positive owner changes.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced_shots: Vec<OwnedShot>,
     /// Exact active owner release, separately ordered from new captures:
     /// an interrupted redo leaves the older row linked; a detach unlinks it.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub released_shots: Vec<OwnerRelease>,
     /// The actual live hand-brew debit plan, fingerprinted with its row.
     /// No plan on recovered/ordinary rows (no bag effect replay).
@@ -55,14 +56,57 @@ pub struct RecipeCaptureCommit {
     /// It may replace an actually unused group, not merely an empty set
     /// of positive owners. The store verifies the prior group in the same
     /// transaction before advancing the receipt.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_only: bool,
+}
+
+/// The one immutable outstanding local capture in the shell's durable
+/// journal. Persist this exact envelope before calling `Store::apply`;
+/// the original RPC identity is part of the delivery, never regenerated
+/// after an uncertain result. Not portable history, not a general outbox.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipeCaptureJournalItem {
+    pub tab: String,
+    pub seq: u64,
+    pub at_ms: i64,
+    pub capture: RecipeCaptureCommit,
+}
+
+/// Delivery state of the original persisted journal item, read from one
+/// consistent SQLite cut. Only Committed is a receipt for effects. Ready
+/// allows the exact retry, not a new capture or a library mutation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum RecipeCaptureDelivery {
+    Ready,
+    Committed,
+    Blocked { reason: String },
+}
+
+/// The RPC that actually landed the immutable payload. A later payload-only
+/// replay is still idempotent, but cannot claim to be its original delivery.
+#[derive(Debug, Serialize, Deserialize)]
+struct CaptureRpcIdentity {
+    tab: String,
+    seq: u64,
+    at_ms: i64,
+}
+
+impl CaptureRpcIdentity {
+    fn matches(&self, item: &RecipeCaptureJournalItem) -> bool {
+        self.tab == item.tab && self.seq == item.seq && self.at_ms == item.at_ms
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Receipt {
     checkpoint: CaptureCheckpoint,
     fingerprint: [u8; 32],
+    /// Older dormant receipts can still prove payload-only commits. Missing
+    /// original delivery identity can never acknowledge a shell journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rpc: Option<CaptureRpcIdentity>,
 }
 
 fn refused(why: impl Into<String>) -> Fail {
@@ -781,6 +825,7 @@ pub(super) fn capture_in(
     st: &mut TxState,
     faults: &Faults,
     c: &RecipeCaptureCommit,
+    rpc: (&str, u64, i64),
 ) -> std::result::Result<Outcome, Fail> {
     let role: String = tx.query_row("SELECT value FROM meta WHERE key = 'role'", [], |r| {
         r.get(0)
@@ -903,6 +948,11 @@ pub(super) fn capture_in(
     let receipt = serde_json::to_string(&Receipt {
         checkpoint: c.checkpoint.clone(),
         fingerprint,
+        rpc: Some(CaptureRpcIdentity {
+            tab: rpc.0.to_owned(),
+            seq: rpc.1,
+            at_ms: rpc.2,
+        }),
     })
     .map_err(|_| refused("Invalid capture receipt"))?;
     tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (CHECKPOINT_KEY, receipt))?;
@@ -930,6 +980,75 @@ impl Store {
             st.next();
             Ok(authority)
         }).map(|(authority, _)| authority)
+    }
+
+    /// Reconcile the one persisted local capture before resending it,
+    /// applying any library effects or retiring its journal entry. An RPC
+    /// sequence consumed by a refusal is never mistaken for a receipt.
+    /// The authority caller serializes captures through effect acknowledgement
+    /// and keeps the journal's tab sequence from being pruned until resolved.
+    /// A missing/gapped sequence or changed authority/predecessor blocks;
+    /// the caller keeps the payload, never falls back to a row-only insert.
+    ///
+    /// # Errors
+    /// Store/read failure or unreadable receipt metadata.
+    pub fn recipe_capture_delivery(
+        &mut self,
+        item: &RecipeCaptureJournalItem,
+    ) -> Result<RecipeCaptureDelivery> {
+        use RecipeCaptureDelivery::{Blocked, Committed, Ready};
+        let blocked = |reason: &str| Blocked {
+            reason: reason.into(),
+        };
+        if self.info.role != super::Role::Authority
+            || item.tab.trim().is_empty()
+            || item.seq == 0
+            || i64::try_from(item.seq).is_err()
+        {
+            return Ok(blocked("Invalid local capture delivery"));
+        }
+        self.read(|conn, _, _| {
+            let c = &item.capture;
+            if read_authority(conn)?.as_ref() != Some(&c.checkpoint.stamp.authority) {
+                return Ok(blocked("Capture authority changed"));
+            }
+            let receipt = read_receipt(conn)?;
+            if let Some(r) = &receipt
+                && r.checkpoint.stamp == c.checkpoint.stamp
+            {
+                return Ok(if r.fingerprint != fingerprint(c)? {
+                    blocked("Conflicting capture replay")
+                } else if !r.rpc.as_ref().is_some_and(|rpc| rpc.matches(item)) {
+                    blocked("Capture receipt has a different or missing original RPC identity")
+                } else {
+                    Committed
+                });
+            }
+            if let Err(err) = validate_stamp(c, receipt.as_ref()) {
+                return match err {
+                    Fail::Store(StoreError::Refused(reason)) => Ok(Blocked { reason }),
+                    other => Err(other),
+                };
+            }
+            let last: i64 = conn
+                .query_row(
+                    "SELECT seq FROM rpc_applied WHERE tab = ?1",
+                    [&item.tab],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            let last = u64::try_from(last).map_err(|_| refused("Invalid capture RPC sequence"))?;
+            if last >= item.seq {
+                return Ok(blocked(
+                    "Capture RPC sequence consumed without exact receipt",
+                ));
+            }
+            if last.checked_add(1) != Some(item.seq) {
+                return Ok(blocked("Capture RPC sequence gap"));
+            }
+            Ok(Ready)
+        })
     }
 
     /// Confirm the *exact* latest committed payload before retiring a
