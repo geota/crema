@@ -12,6 +12,10 @@ import type { LocalShot } from '#lib/restore/shots.js';
 export interface ExportShots {
 	/** How many shots each pass yields: the walk's count, before any is read. */
 	readonly total: number;
+	/** Live shots deliberately excluded with the active recipe at this cut (X42). */
+	readonly omittedActive?: number;
+	/** Raw portable run records at this same cut; absent on the legacy source. */
+	runs?(): Promise<string[]>;
 	/**
 	 * The shots, whole, in the backup's order. Called twice; both passes yield
 	 * the same ids in the same order, or the second throws {@link ShotsMoved}.
@@ -62,8 +66,6 @@ export interface HistorySource {
 	liveCount(): number;
 	/** The live shots for one backup. The caller always calls `close`. */
 	exportShots(): Promise<ExportShots>;
-	/** Raw portable run records; absent on a pre-authority history source. */
-	exportRuns?(): Promise<string[]>;
 	mergeRuns?(records: string[]): Promise<void>;
 	/**
 	 * The store's write counter, or null where it has none. An auto-backup's

@@ -1,0 +1,1 @@
+- Web backups use one history cut for recipe runs and shots, leaving an in-progress recipe and its linked shots on the device until the recipe ends.

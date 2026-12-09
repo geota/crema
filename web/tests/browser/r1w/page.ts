@@ -17,7 +17,7 @@ import type { ShotSummary } from '../../../src/lib/core/crema-core.ts';
 import { SqliteSource, type HistoryDbPort } from '../../../src/lib/history-source/sqlite.ts';
 import { clientPort } from '../../../src/lib/history-source/port.ts';
 import { idbDetails } from '../../../src/lib/history-source/details.ts';
-import type { RestoreShotsInput } from '../../../src/lib/history-source/types.ts';
+import type { ExportShots, RestoreShotsInput } from '../../../src/lib/history-source/types.ts';
 
 const g = Number(new URLSearchParams(location.search).get('g') ?? 0);
 
@@ -65,6 +65,8 @@ const source = new SqliteSource({ db: port, details, summarize, batch: 2 });
 
 const err = (e: unknown) => ({ ok: false, code: (e as { code?: string }).code ?? 'js', message: String((e as Error).message ?? e) });
 
+let cut: ExportShots | null = null;
+
 const r1w = {
 	tab: client.tab,
 	status: () => client.status,
@@ -72,6 +74,27 @@ const r1w = {
 	async seed(shots: StoredShot[]) {
 		await details.put(shots.map(detailsOf), 'keep');
 		return client.write({ kind: 'upsert', rows: shots.map((s) => ({ rowJson: JSON.stringify(rowOf(s, summarize(s))) })) });
+	},
+	mergeRuns: (records: string[]) => source.mergeRuns(records),
+	async beginExport() {
+		cut = await source.exportShots();
+		return { total: cut.total, omittedActive: cut.omittedActive };
+	},
+	async finishExport() {
+		if (!cut) throw new Error('No cut');
+		try {
+			const runs = await cut.runs!();
+			const passes: StoredShot[][] = [];
+			for (let i = 0; i < 2; i++) {
+				const rows: StoredShot[] = [];
+				for await (const shot of cut.pass()) rows.push(shot);
+				passes.push(rows);
+			}
+			return { runs, passes };
+		} finally {
+			await cut.close();
+			cut = null;
+		}
 	},
 	/** Step 7 of a restore; with `pauseAfter`, stops after that many row batches until {@link go}. */
 	async restore(input: Omit<RestoreShotsInput, 'backupIds'> & { backupIds: string[] }, pauseAfter = 0) {

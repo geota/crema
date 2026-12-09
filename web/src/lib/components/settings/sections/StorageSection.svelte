@@ -166,11 +166,13 @@
 				backedUp = `Backed up — ${describeBackup(made)}.${describeBackupGaps(made)}`;
 				freeNote = backedUp;
 				// Only what the backup holds whole may go (#437 B1): a shot it left
-				// out, or wrote without its curve, stays.
+				// out, or wrote without its curve, stays. The portable cut only
+				// counts active-group omissions, so in that case no delete is safe.
 				const omittedShots = (made.omitted ?? []).filter((o) => o.kind === 'shot');
 				const noCurveIds = made.noCurveIds ?? [];
 				if (
 					(made.missing ?? []).includes('shot history') ||
+					(made.omittedActive ?? 0) > 0 ||
 					omittedShots.some((o) => !o.id) ||
 					(made.noCurves ?? 0) > noCurveIds.length
 				) {
