@@ -12,8 +12,8 @@
 //!   (`run_holds_screen`: today the guided brew's answer, later recipes-unified's
 //!   `run_holds().screen`, which owns the long-step threshold, #636);
 //! - a firmware flash holds it (the user must see the power-cycle step);
-//! - the screensaver holds it while it shows (a wall-tablet clock must not
-//!   go dark underneath).
+//! - the idle-display policy (#961, X41) holds it until its screen-off
+//!   deadline, independently of the saver. System default adds no hold.
 //!
 //! Every flag is required, so a shell can't get an answer by leaving one
 //! out; `machineState` is `null` (or absent) before the DE1 first reports.
@@ -37,8 +37,8 @@ pub struct ScreenHoldInput {
     pub run_holds_screen: bool,
     /// A firmware flash is running.
     pub firmware_flashing: bool,
-    /// The screensaver is showing.
-    pub saver_visible: bool,
+    /// The idle display policy holds the screen, independently of the saver.
+    pub idle_holds_screen: bool,
 }
 
 /// Whether to hold the screen awake now: see the module docs.
@@ -49,7 +49,7 @@ pub fn holds_screen(input: &ScreenHoldInput) -> bool {
     (input.setting_on && machine_runs)
         || input.run_holds_screen
         || input.firmware_flashing
-        || input.saver_visible
+        || input.idle_holds_screen
 }
 
 /// JSON-bridged [`holds_screen`]: a [`ScreenHoldInput`] JSON in, a JSON
@@ -63,6 +63,65 @@ pub fn holds_screen_json(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&holds_screen(&input)).map_err(|e| e.to_string())
 }
 
+/// Display-only idle choices. Both deadlines count from the same activity.
+/// The shell supplies elapsed monotonic time, not a wall-clock timestamp.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdleDisplayInput {
+    #[typeshare(serialized_as = "U64")]
+    pub idle_ms: u64,
+    /// Zero means the saver never starts on the idle clock.
+    pub screensaver_after_min: u32,
+    /// None follows the system timeout, zero means Never, positive means
+    /// release the app's idle hold after this many minutes.
+    pub screen_off_after_min: Option<u32>,
+}
+
+/// Idle display decision. Required brew, recipe and flash holds are separate.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdleDisplayDecision {
+    /// True at the saver deadline, unless the finite screen-off deadline won.
+    /// The shell still applies its existing saver activity/busy guards.
+    pub saver_due: bool,
+    /// Passed to `holds_screen`; the visible app holds only while this is true
+    /// or a required hold applies. The OS alone blanks the display.
+    pub idle_holds_screen: bool,
+    /// Delay to the next idle hold transition, if the finite deadline is ahead.
+    #[typeshare(serialized_as = "Option<U64>")]
+    pub screen_off_in_ms: Option<u64>,
+}
+
+#[must_use]
+pub fn idle_display(input: &IdleDisplayInput) -> IdleDisplayDecision {
+    let elapsed = input.idle_ms;
+    let finite_off_at = input
+        .screen_off_after_min
+        .filter(|&minutes| minutes > 0)
+        .map(|minutes| u64::from(minutes) * 60_000);
+    let screen_expired = finite_off_at.is_some_and(|deadline| elapsed >= deadline);
+    IdleDisplayDecision {
+        saver_due: input.screensaver_after_min > 0
+            && elapsed >= u64::from(input.screensaver_after_min) * 60_000
+            && !screen_expired,
+        idle_holds_screen: input.screen_off_after_min.is_some() && !screen_expired,
+        screen_off_in_ms: finite_off_at
+            .filter(|&deadline| deadline > elapsed)
+            .map(|deadline| deadline - elapsed),
+    }
+}
+
+/// JSON bridge for the display-only idle policy.
+///
+/// # Errors
+/// On malformed input.
+pub fn idle_display_json(input_json: &str) -> Result<String, String> {
+    let input: IdleDisplayInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&idle_display(&input)).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,7 +132,7 @@ mod tests {
         machine_state: Some(MachineState::Idle),
         run_holds_screen: false,
         firmware_flashing: false,
-        saver_visible: false,
+        idle_holds_screen: false,
     };
 
     #[test]
@@ -124,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_a_flash_and_the_saver_hold_whatever_the_setting() {
+    fn a_run_a_flash_and_the_idle_policy_hold_whatever_the_setting() {
         let off = ScreenHoldInput {
             setting_on: false,
             ..IDLE
@@ -139,7 +198,7 @@ mod tests {
             ..off
         }));
         assert!(holds_screen(&ScreenHoldInput {
-            saver_visible: true,
+            idle_holds_screen: true,
             ..off
         }));
     }
@@ -155,7 +214,7 @@ mod tests {
         );
         assert_eq!(
             holds_screen_json(
-                r#"{"settingOn":true,"shotRunning":false,"machineState":"Steam","runHoldsScreen":false,"firmwareFlashing":false,"saverVisible":false}"#
+                r#"{"settingOn":true,"shotRunning":false,"machineState":"Steam","runHoldsScreen":false,"firmwareFlashing":false,"idleHoldsScreen":false}"#
             )
             .unwrap(),
             "true"

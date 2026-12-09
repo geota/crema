@@ -183,6 +183,7 @@ enum class Setting(
     /** The models whose first unmapped press offered "Set up"; no setter. */
     SCALE_BUTTONS_NUDGED(C, LOC, AP, "scaleButtonsNudged", NONE, null, false, emptyList()),
     SCREENSAVER_AFTER(C, LOC, AP, "screensaverAfterMin", NONE, null, false, listOf("$VM.setScreensaverAfterMin(Int)")),
+    SCREEN_OFF_AFTER(C, LOC, AP, "screenOffAfterMin", NONE, null, false, listOf("$VM.setScreenOffAfterMin(Int?)")),
     WAKE_MACHINE_WITH_SAVER(C, LOC, AP, "wakeMachineWithSaver", NONE, null, false, listOf("$VM.setWakeMachineWithSaver(Boolean)")),
     SLEEP_ON_QUIT(C, LOC, AP, "sleepOnQuit", NONE, null, false, listOf("$VM.setSleepOnQuit(Boolean)")),
     /** Legacy, read only to migrate into [IDLE_SLEEP]; no setter. */

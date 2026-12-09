@@ -387,13 +387,8 @@ data class MainUiState(
     val idleSleepMin: Int = DEFAULT_IDLE_SLEEP_MIN,
     /** The scheduled wake / sleep (Settings → Machine sleep); null = off. */
     val machineSchedule: coffee.crema.core.MachineSchedule? = null,
-    /** Idle minutes before the screensaver shows; 0 = never. Display only —
-     *  machine sleep is [idleSleepMin]'s. */
-    val screensaverAfterMin: Int = 30,
-    /** Wake a sleeping DE1 when the saver is tapped (de1app's saver button runs
-     *  `start_idle`; Decenza's ScreensaverPage wakes too). OFF = the tap only
-     *  dismisses; the machine stays asleep until the power button. */
-    val wakeMachineWithSaver: Boolean = true,
+    /** Device-local display idle preferences (#961, #880). */
+    val displayIdle: DisplayIdleUi = DisplayIdleUi(),
     /** Put the DE1 to sleep when Crema is QUIT (task swiped from recents) —
      *  never on mere backgrounding. Best-effort; idle + primary only. */
     val sleepOnQuit: Boolean = true,
@@ -793,6 +788,11 @@ data class MainUiState(
      */
     val scaleActiveMode: Int? = null,
 ) {
+    // ── Display idle preferences, read as before (#880) ──
+    val screensaverAfterMin get() = displayIdle.screensaverAfterMin
+    val screenOffAfterMin get() = displayIdle.screenOffAfterMin
+    val wakeMachineWithSaver get() = displayIdle.wakeMachineWithSaver
+
     // ── The cup scale's fields, read as before (#880) ──
     val scaleState get() = cupScale.state
     val scaleButtonPill get() = cupScale.buttonPill
@@ -806,6 +806,19 @@ data class MainUiState(
     val scaleFirmware get() = cupScale.firmware
     val scaleSerial get() = cupScale.serial
 }
+
+/** The local display idle preferences, grouped to keep MainUiState below the JVM limit. */
+data class DisplayIdleUi(
+    /** Idle minutes before the screensaver shows; 0 = never. Display only —
+     *  machine sleep is independent. */
+    val screensaverAfterMin: Int = 30,
+    /** Null follows OS timeout, 0 holds while visible, positive is idle minutes. */
+    val screenOffAfterMin: Int? = null,
+    /** Wake a sleeping DE1 when the saver is tapped (de1app's saver button runs
+     *  `start_idle`; Decenza's ScreensaverPage wakes too). OFF = the tap only
+     *  dismisses; the machine stays asleep until the power button. */
+    val wakeMachineWithSaver: Boolean = true,
+)
 
 /** The restore report: what a restore will do, before it does it (restore-safety PR7a). */
 /** The webhook settings (#661, shared): see [coffee.crema.settings.AppPrefs.webhookEnabled]. */

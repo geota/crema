@@ -904,6 +904,17 @@ pub const SETTINGS: &[SettingSpec] = &[
     .web(Real)
     .web_key("screensaver"),
     row(
+        "SCREEN_OFF_AFTER",
+        Personal,
+        Local,
+        AppPrefs,
+        NotMirrored,
+        None,
+        &[],
+    )
+    .web(Real)
+    .web_key("screenOffAfterMin"),
+    row(
         "WAKE_MACHINE_WITH_SAVER",
         Personal,
         Local,

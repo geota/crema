@@ -75,8 +75,11 @@ internal class SettingsController(
             grindAutoSave = p.grindAutoSave,
             idleSleepMin = p.idleSleepMin ?: DEFAULT_IDLE_SLEEP_MIN,
             machineSchedule = p.machineSchedule,
-            screensaverAfterMin = p.screensaverAfterMin,
-            wakeMachineWithSaver = p.wakeMachineWithSaver,
+            displayIdle = DisplayIdleUi(
+                screensaverAfterMin = p.screensaverAfterMin.coerceAtLeast(0),
+                screenOffAfterMin = p.screenOffAfterMin?.takeIf { it >= 0 },
+                wakeMachineWithSaver = p.wakeMachineWithSaver,
+            ),
             sleepOnQuit = p.sleepOnQuit,
             // Resolve the nullable pref against the form-factor default (#65).
             keepConnectedScreenOff = p.keepConnectedScreenOff ?: isTablet,
@@ -229,6 +232,7 @@ internal class SettingsController(
         idleSleepMin = uiState().idleSleepMin,
         machineSchedule = uiState().machineSchedule,
         screensaverAfterMin = uiState().screensaverAfterMin,
+        screenOffAfterMin = uiState().screenOffAfterMin,
         wakeMachineWithSaver = uiState().wakeMachineWithSaver,
         sleepOnQuit = uiState().sleepOnQuit,
         keepConnectedScreenOff = uiState().keepConnectedScreenOff,
@@ -470,13 +474,19 @@ internal class SettingsController(
 
     /** Set the screensaver idle timeout, minutes (0 = never). Persisted. */
     fun setScreensaverAfterMin(minutes: Int) {
-        updateUi { it.copy(screensaverAfterMin = minutes.coerceIn(0, 120)) }
+        updateUi { it.copy(displayIdle = it.displayIdle.copy(screensaverAfterMin = minutes.coerceAtLeast(0))) }
+        persistPrefs()
+    }
+
+    /** Device-local display hold; never changes the DE1 sleep timer. */
+    fun setScreenOffAfterMin(minutes: Int?) {
+        updateUi { it.copy(displayIdle = it.displayIdle.copy(screenOffAfterMin = minutes?.takeIf { value -> value >= 0 })) }
         persistPrefs()
     }
 
     /** Toggle the coupled machine wake on saver dismiss. Persisted. */
     fun setWakeMachineWithSaver(on: Boolean) {
-        updateUi { it.copy(wakeMachineWithSaver = on) }
+        updateUi { it.copy(displayIdle = it.displayIdle.copy(wakeMachineWithSaver = on)) }
         persistPrefs()
     }
 

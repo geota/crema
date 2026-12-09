@@ -26,6 +26,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonObject
 import java.io.File
@@ -222,6 +224,8 @@ data class AppPrefs(
     /** Idle minutes before the screensaver shows; 0 = never. Display only — the
      *  machine's sleep is [idleSleepMin]'s. */
     val screensaverAfterMin: Int = 30,
+    /** Null = System default, zero = Never, positive = idle minutes (#961). */
+    val screenOffAfterMin: Int? = null,
     /** LEGACY, read only to migrate into [idleSleepMin]: the old "Sleep machine
      *  with screensaver" coupling, the only app-side idle sleep before the
      *  idle timer. No longer shown or acted on. */
@@ -587,6 +591,8 @@ private data class PersistedPrefs(
     val common: CommonSettings,
     // ── Platform extras (per-device / Android-only; never cross-shell) ────────
     val screensaverAfterMin: Int = 30,
+    /** Null = System default, zero = Never, positive = idle minutes (#961). */
+    val screenOffAfterMin: Int? = null,
     val sleepMachineWithSaver: Boolean = true,
     val wakeMachineWithSaver: Boolean = true,
     val sleepOnQuit: Boolean = true,
@@ -630,6 +636,7 @@ private data class PersistedPrefs(
 private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
     common = toCommonSettings(),
     screensaverAfterMin = screensaverAfterMin,
+    screenOffAfterMin = screenOffAfterMin,
     sleepMachineWithSaver = sleepMachineWithSaver,
     wakeMachineWithSaver = wakeMachineWithSaver,
     sleepOnQuit = sleepOnQuit,
@@ -669,6 +676,7 @@ private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
 
 private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSettings(common).copy(
     screensaverAfterMin = screensaverAfterMin,
+    screenOffAfterMin = screenOffAfterMin,
     sleepMachineWithSaver = sleepMachineWithSaver,
     wakeMachineWithSaver = wakeMachineWithSaver,
     sleepOnQuit = sleepOnQuit,
@@ -897,7 +905,11 @@ data class DoseFollowUpdate(
 /** Decode `prefs.json`'s text: the nested shape, or a pre-unification FLAT
  *  [AppPrefs] (decoded directly; the next save rewrites it nested). */
 internal fun decodePrefs(json: Json, text: String): AppPrefs {
-    val obj = json.parseToJsonElement(text).jsonObject
+    val raw = json.parseToJsonElement(text).jsonObject
+    // A wrong-typed local duration must not make otherwise valid prefs unreadable.
+    val screenOff = (raw["screenOffAfterMin"] as? JsonPrimitive)
+        ?.takeUnless { it.isString }?.intOrNull?.takeIf { it >= 0 }
+    val obj = JsonObject(raw + ("screenOffAfterMin" to (screenOff?.let(::JsonPrimitive) ?: JsonNull)))
     val common = obj["common"] ?: return decodeFlatPrefs(json, obj)
     // The core's sanitize first, so one wrong-typed or out-of-range field
     // can't make the whole file unreadable.

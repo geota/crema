@@ -7076,6 +7076,31 @@ data class HubProfileInput (
 	val hubProfileId: String? = null
 )
 
+/// Idle display decision. Required brew, recipe and flash holds are separate.
+@Serializable
+data class IdleDisplayDecision (
+	/// True at the saver deadline, unless the finite screen-off deadline won.
+	/// The shell still applies its existing saver activity/busy guards.
+	val saverDue: Boolean,
+	/// Passed to `holds_screen`; the visible app holds only while this is true
+	/// or a required hold applies. The OS alone blanks the display.
+	val idleHoldsScreen: Boolean,
+	/// Delay to the next idle hold transition, if the finite deadline is ahead.
+	val screenOffInMs: Long? = null
+)
+
+/// Display-only idle choices. Both deadlines count from the same activity.
+/// The shell supplies elapsed monotonic time, not a wall-clock timestamp.
+@Serializable
+data class IdleDisplayInput (
+	val idleMs: Long,
+	/// Zero means the saver never starts on the idle clock.
+	val screensaverAfterMin: UInt,
+	/// None follows the system timeout, zero means Never, positive means
+	/// release the app's idle hold after this many minutes.
+	val screenOffAfterMin: UInt? = null
+)
+
 /// Which imported shots land.
 @Serializable
 data class ImportedShotPlan (
@@ -9789,8 +9814,8 @@ data class ScreenHoldInput (
 	val runHoldsScreen: Boolean,
 	/// A firmware flash is running.
 	val firmwareFlashing: Boolean,
-	/// The screensaver is showing.
-	val saverVisible: Boolean
+	/// The idle display policy holds the screen, independently of the saver.
+	val idleHoldsScreen: Boolean
 )
 
 /// One row that matched, with its relevance score and what it matched on.
