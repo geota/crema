@@ -858,6 +858,7 @@ private fun DisplaySection(
     }
     SettingsGroup("Screensaver") {
         DisplayIdleRows(screensaverAfterMin, vm::setScreensaverAfterMin, screenOffAfterMin, vm::setScreenOffAfterMin, CremaStepperStyle.BareCompact)
+        coffee.crema.ui.components.SaverSettingsRows(vm.saver, CremaStepperStyle.BareCompact)
         CremaSettingsRow("Wake machine with screensaver", WAKE_WITH_SAVER_HINT) { CremaSwitch(wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
         CremaSettingsRow("Keep screen on during brewing", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(keepScreenOnBrew, vm::setKeepScreenOnBrew) }
     }

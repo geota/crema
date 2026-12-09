@@ -23,11 +23,11 @@ const val IDLE_SLEEP_HINT =
     "Put the DE1 to sleep after this long unused, however it woke: from Crema, its own button or a scheduled wake. Touches in Crema, brewing, steaming and rinsing count as use; scale readings don't."
 
 /** The screensaver row's hint — screen only since the idle timer owns sleep. */
-const val SCREENSAVER_HINT = "Show a dim clock after this long idle. Screen only — the machine sleeps on its own timer (Machine → Sleep after)."
+const val SCREENSAVER_HINT = "Show the selected screensaver after this long idle. Screen only — the machine sleeps on its own timer (Machine → Sleep after)."
 
 /** The wake-with-saver row's hint (de1app: tapping the saver wakes the machine). */
 const val WAKE_WITH_SAVER_HINT =
-    "Tapping the clock while the DE1 sleeps also wakes it, and it starts heating. Off: the tap only dismisses — wake with the power button."
+    "Tapping the screensaver while the DE1 sleeps also wakes it, and it starts heating. Off: the tap only dismisses — wake with the power button."
 
 /**
  * The "Sleep after" row (Settings → Machine → Machine sleep), shared by the

@@ -1045,12 +1045,12 @@ class MainActivity : ComponentActivity() {
                 // screen AND the machine (SaverOverlay's doc has the design).
                 if (ui.saverVisible) {
                     SaverOverlay(
-                        lastShotAtMs = ui.lastShot?.completedAtMs,
+                        controller = viewModel.saver,
+                        ui = ui,
+                        tankDepth = viewModel.saverTankDepth,
+                        lastActivity = viewModel.displayLastActivity,
+                        window = window,
                         onWake = viewModel::dismissSaver,
-                        // #671: "ready about 7:42" while the DE1 heats after a wake.
-                        readyAtWallMs = ui.timeToReadyAtWallMs.takeIf {
-                            coffee.crema.ui.timeToReadyCopy(ui.timeToReady)?.hasEta == true
-                        },
                     )
                 }
                 }

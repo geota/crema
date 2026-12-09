@@ -1,5 +1,8 @@
 package coffee.crema.ui.components
 
+import android.animation.ValueAnimator
+import android.os.SystemClock
+import android.view.Window
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -8,8 +11,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -21,85 +30,170 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coffee.crema.ui.relativeAgo
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import coffee.crema.core.SaverBeanLine
+import coffee.crema.core.SaverFreshness
+import coffee.crema.core.SaverLine
+import coffee.crema.core.SaverTone
+import coffee.crema.saver.*
+import coffee.crema.ui.MainUiState
+import coffee.crema.ui.activeBag
+import coffee.crema.ui.theme.FreshnessPalette
 import coffee.crema.ui.theme.JetBrainsMono
 import kotlinx.coroutines.delay
-import java.text.DateFormat
-import java.util.Date
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import java.util.Calendar
 
-/**
- * The screensaver overlay — crema's take on de1app's saver page (dim +
- * clock; `gui.tcl:206-223`) and Decenza's flip-clock saver: a near-black
- * scrim, a big mono clock, and an optional "last shot · 2h ago" line.
- *
- * Tap anywhere wakes: [onWake] dismisses the overlay AND wakes the DE1 when
- * it is asleep (one tap does both, like de1app's full-screen saver button).
- * The clock pixel-shifts a few dp each minute to protect OLED panels —
- * de1app's rotating saver images serve the same purpose.
- */
+/** D1–D7 / X41: changes pixels and window brightness only. The existing
+ *  dismiss callback owns wake; no changes to idle deadlines or machine holds. */
 @Composable
-fun SaverOverlay(
-    /** Epoch ms the last shot completed, or null — drives the sub-line. */
-    lastShotAtMs: Long?,
+internal fun SaverOverlay(
+    controller: SaverController,
+    ui: MainUiState,
+    tankDepth: Flow<Float?>,
+    lastActivity: StateFlow<Long>,
+    window: Window,
     onWake: () -> Unit,
-    /** Wall-clock ms the warming DE1 should be ready (#671), or null: one
-     *  line under the clock, "ready about 7:42". */
-    readyAtWallMs: Long? = null,
 ) {
-    // Minute-tick clock; also drives the OLED pixel-shift.
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val library by controller.state.collectAsStateWithLifecycle()
+    val activityAt by lastActivity.collectAsStateWithLifecycle()
+    val tank by tankDepth.collectAsStateWithLifecycle(null)
+    val p = library.prefs
+    val enteredAt = remember { SystemClock.elapsedRealtime() }
+    var wallMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var elapsedMs by remember { mutableLongStateOf(enteredAt) }
     LaunchedEffect(Unit) {
         while (true) {
-            nowMs = System.currentTimeMillis()
+            wallMs = System.currentTimeMillis()
+            elapsedMs = SystemClock.elapsedRealtime()
             delay(10_000)
         }
     }
-    val timeText = remember(nowMs / 60_000) {
-        DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(nowMs))
+    val minuteOfDay = remember(wallMs / 60_000) {
+        Calendar.getInstance().apply { timeInMillis = wallMs }.let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
     }
-    // Deterministic pseudo-random drift derived from the minute, ±12 dp.
-    val minute = (nowMs / 60_000).toInt()
-    val dx = ((minute * 37) % 25 - 12).dp
-    val dy = ((minute * 53) % 25 - 12).dp
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xF2000000))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onWake,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.offset(dx, dy)) {
-            androidx.compose.material3.Text(
-                timeText,
-                style = TextStyle(
-                    fontFamily = JetBrainsMono,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 64.sp,
-                    letterSpacing = (-1).sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                color = Color(0xFF8A8A8A),
-            )
-            if (readyAtWallMs != null) {
-                androidx.compose.material3.Text(
-                    "ready about ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(readyAtWallMs))}",
-                    style = TextStyle(fontFamily = JetBrainsMono, fontSize = 16.sp),
-                    color = Color(0xFF8A6A3E),
-                    modifier = Modifier.padding(top = 10.dp),
-                )
+    val forceClock = dimSaverClock(minuteOfDay, elapsedMs - activityAt, p.nightStart, p.nightEnd, p.nightOn)
+    val background = if (forceClock) SaverBackground.Clock else p.background
+    val timeText = remember(wallMs / 60_000) { saverClockText(wallMs) }
+    val snapshot = ui.saverSnapshot(tank)
+    val machine = remember(snapshot, ui.timeToReady, p.machineOn) {
+        if (p.machineOn) saverMachineLines(snapshot, ui.timeToReady) else emptyList()
+    }
+    val bag = ui.activeBag()
+    val dose = ui.resolvedCup?.dose?.value
+    val bean = remember(bag, dose, wallMs / 60_000, p.beansOn) {
+        if (p.beansOn) saverBeanLine(bag, dose, wallMs) else null
+    }
+    val lastShot = remember(ui.lastShot, ui.weightUnit, p.lastShotOn) { if (p.lastShotOn) ui.lastShot?.saverText(ui.weightUnit) else null }
+    var photoVisible by remember(background) { mutableStateOf(false) }
+    val brightness = when {
+        background == SaverBackground.Black || forceClock -> 0.05f
+        background == SaverBackground.Photos && photoVisible -> p.brightness / 100f
+        else -> null
+    }
+    SaverBrightness(window, brightness)
+    Box(Modifier.fillMaxSize().background(Color.Black).clickable(
+        interactionSource = remember { MutableInteractionSource() }, indication = null,
+        onClickLabel = "Dismiss screensaver", onClick = onWake,
+    )) {
+        if (background == SaverBackground.Photos) {
+            SaverPhotoBackground(controller, library, p.fit, p.everySeconds * 1000L, !ValueAnimator.areAnimatorsEnabled()) { hasPhoto ->
+                SideEffect { photoVisible = hasPhoto }
+                SaverCard(p, timeText, if (hasPhoto) SaverBackground.Photos else SaverBackground.Clock, !hasPhoto,
+                    machine, bean, lastShot, wallMs, elapsedMs - enteredAt)
             }
-            if (lastShotAtMs != null) {
-                androidx.compose.material3.Text(
-                    "last shot · ${relativeAgo(lastShotAtMs)}",
-                    style = TextStyle(fontFamily = JetBrainsMono, fontSize = 14.sp),
-                    color = Color(0xFF4E4E4E),
-                    modifier = Modifier.padding(top = 10.dp),
-                )
+        } else {
+            SaverCard(p, timeText, background, forceClock, machine, bean, lastShot, wallMs, elapsedMs - enteredAt)
+        }
+    }
+}
+
+/** Restore precisely the prior activity brightness on dismissal or background.
+ *  No window flags are changed. */
+@Composable
+private fun SaverBrightness(window: Window, brightness: Float?) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val requested by rememberUpdatedState(brightness)
+    LaunchedEffect(window, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val previous = window.attributes.screenBrightness
+            try {
+                snapshotFlow { requested }.collect { value ->
+                    window.attributes = window.attributes.apply { screenBrightness = value ?: previous }
+                }
+            } finally {
+                window.attributes = window.attributes.apply { screenBrightness = previous }
             }
         }
     }
+}
+
+@Composable
+private fun SaverCard(
+    prefs: SaverPrefs,
+    timeText: String,
+    background: SaverBackground,
+    forceClock: Boolean,
+    machine: List<SaverLine>,
+    bean: SaverBeanLine?,
+    lastShot: String?,
+    wallMs: Long,
+    visibleMs: Long,
+) {
+    val clock = background == SaverBackground.Clock
+    val photo = background == SaverBackground.Photos
+    val minute = wallMs / 60_000
+    val dx = (Math.floorMod(minute * 37, 25L) - 12).toInt().dp
+    val dy = (Math.floorMod(minute * 53, 25L) - 12).toInt().dp
+    val corner = if (oppositeSaverCorner(visibleMs)) opposite(prefs.corner) else prefs.corner
+    val alignment = if (clock) Alignment.Center else when (corner) {
+        SaverCorner.BottomLeft -> Alignment.BottomStart
+        SaverCorner.BottomRight -> Alignment.BottomEnd
+        SaverCorner.TopLeft -> Alignment.TopStart
+        SaverCorner.TopRight -> Alignment.TopEnd
+    }
+    val textColor = if (photo) Color(0xFFEDE6DD) else Color(0xFF8A8A8A)
+    val optional = listOfNotNull(
+        bean?.let { line -> listOfNotNull(line.text.takeIf { it.isNotBlank() }, line.shotsLeft).joinToString(" · ") to line.freshness },
+        lastShot?.let { it to null },
+    )
+    val room = (3 - machine.size).coerceAtLeast(0)
+    val extras = if (optional.size <= room) optional else List(room) { i -> optional[((visibleMs / 20_000) + i).rem(optional.size).toInt()] }
+    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = alignment) {
+        Column(horizontalAlignment = if (clock) Alignment.CenterHorizontally else Alignment.Start,
+            modifier = Modifier.offset(dx, dy).then(if (photo) Modifier.background(Color(0xB8000000), RoundedCornerShape(16.dp)).padding(16.dp) else Modifier)) {
+            if (prefs.clockOn || forceClock) Text(timeText, style = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium,
+                fontSize = if (clock) 64.sp else 48.sp, letterSpacing = (-1).sp, fontFeatureSettings = "tnum"), color = textColor)
+            machine.take(3).forEach { line ->
+                SaverCardText(line.text, when (line.tone) {
+                    SaverTone.Normal -> textColor
+                    SaverTone.Warm -> if (photo) Color(0xFFDBA764) else Color(0xFF8A6A3E)
+                    SaverTone.Warning -> Color(0xFFC58B8B)
+                })
+            }
+            extras.forEach { (text, freshness) -> SaverCardText(text, if (photo) when (freshness) {
+                SaverFreshness.Best -> FreshnessPalette.Best
+                SaverFreshness.Ok -> FreshnessPalette.Ok
+                SaverFreshness.Bad -> FreshnessPalette.Bad
+                SaverFreshness.Frozen -> FreshnessPalette.Frozen
+                SaverFreshness.Unknown -> FreshnessPalette.Unknown
+                null -> textColor
+            } else Color(0xFF6E6E6E)) }
+        }
+    }
+}
+
+@Composable private fun SaverCardText(text: String, color: Color) {
+    Text(text, style = TextStyle(fontFamily = JetBrainsMono, fontSize = 15.sp), color = color, modifier = Modifier.padding(top = 7.dp))
+}
+
+private fun opposite(corner: SaverCorner): SaverCorner = when (corner) {
+    SaverCorner.BottomLeft -> SaverCorner.TopRight
+    SaverCorner.BottomRight -> SaverCorner.TopLeft
+    SaverCorner.TopLeft -> SaverCorner.BottomRight
+    SaverCorner.TopRight -> SaverCorner.BottomLeft
 }

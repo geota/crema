@@ -138,6 +138,9 @@ class MainViewModel @JvmOverloads constructor(
      *  from defaults, so no store may take a save until it has loaded here. */
     private val saveSession = SafeFile.startSession()
 
+    /** Local display photos and appearance; not part of the machine settings wire. */
+    internal val saver by lazy { coffee.crema.saver.SaverController(app, viewModelScope, ::notifyUser) }
+
     /**
      * UI-only startup work waiting for the first [setAppForeground]`(true)`:
      * a list while a headless session has not been in the foreground yet,
@@ -354,6 +357,9 @@ class MainViewModel @JvmOverloads constructor(
     /** The readouts as they arrive, for tests: [live] goes quiet behind the saver. */
     @androidx.annotation.VisibleForTesting
     internal val liveStore: StateFlow<LiveTelemetry> = _live
+
+    /** Saver reads only the tank channel; the hidden Brew tree stays quiet. */
+    internal val saverTankDepth = _live.map { it.waterLevelMm }.distinctUntilChanged()
 
     /** The state the screens show ([effective]). */
     private fun effectiveState(): MainUiState = _ui.value.effective()
@@ -2616,7 +2622,7 @@ class MainViewModel @JvmOverloads constructor(
             it.copy(
                 restoreReport = RestoreReportUi(
                     title = title,
-                    message = listOfNotNull(lead, message).joinToString(" "),
+                    message = listOfNotNull(lead, message, "Screensaver photos and folders are not part of backups; choose them again on another device.").joinToString(" "),
                     confirm = pending.plan.confirm,
                     offerBringBack = pending.plan.shots.deletedHere.isNotEmpty() && !pending.revive,
                     offerBackUpFirst = pending.kind == coffee.crema.restore.RestoreKind.REPLACE,
@@ -4569,6 +4575,7 @@ class MainViewModel @JvmOverloads constructor(
      * after their tokens are gone from disk.
      */
     fun eraseAll(): Job {
+        saver.beginErase()
         coffee.crema.MachineNotices.clearShotDone(getApplication())
         // Reset the maintenance counters too (a fresh-install state).
         val freshMaintenance = maintenance.erase()
@@ -4630,9 +4637,10 @@ class MainViewModel @JvmOverloads constructor(
         drive.eraseAll()
         // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
         proxy.eraseRelayData()
+        val saverStayed = saver.eraseLocked()
         return kotlinx.coroutines.withContext(Dispatchers.IO) {
             bleRecorder.eraseCaptures()
-            historyStayed + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)
+            historyStayed + saverStayed + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)
         }
     }
 
