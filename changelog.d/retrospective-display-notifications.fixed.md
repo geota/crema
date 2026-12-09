@@ -1,1 +1,1 @@
-- Android: compact display idle controls on wider screens, show the screensaver at its configured idle deadline, and explain Android-blocked notification channels while keeping disabled settings readable.
+- Android: compact display idle controls on wider screens, show the screensaver at its configured idle deadline, and explain Android-blocked notification channels and how to unblock them.

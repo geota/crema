@@ -10,9 +10,11 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -27,6 +29,9 @@ internal const val TAG_MASTER = "notifications-master"
 internal const val TAG_BACKGROUND_WAKE = "notifications-background-wake"
 internal const val TAG_SHOT_DONE = "notifications-shot-done"
 internal const val TAG_DESCALE_DUE = "notifications-descale-due"
+
+/** A row that can't be changed right now. */
+private const val DIMMED = 0.4f
 
 /** Settings › Notifications' master sub-text (X37). */
 const val NOTIFICATIONS_MASTER_HINT =
@@ -74,10 +79,10 @@ fun NotificationSettingsRows(
                 CremaButton(onClick = allow, variant = CremaButtonVariant.Tonal, label = "Allow")
             }
         }
-        // The native disabled switch already dims itself. Keep the copy at
-        // normal contrast so someone can still read what each alert does.
-        CremaSettingsRow("Notifications", NOTIFICATIONS_MASTER_HINT) {
-            CremaSwitch(n.master, vm::setNotificationsOn, Modifier.testTag(TAG_MASTER), enabled = n.masterEnabled)
+        Column(Modifier.alpha(if (n.masterEnabled) 1f else DIMMED)) {
+            CremaSettingsRow("Notifications", NOTIFICATIONS_MASTER_HINT) {
+                CremaSwitch(n.master, vm::setNotificationsOn, Modifier.testTag(TAG_MASTER), enabled = n.masterEnabled)
+            }
         }
         KindRow(n, "Shot done", NotificationSwitches.SHOT_DONE_HINT, n.shotDone, n.shotDoneBlocked, NotificationSwitches.SHOT_DONE_CHANNEL, TAG_SHOT_DONE, vm::setShotDoneNotices)
         KindRow(n, "Descale due", NotificationSwitches.DESCALE_DUE_HINT, n.descaleDue, n.descaleDueBlocked, NotificationSwitches.DESCALE_DUE_CHANNEL, TAG_DESCALE_DUE, vm::setDescaleDueNotices)
@@ -110,16 +115,18 @@ private fun KindRow(
         val recovery = if (n.kindsEnabled) " Turn on to open settings." else ""
         "$hint\nBlocked in Android settings.$recovery"
     } else hint
-    CremaSettingsRow(title, description, last = last) {
-        CremaSwitch(
-            stored && !blocked,
-            { on ->
-                set(on)
-                if (on && blocked) openSettings(context, channel)
-            },
-            Modifier.testTag(tag),
-            enabled = n.kindsEnabled,
-        )
+    Column(Modifier.alpha(if (n.kindsEnabled) 1f else DIMMED)) {
+        CremaSettingsRow(title, description, last = last) {
+            CremaSwitch(
+                stored && !blocked,
+                { on ->
+                    set(on)
+                    if (on && blocked) openSettings(context, channel)
+                },
+                Modifier.testTag(tag),
+                enabled = n.kindsEnabled,
+            )
+        }
     }
 }
 
