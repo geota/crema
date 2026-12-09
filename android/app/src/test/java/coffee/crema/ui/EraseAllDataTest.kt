@@ -41,6 +41,28 @@ class EraseAllDataTest {
     ) + coffee.crema.history.HistoryStore.NEXT_FILES // A newer build's (#310 P0).
 
     @Test
+    fun appStartupClearsAbandonedSaverInputsWithoutOpeningDisplay() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val tree = android.net.Uri.parse("content://test.documents/tree/abandoned")
+        app.contentResolver.takePersistableUriPermission(tree, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val receipt = File(app.noBackupFilesDir, "saver/folder.json").apply {
+            parentFile!!.mkdirs()
+            writeText(kotlinx.serialization.json.Json.encodeToString(coffee.crema.saver.SaverGrantReceipt(ownedRead = setOf(tree.toString()))))
+        }
+        val stale = listOf("folder-input", "picker-input").map { dir ->
+            File(app.cacheDir, "saver/$dir/photo-stale.input").apply { parentFile!!.mkdirs(); writeText(old) }
+        }
+        val store = ViewModelStore()
+        try {
+            val vm = VmHarness.build(store)
+            VmHarness.awaitStartupLoaded(vm)
+            assertTrue(stale.none { it.exists() })
+            assertTrue(!receipt.exists())
+            assertTrue(app.contentResolver.persistedUriPermissions.none { it.uri == tree })
+        } finally { VmHarness.end(store) }
+    }
+
+    @Test
     fun eraseLeavesNoCopyOfTheOldData() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val store = ViewModelStore()

@@ -121,10 +121,11 @@ internal class SaverFolder(context: Context, access: FolderGrantAccess = Resolve
             // A successful folder replacement always purges old derivatives
             // before the new receipt. Keep a valid selected folder's cache;
             // retry failed cleanup after a revoked/cleared selection.
+            val grantsReconciled = runCatching { grants.reconcile() }.getOrDefault(false)
             val selected = runCatching { chosen()?.takeIf(::authorized) }.getOrNull()
             val cacheCleared = selected != null || clearCache()
             val inputCleared = decoder.cleanupAbandoned()
-            cacheCleared && inputCleared
+            grantsReconciled && cacheCleared && inputCleared
         }
     }
     private fun authorized(tree: Uri): Boolean = !fence.value.denied && runCatching { grants.authorized(tree) }.getOrDefault(false)

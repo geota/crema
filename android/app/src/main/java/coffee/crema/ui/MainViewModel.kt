@@ -1989,6 +1989,12 @@ class MainViewModel @JvmOverloads constructor(
             // After an erase another ViewModel still runs, never beside it
             // (review-947 follow-up 1).
             coffee.crema.persist.StoreLock.mutex.withLock {
+                // Even if this device never opens Display or a screensaver,
+                // remove abandoned source input and reconcile exact owned grants.
+                // This is local-only; no provider listing or image decode.
+                if (!coffee.crema.saver.SaverFolder(app).cleanupAtLoad()) {
+                    notifyUser("Couldn't clear temporary screensaver photos; cleanup will be retried")
+                }
                 library.loadLibrary()
                 loadPrefs()
                 // Grinder records and bag grinds (#488): once the library and the
