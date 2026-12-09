@@ -615,7 +615,8 @@ struct UserSession {
     /// The dose reading owned by the recipe's current cup, not a newer
     /// weigh held for the next cup.
     recipe_reading_seq: Option<u64>,
-    /// Frozen hand-brew bag and grinder selections at the attributed arm.
+    /// Hand-brew selection for this particular cup: refresh while armed,
+    /// freeze once the run starts, then refresh only after its close.
     recipe_brew_selections: Option<ShotSelections>,
     /// The steam / hot-water targets and the hot-water dose the user set —
     /// the source of every packet write and of the hot-water weight stop.
@@ -682,6 +683,9 @@ struct UserSession {
     /// in ([`set_shot_selections`](CremaCore::set_shot_selections)). User state,
     /// so it survives a [`reset`](CremaCore::reset).
     shot_selections: ShotSelections,
+    /// Distinguishes a deliberate empty selection from an unseeded fresh
+    /// core restoring a local recipe checkpoint.
+    shot_selections_seeded: bool,
     /// The start switches, independent of a pending start.
     start_settings: shot_start::StartSettings,
 }
@@ -705,6 +709,7 @@ impl Default for UserSession {
             shell_qc: CupChanges::default(),
             cup_reading_at: None,
             shot_selections: ShotSelections::default(),
+            shot_selections_seeded: false,
             start_settings: shot_start::StartSettings::default(),
         }
     }
@@ -4085,6 +4090,8 @@ impl CremaCore {
     /// never reaches it. Kept across a [`reset`](Self::reset).
     pub fn set_shot_selections(&mut self, selections: ShotSelections) {
         self.user_session.shot_selections = selections;
+        self.user_session.shot_selections_seeded = true;
+        self.refresh_armed_recipe_brew_selections();
     }
 
     /// [`set_shot_selections`](Self::set_shot_selections) over JSON.

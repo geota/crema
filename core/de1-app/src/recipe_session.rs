@@ -249,6 +249,29 @@ fn live_brew_summary(
 }
 
 impl CremaCore {
+    /// Armed is not yet a running cup. A new shell selection replaces its
+    /// provisional bag/grinder only at that boundary. The trusted local
+    /// caller must checkpoint/acknowledge the change before accepting input.
+    /// On recovery an unseeded shell cannot erase a durable choice; an
+    /// explicit empty selection can. Running and paused cups stay frozen.
+    pub(crate) fn refresh_armed_recipe_brew_selections(&mut self) {
+        if self.read_only
+            || !self.user_session.recipe_attribution
+            || !self.user_session.shot_selections_seeded
+        {
+            return;
+        }
+        if let Some(run) = self.user_session.recipe_run.as_ref()
+            && run.phase() == RunPhase::Armed
+        {
+            self.user_session.recipe_brew_selections = run
+                .doc()
+                .brew
+                .as_ref()
+                .map(|_| self.user_session.shot_selections.clone());
+        }
+    }
+
     pub(crate) fn recipe_now(&self, now: Duration) -> RunNow {
         RunNow {
             mono_ms: duration_to_ms(now),
@@ -432,6 +455,7 @@ impl CremaCore {
             out.commands.extend(release.commands);
         }
         self.cup_recipe_shot_completed(ended, now, out);
+        self.refresh_armed_recipe_brew_selections();
         let flow_cal_draft = self.take_flow_cal_shot_draft();
         self.pending_recipe_handoffs
             .push_back(PendingRecipeHandoff::Shot(Box::new(PendingRecipeShot {
@@ -682,6 +706,7 @@ impl CremaCore {
             {
                 self.cup_recipe_end_at(at_stop, now, &mut out);
             }
+            self.refresh_armed_recipe_brew_selections();
             capture.open_run = self
                 .user_session
                 .recipe_run
@@ -960,6 +985,7 @@ impl CremaCore {
                 .map(|r| r.seq);
         }
         self.user_session.recipe_run = Some(candidate);
+        self.refresh_armed_recipe_brew_selections();
         let mut output = CoreOutput::default();
         if events
             .iter()
@@ -1161,6 +1187,7 @@ impl CremaCore {
         self.user_session.recipe_reading_seq = snapshot.recipe_reading_seq;
         self.user_session.recipe_brew_selections = snapshot.recipe_brew_selections;
         self.user_session.recipe_run = Some(run);
+        self.refresh_armed_recipe_brew_selections();
         Ok((!already_closed).then(|| RecipeSessionChange {
             run_id,
             events,
@@ -2303,6 +2330,224 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn live_rearm_and_checked_resume_freeze_only_the_current_cups_selections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let mut store = Store::open(&path, OpenOptions::new(Role::Authority).create(1)).unwrap();
+        let authority = store.prepare_recipe_capture_authority().unwrap();
+        let doc = RecipeDoc::from_value(serde_json::json!({
+            "v":1,"id":"recipe:example","name":"Example coffee",
+            "steps":[{"id":"s_pour0001","kind":"pour","target":{"mode":"total","g":270,"on":"cupScale"},"advance":"manual"}],
+            "brew":{"method":"pourover","doseG":18,"water":{"mode":"grams","value":270}},
+            "createdAt":1,"updatedAt":1
+        })).unwrap();
+        let selections = |suffix: &str, grind: &str| {
+            de1_domain::ShotSelections {
+            bean: Some(serde_json::from_value(serde_json::json!({
+                "beanId":format!("bean:example-{suffix}"),"name":format!("Example blend {suffix}")
+            })).unwrap()),
+            grinder_id: Some(format!("grinder:example-{suffix}")),
+            grinder_name: Some(format!("Example mill {suffix}")),
+            grind: Some(grind.into()),
+            ..Default::default()
+        }
+        };
+        let a = selections("a", "10");
+        let b = selections("b", "20");
+        let c = selections("c", "30");
+        let d = selections("d", "40");
+        let time = |mono_ms, wall_ms| RunNow { mono_ms, wall_ms };
+        let bag = |suffix: &str| BrewDebitBag {
+            bean_id: format!("bean:example-{suffix}"),
+            weight: de1_domain::BagWeight {
+                remaining: 50.0,
+                bag_size: 100.0,
+            },
+        };
+        let apply_input = |core: &mut CremaCore, kind, at, bag: Option<&BrewDebitBag>| {
+            let run_id = core
+                .user_session
+                .recipe_run
+                .as_ref()
+                .unwrap()
+                .run_id()
+                .to_owned();
+            let RecipeHandChange::Checkpoint { change, output } = core
+                .recipe_live_hand_input(
+                    RecipeHandInput::Action(RunAction {
+                        run_id,
+                        step_id: (kind == RunActionKind::Next).then(|| "s_pour0001".into()),
+                        action: kind,
+                    }),
+                    at,
+                    bag,
+                )
+                .unwrap()
+            else {
+                panic!("expected discrete checkpoint")
+            };
+            assert!(output.commands.is_empty());
+            *change
+        };
+        let mut seq = 0;
+        let mut persist = |store: &mut Store, c: RecipeCaptureCommit| {
+            seq += 1;
+            assert!(matches!(
+                store
+                    .apply("tab", seq, 0, &Write::RecipeCapture(Box::new(c.clone())))
+                    .unwrap(),
+                Applied::Done(_)
+            ));
+            assert!(store.recipe_capture_committed(&c).unwrap());
+            c
+        };
+        let assert_snapshot =
+            |checkpoint: &CaptureCheckpoint, selection: &de1_domain::ShotSelections| {
+                let snapshot: SessionSnapshot =
+                    serde_json::from_str(&checkpoint.session_json).unwrap();
+                assert_eq!(snapshot.recipe_brew_selections.as_ref(), Some(selection));
+            };
+        let assert_summary = |change: &RecipeSessionChange,
+                              selection: &de1_domain::ShotSelections,
+                              bag: &BrewDebitBag| {
+            let row = change.summary_row.as_ref().unwrap();
+            assert_eq!(row.bean, selection.bean);
+            assert_eq!(row.grinder_id, selection.grinder_id);
+            assert_eq!(row.grinder_model, selection.grinder_name);
+            assert_eq!(row.metadata.grinder_setting, selection.grind);
+            let plan = change.brew_debit.as_ref().unwrap();
+            assert_eq!(plan.row_id, row.id);
+            assert_eq!(plan.bag.as_ref(), Some(bag));
+            assert_eq!(plan.debit.bag_debit, Some(18.0));
+            assert_eq!(plan.debit.remaining, Some(32.0));
+            assert_eq!(row.bag_debit, Some(18.0));
+        };
+        let mut core = CremaCore::new();
+        core.set_shot_selections(a.clone());
+        let mut arm = session_commit(
+            core.recipe_attributed_arm(
+                doc,
+                RunArm::default(),
+                &RecipeFacts::default(),
+                &authority,
+                time(0, 100_000),
+            )
+            .unwrap(),
+            CaptureRevision {
+                authority,
+                lineage: "example-selection".into(),
+                revision: 0,
+            },
+        );
+        arm.expected = None;
+        let mut last = persist(&mut store, arm);
+        assert_snapshot(&last.checkpoint, &a);
+        last = persist(
+            &mut store,
+            session_commit(
+                apply_input(&mut core, RunActionKind::Start, time(1_000, 101_000), None),
+                last.checkpoint.stamp,
+            ),
+        );
+        let first = last.run_id.clone();
+        // The next pick cannot rewrite the running cup. The real complete
+        // event drafts A before the automatically rearmed cup receives B.
+        core.set_shot_selections(b.clone());
+        let bag_a = bag("a");
+        let close = apply_input(
+            &mut core,
+            RunActionKind::Next,
+            time(2_000, 102_000),
+            Some(&bag_a),
+        );
+        assert_summary(&close, &a, &bag_a);
+        let first_row = close.summary_row.as_ref().unwrap().id.clone();
+        last = persist(&mut store, session_commit(close, last.checkpoint.stamp));
+        assert_snapshot(&last.checkpoint, &b);
+        let second = last.checkpoint.open_run.as_ref().unwrap().run_id.clone();
+        assert_ne!(first, second);
+        // C picked while armed is checkpointed before input. An unseeded
+        // fresh core cannot replace C with its default empty selection.
+        core.set_shot_selections(c.clone());
+        last = persist(
+            &mut store,
+            session_commit(
+                core.recipe_local_checkpoint(time(2_000, 102_000)).unwrap(),
+                last.checkpoint.stamp,
+            ),
+        );
+        assert_snapshot(&last.checkpoint, &c);
+        drop(core);
+        drop(store);
+        let mut store = Store::open(&path, OpenOptions::new(Role::Authority)).unwrap();
+        let durable = store.recipe_capture_checkpoint().unwrap().unwrap();
+        let mut core = CremaCore::new();
+        let change = core
+            .recipe_resume_local(&durable, &durable.stamp, time(0, 103_000))
+            .unwrap()
+            .unwrap();
+        last = persist(&mut store, session_commit(change, durable.stamp));
+        assert_snapshot(&last.checkpoint, &c);
+        last = persist(
+            &mut store,
+            session_commit(
+                apply_input(&mut core, RunActionKind::Start, time(1_000, 104_000), None),
+                last.checkpoint.stamp,
+            ),
+        );
+        assert_eq!(last.run_id, second);
+        core.set_shot_selections(d.clone());
+        last = persist(
+            &mut store,
+            session_commit(
+                core.recipe_local_checkpoint(time(1_000, 104_000)).unwrap(),
+                last.checkpoint.stamp,
+            ),
+        );
+        assert_snapshot(&last.checkpoint, &c);
+        drop(core);
+        drop(store);
+        let mut store = Store::open(&path, OpenOptions::new(Role::Authority)).unwrap();
+        let durable = store.recipe_capture_checkpoint().unwrap().unwrap();
+        let mut core = CremaCore::new();
+        // Even when a fresh shell seeds D, checked recovery of the running
+        // cup retains C. Its later real live close can debit C only once.
+        core.set_shot_selections(d.clone());
+        let change = core
+            .recipe_resume_local(&durable, &durable.stamp, time(0, 105_000))
+            .unwrap()
+            .unwrap();
+        last = persist(&mut store, session_commit(change, durable.stamp));
+        assert_snapshot(&last.checkpoint, &c);
+        let bag_c = bag("c");
+        let close = apply_input(
+            &mut core,
+            RunActionKind::Next,
+            time(1_000, 106_000),
+            Some(&bag_c),
+        );
+        assert_summary(&close, &c, &bag_c);
+        let second_row = close.summary_row.as_ref().unwrap().id.clone();
+        last = persist(&mut store, session_commit(close, last.checkpoint.stamp));
+        assert_snapshot(&last.checkpoint, &d);
+        assert_ne!(first_row, second_row);
+        assert_eq!(store.get(&[first_row, second_row]).unwrap().len(), 2);
+        // A deliberately empty pick from a fresh shell is different from
+        // an unseeded restore: it may replace the persisted next-arm D.
+        drop(core);
+        let durable = store.recipe_capture_checkpoint().unwrap().unwrap();
+        let mut core = CremaCore::new();
+        core.set_shot_selections(de1_domain::ShotSelections::default());
+        let change = core
+            .recipe_resume_local(&durable, &durable.stamp, time(0, 107_000))
+            .unwrap()
+            .unwrap();
+        last = persist(&mut store, session_commit(change, durable.stamp));
+        assert_snapshot(&last.checkpoint, &de1_domain::ShotSelections::default());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn live_brew_summary_and_component_shots_share_one_ordered_close() {
         // Exercise hand-only, mixed hand-final and mixed shot-final runs with
         // the actual app hand inputs and actual physical shot capture path.
@@ -2501,8 +2746,33 @@ mod tests {
                     Applied::Done(_)
                 ));
                 core.recipe_shot_mint = || "shot:component-after-hand".into();
-                kept_shot(&mut core, 16_000);
+                start_shot(&mut core, 16_000, true);
+                // A future selection delivered during the physical final shot
+                // belongs to the next arm, not either of its closing rows.
+                let next_selection = de1_domain::ShotSelections {
+                    bean: Some(
+                        serde_json::from_value(
+                            serde_json::json!({"beanId":"bean:example-next","name":"Example next"}),
+                        )
+                        .unwrap(),
+                    ),
+                    grinder_id: Some("grinder:example-next".into()),
+                    grind: Some("33".into()),
+                    ..Default::default()
+                };
+                core.set_shot_selections(next_selection.clone());
+                core.on_notification(crate::Source::De1State, &[2, 0], 28_000);
                 let mut capture = captured(&mut core);
+                let snapshot: SessionSnapshot =
+                    serde_json::from_str(&capture.session_json).unwrap();
+                assert_eq!(
+                    snapshot.recipe_brew_selections.as_ref(),
+                    Some(&next_selection)
+                );
+                assert_eq!(
+                    capture.shot.bean.as_ref().unwrap().bean_id.as_deref(),
+                    Some("bean:example")
+                );
                 assert!(capture.needs_brew_summary());
                 // The same-bag closing component must already carry its
                 // existing effect, and the summary then takes the balance.
