@@ -210,11 +210,76 @@ pub struct FlowEnd {
     pub started_ms: u64,
 }
 
+/// Opaque identity for a physical start claim, separate from the eventual
+/// history row id. A later flow of the same kind (even on the same step)
+/// has a different claim. App lifecycle code uses it to settle only the
+/// actual start whose completion it captured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowClaim {
+    run_ref: RunRef,
+    claim_no: u64,
+    started_ms: u64,
+}
+
+impl FlowClaim {
+    #[must_use]
+    pub fn run_ref(&self) -> &RunRef {
+        &self.run_ref
+    }
+
+    /// The actual wall-clock start, 0 when it was unknown. Later clock
+    /// synchronization cannot replace this fact with an invented start.
+    #[must_use]
+    pub fn started_ms(&self) -> u64 {
+        self.started_ms
+    }
+}
+
 /// What the core knows at resume (§3.14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ResumeFacts {
     /// The DE1 is asleep, or slept since the snapshot was written.
     pub de1_slept: bool,
+}
+
+/// Device-local projection of the active run's positive shot owners.
+/// This is not a closed record or a portable history type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRunProjection {
+    pub run_id: String,
+    pub shots: Vec<OwnedShot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedShot {
+    pub id: String,
+    pub link: RunRef,
+}
+
+/// An exact prior positive owner removed without a replacement capture.
+/// A lost redo preserves the older linked history; an explicit detach
+/// patches only that row's attribution. Neither deletes the row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum OwnerRelease {
+    Unconfirmed {
+        owner: OwnedShot,
+    },
+    Detach {
+        owner: OwnedShot,
+        recipe_name: String,
+    },
+}
+
+impl OwnerRelease {
+    #[must_use]
+    pub fn owner(&self) -> &OwnedShot {
+        match self {
+            Self::Unconfirmed { owner } | Self::Detach { owner, .. } => owner,
+        }
+    }
 }
 
 /// A closed run: what the core records (§4.3, wired with the history writes
@@ -319,6 +384,10 @@ struct RunningFlow {
     /// Its start already moved the run there. Steam's doesn't: a purge under
     /// 5 s must change nothing.
     applied: bool,
+    #[serde(default)]
+    claim_no: u64,
+    #[serde(default)]
+    started_ms: u64,
 }
 
 /// "↺ Not part of this recipe", while it lasts.
@@ -428,6 +497,10 @@ pub struct RecipeRun {
     done: Option<DoneCard>,
     done_fades_mono: Option<u64>,
     flow: Option<RunningFlow>,
+    /// Each physical start has a fresh identity, even if the same step is
+    /// retried. It is never a history id.
+    #[serde(default)]
+    next_flow_claim: u64,
     /// Shots discarded behind an Undo: kept after all
     /// ([`RecipeRun::shot_kept`]), one is matched again.
     discarded: Vec<FlowEnd>,
@@ -481,6 +554,7 @@ impl RecipeRun {
             done: None,
             done_fades_mono: None,
             flow: None,
+            next_flow_claim: 0,
             discarded: Vec::new(),
             detach: None,
         }
@@ -526,6 +600,41 @@ impl RecipeRun {
     #[must_use]
     pub fn doc(&self) -> &RecipeDoc {
         &self.doc
+    }
+
+    /// Exact current positive shot owners. A result held across Back or
+    /// Redo still owns its row until the new result replaces it. Once the
+    /// run closes its record, not the active projection, owns those rows.
+    #[must_use]
+    pub fn open_projection(&self) -> Option<OpenRunProjection> {
+        if !matches!(
+            self.phase,
+            RunPhase::Armed | RunPhase::Running | RunPhase::Paused
+        ) {
+            return None;
+        }
+        let shots = self
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, step)| {
+                if self.flow_kind(i) == Some(MachineSession::Shot)
+                    && (matches!(step.status, StepStatus::Done | StepStatus::Redone)
+                        || step.held.is_some())
+                {
+                    Some(OwnedShot {
+                        id: step.flow_id.clone()?,
+                        link: self.run_ref(i),
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        Some(OpenRunProjection {
+            run_id: self.run_id.clone(),
+            shots,
+        })
     }
 
     /// The current step's index, once the run has started.
@@ -1275,12 +1384,27 @@ impl RecipeRun {
         kind: MachineSession,
         now: RunNow,
     ) -> (Option<RunRef>, Vec<RunEvent>) {
+        let (claim, events) = self.flow_started_claim(kind, now);
+        (claim.map(|c| c.run_ref), events)
+    }
+
+    /// The same actual start, with its generation-tagged claim. Retain this
+    /// identity beside the app's capture until that physical flow completes.
+    pub fn flow_started_claim(
+        &mut self,
+        kind: MachineSession,
+        now: RunNow,
+    ) -> (Option<FlowClaim>, Vec<RunEvent>) {
         let now = self.local(now);
         // One still running had its end missed: as if the link was lost.
         self.lose_flow();
         let Some(j) = self.match_flow(kind) else {
             return (None, Vec::new());
         };
+        let Some(claim_no) = self.next_flow_claim.checked_add(1) else {
+            return (None, Vec::new());
+        };
+        self.next_flow_claim = claim_no;
         let applied = kind != MachineSession::Steam;
         let events = if applied {
             self.take_step(j, now)
@@ -1291,8 +1415,53 @@ impl RecipeRun {
             kind,
             step: j,
             applied,
+            claim_no,
+            started_ms: now.wall_ms,
         });
-        (Some(self.run_ref(j)), events)
+        (
+            Some(FlowClaim {
+                run_ref: self.run_ref(j),
+                claim_no,
+                started_ms: now.wall_ms,
+            }),
+            events,
+        )
+    }
+
+    fn owns_claim(&self, claim: &FlowClaim, kind: MachineSession) -> bool {
+        self.flow.as_ref().is_some_and(|f| {
+            f.kind == kind
+                && f.claim_no == claim.claim_no
+                && f.started_ms == claim.started_ms
+                && self.run_ref(f.step) == claim.run_ref
+        })
+    }
+
+    /// Finish only the physical start this caller retained. A stale end
+    /// cannot consume a newer claim, even on a retry of the same step.
+    /// The row's actual id is still supplied at completion.
+    pub fn flow_ended_claimed(
+        &mut self,
+        claim: &FlowClaim,
+        flow: &FlowEnd,
+        now: RunNow,
+    ) -> Vec<RunEvent> {
+        if flow.id.is_empty()
+            || flow.started_ms != claim.started_ms
+            || !self.owns_claim(claim, flow.kind)
+        {
+            return Vec::new();
+        }
+        self.flow_ended(flow, now)
+    }
+
+    /// A claimed physical flow has no readable completion/capture.
+    /// Clear exactly that start and mark its step Unconfirmed; never
+    /// fabricate a successful row for a missing capture.
+    pub fn flow_lost_claimed(&mut self, claim: &FlowClaim, kind: MachineSession) {
+        if self.owns_claim(claim, kind) {
+            self.lose_flow();
+        }
     }
 
     /// Moves the run to step `j` for its flow: an armed run starts, a paused
@@ -1353,13 +1522,13 @@ impl RecipeRun {
     /// A discarded shot leaves its step to do.
     pub fn flow_ended(&mut self, flow: &FlowEnd, now: RunNow) -> Vec<RunEvent> {
         let now = self.local(now);
+        if self.holds_flow(&flow.id) {
+            return Vec::new();
+        }
         let claimed = match &self.flow {
             Some(f) if f.kind == flow.kind => self.flow.take(),
             _ => None,
         };
-        if self.holds_flow(&flow.id) {
-            return Vec::new();
-        }
         let applied = claimed.as_ref().is_some_and(|f| f.applied);
         let j = match claimed {
             Some(f) => f.step,

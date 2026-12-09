@@ -4,11 +4,161 @@
 use std::time::Duration;
 
 use de1_domain::{
-    BrewRecipe, BrewSessionSummary, DeviceRole, MigrateCtx, RecipeEntry, RecipeRun, RunAction,
-    RunActionKind, RunArm, RunEvent, RunNow, RunPhase, RunReading, migrate_recipe, new_run_id,
+    BrewRecipe, BrewSessionSummary, CupChanges, CupState, DeviceRole, FlowEnd, MachineSession,
+    MigrateCtx, OpenRunProjection, OwnedShot, OwnerRelease, ProfileChoice, RecipeEntry, RecipeRun,
+    RecipeRunView, ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds, RunNow,
+    RunPhase, RunReading, ShotCaptureContext, ShotDisposition, StepGroup, StepKind, StoredShot,
+    migrate_recipe, new_run_id,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use typeshare::typeshare;
+
+use de1_domain::session::ActiveMode;
 
 use crate::{CoreOutput, CremaCore, Event, duration_to_ms, ms_to_duration};
+
+/// The actual state that refuses a pick, not a lock supplied by a shell.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PickLockReason {
+    Shot,
+    Steam,
+    Water,
+    Flush,
+    Brew,
+}
+
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickLock {
+    pub reason: PickLockReason,
+    pub note: String,
+}
+
+/// A finalized attributed shot and its transition at that physical end.
+/// This Rust-only handoff is not yet bound to either shell. Consumers must
+/// persist the row, affected run and checkpoint together, not as a plain shot.
+#[derive(Debug)]
+pub struct RecipeCapturedShot {
+    /// Actual eventual history row, or the same row held for discard Undo.
+    pub shot: StoredShot,
+    /// The physical completion's existing classification.
+    pub disposition: ShotDisposition,
+    /// Attribution and any closure at the old physical end.
+    pub events: Vec<RunEvent>,
+    /// Compact post-transition checkpoint, before the next start.
+    pub session_json: String,
+    /// Exact positive ownership at the same boundary as the checkpoint.
+    pub open_run: Option<OpenRunProjection>,
+    /// Held positive owner(s) replaced by this exact new actual capture.
+    pub replaced_shots: Vec<OwnedShot>,
+    // Only the actual discarded payload can be kept through this Rust-only
+    // handoff. Preserve its old cup facts until the Undo is consumed.
+    discard_at_stop: Option<DiscardedRecipeShot>,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingRecipeShot {
+    /// Own the exact completed payload, never read the later legacy slot.
+    pub(crate) completed: de1_domain::CompletedShot,
+    flow_cal_draft: Option<(u32, de1_domain::flow_calibration::LedgerRow)>,
+    id: String,
+    recipe_name: String,
+    disposition: ShotDisposition,
+    events: Vec<RunEvent>,
+    session_json: String,
+    open_run: Option<OpenRunProjection>,
+    replaced_shots: Vec<OwnedShot>,
+    discard_at_stop: Option<DiscardedRecipeShot>,
+}
+
+/// A live run ownership change without a new shot row. It shares the same
+/// ordered capture handoff and must be committed with its exact checkpoint.
+/// No portable or general session journal is involved.
+#[derive(Debug)]
+pub struct RecipeSessionChange {
+    pub run_id: String,
+    pub events: Vec<RunEvent>,
+    pub open_run: Option<OpenRunProjection>,
+    pub session_json: String,
+    pub released_shots: Vec<OwnerRelease>,
+}
+
+#[derive(Debug)]
+pub(crate) enum PendingRecipeHandoff {
+    Shot(Box<PendingRecipeShot>),
+    Session(RecipeSessionChange),
+}
+
+impl PendingRecipeHandoff {
+    pub(crate) fn completed(&self) -> Option<&de1_domain::CompletedShot> {
+        match self {
+            Self::Shot(shot) => Some(&shot.completed),
+            Self::Session(_) => None,
+        }
+    }
+
+    fn session_json(&self) -> &str {
+        match self {
+            Self::Shot(shot) => &shot.session_json,
+            Self::Session(change) => &change.session_json,
+        }
+    }
+
+    fn seal(&mut self, session_json: String, open_run: Option<OpenRunProjection>) {
+        match self {
+            Self::Shot(shot) => {
+                shot.session_json = session_json;
+                shot.open_run = open_run;
+            }
+            Self::Session(change) => {
+                change.session_json = session_json;
+                change.open_run = open_run;
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct DiscardedRecipeShot {
+    id: String,
+    run_id: String,
+    at_stop: CupChanges,
+}
+
+const SESSION_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionSnapshot {
+    v: u32,
+    cup: CupState,
+    run: Option<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    attributed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipe_reading_seq: Option<u64>,
+}
+
+fn replaced_shots(
+    before: Option<OpenRunProjection>,
+    events: &[RunEvent],
+    id: &str,
+) -> Vec<OwnedShot> {
+    before
+        .into_iter()
+        .flat_map(|open| open.shots)
+        .filter(|old| {
+            events.iter().any(|event| {
+                matches!(event, RunEvent::FlowCounted { flow_id, run_ref }
+            if flow_id == id && old.id != id && &old.link == run_ref)
+            })
+        })
+        .collect()
+}
 
 impl CremaCore {
     pub(crate) fn recipe_now(&self, now: Duration) -> RunNow {
@@ -18,17 +168,581 @@ impl CremaCore {
         }
     }
 
+    /// The current physical start, not the later shell's history event.
+    pub(crate) fn recipe_shot_started(&mut self, now: Duration) {
+        self.recipe_shot_lost(now);
+        if !self.user_session.recipe_attribution
+            || self.read_only
+            || self.shot_began_unseen
+            || self.active_beverage_type == de1_domain::BeverageType::Cleaning
+        {
+            return;
+        }
+        let at = self.recipe_now(now);
+        let Some(run) = self.user_session.recipe_run.as_mut() else {
+            return;
+        };
+        let was_armed = run.phase() == RunPhase::Armed;
+        let (claim, _) = run.flow_started_claim(MachineSession::Shot, at);
+        if claim.is_some() && was_armed {
+            self.user_session.recipe_reading_seq = self
+                .user_session
+                .cup
+                .dose_reading
+                .filter(|r| !r.spent)
+                .map(|r| r.seq);
+        }
+        self.recipe_shot_claim = claim;
+    }
+
+    pub(crate) fn recipe_shot_lost(&mut self, now: Duration) {
+        if let Some(claim) = self.recipe_shot_claim.take() {
+            self.recipe_lose_claim(&claim);
+            self.seal_recipe_handoff(now);
+        }
+    }
+
+    fn recipe_lose_claim(&mut self, claim: &de1_domain::FlowClaim) {
+        let Some(run) = &mut self.user_session.recipe_run else {
+            return;
+        };
+        let previous = run.open_projection().and_then(|open| {
+            open.shots
+                .into_iter()
+                .find(|owner| &owner.link == claim.run_ref())
+        });
+        run.flow_lost_claimed(claim, MachineSession::Shot);
+        // Losing a first shot has no previous row to reconcile. Losing a
+        // redo clears that step's positive result, but the old physical row
+        // still exists and stays linked to this run for the X42 cut.
+        if !self.read_only
+            && let Some(owner) = previous
+            && let Some(open) = run.open_projection()
+            && !open.shots.contains(&owner)
+        {
+            self.pending_recipe_handoffs
+                .push_back(PendingRecipeHandoff::Session(RecipeSessionChange {
+                    run_id: open.run_id,
+                    events: Vec::new(),
+                    open_run: None,
+                    session_json: String::new(),
+                    released_shots: vec![OwnerRelease::Unconfirmed { owner }],
+                }));
+        }
+    }
+
+    /// Apply the old physical completion before accepting a new start. The
+    /// same eventual row ID is used for attribution and later assembly.
+    /// Return whether the recipe owns the cup (not a per-shot CupEnded).
+    pub(crate) fn recipe_shot_finalized(
+        &mut self,
+        disposition: ShotDisposition,
+        now: Duration,
+        out: &mut CoreOutput,
+    ) -> bool {
+        #[cfg(test)]
+        let mint = self.recipe_shot_mint;
+        #[cfg(not(test))]
+        let mint = de1_domain::new_shot_id;
+        self.recipe_shot_finalized_with(disposition, now, out, mint)
+    }
+
+    fn recipe_shot_finalized_with(
+        &mut self,
+        disposition: ShotDisposition,
+        now: Duration,
+        out: &mut CoreOutput,
+        mint: impl FnOnce() -> String,
+    ) -> bool {
+        if self.read_only {
+            self.recipe_shot_lost(now);
+            return false;
+        }
+        let Some(claim) = self.recipe_shot_claim.take() else {
+            let owns_cup = self.user_session.recipe_attribution
+                && !self.read_only
+                && self.user_session.recipe_run.as_ref().is_some_and(|r| {
+                    matches!(
+                        r.phase(),
+                        RunPhase::Armed | RunPhase::Running | RunPhase::Paused
+                    )
+                });
+            if owns_cup {
+                self.cup_recipe_shot_completed(false, now, out);
+            }
+            return owns_cup;
+        };
+        let Some(shot) = self.pending_shot.as_ref() else {
+            self.recipe_lose_claim(&claim);
+            self.cup_recipe_shot_completed(false, now, out);
+            return true;
+        };
+        let at = self.recipe_now(now);
+        let Some(run) = self.user_session.recipe_run.as_mut() else {
+            return false;
+        };
+        if shot.record.samples.is_empty() || disposition == ShotDisposition::SkipCleaning {
+            self.recipe_lose_claim(&claim);
+            self.cup_recipe_shot_completed(false, now, out);
+            return true;
+        }
+        let Some(shot) = self.pending_shot.take() else {
+            return false;
+        };
+        let id = mint();
+        let recipe_name = run.doc().name.clone();
+        let previous_profile = run.doc().steps.iter().any(|step| {
+            step.id == claim.run_ref().step_id
+                && matches!(&step.kind, StepKind::Shot(settings)
+                    if matches!(&settings.profile, ProfileChoice::Profile { id, .. }
+                        if shot.as_run.as_ref().is_some_and(|ran| ran.profile.id != *id)))
+        });
+        let before = run.open_projection();
+        let events = run.flow_ended_claimed(
+            &claim,
+            &FlowEnd {
+                kind: MachineSession::Shot,
+                id: id.clone(),
+                kept: disposition == ShotDisposition::Record,
+                ran_s: Some(shot.record.duration.as_secs_f32()),
+                weighed_g: shot.final_weight,
+                previous_profile,
+                started_ms: claim.started_ms(),
+            },
+            at,
+        );
+        let replaced_shots = replaced_shots(before, &events, &id);
+        let discard_at_stop =
+            (disposition == ShotDisposition::DiscardAborted).then(|| DiscardedRecipeShot {
+                id: id.clone(),
+                run_id: claim.run_ref().run_id.clone(),
+                at_stop: self.recipe_cup_at_stop(),
+            });
+        let ended = events
+            .iter()
+            .any(|event| matches!(event, RunEvent::CupEnded));
+        // Claim provenance now, before a next physical start can see/reuse
+        // this grind or make a different dose claim. Legacy taking remains
+        // unchanged. An aborted pull releases the exact old claim.
+        if let Some(at) = self.pending_grind_ended_at.take() {
+            self.claim_taken_grind(&id, at);
+        }
+        self.dose_shot_taken(&id);
+        if disposition == ShotDisposition::DiscardAborted {
+            self.release_shot_grind(&id);
+            let release = self.release_shot_dose(&id, duration_to_ms(now));
+            out.events.extend(release.events);
+            out.commands.extend(release.commands);
+        }
+        self.cup_recipe_shot_completed(ended, now, out);
+        let flow_cal_draft = self.take_flow_cal_shot_draft();
+        self.pending_recipe_handoffs
+            .push_back(PendingRecipeHandoff::Shot(Box::new(PendingRecipeShot {
+                completed: shot,
+                flow_cal_draft,
+                id,
+                recipe_name,
+                disposition,
+                events,
+                session_json: String::new(),
+                open_run: None,
+                replaced_shots,
+                discard_at_stop,
+            })));
+        true
+    }
+
+    /// Freeze the checkpoint after the cup and any held dose reading have
+    /// transitioned, still before a next physical start in this output.
+    pub(crate) fn seal_recipe_handoff(&mut self, now: Duration) {
+        if self
+            .pending_recipe_handoffs
+            .back()
+            .is_some_and(|p| p.session_json().is_empty())
+        {
+            let at = self.recipe_now(now);
+            let checkpoint = self.session_state_json(at.mono_ms, at.wall_ms);
+            let open_run = self
+                .user_session
+                .recipe_run
+                .as_ref()
+                .and_then(RecipeRun::open_projection);
+            if let Some(pending) = self.pending_recipe_handoffs.back_mut() {
+                pending.seal(checkpoint, open_run);
+            }
+        }
+    }
+
+    /// Take the oldest attributed capture on its completion event. A later
+    /// completion cannot replace or relabel a captured payload that hasn't
+    /// been taken. A legacy row-only take cannot consume it. The shell's id cannot
+    /// replace the already allocated actual ID, and replay/mirror contexts
+    /// cannot consume a live attribution. Not yet exposed over FFI or wasm.
+    pub fn take_recipe_captured_shot(
+        &mut self,
+        mut ctx: ShotCaptureContext,
+    ) -> Option<RecipeCapturedShot> {
+        if ctx.replay || ctx.mirror_copy {
+            return None;
+        }
+        if !matches!(self.pending_recipe_handoffs.front(), Some(PendingRecipeHandoff::Shot(pending)) if !pending.session_json.is_empty())
+        {
+            return None;
+        }
+        let PendingRecipeHandoff::Shot(pending) = self.pending_recipe_handoffs.pop_front()? else {
+            return None;
+        };
+        let pending = *pending;
+        ctx.id = Some(pending.id);
+        let mut shot = de1_domain::assemble_stored_shot(pending.completed, ctx.clone())?;
+        self.flow_cal_shot_stored_with_draft(&shot, &ctx, pending.flow_cal_draft);
+        if let Some(run_ref) = pending.events.iter().find_map(|event| match event {
+            RunEvent::FlowCounted { flow_id, run_ref } if flow_id == &shot.id => Some(run_ref),
+            _ => None,
+        }) {
+            shot.run = Some(run_ref.clone());
+            shot.recipe_name = Some(pending.recipe_name);
+        }
+        Some(RecipeCapturedShot {
+            shot,
+            disposition: pending.disposition,
+            events: pending.events,
+            session_json: pending.session_json,
+            open_run: pending.open_run,
+            replaced_shots: pending.replaced_shots,
+            discard_at_stop: pending.discard_at_stop,
+        })
+    }
+
+    /// Drain a rowless ownership release in the same chronological queue
+    /// as shot captures. Neither take can skip a different kind at its head.
+    /// Callers must commit and acknowledge each handoff in order.
+    pub fn take_recipe_session_change(&mut self) -> Option<RecipeSessionChange> {
+        if !matches!(self.pending_recipe_handoffs.front(), Some(PendingRecipeHandoff::Session(change)) if !change.session_json.is_empty())
+        {
+            return None;
+        }
+        match self.pending_recipe_handoffs.pop_front()? {
+            PendingRecipeHandoff::Session(change) => Some(change),
+            PendingRecipeHandoff::Shot(_) => None,
+        }
+    }
+
+    /// Exact live detach of a positively owned shot. A stale, closed or
+    /// non-shot offer is not this contract (closed history has its existing
+    /// detach API). No machine commands or new row are generated.
+    ///
+    /// # Errors
+    /// Not a current active shot offer, physical flow busy, or pending
+    /// captures still waiting to be drained.
+    pub fn recipe_detach_active_shot(
+        &mut self,
+        action: &RunAction,
+        shot_id: &str,
+        now_ms: u64,
+    ) -> Result<RecipeSessionChange, String> {
+        if !self.user_session.recipe_attribution
+            || self.read_only
+            || action.action != RunActionKind::Detach
+        {
+            return Err("Not a live recipe detach".into());
+        }
+        if !self.pending_recipe_handoffs.is_empty() {
+            return Err("Drain the earlier recipe capture first".into());
+        }
+        if self
+            .pick_lock()
+            .is_some_and(|lock| lock.reason != PickLockReason::Brew)
+        {
+            return Err("Finish the current physical flow first".into());
+        }
+        let run = self
+            .user_session
+            .recipe_run
+            .as_ref()
+            .ok_or("No active recipe")?;
+        let open = run
+            .open_projection()
+            .filter(|open| open.run_id == action.run_id)
+            .ok_or("That run has ended")?;
+        let owner = open
+            .shots
+            .into_iter()
+            .find(|owner| {
+                owner.id == shot_id
+                    && Some(owner.link.step_id.as_str()) == action.step_id.as_deref()
+            })
+            .ok_or("No matching positive shot owner at that step")?;
+        let now = self.clock.max(ms_to_duration(now_ms));
+        let at = self.recipe_now(now);
+        let recipe_name = run.doc().name.clone();
+        let mut candidate = run.clone();
+        let events = candidate.action(action, at);
+        if !events.iter().any(|event| {
+            matches!(event, RunEvent::Detached { run_id, step_id, flow_id: Some(id), closed: false }
+            if run_id == &owner.link.run_id && step_id == &owner.link.step_id && id == &owner.id)
+        }) {
+            let message = events
+                .iter()
+                .find_map(|event| match event {
+                    RunEvent::Refused { message } => Some(message.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("That shot is no longer detachable");
+            return Err(message.to_owned());
+        }
+        let open_run = candidate.open_projection();
+        self.user_session.recipe_run = Some(candidate);
+        self.clock = now;
+        Ok(RecipeSessionChange {
+            run_id: owner.link.run_id.clone(),
+            events,
+            open_run,
+            session_json: self.session_state_json(at.mono_ms, at.wall_ms),
+            released_shots: vec![OwnerRelease::Detach { owner, recipe_name }],
+        })
+    }
+
+    /// Keep the exact discarded capture after all. Re-match it in the same
+    /// live run; the actual ID and telemetry never change. If that run has
+    /// moved on or another physical flow owns the boundary, the already
+    /// captured row is a plain kept shot, not a new recipe owner. A linked
+    /// result must be committed with its checkpoint; ordinary fallback is
+    /// allowed only when this transition has no link.
+    /// Not yet bound to either shell.
+    ///
+    /// # Errors
+    /// The capture is not this live discard, or earlier handoffs need draining.
+    pub fn recipe_shot_kept(
+        &mut self,
+        capture: &mut RecipeCapturedShot,
+        now_ms: u64,
+    ) -> Result<CoreOutput, String> {
+        let discard = capture
+            .discard_at_stop
+            .as_ref()
+            .ok_or("No discarded recipe capture")?;
+        if capture.disposition != ShotDisposition::DiscardAborted
+            || capture.shot.id != discard.id
+            || capture.shot.run.is_some()
+            || capture.shot.replay
+            || capture.shot.mirror_copy
+            || self.read_only
+        {
+            return Err("Not the original live discarded shot".into());
+        }
+        if !self.pending_recipe_handoffs.is_empty() {
+            return Err("Drain the earlier recipe capture first".into());
+        }
+        let physical_busy = self
+            .pick_lock()
+            .is_some_and(|lock| lock.reason != PickLockReason::Brew);
+        let now = self.clock.max(ms_to_duration(now_ms));
+        let at = self.recipe_now(now);
+        let mut out = CoreOutput::default();
+        let mut events = Vec::new();
+        let mut before = None;
+        let mut recipe_name = None;
+        if !physical_busy
+            && self.user_session.recipe_attribution
+            && let Some(run) = &mut self.user_session.recipe_run
+            && run.run_id() == discard.run_id
+        {
+            before = run.open_projection();
+            recipe_name = Some(run.doc().name.clone());
+            events = run.shot_kept(&capture.shot.id, at);
+        }
+        let link = events.iter().find_map(|event| match event {
+            RunEvent::FlowCounted { flow_id, run_ref } if flow_id == &capture.shot.id => {
+                Some(run_ref.clone())
+            }
+            _ => None,
+        });
+        let at_stop = discard.at_stop;
+        capture.disposition = ShotDisposition::Record;
+        capture.discard_at_stop = None;
+        capture.events = events;
+        capture.replaced_shots = replaced_shots(before, &capture.events, &capture.shot.id);
+        if let Some(link) = link {
+            capture.shot.run = Some(link);
+            capture.shot.recipe_name = recipe_name;
+            self.clock = now;
+            if capture
+                .events
+                .iter()
+                .any(|event| matches!(event, RunEvent::CupEnded))
+            {
+                self.cup_recipe_end_at(at_stop, now, &mut out);
+            }
+            capture.open_run = self
+                .user_session
+                .recipe_run
+                .as_ref()
+                .and_then(RecipeRun::open_projection);
+            capture.session_json = self.session_state_json(at.mono_ms, at.wall_ms);
+        } else {
+            // No attribution changed. The shell may keep this ordinary row,
+            // but must not commit a stale physical-end recipe checkpoint.
+            capture.open_run = None;
+            capture.session_json.clear();
+        }
+        Ok(out)
+    }
+
+    /// Whether any selection may change right now. A hand clock locks only
+    /// once started; an armed or parked recipe does not. Physical machine
+    /// activity always wins, including a shot still settling its result.
+    #[must_use]
+    pub fn pick_lock(&self) -> Option<PickLock> {
+        let machine_mode = self
+            .last_state
+            .and_then(|state| ActiveMode::of(state.state));
+        let (reason, note) = match machine_mode {
+            Some(ActiveMode::Espresso) => (PickLockReason::Shot, "Finish the current shot first"),
+            Some(ActiveMode::Steam | ActiveMode::SteamRinse) => {
+                (PickLockReason::Steam, "Finish steaming first")
+            }
+            Some(ActiveMode::HotWater) => (PickLockReason::Water, "Finish the hot water first"),
+            Some(ActiveMode::Flush) => (PickLockReason::Flush, "Finish flushing first"),
+            None if self.shot_started.is_some() || self.post_shot_settle.is_some() => {
+                (PickLockReason::Shot, "Finish the current shot first")
+            }
+            None if self.user_session.recipe_run.as_ref().is_some_and(|run| {
+                run.current_index()
+                    .and_then(|i| run.doc().steps.get(i))
+                    .is_some_and(|step| step.group() == StepGroup::Hand)
+            }) =>
+            {
+                (PickLockReason::Brew, "Finish the current brew first")
+            }
+            None => return None,
+        };
+        Some(PickLock {
+            reason,
+            note: note.to_owned(),
+        })
+    }
+
+    /// The runner's view, without a shell-side clock or step state machine.
+    #[must_use]
+    pub fn recipe_run_view(&self) -> Option<RecipeRunView> {
+        self.user_session
+            .recipe_run
+            .as_ref()
+            .map(|r| r.view(self.recipe_now(self.clock)))
+    }
+
+    /// What the recipe currently holds. The compatibility facade still has
+    /// its legacy idle-sleep policy until unified attribution is wired.
+    #[must_use]
+    pub fn run_holds(&self) -> RunHolds {
+        self.user_session
+            .recipe_run
+            .as_ref()
+            .map_or_else(RunHolds::default, RecipeRun::holds)
+    }
+
+    /// Persist the cup and the run together. The run snapshot deliberately
+    /// excludes series; neither a timer tick nor a sample is a storage write.
+    pub fn session_state_json(&self, now_mono_ms: u64, now_wall_ms: u64) -> String {
+        let at = RunNow {
+            mono_ms: now_mono_ms,
+            wall_ms: now_wall_ms,
+        };
+        let mut cup = self.user_session.cup.clone();
+        cup.last_ended = None;
+        let snapshot = SessionSnapshot {
+            v: SESSION_VERSION,
+            cup,
+            run: self
+                .user_session
+                .recipe_run
+                .as_ref()
+                .map(|r| r.snapshot(at)),
+            attributed: self.user_session.recipe_attribution,
+            recipe_reading_seq: self.user_session.recipe_reading_seq,
+        };
+        serde_json::to_string(&snapshot).unwrap_or_else(|_| "null".to_owned())
+    }
+
+    /// Resume local session state at a possibly new monotonic origin. Accept
+    /// the old cup-only blob as well; an invalid run cannot discard a valid
+    /// cup. Do not synchronize machine settings as a side effect of loading.
+    ///
+    /// # Errors
+    /// A malformed or unsupported session envelope (nothing is changed).
+    pub fn session_resume(
+        &mut self,
+        json: &str,
+        now_mono_ms: u64,
+        now_wall_ms: u64,
+    ) -> Result<CoreOutput, String> {
+        if self.user_session.recipe_attribution || !self.pending_recipe_handoffs.is_empty() {
+            return Err("Attributed session recovery requires history authority".into());
+        }
+        let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let snapshot = if value.get("v").is_some() {
+            let snap: SessionSnapshot = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            if snap.v != SESSION_VERSION {
+                return Err(format!("unsupported session version {}", snap.v));
+            }
+            if snap.attributed {
+                return Err("Attributed session recovery requires history authority".into());
+            }
+            snap
+        } else {
+            SessionSnapshot {
+                v: SESSION_VERSION,
+                cup: serde_json::from_value(value).map_err(|e| e.to_string())?,
+                run: None,
+                attributed: false,
+                recipe_reading_seq: None,
+            }
+        };
+        let now = ms_to_duration(now_mono_ms);
+        let at = RunNow {
+            mono_ms: now_mono_ms,
+            wall_ms: now_wall_ms,
+        };
+        let facts = ResumeFacts {
+            de1_slept: self.last_state.is_some_and(|s| {
+                matches!(
+                    s.state,
+                    de1_protocol::MachineState::Sleep | de1_protocol::MachineState::GoingToSleep
+                )
+            }),
+        };
+        self.seed_session_cup(snapshot.cup);
+        self.note_wall_clock(now, now_wall_ms);
+        self.clock = self.clock.max(now);
+        self.user_session.recipe_run = None;
+        let mut out = CoreOutput::default();
+        if let Some(saved) = snapshot.run {
+            match RecipeRun::resume(saved, at, facts) {
+                Ok((run, events)) => {
+                    self.user_session.recipe_run = Some(run);
+                    self.map_legacy_run_events(events, now, &mut out);
+                }
+                Err(message) => out.events.push(Event::DecodeError {
+                    message: format!("session_resume: {message}"),
+                }),
+            }
+        }
+        Ok(out)
+    }
+
     /// Arm a guided brew session for `recipe_json` (a [`BrewRecipe`]).
     /// Replaces a previously armed session; a running or paused one is refused
     /// so a stray double-tap cannot discard its recording. The legacy shell
     /// still receives only its normal guided-brew events.
     pub fn brew_session_arm(&mut self, recipe_json: &str, start_on_pour: bool) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if self
-            .user_session
-            .recipe_run
-            .as_ref()
-            .is_some_and(|run| matches!(run.phase(), RunPhase::Running | RunPhase::Paused))
+        if self.user_session.recipe_attribution
+            || self
+                .user_session
+                .recipe_run
+                .as_ref()
+                .is_some_and(|run| matches!(run.phase(), RunPhase::Running | RunPhase::Paused))
         {
             out.events.push(Event::DecodeError {
                 message: "brew_session_arm refused: a session is already running".to_owned(),
@@ -96,7 +810,9 @@ impl CremaCore {
 
     /// Drop the session without a summary (backing out or discarding).
     pub fn brew_session_cancel(&mut self) -> CoreOutput {
-        self.user_session.recipe_run = None;
+        if !self.user_session.recipe_attribution {
+            self.user_session.recipe_run = None;
+        }
         CoreOutput::default()
     }
 
@@ -109,12 +825,16 @@ impl CremaCore {
         let now = ms_to_duration(now_ms);
         let at = self.recipe_now(now);
         let mut out = CoreOutput::default();
+        if self.user_session.recipe_attribution {
+            return out;
+        }
         let Some(run) = self.user_session.recipe_run.as_mut() else {
             return out;
         };
         if !allowed(run.phase()) {
             return out;
         }
+        self.clock = self.clock.max(now);
         let step_id = if kind == RunActionKind::Next {
             run.current_index()
                 .and_then(|i| run.doc().steps.get(i))
@@ -195,6 +915,11 @@ impl CremaCore {
         now: Duration,
         out: &mut CoreOutput,
     ) {
+        // This is the compatibility-only path until unified readings and
+        // closes have the same coordinated persistence consumer.
+        if self.user_session.recipe_attribution {
+            return;
+        }
         let at = self.recipe_now(now);
         if let Some(run) = self.user_session.recipe_run.as_mut() {
             let events = run.reading(
@@ -210,6 +935,9 @@ impl CremaCore {
     }
 
     pub(crate) fn tick_recipe_run(&mut self, now: Duration, out: &mut CoreOutput) {
+        if self.user_session.recipe_attribution {
+            return;
+        }
         let at = self.recipe_now(now);
         if let Some(run) = self.user_session.recipe_run.as_mut() {
             let events = run.tick_legacy_brew(at);
@@ -220,6 +948,1316 @@ impl CremaCore {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    const RECIPE: &str = r#"{
+        "id": "recipe:test", "name": "Test Pour", "method": "pourover",
+        "doseG": 15, "waterG": 250,
+        "steps": [{"kind": "pour", "targetWaterG": 250, "advance": "auto"}],
+        "favourite": false, "createdAt": 0, "updatedAt": 0
+    }"#;
+
+    // Exercise real notification/settle/reset paths while the unified arm
+    // and persistence APIs remain unbound. This fixture opts in explicitly;
+    // neither the legacy facade nor any shell can set this mode.
+    fn attributed_core(shots: usize) -> CremaCore {
+        let mut core = CremaCore::new();
+        core.on_notification(crate::Source::De1State, &[2, 0], 0);
+        core.set_wall_clock(0, 100_000);
+        let steps = (0..shots)
+            .map(|i| {
+                serde_json::json!({
+                    "id": format!("s_shot{i:04}"), "kind": "shot",
+                    "profile": {"type":"profile", "id":"profile:example", "name":"Example"},
+                    "doseG":18, "yieldTarget":{"mode":"grams", "value":36}
+                })
+            })
+            .collect::<Vec<_>>();
+        let doc = de1_domain::RecipeDoc::from_value(serde_json::json!({
+            "v":1, "id":"recipe:example", "name":"Example drink", "steps":steps,
+            "createdAt":1, "updatedAt":1
+        }))
+        .unwrap();
+        core.user_session.recipe_run = Some(RecipeRun::arm(
+            doc,
+            RunArm::default(),
+            "run:example".into(),
+            core.recipe_now(Duration::ZERO),
+        ));
+        core.user_session.recipe_attribution = true;
+        core.user_session.cup.changes.yield_g = Some(40.0);
+        core.set_cup_dose_reading(18.0, Duration::from_millis(1), 100_001);
+        core
+    }
+
+    const SHOT_SAMPLE: [u8; 19] = [
+        0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00,
+        0x60, 0x40, 0x03, 0x96,
+    ];
+
+    fn start_shot(core: &mut CremaCore, at: u64, sample: bool) -> CoreOutput {
+        use crate::Source;
+        let out = core.on_notification(Source::De1State, &[4, 5], at);
+        if sample {
+            core.on_notification(Source::De1ShotSample, &SHOT_SAMPLE, at + 250);
+        }
+        out
+    }
+
+    fn kept_shot(core: &mut CremaCore, at: u64) -> CoreOutput {
+        start_shot(core, at, true);
+        core.on_notification(crate::Source::De1State, &[2, 0], at + 12_000)
+    }
+
+    fn captured(core: &mut CremaCore) -> RecipeCapturedShot {
+        assert!(
+            core.take_stored_shot(ShotCaptureContext::default())
+                .is_none(),
+            "no ordinary-row fallback"
+        );
+        assert!(
+            core.take_recipe_captured_shot(ShotCaptureContext {
+                replay: true,
+                ..ShotCaptureContext::default()
+            })
+            .is_none()
+        );
+        core.take_recipe_captured_shot(ShotCaptureContext {
+            id: Some("shot:caller-must-not-replace".into()),
+            completed_at: 120_000,
+            ..ShotCaptureContext::default()
+        })
+        .unwrap()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    use de1_history::store::{
+        Applied, CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenOptions,
+        RecipeCaptureCommit, Role, RowIn, Store, Write,
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn capture_commit(
+        capture: RecipeCapturedShot,
+        expected: Option<CaptureRevision>,
+        authority: &CaptureAuthority,
+    ) -> RecipeCaptureCommit {
+        let revision = expected.as_ref().map_or(1, |old| old.revision + 1);
+        let run_id = capture.shot.run.as_ref().unwrap().run_id.clone();
+        RecipeCaptureCommit {
+            expected,
+            checkpoint: CaptureCheckpoint {
+                stamp: CaptureRevision {
+                    authority: authority.clone(),
+                    lineage: "local-example".into(),
+                    revision,
+                },
+                open_run: capture.open_run,
+                session_json: capture.session_json,
+            },
+            run_id,
+            rows: vec![RowIn::new(capture.shot.to_json().unwrap())],
+            replaced_shots: capture.replaced_shots,
+            released_shots: vec![],
+            closed_run_json: capture.events.into_iter().find_map(|e| match e {
+                RunEvent::Closed(closed) => Some(serde_json::to_string(&closed.record).unwrap()),
+                _ => None,
+            }),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn session_commit(
+        change: RecipeSessionChange,
+        expected: CaptureRevision,
+    ) -> RecipeCaptureCommit {
+        let mut stamp = expected.clone();
+        stamp.revision += 1;
+        RecipeCaptureCommit {
+            expected: Some(expected),
+            checkpoint: CaptureCheckpoint {
+                stamp,
+                open_run: change.open_run,
+                session_json: change.session_json,
+            },
+            run_id: change.run_id,
+            rows: vec![],
+            closed_run_json: None,
+            replaced_shots: vec![],
+            released_shots: change.released_shots,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn actual_capture_and_closed_run_land_in_the_same_history_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let mut store = Store::open(&path, OpenOptions::new(Role::Authority).create(1)).unwrap();
+        let authority = store.prepare_recipe_capture_authority().unwrap();
+        let mut core = attributed_core(2);
+        // Delay both app takes: the first checkpoint and owner must not name
+        // the second completion or the newly rearmed run.
+        core.recipe_shot_mint = || "shot:persist-first".into();
+        kept_shot(&mut core, 1_000);
+        core.recipe_shot_mint = || "shot:persist-second".into();
+        kept_shot(&mut core, 14_000);
+        let first = captured(&mut core);
+        let second = captured(&mut core);
+        let first = capture_commit(first, None, &authority);
+        let close = capture_commit(second, Some(first.checkpoint.stamp.clone()), &authority);
+        let write_first = Write::RecipeCapture(Box::new(first.clone()));
+        assert!(matches!(
+            store.apply("tab", 1, 0, &write_first).unwrap(),
+            Applied::Done(_)
+        ));
+        assert!(store.recipe_capture_committed(&first).unwrap());
+        assert_eq!(
+            store.recipe_capture_checkpoint().unwrap(),
+            Some(first.checkpoint.clone())
+        );
+        assert_eq!(store.get(&["shot:persist-first".into()]).unwrap().len(), 1);
+        assert!(store.get_run("run:example").unwrap().is_none());
+        let before = store.portable_export_begin().unwrap();
+        assert_eq!((before.count, before.omitted_active), (0, 1));
+        // Failure before commit leaves the first active group intact; this
+        // payload can be retried unchanged. Lost acknowledgement afterward
+        // is reconciled against its exact receipt rather than just RPC seq.
+        let write_close = Write::RecipeCapture(Box::new(close.clone()));
+        store.faults().fail_at("recipe_capture.checkpoint", 0);
+        assert!(store.apply("tab", 2, 0, &write_close).is_err());
+        assert!(!store.recipe_capture_committed(&close).unwrap());
+        assert!(store.recipe_capture_committed(&first).unwrap());
+        assert!(store.get_run("run:example").unwrap().is_none());
+        assert!(
+            store
+                .get(&["shot:persist-second".into()])
+                .unwrap()
+                .is_empty()
+        );
+        store.faults().fail_at("apply.committed", 0);
+        assert!(store.apply("tab", 2, 0, &write_close).is_err());
+        assert!(store.recipe_capture_committed(&close).unwrap());
+        assert!(
+            store
+                .portable_export_runs_after(before.token, "", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.export_next(before.token, 10).unwrap().is_empty());
+        store.export_end(before.token).unwrap();
+        drop(store);
+        let mut store = Store::open(&path, OpenOptions::new(Role::Authority)).unwrap();
+        assert!(store.recipe_capture_committed(&close).unwrap());
+        assert_eq!(
+            store.recipe_capture_checkpoint().unwrap(),
+            Some(close.checkpoint.clone())
+        );
+        assert_eq!(store.get_run("run:example").unwrap(), close.closed_run_json);
+        let after = store.portable_export_begin().unwrap();
+        assert_eq!((after.count, after.omitted_active), (2, 0));
+        let rows = store.export_next(after.token, 10).unwrap();
+        for row in &rows {
+            let shot = StoredShot::from_json(&row.row_json).unwrap();
+            assert_eq!(shot.run.unwrap().run_id, "run:example");
+            assert_eq!(shot.record.samples.len(), 1);
+        }
+        assert_eq!(
+            store
+                .portable_export_runs_after(after.token, "", 10)
+                .unwrap(),
+            vec![close.closed_run_json.unwrap()]
+        );
+        store.export_end(after.token).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn actual_redo_replaces_only_the_positive_owner_and_preserves_old_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(
+            dir.path().join("history.db"),
+            OpenOptions::new(Role::Authority).create(1),
+        )
+        .unwrap();
+        let authority = store.prepare_recipe_capture_authority().unwrap();
+        let mut core = attributed_core(2);
+        core.recipe_shot_mint = || "shot:old-result".into();
+        kept_shot(&mut core, 1_000);
+        let first = capture_commit(captured(&mut core), None, &authority);
+        assert!(matches!(
+            store
+                .apply("tab", 1, 0, &Write::RecipeCapture(Box::new(first.clone())))
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        let old_owner = first.checkpoint.open_run.as_ref().unwrap().shots[0].clone();
+        let mut edited: Value = serde_json::from_str(
+            &store.get(std::slice::from_ref(&old_owner.id)).unwrap()[0].row_json,
+        )
+        .unwrap();
+        edited["metadata"]["notes"] = serde_json::json!("Example note added after capture");
+        edited["future"] = serde_json::json!({"raw":true});
+        store.upsert(&[RowIn::new(edited.to_string())]).unwrap();
+        let old_raw = store.get(std::slice::from_ref(&old_owner.id)).unwrap()[0]
+            .row_json
+            .clone();
+
+        let at = core.recipe_now(ms_to_duration(13_100));
+        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let events = run.action(
+            &RunAction {
+                run_id: old_owner.link.run_id.clone(),
+                step_id: Some(old_owner.link.step_id.clone()),
+                action: RunActionKind::Redo,
+            },
+            at,
+        );
+        assert!(!events.iter().any(|e| matches!(e, RunEvent::Refused { .. })));
+        assert_eq!(
+            run.open_projection().unwrap().shots,
+            vec![old_owner.clone()]
+        );
+        core.recipe_shot_mint = || "shot:new-result".into();
+        kept_shot(&mut core, 14_000);
+        let redo = capture_commit(
+            captured(&mut core),
+            Some(first.checkpoint.stamp.clone()),
+            &authority,
+        );
+        assert_eq!(redo.replaced_shots, vec![old_owner.clone()]);
+        let new_owner = &redo.checkpoint.open_run.as_ref().unwrap().shots[0];
+        assert_eq!(new_owner.id, "shot:new-result");
+        assert_eq!(new_owner.link, old_owner.link);
+        // Refuse an implicit replacement even when the incoming row is valid.
+        let mut missing_proof = redo.clone();
+        missing_proof.replaced_shots.clear();
+        assert!(matches!(
+            store
+                .apply("tab", 2, 0, &Write::RecipeCapture(Box::new(missing_proof)))
+                .unwrap(),
+            Applied::Refused { .. }
+        ));
+        store.faults().fail_at("recipe_capture.checkpoint", 0);
+        let write_redo = Write::RecipeCapture(Box::new(redo.clone()));
+        assert!(store.apply("tab", 3, 0, &write_redo).is_err());
+        assert!(store.recipe_capture_committed(&first).unwrap());
+        assert!(
+            store
+                .get(std::slice::from_ref(&new_owner.id))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(
+            store.apply("tab", 3, 0, &write_redo).unwrap(),
+            Applied::Done(_)
+        ));
+        assert!(store.recipe_capture_committed(&redo).unwrap());
+        assert_eq!(
+            store.get(std::slice::from_ref(&old_owner.id)).unwrap()[0].row_json,
+            old_raw
+        );
+        let cut = store.portable_export_begin().unwrap();
+        assert_eq!((cut.count, cut.omitted_active), (0, 2));
+        core.recipe_shot_mint = || "shot:second-step".into();
+        kept_shot(&mut core, 27_000);
+        let close = capture_commit(
+            captured(&mut core),
+            Some(redo.checkpoint.stamp.clone()),
+            &authority,
+        );
+        let raw: Value = serde_json::from_str(close.closed_run_json.as_ref().unwrap()).unwrap();
+        assert_eq!(raw["parts"][0]["shotId"], "shot:new-result");
+        assert_eq!(raw["parts"][0]["status"], "redone");
+        assert!(matches!(
+            store
+                .apply("tab", 4, 0, &Write::RecipeCapture(Box::new(close.clone())))
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        assert!(store.recipe_capture_committed(&close).unwrap());
+        assert_eq!(
+            store.get(std::slice::from_ref(&old_owner.id)).unwrap()[0].row_json,
+            old_raw
+        );
+        assert!(store.export_next(cut.token, 10).unwrap().is_empty());
+        assert!(
+            store
+                .portable_export_runs_after(cut.token, "", 10)
+                .unwrap()
+                .is_empty()
+        );
+        store.export_end(cut.token).unwrap();
+        let after = store.portable_export_begin().unwrap();
+        assert_eq!((after.count, after.omitted_active), (3, 0));
+        store.export_end(after.token).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn actual_active_detach_preserves_current_row_edits_and_reopens_its_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(
+            dir.path().join("history.db"),
+            OpenOptions::new(Role::Authority).create(1),
+        )
+        .unwrap();
+        let authority = store.prepare_recipe_capture_authority().unwrap();
+        let mut core = attributed_core(2);
+        core.recipe_shot_mint = || "shot:detached-result".into();
+        kept_shot(&mut core, 1_000);
+        let first = capture_commit(captured(&mut core), None, &authority);
+        assert!(matches!(
+            store
+                .apply("tab", 1, 0, &Write::RecipeCapture(Box::new(first.clone())))
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        let owner = first.checkpoint.open_run.as_ref().unwrap().shots[0].clone();
+        let mut edited: Value =
+            serde_json::from_str(&store.get(std::slice::from_ref(&owner.id)).unwrap()[0].row_json)
+                .unwrap();
+        edited["metadata"]["notes"] = serde_json::json!("Example later note");
+        edited["future"] = serde_json::json!([1, 2, 3]);
+        store.upsert(&[RowIn::new(edited.to_string())]).unwrap();
+        let cut = store.portable_export_begin().unwrap();
+        assert_eq!((cut.count, cut.omitted_active), (0, 1));
+        let action = RunAction {
+            run_id: owner.link.run_id.clone(),
+            step_id: Some(owner.link.step_id.clone()),
+            action: RunActionKind::Detach,
+        };
+        let mut stale = action.clone();
+        stale.run_id = "run:stale-example".into();
+        assert!(
+            core.recipe_detach_active_shot(&stale, &owner.id, 13_100)
+                .is_err()
+        );
+        assert!(
+            core.recipe_detach_active_shot(&action, "shot:stale-result", 13_100)
+                .is_err()
+        );
+        let change = core
+            .recipe_detach_active_shot(&action, &owner.id, 13_100)
+            .unwrap();
+        assert!(
+            core.recipe_detach_active_shot(&action, &owner.id, 13_200)
+                .is_err()
+        );
+        assert_eq!(
+            change.released_shots,
+            vec![OwnerRelease::Detach {
+                owner: owner.clone(),
+                recipe_name: "Example drink".into()
+            }]
+        );
+        assert!(change.open_run.as_ref().unwrap().shots.is_empty());
+        let detach = session_commit(change, first.checkpoint.stamp.clone());
+        let write_detach = Write::RecipeCapture(Box::new(detach.clone()));
+        store.faults().fail_at("recipe_capture.checkpoint", 0);
+        assert!(store.apply("tab", 2, 0, &write_detach).is_err());
+        assert!(store.recipe_capture_committed(&first).unwrap());
+        assert_eq!(
+            store.get(std::slice::from_ref(&owner.id)).unwrap()[0].row_json,
+            edited.to_string()
+        );
+        assert!(matches!(
+            store.apply("tab", 2, 0, &write_detach).unwrap(),
+            Applied::Done(_)
+        ));
+        assert!(store.recipe_capture_committed(&detach).unwrap());
+        let stale_linked = edited.clone();
+        edited.as_object_mut().unwrap().remove("run");
+        edited.as_object_mut().unwrap().remove("recipeName");
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                &store.get(std::slice::from_ref(&owner.id)).unwrap()[0].row_json
+            )
+            .unwrap(),
+            edited
+        );
+        assert!(store.export_next(cut.token, 10).unwrap().is_empty());
+        store.export_end(cut.token).unwrap();
+        let after = store.portable_export_begin().unwrap();
+        assert_eq!((after.count, after.omitted_active), (1, 0));
+        store.export_end(after.token).unwrap();
+        // A later legitimate edit isn't reverted by replaying the exact
+        // acknowledged detach, even through a different RPC client.
+        let mut stale_save = stale_linked.clone();
+        stale_save["metadata"]["notes"] = serde_json::json!("Example newer note");
+        edited["metadata"]["notes"] = serde_json::json!("Example newer note");
+        store.upsert(&[RowIn::new(stale_save.to_string())]).unwrap();
+        assert!(matches!(
+            store.apply("retry", 1, 0, &write_detach).unwrap(),
+            Applied::Done(_)
+        ));
+        assert_eq!(
+            store.get(std::slice::from_ref(&owner.id)).unwrap()[0].row_json,
+            edited.to_string()
+        );
+        core.recipe_shot_mint = || "shot:after-detach".into();
+        kept_shot(&mut core, 14_000);
+        let next = capture_commit(
+            captured(&mut core),
+            Some(detach.checkpoint.stamp.clone()),
+            &authority,
+        );
+        assert_eq!(
+            next.checkpoint.open_run.as_ref().unwrap().shots[0].link,
+            owner.link
+        );
+        assert!(next.replaced_shots.is_empty());
+        assert!(matches!(
+            store
+                .apply("tab", 3, 0, &Write::RecipeCapture(Box::new(next.clone())))
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        // The next receipt no longer describes the detach. A stale ordinary
+        // save still cannot relink that shot, including after reopen.
+        drop(store);
+        let mut store = Store::open(
+            dir.path().join("history.db"),
+            OpenOptions::new(Role::Authority),
+        )
+        .unwrap();
+        stale_save["metadata"]["notes"] = serde_json::json!("Example after reopen");
+        stale_save["recipeName"] = serde_json::json!("Independent label");
+        edited["metadata"]["notes"] = serde_json::json!("Example after reopen");
+        edited["recipeName"] = serde_json::json!("Independent label");
+        store.upsert(&[RowIn::new(stale_save.to_string())]).unwrap();
+        assert_eq!(
+            store.get(std::slice::from_ref(&owner.id)).unwrap()[0].row_json,
+            edited.to_string()
+        );
+        let cut = store.portable_export_begin().unwrap();
+        assert_eq!((cut.count, cut.omitted_active), (1, 1));
+        assert_eq!(
+            store.export_next(cut.token, 10).unwrap()[0].row_json,
+            edited.to_string()
+        );
+        store.export_end(cut.token).unwrap();
+        // No detach evidence for a genuine dangling row with the same
+        // reference. Absence from the positive projection is not evidence.
+        let mut dangling = stale_linked;
+        dangling["id"] = serde_json::json!("shot:dangling-example");
+        store.upsert(&[RowIn::new(dangling.to_string())]).unwrap();
+        assert_eq!(
+            store.get(&["shot:dangling-example".into()]).unwrap()[0].row_json,
+            dangling.to_string()
+        );
+        core.recipe_shot_mint = || "shot:close-after-detach".into();
+        kept_shot(&mut core, 27_000);
+        let close = capture_commit(
+            captured(&mut core),
+            Some(next.checkpoint.stamp.clone()),
+            &authority,
+        );
+        assert!(close.closed_run_json.is_some());
+        assert!(matches!(
+            store
+                .apply("tab", 4, 0, &Write::RecipeCapture(Box::new(close)))
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        store.upsert(&[RowIn::new(stale_save.to_string())]).unwrap();
+        assert_eq!(
+            store.get(std::slice::from_ref(&owner.id)).unwrap()[0].row_json,
+            edited.to_string()
+        );
+        let cut = store.portable_export_begin().unwrap();
+        assert_eq!((cut.count, cut.omitted_active), (4, 0));
+        store.export_end(cut.token).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn interrupted_redo_release_precedes_the_next_actual_capture_across_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(
+            dir.path().join("history.db"),
+            OpenOptions::new(Role::Authority).create(1),
+        )
+        .unwrap();
+        let authority = store.prepare_recipe_capture_authority().unwrap();
+        let mut core = attributed_core(2);
+        core.recipe_shot_mint = || "shot:prior-result".into();
+        kept_shot(&mut core, 1_000);
+        let first = capture_commit(captured(&mut core), None, &authority);
+        assert!(matches!(
+            store
+                .apply("tab", 1, 0, &Write::RecipeCapture(Box::new(first.clone())))
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        let old_owner = first.checkpoint.open_run.as_ref().unwrap().shots[0].clone();
+        let old_raw = store.get(std::slice::from_ref(&old_owner.id)).unwrap()[0]
+            .row_json
+            .clone();
+        let at = core.recipe_now(ms_to_duration(13_100));
+        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let events = run.action(
+            &RunAction {
+                run_id: old_owner.link.run_id.clone(),
+                step_id: Some(old_owner.link.step_id.clone()),
+                action: RunActionKind::Redo,
+            },
+            at,
+        );
+        assert!(!events.iter().any(|e| matches!(e, RunEvent::Refused { .. })));
+        start_shot(&mut core, 14_000, true);
+        core.reset();
+        assert_eq!(core.pending_recipe_handoffs.len(), 1);
+        core.on_notification(crate::Source::De1State, &[2, 0], 15_000);
+        core.recipe_shot_mint = || "shot:after-loss".into();
+        kept_shot(&mut core, 16_000);
+        assert_eq!(core.pending_recipe_handoffs.len(), 2);
+        // Do not let a later capture jump the rowless predecessor.
+        assert!(
+            core.take_recipe_captured_shot(ShotCaptureContext::default())
+                .is_none()
+        );
+        assert!(
+            core.take_stored_shot(ShotCaptureContext::default())
+                .is_none()
+        );
+        let change = core.take_recipe_session_change().unwrap();
+        assert_eq!(
+            change.released_shots,
+            vec![OwnerRelease::Unconfirmed {
+                owner: old_owner.clone()
+            }]
+        );
+        assert!(change.open_run.as_ref().unwrap().shots.is_empty());
+        let saved: SessionSnapshot = serde_json::from_str(&change.session_json).unwrap();
+        let (run, _) = RecipeRun::resume(
+            saved.run.unwrap(),
+            RunNow {
+                mono_ms: 15_000,
+                wall_ms: 115_000,
+            },
+            ResumeFacts::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            run.open_projection().unwrap().shots,
+            Vec::<OwnedShot>::new()
+        );
+        assert_eq!(
+            run.view(RunNow {
+                mono_ms: 15_000,
+                wall_ms: 115_000
+            })
+            .steps[0]
+                .status,
+            de1_domain::StepStatus::Unconfirmed
+        );
+        let release = session_commit(change, first.checkpoint.stamp.clone());
+        assert!(matches!(
+            store
+                .apply(
+                    "tab",
+                    2,
+                    0,
+                    &Write::RecipeCapture(Box::new(release.clone()))
+                )
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        assert!(store.recipe_capture_committed(&release).unwrap());
+        assert_eq!(
+            store.get(std::slice::from_ref(&old_owner.id)).unwrap()[0].row_json,
+            old_raw
+        );
+        let cut = store.portable_export_begin().unwrap();
+        assert_eq!((cut.count, cut.omitted_active), (0, 1));
+        store.export_end(cut.token).unwrap();
+        assert!(core.take_recipe_session_change().is_none());
+        let next = capture_commit(
+            captured(&mut core),
+            Some(release.checkpoint.stamp.clone()),
+            &authority,
+        );
+        assert!(next.replaced_shots.is_empty());
+        assert_eq!(
+            next.checkpoint.open_run.as_ref().unwrap().shots[0].link,
+            old_owner.link
+        );
+        assert!(matches!(
+            store
+                .apply("tab", 3, 0, &Write::RecipeCapture(Box::new(next)))
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        assert_eq!(
+            store.get(std::slice::from_ref(&old_owner.id)).unwrap()[0].row_json,
+            old_raw
+        );
+    }
+
+    #[test]
+    fn empty_redo_telemetry_releases_the_old_owner_without_minting_a_row() {
+        let mut core = attributed_core(2);
+        core.recipe_shot_mint = || "shot:earlier-result".into();
+        kept_shot(&mut core, 1_000);
+        let first = captured(&mut core);
+        let old = first.open_run.unwrap().shots[0].clone();
+        let at = core.recipe_now(ms_to_duration(13_100));
+        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let events = run.action(
+            &RunAction {
+                run_id: old.link.run_id.clone(),
+                step_id: Some(old.link.step_id.clone()),
+                action: RunActionKind::Redo,
+            },
+            at,
+        );
+        assert!(!events.iter().any(|e| matches!(e, RunEvent::Refused { .. })));
+        core.recipe_shot_mint = || panic!("no actual row for missing telemetry");
+        start_shot(&mut core, 14_000, false);
+        core.on_notification(crate::Source::De1State, &[2, 0], 26_000);
+        assert!(
+            core.take_recipe_captured_shot(ShotCaptureContext::default())
+                .is_none()
+        );
+        let release = core.take_recipe_session_change().unwrap();
+        assert_eq!(
+            release.released_shots,
+            vec![OwnerRelease::Unconfirmed { owner: old }]
+        );
+        assert!(release.open_run.unwrap().shots.is_empty());
+        assert!(
+            core.take_stored_shot(ShotCaptureContext::default())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn actual_kept_shots_use_one_id_and_end_cup_only_when_the_run_closes() {
+        let mut core = attributed_core(2);
+        core.recipe_shot_mint = || "shot:actual-first".into();
+        let first_end = kept_shot(&mut core, 1_000);
+        assert!(
+            !first_end
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::CupEnded { .. }))
+        );
+        let first = captured(&mut core);
+        let first_link = first.shot.run.as_ref().unwrap();
+        assert_eq!(first_link.run_id, "run:example");
+        assert_eq!(first_link.step_no, 1);
+        assert_eq!(first.shot.id, "shot:actual-first");
+        assert!(first.events.iter().any(|e| matches!(e, RunEvent::FlowCounted { flow_id, run_ref } if flow_id == &first.shot.id && run_ref == first_link)));
+        assert_eq!(core.user_session.cup.changes.yield_g, Some(40.0));
+        assert!(!core.user_session.cup.dose_reading.unwrap().spent);
+        core.recipe_shot_mint = || "shot:actual-second".into();
+        let second_end = kept_shot(&mut core, 14_000);
+        assert_eq!(
+            second_end
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::CupEnded { .. }))
+                .count(),
+            1
+        );
+        let second = captured(&mut core);
+        let second_link = second.shot.run.as_ref().unwrap();
+        assert_eq!(second_link.step_no, 2);
+        assert_eq!(second_link.run_id, first_link.run_id);
+        assert_eq!(second.shot.id, "shot:actual-second");
+        let closed = second
+            .events
+            .iter()
+            .find_map(|e| match e {
+                RunEvent::Closed(c) => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(closed.record.id, first_link.run_id);
+        let ids = closed
+            .record
+            .parts
+            .iter()
+            .map(|part| match part {
+                de1_domain::RunPart::Known(p) => match &p.detail {
+                    de1_domain::PartDetail::Shot { shot_id, .. } => shot_id.as_deref().unwrap(),
+                    _ => panic!("shot expected"),
+                },
+                _ => panic!("known part expected"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec![first.shot.id.as_str(), second.shot.id.as_str()]);
+        assert!(core.user_session.cup.changes.is_empty());
+        assert!(core.user_session.cup.dose_reading.unwrap().spent);
+        assert_ne!(
+            core.user_session.recipe_run.as_ref().unwrap().run_id(),
+            closed.record.id
+        );
+        assert!(
+            core.take_recipe_captured_shot(ShotCaptureContext::default())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn consecutive_recipe_completions_keep_their_own_payload_events_and_drafts() {
+        use crate::Source;
+        let mut core = attributed_core(2);
+        // Give the calibration recorder an invented machine identity, so
+        // even the rejected measurement drafts exercise delayed ownership.
+        let serial = 1234_u32;
+        let addr = de1_protocol::MmrRegister::SerialNumber
+            .address()
+            .to_be_bytes();
+        let mut reply = [0_u8; 20];
+        reply[..4].copy_from_slice(&[4, addr[1], addr[2], addr[3]]);
+        reply[4..8].copy_from_slice(&serial.to_le_bytes());
+        core.capture.record(Source::De1MmrRead, &reply, 1);
+        core.recipe_shot_mint = || "shot:delayed-first".into();
+        core.set_shot_selections(de1_domain::ShotSelections {
+            grind: Some("12".into()),
+            ..de1_domain::ShotSelections::default()
+        });
+        kept_shot(&mut core, 1_000);
+        assert_eq!(core.pending_recipe_handoffs.len(), 1);
+        // Do not take the first completion before an actual second shot.
+        // Both were kept, and the second closes the very same run.
+        core.recipe_shot_mint = || "shot:delayed-second".into();
+        core.set_shot_selections(de1_domain::ShotSelections {
+            grind: Some("18".into()),
+            ..de1_domain::ShotSelections::default()
+        });
+        start_shot(&mut core, 14_000, false);
+        let mut second_sample = SHOT_SAMPLE;
+        second_sample[17] = 5;
+        core.on_notification(Source::De1ShotSample, &second_sample, 14_250);
+        core.on_notification(Source::De1ShotSample, &second_sample, 14_500);
+        core.on_notification(Source::De1State, &[2, 0], 30_000);
+        assert_eq!(core.pending_recipe_handoffs.len(), 2);
+        // Rebuilding the live connection also preserves both complete
+        // payloads, not just their run links or the newest telemetry.
+        core.reset();
+        assert_eq!(core.pending_recipe_handoffs.len(), 2);
+        let first = captured(&mut core);
+        let second = captured(&mut core);
+        for (result, id, step, frame, samples, grind) in [
+            (&first, "shot:delayed-first", 1, 3, 1, "12"),
+            (&second, "shot:delayed-second", 2, 5, 2, "18"),
+        ] {
+            assert_eq!(result.shot.id, id);
+            let link = result.shot.run.as_ref().unwrap();
+            assert_eq!(link.step_no, step);
+            assert_eq!(result.shot.record.samples.len(), samples);
+            assert_eq!(result.shot.record.samples[0].sample.frame_number, frame);
+            assert_eq!(result.shot.metadata.grinder_setting.as_deref(), Some(grind));
+            assert!(result.events.iter().any(|e| matches!(e, RunEvent::FlowCounted { flow_id, run_ref } if flow_id == id && run_ref == link)));
+        }
+        assert!(
+            !first
+                .events
+                .iter()
+                .any(|e| matches!(e, RunEvent::Closed(_)))
+        );
+        assert!(
+            second
+                .events
+                .iter()
+                .any(|e| matches!(e, RunEvent::Closed(_)))
+        );
+        let first_open = first.open_run.as_ref().unwrap();
+        assert_eq!(first_open.run_id, "run:example");
+        assert_eq!(
+            first_open.shots,
+            vec![de1_domain::OwnedShot {
+                id: first.shot.id.clone(),
+                link: first.shot.run.clone().unwrap(),
+            }]
+        );
+        let next_open = second.open_run.as_ref().unwrap();
+        assert_ne!(next_open.run_id, first_open.run_id);
+        assert!(next_open.shots.is_empty());
+        let first_snapshot: SessionSnapshot = serde_json::from_str(&first.session_json).unwrap();
+        let second_snapshot: SessionSnapshot = serde_json::from_str(&second.session_json).unwrap();
+        assert_eq!(first_snapshot.cup.changes.yield_g, Some(40.0));
+        assert!(second_snapshot.cup.changes.is_empty());
+        let rows = core.flow_calibration().rows(serial);
+        assert_eq!(
+            rows.iter().map(|r| r.shot_id.as_str()).collect::<Vec<_>>(),
+            vec!["shot:delayed-first", "shot:delayed-second"]
+        );
+        assert!(
+            core.take_recipe_captured_shot(ShotCaptureContext::default())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn later_plain_shot_does_not_replace_a_pending_attributed_payload() {
+        use crate::Source;
+        let mut core = attributed_core(1);
+        core.recipe_shot_mint = || "shot:earlier-linked".into();
+        kept_shot(&mut core, 1_000);
+        // The next cup was rearmed, then parked. Its physical shot is plain.
+        core.user_session.recipe_run.as_mut().unwrap().de1_slept();
+        start_shot(&mut core, 14_000, false);
+        let mut plain_sample = SHOT_SAMPLE;
+        plain_sample[17] = 6;
+        core.on_notification(Source::De1ShotSample, &plain_sample, 14_250);
+        core.on_notification(Source::De1State, &[2, 0], 30_000);
+        let earlier = captured(&mut core);
+        assert_eq!(earlier.shot.id, "shot:earlier-linked");
+        assert_eq!(earlier.shot.record.samples[0].sample.frame_number, 3);
+        assert!(earlier.shot.run.is_some());
+        let plain = core
+            .take_stored_shot(ShotCaptureContext {
+                id: Some("shot:plain".into()),
+                ..ShotCaptureContext::default()
+            })
+            .unwrap();
+        assert_eq!(plain.id, "shot:plain");
+        assert_eq!(plain.record.samples[0].sample.frame_number, 6);
+        assert!(plain.run.is_none());
+    }
+
+    #[test]
+    fn actual_settle_then_new_start_closes_old_cup_before_claiming_new_run() {
+        let mut core = attributed_core(1);
+        // An unchanged one-off ends; the yield edited after stop survives.
+        core.user_session.cup.changes.brew_temp = Some(93.0);
+        core.set_auto_tare(false);
+        core.connect_scale("BOOKOO_SC", &[]);
+        core.on_notification(
+            crate::Source::ScaleWeight,
+            &crate::tests::bookoo_packet(0),
+            500,
+        );
+        start_shot(&mut core, 1_000, true);
+        core.on_notification(
+            crate::Source::ScaleWeight,
+            &crate::tests::bookoo_packet(3_600),
+            2_000,
+        );
+        let idle = core.on_notification(crate::Source::De1State, &[2, 0], 13_000);
+        assert!(
+            !idle
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::ShotCompleted { .. }))
+        );
+        // This is an edit and a held weigh for the next cup during settle.
+        core.user_session.cup.changes.yield_g = Some(42.0);
+        core.set_cup_held_reading(19.0, Duration::from_millis(13_050), 113_050);
+        let next = start_shot(&mut core, 13_200, false);
+        assert!(
+            next.events
+                .iter()
+                .any(|e| matches!(e, Event::ShotCompleted { .. }))
+        );
+        assert!(
+            next.events
+                .iter()
+                .any(|e| matches!(e, Event::CupEnded { .. }))
+        );
+        let second_claim = core.recipe_shot_claim.as_ref().unwrap().clone();
+        assert_ne!(second_claim.run_ref().run_id, "run:example");
+        let old = captured(&mut core);
+        assert_eq!(old.shot.run.as_ref().unwrap().run_id, "run:example");
+        assert_eq!(core.recipe_shot_claim.as_ref(), Some(&second_claim));
+        let snapshot: SessionSnapshot = serde_json::from_str(&old.session_json).unwrap();
+        assert!(snapshot.attributed);
+        assert!(
+            CremaCore::new()
+                .session_resume(&old.session_json, 0, 113_200)
+                .is_err()
+        );
+        assert_eq!(snapshot.cup.changes.yield_g, Some(42.0));
+        assert_eq!(snapshot.cup.changes.brew_temp, None);
+        assert_eq!(snapshot.cup.dose_reading.unwrap().g, 19.0);
+        assert!(!snapshot.cup.dose_reading.unwrap().spent);
+        let (saved_run, _) = RecipeRun::resume(
+            snapshot.run.unwrap(),
+            core.recipe_now(ms_to_duration(13_200)),
+            ResumeFacts::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved_run.phase(),
+            RunPhase::Armed,
+            "checkpoint cut predates the new physical start"
+        );
+        assert_eq!(saved_run.run_id(), second_claim.run_ref().run_id);
+    }
+
+    #[test]
+    fn actual_empty_shot_and_reset_never_create_a_positive_owner() {
+        let mut core = attributed_core(1);
+        core.recipe_shot_mint = || panic!("no telemetry, no history identity");
+        start_shot(&mut core, 1_000, false);
+        core.on_notification(crate::Source::De1State, &[2, 0], 13_000);
+        assert!(
+            core.take_recipe_captured_shot(ShotCaptureContext::default())
+                .is_none()
+        );
+        assert!(
+            core.take_stored_shot(ShotCaptureContext::default())
+                .is_none()
+        );
+        assert_eq!(
+            core.recipe_run_view().unwrap().steps[0].status,
+            de1_domain::StepStatus::Unconfirmed
+        );
+        start_shot(&mut core, 14_000, true);
+        core.reset();
+        assert!(core.recipe_shot_claim.is_none());
+        assert_eq!(
+            core.recipe_run_view().unwrap().steps[0].status,
+            de1_domain::StepStatus::Unconfirmed
+        );
+        assert!(
+            core.take_recipe_captured_shot(ShotCaptureContext::default())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn reset_during_settle_preserves_the_real_attributed_capture() {
+        let mut core = attributed_core(1);
+        core.set_auto_tare(false);
+        core.connect_scale("BOOKOO_SC", &[]);
+        core.on_notification(
+            crate::Source::ScaleWeight,
+            &crate::tests::bookoo_packet(0),
+            500,
+        );
+        start_shot(&mut core, 1_000, true);
+        core.on_notification(
+            crate::Source::ScaleWeight,
+            &crate::tests::bookoo_packet(3_600),
+            2_000,
+        );
+        let idle = core.on_notification(crate::Source::De1State, &[2, 0], 13_000);
+        assert!(
+            !idle
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::ShotCompleted { .. }))
+        );
+        let reset = core.reset();
+        assert!(
+            reset
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::ShotCompleted { .. }))
+        );
+        let saved = captured(&mut core);
+        assert!(saved.events.iter().any(
+            |e| matches!(e, RunEvent::FlowCounted { flow_id, .. } if flow_id == &saved.shot.id)
+        ));
+        assert_eq!(saved.shot.run.as_ref().unwrap().run_id, "run:example");
+        assert!(core.recipe_shot_claim.is_none());
+        assert_eq!(core.recipe_run_view().unwrap().phase, RunPhase::Armed);
+    }
+
+    #[test]
+    fn cleaning_does_not_allocate_a_recipe_identity_or_advance_the_step() {
+        let mut core = attributed_core(1);
+        core.active_beverage_type = de1_domain::BeverageType::Cleaning;
+        core.recipe_shot_mint = || panic!("maintenance is not an attributed shot");
+        let out = kept_shot(&mut core, 1_000);
+        assert!(out.events.iter().any(|e| matches!(
+            e,
+            Event::ShotCompleted {
+                disposition: ShotDisposition::SkipCleaning,
+                ..
+            }
+        )));
+        assert!(
+            core.take_recipe_captured_shot(ShotCaptureContext::default())
+                .is_none()
+        );
+        assert_eq!(core.recipe_run_view().unwrap().phase, RunPhase::Armed);
+    }
+
+    #[test]
+    fn physical_shot_start_and_end_commands_keep_the_existing_path() {
+        let mut unified = attributed_core(1);
+        let mut legacy = attributed_core(1);
+        legacy.user_session.recipe_attribution = false;
+        legacy.user_session.recipe_run = None;
+        let a = start_shot(&mut unified, 1_000, true);
+        let b = start_shot(&mut legacy, 1_000, true);
+        assert_eq!(a.commands, b.commands);
+        let a = unified.on_notification(crate::Source::De1State, &[2, 0], 13_000);
+        let b = legacy.on_notification(crate::Source::De1State, &[2, 0], 13_000);
+        assert_eq!(a.commands, b.commands);
+        assert!(
+            unified
+                .take_recipe_captured_shot(ShotCaptureContext::default())
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn actual_mirror_or_legacy_capture_keeps_caller_id_and_no_link() {
+        for mirror in [true, false] {
+            let mut core = attributed_core(1);
+            core.set_read_only(mirror);
+            core.user_session.recipe_attribution = mirror;
+            if !mirror {
+                core.user_session.recipe_run = None;
+            }
+            let _ = kept_shot(&mut core, 1_000);
+            assert!(
+                core.take_recipe_captured_shot(ShotCaptureContext::default())
+                    .is_none()
+            );
+            let row = core
+                .take_stored_shot(ShotCaptureContext {
+                    id: Some("shot:legacy".into()),
+                    mirror_copy: mirror,
+                    ..ShotCaptureContext::default()
+                })
+                .unwrap();
+            assert_eq!(row.id, "shot:legacy");
+            assert!(row.run.is_none());
+        }
+    }
+
+    #[test]
+    fn actual_aborted_shot_allocates_undo_id_without_positive_owner() {
+        let mut core = attributed_core(1);
+        core.user_session.cup.changes.brew_temp = Some(93.0);
+        core.recipe_shot_mint = || "shot:actual-discard".into();
+        start_shot(&mut core, 1_000, true);
+        core.on_notification(crate::Source::De1State, &[2, 0], 2_000);
+        let mut discard = captured(&mut core);
+        assert_eq!(discard.disposition, ShotDisposition::DiscardAborted);
+        assert!(discard.shot.run.is_none());
+        assert!(discard.open_run.as_ref().unwrap().shots.is_empty());
+        assert!(
+            !discard
+                .events
+                .iter()
+                .any(|e| matches!(e, RunEvent::FlowCounted { .. } | RunEvent::CupEnded))
+        );
+        assert_eq!(core.user_session.cup.changes.yield_g, Some(40.0));
+        // An edit and a new dose reading belong to the next cup, even if the
+        // Undo now counts the old pull and closes its recipe.
+        core.user_session.cup.changes.yield_g = Some(42.0);
+        core.set_cup_dose_reading(19.0, ms_to_duration(2_050), 102_050);
+        let old_id = discard.shot.id.clone();
+        discard.shot.id = "shot:wrong-discard".into();
+        assert!(core.recipe_shot_kept(&mut discard, 2_090).is_err());
+        discard.shot.id = old_id.clone();
+        let old_record = discard.shot.record.clone();
+        let out = core.recipe_shot_kept(&mut discard, 2_100).unwrap();
+        assert_eq!(discard.disposition, ShotDisposition::Record);
+        assert_eq!(discard.shot.id, old_id);
+        assert_eq!(discard.shot.record, old_record);
+        assert!(
+            discard
+                .events
+                .iter()
+                .any(|e| matches!(e, RunEvent::FlowCounted { flow_id, .. } if flow_id == &old_id))
+        );
+        assert_eq!(discard.shot.run.as_ref().unwrap().run_id, "run:example");
+        assert_eq!(
+            out.events
+                .iter()
+                .filter(|e| matches!(e, Event::CupEnded { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(core.cup().changes.yield_g, Some(42.0));
+        assert_eq!(core.cup().changes.brew_temp, None);
+        let reading = core.cup().dose_reading.unwrap();
+        assert_eq!(reading.g, 19.0);
+        assert!(!reading.spent);
+        assert!(core.recipe_shot_kept(&mut discard, 2_110).is_err());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = Store::open(
+                dir.path().join("history.db"),
+                OpenOptions::new(Role::Authority).create(1),
+            )
+            .unwrap();
+            let authority = store.prepare_recipe_capture_authority().unwrap();
+            let commit = capture_commit(discard, None, &authority);
+            assert!(matches!(
+                store
+                    .apply("tab", 1, 0, &Write::RecipeCapture(Box::new(commit.clone())))
+                    .unwrap(),
+                Applied::Done(_)
+            ));
+            assert!(store.recipe_capture_committed(&commit).unwrap());
+            let raw: Value =
+                serde_json::from_str(commit.closed_run_json.as_ref().unwrap()).unwrap();
+            assert_eq!(raw["parts"][0]["shotId"], old_id);
+            let row = store.get(&[old_id]).unwrap();
+            let saved = StoredShot::from_json(&row[0].row_json).unwrap();
+            assert_eq!(saved.record, old_record);
+        }
+    }
+
+    #[test]
+    fn stale_discard_undo_keeps_the_actual_row_without_touching_the_new_recipe_cup() {
+        let mut core = attributed_core(1);
+        core.recipe_shot_mint = || "shot:old-discard".into();
+        start_shot(&mut core, 1_000, true);
+        core.on_notification(crate::Source::De1State, &[2, 0], 2_000);
+        let mut discard = captured(&mut core);
+        assert!(discard.shot.run.is_none());
+        core.recipe_shot_mint = || "shot:new-kept".into();
+        kept_shot(&mut core, 3_000);
+        let _ = captured(&mut core);
+        let next = core
+            .user_session
+            .recipe_run
+            .as_ref()
+            .unwrap()
+            .run_id()
+            .to_owned();
+        core.user_session.cup.changes.yield_g = Some(44.0);
+        let before = core.session_state_json(15_000, 115_000);
+        let out = core.recipe_shot_kept(&mut discard, 15_100).unwrap();
+        assert_eq!(discard.shot.id, "shot:old-discard");
+        assert_eq!(discard.disposition, ShotDisposition::Record);
+        assert!(discard.shot.run.is_none());
+        assert!(discard.session_json.is_empty());
+        assert!(discard.events.is_empty());
+        assert!(out.events.is_empty() && out.commands.is_empty());
+        assert_eq!(
+            core.user_session.recipe_run.as_ref().unwrap().run_id(),
+            next
+        );
+        assert_eq!(core.session_state_json(15_000, 115_000), before);
+    }
+
+    #[test]
+    fn undo_during_a_new_physical_shot_keeps_only_the_discarded_row() {
+        let mut core = attributed_core(1);
+        core.recipe_shot_mint = || "shot:discarded-before-flow".into();
+        start_shot(&mut core, 1_000, true);
+        core.on_notification(crate::Source::De1State, &[2, 0], 2_000);
+        let mut discard = captured(&mut core);
+        core.recipe_shot_mint = || "shot:current-flow".into();
+        start_shot(&mut core, 3_000, true);
+        let before = core.session_state_json(3_500, 103_500);
+        let out = core.recipe_shot_kept(&mut discard, 3_500).unwrap();
+        assert_eq!(discard.disposition, ShotDisposition::Record);
+        assert_eq!(discard.shot.id, "shot:discarded-before-flow");
+        assert!(discard.shot.run.is_none());
+        assert!(out.events.is_empty() && out.commands.is_empty());
+        assert_eq!(core.session_state_json(3_500, 103_500), before);
+        core.on_notification(crate::Source::De1State, &[2, 0], 15_000);
+        let current = captured(&mut core);
+        assert_eq!(current.shot.id, "shot:current-flow");
+        assert!(current.shot.run.is_some());
+        assert!(
+            current
+                .events
+                .iter()
+                .any(|event| matches!(event, RunEvent::Closed(_)))
+        );
+    }
+
+    #[test]
+    fn pick_lock_uses_actual_machine_and_hand_clock_state() {
+        use crate::Source;
+        let mut core = CremaCore::new();
+        assert_eq!(core.pick_lock(), None);
+        core.brew_session_arm(RECIPE, false);
+        assert_eq!(
+            core.pick_lock(),
+            None,
+            "an armed recipe does not lock picks"
+        );
+        assert_eq!(core.recipe_run_view().unwrap().phase, RunPhase::Armed);
+        core.set_wall_clock(0, 100_000);
+        core.brew_session_begin(1_000);
+        assert_eq!(core.pick_lock().unwrap().reason, PickLockReason::Brew);
+        assert_eq!(core.recipe_run_view().unwrap().clock.at_ms, 101_000);
+        core.brew_session_pause(2_000);
+        assert_eq!(core.pick_lock().unwrap().reason, PickLockReason::Brew);
+        let paused = core.recipe_run_view().unwrap().clock;
+        assert_eq!(paused.at_ms, 102_000);
+        assert_eq!(paused.elapsed_ms, 1_000);
+        core.brew_session_cancel();
+        assert_eq!(core.pick_lock(), None);
+
+        for (state, reason) in [
+            (4, PickLockReason::Shot),
+            (5, PickLockReason::Steam),
+            (6, PickLockReason::Water),
+            (15, PickLockReason::Flush),
+            (16, PickLockReason::Steam),
+        ] {
+            let mut core = CremaCore::new();
+            core.on_notification(Source::De1State, &[state, 5], 1_000);
+            assert_eq!(core.pick_lock().unwrap().reason, reason);
+        }
+    }
+
+    #[test]
+    fn session_resume_rebases_paused_run_and_preserves_cup_without_commands() {
+        let mut old = CremaCore::new();
+        old.set_wall_clock(0, 100_000);
+        old.set_cup_dose_reading(18.0, Duration::ZERO, 100_000);
+        old.brew_session_arm(RECIPE, false);
+        old.brew_session_begin(1_000);
+        old.brew_session_pause(4_000);
+        let before = old.user_session.recipe_run.as_ref().unwrap();
+        assert_eq!(before.elapsed_ms(5_000), 3_000);
+        let id = before.run_id().to_owned();
+        let saved = old.session_state_json(5_000, 105_000);
+        let raw: Value = serde_json::from_str(&saved).unwrap();
+        assert!(raw["run"]["run"].get("samples").is_none());
+
+        let mut fresh = CremaCore::new();
+        let out = fresh.session_resume(&saved, 0, 115_000).unwrap();
+        assert!(out.commands.is_empty());
+        assert_eq!(fresh.cup(), old.cup());
+        let run = fresh.user_session.recipe_run.as_ref().unwrap();
+        assert_eq!(run.run_id(), id);
+        assert_eq!(run.phase(), RunPhase::Paused);
+        assert_eq!(run.elapsed_ms(0), 3_000);
+        fresh.brew_session_resume(1_000);
+        let run = fresh.user_session.recipe_run.as_ref().unwrap();
+        assert_eq!(run.elapsed_ms(3_000), 5_000);
+    }
+
+    #[test]
+    fn session_resume_accepts_legacy_cup_and_drops_invalid_run_only() {
+        let mut old = CremaCore::new();
+        old.set_cup_dose_reading(18.0, Duration::ZERO, 100_000);
+        let mut fresh = CremaCore::new();
+        let out = fresh.session_resume(&old.cup_json(), 0, 101_000).unwrap();
+        assert!(out.commands.is_empty());
+        assert_eq!(fresh.cup(), old.cup());
+        assert!(fresh.user_session.recipe_run.is_none());
+
+        let mut raw: Value = serde_json::from_str(&old.session_state_json(0, 100_000)).unwrap();
+        raw["run"] = serde_json::json!({"v": 99});
+        let out = fresh.session_resume(&raw.to_string(), 0, 101_000).unwrap();
+        assert!(out.commands.is_empty());
+        assert!(
+            out.events
+                .iter()
+                .any(|e| matches!(e, Event::DecodeError { .. }))
+        );
+        assert_eq!(fresh.cup(), old.cup());
+        assert!(fresh.user_session.recipe_run.is_none());
+
+        raw["v"] = serde_json::json!(99);
+        assert!(fresh.session_resume(&raw.to_string(), 0, 101_000).is_err());
+        assert_eq!(fresh.cup(), old.cup());
+    }
+}
+
+#[cfg(test)]
+mod legacy_facade_tests {
     use super::*;
     use de1_domain::{BrewSessionEvent, BrewSessionMonitor};
 

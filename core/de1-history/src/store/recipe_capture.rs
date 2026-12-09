@@ -13,11 +13,12 @@ use sha2::{Digest, Sha256};
 
 use super::error::{Fail, Result, StoreError};
 use super::faults::Faults;
-use super::write::{Outcome, RowIn, upsert_in};
+use super::write::{Outcome, RowIn, upsert_in, upsert_with_active};
 use super::{Store, TxState};
 
 const CHECKPOINT_KEY: &str = "recipe_capture_checkpoint";
 const AUTHORITY_KEY: &str = "recipe_capture_authority";
+const DETACH_KEY_PREFIX: &str = "recipe_capture_detach:";
 
 /// Identity of the actual local history authority. The epoch is renewed
 /// after rebuild or erase even if the numeric generation is reused.
@@ -49,21 +50,7 @@ pub struct CaptureCheckpoint {
     pub session_json: String,
 }
 
-/// Local projection of the active run's exact positive shot ownership.
-/// Not a RunRecord and never exposed as closed history.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenRunProjection {
-    pub run_id: String,
-    pub shots: Vec<OwnedShot>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OwnedShot {
-    pub id: String,
-    pub link: de1_domain::RunRef,
-}
+pub use de1_domain::{OpenRunProjection, OwnedShot, OwnerRelease};
 
 /// One immutable capture of a newly kept shot (including Undo), a run close,
 /// or both. The first slice handles machine shot rows, not hand-brew or
@@ -78,6 +65,15 @@ pub struct RecipeCaptureCommit {
     pub rows: Vec<RowIn>,
     /// New closed record as originally encoded by the core, including extras.
     pub closed_run_json: Option<String>,
+    /// Exact former positive owners superseded by a newly captured row at
+    /// the same step. Their old rows and links stay intact; only the active
+    /// or closing part's positive owner changes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replaced_shots: Vec<OwnedShot>,
+    /// Exact active owner release, separately ordered from new captures:
+    /// an interrupted redo leaves the older row linked; a detach unlinks it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub released_shots: Vec<OwnerRelease>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -158,6 +154,52 @@ fn current_open(
     Ok(read_receipt(conn)?.and_then(|r| r.checkpoint.open_run))
 }
 
+/// Exact local detach evidence belongs to the shot, not the latest receipt.
+/// A later capture replaces that receipt but must not resurrect the old link.
+/// Only an actual detach writes this fact: missing positive ownership by
+/// itself says nothing about superseded, opaque or dangling history rows.
+/// Like the row itself, the evidence survives a local recovery copy; it is
+/// not a session authority or a portable record.
+pub(super) fn clear_local_detach(
+    tx: &Transaction<'_>,
+    row: &mut Value,
+) -> std::result::Result<bool, Fail> {
+    let Some(link) = row.get("run").and_then(RunRef::from_value) else {
+        return Ok(false);
+    };
+    let Some(id) = crate::derive::row_id(row) else {
+        return Ok(false);
+    };
+    let raw: Option<String> = tx
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row([format!("{DETACH_KEY_PREFIX}{id}")], |r| r.get(0))
+        .optional()?;
+    let Some(raw) = raw else {
+        return Ok(false);
+    };
+    let release: OwnerRelease =
+        serde_json::from_str(&raw).map_err(|_| refused("Unreadable local detach evidence"))?;
+    let OwnerRelease::Detach { owner, recipe_name } = release else {
+        return Err(refused("Invalid local detach evidence"));
+    };
+    if owner.id != id {
+        return Err(refused(
+            "Local detach evidence has a different shot identity",
+        ));
+    }
+    if owner.link != link {
+        return Ok(false);
+    }
+    let obj = row
+        .as_object_mut()
+        .ok_or_else(|| refused("Unreadable detached shot"))?;
+    obj.remove("run");
+    if obj.get("recipeName").and_then(Value::as_str) == Some(recipe_name.as_str()) {
+        obj.remove("recipeName");
+    }
+    Ok(true)
+}
+
 /// The ordinary row writer may edit a shot's metadata, but never sever
 /// active ownership or delete/tombstone it outside a recipe transaction.
 pub(super) fn guard_active_row(
@@ -199,7 +241,7 @@ pub(super) fn guard_active_run(
     conn: &rusqlite::Connection,
     id: &str,
 ) -> std::result::Result<(), Fail> {
-    if current_open(conn)?.is_some_and(|open| open.run_id == id && !open.shots.is_empty()) {
+    if current_open(conn)?.is_some_and(|open| open.run_id == id) {
         return Err(refused("An active run cannot be replaced by history"));
     }
     Ok(())
@@ -219,12 +261,11 @@ fn validate_stamp(
     if c.expected.as_ref() != actual || stamp.lineage.trim().is_empty() {
         return Err(refused("Capture checkpoint changed"));
     }
+    // Empty current ownership need not mean an empty active history group:
+    // a lost redo may have left superseded linked rows. Do not replace this
+    // run by a pick until an explicit terminal/abandon contract exists.
     if let Some(previous) = previous
-        && let Some(open) = previous
-            .checkpoint
-            .open_run
-            .as_ref()
-            .filter(|open| !open.shots.is_empty())
+        && let Some(open) = previous.checkpoint.open_run.as_ref()
         && (c.run_id != open.run_id
             || (c.closed_run_json.is_none() && previous.checkpoint.stamp.lineage != stamp.lineage))
     {
@@ -333,38 +374,127 @@ fn check_owner(
 }
 
 fn preserve_previous_owners(
+    tx: &Transaction<'_>,
     previous: Option<&Receipt>,
     c: &RecipeCaptureCommit,
     closed: Option<&Value>,
+    incoming: &BTreeMap<String, RunRef>,
 ) -> std::result::Result<(), Fail> {
-    let Some(old) = previous.and_then(|r| r.checkpoint.open_run.as_ref()) else {
-        return Ok(());
-    };
-    for owner in &old.shots {
-        let kept = if let Some(closed) = closed {
-            closed
-                .get("parts")
-                .and_then(Value::as_array)
-                .and_then(|parts| {
-                    parts.get(usize::try_from(owner.link.step_no.checked_sub(1)?).ok()?)
-                })
-                .is_some_and(|p| {
-                    p.get("stepId").and_then(Value::as_str) == Some(owner.link.step_id.as_str())
-                        && p.get("shotId").and_then(Value::as_str) == Some(owner.id.as_str())
-                })
+    let Some(previous) = previous else {
+        return if c.replaced_shots.is_empty() {
+            Ok(())
         } else {
-            c.checkpoint
-                .open_run
-                .as_ref()
-                .is_some_and(|open| open.run_id == old.run_id && open.shots.contains(owner))
+            Err(refused("No previous capture to replace"))
         };
-        if !kept {
-            return Err(refused(
-                "Active detach, redo or abandon needs an ownership transaction",
-            ));
+    };
+    let mut replaced = 0;
+    if let Some(old) = &previous.checkpoint.open_run {
+        for owner in &old.shots {
+            let part = closed.and_then(|closed| {
+                closed
+                    .get("parts")?
+                    .as_array()?
+                    .get(usize::try_from(owner.link.step_no.checked_sub(1)?).ok()?)
+                    .filter(|p| {
+                        p.get("stepId").and_then(Value::as_str) == Some(owner.link.step_id.as_str())
+                    })
+            });
+            let target_id = if closed.is_some() {
+                part.and_then(|p| p.get("shotId")).and_then(Value::as_str)
+            } else {
+                c.checkpoint
+                    .open_run
+                    .as_ref()
+                    .filter(|open| open.run_id == old.run_id)
+                    .and_then(|open| open.shots.iter().find(|next| next.link == owner.link))
+                    .map(|next| next.id.as_str())
+            };
+            if target_id == Some(owner.id.as_str()) {
+                continue;
+            }
+            // A real replacement is an explicit exact prior-owner proof plus
+            // a new row with the same RunRef, positively owned at the new
+            // checkpoint (or Redone in the closing record). The superseded
+            // row stays linked, byte-identical, and part of X42's active cut.
+            if previous.checkpoint.stamp.lineage != c.checkpoint.stamp.lineage
+                || !c.replaced_shots.contains(owner)
+                || target_id.and_then(|id| incoming.get(id)) != Some(&owner.link)
+                || (closed.is_some()
+                    && part.and_then(|p| p.get("status")).and_then(Value::as_str) != Some("redone"))
+            {
+                return Err(refused(
+                    "Active detach, redo or abandon needs an ownership transaction",
+                ));
+            }
+            check_owner(tx, &BTreeMap::new(), &owner.id, &owner.link)?;
+            replaced += 1;
         }
     }
+    if replaced != c.replaced_shots.len() {
+        return Err(refused("Unexpected or duplicate replacement owner"));
+    }
     Ok(())
+}
+
+fn active_release_rows(
+    tx: &Transaction<'_>,
+    previous: Option<&Receipt>,
+    c: &RecipeCaptureCommit,
+) -> std::result::Result<Vec<RowIn>, Fail> {
+    let old = previous
+        .and_then(|r| r.checkpoint.open_run.as_ref())
+        .ok_or_else(|| refused("No active owners to release"))?;
+    let next = c
+        .checkpoint
+        .open_run
+        .as_ref()
+        .ok_or_else(|| refused("Release requires the same open run"))?;
+    if old.run_id != c.run_id
+        || next.run_id != old.run_id
+        || !c.rows.is_empty()
+        || c.closed_run_json.is_some()
+        || !c.replaced_shots.is_empty()
+    {
+        return Err(refused(
+            "Owner release must be a standalone active run transition",
+        ));
+    }
+    let mut released = BTreeSet::new();
+    let mut patches = Vec::new();
+    for release in &c.released_shots {
+        let owner = release.owner();
+        if !old.shots.contains(owner) || !released.insert(&owner.id) {
+            return Err(refused("Unknown or repeated active owner release"));
+        }
+        check_owner(tx, &BTreeMap::new(), &owner.id, &owner.link)?;
+        if let OwnerRelease::Detach { recipe_name, .. } = release {
+            let raw: String = tx.query_row("SELECT row_json FROM shot WHERE id = ?1 AND hold_delete = 0 AND deleted_at IS NULL", [&owner.id], |r| r.get(0))?;
+            let mut row: Value =
+                serde_json::from_str(&raw).map_err(|_| refused("Unreadable detached shot"))?;
+            if row
+                .get("recipeName")
+                .is_some_and(|name| !name.is_null() && name.as_str() != Some(recipe_name.as_str()))
+            {
+                return Err(refused("Shot has a different recipe name"));
+            }
+            let row_obj = row
+                .as_object_mut()
+                .ok_or_else(|| refused("Unreadable detached shot"))?;
+            row_obj.remove("run");
+            row_obj.remove("recipeName");
+            patches.push(RowIn::new(row.to_string()));
+        }
+    }
+    if old.shots.len() - released.len() != next.shots.len()
+        || old
+            .shots
+            .iter()
+            .filter(|owner| !released.contains(&owner.id))
+            .any(|owner| !next.shots.contains(owner))
+    {
+        return Err(refused("Release changed an unrelated positive owner"));
+    }
+    Ok(patches)
 }
 
 fn validate_owners(
@@ -467,7 +597,7 @@ pub(super) fn capture_in(
     }
     validate_stamp(c, previous.as_ref())?;
     if c.closed_run_json.is_none()
-        && (c.rows.is_empty()
+        && ((c.rows.is_empty() && c.released_shots.is_empty())
             || c.checkpoint.open_run.as_ref().map(|o| o.run_id.as_str()) != Some(c.run_id.as_str()))
     {
         return Err(refused("Capture has no active or closing run"));
@@ -501,7 +631,6 @@ pub(super) fn capture_in(
             Ok(v)
         })
         .transpose()?;
-    preserve_previous_owners(previous.as_ref(), c, closed.as_ref())?;
     if closed.is_some()
         && c.checkpoint
             .open_run
@@ -511,11 +640,31 @@ pub(super) fn capture_in(
         return Err(refused("A rearmed run cannot already own shots"));
     }
     let incoming = new_links(tx, c)?;
+    let patches = if c.released_shots.is_empty() {
+        preserve_previous_owners(tx, previous.as_ref(), c, closed.as_ref(), &incoming)?;
+        Vec::new()
+    } else {
+        active_release_rows(tx, previous.as_ref(), c)?
+    };
     validate_owners(tx, c, closed.as_ref(), &incoming)?;
     if let Some(raw) = &c.closed_run_json {
         super::run::insert_capture_run_in(tx, st, faults, raw)?;
     }
-    let out = upsert_in(tx, st, faults, &c.rows)?;
+    let out = if c.released_shots.is_empty() {
+        upsert_in(tx, st, faults, &c.rows)?
+    } else {
+        upsert_with_active(tx, st, faults, &patches, c.checkpoint.open_run.as_ref())?
+    };
+    for patch in &patches {
+        let row: Value =
+            serde_json::from_str(&patch.row_json).map_err(|_| refused("Invalid detach patch"))?;
+        let id =
+            crate::derive::row_id(&row).ok_or_else(|| refused("Missing detached shot identity"))?;
+        let landed: Option<String> = tx.query_row("SELECT row_json FROM shot WHERE id = ?1 AND hold_delete = 0 AND deleted_at IS NULL", [id], |r| r.get(0)).optional()?;
+        if landed.as_deref() != Some(patch.row_json.as_str()) {
+            return Err(refused("Detached shot changed before receipt"));
+        }
+    }
     // Confirm actual durable links after the ordinary row normalizer, not
     // merely the input. A skipped or rewritten row cannot authorize receipt.
     for (id, link) in &incoming {
@@ -524,6 +673,18 @@ pub(super) fn capture_in(
     validate_owners(tx, c, closed.as_ref(), &BTreeMap::new())?;
     if !out.duplicates.is_empty() {
         return Err(refused("Capture row was not inserted"));
+    }
+    // Retain the exact negative fact independently of the bounded latest
+    // receipt, so a subsequent metadata save cannot undo a committed detach.
+    for release in &c.released_shots {
+        if let OwnerRelease::Detach { owner, .. } = release {
+            let raw = serde_json::to_string(release)
+                .map_err(|_| refused("Invalid local detach evidence"))?;
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+                (format!("{DETACH_KEY_PREFIX}{}", owner.id), raw),
+            )?;
+        }
     }
     faults.hit("recipe_capture.checkpoint")?;
     let receipt = serde_json::to_string(&Receipt {
