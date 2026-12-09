@@ -425,6 +425,7 @@ impl Store {
             .map_err(|e| StoreError::Refused(e.to_string()))?;
         let tx =
             Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(sql)?;
+        super::recipe_capture::invalidate_authority(&tx).map_err(sql)?;
         for (k, v) in [
             ("generation", generation.to_string()),
             ("late_baseline", init.late_baseline.clone()),

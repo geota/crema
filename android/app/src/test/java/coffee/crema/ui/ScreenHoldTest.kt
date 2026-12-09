@@ -8,6 +8,11 @@ import coffee.crema.core.StepAdvance
 import org.junit.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.launch
+import kotlin.test.assertEquals
 
 /**
  * "Keep screen on" (#615): MainActivity's FLAG_KEEP_SCREEN_ON is the core's
@@ -39,13 +44,32 @@ class ScreenHoldTest {
     }
 
     @Test
-    fun `a live guided step, a flash and the saver hold it whatever the setting`() {
+    fun `a live guided step and a flash hold it whatever the setting`() {
         val running = GuidedBrewUi(phase = "running", recipe = recipe(60))
         assertTrue(holds(MainUiState(guidedBrew = running)))
         assertFalse(holds(MainUiState(guidedBrew = running.copy(recipe = recipe(12 * 3600)))), "a long steep releases it")
         assertFalse(holds(MainUiState(guidedBrew = running.copy(phase = "done"))), "a finished brew releases it")
         assertTrue(holds(MainUiState(), firmwareFlashing = true))
-        assertTrue(holds(MainUiState(saverVisible = true)))
+        assertFalse(holds(MainUiState(saverVisible = true)))
+        assertTrue(holdsScreen(MainUiState().screenHoldInput(false, idleHoldsScreen = true)))
         assertFalse(holds(MainUiState()))
+    }
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `finite display hold releases on the original deadline and renews on activity`() = runTest {
+        val applied = mutableListOf<Boolean>()
+        val input = MainUiState().screenHoldInput(false)
+        val first = launch { followIdleScreenHold(0, 1, input, { testScheduler.currentTime }, { applied.add(it) }) }
+        runCurrent()
+        advanceTimeBy(45_000)
+        first.cancel()
+        val last = testScheduler.currentTime
+        launch { followIdleScreenHold(last, 1, input, { testScheduler.currentTime }, { applied.add(it) }) }
+        runCurrent()
+        advanceTimeBy(59_999)
+        assertEquals(listOf(true, true), applied)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf(true, true, false), applied)
     }
 }

@@ -1,5 +1,14 @@
 package coffee.crema.ui.components
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
@@ -7,6 +16,7 @@ import coffee.crema.ui.fmt
 import coffee.crema.ui.idleSleepChoices
 import coffee.crema.ui.idleSleepIndex
 import coffee.crema.ui.idleSleepLabel
+import kotlin.math.roundToInt
 
 /** "Sleep after" — the hint under the idle-sleep stepper. */
 const val IDLE_SLEEP_HINT =
@@ -202,3 +212,58 @@ internal fun firmwareWakeWindowPlan(
         core(planJson.encodeToString(coffee.crema.core.MachineSchedule.serializer(), schedule)),
     )
 }.getOrNull()
+
+/** Both phone and tablet use the same modes and editable idle minutes. */
+@Composable
+fun DisplayIdleRows(
+    saverMin: Int, onSaver: (Int) -> Unit,
+    screenOffMin: Int?, onScreenOff: (Int?) -> Unit,
+    style: CremaStepperStyle,
+) {
+    CremaSettingsRow("Screensaver after", SCREENSAVER_HINT, stacked = true) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CremaSegmentedButton(
+                options = listOf(SegOption("never", "Never"), SegOption("after", "After")),
+                value = if (saverMin == 0) "never" else "after",
+                onChange = { onSaver(if (it == "never") 0 else saverMin.takeIf { n -> n > 0 } ?: 30) },
+                fillWidth = true,
+            )
+            if (saverMin > 0) IdleMinutes(saverMin, onSaver, style)
+        }
+    }
+    CremaSettingsRow(
+        "Screen off after",
+        "System default follows the device timeout, which may turn the screen off before the saver. Never holds while Crema is visible. After releases the hold once that many idle minutes have passed. Brewing and required recipe or firmware holds still apply.",
+        stacked = true,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val selected = when (screenOffMin) { null -> "System default"; 0 -> "Never"; else -> "After" }
+            var open by remember { mutableStateOf(false) }
+            Box {
+                CremaSettingsSelect(selected, onClick = { open = true })
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    listOf("System default", "Never", "After").forEach { mode ->
+                        DropdownMenuItem(text = { Text(mode) }, onClick = {
+                            open = false
+                            onScreenOff(when (mode) {
+                                "System default" -> null
+                                "Never" -> 0
+                                else -> screenOffMin?.takeIf { it > 0 } ?: 30
+                            })
+                        })
+                    }
+                }
+            }
+            if (screenOffMin != null && screenOffMin > 0) IdleMinutes(screenOffMin, onScreenOff, style)
+        }
+    }
+}
+
+@Composable
+private fun IdleMinutes(minutes: Int, onChange: (Int) -> Unit, style: CremaStepperStyle) {
+    CremaStepper(
+        value = minutes.toDouble(), unit = "min", step = 1.0,
+        min = 1.0, max = Int.MAX_VALUE.toDouble(), fmt = { fmt("%.0f", it) },
+        style = style, onChange = { onChange(it.roundToInt()) },
+    )
+}

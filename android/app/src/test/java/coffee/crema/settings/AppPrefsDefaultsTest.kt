@@ -87,6 +87,17 @@ class AppPrefsDefaultsTest {
         assertEquals("g", p.weightUnit)
         assertEquals(true, p.autoTare)
         assertEquals("primary", p.proxyRole, "platform fields still decode")
+        assertEquals(null, p.screenOffAfterMin)
+        assertEquals(30, p.screensaverAfterMin)
+    }
+
+    @Test
+    fun `invalid local screen off minutes preserve the rest of the prefs`() {
+        for (invalid in listOf("-1", "1.5", "2147483648", "\"12\"", "true")) {
+            val p = decodePrefs(json, """{"common":{"themeMode":"light"},"screenOffAfterMin":$invalid}""")
+            assertEquals("light", p.themeMode)
+            assertEquals(null, p.screenOffAfterMin)
+        }
     }
 
     /** #488 round 2: Brew's grind is text; a prefs file from before keeps its number as digits. */

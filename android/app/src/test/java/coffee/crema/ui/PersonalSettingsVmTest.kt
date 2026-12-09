@@ -42,14 +42,16 @@ class PersonalSettingsVmTest {
         val first = build()
         first.setThemeMode("dark")
         first.setTempUnit("F")
-        first.setScreensaverAfterMin(500)
+        first.setScreensaverAfterMin(137)
+        first.setScreenOffAfterMin(203)
         first.setBaristaName("Ana")
         first.setBrewDefaults(17f, 2.5f, 91f, 6f)
         first.toggleChartChannel("pressure", false)
         first.setProxyPrimaryHost("  10.0.0.2  ")
         val s = first.ui.value
         assertEquals("dark", s.themeMode)
-        assertEquals(120, s.screensaverAfterMin, "clamped to two hours")
+        assertEquals(137, s.screensaverAfterMin)
+        assertEquals(203, s.screenOffAfterMin)
         assertEquals("10.0.0.2", s.proxyPrimaryHost)
         val prefs = File(VmHarness.app().filesDir, "prefs.json")
         VmHarness.idleUntil("the last save") { savedPrefs(prefs).contains("10.0.0.2") }
@@ -59,7 +61,8 @@ class PersonalSettingsVmTest {
         val next = build().ui.value
         assertEquals("dark", next.themeMode)
         assertEquals("F", next.tempUnit)
-        assertEquals(120, next.screensaverAfterMin)
+        assertEquals(137, next.screensaverAfterMin)
+        assertEquals(203, next.screenOffAfterMin)
         assertEquals("Ana", next.baristaName)
         assertEquals(17f, next.defaultDoseG)
         assertEquals(91f, next.defaultBrewTempC)

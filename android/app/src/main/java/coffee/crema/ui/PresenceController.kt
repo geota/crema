@@ -11,6 +11,8 @@ import coffee.crema.core.MachineState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** How long after a DE1 connects the one-time "nearby" setup waits — long
@@ -83,8 +85,8 @@ internal class PresenceController(
     /** Monotonic ms of the last user interaction (the screensaver's idle
      *  clock) — bumped by the activity's root touch interceptor and by machine
      *  transitions into active modes. */
-    @Volatile
-    private var lastInteractionAtMs: Long = SystemClock.elapsedRealtime()
+    private val lastInteractionAtMs = MutableStateFlow(SystemClock.elapsedRealtime())
+    val displayLastActivity = lastInteractionAtMs.asStateFlow()
 
     /** Whether the activity is started (visible). */
     @Volatile
@@ -173,13 +175,21 @@ internal class PresenceController(
     fun idleActivity(activity: IdleActivity) = idleSleep.activity(activity)
 
     /** A screen / route change — activity for the idle-sleep timer. */
-    fun noteNavigation() = idleSleep.activity(IdleActivity.Navigation)
+    fun noteNavigation() {
+        noteDisplayActivity()
+        idleSleep.activity(IdleActivity.Navigation)
+    }
+
+    /** Display-only activity, distinct from the DE1 sleep clock. */
+    fun noteDisplayActivity() {
+        lastInteractionAtMs.value = SystemClock.elapsedRealtime()
+    }
 
     /** Bump the saver's idle clock and tell the idle-sleep timer (throttled to
      *  one a second, see [IdleSleepRunner.activity]). Called on every touch
      *  (MainActivity's root interceptor, Initial pass, never consumes). */
     fun noteUserInteraction() {
-        lastInteractionAtMs = SystemClock.elapsedRealtime()
+        noteDisplayActivity()
         idleSleep.activity(IdleActivity.Touch)
     }
 
@@ -187,7 +197,7 @@ internal class PresenceController(
      *  (so it doesn't fire seconds after a long absence) and the idle-sleep
      *  timer restarts. */
     fun noteForegroundReturn() {
-        lastInteractionAtMs = SystemClock.elapsedRealtime()
+        noteDisplayActivity()
         idleSleep.activity(IdleActivity.Foreground)
         // A foreground return is when a throttled tick catches up.
         scheduleTick()
@@ -229,11 +239,11 @@ internal class PresenceController(
             updateUi { it.copy(saverVisible = true) }
         } else if (!asleep && wasAsleep && uiState().saverVisible && !scheduledWake()) {
             updateUi { it.copy(saverVisible = false) }
-            lastInteractionAtMs = SystemClock.elapsedRealtime()
+            noteDisplayActivity()
         }
         // The saver's idle clock only — the core's idle-sleep timer sees
         // every machine state itself.
-        if (mode || state == MachineState.Espresso) lastInteractionAtMs = SystemClock.elapsedRealtime()
+        if (mode || state == MachineState.Espresso) noteDisplayActivity()
     }
 
     /** The machine just woke on the schedule, not by someone's hand. */
@@ -278,8 +288,8 @@ internal class PresenceController(
                 val s = uiState()
                 val afterMin = s.screensaverAfterMin
                 if (afterMin <= 0 || s.saverVisible) continue
-                val idleMs = SystemClock.elapsedRealtime() - lastInteractionAtMs
-                if (idleMs < afterMin * 60_000L) continue
+                val idleMs = SystemClock.elapsedRealtime() - lastInteractionAtMs.value
+                if (!idleDisplay(idleMs, afterMin, s.screenOffAfterMin).saverDue) continue
                 if (machineBusyForSaver(s)) continue
                 showSaver()
             }

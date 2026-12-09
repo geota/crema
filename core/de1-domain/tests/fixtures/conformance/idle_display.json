@@ -1,0 +1,174 @@
+{
+  "fn": "idle_display",
+  "cases": [
+    {
+      "name": "system default before saver",
+      "input": {
+        "idleMs": 59999,
+        "screensaverAfterMin": 1,
+        "screenOffAfterMin": null
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": false,
+        "screenOffInMs": null
+      }
+    },
+    {
+      "name": "system default at saver still no app hold",
+      "input": {
+        "idleMs": 60000,
+        "screensaverAfterMin": 1,
+        "screenOffAfterMin": null
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": false,
+        "screenOffInMs": null
+      }
+    },
+    {
+      "name": "never saver and system screen off",
+      "input": {
+        "idleMs": 1000000,
+        "screensaverAfterMin": 0,
+        "screenOffAfterMin": null
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": false,
+        "screenOffInMs": null
+      }
+    },
+    {
+      "name": "never screen off before saver",
+      "input": {
+        "idleMs": 59999,
+        "screensaverAfterMin": 1,
+        "screenOffAfterMin": 0
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": true,
+        "screenOffInMs": null
+      }
+    },
+    {
+      "name": "never screen off during saver",
+      "input": {
+        "idleMs": 1234567,
+        "screensaverAfterMin": 1,
+        "screenOffAfterMin": 0
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": true,
+        "screenOffInMs": null
+      }
+    },
+    {
+      "name": "finite deadline from activity, before saver",
+      "input": {
+        "idleMs": 59999,
+        "screensaverAfterMin": 1,
+        "screenOffAfterMin": 2
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": true,
+        "screenOffInMs": 60001
+      }
+    },
+    {
+      "name": "saver starts without moving screen deadline",
+      "input": {
+        "idleMs": 60000,
+        "screensaverAfterMin": 1,
+        "screenOffAfterMin": 2
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": true,
+        "screenOffInMs": 60000
+      }
+    },
+    {
+      "name": "last millisecond before screen release",
+      "input": {
+        "idleMs": 119999,
+        "screensaverAfterMin": 1,
+        "screenOffAfterMin": 2
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": true,
+        "screenOffInMs": 1
+      }
+    },
+    {
+      "name": "screen deadline wins even while saver due",
+      "input": {
+        "idleMs": 120000,
+        "screensaverAfterMin": 1,
+        "screenOffAfterMin": 2
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": false,
+        "screenOffInMs": null
+      }
+    },
+    {
+      "name": "screen expires before longer saver",
+      "input": {
+        "idleMs": 60000,
+        "screensaverAfterMin": 2,
+        "screenOffAfterMin": 1
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": false,
+        "screenOffInMs": null
+      }
+    },
+    {
+      "name": "same deadlines: screen off wins",
+      "input": {
+        "idleMs": 60000,
+        "screensaverAfterMin": 1,
+        "screenOffAfterMin": 1
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": false,
+        "screenOffInMs": null
+      }
+    },
+    {
+      "name": "activity renews finite deadline",
+      "input": {
+        "idleMs": 0,
+        "screensaverAfterMin": 0,
+        "screenOffAfterMin": 7
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": true,
+        "screenOffInMs": 420000
+      }
+    },
+    {
+      "name": "large custom minutes are not rounded to presets",
+      "input": {
+        "idleMs": 1,
+        "screensaverAfterMin": 0,
+        "screenOffAfterMin": 2147483647
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": true,
+        "screenOffInMs": 128849018819999
+      }
+    }
+  ]
+}

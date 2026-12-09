@@ -116,8 +116,10 @@ export interface Settings {
 	theme: ThemePref;
 	/** Card padding / stepper sizing. App preference (no live surface yet). */
 	density: Density;
-	/** Show the calm pour animation after a long idle. App preference. */
+	/** Legacy saver flag, kept until the web saver ships. */
 	screensaver: boolean;
+	/** null = system timeout, 0 = Never, positive = idle minutes (#961). */
+	screenOffAfterMin: number | null;
 	/** Weight display unit. */
 	weightUnit: WeightUnit;
 	/** Temperature display unit. */
@@ -427,6 +429,7 @@ export interface Settings {
 const PLATFORM_DEFAULTS = {
 	density: 'comfortable',
 	screensaver: true,
+	screenOffAfterMin: null,
 	lineFrequencyHz: 0
 } as const satisfies Pick<Settings, (typeof PLATFORM_KEYS)[number]>;
 
@@ -544,6 +547,7 @@ const CHART_FLAG_TO_KEY: ReadonlyArray<readonly [keyof Settings, string]> = [
 const PLATFORM_KEYS = [
 	'density',
 	'screensaver',
+	'screenOffAfterMin',
 	'lineFrequencyHz'
 ] as const satisfies ReadonlyArray<keyof Settings>;
 
@@ -616,6 +620,13 @@ export function settingsToCommon(s: Settings): CommonSettings {
 	};
 }
 
+/** Local display duration, bounded by the Android preference's integer range. */
+function screenOffMinutes(value: unknown): number | null {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2147483647
+		? value
+		: null;
+}
+
 /** A flat `Settings` (a pre-unification file or backup line) with its
  *  `CommonSettings` half read through the core's sanitize. */
 export function sanitizeFlat(flat: Settings): Settings {
@@ -657,6 +668,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 	const on = new Set(c.chartChannels);
 	return {
 		...s,
+		screenOffAfterMin: screenOffMinutes(s.screenOffAfterMin),
 		theme: c.themeMode === 'light' || c.themeMode === 'system' ? c.themeMode : 'dark',
 		maxShotDurationS: c.maxShotDurationS,
 		autoTareOnShotStart: c.autoTare,
@@ -987,7 +999,7 @@ export class SettingsStore {
 	 * `data-theme` on `<html>` so the switch is immediate and end-to-end.
 	 */
 	set<K extends keyof Settings>(key: K, value: Settings[K]): void {
-		this.current = { ...this.current, [key]: value };
+		this.current = { ...this.current, [key]: key === 'screenOffAfterMin' ? screenOffMinutes(value) : value };
 		if (key === 'theme') applyTheme(this.current.theme);
 		this.persist();
 	}
@@ -1000,7 +1012,8 @@ export class SettingsStore {
 	replaceAll(next: Settings): boolean {
 		// A backup with no hot-water mode goes through the core's rule — its
 		// own fields, never this device's marker.
-		this.current = next.qcHotWaterMode == null ? withHotWaterDose(next, hotWaterDoseOf(next)) : next;
+		const normalized = { ...next, screenOffAfterMin: screenOffMinutes(next.screenOffAfterMin) };
+		this.current = normalized.qcHotWaterMode == null ? withHotWaterDose(normalized, hotWaterDoseOf(normalized)) : normalized;
 		applyTheme(this.current.theme);
 		const stored = this.persist();
 		this.onReplaced?.();

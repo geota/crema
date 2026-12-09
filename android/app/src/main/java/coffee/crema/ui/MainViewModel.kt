@@ -4305,6 +4305,10 @@ class MainViewModel @JvmOverloads constructor(
      *  (MainActivity's root interceptor, Initial pass, never consumes). */
     fun noteUserInteraction() = presence.noteUserInteraction()
 
+    fun noteDisplayActivity() = presence.noteDisplayActivity()
+
+    val displayLastActivity get() = presence.displayLastActivity
+
     /** Foreground/background transitions from [MainActivity]'s
      *  onStart/onStop. Returning counts as user presence: the saver's idle
      *  clock is bumped (so it doesn't fire seconds after a long absence) and
@@ -4432,6 +4436,8 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Set the screensaver idle timeout, minutes (0 = never). Persisted. */
     fun setScreensaverAfterMin(minutes: Int) = settings.setScreensaverAfterMin(minutes)
+
+    fun setScreenOffAfterMin(minutes: Int?) = settings.setScreenOffAfterMin(minutes)
 
     /** Toggle the coupled machine wake on saver dismiss. Persisted. */
     fun setWakeMachineWithSaver(on: Boolean) = settings.setWakeMachineWithSaver(on)
