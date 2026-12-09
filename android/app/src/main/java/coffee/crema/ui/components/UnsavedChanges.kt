@@ -1,6 +1,5 @@
 package coffee.crema.ui.components
 
-import coffee.crema.core.ConfirmAction
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -10,6 +9,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import coffee.crema.core.ConfirmAction
+import coffee.crema.core.DiscardChangesText
+import coffee.crema.core.discardChangesTextJson
+import kotlinx.serialization.json.Json
 
 /*
  * The unsaved-changes guard every editor shares (#609, #649): the profile,
@@ -54,12 +57,6 @@ class LeaveGuard {
 
 /** The nav host's [LeaveGuard]; null outside one (a test, a preview). */
 val LocalLeaveGuard = staticCompositionLocalOf<LeaveGuard?> { null }
-
-/** The question an editor asks before its draft is dropped (web's `DISCARD_CHANGES`). */
-const val DISCARD_CHANGES_TITLE = "Discard unsaved changes?"
-
-/** The confirm button of [DISCARD_CHANGES_TITLE]. */
-const val DISCARD_CHANGES_CONFIRM = "Discard"
 
 /**
  * The one dirty rule: an editor has unsaved changes when its draft, as a
@@ -117,10 +114,14 @@ fun rememberConfirmLeave(
         onDispose { guard?.unregister(ask) }
     }
     if (asking) {
+        val text = remember {
+            Json.decodeFromString(DiscardChangesText.serializer(), discardChangesTextJson("null"))
+        }
         CremaConfirmDialog(
-            title = DISCARD_CHANGES_TITLE,
-            body = "Your edits haven't been saved.",
-            confirmLabel = DISCARD_CHANGES_CONFIRM,
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
+            cancelLabel = text.cancelLabel,
             action = ConfirmAction.DiscardChanges,
             onConfirm = {
                 asking = false

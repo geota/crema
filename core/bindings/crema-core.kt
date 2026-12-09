@@ -5136,6 +5136,15 @@ data class DialInShot (
 	val autoTare: Boolean? = null
 )
 
+/// The words for leaving a dirty editor, independent of the gate or shell.
+@Serializable
+data class DiscardChangesText (
+	val title: String,
+	val body: String,
+	val confirmLabel: String,
+	val cancelLabel: String
+)
+
 /// The Done card (§3.12): what the cup was, shown on the next cup's armed
 /// view until it fades. Every line is the core's.
 @Serializable

@@ -137,7 +137,13 @@ describe('Grind per grinder', () => {
 		button(root, 'Cancel').click();
 		await tick();
 		const d = getActiveDialog();
-		expect(d?.options.message).toBe('Discard unsaved changes?');
+		expect(d?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Cancel',
+			danger: false
+		});
 		d!.resolve(true);
 		dismissConfirm(d!.options);
 		await tick();
