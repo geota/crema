@@ -60,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,7 @@ import coffee.crema.ui.phone.PhoneRoasterEditScreen
 import coffee.crema.ui.phone.PhoneScaleScreen
 import coffee.crema.ui.phone.PhoneSettingsScreen
 import coffee.crema.ui.phone.TabletDevicesSheet
+import coffee.crema.ui.phone.rememberDevicesSheetOpen
 import coffee.crema.ui.phone.grinderDeviceHooks
 import coffee.crema.ui.screens.BeanEditScreen
 import coffee.crema.ui.screens.BeansScreen
@@ -617,7 +619,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 // Forget asks first (#618), in the core's words on both shells.
-                ui.forgetConfirm?.let { kind ->
+                ui.forgetConfirm?.takeIf { it != coffee.crema.core.ForgetKind.Scale || ui.scaleAssignmentIdle() }?.let { kind ->
                     val text = remember(kind) { forgetDeviceText(kind) }
                     CremaConfirmDialog(
                         title = text.title,
@@ -915,8 +917,11 @@ class MainActivity : ComponentActivity() {
                 // Tablet: tapping a rail connection pip opens the shared Devices
                 // sheet (scale + DE1 status, connect/disconnect, auto-connect)
                 // instead of connecting directly — its buttons run onRailConnect (#2).
-                var showDevices by remember { mutableStateOf(false) }
-                val openDevices: (String) -> Unit = { showDevices = true }
+                val devicesSheet = rememberDevicesSheetOpen(ui)
+                var showDevices by devicesSheet
+                // NavHost may retain its destination lambdas across the activity transition.
+                val latestDevicesSheet by rememberUpdatedState(devicesSheet)
+                val openDevices: (String) -> Unit = { latestDevicesSheet.value = true }
                 // The remote status chip opens Settings ▸ Advanced, home of Multi-device.
                 AppNavHost(
                     topBar = { navTo ->

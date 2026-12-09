@@ -48,7 +48,9 @@ import coffee.crema.ui.grinderLinkAction
 import coffee.crema.ui.showGrinderDevice
 import coffee.crema.ui.hasBluetoothGrinder
 import coffee.crema.ui.scaleAssignmentIdle
+import coffee.crema.ui.scaleAssignmentBusy
 import coffee.crema.ui.isConnectingScale
+import coffee.crema.ui.isAppStartedFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import coffee.crema.ui.PiFlushMode
@@ -712,6 +714,14 @@ private fun MiniPill(on: Boolean, color: Color) {
 }
 
 /* ── Devices sheet (proto DevicesSheet) ─────────────────────────────────── */
+
+/** Close an already open Devices layer on a machine activity transition, in
+ * the same composition that reveals Stop. Key only on known activity, not
+ * connecting/unknown link state. A deliberate reopen during a shot can still
+ * offer the existing reconnect and disconnect controls. */
+@Composable
+internal fun rememberDevicesSheetOpen(ui: MainUiState): MutableState<Boolean> =
+    remember(ui.scaleAssignmentBusy(), ui.machineStateName?.takeIf { it.isAppStartedFlow() }) { mutableStateOf(false) }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

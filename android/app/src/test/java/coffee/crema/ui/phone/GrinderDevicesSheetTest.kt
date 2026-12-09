@@ -6,6 +6,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Column
+import coffee.crema.core.MachineState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
@@ -220,5 +226,39 @@ class GrinderDevicesSheetTest {
         compose.waitForIdle()
         compose.onNodeWithText("GRINDER").performClick()
         assertEquals(listOf("grinder"), taps)
+    }
+    @Test
+    fun `open devices layers disappear at machine start and do not reopen on idle`() {
+        var ui by mutableStateOf(MainUiState(machineStateName = MachineState.Idle))
+        compose.setContent {
+            val devicesSheet = rememberDevicesSheetOpen(ui)
+            var open by devicesSheet
+            val latest by rememberUpdatedState(devicesSheet)
+            // Model a retained rail callback, including the tablet's retained NavHost destinations.
+            val onOpen = remember { { latest.value = true } }
+            Column {
+                Button(onClick = onOpen) { Text("Open devices") }
+                if (open) Text("Devices overlay")
+                if (ui.machineStateName == MachineState.Espresso) Text("Stop")
+            }
+        }
+        compose.onNodeWithText("Open devices").performClick()
+        compose.onNodeWithText("Devices overlay").assertExists()
+        // Waiting for the shot also dismisses the old layer; the group head
+        // can then enter Espresso even though the UI was already busy.
+        compose.runOnIdle { ui = ui.copy(shotStarting = true) }
+        compose.onNodeWithText("Devices overlay").assertDoesNotExist()
+        compose.onNodeWithText("Open devices").performClick()
+        compose.onNodeWithText("Devices overlay").assertExists()
+        compose.runOnIdle { ui = ui.copy(machineStateName = MachineState.Espresso, shotStarting = false) }
+        compose.onNodeWithText("Devices overlay").assertDoesNotExist()
+        compose.onNodeWithText("Stop").assertExists()
+        // Reconnect operations remain reachable on intentional reopen.
+        compose.onNodeWithText("Open devices").performClick()
+        compose.onNodeWithText("Devices overlay").assertExists()
+        compose.runOnIdle { ui = ui.copy(machineStateName = MachineState.Idle) }
+        compose.onNodeWithText("Devices overlay").assertDoesNotExist()
+        compose.onNodeWithText("Open devices").performClick()
+        compose.onNodeWithText("Devices overlay").assertExists()
     }
 }

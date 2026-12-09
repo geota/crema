@@ -99,13 +99,14 @@ internal fun ScaleBleManager.State.isConnectingScale(): Boolean = when (this) {
     else -> false
 }
 
-/** Assignment edits are only offered when the machine is quiet. A missing link
- * with no known machine state is fine; a connected machine whose state is not
- * yet known, or a busy state reported ahead of the link UI, is not. */
-internal fun MainUiState.scaleAssignmentIdle(): Boolean = !shotInProgress && !shotStarting &&
-    guidedBrew.phase !in MainViewModel.RECIPE_RUN_PHASES &&
-    (machineStateName in setOf(coffee.crema.core.MachineState.Idle, coffee.crema.core.MachineState.Sleep) ||
-        (machineStateName == null && bleState != coffee.crema.ble.De1BleManager.State.READY))
+/** Known machine activity that supersedes a scale-assignment interaction. */
+internal fun MainUiState.scaleAssignmentBusy(): Boolean = shotInProgress || shotStarting ||
+    guidedBrew.phase in MainViewModel.RECIPE_RUN_PHASES ||
+    machineStateName?.let { it != coffee.crema.core.MachineState.Idle && it != coffee.crema.core.MachineState.Sleep } == true
+
+/** Assignment edits also wait for the first state on a connected machine. */
+internal fun MainUiState.scaleAssignmentIdle(): Boolean = !scaleAssignmentBusy() &&
+    (machineStateName != null || bleState != coffee.crema.ble.De1BleManager.State.READY)
 
 internal data class ScaleIdentification(
     val session: Long, val role: ScaleRole, val address: String, val name: String,

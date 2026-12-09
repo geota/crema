@@ -113,4 +113,12 @@ class ScaleRoleAssignmentVmTest {
         VmHarness.idle()
         assertFalse(vm.scaleIdentification.pending)
     }
+    @Test
+    fun `machine side shot dismisses brew scale Forget confirmation`() {
+        val vm = build()
+        vm.forgetScale()
+        assertEquals(coffee.crema.core.ForgetKind.Scale, VmHarness.ownState(vm).forgetConfirm)
+        machineStarts(vm)
+        assertNull(VmHarness.ownState(vm).forgetConfirm)
+    }
 }

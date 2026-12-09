@@ -1904,7 +1904,12 @@ class MainViewModel @JvmOverloads constructor(
         // disconnect or reassign either actual scale.
         viewModelScope.launch {
             _ui.state.map { it.scaleAssignmentIdle() }.distinctUntilChanged().collect { idle ->
-                if (!idle) cancelPendingScalePairing()
+                if (!idle) {
+                    cancelPendingScalePairing()
+                    _ui.update { ui ->
+                        if (ui.forgetConfirm == coffee.crema.core.ForgetKind.Scale) ui.copy(forgetConfirm = null) else ui
+                    }
+                }
             }
         }
         viewModelScope.launch {

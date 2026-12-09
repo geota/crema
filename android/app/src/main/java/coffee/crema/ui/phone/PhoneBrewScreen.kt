@@ -142,7 +142,7 @@ fun PhoneBrewScreen(
     val manualRecipe = ui.manualRecipe()
 
     var quickOpen by remember { mutableStateOf(false) }
-    var devicesOpen by remember { mutableStateOf(false) }
+    var devicesOpen by rememberDevicesSheetOpen(ui)
     var menuOpen by remember { mutableStateOf(false) }
     var swapOpen by remember { mutableStateOf(false) }
 

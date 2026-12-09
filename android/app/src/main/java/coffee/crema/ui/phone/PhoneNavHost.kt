@@ -19,7 +19,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -110,7 +109,7 @@ fun PhoneNavHost(
 
     val ui by vm.ui.collectAsStateWithLifecycle()
     val secondary = ui.proxyRole == "secondary"
-    var devicesOpen by remember { mutableStateOf(false) }
+    var devicesOpen by rememberDevicesSheetOpen(ui)
 
     val onNav: (String) -> Unit = { dest ->
         nav.navigate(dest) {
