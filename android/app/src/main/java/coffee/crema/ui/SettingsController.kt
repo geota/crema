@@ -90,7 +90,6 @@ internal class SettingsController(
             autoUpdateCheck = p.autoUpdateCheck,
             lastUpdateCheckAtMs = p.lastUpdateCheckAtMs,
             lastSeenLatestVersion = p.lastSeenLatestVersion,
-            lastBrewLogMethod = p.lastBrewLogMethod,
             grinderModel = p.grinderModel,
             baristaName = p.baristaName,
             showDebugPanel = p.showDebugPanel,
@@ -121,7 +120,10 @@ internal class SettingsController(
             profileCleared = p.profileCleared && p.activeProfileId == null,
             // The recipe Manual reopens on (brew-modes §2): the core's
             // brew_selection falls back to the profile while it isn't live.
-            activeRecipeId = p.activeRecipeId,
+            brewLibrary = it.brewLibrary.copy(
+                activeRecipeId = p.activeRecipeId,
+                lastBrewLogMethod = p.lastBrewLogMethod,
+            ),
             proxyRole = p.proxyRole,
             proxyPrimaryHost = p.proxyPrimaryHost,
             proxyPrimaryPort = p.proxyPrimaryPort,

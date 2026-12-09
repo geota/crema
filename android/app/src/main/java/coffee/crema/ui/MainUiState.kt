@@ -30,7 +30,7 @@ import coffee.crema.decent.DecentSync
  *  bundle): [MainUiState]'s settings fields start from these. */
 private val DefaultPrefs = AppPrefs()
 
-/** A flat snapshot of what the screens show, except the high-rate readouts:
+/** A snapshot of what the screens show, except the high-rate readouts:
  *  those are [LiveTelemetry], in a flow of their own, so a telemetry sample
  *  does not re-emit this state to every screen. */
 data class MainUiState(
@@ -293,10 +293,6 @@ data class MainUiState(
      *  restart, so the launch doesn't seed the first profile as it does on a
      *  fresh install (PLAN follow-up 5). Any pick sets it back. */
     val profileCleared: Boolean = false,
-    /** The recipe Brew has selected (brew-modes §2): set and live means
-     *  Manual. Per device, never relayed; persisted beside [activeProfileId]
-     *  (AppPrefs.activeRecipeId). Read it through [brewView]. */
-    val activeRecipeId: String? = null,
     /** A paired remote's view of the hub's cup changes, from its snapshot's
      *  `cup` (#663), with its unanswered edits laid over them. Always null on
      *  the device holding the machine: its cup is the core's ([resolvedCup]). */
@@ -412,8 +408,6 @@ data class MainUiState(
     val lastUpdateCheckAtMs: Long? = null,
     /** The newest version already notified about — notify once per build. */
     val lastSeenLatestVersion: String? = null,
-    /** The last saved Brew Log method — the log form opens on it (issue #10). */
-    val lastBrewLogMethod: String? = null,
     /** Whether the screensaver overlay is currently shown. Set by the idle
      *  checker or a live machine-sleep transition; cleared by tap-to-wake. */
     val saverVisible: Boolean = false,
@@ -446,18 +440,8 @@ data class MainUiState(
     // ── Brew Log (issue #10) ─────────────────────────────────────────────
     /** The live guided-brew session, when one is armed/running. */
     val guidedBrew: GuidedBrewUi = GuidedBrewUi(),
-    /** The guided-brew recipe library (tombstones filtered on read). */
-    val brewRecipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
-    /** Per-method default recipe pointer (method → recipe id; may name a built-in). */
-    val lastRecipeByMethod: Map<String, String> = emptyMap(),
-    /** The bundled, credited, read-only built-in recipes (core catalogue). */
-    val builtinRecipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
-    /** Built-in recipe ids hidden from the library + picker. */
-    val hiddenBuiltinRecipes: Set<String> = emptySet(),
-    /** The user's own brewing methods (`custom:<uuid>`), tombstones included. */
-    val customMethods: List<coffee.crema.core.CustomBrewMethod> = emptyList(),
-    /** The one-time "Save 'X' as a method?" offer after an "Other…" log. */
-    val saveMethodPrompt: coffee.crema.ui.brewlog.SaveMethodPrompt? = null,
+    /** The local recipe and custom-method library (#880). */
+    val brewLibrary: BrewLibraryUi = BrewLibraryUi(),
     /**
      * Queued user-facing feedback lines (imports, exports, blocked actions).
      * MainActivity surfaces them as snackbars, dequeuing via
@@ -805,7 +789,41 @@ data class MainUiState(
     val scaleModel get() = cupScale.model
     val scaleFirmware get() = cupScale.firmware
     val scaleSerial get() = cupScale.serial
+
+    // ── The local brew library, read as before (#880) ──
+    val activeRecipeId get() = brewLibrary.activeRecipeId
+    val lastBrewLogMethod get() = brewLibrary.lastBrewLogMethod
+    val brewRecipes get() = brewLibrary.brewRecipes
+    val lastRecipeByMethod get() = brewLibrary.lastRecipeByMethod
+    val builtinRecipes get() = brewLibrary.builtinRecipes
+    val hiddenBuiltinRecipes get() = brewLibrary.hiddenBuiltinRecipes
+    val customMethods get() = brewLibrary.customMethods
+    val saveMethodPrompt get() = brewLibrary.saveMethodPrompt
 }
+
+/** Local recipe selection, library and custom methods, owned by [GuidedBrewController]
+ *  (selection by [MainViewModel], persisted preferences by [SettingsController]).
+ *  The active guided session is separate ([GuidedBrewUi]). */
+data class BrewLibraryUi(
+    /** The recipe Brew has selected (brew-modes §2): set and live means
+     *  Manual. Per device, never relayed; persisted beside [MainUiState.activeProfileId]
+     *  (AppPrefs.activeRecipeId). Read it through [brewView]. */
+    val activeRecipeId: String? = null,
+    /** The last saved Brew Log method — the log form opens on it (issue #10). */
+    val lastBrewLogMethod: String? = null,
+    /** The guided-brew recipe library (tombstones filtered on read). */
+    val brewRecipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
+    /** Per-method default recipe pointer (method → recipe id; may name a built-in). */
+    val lastRecipeByMethod: Map<String, String> = emptyMap(),
+    /** The bundled, credited, read-only built-in recipes (core catalogue). */
+    val builtinRecipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
+    /** Built-in recipe ids hidden from the library + picker. */
+    val hiddenBuiltinRecipes: Set<String> = emptySet(),
+    /** The user's own brewing methods (`custom:<uuid>`), tombstones included. */
+    val customMethods: List<coffee.crema.core.CustomBrewMethod> = emptyList(),
+    /** The one-time "Save 'X' as a method?" offer after an "Other…" log. */
+    val saveMethodPrompt: coffee.crema.ui.brewlog.SaveMethodPrompt? = null,
+)
 
 /** The local display idle preferences, grouped to keep MainUiState below the JVM limit. */
 data class DisplayIdleUi(

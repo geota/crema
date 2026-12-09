@@ -166,13 +166,13 @@ internal class GuidedBrewController(
         val env = migrated ?: loaded
         coffee.crema.brew.CustomMethods.all = env.customMethods
         updateUi {
-            it.copy(
+            it.copy(brewLibrary = it.brewLibrary.copy(
                 brewRecipes = env.recipes,
                 lastRecipeByMethod = env.lastUsedByMethod,
                 hiddenBuiltinRecipes = env.hiddenBuiltins,
                 builtinRecipes = coffee.crema.brew.BUILTIN_BREW_RECIPES,
                 customMethods = env.customMethods,
-            )
+            ))
         }
         resolveGuidedSetup()
     }
@@ -306,7 +306,7 @@ internal class GuidedBrewController(
         val next = recipe.copy(updatedAt = System.currentTimeMillis())
         updateUi { st ->
             val list = st.brewRecipes.filter { it.id != recipe.id } + next
-            st.copy(brewRecipes = list)
+            st.copy(brewLibrary = st.brewLibrary.copy(brewRecipes = list))
         }
         persistRecipes()
     }
@@ -323,7 +323,7 @@ internal class GuidedBrewController(
         val copy = runCatching {
             coffee.crema.brew.RecipeLibraryRules.duplicate(base, coffee.crema.core.newRecipeId(), System.currentTimeMillis())
         }.getOrNull() ?: return null
-        updateUi { it.copy(brewRecipes = it.brewRecipes + copy) }
+        updateUi { it.copy(brewLibrary = it.brewLibrary.copy(brewRecipes = it.brewRecipes + copy)) }
         persistRecipes()
         return copy
     }
@@ -337,10 +337,10 @@ internal class GuidedBrewController(
         if (isBuiltinRecipe(id)) return
         val now = System.currentTimeMillis()
         updateUi { st ->
-            st.copy(
+            st.copy(brewLibrary = st.brewLibrary.copy(
                 brewRecipes = st.brewRecipes.map { if (it.id == id) it.copy(deletedAt = now) else it },
                 lastRecipeByMethod = st.lastRecipeByMethod.filterValues { it != id },
-            )
+            ))
         }
         persistRecipes()
         resolveGuidedSetup()
@@ -350,7 +350,9 @@ internal class GuidedBrewController(
     fun setBuiltinRecipeHidden(id: String, hidden: Boolean) {
         if (!isBuiltinRecipe(id)) return
         updateUi {
-            it.copy(hiddenBuiltinRecipes = if (hidden) it.hiddenBuiltinRecipes + id else it.hiddenBuiltinRecipes - id)
+            it.copy(brewLibrary = it.brewLibrary.copy(
+                hiddenBuiltinRecipes = if (hidden) it.hiddenBuiltinRecipes + id else it.hiddenBuiltinRecipes - id,
+            ))
         }
         persistRecipes()
     }
@@ -548,7 +550,7 @@ internal class GuidedBrewController(
     fun deleteCustomMethod(id: String) {
         setCustomMethods(coffee.crema.ui.brewlog.MethodEditRules.tombstone(uiState().customMethods, id, System.currentTimeMillis()))
         if (uiState().lastBrewLogMethod == id) {
-            updateUi { it.copy(lastBrewLogMethod = null) }
+            updateUi { it.copy(brewLibrary = it.brewLibrary.copy(lastBrewLogMethod = null)) }
             persistPrefs()
         }
         if (_guidedSetup.value.method == id) {
@@ -560,7 +562,7 @@ internal class GuidedBrewController(
     /** Keep the registry + UI state in step and persist (the recipe store's envelope). */
     private fun setCustomMethods(list: List<coffee.crema.core.CustomBrewMethod>) {
         coffee.crema.brew.CustomMethods.all = list
-        updateUi { it.copy(customMethods = list) }
+        updateUi { it.copy(brewLibrary = it.brewLibrary.copy(customMethods = list)) }
         persistRecipes()
     }
 
@@ -571,7 +573,7 @@ internal class GuidedBrewController(
      */
     fun acceptSaveMethodPrompt() {
         val p = uiState().saveMethodPrompt ?: return
-        updateUi { it.copy(saveMethodPrompt = null) }
+        updateUi { it.copy(brewLibrary = it.brewLibrary.copy(saveMethodPrompt = null)) }
         val existing = uiState().customMethods.firstOrNull {
             it.deletedAt == null && it.label.equals(p.label, ignoreCase = true)
         }
@@ -589,13 +591,13 @@ internal class GuidedBrewController(
         }
         retagBrewMethod(p.shotId, method.id, method.label)
         if (uiState().lastBrewLogMethod == p.freeText) {
-            updateUi { it.copy(lastBrewLogMethod = method.id) }
+            updateUi { it.copy(brewLibrary = it.brewLibrary.copy(lastBrewLogMethod = method.id)) }
             persistPrefs()
         }
         notify("Saved “${method.label}” as a method")
     }
 
-    fun dismissSaveMethodPrompt() = updateUi { it.copy(saveMethodPrompt = null) }
+    fun dismissSaveMethodPrompt() = updateUi { it.copy(brewLibrary = it.brewLibrary.copy(saveMethodPrompt = null)) }
 
     /** Apply a backup's custom methods (MERGE by id, newer wins / WIPE replaces). */
     fun applyRestoredCustomMethods(methods: List<coffee.crema.core.CustomBrewMethod>, wipe: Boolean): Int {
@@ -642,10 +644,10 @@ internal class GuidedBrewController(
         updateUi { st ->
             val list = if (builtin || st.brewRecipes.any { it.id == recipe.id }) st.brewRecipes
             else st.brewRecipes + recipe
-            st.copy(
+            st.copy(brewLibrary = st.brewLibrary.copy(
                 brewRecipes = list,
                 lastRecipeByMethod = st.lastRecipeByMethod + (recipe.method to recipe.id),
-            )
+            ))
         }
         persistRecipes()
     }
@@ -672,12 +674,12 @@ internal class GuidedBrewController(
             ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
             ?.filter { it in builtinIds }?.toSet().orEmpty()
         updateUi {
-            it.copy(
+            it.copy(brewLibrary = it.brewLibrary.copy(
                 brewRecipes = base + added,
                 // MERGE: this device's pointers win; the bundle fills the gaps.
                 lastRecipeByMethod = if (wipe) defaults else defaults + it.lastRecipeByMethod,
                 hiddenBuiltinRecipes = if (wipe) hidden else it.hiddenBuiltinRecipes + hidden,
-            )
+            ))
         }
         persistRecipes()
         resolveGuidedSetup()
@@ -698,12 +700,12 @@ internal class GuidedBrewController(
         coffee.crema.brew.CustomMethods.all = methods
         updateUi { st ->
             val builtinIds = st.builtinRecipes.map { it.id }.toHashSet()
-            st.copy(
+            st.copy(brewLibrary = st.brewLibrary.copy(
                 brewRecipes = recipes,
                 customMethods = methods,
                 lastRecipeByMethod = defaults ?: st.lastRecipeByMethod,
                 hiddenBuiltinRecipes = hidden?.filter { it in builtinIds }?.toSet() ?: st.hiddenBuiltinRecipes,
-            )
+            ))
         }
         val st = uiState()
         val saved = recipeStore.save(
@@ -873,12 +875,14 @@ internal class GuidedBrewController(
         // when it already names a preset — the normalized id would match).
         if (d.isCustom && coffee.crema.brew.BREW_METHOD_PRESETS.none { it.id == storedMethod }) {
             updateUi {
-                it.copy(saveMethodPrompt = coffee.crema.ui.brewlog.SaveMethodPrompt(saved.id, d.customMethod.trim(), storedMethod))
+                it.copy(brewLibrary = it.brewLibrary.copy(
+                    saveMethodPrompt = coffee.crema.ui.brewlog.SaveMethodPrompt(saved.id, d.customMethod.trim(), storedMethod),
+                ))
             }
         }
         // Remember the method so the next log opens on it (web parity).
         if (uiState().lastBrewLogMethod != storedMethod) {
-            updateUi { it.copy(lastBrewLogMethod = storedMethod) }
+            updateUi { it.copy(brewLibrary = it.brewLibrary.copy(lastBrewLogMethod = storedMethod)) }
             persistPrefs()
             resolveGuidedSetup()
         }
