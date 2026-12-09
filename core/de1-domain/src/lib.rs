@@ -558,9 +558,10 @@ pub use recipe_rules::{
     step_end_json,
 };
 pub use recipe_run::{
-    ARMED_SCREEN_HOLD_MS, DETACH_WINDOW_MS, DONE_FADE_MS, FlowClaim, FlowEnd, OpenRunProjection,
-    OwnedShot, OwnerRelease, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction, RunActionKind,
-    RunArm, RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
+    ARMED_SCREEN_HOLD_MS, CaptureAuthority, CaptureCheckpoint, CaptureRevision, DETACH_WINDOW_MS,
+    DONE_FADE_MS, FlowClaim, FlowEnd, OpenRunProjection, OwnedShot, OwnerRelease, RUN_TIMEOUT_MS,
+    RecipeRun, ResumeFacts, RunAction, RunActionKind, RunArm, RunClosed, RunEvent, RunNow,
+    RunReading, SCREEN_LONG_STEP_S, end_reason,
 };
 pub use recipe_store::{
     LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,

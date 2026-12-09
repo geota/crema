@@ -242,6 +242,34 @@ pub struct ResumeFacts {
     pub de1_slept: bool,
 }
 
+/// Identity of the actual local history authority. The epoch is renewed
+/// after rebuild or erase even if the numeric generation is reused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureAuthority {
+    pub generation: u32,
+    pub epoch: String,
+}
+
+/// Local session identity and revision of its durable capture. Ordinary
+/// preferences must match this stamp before recovering the checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureRevision {
+    pub authority: CaptureAuthority,
+    pub lineage: String,
+    pub revision: u64,
+}
+
+/// Device-local compact cup and run checkpoint, never a portable record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureCheckpoint {
+    pub stamp: CaptureRevision,
+    pub open_run: Option<OpenRunProjection>,
+    pub session_json: String,
+}
+
 /// Device-local projection of the active run's positive shot owners.
 /// This is not a closed record or a portable history type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1721,6 +1749,29 @@ impl RecipeRun {
         now: RunNow,
         facts: ResumeFacts,
     ) -> Result<(Self, Vec<RunEvent>), String> {
+        Self::resume_inner(snapshot, now, facts, None)
+    }
+
+    /// Restore a local attributed run against the durable positive owner
+    /// projection *before* losing an interrupted flow or ticking a timeout.
+    ///
+    /// # Errors
+    /// Invalid snapshot or a projection different from the local receipt.
+    pub fn resume_checked(
+        snapshot: Value,
+        now: RunNow,
+        facts: ResumeFacts,
+        expected: Option<&OpenRunProjection>,
+    ) -> Result<(Self, Vec<RunEvent>), String> {
+        Self::resume_inner(snapshot, now, facts, Some(expected))
+    }
+
+    fn resume_inner(
+        snapshot: Value,
+        now: RunNow,
+        facts: ResumeFacts,
+        expected: Option<Option<&OpenRunProjection>>,
+    ) -> Result<(Self, Vec<RunEvent>), String> {
         let snap: Snapshot = serde_json::from_value(snapshot).map_err(|e| e.to_string())?;
         if snap.v != SNAPSHOT_V {
             return Err(format!("snapshot v{}", snap.v));
@@ -1735,6 +1786,9 @@ impl RecipeRun {
             && run.flow.as_ref().is_none_or(|f| f.step < n);
         if !fits {
             return Err("snapshot steps don't fit the recipe".to_owned());
+        }
+        if expected.is_some_and(|expected| run.open_projection().as_ref() != expected) {
+            return Err("Snapshot ownership does not match the local receipt".into());
         }
         let gap = now.wall_ms.saturating_sub(snap.saved_wall_ms);
         let local = snap.saved_mono_ms.saturating_add(gap);

@@ -20,37 +20,10 @@ const CHECKPOINT_KEY: &str = "recipe_capture_checkpoint";
 const AUTHORITY_KEY: &str = "recipe_capture_authority";
 const DETACH_KEY_PREFIX: &str = "recipe_capture_detach:";
 
-/// Identity of the actual local history authority. The epoch is renewed
-/// after rebuild or erase even if the numeric generation is reused.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CaptureAuthority {
-    pub generation: u32,
-    pub epoch: String,
-}
-
-/// Local session identity and the revision of its last durable capture.
-/// Ordinary preferences may contain newer discrete edits; they must match
-/// this lineage before using the checkpoint for recovery.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CaptureRevision {
-    pub authority: CaptureAuthority,
-    pub lineage: String,
-    pub revision: u64,
-}
-
-/// Device-local compact cup/run checkpoint. Never included in the portable
-/// run table or its backup walk. The active id is not a closed record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CaptureCheckpoint {
-    pub stamp: CaptureRevision,
-    pub open_run: Option<OpenRunProjection>,
-    pub session_json: String,
-}
-
-pub use de1_domain::{OpenRunProjection, OwnedShot, OwnerRelease};
+pub use de1_domain::{
+    CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenRunProjection, OwnedShot,
+    OwnerRelease,
+};
 
 /// One immutable capture of a newly kept shot (including Undo), a run close,
 /// or both. The first slice handles machine shot rows, not hand-brew or
@@ -74,6 +47,12 @@ pub struct RecipeCaptureCommit {
     /// an interrupted redo leaves the older row linked; a detach unlinks it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub released_shots: Vec<OwnerRelease>,
+    /// A discrete session checkpoint without a capture or ownership change.
+    /// It may replace an actually unused group, not merely an empty set
+    /// of positive owners. The store verifies the prior group in the same
+    /// transaction before advancing the receipt.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub session_only: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -264,7 +243,8 @@ fn validate_stamp(
     // Empty current ownership need not mean an empty active history group:
     // a lost redo may have left superseded linked rows. Do not replace this
     // run by a pick until an explicit terminal/abandon contract exists.
-    if let Some(previous) = previous
+    if !c.session_only
+        && let Some(previous) = previous
         && let Some(open) = previous.checkpoint.open_run.as_ref()
         && (c.run_id != open.run_id
             || (c.closed_run_json.is_none() && previous.checkpoint.stamp.lineage != stamp.lineage))
@@ -302,6 +282,66 @@ fn validate_stamp(
                 return Err(refused("Invalid active run owner"));
             }
         }
+    }
+    Ok(())
+}
+
+/// Use the canonical raw link parser, including held or tombstoned rows:
+/// empty current positive ownership is not proof of an unused group.
+fn group_has_rows(tx: &Transaction<'_>, id: &str) -> std::result::Result<bool, Fail> {
+    let mut stmt = tx.prepare("SELECT row_json FROM shot")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let raw: String = row.get(0)?;
+        if serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|row| row.get("run").and_then(RunRef::from_value))
+            .is_some_and(|link| link.run_id == id)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn validate_session_only(
+    tx: &Transaction<'_>,
+    previous: Option<&Receipt>,
+    c: &RecipeCaptureCommit,
+) -> std::result::Result<(), Fail> {
+    if !c.rows.is_empty()
+        || c.closed_run_json.is_some()
+        || !c.replaced_shots.is_empty()
+        || !c.released_shots.is_empty()
+    {
+        return Err(refused("Session-only checkpoint cannot change history"));
+    }
+    let old = previous.and_then(|r| r.checkpoint.open_run.as_ref());
+    let next = c.checkpoint.open_run.as_ref();
+    if next.is_some_and(|open| open.run_id != c.run_id) {
+        return Err(refused("Invalid session run identity"));
+    }
+    if let (Some(old), Some(next)) = (old, next)
+        && old.run_id == next.run_id
+    {
+        if old != next
+            || previous.is_some_and(|r| r.checkpoint.stamp.lineage != c.checkpoint.stamp.lineage)
+        {
+            return Err(refused(
+                "Session-only checkpoint changed active owners or lineage",
+            ));
+        }
+        return Ok(());
+    }
+    if let Some(old) = old
+        && (!old.shots.is_empty() || group_has_rows(tx, &old.run_id)?)
+    {
+        return Err(refused("Close the previous active history group first"));
+    }
+    if let Some(next) = next
+        && (!next.shots.is_empty() || group_has_rows(tx, &next.run_id)?)
+    {
+        return Err(refused("A new arm cannot attach existing history"));
     }
     Ok(())
 }
@@ -353,7 +393,7 @@ fn new_links(
 /// In this initial slice a missing prior positive owner is refused; the
 /// caller must reconcile active-run deletion.
 fn check_owner(
-    tx: &Transaction<'_>,
+    tx: &rusqlite::Connection,
     incoming: &BTreeMap<String, RunRef>,
     id: &str,
     link: &RunRef,
@@ -381,12 +421,25 @@ fn preserve_previous_owners(
     incoming: &BTreeMap<String, RunRef>,
 ) -> std::result::Result<(), Fail> {
     let Some(previous) = previous else {
-        return if c.replaced_shots.is_empty() {
+        return if c.replaced_shots.is_empty() && c.released_shots.is_empty() {
             Ok(())
         } else {
-            Err(refused("No previous capture to replace"))
+            Err(refused("No previous capture to replace or release"))
         };
     };
+    let closing_release = !c.released_shots.is_empty();
+    if closing_release
+        && (closed.and_then(|r| r.get("status")).and_then(Value::as_str) != Some("partial")
+            || !c.rows.is_empty()
+            || !c.replaced_shots.is_empty()
+            || c.checkpoint.open_run.is_some()
+            || previous.checkpoint.stamp.lineage != c.checkpoint.stamp.lineage)
+    {
+        return Err(refused(
+            "Closing owner release requires a rowless Partial close",
+        ));
+    }
+    let mut released = 0;
     let mut replaced = 0;
     if let Some(old) = &previous.checkpoint.open_run {
         for owner in &old.shots {
@@ -412,6 +465,24 @@ fn preserve_previous_owners(
             if target_id == Some(owner.id.as_str()) {
                 continue;
             }
+            if closing_release && c.released_shots.iter().any(|release| matches!(release, OwnerRelease::Unconfirmed { owner: released } if released == owner)) {
+                // The actual interrupted redo's result was lost, not
+                // detached. Keep its prior linked row byte-identical. Only
+                // the exact closed part may become Unconfirmed without it.
+                let parts = closed.and_then(|r| r.get("parts")).and_then(Value::as_array).ok_or_else(|| refused("Missing closing parts"))?;
+                if owner.link.run_id != c.run_id
+                    || usize::try_from(owner.link.step_count).ok() != Some(parts.len())
+                    || parts.iter().filter(|p| p.get("stepId").and_then(Value::as_str) == Some(owner.link.step_id.as_str())).count() != 1
+                    || !part.is_some_and(|p| p.get("kind").and_then(Value::as_str) == Some("shot")
+                        && p.get("status").and_then(Value::as_str) == Some("unconfirmed")
+                        && p.get("shotId").is_none_or(Value::is_null))
+                {
+                    return Err(refused("Closing release needs the exact Unconfirmed shot part"));
+                }
+                check_owner(tx, &BTreeMap::new(), &owner.id, &owner.link)?;
+                released += 1;
+                continue;
+            }
             // A real replacement is an explicit exact prior-owner proof plus
             // a new row with the same RunRef, positively owned at the new
             // checkpoint (or Redone in the closing record). The superseded
@@ -430,8 +501,8 @@ fn preserve_previous_owners(
             replaced += 1;
         }
     }
-    if replaced != c.replaced_shots.len() {
-        return Err(refused("Unexpected or duplicate replacement owner"));
+    if replaced != c.replaced_shots.len() || released != c.released_shots.len() {
+        return Err(refused("Unexpected or duplicate replacement/release owner"));
     }
     Ok(())
 }
@@ -556,7 +627,10 @@ fn validate_owners(
                 },
             )?;
         }
-        if matched.is_empty() {
+        // A validated closing Unconfirmed release proves at least one
+        // actual linked row already represents this group. Do not mint a
+        // second placeholder row just because no positive owner survives.
+        if matched.is_empty() && c.released_shots.is_empty() {
             return Err(refused("Shot-less close needs a separate row contract"));
         }
     }
@@ -596,7 +670,9 @@ pub(super) fn capture_in(
         };
     }
     validate_stamp(c, previous.as_ref())?;
-    if c.closed_run_json.is_none()
+    if c.session_only {
+        validate_session_only(tx, previous.as_ref(), c)?;
+    } else if c.closed_run_json.is_none()
         && ((c.rows.is_empty() && c.released_shots.is_empty())
             || c.checkpoint.open_run.as_ref().map(|o| o.run_id.as_str()) != Some(c.run_id.as_str()))
     {
@@ -640,7 +716,7 @@ pub(super) fn capture_in(
         return Err(refused("A rearmed run cannot already own shots"));
     }
     let incoming = new_links(tx, c)?;
-    let patches = if c.released_shots.is_empty() {
+    let patches = if c.released_shots.is_empty() || closed.is_some() {
         preserve_previous_owners(tx, previous.as_ref(), c, closed.as_ref(), &incoming)?;
         Vec::new()
     } else {
@@ -650,7 +726,7 @@ pub(super) fn capture_in(
     if let Some(raw) = &c.closed_run_json {
         super::run::insert_capture_run_in(tx, st, faults, raw)?;
     }
-    let out = if c.released_shots.is_empty() {
+    let out = if c.released_shots.is_empty() || closed.is_some() {
         upsert_in(tx, st, faults, &c.rows)?
     } else {
         upsert_with_active(tx, st, faults, &patches, c.checkpoint.open_run.as_ref())?
@@ -742,6 +818,17 @@ impl Store {
     /// # Errors
     /// A store or unreadable checkpoint error.
     pub fn recipe_capture_checkpoint(&mut self) -> Result<Option<CaptureCheckpoint>> {
-        self.read(|conn, _, _| Ok(read_receipt(conn)?.map(|r| r.checkpoint)))
+        if self.info.role != super::Role::Authority {
+            return Ok(None);
+        }
+        self.read(|conn, _, _| {
+            let checkpoint = read_receipt(conn)?.map(|r| r.checkpoint);
+            if let Some(open) = checkpoint.as_ref().and_then(|c| c.open_run.as_ref()) {
+                for owner in &open.shots {
+                    check_owner(conn, &BTreeMap::new(), &owner.id, &owner.link)?;
+                }
+            }
+            Ok(checkpoint)
+        })
     }
 }

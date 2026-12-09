@@ -68,6 +68,7 @@ fn active() -> RecipeCaptureCommit {
         closed_run_json: None,
         replaced_shots: vec![],
         released_shots: vec![],
+        session_only: false,
     }
 }
 
@@ -519,6 +520,25 @@ fn release_requires_exact_prior_owner_and_keeps_the_active_group_fenced() {
     another.rows[0] = RowIn::new(row.to_string());
     assert!(matches!(
         apply(&mut s, "tab", 8, &another),
+        Applied::Refused { .. }
+    ));
+    // Even the explicit session-only path may replace only an actually
+    // unused group (not an empty positive projection after loss).
+    another.session_only = true;
+    another.rows.clear();
+    another.checkpoint.open_run.as_mut().unwrap().shots.clear();
+    assert!(matches!(
+        apply(&mut s, "tab", 9, &another),
+        Applied::Refused { .. }
+    ));
+    let mut park = release.clone();
+    park.expected = Some(release.checkpoint.stamp.clone());
+    park.checkpoint.stamp.revision += 1;
+    park.checkpoint.open_run = None;
+    park.released_shots.clear();
+    park.session_only = true;
+    assert!(matches!(
+        apply(&mut s, "tab", 10, &park),
         Applied::Refused { .. }
     ));
     assert!(s.recipe_capture_committed(&release).unwrap());
