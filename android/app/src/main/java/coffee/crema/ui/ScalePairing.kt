@@ -9,6 +9,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -98,13 +100,122 @@ internal fun ScaleBleManager.State.isConnectingScale(): Boolean = when (this) {
 }
 
 /** Assignment edits are only offered when the machine is quiet. A missing link
- * is fine; a connected machine whose state is not yet known is not. */
+ * with no known machine state is fine; a connected machine whose state is not
+ * yet known, or a busy state reported ahead of the link UI, is not. */
 internal fun MainUiState.scaleAssignmentIdle(): Boolean = !shotInProgress && !shotStarting &&
     guidedBrew.phase !in MainViewModel.RECIPE_RUN_PHASES &&
-    (bleState != coffee.crema.ble.De1BleManager.State.READY ||
-        machineStateName in setOf(coffee.crema.core.MachineState.Idle, coffee.crema.core.MachineState.Sleep))
+    (machineStateName in setOf(coffee.crema.core.MachineState.Idle, coffee.crema.core.MachineState.Sleep) ||
+        (machineStateName == null && bleState != coffee.crema.ble.De1BleManager.State.READY))
 
 internal data class ScaleIdentification(
-    val role: ScaleRole, val address: String, val name: String,
+    val session: Long, val role: ScaleRole, val address: String, val name: String,
     val otherAddress: String?, val otherName: String?,
 )
+
+/** A read-only physical identification link, never an operational role. */
+internal interface ScaleIdentificationProbe {
+    val match: BleTransport.ScanMatch
+    val weight: StateFlow<Float?>
+    val state: StateFlow<ScaleBleManager.State>
+    suspend fun release(): Boolean
+    fun close()
+}
+
+/** One physical-identification session at a time. Its modal disappears as
+ * soon as the user confirms/cancels, independently of asynchronous release.
+ * A machine-side start can therefore revoke an in-flight confirmation without
+ * touching either operational link. Main-thread confined. */
+internal class ScaleIdentificationFlow(
+    private val scope: CoroutineScope,
+    private val available: (ScaleRole, String) -> Boolean,
+    private val attach: (ScaleRole, BleTransport.ScanMatch) -> Boolean,
+    private val notifyUnavailable: () -> Unit,
+) {
+    private data class Session(
+        val choice: ScaleIdentification,
+        val probe: ScaleIdentificationProbe,
+        var feed: Job? = null,
+        var releasing: Boolean = false,
+        var attachRequested: Boolean = false,
+    )
+    private var active: Session? = null
+    private var generation = 0L
+    val pending: Boolean get() = active != null
+    private val _state = MutableStateFlow<ScaleIdentification?>(null)
+    val state = _state.asStateFlow()
+    private val _weight = MutableStateFlow<Float?>(null)
+    val weight = _weight.asStateFlow()
+    private val _ready = MutableStateFlow(false)
+    val ready = _ready.asStateFlow()
+
+    fun begin(role: ScaleRole, otherAddress: String?, otherName: String?, createProbe: () -> ScaleIdentificationProbe): Boolean {
+        if (pending) return false
+        val probe = createProbe()
+        val choice = ScaleIdentification(++generation, role, probe.match.device.address, probe.match.name, otherAddress, otherName)
+        val session = Session(choice, probe)
+        active = session
+        _state.value = choice
+        session.feed = scope.launch {
+            combine(probe.weight, probe.state) { weight, link -> weight to link }.collect { (weight, link) ->
+                if (active !== session || session.releasing) return@collect
+                _ready.value = link == ScaleBleManager.State.READY
+                _weight.value = weight.takeIf { _ready.value }
+            }
+        }
+        return true
+    }
+
+    fun confirm(choice: ScaleIdentification) {
+        val session = active?.takeIf { it.choice.session == choice.session && !it.releasing } ?: return
+        val probe = session.probe
+        if (probe.state.value != ScaleBleManager.State.READY || probe.weight.value?.isFinite() != true ||
+            !available(session.choice.role, session.choice.address)) return
+        finish(session, confirm = true)
+    }
+
+    fun cancelRole(role: ScaleRole) {
+        active?.choice?.takeIf { it.role == role }?.let { cancel(it) }
+    }
+
+    fun cancel(choice: ScaleIdentification? = null) {
+        val session = active?.takeIf { choice == null || it.choice.session == choice.session } ?: return
+        session.attachRequested = false
+        if (!session.releasing) finish(session, confirm = false)
+    }
+
+    private fun clearPrompt(session: Session) {
+        session.feed?.cancel()
+        _state.value = null
+        _ready.value = false
+        _weight.value = null
+    }
+
+    private fun finish(session: Session, confirm: Boolean) {
+        session.releasing = true
+        session.attachRequested = confirm
+        clearPrompt(session)
+        scope.launch {
+            try {
+                val released = session.probe.release()
+                val choice = session.choice
+                if (session.attachRequested && active === session) {
+                    // Nothing captured before the suspension authorizes a later
+                    // attach. Check role/address and current idle/owner state again.
+                    if (!released || !available(choice.role, choice.address) || !attach(choice.role, session.probe.match)) {
+                        notifyUnavailable()
+                    }
+                }
+            } finally {
+                if (active === session) active = null
+            }
+        }
+    }
+
+    fun close() {
+        val session = active ?: return
+        active = null
+        session.attachRequested = false
+        clearPrompt(session)
+        session.probe.close()
+    }
+}

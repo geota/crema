@@ -25,10 +25,10 @@ internal class ScaleIdentificationPreview(
     transport: BleTransport,
     context: Context,
     private val json: Json,
-    val match: BleTransport.ScanMatch,
-) {
+    override val match: BleTransport.ScanMatch,
+) : ScaleIdentificationProbe {
     private val bridge = CremaBridge().apply { setReadOnly(true) }
-    val weight = MutableStateFlow<Float?>(null)
+    override val weight = MutableStateFlow<Float?>(null)
     private val manager = ScaleBleManager(
         transport = transport,
         bridge = bridge,
@@ -40,7 +40,7 @@ internal class ScaleIdentificationPreview(
         },
         onStatus = {},
     )
-    val state = manager.state
+    override val state = manager.state
 
     // The normal post-subscribe setup and keep-alive, never a tare, timer,
     // button action or any output from a notification. The preview core is
@@ -82,7 +82,7 @@ internal class ScaleIdentificationPreview(
 
     /** Release before the real role opens this exact physical device. A timeout
      * means cancel, not race a second GATT connection against the first. */
-    suspend fun release(): Boolean {
+    override suspend fun release(): Boolean {
         if (closed) return false
         closed = true
         clockJob.cancel()
@@ -96,7 +96,7 @@ internal class ScaleIdentificationPreview(
     }
 
     /** VM teardown: the transport's own close immediately follows. */
-    fun close() {
+    override fun close() {
         if (closed) return
         closed = true
         clockJob.cancel()

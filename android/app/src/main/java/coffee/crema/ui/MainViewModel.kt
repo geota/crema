@@ -1127,12 +1127,12 @@ class MainViewModel @JvmOverloads constructor(
         persistPrefs = { persistPrefs() },
     )
 
-    internal val scaleIdentification = MutableStateFlow<ScaleIdentification?>(null)
-    internal val scaleIdentificationWeight = MutableStateFlow<Float?>(null)
-    internal val scaleIdentificationReady = MutableStateFlow(false)
-    private var identificationProbe: ScaleIdentificationPreview? = null
-    private var identificationFeed: kotlinx.coroutines.Job? = null
-    private var identificationReleasing = false
+    internal val scaleIdentification = ScaleIdentificationFlow(
+        scope = viewModelScope,
+        available = ::scaleChoiceAvailable,
+        attach = ::connectScaleChoice,
+        notifyUnavailable = { notifyUser("That scale is no longer available. Try again.") },
+    )
 
     private fun roleManager(role: ScaleRole) = if (role == ScaleRole.Cup) scale else doseScale
 
@@ -1170,16 +1170,9 @@ class MainViewModel @JvmOverloads constructor(
                 val ambiguous = other.state.value == ScaleBleManager.State.READY && modelPrefix != null &&
                     otherName?.startsWith(modelPrefix, ignoreCase = true) == true
                 if (ambiguous) {
-                    val probe = ScaleIdentificationPreview(viewModelScope, proxy.transport, getApplication(), json, match)
-                    identificationProbe = probe
-                    scaleIdentification.value = ScaleIdentification(role, match.device.address, match.name, other.connectedAddress, otherName)
-                    identificationFeed = viewModelScope.launch {
-                        kotlinx.coroutines.flow.combine(probe.weight, probe.state) { weight, state -> weight to state }.collect { (weight, state) ->
-                            scaleIdentificationReady.value = state == ScaleBleManager.State.READY
-                            scaleIdentificationWeight.value = weight.takeIf { scaleIdentificationReady.value }
-                        }
+                    scaleIdentification.begin(role, other.connectedAddress, otherName) {
+                        ScaleIdentificationPreview(viewModelScope, proxy.transport, getApplication(), json, match)
                     }
-                    true
                 } else connectScaleChoice(role, match)
             }
         },
@@ -1190,49 +1183,9 @@ class MainViewModel @JvmOverloads constructor(
         ScaleRole.Dose -> doseConnection.connectSelected(match)
     }
 
-    internal fun confirmScaleIdentification(choice: ScaleIdentification) {
-        val probe = identificationProbe ?: return
-        if (scaleIdentification.value != choice || identificationReleasing || !scalePairingAllowed() ||
-            !scaleIdentificationReady.value || scaleIdentificationWeight.value == null || !scaleChoiceAvailable(choice.role, choice.address)) return
-        finishScaleIdentification(choice, probe, confirm = true)
-    }
-
-    internal fun cancelScaleIdentification(choice: ScaleIdentification) {
-        val probe = identificationProbe ?: return
-        if (scaleIdentification.value != choice) return
-        if (identificationReleasing) {
-            // A cancel arriving during transport release invalidates the queued attach.
-            scaleIdentification.value = null
-            return
-        }
-        finishScaleIdentification(choice, probe, confirm = false)
-    }
-
-    private fun finishScaleIdentification(choice: ScaleIdentification, probe: ScaleIdentificationPreview, confirm: Boolean) {
-        identificationReleasing = true
-        identificationFeed?.cancel()
-        scaleIdentificationReady.value = false
-        scaleIdentificationWeight.value = null
-        if (!confirm) scaleIdentification.value = null
-        viewModelScope.launch {
-            try {
-                val released = probe.release()
-                if (confirm && scaleIdentification.value == choice) {
-                    if (!released || !scaleChoiceAvailable(choice.role, choice.address) || !connectScaleChoice(choice.role, probe.match)) {
-                        notifyUser("That scale is no longer available. Try again.")
-                    }
-                }
-            } finally {
-                identificationProbe = null
-                identificationReleasing = false
-                scaleIdentification.value = null
-            }
-        }
-    }
-
     private fun cancelPendingScalePairing() {
         scalePairing.cancel()
-        scaleIdentification.value?.let(::cancelScaleIdentification)
+        scaleIdentification.cancel()
     }
 
     /** The scale session's UI, settings and verbs ([ScaleController]). */
@@ -1945,6 +1898,15 @@ class MainViewModel @JvmOverloads constructor(
         // its state slice into the UI snapshot.
         connection.start()
         doseConnection.start()
+        // A shot (including a machine-side start) supersedes an open pairing
+        // dialog or a confirmation still waiting for the preview's BLE release.
+        // The preview never owned an operational role, so cancellation cannot
+        // disconnect or reassign either actual scale.
+        viewModelScope.launch {
+            _ui.state.map { it.scaleAssignmentIdle() }.distinctUntilChanged().collect { idle ->
+                if (!idle) cancelPendingScalePairing()
+            }
+        }
         viewModelScope.launch {
             doseConnection.state.collect { ds ->
                 _ui.update {
@@ -3880,7 +3842,7 @@ class MainViewModel @JvmOverloads constructor(
     fun forgetDoseScale() {
         if (!scaleAssignmentAllowed()) return
         if (scalePairing.state.value?.role == ScaleRole.Dose) scalePairing.cancel()
-        scaleIdentification.value?.takeIf { it.role == ScaleRole.Dose }?.let(::cancelScaleIdentification)
+        scaleIdentification.cancelRole(ScaleRole.Dose)
         doseConnection.disconnect(forget = true)
     }
 
@@ -4771,7 +4733,7 @@ class MainViewModel @JvmOverloads constructor(
             if (role == ScaleRole.Cup) connectScale()
             return
         }
-        if (scalePairing.state.value != null || identificationProbe != null) return
+        if (scalePairing.state.value != null || scaleIdentification.pending) return
         val manager = if (role == ScaleRole.Cup) scale else doseScale
         if (!scalePairingAllowed() || (!manager.canPair() && manager.state.value != ScaleBleManager.State.READY)) {
             notifyUser("Scale pairing is not available right now. Cancel any connection in progress and try again.")
@@ -4793,7 +4755,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Disconnect the scale — delegate of [ConnectionController.disconnectScale]. */
     fun disconnectScale() {
         if (scalePairing.state.value?.role == ScaleRole.Cup) scalePairing.cancel()
-        scaleIdentification.value?.takeIf { it.role == ScaleRole.Cup }?.let(::cancelScaleIdentification)
+        scaleIdentification.cancelRole(ScaleRole.Cup)
         connection.disconnectScale()
     }
 
@@ -4901,13 +4863,13 @@ class MainViewModel @JvmOverloads constructor(
     /** Connect a dose scale beside the cup scale (#665): a scan that passes
      *  over the cup scale. */
     fun connectDoseScale() {
-        if (_ui.value.proxyRole == "secondary" || proxy.modeChanging || identificationProbe != null) return
+        if (_ui.value.proxyRole == "secondary" || proxy.modeChanging || scaleIdentification.pending) return
         if (doseConnection.state.value.rememberedAddress != null) doseConnection.connectRemembered()
         else pairScale(ScaleRole.Dose)
     }
 
     fun reconnectOrPairScale(role: ScaleRole) {
-        if (proxy.modeChanging || identificationProbe != null) return
+        if (proxy.modeChanging || scaleIdentification.pending) return
         if (role == ScaleRole.Dose) { connectDoseScale(); return }
         if (_ui.value.proxyRole == "secondary") connectScale()
         else if (connection.state.value.rememberedScaleAddress != null) connection.connectRememberedScale()
@@ -4918,7 +4880,7 @@ class MainViewModel @JvmOverloads constructor(
     fun disconnectDoseScale() {
         if (_ui.value.proxyRole == "secondary") return
         if (scalePairing.state.value?.role == ScaleRole.Dose) scalePairing.cancel()
-        scaleIdentification.value?.takeIf { it.role == ScaleRole.Dose }?.let(::cancelScaleIdentification)
+        scaleIdentification.cancelRole(ScaleRole.Dose)
         _ui.update { it.copy(doseScale = it.doseScale.copy(caps = null, battery = null, model = null, lastPress = null)) }
         doseConnection.disconnect(forget = false)
     }
@@ -4979,8 +4941,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     override fun onCleared() {
-        identificationProbe?.close()
-        identificationProbe = null
+        scaleIdentification.close()
         // Quit path (sleep-on-quit): a swipe-away finishes the activity, which
         // ends the session (CremaApplication.endSession(Quit)) and clears this
         // VM ~400 ms before the OS kills the process, so this is the reliable

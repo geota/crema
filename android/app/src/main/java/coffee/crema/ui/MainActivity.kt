@@ -999,7 +999,7 @@ class MainActivity : ComponentActivity() {
                     onDismiss = viewModel::dismissScaleButtonPill,
                 )
                 val scalePicker by viewModel.scalePairing.state.collectAsStateWithLifecycle()
-                scalePicker?.let { picker ->
+                scalePicker?.takeIf { ui.scaleAssignmentIdle() }?.let { picker ->
                     coffee.crema.ui.components.ScalePairingDialog(
                         state = picker,
                         onChoose = { address -> viewModel.scalePairing.choose(picker.session, address) },
@@ -1007,15 +1007,15 @@ class MainActivity : ComponentActivity() {
                         onCancel = { viewModel.cancelScalePairing(picker.session) },
                     )
                 }
-                val identification by viewModel.scaleIdentification.collectAsStateWithLifecycle()
-                val identificationWeight by viewModel.scaleIdentificationWeight.collectAsStateWithLifecycle()
-                val identificationReady by viewModel.scaleIdentificationReady.collectAsStateWithLifecycle()
-                identification?.let { choice ->
+                val identification by viewModel.scaleIdentification.state.collectAsStateWithLifecycle()
+                val identificationWeight by viewModel.scaleIdentification.weight.collectAsStateWithLifecycle()
+                val identificationReady by viewModel.scaleIdentification.ready.collectAsStateWithLifecycle()
+                identification?.takeIf { ui.scaleAssignmentIdle() }?.let { choice ->
                     LiveReadouts(viewModel.live) { live ->
                         coffee.crema.ui.components.ScaleIdentificationDialog(
                             choice, ui, identificationWeight, identificationReady, live.scaleWeightG, live.doseScaleWeightG,
-                            onConfirm = { viewModel.confirmScaleIdentification(choice) },
-                            onCancel = { viewModel.cancelScaleIdentification(choice) },
+                            onConfirm = { viewModel.scaleIdentification.confirm(choice) },
+                            onCancel = { viewModel.scaleIdentification.cancel(choice) },
                         )
                     }
                 }
