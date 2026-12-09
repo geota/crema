@@ -60,3 +60,31 @@ internal suspend fun followIdleScreenHold(
         delay(decision.screenOffInMs ?: return)
     }
 }
+
+/** Wait for the original saver deadline. Activity or changed settings cancel
+ * this job; the core still decides whether the screen-off deadline won.
+ * Only a busy guard is retried, without restarting either idle clock. */
+internal suspend fun followIdleScreensaver(
+    lastActivity: Long,
+    saverMin: Int,
+    screenOffMin: Int?,
+    clock: () -> Long,
+    busy: () -> Boolean,
+    show: () -> Unit,
+) {
+    if (saverMin <= 0) return
+    val deadline = lastActivity + saverMin.toLong() * 60_000L
+    while (true) {
+        val now = clock()
+        if (now < deadline) {
+            delay(deadline - now)
+            continue
+        }
+        if (!idleDisplay(now - lastActivity, saverMin, screenOffMin).saverDue) return
+        if (!busy()) {
+            show()
+            return
+        }
+        delay(1_000L)
+    }
+}

@@ -111,8 +111,12 @@ private fun KindRow(
     last: Boolean = false,
 ) {
     val context = LocalContext.current
+    val description = if (blocked) {
+        val recovery = if (n.kindsEnabled) " Turn on to open settings." else ""
+        "$hint\nBlocked in Android settings.$recovery"
+    } else hint
     Column(Modifier.alpha(if (n.kindsEnabled) 1f else DIMMED)) {
-        CremaSettingsRow(title, hint, last = last) {
+        CremaSettingsRow(title, description, last = last) {
             CremaSwitch(
                 stored && !blocked,
                 { on ->

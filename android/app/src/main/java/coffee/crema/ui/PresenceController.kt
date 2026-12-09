@@ -12,7 +12,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** How long after a DE1 connects the one-time "nearby" setup waits — long
@@ -268,12 +273,10 @@ internal class PresenceController(
         return fresh
     }
 
-    /** The idle checker: every 30 s, show the saver once idle passes the
-     *  threshold — never during a shot / steam / cleaning / an upload
-     *  (de1app + Decenza's operation guards; a blocked trigger simply
-     *  re-arms). Screen only: machine sleep is the idle-sleep timer's, which
-     *  starts ticking here too. */
-    fun startScreensaverClock() {
+    /** Start the display-only saver on its idle deadline, never while the
+     *  existing operation guards block it (de1app + Decenza). The independent
+     *  machine sleep and schedule clocks retain their own cadences. */
+    fun startScreensaverClock(ui: StateFlow<MainUiState>) {
         idleSleep.start()
         // The schedule: on the idle tick's cadence while Crema runs.
         scope.launch {
@@ -283,16 +286,25 @@ internal class PresenceController(
             }
         }
         scope.launch {
-            while (true) {
-                delay(30_000)
-                val s = uiState()
-                val afterMin = s.screensaverAfterMin
-                if (afterMin <= 0 || s.saverVisible) continue
-                val idleMs = SystemClock.elapsedRealtime() - lastInteractionAtMs.value
-                if (!idleDisplay(idleMs, afterMin, s.screenOffAfterMin).saverDue) continue
-                if (machineBusyForSaver(s)) continue
-                showSaver()
-            }
+            val prefs = ui.map { Triple(it.screensaverAfterMin, it.screenOffAfterMin, it.saverVisible) }
+                .distinctUntilChanged()
+            combine(lastInteractionAtMs, prefs) { last, settings -> last to settings }
+                .collectLatest { (last, settings) ->
+                    val (afterMin, offMin, visible) = settings
+                    if (visible) return@collectLatest
+                    followIdleScreensaver(
+                        last, afterMin, offMin, SystemClock::elapsedRealtime,
+                        busy = { machineBusyForSaver(uiState()) },
+                        show = {
+                            // A fresh touch or preference change may already
+                            // have landed before the flow cancels this job.
+                            val s = uiState()
+                            if (lastInteractionAtMs.value == last &&
+                                Triple(s.screensaverAfterMin, s.screenOffAfterMin, s.saverVisible) == settings
+                            ) showSaver()
+                        },
+                    )
+                }
         }
     }
 
