@@ -17,6 +17,7 @@ import coffee.crema.core.WaterSessionKind
 import coffee.crema.core.MmrReg
 import coffee.crema.core.MmrRegister
 import coffee.crema.core.Bean
+import coffee.crema.core.ScaleRole
 import coffee.crema.drive.DriveAuthorizers
 import coffee.crema.drive.DriveStore
 import coffee.crema.drive.DriveSync
@@ -836,7 +837,11 @@ class MainViewModel @JvmOverloads constructor(
         appendLog = { appendLog(it) },
         connect = { connect() },
         disconnect = { disconnect() },
-        disconnectDevices = { ble.disconnect(); scale.disconnect(); grinder.disconnect() },
+        disconnectDevices = {
+            scalePairing.cancel()
+            swapReconnect.cancel()
+            ble.disconnect(); connection.disconnectScale(); grinder.disconnect()
+        },
         connectScale = { connectScale() },
         scaleAttachWanted = {
             scale.state.value.let { it != ScaleBleManager.State.READY && it != ScaleBleManager.State.SCANNING }
@@ -870,6 +875,7 @@ class MainViewModel @JvmOverloads constructor(
         isRelayedDevice = { address -> !grinderController.isGrinderAddress(address) },
         firmwareHoldsLink = { runCatching { bridge.firmwareLocksWrites() }.getOrDefault(false) },
         onRoleStarting = { role, refind ->
+            scalePairing.cancel()
             coffee.crema.MachineNotices.revokeIfRoleChanged(app, role)
             remoteConfig.onRoleStarting(role, refind)
             // A remote holds no dose link (#665): dropped before the remote's
@@ -1043,6 +1049,7 @@ class MainViewModel @JvmOverloads constructor(
         uiState = { _ui.value },
         appendLog = { appendLog(it) },
         setFlashActive = { active ->
+            if (active) scalePairing.cancel()
             bgConnection.setFirmwareFlashActive(active)
             // Scale Bluetooth stands down for the flash (Decenza 270b89df).
             connection.setFirmwareFlashActive(active)
@@ -1130,6 +1137,27 @@ class MainViewModel @JvmOverloads constructor(
     /** A swap's reconnect, waiting for both links' release; a Disconnect
      *  or Forget meanwhile cancels it (lead review of #882). */
     private val swapReconnect = SwapReconnect(viewModelScope)
+
+    internal val scalePairing = ScalePairing(
+        scope = viewModelScope,
+        transport = proxy.transport,
+        available = { role, address ->
+            val other = if (role == ScaleRole.Cup) {
+                listOf(doseScale.connectedAddress, doseConnection.state.value.rememberedAddress)
+            } else {
+                listOf(scale.connectedAddress, connection.state.value.rememberedScaleAddress)
+            }
+            val manager = if (role == ScaleRole.Cup) scale else doseScale
+            scalePairingAllowed() && manager.canPair() && other.none { it?.equals(address, ignoreCase = true) == true }
+        },
+        connect = { role, match ->
+            if (!scalePairingAllowed()) false
+            else when (role) {
+                ScaleRole.Cup -> connection.connectSelectedScale(match)
+                ScaleRole.Dose -> doseConnection.connectSelected(match)
+            }
+        },
+    )
 
     /** The scale session's UI, settings and verbs ([ScaleController]). */
     private val scaleController: ScaleController = ScaleController(
@@ -1326,6 +1354,7 @@ class MainViewModel @JvmOverloads constructor(
         companion = companion,
         presenceEvents = coffee.crema.ble.companion.CompanionPresence.events,
         doseScaleAddress = { doseScale.connectedAddress ?: doseConnection.state.value.rememberedAddress },
+        isRemote = { _ui.value.proxyRole == "secondary" },
     )
 
     /**
@@ -1843,7 +1872,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             doseConnection.state.collect { ds ->
                 _ui.update {
-                    it.copy(doseScale = it.doseScale.copy(link = ds.link, rememberedAddress = ds.rememberedAddress, rememberedName = ds.rememberedName))
+                    it.copy(doseScale = it.doseScale.copy(link = ds.link, reconnecting = ds.reconnecting, rememberedAddress = ds.rememberedAddress, rememberedName = ds.rememberedName))
                 }
             }
         }
@@ -1902,6 +1931,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             var scaleWasReady = false
             connection.state.collect { cs ->
+                if (!cs.bluetoothOn) scalePairing.cancel()
                 // The `scaleConnected` webhook (#661), on the way into READY.
                 val scaleReady = cs.scale == ScaleBleManager.State.READY
                 if (scaleReady && !scaleWasReady) {
@@ -3779,7 +3809,7 @@ class MainViewModel @JvmOverloads constructor(
         when (kind) {
             coffee.crema.core.ForgetKind.Scale -> {
                 setScaleAutoConnect(false)
-                connection.disconnectScale()
+                disconnectScale()
             }
             coffee.crema.core.ForgetKind.De1 -> {
                 if (runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(false)) {
@@ -4634,8 +4664,39 @@ class MainViewModel @JvmOverloads constructor(
      *  [ConnectionController.connectScale]. Independent of the DE1. */
     fun connectScale() = connection.connectScale()
 
+    private fun scalePairingAllowed(): Boolean = devicesHydrated &&
+        _ui.value.proxyRole != "secondary" && _ui.value.bluetoothOn && !firmwareHolds() && !swapReconnect.isActive && !proxy.modeChanging
+
+    /** User pairing: a bounded shared scan, then an explicit role/device choice.
+     * The remote's scale attach is still roster-driven, not local discovery. */
+    fun pairScale(role: ScaleRole) {
+        if (proxy.modeChanging) return
+        if (_ui.value.proxyRole == "secondary") {
+            if (role == ScaleRole.Cup) connectScale()
+            return
+        }
+        if (scalePairing.state.value != null) return
+        val manager = if (role == ScaleRole.Cup) scale else doseScale
+        if (!scalePairingAllowed() || !manager.canPair()) {
+            notifyUser("Scale pairing is not available right now. Cancel any connection in progress and try again.")
+            return
+        }
+        scalePairing.begin(role, manager.supportedScaleNamePrefixes())
+    }
+
+    internal fun rescanScales(session: Long) {
+        val state = scalePairing.state.value?.takeIf { it.session == session } ?: return
+        scalePairing.cancel()
+        pairScale(state.role)
+    }
+
+    internal fun cancelScalePairing(session: Long) {
+        if (scalePairing.state.value?.session == session) scalePairing.cancel()
+    }
+
     /** Disconnect the scale — delegate of [ConnectionController.disconnectScale]. */
     fun disconnectScale() {
+        if (scalePairing.state.value?.role == ScaleRole.Cup) scalePairing.cancel()
         swapReconnect.cancel()
         connection.disconnectScale()
     }
@@ -4748,6 +4809,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Disconnect the dose scale and forget it (Devices' "Disconnect dose scale"). */
     fun disconnectDoseScale() {
+        if (scalePairing.state.value?.role == ScaleRole.Dose) scalePairing.cancel()
         swapReconnect.cancel()
         _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false, caps = null, battery = null, model = null, lastPress = null)) }
         doseConnection.disconnect(forget = true)
@@ -4759,8 +4821,8 @@ class MainViewModel @JvmOverloads constructor(
      * swap. "Not now" is [disconnectDoseScale].
      */
     fun confirmDoseRole(doseIsNew: Boolean) {
-        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false)) }
-        if (!doseIsNew) swapScaleRoles()
+        if (doseIsNew) _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false)) }
+        else swapScaleRoles()
     }
 
     /** "Fill Brew's dose" on the Dose card: off, the dose scale only shows a weight. */
@@ -4778,12 +4840,30 @@ class MainViewModel @JvmOverloads constructor(
     fun swapScaleRoles() {
         // A remote holds no scale links: the hub's are the hub's to swap.
         if (_ui.value.proxyRole == "secondary") return
+        if (firmwareHolds() || proxy.modeChanging || swapReconnect.isActive || scale.state.value.isConnectingScale() ||
+            doseScale.state.value.isConnectingScale() ||
+            (scale.state.value != ScaleBleManager.State.READY && !scale.canPair()) ||
+            (doseScale.state.value != ScaleBleManager.State.READY && !doseScale.canPair())) {
+            notifyUser("Wait for scale connections to finish or cancel them first")
+            return
+        }
+        val cup = connection.state.value.let {
+            (scale.connectedAddress ?: it.rememberedScaleAddress) to (scale.connectedName ?: it.rememberedScaleName)
+        }
+        val dose = doseConnection.state.value.let {
+            (doseScale.connectedAddress ?: it.rememberedAddress) to (doseScale.connectedName ?: it.rememberedName)
+        }
+        if (cup.first == null && dose.first == null) return
+        if (cup.first != null && cup.first.equals(dose.first, ignoreCase = true)) {
+            notifyUser("Forget the duplicate scale assignment before changing roles")
+            return
+        }
         if (!bridge.swapScaleRoles()) {
             notifyUser("Finish the shot first")
             return
         }
-        val cup = connection.state.value.let { it.rememberedScaleAddress to it.rememberedScaleName }
-        val dose = doseConnection.state.value.let { it.rememberedAddress to it.rememberedName }
+        scalePairing.cancel()
+        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false)) }
         // Both links drop first, and both transports let their device go
         // (review-751: else the other role's connect races the teardown and
         // retries once); then the remembered devices trade places and both
@@ -4792,6 +4872,9 @@ class MainViewModel @JvmOverloads constructor(
         doseConnection.disconnect(forget = false)
         connection.takeOverScale(dose.first, dose.second)
         doseConnection.takeOver(cup.first, cup.second)
+        // Persist one complete role assignment (never a snapshot with both
+        // roles pointing at the same scale).
+        persistPrefs()
         swapReconnect.start(
             release = {
                 scale.awaitRelease()

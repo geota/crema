@@ -443,6 +443,7 @@ class ProxyController(
      *  teardown/build would leak a relay server or install two transports.
      *  Switches run one at a time, in the order they were requested. */
     private val modeMutex = Mutex()
+    internal val modeChanging: Boolean get() = modeMutex.isLocked
 
     /** Bumped by every mode switch ([applyModeLocked]): a switch planned
      *  against one mode runs only if no other ran in between

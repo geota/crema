@@ -171,7 +171,7 @@ fun ScaleScreen(
                         coffee.crema.ui.components.DoseScaleCard(
                             ui = ui,
                             liveDoseG = live.doseScaleWeightG,
-                            onAdd = vm::connectDoseScale,
+                            onAdd = { vm.pairScale(coffee.crema.core.ScaleRole.Dose) },
                             onTare = vm::tareDoseScale,
                             onFill = vm::setDoseScaleFillBrew,
                             onDisconnect = vm::disconnectDoseScale,
@@ -348,7 +348,7 @@ private fun ScaleActionColumn(
             if (!stacked) Spacer(Modifier.height(40.dp))
             CremaButton(onClick = onConnect, modifier = Modifier.height(52.dp), variant = CremaButtonVariant.Filled, icon = "bluetooth", label = "Connect scale")
             Text(
-                "Acaia, Bookoo, Decent, Felicita and more pair automatically.",
+                "Choose a nearby scale. Acaia, Bookoo, Decent, Felicita and more are supported.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

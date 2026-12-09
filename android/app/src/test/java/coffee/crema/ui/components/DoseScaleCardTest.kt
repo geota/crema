@@ -49,6 +49,23 @@ class DoseScaleCardTest {
     }
 
     @Test
+    fun `a single scale can move roles and two can swap only while connections and shot are quiet`() {
+        val empty = coffee.crema.ui.MainUiState()
+        val cup = empty.copy(rememberedScaleAddress = "AA:AA")
+        val dose = empty.copy(doseScale = empty.doseScale.copy(rememberedAddress = "BB:BB"))
+        val both = cup.copy(doseScale = dose.doseScale)
+        assertEquals(null, empty.scaleRoleChangeLabel())
+        assertEquals("Use as dose scale", cup.scaleRoleChangeLabel())
+        assertEquals("Use as brew scale", dose.scaleRoleChangeLabel())
+        assertEquals("Swap roles", both.scaleRoleChangeLabel())
+        assertEquals(null, both.copy(proxyRole = "secondary").scaleRoleChangeLabel())
+        assertEquals("Finish the shot first", both.copy(shotStarting = true).scaleRoleChangeBlocked())
+        assertEquals("Finish the shot first", both.copy(shotInProgress = true).scaleRoleChangeBlocked())
+        assertEquals("Finish or cancel the scale connections first", both.copy(doseScale = dose.doseScale.copy(reconnecting = true)).scaleRoleChangeBlocked())
+        assertEquals(null, both.scaleRoleChangeBlocked())
+    }
+
+    @Test
     fun `the Buttons row names the first button as the scale does`() {
         assertEquals("Circle tares this scale. Start / stop shot isn't offered here.", doseButtonsSub(coffee.crema.core.ButtonKind.CircleSquare))
         assertEquals("O button tares this scale. Start / stop shot isn't offered here.", doseButtonsSub(coffee.crema.core.ButtonKind.OSquare))

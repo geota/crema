@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,6 +35,7 @@ import coffee.crema.ui.MainUiState
 import coffee.crema.ui.convertWeight
 import coffee.crema.ui.fmt
 import coffee.crema.ui.mainAction
+import coffee.crema.ui.isConnectingScale
 import coffee.crema.ui.theme.CremaTheme
 
 /** A scale's short id (#665): the last four of its address ("…4F21"), so two
@@ -50,6 +54,36 @@ fun MainUiState.showsDoseScale(): Boolean = proxyRole != "secondary"
 /** Swap roles shows with both scales remembered, off a remote. */
 fun MainUiState.showsSwapRoles(): Boolean =
     showsDoseScale() && rememberedScaleAddress != null && doseScale.rememberedAddress != null
+
+/** A sole scale may move roles too; both roles occupied means swap. */
+internal fun MainUiState.scaleRoleChangeLabel(): String? {
+    if (!showsDoseScale()) return null
+    val cup = rememberedScaleAddress != null || scaleState == ScaleBleManager.State.READY
+    val dose = doseScale.rememberedAddress != null || doseScale.link == ScaleBleManager.State.READY
+    return when {
+        cup && dose -> "Swap roles"
+        cup -> "Use as dose scale"
+        dose -> "Use as brew scale"
+        else -> null
+    }
+}
+
+internal fun MainUiState.scaleRoleChangeBlocked(): String? = when {
+    shotInProgress || shotStarting -> "Finish the shot first"
+    scaleState.isConnectingScale() || scaleReconnecting || doseScale.link.isConnectingScale() || doseScale.reconnecting ->
+        "Finish or cancel the scale connections first"
+    !bluetoothOn -> "Turn Bluetooth on first"
+    else -> null
+}
+
+@Composable
+internal fun ScaleRoleChangeButton(ui: MainUiState, onSwapRoles: () -> Unit) {
+    val label = ui.scaleRoleChangeLabel() ?: return
+    val blocked = ui.scaleRoleChangeBlocked()
+    CremaButton(onClick = onSwapRoles, enabled = blocked == null, variant = CremaButtonVariant.Outlined,
+        icon = "arrows-left-right", label = label)
+    if (blocked != null) Text(blocked, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
 
 /** The wall clock's "7:38" for a Unix ms time. */
 private fun clockTime(ms: Long): String =
@@ -101,6 +135,7 @@ fun DoseScaleCard(
     val sp = CremaTheme.spacing
     val dose = ui.doseScale
     val connected = dose.link == ScaleBleManager.State.READY
+    val busy = dose.link.isConnectingScale() || dose.reconnecting
     // "Skale II · …4F21 · 64%": the battery while connected and reported.
     val label = listOfNotNull(
         scaleLabel(dose.rememberedName, dose.rememberedAddress),
@@ -118,6 +153,11 @@ fun DoseScaleCard(
                     Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            if (busy) {
+                Text(if (dose.reconnecting) "Reconnecting…" else if (dose.link == ScaleBleManager.State.SCANNING) "Scanning…" else "Connecting…")
+                CremaButton(onClick = onDisconnect, variant = CremaButtonVariant.Outlined, label = "Cancel connection")
+                return@Column
+            }
             if (dose.rememberedAddress == null && !connected) {
                 Text(
                     "A second scale beside the grinder. Its steady weight fills Brew's dose; it never touches the shot.",
@@ -126,6 +166,9 @@ fun DoseScaleCard(
                 )
                 CremaButton(onClick = onAdd, variant = CremaButtonVariant.Outlined, icon = "plus", label = "Add a dose scale")
                 return@Column
+            }
+            if (!connected) {
+                CremaButton(onClick = onAdd, variant = CremaButtonVariant.Outlined, icon = "bluetooth", label = "Pair dose scale")
             }
             Text(
                 "Beside the grinder. A steady weight fills Brew's dose. Never touches the shot.",
@@ -197,7 +240,7 @@ fun DoseRoleSheet(
         doseAtOpen = liveDoseG ?: 0f
     }
     val moved = { now: Float?, at: Float? -> now != null && at != null && kotlin.math.abs(now - at) >= MOVED_G }
-    val cupMoved = moved(liveCupG, cupAtOpen) && !moved(liveDoseG, doseAtOpen)
+    var selected by remember { mutableStateOf<Boolean?>(null) }
     val cupName = scaleLabel(ui.scaleName ?: ui.rememberedScaleName, ui.rememberedScaleAddress)
     val doseName = scaleLabel(ui.doseScale.rememberedName, ui.doseScale.rememberedAddress)
     AlertDialog(
@@ -209,8 +252,8 @@ fun DoseRoleSheet(
                     "Put your dosing cup on the scale by the grinder. The other stays under the cup and runs the shot as it does today.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                RoleRow(cupName, "your scale until now", liveCupG, moved(liveCupG, cupAtOpen), ui.weightUnit)
-                RoleRow(doseName, "just connected", liveDoseG, moved(liveDoseG, doseAtOpen), ui.weightUnit)
+                RoleRow(cupName, "your scale until now", liveCupG, moved(liveCupG, cupAtOpen), ui.weightUnit, selected == false) { selected = false }
+                RoleRow(doseName, "just connected", liveDoseG, moved(liveDoseG, doseAtOpen), ui.weightUnit, selected == true) { selected = true }
                 Text(
                     "You can change roles later in Devices › Scale › Swap roles.",
                     style = MaterialTheme.typography.bodySmall,
@@ -220,8 +263,9 @@ fun DoseRoleSheet(
         },
         confirmButton = {
             CremaButton(
-                onClick = { onConfirm(!cupMoved) },
-                label = "${(if (cupMoved) ui.scaleName ?: ui.rememberedScaleName else ui.doseScale.rememberedName) ?: "This scale"} weighs the dose",
+                onClick = { selected?.let(onConfirm) },
+                enabled = selected != null,
+                label = "Confirm dose scale",
             )
         },
         dismissButton = { CremaButton(onClick = onNotNow, variant = CremaButtonVariant.Text, label = "Not now") },
@@ -247,13 +291,15 @@ fun doseButtonsSub(
 private const val MOVED_G = 1f
 
 @Composable
-private fun RoleRow(name: String, sub: String, liveG: Float?, moved: Boolean, weightUnit: String) {
+private fun RoleRow(name: String, sub: String, liveG: Float?, moved: Boolean, weightUnit: String, selected: Boolean, onSelect: () -> Unit) {
     val sp = CremaTheme.spacing
     CremaCard(
-        Modifier.fillMaxWidth(),
-        border = if (moved) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+        Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton, onClick = onSelect),
+        border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
     ) {
         Row(Modifier.padding(sp.s3), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = selected, onClick = null)
+            Spacer(Modifier.width(sp.s2))
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleSmall)
                 Text(

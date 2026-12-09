@@ -118,6 +118,7 @@ class ConnectionController(
     /** The dose scale's device (#665): the cup scale's scan passes over it,
      *  so one scale never holds both roles. */
     private val doseScaleAddress: () -> String? = { null },
+    private val isRemote: () -> Boolean = { false },
 ) {
 
     /** The connection slice of the UI snapshot — the VM mirrors this into
@@ -161,8 +162,7 @@ class ConnectionController(
         }
 
         override fun standDown() {
-            bleScanner.cancel(SCAN_LABEL_SCALE)
-            scaleScanSinceMs = null
+            cancelScaleScan()
             scale.heldForFirmwareFlash = true
             val s = scale.state.value
             if (s == ScaleBleManager.State.IDLE || s == ScaleBleManager.State.DISCONNECTED) {
@@ -199,6 +199,7 @@ class ConnectionController(
      *  scan-age rule; cleared when the want resolves or is cancelled. */
     @Volatile private var de1ScanSinceMs: Long? = null
     @Volatile private var scaleScanSinceMs: Long? = null
+    private var scaleScanGeneration = 0L
 
     /** Screen unlocked (USER_PRESENT) while the app is visible: reconnect now.
      *  onStart covers most returns; this catches unlocking onto a visible app. */
@@ -357,7 +358,7 @@ class ConnectionController(
         runCatching { app.unregisterReceiver(bluetoothReceiver) }
         runCatching { app.unregisterReceiver(userPresentReceiver) }
         bleScanner.cancel(SCAN_LABEL_DE1)
-        bleScanner.cancel(SCAN_LABEL_SCALE)
+        cancelScaleScan()
         ble.disconnect()
         scale.disconnect()
         // …and their scopes: no detached child outlives the VM (P3-3).
@@ -416,8 +417,12 @@ class ConnectionController(
 
     /** Scan for and connect to a scale. Independent of the DE1. Held while
      *  a firmware flash runs ([ScaleFlashPause]). */
-    fun connectScale() {
+    fun connectScale() = scanForScale(null)
+
+    private fun scanForScale(onlyAddress: String?) {
         if (scaleFlashPause.holdConnect()) return
+        cancelScaleScan()
+        val generation = scaleScanGeneration
         scale.markScanning()
         // AND6: scan for EVERY supported scale's advertised-name prefix (the
         // core-owned registry), not a hardcoded Bookoo rule — the web shell does
@@ -431,12 +436,43 @@ class ConnectionController(
         bleScanner.scanFor(
             SCAN_LABEL_SCALE,
             { name -> prefixes.any { name.startsWith(it, ignoreCase = true) } },
-            skip = { addr -> doseScaleAddress()?.equals(addr, ignoreCase = true) == true },
-        ) { device, name -> scale.connect(device, name) }
+            skip = { addr ->
+                doseScaleAddress()?.equals(addr, ignoreCase = true) == true ||
+                    (onlyAddress != null && !onlyAddress.equals(addr, ignoreCase = true))
+            },
+        ) { device, name ->
+            scope.launch {
+                if (generation != scaleScanGeneration || scale.state.value != ScaleBleManager.State.SCANNING || scaleFlashPause.paused) return@launch
+                if (doseScaleAddress()?.equals(device.address, ignoreCase = true) == true) {
+                    disconnectScale()
+                    appendLog("Scale is already assigned to the dose role")
+                    return@launch
+                }
+                cancelScaleScan()
+                scale.connect(device, name)
+            }
+        }
+    }
+
+    /** A user explicitly picked an advertisement, rather than letting a scan
+     * choose. Recheck the destination and other slot before taking the link. */
+    internal fun connectSelectedScale(match: BleTransport.ScanMatch): Boolean {
+        if (scaleFlashPause.paused || isRemote() || !scale.canPair() ||
+            doseScaleAddress()?.equals(match.device.address, ignoreCase = true) == true) return false
+        cancelScaleScan()
+        scale.connect(match.device, match.name)
+        return true
+    }
+
+    /** Drop the scanner want and invalidate a match already queued on Main. */
+    private fun cancelScaleScan() {
+        ++scaleScanGeneration
+        bleScanner.cancel(SCAN_LABEL_SCALE)
+        scaleScanSinceMs = null
     }
 
     fun disconnectScale() {
-        bleScanner.cancel(SCAN_LABEL_SCALE)
+        cancelScaleScan()
         scale.disconnect()
         _state.update { it.copy(scale = ScaleBleManager.State.DISCONNECTED) }
         onScaleSessionClosed()
@@ -445,11 +481,11 @@ class ConnectionController(
     /** Swap roles (#665): the remembered cup scale becomes [address] /
      *  [name] (the old dose scale). The caller asked the core's
      *  `swap_scale_roles` first, which refuses mid-shot, and dropped both
-     *  links ([disconnectScale]); [connectRememberedScale] brings it up. */
+     *  links ([disconnectScale]); the caller persists both roles together,
+     *  then [connectRememberedScale] brings it up. */
     fun takeOverScale(address: String?, name: String?) {
         _state.update { it.copy(rememberedScaleAddress = address, rememberedScaleName = name) }
         scale.autoReconnectEnabled = address != null
-        persistPrefs()
     }
 
     /** Connect the remembered cup scale now, if there is one. */
@@ -510,7 +546,7 @@ class ConnectionController(
             if (scaleAddress != null && scale.state.value == ScaleBleManager.State.IDLE) {
                 timeline?.begin(ScaleBleManager.TIMELINE_DEVICE, ReconnectTrigger.LAUNCH)
                 timeline?.mark(ScaleBleManager.TIMELINE_DEVICE, ReconnectPhase.SCAN)
-                connectScale()
+                directOrScanScale()
             }
         }
     }
@@ -665,18 +701,20 @@ class ConnectionController(
         val st = _state.value
         runCatching {
             val name = st.rememberedScaleName
-            val direct = if (st.rememberedScaleAddress != null && name != null) {
+            val direct = if (st.rememberedScaleAddress != null && name != null &&
+                doseScaleAddress()?.equals(st.rememberedScaleAddress, ignoreCase = true) != true) {
                 transport.resolveByAddress(st.rememberedScaleAddress, name)
             } else {
                 null
             }
             if (direct != null && name != null) {
-                bleScanner.cancel(SCAN_LABEL_SCALE)
-                scaleScanSinceMs = null
+                cancelScaleScan()
                 scale.connect(direct, name)
             } else {
                 timeline?.mark(ScaleBleManager.TIMELINE_DEVICE, ReconnectPhase.SCAN)
-                connectScale()
+                // Local reconnects may only recover their remembered device;
+                // a remote instead attaches the scale advertised by its hub.
+                scanForScale(st.rememberedScaleAddress.takeUnless { isRemote() })
             }
         }
     }

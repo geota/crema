@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
  */
 internal class SwapReconnect(private val scope: CoroutineScope) {
     private var job: Job? = null
+    val isActive: Boolean get() = job?.isActive == true
 
     /** Wait for [release], then [connect]; a running one is replaced. */
     fun start(release: suspend () -> Unit, connect: () -> Unit) {

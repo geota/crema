@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.FollowStatus
 import coffee.crema.core.GrindScale
 import coffee.crema.core.Grinder
@@ -84,7 +85,8 @@ class GrinderDevicesSheetTest {
                 )
             } else {
                 DevicesPanel(
-                    ui = ui, connected = false, scaleConnected = false, onConnect = {}, onForgetDe1 = {}, onForgetScale = {},
+                    ui = ui, connected = false, scaleConnected = ui.scaleState == ScaleBleManager.State.READY,
+                    onConnect = { calls += it }, onForgetDe1 = {}, onForgetScale = {}, onSwapRoles = { calls += "swap" },
                     onMirrorFrom = { _, _ -> }, onStopMirroring = {}, onConnectDirectly = {}, onPairAgain = {}, onAllowLocalNetwork = {}, grinder = hooks,
                 )
             }
@@ -150,6 +152,29 @@ class GrinderDevicesSheetTest {
         compose.onAllNodesWithText("Not connected").assertCountEquals(2) // the DE1's and the grinder's
         compose.onNodeWithText("Connect").performClick()
         assertEquals(listOf("connect"), calls)
+    }
+
+    @Test
+    fun `phone devices exposes both scale roles and pairing invokes the chosen role`() {
+        show(MainUiState(), wide = false)
+        compose.onNodeWithText("BREW SCALE").assertExists()
+        compose.onNodeWithText("DOSE SCALE").assertExists()
+        val pairs = compose.onAllNodesWithText("Pair").assertCountEquals(3)
+        pairs[1].performClick()
+        pairs[2].performClick()
+        assertEquals(listOf("scale", "dose-scale"), calls)
+    }
+
+    @Test
+    fun `phone devices offers reassigning its sole brew scale and cancelling an in-flight connection`() {
+        val state = MainUiState(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "BOOKOO_SC")
+        show(state.copy(doseScale = state.doseScale.copy(link = ScaleBleManager.State.CONNECTING)), wide = false)
+        compose.onNodeWithText("BOOKOO_SC · …EE01").assertExists()
+        compose.onNodeWithText("Connecting…").assertExists()
+        compose.onNodeWithText("Use as dose scale").assertExists()
+        compose.onNodeWithText("Finish or cancel the scale connections first").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(listOf("dose-scale"), calls)
     }
 
     @Test

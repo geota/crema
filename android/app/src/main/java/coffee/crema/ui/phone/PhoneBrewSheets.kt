@@ -46,6 +46,7 @@ import coffee.crema.ui.grinderDeviceStatus
 import coffee.crema.ui.grinderDot
 import coffee.crema.ui.grinderLinkAction
 import coffee.crema.ui.showGrinderDevice
+import coffee.crema.ui.isConnectingScale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import coffee.crema.ui.PiFlushMode
@@ -719,6 +720,7 @@ fun PhoneDevicesSheet(
     onConnect: (String) -> Unit,
     onForgetDe1: () -> Unit,
     onForgetScale: () -> Unit,
+    onSwapRoles: () -> Unit,
     onMirrorFrom: (host: String, port: Int) -> Unit,
     onStopMirroring: () -> Unit,
     onConnectDirectly: () -> Unit,
@@ -742,6 +744,7 @@ fun PhoneDevicesSheet(
             onConnect = onConnect,
             onForgetDe1 = onForgetDe1,
             onForgetScale = onForgetScale,
+            onSwapRoles = onSwapRoles,
             onMirrorFrom = onMirrorFrom,
             onStopMirroring = onStopMirroring,
             onConnectDirectly = onConnectDirectly,
@@ -749,7 +752,7 @@ fun PhoneDevicesSheet(
             onAllowLocalNetwork = onAllowLocalNetwork,
             onRetry = onRetry,
             grinder = grinder,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = CremaEdge).padding(bottom = 20.dp),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = CremaEdge).padding(bottom = 20.dp),
         )
     }
 }
@@ -765,6 +768,7 @@ fun DevicesPanel(
     onConnect: (String) -> Unit,
     onForgetDe1: () -> Unit,
     onForgetScale: () -> Unit,
+    onSwapRoles: () -> Unit,
     onMirrorFrom: (host: String, port: Int) -> Unit,
     onStopMirroring: () -> Unit,
     onConnectDirectly: () -> Unit,
@@ -833,9 +837,10 @@ fun DevicesPanel(
             )
             if (!connected) HubHoldsMachineNotice(ui, onConnectThrough = onMirrorFrom)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            val brewBusy = ui.scaleState.isConnectingScale() || ui.scaleReconnecting
             DeviceRow(
-                kind = "Scale",
-                name = ui.scaleName ?: "Scale",
+                kind = "Brew scale",
+                name = scaleLabel(ui.scaleName ?: ui.rememberedScaleName, ui.rememberedScaleAddress),
                 icon = "scales",
                 stat = if (scaleConnected) {
                     buildList {
@@ -855,31 +860,45 @@ fun DevicesPanel(
                 reconnecting = !scaleConnected && ui.scaleReconnecting,
                 onRetry = { onRetry(false) },
                 onAction = { onConnect("scale") },
-                actionEnabled = ui.bluetoothOn,
+                actionLabel = if (scaleConnected) "Disconnect" else if (brewBusy) "Cancel" else "Pair",
+                actionNeutral = scaleConnected || brewBusy,
+                actionEnabled = ui.bluetoothOn || brewBusy,
                 remembered = ui.rememberedScaleAddress != null,
                 onForget = onForgetScale,
             )
+            if (ui.showsDoseScale()) {
+                val dose = ui.doseScale
+                val doseConnected = dose.link == ScaleBleManager.State.READY
+                val doseBusy = dose.link.isConnectingScale() || dose.reconnecting
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DeviceRow(
+                    kind = "Dose scale",
+                    name = scaleLabel(dose.rememberedName, dose.rememberedAddress),
+                    icon = "scales",
+                    stat = when {
+                        doseConnected -> listOfNotNull("Connected", dose.battery?.let { "$it%" }).joinToString(" · ")
+                        dose.reconnecting -> "Reconnecting…"
+                        dose.link == ScaleBleManager.State.SCANNING -> "Scanning…"
+                        doseBusy -> "Connecting…"
+                        dose.rememberedAddress != null -> "Not connected"
+                        else -> "Not paired"
+                    },
+                    on = doseConnected,
+                    onAction = { onConnect("dose-scale") },
+                    actionEnabled = ui.bluetoothOn || doseBusy,
+                    actionLabel = if (doseConnected) "Disconnect" else if (doseBusy) "Cancel" else "Pair",
+                    actionNeutral = doseConnected || doseBusy,
+                )
+                ScaleRoleChangeButton(ui, onSwapRoles)
+            }
             if (grinder != null && ui.showGrinderDevice) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 GrinderDeviceRow(ui, grinder)
             }
             Spacer(Modifier.height(14.dp))
-            OutlinedButton(
-                onClick = {
-                    if (!connected) onConnect("machine")
-                    if (!scaleConnected) onConnect("scale")
-                },
-                enabled = ui.bluetoothOn,
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-            ) {
-                PhIcon("bluetooth", sizeDp = 19)
-                Spacer(Modifier.width(9.dp))
-                Text("Scan for devices", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
-            }
             MultiDeviceSection(ui, onMirrorFrom, onStopMirroring, onConnectDirectly, onPairAgain, onAllowLocalNetwork)
             Text(
-                "Acaia, Bookoo, Decent, Felicita and more pair automatically.",
+                "Choose a scale for each role. Acaia, Bookoo, Decent, Felicita and more are supported.",
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
@@ -957,6 +976,7 @@ fun DevicesPanelWide(
     /** The grinder tile's readings and actions; the tile shows only with [MainUiState.showGrinderDevice]. */
     grinder: GrinderDeviceHooks? = null,
 ) {
+    val scaleBusy = ui.scaleState.isConnectingScale() || ui.scaleReconnecting
     val machineStat = if (connected) {
         listOfNotNull("Connected", ui.de1Firmware).joinToString(" · ")
     } else if (ui.de1Reconnecting) {
@@ -996,7 +1016,7 @@ fun DevicesPanelWide(
             CremaButton(
                 onClick = {
                     if (!connected) onConnect("machine")
-                    if (!scaleConnected) onConnect("scale")
+                    if (!scaleConnected && !scaleBusy) onConnect("scale")
                 },
                 variant = CremaButtonVariant.Tonal,
                 icon = "bluetooth",
@@ -1043,9 +1063,9 @@ fun DevicesPanelWide(
             WideDeviceTile(
                 name = ui.scaleName ?: "Scale", icon = "scales",
                 stat = scaleStat, on = scaleConnected,
-                actionLabel = if (scaleConnected) "Disconnect" else "Pair",
+                actionLabel = if (scaleConnected) "Disconnect" else if (scaleBusy) "Cancel" else "Pair",
                 actionIcon = if (scaleConnected) "sign-out" else "bluetooth",
-                onAction = { onConnect("scale") }, actionEnabled = ui.bluetoothOn,
+                onAction = { onConnect("scale") }, actionEnabled = ui.bluetoothOn || scaleBusy,
                 remembered = ui.rememberedScaleAddress != null,
                 onForget = onForgetScale,
                 reconnecting = !scaleConnected && ui.scaleReconnecting,

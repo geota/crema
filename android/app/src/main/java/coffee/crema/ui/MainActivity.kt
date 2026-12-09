@@ -398,8 +398,11 @@ class MainActivity : ComponentActivity() {
                             if (machineConnected) viewModel.requestDisconnect()
                             else withBlePermission(viewModel::connect)
                         "scale" ->
-                            if (scaleConnected) viewModel.disconnectScale()
-                            else withBlePermission(viewModel::connectScale)
+                            if (scaleConnected || ui.scaleState.isConnectingScale() || ui.scaleReconnecting) viewModel.disconnectScale()
+                            else withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Cup) }
+                        "dose-scale" ->
+                            if (ui.doseScale.link == ScaleBleManager.State.READY || ui.doseScale.link.isConnectingScale() || ui.doseScale.reconnecting) viewModel.disconnectDoseScale()
+                            else withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Dose) }
                     }
                 }
                 // App surface — establishes the espresso background AND a real
@@ -631,7 +634,7 @@ class MainActivity : ComponentActivity() {
                             viewModel = viewModel,
                             onConnect = { withBlePermission(viewModel::connect) },
                             onDisconnect = viewModel::requestDisconnect,
-                            onConnectScale = { withBlePermission(viewModel::connectScale) },
+                            onConnectScale = { withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Cup) } },
                             onDisconnectScale = viewModel::disconnectScale,
                             onTareScale = viewModel::tareScale,
                             onSetScaleVolume = viewModel::setScaleVolume,
@@ -992,6 +995,15 @@ class MainActivity : ComponentActivity() {
                     onAction = viewModel::onScaleButtonPillAction,
                     onDismiss = viewModel::dismissScaleButtonPill,
                 )
+                val scalePicker by viewModel.scalePairing.state.collectAsStateWithLifecycle()
+                scalePicker?.let { picker ->
+                    coffee.crema.ui.components.ScalePairingDialog(
+                        state = picker,
+                        onChoose = { address -> viewModel.scalePairing.choose(picker.session, address) },
+                        onRetry = { viewModel.rescanScales(picker.session) },
+                        onCancel = { viewModel.cancelScalePairing(picker.session) },
+                    )
+                }
                 // Hub: a remote asks to pair (relay v4) — type the code it shows.
                 // Modal over any screen; dismiss = Cancel.
                 ui.pendingPairing?.let { prompt ->

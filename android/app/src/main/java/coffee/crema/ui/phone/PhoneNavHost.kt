@@ -204,6 +204,7 @@ fun PhoneNavHost(
             onConnect = onConnect,
             onForgetDe1 = vm::forgetDe1,
             onForgetScale = vm::forgetScale,
+            onSwapRoles = vm::swapScaleRoles,
             onMirrorFrom = { host, port -> vm.switchToSecondary(host, port); devicesOpen = false },
             onStopMirroring = { vm.switchToNormal(); devicesOpen = false },
             onConnectDirectly = { vm.connectDirectly(); devicesOpen = false },
