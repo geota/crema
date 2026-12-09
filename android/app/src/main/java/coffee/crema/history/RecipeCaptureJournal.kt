@@ -1,0 +1,157 @@
+package coffee.crema.history
+
+import coffee.crema.beans.LibraryStore
+import coffee.crema.persist.SafeFile
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.util.UUID
+
+/** Unlike a normal store load, a receipt must never be recreated from backup or quarantine. */
+internal fun readRecipePrimary(file: File): String? = try {
+    Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(Files.readAllBytes(file.toPath()))).toString()
+} catch (_: NoSuchFileException) {
+    null
+}
+
+/** Only the renamed primary is a delivered item; a leftover temp is not a receipt. */
+internal class RecipeCaptureJournal(private val file: File) {
+    class Item(val raw: String) {
+        val envelope = Json.parseToJsonElement(raw).jsonObject
+        val capture get() = envelope.getValue("capture").jsonObject
+    }
+
+    fun read(): Item? = readRecipePrimary(file)?.let(::Item)
+
+    /** The caller keeps this immutable identity even if the first file write fails. */
+    fun prepare(capture: JsonObject, atMs: Long): Item {
+        check(read() == null) { "A recipe capture is already pending" }
+        val envelope = buildJsonObject {
+            // Dedicated identity per capture. No ordinary history writer can consume its sequence.
+            put("tab", "android-recipe:${UUID.randomUUID()}")
+            put("seq", 1)
+            put("atMs", atMs)
+            put("capture", capture)
+        }
+        return Item(envelope.toString())
+    }
+
+    fun persist(item: Item): Item {
+        val existing = read()
+        if (existing != null) {
+            check(existing.raw == item.raw) { "A different recipe capture is already pending" }
+            return existing
+        }
+        SafeFile.write(file, item.raw, keepBackup = false)
+        return item
+    }
+
+    fun retire(item: Item) {
+        check(read()?.raw == item.raw) { "Recipe journal changed before retirement" }
+        Files.delete(file.toPath())
+        check(read() == null) { "Recipe journal could not be retired" }
+    }
+
+    companion object {
+        const val FILE_NAME = "recipeCapturePending.json"
+    }
+}
+
+/**
+ * Staged native receipt coordinator. The caller must hold the history writer
+ * gate as well as LibraryStore's capture cut, from recovery through any new
+ * input and its acknowledgement. No ordinary shot/legacy runner hooks call
+ * this yet: the UI writer gate and native row/side-series reader must first
+ * be compatible. This class never emits machine commands or recreates rows.
+ */
+internal class RecipeCaptureCut(
+    private val db: HistoryDbBridge,
+    private val journal: RecipeCaptureJournal,
+    private val library: LibraryStore.RecipeCut,
+) {
+    private fun decode(raw: String) = Json.parseToJsonElement(raw)
+    private fun state(raw: String): JsonObject = decode(raw).jsonObject
+    private fun JsonObject.kind() = getValue("state").jsonPrimitive.content
+    private fun blocked(result: JsonObject): Nothing = error(
+        "Recipe capture blocked: ${result["reason"]?.jsonPrimitive?.content ?: "unknown result"}",
+    )
+
+    /** A durable acknowledgement, including exact proof to retain with an abort handle. */
+    data class Receipt(val item: RecipeCaptureJournal.Item, val abortProof: JsonObject?)
+
+    /** Recovery always uses the original stored RPC identity and the current durable library cut. */
+    fun recover(): Receipt? = journal.read()?.let(::finish)
+
+    /** Exact authority + checkpoint, never an inferred predecessor or portable record. */
+    fun facts(fallbackDoseG: Float? = null): JsonObject {
+        check(journal.read() == null) { "Recover the pending recipe capture first" }
+        val authority = decode(db.now { it.recipeCaptureAuthority() })
+        val checkpoint = decode(db.now { it.recipeCaptureCheckpoint() })
+        return buildJsonObject {
+            put("authority", authority)
+            put("expected", if (checkpoint == JsonNull) JsonNull else checkpoint.jsonObject.getValue("stamp"))
+            put("marker", library.marker ?: JsonNull)
+            put("bags", library.bags())
+            put("fallbackDoseG", fallbackDoseG?.let(::JsonPrimitive) ?: JsonNull)
+        }
+    }
+
+    fun checkpoint(): JsonObject? {
+        check(journal.read() == null) { "Recover the pending recipe capture first" }
+        val checkpoint = decode(db.now { it.recipeCaptureCheckpoint() })
+        return if (checkpoint == JsonNull) null else checkpoint.jsonObject
+    }
+
+    /** The caller freezes the actual capture once under this cut and retains the
+     * item (and physical handle, if any) until journal persistence succeeds. */
+    fun prepare(capture: JsonObject, atMs: Long): RecipeCaptureJournal.Item = journal.prepare(capture, atMs)
+
+    fun commit(item: RecipeCaptureJournal.Item): Receipt = finish(journal.persist(item))
+
+    private fun finish(item: RecipeCaptureJournal.Item): Receipt {
+        fun delivery() = state(db.now { it.recipeCaptureDelivery(item.raw) })
+        var result = delivery()
+        if (result.kind() == "ready") {
+            // A lost reply or a refusal is not evidence of commit. Leave the
+            // item intact on exception; recovery queries delivery again.
+            db.now { it.recipeCaptureApply(item.raw) }
+            result = delivery()
+        }
+        if (result.kind() != "committed") blocked(result)
+
+        val effects = buildJsonObject {
+            put("item", item.envelope)
+            put("marker", library.marker ?: JsonNull)
+            put("bags", library.bags())
+        }
+        val plan = state(db.now { it.recipeCaptureEffects(effects.toString()) })
+        when (plan.kind()) {
+            "apply" -> library.apply(plan, item.envelope.getValue("atMs").jsonPrimitive.content.toLong())
+            "alreadyApplied", "noChange" -> Unit
+            else -> blocked(plan)
+        }
+
+        val abort = item.capture["aborted_ground"]?.let { it != JsonNull } == true
+        val proof = if (abort) {
+            check(plan.kind() != "noChange") { "Missing physical abort acknowledgement" }
+            val marker = checkNotNull(library.marker) { "Missing durable physical abort marker" }
+            val ack = buildJsonObject {
+                put("item", item.envelope)
+                put("marker", marker)
+            }
+            db.now { it.recipeCaptureAckGround(ack.toString()) }
+            marker
+        } else null
+        journal.retire(item)
+        return Receipt(item, proof)
+    }
+}

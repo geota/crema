@@ -3,6 +3,7 @@ package coffee.crema.history
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
+import coffee.crema.beans.LibraryStore
 import coffee.crema.core.HistoryDbException
 import coffee.crema.core.HistoryHeavy
 import coffee.crema.core.HistoryLateImport
@@ -1320,6 +1321,23 @@ class HistoryStore(
 
     /** Only the stage-2 authority has the persistent run table. */
     val supportsRuns: Boolean get() = mode == Mode.AUTH && auth?.db?.isClosed == false
+
+    /** Staged local-only transaction seam. No production owner calls this until
+     * the UI library edits and row/series readers share the capture boundary.
+     * Lock order: history writer, library save queue, authority source lock. */
+    internal suspend fun <T> withRecipeCaptureCut(
+        library: LibraryStore,
+        block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T,
+    ): T = lockedOnIo {
+        val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No writable recipe history authority" }
+        library.withRecipeCut { cut, journal ->
+            a.source.lock.withThreadLock {
+                val capture = RecipeCaptureCut(a.db, journal, cut)
+                val recovered = capture.recover()
+                block(capture, recovered)
+            }
+        }
+    }
 
     /** Check off Main; a failed read must not make a nonempty store appear empty. */
     suspend fun hasRunRecords(): Boolean = withContext(Dispatchers.IO) {

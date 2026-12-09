@@ -2709,7 +2709,7 @@ class LibraryController(
      * N-1), plus the bag photos and the last-shot diagnostic (review 05 P2-1).
      */
     suspend fun eraseStoredData(): List<String> {
-        library.erase()
+        val libraryStayed = library.erase()
         val historyStayed = historyStore.erase()
         customProfileStore.erase()
         pinnedProfileStore.erase()
@@ -2727,7 +2727,7 @@ class LibraryController(
             // The shots' replayable captures, the whole directory (#645).
             shotCaptures.erase()
         }
-        return historyStayed
+        return libraryStayed + historyStayed
     }
 
     // ── Visualizer sync hooks (pull/backfill/synced stamps) ──────────────────
