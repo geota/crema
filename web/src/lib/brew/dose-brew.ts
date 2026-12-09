@@ -103,7 +103,7 @@ function doseTile({ follow, doseName, ratio }: WeightChipInput): WeightChipDispl
 }
 
 /** What the Dose stepper's action button does. */
-export type DoseAction = 'pause' | 'resume' | 'offer' | 'use-as-cup';
+export type DoseAction = 'pause' | 'resume' | 'offer';
 
 /** The Dose stepper's dose-scale extras (the DoseStates board). */
 export interface DoseStepperView {
@@ -125,8 +125,6 @@ export interface DoseStepperInput {
 	readonly unit: WeightUnit;
 	/** The yield target over the weighed dose, "1:2.2", or null. */
 	readonly ratio: string | null;
-	/** The cup scale is remembered but down, with the dose scale ready and no shot running. */
-	readonly cupGone: boolean;
 }
 
 /** No dose scale and no offer: today's card. */
@@ -142,13 +140,6 @@ function badgeOf(status: DoseFollowStatus | undefined): DoseStepperView['badge']
 /** The Dose stepper's badge, line and action for the dose follow. */
 export function doseStepperView(input: DoseStepperInput): DoseStepperView {
 	const { follow, doseName, unit, ratio } = input;
-	if (input.cupGone) {
-		return {
-			badge: badgeOf(follow?.status),
-			line: 'no cup scale: shot stops on time and volume',
-			action: { kind: 'use-as-cup', label: `Use ${doseName} as cup scale` }
-		};
-	}
 	if (follow === null) return TODAY;
 	switch (follow.status) {
 		case DoseFollowStatus.Off:

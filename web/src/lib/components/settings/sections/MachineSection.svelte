@@ -140,11 +140,6 @@
 		void forgotten;
 		return hasRememberedDevice('de1');
 	});
-	const scaleRemembered = $derived.by(() => {
-		void snapshot.scaleState;
-		void forgotten;
-		return hasRememberedDevice('scale');
-	});
 
 	/**
 	 * Forget a device: disconnect, stop reconnecting it, revoke the permission.
@@ -632,28 +627,16 @@
 	     scale's live state lives on the Scale page. Faithful UI only. The
 	     "Weight-aware tamper" entry was removed — there is no BLE-smart
 	     tamper product Crema would ever pair with, so it was dead UI. -->
-	<StRow title="Scale" sub="Used for stop-on-weight and auto-tare. Manage on the Devices page.">
+	<StRow title="Scales" sub="Manage Brew and Dose scale assignments on the Devices page.">
 		{#snippet control()}
 			<span
 				class="st-diag-dot"
 				class:is-on={scaleConnected}
-				aria-label={scaleConnected ? 'Scale connected' : 'Scale not paired'}
+				aria-label={scaleConnected ? 'Brew scale connected' : 'Brew scale not connected'}
 			></span>
 		{/snippet}
 		{#snippet hint()}
-			<!-- Pair lives here (matching the Grinder row's pattern) so the
-			     Scale page hero stays clean — pairing is a "set it once"
-			     action that belongs in Settings, not in the every-shot Scale
-			     workflow. Triggers the Web Bluetooth chooser on click. -->
-			<StButton
-				label={scaleConnected ? 'Re-pair' : 'Pair'}
-				icon="bluetooth"
-				disabled={!app}
-				onClick={() => app?.connectScale()}
-			/>
-			{#if scaleConnected || scaleRemembered}
-				<StButton label="Forget" icon="trash" disabled={!app} onClick={() => forget('scale')} />
-			{/if}
+			<a style="color: var(--fg-accent);" href={devicesHref('scale')}>Manage scales</a>
 		{/snippet}
 	</StRow>
 	<StRow

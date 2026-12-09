@@ -63,8 +63,8 @@ describe('weightChipDisplay (Option A)', () => {
 });
 
 describe('doseStepperView (the DoseStates board)', () => {
-	const view = (follow: DoseFollowView | null, cupGone = false) =>
-		doseStepperView({ follow, doseName: 'Skale II', unit: 'g', ratio: '1:2.2', cupGone });
+	const view = (follow: DoseFollowView | null) =>
+		doseStepperView({ follow, doseName: 'Skale II', unit: 'g', ratio: '1:2.2' });
 
 	it('one case per DoseFollowStatus', () => {
 		expect(view(f(DoseFollowStatus.Off))).toEqual({ badge: null, line: null, action: null });
@@ -112,11 +112,4 @@ describe('doseStepperView (the DoseStates board)', () => {
 		});
 	});
 
-	it('the cup scale gone with the dose scale here: use it as the cup scale', () => {
-		expect(view(f(DoseFollowStatus.Captured, { doseG: 18.1 }), true)).toMatchObject({
-			badge: 'Weighed',
-			line: 'no cup scale: shot stops on time and volume',
-			action: { kind: 'use-as-cup', label: 'Use Skale II as cup scale' }
-		});
-	});
 });

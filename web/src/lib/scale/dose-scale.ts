@@ -20,17 +20,6 @@ export function shortScaleId(serial: string | null, deviceId: string | null): st
 	return tail.length > 0 ? `…${tail}` : null;
 }
 
-/** "Skale II · …4F21": a scale's name and short id. */
-export function scaleLabel(
-	name: string | null,
-	serial: string | null,
-	deviceId: string | null
-): string {
-	const shown = name != null && name.trim() !== '' ? name : 'Scale';
-	const id = shortScaleId(serial, deviceId);
-	return id === null ? shown : `${shown} · ${id}`;
-}
-
 /** The wall clock's "7:38" for a Unix ms time. */
 function clockTime(ms: number): string {
 	const d = new Date(ms);
@@ -86,12 +75,4 @@ export function doseStatusLine(
 export function doseButtonsSub(kind: ButtonKind): string {
 	const first = kind === ButtonKind.OSquare ? 'O button' : 'Circle';
 	return `${first} tares this scale. Start / stop shot isn't offered here.`;
-}
-
-/** A weight change that says "something went on this one", grams. */
-export const ROLE_MOVED_G = 1;
-
-/** Whether a scale's weight moved by {@link ROLE_MOVED_G} since the role sheet opened. */
-export function roleMoved(now: number | null, atOpen: number | null): boolean {
-	return now != null && atOpen != null && Math.abs(now - atOpen) >= ROLE_MOVED_G;
 }

@@ -1,15 +1,16 @@
 <script lang="ts">
 	/**
 	 * `PhoneDevicesSheet` — the top bar's Bluetooth sheet (Android
-	 * `PhoneDevicesSheet`): the DE1 and scale with their link state and the one
-	 * action that state allows. The states and the tap policy are the rail's
+	 * `PhoneDevicesSheet`): the DE1, Brew and Dose scales with their link state
+	 * and independent role controls. The states and the tap policy are the rail's
 	 * (`rail-status.ts`), and the actions call the same `CremaApp` methods.
 	 *
-	 * A Grinder row (Beta) follows the scale when "Show in Devices and the
+	 * A Grinder row (Beta) follows the scales when "Show in Devices and the
 	 * rail" is on and one of the user's grinders connects over Bluetooth
 	 * (`#lib/grinder/devices-entry`). While connected its status names the
 	 * grind, never the battery.
 	 */
+	import { untrack } from 'svelte';
 	import BluetoothSlashIcon from 'phosphor-svelte/lib/BluetoothSlashIcon';
 	import FunnelIcon from 'phosphor-svelte/lib/FunnelIcon';
 	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
@@ -17,6 +18,8 @@
 	import { connectBlocker } from '#lib/ble/connect-blocker.js';
 	import type { CremaApp } from '#lib/state/index.js';
 	import { railAction, railStatus, type RailDevice, type RailStatus } from '#lib/components/rail-status.js';
+	import ScaleRoleControls from '#lib/components/scale/ScaleRoleControls.svelte';
+	import { devicesHref } from '#lib/components/grinders/devices-link.js';
 	import { NO_GRINDER } from '#lib/state/ui-state.svelte.js';
 	import { getGrinderLinkStore } from '#lib/grinder/connected-link.svelte.js';
 	import {
@@ -33,17 +36,19 @@
 
 	const ui = $derived(app?.state.current ?? null);
 	const blocker = $derived(open ? connectBlocker() : null);
+	// A machine-side start can happen while the sheet is open. Never cover Stop.
+	$effect(() => {
+		if (app?.scaleAssignmentLocked && untrack(() => open)) onClose();
+	});
 
-	/** The status line per link status; a scale that was never there is "Not paired". */
-	function statusText(device: RailDevice, status: RailStatus): string {
+	function statusText(status: RailStatus): string {
 		if (status === 'connected') return 'Connected';
 		if (status === 'connecting') return 'Connecting…';
 		if (status === 'reconnecting') return 'Reconnecting…';
-		return device === 'de1' ? 'Not connected' : 'Not paired';
+		return 'Not connected';
 	}
 
 	const rows = $derived.by(() => {
-		const battery = ui?.scaleBattery;
 		const grinder = ui?.grinder ?? NO_GRINDER;
 		const grinderRow = grinderInDevices()
 			? [
@@ -68,15 +73,6 @@
 				detail: null,
 				beta: false
 			},
-			{
-				device: 'scale' as const,
-				kind: 'Scale',
-				name: ui?.scaleName ?? 'Scale',
-				icon: ScalesIcon,
-				status: railStatus(ui?.scaleState ?? 'idle'),
-				detail: battery != null ? `${Math.round(battery)}%` : null,
-				beta: false
-			},
 			...grinderRow
 		];
 	});
@@ -88,13 +84,11 @@
 	function connect(device: RailDevice): void {
 		if (!app) return;
 		if (device === 'de1') void app.connectDe1();
-		else if (device === 'scale') void app.connectScale();
 		else if (ui?.grinder.problem?.kind === 'no-data') void app.reconnectGrinder();
 		else void app.connectGrinder();
 	}
 	function disconnect(device: RailDevice): void {
 		if (device === 'de1') void app?.disconnectDe1();
-		else if (device === 'scale') void app?.disconnectScale();
 		else void app?.disconnectGrinder();
 	}
 </script>
@@ -120,7 +114,7 @@
 				<span class="pdev-name">{row.name}</span>
 				<span class="pdev-stat">
 					<span class={['pdev-dot', { 'is-on': on }]}></span>
-					{statusText(row.device, row.status)}{#if on && row.detail}{` · ${row.detail}`}{/if}
+					{statusText(row.status)}{#if on && row.detail}{` · ${row.detail}`}{/if}
 				</span>
 			</div>
 			{#if action === 'menu'}
@@ -147,7 +141,16 @@
 				>
 			{/if}
 		</div>
+		{#if row.device === 'de1'}
+			{#each (['scale', 'dose-scale'] as const) as role (role)}
+				<div class="pdev-row">
+					<span class="pdev-tile"><ScalesIcon aria-hidden="true" /></span>
+					<ScaleRoleControls {app} {role} />
+				</div>
+			{/each}
+		{/if}
 	{/each}
+	<a class="pdev-setup" href={devicesHref('grinder')} onclick={onClose}>Grinder setup</a>
 </PhoneSheet>
 
 <style>
@@ -254,6 +257,7 @@
 		font-weight: 600;
 		cursor: pointer;
 	}
+	.pdev-setup { display: block; padding: 12px 0; color: var(--fg-accent); font-size: 13px; }
 	.pdev-btn::before {
 		content: '';
 		position: absolute;

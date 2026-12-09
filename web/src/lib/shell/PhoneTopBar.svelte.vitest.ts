@@ -12,10 +12,11 @@ import { getBeanStore } from '#lib/bean/index.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { getGrinderLinkStore } from '#lib/grinder/connected-link.svelte.js';
 import { GrinderState } from '#lib/core/crema-core.js';
-import { NO_GRINDER, type ConnectedGrinderView } from '#lib/state/ui-state.svelte.js';
+import { NO_DOSE_SCALE, NO_GRINDER, type ConnectedGrinderView } from '#lib/state/ui-state.svelte.js';
 import PhoneTopBar from './PhoneTopBar.svelte';
+import { rememberDevice } from '#lib/ble/launch-reconnect.js';
 import PhoneBarRoute from '#lib/testing/PhoneBarRoute.svelte';
-import { phoneBarConfig, setPhoneDevicesOpen, type PhoneBarConfig } from './phone-bar.svelte';
+import { phoneBarConfig, phoneDevicesOpen, setPhoneDevicesOpen, type PhoneBarConfig } from './phone-bar.svelte';
 
 // jsdom has no Web Animations, which the sheet's transition starts on open.
 Element.prototype.animate = vi.fn(
@@ -45,18 +46,29 @@ describe('PhoneTopBar', () => {
 
 	function render(state: Record<string, unknown> = {}) {
 		const target = document.body.appendChild(document.createElement('div'));
+		const current = $state({
+			de1State: 'idle',
+			scaleState: 'idle',
+			de1Diagnostics: {},
+			doseScale: { ...NO_DOSE_SCALE },
+			grinder: NO_GRINDER,
+			...state
+		});
+		let pairing = $state<{ role: 'scale' | 'dose-scale'; stage: 'choosing' | 'connecting' } | null>(null);
+		let locked = $state(false);
 		const app = {
-			state: {
-				current: {
-					de1State: 'idle',
-					scaleState: 'idle',
-					de1Diagnostics: {},
-					grinder: NO_GRINDER,
-					...state
-				}
-			},
+			get scaleAssignmentLocked() { return locked; },
+			set scaleAssignmentLocked(v) { locked = v; },
+			get scalePairing() { return pairing; },
+			set scalePairing(v) { pairing = v; },
+			state: { current },
 			connectDe1: vi.fn(),
 			connectScale: vi.fn(),
+			connectDoseScale: vi.fn(),
+			disconnectDoseScale: vi.fn(),
+			chooseAnotherScale: vi.fn(),
+			forgetScale: vi.fn(),
+			forgetDoseScale: vi.fn(),
 			disconnectDe1: vi.fn(),
 			disconnectScale: vi.fn(),
 			connectGrinder: vi.fn(),
@@ -66,7 +78,7 @@ describe('PhoneTopBar', () => {
 		};
 		mounted.push(mount(PhoneTopBar, { target, props: { app: app as unknown as CremaApp } }));
 		flushSync();
-		return { app, target };
+		return { app, target, current };
 	}
 	const route = (props: { config: () => PhoneBarConfig }) => {
 		const c = mount(PhoneBarRoute, { target: document.body, props });
@@ -200,11 +212,14 @@ describe('PhoneTopBar', () => {
 		openDevices();
 		document.querySelector<HTMLButtonElement>('[aria-label="Pair machine"]')!.click();
 		expect(app.connectDe1).toHaveBeenCalledOnce();
-		document.querySelector<HTMLButtonElement>('[aria-label="Pair scale"]')!.click();
+		document.querySelector<HTMLButtonElement>('[aria-label="Pair brew scale"]')!.click();
 		expect(app.connectScale).toHaveBeenCalledOnce();
+		document.querySelector<HTMLButtonElement>('[aria-label="Pair dose scale"]')!.click();
+		expect(app.connectDoseScale).toHaveBeenCalledOnce();
 	});
 
 	it('a connected device offers Disconnect, a reconnecting one Retry now', () => {
+		rememberDevice('scale', { id: 'lunar-id', name: 'Lunar' });
 		const { app } = render({ de1State: 'ready', scaleState: 'reconnecting', scaleName: 'Lunar' });
 		openDevices();
 		expect(document.body.textContent).toContain('Lunar');
@@ -212,6 +227,68 @@ describe('PhoneTopBar', () => {
 		expect(app.disconnectDe1).toHaveBeenCalledOnce();
 		button('Retry now').click();
 		expect(app.retryReconnect).toHaveBeenCalledWith('scale');
+	});
+
+	it('dose scale actions are independent of the cup scale', () => {
+		const { app, current } = render({ doseScale: { ...NO_DOSE_SCALE, state: 'reconnecting' } });
+		openDevices();
+		document.querySelector<HTMLButtonElement>('[aria-label="Retry dose scale now"]')!.click();
+		expect(app.retryReconnect).toHaveBeenCalledWith('dose-scale');
+		current.doseScale = { ...NO_DOSE_SCALE, state: 'ready', name: 'Skale II' };
+		flushSync();
+		document.querySelector<HTMLButtonElement>('[aria-label="Disconnect dose scale"]')!.click();
+		expect(app.disconnectDoseScale).toHaveBeenCalledOnce();
+		expect(app.disconnectScale).not.toHaveBeenCalled();
+	});
+
+	it('both scale pair buttons wait for the open chooser and recover when it closes', () => {
+		const { app, current } = render();
+		openDevices();
+		app.connectDoseScale.mockImplementation(() => {
+			current.doseScale = { ...NO_DOSE_SCALE, state: 'connecting' };
+			app.scalePairing = { role: 'dose-scale', stage: 'choosing' };
+		});
+		const cup = document.querySelector<HTMLButtonElement>('[aria-label="Pair brew scale"]')!;
+		const dose = document.querySelector<HTMLButtonElement>('[aria-label="Pair dose scale"]')!;
+		dose.click();
+		flushSync();
+		expect(document.body.textContent).toContain('Choosing in browser…');
+		expect(cup.disabled).toBe(true);
+		expect(dose.disabled).toBe(true);
+		cup.click();
+		dose.click();
+		expect(app.connectScale).not.toHaveBeenCalled();
+		expect(app.connectDoseScale).toHaveBeenCalledOnce();
+		current.doseScale = { ...NO_DOSE_SCALE, state: 'idle' };
+		app.scalePairing = null;
+		flushSync();
+		expect(cup.disabled).toBe(false);
+		expect(dose.disabled).toBe(false);
+	});
+
+	it('remembered scales have independent reconnect, choose and forget controls', () => {
+		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale II' });
+		const { app } = render();
+		openDevices();
+		expect(document.body.textContent).toContain('…UPID');
+		expect(document.body.textContent).toContain('…SEID');
+		expect(document.body.textContent).not.toContain('Swap roles');
+		document.querySelector<HTMLButtonElement>('[aria-label="Reconnect brew scale"]')!.click();
+		document.querySelector<HTMLButtonElement>('[aria-label="Choose another dose scale"]')!.click();
+		document.querySelector<HTMLButtonElement>('[aria-label="Forget dose scale"]')!.click();
+		expect(app.connectScale).toHaveBeenCalledOnce();
+		expect(app.chooseAnotherScale).toHaveBeenCalledWith('dose-scale');
+		expect(app.forgetDoseScale).toHaveBeenCalledOnce();
+	});
+
+	it('the Devices sheet closes when a flow starts and does not cover Stop', () => {
+		const { app } = render();
+		openDevices();
+		expect(phoneDevicesOpen()).toBe(true);
+		app.scaleAssignmentLocked = true;
+		flushSync();
+		expect(phoneDevicesOpen()).toBe(false);
 	});
 
 	it('nothing to tap while a device is connecting', () => {
@@ -238,7 +315,7 @@ describe('PhoneTopBar', () => {
 			getGrinderLinkStore().link('dev-1', motto.id);
 		}
 		const kinds = () =>
-			[...document.querySelectorAll('.pdev-kind')].map((k) => k.textContent?.trim());
+			[...document.querySelectorAll('.pdev-kind, .role-title')].map((k) => k.textContent?.trim());
 		const connected = (over: Partial<ConnectedGrinderView> = {}): ConnectedGrinderView => ({
 			...NO_GRINDER,
 			state: 'ready',
@@ -259,7 +336,7 @@ describe('PhoneTopBar', () => {
 			linkMotto();
 			render({ grinder: connected() });
 			openDevices();
-			expect(kinds()).toEqual(['Machine', 'Scale']);
+			expect(kinds()).toEqual(['Machine', 'Brew scale', 'Dose scale']);
 		});
 
 		it('toggle on without a Bluetooth grinder: no grinder row', () => {
@@ -267,7 +344,7 @@ describe('PhoneTopBar', () => {
 			getSettingsStore().set('grinderInDevices', true);
 			render();
 			openDevices();
-			expect(kinds()).toEqual(['Machine', 'Scale']);
+			expect(kinds()).toEqual(['Machine', 'Brew scale', 'Dose scale']);
 		});
 
 		it('toggle on with one: a Beta grinder row whose status is the grind, never the battery', () => {
@@ -275,8 +352,8 @@ describe('PhoneTopBar', () => {
 			getSettingsStore().set('grinderInDevices', true);
 			const { app } = render({ grinder: connected(), scaleBattery: 82 });
 			openDevices();
-			expect(kinds()).toEqual(['Machine', 'Scale', 'GrinderBeta']);
-			const row = document.querySelectorAll('.pdev-row')[2]!;
+			expect(kinds()).toEqual(['Machine', 'Brew scale', 'Dose scale', 'GrinderBeta']);
+			const row = document.querySelectorAll('.pdev-row')[3]!;
 			expect(row.querySelector('.pdev-name')?.textContent).toBe('BOOKOO Motto 80');
 			expect(row.querySelector('.pdev-stat')?.textContent?.trim()).toBe('Connected · Grind 2.4');
 			expect(row.textContent).not.toContain('%');
@@ -289,7 +366,7 @@ describe('PhoneTopBar', () => {
 			getSettingsStore().set('grinderInDevices', true);
 			const { app } = render();
 			openDevices();
-			expect(document.body.textContent).toContain('Not paired');
+			expect(document.body.textContent).toContain('Not connected');
 			document.querySelector<HTMLButtonElement>('[aria-label="Pair grinder"]')!.click();
 			expect(app.connectGrinder).toHaveBeenCalledOnce();
 		});

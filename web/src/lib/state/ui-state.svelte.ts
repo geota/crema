@@ -556,8 +556,6 @@ export interface DoseScaleView {
 	 * shows a weight.
 	 */
 	readonly fillBrew: boolean;
-	/** A new scale connected beside a remembered cup scale: ask which weighs the dose. */
-	readonly askRole: boolean;
 }
 
 /** No dose scale. */
@@ -570,8 +568,7 @@ export const NO_DOSE_SCALE: DoseScaleView = {
 	weight: null,
 	follow: null,
 	capabilities: null,
-	fillBrew: true,
-	askRole: false
+	fillBrew: true
 };
 
 /**

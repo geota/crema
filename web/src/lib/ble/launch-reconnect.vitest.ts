@@ -122,6 +122,35 @@ describe('LaunchReconnect', () => {
 		expect(r.connect).toHaveBeenCalledWith('de1', de1);
 	});
 
+	it.each(['scale', 'dose-scale'] as const)('never reconnects %s by the same name when the remembered ID is missing', async (role) => {
+		rememberDevice(role, { id: 'old-id', name: 'BOOKOO_SC' });
+		const r = runner(new LaunchReconnect(), fakeBluetooth([fakeDevice('new-id', 'BOOKOO_SC')]));
+		expect((await r.done)[role]).toBe('not-found');
+		expect(r.connect).not.toHaveBeenCalled();
+	});
+
+	it.each(['scale', 'dose-scale'] as const)('rechecks %s assignment after waiting for an advertisement', async (role) => {
+		const old = fakeDevice('old-id', 'BOOKOO_SC', true);
+		rememberDevice(role, { id: old.id, name: old.name });
+		const r = runner(new LaunchReconnect(), fakeBluetooth([old]));
+		await vi.waitFor(() => expect(old.watchAdvertisements).toHaveBeenCalled());
+		rememberDevice(role, { id: 'replacement', name: old.name });
+		advertise(old);
+		expect((await r.done)[role]).toBe('aborted');
+		expect(r.connect).not.toHaveBeenCalled();
+	});
+
+	it('rejects a stale remembered ID now owned by the other role', async () => {
+		const old = fakeDevice('old-id', 'BOOKOO_SC', true);
+		rememberDevice('scale', { id: old.id, name: old.name });
+		const r = runner(new LaunchReconnect(), fakeBluetooth([old]));
+		await vi.waitFor(() => expect(old.watchAdvertisements).toHaveBeenCalled());
+		rememberDevice('dose-scale', { id: old.id, name: old.name });
+		advertise(old);
+		expect((await r.done).scale).toBe('aborted');
+		expect(r.connect).not.toHaveBeenCalled();
+	});
+
 	it('nothing found (not permitted, nothing remembered) does nothing', async () => {
 		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
 		const r = runner(new LaunchReconnect(), fakeBluetooth([fakeDevice('other', 'Other')]));

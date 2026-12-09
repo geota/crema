@@ -4,8 +4,6 @@ import { initTestWasm } from '#lib/testing/test-init.js';
 import {
 	doseButtonsSub,
 	doseStatusLine,
-	roleMoved,
-	scaleLabel,
 	shortScaleId
 } from './dose-scale';
 
@@ -25,11 +23,6 @@ describe('short ids and labels', () => {
 		expect(shortScaleId(null, null)).toBeNull();
 	});
 
-	it('name plus short id; "Scale" with no name', () => {
-		expect(scaleLabel('Skale II', null, 'xx4f21')).toBe('Skale II · …4F21');
-		expect(scaleLabel(null, null, null)).toBe('Scale');
-		expect(scaleLabel('  ', null, 'ab12')).toBe('Scale · …AB12');
-	});
 });
 
 describe('doseStatusLine (the DoseStates board)', () => {
@@ -66,7 +59,7 @@ describe('doseStatusLine (the DoseStates board)', () => {
 	});
 });
 
-describe('the Buttons row and the role sheet', () => {
+describe('the Buttons row', () => {
 	it('names the button as the scale does', () => {
 		expect(doseButtonsSub(ButtonKind.CircleSquare)).toBe(
 			"Circle tares this scale. Start / stop shot isn't offered here."
@@ -76,9 +69,4 @@ describe('the Buttons row and the role sheet', () => {
 		);
 	});
 
-	it('a scale moved once its weight changed by a gram', () => {
-		expect(roleMoved(0.9, 0)).toBe(false);
-		expect(roleMoved(42.6, 0)).toBe(true);
-		expect(roleMoved(null, 0)).toBe(false);
-	});
 });
