@@ -35,8 +35,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use de1_history::store::{
     self, Applied, CoffeeFacet, Destination, Duplicate, ExportWalk, Facets, FileInfo, FlipInit,
     FtsCheck, FtsStatus, Health, Heavy, HeavyOut, IndexState, IndexWrite, JournalMode,
-    LateImported, LateRows, Maintained, OpenOptions, Page, Recovery, RidId, RidRow, Role, RowIn,
-    RowOut, Store, StoreError, SyncPage, SyncRow, Write, Written,
+    LateImported, LateRows, Maintained, OpenOptions, Page, PortableExportWalk, Recovery, RidId,
+    RidRow, Role, RowIn, RowOut, Store, StoreError, SyncPage, SyncRow, Write, Written,
 };
 use de1_history::{
     Anchor, BeanScope, ChangeKinds, ChangeSet, Cursor, Dir, Live, LiveBean, LiveMethod, Sort,
@@ -1129,6 +1129,24 @@ impl From<ExportWalk> for HistoryExportWalk {
     }
 }
 
+/// A portable backup cut. Use this token for both shots and raw runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct HistoryPortableExportWalk {
+    pub token: u64,
+    pub count: u32,
+    pub omitted_active: u32,
+}
+
+impl From<PortableExportWalk> for HistoryPortableExportWalk {
+    fn from(w: PortableExportWalk) -> Self {
+        Self {
+            token: w.token,
+            count: w.count,
+            omitted_active: w.omitted_active,
+        }
+    }
+}
+
 // ── Maintenance and the stage-1 index ────────────────────────────────────
 
 /// What one maintenance step did.
@@ -1645,6 +1663,29 @@ impl HistoryDb {
         self.with(Store::export_begin).map(Into::into)
     }
 
+    /// Begins a portable authority backup cut (X42), omitting the active run
+    /// and every shot linked to it. The same token must be used for both
+    /// shot and run pages, not a later live `runs_after` read.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn portable_export_begin(&self) -> HResult<HistoryPortableExportWalk> {
+        self.with(Store::portable_export_begin).map(Into::into)
+    }
+
+    /// Raw run page at the portable cut, ordered by id.
+    ///
+    /// # Errors
+    /// `UnknownWalk` for a nonportable or ended token; a store error class.
+    pub fn portable_export_runs_after(
+        &self,
+        token: u64,
+        after_id: String,
+        limit: u32,
+    ) -> HResult<Vec<String>> {
+        self.with(|s| s.portable_export_runs_after(token, &after_id, limit))
+    }
+
     /// The walk's next `n` rows, newest first as the walk began (ties by id
     /// descending, the P3 stores' order). Empty at the end.
     ///
@@ -2155,6 +2196,50 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(bad, HistoryDbError::Refused { .. }));
+    }
+
+    #[test]
+    fn portable_shots_and_runs_share_the_same_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = HistoryDb::create_recovery(
+            path(&dir, "history.db"),
+            opts(HistoryRole::Authority, false),
+            HistoryRecovery {
+                migration_source: vec![],
+                late_baseline: "{}".into(),
+            },
+        )
+        .unwrap();
+        let original = row("a", 1);
+        let run = r#"{ "id": "run:future", "updatedAt": 1, "future": [1,2] }"#;
+        db.upsert(vec![original.clone()]).unwrap();
+        db.put_run(run.into()).unwrap();
+        let cut = db.portable_export_begin().unwrap();
+        assert_eq!((cut.count, cut.omitted_active), (1, 0));
+        let legacy = db.export_begin().unwrap();
+        assert!(matches!(
+            db.portable_export_runs_after(legacy.token, String::new(), 10),
+            Err(HistoryDbError::UnknownWalk { .. })
+        ));
+        db.export_end(legacy.token).unwrap();
+        db.upsert(vec![row("a", 2), row("b", 3)]).unwrap();
+        db.put_run(r#"{"id":"run:future","updatedAt":2}"#.into())
+            .unwrap();
+        assert_eq!(
+            db.portable_export_runs_after(cut.token, String::new(), 10)
+                .unwrap(),
+            vec![run]
+        );
+        let shots = db.export_next(cut.token, 10).unwrap();
+        assert_eq!(shots.len(), 1);
+        assert_eq!(shots[0].row_json, original.row_json);
+        db.export_rewind(cut.token).unwrap();
+        assert_eq!(db.export_next(cut.token, 10).unwrap(), shots);
+        db.export_end(cut.token).unwrap();
+        assert!(matches!(
+            db.portable_export_runs_after(cut.token, String::new(), 10),
+            Err(HistoryDbError::UnknownWalk { .. })
+        ));
     }
 
     #[test]

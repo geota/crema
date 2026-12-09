@@ -49,8 +49,8 @@ use wasm_bindgen_futures::future_to_promise;
 
 use crate::json::{
     AbsentStepJson, AppliedJson, ErrorJson, FlipInitJson, FtsCheckJson, HealthJson, IndexWriteJson,
-    InfoJson, JournalJson, MaintainedJson, PlaceJson, RecoveryJson, RidIdJson, RoleJson, RowJson,
-    WalkJson, WriteJson, WrittenJson, rows_in,
+    InfoJson, JournalJson, MaintainedJson, PlaceJson, PortableWalkJson, RecoveryJson, RidIdJson,
+    RoleJson, RowJson, WalkJson, WriteJson, WrittenJson, rows_in,
 };
 use crate::pools::{self, PoolError, Which};
 
@@ -674,6 +674,28 @@ impl HistoryDb {
     #[wasm_bindgen(js_name = exportBegin)]
     pub fn export_begin(&self) -> Promise {
         self.slot(|s| s.export_begin().map(WalkJson::from))
+    }
+
+    /// `portableExportBegin()` → `{token, count, omittedActive}` at one
+    /// authority cut. The text token is shared by shot and run pages (X42).
+    #[wasm_bindgen(js_name = portableExportBegin)]
+    pub fn portable_export_begin(&self) -> Promise {
+        self.slot(|s| s.portable_export_begin().map(PortableWalkJson::from))
+    }
+
+    /// `portableExportRunsAfter({token, afterId, limit})` → raw run JSON
+    /// strings at that cut, never a later live `runsAfter` read.
+    #[wasm_bindgen(js_name = portableExportRunsAfter)]
+    pub fn portable_export_runs_after(&self, json: &str) -> Result<String, JsValue> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Args {
+            token: String,
+            after_id: String,
+            limit: u32,
+        }
+        let a: Args = parse(json)?;
+        self.sync(|s| s.portable_export_runs_after(token(&a.token)?, &a.after_id, a.limit))
     }
 
     /// `export_next({token, n})` → `[RowOut]`.
