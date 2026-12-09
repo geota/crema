@@ -10,7 +10,8 @@ use common::{create, dir, file, reopen};
 use de1_domain::RunRef;
 use de1_history::store::{
     Applied, CaptureAuthority, CaptureCheckpoint, CaptureRevision, Heavy, OpenOptions,
-    OpenRunProjection, OwnedShot, OwnerRelease, RecipeCaptureCommit, Role, RowIn, Store, Write,
+    OpenRunProjection, OwnedShot, OwnerRelease, RecipeCaptureCommit, RecipeCaptureDelivery,
+    RecipeCaptureJournalItem, Role, RowIn, Store, Write,
 };
 use serde_json::{Value, json};
 
@@ -545,6 +546,217 @@ fn release_requires_exact_prior_owner_and_keeps_the_active_group_fenced() {
     assert!(s.recipe_capture_committed(&release).unwrap());
     assert!(s.get(&["shot:another".into()]).unwrap().is_empty());
     assert_eq!(s.get(&[SHOT.into()]).unwrap()[0].row_json, old_raw);
+}
+
+#[test]
+fn journal_recovery_distinguishes_an_exact_receipt_from_a_consumed_or_stale_sequence() {
+    use RecipeCaptureDelivery::{Blocked, Committed, Ready};
+    let d = dir();
+    let path = file(&d, "test.db");
+    let mut s = create(&path);
+    let item = RecipeCaptureJournalItem {
+        tab: "local-recipe-example".into(),
+        seq: 1,
+        at_ms: 100,
+        capture: bind(&mut s, active()),
+    };
+    let bytes = serde_json::to_vec(&item).unwrap();
+    let recovered: RecipeCaptureJournalItem = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(recovered, item);
+    assert_eq!(serde_json::to_vec(&recovered).unwrap(), bytes);
+    let mut extra = serde_json::to_value(&item).unwrap();
+    extra["unexpected"] = json!(true);
+    assert!(serde_json::from_value::<RecipeCaptureJournalItem>(extra).is_err());
+    let mut extra = serde_json::to_value(&item).unwrap();
+    extra["capture"]["unexpected"] = json!(true);
+    assert!(serde_json::from_value::<RecipeCaptureJournalItem>(extra).is_err());
+    let mut gap = item.clone();
+    gap.seq = 2;
+    assert!(matches!(
+        s.recipe_capture_delivery(&gap).unwrap(),
+        Blocked { .. }
+    ));
+    assert_eq!(s.recipe_capture_delivery(&item).unwrap(), Ready);
+    let write = Write::RecipeCapture(Box::new(item.capture.clone()));
+    s.faults().fail_at("recipe_capture.checkpoint", 0);
+    assert!(s.apply(&item.tab, item.seq, item.at_ms, &write).is_err());
+    drop(s);
+    let mut s = reopen(&path);
+    assert_eq!(s.recipe_capture_delivery(&recovered).unwrap(), Ready);
+    s.faults().fail_at("apply.committed", 0);
+    assert!(s.apply(&item.tab, item.seq, item.at_ms, &write).is_err());
+    drop(s);
+    let mut s = reopen(&path);
+    assert_eq!(s.recipe_capture_delivery(&recovered).unwrap(), Committed);
+    let mut different_tab = recovered.clone();
+    different_tab.tab = "other-recipe-tab".into();
+    let mut different_seq = recovered.clone();
+    different_seq.seq += 1;
+    let mut different_time = recovered.clone();
+    different_time.at_ms += 1;
+    for different in [&different_tab, &different_seq, &different_time] {
+        assert!(matches!(
+            s.recipe_capture_delivery(different).unwrap(),
+            Blocked { .. }
+        ));
+    }
+    // Payload-only replay under a new RPC is still idempotent, but even
+    // its successful response cannot overwrite the original receipt's RPC.
+    let seq = s.write_seq();
+    assert!(matches!(
+        s.apply(
+            &different_tab.tab,
+            different_tab.seq,
+            different_tab.at_ms,
+            &write
+        )
+        .unwrap(),
+        Applied::Done(_)
+    ));
+    assert_eq!(s.write_seq(), seq);
+    assert!(s.recipe_capture_committed(&different_tab.capture).unwrap());
+    assert!(matches!(
+        s.recipe_capture_delivery(&different_tab).unwrap(),
+        Blocked { .. }
+    ));
+    assert_eq!(s.recipe_capture_delivery(&recovered).unwrap(), Committed);
+    let mut conflict = recovered.clone();
+    let mut row: Value = serde_json::from_str(&conflict.capture.rows[0].row_json).unwrap();
+    row["future"] = json!("different payload");
+    conflict.capture.rows[0].row_json = row.to_string();
+    assert!(matches!(
+        s.recipe_capture_delivery(&conflict).unwrap(),
+        Blocked { .. }
+    ));
+    // Ready permits the same attempt but is not a success receipt; the
+    // transaction validates every owner, row and record again.
+    let mut bad = RecipeCaptureJournalItem {
+        seq: 2,
+        capture: close_after(&mut s, &item.capture),
+        ..item.clone()
+    };
+    bad.capture.session_only = true;
+    assert_eq!(s.recipe_capture_delivery(&bad).unwrap(), Ready);
+    let write = Write::RecipeCapture(Box::new(bad.capture.clone()));
+    assert!(matches!(
+        s.apply(&bad.tab, bad.seq, bad.at_ms, &write).unwrap(),
+        Applied::Refused { .. }
+    ));
+    assert!(matches!(
+        s.apply(&bad.tab, bad.seq, bad.at_ms, &write).unwrap(),
+        Applied::AlreadyApplied { .. }
+    ));
+    assert!(matches!(
+        s.recipe_capture_delivery(&bad).unwrap(),
+        Blocked { .. }
+    ));
+    assert_eq!(s.recipe_capture_delivery(&recovered).unwrap(), Committed);
+    let close = RecipeCaptureJournalItem {
+        seq: 3,
+        capture: close_after(&mut s, &item.capture),
+        ..item.clone()
+    };
+    assert_eq!(s.recipe_capture_delivery(&close).unwrap(), Ready);
+    assert!(matches!(
+        s.apply(
+            &close.tab,
+            close.seq,
+            close.at_ms,
+            &Write::RecipeCapture(Box::new(close.capture.clone()))
+        )
+        .unwrap(),
+        Applied::Done(_)
+    ));
+    assert_eq!(s.recipe_capture_delivery(&close).unwrap(), Committed);
+    assert!(matches!(
+        s.recipe_capture_delivery(&recovered).unwrap(),
+        Blocked { .. }
+    ));
+    let mut other = close;
+    other.capture.checkpoint.stamp.authority.epoch = "other-example-epoch".into();
+    assert!(matches!(
+        s.recipe_capture_delivery(&other).unwrap(),
+        Blocked { .. }
+    ));
+}
+
+#[test]
+fn older_payload_receipt_without_original_rpc_cannot_acknowledge_journal() {
+    let d = dir();
+    let path = file(&d, "test.db");
+    let mut s = create(&path);
+    let item = RecipeCaptureJournalItem {
+        tab: "example-old".into(),
+        seq: 1,
+        at_ms: 100,
+        capture: bind(&mut s, active()),
+    };
+    let write = Write::RecipeCapture(Box::new(item.capture.clone()));
+    assert!(matches!(
+        s.apply(&item.tab, item.seq, item.at_ms, &write).unwrap(),
+        Applied::Done(_)
+    ));
+    assert_eq!(
+        s.recipe_capture_delivery(&item).unwrap(),
+        RecipeCaptureDelivery::Committed
+    );
+    // Exact shape of the previous dormant receipt format (no rpc key).
+    let raw: String = s
+        .raw()
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'recipe_capture_checkpoint'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut old: Value = serde_json::from_str(&raw).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("rpc").is_some());
+    s.raw()
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'recipe_capture_checkpoint'",
+            [old.to_string()],
+        )
+        .unwrap();
+    drop(s);
+    let mut s = reopen(&path);
+    assert!(s.recipe_capture_committed(&item.capture).unwrap());
+    assert_eq!(
+        s.recipe_capture_checkpoint().unwrap(),
+        Some(item.capture.checkpoint.clone())
+    );
+    assert!(matches!(
+        s.recipe_capture_delivery(&item).unwrap(),
+        RecipeCaptureDelivery::Blocked { .. }
+    ));
+    assert!(matches!(
+        s.apply(&item.tab, item.seq, item.at_ms, &write).unwrap(),
+        Applied::AlreadyApplied { .. }
+    ));
+    let mut replay = item.clone();
+    replay.tab = "example-replay".into();
+    assert!(matches!(
+        s.apply(&replay.tab, replay.seq, replay.at_ms, &write)
+            .unwrap(),
+        Applied::Done(_)
+    ));
+    assert!(s.recipe_capture_committed(&item.capture).unwrap());
+    assert!(matches!(
+        s.recipe_capture_delivery(&item).unwrap(),
+        RecipeCaptureDelivery::Blocked { .. }
+    ));
+    assert!(matches!(
+        s.recipe_capture_delivery(&replay).unwrap(),
+        RecipeCaptureDelivery::Blocked { .. }
+    ));
+    let raw: String = s
+        .raw()
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'recipe_capture_checkpoint'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), old);
 }
 
 #[test]
