@@ -78,6 +78,7 @@ import {
 } from './model';
 import { getBeanImageStore } from './image-storage';
 import { planRoasterDelete } from './roaster-delete';
+import type { CaptureMarker, LibraryFacts, BagUpdate } from '#lib/history-db/recipe-capture.js';
 
 // ── localStorage keys (versioned envelope) ─────────────────────────────
 
@@ -151,6 +152,8 @@ function dedupById<T extends { id: string }>(rows: T[]): T[] {
 }
 
 interface LibraryEnvelope {
+	/** Local-only receipt marker: never copied into a portable backup. */
+	recipeEffect?: CaptureMarker;
 	schemaVersion: number;
 	beans: Bean[];
 	roasters: Roaster[];
@@ -219,7 +222,7 @@ function libraryOf(env: LibraryEnvelope): LibraryEnvelope {
 	const roasters = dedupById(coerced(env.roasters, coerceRoaster));
 	const grinders = dedupById(coerced(Array.isArray(env.grinders) ? env.grinders : [], coerceGrinder));
 	keepSkippedRows(LIBRARY_KEY, skipped, LIBRARY_WHAT);
-	return { schemaVersion: LIBRARY_SCHEMA, beans, roasters, grinders };
+	return { schemaVersion: LIBRARY_SCHEMA, beans, roasters, grinders, recipeEffect: env.recipeEffect };
 }
 
 // ── BeanLibraryStore ───────────────────────────────────────────────────
@@ -378,6 +381,39 @@ export class BeanLibraryStore {
 
 	// ── Persistence ──────────────────────────────────────────────────
 
+	/** Called only under the exclusive local history/library writer lease. */
+	recipeCaptureFacts(): LibraryFacts {
+		const { env, read } = readLibrary();
+		if ((read !== 'loaded' && read !== 'absent') || storeHealth(LIBRARY_KEY) === 'damaged') {
+			throw new Error('Cannot read the local recipe library');
+		}
+		this.envelope = env;
+		return {
+			marker: env.recipeEffect ?? null,
+			bags: this.beans.map((b) => ({ beanId: b.id, weight: bagWeight(b) }))
+		};
+	}
+
+	/** One checked storage replacement, not per-bag updates or a separate marker key. */
+	saveRecipeCaptureEffects(expected: LibraryFacts, marker: CaptureMarker, updates: BagUpdate[]): void {
+		const facts = this.recipeCaptureFacts();
+		if (JSON.stringify(facts) !== JSON.stringify(expected)) throw new Error('Local recipe library changed');
+		const next = new Map<string, number>();
+		for (const update of updates) {
+			const bean = this.getBean(update.beanId);
+			if (!bean || next.has(bean.id) || Math.fround(bean.remaining) !== Math.fround(update.before.remaining) ||
+				Math.fround(bean.bagSize) !== Math.fround(update.before.bagSize) || !Number.isFinite(update.remaining)) {
+				throw new Error('Local recipe bag changed');
+			}
+			next.set(bean.id, update.remaining);
+		}
+		const now = Date.now();
+		const envelope = { ...this.envelope, recipeEffect: marker, beans: this.envelope.beans.map((b) =>
+			next.has(b.id) ? { ...b, remaining: next.get(b.id)!, updatedAt: now } : b) };
+		if (!writeJsonChecked(LIBRARY_KEY, envelope)) throw new Error('Local recipe library save failed');
+		this.envelope = envelope;
+	}
+
 	private persist(): void {
 		writeJson(LIBRARY_KEY, this.envelope);
 	}
@@ -391,7 +427,7 @@ export class BeanLibraryStore {
 	/** Wipe the entire library (beans + roasters + active pointer) — for a
 	 *  "replace from backup" restore, which writes the bundle fresh after. */
 	clearAll(): void {
-		this.envelope = emptyLibrary();
+		this.envelope = { ...emptyLibrary(), recipeEffect: this.envelope.recipeEffect };
 		this.activeId = null;
 		this.activeGrinderPtr = null;
 		this.persist();

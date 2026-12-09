@@ -138,6 +138,8 @@ export interface WorkerScope {
 }
 
 export interface OwnerDeps {
+	/** The outstanding recipe RPC identity must not be pruned before acknowledgement. */
+	recipeJournal?(): Promise<import('./recipe-capture.js').CaptureItem | null>;
 	scope: WorkerScope;
 	engine: Engine;
 	locks: LockManagerLike;
@@ -619,7 +621,8 @@ class Owner {
 		try {
 			const q = await this.#d.locks.query();
 			const held = new Set((q.held ?? []).map((l) => l.name ?? ''));
-			const gone = [...this.#seen].filter((tab) => !held.has(TAB_LOCK_PREFIX + tab));
+			const pendingRecipeTab = (await this.#d.recipeJournal?.())?.tab;
+			const gone = [...this.#seen].filter((tab) => tab !== pendingRecipeTab && !held.has(TAB_LOCK_PREFIX + tab));
 			if (gone.length === 0) return;
 			await db.call('pruneTabs', { gone, beforeMs: this.#now() - PRUNE_AFTER_MS });
 		} catch {
@@ -737,6 +740,17 @@ class Owner {
 					throw { code: 'otherStage', message: 'the export walk is stage 2’s' };
 				}
 				this.#sameFile(req);
+				if (req.name === 'recipeCaptureApply') {
+					const item = req.arg as import('./recipe-capture.js').CaptureItem;
+					await this.#requireRecipeJournal(item);
+					const applied = (await db.call(req.name, item)) as Applied;
+					this.#seen.add(item.tab);
+					if (applied.outcome === 'done') this.#notify(applied.written.change);
+					return applied;
+				}
+				if (req.name === 'recipeCaptureAckGround' || req.name === 'recipeCaptureEffects') {
+					await this.#requireRecipeJournal((req.arg as { item: import('./recipe-capture.js').CaptureItem }).item);
+				}
 				return db.call(req.name, req.arg);
 			case 'drain':
 				if (req.stage !== 2 || this.#stage !== 2) {
@@ -753,6 +767,14 @@ class Owner {
 				this.#notify(out.change);
 				return { imported: out.imported, known: out.known, duplicates: out.duplicates };
 			}
+		}
+	}
+
+	/** Capture mutations/effects are never accepted without the actual journal. */
+	async #requireRecipeJournal(item: import('./recipe-capture.js').CaptureItem): Promise<void> {
+		const pending = await this.#d.recipeJournal?.();
+		if (!pending || JSON.stringify(pending) !== JSON.stringify(item)) {
+			throw { code: 'refused', message: 'No matching local recipe capture journal' };
 		}
 	}
 

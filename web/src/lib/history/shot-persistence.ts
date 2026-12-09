@@ -62,7 +62,7 @@ import {
 	retryDelayMs
 } from '#lib/services/visualizer-call.js';
 import { UploadQueue } from '#lib/services/upload-queue.js';
-import { getHistoryStore } from './store.svelte';
+import { coerceStoredShot, getHistoryStore } from './store.svelte';
 import type { StoredShot } from './model';
 import { readCaptureKeep } from '#lib/capture/limit.js';
 import { pruneCaptures } from '#lib/capture/prune.js';
@@ -77,6 +77,8 @@ import {
 import { freezeOverlay } from '#lib/restore/freeze-overlay.svelte.js';
 import { isBrewLog } from './model';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
+import type { RecipeCaptureCoordinator, RecipeCaptureLease } from './recipe-capture.js';
+import type { CoreOutput } from '#lib/core/crema-core.js';
 
 /**
  * How far before `ShotStarted` to begin the persisted capture slice. The
@@ -274,6 +276,69 @@ export function commitShotCompletion(
 	}
 
 	// The replay path also clears in its `finally`; clear() is idempotent.
+	getActiveShotStore().clear();
+}
+
+/**
+ * Ordered R6 completion, called only with the exclusive local writer lease.
+ * Not activated by the legacy `ShotCompleted` dispatcher. The authority has
+ * already written the full rows and applied the ground/brew bag effects;
+ * this path may project the rows and run only the ordinary non-debit effects.
+ */
+export async function commitAttributedShotCompletion(
+	event: ShotCompletedEvent,
+	ctx: ShotCompletionContext,
+	coordinator: RecipeCaptureCoordinator,
+	lease: RecipeCaptureLease,
+	applyOutput: (output: CoreOutput) => void
+): Promise<void> {
+	if (restoreFrozen()) throw new Error('Cannot capture a recipe during restore');
+	const active = getActiveShotStore().current;
+	const meta = atShotStartMeta(active);
+	const fallback = active?.dose ?? null;
+	const fromMs = ctx.shotStartedAtMs === null ? null : ctx.shotStartedAtMs - CAPTURE_LEAD_MS;
+	const toMs = ctx.lastNotificationAtMs ?? performance.now();
+	const keepEffects = (record: StoredShot, effects: ShotEffects) => {
+		if (effects.autoSave) autoSaveGrind(record);
+		if (effects.upload && ctx.runtime) {
+			registerUploadBatch(record.id, autoUploadDestinations());
+			ctx.runtime.runFork(pushShotToVisualizer(record.id));
+			ctx.runtime.runFork(pushShotToDecent(record.id));
+		}
+		if (fromMs !== null) void persistCaptureSlice(record, meta, fromMs, toMs, ctx.sliceJsonl);
+	};
+	await lease.drain(captureContext(active), fallback, async ({ capture, physical, undo, emptied }) => {
+		const rows = capture.rows.map((r) => JSON.parse(r.row_json) as Record<string, unknown>);
+		if (rows.length) await getHistoryStore().adoptRecipeCaptureRows(rows.map((r) => String(r.id)));
+		for (const beanId of emptied) void promptBagEmpty(beanId);
+		if (!physical) return;
+		const dose = recordedDose(physical, active);
+		const effects = shotEffects({ disposition: undo ? ShotDisposition.DiscardAborted : ShotDisposition.Record, recordedHere: true, replay: false });
+		countShotUpkeep(physical, dose, effects.debit);
+		if (effects.webhook) fireShotWebhook(event, active, dose, ctx.snapshot, ctx.fireWebhook);
+		if (!undo) {
+			const row = rows.find((r) => r.id === physical.id);
+			const record = row && coerceStoredShot(row);
+			if (record) keepEffects(record, effects);
+			return;
+		}
+		const id = String(physical.id);
+		ctx.shotGrind?.release(id);
+		let keeping = false;
+		toast.action(`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`, 'Undo', () => {
+			keeping = true;
+			void coordinator.exclusive(async (lease) => {
+				const result = await lease.keepDiscard(undo, { monoMs: Math.floor(performance.now()), wallMs: Date.now() }, fallback);
+				const kept = result.capture?.rows.map((r) => JSON.parse(r.row_json) as Record<string, unknown>) ??
+					(result.ordinaryRowJson ? [JSON.parse(result.ordinaryRowJson) as Record<string, unknown>] : []);
+				if (kept.length) await getHistoryStore().adoptRecipeCaptureRows(kept.map((r) => String(r.id)));
+				const row = kept.find((r) => r.id === id);
+				const record = row && coerceStoredShot(row);
+				if (record) { ctx.shotGrind?.claim(id); keepEffects(record, effects); }
+				applyOutput(result.output as CoreOutput);
+			}).catch(() => toast.error('Cannot keep the discarded recipe shot')).finally(() => undo.free());
+		}, 8000, 'info', { onDismiss: () => { if (!keeping) undo.free(); } });
+	});
 	getActiveShotStore().clear();
 }
 
