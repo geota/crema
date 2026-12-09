@@ -2114,7 +2114,7 @@ class MainViewModel @JvmOverloads constructor(
             st.storedBrewSelection(),
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Profile, profileId),
         )
-        _ui.update { it.copy(activeRecipeId = stored.activeRecipeId) }
+        _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
         persistPrefs()
     }
 
@@ -2134,7 +2134,7 @@ class MainViewModel @JvmOverloads constructor(
             st.storedBrewSelection(),
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Recipe, id),
         )
-        _ui.update { it.copy(activeRecipeId = stored.activeRecipeId) }
+        _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
         // The guided engine brews the setup's recipe; recents follow the pick.
         guided.selectGuidedRecipe(recipe)
         guided.setDefaultBrewRecipe(recipe)

@@ -1,9 +1,13 @@
 package coffee.crema.ui
 
 import coffee.crema.ble.ScaleBleManager
+import coffee.crema.core.BrewRecipe
+import coffee.crema.core.CustomBrewMethod
+import coffee.crema.ui.brewlog.SaveMethodPrompt
 import kotlin.reflect.full.primaryConstructor
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
@@ -46,6 +50,65 @@ class MainUiStateGroupsTest {
         assertEquals(ScaleBleManager.State.IDLE, d.scaleState)
         assertEquals(false, d.scaleReconnecting)
         assertEquals(null, d.scaleName)
+    }
+
+    private fun brewLibraryValues(ui: MainUiState): List<Any?> = listOf(
+        ui.activeRecipeId, ui.lastBrewLogMethod, ui.brewRecipes, ui.lastRecipeByMethod,
+        ui.builtinRecipes, ui.hiddenBuiltinRecipes, ui.customMethods, ui.saveMethodPrompt,
+    )
+
+    @Test
+    fun `the brew library getters keep the old flat values and defaults`() {
+        val recipe = BrewRecipe(
+            id = "recipe:example", name = "Example brew", method = "pourover",
+            doseG = 15f, waterG = 250f, createdAt = 1L, updatedAt = 2L,
+        )
+        val builtin = recipe.copy(id = "builtin:example", name = "Bundled example")
+        val method = CustomBrewMethod(id = "custom:example", label = "Example", createdAt = 3L, updatedAt = 4L)
+        val prompt = SaveMethodPrompt("shot:example", "Example", "example")
+        val defaults = listOf(null, null, emptyList<BrewRecipe>(), emptyMap<String, String>(),
+            emptyList<BrewRecipe>(), emptySet<String>(), emptyList<CustomBrewMethod>(), null)
+        assertEquals(defaults, brewLibraryValues(MainUiState()))
+
+        val g = BrewLibraryUi(
+            activeRecipeId = recipe.id,
+            lastBrewLogMethod = method.id,
+            brewRecipes = listOf(recipe),
+            lastRecipeByMethod = mapOf(recipe.method to recipe.id),
+            builtinRecipes = listOf(builtin),
+            hiddenBuiltinRecipes = setOf(builtin.id),
+            customMethods = listOf(method),
+            saveMethodPrompt = prompt,
+        )
+        val ui = MainUiState(brewLibrary = g, activeProfileId = "profile:example")
+        val values = listOf<Any?>(recipe.id, method.id, listOf(recipe), mapOf(recipe.method to recipe.id),
+            listOf(builtin), setOf(builtin.id), listOf(method), prompt)
+        assertEquals(values, brewLibraryValues(ui))
+        assertEquals(ui, ui.copy(brewLibrary = g.copy()))
+        assertEquals(ui.hashCode(), ui.copy(brewLibrary = g.copy()).hashCode())
+
+        // A field update is still just that field; both unrelated outer
+        // fields and all the other library fields survive. Rebuild the old
+        // flat list at each position to check both the getter and equality.
+        val edits = listOf(
+            g.copy(activeRecipeId = null) to null,
+            g.copy(lastBrewLogMethod = null) to null,
+            g.copy(brewRecipes = emptyList()) to emptyList<BrewRecipe>(),
+            g.copy(lastRecipeByMethod = emptyMap()) to emptyMap<String, String>(),
+            g.copy(builtinRecipes = emptyList()) to emptyList<BrewRecipe>(),
+            g.copy(hiddenBuiltinRecipes = emptySet()) to emptySet<String>(),
+            g.copy(customMethods = emptyList()) to emptyList<CustomBrewMethod>(),
+            g.copy(saveMethodPrompt = null) to null,
+        )
+        for ((i, edit) in edits.withIndex()) {
+            val (changed, value) = edit
+            val next = ui.copy(brewLibrary = changed)
+            assertEquals(values.toMutableList().apply { this[i] = value }, brewLibraryValues(next))
+            assertNotEquals(ui, next)
+            assertEquals("profile:example", next.activeProfileId)
+            assertEquals(ui, next.copy(brewLibrary = g))
+        }
+        assertEquals(values, brewLibraryValues(ui.copy(activeProfileId = null)))
     }
 
     @Test
