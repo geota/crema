@@ -1,0 +1,586 @@
+//! Atomic recipe capture (R6, M7/M8). The core supplies the actual new row
+//! identities and its post-transition session, not a request to reconstruct
+//! a run from history. The local checkpoint is not a portable run record.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use de1_domain::{RunRecord, RunRef, RunStatus};
+
+use rusqlite::{OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::error::{Fail, Result, StoreError};
+use super::faults::Faults;
+use super::write::{Outcome, RowIn, upsert_in};
+use super::{Store, TxState};
+
+const CHECKPOINT_KEY: &str = "recipe_capture_checkpoint";
+const AUTHORITY_KEY: &str = "recipe_capture_authority";
+
+/// Identity of the actual local history authority. The epoch is renewed
+/// after rebuild or erase even if the numeric generation is reused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureAuthority {
+    pub generation: u32,
+    pub epoch: String,
+}
+
+/// Local session identity and the revision of its last durable capture.
+/// Ordinary preferences may contain newer discrete edits; they must match
+/// this lineage before using the checkpoint for recovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureRevision {
+    pub authority: CaptureAuthority,
+    pub lineage: String,
+    pub revision: u64,
+}
+
+/// Device-local compact cup/run checkpoint. Never included in the portable
+/// run table or its backup walk. The active id is not a closed record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureCheckpoint {
+    pub stamp: CaptureRevision,
+    pub open_run: Option<OpenRunProjection>,
+    pub session_json: String,
+}
+
+/// Local projection of the active run's exact positive shot ownership.
+/// Not a RunRecord and never exposed as closed history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRunProjection {
+    pub run_id: String,
+    pub shots: Vec<OwnedShot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedShot {
+    pub id: String,
+    pub link: de1_domain::RunRef,
+}
+
+/// One immutable capture of a newly kept shot (including Undo), a run close,
+/// or both. The first slice handles machine shot rows, not hand-brew or
+/// run-only reverse links. Existing rows and closed runs are never replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecipeCaptureCommit {
+    /// Exact predecessor, or None for the first capture in this authority.
+    pub expected: Option<CaptureRevision>,
+    pub checkpoint: CaptureCheckpoint,
+    /// The run affected by this capture, not necessarily the newly rearmed run.
+    pub run_id: String,
+    pub rows: Vec<RowIn>,
+    /// New closed record as originally encoded by the core, including extras.
+    pub closed_run_json: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Receipt {
+    checkpoint: CaptureCheckpoint,
+    fingerprint: [u8; 32],
+}
+
+fn refused(why: impl Into<String>) -> Fail {
+    StoreError::Refused(why.into()).into()
+}
+
+/// A copied recovery file is a different authority even if a generation
+/// number happens to be reused. No local checkpoint or receipt survives.
+pub(super) fn invalidate_authority(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM meta WHERE key IN (?1, ?2)",
+        (AUTHORITY_KEY, CHECKPOINT_KEY),
+    )?;
+    Ok(())
+}
+
+fn generation(conn: &rusqlite::Connection) -> std::result::Result<u32, Fail> {
+    let raw: String =
+        conn.query_row("SELECT value FROM meta WHERE key = 'generation'", [], |r| {
+            r.get(0)
+        })?;
+    raw.parse()
+        .map_err(|_| refused("Unreadable authority generation"))
+}
+
+fn read_authority(
+    conn: &rusqlite::Connection,
+) -> std::result::Result<Option<CaptureAuthority>, Fail> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [AUTHORITY_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let authority: CaptureAuthority =
+        serde_json::from_str(&raw).map_err(|_| refused("Unreadable capture authority"))?;
+    if authority.epoch.trim().is_empty() {
+        return Err(refused("Missing authority epoch"));
+    }
+    Ok((authority.generation == generation(conn)?).then_some(authority))
+}
+
+fn read_receipt(conn: &rusqlite::Connection) -> std::result::Result<Option<Receipt>, Fail> {
+    let Some(authority) = read_authority(conn)? else {
+        return Ok(None);
+    };
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [CHECKPOINT_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let receipt: Receipt =
+        serde_json::from_str(&raw).map_err(|_| refused("Unreadable capture checkpoint"))?;
+    if receipt.checkpoint.stamp.authority != authority {
+        return Err(refused("Capture receipt belongs to another authority"));
+    }
+    Ok(Some(receipt))
+}
+
+fn current_open(
+    conn: &rusqlite::Connection,
+) -> std::result::Result<Option<OpenRunProjection>, Fail> {
+    Ok(read_receipt(conn)?.and_then(|r| r.checkpoint.open_run))
+}
+
+/// The ordinary row writer may edit a shot's metadata, but never sever
+/// active ownership or delete/tombstone it outside a recipe transaction.
+pub(super) fn guard_active_row(
+    open: Option<&OpenRunProjection>,
+    row: &Value,
+) -> std::result::Result<(), Fail> {
+    let Some(owner) = open.and_then(|open| {
+        open.shots
+            .iter()
+            .find(|o| crate::derive::row_id(row) == Some(o.id.as_str()))
+    }) else {
+        return Ok(());
+    };
+    if row.get("run").and_then(RunRef::from_value).as_ref() != Some(&owner.link)
+        || row.get("deletedAt").is_some_and(|v| !v.is_null())
+    {
+        return Err(refused("Active shot ownership needs a recipe transaction"));
+    }
+    Ok(())
+}
+
+pub(super) fn active_projection(
+    conn: &rusqlite::Connection,
+) -> std::result::Result<Option<OpenRunProjection>, Fail> {
+    current_open(conn)
+}
+
+pub(super) fn guard_active_delete(
+    conn: &rusqlite::Connection,
+    ids: &[String],
+) -> std::result::Result<(), Fail> {
+    if current_open(conn)?.is_some_and(|open| open.shots.iter().any(|o| ids.contains(&o.id))) {
+        return Err(refused("Cannot delete an actively owned shot"));
+    }
+    Ok(())
+}
+
+pub(super) fn guard_active_run(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> std::result::Result<(), Fail> {
+    if current_open(conn)?.is_some_and(|open| open.run_id == id && !open.shots.is_empty()) {
+        return Err(refused("An active run cannot be replaced by history"));
+    }
+    Ok(())
+}
+
+fn fingerprint(c: &RecipeCaptureCommit) -> std::result::Result<[u8; 32], Fail> {
+    let bytes = serde_json::to_vec(c).map_err(|_| refused("Invalid capture payload"))?;
+    Ok(Sha256::digest(bytes).into())
+}
+
+fn validate_stamp(
+    c: &RecipeCaptureCommit,
+    previous: Option<&Receipt>,
+) -> std::result::Result<(), Fail> {
+    let stamp = &c.checkpoint.stamp;
+    let actual = previous.map(|r| &r.checkpoint.stamp);
+    if c.expected.as_ref() != actual || stamp.lineage.trim().is_empty() {
+        return Err(refused("Capture checkpoint changed"));
+    }
+    if let Some(previous) = previous
+        && let Some(open) = previous
+            .checkpoint
+            .open_run
+            .as_ref()
+            .filter(|open| !open.shots.is_empty())
+        && (c.run_id != open.run_id
+            || (c.closed_run_json.is_none() && previous.checkpoint.stamp.lineage != stamp.lineage))
+    {
+        return Err(refused(
+            "Close the previous active run before replacing its ownership",
+        ));
+    }
+    let next = actual
+        .filter(|old| old.lineage == stamp.lineage)
+        .map_or(Some(1), |old| old.revision.checked_add(1));
+    if next != Some(stamp.revision) {
+        return Err(refused("Invalid capture revision"));
+    }
+    let session: Value = serde_json::from_str(&c.checkpoint.session_json)
+        .map_err(|_| refused("Invalid session checkpoint"))?;
+    if !session.is_object() || c.run_id.trim().is_empty() {
+        return Err(refused("Missing session or run identity"));
+    }
+    if let Some(open) = &c.checkpoint.open_run {
+        if open.run_id.trim().is_empty() {
+            return Err(refused("Invalid active run identity"));
+        }
+        let mut ids = BTreeSet::new();
+        let mut steps = BTreeSet::new();
+        for owner in &open.shots {
+            if !ids.insert(&owner.id)
+                || !steps.insert(&owner.link.step_id)
+                || owner.id.trim().is_empty()
+                || owner.link.run_id != open.run_id
+                || owner.link.step_id.trim().is_empty()
+                || owner.link.step_no == 0
+                || owner.link.step_no > owner.link.step_count
+            {
+                return Err(refused("Invalid active run owner"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// New captures use a strict link even though existing history is read
+/// leniently. No rewrite of a prior row, including held/deleted rows.
+fn new_links(
+    tx: &Transaction<'_>,
+    c: &RecipeCaptureCommit,
+) -> std::result::Result<BTreeMap<String, RunRef>, Fail> {
+    let mut links = BTreeMap::new();
+    for row in &c.rows {
+        let value: Value =
+            serde_json::from_str(&row.row_json).map_err(|_| refused("Invalid capture row"))?;
+        let id = crate::derive::row_id(&value)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| refused("Missing capture row id"))?;
+        let link = value
+            .get("run")
+            .and_then(RunRef::from_value)
+            .ok_or_else(|| refused("Missing capture run link"))?;
+        if row.pulled
+            || link.run_id != c.run_id
+            || link.step_id.trim().is_empty()
+            || link.step_no == 0
+            || link.step_no > link.step_count
+            || value.get("runOnly").and_then(Value::as_bool) == Some(true)
+            || value.get("brewMethod").and_then(Value::as_str).is_some()
+            || value.get("replay").and_then(Value::as_bool) == Some(true)
+            || value.get("mirrorCopy").and_then(Value::as_bool) == Some(true)
+            || value.get("deletedAt").is_some_and(|v| !v.is_null())
+            || links.insert(id.to_owned(), link).is_some()
+        {
+            return Err(refused("Invalid or duplicate linked capture row"));
+        }
+        let existing: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM shot WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if existing {
+            return Err(refused("Capture row already exists"));
+        }
+    }
+    Ok(links)
+}
+
+/// The current actual row, never a guessed or reinserted historical one.
+/// In this initial slice a missing prior positive owner is refused; the
+/// caller must reconcile active-run deletion.
+fn check_owner(
+    tx: &Transaction<'_>,
+    incoming: &BTreeMap<String, RunRef>,
+    id: &str,
+    link: &RunRef,
+) -> std::result::Result<(), Fail> {
+    if let Some(actual) = incoming.get(id) {
+        if actual == link {
+            return Ok(());
+        }
+    } else {
+        let raw: Option<String> = tx.query_row("SELECT row_json FROM shot WHERE id = ?1 AND hold_delete = 0 AND deleted_at IS NULL", [id], |r| r.get(0)).optional()?;
+        if let Some(value) = raw.and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            && value.get("run").and_then(RunRef::from_value).as_ref() == Some(link)
+        {
+            return Ok(());
+        }
+    }
+    Err(refused("Positive shot ownership changed"))
+}
+
+fn preserve_previous_owners(
+    previous: Option<&Receipt>,
+    c: &RecipeCaptureCommit,
+    closed: Option<&Value>,
+) -> std::result::Result<(), Fail> {
+    let Some(old) = previous.and_then(|r| r.checkpoint.open_run.as_ref()) else {
+        return Ok(());
+    };
+    for owner in &old.shots {
+        let kept = if let Some(closed) = closed {
+            closed
+                .get("parts")
+                .and_then(Value::as_array)
+                .and_then(|parts| {
+                    parts.get(usize::try_from(owner.link.step_no.checked_sub(1)?).ok()?)
+                })
+                .is_some_and(|p| {
+                    p.get("stepId").and_then(Value::as_str) == Some(owner.link.step_id.as_str())
+                        && p.get("shotId").and_then(Value::as_str) == Some(owner.id.as_str())
+                })
+        } else {
+            c.checkpoint
+                .open_run
+                .as_ref()
+                .is_some_and(|open| open.run_id == old.run_id && open.shots.contains(owner))
+        };
+        if !kept {
+            return Err(refused(
+                "Active detach, redo or abandon needs an ownership transaction",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_owners(
+    tx: &Transaction<'_>,
+    c: &RecipeCaptureCommit,
+    closed: Option<&Value>,
+    incoming: &BTreeMap<String, RunRef>,
+) -> std::result::Result<(), Fail> {
+    let mut matched = BTreeSet::new();
+    if let Some(open) = &c.checkpoint.open_run {
+        for owner in &open.shots {
+            check_owner(tx, incoming, &owner.id, &owner.link)?;
+            if open.run_id == c.run_id {
+                matched.insert(owner.id.clone());
+            }
+        }
+    }
+    if let Some(closed) = closed {
+        let parts = closed
+            .get("parts")
+            .and_then(Value::as_array)
+            .ok_or_else(|| refused("Missing closed parts"))?;
+        let step_count =
+            u32::try_from(parts.len()).map_err(|_| refused("Too many closed parts"))?;
+        for (i, p) in parts.iter().enumerate() {
+            let Some(id) = p.get("shotId").and_then(Value::as_str) else {
+                continue;
+            };
+            let step = p
+                .get("stepId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| refused("Missing closed step"))?;
+            if id.trim().is_empty()
+                || !matched.insert(id.to_owned())
+                || p.get("kind").and_then(Value::as_str) != Some("shot")
+                || !matches!(
+                    p.get("status").and_then(Value::as_str),
+                    Some("done" | "redone")
+                )
+                || parts
+                    .iter()
+                    .filter(|p| p.get("stepId").and_then(Value::as_str) == Some(step))
+                    .count()
+                    != 1
+            {
+                return Err(refused("Invalid closed shot ownership"));
+            }
+            let step_no = u32::try_from(i + 1).map_err(|_| refused("Too many closed parts"))?;
+            check_owner(
+                tx,
+                incoming,
+                id,
+                &RunRef {
+                    run_id: c.run_id.clone(),
+                    step_id: step.to_owned(),
+                    step_no,
+                    step_count,
+                },
+            )?;
+        }
+        if matched.is_empty() {
+            return Err(refused("Shot-less close needs a separate row contract"));
+        }
+    }
+    if incoming.keys().any(|id| !matched.contains(id)) {
+        return Err(refused("Capture row has no positive run owner"));
+    }
+    Ok(())
+}
+
+pub(super) fn capture_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    faults: &Faults,
+    c: &RecipeCaptureCommit,
+) -> std::result::Result<Outcome, Fail> {
+    let role: String = tx.query_row("SELECT value FROM meta WHERE key = 'role'", [], |r| {
+        r.get(0)
+    })?;
+    if role != "authority" {
+        return Err(refused("Recipe capture requires the history authority"));
+    }
+    // A bounded receipt for the most recent immutable payload. Existing RPC
+    // sequence tracking handles older same-client retries; a stale checkpoint
+    // under a different client cannot overwrite newer state.
+    if read_authority(tx)?.as_ref() != Some(&c.checkpoint.stamp.authority) {
+        return Err(refused("Capture authority changed"));
+    }
+    let fingerprint = fingerprint(c)?;
+    let previous = read_receipt(tx)?;
+    if let Some(r) = &previous
+        && r.checkpoint.stamp == c.checkpoint.stamp
+    {
+        return if r.fingerprint == fingerprint {
+            Ok(Outcome::default())
+        } else {
+            Err(refused("Conflicting capture replay"))
+        };
+    }
+    validate_stamp(c, previous.as_ref())?;
+    if c.closed_run_json.is_none()
+        && (c.rows.is_empty()
+            || c.checkpoint.open_run.as_ref().map(|o| o.run_id.as_str()) != Some(c.run_id.as_str()))
+    {
+        return Err(refused("Capture has no active or closing run"));
+    }
+    // A capture is a new record, never an edit or an import. Later detach or
+    // measurement uses the existing transactional edit APIs.
+    let run_exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM run WHERE id = ?1)",
+        [&c.run_id],
+        |r| r.get(0),
+    )?;
+    if run_exists {
+        return Err(refused("Capture run already closed or imported"));
+    }
+    let closed = c
+        .closed_run_json
+        .as_ref()
+        .map(|raw| {
+            let v: Value = serde_json::from_str(raw).map_err(|_| refused("Invalid closed run"))?;
+            let record =
+                RunRecord::from_value(v.clone()).map_err(|_| refused("Unreadable closed run"))?;
+            if record.id != c.run_id
+                || record.mirror
+                || !matches!(record.status, RunStatus::Complete | RunStatus::Partial)
+                || c.checkpoint.open_run.as_ref().map(|o| o.run_id.as_str())
+                    == Some(c.run_id.as_str())
+                || !v.get("parts").is_some_and(Value::is_array)
+            {
+                return Err(refused("Invalid closed run identity or status"));
+            }
+            Ok(v)
+        })
+        .transpose()?;
+    preserve_previous_owners(previous.as_ref(), c, closed.as_ref())?;
+    if closed.is_some()
+        && c.checkpoint
+            .open_run
+            .as_ref()
+            .is_some_and(|open| !open.shots.is_empty())
+    {
+        return Err(refused("A rearmed run cannot already own shots"));
+    }
+    let incoming = new_links(tx, c)?;
+    validate_owners(tx, c, closed.as_ref(), &incoming)?;
+    if let Some(raw) = &c.closed_run_json {
+        super::run::insert_capture_run_in(tx, st, faults, raw)?;
+    }
+    let out = upsert_in(tx, st, faults, &c.rows)?;
+    // Confirm actual durable links after the ordinary row normalizer, not
+    // merely the input. A skipped or rewritten row cannot authorize receipt.
+    for (id, link) in &incoming {
+        check_owner(tx, &BTreeMap::new(), id, link)?;
+    }
+    validate_owners(tx, c, closed.as_ref(), &BTreeMap::new())?;
+    if !out.duplicates.is_empty() {
+        return Err(refused("Capture row was not inserted"));
+    }
+    faults.hit("recipe_capture.checkpoint")?;
+    let receipt = serde_json::to_string(&Receipt {
+        checkpoint: c.checkpoint.clone(),
+        fingerprint,
+    })
+    .map_err(|_| refused("Invalid capture receipt"))?;
+    tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (CHECKPOINT_KEY, receipt))?;
+    st.next();
+    Ok(out)
+}
+
+impl Store {
+    /// Obtain the authority epoch before constructing a pending commit.
+    /// Lazily initialized, and renewed when the authority is rebuilt. An
+    /// erased/recreated file has no epoch, even if its generation is reused.
+    /// Never call to rebind an already prepared journal payload.
+    ///
+    /// # Errors
+    /// Not an authority, unreadable metadata, or any store write error.
+    pub fn prepare_recipe_capture_authority(&mut self) -> Result<CaptureAuthority> {
+        self.write("recipe_authority.commit", "recipe_authority.committed", |tx, st, _| {
+            let role: String = tx.query_row("SELECT value FROM meta WHERE key = 'role'", [], |r| r.get(0))?;
+            if role != "authority" { return Err(refused("Recipe capture requires the history authority")); }
+            if let Some(authority) = read_authority(tx)? { return Ok(authority); }
+            let authority = CaptureAuthority { generation: generation(tx)?, epoch: uuid::Uuid::now_v7().to_string() };
+            let raw = serde_json::to_string(&authority).map_err(|_| refused("Invalid authority epoch"))?;
+            tx.execute("INSERT INTO meta (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (AUTHORITY_KEY, raw))?;
+            tx.execute("DELETE FROM meta WHERE key = ?1", [CHECKPOINT_KEY])?;
+            st.next();
+            Ok(authority)
+        }).map(|(authority, _)| authority)
+    }
+
+    /// Confirm the *exact* latest committed payload before retiring a
+    /// pending journal item or advancing session prefs. RPC AlreadyApplied
+    /// also covers rejected writes whose seq was consumed, so is not proof.
+    /// Commit delivery must be serialized through this acknowledgement.
+    ///
+    /// # Errors
+    /// A store or unreadable receipt error.
+    pub fn recipe_capture_committed(&mut self, c: &RecipeCaptureCommit) -> Result<bool> {
+        self.read(|conn, _, _| {
+            let fingerprint = fingerprint(c)?;
+            Ok(read_receipt(conn)?.is_some_and(|r| {
+                r.checkpoint.stamp == c.checkpoint.stamp && r.fingerprint == fingerprint
+            }))
+        })
+    }
+
+    /// Latest local capture checkpoint. Recovery must match the device's
+    /// own lineage/revision after the pending journal drains. Not a run
+    /// import API; imported portable history cannot set this key.
+    ///
+    /// # Errors
+    /// A store or unreadable checkpoint error.
+    pub fn recipe_capture_checkpoint(&mut self) -> Result<Option<CaptureCheckpoint>> {
+        self.read(|conn, _, _| Ok(read_receipt(conn)?.map(|r| r.checkpoint)))
+    }
+}

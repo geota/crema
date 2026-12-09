@@ -90,6 +90,21 @@ fn put_run_in(
     Ok(n > 0)
 }
 
+/// Fresh locally closed run in the capture transaction. Never merge or
+/// overwrite a record from an earlier close or an import.
+pub(super) fn insert_capture_run_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    raw: &str,
+) -> std::result::Result<(), Fail> {
+    let c = cols(raw).map_err(StoreError::Refused)?;
+    if !put_run_in(tx, st, f, &c, raw)? {
+        return Err(StoreError::Refused("Capture run already exists".into()).into());
+    }
+    Ok(())
+}
+
 /// The run half of a restore. Apply only the final winning version of each
 /// id in this transaction before patching a shot. Otherwise an earlier
 /// duplicate's detach could erase a link the later winning version owns.
@@ -103,6 +118,7 @@ pub(super) fn merge_runs_in(
     let mut count = 0_u32;
     for row in records {
         let c = cols(row).map_err(StoreError::Refused)?;
+        super::recipe_capture::guard_active_run(tx, &c.id)?;
         if put_run_in(tx, st, f, &c, row)? {
             winners.insert(c.id);
             count = count.saturating_add(1);
@@ -273,6 +289,7 @@ impl Store {
     pub fn put_run(&mut self, row_json: &str) -> Result<bool> {
         let c = cols(row_json).map_err(StoreError::Refused)?;
         self.write("run.commit", "run.committed", |tx, st, f| {
+            super::recipe_capture::guard_active_run(tx, &c.id)?;
             put_run_in(tx, st, f, &c, row_json)
         })
         .map(|(written, _)| written)
