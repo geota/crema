@@ -189,6 +189,50 @@ describe('Independent scale assignments', () => {
 		expect(app.scalePairing).toBeNull();
 	});
 
+	it.each(['drop', 'early-reconnect'] as const)('initial %s during delayed discovery never remembers the replacement, even when a flow starts', async (interruption) => {
+		rememberDevice('scale', { id: 'cup-id', name: 'Skale' });
+		rememberDevice('dose-scale', { id: 'old-id', name: 'Skale' });
+		const connectDoseScale = vi.fn(async () => 'Skale II');
+		const runtime = {
+			runPromise: async () => undefined,
+			runPromiseExit: Effect.runPromiseExit
+		} as unknown as AppRuntime;
+		const { app } = await makeApp({ connectDoseScale }, runtime);
+		const { ScaleManager, BleDevice } = await import('#lib/ble/index.js');
+		vi.mocked(ScaleManager.prototype.identity).mockRestore();
+		const recovered = vi.spyOn(BleDevice.prototype, 'onReconnected');
+		let finishDiscovery!: (services: BluetoothRemoteGATTService[]) => void;
+		const gatt = {
+			connected: true,
+			disconnect: vi.fn(),
+			getPrimaryServices: () => new Promise<BluetoothRemoteGATTService[]>((resolve) => {
+				finishDiscovery = resolve;
+			})
+		};
+		const selected = Object.assign(new EventTarget(), { id: 'candidate-id', name: 'Skale', gatt });
+		vi.stubGlobal('navigator', { bluetooth: { requestDevice: async () => selected } });
+		const pending = app.chooseAnotherScale('dose-scale');
+		await vi.waitFor(() => expect(finishDiscovery).toBeTypeOf('function'));
+		if (interruption === 'drop') {
+			gatt.connected = false;
+			selected.dispatchEvent(new Event('gattserverdisconnected'));
+		} else {
+			// Even if a transport recovery callback arrives before discovery is
+			// done, it cannot announce a ready scale or persist this candidate.
+			recovered.mock.calls[0][0]();
+		}
+		expect(app.state.current.doseScale.state).toBe('failed');
+		expect(readLastDevices()['dose-scale']?.id).toBe('old-id');
+		app.state.patch({ shotStarting: true });
+		finishDiscovery([]);
+		await pending;
+		expect(connectDoseScale).not.toHaveBeenCalled();
+		expect(gatt.disconnect).toHaveBeenCalled();
+		expect(readLastDevices()['dose-scale']?.id).toBe('old-id');
+		expect(readLastDevices().scale?.id).toBe('cup-id');
+		expect(app.scalePairing).toBeNull();
+	});
+
 	it("Fill Brew's dose is device-local and reaches the core at launch", async () => {
 		const fills: boolean[] = [];
 		const setDoseFillEnabled = async (on: boolean) => {

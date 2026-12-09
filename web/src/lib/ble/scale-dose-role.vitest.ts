@@ -53,6 +53,7 @@ function fakeScale(id: string) {
 		setSink: (s: Sink) => (box.sink = s),
 		setReconnectTimeline: vi.fn(),
 		onDisconnected: () => undefined,
+		onStateChanged: () => undefined,
 		onReconnectAttempt: () => undefined,
 		onReconnected: () => undefined,
 		onAdvertisement: () => undefined,

@@ -430,15 +430,29 @@ export class ScaleManager {
 		// replaced device's late events must not touch the new link (the same
 		// rule as the DE1 manager; `disconnect` reports its own teardown).
 		const current = () => this.device === device;
+		// A recovered GATT link is not an initialized scale until the first
+		// authorized connect program succeeds. A drop during that program is
+		// an initial connection failure, not an automatic reconnect.
+		let initialReady = false;
+		const failInitialLink = (): boolean => {
+			if (initialReady) return false;
+			this.dropDevice();
+			this.setState('failed');
+			this.callbacks.onStatus(`${name} connection failed: link dropped during setup`);
+			return true;
+		};
+		device.onStateChanged((state) => {
+			if (current() && state === 'reconnecting') failInitialLink();
+		});
 		// A terminal disconnect (user-initiated; auto-reconnect never gives up).
 		device.onDisconnected(() => {
-			if (!current()) return;
+			if (!current() || failInitialLink()) return;
 			this.setState('disconnected');
 			this.callbacks.onStatus(`${name} disconnected`);
 		});
 		// On recovery the manager re-fires a settings query (via onReconnected).
 		device.onReconnectAttempt((attempt) => {
-			if (!current()) return;
+			if (!current() || failInitialLink()) return;
 			this.setState('reconnecting');
 			this.callbacks.onStatus(`Reconnecting to ${name.toLowerCase()}… (attempt ${attempt})`);
 		});
@@ -451,7 +465,7 @@ export class ScaleManager {
 			this.callbacks.onStatus(droppedNotificationsStatus(name, characteristic, evicted));
 		});
 		device.onReconnected(() => {
-			if (!current()) return;
+			if (!current() || failInitialLink()) return;
 			this.setState('ready');
 			this.callbacks.onStatus(`Reconnected — receiving ${name.toLowerCase()} weight`);
 			// The app re-queries the settings here.
@@ -543,6 +557,7 @@ export class ScaleManager {
 			);
 			return;
 		}
+		initialReady = true;
 		this.setState('ready');
 		this.callbacks.onStatus(`Ready — receiving ${name.toLowerCase()} weight`);
 		if (queryOutput !== null) {

@@ -40,6 +40,7 @@ function fakeScale(id = 'scale-A') {
 		setSink: () => undefined,
 		setReconnectTimeline: () => undefined,
 		onDisconnected: (l: () => void) => (cbs.disconnected = l),
+		onStateChanged: () => undefined,
 		onReconnectAttempt: (l: (n: number) => void) => (cbs.attempt = l),
 		onReconnected: (l: () => void) => (cbs.reconnected = l),
 		onAdvertisement: () => undefined,
