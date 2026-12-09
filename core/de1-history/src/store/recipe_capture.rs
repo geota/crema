@@ -26,8 +26,8 @@ pub use de1_domain::{
 };
 
 /// One immutable capture of a newly kept shot (including Undo), a run close,
-/// or both. The first slice handles machine shot rows, not hand-brew or
-/// run-only reverse links. Existing rows and closed runs are never replaced.
+/// or both, including a light whole-run row for a recipe with no shots.
+/// Existing rows and closed runs are never replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecipeCaptureCommit {
     /// Exact predecessor, or None for the first capture in this authority.
@@ -351,6 +351,7 @@ fn validate_session_only(
 fn new_links(
     tx: &Transaction<'_>,
     c: &RecipeCaptureCommit,
+    summary: Option<&OwnedShot>,
 ) -> std::result::Result<BTreeMap<String, RunRef>, Fail> {
     let mut links = BTreeMap::new();
     for row in &c.rows {
@@ -368,7 +369,8 @@ fn new_links(
             || link.step_id.trim().is_empty()
             || link.step_no == 0
             || link.step_no > link.step_count
-            || value.get("runOnly").and_then(Value::as_bool) == Some(true)
+            || (value.get("runOnly").and_then(Value::as_bool) == Some(true)
+                && !summary.is_some_and(|s| s.id == id && s.link == link))
             || value.get("brewMethod").and_then(Value::as_str).is_some()
             || value.get("replay").and_then(Value::as_bool) == Some(true)
             || value.get("mirrorCopy").and_then(Value::as_bool) == Some(true)
@@ -568,11 +570,57 @@ fn active_release_rows(
     Ok(patches)
 }
 
+/// A whole-run row is its own exact reverse link, never a shot part. It is
+/// minted only when a genuinely empty active group closes. The same row
+/// cannot be added to a group that already has any linked (even held) row.
+fn validate_run_only(
+    tx: &Transaction<'_>,
+    previous: Option<&Receipt>,
+    c: &RecipeCaptureCommit,
+    closed: Option<&Value>,
+) -> std::result::Result<Option<OwnedShot>, Fail> {
+    let Some(closed) = closed.filter(|v| v.get("summaryShotId").is_some_and(|v| !v.is_null()))
+    else {
+        return Ok(None);
+    };
+    let record =
+        RunRecord::from_value(closed.clone()).map_err(|_| refused("Invalid summary record"))?;
+    if c.rows.len() != 1
+        || c.rows[0].heavy.is_some()
+        || !c.released_shots.is_empty()
+        || !c.replaced_shots.is_empty()
+        || !previous
+            .and_then(|r| r.checkpoint.open_run.as_ref())
+            .is_some_and(|old| old.run_id == c.run_id && old.shots.is_empty())
+        || group_has_rows(tx, &c.run_id)?
+    {
+        return Err(refused(
+            "Run-only close requires an empty active group and one new row",
+        ));
+    }
+    let actual = de1_domain::StoredShot::from_json(&c.rows[0].row_json)
+        .map_err(|_| refused("Invalid run-only row"))?;
+    let expected = record
+        .run_only_row(actual.record.duration)
+        .ok_or_else(|| refused("Invalid run-only record"))?;
+    if actual != expected {
+        return Err(refused("Run-only row does not match the closed record"));
+    }
+    let link = expected
+        .run
+        .ok_or_else(|| refused("Missing summary locator"))?;
+    Ok(Some(OwnedShot {
+        id: expected.id,
+        link,
+    }))
+}
+
 fn validate_owners(
     tx: &Transaction<'_>,
     c: &RecipeCaptureCommit,
     closed: Option<&Value>,
     incoming: &BTreeMap<String, RunRef>,
+    summary: Option<&OwnedShot>,
 ) -> std::result::Result<(), Fail> {
     let mut matched = BTreeSet::new();
     if let Some(open) = &c.checkpoint.open_run {
@@ -626,6 +674,13 @@ fn validate_owners(
                     step_count,
                 },
             )?;
+        }
+        if let Some(summary) = summary {
+            if !matched.is_empty() {
+                return Err(refused("Run-only summary cannot own machine shots"));
+            }
+            check_owner(tx, incoming, &summary.id, &summary.link)?;
+            matched.insert(summary.id.clone());
         }
         // A validated closing Unconfirmed release proves at least one
         // actual linked row already represents this group. Do not mint a
@@ -715,14 +770,15 @@ pub(super) fn capture_in(
     {
         return Err(refused("A rearmed run cannot already own shots"));
     }
-    let incoming = new_links(tx, c)?;
+    let summary = validate_run_only(tx, previous.as_ref(), c, closed.as_ref())?;
+    let incoming = new_links(tx, c, summary.as_ref())?;
     let patches = if c.released_shots.is_empty() || closed.is_some() {
         preserve_previous_owners(tx, previous.as_ref(), c, closed.as_ref(), &incoming)?;
         Vec::new()
     } else {
         active_release_rows(tx, previous.as_ref(), c)?
     };
-    validate_owners(tx, c, closed.as_ref(), &incoming)?;
+    validate_owners(tx, c, closed.as_ref(), &incoming, summary.as_ref())?;
     if let Some(raw) = &c.closed_run_json {
         super::run::insert_capture_run_in(tx, st, faults, raw)?;
     }
@@ -746,7 +802,7 @@ pub(super) fn capture_in(
     for (id, link) in &incoming {
         check_owner(tx, &BTreeMap::new(), id, link)?;
     }
-    validate_owners(tx, c, closed.as_ref(), &BTreeMap::new())?;
+    validate_owners(tx, c, closed.as_ref(), &BTreeMap::new(), summary.as_ref())?;
     if !out.duplicates.is_empty() {
         return Err(refused("Capture row was not inserted"));
     }

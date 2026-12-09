@@ -76,7 +76,7 @@ pub(crate) struct PendingRecipeShot {
     discard_at_stop: Option<DiscardedRecipeShot>,
 }
 
-/// A live run ownership change without a new shot row. It shares the same
+/// A run ownership change or a whole-run summary close. It shares the same
 /// ordered capture handoff and must be committed with its exact checkpoint.
 /// No portable or general session journal is involved.
 #[derive(Debug)]
@@ -86,6 +86,8 @@ pub struct RecipeSessionChange {
     pub open_run: Option<OpenRunProjection>,
     pub session_json: String,
     pub released_shots: Vec<OwnerRelease>,
+    /// The actual new light whole-run row, allocated once at closure.
+    pub summary_row: Option<Box<StoredShot>>,
     /// A discrete checkpoint without a new row, close, or owner release.
     pub session_only: bool,
 }
@@ -230,6 +232,7 @@ impl CremaCore {
                     open_run: None,
                     session_json: String::new(),
                     released_shots: vec![OwnerRelease::Unconfirmed { owner }],
+                    summary_row: None,
                     session_only: false,
                 }));
         }
@@ -504,6 +507,7 @@ impl CremaCore {
             open_run,
             session_json: self.session_state_json(at.mono_ms, at.wall_ms),
             released_shots: vec![OwnerRelease::Detach { owner, recipe_name }],
+            summary_row: None,
             session_only: false,
         })
     }
@@ -744,6 +748,7 @@ impl CremaCore {
             open_run: run.open_projection(),
             session_json: self.session_state_json(at.mono_ms, at.wall_ms),
             released_shots: vec![],
+            summary_row: None,
             session_only: true,
         })
     }
@@ -794,15 +799,16 @@ impl CremaCore {
                 )
             }),
         };
-        let (run, events) =
+        let (run, mut events) =
             RecipeRun::resume_checked(saved, at, facts, checkpoint.open_run.as_ref())?;
         let next = run.open_projection();
         let mut releases = Vec::new();
-        let closed = events.iter().find_map(|e| match e {
+        let mut summary_row = None;
+        let mut closed = events.iter_mut().find_map(|e| match e {
             RunEvent::Closed(closed) => Some(closed),
             _ => None,
         });
-        if let Some(closed) = closed {
+        if let Some(closed) = closed.as_deref_mut() {
             // A real prior linked machine row already represents the
             // group even if its interrupted redo lost positive ownership.
             // A genuinely rowless or hand-brew close still needs its own
@@ -811,10 +817,16 @@ impl CremaCore {
                 .open_run
                 .as_ref()
                 .ok_or("Resume close has no active group")?;
-            if old.shots.is_empty() || run.doc().brew.is_some() {
-                return Err(
-                    "Resume close needs the coordinated run-only/hand-brew row contract".into(),
-                );
+            if run.doc().brew.is_some() {
+                return Err("Resume close needs the coordinated hand-brew row contract".into());
+            }
+            if old.shots.is_empty() {
+                closed.record.summary_shot_id = Some(de1_domain::new_shot_id());
+                let row = closed
+                    .record
+                    .run_only_row(Duration::from_millis(closed.duration_ms))
+                    .ok_or("Resume close has no proven summary row contract")?;
+                summary_row = Some(Box::new(row));
             }
             for owner in &old.shots {
                 let part = closed.record.parts.get(
@@ -854,6 +866,14 @@ impl CremaCore {
                 }
             }
         }
+        let already_closed = closed.is_none()
+            && next.is_none()
+            && matches!(run.phase(), RunPhase::Done | RunPhase::Ended);
+        let session_only = closed.is_none() && releases.is_empty();
+        let run_id = closed.map_or_else(
+            || run.run_id().to_owned(),
+            |closed| closed.record.id.clone(),
+        );
         if events.iter().any(|e| matches!(e, RunEvent::CupEnded)) {
             let at_end = snapshot.cup.changes;
             snapshot.cup.apply(&CupEvent::RecipeEnded {
@@ -861,14 +881,6 @@ impl CremaCore {
                 reading_seq: snapshot.recipe_reading_seq.take(),
             });
         }
-        let already_closed = closed.is_none()
-            && next.is_none()
-            && matches!(run.phase(), RunPhase::Done | RunPhase::Ended);
-        let run_id = closed.map_or_else(
-            || run.run_id().to_owned(),
-            |closed| closed.record.id.clone(),
-        );
-        let session_only = closed.is_none() && releases.is_empty();
         self.seed_session_cup(snapshot.cup);
         let now = ms_to_duration(at.mono_ms);
         self.note_wall_clock(now, at.wall_ms);
@@ -882,6 +894,7 @@ impl CremaCore {
             open_run: next,
             session_json: self.session_state_json(at.mono_ms, at.wall_ms),
             released_shots: releases,
+            summary_row,
             session_only,
         }))
     }
@@ -1303,7 +1316,11 @@ mod tests {
                 session_json: change.session_json,
             },
             run_id: change.run_id,
-            rows: vec![],
+            rows: change
+                .summary_row
+                .into_iter()
+                .map(|row| RowIn::new(row.to_json().unwrap()))
+                .collect(),
             closed_run_json: change.events.into_iter().find_map(|e| match e {
                 RunEvent::Closed(closed) => Some(serde_json::to_string(&closed.record).unwrap()),
                 _ => None,
@@ -1536,6 +1553,206 @@ mod tests {
                 .unwrap(),
             Applied::Done(_)
         ));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn actual_no_shot_timeout_captures_one_light_summary_with_exact_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let mut store = Store::open(&path, OpenOptions::new(Role::Authority).create(1)).unwrap();
+        let authority = store.prepare_recipe_capture_authority().unwrap();
+        let doc = RecipeDoc::from_value(serde_json::json!({
+            "v": 1, "id": "recipe:example-tea", "name": "Example tea",
+            "icon": {"type": "glyph", "name": "tea"},
+            "steps": [{"id": "s_wait0001", "kind": "wait", "durationS": 30, "advance": "manual"}],
+            "createdAt": 1, "updatedAt": 1
+        }))
+        .unwrap();
+        let mut core = CremaCore::new();
+        let at = RunNow {
+            mono_ms: 0,
+            wall_ms: 100_000,
+        };
+        let arm = core
+            .recipe_attributed_arm(
+                doc,
+                RunArm::default(),
+                &RecipeFacts::default(),
+                &authority,
+                at,
+            )
+            .unwrap();
+        let mut arm = session_commit(
+            arm,
+            CaptureRevision {
+                authority,
+                lineage: "example-tea".into(),
+                revision: 0,
+            },
+        );
+        arm.expected = None;
+        assert!(matches!(
+            store
+                .apply("tab", 1, 0, &Write::RecipeCapture(Box::new(arm.clone())))
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        let at = RunNow {
+            mono_ms: 1_000,
+            wall_ms: 101_000,
+        };
+        let started = core.user_session.recipe_run.as_mut().unwrap().action(
+            &RunAction {
+                run_id: arm.run_id.clone(),
+                step_id: None,
+                action: RunActionKind::Start,
+            },
+            at,
+        );
+        assert!(started.iter().any(|e| matches!(e, RunEvent::Started)));
+        let started = session_commit(
+            core.recipe_local_checkpoint(at).unwrap(),
+            arm.checkpoint.stamp,
+        );
+        assert!(matches!(
+            store
+                .apply(
+                    "tab",
+                    2,
+                    0,
+                    &Write::RecipeCapture(Box::new(started.clone()))
+                )
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        drop(core);
+        drop(store);
+        let mut store = Store::open(&path, OpenOptions::new(Role::Authority)).unwrap();
+        let durable = store.recipe_capture_checkpoint().unwrap().unwrap();
+        let before = store.portable_export_begin().unwrap();
+        let mut resumed = CremaCore::new();
+        let at = RunNow {
+            mono_ms: 0,
+            wall_ms: 2_000_000,
+        };
+        let change = resumed
+            .recipe_resume_local(&durable, &durable.stamp, at)
+            .unwrap()
+            .unwrap();
+        let row = change.summary_row.as_ref().unwrap();
+        assert!(row.run_only && !row.is_brew_log());
+        assert!(
+            row.record.samples.is_empty()
+                && row.bean.is_none()
+                && row.bag_debit.is_none()
+                && row.machine.is_none()
+        );
+        assert_eq!(row.recipe_name.as_deref(), Some("Example tea"));
+        assert_eq!(row.recipe_icon.as_ref().unwrap()["name"], "tea");
+        assert_eq!(row.completed_at, at.wall_ms);
+        let id = row.id.clone();
+        let close = session_commit(change, durable.stamp);
+        let record: Value = serde_json::from_str(close.closed_run_json.as_ref().unwrap()).unwrap();
+        assert_eq!(record["status"], "partial");
+        assert_eq!(record["summaryShotId"], id);
+        assert!(record["parts"][0].get("shotId").is_none());
+        let mut wrong_reverse = close.clone();
+        let mut wrong_record = record.clone();
+        wrong_record["summaryShotId"] = serde_json::json!("shot:other-summary");
+        wrong_reverse.closed_run_json = Some(wrong_record.to_string());
+        let mut missing_row = close.clone();
+        missing_row.rows.clear();
+        let mut duplicate = close.clone();
+        duplicate.rows.push(duplicate.rows[0].clone());
+        let mut wrong_locator = close.clone();
+        let mut wrong_row: Value = serde_json::from_str(&wrong_locator.rows[0].row_json).unwrap();
+        wrong_row["run"]["stepNo"] = serde_json::json!(2);
+        wrong_locator.rows[0] = RowIn::new(wrong_row.to_string());
+        let mut fake_debit = close.clone();
+        let mut wrong_row: Value = serde_json::from_str(&fake_debit.rows[0].row_json).unwrap();
+        wrong_row["bagDebit"] = serde_json::json!(18);
+        fake_debit.rows[0] = RowIn::new(wrong_row.to_string());
+        let mut heavy = close.clone();
+        heavy.rows[0].heavy = Some(de1_history::store::Heavy {
+            profile_json: Some("{}".into()),
+            brew_series_json: None,
+        });
+        let mut missing_reverse = close.clone();
+        let mut wrong_record = record;
+        wrong_record
+            .as_object_mut()
+            .unwrap()
+            .remove("summaryShotId");
+        missing_reverse.closed_run_json = Some(wrong_record.to_string());
+        let invalids = [
+            wrong_reverse,
+            missing_row,
+            duplicate,
+            wrong_locator,
+            fake_debit,
+            heavy,
+            missing_reverse,
+        ];
+        let close_seq = 3 + invalids.len() as u64;
+        for (i, wrong) in invalids.into_iter().enumerate() {
+            assert!(matches!(
+                store
+                    .apply(
+                        "tab",
+                        3 + i as u64,
+                        0,
+                        &Write::RecipeCapture(Box::new(wrong))
+                    )
+                    .unwrap(),
+                Applied::Refused { .. }
+            ));
+            assert!(store.recipe_capture_committed(&started).unwrap());
+            assert!(store.get_run(&close.run_id).unwrap().is_none());
+            assert!(store.get(std::slice::from_ref(&id)).unwrap().is_empty());
+        }
+        let write = Write::RecipeCapture(Box::new(close.clone()));
+        store.faults().fail_at("recipe_capture.checkpoint", 0);
+        assert!(store.apply("tab", close_seq, 0, &write).is_err());
+        assert!(store.recipe_capture_committed(&started).unwrap());
+        assert!(store.get_run(&close.run_id).unwrap().is_none());
+        assert!(store.get(std::slice::from_ref(&id)).unwrap().is_empty());
+        store.faults().fail_at("apply.committed", 0);
+        assert!(store.apply("tab", close_seq, 0, &write).is_err());
+        assert!(store.recipe_capture_committed(&close).unwrap());
+        assert_eq!(store.get_run(&close.run_id).unwrap(), close.closed_run_json);
+        assert_eq!(
+            store.get(std::slice::from_ref(&id)).unwrap()[0].row_json,
+            close.rows[0].row_json
+        );
+        assert!(store.export_next(before.token, 10).unwrap().is_empty());
+        assert!(
+            store
+                .portable_export_runs_after(before.token, "", 10)
+                .unwrap()
+                .is_empty()
+        );
+        store.export_end(before.token).unwrap();
+        let after = store.portable_export_begin().unwrap();
+        assert_eq!((after.count, after.omitted_active), (1, 0));
+        assert_eq!(
+            store.export_next(after.token, 10).unwrap()[0].row_json,
+            close.rows[0].row_json
+        );
+        assert_eq!(
+            store
+                .portable_export_runs_after(after.token, "", 10)
+                .unwrap(),
+            vec![close.closed_run_json.unwrap()]
+        );
+        store.export_end(after.token).unwrap();
+        let durable = store.recipe_capture_checkpoint().unwrap().unwrap();
+        assert!(
+            CremaCore::new()
+                .recipe_resume_local(&durable, &durable.stamp, at)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

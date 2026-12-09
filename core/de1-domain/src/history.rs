@@ -605,6 +605,10 @@ pub struct StoredShot {
     /// completion — snapshot-wins, like `profile_name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_name: Option<String>,
+    /// The explicitly chosen icon at the time this run closed. Unknown icon
+    /// shapes pass through; absent icons use the frozen recipe defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_icon: Option<serde_json::Value>,
     /// The recipe run this row was part of (recipes-unified §4.1): stamped by
     /// the core when the row is written, and never rewritten. `None` outside
     /// a run and on every row from before runs. Omitted when `None`, so
@@ -749,6 +753,7 @@ impl StoredShot {
             brew_method: None,
             brew_method_label: None,
             recipe_name: None,
+            recipe_icon: None,
             run: None,
             run_only: false,
             brew_series: None,

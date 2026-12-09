@@ -521,6 +521,8 @@ pub struct RunRecord {
     pub end_reason: Option<String>,
     /// One per step, in step order.
     pub parts: Vec<RunPart>,
+    /// Whole-run summary row, not a positive per-step machine shot owner.
+    pub summary_shot_id: Option<String>,
     /// Readings about the whole cup (§4.4).
     pub measured: Vec<MeasurementEntry>,
     /// A remote's copy of a run on the hub.
@@ -532,6 +534,63 @@ pub struct RunRecord {
 }
 
 impl RunRecord {
+    /// Build a new light summary under its already allocated identity. This
+    /// first contract covers recipes with no shot or hand-brew step at all;
+    /// an empty positive owner set alone cannot establish that fact.
+    #[must_use]
+    pub fn run_only_row(&self, duration: std::time::Duration) -> Option<crate::StoredShot> {
+        let RecipeEntry::Doc(doc) = &self.recipe else {
+            return None;
+        };
+        let id = self
+            .summary_shot_id
+            .as_ref()
+            .filter(|id| !id.trim().is_empty())?;
+        if self.mirror
+            || !matches!(self.status, RunStatus::Complete | RunStatus::Partial)
+            || doc.brew.is_some()
+            || doc.steps.len() != self.parts.len()
+            || doc.steps.iter().zip(&self.parts).any(|(step, part)| {
+                matches!(
+                    step.kind,
+                    crate::StepKind::Shot(_) | crate::StepKind::Unknown(_)
+                ) || !matches!(part, RunPart::Known(p) if p.step_id == step.id
+                        && !matches!(p.detail, PartDetail::Shot { .. }))
+            })
+        {
+            return None;
+        }
+        let first = doc.steps.first()?;
+        if first.id.trim().is_empty() || doc.steps.iter().filter(|s| s.id == first.id).count() != 1
+        {
+            return None;
+        }
+        let mut row = crate::StoredShot::with_capture_id(
+            u64::try_from(self.ended_at?).ok()?,
+            crate::ShotRecord {
+                duration,
+                samples: vec![],
+            },
+            id.clone(),
+        );
+        row.run_only = true;
+        row.recipe_name = Some(self.recipe_name.clone());
+        row.recipe_icon = match &doc.icon {
+            Some(icon) => Some(serde_json::to_value(icon).ok()?),
+            None => None,
+        };
+        row.metadata.drinker = self.drinker.clone();
+        // A whole-cup summary uses the first real step as its locator; the
+        // reverse link is on the record, not on a fabricated shot part.
+        row.run = Some(RunRef {
+            run_id: self.id.clone(),
+            step_id: first.id.clone(),
+            step_no: 1,
+            step_count: u32::try_from(doc.steps.len()).ok()?,
+        });
+        Some(row)
+    }
+
     const KEYS: &[&str] = &[
         "id",
         "recipeId",
@@ -543,6 +602,7 @@ impl RunRecord {
         "status",
         "endReason",
         "parts",
+        "summaryShotId",
         "measured",
         "mirror",
         "updatedAt",
@@ -581,6 +641,7 @@ impl RunRecord {
             status: RunStatus::from_wire(o.req_str("status")?),
             end_reason: o.opt_str("endReason")?,
             parts,
+            summary_shot_id: o.opt_str("summaryShotId")?,
             measured: measured_list(&mut o)?,
             mirror,
             updated_at: o.opt_i64("updatedAt")?.unwrap_or(0),
@@ -602,6 +663,9 @@ impl Serialize for RunRecord {
         m.serialize_entry("status", &self.status)?;
         m.serialize_entry("endReason", &self.end_reason)?;
         m.serialize_entry("parts", &self.parts)?;
+        if let Some(id) = &self.summary_shot_id {
+            m.serialize_entry("summaryShotId", id)?;
+        }
         m.serialize_entry("measured", &self.measured)?;
         m.serialize_entry("mirror", &self.mirror)?;
         m.serialize_entry("updatedAt", &self.updated_at)?;

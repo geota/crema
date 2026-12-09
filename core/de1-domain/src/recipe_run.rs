@@ -2035,6 +2035,7 @@ impl RecipeRun {
             status,
             end_reason: Some(reason.to_owned()),
             parts,
+            summary_shot_id: None,
             measured: Vec::new(),
             mirror: false,
             updated_at: wall(now),
