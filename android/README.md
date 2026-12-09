@@ -183,6 +183,30 @@ classpath, `src/main` or `src/foss` does. Variants are `fossDebug`,
 `playRelease`, `playNightly` and so on, so tasks name the flavor:
 `:app:testFossDebugUnitTest`, `:app:installPlayDebug`.
 
+### Play DEX optimization gate
+
+From February 15, 2027, [Google Play's DEX optimization policy](https://support.google.com/googleplay/android-developer/answer/18852573#Dex)
+requires scores of at least 25% each for optimization, obfuscation and shrinking
+(where available) for apps above 10 MB of uncompressed DEX, across all form factors.
+Both release and nightly CI check the built Play AAB before publishing artifacts.
+To check an already built or downloaded bundle locally (no rebuild or upload), run
+from the repo root:
+
+```sh
+uv run --no-project python -I scripts/check_play_dex.py path/to/crema.aab
+```
+
+The checker sums the uncompressed DEX entries across modules and uses a
+conservative threshold of **10,000,000 bytes or more**. It reports each score
+as `100 - no*Percentage` from the embedded R8 `r8.json` (after verifying that
+its DEX SHA-256 checksums match the bundle). Unlike Play's fallback heuristics,
+Crema's gate requires current R8 metadata and all three scores even for small
+bundles: AGP 9 generates them, so their absence indicates a build regression,
+not necessarily a Play policy violation. The checker does not read the mapping
+file, require Play credentials, or make network requests. For Play's full
+analysis, use [`android analyze`](https://developer.android.com/tools/agents/android-cli/commands/analyze)
+and see [how Android vitals calculates scores](https://developer.android.com/google/play/vitals/code-optimization).
+
 ### Manual fallback (no rust-android plugin)
 
 If the Gradle plugin misbehaves, the same two steps can be done by hand:

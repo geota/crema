@@ -845,6 +845,10 @@ jobs:
           node --test scripts/settings-write-guard.test.mjs
           node scripts/settings-write-guard.mjs
 
+      # Exercise the post-build Play AAB gate without a Gradle build.
+      - name: Play DEX optimization gate tests
+        run: python3 -I scripts/test_play_dex_gate.py
+
       # #765: changelog fragments (changelog.d/) are named <slug>.<type>.md
       # and hold bullets only, so the release can fold them in.
       - name: Changelog fragments
