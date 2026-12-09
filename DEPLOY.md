@@ -1,109 +1,114 @@
-# Deployment — Cloudflare Pages
+# Deployment — Cloudflare Workers Static Assets
 
-Crema's web shell deploys to **Cloudflare Pages** as a static PWA. Production lives at **<https://crema.maceiras.dev>**.
+Crema's web shell is a static PWA hosted by an **assets-only Worker** named `crema`, at **<https://crema.maceiras.dev>**. There is no Worker script, server-side application, database, or other binding. Static requests and bandwidth are free on Workers Free. Preserve the production origin: browser history, settings, permissions, and installed PWAs belong to it.
 
-> **Deploys happen only when a version tag (`v*.*.*`) is pushed.** Pushing or merging to `main` does **not** deploy. The Pages project `crema` is a *Direct Upload* project with no Git connection (`wrangler pages project list` shows "Git Provider: No"), so the only way a build reaches it is `wrangler pages deploy`: from the release workflow on a tag, or by hand (below).
+## Release deployment
 
-## How a deploy happens: tag a release
-
-Cut a release with `scripts/cut-release.sh` (two steps; see the script header for details):
+Cut a release with `scripts/cut-release.sh` (see its header):
 
 ```bash
-scripts/cut-release.sh 0.1.0 -m "Short user-facing note."   # 1. opens the release-notes PR
-# review and merge that PR, then:
-scripts/cut-release.sh --tag 0.1.0                           # 2. tags main and pushes v0.1.0
+scripts/cut-release.sh 0.1.0 -m "Short user-facing note."
+# review and merge the release-notes PR
+scripts/cut-release.sh --tag 0.1.0
 ```
 
-The tag push runs `.github/workflows/release.yml`. Its `web (pwa)` job:
+The tag runs `.github/workflows/release.yml`. Its `web (pwa)` job:
 
-1. Stamps the version from the tag into `web/package.json`. The About panel, the backup header and Decent uploads report it, and the committed value isn't bumped reliably.
-2. Builds with `pnpm build`, with `VITE_VISUALIZER_CLIENT_ID` from the repo secrets. `pnpm build` runs `pnpm wasm` (the machine core), then `pnpm wasm:history` (the history Worker's SQLite store, #310), then `vite build`. The history wasm compiles SQLite's C, so it needs a clang with a wasm32 backend; `scripts/history-wasm-build.sh` finds the runner image's.
-3. Runs `wrangler pages deploy web/build --project-name crema --branch main`. The `main` branch is production in the Pages project.
+1. Stamps the release version in `web/package.json` and runs `pnpm build` (two Rust WASM bundles, SQLite, Vite and adapter-static), using `VITE_VISUALIZER_CLIENT_ID`.
+2. Zips `web/build` as a GitHub Release artifact.
+3. Installs the pinned `cf` CLI from `deploy/package-lock.json` and validates that exact build using `npm run check` (no credentials or upload).
+4. With credentials present, runs `npm run deploy` in `deploy/`. No further build runs; deployment credentials are not supplied to app build tools or dependency installation.
 
-The same tag also builds the signed Android APK/AAB and publishes the GitHub Release.
-
-**"Run workflow" (manual dispatch) builds the artifacts but does not deploy.** The deploy step runs only for `refs/tags/*`.
-
-### GitHub secrets the web deploy needs
-
-Settings → Secrets and variables → Actions. `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` belong in the `release` environment (Settings → Environments), which only `main` and `v*` tags can use; `VITE_VISUALIZER_CLIENT_ID` is a repository secret.
-
-| Secret | Value | Why |
-|---|---|---|
-| `VITE_VISUALIZER_CLIENT_ID` | the production Doorkeeper Client UID from <https://visualizer.coffee/oauth/applications> | Required for Visualizer OAuth. Vite bakes it into the bundle at build time. |
-| `CLOUDFLARE_API_TOKEN` | API token with **Pages: Edit** | Used by `wrangler pages deploy`. Without it, the deploy step is skipped silently. |
-| `CLOUDFLARE_ACCOUNT_ID` | the Cloudflare account id | Used by `wrangler pages deploy`. |
-
-> Keep the production Client UID **out of git**. The `web/.env.example` template carries an empty placeholder. (It's a public OAuth client id and ends up in the shipped JavaScript, but it's per-environment, so it isn't committed.)
-
-## Manual deploy (untagged / hotfix)
-
-To put the current `main` live without cutting a release, build and deploy it yourself from a clean checkout of `origin/main`.
-
-You need, besides Node, pnpm and the Rust toolchain with the `wasm32-unknown-unknown` target and `wasm-pack`:
-- **A clang with a wasm32 backend, and its `llvm-ar`**, for the history store's SQLite (`pnpm wasm:history`, run by `pnpm build`). Apple's clang has none. On macOS install LLVM (`zb install llvm`, or `brew install llvm`); `scripts/history-wasm-build.sh` finds Homebrew's or zerobrew's on its own. On Linux it takes the newest `clang-<n>` with its `llvm-ar-<n>`. Anywhere else, set `CC_wasm32_unknown_unknown` and `AR_wasm32_unknown_unknown`. `core/de1-history-wasm/README.md` has the details.
+An ordinary push/merge to `main` never deploys. After a live upload the release job compares production responses and headers with the exact build. Manual release workflow runs build artifacts only unless explicitly supplied `web_deploy_version` on `main`:
 
 ```bash
-npx wrangler login                      # once; needs Pages access to the account
-git fetch origin
-git worktree add --detach /tmp/crema-deploy origin/main
-cd /tmp/crema-deploy/web
-npm pkg set version="0.0.9+$(git rev-parse --short=8 HEAD)"   # last release + commit
+gh workflow run release.yml --ref main -f web_deploy_version=0.10.0-web.1
+```
+
+## Redeploy an existing published artifact
+
+For a hosting-only change or a deliberate web rollback, use the main-only `.github/workflows/redeploy-web.yml` workflow. It downloads the exact published stable web ZIP, verifies the supplied SHA-256, deploys it with the same pinned CLI and release secrets, and checks the live response bytes and headers. It does not rebuild, tag a release, publish Android, or upload to Play.
+
+```bash
+# Choose the intended stable release, and inspect/record its digest first.
+tag=v0.13.0
+gh release view "$tag" --json assets --jq '.assets[] | select(.name | endswith(".zip")) | {name,digest}'
+# Replace the placeholder with the independently verified 64-character digest.
+digest='REPLACE_WITH_SHA256'
+gh workflow run redeploy-web.yml --ref main -f release_tag="$tag" -f sha256="$digest"
+```
+
+Both publish workflows serialize their production web jobs. A rollback of the app code cannot roll back browser-local data or reverse schema migrations; verify upgrade/downgrade compatibility before deploying an older release.
+
+### GitHub secrets
+
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` belong in the `release` environment (only `main` and `v*` tags); `VITE_VISUALIZER_CLIENT_ID` is a repository secret.
+
+| Secret | Purpose |
+|---|---|
+| `VITE_VISUALIZER_CLIENT_ID` | Production Doorkeeper Client UID from <https://visualizer.coffee/oauth/applications>, baked into the web bundle. |
+| `CLOUDFLARE_API_TOKEN` | Scoped Workers deployment token: Workers Scripts edit for the account, and permissions needed to manage Workers custom domains/routes in the production zone. Verify with a real deployment. |
+| `CLOUDFLARE_ACCOUNT_ID` | Selects the Cloudflare account for deployment. |
+
+Keep credentials and the OAuth client UID out of git. No Workers Paid subscription or paid bindings are required.
+
+## Manual build and deploy
+
+Use a clean checkout of the intended commit. Node must meet `cf@1.0.0`'s engine requirements (Node 26.12 or newer within 26.x, or supported 22/24 releases). The repo uses Node 26. Rust, pnpm, wasm-pack and a clang/llvm-ar with a wasm32 backend are required for the app build. On macOS install LLVM with `zb install llvm` (Apple's clang has no wasm32 backend); on Linux the script finds the installed LLVM toolchain. See `core/de1-history-wasm/README.md`.
+
+```bash
+cd web
+npm pkg set version="0.0.9+$(git rev-parse --short=8 HEAD)" # current release + commit
 pnpm install --frozen-lockfile
-VITE_VISUALIZER_CLIENT_ID=<prod-uid> pnpm build   # pnpm wasm, pnpm wasm:history (needs the wasm32 clang), vite build
-cd ..
-npx wrangler pages deploy web/build --project-name crema --branch main \
-  --commit-hash "$(git rev-parse HEAD)" --commit-dirty=true
-cd - && git worktree remove --force /tmp/crema-deploy
+VITE_VISUALIZER_CLIENT_ID=<prod-uid> pnpm build
+cd ../deploy
+npm ci --ignore-scripts --no-audit --no-fund
+npx --no-install cf auth login # once, or use scoped token/account environment variables
+npm run check
+npm run deploy:staging # crema-staging, workers.dev only; no production DNS
 ```
 
-- **Stamp the version** so the deployed app doesn't report the stale committed one. Use the last release plus the commit (`0.0.9+e0145ede`), and replace `0.0.9` with the latest tag.
-- **Don't build without `VITE_VISUALIZER_CLIENT_ID`**: "Sign in with Visualizer" breaks on production.
-- **`pnpm build` stops if `pnpm wasm:history` finds no wasm32 clang** ("no clang with a wasm32 backend"): install LLVM as above. Don't deploy a build without it: the app's history Worker loads that wasm.
-- Check the result with `npx wrangler pages deployment list --project-name crema --environment production`. Installed copies of the PWA pick up the new service worker the next time they're opened.
+Use staging for a browser smoke test: HTTP headers, SPA direct navigation and refresh, JS/WASM MIME types, offline start and update handling. Never test using real user history on staging. A production OAuth redirect is not registered there; use a separate development OAuth client for OAuth tests.
 
-## One-time setup (already done)
+After staging approval, use the **same build**:
 
-For reference, if the project ever has to be recreated:
+```bash
+npm run deploy -- --message "Manual release"
+```
 
-1. **Pages project**: Workers & Pages → Create → Pages → **Direct Upload** (or let the first `wrangler pages deploy --project-name crema` create it). Name it **`crema`**, matching `name` in `wrangler.jsonc`. Don't connect Git, so deploys stay tied to release tags.
-2. **Custom domain**: Pages project → Custom domains → `crema.maceiras.dev`. Add the CNAME record Cloudflare prompts for; HTTPS provisions automatically.
-3. **GitHub secrets**: the three in the table above.
+`deploy/cloudflare.config.ts` defines separate production and staging modes. Production attaches the existing custom domain; staging cannot attach it. No `--force` is used. Keep the release artifact to redeploy if necessary; previous Worker versions can also be rolled back within Cloudflare's version-retention period. A web-code rollback does not rewind browser-local data. Never clear origin storage for deployment.
 
-## Local dev
+## Verification
 
-Production deploys use the env var above. Local dev reads `web/.env.local` (gitignored):
+- `npm run check` from `deploy/`: assets-only dry run, no upload.
+- `node deploy/verify.mjs https://<staging-or-production-host> web/build` from the repo root: check the served root, SPA navigation and JS/WASM/manifest/service-worker assets against the exact build, including MIME types and headers.
+- `pnpm test:pwa` in `web/` checks offline and update behavior. Test actual hosting in a disposable browser profile, including updating from the previous build, before a cutover.
+- Preserve production HTTPS hostname and paths, OAuth redirect compatibility, `_headers`, DNS and TLS. Cloudflare's version retention does not guarantee that an older open page can fetch old hashed assets after deployment.
+
+Inspect Worker deployments in the dashboard or use `cf cli search "list deployments of a Worker"` and the returned command's help. Do not delete previous versions or resources to fix a deploy failure.
+
+## Local development
+
+Use `web/.env.local` (gitignored):
 
 ```bash
 cp web/.env.example web/.env.local
-$EDITOR web/.env.local      # paste the DEV Client UID (separate from prod)
+$EDITOR web/.env.local # paste the DEV Client UID, separate from prod
 cd web && pnpm dev
 ```
 
-> **Use separate Doorkeeper applications for dev and prod.** The prod app must NOT include `https://localhost:5173/...` in its redirect URI whitelist — that opens an attack surface where a malicious page on localhost can phish prod-app tokens. Register two apps at <https://visualizer.coffee/oauth/applications> with appropriate redirect URIs each.
+Use separate Doorkeeper applications for dev and production; do not add localhost or staging redirect URIs to the production OAuth app.
 
-## Files involved
+## Files
 
 | Path | Purpose |
 |---|---|
-| `.github/workflows/release.yml` | The only automated deploy: the `web (pwa)` job, on `v*.*.*` tags. |
-| `scripts/cut-release.sh` | Release notes PR, then the tag that triggers `release.yml`. |
-| `wrangler.jsonc` | CF Pages project config (name + output dir + compat date). Read by `wrangler pages deploy`. |
-| `web/static/_headers` | Cache + security headers (`frame-ancestors` CSP, X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy; the resource CSP is a `<meta>` tag from `web/vite.config.ts`) — copied verbatim into `web/build/` by adapter-static. CF Pages applies them per-request. |
-| `web/vite.config.ts` | SvelteKit config (the `sveltekit()` plugin: `adapter-static`, the CSP) and the PWA plugin. SvelteKit 3 has no `svelte.config.js`. |
-| `web/.env.example` | Template for local dev's `.env.local`. |
-| `web/.env.local` | **Local-only.** Gitignored. Holds your dev Client UID. |
+| `.github/workflows/release.yml` | Tagged release and explicit main hotfix deployment. |
+| `.github/workflows/ci.yml` | Credential-free build and deploy dry-run; never deploys. |
+| `deploy/cloudflare.config.ts` | Assets-only configuration, production hostname and staging isolation. |
+| `deploy/package.json`, `deploy/package-lock.json` | Pinned separate deployment CLI. |
+| `deploy/verify.mjs` | HTTP checks against an exact build. |
+| `web/static/_headers` | Security and cache headers copied into `web/build`. |
+| `web/vite.config.ts` | Static adapter, SPA fallback, resource CSP and PWA build. |
 
-## CI and branch protection
-
-CI quality gates live in `.github/workflows/ci.yml` (Rust core + SvelteKit web shell, run in parallel on every PR + push to `main`). CI does **not** deploy, and neither does merging to `main`: the web deploys only from `release.yml` on a version tag (see above). See the workflow file for the full step list.
-
-Branch-protection rules are not in YAML; they're configured in GitHub Settings → Branches. Recommended rules for `main`:
-
-- **Require status checks**: `rust (core)` and `web (svelte)` (both jobs from `ci.yml`; `web (svelte)` passes only when its two halves, `web (build)` and `web (unit)`, pass).
-- **Require branches to be up to date before merging.**
-- **Require linear history** (no merge commits via UI — squash or rebase only).
-- **Disable force-push and deletion** of `main`.
-- **Allow administrators to bypass**: enabled, for emergencies.
-
-PR titles are checked by `pr-title.yml` (loose Conventional Commits: `feat|fix|chore|docs|refactor|test|ci`, optional scope, then `: description`). It's a separate workflow, so you can promote it to a required status check independently of the build gates.
+References: [cf projects](https://developers.cloudflare.com/cf/projects/), [cf CI](https://developers.cloudflare.com/cf/ci/), [static asset billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/), [version skew](https://developers.cloudflare.com/workers/versions-and-deployments/version-skew/).

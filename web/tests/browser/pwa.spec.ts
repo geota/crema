@@ -5,7 +5,7 @@
  *
  * Runs against `build/` from `pnpm build` (not the W0 harness), served here by
  * a small static server with adapter-static's SPA fallback, the way
- * Cloudflare Pages serves it. `pnpm test:pwa`; its own Playwright config
+ * Cloudflare Workers Static Assets serves it. `pnpm test:pwa`; its own Playwright config
  * (`playwright.pwa.config.ts`), so `pnpm test:browser` doesn't need a build.
  *
  * Each test copies `build/` to a temp dir and serves the copy, so a "new

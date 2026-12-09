@@ -39,7 +39,7 @@ internal class CoreLane(
     private val log: (String) -> Unit,
     /** One DE1 write ([coffee.crema.ble.De1BleManager.writeCharacteristic]):
      *  target, bytes, the urgent (stop) lane, and the ack's upload id. */
-    private val writeDe1: suspend (WriteTarget, ByteArray, Boolean, () -> UInt?) -> Boolean,
+    private val writeDe1: suspend (WriteTarget, ByteArray, Boolean, () -> UInt?, (() -> Boolean)?) -> Boolean,
     /** One scale write ([coffee.crema.ble.ScaleBleManager.writeCommand]). */
     private val writeScale: suspend (ByteArray) -> Unit,
     /** One grinder write ([coffee.crema.ble.GrinderBleManager.writeCommand]);
@@ -112,9 +112,9 @@ internal class CoreLane(
      * single-threaded by construction. The guard also keeps one bad payload
      * from killing the lane.
      */
-    fun deliver(raw: String) {
+    fun deliver(raw: String, beforeDe1Write: (() -> Boolean)? = null) {
         scope.launch(dispatcher) {
-            runCatching { applyJson(raw) }
+            runCatching { applyJson(raw, beforeDe1Write) }
                 .onFailure { log("Core output application failed: ${failureLabel(it)}") }
         }
     }
@@ -130,18 +130,18 @@ internal class CoreLane(
     }
 
     /** Apply [raw] now, on the caller — which must already be on the lane. */
-    fun applyJson(raw: String) {
+    fun applyJson(raw: String, beforeDe1Write: (() -> Boolean)? = null) {
         val output: CoreOutput = runCatching {
             json.decodeFromString(CoreOutput.serializer(), raw)
         }.getOrElse {
             log("JSON parse error: ${failureLabel(it)}")
             return
         }
-        applyOutput(output)
+        applyOutput(output, beforeDe1Write)
     }
 
     /** Apply [output] now, on the caller — which must already be on the lane. */
-    fun applyOutput(output: CoreOutput) {
+    fun applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null) {
         applying = true
         output.events.forEach { event -> handlers[event::class]?.forEach { it(event) } }
         // DE1 writes of one output go out IN ORDER on one coroutine (cohort
@@ -174,7 +174,7 @@ internal class CoreLane(
         // first-reading deadline then reports the link dead).
         val grinderWrites = output.commands.filterIsInstance<Command.WriteGrinder>()
         if (grinderWrites.isNotEmpty()) executeGrinderWrites(grinderWrites)
-        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events))
+        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write)
     }
 
     /** `Command.WriteGrinder`s, in order on one coroutine. */
@@ -297,7 +297,7 @@ internal class CoreLane(
      * to a UUID and writes; a profile header / frame write also gets its
      * synthesized ack. This is the machine-control path (AND5).
      */
-    private fun executeDe1Writes(writes: List<Command.WriteCharacteristic>, uploadId: UInt? = null) {
+    private fun executeDe1Writes(writes: List<Command.WriteCharacteristic>, uploadId: UInt? = null, beforeDe1Write: (() -> Boolean)? = null) {
         val batch = writes
         // The profile writes of this output: a header write supersedes every
         // older upload's remaining writes (cohort review 2026-10-28, #2 N2).
@@ -313,7 +313,7 @@ internal class CoreLane(
                     return@executeInOrder
                 }
                 if (profile == null) {
-                    val delivered = deliverDe1Write(c, stopWrite = false)
+                    val delivered = deliverDe1Write(c, stopWrite = false, beforeDe1Write = beforeDe1Write)
                     if (c.content.target == WriteTarget.De1MmrWrite) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         mmrWriteResult?.let { deliver(it(bytes, delivered)) }
@@ -344,6 +344,7 @@ internal class CoreLane(
     private suspend fun deliverDe1Write(
         command: Command.WriteCharacteristic,
         stopWrite: Boolean,
+        beforeDe1Write: (() -> Boolean)? = null,
         ackUploadId: () -> UInt? = { null },
     ): Boolean {
         val bytes = command.content.data
@@ -363,7 +364,7 @@ internal class CoreLane(
                 // Stop writes ride the urgent lane (issue #15): they preempt any
                 // in-flight non-critical GATT op instead of queuing behind it on
                 // the global op mutex.
-                val written = writeDe1(command.content.target, bytes, stopWrite, ackUploadId)
+                val written = writeDe1(command.content.target, bytes, stopWrite, ackUploadId, beforeDe1Write)
                 if (stopWrite && written) {
                     log("Stop write delivered in ${SystemClock.elapsedRealtime() - queuedAt} ms")
                 }

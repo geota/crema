@@ -1,4 +1,4 @@
-# Security headers applied by Cloudflare Pages to every response.
+# Security headers applied by Cloudflare Workers Static Assets to every response.
 #
 # The resource CSP (script-src + its inline-bootstrap hash, style-src,
 # font-src, connect-src, img-src, base-uri) is emitted as a <meta> CSP by

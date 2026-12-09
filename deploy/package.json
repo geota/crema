@@ -1,0 +1,13 @@
+{
+  "name": "crema-deploy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "cf deploy ../web/build --mode production --provision=false",
+    "deploy:staging": "cf deploy ../web/build --mode staging --provision=false",
+    "check": "cf deploy ../web/build --mode production --provision=false --dry-run"
+  },
+  "devDependencies": {
+    "cf": "1.0.0"
+  }
+}

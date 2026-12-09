@@ -18,9 +18,6 @@ local.properties
 *.aab
 android/.kotlin
 
-# Cloudflare Pages / Wrangler local state + cache
-.wrangler/
-
 # IDE
 .idea/
 *.iml
