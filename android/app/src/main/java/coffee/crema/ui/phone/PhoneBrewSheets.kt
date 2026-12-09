@@ -47,9 +47,8 @@ import coffee.crema.ui.grinderDot
 import coffee.crema.ui.grinderLinkAction
 import coffee.crema.ui.showGrinderDevice
 import coffee.crema.ui.hasBluetoothGrinder
-import coffee.crema.ui.scaleAssignmentIdle
 import coffee.crema.ui.scaleAssignmentBusy
-import coffee.crema.ui.isConnectingScale
+import coffee.crema.ui.scaleRoleView
 import coffee.crema.ui.isAppStartedFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
@@ -1051,50 +1050,31 @@ internal fun ScaleRoleRow(
     onForget: () -> Unit,
     onRetry: () -> Unit = {},
 ) {
-    val cup = role == coffee.crema.core.ScaleRole.Cup
-    val kind = if (cup) "Brew scale" else "Dose scale"
-    val remote = ui.proxyRole == "secondary"
-    val key = if (cup) "scale" else "dose-scale"
-    val link = if (cup) ui.scaleState else ui.doseScale.link
-    val reconnecting = if (cup) ui.scaleReconnecting else ui.doseScale.reconnecting
-    val address = if (remote) null else if (cup) ui.rememberedScaleAddress else ui.doseScale.rememberedAddress
-    val hub = if (cup) ui.mirror?.snapshot?.brewScale else ui.mirror?.doseScale
-    val name = if (remote) hub?.name ?: ui.scaleName.takeIf { cup } else if (cup) ui.scaleName ?: ui.rememberedScaleName else ui.doseScale.rememberedName
-    val localConnected = link == ScaleBleManager.State.READY
-    val connected = if (remote) hub?.connected ?: (cup && localConnected) else localConnected
-    val busy = link.isConnectingScale() || reconnecting
-    val label = if (address == null && name == null) (if (remote) "No hub scale reported" else "No scale assigned") else if (remote) listOfNotNull(name ?: "Scale", hub?.shortId).joinToString(" · ") else scaleLabel(name, address)
-    val stat = when {
-        connected -> "Connected"
-        reconnecting -> "Reconnecting…"
-        busy -> "Connecting…"
-        else -> "Not connected"
-    }
-    val idle = ui.scaleAssignmentIdle()
+    val key = if (role == coffee.crema.core.ScaleRole.Cup) "scale" else "dose-scale"
+    val view = ui.scaleRoleView(role)
     Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = Modifier.size(44.dp)) {
-                Box(contentAlignment = Alignment.Center) { PhIcon("scales", sizeDp = 22, tint = if (connected) CremaTheme.telemetry.success else MaterialTheme.colorScheme.onSurfaceVariant) }
+                Box(contentAlignment = Alignment.Center) { PhIcon("scales", sizeDp = 22, tint = if (view.connected) CremaTheme.telemetry.success else MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(if (remote) "$kind · Hub" else kind, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(label, style = MaterialTheme.typography.bodyLarge)
+                Text(view.title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(view.identity, style = MaterialTheme.typography.bodyLarge)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(if (connected) CremaTheme.telemetry.success else MaterialTheme.colorScheme.outline))
-                    Text(stat, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(if (view.connected) CremaTheme.telemetry.success else MaterialTheme.colorScheme.outline))
+                    Text(view.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (!remote || cup) {
-                CremaButton(onClick = { onConnect(key) }, enabled = localConnected || busy || remote || (ui.bluetoothOn && (address != null || idle)),
-                    label = when { localConnected -> "Disconnect"; busy -> "Cancel"; address != null || remote -> "Reconnect"; else -> "Pair" },
-                    variant = if (localConnected || busy) CremaButtonVariant.Outlined else CremaButtonVariant.Filled)
+            view.linkAction?.let { action ->
+                CremaButton(onClick = { onConnect(key) }, enabled = view.linkActionEnabled,
+                    label = action, variant = if (view.linkActive) CremaButtonVariant.Outlined else CremaButtonVariant.Filled)
             }
         }
-        if (reconnecting && cup && !remote) CremaButton(onClick = onRetry, label = "Retry now", variant = CremaButtonVariant.Text)
-        if (!remote && address != null && !busy) {
+        if (view.showRetry) CremaButton(onClick = onRetry, label = "Retry now", variant = CremaButtonVariant.Text)
+        if (view.showAssignmentActions) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CremaButton(onClick = { onConnect("choose-$key") }, enabled = idle && ui.bluetoothOn, label = "Choose another", variant = CremaButtonVariant.Outlined)
-                CremaButton(onClick = onForget, enabled = idle, label = "Forget", variant = CremaButtonVariant.Text, danger = true)
+                CremaButton(onClick = { onConnect("choose-$key") }, enabled = view.canChooseAnother, label = "Choose another", variant = CremaButtonVariant.Outlined)
+                CremaButton(onClick = onForget, enabled = view.canForget, label = "Forget", variant = CremaButtonVariant.Text, danger = true)
             }
         }
     }

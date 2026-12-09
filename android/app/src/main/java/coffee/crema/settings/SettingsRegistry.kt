@@ -375,9 +375,9 @@ val SNAPSHOT_META: Set<String> = setOf(
     "timeToReady",
     // The hub's connected grinder (grinder-ble §6.2): a readout, never adopted.
     "grinder",
-    // The hub's dose follow and dose scale (#667): readouts of its core's
-    // capture, never adopted.
-    "doseFollow", "doseScale",
+    // The hub's dose follow (#667) and scale role identities are device
+    // readouts, never adopted as settings.
+    "doseFollow", "doseScale", "brewScale",
     // The hub's learned weight estimate (#747): a readout of its model,
     // not a setting, never adopted.
     "retention",
