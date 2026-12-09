@@ -11,6 +11,12 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import coffee.crema.persist.SafeFile
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withContext
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -120,6 +126,45 @@ class CopiedPhotoStoreTest {
         assertContentEquals(input, original.readBytes())
     }
 
+    @Test fun `cancelled picker read cannot delay erase or recreate staging after clear`() = runTest {
+        val original = registerPicker()
+        val entered = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val exited = CountDownLatch(1)
+        val provider = SyntheticPicker(original) {
+            entered.countDown()
+            try {
+                while (finish.count != 0L) {
+                    try { finish.await(5, TimeUnit.SECONDS) }
+                    catch (_: InterruptedException) { }
+                }
+            } finally { exited.countDown() }
+        }
+        provider.attachInfo(app, ProviderInfo().apply { authority = "test.photos" })
+        ShadowContentResolver.registerProviderInternal("test.photos", provider)
+        val store = CopiedPhotoStore(app)
+        val staging = File(app.cacheDir, "saver/picker-input")
+        val input = original.readBytes()
+        try {
+            val importing = async { store.add(PickedPhotoSource.Device, listOf(pickerUri), 320) }
+            assertTrue(withContext(Dispatchers.IO) { entered.await(5, TimeUnit.SECONDS) })
+            importing.cancelAndJoin()
+            assertTrue(store.clear())
+            assertTrue(exited.count == 1L)
+            assertTrue(staging.listFiles().isNullOrEmpty())
+            assertTrue(store.list().isEmpty())
+        } finally {
+            finish.countDown()
+            assertTrue(withContext(Dispatchers.IO) { exited.await(5, TimeUnit.SECONDS) })
+        }
+        // Run a second ordinary read through the one worker to drain the
+        // abandoned read, then check it didn't recreate durable paths.
+        assertEquals(true, withContext(Dispatchers.IO) { SaverProviderRead.read { true } })
+        assertTrue(staging.listFiles().isNullOrEmpty())
+        assertTrue(store.list().isEmpty())
+        assertContentEquals(input, original.readBytes())
+    }
+
     private fun registerPicker(): File {
         val original = temp.newFile("sample.png")
         val source = Bitmap.createBitmap(800, 600, Bitmap.Config.ARGB_8888)
@@ -132,11 +177,12 @@ class CopiedPhotoStoreTest {
         return original
     }
 
-    private class SyntheticPicker(private val original: File) : ContentProvider() {
+    private class SyntheticPicker(private val original: File, private val beforeOpen: () -> Unit = {}) : ContentProvider() {
         override fun onCreate() = true
         override fun getType(uri: Uri) = "image/png"
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
             if (mode != "r") throw FileNotFoundException("Read only")
+            beforeOpen()
             return ParcelFileDescriptor.open(original, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null

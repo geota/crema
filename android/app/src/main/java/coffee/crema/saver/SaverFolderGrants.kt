@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import coffee.crema.persist.SafeFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -41,6 +44,9 @@ internal fun isSaverTree(uri: Uri): Boolean = uri.scheme == "content" && Documen
  *  currently has no other Crema tree-grant acquirer; any future acquirer of
  *  the same exact read grant must use a common ownership ledger instead.
  */
+// folder.uri was a development-only marker in the initial #830 branch;
+// no shipped build had it. Do not infer ownership from an old marker or
+// from Android's entire app-wide permission list.
 internal class SaverFolderGrants(private val file: File, private val access: FolderGrantAccess) {
     fun read(): SaverGrantReceipt {
         if (!file.exists()) return SaverGrantReceipt()
@@ -79,7 +85,7 @@ internal class SaverFolderGrants(private val file: File, private val access: Fol
         return remaining.all { it == receipt.selected }
     }
 
-    fun choose(uri: Uri, readable: () -> Boolean): Boolean {
+    suspend fun choose(uri: Uri, readable: suspend () -> Boolean): Boolean {
         if (!isSaverTree(uri)) return false
         val text = uri.toString()
         try {
@@ -96,8 +102,12 @@ internal class SaverFolderGrants(private val file: File, private val access: Fol
                 if (!access.hasRead(uri)) throw IOException("Read grant not persisted")
             }
             if (!readable()) throw IOException("Folder unavailable")
+            currentCoroutineContext().ensureActive()
             // Until this is durable, the old selection and its grant remain.
             save(receipt.copy(selected = text))
+        } catch (e: CancellationException) {
+            runCatching { reconcile() }
+            throw e
         } catch (_: Exception) {
             runCatching { reconcile() }
             return false

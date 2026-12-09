@@ -42,6 +42,19 @@ class SaverControllerTest {
         assertEquals(changed, restarted.state.first { it.ready && !it.busy }.prefs)
     }
 
+    @Test fun `library startup clears abandoned staging without decoding a photo`() = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val stale = listOf("folder-input", "picker-input", "folder").map { dir ->
+            File(app.cacheDir, "saver/$dir/" + if (dir == "folder") "photo.webp" else "photo-stale.input").apply {
+                parentFile!!.mkdirs()
+                writeText("synthetic abandoned bytes")
+            }
+        }
+        val controller = SaverController(app, this) { error(it) }
+        controller.state.first { it.ready && !it.busy }
+        assertTrue(stale.none { it.exists() })
+    }
+
     @Test fun `erase fences pending picker results and an in-flight atomic settings write`() = runTest {
         val app = RuntimeEnvironment.getApplication()
         val notices = mutableListOf<String>()

@@ -136,11 +136,14 @@ class SaverUiTest {
         // Revocation deliberately has no document-provider change notification.
         // Neither a 5-minute slide nor a 15-minute re-list may be required.
         val priorLists = provider.listCount
+        val cache = File(app.cacheDir, "saver/folder")
+        check(cache.listFiles()?.any { it.extension == "webp" } == true)
         app.contentResolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         VmHarness.idleUntil("one-photo frame invalidated by grant check", timeoutMs = 7_000) {
             compose.onAllNodesWithText("Clock fallback").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("Clock fallback").assertIsDisplayed()
+        VmHarness.idleUntil("revoked derivative cleared") { cache.listFiles().isNullOrEmpty() }
         assertEquals(priorLists, provider.listCount)
         assertEquals(true, original.exists())
     }

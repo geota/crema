@@ -40,7 +40,7 @@ class SaverFolderGrantsTest {
         }
     }
 
-    @Test fun `pre-existing exact read grant remains after choose switch and clear`() {
+    @Test fun `pre-existing exact read grant remains after choose switch and clear`() = runTest {
         val access = Grants(old, unrelated)
         val receipt = SaverFolderGrants(files.root.resolve("folder.json"), access)
         assertTrue(receipt.choose(old) { true })
@@ -53,7 +53,7 @@ class SaverFolderGrantsTest {
         assertEquals(listOf(next), access.revoked)
     }
 
-    @Test fun `failed old release and failed erase retain only exact pending grants for retry`() {
+    @Test fun `failed old release and failed erase retain only exact pending grants for retry`() = runTest {
         val access = Grants(unrelated)
         val file = files.root.resolve("folder.json")
         val receipt = SaverFolderGrants(file, access)
@@ -76,7 +76,7 @@ class SaverFolderGrantsTest {
         assertEquals(setOf(old, next), access.revoked.toSet())
     }
 
-    @Test fun `interrupted acquisition receipt is reconciled without losing selected grant`() {
+    @Test fun `interrupted acquisition receipt is reconciled without losing selected grant`() = runTest {
         val access = Grants(old, next, unrelated)
         val file = files.root.resolve("folder.json")
         file.writeText(Json.encodeToString(SaverGrantReceipt(old.toString(), setOf(old.toString(), next.toString()))))
@@ -87,7 +87,7 @@ class SaverFolderGrantsTest {
         assertEquals(listOf(next), access.revoked)
     }
 
-    @Test fun `failed durable selection keeps old folder and releases only newly owned grant`() {
+    @Test fun `failed durable selection keeps old folder and releases only newly owned grant`() = runTest {
         val access = Grants(unrelated)
         val file = files.root.resolve("folder.json")
         val receipt = SaverFolderGrants(file, access)
@@ -104,7 +104,7 @@ class SaverFolderGrantsTest {
         } finally { SafeFile.beforeRename = {} }
     }
 
-    @Test fun `ownership receipt is durable before acquiring read grant`() {
+    @Test fun `ownership receipt is durable before acquiring read grant`() = runTest {
         val access = Grants(unrelated)
         val receipt = SaverFolderGrants(files.root.resolve("folder.json"), access)
         SafeFile.beforeRename = { throw IOException("disk write failed (test)") }

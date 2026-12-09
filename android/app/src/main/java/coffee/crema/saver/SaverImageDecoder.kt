@@ -27,16 +27,17 @@ internal fun saverSourceDimensionsAllowed(width: Int, height: Int): Boolean =
 
 /** Bound actual bytes read, not unreliable provider SIZE/length metadata. At
  *  most one extra byte detects an over-limit input; no excess byte is staged. */
-internal suspend fun stageSaverInput(input: InputStream, output: OutputStream, cap: Long = SAVER_INPUT_BYTES) {
+internal fun stageSaverInput(input: InputStream, output: OutputStream, cap: Long = SAVER_INPUT_BYTES, check: () -> Unit = {}) {
     require(cap in 0..SAVER_INPUT_BYTES)
     val buffer = ByteArray(64 * 1024)
     var remaining = cap
     while (true) {
-        currentCoroutineContext().ensureActive()
+        check()
         val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining + 1).toInt())
         if (count < 0) return
         if (count == 0) throw IOException("Photo stream did not progress")
         if (count > remaining) throw IOException("Photo exceeds encoded size limit")
+        check()
         output.write(buffer, 0, count)
         remaining -= count
     }
@@ -61,8 +62,19 @@ internal class SaverImageDecoder(context: Context, source: InputSource) {
         if (!staging.mkdirs() && !staging.isDirectory) throw IOException("Couldn't stage photo input")
         val tmp = File.createTempFile("photo-", ".input", staging)
         try {
-            val input = app.contentResolver.openInputStream(uri) ?: throw IOException("Photo unavailable")
-            input.use { stream -> tmp.outputStream().use { out -> stageSaverInput(stream, out) } }
+            // The caller opens, closes and unlinks staging. A cancelled or
+            // timed-out provider worker never has a pathname to reopen.
+            tmp.outputStream().use { out ->
+                val read = SaverProviderRead.read { signal ->
+                    app.contentResolver.openAssetFileDescriptor(uri, "r", signal)?.use { asset ->
+                        asset.createInputStream().use { input ->
+                            stageSaverInput(input, out) { SaverProviderRead.check(signal) }
+                        }
+                        true
+                    }
+                }
+                if (read != true) throw IOException("Photo unavailable or read timed out")
+            }
             currentCoroutineContext().ensureActive()
             decodeSaverFile(tmp, edge)
         } finally {
@@ -71,6 +83,18 @@ internal class SaverImageDecoder(context: Context, source: InputSource) {
     }
 
     suspend fun clear(): Boolean = lane.withLock { clearStaging(staging) }
+
+    /** Opportunistic revoke cleanup must not wait for another source's read. */
+    fun clearIfIdle(): Boolean {
+        if (!lane.tryLock()) return false
+        return try { clearStaging(staging) } finally { lane.unlock() }
+    }
+
+    /** At library load, sweep abandoned encoded inputs even when no photo is
+     *  subsequently decoded. Never delete an active stage in another VM. */
+    suspend fun cleanupAbandoned(): Boolean = lane.withLock {
+        InputSource.entries.map { clearStaging(stagingFor(it)) }.all { it }
+    }
 
     private fun clearStaging(staging: File): Boolean {
         if (!staging.exists()) return true

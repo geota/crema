@@ -5,6 +5,7 @@ import android.database.ContentObserver
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import coffee.crema.persist.SafeFile
@@ -12,6 +13,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -56,14 +60,14 @@ private val newestFirst = compareByDescending<FolderPhoto> { it.modifiedAtMs }.t
 
 /** Read only the top-level image rows. Keep at most the newest 500 in memory,
  *  even for a large camera folder. The count includes the older photos. */
-internal suspend fun folderPhotos(tree: Uri, cursor: Cursor): Pair<List<FolderPhoto>, Int> {
+internal fun folderPhotos(tree: Uri, cursor: Cursor, check: () -> Unit = {}): Pair<List<FolderPhoto>, Int> {
     val id = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
     val mime = cursor.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE)
     val modified = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
     val kept = PriorityQueue(FOLDER_PHOTO_CAP, newestFirst.reversed())
     var total = 0
     while (cursor.moveToNext()) {
-        currentCoroutineContext().ensureActive()
+        check()
         if (cursor.getString(mime) !in IMAGE_MIMES) continue
         val docId = cursor.getString(id) ?: continue
         total++
@@ -107,22 +111,50 @@ internal class SaverFolder(context: Context, access: FolderGrantAccess = Resolve
     private val cache = File(app.cacheDir, "saver/folder")
     private companion object { val lane = Mutex() }
 
+    private data class Fence(val generation: Long = 0, val denied: Boolean = false)
+    private val fence = MutableStateFlow(Fence())
     private fun chosen(): Uri? = grants.selected()
-    private fun authorized(tree: Uri): Boolean = runCatching { grants.authorized(tree) }.getOrDefault(false)
+    fun invalidate() { fence.update { Fence(it.generation + 1, true) } }
+    private fun clearCache(): Boolean = !cache.exists() || cache.deleteRecursively()
+    suspend fun cleanupAtLoad(): Boolean = withContext(Dispatchers.IO) {
+        lane.withLock {
+            // A successful folder replacement always purges old derivatives
+            // before the new receipt. Keep a valid selected folder's cache;
+            // retry failed cleanup after a revoked/cleared selection.
+            val selected = runCatching { chosen()?.takeIf(::authorized) }.getOrNull()
+            val cacheCleared = selected != null || clearCache()
+            val inputCleared = decoder.cleanupAbandoned()
+            cacheCleared && inputCleared
+        }
+    }
+    private fun authorized(tree: Uri): Boolean = !fence.value.denied && runCatching { grants.authorized(tree) }.getOrDefault(false)
 
     /** Revocation does not reliably trigger a document notification. Cheap
      *  exact-grant polling is independent of listing, decoding and rotation;
      *  it deliberately does not wait on the folder lane or a slow provider. */
     fun authorization(): Flow<Uri?> = flow {
         while (true) {
-            emit(runCatching { chosen()?.takeIf(::authorized) }.getOrNull())
+            val tree = runCatching { chosen()?.takeIf(::authorized) }.getOrNull()
+            emit(tree)
+            // Authorization is published first; cleanup never waits for a
+            // provider that owns the lane. Retry a failed deletion next poll.
+            if (tree == null && lane.tryLock()) {
+                try {
+                    if (runCatching { chosen()?.takeIf(::authorized) }.getOrNull() == null) {
+                        clearCache()
+                        decoder.clearIfIdle()
+                    }
+                } finally { lane.unlock() }
+            }
             delay(2_000)
         }
-    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    }.flowOn(Dispatchers.IO).combine(fence) { tree, state ->
+        tree.takeUnless { state.denied }
+    }.distinctUntilChanged()
 
-    private fun folderName(tree: Uri): String? {
+    private fun folderName(tree: Uri, signal: CancellationSignal): String? {
         val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        return resolver.query(root, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
+        return resolver.query(root, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null, signal)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         }
     }
@@ -130,8 +162,10 @@ internal class SaverFolder(context: Context, access: FolderGrantAccess = Resolve
     suspend fun choose(uri: Uri): Boolean = withContext(Dispatchers.IO) {
         lane.withLock {
             val old = runCatching { chosen() }.getOrNull()
-            val ok = grants.choose(uri) { folderName(uri) != null }
-            if (ok && old != uri) cache.deleteRecursively()
+            val before = fence.value
+            if ((old != uri || before.denied) && !clearCache()) return@withLock false
+            val ok = grants.choose(uri) { SaverProviderRead.read { signal -> folderName(uri, signal) } != null }
+            if (ok) fence.compareAndSet(before, before.copy(denied = false))
             ok
         }
     }
@@ -139,12 +173,15 @@ internal class SaverFolder(context: Context, access: FolderGrantAccess = Resolve
     /** Invalidate selection first; retain exact failed-revocation receipts
      *  for later erase/load. Clean derived and transient bytes even on a
      *  grant failure; never touch the original documents. */
-    suspend fun clear(): Boolean = withContext(Dispatchers.IO) {
-        lane.withLock {
-            val grantCleared = runCatching { grants.clear() }.getOrDefault(false)
-            val cacheCleared = !cache.exists() || cache.deleteRecursively()
-            val inputCleared = decoder.clear()
-            grantCleared && cacheCleared && inputCleared
+    suspend fun clear(): Boolean {
+        invalidate()
+        return withContext(Dispatchers.IO) {
+            lane.withLock {
+                val grantCleared = runCatching { grants.clear() }.getOrDefault(false)
+                val cacheCleared = clearCache()
+                val inputCleared = decoder.clear()
+                grantCleared && cacheCleared && inputCleared
+            }
         }
     }
 
@@ -152,18 +189,28 @@ internal class SaverFolder(context: Context, access: FolderGrantAccess = Resolve
         lane.withLock {
             try {
                 runCatching { grants.reconcile() }
-                val tree = chosen() ?: return@withLock FolderListing.NotChosen
+                val tree = chosen() ?: run {
+                    clearCache()
+                    decoder.clearIfIdle()
+                    return@withLock FolderListing.NotChosen
+                }
                 if (!authorized(tree)) {
-                    cache.deleteRecursively()
+                    clearCache()
+                    decoder.clearIfIdle()
                     return@withLock FolderListing.Missing
                 }
-                val rootId = DocumentsContract.getTreeDocumentId(tree)
-                val name = folderName(tree) ?: return@withLock FolderListing.Missing
-                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
-                val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED)
-                val (photos, total) = resolver.query(children, columns, null, null, null)?.use { folderPhotos(tree, it) }
-                    ?: return@withLock FolderListing.Missing
-                FolderListing.Ready(tree, name, photos, total, System.currentTimeMillis())
+                val listing = SaverProviderRead.read { signal ->
+                    val name = folderName(tree, signal) ?: return@read null
+                    val rootId = DocumentsContract.getTreeDocumentId(tree)
+                    val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
+                    val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED)
+                    val (photos, total) = resolver.query(children, columns, null, null, null, signal)?.use {
+                        folderPhotos(tree, it) { SaverProviderRead.check(signal) }
+                    } ?: return@read null
+                    FolderListing.Ready(tree, name, photos, total, System.currentTimeMillis())
+                }
+                if (!authorized(tree)) { clearCache(); decoder.clearIfIdle(); FolderListing.Missing }
+                else listing ?: FolderListing.Missing
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

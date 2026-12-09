@@ -86,7 +86,10 @@ internal class SaverController(context: Context, private val scope: CoroutineSco
             try {
                 StoreLock.mutex.withLock {
                     lane.withLock {
-                        if (!erasing) _state.value = readLibrary(readPrefs())
+                        if (!erasing) {
+                            if (!folder.cleanupAtLoad()) notice("Couldn't clear temporary screensaver photos; cleanup will be retried")
+                            _state.value = readLibrary(readPrefs())
+                        }
                     }
                 }
             } catch (e: CancellationException) { throw e }
@@ -172,6 +175,7 @@ internal class SaverController(context: Context, private val scope: CoroutineSco
     fun beginErase() {
         epoch++
         erasing = true
+        folder.invalidate()
         work?.cancel()
         _state.value = SaverLibraryUi(ready = true)
     }
