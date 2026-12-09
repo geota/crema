@@ -27,7 +27,6 @@
 	const id = $derived(shortScaleId(null, remembered?.id ?? null));
 	const statusText = $derived(pairing?.role === role && pairing.stage === 'choosing' ? 'Choosing in browser…'
 		: pairing?.role === role && pairing.stage === 'forgetting' ? 'Forgetting…'
-		: pairing?.role === role && pairing.stage === 'identifying' ? 'Identifying…'
 		: status === 'connected' ? 'Connected' : status === 'connecting' || pairing?.role === role ? 'Connecting…'
 		: status === 'reconnecting' ? 'Reconnecting…' : state === 'failed' ? 'Connection failed'
 		: 'Not connected');

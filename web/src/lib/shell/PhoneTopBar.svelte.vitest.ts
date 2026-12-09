@@ -14,7 +14,6 @@ import { getGrinderLinkStore } from '#lib/grinder/connected-link.svelte.js';
 import { GrinderState } from '#lib/core/crema-core.js';
 import { NO_DOSE_SCALE, NO_GRINDER, type ConnectedGrinderView } from '#lib/state/ui-state.svelte.js';
 import PhoneTopBar from './PhoneTopBar.svelte';
-import DoseRoleHost from '#lib/components/scale/DoseRoleHost.svelte';
 import { rememberDevice } from '#lib/ble/launch-reconnect.js';
 import PhoneBarRoute from '#lib/testing/PhoneBarRoute.svelte';
 import { phoneBarConfig, phoneDevicesOpen, setPhoneDevicesOpen, type PhoneBarConfig } from './phone-bar.svelte';
@@ -55,16 +54,13 @@ describe('PhoneTopBar', () => {
 			grinder: NO_GRINDER,
 			...state
 		});
-		let pairing = $state<{ role: 'scale' | 'dose-scale'; stage: 'choosing' | 'connecting' | 'identifying' } | null>(null);
+		let pairing = $state<{ role: 'scale' | 'dose-scale'; stage: 'choosing' | 'connecting' } | null>(null);
 		let locked = $state(false);
-		let identification = $state<{ role: 'scale' | 'dose-scale'; candidate: { id: string; name: string }; other: { id: string; name: string } } | null>(null);
 		const app = {
 			get scaleAssignmentLocked() { return locked; },
 			set scaleAssignmentLocked(v) { locked = v; },
 			get scalePairing() { return pairing; },
 			set scalePairing(v) { pairing = v; },
-			get scaleIdentification() { return identification; },
-			set scaleIdentification(v) { identification = v; },
 			state: { current },
 			connectDe1: vi.fn(),
 			connectScale: vi.fn(),
@@ -73,8 +69,6 @@ describe('PhoneTopBar', () => {
 			chooseAnotherScale: vi.fn(),
 			forgetScale: vi.fn(),
 			forgetDoseScale: vi.fn(),
-			confirmScaleIdentification: vi.fn(),
-			dismissScaleIdentification: vi.fn(),
 			disconnectDe1: vi.fn(),
 			disconnectScale: vi.fn(),
 			connectGrinder: vi.fn(),
@@ -83,7 +77,6 @@ describe('PhoneTopBar', () => {
 			retryReconnect: vi.fn()
 		};
 		mounted.push(mount(PhoneTopBar, { target, props: { app: app as unknown as CremaApp } }));
-		mounted.push(mount(DoseRoleHost, { target, props: { app: app as unknown as CremaApp } }));
 		flushSync();
 		return { app, target, current };
 	}
@@ -289,32 +282,13 @@ describe('PhoneTopBar', () => {
 		expect(app.forgetDoseScale).toHaveBeenCalledOnce();
 	});
 
-	it('the global identification prompt confirms only the candidate', () => {
-		const { app, current, target } = render();
+	it('the Devices sheet closes when a flow starts and does not cover Stop', () => {
+		const { app } = render();
 		openDevices();
-		current.doseScale = { ...NO_DOSE_SCALE, state: 'ready', name: 'Skale II' };
-		app.scalePairing = { role: 'dose-scale', stage: 'identifying' };
-		app.scaleIdentification = { role: 'dose-scale', candidate: { id: 'dose-id', name: 'Skale II' }, other: { id: 'cup-id', name: 'Skale II' } };
-		flushSync();
-		expect(phoneDevicesOpen()).toBe(false);
-		expect(target.querySelector('.drs-panel')?.textContent).toContain('Confirm dose scale');
-		button('Use Skale II · …SEID as dose scale').click();
-		expect(app.confirmScaleIdentification).toHaveBeenCalledOnce();
-	});
-
-	it('identification scrim disappears during active flow and returns when idle', () => {
-		const { app, current, target } = render();
-		current.doseScale = { ...NO_DOSE_SCALE, state: 'ready', name: 'Skale II' };
-		app.scalePairing = { role: 'dose-scale', stage: 'identifying' };
-		app.scaleIdentification = { role: 'dose-scale', candidate: { id: 'dose-id', name: 'Skale II' }, other: { id: 'cup-id', name: 'Skale II' } };
-		flushSync();
-		expect(target.querySelector('.drs-scrim')).not.toBeNull();
+		expect(phoneDevicesOpen()).toBe(true);
 		app.scaleAssignmentLocked = true;
 		flushSync();
-		expect(target.querySelector('.drs-scrim')).toBeNull();
-		app.scaleAssignmentLocked = false;
-		flushSync();
-		expect(target.querySelector('.drs-scrim')).not.toBeNull();
+		expect(phoneDevicesOpen()).toBe(false);
 	});
 
 	it('nothing to tap while a device is connecting', () => {

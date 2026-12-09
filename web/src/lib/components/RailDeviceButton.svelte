@@ -36,6 +36,7 @@
 		dual?: boolean;
 		disabled?: boolean;
 		assignment?: Snippet;
+		closeForFlow?: boolean;
 		onConnect: () => void;
 		onRetry: () => void;
 		onDisconnect: () => void;
@@ -49,6 +50,7 @@
 		dual = false,
 		disabled = false,
 		assignment,
+		closeForFlow = false,
 		onConnect,
 		onRetry,
 		onDisconnect
@@ -67,7 +69,7 @@
 
 	// The menu only makes sense while connected — drop it if the link changes.
 	$effect(() => {
-		if (!assignment && status !== 'connected') open = false;
+		if ((!assignment && status !== 'connected') || closeForFlow) open = false;
 	});
 
 	async function openMenu(): Promise<void> {

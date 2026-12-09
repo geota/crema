@@ -198,7 +198,6 @@ export interface ScaleManagerOptions {
  */
 export class ScaleManager {
 	private device: BleDevice | null = null;
-	#identifiedModel: string | null = null;
 
 	/** The connected scale's GATT UUIDs, learned from the core after connect. */
 	private uuids: ScaleUuids | null = null;
@@ -234,8 +233,6 @@ export class ScaleManager {
 	readonly role: ScaleRole;
 	readonly #slot: ScaleSlot;
 
-	/** Identified physical model, for disambiguating two devices of a model. */
-	get identifiedModel(): string | null { return this.#identifiedModel; }
 
 	constructor(
 		private readonly core: CremaCore,
@@ -413,7 +410,6 @@ export class ScaleManager {
 		const device = this.device;
 		this.device = null;
 		this.uuids = null;
-		this.#identifiedModel = null;
 		if (device === null) return;
 		device.disconnect();
 		void this.#clearSlot().catch(() => undefined);
@@ -502,10 +498,7 @@ export class ScaleManager {
 					if (current()) queryOutput = output;
 				},
 				onScaleIdentified: (name, label) => {
-					if (current()) {
-						this.#identifiedModel = label;
-						this.callbacks.onScaleIdentified(name, label);
-					}
+					if (current()) this.callbacks.onScaleIdentified(name, label);
 				},
 				// Store the UUIDs + install the sink HERE — before the program
 				// subscribes — so the sink's UUID→source mapping is ready.
@@ -603,7 +596,6 @@ export class ScaleManager {
 		const device = this.device;
 		this.device = null;
 		this.uuids = null;
-		this.#identifiedModel = null;
 		device?.disconnect();
 		// Reset the core's scale slice so a vanished scale leaves no stale
 		// weight + a reconnect starts clean (the same gap AND4 closed for

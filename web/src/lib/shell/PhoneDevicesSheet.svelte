@@ -10,6 +10,7 @@
 	 * (`#lib/grinder/devices-entry`). While connected its status names the
 	 * grind, never the battery.
 	 */
+	import { untrack } from 'svelte';
 	import BluetoothSlashIcon from 'phosphor-svelte/lib/BluetoothSlashIcon';
 	import FunnelIcon from 'phosphor-svelte/lib/FunnelIcon';
 	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
@@ -35,9 +36,9 @@
 
 	const ui = $derived(app?.state.current ?? null);
 	const blocker = $derived(open ? connectBlocker() : null);
-	// The app-wide identification prompt takes over whichever screen paired a scale.
+	// A machine-side start can happen while the sheet is open. Never cover Stop.
 	$effect(() => {
-		if (open && app?.scaleIdentification) onClose();
+		if (app?.scaleAssignmentLocked && untrack(() => open)) onClose();
 	});
 
 	function statusText(status: RailStatus): string {

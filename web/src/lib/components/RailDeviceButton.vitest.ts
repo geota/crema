@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { fromStore, writable } from 'svelte/store';
 import type { BleConnectionState } from '#lib/ble/connection-state.js';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { getBeanStore } from '#lib/bean/index.js';
@@ -15,6 +16,7 @@ import type { CremaApp } from '#lib/state/index.js';
 import RailDeviceButton from './RailDeviceButton.svelte';
 import RailDevices from './RailDevices.svelte';
 import { getScaleButtonFeedback } from '#lib/scale/button-feedback.svelte.js';
+import { rememberDevice } from '#lib/ble/launch-reconnect.js';
 import { railAction, railDotClass, railLabel, railStatus, type RailDevice } from './rail-status';
 
 describe('rail status policy', () => {
@@ -190,7 +192,10 @@ describe('RailDevices', () => {
 		doseScale: DoseScaleView = NO_DOSE_SCALE,
 		scaleState: BleConnectionState = 'idle'
 	) {
+		const locked = fromStore(writable(false));
 		const app = {
+			get scaleAssignmentLocked() { return locked.current; },
+			set scaleAssignmentLocked(v) { locked.current = v; },
 			state: {
 				current: { de1State: 'idle', scaleState, de1Diagnostics: {}, grinder, doseScale }
 			},
@@ -268,12 +273,25 @@ describe('RailDevices', () => {
 		expect(app.retryReconnect).toHaveBeenCalledWith('dose-scale');
 	});
 
-	it("a remembered dose scale that's down: its dot is off and a tap connects the dose scale", () => {
+	it("a remembered dose scale that's down: its dot is off and Reconnect connects the dose scale", () => {
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
 		const { app, target } = render(NO_GRINDER, { ...NO_DOSE_SCALE, remembered: true });
 		target.querySelector<HTMLButtonElement>('[aria-label="Dose scale — disconnected — click for options"]')!.click();
 		flushSync();
-		target.querySelector<HTMLButtonElement>('[aria-label="Pair dose scale"]')!.click();
+		target.querySelector<HTMLButtonElement>('[aria-label="Reconnect dose scale"]')!.click();
 		expect(app.connectDoseScale).toHaveBeenCalledOnce();
+	});
+
+	it('closes an open scale assignment menu when a flow starts', () => {
+		const { app, target } = render();
+		const trigger = target.querySelector<HTMLButtonElement>('[aria-label="Brew scale — disconnected — click for options"]')!;
+		trigger.click();
+		flushSync();
+		expect(trigger.getAttribute('aria-expanded')).toBe('true');
+		app.scaleAssignmentLocked = true;
+		flushSync();
+		expect(trigger.getAttribute('aria-expanded')).toBe('false');
+		expect(target.querySelector('[role="dialog"]')).toBeNull();
 	});
 
 	it('a scale-button press pulses the scale dot only (#672)', () => {

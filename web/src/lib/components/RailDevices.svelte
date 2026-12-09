@@ -64,6 +64,7 @@
 	deviceName={ui?.scaleName ?? null}
 	pulse={scalePulse}
 	dual
+	closeForFlow={app?.scaleAssignmentLocked}
 	disabled={!app}
 	onConnect={() => connect('scale')}
 	onRetry={() => app?.retryReconnect('scale')}
@@ -76,6 +77,7 @@
 	linkState={dose.state}
 	deviceName={dose.name}
 	dual
+	closeForFlow={app?.scaleAssignmentLocked}
 	disabled={!app}
 	onConnect={() => void app?.connectDoseScale()}
 	onRetry={() => app?.retryReconnect('dose-scale')}

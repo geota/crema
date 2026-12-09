@@ -1,6 +1,5 @@
 /**
- * Devices' Dose scale card and role sheet (#666, the dual-scale design's Main
- * and RoleSheet boards).
+ * Devices' Dose scale card (#666).
  */
 
 import { afterEach, beforeEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -12,7 +11,6 @@ import { rememberDevice } from '#lib/ble/launch-reconnect.js';
 import type { CremaApp } from '#lib/state/index.js';
 import type { ScaleCapabilities } from '#lib/core/index.js';
 import DoseScaleCard from './DoseScaleCard.svelte';
-import DoseRoleSheet from './DoseRoleSheet.svelte';
 
 let component: ReturnType<typeof mount> | null = null;
 
@@ -109,51 +107,5 @@ describe('DoseScaleCard', () => {
 		expect(c.cbs.connectDoseScale).toHaveBeenCalledOnce();
 		expect(c.cbs.chooseAnotherScale).toHaveBeenCalledWith('dose-scale');
 		expect(c.cbs.forgetDoseScale).toHaveBeenCalledOnce();
-	});
-});
-
-describe('DoseRoleSheet', () => {
-	function sheet(cupWeight: number, doseWeight: number) {
-		const cbs = { onConfirm: vi.fn(), onNotNow: vi.fn() };
-		const props = $state({
-			role: 'Dose scale',
-			candidateLabel: 'Skale II · …4F21',
-			otherLabel: 'Skale II · …D66A',
-			candidateWeight: doseWeight,
-			otherWeight: cupWeight,
-			canConfirm: true,
-			locked: false,
-			weightUnit: 'g' as const,
-			...cbs
-		});
-		const target = document.body.appendChild(document.createElement('div'));
-		component = mount(DoseRoleSheet, { target, props });
-		flushSync();
-		const primary = () => target.querySelector<HTMLButtonElement>('.drs-primary')!;
-		return { target, cbs, props, primary };
-	}
-
-	it('confirms only the newly selected scale and identity', () => {
-		const s = sheet(0, 0);
-		expect(s.target.textContent).toContain('Confirm dose scale');
-		expect(s.primary().textContent?.trim()).toBe('Use Skale II · …4F21 as dose scale');
-		s.primary().click();
-		expect(s.cbs.onConfirm).toHaveBeenCalledWith();
-	});
-
-	it('movement on the other scale highlights its weight without changing the confirmation', () => {
-		const s = sheet(0, 0);
-		s.props.otherWeight = 42.6;
-		flushSync();
-		expect(s.target.querySelector('.drs-opt.is-moved')!.textContent).toContain('…D66A');
-		expect(s.primary().textContent?.trim()).toBe('Use Skale II · …4F21 as dose scale');
-	});
-
-	it('Not now, and Escape, decline', () => {
-		const s = sheet(0, 0);
-		[...s.target.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click();
-		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-		expect(s.cbs.onNotNow).toHaveBeenCalledTimes(2);
-		expect(s.cbs.onConfirm).not.toHaveBeenCalled();
 	});
 });
