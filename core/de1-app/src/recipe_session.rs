@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use de1_domain::{
     BrewDebitBag, BrewDebitPlan, BrewRecipe, BrewSessionSummary, CaptureAuthority,
-    CaptureCheckpoint, CaptureRevision, CupChanges, CupEvent, CupState, DeviceRole, FlowEnd,
-    IssueTier, LiveBrewSummaryDraft, MachineSession, MigrateCtx, OpenRunProjection, OwnedShot,
-    OwnerRelease, ProfileChoice, RecipeDoc, RecipeEntry, RecipeFacts, RecipeRun, RecipeRunView,
-    ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds, RunNow, RunPhase,
-    RunReading, ShotCaptureContext, ShotDisposition, StepGroup, StepKind, StoredShot,
-    migrate_recipe, new_run_id, validate_recipe,
+    CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, CupChanges, CupEvent, CupState,
+    DeviceRole, FlowEnd, IssueTier, LiveBrewSummaryDraft, MachineSession, MigrateCtx,
+    OpenRunProjection, OwnedShot, OwnerRelease, ProfileChoice, RecipeDoc, RecipeEntry, RecipeFacts,
+    RecipeRun, RecipeRunView, ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds,
+    RunNow, RunPhase, RunReading, ShotCaptureContext, ShotDisposition, StepGroup, StepKind,
+    StoredShot, migrate_recipe, new_run_id, validate_recipe,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -60,7 +60,11 @@ pub struct RecipeCapturedShot {
     /// The whole-run row paired with this actual closing component shot.
     pub summary_row: Option<Box<StoredShot>>,
     pub brew_debit: Option<BrewDebitPlan>,
+    pub component_debit: Option<ComponentDebitPlan>,
     pending_brew_summary: Option<LiveBrewSummaryDraft>,
+    // A discarded pull's coffee was already ground at physical completion.
+    // Keeping it later must never mint another component debit.
+    was_discarded: bool,
     // Only the actual discarded payload can be kept through this Rust-only
     // handoff. Preserve its old cup facts until the Undo is consumed.
     discard_at_stop: Option<DiscardedRecipeShot>,
@@ -72,6 +76,32 @@ impl RecipeCapturedShot {
     #[must_use]
     pub fn needs_brew_summary(&self) -> bool {
         self.pending_brew_summary.is_some()
+    }
+
+    /// Plan a newly kept physical component using its existing shot debit
+    /// rule. No actual library write occurs here. An already stamped row or
+    /// a discarded pull kept by Undo must not debit again.
+    ///
+    /// # Errors
+    /// Not a fresh kept capture, mismatched bag or invalid dose.
+    pub fn plan_component_debit(
+        &mut self,
+        bag: Option<&BrewDebitBag>,
+        fallback_dose_g: Option<f32>,
+    ) -> Result<(), String> {
+        if self.disposition != ShotDisposition::Record
+            || self.was_discarded
+            || self.component_debit.is_some()
+            || self.shot.bag_debit.is_some()
+            || self.summary_row.is_some()
+        {
+            return Err("Component debit was already planned or is not a fresh kept shot".into());
+        }
+        let plan = ComponentDebitPlan::for_row(&self.shot, bag, fallback_dose_g)
+            .ok_or("Invalid component shot debit facts")?;
+        self.shot.bag_debit = plan.debit.bag_debit;
+        self.component_debit = Some(plan);
+        Ok(())
     }
 
     /// Plan the summary's debit exactly once using the bag AFTER any
@@ -99,6 +129,18 @@ impl RecipeCapturedShot {
                 .is_some_and(|g| g.is_finite() && g >= 0.0)
         {
             return Err("Plan the component shot's existing bag effect first".into());
+        }
+        if let Some(component) = &self.component_debit
+            && draft.bean_id().is_some()
+            && draft.bean_id()
+                == self
+                    .shot
+                    .bean
+                    .as_ref()
+                    .and_then(|bean| bean.bean_id.as_deref())
+            && component.post_bag().as_ref() != bag
+        {
+            return Err("Summary bag is not the ordered post-component balance".into());
         }
         let (row, plan) = draft.finish(bag)?;
         self.summary_row = Some(Box::new(row));
@@ -534,7 +576,9 @@ impl CremaCore {
             replaced_shots: pending.replaced_shots,
             summary_row: None,
             brew_debit: None,
+            component_debit: None,
             pending_brew_summary: pending.brew_summary,
+            was_discarded: pending.disposition == ShotDisposition::DiscardAborted,
             discard_at_stop: pending.discard_at_stop,
         })
     }
@@ -1569,8 +1613,8 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     use de1_history::store::{
         Applied, CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenOptions,
-        RecipeCaptureCommit, RecipeCaptureDelivery, RecipeCaptureJournalItem, Role, RowIn, Store,
-        Write,
+        RecipeCaptureCommit, RecipeCaptureDelivery, RecipeCaptureJournalItem,
+        RecipeCaptureLibraryEffects, Role, RowIn, Store, Write,
     };
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1605,6 +1649,8 @@ mod tests {
             replaced_shots: capture.replaced_shots,
             released_shots: vec![],
             brew_debit: capture.brew_debit,
+            component_debit: capture.component_debit,
+            expected_library_effect: None,
             session_only: false,
             closed_run_json: capture.events.into_iter().find_map(|e| match e {
                 RunEvent::Closed(closed) => Some(serde_json::to_string(&closed.record).unwrap()),
@@ -1640,6 +1686,8 @@ mod tests {
             replaced_shots: vec![],
             released_shots: change.released_shots,
             brew_debit: change.brew_debit,
+            component_debit: None,
+            expected_library_effect: None,
             session_only: change.session_only,
         }
     }
@@ -2641,22 +2689,32 @@ mod tests {
                 })
             };
             let mut prior_shot = None;
+            let mut library_marker = None;
             if shot_first == Some(true) {
                 core.recipe_shot_mint = || "shot:component-before-hand".into();
                 kept_shot(&mut core, 1_000);
                 let mut capture = captured(&mut core);
                 assert!(!capture.needs_brew_summary());
-                let debit = de1_domain::shot_debit(&de1_domain::ShotDebitInput {
-                    has_bag: true,
-                    bag: Some(de1_domain::BagWeight {
+                let before = BrewDebitBag {
+                    weight: de1_domain::BagWeight {
                         remaining: 30.0,
                         bag_size: 100.0,
-                    }),
-                    dose_g: capture.shot.metadata.dose,
-                    debit: true,
-                });
-                assert_eq!(debit.remaining, Some(bag.weight.remaining));
-                capture.shot.bag_debit = debit.bag_debit;
+                    },
+                    ..bag.clone()
+                };
+                let wrong = BrewDebitBag {
+                    bean_id: "bean:other".into(),
+                    ..before.clone()
+                };
+                assert!(capture.plan_component_debit(Some(&wrong), None).is_err());
+                capture
+                    .plan_component_debit(Some(&before), Some(99.0))
+                    .unwrap();
+                assert!(capture.plan_component_debit(Some(&before), None).is_err());
+                let component = capture.component_debit.as_ref().unwrap();
+                assert_eq!(component.dose_g, Some(18.0));
+                assert_eq!(component.post_bag().as_ref(), Some(&bag));
+                assert_eq!(capture.shot.bag_debit, Some(18.0));
                 prior_shot = Some(capture.shot.id.clone());
                 last = capture_commit(capture, Some(last.checkpoint.stamp), &authority);
                 seq += 1;
@@ -2666,6 +2724,33 @@ mod tests {
                         .unwrap(),
                     Applied::Done(_)
                 ));
+                let item = RecipeCaptureJournalItem {
+                    tab: "tab".into(),
+                    seq,
+                    at_ms: 0,
+                    capture: last.clone(),
+                };
+                let RecipeCaptureLibraryEffects::Apply { marker, updates } = store
+                    .recipe_capture_library_effects(&item, None, std::slice::from_ref(&before))
+                    .unwrap()
+                else {
+                    panic!("component effect")
+                };
+                assert_eq!(updates.len(), 1);
+                assert_eq!(updates[0].before, before.weight);
+                assert_eq!(updates[0].remaining, bag.weight.remaining);
+                assert!(!updates[0].emptied);
+                library_marker = Some(marker);
+                assert_eq!(
+                    store
+                        .recipe_capture_library_effects(
+                            &item,
+                            library_marker.as_ref(),
+                            std::slice::from_ref(&bag)
+                        )
+                        .unwrap(),
+                    RecipeCaptureLibraryEffects::AlreadyApplied
+                );
             } else {
                 let RecipeHandChange::Checkpoint { change, output } = core
                     .recipe_live_hand_input(action(RunActionKind::Start, None), time(1_000), None)
@@ -2726,7 +2811,7 @@ mod tests {
                 bean_id: "bean:other".into(),
                 ..bag.clone()
             };
-            let close = if shot_first == Some(false) {
+            let mut close = if shot_first == Some(false) {
                 let RecipeHandChange::Checkpoint { change, output } = core
                     .recipe_live_hand_input(
                         action(RunActionKind::Next, Some("s_pour0001")),
@@ -2778,18 +2863,28 @@ mod tests {
                 // The same-bag closing component must already carry its
                 // existing effect, and the summary then takes the balance.
                 assert!(capture.finish_brew_summary(Some(&bag)).is_err());
-                let debit = de1_domain::shot_debit(&de1_domain::ShotDebitInput {
-                    has_bag: true,
-                    bag: Some(de1_domain::BagWeight {
+                let before = BrewDebitBag {
+                    weight: de1_domain::BagWeight {
                         remaining: 30.0,
                         bag_size: 100.0,
-                    }),
-                    dose_g: capture.shot.metadata.dose,
-                    debit: true,
-                });
-                assert_eq!(debit.remaining, Some(bag.weight.remaining));
-                capture.shot.bag_debit = debit.bag_debit;
+                    },
+                    ..bag.clone()
+                };
+                let wrong = BrewDebitBag {
+                    bean_id: "bean:other".into(),
+                    ..before.clone()
+                };
+                assert!(capture.plan_component_debit(Some(&wrong), None).is_err());
+                capture
+                    .plan_component_debit(Some(&before), Some(99.0))
+                    .unwrap();
+                assert!(capture.plan_component_debit(Some(&before), None).is_err());
+                let component = capture.component_debit.as_ref().unwrap();
+                assert_eq!(component.dose_g, Some(18.0));
+                assert_eq!(component.post_bag().as_ref(), Some(&bag));
+                assert_eq!(capture.shot.bag_debit, Some(18.0));
                 assert!(capture.finish_brew_summary(Some(&wrong_bag)).is_err());
+                assert!(capture.finish_brew_summary(Some(&before)).is_err());
                 assert!(capture.needs_brew_summary());
                 // The caller supplies the balance after the component's own
                 // ordered effect; the summary takes only what remains.
@@ -2823,6 +2918,7 @@ mod tests {
                 assert!(output.commands.is_empty());
                 session_commit(*change, last.checkpoint.stamp.clone())
             };
+            close.expected_library_effect = library_marker.clone();
             let plan = close.brew_debit.as_ref().unwrap();
             let summary = close
                 .rows
@@ -2917,6 +3013,17 @@ mod tests {
                 assert!(row.as_object_mut().unwrap().remove("bagDebit").is_some());
                 component.row_json = row.to_string();
                 invalids.push(unstamped);
+                let mut wrong_chain = close.clone();
+                let component = wrong_chain.component_debit.as_mut().unwrap();
+                // This modified component is internally consistent: the
+                // existing rule would take 18 from 31, but the summary's
+                // 12g before balance no longer follows it.
+                component.bag.as_mut().unwrap().weight.remaining = 31.0;
+                component.debit.remaining = Some(13.0);
+                invalids.push(wrong_chain);
+                let mut wrong_row = close.clone();
+                wrong_row.component_debit.as_mut().unwrap().row_id = "shot:wrong-component".into();
+                invalids.push(wrong_row);
             }
             for wrong in invalids {
                 seq += 1;
@@ -2953,6 +3060,27 @@ mod tests {
                 store.recipe_capture_delivery(&pending).unwrap(),
                 RecipeCaptureDelivery::Ready
             );
+            let library_before = BrewDebitBag {
+                weight: de1_domain::BagWeight {
+                    remaining: if shot_first == Some(false) {
+                        30.0
+                    } else {
+                        12.0
+                    },
+                    bag_size: 100.0,
+                },
+                ..bag.clone()
+            };
+            assert!(matches!(
+                store
+                    .recipe_capture_library_effects(
+                        &pending,
+                        library_marker.as_ref(),
+                        std::slice::from_ref(&library_before)
+                    )
+                    .unwrap(),
+                RecipeCaptureLibraryEffects::Blocked { .. }
+            ));
             let write = Write::RecipeCapture(Box::new(pending.capture.clone()));
             store.faults().fail_at("recipe_capture.checkpoint", 0);
             assert!(
@@ -2976,6 +3104,96 @@ mod tests {
                 store.recipe_capture_delivery(&pending).unwrap(),
                 RecipeCaptureDelivery::Committed
             );
+            let mut wrong_tab = pending.clone();
+            wrong_tab.tab = "other-example-tab".into();
+            let mut wrong_seq = pending.clone();
+            wrong_seq.seq += 1;
+            let mut wrong_time = pending.clone();
+            wrong_time.at_ms += 1;
+            for wrong in [&wrong_tab, &wrong_seq, &wrong_time] {
+                assert!(matches!(
+                    store
+                        .recipe_capture_library_effects(
+                            wrong,
+                            library_marker.as_ref(),
+                            std::slice::from_ref(&library_before)
+                        )
+                        .unwrap(),
+                    RecipeCaptureLibraryEffects::Blocked { .. }
+                ));
+            }
+            let mut wrong_balance = library_before.clone();
+            wrong_balance.weight.remaining += 1.0;
+            assert!(matches!(
+                store
+                    .recipe_capture_library_effects(
+                        &pending,
+                        library_marker.as_ref(),
+                        &[wrong_balance]
+                    )
+                    .unwrap(),
+                RecipeCaptureLibraryEffects::Blocked { .. }
+            ));
+            if library_marker.is_some() {
+                assert!(matches!(
+                    store
+                        .recipe_capture_library_effects(
+                            &pending,
+                            None,
+                            std::slice::from_ref(&library_before)
+                        )
+                        .unwrap(),
+                    RecipeCaptureLibraryEffects::Blocked { .. }
+                ));
+            }
+            // After the exact SQLite receipt one atomic library CAS covers all
+            // newly debited rows. In the shot-final case it is 30→0, not
+            // independent 30→12 and 12→0 saves that could tear at a crash.
+            let RecipeCaptureLibraryEffects::Apply { marker, updates } = store
+                .recipe_capture_library_effects(
+                    &pending,
+                    library_marker.as_ref(),
+                    std::slice::from_ref(&library_before),
+                )
+                .unwrap()
+            else {
+                panic!("exact ordered capture effects")
+            };
+            assert_eq!(updates.len(), 1);
+            assert_eq!(updates[0].bean_id, bag.bean_id);
+            assert_eq!(updates[0].before, library_before.weight);
+            assert_eq!(updates[0].remaining, 0.0);
+            assert!(updates[0].emptied);
+            let mut after = library_before;
+            after.weight.remaining = 0.0;
+            let marker: de1_history::store::RecipeCaptureEffectMarker =
+                serde_json::from_str(&serde_json::to_string(&marker).unwrap()).unwrap();
+            // Lost acknowledgement after saving both marker and weights is
+            // reconciled without another debit; saving only weights is not.
+            assert_eq!(
+                store
+                    .recipe_capture_library_effects(
+                        &pending,
+                        Some(&marker),
+                        std::slice::from_ref(&after)
+                    )
+                    .unwrap(),
+                RecipeCaptureLibraryEffects::AlreadyApplied
+            );
+            assert!(matches!(
+                store
+                    .recipe_capture_library_effects(&pending, library_marker.as_ref(), &[after])
+                    .unwrap(),
+                RecipeCaptureLibraryEffects::Blocked { .. }
+            ));
+            for wrong in [&wrong_tab, &wrong_seq, &wrong_time] {
+                assert!(matches!(
+                    store
+                        .recipe_capture_library_effects(wrong, Some(&marker), &[])
+                        .unwrap(),
+                    RecipeCaptureLibraryEffects::Blocked { .. }
+                ));
+            }
             let mut changed = pending.clone();
             changed
                 .capture
@@ -3029,6 +3247,32 @@ mod tests {
                 )
                 .is_err()
             );
+            // An older payload-only receipt cannot authorize even an exact
+            // effect marker; the original RPC proof is indispensable.
+            let raw: String = store
+                .raw()
+                .query_row(
+                    "SELECT value FROM meta WHERE key = 'recipe_capture_checkpoint'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let mut old: Value = serde_json::from_str(&raw).unwrap();
+            assert!(old.as_object_mut().unwrap().remove("rpc").is_some());
+            store
+                .raw()
+                .execute(
+                    "UPDATE meta SET value = ?1 WHERE key = 'recipe_capture_checkpoint'",
+                    [old.to_string()],
+                )
+                .unwrap();
+            assert!(store.recipe_capture_committed(&close).unwrap());
+            assert!(matches!(
+                store
+                    .recipe_capture_library_effects(&pending, Some(&marker), &[])
+                    .unwrap(),
+                RecipeCaptureLibraryEffects::Blocked { .. }
+            ));
         }
     }
 
@@ -4238,6 +4482,11 @@ mod tests {
                 .any(|e| matches!(e, RunEvent::FlowCounted { flow_id, .. } if flow_id == &old_id))
         );
         assert_eq!(discard.shot.run.as_ref().unwrap().run_id, "run:example");
+        assert!(
+            discard.plan_component_debit(None, Some(18.0)).is_err(),
+            "Undo cannot mint another debit, even without a bag stamp"
+        );
+        assert!(discard.component_debit.is_none());
         assert_eq!(
             out.events
                 .iter()

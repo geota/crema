@@ -559,9 +559,10 @@ pub use recipe_rules::{
 };
 pub use recipe_run::{
     ARMED_SCREEN_HOLD_MS, BrewDebitBag, BrewDebitPlan, CaptureAuthority, CaptureCheckpoint,
-    CaptureRevision, DETACH_WINDOW_MS, DONE_FADE_MS, FlowClaim, FlowEnd, LiveBrewSummaryDraft,
-    OpenRunProjection, OwnedShot, OwnerRelease, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction,
-    RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
+    CaptureRevision, ComponentDebitPlan, DETACH_WINDOW_MS, DONE_FADE_MS, FlowClaim, FlowEnd,
+    LiveBrewSummaryDraft, OpenRunProjection, OwnedShot, OwnerRelease, RUN_TIMEOUT_MS, RecipeRun,
+    ResumeFacts, RunAction, RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading,
+    SCREEN_LONG_STEP_S, end_reason,
 };
 pub use recipe_store::{
     LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,

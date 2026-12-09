@@ -52,6 +52,14 @@ pub struct RecipeCaptureCommit {
     /// No plan on recovered/ordinary rows (no bag effect replay).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brew_debit: Option<de1_domain::BrewDebitPlan>,
+    /// Fresh physical component's exact existing debit, if planned by the
+    /// ordered caller. Undo/recovery must not re-debit a previously ground dose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component_debit: Option<de1_domain::ComponentDebitPlan>,
+    /// Exact prior marker of the device's atomic bean-library effect save.
+    /// This remains unchanged by session-only or no-effect captures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_library_effect: Option<RecipeCaptureEffectMarker>,
     /// A discrete session checkpoint without a capture or ownership change.
     /// It may replace an actually unused group, not merely an empty set
     /// of positive owners. The store verifies the prior group in the same
@@ -73,6 +81,12 @@ pub struct RecipeCaptureJournalItem {
     pub capture: RecipeCaptureCommit,
 }
 
+impl RecipeCaptureJournalItem {
+    fn valid_identity(&self) -> bool {
+        !self.tab.trim().is_empty() && self.seq != 0 && i64::try_from(self.seq).is_ok()
+    }
+}
+
 /// Delivery state of the original persisted journal item, read from one
 /// consistent SQLite cut. Only Committed is a receipt for effects. Ready
 /// allows the exact retry, not a new capture or a library mutation.
@@ -82,6 +96,42 @@ pub enum RecipeCaptureDelivery {
     Ready,
     Committed,
     Blocked { reason: String },
+}
+
+/// Device-local marker stored atomically with affected bean weights, never
+/// a portable library field. It proves an acknowledged capture's effects
+/// already landed when a crash occurred before deleting its journal item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipeCaptureEffectMarker {
+    pub stamp: CaptureRevision,
+    pub fingerprint: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeCaptureBagUpdate {
+    pub bean_id: String,
+    pub before: de1_domain::BagWeight,
+    pub remaining: f32,
+    pub emptied: bool,
+}
+
+/// The caller reads current (non-tombstoned) local bags and its durable
+/// marker under the same library writer lock. Apply means save *all* the
+/// changes + marker together, await durable success, then retire journal.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum RecipeCaptureLibraryEffects {
+    NoChange,
+    AlreadyApplied,
+    Apply {
+        marker: RecipeCaptureEffectMarker,
+        updates: Vec<RecipeCaptureBagUpdate>,
+    },
+    Blocked {
+        reason: String,
+    },
 }
 
 /// The RPC that actually landed the immutable payload. A later payload-only
@@ -288,6 +338,13 @@ fn validate_stamp(
     if c.expected.as_ref() != actual || stamp.lineage.trim().is_empty() {
         return Err(refused("Capture checkpoint changed"));
     }
+    if let Some(marker) = &c.expected_library_effect
+        && (marker.stamp.authority != stamp.authority
+            || (marker.stamp.lineage == stamp.lineage && marker.stamp.revision >= stamp.revision)
+            || (c.component_debit.is_none() && c.brew_debit.is_none()))
+    {
+        return Err(refused("Invalid library effect predecessor"));
+    }
     // Empty current ownership need not mean an empty active history group:
     // a lost redo may have left superseded linked rows. Do not replace this
     // run by a pick until an explicit terminal/abandon contract exists.
@@ -379,6 +436,8 @@ fn validate_session_only(
     if !c.rows.is_empty()
         || c.closed_run_json.is_some()
         || c.brew_debit.is_some()
+        || c.component_debit.is_some()
+        || c.expected_library_effect.is_some()
         || !c.replaced_shots.is_empty()
         || !c.released_shots.is_empty()
     {
@@ -741,6 +800,141 @@ fn validate_summary(
     }))
 }
 
+/// A planned physical component is exactly one new actual machine row,
+/// independent of any summary. A same-bag live summary must use its
+/// exact post-component facts, not just a row with a nonnegative stamp.
+fn validate_component_debit(
+    c: &RecipeCaptureCommit,
+    summary: Option<&OwnedShot>,
+) -> std::result::Result<(), Fail> {
+    let Some(plan) = &c.component_debit else {
+        return Ok(());
+    };
+    let mut rows = c.rows.iter().filter(|r| {
+        serde_json::from_str::<Value>(&r.row_json)
+            .ok()
+            .is_none_or(|v| {
+                summary.is_none_or(|summary| crate::derive::row_id(&v) != Some(summary.id.as_str()))
+            })
+    });
+    let row = rows
+        .next()
+        .ok_or_else(|| refused("Missing planned component row"))?;
+    if rows.next().is_some() || row.pulled {
+        return Err(refused("Invalid planned component rows"));
+    }
+    let actual = de1_domain::StoredShot::from_json(&row.row_json)
+        .map_err(|_| refused("Unreadable component row"))?;
+    if !plan.matches(&actual) {
+        return Err(refused("Component debit does not match its actual row"));
+    }
+    if let Some(summary_plan) = &c.brew_debit
+        && let Some(bean_id) = actual
+            .bean
+            .as_ref()
+            .and_then(|bean| bean.bean_id.as_deref())
+    {
+        let summary_row = c
+            .rows
+            .iter()
+            .find_map(|row| {
+                let shot = de1_domain::StoredShot::from_json(&row.row_json).ok()?;
+                (shot.id == summary_plan.row_id).then_some(shot)
+            })
+            .ok_or_else(|| refused("Missing planned summary"))?;
+        if summary_row
+            .bean
+            .as_ref()
+            .and_then(|bean| bean.bean_id.as_deref())
+            == Some(bean_id)
+            && summary_plan.bag != plan.post_bag()
+        {
+            return Err(refused(
+                "Summary debit does not follow component bag balance",
+            ));
+        }
+    }
+    Ok(())
+}
+
+// Fold component and summary in actual capture order against the caller's
+// current library. Output is one CAS per changed bag, never intermediate
+// writes. A missing component plan cannot be treated as already debited;
+// discarded/Undo's prior effect needs its separate durable proof first.
+fn library_effect_updates(
+    c: &RecipeCaptureCommit,
+    bags: &[de1_domain::BrewDebitBag],
+) -> std::result::Result<Vec<RecipeCaptureBagUpdate>, String> {
+    let rows: Vec<_> = c
+        .rows
+        .iter()
+        .map(|row| {
+            de1_domain::StoredShot::from_json(&row.row_json)
+                .map_err(|_| "Invalid captured row".to_owned())
+        })
+        .collect::<std::result::Result<_, _>>()?;
+    if rows.iter().any(|row| {
+        !row.run_only
+            && row.brew_method.is_none()
+            && c.component_debit
+                .as_ref()
+                .is_none_or(|plan| plan.row_id != row.id)
+    }) {
+        return Err("Missing exact component debit or prior-abort effect proof".into());
+    }
+    let mut working = BTreeMap::new();
+    for bag in bags {
+        if working.insert(bag.bean_id.as_str(), bag.weight).is_some() {
+            return Err("Duplicate local bag identity".into());
+        }
+    }
+    let mut updates = BTreeMap::<String, RecipeCaptureBagUpdate>::new();
+    let plans = c
+        .component_debit
+        .as_ref()
+        .map(|p| (&p.row_id, p.bag.as_ref(), &p.debit))
+        .into_iter()
+        .chain(
+            c.brew_debit
+                .as_ref()
+                .map(|p| (&p.row_id, p.bag.as_ref(), &p.debit)),
+        );
+    for (row_id, bag, debit) in plans {
+        let row = rows
+            .iter()
+            .find(|row| row.id == *row_id)
+            .ok_or("Missing exact effect row")?;
+        let Some(bean_id) = row.bean.as_ref().and_then(|bean| bean.bean_id.as_deref()) else {
+            continue;
+        };
+        let current = working.get(bean_id).copied();
+        if current != bag.map(|b| b.weight) {
+            return Err("Local bag balance changed before capture effects".into());
+        }
+        if let Some(remaining) = debit.remaining {
+            let before = current.ok_or("Missing local debit bag")?;
+            let update = updates
+                .entry(bean_id.to_owned())
+                .or_insert(RecipeCaptureBagUpdate {
+                    bean_id: bean_id.to_owned(),
+                    before,
+                    remaining,
+                    emptied: false,
+                });
+            update.remaining = remaining;
+            update.emptied |= debit.emptied;
+            working.insert(
+                bean_id,
+                de1_domain::BagWeight {
+                    remaining,
+                    ..before
+                },
+            );
+        }
+    }
+    Ok(updates.into_values().collect())
+}
+
 fn validate_owners(
     tx: &Transaction<'_>,
     c: &RecipeCaptureCommit,
@@ -897,6 +1091,7 @@ pub(super) fn capture_in(
         return Err(refused("A rearmed run cannot already own shots"));
     }
     let summary = validate_summary(tx, previous.as_ref(), c, closed.as_ref())?;
+    validate_component_debit(c, summary.as_ref())?;
     let incoming = new_links(tx, c, summary.as_ref())?;
     let patches = if c.released_shots.is_empty() || closed.is_some() {
         preserve_previous_owners(tx, previous.as_ref(), c, closed.as_ref(), &incoming)?;
@@ -1000,11 +1195,7 @@ impl Store {
         let blocked = |reason: &str| Blocked {
             reason: reason.into(),
         };
-        if self.info.role != super::Role::Authority
-            || item.tab.trim().is_empty()
-            || item.seq == 0
-            || i64::try_from(item.seq).is_err()
-        {
+        if self.info.role != super::Role::Authority || !item.valid_identity() {
             return Ok(blocked("Invalid local capture delivery"));
         }
         self.read(|conn, _, _| {
@@ -1048,6 +1239,62 @@ impl Store {
                 return Ok(blocked("Capture RPC sequence gap"));
             }
             Ok(Ready)
+        })
+    }
+
+    /// Derive the local bean-library CAS only after the exact immutable
+    /// capture receipt landed. A marker saved atomically with bag changes
+    /// makes an uncertain library-save acknowledgement idempotent. Call
+    /// under the local library write gate; never apply a Ready/Blocked item,
+    /// and never release the gate before durable library acknowledgement.
+    ///
+    /// # Errors
+    /// Store/read failure or unreadable receipt metadata.
+    pub fn recipe_capture_library_effects(
+        &mut self,
+        item: &RecipeCaptureJournalItem,
+        marker: Option<&RecipeCaptureEffectMarker>,
+        bags: &[de1_domain::BrewDebitBag],
+    ) -> Result<RecipeCaptureLibraryEffects> {
+        use RecipeCaptureLibraryEffects::{AlreadyApplied, Apply, Blocked, NoChange};
+        let blocked = |reason: &str| Blocked {
+            reason: reason.into(),
+        };
+        if self.info.role != super::Role::Authority || !item.valid_identity() {
+            return Ok(blocked(
+                "Recipe effects require the exact local capture delivery",
+            ));
+        }
+        self.read(|conn, _, _| {
+            let c = &item.capture;
+            let hash = fingerprint(c)?;
+            if !read_receipt(conn)?.is_some_and(|r| {
+                r.checkpoint.stamp == c.checkpoint.stamp
+                    && r.fingerprint == hash
+                    && r.rpc.as_ref().is_some_and(|rpc| rpc.matches(item))
+            }) {
+                return Ok(blocked("No exact committed capture receipt"));
+            }
+            let next = RecipeCaptureEffectMarker {
+                stamp: c.checkpoint.stamp.clone(),
+                fingerprint: hash,
+            };
+            if marker == Some(&next) {
+                return Ok(AlreadyApplied);
+            }
+            if (c.component_debit.is_some() || c.brew_debit.is_some())
+                && marker != c.expected_library_effect.as_ref()
+            {
+                return Ok(blocked("Local library effect marker changed"));
+            }
+            match library_effect_updates(c, bags) {
+                Ok(updates) if updates.is_empty() => Ok(NoChange),
+                Ok(updates) => Ok(Apply {
+                    marker: next,
+                    updates,
+                }),
+                Err(reason) => Ok(Blocked { reason }),
+            }
         })
     }
 

@@ -11,7 +11,7 @@ use de1_domain::RunRef;
 use de1_history::store::{
     Applied, CaptureAuthority, CaptureCheckpoint, CaptureRevision, Heavy, OpenOptions,
     OpenRunProjection, OwnedShot, OwnerRelease, RecipeCaptureCommit, RecipeCaptureDelivery,
-    RecipeCaptureJournalItem, Role, RowIn, Store, Write,
+    RecipeCaptureJournalItem, RecipeCaptureLibraryEffects, Role, RowIn, Store, Write,
 };
 use serde_json::{Value, json};
 
@@ -70,6 +70,8 @@ fn active() -> RecipeCaptureCommit {
         replaced_shots: vec![],
         released_shots: vec![],
         brew_debit: None,
+        component_debit: None,
+        expected_library_effect: None,
         session_only: false,
     }
 }
@@ -620,6 +622,14 @@ fn journal_recovery_distinguishes_an_exact_receipt_from_a_consumed_or_stale_sequ
         Blocked { .. }
     ));
     assert_eq!(s.recipe_capture_delivery(&recovered).unwrap(), Committed);
+    assert!(
+        matches!(
+            s.recipe_capture_library_effects(&recovered, None, &[])
+                .unwrap(),
+            RecipeCaptureLibraryEffects::Blocked { .. }
+        ),
+        "a bare component row is not proof its already-ground dose was applied"
+    );
     let mut conflict = recovered.clone();
     let mut row: Value = serde_json::from_str(&conflict.capture.rows[0].row_json).unwrap();
     row["future"] = json!("different payload");
@@ -668,6 +678,10 @@ fn journal_recovery_distinguishes_an_exact_receipt_from_a_consumed_or_stale_sequ
         Applied::Done(_)
     ));
     assert_eq!(s.recipe_capture_delivery(&close).unwrap(), Committed);
+    assert_eq!(
+        s.recipe_capture_library_effects(&close, None, &[]).unwrap(),
+        RecipeCaptureLibraryEffects::NoChange
+    );
     assert!(matches!(
         s.recipe_capture_delivery(&recovered).unwrap(),
         Blocked { .. }

@@ -47,7 +47,8 @@ pub use late::{HeavyOut, LateImport, LateImported, LateRows};
 pub use read::{CoffeeFacet, Destination, Facets, Page, RidRow, RowOut, SyncPage, SyncRow};
 pub use recipe_capture::{
     CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenRunProjection, OwnedShot,
-    OwnerRelease, RecipeCaptureCommit, RecipeCaptureDelivery, RecipeCaptureJournalItem,
+    OwnerRelease, RecipeCaptureBagUpdate, RecipeCaptureCommit, RecipeCaptureDelivery,
+    RecipeCaptureEffectMarker, RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
 };
 pub use write::{Applied, Duplicate, Heavy, RowIn, Write, Written};
 
