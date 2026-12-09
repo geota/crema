@@ -2413,6 +2413,15 @@ pub fn back_up_first_label_json(input_json: String) -> Result<String, CremaError
     de1_domain::back_up_first_label_json(&input_json).map_err(crema_err)
 }
 
+/// The dirty-editor discard dialog's shared words (#602): null JSON in, copy out.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn discard_changes_text_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::discard_changes_text_json(&input_json).map_err(crema_err)
+}
+
 /// The Forget dialog's words (#618): a `ForgetDeviceInput` JSON in, a
 /// `ForgetDeviceText` JSON out. See [`de1_domain::forget_device_text`].
 ///

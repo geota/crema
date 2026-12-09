@@ -32,8 +32,6 @@ import coffee.crema.ui.brewlog.MethodEditTarget
 import coffee.crema.ui.brewlog.RecipeEditOwner
 import coffee.crema.ui.brewlog.RecipeEditorScreen
 import coffee.crema.ui.brewlog.RecipeEditorSheet
-import coffee.crema.ui.components.DISCARD_CHANGES_CONFIRM
-import coffee.crema.ui.components.DISCARD_CHANGES_TITLE
 import coffee.crema.ui.components.LeaveGuard
 import coffee.crema.ui.components.LocalLeaveGuard
 import coffee.crema.ui.phone.PhoneBeanEditScreen
@@ -129,8 +127,12 @@ class EditorLeaveGuardTest {
     }
 
     private fun assertAsking(asking: Boolean) {
-        if (asking) compose.onNodeWithText(DISCARD_CHANGES_TITLE).assertExists()
-        else compose.onNodeWithText(DISCARD_CHANGES_TITLE).assertDoesNotExist()
+        if (asking) {
+            compose.onNodeWithText("Discard unsaved changes?").assertExists()
+            compose.onNodeWithText("Your edits haven’t been saved.").assertExists()
+            compose.onNodeWithText("Discard").assertExists()
+            compose.onAllNodesWithText("Cancel").onFirst().assertExists()
+        } else compose.onNodeWithText("Discard unsaved changes?").assertDoesNotExist()
     }
 
     /** System Back, to the top window: a showing dialog, else the activity. */
@@ -160,7 +162,7 @@ class EditorLeaveGuardTest {
         back()
         assertAsking(true)
         assertEquals(0, left, "a dirty Back doesn't leave")
-        compose.onNodeWithText(DISCARD_CHANGES_CONFIRM).performClick()
+        compose.onNodeWithText("Discard").performClick()
         compose.waitForIdle()
         assertAsking(false)
         discarded()
@@ -221,7 +223,7 @@ class EditorLeaveGuardTest {
         assertEquals(0, left)
         compose.runOnUiThread { guard.leaveThen { navigated++ } }
         compose.waitForIdle()
-        compose.onNodeWithText(DISCARD_CHANGES_CONFIRM).performClick()
+        compose.onNodeWithText("Discard").performClick()
         compose.waitForIdle()
         assertEquals(1, navigated, "Discard, then the tab change")
         bagUnchanged(vm)
@@ -372,7 +374,7 @@ class EditorLeaveGuardTest {
         compose.onAllNodesWithText("edited 0").onFirst().assertExists()
         compose.onNodeWithText("Duplicate").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(DISCARD_CHANGES_CONFIRM).performClick()
+        compose.onNodeWithText("Discard").performClick()
         compose.waitForIdle()
         val copy = checkNotNull(vm.ui.value.draftProfile) { "the copy opened" }
         assertEquals(copy.id, vm.ui.value.editingProfileId)

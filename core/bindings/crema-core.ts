@@ -5004,6 +5004,14 @@ export interface DialInShot {
 	autoTare?: boolean;
 }
 
+/** The words for leaving a dirty editor, independent of the gate or shell. */
+export interface DiscardChangesText {
+	title: string;
+	body: string;
+	confirmLabel: string;
+	cancelLabel: string;
+}
+
 /**
  * The Done card (§3.12): what the cup was, shown on the next cup's armed
  * view until it fades. Every line is the core's.

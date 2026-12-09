@@ -6,8 +6,9 @@
 //! confirm shows as destructive, and how a typed word matches. Each shell has
 //! one confirm adapter that takes a [`ConfirmAction`] and reads its gate here,
 //! so no call site picks its own (#680). The words around the gate (title,
-//! body, button) stay per shell for now. The restore plan carries its level in
-//! [`RestorePlan::confirm`](crate::RestorePlan::confirm), from this table.
+//! body, button) are shared where copy has been agreed. The restore plan
+//! carries its level in [`RestorePlan::confirm`](crate::RestorePlan::confirm),
+//! from this table.
 
 use de1_protocol::CalTarget;
 use serde::{Deserialize, Serialize};
@@ -199,6 +200,37 @@ pub fn confirm_gate(action: &ConfirmAction) -> ConfirmGate {
 pub fn confirm_gate_json(input_json: &str) -> Result<String, String> {
     let action: ConfirmAction = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
     serde_json::to_string(&confirm_gate(&action)).map_err(|e| e.to_string())
+}
+
+/// The words for leaving a dirty editor, independent of the gate or shell.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardChangesText {
+    pub title: String,
+    pub body: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
+/// The discard question every guarded editor shows (#602).
+#[must_use]
+pub fn discard_changes_text() -> DiscardChangesText {
+    DiscardChangesText {
+        title: "Discard unsaved changes?".to_owned(),
+        body: "Your edits haven’t been saved.".to_owned(),
+        confirm_label: "Discard".to_owned(),
+        cancel_label: "Cancel".to_owned(),
+    }
+}
+
+/// [`discard_changes_text`] over JSON: null in, the four labels out.
+///
+/// # Errors
+/// On malformed input.
+pub fn discard_changes_text_json(input_json: &str) -> Result<String, String> {
+    serde_json::from_str::<()>(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&discard_changes_text()).map_err(|e| e.to_string())
 }
 
 /// Which remembered device a Forget is for.

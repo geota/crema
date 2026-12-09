@@ -12,11 +12,16 @@
 
 import { beforeNavigate, goto } from '$app/navigation';
 import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
+import type { DiscardChangesText } from '#lib/core/crema-core.js';
+import { discardChangesTextJson } from '#lib/wasm/de1_wasm.js';
 
 export { sameRecord } from '#lib/utils/same-record.js';
 
-/** The question an editor asks before its draft is dropped. */
-export const DISCARD_CHANGES = { message: 'Discard unsaved changes?', confirmLabel: 'Discard' } as const;
+/** Ask before dropping a draft, reading the words from the core only when needed. */
+export function confirmDiscardChanges(): Promise<boolean> {
+	const { title, body, confirmLabel, cancelLabel } = JSON.parse(discardChangesTextJson('null')) as DiscardChangesText;
+	return confirmAction({ type: 'discardChanges' }, { title, message: body, confirmLabel, cancelLabel });
+}
 
 export interface UnsavedGuard {
 	/** The editor is leaving on purpose (Save, a confirmed Cancel, Delete). */
@@ -36,7 +41,7 @@ export function guardUnsavedChanges(isDirty: () => boolean, onDiscard?: () => vo
 		// The document unloads: cancelling it is what shows the browser's prompt.
 		if (nav.willUnload) return;
 		void (async () => {
-			if (!(await confirmAction({ type: 'discardChanges' }, DISCARD_CHANGES))) return;
+			if (!(await confirmDiscardChanges())) return;
 			released = true;
 			onDiscard?.();
 			if (nav.type === 'popstate') history.go(nav.delta);

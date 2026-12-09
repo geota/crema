@@ -492,7 +492,13 @@ describe('leaving the Grinder tab with a typed scale (REVIEW-515 follow-up 1, #4
 		const away = leave();
 		expect(away.cancel).toHaveBeenCalled();
 		await tick();
-		expect(getActiveDialog()?.options.message).toBe('Discard unsaved changes?');
+		expect(getActiveDialog()?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Cancel',
+			danger: false
+		});
 		await answer(true);
 		await tick();
 		expect(nav.goto).toHaveBeenCalledWith(away.to.url);

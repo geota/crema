@@ -2800,6 +2800,15 @@ pub fn back_up_first_label_json(input_json: &str) -> Result<String, String> {
     de1_domain::back_up_first_label_json(input_json)
 }
 
+/// The dirty-editor discard dialog's shared words (#602): null JSON in, copy out.
+///
+/// # Errors
+/// On malformed input.
+#[wasm_bindgen(js_name = discardChangesTextJson)]
+pub fn discard_changes_text_json(input_json: &str) -> Result<String, String> {
+    de1_domain::discard_changes_text_json(input_json)
+}
+
 /// The Forget dialog's words (#618). See `de1_domain::forget_device_text`.
 ///
 /// # Errors
