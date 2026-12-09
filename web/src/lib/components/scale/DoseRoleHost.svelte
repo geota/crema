@@ -1,29 +1,26 @@
 <script lang="ts">
-	/** The role question belongs to the app, not whichever screen paired the new scale. */
 	import type { CremaApp } from '#lib/state/index.js';
-	import { readLastDevices } from '#lib/ble/launch-reconnect.js';
 	import { scaleLabel } from '#lib/scale/dose-scale.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import DoseRoleSheet from './DoseRoleSheet.svelte';
 
 	let { app }: { app: CremaApp | null } = $props();
 	const snap = $derived(app?.state.current);
+	const pending = $derived(app?.scaleIdentification);
 </script>
 
-{#if snap?.doseScale.askRole}
-	{@const dose = snap.doseScale}
-	{@const remembered = readLastDevices()}
-	{@const cupName = snap.scaleName ?? remembered.scale?.name ?? 'Cup scale'}
-	{@const doseName = dose.name ?? remembered['dose-scale']?.name ?? 'Dose scale'}
+{#if pending && snap}
+	{@const isBrew = pending.role === 'scale'}
 	<DoseRoleSheet
-		cupLabel={scaleLabel(cupName, snap.scaleSerial, remembered.scale?.id ?? null)}
-		{cupName}
-		cupWeight={snap.scaleWeight}
-		doseLabel={scaleLabel(doseName, null, dose.deviceId ?? remembered['dose-scale']?.id ?? null)}
-		{doseName}
-		doseWeight={dose.weight}
+		role={isBrew ? 'Brew scale' : 'Dose scale'}
+		candidateLabel={scaleLabel(pending.candidate.name, null, pending.candidate.id)}
+		otherLabel={pending.other ? scaleLabel(pending.other.name, null, pending.other.id) : null}
+		candidateWeight={isBrew ? snap.scaleWeight : snap.doseScale.weight}
+		otherWeight={isBrew ? (snap.doseScale.state === 'ready' ? snap.doseScale.weight : null) : snap.scaleState === 'ready' ? snap.scaleWeight : null}
+		canConfirm={!app?.scaleAssignmentLocked && app?.scalePairing?.stage === 'identifying' && (isBrew ? snap.scaleState : snap.doseScale.state) === 'ready'}
+		locked={!!app?.scaleAssignmentLocked || app?.scalePairing?.stage !== 'identifying'}
 		weightUnit={getSettingsStore().current.weightUnit}
-		onConfirm={(doseIsNew) => void app?.confirmDoseRole(doseIsNew)}
-		onNotNow={() => void app?.dismissDoseRole()}
+		onConfirm={() => app?.confirmScaleIdentification()}
+		onNotNow={() => void app?.dismissScaleIdentification()}
 	/>
 {/if}

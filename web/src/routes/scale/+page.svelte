@@ -48,7 +48,6 @@
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import { setPhoneDevicesOpen, usePhoneBar } from '#lib/shell/phone-bar.svelte.js';
 	import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwiseIcon';
-	import BluetoothIcon from 'phosphor-svelte/lib/BluetoothIcon';
 	import GearSixIcon from 'phosphor-svelte/lib/GearSixIcon';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -60,9 +59,9 @@
 	import { getBeanStore } from '#lib/bean/store.svelte.js';
 	import ScaleButtonsSection from '#lib/components/scale/ScaleButtonsSection.svelte';
 	import DoseScaleCard from '#lib/components/scale/DoseScaleCard.svelte';
-	import ArrowsLeftRightIcon from 'phosphor-svelte/lib/ArrowsLeftRightIcon';
+	import ScaleRoleControls from '#lib/components/scale/ScaleRoleControls.svelte';
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
-	import { readLastDevices, supportsLaunchReconnect } from '#lib/ble/launch-reconnect.js';
+	import { readLastDevices } from '#lib/ble/launch-reconnect.js';
 
 	const ctx = getCremaAppContext();
 	const profiles = getProfileStore();
@@ -105,7 +104,6 @@
 	/** Whether a scale link is up (subscribed and streaming). */
 	const connected = $derived(scaleState === 'ready');
 	/** The connected scale's advertised name, or a placeholder. */
-	const scaleName = $derived(snap?.scaleName ?? (connected ? 'Scale' : 'No scale'));
 	/** The latest scale weight, grams, or `null` before the first reading. */
 	const weightG = $derived(snap?.scaleWeight ?? null);
 	/** The scale's battery charge, %, or `null`. */
@@ -125,28 +123,15 @@
 
 	// ── The dose scale (#666) ────────────────────────────────────────────
 	const dose = $derived(snap?.doseScale ?? NO_DOSE_SCALE);
-	/** A dose scale is remembered or coming up: this page shows two roles. */
-	const dual = $derived(dose.remembered || dose.state !== 'idle');
 	/** The remembered devices, re-read whenever a link moves (connect, swap, forget). */
 	const remembered = $derived.by(() => {
 		void scaleState;
 		void dose.state;
 		void dose.remembered;
+		void app?.scaleAssignmentsVersion;
 		return readLastDevices();
 	});
-	/** The browser can't reconnect a remembered scale by itself: Devices offers Reconnect. */
-	const manualReconnect = $derived(
-		typeof navigator === 'undefined' || !supportsLaunchReconnect(navigator.bluetooth)
-	);
-	const cupBusy = $derived(
-		scaleState === 'connecting' || scaleState === 'subscribing' || scaleState === 'reconnecting'
-	);
-	/** "Reconnect cup scale": remembered, down, and the browser won't bring it back. */
-	const showCupReconnect = $derived(
-		manualReconnect && remembered.scale !== null && !connected && !cupBusy
-	);
-	/** Swap roles: both scales remembered. */
-	const canSwap = $derived(remembered.scale !== null && remembered['dose-scale'] !== null);
+	const scaleName = $derived(connected ? snap?.scaleName ?? remembered.scale?.name ?? 'Scale' : remembered.scale?.name ?? 'No scale assigned');
 	/** The connected scale's model, the button map's key. */
 	const scaleModel = $derived(snap?.scaleModel ?? null);
 	/** The shared event log — the recent-activity feed. */
@@ -804,47 +789,23 @@
 		</div>
 {/snippet}
 
-{#snippet roleActions(phone: boolean)}
-	{#if (showCupReconnect && !phone) || canSwap}
-		<div class="sc-roles">
-			<!-- The phone's "Connect scale" already covers a cup scale that's down. -->
-			{#if showCupReconnect && !phone}
-				<button type="button" class="sc-secondary" onclick={() => void app?.connectScale()}>
-					<BluetoothIcon aria-hidden="true" /> Reconnect cup scale
-				</button>
-			{/if}
-			{#if canSwap}
-				<button type="button" class="sc-secondary" onclick={() => void app?.swapScaleRoles()}>
-					<ArrowsLeftRightIcon aria-hidden="true" /> Swap roles
-				</button>
-			{/if}
-		</div>
-	{/if}
-{/snippet}
-
 {#snippet doseCard(phone: boolean)}
 	<DoseScaleCard
 		{dose}
-		rememberedName={remembered['dose-scale']?.name ?? null}
-		rememberedId={remembered['dose-scale']?.id ?? null}
+		{app}
 		weightUnit={prefs.weightUnit}
-		{manualReconnect}
 		{phone}
-		onAdd={() => void app?.connectDoseScale()}
-		onReconnect={() => void app?.connectDoseScale()}
 		onTare={() => void app?.tareDoseScale()}
 		onFill={(on) => void app?.setDoseFillBrew(on)}
-		onDisconnect={() => void app?.forgetDoseScale()}
 	/>
 {/snippet}
 
 {#snippet phoneScale()}
-	<!-- Android's `PhoneScaleScreen`: the status, the hero, then Connect scale,
-	     or the tools and settings once one is paired. Guided brews run from
+	<!-- Android's `PhoneScaleScreen`: role controls, then the hero and settings. Guided brews run from
 	     Brew's Manual mode (brew modes §3). -->
 		<div class="sc-pbody">
 			<div class="sc-pstatus">
-				<div class="sc-pstatus-name">{connected ? scaleName : 'No scale connected'}</div>
+				<div class="sc-pstatus-name">Brew scale</div>
 				<div class="sc-pstatus-sub">
 					{#if connected}
 						{[
@@ -856,11 +817,12 @@
 							.filter(Boolean)
 							.join(' · ')}
 					{:else}
-						Pair a scale to weigh your dose and stop shots by weight.
+						Under the cup · measures yield.
 					{/if}
 				</div>
 			</div>
 
+			<ScaleRoleControls {app} role="scale" showTitle={false} />
 			<div class="sc-phero">
 				<div class={['sc-phero-num', { 'is-on': connected, 'is-tare': tarePulse }]}>
 					{connected ? `${heroSign}${heroNum}` : tareZero.value}
@@ -913,12 +875,6 @@
 					<ScaleButtonsSection layout={buttonLayout} model={scaleModel} phone />
 				{/if}
 			{:else}
-				<div class="sc-pconnect">
-					<button type="button" class="sc-pcta" onclick={() => setPhoneDevicesOpen(true)}>
-						<BluetoothIcon aria-hidden="true" /> Connect scale
-					</button>
-					<p>Acaia, Bookoo, Decent, Felicita and more pair automatically.</p>
-				</div>
 				<h2 class="t-eyebrow sc-peye">Scale settings</h2>
 				<div class="sc-pnone">
 					<span class="sc-pnone-glyph"><GearSixIcon aria-hidden="true" /></span>
@@ -928,9 +884,6 @@
 						the scale supports.
 					</p>
 				</div>
-			{/if}
-			{#if canSwap}
-				<div class="sc-proles">{@render roleActions(true)}</div>
 			{/if}
 			{@render doseCard(true)}
 			{#if connected || scaleEventLog.length > 0}
@@ -955,18 +908,12 @@
 	<!-- Header strip -->
 	<div class="sc-head">
 		<div>
-			<div class="t-eyebrow" style="color:var(--fg-3)">{dual ? 'Cup scale' : 'Connected scale'}</div>
+			<div class="t-eyebrow" style="color:var(--fg-3)">Brew scale</div>
 			<!-- The h1 names the screen; the device name follows (final review
 			     07 N12e: it read "No scale" as the page heading). -->
 			<h1 class="t-page-title sc-head-name"><span class="sr-only">Devices, scale:</span> {scaleName}</h1>
 			<div class="sc-head-meta">
-				<span
-					class="sc-dot"
-					style="background:{connected ? 'var(--success)' : 'rgba(var(--tint-rgb), 0.25)'}"
-				></span>
-				<span>{statusLabel}</span>
 				{#if battery != null}
-					<span class="sc-sep">·</span>
 					<BatteryHighIcon aria-hidden="true" />
 					<span>{Math.round(battery)}%</span>
 				{/if}
@@ -980,12 +927,7 @@
 				{/if}
 			</div>
 		</div>
-		<!-- Pair/Re-pair lives in Settings → Machine → Peripherals → Scale
-		     now, alongside the Grinder peripheral row. The Scale page hero
-		     stays focused on the live readout; pairing is a setup-once
-		     action that belongs in settings. With two scales, Swap roles and
-		     (where the browser can't reconnect by itself) Reconnect sit here. -->
-		{@render roleActions(false)}
+		<div class="sc-roles"><ScaleRoleControls {app} role="scale" showTitle={false} showName={false} /></div>
 	</div>
 
 	{@render deviceTabs()}
@@ -1184,13 +1126,6 @@
 	.sc-sep {
 		color: var(--fg-muted);
 	}
-	.sc-dot {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		display: inline-block;
-		box-shadow: 0 0 0 2.5px rgba(107, 140, 95, 0.2);
-	}
 
 	/* st-segment ported from the design's settings kit. The .st-btn family
 	   is shared globally — see settings-page.css. */
@@ -1278,13 +1213,11 @@
 	}
 
 	.sc-roles {
+		width: min(310px, 100%);
 		display: flex;
 		flex-wrap: wrap;
 		gap: 10px;
 		align-items: center;
-	}
-	.sc-proles {
-		margin: 4px 0 12px;
 	}
 	.sc-actions {
 		display: flex;
@@ -1772,44 +1705,7 @@
 			cursor: default;
 		}
 		.sc-pbtn :global(svg),
-		.sc-pcta :global(svg) {
-			flex: none;
-			font-size: 18px;
-		}
-		.sc-pconnect {
-			display: flex;
-			flex-direction: column;
-			gap: 8px;
-			padding: 8px 0;
-		}
-		.sc-pconnect p {
-			margin: 0;
-			text-align: center;
-			font-family: var(--font-sans);
-			font-size: 12px;
-			color: var(--fg-3);
-		}
-		.sc-pcta {
-			display: inline-flex;
-			align-items: center;
-			justify-content: center;
-			gap: 8px;
-			width: 100%;
-			height: 52px;
-			border: 0;
-			border-radius: 999px;
-			background: var(--copper-500);
-			color: var(--fg-on-accent);
-			font-family: var(--font-sans);
-			font-size: 14px;
-			font-weight: 500;
-			cursor: pointer;
-		}
 		.sc-pbtn:focus-visible,
-		.sc-pcta:focus-visible {
-			outline: none;
-			box-shadow: var(--shadow-focus);
-		}
 		.sc-peye {
 			margin: 0 0 -8px;
 			letter-spacing: 0.02em;

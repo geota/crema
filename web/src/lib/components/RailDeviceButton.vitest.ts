@@ -215,20 +215,20 @@ describe('RailDevices', () => {
 
 	it('toggle off: the DE1 and scale only, as before', () => {
 		linkMotto();
-		expect(render().labels).toEqual(['DE1', 'Scale']);
+		expect(render().labels).toEqual(['DE1', 'Brew', 'Dose']);
 	});
 
 	it('toggle on without a Bluetooth grinder: the DE1 and scale only', () => {
 		lib.addGrinder('Niche Zero');
 		settings.set('grinderInDevices', true);
-		expect(render().labels).toEqual(['DE1', 'Scale']);
+		expect(render().labels).toEqual(['DE1', 'Brew', 'Dose']);
 	});
 
 	it('toggle on with one: a grinder button under the scale, wired to the grinder link', () => {
 		linkMotto();
 		settings.set('grinderInDevices', true);
 		const { app, target, labels } = render();
-		expect(labels).toEqual(['DE1', 'Scale', 'Grinder']);
+		expect(labels).toEqual(['DE1', 'Brew', 'Dose', 'Grinder']);
 		const grinder = target.querySelector<HTMLButtonElement>('[aria-label="Click to connect grinder"]')!;
 		grinder.click();
 		expect(app.connectGrinder).toHaveBeenCalledOnce();
@@ -245,7 +245,7 @@ describe('RailDevices', () => {
 	});
 
 	it('no dose scale: one scale dot, as before', () => {
-		expect(render().labels).toEqual(['DE1', 'Scale']);
+		expect(render().labels).toEqual(['DE1', 'Brew', 'Dose']);
 	});
 
 	it('two dots with a dose scale, each with its own state (#666)', () => {
@@ -254,21 +254,25 @@ describe('RailDevices', () => {
 			{ ...NO_DOSE_SCALE, remembered: true, state: 'reconnecting' },
 			'ready'
 		);
-		expect(labels).toEqual(['DE1', 'Cup', 'Dose']);
-		const cup = target.querySelector('[aria-label="Cup scale connected — click for options"]')!;
+		expect(labels).toEqual(['DE1', 'Brew', 'Dose']);
+		const cup = target.querySelector('[aria-label="Brew scale — connected — click for options"]')!;
 		expect(cup.getAttribute('data-status')).toBe('connected');
 		expect(cup.querySelector('.cside-status-dot.off, .cside-status-dot.is-busy')).toBeNull();
 		const dose = target.querySelector<HTMLButtonElement>(
-			'[aria-label="Dose scale reconnecting — click to retry now"]'
+			'[aria-label="Dose scale — reconnecting — click for options"]'
 		)!;
 		expect(dose.querySelector('.cside-status-dot')!.classList.contains('is-busy')).toBe(true);
 		dose.click();
+		flushSync();
+		target.querySelector<HTMLButtonElement>('[aria-label="Retry dose scale now"]')!.click();
 		expect(app.retryReconnect).toHaveBeenCalledWith('dose-scale');
 	});
 
 	it("a remembered dose scale that's down: its dot is off and a tap connects the dose scale", () => {
 		const { app, target } = render(NO_GRINDER, { ...NO_DOSE_SCALE, remembered: true });
-		target.querySelector<HTMLButtonElement>('[aria-label="Click to connect dose scale"]')!.click();
+		target.querySelector<HTMLButtonElement>('[aria-label="Dose scale — disconnected — click for options"]')!.click();
+		flushSync();
+		target.querySelector<HTMLButtonElement>('[aria-label="Pair dose scale"]')!.click();
 		expect(app.connectDoseScale).toHaveBeenCalledOnce();
 	});
 
@@ -277,7 +281,7 @@ describe('RailDevices', () => {
 		feedback.resetForTest();
 		const { target } = render();
 		const dot = (name: string) =>
-			target.querySelector(`[aria-label="Click to connect ${name}"] .cside-status-dot`)!;
+			target.querySelector(`[aria-label="${name === 'scale' ? 'Brew scale — disconnected — click for options' : 'Click to connect DE1'}"] .cside-status-dot`)!;
 		expect(dot('scale').classList.contains('is-pulsing')).toBe(false);
 		feedback.pulse += 1;
 		flushSync();

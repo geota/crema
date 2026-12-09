@@ -170,7 +170,7 @@ describe('one scale, one role', () => {
 		await t.manager.connectKnown(scale.raw.device as unknown as BluetoothDevice);
 		expect(programDeps).toHaveLength(0);
 		expect(t.core.connectDoseScale).not.toHaveBeenCalled();
-		expect(t.refused).toEqual(['Already your cup scale']);
+		expect(t.refused).toEqual(['Already your brew scale']);
 		expect(t.states).toEqual(['idle']);
 	});
 
@@ -183,7 +183,7 @@ describe('one scale, one role', () => {
 			chosen = null;
 		}
 		expect(programDeps).toHaveLength(0);
-		expect(t.refused).toEqual(['Already your cup scale']);
+		expect(t.refused).toEqual(['Already your brew scale']);
 		expect(t.states.at(-1)).toBe('idle');
 	});
 
@@ -192,6 +192,19 @@ describe('one scale, one role', () => {
 		await t.manager.connectKnown(fakeScale('dose-A').raw.device as unknown as BluetoothDevice);
 		expect(t.refused).toEqual([roleRefusal('cup')]);
 		expect(roleRefusal('cup')).toBe('Already your dose scale');
+	});
+
+	it('the reconnect chooser refuses a different unassigned device', async () => {
+		const t = setup('dose', 'cup-A');
+		chosen = fakeScale('dose-B').device;
+		try {
+			await t.manager.connect('dose-A');
+		} finally {
+			chosen = null;
+		}
+		expect(programDeps).toHaveLength(0);
+		expect(t.states.at(-1)).toBe('idle');
+		expect(t.refused[0]).toContain('Choose the remembered scale');
 	});
 
 	it('another device connects', async () => {

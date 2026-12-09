@@ -1,54 +1,18 @@
 <script lang="ts">
-	/**
-	 * `DoseRoleSheet` — "Which one weighs the dose?" (#666, the dual-scale
-	 * design's RoleSheet; Android's `DoseRoleSheet`, #665 a2). A new scale
-	 * connected beside the remembered cup scale. Each shows its live weight;
-	 * the one something was just put on lights up, is selected, and the
-	 * primary button names it. Picking the old cup scale swaps the roles.
-	 * "Not now" disconnects the new scale and remembers nothing.
-	 */
 	import { untrack } from 'svelte';
 	import { convertWeight, type WeightUnit } from '#lib/settings/index.js';
 	import { roleMoved } from '#lib/scale/dose-scale.js';
 
-	interface Props {
-		/** The cup scale's label ("BOOKOO Themis Ultra · …D66A"). */
-		cupLabel: string;
-		/** The cup scale's name, for the button. */
-		cupName: string;
-		cupWeight: number | null;
-		/** The new scale's label and name. */
-		doseLabel: string;
-		doseName: string;
-		doseWeight: number | null;
-		weightUnit: WeightUnit;
-		/** `true`: the new scale weighs the dose; `false`: the old cup scale does (a swap). */
-		onConfirm: (doseIsNew: boolean) => void;
-		onNotNow: () => void;
-	}
-
-	let {
-		cupLabel,
-		cupName,
-		cupWeight,
-		doseLabel,
-		doseName,
-		doseWeight,
-		weightUnit,
-		onConfirm,
-		onNotNow
-	}: Props = $props();
-
-	// The weights when the sheet opened: the one that moves is the dose scale.
-	const cupAtOpen = untrack(() => cupWeight ?? 0);
-	const doseAtOpen = untrack(() => doseWeight ?? 0);
-	const cupMoved = $derived(roleMoved(cupWeight, cupAtOpen));
-	const doseMoved = $derived(roleMoved(doseWeight, doseAtOpen));
-
-	/** The user's own pick, once they make one; until then the scale that moved. */
-	let picked = $state<'cup' | 'dose' | null>(null);
-	const choice = $derived(picked ?? (cupMoved && !doseMoved ? 'cup' : 'dose'));
-
+	let { role, candidateLabel, otherLabel, candidateWeight, otherWeight, canConfirm, locked, weightUnit, onConfirm, onNotNow }: {
+		role: string; candidateLabel: string; otherLabel: string | null;
+		candidateWeight: number | null; otherWeight: number | null;
+		canConfirm: boolean; locked: boolean; weightUnit: WeightUnit;
+		onConfirm: () => void; onNotNow: () => void;
+	} = $props();
+	const candidateAtOpen = untrack(() => candidateWeight ?? 0);
+	const otherAtOpen = untrack(() => otherWeight ?? 0);
+	const candidateMoved = $derived(roleMoved(candidateWeight, candidateAtOpen));
+	const otherMoved = $derived(roleMoved(otherWeight, otherAtOpen));
 	/** Focus the primary button on open; hand focus back to the opener on close. */
 	function focusPrimary(node: HTMLElement): () => void {
 		const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -63,7 +27,7 @@
 	}
 
 	function onKeydown(e: KeyboardEvent): void {
-		if (e.key === 'Escape') {
+		if (e.key === 'Escape' && !locked) {
 			e.stopPropagation();
 			onNotNow();
 		}
@@ -83,42 +47,27 @@
 		{@attach focusPrimary}
 	>
 		<div class="drs-head">
-			<span class="t-eyebrow">Two scales connected</span>
-			<h2 id="drs-title">Which one weighs the dose?</h2>
-			<p id="drs-body">
-				Put your dosing cup on the scale by the grinder. The other stays under the cup and runs the
-				shot as it does today.
-			</p>
+			<span class="t-eyebrow">Identify scale</span>
+			<h2 id="drs-title">Confirm {role.toLowerCase()}</h2>
+			<p id="drs-body">{#if otherLabel}Put something on the intended scale to check which reading changes. {/if}Only the newly selected scale can be assigned to this role.</p>
 		</div>
-		<div class="drs-opts" role="radiogroup" aria-label="Dose scale">
-			{#each [{ role: 'cup', label: cupLabel, sub: 'your scale until now', g: cupWeight, moved: cupMoved }, { role: 'dose', label: doseLabel, sub: 'just connected', g: doseWeight, moved: doseMoved }] as opt (opt.role)}
+		<div class="drs-opts">
+			{#each [{ label: candidateLabel, sub: 'Newly selected', g: candidateWeight, moved: candidateMoved, candidate: true }, ...(otherLabel ? [{ label: otherLabel, sub: 'Already assigned', g: otherWeight, moved: otherMoved, candidate: false }] : [])] as opt (opt.candidate)}
 				{@const w = fmt(opt.g)}
-				<label class={['drs-opt', { 'is-picked': choice === opt.role, 'is-moved': opt.moved }]}>
-					<span class="drs-opt-top">
-						<span class="drs-opt-name">{opt.label}</span>
-						<input
-							type="radio"
-							name="drs-dose"
-							value={opt.role}
-							checked={choice === opt.role}
-							onchange={() => (picked = opt.role as 'cup' | 'dose')}
-						/>
-					</span>
-					<span class="drs-opt-sub">{opt.moved ? 'Something just went on this one' : opt.sub}</span>
-					<span class="drs-opt-g">{w.value}<em>{w.unit}</em></span>
-				</label>
+				<div class={['drs-opt', { 'is-picked': opt.candidate, 'is-moved': opt.moved }]}>
+					<span class="drs-opt-name">{opt.label}</span>
+					<span class="drs-opt-sub">{opt.moved ? 'Weight changed' : opt.sub}</span>
+					<span class="drs-opt-g">{#if opt.g == null}—{:else}{w.value}<em>{w.unit}</em>{/if}</span>
+				</div>
 			{/each}
 		</div>
 		<div class="drs-actions">
-			<button type="button" class="drs-btn" onclick={onNotNow}>Not now</button>
-			<button type="button" class="drs-btn drs-primary" onclick={() => onConfirm(choice === 'dose')}>
-				{choice === 'dose' ? doseName : cupName} weighs the dose
+			<button type="button" class="drs-btn" disabled={locked} onclick={() => onNotNow()}>Cancel</button>
+			<button type="button" class="drs-btn drs-primary" disabled={!canConfirm} onclick={() => onConfirm()}>
+				Use {candidateLabel} as {role.toLowerCase()}
 			</button>
 		</div>
-		<p class="drs-note">
-			"Not now" disconnects the new scale; nothing is remembered. You can change roles later in
-			Devices › Scale › Swap roles.
-		</p>
+		<p class="drs-note">Cancel if this is the wrong scale. Existing assignments stay unchanged.{#if locked} Finish the shot first.{/if}</p>
 	</div>
 </div>
 
@@ -183,28 +132,15 @@
 		border-radius: 14px;
 		background: var(--bg-surface);
 		border: 2px solid rgba(var(--tint-rgb), 0.08);
-		cursor: pointer;
 	}
 	.drs-opt.is-picked {
 		border-color: var(--copper-500);
-	}
-	.drs-opt-top {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
 	}
 	.drs-opt-name {
 		font-family: var(--font-sans);
 		font-size: 14px;
 		font-weight: 600;
 		overflow-wrap: anywhere;
-	}
-	.drs-opt-top input {
-		accent-color: var(--copper-500);
-		width: 18px;
-		height: 18px;
-		flex: none;
 	}
 	.drs-opt-sub {
 		font-family: var(--font-mono);
@@ -249,6 +185,7 @@
 		color: var(--fg-on-accent);
 		font-weight: 600;
 	}
+	.drs-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 	@media (max-width: 560px) {
 		.drs-opts {
 			flex-direction: column;

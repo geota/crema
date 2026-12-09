@@ -10,7 +10,7 @@
 	 * on open; Esc, a click outside or tabbing away closes it.
 	 */
 	import Icon from '#lib/icons/Icon.svelte';
-	import { tick } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
 	import type { BleConnectionState } from '#lib/ble/connection-state.js';
 	import {
 		railAction,
@@ -35,6 +35,7 @@
 		/** A dose scale is connected or remembered: the scale reads "Cup" (#666). */
 		dual?: boolean;
 		disabled?: boolean;
+		assignment?: Snippet;
 		onConnect: () => void;
 		onRetry: () => void;
 		onDisconnect: () => void;
@@ -47,6 +48,7 @@
 		pulse = 0,
 		dual = false,
 		disabled = false,
+		assignment,
 		onConnect,
 		onRetry,
 		onDisconnect
@@ -54,8 +56,8 @@
 
 	const status = $derived(railStatus(linkState));
 	const dot = $derived(railDotClass(status));
-	const label = $derived(railLabel(device, status, dual));
-	const short = $derived(railShortName(device, dual));
+	const label = $derived(assignment ? `${device === 'scale' ? 'Brew scale' : 'Dose scale'} — ${status} — click for options` : railLabel(device, status, dual));
+	const short = $derived(assignment && device === 'scale' ? 'Brew' : railShortName(device, dual));
 	const menuId = $derived(`cside-menu-${device}`);
 
 	let open = $state(false);
@@ -65,13 +67,14 @@
 
 	// The menu only makes sense while connected — drop it if the link changes.
 	$effect(() => {
-		if (status !== 'connected') open = false;
+		if (!assignment && status !== 'connected') open = false;
 	});
 
 	async function openMenu(): Promise<void> {
 		open = true;
 		await tick();
-		firstItem?.focus();
+		if (assignment) wrap?.querySelector<HTMLButtonElement>(`#${menuId} button:not(:disabled)`)?.focus();
+		else firstItem?.focus();
 	}
 
 	function closeMenu(refocus: boolean): void {
@@ -80,6 +83,11 @@
 	}
 
 	function onclick(): void {
+		if (assignment) {
+			if (open) closeMenu(false);
+			else void openMenu();
+			return;
+		}
 		switch (railAction(status)) {
 			case 'connect':
 				onConnect();
@@ -137,10 +145,10 @@
 		{disabled}
 		title={label}
 		aria-label={label}
-		aria-disabled={status === 'connecting' ? 'true' : undefined}
-		aria-haspopup={status === 'connected' ? 'menu' : undefined}
-		aria-expanded={status === 'connected' ? open : undefined}
-		aria-controls={status === 'connected' && open ? menuId : undefined}
+		aria-disabled={!assignment && status === 'connecting' ? 'true' : undefined}
+		aria-haspopup={assignment ? 'dialog' : status === 'connected' ? 'menu' : undefined}
+		aria-expanded={assignment || status === 'connected' ? open : undefined}
+		aria-controls={open ? menuId : undefined}
 	>
 		{#key pulse}
 			<span
@@ -155,7 +163,12 @@
 			<Icon cls={'ph ph-' + railCtaIcon(status)} aria-hidden="true" />
 		</span>
 	</button>
-	{#if open}
+	{#if open && assignment}
+		<!-- svelte-ignore a11y_interactive_supports_focus -->
+		<div class="cside-menu assignment" id={menuId} role="dialog" aria-label={label} onkeydown={onMenuKeydown}>
+			{@render assignment()}
+		</div>
+	{:else if open}
 		<!-- svelte-ignore a11y_interactive_supports_focus -->
 		<div
 			class="cside-menu"
@@ -233,6 +246,7 @@
 		font-family: var(--font-sans);
 		color: var(--fg-1);
 	}
+	.cside-menu.assignment { width: 320px; padding: 14px; z-index: 10; }
 	.cside-menu-status {
 		display: flex;
 		align-items: center;

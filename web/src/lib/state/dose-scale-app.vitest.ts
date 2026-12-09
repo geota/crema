@@ -7,6 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readLastDevices, rememberDevice } from '#lib/ble/launch-reconnect.js';
+import { getCremaUiState, INITIAL_SNAPSHOT } from '#lib/state/ui-state.svelte.js';
 import { ScaleLinkDeadReason } from '#lib/core/crema-core.js';
 
 interface Internals {
@@ -47,8 +48,8 @@ async function makeApp(overrides: Record<string, unknown> = {}) {
 	return { app, internals: app as unknown as Internals, writes, dead };
 }
 
-beforeEach(() => localStorage.clear());
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => { localStorage.clear(); getCremaUiState().current = INITIAL_SNAPSHOT; });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('CremaApp dose scale', () => {
 	it('WriteDoseScale goes to the dose scale, WriteScale to the cup scale', async () => {
@@ -106,37 +107,44 @@ describe('CremaApp dose scale', () => {
 	});
 });
 
-describe('CremaApp role sheet, Fill and Swap roles (#666 part 2)', () => {
-	it('a new dose scale beside a remembered cup scale asks which one weighs the dose', async () => {
+describe('Independent scale assignments', () => {
+	it('different model selection needs no role prompt', async () => {
 		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
 		const { app, internals } = await makeApp();
+		app.scalePairing = { role: 'dose-scale', stage: 'connecting' };
 		internals.doseScale.callbacks.onState('ready');
-		expect(app.state.current.doseScale.askRole).toBe(true);
+		expect(app.scaleIdentification).toBeNull();
+		expect(readLastDevices()['dose-scale']?.id).toBe('dose-id');
 	});
 
-	it('no question for the remembered dose scale, or with no cup scale', async () => {
-		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
-		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
-		const a = await makeApp();
-		a.internals.doseScale.callbacks.onState('ready');
-		expect(a.app.state.current.doseScale.askRole).toBe(false);
-		vi.restoreAllMocks();
-		localStorage.clear();
-		const b = await makeApp();
-		b.internals.doseScale.callbacks.onState('ready');
-		expect(b.app.state.current.doseScale.askRole).toBe(false);
+	it.each(['scale', 'dose-scale'] as const)('same name replacement of %s is not remembered until confirmed', async (role) => {
+		const other = role === 'scale' ? 'dose-scale' : 'scale';
+		const candidate = role === 'scale' ? { id: 'cup-id', name: 'BOOKOO' } : { id: 'dose-id', name: 'Skale' };
+		rememberDevice(other, { id: 'other-id', name: candidate.name });
+		rememberDevice(role, { id: 'previous-id', name: candidate.name });
+		const { app, internals } = await makeApp();
+		app.scalePairing = { role, stage: 'connecting' };
+		(role === 'scale' ? internals.scale : internals.doseScale).callbacks.onState('ready');
+		expect(app.scaleIdentification?.candidate).toEqual(candidate);
+		expect(readLastDevices()[role]?.id).toBe('previous-id');
+		app.confirmScaleIdentification();
+		expect(readLastDevices()[role]).toEqual(candidate);
+		expect(readLastDevices()[other]?.id).toBe('other-id');
 	});
 
-	it('"Not now" disconnects the new scale and remembers nothing', async () => {
-		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
+	it('cancellation preserves previous role assignment and the other role', async () => {
+		rememberDevice('scale', { id: 'cup-id', name: 'Skale' });
+		rememberDevice('dose-scale', { id: 'previous-id', name: 'Skale' });
 		const { app, internals } = await makeApp();
 		const { ScaleManager } = await import('#lib/ble/index.js');
 		const disconnect = vi.spyOn(ScaleManager.prototype, 'disconnect').mockResolvedValue();
+		app.scalePairing = { role: 'dose-scale', stage: 'connecting' };
 		internals.doseScale.callbacks.onState('ready');
-		await app.dismissDoseRole();
+		await app.dismissScaleIdentification();
 		expect(disconnect.mock.contexts.map((c) => (c as { role: string }).role)).toEqual(['dose']);
-		expect(readLastDevices()['dose-scale']).toBeNull();
-		expect(app.state.current.doseScale).toMatchObject({ askRole: false, remembered: false });
+		expect(readLastDevices()['dose-scale']?.id).toBe('previous-id');
+		expect(readLastDevices().scale?.id).toBe('cup-id');
+		expect(app.scaleIdentification).toBeNull();
 	});
 
 	it("Fill Brew's dose is device-local and reaches the core at launch", async () => {
@@ -154,85 +162,39 @@ describe('CremaApp role sheet, Fill and Swap roles (#666 part 2)', () => {
 		expect(fills).toEqual([true, false, false]);
 	});
 
-	it('Swap roles is refused mid-shot', async () => {
+	it('remembered reconnect uses exactly that browser device, not the chooser', async () => {
 		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
-		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
-		const { app } = await makeApp({ swapScaleRoles: () => false });
+		const known = { id: 'cup-id', name: 'BOOKOO' } as BluetoothDevice;
+		vi.stubGlobal('navigator', { bluetooth: { getDevices: async () => [{ id: 'other-id' }, known] } });
+		const { app } = await makeApp();
 		const { ScaleManager } = await import('#lib/ble/index.js');
-		const disconnect = vi.spyOn(ScaleManager.prototype, 'disconnect').mockResolvedValue();
-		await app.swapScaleRoles();
-		expect(disconnect).not.toHaveBeenCalled();
+		const connectKnown = vi.spyOn(ScaleManager.prototype, 'connectKnown').mockResolvedValue();
+		const connect = vi.spyOn(ScaleManager.prototype, 'connect').mockResolvedValue();
+		await app.connectScale();
+		expect(connectKnown).toHaveBeenCalledExactlyOnceWith(known);
+		expect(connect).not.toHaveBeenCalled();
+	});
+
+	it('fallback chooser is constrained to the remembered ID; Choose another is explicit', async () => {
+		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
+		vi.stubGlobal('navigator', { bluetooth: {} });
+		const { app } = await makeApp();
+		const { ScaleManager } = await import('#lib/ble/index.js');
+		const connect = vi.spyOn(ScaleManager.prototype, 'connect').mockResolvedValue();
+		await app.connectScale();
+		await app.chooseAnotherScale('scale');
+		expect(connect.mock.calls).toEqual([['cup-id'], [undefined]]);
 		expect(readLastDevices().scale?.id).toBe('cup-id');
 	});
 
-	it('Swap roles waits for both disconnects, then reconnects each device into the other role', async () => {
+	it('forget is refused during a shot', async () => {
 		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
-		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
-		const { app } = await makeApp({ swapScaleRoles: () => true });
+		const { app } = await makeApp();
+		app.state.patch({ shotStarting: true });
 		const { ScaleManager } = await import('#lib/ble/index.js');
-		const devices: Record<string, BluetoothDevice> = {
-			cup: { id: 'cup-id', name: 'BOOKOO', gatt: { connected: false } } as unknown as BluetoothDevice,
-			dose: { id: 'dose-id', name: 'Skale', gatt: { connected: false } } as unknown as BluetoothDevice
-		};
-		vi.spyOn(ScaleManager.prototype, 'bluetoothDevice').mockImplementation(function (this: {
-			role: string;
-		}) {
-			return devices[this.role];
-		});
-		const pending: Record<string, () => void> = {};
-		vi.spyOn(ScaleManager.prototype, 'disconnect').mockImplementation(function (this: {
-			role: string;
-		}) {
-			return new Promise<void>((resolve) => (pending[this.role] = resolve));
-		});
-		const connects: [string, string][] = [];
-		vi.spyOn(ScaleManager.prototype, 'connectKnown').mockImplementation(async function (
-			this: { role: string },
-			d: BluetoothDevice
-		) {
-			connects.push([this.role, d.id]);
-		});
-		const swap = app.swapScaleRoles();
-		await vi.waitFor(() => expect(Object.keys(pending).sort()).toEqual(['cup', 'dose']));
-		pending.cup();
-		await new Promise((r) => setTimeout(r, 0));
-		// One link is still letting go: nothing reconnects yet.
-		expect(connects).toEqual([]);
-		pending.dose();
-		await swap;
-		expect(connects.sort()).toEqual([
-			['cup', 'dose-id'],
-			['dose', 'cup-id']
-		]);
-		expect(readLastDevices().scale?.id).toBe('dose-id');
-		expect(readLastDevices()['dose-scale']?.id).toBe('cup-id');
-	});
-
-	it('a Disconnect during the release wait cancels the swap reconnect', async () => {
-		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
-		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
-		const { app } = await makeApp({ swapScaleRoles: () => true });
-		const { ScaleManager } = await import('#lib/ble/index.js');
-		vi.spyOn(ScaleManager.prototype, 'bluetoothDevice').mockImplementation(function (this: {
-			role: string;
-		}) {
-			return { id: `${this.role}-id`, gatt: { connected: false } } as unknown as BluetoothDevice;
-		});
-		const pending: (() => void)[] = [];
-		vi.spyOn(ScaleManager.prototype, 'disconnect').mockImplementation(
-			() => new Promise<void>((resolve) => pending.push(resolve))
-		);
-		const known = vi.spyOn(ScaleManager.prototype, 'connectKnown').mockResolvedValue();
-		const swap = app.swapScaleRoles();
-		await vi.waitFor(() => expect(pending).toHaveLength(2));
-		// The user taps Disconnect on the dose scale while the links let go.
-		const tap = app.disconnectDoseScale();
-		pending.forEach((resolve) => resolve());
-		await vi.waitFor(() => expect(pending).toHaveLength(3));
-		pending[2]();
-		await Promise.all([swap, tap]);
-		expect(known).not.toHaveBeenCalled();
-		// The roles stay swapped, as the core's slots are.
-		expect(readLastDevices().scale?.id).toBe('dose-id');
+		const disconnect = vi.spyOn(ScaleManager.prototype, 'disconnect').mockResolvedValue();
+		await app.forgetScale();
+		expect(disconnect).not.toHaveBeenCalled();
+		expect(readLastDevices().scale?.id).toBe('cup-id');
 	});
 });

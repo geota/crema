@@ -168,7 +168,7 @@ const SLOTS: Record<ScaleRole, ScaleSlot> = {
 
 /** The refusal when the chosen device already holds the other role. */
 export function roleRefusal(role: ScaleRole): string {
-	return role === 'dose' ? 'Already your cup scale' : 'Already your dose scale';
+	return role === 'dose' ? 'Already your brew scale' : 'Already your dose scale';
 }
 
 /** Options for a {@link ScaleManager} beyond the cup scale's defaults. */
@@ -184,6 +184,10 @@ export interface ScaleManagerOptions {
 	readonly otherRoleDeviceId?: () => string | null;
 	/** A connect was refused because the device holds the other role. */
 	readonly onRefused?: (message: string) => void;
+	readonly rememberedOtherRoleDeviceId?: () => string | null;
+	/** Recheck the app's assignment guard after the native chooser returns. */
+	readonly canSelect?: (expectedId?: string) => boolean;
+	readonly onSelected?: () => void;
 }
 
 /**
@@ -192,6 +196,7 @@ export interface ScaleManagerOptions {
  */
 export class ScaleManager {
 	private device: BleDevice | null = null;
+	#identifiedModel: string | null = null;
 
 	/** The connected scale's GATT UUIDs, learned from the core after connect. */
 	private uuids: ScaleUuids | null = null;
@@ -227,6 +232,9 @@ export class ScaleManager {
 	readonly role: ScaleRole;
 	readonly #slot: ScaleSlot;
 
+	/** Identified physical model, for disambiguating two devices of a model. */
+	get identifiedModel(): string | null { return this.#identifiedModel; }
+
 	constructor(
 		private readonly core: CremaCore,
 		private readonly callbacks: ScaleManagerCallbacks,
@@ -245,7 +253,7 @@ export class ScaleManager {
 	 */
 	#refuseForRole(device: BluetoothDevice): boolean {
 		const other = this.options.otherRoleDeviceId?.() ?? null;
-		if (other === null || other !== device.id) return false;
+		if (other !== device.id && this.options.rememberedOtherRoleDeviceId?.() !== device.id) return false;
 		const message = roleRefusal(this.role);
 		this.setState('idle');
 		this.callbacks.onStatus(`${message} — not connected as the ${this.role} scale`);
@@ -263,7 +271,7 @@ export class ScaleManager {
 	 * connected scale's characteristics become accessible once the core
 	 * identifies it and reports the exact per-model UUIDs.
 	 */
-	async connect(): Promise<void> {
+	async connect(expectedId?: string): Promise<void> {
 		if (this.#refuseForFlash()) return;
 		this.setState('connecting');
 		// Tear down any previous device first. Without this a re-connect leaks
@@ -293,10 +301,12 @@ export class ScaleManager {
 				// Dismissing the chooser is a choice, not a failed connection.
 				this.setState('idle');
 				this.callbacks.onStatus(`${this.#slot.name} chooser closed — not connected`);
+				this.options.onRefused?.('Bluetooth chooser closed; assignment unchanged');
 				return;
 			}
 			this.setState('failed');
 			this.callbacks.onStatus(`${this.#slot.name} connection failed: ${describeError(error)}`);
+			this.options.onRefused?.(`${this.#slot.name} connection failed: ${describeError(error)}`);
 			return;
 		}
 		// A firmware flash started while the chooser was open.
@@ -305,6 +315,17 @@ export class ScaleManager {
 			return;
 		}
 		if (this.#refuseForRole(device.device)) return;
+		if (expectedId !== undefined && device.id !== expectedId) {
+			this.setState('idle');
+			this.options.onRefused?.('Choose the remembered scale, or use Choose another to replace it');
+			return;
+		}
+		if (this.options.canSelect?.(expectedId) === false) {
+			this.setState('idle');
+			this.options.onRefused?.('Finish the shot before pairing');
+			return;
+		}
+		this.options.onSelected?.();
 		await this.attach(device);
 	}
 
@@ -386,6 +407,7 @@ export class ScaleManager {
 		const device = this.device;
 		this.device = null;
 		this.uuids = null;
+		this.#identifiedModel = null;
 		if (device === null) return;
 		device.disconnect();
 		void this.#clearSlot().catch(() => undefined);
@@ -474,7 +496,10 @@ export class ScaleManager {
 					if (current()) queryOutput = output;
 				},
 				onScaleIdentified: (name, label) => {
-					if (current()) this.callbacks.onScaleIdentified(name, label);
+					if (current()) {
+						this.#identifiedModel = label;
+						this.callbacks.onScaleIdentified(name, label);
+					}
 				},
 				// Store the UUIDs + install the sink HERE — before the program
 				// subscribes — so the sink's UUID→source mapping is ready.
@@ -572,6 +597,7 @@ export class ScaleManager {
 		const device = this.device;
 		this.device = null;
 		this.uuids = null;
+		this.#identifiedModel = null;
 		device?.disconnect();
 		// Reset the core's scale slice so a vanished scale leaves no stale
 		// weight + a reconnect starts clean (the same gap AND4 closed for

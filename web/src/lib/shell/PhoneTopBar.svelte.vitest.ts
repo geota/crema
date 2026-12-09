@@ -55,15 +55,23 @@ describe('PhoneTopBar', () => {
 			grinder: NO_GRINDER,
 			...state
 		});
+		let pairing = $state<{ role: 'scale' | 'dose-scale'; stage: 'choosing' | 'connecting' | 'identifying' } | null>(null);
+		let identification = $state<{ role: 'scale' | 'dose-scale'; candidate: { id: string; name: string }; other: { id: string; name: string } } | null>(null);
 		const app = {
+			get scalePairing() { return pairing; },
+			set scalePairing(v) { pairing = v; },
+			get scaleIdentification() { return identification; },
+			set scaleIdentification(v) { identification = v; },
 			state: { current },
 			connectDe1: vi.fn(),
 			connectScale: vi.fn(),
 			connectDoseScale: vi.fn(),
 			disconnectDoseScale: vi.fn(),
-			swapScaleRoles: vi.fn(),
-			confirmDoseRole: vi.fn(),
-			dismissDoseRole: vi.fn(),
+			chooseAnotherScale: vi.fn(),
+			forgetScale: vi.fn(),
+			forgetDoseScale: vi.fn(),
+			confirmScaleIdentification: vi.fn(),
+			dismissScaleIdentification: vi.fn(),
 			disconnectDe1: vi.fn(),
 			disconnectScale: vi.fn(),
 			connectGrinder: vi.fn(),
@@ -208,13 +216,14 @@ describe('PhoneTopBar', () => {
 		openDevices();
 		document.querySelector<HTMLButtonElement>('[aria-label="Pair machine"]')!.click();
 		expect(app.connectDe1).toHaveBeenCalledOnce();
-		document.querySelector<HTMLButtonElement>('[aria-label="Pair cup scale"]')!.click();
+		document.querySelector<HTMLButtonElement>('[aria-label="Pair brew scale"]')!.click();
 		expect(app.connectScale).toHaveBeenCalledOnce();
 		document.querySelector<HTMLButtonElement>('[aria-label="Pair dose scale"]')!.click();
 		expect(app.connectDoseScale).toHaveBeenCalledOnce();
 	});
 
 	it('a connected device offers Disconnect, a reconnecting one Retry now', () => {
+		rememberDevice('scale', { id: 'lunar-id', name: 'Lunar' });
 		const { app } = render({ de1State: 'ready', scaleState: 'reconnecting', scaleName: 'Lunar' });
 		openDevices();
 		expect(document.body.textContent).toContain('Lunar');
@@ -241,11 +250,13 @@ describe('PhoneTopBar', () => {
 		openDevices();
 		app.connectDoseScale.mockImplementation(() => {
 			current.doseScale = { ...NO_DOSE_SCALE, state: 'connecting' };
+			app.scalePairing = { role: 'dose-scale', stage: 'choosing' };
 		});
-		const cup = document.querySelector<HTMLButtonElement>('[aria-label="Pair cup scale"]')!;
+		const cup = document.querySelector<HTMLButtonElement>('[aria-label="Pair brew scale"]')!;
 		const dose = document.querySelector<HTMLButtonElement>('[aria-label="Pair dose scale"]')!;
 		dose.click();
 		flushSync();
+		expect(document.body.textContent).toContain('Choosing in browser…');
 		expect(cup.disabled).toBe(true);
 		expect(dose.disabled).toBe(true);
 		cup.click();
@@ -253,47 +264,39 @@ describe('PhoneTopBar', () => {
 		expect(app.connectScale).not.toHaveBeenCalled();
 		expect(app.connectDoseScale).toHaveBeenCalledOnce();
 		current.doseScale = { ...NO_DOSE_SCALE, state: 'idle' };
+		app.scalePairing = null;
 		flushSync();
 		expect(cup.disabled).toBe(false);
 		expect(dose.disabled).toBe(false);
 	});
 
-	it('swap roles is offered for two remembered scales, and delegates to the app', () => {
+	it('remembered scales have independent reconnect, choose and forget controls', () => {
 		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
-		const { app, current } = render();
-		openDevices();
-		expect(document.querySelector('.pdev-swap')).toBeNull();
 		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale II' });
-		current.doseScale = { ...NO_DOSE_SCALE, remembered: true };
-		flushSync();
-		const swap = button('Swap roles');
-		expect(document.body.textContent).toContain('BOOKOO · …UPID');
-		expect(document.body.textContent).toContain('Skale II · …SEID');
-		current.doseScale = { ...NO_DOSE_SCALE, state: 'connecting', remembered: true };
-		flushSync();
-		expect(swap.disabled).toBe(true);
-		swap.click();
-		expect(app.swapScaleRoles).not.toHaveBeenCalled();
-		current.doseScale = { ...NO_DOSE_SCALE, state: 'ready', remembered: true };
-		flushSync();
-		expect(swap.disabled).toBe(false);
-		swap.click();
-		expect(app.swapScaleRoles).toHaveBeenCalledOnce();
+		const { app } = render();
+		openDevices();
+		expect(document.body.textContent).toContain('…UPID');
+		expect(document.body.textContent).toContain('…SEID');
+		expect(document.body.textContent).not.toContain('Swap roles');
+		document.querySelector<HTMLButtonElement>('[aria-label="Reconnect brew scale"]')!.click();
+		document.querySelector<HTMLButtonElement>('[aria-label="Choose another dose scale"]')!.click();
+		document.querySelector<HTMLButtonElement>('[aria-label="Forget dose scale"]')!.click();
+		expect(app.connectScale).toHaveBeenCalledOnce();
+		expect(app.chooseAnotherScale).toHaveBeenCalledWith('dose-scale');
+		expect(app.forgetDoseScale).toHaveBeenCalledOnce();
 	});
 
-	it('the app-wide role question takes over from Devices and can select the old cup scale', () => {
-		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
+	it('the global identification prompt confirms only the candidate', () => {
 		const { app, current, target } = render();
 		openDevices();
-		current.doseScale = { ...NO_DOSE_SCALE, state: 'ready', name: 'Skale II', askRole: true };
+		current.doseScale = { ...NO_DOSE_SCALE, state: 'ready', name: 'Skale II' };
+		app.scalePairing = { role: 'dose-scale', stage: 'identifying' };
+		app.scaleIdentification = { role: 'dose-scale', candidate: { id: 'dose-id', name: 'Skale II' }, other: { id: 'cup-id', name: 'Skale II' } };
 		flushSync();
 		expect(phoneDevicesOpen()).toBe(false);
-		expect(target.querySelector('.drs-panel')?.textContent).toContain('Which one weighs the dose?');
-		const oldCup = target.querySelector<HTMLInputElement>('input[value="cup"]')!;
-		oldCup.click();
-		flushSync();
-		button('BOOKOO weighs the dose').click();
-		expect(app.confirmDoseRole).toHaveBeenCalledWith(false);
+		expect(target.querySelector('.drs-panel')?.textContent).toContain('Confirm dose scale');
+		button('Use Skale II · …SEID as dose scale').click();
+		expect(app.confirmScaleIdentification).toHaveBeenCalledOnce();
 	});
 
 	it('nothing to tap while a device is connecting', () => {
@@ -320,7 +323,7 @@ describe('PhoneTopBar', () => {
 			getGrinderLinkStore().link('dev-1', motto.id);
 		}
 		const kinds = () =>
-			[...document.querySelectorAll('.pdev-kind')].map((k) => k.textContent?.trim());
+			[...document.querySelectorAll('.pdev-kind, .role-title')].map((k) => k.textContent?.trim());
 		const connected = (over: Partial<ConnectedGrinderView> = {}): ConnectedGrinderView => ({
 			...NO_GRINDER,
 			state: 'ready',
@@ -341,7 +344,7 @@ describe('PhoneTopBar', () => {
 			linkMotto();
 			render({ grinder: connected() });
 			openDevices();
-			expect(kinds()).toEqual(['Machine', 'Cup scale', 'Dose scale']);
+			expect(kinds()).toEqual(['Machine', 'Brew scale', 'Dose scale']);
 		});
 
 		it('toggle on without a Bluetooth grinder: no grinder row', () => {
@@ -349,7 +352,7 @@ describe('PhoneTopBar', () => {
 			getSettingsStore().set('grinderInDevices', true);
 			render();
 			openDevices();
-			expect(kinds()).toEqual(['Machine', 'Cup scale', 'Dose scale']);
+			expect(kinds()).toEqual(['Machine', 'Brew scale', 'Dose scale']);
 		});
 
 		it('toggle on with one: a Beta grinder row whose status is the grind, never the battery', () => {
@@ -357,7 +360,7 @@ describe('PhoneTopBar', () => {
 			getSettingsStore().set('grinderInDevices', true);
 			const { app } = render({ grinder: connected(), scaleBattery: 82 });
 			openDevices();
-			expect(kinds()).toEqual(['Machine', 'Cup scale', 'Dose scale', 'GrinderBeta']);
+			expect(kinds()).toEqual(['Machine', 'Brew scale', 'Dose scale', 'GrinderBeta']);
 			const row = document.querySelectorAll('.pdev-row')[3]!;
 			expect(row.querySelector('.pdev-name')?.textContent).toBe('BOOKOO Motto 80');
 			expect(row.querySelector('.pdev-stat')?.textContent?.trim()).toBe('Connected · Grind 2.4');
@@ -371,7 +374,7 @@ describe('PhoneTopBar', () => {
 			getSettingsStore().set('grinderInDevices', true);
 			const { app } = render();
 			openDevices();
-			expect(document.body.textContent).toContain('Not paired');
+			expect(document.body.textContent).toContain('Not connected');
 			document.querySelector<HTMLButtonElement>('[aria-label="Pair grinder"]')!.click();
 			expect(app.connectGrinder).toHaveBeenCalledOnce();
 		});
