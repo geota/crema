@@ -2085,7 +2085,7 @@ class LibraryController(
         if (!rowsReady || !deletedShotsLoaded.isCompleted) return null
         val snap = backupSnapshot(quiet = true, hasRuns = historyStore.hasRunRecords()) ?: return null
         return withContext(Dispatchers.Default) {
-            snap.history.writeMark()?.let { backupMark(it, backupEnvelope(snap, json, withShots = false), photosOf(snap)) }
+            snap.history.writeMark()?.let { backupMark(it, backupEnvelope(snap, json).toString(), photosOf(snap)) }
         }
     }
 
