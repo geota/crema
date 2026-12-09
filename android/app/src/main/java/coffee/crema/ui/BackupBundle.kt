@@ -139,18 +139,37 @@ internal fun backupBundleJsonl(
     appVersion: String,
     deviceLabel: String,
     export: (envelope: String, createdAtMs: Long, appVersion: String, deviceLabel: String) -> String = ::exportBackupBundle,
-): BuiltBackup =
+): BuiltBackup = snap.history.openWalk().use { walk ->
+    val shots = mutableListOf<JsonElement>()
+    while (true) {
+        val page = walk.next(25)
+        if (page.isEmpty()) break
+        for (item in page) {
+            // A failed read stops the backup; an unreadable row is reported by
+            // the core. Encode the canonical wire shape, not the flat DB row.
+            val whole = item.row?.let { readWhole(walk::full, it) }
+            shots += if (whole == null) JsonNull else runCatching<JsonElement> {
+                JsonPrimitive(wireShotJson(whole, forBackup = true).toString())
+            }.getOrDefault(JsonNull)
+        }
+    }
+    val envelope = JsonObject(backupEnvelope(snap, json) + ("shots" to JsonArray(shots)))
     json.decodeFromString(
         BuiltBackup.serializer(),
-        export(backupEnvelope(snap, json, withShots = true), createdAtMs, appVersion, deviceLabel),
+        export(withBackupRuns(envelope, walk.exportRuns()), createdAtMs, appVersion, deviceLabel),
     )
+}
+
+/** Attach raw runs read from the same open shot walk, never a live run-table read. */
+internal fun withBackupRuns(envelope: JsonObject, runs: List<String>): String =
+    if (runs.isEmpty()) envelope.toString()
+    else JsonObject(envelope + ("runs" to JsonArray(runs.map { JsonPrimitive(it) }))).toString()
 
 /**
- * The export envelope for [snap] (see `exportBackupBundle`), rows as JSON
- * strings. Without its shots for the line-by-line build ([streamBackupZip]),
- * which hands the core one shot at a time.
+ * The export envelope for [snap], without history. The history write mark
+ * covers its shots and runs; both are supplied only by the backup walk.
  */
-internal fun backupEnvelope(snap: BackupSnapshot, json: Json, withShots: Boolean): String {
+internal fun backupEnvelope(snap: BackupSnapshot, json: Json): JsonObject {
     val customs = snap.customs
     val s = snap.state
     val pinnedIds = snap.pinned
@@ -177,14 +196,6 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json, withShots: Boolean
     // Grinder records (#488), archived and tombstones included: a `grinder`
     // line each and a `grinderCount`, so a restore on either shell brings them.
     val grinders = rowStrings(s.grinders) { json.encodeToString(coffee.crema.core.Grinder.serializer(), it) }
-    // Shots ride in the canonical core `StoredShot` wire shape (the SAME shape
-    // the Visualizer path emits via `export_v2_json_shot`), NOT Android's flat
-    // store shape: the core backup exporter parses `shots:[StoredShot]`, so the
-    // flat shape fails the whole envelope's deserialization → the entire backup
-    // aborts once any shot exists (issue 01). `wireShotJson` emits
-    // formatVersion/completedAt/record; restore inverts via storedShotFromBackupJson.
-    // A row read whole first: a read that failed stops the backup, as in the streamed walk.
-    val shots = if (withShots) rowStrings(snap.shots.map { readWhole(snap, it) }) { wireShotJson(it, forBackup = true).toString() } else null
     // Settings line: the shared cross-shell CommonSettings `common` block (both
     // shells emit it identically, so common prefs restore web<->Android) + this
     // shell's `_shell` tag + Android-only `qcGrind` (re-applied only on Android).
@@ -231,13 +242,11 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json, withShots: Boolean
     // is already a serialized JSON string; parse it back into the tree. The core
     // re-serialises the envelope when it emits the JSONL, so formatting here is
     // immaterial — this only hardens assembly.
-    val envelope = buildJsonObject {
+    return buildJsonObject {
         put("profiles", rowStrings(customs) { it })
         put("beans", beans)
         put("roasters", roasters)
         put("grinders", grinders)
-        shots?.let { put("shots", it) }
-        snap.history.exportRuns()?.takeIf { it.isNotEmpty() }?.let { rows -> put("runs", JsonArray(rows.map { JsonPrimitive(it) })) }
         put("settings", json.parseToJsonElement(settingsJson))
         put("profileMeta", json.parseToJsonElement(profileMetaJson))
         put("recipes", recipes)
@@ -259,8 +268,7 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json, withShots: Boolean
                 put("entries", json.encodeToJsonElement(ListSerializer(coffee.crema.core.DeletedShot.serializer()), snap.deletedShots))
             },
         )
-    }.toString()
-    return envelope
+    }
 }
 
 /**

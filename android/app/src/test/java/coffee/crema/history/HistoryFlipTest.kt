@@ -777,12 +777,12 @@ class HistoryFlipTest {
         assertNull(s.row(shot.id)?.run)
         assertNull(s.row(shot.id)?.recipeName)
         assertEquals(18f, s.row(shot.id)?.bagDebitG)
-        assertEquals(listOf(detached), s.backupSource { s.loadFull(it) }!!.exportRuns())
+        assertEquals(listOf(detached), s.backupSource { s.loadFull(it) }!!.openWalk().use { it.exportRuns() })
         s.closeForTest()
         val reloaded = store()
         reloaded.boot()
         assertNull(reloaded.row(shot.id)?.run)
-        assertEquals(listOf(detached), reloaded.backupSource { reloaded.loadFull(it) }!!.exportRuns())
+        assertEquals(listOf(detached), reloaded.backupSource { reloaded.loadFull(it) }!!.openWalk().use { it.exportRuns() })
         reloaded.closeForTest()
     }
 
@@ -857,7 +857,7 @@ class HistoryFlipTest {
         val load = lost.restoreSnapshot()
         assertEquals(HistoryHealth.OK, load.health)
         assertTrue(load.view.isEmpty())
-        assertEquals(listOf(opaque), lost.backupSource { lost.loadFull(it) }!!.exportRuns())
+        assertEquals(listOf(opaque), lost.backupSource { lost.loadFull(it) }!!.openWalk().use { it.exportRuns() })
         lost.closeForTest()
     }
 
@@ -876,7 +876,7 @@ class HistoryFlipTest {
         assertTrue(s.row("shot:future") == null, "not decoded into the cache")
         val detached = """{"id":"run:example","recipeId":"recipe:example","recipeName":"Example drink","recipe":{"v":99},"startedAt":10,"endedAt":20,"updatedAt":30,"status":"partial","parts":[{"kind":"shot","stepId":"s_example","status":"notRun","shotId":null,"detachedShotId":"shot:future"}]}"""
         assertTrue(s.restoreRuns(listOf(detached)), "the run and shot patches committed")
-        assertEquals(listOf(detached), s.backupSource { s.loadFull(it) }!!.exportRuns())
+        assertEquals(listOf(detached), s.backupSource { s.loadFull(it) }!!.openWalk().use { it.exportRuns() })
         val snapshot = File(sqliteDir, Stage2Files.SNAPSHOT_NAME)
         assertTrue(snapshot.exists())
         s.closeForTest()

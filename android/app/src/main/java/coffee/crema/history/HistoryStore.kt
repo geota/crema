@@ -1289,8 +1289,6 @@ class HistoryStore(
                 }
             }
 
-            override fun exportRuns(): List<String> = src.exportRuns()
-
             override fun writeMark(): String? = src.writeMark()
 
             override suspend fun beginRestore(): ShotsRestore = src.beginRestore()

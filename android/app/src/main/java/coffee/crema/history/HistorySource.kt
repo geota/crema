@@ -21,12 +21,19 @@ internal class WalkRow(val id: String, val row: ShotRow?)
 /**
  * A walk over every shot a backup takes, fixed when it opens: the same rows
  * in the same order (newest first, ties by id descending) each time it's
- * read, each row as it is when read. A row deleted meanwhile is still read
+ * read; authority walks also freeze the light row and raw run records at the cut.
+ * A row deleted meanwhile is still read
  * (the SQLite store holds it until [close]). Blocking: off the main thread.
  */
 internal interface ShotWalk : java.io.Closeable {
     /** The rows the walk holds. */
     val count: Int
+
+    /** Linked shots intentionally left out of a portable authority cut (X42), not unreadable rows. */
+    val omittedActive: Int get() = 0
+
+    /** Raw run records at the same cut, or empty before that store exists. */
+    fun exportRuns(): List<String> = emptyList()
 
     /** The next rows, up to [n]; empty at the end. */
     fun next(n: Int): List<WalkRow>
@@ -45,9 +52,6 @@ internal interface ShotWalk : java.io.Closeable {
 internal interface HistorySource {
     /** A walk over every shot a backup takes now. Blocking: off the main thread. */
     fun openWalk(): ShotWalk
-
-    /** Raw run records from the authority, or null before that store exists. */
-    fun exportRuns(): List<String>? = null
 
     /**
      * Auto-backup's "changed?" shortcut (SPEC §9): a mark every history write
