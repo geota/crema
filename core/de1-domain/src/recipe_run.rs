@@ -315,12 +315,65 @@ impl OwnerRelease {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunClosed {
     pub record: RunRecord,
+    /// The resolved brew before Complete rearms the next cup.
+    pub resolved_brew: Option<crate::ResolvedBrew>,
     /// The weight series and stage marks across the hand steps.
     pub series: BrewSeries,
     /// Session time, pauses excluded.
     pub duration_ms: u64,
     /// The last net weight on the cup scale.
     pub final_weight_g: Option<f32>,
+}
+
+impl RunClosed {
+    /// Build the actual hand-brew row once after local resume closes the
+    /// run. Recovery carries stage marks but no samples and never debits a
+    /// bag again. The caller freezes the selected bag and grinder at arm.
+    #[must_use]
+    pub fn recovered_brew_row(
+        &mut self,
+        selections: &crate::ShotSelections,
+    ) -> Option<crate::StoredShot> {
+        if self.record.summary_shot_id.is_some() || !self.series.samples.is_empty() {
+            return None;
+        }
+        let brew = self.resolved_brew.as_ref()?;
+        self.record.resolved_brew = Some(brew.clone());
+        self.record.summary_shot_id = Some(crate::new_shot_id());
+        let mut row = self
+            .record
+            .hand_brew_row_base(std::time::Duration::from_millis(self.duration_ms))?;
+        let weight = self
+            .final_weight_g
+            .filter(|g| g.is_finite() && *g > 0.0)
+            .unwrap_or(brew.water_g);
+        if crate::is_espresso_method(row.brew_method.as_deref()) {
+            row.metadata.yield_out = Some(weight);
+        } else {
+            row.metadata.water_g = Some(weight);
+        }
+        let nonblank = |s: &Option<String>| {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        row.grinder_id = nonblank(&selections.grinder_id);
+        row.grinder_model = nonblank(&selections.grinder_name);
+        row.metadata.grinder_setting = nonblank(&selections.grind);
+        row.bean = selections.bean.clone().map(|bean| crate::ShotBean {
+            grinder_setting: None,
+            grinder: None,
+            ..bean
+        });
+        row.bag_debit = crate::shot_debit(&crate::ShotDebitInput {
+            has_bag: row.bean.as_ref().and_then(|b| b.bean_id.as_ref()).is_some(),
+            ..Default::default()
+        })
+        .bag_debit;
+        row.brew_series = Some(self.series.clone());
+        self.record.matches_recovered_brew_row(&row).then_some(row)
+    }
 }
 
 /// Something the run did.
@@ -1848,6 +1901,7 @@ impl RecipeRun {
         }
         let closed = RunClosed {
             record: self.record_of(now, status.clone(), reason),
+            resolved_brew: self.resolved.brew.clone(),
             series: BrewSeries {
                 samples: std::mem::take(&mut self.samples),
                 stage_marks: std::mem::take(&mut self.stage_marks),
@@ -2036,6 +2090,7 @@ impl RecipeRun {
             end_reason: Some(reason.to_owned()),
             parts,
             summary_shot_id: None,
+            resolved_brew: None,
             measured: Vec::new(),
             mirror: false,
             updated_at: wall(now),

@@ -86,7 +86,7 @@ pub struct RecipeSessionChange {
     pub open_run: Option<OpenRunProjection>,
     pub session_json: String,
     pub released_shots: Vec<OwnerRelease>,
-    /// The actual new light whole-run row, allocated once at closure.
+    /// The actual new whole-run summary, allocated once at closure.
     pub summary_row: Option<Box<StoredShot>>,
     /// A discrete checkpoint without a new row, close, or owner release.
     pub session_only: bool,
@@ -146,6 +146,8 @@ struct SessionSnapshot {
     attributed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recipe_reading_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipe_brew_selections: Option<de1_domain::ShotSelections>,
 }
 
 fn replaced_shots(
@@ -670,6 +672,7 @@ impl CremaCore {
                 .map(|r| r.snapshot(at)),
             attributed: self.user_session.recipe_attribution,
             recipe_reading_seq: self.user_session.recipe_reading_seq,
+            recipe_brew_selections: self.user_session.recipe_brew_selections.clone(),
         };
         serde_json::to_string(&snapshot).unwrap_or_else(|_| "null".to_owned())
     }
@@ -719,6 +722,10 @@ impl CremaCore {
         self.clock = now;
         self.user_session.recipe_attribution = true;
         self.user_session.recipe_reading_seq = None;
+        self.user_session.recipe_brew_selections = doc
+            .brew
+            .as_ref()
+            .map(|_| self.user_session.shot_selections.clone());
         self.user_session.recipe_run =
             Some(RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now)));
         self.recipe_local_checkpoint(self.recipe_now(now))
@@ -811,16 +818,27 @@ impl CremaCore {
         if let Some(closed) = closed.as_deref_mut() {
             // A real prior linked machine row already represents the
             // group even if its interrupted redo lost positive ownership.
-            // A genuinely rowless or hand-brew close still needs its own
-            // summary row contract; don't invent a machine result for it.
+            // A genuine rowless or hand-only brew close instead gets its
+            // own summary, never a fabricated machine result.
             let old = checkpoint
                 .open_run
                 .as_ref()
                 .ok_or("Resume close has no active group")?;
             if run.doc().brew.is_some() {
-                return Err("Resume close needs the coordinated hand-brew row contract".into());
-            }
-            if old.shots.is_empty() {
+                if !old.shots.is_empty() {
+                    return Err(
+                        "Resume close needs the coordinated mixed hand-brew/shot contract".into(),
+                    );
+                }
+                let selections = snapshot
+                    .recipe_brew_selections
+                    .as_ref()
+                    .ok_or("Missing frozen hand-brew selections")?;
+                let row = closed
+                    .recovered_brew_row(selections)
+                    .ok_or("Resume close has no proven hand-brew summary")?;
+                summary_row = Some(Box::new(row));
+            } else if old.shots.is_empty() {
                 closed.record.summary_shot_id = Some(de1_domain::new_shot_id());
                 let row = closed
                     .record
@@ -887,6 +905,7 @@ impl CremaCore {
         self.clock = self.clock.max(now);
         self.user_session.recipe_attribution = true;
         self.user_session.recipe_reading_seq = snapshot.recipe_reading_seq;
+        self.user_session.recipe_brew_selections = snapshot.recipe_brew_selections;
         self.user_session.recipe_run = Some(run);
         Ok((!already_closed).then(|| RecipeSessionChange {
             run_id,
@@ -931,6 +950,7 @@ impl CremaCore {
                 run: None,
                 attributed: false,
                 recipe_reading_seq: None,
+                recipe_brew_selections: None,
             }
         };
         let now = ms_to_duration(now_mono_ms);
@@ -1753,6 +1773,267 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn actual_hand_brew_recovery_keeps_resolved_coffee_and_marks_without_debit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let mut store = Store::open(&path, OpenOptions::new(Role::Authority).create(1)).unwrap();
+        let authority = store.prepare_recipe_capture_authority().unwrap();
+        let doc = RecipeDoc::from_value(serde_json::json!({
+            "v": 1, "id": "recipe:example-filter", "name": "Example filter",
+            "brew": {"method": "pourover", "doseG": 15, "water": {"mode": "ratio", "value": 15}, "tempC": 92},
+            "steps": [
+                {"id": "s_setup001", "kind": "instruction", "body": "Set up the brewer"},
+                {"id": "s_pour0001", "kind": "pour", "target": {"mode": "total", "g": 225, "on": "cupScale"}, "advance": "manual"}
+            ],
+            "createdAt": 1, "updatedAt": 1
+        })).unwrap();
+        let mut core = CremaCore::new();
+        let frozen = de1_domain::ShotSelections {
+            bean: Some(
+                serde_json::from_value(
+                    serde_json::json!({"beanId":"bean:example-a", "name":"Example blend"}),
+                )
+                .unwrap(),
+            ),
+            grinder_id: Some("grinder:example-a".into()),
+            grinder_name: Some("Example mill".into()),
+            grind: Some("22".into()),
+            ..Default::default()
+        };
+        core.set_shot_selections(frozen.clone());
+        let at = RunNow {
+            mono_ms: 0,
+            wall_ms: 100_000,
+        };
+        let arm = core
+            .recipe_attributed_arm(
+                doc,
+                RunArm {
+                    cup: de1_domain::ResolveCup {
+                        dose_g: Some(18.0),
+                        dose_from: de1_domain::CupDoseFrom::Typed,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                &RecipeFacts::default(),
+                &authority,
+                at,
+            )
+            .unwrap();
+        let mut arm = session_commit(
+            arm,
+            CaptureRevision {
+                authority,
+                lineage: "example-filter".into(),
+                revision: 0,
+            },
+        );
+        arm.expected = None;
+        assert!(matches!(
+            store
+                .apply("tab", 1, 0, &Write::RecipeCapture(Box::new(arm.clone())))
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let at = RunNow {
+            mono_ms: 1_000,
+            wall_ms: 101_000,
+        };
+        assert!(
+            run.action(
+                &RunAction {
+                    run_id: arm.run_id.clone(),
+                    step_id: None,
+                    action: RunActionKind::Start
+                },
+                at
+            )
+            .iter()
+            .any(|e| matches!(e, RunEvent::Started))
+        );
+        let at = RunNow {
+            mono_ms: 2_000,
+            wall_ms: 102_000,
+        };
+        let events = run.action(
+            &RunAction {
+                run_id: arm.run_id.clone(),
+                step_id: Some("s_setup001".into()),
+                action: RunActionKind::Next,
+            },
+            at,
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, RunEvent::StepChanged { index: 1, .. }))
+        );
+        let at = RunNow {
+            mono_ms: 3_000,
+            wall_ms: 103_000,
+        };
+        run.reading(
+            &RunReading {
+                role: DeviceRole::CupScale,
+                weight_g: 108.0,
+                flow_g_s: Some(2.0),
+            },
+            at,
+        );
+        // A later selection must not rewrite the arm's frozen bag and grind.
+        core.set_shot_selections(de1_domain::ShotSelections {
+            grind: Some("99".into()),
+            ..Default::default()
+        });
+        let started = session_commit(
+            core.recipe_local_checkpoint(at).unwrap(),
+            arm.checkpoint.stamp,
+        );
+        assert!(matches!(
+            store
+                .apply(
+                    "tab",
+                    2,
+                    0,
+                    &Write::RecipeCapture(Box::new(started.clone()))
+                )
+                .unwrap(),
+            Applied::Done(_)
+        ));
+        drop(core);
+        drop(store);
+        let mut store = Store::open(&path, OpenOptions::new(Role::Authority)).unwrap();
+        let durable = store.recipe_capture_checkpoint().unwrap().unwrap();
+        let at = RunNow {
+            mono_ms: 0,
+            wall_ms: 2_000_000,
+        };
+        let mut missing_frozen = durable.clone();
+        let mut saved: Value = serde_json::from_str(&durable.session_json).unwrap();
+        saved
+            .as_object_mut()
+            .unwrap()
+            .remove("recipeBrewSelections");
+        missing_frozen.session_json = saved.to_string();
+        let mut resumed = CremaCore::new();
+        assert!(
+            resumed
+                .recipe_resume_local(&missing_frozen, &durable.stamp, at)
+                .is_err()
+        );
+        assert!(resumed.recipe_run_view().is_none());
+        let change = resumed
+            .recipe_resume_local(&durable, &durable.stamp, at)
+            .unwrap()
+            .unwrap();
+        let row = change.summary_row.as_ref().unwrap();
+        assert!(!row.run_only && row.is_brew_log() && !row.is_manual_log());
+        assert_eq!(row.brew_method.as_deref(), Some("pourover"));
+        assert_eq!(row.metadata.dose, Some(18.0));
+        assert_eq!(row.metadata.water_g, Some(108.0));
+        assert_eq!(row.metadata.yield_out, None);
+        assert_eq!(row.brew_temp_target, Some(92.0));
+        assert_eq!(row.bean, frozen.bean);
+        assert_eq!(row.grinder_id, frozen.grinder_id);
+        assert_eq!(row.metadata.grinder_setting, frozen.grind);
+        assert_eq!(row.bag_debit, Some(0.0));
+        assert!(row.record.samples.is_empty() && row.machine.is_none());
+        let series = row.brew_series.as_ref().unwrap();
+        assert!(series.samples.is_empty());
+        assert!(series.stage_marks.iter().any(|m| m.step_index == 1));
+        let link = row.run.as_ref().unwrap();
+        assert_eq!(link.step_id, "s_pour0001");
+        assert_eq!((link.step_no, link.step_count), (2, 2));
+        let id = row.id.clone();
+        let close = session_commit(change, durable.stamp);
+        let record: Value = serde_json::from_str(close.closed_run_json.as_ref().unwrap()).unwrap();
+        assert_eq!(record["summaryShotId"], id);
+        assert_eq!(record["resolvedBrew"]["doseG"].as_f64(), Some(18.0));
+        assert_eq!(record["resolvedBrew"]["waterG"].as_f64(), Some(270.0));
+        assert!(
+            record["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p.get("shotId").is_none())
+        );
+        // No recovery may debit the known bag or manufacture a live sample.
+        let mut invalids = Vec::new();
+        for (key, value) in [
+            ("bagDebit", serde_json::json!(18)),
+            ("brewMethod", serde_json::json!("espresso")),
+            (
+                "brewSeries",
+                serde_json::json!({"samples":[{"elapsedMs":1,"weightG":2}],"stageMarks":[]}),
+            ),
+        ] {
+            let mut wrong = close.clone();
+            let mut v: Value = serde_json::from_str(&wrong.rows[0].row_json).unwrap();
+            v[key] = value;
+            wrong.rows[0] = RowIn::new(v.to_string());
+            invalids.push(wrong);
+        }
+        let mut wrong = close.clone();
+        let mut v: Value = serde_json::from_str(&wrong.rows[0].row_json).unwrap();
+        v["metadata"]["dose"] = serde_json::json!(15);
+        wrong.rows[0] = RowIn::new(v.to_string());
+        invalids.push(wrong);
+        let seq = 3 + invalids.len() as u64;
+        for (i, wrong) in invalids.into_iter().enumerate() {
+            assert!(matches!(
+                store
+                    .apply(
+                        "tab",
+                        3 + i as u64,
+                        0,
+                        &Write::RecipeCapture(Box::new(wrong))
+                    )
+                    .unwrap(),
+                Applied::Refused { .. }
+            ));
+            assert!(store.recipe_capture_committed(&started).unwrap());
+            assert!(store.get(std::slice::from_ref(&id)).unwrap().is_empty());
+        }
+        let cut = store.portable_export_begin().unwrap();
+        let write = Write::RecipeCapture(Box::new(close.clone()));
+        store.faults().fail_at("recipe_capture.checkpoint", 0);
+        assert!(store.apply("tab", seq, 0, &write).is_err());
+        assert!(store.recipe_capture_committed(&started).unwrap());
+        store.faults().fail_at("apply.committed", 0);
+        assert!(store.apply("tab", seq, 0, &write).is_err());
+        assert!(store.recipe_capture_committed(&close).unwrap());
+        assert_eq!(store.get_run(&close.run_id).unwrap(), close.closed_run_json);
+        assert_eq!(
+            store.get(std::slice::from_ref(&id)).unwrap()[0].row_json,
+            close.rows[0].row_json
+        );
+        assert!(store.export_next(cut.token, 10).unwrap().is_empty());
+        assert!(
+            store
+                .portable_export_runs_after(cut.token, "", 10)
+                .unwrap()
+                .is_empty()
+        );
+        store.export_end(cut.token).unwrap();
+        let after = store.portable_export_begin().unwrap();
+        assert_eq!((after.count, after.omitted_active), (1, 0));
+        assert_eq!(
+            store.export_next(after.token, 10).unwrap()[0].row_json,
+            close.rows[0].row_json
+        );
+        assert_eq!(
+            store
+                .portable_export_runs_after(after.token, "", 10)
+                .unwrap(),
+            vec![close.closed_run_json.unwrap()]
+        );
+        store.export_end(after.token).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
