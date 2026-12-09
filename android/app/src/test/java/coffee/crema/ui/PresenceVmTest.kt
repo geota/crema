@@ -75,6 +75,32 @@ class PresenceVmTest {
         assertFalse(vm.ui.value.saverVisible)
     }
 
+    @Test
+    fun `the active display deadline follows new activity and shortened settings`() {
+        val vm = build()
+        vm.setScreensaverAfterMin(1)
+        vm.setScreenOffAfterMin(2)
+        vm.noteDisplayActivity()
+        VmHarness.idle()
+        VmHarness.advance(45_000)
+        vm.noteDisplayActivity()
+        VmHarness.idle()
+        VmHarness.advance(59_999)
+        assertFalse(vm.ui.value.saverVisible)
+        VmHarness.advance(1)
+        assertTrue(vm.ui.value.saverVisible)
+
+        vm.dismissSaver()
+        vm.setScreensaverAfterMin(2)
+        vm.setScreenOffAfterMin(null)
+        VmHarness.idle()
+        VmHarness.advance(60_000)
+        assertFalse(vm.ui.value.saverVisible)
+        vm.setScreensaverAfterMin(1)
+        VmHarness.idle()
+        assertTrue(vm.ui.value.saverVisible, "shortening the deadline counts from the same activity")
+    }
+
     private companion object {
         const val SLEEP = 0
         const val IDLE = 2

@@ -72,4 +72,57 @@ class ScreenHoldTest {
         runCurrent()
         assertEquals(listOf(true, true, false), applied)
     }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the saver waits exactly until the most recent activity deadline`() = runTest {
+        var shown = 0
+        val first = launch { followIdleScreensaver(0, 1, 2, { testScheduler.currentTime }, { false }) { shown++ } }
+        runCurrent()
+        advanceTimeBy(45_000)
+        first.cancel()
+        val last = testScheduler.currentTime
+        launch { followIdleScreensaver(last, 1, 2, { testScheduler.currentTime }, { false }) { shown++ } }
+        runCurrent()
+        advanceTimeBy(59_999)
+        assertEquals(0, shown)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(1, shown)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `Never and equal or earlier screen-off deadlines do not start idle saver`() = runTest {
+        var shown = false
+        for ((saver, off) in listOf(0 to null, 1 to 1, 2 to 1)) {
+            val job = launch { followIdleScreensaver(testScheduler.currentTime, saver, off, { testScheduler.currentTime }, { false }) { shown = true } }
+            job.join()
+            assertFalse(shown)
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a busy guard retries without moving either deadline or starting after screen-off`() = runTest {
+        var blocked = true
+        var shown = 0
+        launch { followIdleScreensaver(0, 1, 2, { testScheduler.currentTime }, { blocked }) { shown++ } }
+        runCurrent()
+        advanceTimeBy(65_000)
+        runCurrent()
+        assertEquals(0, shown)
+        blocked = false
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(1, shown)
+        blocked = true
+        val last = testScheduler.currentTime
+        val second = launch { followIdleScreensaver(last, 1, 2, { testScheduler.currentTime }, { blocked }) { shown++ } }
+        advanceTimeBy(120_000)
+        blocked = false
+        runCurrent()
+        second.join()
+        assertEquals(1, shown)
+    }
 }

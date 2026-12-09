@@ -3,6 +3,11 @@ package coffee.crema.ui.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -220,42 +225,61 @@ fun DisplayIdleRows(
     screenOffMin: Int?, onScreenOff: (Int?) -> Unit,
     style: CremaStepperStyle,
 ) {
-    CremaSettingsRow("Screensaver after", SCREENSAVER_HINT, stacked = true) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            CremaSegmentedButton(
-                options = listOf(SegOption("never", "Never"), SegOption("after", "After")),
-                value = if (saverMin == 0) "never" else "after",
-                onChange = { onSaver(if (it == "never") 0 else saverMin.takeIf { n -> n > 0 } ?: 30) },
-                fillWidth = true,
-            )
-            if (saverMin > 0) IdleMinutes(saverMin, onSaver, style)
-        }
-    }
-    CremaSettingsRow(
-        "Screen off after",
-        "System default follows the device timeout, which may turn the screen off before the saver. Never holds while Crema is visible. After releases the hold once that many idle minutes have passed. Brewing and required recipe or firmware holds still apply.",
-        stacked = true,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val selected = when (screenOffMin) { null -> "System default"; 0 -> "Never"; else -> "After" }
-            var open by remember { mutableStateOf(false) }
-            Box {
-                CremaSettingsSelect(selected, onClick = { open = true })
-                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                    listOf("System default", "Never", "After").forEach { mode ->
-                        DropdownMenuItem(text = { Text(mode) }, onClick = {
-                            open = false
-                            onScreenOff(when (mode) {
-                                "System default" -> null
-                                "Never" -> 0
-                                else -> screenOffMin?.takeIf { it > 0 } ?: 30
-                            })
-                        })
-                    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = LocalSettingsRowDense.current || maxWidth < 600.dp
+        Column {
+            CremaSettingsRow(
+                "Screensaver after",
+                "$SCREENSAVER_HINT Both display deadlines count from the same last activity; the screen may turn off before the saver.",
+                stacked = stacked,
+            ) {
+                IdleControls(stacked) {
+                    CremaSegmentedButton(
+                        options = listOf(SegOption("never", "Never"), SegOption("after", "After")),
+                        value = if (saverMin == 0) "never" else "after",
+                        onChange = { onSaver(if (it == "never") 0 else saverMin.takeIf { n -> n > 0 } ?: 30) },
+                        uniform = true,
+                        fillWidth = stacked,
+                    )
+                    if (saverMin > 0) IdleMinutes(saverMin, onSaver, style)
                 }
             }
-            if (screenOffMin != null && screenOffMin > 0) IdleMinutes(screenOffMin, onScreenOff, style)
+            CremaSettingsRow(
+                "Screen off after",
+                "System default follows the device timeout. Never holds while Crema is visible. After releases the hold once that many idle minutes have passed; the device turns the screen off. Brewing and required recipe or firmware holds still apply.",
+                stacked = stacked,
+            ) {
+                IdleControls(stacked) {
+                    val selected = when (screenOffMin) { null -> "System default"; 0 -> "Never"; else -> "After" }
+                    var open by remember { mutableStateOf(false) }
+                    Box {
+                        CremaSettingsSelect(selected, onClick = { open = true })
+                        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                            listOf("System default", "Never", "After").forEach { mode ->
+                                DropdownMenuItem(text = { Text(mode) }, onClick = {
+                                    open = false
+                                    onScreenOff(when (mode) {
+                                        "System default" -> null
+                                        "Never" -> 0
+                                        else -> screenOffMin?.takeIf { it > 0 } ?: 30
+                                    })
+                                })
+                            }
+                        }
+                    }
+                    if (screenOffMin != null && screenOffMin > 0) IdleMinutes(screenOffMin, onScreenOff, style)
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun IdleControls(stacked: Boolean, content: @Composable () -> Unit) {
+    if (stacked) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) { content() }
     }
 }
 

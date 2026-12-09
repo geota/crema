@@ -2046,7 +2046,7 @@ class MainViewModel @JvmOverloads constructor(
             // A load that failed before the prefs still lets a hub serve.
             settings.ready.complete(Unit)
         }
-        presence.startScreensaverClock()
+        presence.startScreensaverClock(_ui.state)
         // Mirror the Visualizer controller's state into the UI snapshot.
         viewModelScope.launch {
             visualizer.state.collect { vs ->

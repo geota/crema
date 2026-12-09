@@ -128,6 +128,14 @@ class NotificationSettingsTest {
         assertTrue(n.backgroundWake, "the in-app switch is untouched")
         assertTrue(n.backgroundWakeBlocked)
         assertFalse(n.backgroundWakeShown)
+        show()
+        switch("Background wake updates").assertIsOff().assertIsEnabled()
+        compose.onNodeWithText("Blocked in Android settings. Turn on to open settings.", substring = true).assertExists()
+        switch("Notifications").performClick()
+        compose.waitForIdle()
+        switch("Background wake updates").assertIsOff().assertIsNotEnabled()
+        compose.onNodeWithText("Blocked in Android settings.", substring = true).assertExists()
+        compose.onNodeWithText("Turn on to open settings.", substring = true).assertDoesNotExist()
     }
 
     @Test
