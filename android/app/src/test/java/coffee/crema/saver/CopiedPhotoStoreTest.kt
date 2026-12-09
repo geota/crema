@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -75,6 +76,55 @@ class CopiedPhotoStoreTest {
         assertTrue(store.list().isEmpty())
         assertTrue(other.exists())
         assertContentEquals(input, original.readBytes())
+    }
+
+    @Test fun `batch progress counts every outcome and bulk removal leaves other copies and originals untouched`() = runTest {
+        val original = registerPicker()
+        val input = original.readBytes()
+        val store = CopiedPhotoStore(app)
+        val progress = mutableListOf<PhotoImportResult>()
+        val result = store.add(PickedPhotoSource.Device, listOf(pickerUri, Uri.parse("file:///unavailable"), pickerUri), 320) { progress += it }
+        assertEquals(listOf(1, 2, 3), progress.map { it.processed })
+        assertEquals(PhotoImportResult(added = 2, unreadable = 1), result)
+        assertEquals("Added 2 of 3 photos · 1 unreadable or too large", result.summary(3))
+        store.add(PickedPhotoSource.GooglePhotos, listOf(pickerUri), 320)
+        val photos = store.list()
+        val selected = photos.filter { it.source == PickedPhotoSource.Device }.toSet()
+        assertEquals(2, store.remove(selected))
+        assertEquals(photos - selected, store.list())
+        assertContentEquals(input, original.readBytes())
+    }
+
+    @Test fun `cancel batch reports durable successes and does not wait for remaining provider read`() = runTest {
+        val original = registerPicker()
+        val originalBytes = original.readBytes()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val provider = SyntheticPicker(original) {
+            if (reads.incrementAndGet() == 2) {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        provider.attachInfo(app, ProviderInfo().apply { authority = "test.photos" })
+        ShadowContentResolver.registerProviderInternal("test.photos", provider)
+        val controller = SaverController(app, this) { error(it) }
+        controller.state.first { it.ready && !it.busy }
+        try {
+            controller.add(controller.pickerToken(), PickedPhotoSource.Device, List(3) { pickerUri }, 320)
+            assertTrue(withContext(Dispatchers.IO) { entered.await(5, TimeUnit.SECONDS) })
+            assertEquals(1, controller.state.value.copying?.result?.processed)
+            controller.cancelImport()
+            val state = controller.state.first { !it.busy }
+            assertEquals(1, state.copies.size)
+            assertEquals(state.copies.toSet(), state.newPhotos)
+            assertEquals("Added 1 of 3 photos · 2 cancelled", state.completedCopy?.let { it.result.summary(it.total) })
+            assertEquals(null, state.copying)
+            controller.acknowledgeNew(state.photos())
+            assertTrue(controller.state.value.newPhotos.isEmpty())
+            assertContentEquals(originalBytes, original.readBytes())
+        } finally { release.countDown() }
     }
 
     @Test fun `combined count cap never evicts an existing copy`() = runTest {

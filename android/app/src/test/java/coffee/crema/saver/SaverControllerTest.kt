@@ -89,6 +89,23 @@ class SaverControllerTest {
         }
     }
 
+    @Test fun `marks baseline on load and retains only current members across refresh and acknowledgement`() {
+        val tree = Uri.parse("content://test.documents/tree/folder")
+        val first = FolderPhoto(tree, "first", 1)
+        val second = FolderPhoto(tree, "second", 2)
+        fun listing(vararg photos: FolderPhoto) = FolderListing.Ready(tree, "Folder", photos.toList(), photos.size, 1)
+        val device = CopiedPhoto(PickedPhotoSource.Device, UUID.randomUUID(), 10, 42)
+        val baseline = SaverLibraryUi().refreshed(listing(first), listOf(device)).copy(ready = true)
+        assertTrue(baseline.newPhotos.isEmpty())
+        val changed = baseline.copy(unavailable = setOf(first, device)).refreshed(listing(first, second), listOf(device))
+        assertEquals(setOf(second), changed.newPhotos)
+        val acknowledged = changed.copy(newPhotos = emptySet()).refreshed(listing(first, second), listOf(device))
+        assertTrue(acknowledged.newPhotos.isEmpty())
+        val forgotten = acknowledged.refreshed(FolderListing.NotChosen, emptyList())
+        assertTrue(forgotten.newPhotos.isEmpty())
+        assertTrue(forgotten.unavailable.isEmpty())
+    }
+
     @Test fun `mixed sources use newest first and independent selection toggles`() {
         val tree = Uri.parse("content://test.documents/tree/folder")
         val folder = FolderPhoto(tree, "doc", 15)

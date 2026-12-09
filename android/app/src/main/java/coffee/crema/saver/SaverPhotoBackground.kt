@@ -57,6 +57,9 @@ internal fun SaverPhotoBackground(
         if (library.prefs.folderOn) folder.authorization() else flowOf<Uri?>(null)
     }.collectAsStateWithLifecycle(null)
     val authorizedTree = authorization.takeIf { library.prefs.folderOn }
+    LaunchedEffect(controller, listing, authorizedTree, library.busy) {
+        (listing as? FolderListing.Ready)?.takeIf { it.tree == authorizedTree }?.let(controller::observeFolder)
+    }
     val photos = remember(listing, library.copies, library.prefs, authorizedTree) {
         val allowed = (listing as? FolderListing.Ready)?.takeIf { it.tree == authorizedTree }?.photos.orEmpty()
         mixSaverPhotos(allowed, library.copies, library.prefs)
@@ -100,6 +103,7 @@ private fun SaverPhotoPass(
                             is FolderPhoto -> controller.folder.bitmap(next, edge)
                             is CopiedPhoto -> controller.copied.bitmap(next, edge)
                         }
+                        if (next in latestPhotos) controller.markRead(next, bitmap != null)
                         if (bitmap != null && next in latestPhotos) {
                             // Hold exactly old+new throughout the alpha-only fade.
                             // No overlapping transition jobs or bitmap prefetch.

@@ -36,7 +36,16 @@ internal data class PhotoImportResult(
     val unreadable: Int = 0,
     val overLimit: Int = 0,
     val writeFailed: Int = 0,
-)
+) {
+    val processed get() = added + unreadable + overLimit + writeFailed
+    fun summary(total: Int): String = listOfNotNull(
+        "Added $added of $total photos",
+        "$overLimit over the 200 photos / 150 MB limit".takeIf { overLimit > 0 },
+        "$unreadable unreadable or too large".takeIf { unreadable > 0 },
+        "$writeFailed couldn't be saved".takeIf { writeFailed > 0 },
+        "${total - processed} cancelled".takeIf { processed < total },
+    ).joinToString(" · ")
+}
 
 internal const val COPIED_PHOTO_CAP = 200
 internal const val COPIED_PHOTO_BYTES = 150L * 1024 * 1024
@@ -76,7 +85,10 @@ internal class CopiedPhotoStore(context: Context) {
      *  Decode and re-encode off the UI thread; never retain an input stream or
      *  ask for a persistent picker grant. No eviction on reaching the caps.
      */
-    suspend fun add(source: PickedPhotoSource, uris: List<Uri>, screenLongEdge: Int): PhotoImportResult = withContext(Dispatchers.IO) {
+    suspend fun add(
+        source: PickedPhotoSource, uris: List<Uri>, screenLongEdge: Int,
+        progress: (PhotoImportResult) -> Unit = {},
+    ): PhotoImportResult = withContext(Dispatchers.IO) {
         lane.withLock {
             var result = PhotoImportResult()
             val existing = try {
@@ -88,7 +100,7 @@ internal class CopiedPhotoStore(context: Context) {
                 }
                 records()
             } catch (_: IOException) {
-                return@withLock PhotoImportResult(writeFailed = uris.size)
+                return@withLock PhotoImportResult(writeFailed = uris.size).also(progress)
             }
             var count = existing.size
             var bytes = existing.sumOf { it.bytes }
@@ -96,6 +108,7 @@ internal class CopiedPhotoStore(context: Context) {
                 currentCoroutineContext().ensureActive()
                 if (count >= COPIED_PHOTO_CAP || bytes >= COPIED_PHOTO_BYTES) {
                     result = result.copy(overLimit = result.overLimit + uris.size - index)
+                    progress(result)
                     break
                 }
                 // Only the picker-supplied content URI is ever read. No file
@@ -109,10 +122,12 @@ internal class CopiedPhotoStore(context: Context) {
                 }
                 if (encoded == null) {
                     result = result.copy(unreadable = result.unreadable + 1)
+                    progress(result)
                     continue
                 }
                 if (encoded.size > COPIED_PHOTO_BYTES - bytes) {
                     result = result.copy(overLimit = result.overLimit + 1)
+                    progress(result)
                     continue
                 }
                 currentCoroutineContext().ensureActive()
@@ -125,6 +140,7 @@ internal class CopiedPhotoStore(context: Context) {
                 } catch (_: IOException) {
                     result = result.copy(writeFailed = result.writeFailed + 1)
                 }
+                progress(result)
             }
             result
         }
@@ -156,8 +172,17 @@ internal class CopiedPhotoStore(context: Context) {
     }
 
     /** Called only by a management UI that explicitly removes Crema copies. */
-    suspend fun remove(photo: CopiedPhoto): Boolean = withContext(Dispatchers.IO) {
-        lane.withLock { SafeFile.erase(file(photo.source, photo.id)) }
+    suspend fun remove(photo: CopiedPhoto): Boolean = remove(setOf(photo)) == 1
+
+    suspend fun remove(photos: Set<CopiedPhoto>): Int = withContext(Dispatchers.IO) {
+        lane.withLock {
+            var removed = 0
+            for (photo in photos) {
+                currentCoroutineContext().ensureActive()
+                if (SafeFile.erase(file(photo.source, photo.id))) removed++
+            }
+            removed
+        }
     }
 
     /** Erase only this feature's dedicated private directories. */

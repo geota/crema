@@ -27,6 +27,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -83,6 +84,40 @@ class SaverUiTest {
         compose.onNodeWithText("Picked from this device").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Picked from Google Photos").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Every").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `manager selects multiple private copies and shows unavailable feedback`() {
+        val app = RuntimeEnvironment.getApplication()
+        val source = Bitmap.createBitmap(80, 60, Bitmap.Config.ARGB_8888)
+        source.eraseColor(Color.BLUE)
+        val paths = (0..2).map { index ->
+            File(app.noBackupFilesDir, "saver/copied/device/${java.util.UUID.randomUUID()}.webp").apply {
+                parentFile!!.mkdirs()
+                if (index == 2) writeText("unavailable synthetic photo")
+                else outputStream().use { source.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it) }
+            }
+        }
+        source.recycle()
+        val controller = SaverController(app, scope) { error(it) }
+        compose.setContent {
+            CremaTheme { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SaverSettingsRows(controller, CremaStepperStyle.BareCompact)
+            } }
+        }
+        VmHarness.idleUntil("saver loaded") { controller.state.value.ready && !controller.state.value.busy }
+        compose.waitForIdle()
+        compose.onNodeWithText("Photos").performClick()
+        VmHarness.idleUntil("photos selected") { controller.state.value.prefs.background == SaverBackground.Photos && !controller.state.value.busy }
+        compose.waitForIdle()
+        compose.onNodeWithText("Manage").performScrollTo().performClick()
+        VmHarness.idleUntil("unavailable recorded") { controller.state.value.unavailable.size == 1 }
+        compose.onNodeWithContentDescription("Photo 1").performClick()
+        compose.onNodeWithContentDescription("Photo 2").performClick()
+        compose.onNodeWithText("Remove 2").assertIsDisplayed().performClick()
+        VmHarness.idleUntil("selected copies removed") { !controller.state.value.busy && controller.state.value.copies.size == 1 }
+        assertEquals(1, paths.count { it.isFile })
+        compose.onNodeWithText("Done").performClick()
     }
 
     @Test fun `overlay tap still dismisses and prior brightness is restored`() {
