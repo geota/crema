@@ -5,7 +5,8 @@
  *
  * **Export: the walk.** A backup reads its shots twice, once to count what it
  * can write and once to write it. One walk fixes its set and order at
- * `exportBegin` (newest first, ties by id, as the P3 store lists its rows),
+ * `portableExportBegin` (newest first, ties by id, as the P3 store lists its rows),
+ * excluding the active recipe group and fixing the raw run records at the same cut,
  * and `exportRewind` starts it again for the second pass, which must yield
  * the first's ids in the same order, or the backup stops with
  * {@link ShotsMoved}. A delete
@@ -37,7 +38,7 @@ import {
 	type RowRecord
 } from '#lib/history/history-db.js';
 import type { StoredShot } from '#lib/history/model.js';
-import type { Applied, ChangeSet, Write } from '#lib/history-db/protocol.js';
+import type { Applied, ChangeSet, OnceName, Write } from '#lib/history-db/protocol.js';
 import type { StoreHealth } from '#lib/utils/storage.js';
 import type { LocalShot } from '#lib/restore/shots.js';
 import type { DetailsStore } from './details';
@@ -50,7 +51,7 @@ import {
 } from './types';
 
 /** The once-only calls: each must run once on the owner it reaches (the walk lives on that connection). */
-export type WalkCall = 'exportBegin' | 'exportNext' | 'exportRewind' | 'exportEnd' | 'releaseHolds' | 'deleteHeld';
+export type WalkCall = OnceName;
 
 /** What this source needs of `HistoryDbClient` (a stage-2 client of `history.db`). */
 export interface HistoryDbPort {
@@ -82,6 +83,7 @@ export interface SqliteSourceOptions {
 interface Walk {
 	token: string;
 	count: number;
+	omittedActive: number;
 }
 interface RowOut {
 	id: string;
@@ -246,11 +248,11 @@ export class SqliteSource implements HistorySource {
 
 	// ── Export ─────────────────────────────────────────────────────────────
 
-	async exportRuns(): Promise<string[]> {
+	async #exportRuns(w: Walk): Promise<string[]> {
 		const out: string[] = [];
 		let afterId = '';
 		while (true) {
-			const page = await this.#db.read<string[]>('runsAfter', { afterId, limit: 250 });
+			const page = await this.#db.once<string[]>('portableExportRunsAfter', { token: w.token, afterId, limit: 250 });
 			out.push(...page);
 			if (page.length < 250) return out;
 			afterId = JSON.parse(page[page.length - 1]).id as string;
@@ -263,7 +265,7 @@ export class SqliteSource implements HistorySource {
 
 	async exportShots(): Promise<ExportShots> {
 		await this.settleHolds();
-		const w = await this.#db.once<Walk>('exportBegin');
+		const w = await this.#db.once<Walk>('portableExportBegin');
 		let passes = 0;
 		let order: string[] = [];
 		let closed = false;
@@ -277,6 +279,8 @@ export class SqliteSource implements HistorySource {
 		};
 		return {
 			total: w.count,
+			omittedActive: w.omittedActive,
+			runs: () => this.#exportRuns(w),
 			pass: () => {
 				const n = passes++;
 				if (n > 1) throw new Error('A backup reads its shots twice, no more.');

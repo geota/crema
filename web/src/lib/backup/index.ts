@@ -89,6 +89,8 @@ export interface BackupContents {
 	beans: number;
 	roasters: number;
 	shots: number;
+	/** Live shots excluded with an in-progress recipe at the export cut. */
+	omittedActive?: number;
 	/** Rows a built backup left out because they can't be read. */
 	omitted?: readonly OmittedBackupRow[];
 	/** Shots a built backup carries without their profile, by id. */
@@ -157,7 +159,11 @@ export function describeBackupGaps(c: BackupContents): string {
 	const large = c.largeInMemory
 		? ' This browser built it in memory, so a backup this size may not go through on a small device.'
 		: '';
-	return left + thin + flat + gone + large;
+	const omittedActive = c.omittedActive ?? 0;
+	const active = omittedActive > 0
+		? ` An in-progress recipe and ${omittedActive === 1 ? 'its linked shot were' : `its ${omittedActive} linked shots were`} left out. Back up again after it ends.`
+		: '';
+	return left + thin + flat + gone + large + active;
 }
 
 /**
@@ -297,6 +303,7 @@ export async function buildBackupJsonl(cremaVersion = __APP_VERSION__): Promise<
 			roasters: written('roaster', roasters.length),
 			shots: written('shot', shots.length),
 			omitted: built.omitted,
+			...(parts.shots.omittedActive ? { omittedActive: parts.shots.omittedActive } : {}),
 			degraded: built.degraded,
 			noCurves,
 			noCurveIds,
@@ -339,7 +346,7 @@ async function backupParts(): Promise<BackupParts | null> {
 	// the source reads them: a snapshot, or the walk (R1w).
 	const shots = await history.exportShots();
 	try {
-		return await backupPartsAround(shots, customProfiles, beans, roasters, settings, await history.exportRuns?.());
+		return await backupPartsAround(shots, customProfiles, beans, roasters, settings, await shots.runs?.());
 	} catch (e) {
 		// Nothing of a walk outlives the backup that began it.
 		await shots.close();
@@ -375,6 +382,7 @@ async function backupPartsAround(
 		roasters.length === 0 &&
 		getBeanStore().allGrinders.length === 0 &&
 		shots.total === 0 &&
+		!shots.omittedActive &&
 		!runs?.length &&
 		recipes.length === 0 &&
 		customMethods.length === 0;
@@ -506,6 +514,7 @@ export async function buildBackupFile(
 			roasters: written('roaster', roasters.length),
 			shots: built.shotsWritten,
 			omitted,
+			...(shots.omittedActive ? { omittedActive: shots.omittedActive } : {}),
 			degraded: built.degraded,
 			noCurves,
 			noCurveIds,

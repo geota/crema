@@ -156,8 +156,52 @@ describe.runIf(historyWasmBuilt)('the SQLite source (#310 R1w)', () => {
 			await source.mergeRuns([opaque]);
 			const seq = await port.read<number>('writeSeq');
 			await source.mergeRuns([opaque.replace('20', '19'), opaque.replace('later', 'equal')]);
-			expect(await source.exportRuns()).toEqual([opaque]);
+			const ex = await source.exportShots();
+			try {
+				expect(await ex.runs!()).toEqual([opaque]);
+			} finally {
+				await ex.close();
+			}
 			expect(await port.read<number>('writeSeq')).toBe(seq);
+		} finally {
+			db.close();
+			db.free();
+		}
+	});
+
+	it('X42: paged raw runs and both shot passes use one cut, even when the authority changes', async () => {
+		const { db, port, details, source } = await setup();
+		try {
+			const records = Array.from({ length: 251 }, (_, i) =>
+				`{ "id": "run:${String(i).padStart(3, '0')}", "updatedAt": 20, "status": "${i % 2 ? 'partial' : 'complete'}", "future": [null, 1] }`
+			);
+			await source.mergeRuns(records);
+			const linked = shot('s1', { run: { runId: 'run:000', stepId: 's_example', stepNo: 1, stepCount: 1 }, recipeName: 'Example', bagDebit: 18 });
+			const orphan = shot('s2', { run: { ...linked.run!, runId: 'run:missing' }, recipeName: 'Orphan', bagDebit: 18 });
+			await seed(port, details, [linked, orphan, shot('s3')]);
+			const ex = await source.exportShots();
+			try {
+				// An update and a new run between cut and run page cannot leak into this backup.
+				await source.mergeRuns([records[0].replace('20', '30'), '{"id":"run:new","updatedAt":30}']);
+				await seed(port, details, [shot('s4')]);
+				await port.write({ kind: 'upsert', rows: [{ rowJson: JSON.stringify(rowOf({ ...linked, run: undefined }, summarize(linked))) }] });
+				expect(ex.omittedActive).toBe(0);
+				expect(await ex.runs!()).toEqual(records);
+				const one = await all(ex.pass());
+				expect(one.map((s) => s.id)).toEqual(['s3', 's2', 's1']);
+				expect(one[1]).toMatchObject({ run: orphan.run, bagDebit: 18 });
+				expect(one[2]).toMatchObject({ run: linked.run, bagDebit: 18 });
+				expect(await all(ex.pass())).toEqual(one);
+			} finally {
+				await ex.close();
+			}
+			const next = await source.exportShots();
+			try {
+				expect(next.total).toBe(4);
+				expect(await next.runs!()).toHaveLength(252);
+			} finally {
+				await next.close();
+			}
 		} finally {
 			db.close();
 			db.free();
@@ -221,9 +265,9 @@ describe.runIf(historyWasmBuilt)('the SQLite source (#310 R1w)', () => {
 		const { header, shots } = linesOf(bytes);
 		expect(header.shotCount).toBe(shots.length);
 		expect(built.shotsWritten).toBe(shots.length);
-		// The set fixed at the start; the edit is in its line; the new shot waits for the next backup.
+		// The portable cut fixes both membership and row data. The edit and new shot wait for the next backup.
 		expect(shots.map((s) => s.id)).toEqual(['s6', 's5', 's4', 's3', 's2', 's1']);
-		expect(shots.find((s) => s.id === 's3')!.metadata.rating).toBe(5);
+		expect(shots.find((s) => s.id === 's3')!.metadata.rating).toBe(3);
 		expect((await projection(port)).map((r) => r.id)).toEqual(['s3', 's4', 's5', 's7']);
 	});
 
@@ -393,7 +437,12 @@ describe.runIf(historyWasmBuilt)('the SQLite source (#310 R1w)', () => {
 			expect(retained.recipeName).toBeUndefined();
 			expect(retained.bagDebit).toBe(18);
 			expect(retained.metadata.rating).toBe(replace ? 5 : 3);
-			expect(await source.exportRuns()).toEqual([JSON.stringify(detached)]);
+			const ex = await source.exportShots();
+			try {
+				expect(await ex.runs!()).toEqual([JSON.stringify(detached)]);
+			} finally {
+				await ex.close();
+			}
 		});
 
 		it('replaces: backup rows win, the plan’s removes go, details with them', async () => {

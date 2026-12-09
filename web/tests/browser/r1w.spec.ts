@@ -29,6 +29,9 @@ interface R1w {
 	status(): Status;
 	until(want: Partial<Status>, ms?: number): Promise<Status>;
 	seed(shots: unknown[]): Promise<unknown>;
+	mergeRuns(records: string[]): Promise<void>;
+	beginExport(): Promise<{ total: number; omittedActive: number }>;
+	finishExport(): Promise<{ runs: string[]; passes: { id: string; metadata: { rating: number }; run?: unknown }[][] }>;
 	restore(input: unknown, pauseAfter?: number): Promise<{ ok: boolean; value?: { stored: boolean }; message?: string }>;
 	paused(): boolean;
 	go(): void;
@@ -115,4 +118,35 @@ test('a restore across an owner change deletes no row of the backup (M3)', async
 	const h2 = await tab();
 	const after = new Set((await listFiles(h2, dbDir(g))).map((e) => e.path));
 	for (const e of before) expect(after, e.path).toContain(e.path);
+});
+
+test('X42: portable run and shot walks keep one cut across real tabs', async ({ profile, tab, gen }) => {
+	const g = gen();
+	const h = await tab();
+	await makeTruth(h, g);
+	await h.page.close();
+	const a = await r1w(profile, g);
+	await on(a, (r) => r.until({ health: 'ok', ownerHere: true }));
+	const b = await r1w(profile, g);
+	await on(b, (r) => r.until({ health: 'ok', ownerHere: false }));
+	const raw = '{ "id": "run:example", "updatedAt": 20, "status": "partial", "future": [null, 1] }';
+	const link = { runId: 'run:example', stepId: 's_example', stepNo: 1, stepCount: 1 };
+	const linked = { ...shot('s1', 1), run: link };
+	await on(a, (r, s) => r.seed(s as unknown[]), [linked, shot('s2', 2)]);
+	await on(a, (r, runs) => r.mergeRuns(runs as string[]), [raw]);
+	expect(await on(b, (r) => r.beginExport())).toEqual({ total: 2, omittedActive: 0 });
+	// Another tab updates the authority after the portable cut.
+	await on(a, (r, runs) => r.mergeRuns(runs as string[]), [raw.replace('20', '30'), '{"id":"run:other","updatedAt":30}']);
+	await on(a, (r, s) => r.seed(s as unknown[]), [{ ...shot('s1', 5), run: link }, shot('s3', 3)]);
+	const result = await on(b, (r) => r.finishExport());
+	expect(result.runs).toEqual([raw]);
+	expect(result.passes[0].map((s) => s.id)).toEqual(['s2', 's1']);
+	expect(result.passes[0][1]).toMatchObject({ metadata: { rating: 1 }, run: link });
+	expect(result.passes[1]).toEqual(result.passes[0]);
+	expect(await on(b, (r) => r.beginExport())).toEqual({ total: 3, omittedActive: 0 });
+	const next = await on(b, (r) => r.finishExport());
+	expect(next.runs).toEqual([raw.replace('20', '30'), '{"id":"run:other","updatedAt":30}']);
+	expect(next.passes[0].find((s) => s.id === 's1')?.metadata.rating).toBe(5);
+	await on(b, (r) => r.stop());
+	await on(a, (r) => r.stop());
 });
