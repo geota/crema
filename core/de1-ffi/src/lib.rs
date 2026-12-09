@@ -24,7 +24,7 @@
 //! Keep this list in sync as the Android surface grows.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use de1_app::{CoreOutput, CremaCore, DeviceKind, Source};
 use de1_domain::Profile;
@@ -4780,6 +4780,31 @@ pub fn de1_write_target_uuid(target: String) -> Option<String> {
     de1_app::de1_write_target_uuid_by_name(&target)
 }
 
+/// Opaque real physical recipe capture. Keeps the original telemetry and
+/// private Undo provenance in Rust; the shell never remints a row.
+#[derive(uniffi::Object)]
+pub struct RecipeShotHandoff {
+    inner: Mutex<de1_app::RecipeShotHandoff>,
+}
+impl RecipeShotHandoff {
+    fn lock(&self) -> Result<MutexGuard<'_, de1_app::RecipeShotHandoff>, CremaError> {
+        self.inner
+            .lock()
+            .map_err(|_| crema_err("Recipe handoff is unavailable"))
+    }
+}
+#[uniffi::export]
+impl RecipeShotHandoff {
+    pub fn snapshot_json(&self) -> Result<String, CremaError> {
+        self.lock()?.snapshot_json().map_err(crema_err)
+    }
+    pub fn prepare_capture_json(&self, facts_json: String) -> Result<String, CremaError> {
+        self.lock()?
+            .prepare_capture_json(&facts_json)
+            .map_err(crema_err)
+    }
+}
+
 /// The Crema core, exposed to the Kotlin shell.
 ///
 /// Methods that produce a [`CoreOutput`] return it as a JSON string; the shell
@@ -4803,6 +4828,29 @@ impl CremaBridge {
     /// Android shell would otherwise crash the app on a poisoned mutex.
     fn core(&self) -> MutexGuard<'_, CremaCore> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn local_recipe<T>(
+        &self,
+        f: impl FnOnce(&mut CremaCore) -> Result<T, String>,
+    ) -> Result<T, CremaError> {
+        if self.read_only.load(Ordering::Relaxed) {
+            return Err(crema_err("Recipe capture requires the local core"));
+        }
+        let mut core = self.core();
+        f(&mut core).map_err(crema_err)
+    }
+
+    // A mirror transition can race the core mutex, as with emit(). Never
+    // leak a nested CoreOutput's physical commands across that boundary.
+    fn recipe_output(&self, result: Result<String, CremaError>) -> Result<String, CremaError> {
+        let result = result?;
+        if !self.read_only.load(Ordering::Relaxed) {
+            return Ok(result);
+        }
+        let mut value: serde_json::Value = serde_json::from_str(&result).map_err(crema_err)?;
+        value["output"]["commands"] = serde_json::json!([]);
+        serde_json::to_string(&value).map_err(crema_err)
     }
 
     /// Serialize a [`CoreOutput`] to JSON, first dropping every machine/scale
@@ -4908,6 +4956,63 @@ impl CremaBridge {
         self.core()
             .take_stored_shot_json(&ctx_json)
             .map_err(crema_err)
+    }
+
+    // ── Ordered local recipe capture (schema-3 authority only) ──
+
+    pub fn recipe_attributed_active(&self) -> bool {
+        !self.read_only.load(Ordering::Relaxed) && self.core().recipe_attributed_active()
+    }
+    pub fn recipe_pending_kind(&self) -> Option<String> {
+        if self.read_only.load(Ordering::Relaxed) {
+            None
+        } else {
+            self.core().recipe_pending_kind()
+        }
+    }
+    pub fn recipe_run_view_json(&self) -> Result<String, CremaError> {
+        self.core().recipe_run_view_json().map_err(crema_err)
+    }
+    pub fn recipe_arm_local_json(&self, request: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_arm_local_json(&request))
+    }
+    pub fn recipe_checkpoint_local_json(&self, request: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_checkpoint_local_json(&request))
+    }
+    pub fn recipe_resume_local_json(&self, request: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_resume_local_json(&request))
+    }
+    pub fn recipe_take_shot_json(
+        &self,
+        ctx: String,
+    ) -> Result<Option<Arc<RecipeShotHandoff>>, CremaError> {
+        self.local_recipe(|c| c.recipe_take_shot_json(&ctx))
+            .map(|h| {
+                h.map(|inner| {
+                    Arc::new(RecipeShotHandoff {
+                        inner: Mutex::new(inner),
+                    })
+                })
+            })
+    }
+    pub fn recipe_take_session_json(&self, facts: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_take_session_json(&facts))
+    }
+    pub fn recipe_hand_input_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_hand_input_json(&request)))
+    }
+    pub fn recipe_detach_local_json(&self, request: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_detach_local_json(&request))
+    }
+    pub fn recipe_keep_discard_json(
+        &self,
+        handle: Arc<RecipeShotHandoff>,
+        request: String,
+    ) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| {
+            let mut h = handle.lock().map_err(|e| e.to_string())?;
+            c.recipe_keep_discard_json(&mut h, &request)
+        }))
     }
 
     // ── Guided brew sessions (issue #10) ─────────────────────────

@@ -3,6 +3,9 @@
 //! machine. The old shell consumes that summary and logs the brew itself.
 use std::time::Duration;
 
+mod capture_wire;
+pub use capture_wire::RecipeShotHandoff;
+
 use de1_domain::{
     AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, BrewRecipe, BrewSessionSummary,
     CaptureAuthority, CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, CupChanges, CupEvent,
@@ -43,7 +46,7 @@ pub struct PickLock {
 /// A finalized attributed shot and its transition at that physical end.
 /// This Rust-only handoff is not yet bound to either shell. Consumers must
 /// persist the row, affected run and checkpoint together, not as a plain shot.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RecipeCapturedShot {
     /// Actual eventual history row, or the same row held for discard Undo.
     pub shot: StoredShot,
@@ -271,7 +274,7 @@ impl PendingRecipeHandoff {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct DiscardedRecipeShot {
     id: String,
     run_id: String,

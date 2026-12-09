@@ -1,0 +1,453 @@
+//! One pure JSON contract for native and wasm recipe capture. Neither shell
+//! reconstructs actual rows, run links, predecessor revisions or debit plans.
+//! The shell owns the exclusive local history/library input gate and journal.
+use super::*;
+use de1_history::capture::{RecipeCaptureCommit, RecipeCaptureEffectMarker, RowIn};
+use serde_json::json;
+
+fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    serde_json::from_str(text).map_err(|e| e.to_string())
+}
+fn encode<T: Serialize>(value: &T) -> Result<String, String> {
+    serde_json::to_string(value).map_err(|e| e.to_string())
+}
+
+/// Facts from the current writable authority and one local library cut.
+/// The authoritative predecessor is supplied, never guessed by the core.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalFacts {
+    authority: CaptureAuthority,
+    expected: Option<CaptureRevision>,
+    marker: Option<RecipeCaptureEffectMarker>,
+    bags: Vec<BrewDebitBag>,
+    fallback_dose_g: Option<f32>,
+}
+impl LocalFacts {
+    fn validate(&self) -> Result<(), String> {
+        if self.authority.epoch.trim().is_empty()
+            || self.expected.as_ref().is_some_and(|s| {
+                s.authority != self.authority
+                    || s.revision == 0
+                    || s.lineage.trim().is_empty()
+                    || s.revision == u64::MAX
+            })
+            || self
+                .marker
+                .as_ref()
+                .is_some_and(|m| m.stamp.authority != self.authority)
+            || self.fallback_dose_g.is_some_and(|g| !g.is_finite())
+        {
+            return Err("Invalid local recipe authority or predecessor".into());
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        if self.bags.iter().any(|bag| {
+            bag.bean_id.trim().is_empty()
+                || !ids.insert(&bag.bean_id)
+                || !bag.weight.remaining.is_finite()
+                || bag.weight.remaining < 0.0
+                || !bag.weight.bag_size.is_finite()
+                || bag.weight.bag_size < 0.0
+        }) {
+            return Err("Invalid local recipe bag facts".into());
+        }
+        Ok(())
+    }
+    fn bag(&self, bean: Option<&str>) -> Option<&BrewDebitBag> {
+        self.bags.iter().find(|b| Some(b.bean_id.as_str()) == bean)
+    }
+    fn checkpoint(
+        &self,
+        run_id: &str,
+        open_run: Option<OpenRunProjection>,
+        session_json: String,
+    ) -> CaptureCheckpoint {
+        CaptureCheckpoint {
+            stamp: CaptureRevision {
+                authority: self.authority.clone(),
+                lineage: self
+                    .expected
+                    .as_ref()
+                    .map_or_else(|| run_id.to_owned(), |s| s.lineage.clone()),
+                revision: self.expected.as_ref().map_or(1, |s| s.revision + 1),
+            },
+            open_run,
+            session_json,
+        }
+    }
+}
+fn closed_json(events: &[RunEvent]) -> Result<Option<String>, String> {
+    events
+        .iter()
+        .find_map(|event| match event {
+            RunEvent::Closed(c) => Some(encode(&c.record)),
+            _ => None,
+        })
+        .transpose()
+}
+fn session_capture(
+    change: RecipeSessionChange,
+    facts: &LocalFacts,
+) -> Result<RecipeCaptureCommit, String> {
+    Ok(RecipeCaptureCommit {
+        expected: facts.expected.clone(),
+        checkpoint: facts.checkpoint(&change.run_id, change.open_run, change.session_json),
+        run_id: change.run_id,
+        rows: change
+            .summary_row
+            .map(|row| row.to_json().map(RowIn::new))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .collect(),
+        closed_run_json: closed_json(&change.events)?,
+        replaced_shots: vec![],
+        released_shots: change.released_shots,
+        expected_library_effect: change.brew_debit.as_ref().and(facts.marker.clone()),
+        brew_debit: change.brew_debit,
+        component_debit: None,
+        aborted_ground: None,
+        prior_abort: None,
+        session_only: change.session_only,
+    })
+}
+
+// Return runner cues/samples and the ordinary core output, not another
+// runner or legacy BrewSessionCompleted (which would log a second row).
+fn hand_events(events: &[RunEvent]) -> Vec<Value> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            RunEvent::Cue {
+                cue,
+                index,
+                step_id,
+            } => Some(json!({"kind":"cue","cue":cue,"index":index,"stepId":step_id})),
+            RunEvent::Sample(sample) => Some(json!({"kind":"sample","sample":sample})),
+            _ => None,
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AtFacts {
+    facts: LocalFacts,
+    at: RunNow,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArmRequest {
+    facts: LocalFacts,
+    at: RunNow,
+    recipe: Value,
+    arm: RunArm,
+    validation: RecipeFacts,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResumeRequest {
+    facts: LocalFacts,
+    at: RunNow,
+    checkpoint: CaptureCheckpoint,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DetachRequest {
+    facts: LocalFacts,
+    at: RunNow,
+    action: RunAction,
+    shot_id: String,
+}
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum HandInput {
+    Action {
+        action: RunAction,
+    },
+    Reading {
+        role: DeviceRole,
+        weight_g: f32,
+        flow_g_s: Option<f32>,
+    },
+    Tick,
+}
+impl From<HandInput> for RecipeHandInput {
+    fn from(input: HandInput) -> Self {
+        match input {
+            HandInput::Action { action } => Self::Action(action),
+            HandInput::Reading {
+                role,
+                weight_g,
+                flow_g_s,
+            } => Self::Reading(RunReading {
+                role,
+                weight_g,
+                flow_g_s,
+            }),
+            HandInput::Tick => Self::Tick,
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HandRequest {
+    facts: LocalFacts,
+    at: RunNow,
+    input: HandInput,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KeepRequest {
+    facts: LocalFacts,
+    at: RunNow,
+    proof: RecipeCaptureEffectMarker,
+}
+
+/// Opaque ownership of one actual physical handoff. The frozen telemetry,
+/// private discard provenance and summary draft stay in Rust. The shell
+/// retains an aborted handle only while its existing Undo is offered.
+#[derive(Debug)]
+pub struct RecipeShotHandoff {
+    capture: RecipeCapturedShot,
+    prepared: Option<RecipeCaptureEffectMarker>,
+}
+impl RecipeShotHandoff {
+    /// Read only; never reconstruct a new row from this view.
+    pub fn snapshot_json(&self) -> Result<String, String> {
+        encode(
+            &json!({"shot":self.capture.shot,"disposition":self.capture.disposition,"needsSummary":self.capture.needs_brew_summary()}),
+        )
+    }
+    /// Freeze this physical completion once. An aborted capture is rowless
+    /// and carries its ground debit. A fresh kept capture uses current bag
+    /// facts and the exact post-component same-bag summary balance.
+    pub fn prepare_capture_json(&mut self, facts_json: &str) -> Result<String, String> {
+        let facts: LocalFacts = parse(facts_json)?;
+        facts.validate()?;
+        if self.prepared.is_some() {
+            return Err("Physical capture already prepared".into());
+        }
+        let mut candidate = self.capture.clone();
+        let capture = physical_capture(&mut candidate, &facts, None)?;
+        let json = encode(&capture)?;
+        self.prepared = Some(RecipeCaptureEffectMarker {
+            stamp: capture.checkpoint.stamp.clone(),
+            fingerprint: capture.fingerprint().map_err(|e| e.to_string())?,
+        });
+        self.capture = candidate;
+        Ok(json)
+    }
+}
+fn physical_capture(
+    shot: &mut RecipeCapturedShot,
+    facts: &LocalFacts,
+    proof: Option<RecipeCaptureEffectMarker>,
+) -> Result<RecipeCaptureCommit, String> {
+    let bean = shot
+        .shot
+        .bean
+        .as_ref()
+        .and_then(|b| b.bean_id.as_deref())
+        .map(str::to_owned);
+    let bag = facts.bag(bean.as_deref());
+    let aborted = shot.disposition == ShotDisposition::DiscardAborted;
+    let run_id = shot
+        .shot
+        .run
+        .as_ref()
+        .map(|r| r.run_id.clone())
+        .or_else(|| shot.open_run.as_ref().map(|r| r.run_id.clone()))
+        .ok_or("Missing attributed run identity")?;
+    let mut ground = None;
+    let mut rows = vec![];
+    if aborted {
+        ground = Some(shot.plan_aborted_ground(bag, facts.fallback_dose_g)?);
+    } else {
+        if proof.is_none() {
+            shot.plan_component_debit(bag, facts.fallback_dose_g)?;
+        }
+        if let Some(draft) = &shot.pending_brew_summary {
+            let summary_bean = draft.bean_id();
+            let post = shot
+                .component_debit
+                .as_ref()
+                .filter(|_| summary_bean.is_some() && summary_bean == bean.as_deref())
+                .map(ComponentDebitPlan::post_bag);
+            let summary_bag = post
+                .as_ref()
+                .map_or_else(|| facts.bag(summary_bean), Option::as_ref);
+            shot.finish_brew_summary(summary_bag)?;
+        }
+        rows.push(RowIn::new(shot.shot.to_json().map_err(|e| e.to_string())?));
+        if let Some(row) = &shot.summary_row {
+            rows.push(RowIn::new(row.to_json().map_err(|e| e.to_string())?));
+        }
+    }
+    let has_effect =
+        ground.is_some() || shot.component_debit.is_some() || shot.brew_debit.is_some();
+    Ok(RecipeCaptureCommit {
+        expected: facts.expected.clone(),
+        checkpoint: facts.checkpoint(&run_id, shot.open_run.clone(), shot.session_json.clone()),
+        run_id,
+        rows,
+        closed_run_json: closed_json(&shot.events)?,
+        replaced_shots: shot.replaced_shots.clone(),
+        released_shots: vec![],
+        component_debit: shot.component_debit.clone(),
+        brew_debit: shot.brew_debit.clone(),
+        aborted_ground: ground,
+        prior_abort: proof,
+        expected_library_effect: has_effect.then(|| facts.marker.clone()).flatten(),
+        session_only: aborted,
+    })
+}
+
+impl CremaCore {
+    /// The head of the sealed FIFO, if any. Never skip an earlier handoff.
+    pub fn recipe_pending_kind(&self) -> Option<String> {
+        if !self.recipe_attributed_active() {
+            return None;
+        }
+        match self.pending_recipe_handoffs.front()? {
+            PendingRecipeHandoff::Shot(p) if !p.session_json.is_empty() => Some("shot".into()),
+            PendingRecipeHandoff::Session(c) if !c.session_json.is_empty() => {
+                Some("session".into())
+            }
+            _ => None,
+        }
+    }
+    /// Actual core output view, not a shell timer or runner.
+    pub fn recipe_run_view_json(&self) -> Result<String, String> {
+        encode(&self.recipe_run_view())
+    }
+    /// Whether the local runner owns recipe capture; legacy shells stay off.
+    pub fn recipe_attributed_active(&self) -> bool {
+        self.user_session.recipe_attribution && !self.read_only
+    }
+    /// Arm locally against the supplied real history authority.
+    pub fn recipe_arm_local_json(&mut self, request: &str) -> Result<String, String> {
+        let r: ArmRequest = parse(request)?;
+        r.facts.validate()?;
+        let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
+        let change =
+            self.recipe_attributed_arm(recipe, r.arm, &r.validation, &r.facts.authority, r.at)?;
+        encode(&session_capture(change, &r.facts)?)
+    }
+    /// Persist a discrete local checkpoint after selection/other state edits.
+    pub fn recipe_checkpoint_local_json(&self, request: &str) -> Result<String, String> {
+        let r: AtFacts = parse(request)?;
+        r.facts.validate()?;
+        encode(&session_capture(
+            self.recipe_local_checkpoint(r.at)?,
+            &r.facts,
+        )?)
+    }
+    /// Checked restore of the exact durable local checkpoint only.
+    pub fn recipe_resume_local_json(&mut self, request: &str) -> Result<String, String> {
+        let r: ResumeRequest = parse(request)?;
+        r.facts.validate()?;
+        let expected = r
+            .facts
+            .expected
+            .as_ref()
+            .ok_or("Missing restore predecessor")?;
+        let change = self.recipe_resume_local(&r.checkpoint, expected, r.at)?;
+        encode(&change.map(|c| session_capture(c, &r.facts)).transpose()?)
+    }
+    /// Drain the real typed head, holding the original captured shot in Rust.
+    pub fn recipe_take_shot_json(
+        &mut self,
+        ctx: &str,
+    ) -> Result<Option<RecipeShotHandoff>, String> {
+        if !self.recipe_attributed_active() {
+            return Err("Not a local attributed capture".into());
+        }
+        let ctx: ShotCaptureContext = parse(ctx)?;
+        Ok(self
+            .take_recipe_captured_shot(ctx)
+            .map(|capture| RecipeShotHandoff {
+                capture,
+                prepared: None,
+            }))
+    }
+    /// The rowless typed head shares the FIFO with physical shot captures.
+    pub fn recipe_take_session_json(&mut self, facts_json: &str) -> Result<String, String> {
+        let facts: LocalFacts = parse(facts_json)?;
+        facts.validate()?;
+        if !self.recipe_attributed_active() {
+            return Err("Not a local attributed capture".into());
+        }
+        encode(
+            &self
+                .take_recipe_session_change()
+                .map(|c| session_capture(c, &facts))
+                .transpose()?,
+        )
+    }
+    /// Hand input to the current actual runner. Select the *frozen* cup bag
+    /// from the current local library cut, never the next selected bag.
+    pub fn recipe_hand_input_json(&mut self, request: &str) -> Result<String, String> {
+        let r: HandRequest = parse(request)?;
+        r.facts.validate()?;
+        let bean = self
+            .user_session
+            .recipe_brew_selections
+            .as_ref()
+            .and_then(|s| s.bean.as_ref())
+            .and_then(|b| b.bean_id.as_deref());
+        let bag = r.facts.bag(bean);
+        match self.recipe_live_hand_input(r.input.into(), r.at, bag)? {
+            RecipeHandChange::Observed(events) => encode(
+                &json!({"capture":null,"output":CoreOutput::default(),"events":hand_events(&events)}),
+            ),
+            RecipeHandChange::Checkpoint { change, output } => {
+                let events = hand_events(&change.events);
+                encode(
+                    &json!({"capture":session_capture(*change, &r.facts)?,"output":output,"events":events}),
+                )
+            }
+        }
+    }
+    /// Exact active detach; never an independent row edit.
+    pub fn recipe_detach_local_json(&mut self, request: &str) -> Result<String, String> {
+        let r: DetachRequest = parse(request)?;
+        r.facts.validate()?;
+        encode(&session_capture(
+            self.recipe_detach_active_shot(&r.action, &r.shot_id, r.at.mono_ms)?,
+            &r.facts,
+        )?)
+    }
+    /// Only after the original ground receipt and its library marker have
+    /// been durably acknowledged. A stale Undo keeps the ordinary raw row,
+    /// never an old recipe checkpoint or a second ground effect.
+    pub fn recipe_keep_discard_json(
+        &mut self,
+        handle: &mut RecipeShotHandoff,
+        request: &str,
+    ) -> Result<String, String> {
+        let r: KeepRequest = parse(request)?;
+        r.facts.validate()?;
+        if handle.prepared.as_ref() != Some(&r.proof)
+            || r.proof.stamp.authority != r.facts.authority
+            || !handle.capture.was_discarded
+        {
+            return Err("Discard's original ground receipt changed".into());
+        }
+        let mut shot = handle.capture.clone();
+        let output = self.recipe_shot_kept(&mut shot, r.at.mono_ms)?;
+        let result = if shot.shot.run.is_none() {
+            json!({"capture":null,"ordinaryRowJson":shot.shot.to_json().map_err(|e| e.to_string())?,"output":output})
+        } else {
+            json!({"capture":physical_capture(&mut shot, &r.facts, Some(r.proof))?,"ordinaryRowJson":null,"output":output})
+        };
+        handle.capture = shot;
+        handle.prepared = None; // the original discard can never be kept twice
+        encode(&result)
+    }
+}

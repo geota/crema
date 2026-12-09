@@ -38,6 +38,9 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use de1_history::capture::{
+    RecipeCaptureEffectsInput, RecipeCaptureGroundAck, RecipeCaptureJournalItem,
+};
 use de1_history::store::{Destination, OpenOptions, Role, Store, StoreError};
 use de1_history::{Anchor, HistoryQuery, Live};
 use js_sys::Promise;
@@ -529,6 +532,67 @@ impl HistoryDb {
         self.slot(move |s| {
             s.apply(&a.tab, a.seq, a.at_ms, &write)
                 .map(AppliedJson::from)
+        })
+    }
+
+    /// Exact writable schema-3 local recipe authority (JSON).
+    #[wasm_bindgen(js_name = recipeCaptureAuthority)]
+    pub fn recipe_capture_authority(&self) -> Promise {
+        self.slot(|s| {
+            s.require_recipe_capture_compatibility()?;
+            s.prepare_recipe_capture_authority()
+        })
+    }
+
+    /// Exact local checkpoint JSON or null.
+    #[wasm_bindgen(js_name = recipeCaptureCheckpoint)]
+    pub fn recipe_capture_checkpoint(&self) -> Result<String, JsValue> {
+        self.sync(|s| {
+            s.require_recipe_capture_compatibility()?;
+            s.recipe_capture_checkpoint()
+        })
+    }
+
+    /// Deliver the exact original journal envelope through its RPC.
+    #[wasm_bindgen(js_name = recipeCaptureApply)]
+    pub fn recipe_capture_apply(&self, item_json: &str) -> Promise {
+        let item = match parse::<RecipeCaptureJournalItem>(item_json) {
+            Ok(item) => item,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| s.apply_recipe_capture_journal(&item).map(AppliedJson::from))
+    }
+
+    /// Ready / Committed / Blocked against the exact original envelope.
+    #[wasm_bindgen(js_name = recipeCaptureDelivery)]
+    pub fn recipe_capture_delivery(&self, item_json: &str) -> Result<String, JsValue> {
+        let item: RecipeCaptureJournalItem = parse(item_json)?;
+        self.sync(|s| {
+            s.require_recipe_capture_compatibility()?;
+            s.recipe_capture_delivery(&item)
+        })
+    }
+
+    /// Exact library CAS, called under the shell's exclusive local gate.
+    #[wasm_bindgen(js_name = recipeCaptureEffects)]
+    pub fn recipe_capture_effects(&self, input_json: &str) -> Result<String, JsValue> {
+        let a: RecipeCaptureEffectsInput = parse(input_json)?;
+        self.sync(|s| {
+            s.require_recipe_capture_compatibility()?;
+            s.recipe_capture_library_effects(&a.item, a.marker.as_ref(), &a.bags)
+        })
+    }
+
+    /// After the abort marker/weights save, keep the journal until ack.
+    #[wasm_bindgen(js_name = recipeCaptureAckGround)]
+    pub fn recipe_capture_ack_ground(&self, input_json: &str) -> Promise {
+        let a = match parse::<RecipeCaptureGroundAck>(input_json) {
+            Ok(a) => a,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| {
+            s.require_recipe_capture_compatibility()?;
+            s.acknowledge_aborted_ground(&a.item, &a.marker)
         })
     }
 

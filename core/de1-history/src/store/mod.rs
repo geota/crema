@@ -37,6 +37,11 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 
+pub use crate::capture::{
+    CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenRunProjection, OwnedShot,
+    OwnerRelease, RecipeCaptureBagUpdate, RecipeCaptureCommit, RecipeCaptureDelivery,
+    RecipeCaptureEffectMarker, RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
+};
 pub use backup::{FlipInit, Recovery};
 pub use error::{Result, StoreError};
 pub use export::{ExportWalk, PortableExportWalk, RidId};
@@ -45,11 +50,6 @@ pub use fts::{FtsCheck, FtsStatus, Maintained};
 pub use index::{ABSENT_BATCH_ROWS, AbsentError, AbsentStep, IndexState, IndexWrite};
 pub use late::{HeavyOut, LateImport, LateImported, LateRows};
 pub use read::{CoffeeFacet, Destination, Facets, Page, RidRow, RowOut, SyncPage, SyncRow};
-pub use recipe_capture::{
-    CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenRunProjection, OwnedShot,
-    OwnerRelease, RecipeCaptureBagUpdate, RecipeCaptureCommit, RecipeCaptureDelivery,
-    RecipeCaptureEffectMarker, RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
-};
 pub use write::{Applied, Duplicate, Heavy, RowIn, Write, Written};
 
 use crate::change::ChangeSet;
@@ -867,9 +867,16 @@ fn open_conn(path: &Path, opts: &OpenOptions, check: Check) -> Result<(Connectio
     // a file this build may write: one transaction, so an interrupted upgrade
     // leaves the file as it was, and the next open runs it again.
     if info.schema_v < SCHEMA_V {
-        let (schema_v, min_writer_v) = upgrade(&conn, info.schema_v).map_err(open_err)?;
+        let (schema_v, min_reader_v, min_writer_v) =
+            upgrade(&conn, info.schema_v).map_err(open_err)?;
         info.schema_v = schema_v;
+        info.min_reader_v = info.min_reader_v.max(min_reader_v);
         info.min_writer_v = info.min_writer_v.max(min_writer_v);
+        if info.min_reader_v > SCHEMA_V {
+            return Err(StoreError::TooNew {
+                min_reader_v: info.min_reader_v,
+            });
+        }
         // Read again under the write lock: a newer build may have upgraded
         // the file since the read above, past what this build may write.
         // Then it opens read-only, as if that had been read first.
@@ -961,9 +968,9 @@ fn create_schema(conn: &Connection, opts: &OpenOptions) -> rusqlite::Result<()> 
 }
 
 /// Upgrades a file of `schema_v` to [`SCHEMA_V`] in one `IMMEDIATE`
-/// transaction, and answers its new `schema_v` and `min_writer_v`. Run twice,
+/// transaction, and answers its new schema, reader and writer floors. Run twice,
 /// the second run finds the version moved and does nothing.
-fn upgrade(conn: &Connection, schema_v: u32) -> rusqlite::Result<(u32, u32)> {
+fn upgrade(conn: &Connection, schema_v: u32) -> rusqlite::Result<(u32, u32, u32)> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     // Read again under the write lock: what the open read before it may be
     // stale.
@@ -982,10 +989,11 @@ fn upgrade(conn: &Connection, schema_v: u32) -> rusqlite::Result<(u32, u32)> {
         )?;
     }
     let from = meta_v("schema_v")?;
+    let min_reader_v = meta_v("min_reader_v")?;
     let min_writer_v = meta_v("min_writer_v")?;
-    if min_writer_v > SCHEMA_V {
+    if min_reader_v > SCHEMA_V || min_writer_v > SCHEMA_V {
         // Not this build's to upgrade: dropped without a commit.
-        return Ok((from, min_writer_v));
+        return Ok((from, min_reader_v, min_writer_v));
     }
     let out = apply_upgrades(&tx, from)?;
     #[cfg(feature = "faults")]
@@ -1001,9 +1009,17 @@ fn upgrade(conn: &Connection, schema_v: u32) -> rusqlite::Result<(u32, u32)> {
 }
 
 /// Runs every upgrade past `from` inside `tx`, moving `meta.schema_v` and
-/// raising `meta.min_writer_v` (never lowering it) with each step. Answers
-/// the version and `min_writer_v` reached.
-fn apply_upgrades(tx: &Transaction<'_>, from: u32) -> rusqlite::Result<(u32, u32)> {
+/// raising both compatibility floors (never lowering them) with each step.
+/// Answers the schema, reader and writer versions reached.
+fn apply_upgrades(tx: &Transaction<'_>, from: u32) -> rusqlite::Result<(u32, u32, u32)> {
+    let mut min_reader_v: u32 = tx
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'min_reader_v'",
+            [],
+            |r| r.get::<_, String>(0),
+        )?
+        .parse()
+        .unwrap_or(1);
     let mut min_writer_v: u32 = tx
         .query_row(
             "SELECT value FROM meta WHERE key = 'min_writer_v'",
@@ -1016,7 +1032,12 @@ fn apply_upgrades(tx: &Transaction<'_>, from: u32) -> rusqlite::Result<(u32, u32
     for step in UPGRADES.iter().filter(|u| u.to > from) {
         tx.execute_batch(step.sql)?;
         v = step.to;
+        min_reader_v = min_reader_v.max(step.min_reader_v);
         min_writer_v = min_writer_v.max(step.min_writer_v);
+        tx.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'min_reader_v'",
+            [min_reader_v.to_string()],
+        )?;
         tx.execute(
             "UPDATE meta SET value = ?1 WHERE key = 'schema_v'",
             [v.to_string()],
@@ -1026,7 +1047,7 @@ fn apply_upgrades(tx: &Transaction<'_>, from: u32) -> rusqlite::Result<(u32, u32
             [min_writer_v.to_string()],
         )?;
     }
-    Ok((v, min_writer_v))
+    Ok((v, min_reader_v, min_writer_v))
 }
 
 /// Every `meta` row. A file without the table isn't ours.

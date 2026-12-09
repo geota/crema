@@ -493,7 +493,7 @@ impl BrewDebitPlan {
 /// The one actual row, allocated at live closure but not writable until the
 /// caller supplies its ordered bag facts. A failed match leaves it intact;
 /// successful completion consumes it. Never created by resume or import.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LiveBrewSummaryDraft {
     row: Option<crate::StoredShot>,
 }

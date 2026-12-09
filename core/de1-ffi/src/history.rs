@@ -32,6 +32,9 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use de1_history::capture::{
+    RecipeCaptureEffectsInput, RecipeCaptureGroundAck, RecipeCaptureJournalItem,
+};
 use de1_history::store::{
     self, Applied, CoffeeFacet, Destination, Duplicate, ExportWalk, Facets, FileInfo, FlipInit,
     FtsCheck, FtsStatus, Health, Heavy, HeavyOut, IndexState, IndexWrite, JournalMode,
@@ -42,6 +45,15 @@ use de1_history::{
     Anchor, BeanScope, ChangeKinds, ChangeSet, Cursor, Dir, Live, LiveBean, LiveMethod, Sort,
     SortKey,
 };
+
+fn capture_input<T: serde::de::DeserializeOwned>(text: &str) -> HResult<T> {
+    serde_json::from_str(text).map_err(|e| HistoryDbError::Refused {
+        detail: e.to_string(),
+    })
+}
+fn capture_json<T: serde::Serialize>(value: &T) -> store::Result<String> {
+    serde_json::to_string(value).map_err(|e| StoreError::Refused(e.to_string()))
+}
 
 // ── Errors ───────────────────────────────────────────────────────────────
 
@@ -1495,6 +1507,59 @@ impl HistoryDb {
             .map(Into::into)
     }
 
+    /// The exact writable schema-3 recipe authority, encoded as JSON.
+    /// Obtain it before arming; never rebind a pending envelope.
+    pub fn recipe_capture_authority(&self) -> HResult<String> {
+        self.with(|s| {
+            s.require_recipe_capture_compatibility()?;
+            capture_json(&s.prepare_recipe_capture_authority()?)
+        })
+    }
+
+    /// Exact local checkpoint JSON or null; not portable history.
+    pub fn recipe_capture_checkpoint(&self) -> HResult<String> {
+        self.with(|s| {
+            s.require_recipe_capture_compatibility()?;
+            capture_json(&s.recipe_capture_checkpoint()?)
+        })
+    }
+
+    /// Deliver the immutable original envelope. Only the delivery query
+    /// (not this RPC result) proves commit after an uncertain result.
+    pub fn recipe_capture_apply(&self, item_json: String) -> HResult<HistoryApplied> {
+        let item: RecipeCaptureJournalItem = capture_input(&item_json)?;
+        self.with(|s| s.apply_recipe_capture_journal(&item))
+            .map(Into::into)
+    }
+
+    /// Ready / Committed / Blocked as JSON, against this exact envelope.
+    pub fn recipe_capture_delivery(&self, item_json: String) -> HResult<String> {
+        let item: RecipeCaptureJournalItem = capture_input(&item_json)?;
+        self.with(|s| {
+            s.require_recipe_capture_compatibility()?;
+            capture_json(&s.recipe_capture_delivery(&item)?)
+        })
+    }
+
+    /// Exact library effects JSON, under the shell's exclusive local gate.
+    pub fn recipe_capture_effects(&self, input_json: String) -> HResult<String> {
+        let a: RecipeCaptureEffectsInput = capture_input(&input_json)?;
+        self.with(|s| {
+            s.require_recipe_capture_compatibility()?;
+            capture_json(&s.recipe_capture_library_effects(&a.item, a.marker.as_ref(), &a.bags)?)
+        })
+    }
+
+    /// After atomically saving the abort marker and bag weights; retain
+    /// the journal through this exact acknowledgement, even for zero debit.
+    pub fn recipe_capture_ack_ground(&self, input_json: String) -> HResult<()> {
+        let a: RecipeCaptureGroundAck = capture_input(&input_json)?;
+        self.with(|s| {
+            s.require_recipe_capture_compatibility()?;
+            s.acknowledge_aborted_ground(&a.item, &a.marker)
+        })
+    }
+
     /// A tab's last applied seq; 0 for one the store doesn't know.
     ///
     /// # Errors
@@ -2128,6 +2193,154 @@ mod tests {
 
     fn path(dir: &tempfile::TempDir, name: &str) -> String {
         dir.path().join(name).display().to_string()
+    }
+
+    #[test]
+    fn attributed_abort_and_keep_through_native_bindings() {
+        use crate::{CremaBridge, NotificationSource};
+        use serde_json::{Value, json};
+
+        let decode = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(&dir, "recipe.db");
+        let options = opts(HistoryRole::Authority, false);
+        let db = HistoryDb::create_recovery(
+            file.clone(),
+            options.clone(),
+            HistoryRecovery {
+                migration_source: vec![],
+                late_baseline: "{}".into(),
+            },
+        )
+        .unwrap();
+        let bridge = CremaBridge::new();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 0);
+        bridge.set_wall_clock(0, 100_000);
+        bridge
+            .set_shot_selections(
+                json!({"bean":{"beanId":"bean:example","name":"Example bean"}}).to_string(),
+            )
+            .unwrap();
+        let mut facts = json!({"authority":decode(db.recipe_capture_authority().unwrap()),
+            "expected":null,"marker":null,"bags":[{"beanId":"bean:example","weight":{"remaining":40.0,"bagSize":40.0}}],"fallbackDoseG":18.0});
+        let arm_request = json!({"facts":facts,"at":{"monoMs":0,"wallMs":100000},
+            "recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
+                {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}},
+                {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}});
+        let arm = decode(
+            bridge
+                .recipe_arm_local_json(arm_request.to_string())
+                .unwrap(),
+        );
+        let journal = |seq, at_ms, capture: &Value| json!({"tab":"local-test","seq":seq,"atMs":at_ms,"capture":capture});
+        let commit = |db: &HistoryDb, item: &Value| {
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "ready"
+            );
+            let result = db.recipe_capture_apply(item.to_string()).unwrap();
+            assert!(matches!(result, HistoryApplied::Done { .. }), "{result:?}");
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "committed"
+            );
+        };
+        commit(&db, &journal(1, 100000, &arm));
+        facts["expected"] = arm["checkpoint"]["stamp"].clone();
+        bridge.set_cup_dose_reading(18.0, 1, 100001);
+        bridge.on_notification(NotificationSource::De1State, vec![4, 5], 1000);
+        bridge.on_notification(
+            NotificationSource::De1ShotSample,
+            vec![
+                0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D,
+                0x00, 0x60, 0x40, 0x03, 0x96,
+            ],
+            1250,
+        );
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 2000);
+        assert_eq!(bridge.recipe_pending_kind().as_deref(), Some("shot"));
+        let handle = bridge
+            .recipe_take_shot_json(json!({"completedAt":102000}).to_string())
+            .unwrap()
+            .unwrap();
+        let snapshot = decode(handle.snapshot_json().unwrap());
+        let id = snapshot["shot"]["id"].as_str().unwrap().to_owned();
+        let mut bad = facts.clone();
+        bad["bags"]
+            .as_array_mut()
+            .unwrap()
+            .push(facts["bags"][0].clone());
+        assert!(handle.prepare_capture_json(bad.to_string()).is_err());
+        let abort = decode(handle.prepare_capture_json(facts.to_string()).unwrap());
+        assert!(handle.prepare_capture_json(facts.to_string()).is_err());
+        assert_eq!(abort["rows"], json!([]));
+        let item = journal(2, 102000, &abort);
+        commit(&db, &item);
+        assert!(db.get(vec![id.clone()]).unwrap().is_empty());
+        db.close_all();
+        let db = HistoryDb::open(file, options).unwrap();
+        assert_eq!(
+            decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+            "committed"
+        );
+        let mut altered = item.clone();
+        altered["atMs"] = json!(102001);
+        assert_eq!(
+            decode(db.recipe_capture_delivery(altered.to_string()).unwrap())["state"],
+            "blocked"
+        );
+        let effect = |db: &HistoryDb, item: &Value, facts: &Value| {
+            decode(
+                db.recipe_capture_effects(
+                    json!({"item":item,"marker":facts["marker"],"bags":facts["bags"]}).to_string(),
+                )
+                .unwrap(),
+            )
+        };
+        let effects = effect(&db, &item, &facts);
+        assert_eq!(effects["state"], "apply");
+        assert_eq!(effects["updates"][0]["remaining"], 22.0);
+        facts["marker"] = effects["marker"].clone();
+        facts["bags"][0]["weight"]["remaining"] = json!(22.0);
+        assert_eq!(effect(&db, &item, &facts)["state"], "alreadyApplied");
+        assert!(
+            db.recipe_capture_ack_ground(
+                json!({"item":altered,"marker":facts["marker"]}).to_string()
+            )
+            .is_err()
+        );
+        db.recipe_capture_ack_ground(json!({"item":item,"marker":facts["marker"]}).to_string())
+            .unwrap();
+        facts["expected"] = abort["checkpoint"]["stamp"].clone();
+        let mut keep =
+            json!({"facts":facts,"proof":facts["marker"],"at":{"monoMs":2100,"wallMs":102100}});
+        keep["proof"]["fingerprint"][0] = json!(256);
+        assert!(
+            bridge
+                .recipe_keep_discard_json(handle.clone(), keep.to_string())
+                .is_err()
+        );
+        keep["proof"] = facts["marker"].clone();
+        let kept = decode(
+            bridge
+                .recipe_keep_discard_json(handle.clone(), keep.to_string())
+                .unwrap(),
+        );
+        assert!(kept["ordinaryRowJson"].is_null());
+        assert!(
+            bridge
+                .recipe_keep_discard_json(handle, keep.to_string())
+                .is_err()
+        );
+        let item = journal(3, 102100, &kept["capture"]);
+        commit(&db, &item);
+        assert_eq!(effect(&db, &item, &facts)["state"], "noChange");
+        let rows = db.get(vec![id.clone()]).unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = decode(rows[0].row_json.clone());
+        assert_eq!(row["id"], id);
+        assert_eq!(row["bagDebit"], 18.0);
+        assert_eq!(row["run"]["runId"], arm["run_id"]);
     }
 
     #[test]

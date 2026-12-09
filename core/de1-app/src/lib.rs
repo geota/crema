@@ -127,7 +127,7 @@ pub use profile_sync::{
 };
 pub use recipe_session::{
     PickLock, PickLockReason, RecipeCapturedShot, RecipeHandChange, RecipeHandInput,
-    RecipeSessionChange,
+    RecipeSessionChange, RecipeShotHandoff,
 };
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
