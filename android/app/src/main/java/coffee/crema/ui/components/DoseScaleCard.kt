@@ -36,6 +36,7 @@ import coffee.crema.ui.convertWeight
 import coffee.crema.ui.fmt
 import coffee.crema.ui.mainAction
 import coffee.crema.ui.isConnectingScale
+import coffee.crema.ui.scaleAssignmentIdle
 import coffee.crema.ui.theme.CremaTheme
 
 /** A scale's short id (#665): the last four of its address ("…4F21"), so two
@@ -47,43 +48,8 @@ fun shortScaleId(address: String?): String? =
 fun scaleLabel(name: String?, address: String?): String =
     listOfNotNull(name?.takeIf { it.isNotBlank() } ?: "Scale", shortScaleId(address)).joinToString(" · ")
 
-/** Devices shows the dose scale's card: not on a remote, which holds no
- *  scale links (the hub's dose follow reaches Brew instead). */
-fun MainUiState.showsDoseScale(): Boolean = proxyRole != "secondary"
-
-/** Swap roles shows with both scales remembered, off a remote. */
-fun MainUiState.showsSwapRoles(): Boolean =
-    showsDoseScale() && rememberedScaleAddress != null && doseScale.rememberedAddress != null
-
-/** A sole scale may move roles too; both roles occupied means swap. */
-internal fun MainUiState.scaleRoleChangeLabel(): String? {
-    if (!showsDoseScale()) return null
-    val cup = rememberedScaleAddress != null || scaleState == ScaleBleManager.State.READY
-    val dose = doseScale.rememberedAddress != null || doseScale.link == ScaleBleManager.State.READY
-    return when {
-        cup && dose -> "Swap roles"
-        cup -> "Use as dose scale"
-        dose -> "Use as brew scale"
-        else -> null
-    }
-}
-
-internal fun MainUiState.scaleRoleChangeBlocked(): String? = when {
-    shotInProgress || shotStarting -> "Finish the shot first"
-    scaleState.isConnectingScale() || scaleReconnecting || doseScale.link.isConnectingScale() || doseScale.reconnecting ->
-        "Finish or cancel the scale connections first"
-    !bluetoothOn -> "Turn Bluetooth on first"
-    else -> null
-}
-
-@Composable
-internal fun ScaleRoleChangeButton(ui: MainUiState, onSwapRoles: () -> Unit) {
-    val label = ui.scaleRoleChangeLabel() ?: return
-    val blocked = ui.scaleRoleChangeBlocked()
-    CremaButton(onClick = onSwapRoles, enabled = blocked == null, variant = CremaButtonVariant.Outlined,
-        icon = "arrows-left-right", label = label)
-    if (blocked != null) Text(blocked, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
+/** Roles are shown on a remote as hub-owned; never expose its local assignments. */
+fun MainUiState.showsDoseScale(): Boolean = true
 
 /** The wall clock's "7:38" for a Unix ms time. */
 private fun clockTime(ms: Long): String =
@@ -127,13 +93,28 @@ fun DoseScaleCard(
     onTare: () -> Unit,
     onFill: (Boolean) -> Unit,
     onDisconnect: () -> Unit,
+    onForget: () -> Unit,
+    onChooseAnother: () -> Unit,
     modifier: Modifier = Modifier,
     /** The dose role's Scale buttons rows, under Buttons › Open (#665 a4). */
     buttonsRows: @Composable () -> Unit = {},
 ) {
-    if (!ui.showsDoseScale()) return
     val sp = CremaTheme.spacing
     val dose = ui.doseScale
+    val remote = ui.proxyRole == "secondary"
+    val hubDose = ui.mirror?.doseScale
+    val idle = ui.scaleAssignmentIdle()
+    if (remote) {
+        CremaCard(modifier.fillMaxWidth()) {
+            Column(Modifier.padding(sp.s4), verticalArrangement = Arrangement.spacedBy(sp.s3)) {
+                Eyebrow("Dose scale · Hub")
+                Text(hubDose?.let { listOfNotNull(it.name ?: "Scale", it.shortId).joinToString(" · ") } ?: "No hub scale reported")
+                Text(if (hubDose?.connected == true) "Connected" else "Not connected")
+                if (hubDose?.connected == true) CremaButton(onClick = onTare, label = "Tare", variant = CremaButtonVariant.Tonal)
+            }
+        }
+        return
+    }
     val connected = dose.link == ScaleBleManager.State.READY
     val busy = dose.link.isConnectingScale() || dose.reconnecting
     // "Skale II · …4F21 · 64%": the battery while connected and reported.
@@ -160,15 +141,16 @@ fun DoseScaleCard(
             }
             if (dose.rememberedAddress == null && !connected) {
                 Text(
-                    "A second scale beside the grinder. Its steady weight fills Brew's dose; it never touches the shot.",
+                    "No scale assigned. Its steady weight fills Brew's dose; it never touches the shot.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                CremaButton(onClick = onAdd, variant = CremaButtonVariant.Outlined, icon = "plus", label = "Add a dose scale")
+                CremaButton(onClick = onAdd, variant = CremaButtonVariant.Outlined, icon = "plus", label = "Pair", enabled = idle && ui.bluetoothOn)
                 return@Column
             }
             if (!connected) {
-                CremaButton(onClick = onAdd, variant = CremaButtonVariant.Outlined, icon = "bluetooth", label = "Pair dose scale")
+                Text("Not connected", style = MaterialTheme.typography.bodySmall)
+                CremaButton(onClick = onAdd, variant = CremaButtonVariant.Outlined, icon = "bluetooth", label = "Reconnect", enabled = ui.bluetoothOn)
             }
             Text(
                 "Beside the grinder. A steady weight fills Brew's dose. Never touches the shot.",
@@ -213,63 +195,15 @@ fun DoseScaleCard(
                 }
                 if (open) buttonsRows()
             }
-            CremaButton(onClick = onDisconnect, variant = CremaButtonVariant.Text, danger = true, label = "Disconnect dose scale")
+            if (connected) CremaButton(onClick = onDisconnect, variant = CremaButtonVariant.Text, label = "Disconnect")
+            if (dose.rememberedAddress != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CremaButton(onClick = onChooseAnother, enabled = idle && ui.bluetoothOn, variant = CremaButtonVariant.Outlined, label = "Choose another")
+                    CremaButton(onClick = onForget, enabled = idle, variant = CremaButtonVariant.Text, danger = true, label = "Forget")
+                }
+            }
         }
     }
-}
-
-/**
- * The role sheet (#665, the design's RoleSheet): a new scale connected beside
- * the cup scale. Each shows its live weight; the one something was just put
- * on is highlighted, and the primary button names it. "Not now" disconnects
- * the new scale and remembers nothing.
- */
-@Composable
-fun DoseRoleSheet(
-    ui: MainUiState,
-    liveCupG: Float?,
-    liveDoseG: Float?,
-    onConfirm: (doseIsNew: Boolean) -> Unit,
-    onNotNow: () -> Unit,
-) {
-    // The weights when the sheet opened: the one that moves is the dose scale.
-    var cupAtOpen by remember { mutableStateOf<Float?>(null) }
-    var doseAtOpen by remember { mutableStateOf<Float?>(null) }
-    LaunchedEffect(Unit) {
-        cupAtOpen = liveCupG ?: 0f
-        doseAtOpen = liveDoseG ?: 0f
-    }
-    val moved = { now: Float?, at: Float? -> now != null && at != null && kotlin.math.abs(now - at) >= MOVED_G }
-    var selected by remember { mutableStateOf<Boolean?>(null) }
-    val cupName = scaleLabel(ui.scaleName ?: ui.rememberedScaleName, ui.rememberedScaleAddress)
-    val doseName = scaleLabel(ui.doseScale.rememberedName, ui.doseScale.rememberedAddress)
-    AlertDialog(
-        onDismissRequest = onNotNow,
-        title = { Text("Which one weighs the dose?") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    "Put your dosing cup on the scale by the grinder. The other stays under the cup and runs the shot as it does today.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                RoleRow(cupName, "your scale until now", liveCupG, moved(liveCupG, cupAtOpen), ui.weightUnit, selected == false) { selected = false }
-                RoleRow(doseName, "just connected", liveDoseG, moved(liveDoseG, doseAtOpen), ui.weightUnit, selected == true) { selected = true }
-                Text(
-                    "You can change roles later in Devices › Scale › Swap roles.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-        confirmButton = {
-            CremaButton(
-                onClick = { selected?.let(onConfirm) },
-                enabled = selected != null,
-                label = "Confirm dose scale",
-            )
-        },
-        dismissButton = { CremaButton(onClick = onNotNow, variant = CremaButtonVariant.Text, label = "Not now") },
-    )
 }
 
 /** The dose card's Buttons row (the design's wording, the button named as
@@ -285,32 +219,4 @@ fun doseButtonsSub(
     if (first == coffee.crema.core.ButtonAction.Tare && second == coffee.crema.core.ButtonAction.Nothing) return "$one tares this scale. $tail"
     val two = coffee.crema.ui.scaleButtonTitle(kind, 2)
     return "$one: ${coffee.crema.ui.buttonActionLabel(first)} · $two: ${coffee.crema.ui.buttonActionLabel(second)}. $tail"
-}
-
-/** A weight change that says "something went on this one", grams. */
-private const val MOVED_G = 1f
-
-@Composable
-private fun RoleRow(name: String, sub: String, liveG: Float?, moved: Boolean, weightUnit: String, selected: Boolean, onSelect: () -> Unit) {
-    val sp = CremaTheme.spacing
-    CremaCard(
-        Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton, onClick = onSelect),
-        border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-    ) {
-        Row(Modifier.padding(sp.s3), verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = selected, onClick = null)
-            Spacer(Modifier.width(sp.s2))
-            Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    if (moved) "Something just went on this one" else sub,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (moved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(sp.s3))
-            val w = convertWeight(liveG ?: 0f, weightUnit)
-            Text(fmt("%s %s", w.value, w.unit), style = CremaTheme.readout.readoutMd)
-        }
-    }
 }

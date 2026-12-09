@@ -12,7 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /** Seed remembered assignments without opening real device links. Exercise the
- * same guarded ViewModel action used by the phone menu for moves and swaps. */
+ * same guarded ViewModel actions for independent assignments. */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
 class ScaleRoleAssignmentVmTest {
@@ -34,45 +34,41 @@ class ScaleRoleAssignmentVmTest {
     }
 
     @Test
-    fun `one assigned brew scale can move to the dose role`() {
+    fun `disconnecting dose preserves both assigned devices`() {
         val vm = build()
         val cup = field<ConnectionController>(vm)
         val dose = field<DoseScaleConnection>(vm)
-        cup.takeOverScale(cupAddress, "BOOKOO_SC 0001")
-        vm.swapScaleRoles()
-        assertNull(cup.state.value.rememberedScaleAddress)
-        assertEquals(cupAddress, dose.state.value.rememberedAddress)
-        assertEquals("BOOKOO_SC 0001", dose.state.value.rememberedName)
+        cup.seedRememberedScale(cupAddress, "BOOKOO_SC 0001")
+        dose.seedRemembered(doseAddress, "BOOKOO_SC 0002")
+        vm.disconnectDoseScale()
+        assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
+        assertEquals(doseAddress, dose.state.value.rememberedAddress)
     }
 
     @Test
-    fun `two assigned scales trade identities and names`() {
+    fun `forgetting dose leaves brew assignment intact`() {
         val vm = build()
         val cup = field<ConnectionController>(vm)
         val dose = field<DoseScaleConnection>(vm)
-        cup.takeOverScale(cupAddress, "BOOKOO_SC 0001")
-        dose.takeOver(doseAddress, "BOOKOO_SC 0002")
-        vm.swapScaleRoles()
-        assertEquals(doseAddress, cup.state.value.rememberedScaleAddress)
-        assertEquals("BOOKOO_SC 0002", cup.state.value.rememberedScaleName)
-        assertEquals(cupAddress, dose.state.value.rememberedAddress)
-        assertEquals("BOOKOO_SC 0001", dose.state.value.rememberedName)
+        cup.seedRememberedScale(cupAddress, "BOOKOO_SC 0001")
+        dose.seedRemembered(doseAddress, "BOOKOO_SC 0002")
+        vm.forgetDoseScale()
+        assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
+        assertNull(dose.state.value.rememberedAddress)
     }
 
     @Test
-    fun `core shot guard prevents swapping remembered assignments`() {
+    fun `active shot cannot forget a scale assignment`() {
         val vm = build()
         val cup = field<ConnectionController>(vm)
         val dose = field<DoseScaleConnection>(vm)
-        cup.takeOverScale(cupAddress, "BOOKOO_SC 0001")
-        dose.takeOver(doseAddress, "BOOKOO_SC 0002")
-        // Synthetic state reports, no device traffic.
+        cup.seedRememberedScale(cupAddress, "BOOKOO_SC 0001")
+        dose.seedRemembered(doseAddress, "BOOKOO_SC 0002")
         val bridge = VmHarness.bridge(vm)
         bridge.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 100uL)
         bridge.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 1_000uL)
-        vm.swapScaleRoles()
+        vm.forgetDoseScale()
         assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
         assertEquals(doseAddress, dose.state.value.rememberedAddress)
-        assertEquals("Finish the shot first", vm.ui.value.userMessages.last())
     }
 }

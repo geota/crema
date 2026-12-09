@@ -508,9 +508,8 @@ class ScaleBleManager(
      * the device is free for another manager to connect (Swap roles, #665,
      * so the other role's connect doesn't race this teardown and retry).
      */
-    suspend fun awaitRelease(timeoutMs: Long = RELEASE_WAIT_MS) {
-        withTimeoutOrNull(timeoutMs) { release?.join() }
-    }
+    suspend fun awaitRelease(timeoutMs: Long = RELEASE_WAIT_MS): Boolean =
+        withTimeoutOrNull(timeoutMs) { release?.join(); true } == true
 
     /**
      * End this manager for good — from `ConnectionController.close()` on VM

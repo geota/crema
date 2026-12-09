@@ -113,19 +113,7 @@ fun PhoneScaleScreen(
         ) {
             Spacer(Modifier.height(2.dp))
 
-            // ── Header (readout-focused, no pairing buttons) ────────────────
-            Column {
-                Text(
-                    if (connected) (ui.scaleName ?: "Scale") else "No scale connected",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    if (connected) scaleMeta(ui)
-                    else "Pair a scale to weigh your dose and stop shots by weight.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            ScaleRoleRow(ui, coffee.crema.core.ScaleRole.Cup, onConnect, vm::forgetScale, { vm.retryReconnectNow(false) })
 
             // ── Weight hero ─────────────────────────────────────────────────
             val heroColor =
@@ -158,11 +146,10 @@ fun PhoneScaleScreen(
                     )
                 }
             } else {
-                DisconnectedBody(busy = busy, onConnect = { onConnect("scale") })
+                CremaEmptyState(icon = "gear-six", message = "No settings yet", description = "Connect a scale to see its settings.")
             }
 
             // The dose scale beside the grinder (#665).
-            ScaleRoleChangeButton(ui, vm::swapScaleRoles)
             LiveReadouts(vm.live) { live ->
                 coffee.crema.ui.components.DoseScaleCard(
                     ui = ui,
@@ -171,17 +158,10 @@ fun PhoneScaleScreen(
                     onTare = vm::tareDoseScale,
                     onFill = vm::setDoseScaleFillBrew,
                     onDisconnect = vm::disconnectDoseScale,
+                    onForget = vm::forgetDoseScale,
+                    onChooseAnother = { onConnect("choose-dose-scale") },
                     buttonsRows = { DoseScaleButtonsRows(vm, ui, phone = true) },
                 )
-                if (ui.doseScale.askRole) {
-                    coffee.crema.ui.components.DoseRoleSheet(
-                        ui = ui,
-                        liveCupG = live.scaleWeightG,
-                        liveDoseG = live.doseScaleWeightG,
-                        onConfirm = vm::confirmDoseRole,
-                        onNotNow = vm::disconnectDoseScale,
-                    )
-                }
             }
 
             Spacer(Modifier.height(24.dp))
@@ -329,41 +309,5 @@ private fun ConnectedBody(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-    }
-}
-
-// ── Disconnected: connect CTA + settings empty state ────────────────────────
-@Composable
-private fun DisconnectedBody(busy: Boolean, onConnect: () -> Unit) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-    ) {
-        Button(
-            onClick = onConnect,
-            shape = MaterialTheme.shapes.extraLarge,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { PhIcon("bluetooth", sizeDp = 20); Spacer(Modifier.width(8.dp)); Text(if (busy) "Cancel connection" else "Pair brew scale") }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            if (busy) "Connecting to brew scale…" else "Choose your scale from the nearby devices.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-    }
-
-    Eyebrow("Scale settings")
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        CremaEmptyState(
-            icon = "gear-six",
-            message = "No settings yet",
-            description = "Connect a scale to adjust its settings — they'll appear here automatically, based on what the scale supports.",
-            modifier = Modifier.fillMaxWidth().padding(28.dp),
-        )
     }
 }

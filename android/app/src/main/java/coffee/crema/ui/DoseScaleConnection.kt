@@ -47,9 +47,6 @@ internal class DoseScaleConnection(
     private val appendLog: (String) -> Unit,
     /** Persist the remembered dose scale (reads [state] back). */
     private val persistPrefs: () -> Unit,
-    /** The dose scale reached READY; [newDevice] when it wasn't the
-     *  remembered one (the role sheet asks which scale weighs the dose). */
-    private val onReady: (newDevice: Boolean) -> Unit = {},
     /** How long one dose scan runs before it gives up (as the grinder's). */
     private val scanTimeoutMs: Long = SCAN_TIMEOUT_MS,
 ) {
@@ -82,7 +79,6 @@ internal class DoseScaleConnection(
 
     /** The name the last scan matched: the fallback when the link has none. */
     private var scannedName: String? = null
-    private var explicitSelection = false
 
     fun start() {
         scope.launch {
@@ -103,13 +99,13 @@ internal class DoseScaleConnection(
     }
 
     /** Connecting auto-remembers the dose scale. */
-    private fun remember() {
+    fun remember() {
+        if (remote || doseScale.state.value != ScaleBleManager.State.READY) return
         val addr = doseScale.connectedAddress ?: return
         doseScale.autoReconnectEnabled = true
         // The link's name, else the scan's, else the one remembered: a
         // remembered name keeps the next connect direct, not a scan.
         val name = doseScale.connectedName ?: scannedName ?: _state.value.rememberedName
-        onReady(!explicitSelection && _state.value.rememberedAddress != addr)
         if (_state.value.rememberedAddress != addr || _state.value.rememberedName != name) {
             _state.update { it.copy(rememberedAddress = addr, rememberedName = name) }
             persistPrefs()
@@ -118,10 +114,6 @@ internal class DoseScaleConnection(
 
     /** Whether [address] is the cup scale's device (one scale, one role). */
     private fun isCupScale(address: String): Boolean = cupAddress()?.equals(address, ignoreCase = true) == true
-
-    /** Scan for a dose scale, passing over the cup scale's device, for at
-     *  most [scanTimeoutMs]. Nothing on a remote. */
-    fun connect() = scanForScale(null)
 
     private fun scanForScale(onlyAddress: String?) {
         if (remote) return
@@ -132,7 +124,6 @@ internal class DoseScaleConnection(
         }
         cancelScan()
         val generation = scanGeneration
-        explicitSelection = false
         doseScale.markScanning()
         val prefixes = doseScale.supportedScaleNamePrefixes()
         scanTimeout = scope.launch {
@@ -166,9 +157,13 @@ internal class DoseScaleConnection(
 
     /** The role was chosen before connecting, so no post-connect role prompt. */
     fun connectSelected(match: BleTransport.ScanMatch): Boolean {
-        if (remote || flashHeld || !doseScale.canPair() || isCupScale(match.device.address)) return false
+        if (remote || flashHeld || (!doseScale.canPair() && doseScale.state.value != ScaleBleManager.State.READY) || isCupScale(match.device.address)) return false
+        if (doseScale.state.value == ScaleBleManager.State.READY) {
+            if (doseScale.connectedAddress.equals(match.device.address, ignoreCase = true)) return false
+            disconnect(forget = false)
+        }
+        doseScale.autoReconnectEnabled = false
         cancelScan()
-        explicitSelection = true
         scannedName = match.name
         doseScale.connect(match.device, match.name)
         return true
@@ -189,7 +184,7 @@ internal class DoseScaleConnection(
             return
         }
         val st = _state.value
-        val addr = st.rememberedAddress
+        val addr = st.rememberedAddress ?: return
         val name = st.rememberedName
         runCatching {
             val direct = if (addr != null && !isCupScale(addr)) transport.resolveByAddress(addr, name) else null
@@ -250,12 +245,8 @@ internal class DoseScaleConnection(
         }
     }
 
-    /** Swap roles (#665): the remembered dose scale becomes [address] /
-     *  [name] (the old cup scale). The caller asked the core's
-     *  `swap_scale_roles` first and dropped both links ([disconnect]), so
-     *  neither device is still held by its old role; the caller persists both
-     *  roles together, then [connectRemembered] brings it up. */
-    fun takeOver(address: String?, name: String?) {
+    /** Seed a remembered assignment without opening the link. */
+    internal fun seedRemembered(address: String?, name: String?) {
         _state.update { it.copy(rememberedAddress = address, rememberedName = name) }
         doseScale.autoReconnectEnabled = address != null && !remote
     }
@@ -269,7 +260,7 @@ internal class DoseScaleConnection(
      *  screen unlocked, Bluetooth came back on): its link's own reconnect
      *  when one runs, else a fresh connect. */
     fun kick(trigger: coffee.crema.ble.ReconnectTrigger) {
-        if (remote || _state.value.rememberedAddress == null || flashHeld) return
+        if (remote || _state.value.rememberedAddress == null || flashHeld || doseScale.isUserDisconnected) return
         when (doseScale.state.value) {
             ScaleBleManager.State.READY, ScaleBleManager.State.CONNECTING,
             ScaleBleManager.State.DISCOVERING, ScaleBleManager.State.SUBSCRIBING, ScaleBleManager.State.SCANNING -> return

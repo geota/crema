@@ -1,1 +1,1 @@
-- Android’s phone Bluetooth menu now separates brew and dose scales. Pairing asks which nearby scale to use instead of taking the first one found, and idle role reassignment and swapping are available from Devices.
+- Android’s Bluetooth menu and Devices distinguish Brew and Dose scales, remember their separate identities, and offer explicit pairing, reconnect, disconnect and forget actions. A same-model pairing uses a live-weight identification prompt before changing the selected role.

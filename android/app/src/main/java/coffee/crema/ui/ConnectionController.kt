@@ -175,7 +175,7 @@ class ConnectionController(
         }
 
         override fun bringBack() {
-            if (_state.value.rememberedScaleAddress != null) directOrScanScale() else connectScale()
+            if (_state.value.rememberedScaleAddress != null) directOrScanScale() else if (isRemote()) connectScale()
         }
 
         override fun log(line: String) = appendLog(line)
@@ -324,23 +324,7 @@ class ConnectionController(
                     // Decenza acaiascale.cpp:264-277).
                     updateScaleHeartbeat(state == ScaleBleManager.State.READY)
                     // Connecting auto-remembers the scale → its Auto-connect turns ON.
-                    if (state == ScaleBleManager.State.READY) {
-                        scale.connectedAddress?.let { addr ->
-                            scale.autoReconnectEnabled = true
-                            val name = scale.connectedName
-                            if (_state.value.rememberedScaleAddress != addr ||
-                                _state.value.rememberedScaleName != name
-                            ) {
-                                val newDevice = _state.value.rememberedScaleAddress != addr
-                                _state.update { it.copy(
-                                    rememberedScaleAddress = addr,
-                                    rememberedScaleName = name,
-                                ) }
-                                persistPrefs()
-                                if (newDevice) onDeviceRemembered(CompanionDevice.SCALE, addr)
-                            }
-                        }
-                    }
+                    if (state == ScaleBleManager.State.READY && !isRemote()) rememberReadyScale()
                     // A scale connect/disconnect changes the roster this primary
                     // advertises to its mirrors (issue 04) — re-push so a secondary
                     // that attached BEFORE the scale was connected attaches it now,
@@ -454,11 +438,30 @@ class ConnectionController(
         }
     }
 
+    /** Persist only a confirmed, connected local device. */
+    fun rememberReadyScale() {
+        if (isRemote() || scale.state.value != ScaleBleManager.State.READY) return
+        val addr = scale.connectedAddress ?: return
+        val name = scale.connectedName
+        scale.autoReconnectEnabled = true
+        if (_state.value.rememberedScaleAddress != addr || _state.value.rememberedScaleName != name) {
+            val newDevice = _state.value.rememberedScaleAddress != addr
+            _state.update { it.copy(rememberedScaleAddress = addr, rememberedScaleName = name) }
+            persistPrefs()
+            if (newDevice) onDeviceRemembered(CompanionDevice.SCALE, addr)
+        }
+    }
+
     /** A user explicitly picked an advertisement, rather than letting a scan
      * choose. Recheck the destination and other slot before taking the link. */
     internal fun connectSelectedScale(match: BleTransport.ScanMatch): Boolean {
-        if (scaleFlashPause.paused || isRemote() || !scale.canPair() ||
+        if (scaleFlashPause.paused || isRemote() || (!scale.canPair() && scale.state.value != ScaleBleManager.State.READY) ||
             doseScaleAddress()?.equals(match.device.address, ignoreCase = true) == true) return false
+        if (scale.state.value == ScaleBleManager.State.READY) {
+            if (scale.connectedAddress.equals(match.device.address, ignoreCase = true)) return false
+            disconnectScale()
+        }
+        scale.autoReconnectEnabled = false
         cancelScaleScan()
         scale.connect(match.device, match.name)
         return true
@@ -478,12 +481,8 @@ class ConnectionController(
         onScaleSessionClosed()
     }
 
-    /** Swap roles (#665): the remembered cup scale becomes [address] /
-     *  [name] (the old dose scale). The caller asked the core's
-     *  `swap_scale_roles` first, which refuses mid-shot, and dropped both
-     *  links ([disconnectScale]); the caller persists both roles together,
-     *  then [connectRememberedScale] brings it up. */
-    fun takeOverScale(address: String?, name: String?) {
+    /** Seed a remembered assignment without opening the link. */
+    internal fun seedRememberedScale(address: String?, name: String?) {
         _state.update { it.copy(rememberedScaleAddress = address, rememberedScaleName = name) }
         scale.autoReconnectEnabled = address != null
     }
@@ -699,6 +698,7 @@ class ConnectionController(
     private fun directOrScanScale() {
         if (scaleFlashPause.holdConnect()) return
         val st = _state.value
+        if (st.rememberedScaleAddress == null && !isRemote()) return
         runCatching {
             val name = st.rememberedScaleName
             val direct = if (st.rememberedScaleAddress != null && name != null &&

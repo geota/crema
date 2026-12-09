@@ -94,6 +94,7 @@ fun ScaleScreen(
     vm: MainViewModel,
     onNav: (String) -> Unit,
     onConnect: (String) -> Unit,
+    onScaleAction: (String) -> Unit = onConnect,
 ) {
     val sp = CremaTheme.spacing
     val ui by vm.ui.collectAsStateWithLifecycle()
@@ -147,14 +148,11 @@ fun ScaleScreen(
             // where picking a recipe opens it (Manual).
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { ScaleHeader(connected, caps) }
-                // Both scales remembered: swap which weighs the dose (#665).
-                if (ui.showsSwapRoles()) {
-                    CremaButton(onClick = vm::swapScaleRoles, variant = CremaButtonVariant.Outlined, icon = "arrows-left-right", label = "Swap roles")
-                }
             }
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(sp.s5)) {
                 // Left column — readout, dose helper, recent activity
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(sp.s4)) {
+                    coffee.crema.ui.phone.ScaleRoleRow(ui, coffee.crema.core.ScaleRole.Cup, onScaleAction, vm::forgetScale, { vm.retryReconnectNow(false) })
                     LiveReadouts(vm.live) { live ->
                         val weight = (live.scaleWeightG ?: 0f).toDouble()
                         ScaleHeroRow(
@@ -171,21 +169,14 @@ fun ScaleScreen(
                         coffee.crema.ui.components.DoseScaleCard(
                             ui = ui,
                             liveDoseG = live.doseScaleWeightG,
-                            onAdd = { vm.pairScale(coffee.crema.core.ScaleRole.Dose) },
+                            onAdd = { onScaleAction("dose-scale") },
                             onTare = vm::tareDoseScale,
                             onFill = vm::setDoseScaleFillBrew,
                             onDisconnect = vm::disconnectDoseScale,
+                            onForget = vm::forgetDoseScale,
+                            onChooseAnother = { onScaleAction("choose-dose-scale") },
                             buttonsRows = { DoseScaleButtonsRows(vm, ui, phone = false) },
                         )
-                        if (ui.doseScale.askRole) {
-                            coffee.crema.ui.components.DoseRoleSheet(
-                                ui = ui,
-                                liveCupG = live.scaleWeightG,
-                                liveDoseG = live.doseScaleWeightG,
-                                onConfirm = vm::confirmDoseRole,
-                                onNotNow = vm::disconnectDoseScale,
-                            )
-                        }
                     }
                     RecentActivity(connected, Modifier.weight(1f))
                 }
@@ -432,7 +423,7 @@ fun ScaleCapabilityRows(
 ) {
     // The remembered scale and Forget — the scale-side twin of the DE1's
     // (Settings → Machine → Connection). Not capability-gated.
-    coffee.crema.ui.components.RememberedDeviceRow("scale", ui.rememberedScaleAddress != null, vm::forgetScale)
+
     if (caps.flow_smoothing) CremaSettingsRow("Flow smoothing", "Smooths the live mass-flow readout.", gate = ui.gate(Setting.SCALE_FLOW_SMOOTHING)) {
         CremaSwitch(ui.scaleFlowSmoothing, vm::setScaleFlowSmoothing)
     }

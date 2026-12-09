@@ -94,7 +94,7 @@ class ScalePairingTest {
     }
 
     @Test
-    fun `assigned address is excluded and selection rechecks ownership after discovery`() = runTest {
+    fun `assigned address stays visible disabled and selection rechecks ownership after discovery`() = runTest {
         val radio = Radio()
         var other = "AA:01"
         var connected = false
@@ -104,11 +104,12 @@ class ScalePairingTest {
         radio.advertise("aa:01")
         radio.advertise("BB:02")
         runCurrent()
-        assertEquals(listOf("BB:02"), picker.state.value?.candidates?.map { it.address })
+        assertEquals(listOf("aa:01", "BB:02"), picker.state.value?.candidates?.map { it.address })
+        assertEquals(listOf(false, true), picker.state.value?.candidates?.map { it.available })
         other = "bb:02"
         picker.choose(picker.state.value!!.session, "BB:02")
         assertFalse(connected)
-        assertTrue(picker.state.value?.candidates?.isEmpty() == true)
+        assertEquals(listOf(true, false), picker.state.value?.candidates?.map { it.available })
         picker.cancel()
     }
 

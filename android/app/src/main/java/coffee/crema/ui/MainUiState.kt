@@ -962,9 +962,6 @@ data class DoseScaleUi(
     val rememberedName: String? = null,
     /** "Fill Brew's dose" (default on): off, the dose scale only shows a weight. */
     val fillBrew: Boolean = true,
-    /** A new dose scale just connected beside a cup scale: ask which one
-     *  weighs the dose (the role sheet). In memory only. */
-    val askRole: Boolean = false,
     /** The connected dose scale's capabilities (its button layout, when its
      *  buttons reach Crema); null before it is identified. */
     val caps: coffee.crema.core.ScaleCapabilities? = null,

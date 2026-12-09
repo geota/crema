@@ -399,10 +399,12 @@ class MainActivity : ComponentActivity() {
                             else withBlePermission(viewModel::connect)
                         "scale" ->
                             if (scaleConnected || ui.scaleState.isConnectingScale() || ui.scaleReconnecting) viewModel.disconnectScale()
-                            else withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Cup) }
+                            else withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Cup) }
                         "dose-scale" ->
                             if (ui.doseScale.link == ScaleBleManager.State.READY || ui.doseScale.link.isConnectingScale() || ui.doseScale.reconnecting) viewModel.disconnectDoseScale()
-                            else withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Dose) }
+                            else withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Dose) }
+                        "choose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Cup) }
+                        "choose-dose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Dose) }
                     }
                 }
                 // App surface — establishes the espresso background AND a real
@@ -634,7 +636,7 @@ class MainActivity : ComponentActivity() {
                             viewModel = viewModel,
                             onConnect = { withBlePermission(viewModel::connect) },
                             onDisconnect = viewModel::requestDisconnect,
-                            onConnectScale = { withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Cup) } },
+                            onConnectScale = { withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Cup) } },
                             onDisconnectScale = viewModel::disconnectScale,
                             onTareScale = viewModel::tareScale,
                             onSetScaleVolume = viewModel::setScaleVolume,
@@ -939,7 +941,7 @@ class MainActivity : ComponentActivity() {
                         HistoryScreen(viewModel, onNav = navTo, onConnect = openDevices)
                     },
                     scaleContent = { navTo ->
-                        ScaleScreen(viewModel, onNav = navTo, onConnect = openDevices)
+                        ScaleScreen(viewModel, onNav = navTo, onConnect = openDevices, onScaleAction = onRailConnect)
                     },
                     settingsContent = { navTo ->
                         SettingsScreen(
@@ -971,6 +973,7 @@ class MainActivity : ComponentActivity() {
                         onConnect = onRailConnect,
                         onForgetDe1 = viewModel::forgetDe1,
                         onForgetScale = viewModel::forgetScale,
+                        onForgetDoseScale = viewModel::forgetDoseScale,
                         onMirrorFrom = { host, port -> viewModel.switchToSecondary(host, port); showDevices = false },
                         onStopMirroring = { viewModel.switchToNormal(); showDevices = false },
                         onConnectDirectly = { viewModel.connectDirectly(); showDevices = false },
@@ -1003,6 +1006,18 @@ class MainActivity : ComponentActivity() {
                         onRetry = { viewModel.rescanScales(picker.session) },
                         onCancel = { viewModel.cancelScalePairing(picker.session) },
                     )
+                }
+                val identification by viewModel.scaleIdentification.collectAsStateWithLifecycle()
+                val identificationWeight by viewModel.scaleIdentificationWeight.collectAsStateWithLifecycle()
+                val identificationReady by viewModel.scaleIdentificationReady.collectAsStateWithLifecycle()
+                identification?.let { choice ->
+                    LiveReadouts(viewModel.live) { live ->
+                        coffee.crema.ui.components.ScaleIdentificationDialog(
+                            choice, ui, identificationWeight, identificationReady, live.scaleWeightG, live.doseScaleWeightG,
+                            onConfirm = { viewModel.confirmScaleIdentification(choice) },
+                            onCancel = { viewModel.cancelScaleIdentification(choice) },
+                        )
+                    }
                 }
                 // Hub: a remote asks to pair (relay v4) — type the code it shows.
                 // Modal over any screen; dismiss = Cancel.

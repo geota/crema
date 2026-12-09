@@ -21,8 +21,9 @@ internal class ScalePairing(
     private val available: (ScaleRole, String) -> Boolean,
     private val connect: (ScaleRole, BleTransport.ScanMatch) -> Boolean,
     private val timeoutMs: Long = 15_000,
+    private val unavailableReason: (ScaleRole, String) -> String? = { _, _ -> null },
 ) {
-    data class Candidate(val address: String, val name: String)
+    data class Candidate(val address: String, val name: String, val available: Boolean = true, val unavailableReason: String? = null)
     data class State(
         val role: ScaleRole,
         val session: Long,
@@ -46,9 +47,9 @@ internal class ScalePairing(
                 withTimeoutOrNull(timeoutMs) {
                     transport.scan { name -> prefixes.any { name.startsWith(it, ignoreCase = true) } }
                         .collect { match ->
-                            if (generation != session || !available(role, match.device.address)) return@collect
+                            if (generation != session) return@collect
                             matches[match.device.address.uppercase()] = match
-                            _state.value = State(role, session, matches.values.map { Candidate(it.device.address, it.name) })
+                            _state.value = State(role, session, matches.values.map { Candidate(it.device.address, it.name, available(role, it.device.address), unavailableReason(role, it.device.address)) })
                         }
                 }
                 if (generation == session) _state.value = _state.value?.copy(scanning = false)
@@ -67,9 +68,8 @@ internal class ScalePairing(
         // Check again: the other role may have reconnected while the chooser
         // was open. The controller also checks the destination link's state.
         if (!available(role, match.device.address) || !connect(role, match)) {
-            matches.remove(address.uppercase())
             _state.value = _state.value?.copy(
-                candidates = matches.values.map { Candidate(it.device.address, it.name) },
+                candidates = matches.values.map { Candidate(it.device.address, it.name, available(role, it.device.address), unavailableReason(role, it.device.address)) },
                 message = "That scale is no longer available.",
             )
             return
@@ -96,3 +96,15 @@ internal fun ScaleBleManager.State.isConnectingScale(): Boolean = when (this) {
     ScaleBleManager.State.DISCOVERING, ScaleBleManager.State.SUBSCRIBING -> true
     else -> false
 }
+
+/** Assignment edits are only offered when the machine is quiet. A missing link
+ * is fine; a connected machine whose state is not yet known is not. */
+internal fun MainUiState.scaleAssignmentIdle(): Boolean = !shotInProgress && !shotStarting &&
+    guidedBrew.phase !in MainViewModel.RECIPE_RUN_PHASES &&
+    (bleState != coffee.crema.ble.De1BleManager.State.READY ||
+        machineStateName in setOf(coffee.crema.core.MachineState.Idle, coffee.crema.core.MachineState.Sleep))
+
+internal data class ScaleIdentification(
+    val role: ScaleRole, val address: String, val name: String,
+    val otherAddress: String?, val otherName: String?,
+)

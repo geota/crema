@@ -80,13 +80,13 @@ class GrinderDevicesSheetTest {
         CremaTheme {
             if (wide) {
                 DevicesPanelWide(
-                    ui = ui, connected = false, scaleConnected = false, onConnect = {}, onForgetDe1 = {}, onForgetScale = {},
+                    ui = ui, connected = false, scaleConnected = false, onConnect = {}, onForgetDe1 = {}, onForgetScale = {}, onForgetDoseScale = {},
                     onMirrorFrom = { _, _ -> }, onStopMirroring = {}, onConnectDirectly = {}, onPairAgain = {}, onAllowLocalNetwork = {}, grinder = hooks,
                 )
             } else {
                 DevicesPanel(
                     ui = ui, connected = false, scaleConnected = ui.scaleState == ScaleBleManager.State.READY,
-                    onConnect = { calls += it }, onForgetDe1 = {}, onForgetScale = {}, onSwapRoles = { calls += "swap" },
+                    onConnect = { calls += it }, onForgetDe1 = {}, onForgetScale = {}, onForgetDoseScale = { calls += "forget-dose" },
                     onMirrorFrom = { _, _ -> }, onStopMirroring = {}, onConnectDirectly = {}, onPairAgain = {}, onAllowLocalNetwork = {}, grinder = hooks,
                 )
             }
@@ -102,13 +102,13 @@ class GrinderDevicesSheetTest {
     }
 
     @Test
-    fun `switch off, no grinder row on the phone or the tablet`() {
+    fun `configured grinder remains discoverable without rail switch`() {
         show(state(false, motto, status = GrinderLinkStatus.LIVE, grind = "2.4"), wide = false)
         for (wide in listOf(false, true)) {
             wideNow = wide
             compose.waitForIdle()
-            compose.onNodeWithText("Motto 80").assertDoesNotExist()
-            compose.onNodeWithText("Connected · Grind 2.4").assertDoesNotExist()
+            compose.onNodeWithText("Motto 80").assertExists()
+            compose.onNodeWithText("Connected · Grind 2.4").assertExists()
         }
     }
 
@@ -149,7 +149,7 @@ class GrinderDevicesSheetTest {
     @Test
     fun `not connected, the row connects`() {
         show(state(true, motto), wide = false)
-        compose.onAllNodesWithText("Not connected").assertCountEquals(2) // the DE1's and the grinder's
+        compose.onAllNodesWithText("Not connected").assertCountEquals(4) // the DE1, both scales and grinder
         compose.onNodeWithText("Connect").performClick()
         assertEquals(listOf("connect"), calls)
     }
@@ -157,8 +157,8 @@ class GrinderDevicesSheetTest {
     @Test
     fun `phone devices exposes both scale roles and pairing invokes the chosen role`() {
         show(MainUiState(), wide = false)
-        compose.onNodeWithText("BREW SCALE").assertExists()
-        compose.onNodeWithText("DOSE SCALE").assertExists()
+        compose.onNodeWithText("Brew scale").assertExists()
+        compose.onNodeWithText("Dose scale").assertExists()
         val pairs = compose.onAllNodesWithText("Pair").assertCountEquals(3)
         pairs[1].performClick()
         pairs[2].performClick()
@@ -166,15 +166,34 @@ class GrinderDevicesSheetTest {
     }
 
     @Test
-    fun `phone devices offers reassigning its sole brew scale and cancelling an in-flight connection`() {
+    fun `phone devices offers exact reconnect and cancelling an in-flight connection`() {
         val state = MainUiState(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "BOOKOO_SC")
         show(state.copy(doseScale = state.doseScale.copy(link = ScaleBleManager.State.CONNECTING)), wide = false)
         compose.onNodeWithText("BOOKOO_SC · …EE01").assertExists()
         compose.onNodeWithText("Connecting…").assertExists()
-        compose.onNodeWithText("Use as dose scale").assertExists()
-        compose.onNodeWithText("Finish or cancel the scale connections first").assertExists()
+        compose.onNodeWithText("Reconnect").assertExists()
+        compose.onNodeWithText("Choose another").assertExists()
+        compose.onNodeWithText("Use as dose scale").assertDoesNotExist()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals(listOf("dose-scale"), calls)
+    }
+
+    @Test
+    fun `remote displays assigned hub roles and never exposes local assignment actions`() {
+        val hub = coffee.crema.settings.DoseScaleSnapshot(connected = false, name = "Hub dose", shortId = "…1234")
+        val brew = coffee.crema.settings.DoseScaleSnapshot(connected = true, name = "Hub brew", shortId = "…5678")
+        val ui = MainUiState(proxyRole = "secondary", rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "Local brew",
+            mirror = coffee.crema.settings.MirroredSettings(snapshot = coffee.crema.ui.RemoteFixture.S.copy(brewScale = brew, doseScale = hub), doseScale = hub))
+        show(ui, wide = false)
+        for (wide in listOf(false, true)) {
+            wideNow = wide
+            compose.waitForIdle()
+            compose.onNodeWithText("Hub brew · …5678").assertExists()
+            compose.onNodeWithText("Hub dose · …1234").assertExists()
+            compose.onNodeWithText("Local brew", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("Choose another").assertDoesNotExist()
+            compose.onNodeWithText("Forget").assertDoesNotExist()
+        }
     }
 
     @Test

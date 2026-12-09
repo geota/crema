@@ -210,7 +210,7 @@ enum class Setting(
     SCALE_NAME(C, LOC, AP, "scaleName", NONE, null, false, emptyList(), uiField = "rememberedScaleName"),
     /** The dose scale beside the grinder (#665): its remembered device, and
      *  whether its steady weight fills Brew's dose. */
-    DOSE_SCALE_ADDRESS(C, LOC, AP, "doseScaleAddress", NONE, null, false, listOf("$VM.connectDoseScale()", "$VM.disconnectDoseScale()", "$VM.swapScaleRoles()"), uiField = "doseScale"),
+    DOSE_SCALE_ADDRESS(C, LOC, AP, "doseScaleAddress", NONE, null, false, listOf("$VM.connectDoseScale()", "$VM.disconnectDoseScale()", "$VM.forgetDoseScale()"), uiField = "doseScale"),
     DOSE_SCALE_NAME(C, LOC, AP, "doseScaleName", NONE, null, false, emptyList(), uiField = "doseScale"),
     DOSE_SCALE_FILL_BREW(C, LOC, AP, "doseScaleFillBrew", NONE, null, false, listOf("$VM.setDoseScaleFillBrew(Boolean)"), uiField = "doseScale"),
     GRINDER_ADDRESS(C, LOC, AP, "grinderAddress", NONE, null, false, listOf("GrinderController.forget()"), uiField = "rememberedGrinderAddress"),
