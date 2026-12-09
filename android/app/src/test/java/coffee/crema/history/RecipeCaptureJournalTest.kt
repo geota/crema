@@ -39,7 +39,7 @@ class RecipeCaptureJournalTest {
     private val lib = LibraryStore(app, coreJson)
     private val initial = BeanLibrary(beans = listOf(Bean(
         id = "bean:example", name = "Example bag", bagSize = 40f, remaining = 40f,
-        createdAt = 1, updatedAt = 1,
+        metadata = kotlinx.serialization.json.JsonNull, createdAt = 1, updatedAt = 1,
     )))
 
     private fun obj(raw: String) = Json.parseToJsonElement(raw).jsonObject
