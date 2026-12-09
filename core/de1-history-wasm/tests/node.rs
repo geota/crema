@@ -391,6 +391,58 @@ async fn a_copy_and_a_recovery_file_are_how_truth_files_begin() {
 }
 
 #[test]
+async fn portable_shots_and_runs_share_one_text_token() {
+    let db = HistoryDb::recovered(
+        &json!({ "place": "memory", "file": "node-portable.db", "generation": 2,
+                 "journal": "exclusiveWal",
+                 "recovery": { "migrationSource": [], "lateBaseline": "{}" } })
+        .to_string(),
+    )
+    .await
+    .expect("creates");
+    let before = row("a", 1, "");
+    let run = r#"{ "id": "run:future", "updatedAt": 1, "future": [1,2] }"#;
+    wait(db.upsert(&json!([before]).to_string()))
+        .await
+        .expect("writes");
+    wait(db.put_run(run.into())).await.expect("writes run");
+    let cut = wait(db.portable_export_begin()).await.expect("begins");
+    assert_eq!(cut["count"], 1);
+    assert_eq!(cut["omittedActive"], 0);
+    let token = cut["token"].as_str().expect("text token");
+    let page = |token: &str| json!({"token":token,"afterId":"","limit":10}).to_string();
+    let legacy = wait(db.export_begin()).await.expect("begins legacy");
+    let old = legacy["token"].as_str().unwrap();
+    assert_eq!(
+        code(&sync(db.portable_export_runs_after(&page(old))).expect_err("nonportable")),
+        "unknownWalk"
+    );
+    wait(db.export_end(old)).await.expect("ends");
+    wait(db.upsert(&json!([row("a", 2, ""), row("b", 3, "")]).to_string()))
+        .await
+        .expect("edits");
+    wait(db.put_run(r#"{"id":"run:future","updatedAt":2}"#.into()))
+        .await
+        .expect("edits run");
+    assert_eq!(
+        sync(db.portable_export_runs_after(&page(token))).expect("runs"),
+        json!([run])
+    );
+    let args = json!({"token":token,"n":10}).to_string();
+    let shots = sync(db.export_next(&args)).expect("shots");
+    assert_eq!(shots.as_array().unwrap().len(), 1);
+    assert_eq!(shots[0]["rowJson"], before["rowJson"]);
+    sync(db.export_rewind(token)).expect("rewinds");
+    assert_eq!(sync(db.export_next(&args)).expect("shots"), shots);
+    wait(db.export_end(token)).await.expect("ends");
+    assert_eq!(
+        code(&sync(db.portable_export_runs_after(&page(token))).expect_err("ended")),
+        "unknownWalk"
+    );
+    db.close().expect("closes");
+}
+
+#[test]
 async fn bad_json_is_badjson() {
     let db = open(index_file("node-bad.db", true)).await.expect("opens");
     assert_eq!(
