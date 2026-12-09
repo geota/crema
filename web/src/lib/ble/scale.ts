@@ -187,6 +187,8 @@ export interface ScaleManagerOptions {
 	readonly rememberedOtherRoleDeviceId?: () => string | null;
 	/** Recheck the app's assignment guard after the native chooser returns. */
 	readonly canSelect?: (expectedId?: string) => boolean;
+	/** The exact persisted role ID still owns this known device. */
+	readonly canReconnectKnown?: (id: string) => boolean;
 	readonly onSelected?: () => void;
 }
 
@@ -251,9 +253,12 @@ export class ScaleManager {
 	 * Whether `device` holds the other role: refuse it, back to idle, and say
 	 * so ("Already your cup scale").
 	 */
+	#otherRoleOwns(id: string): boolean {
+		return this.options.otherRoleDeviceId?.() === id || this.options.rememberedOtherRoleDeviceId?.() === id;
+	}
+
 	#refuseForRole(device: BluetoothDevice): boolean {
-		const other = this.options.otherRoleDeviceId?.() ?? null;
-		if (other !== device.id && this.options.rememberedOtherRoleDeviceId?.() !== device.id) return false;
+		if (!this.#otherRoleOwns(device.id)) return false;
 		const message = roleRefusal(this.role);
 		this.setState('idle');
 		this.callbacks.onStatus(`${message} — not connected as the ${this.role} scale`);
@@ -326,7 +331,7 @@ export class ScaleManager {
 			return;
 		}
 		this.options.onSelected?.();
-		await this.attach(device);
+		await this.attach(device, () => !this.#otherRoleOwns(device.id) && this.options.canSelect?.(expectedId) !== false);
 	}
 
 	/**
@@ -336,12 +341,13 @@ export class ScaleManager {
 	async connectKnown(known: BluetoothDevice): Promise<void> {
 		if (this.#refuseForFlash()) return;
 		if (this.#refuseForRole(known)) return;
+		if (this.options.canReconnectKnown?.(known.id) === false) return;
 		this.setState('connecting');
 		this.dropDevice();
 		this.callbacks.onStatus(
 			`Reconnecting to the last ${this.#slot.name.toLowerCase()} (${known.name ?? known.id})…`
 		);
-		await this.attach(new BleDevice(known));
+		await this.attach(new BleDevice(known), () => !this.#otherRoleOwns(known.id) && this.options.canReconnectKnown?.(known.id) !== false);
 	}
 
 	#refuseForFlash(): boolean {
@@ -420,7 +426,7 @@ export class ScaleManager {
 	}
 
 	/** Wire a chosen device and run the connect program (both connect paths). */
-	private async attach(device: BleDevice): Promise<void> {
+	private async attach(device: BleDevice, authorized = () => true): Promise<void> {
 		this.device = device;
 		const name = this.#slot.name;
 		device.setReconnectTimeline(name);
@@ -480,7 +486,7 @@ export class ScaleManager {
 				device,
 				core: {
 					connectScale: (advertised, services) =>
-						current() ? slot.connect(this.core, advertised, services) : stale(),
+						current() && authorized() ? slot.connect(this.core, advertised, services) : stale(),
 					scaleUuids: () => (current() ? slot.uuids(this.core) : stale()),
 					// The dose slot has no settings query: an empty output.
 					queryScaleSettings: () =>

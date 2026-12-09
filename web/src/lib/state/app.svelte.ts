@@ -372,6 +372,7 @@ export class CremaApp {
 	readonly #launch = new LaunchReconnect();
 	/** The scale a firmware flash dropped, to bring back when it ends. */
 	#scaleBeforeFlash: BluetoothDevice | null = null;
+	#scaleFlashTeardown: Promise<void> = Promise.resolve();
 	/** Scale Bluetooth stands down while a DE1 firmware flash runs (Decenza 270b89df). */
 	readonly #scaleFlashPause = new ScaleFlashPause({
 		scaleWanted: () => {
@@ -388,22 +389,20 @@ export class CremaApp {
 			this.#launch.cancel('scale');
 			this.scale.heldForFirmwareFlash = true;
 			const live = this.scale.bluetoothDevice();
+			this.#clearIdentificationForFlash('scale');
 			if (live === null) return;
-			this.#scaleBeforeFlash = live;
+			this.#scaleBeforeFlash = this.#isRememberedScale('scale', live.id) ? live : null;
 			// Not a user disconnect: the scale stays remembered for the next launch.
 			this.clearScaleHeartbeat();
 			this.#clearScaleReadout();
-			void this.scale.disconnect().catch((e: unknown) => {
+			this.#scaleFlashTeardown = this.scale.disconnect().catch((e: unknown) => {
 				this.state.log(`Scale: disconnect for the firmware update failed: ${describeError(e)}`);
 			});
 		},
 		bringBack: () => {
 			const device = this.#scaleBeforeFlash;
 			this.#scaleBeforeFlash = null;
-			const reconnect =
-				device !== null
-					? this.scale.connectKnown(device)
-					: this.reconnectLastOnLaunch(currentBluetooth(), 'scale');
+			const reconnect = this.#scaleFlashTeardown.then(() => this.#resumeScaleAfterFlash('scale', device));
 			void reconnect.catch((e: unknown) => {
 				this.state.log(`Scale: reconnect after the firmware update failed: ${describeError(e)}`);
 			});
@@ -412,6 +411,7 @@ export class CremaApp {
 	});
 	/** The dose scale a firmware flash dropped, to bring back when it ends. */
 	#doseScaleBeforeFlash: BluetoothDevice | null = null;
+	#doseScaleFlashTeardown: Promise<void> = Promise.resolve();
 	/** The dose scale stands down during a DE1 firmware flash too (as Android's). */
 	readonly #doseScaleFlashPause = new ScaleFlashPause(
 		{
@@ -421,21 +421,19 @@ export class CremaApp {
 				this.#launch.cancel('dose-scale');
 				this.doseScale.heldForFirmwareFlash = true;
 				const live = this.doseScale.bluetoothDevice();
+				this.#clearIdentificationForFlash('dose-scale');
 				if (live === null) return;
-				this.#doseScaleBeforeFlash = live;
+				this.#doseScaleBeforeFlash = this.#isRememberedScale('dose-scale', live.id) ? live : null;
 				// Not a user disconnect: the dose scale stays remembered.
 				this.#clearDoseScaleHeartbeat();
-				void this.doseScale.disconnect().catch((e: unknown) => {
+				this.#doseScaleFlashTeardown = this.doseScale.disconnect().catch((e: unknown) => {
 					this.state.log(`Dose scale: disconnect for the firmware update failed: ${describeError(e)}`);
 				});
 			},
 			bringBack: () => {
 				const device = this.#doseScaleBeforeFlash;
 				this.#doseScaleBeforeFlash = null;
-				const reconnect =
-					device !== null
-						? this.doseScale.connectKnown(device)
-						: this.reconnectLastOnLaunch(currentBluetooth(), 'dose-scale');
+				const reconnect = this.#doseScaleFlashTeardown.then(() => this.#resumeScaleAfterFlash('dose-scale', device));
 				void reconnect.catch((e: unknown) => {
 					this.state.log(`Dose scale: reconnect after the firmware update failed: ${describeError(e)}`);
 				});
@@ -855,6 +853,7 @@ export class CremaApp {
 				this.doseScale.identity()?.id ?? null,
 			rememberedOtherRoleDeviceId: () => readLastDevices()['dose-scale']?.id ?? null,
 			canSelect: (expectedId) => this.#canSelectScale('scale', expectedId),
+			canReconnectKnown: (id) => this.#isRememberedScale('scale', id),
 			onSelected: this.#selectionStarted,
 			onRefused: (message) => toast.error(message)
 		});
@@ -890,6 +889,7 @@ export class CremaApp {
 				this.scale.identity()?.id ?? null,
 			rememberedOtherRoleDeviceId: () => readLastDevices().scale?.id ?? null,
 			canSelect: (expectedId) => this.#canSelectScale('dose-scale', expectedId),
+			canReconnectKnown: (id) => this.#isRememberedScale('dose-scale', id),
 			onSelected: this.#selectionStarted,
 			onRefused: (message) => toast.error(message)
 		});
@@ -2138,9 +2138,15 @@ export class CremaApp {
 	#canSelectScale(role: 'scale' | 'dose-scale', expectedId?: string): boolean {
 		if (this.scalePairing?.role !== role) return false;
 		if (expectedId === undefined) return !this.scaleAssignmentLocked;
+		return this.#isRememberedScale(role, expectedId);
+	}
+
+	#isRememberedScale(role: 'scale' | 'dose-scale', expectedId: string): boolean {
 		const last = readLastDevices();
 		const otherRole = role === 'scale' ? 'dose-scale' : 'scale';
-		return last[role]?.id === expectedId && last[otherRole]?.id !== expectedId;
+		const otherManager = role === 'scale' ? this.doseScale : this.scale;
+		return last[role]?.id === expectedId && last[otherRole]?.id !== expectedId &&
+			otherManager.identity()?.id !== expectedId;
 	}
 
 	async #connectScaleRole(role: 'scale' | 'dose-scale', replace: boolean): Promise<void> {
@@ -2235,6 +2241,22 @@ export class CremaApp {
 		this.applyCoreOutput(await this.core.setDoseFillEnabled(on));
 	}
 
+	/** Resume only the exact remembered role, rechecking after flash teardown. */
+	async #resumeScaleAfterFlash(role: 'scale' | 'dose-scale', device: BluetoothDevice | null): Promise<void> {
+		const state = role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
+		const manager = role === 'scale' ? this.scale : this.doseScale;
+		if (this.scalePairing || this.#userTookOver[role] || manager.heldForFirmwareFlash || linkWanted(state)) return;
+		if (device && this.#isRememberedScale(role, device.id)) await manager.connectKnown(device);
+		else await this.reconnectLastOnLaunch(currentBluetooth(), role);
+	}
+
+	/** Firmware stand-down tears down this candidate; it cannot be implicitly revived. */
+	#clearIdentificationForFlash(role: 'scale' | 'dose-scale'): void {
+		if (this.scaleIdentification?.role !== role) return;
+		this.scaleIdentification = null;
+		this.scalePairing = null;
+	}
+
 	/** Confirm only the newly selected physical scale for the requested role. */
 	confirmScaleIdentification(): void {
 		const pending = this.scaleIdentification;
@@ -2242,6 +2264,9 @@ export class CremaApp {
 		const manager = pending.role === 'scale' ? this.scale : this.doseScale;
 		const state = pending.role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
 		if (state !== 'ready' || manager.identity()?.id !== pending.candidate.id) return;
+		const otherRole = pending.role === 'scale' ? 'dose-scale' : 'scale';
+		const otherManager = otherRole === 'scale' ? this.scale : this.doseScale;
+		if (readLastDevices()[otherRole]?.id === pending.candidate.id || otherManager.identity()?.id === pending.candidate.id) return;
 		rememberDevice(pending.role, pending.candidate);
 		if (pending.role === 'dose-scale') this.#patchDoseScale({ remembered: true });
 		this.scaleAssignmentsVersion++;

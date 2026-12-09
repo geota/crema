@@ -56,8 +56,11 @@ describe('PhoneTopBar', () => {
 			...state
 		});
 		let pairing = $state<{ role: 'scale' | 'dose-scale'; stage: 'choosing' | 'connecting' | 'identifying' } | null>(null);
+		let locked = $state(false);
 		let identification = $state<{ role: 'scale' | 'dose-scale'; candidate: { id: string; name: string }; other: { id: string; name: string } } | null>(null);
 		const app = {
+			get scaleAssignmentLocked() { return locked; },
+			set scaleAssignmentLocked(v) { locked = v; },
 			get scalePairing() { return pairing; },
 			set scalePairing(v) { pairing = v; },
 			get scaleIdentification() { return identification; },
@@ -297,6 +300,21 @@ describe('PhoneTopBar', () => {
 		expect(target.querySelector('.drs-panel')?.textContent).toContain('Confirm dose scale');
 		button('Use Skale II · …SEID as dose scale').click();
 		expect(app.confirmScaleIdentification).toHaveBeenCalledOnce();
+	});
+
+	it('identification scrim disappears during active flow and returns when idle', () => {
+		const { app, current, target } = render();
+		current.doseScale = { ...NO_DOSE_SCALE, state: 'ready', name: 'Skale II' };
+		app.scalePairing = { role: 'dose-scale', stage: 'identifying' };
+		app.scaleIdentification = { role: 'dose-scale', candidate: { id: 'dose-id', name: 'Skale II' }, other: { id: 'cup-id', name: 'Skale II' } };
+		flushSync();
+		expect(target.querySelector('.drs-scrim')).not.toBeNull();
+		app.scaleAssignmentLocked = true;
+		flushSync();
+		expect(target.querySelector('.drs-scrim')).toBeNull();
+		app.scaleAssignmentLocked = false;
+		flushSync();
+		expect(target.querySelector('.drs-scrim')).not.toBeNull();
 	});
 
 	it('nothing to tap while a device is connecting', () => {

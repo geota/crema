@@ -9,7 +9,7 @@
 	const pending = $derived(app?.scaleIdentification);
 </script>
 
-{#if pending && snap}
+{#if pending && snap && !app?.scaleAssignmentLocked}
 	{@const isBrew = pending.role === 'scale'}
 	<DoseRoleSheet
 		role={isBrew ? 'Brew scale' : 'Dose scale'}
@@ -17,8 +17,8 @@
 		otherLabel={pending.other ? scaleLabel(pending.other.name, null, pending.other.id) : null}
 		candidateWeight={isBrew ? snap.scaleWeight : snap.doseScale.weight}
 		otherWeight={isBrew ? (snap.doseScale.state === 'ready' ? snap.doseScale.weight : null) : snap.scaleState === 'ready' ? snap.scaleWeight : null}
-		canConfirm={!app?.scaleAssignmentLocked && app?.scalePairing?.stage === 'identifying' && (isBrew ? snap.scaleState : snap.doseScale.state) === 'ready'}
-		locked={!!app?.scaleAssignmentLocked || app?.scalePairing?.stage !== 'identifying'}
+		canConfirm={app?.scalePairing?.stage === 'identifying' && (isBrew ? snap.scaleState : snap.doseScale.state) === 'ready'}
+		locked={app?.scalePairing?.stage !== 'identifying'}
 		weightUnit={getSettingsStore().current.weightUnit}
 		onConfirm={() => app?.confirmScaleIdentification()}
 		onNotNow={() => void app?.dismissScaleIdentification()}

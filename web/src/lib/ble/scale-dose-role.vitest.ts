@@ -10,7 +10,7 @@ import { Exit } from 'effect';
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import type { CremaCore } from '#lib/core/index.js';
 import type { ScaleConnectDeps } from '#lib/services/scale-orchestrator.js';
-import { ScaleManager, roleRefusal, type ScaleRole } from './scale';
+import { ScaleManager, roleRefusal, type ScaleRole, type ScaleManagerOptions } from './scale';
 import type { BleDevice } from './transport';
 
 const programDeps: ScaleConnectDeps[] = [];
@@ -61,7 +61,7 @@ function fakeScale(id: string) {
 	return { device: device as unknown as BleDevice, raw: device, box };
 }
 
-function setup(role: ScaleRole, otherId: string | null = null) {
+function setup(role: ScaleRole, otherId: string | null = null, options: ScaleManagerOptions = {}) {
 	programDeps.length = 0;
 	const states: string[] = [];
 	const refused: string[] = [];
@@ -93,7 +93,7 @@ function setup(role: ScaleRole, otherId: string | null = null) {
 			onReconnected: () => undefined
 		},
 		runtime,
-		{ role, otherRoleDeviceId: () => otherId, onRefused: (m) => refused.push(m) }
+		{ role, otherRoleDeviceId: () => otherId, onRefused: (m) => refused.push(m), ...options }
 	);
 	const attach = (d: BleDevice) =>
 		(manager as unknown as { attach(d: BleDevice): Promise<void> }).attach(d);
@@ -205,6 +205,30 @@ describe('one scale, one role', () => {
 		expect(programDeps).toHaveLength(0);
 		expect(t.states.at(-1)).toBe('idle');
 		expect(t.refused[0]).toContain('Choose the remembered scale');
+	});
+
+	it('known candidate not persisted in its role is refused before GATT', async () => {
+		const t = setup('dose', null, { canReconnectKnown: (id) => id === 'remembered' });
+		await t.manager.connectKnown(fakeScale('pending-candidate').raw.device as unknown as BluetoothDevice);
+		expect(programDeps).toHaveLength(0);
+		expect(t.core.connectDoseScale).not.toHaveBeenCalled();
+	});
+
+	it('an explicit selection must remain authorized when the asynchronous GATT step reaches core binding', async () => {
+		let allowed = true;
+		const t = setup('dose', null, { canSelect: () => allowed });
+		chosen = fakeScale('dose-B').device;
+		try {
+			const pending = t.manager.connect();
+			await vi.waitFor(() => expect(programDeps).toHaveLength(1));
+			allowed = false;
+			await expect(programDeps[0].core.connectScale('Skale', [])).rejects.toThrow();
+			expect(t.core.connectDoseScale).not.toHaveBeenCalled();
+			t.finishes[0](Exit.fail(new Error('stale selection')));
+			await pending;
+		} finally {
+			chosen = null;
+		}
 	});
 
 	it('another device connects', async () => {
