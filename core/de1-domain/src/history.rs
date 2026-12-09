@@ -709,9 +709,15 @@ impl StoredShot {
     /// [`new_shot_id`]. Profile, stop reason, and metadata start empty —
     /// attach them with the `with_*` setters.
     pub fn new(completed_at: u64, record: ShotRecord) -> StoredShot {
+        Self::with_capture_id(completed_at, record, new_shot_id())
+    }
+
+    // Construct a row under its already allocated identity, without minting
+    // a provisional second id that is immediately overwritten.
+    pub(crate) fn with_capture_id(completed_at: u64, record: ShotRecord, id: String) -> Self {
         StoredShot {
             format_version: STORED_SHOT_FORMAT_VERSION,
-            id: new_shot_id(),
+            id,
             completed_at,
             profile_name: None,
             profile_id: None,

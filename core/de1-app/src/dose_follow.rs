@@ -1106,13 +1106,20 @@ impl CremaCore {
         }
     }
 
-    /// Where the dose of the shot completed last came from, as its start
-    /// locked it, until [`take_stored_shot`](Self::take_stored_shot) takes
-    /// that shot (`None` before then, or for a shot the core never saw
-    /// start). A shot with no dose stamps none, but its lock is here.
+    /// Where the pending completed shot's dose came from, as its start
+    /// locked it, until the shell takes that shot (`None` before then, or
+    /// for a shot the core never saw start). Attributed captures are taken
+    /// in completion order; the legacy path keeps the most recent one.
+    /// A shot with no dose stamps none, but its lock is here.
     #[must_use]
     pub fn completed_dose_source(&self) -> Option<DoseSource> {
-        self.pending_shot.as_ref()?.dose.as_ref().map(|d| d.source)
+        self.pending_recipe_handoffs
+            .iter()
+            .find_map(|pending| pending.completed())
+            .or(self.pending_shot.as_ref())?
+            .dose
+            .as_ref()
+            .map(|d| d.source)
     }
 
     /// The shot completed: a capture held during it applies now, after the

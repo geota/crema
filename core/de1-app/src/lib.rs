@@ -125,6 +125,7 @@ pub use machine_requests::{
 pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
+pub use recipe_session::{PickLock, PickLockReason, RecipeCapturedShot, RecipeSessionChange};
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
 pub use shot_start::{
@@ -136,7 +137,7 @@ use stop_control::{FlowStop, NO_LEGS, StopLegs};
 
 use capture::{CaptureRecorder, slice_to_jsonl};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
 use de1_domain::connect_sweep::MAX_TANK_TEMP_C;
@@ -605,6 +606,12 @@ struct UserSession {
     /// completion / cancel. Deliberately NOT reset with DE1 session
     /// state: a pourover survives a DE1 reconnect.
     recipe_run: Option<de1_domain::RecipeRun>,
+    /// Unified attribution is explicitly selected by the future gated arm
+    /// path, never by the legacy facade or a portable import. Still unbound.
+    recipe_attribution: bool,
+    /// The dose reading owned by the recipe's current cup, not a newer
+    /// weigh held for the next cup.
+    recipe_reading_seq: Option<u64>,
     /// The steam / hot-water targets and the hot-water dose the user set —
     /// the source of every packet write and of the hot-water weight stop.
     /// Kept apart from `steam_hotwater_settings`, which the machine echo
@@ -678,6 +685,8 @@ impl Default for UserSession {
     fn default() -> Self {
         Self {
             recipe_run: None,
+            recipe_attribution: false,
+            recipe_reading_seq: None,
             steam_hotwater_targets: None,
             auto_tare: true,
             stop_on_weight: true,
@@ -1115,6 +1124,13 @@ pub struct CremaCore {
     /// [`take_stored_shot`](Self::take_stored_shot) — set when
     /// `Event::ShotCompleted` is emitted.
     pending_shot: Option<CompletedShot>,
+    /// A physical shot start claimed by the unified runner (not a row ID).
+    recipe_shot_claim: Option<de1_domain::FlowClaim>,
+    /// Finalized recipe captures own their telemetry, identity and
+    /// transition together until taken, ordered with rowless owner releases.
+    pending_recipe_handoffs: VecDeque<recipe_session::PendingRecipeHandoff>,
+    #[cfg(test)]
+    recipe_shot_mint: fn() -> String,
     /// Rolling BLE-capture buffer + identity-keeper. Fed at the top of
     /// [`on_notification`](Self::on_notification) (gated on
     /// [`CaptureRecorder::is_suppressed`] so replays don't re-record
@@ -1647,6 +1663,10 @@ impl CremaCore {
             pending_grind_ended_at: None,
             shot_stop_reason: None,
             pending_shot: None,
+            recipe_shot_claim: None,
+            pending_recipe_handoffs: VecDeque::new(),
+            #[cfg(test)]
+            recipe_shot_mint: de1_domain::new_shot_id,
             capture: CaptureRecorder::default(),
             weight_unit_pref: WeightUnit::default(),
             auto_off_scale_on_sleep: false,
@@ -4077,6 +4097,11 @@ impl CremaCore {
     /// disposition, so an aborted shot's undo can still record it. One-shot:
     /// a second call returns `None`, as does a shot with no telemetry.
     pub fn take_stored_shot(&mut self, ctx: ShotCaptureContext) -> Option<StoredShot> {
+        // An attributed capture belongs to the coordinated history commit,
+        // never to the old row-only path.
+        if !self.pending_recipe_handoffs.is_empty() {
+            return None;
+        }
         let ended_at = self.pending_grind_ended_at.take();
         let flow_cal_ctx = ctx.clone();
         let shot = de1_domain::assemble_stored_shot(self.pending_shot.take()?, ctx)?;
@@ -4348,7 +4373,9 @@ impl CremaCore {
             let now = self.clock;
             self.finalize_shot_completed(settle, now, &mut out);
         }
+        self.recipe_shot_lost(self.clock);
         let pending_shot = self.pending_shot.take();
+        let pending_recipe_handoffs = std::mem::take(&mut self.pending_recipe_handoffs);
         // No session survives a reset, so no stop is owed.
         out.commands.push(Command::CancelStop);
         self.stop_scale_timer_for_link_loss(&mut out);
@@ -4449,6 +4476,7 @@ impl CremaCore {
         *self = CremaCore::new();
         self.user_session = user_session;
         self.pending_shot = pending_shot;
+        self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
         self.scale_buttons = scale_buttons;
@@ -7133,11 +7161,14 @@ impl CremaCore {
         // The shot is recorded, its disposition decided on its own beverage
         // type: what was set while it ran applies now.
         self.release_held_activation();
-        // This cup (#659): a kept shot on the cup's profile ends it, after
-        // its ShotCompleted, so the next shot runs the level below.
-        self.cup_shot_completed(disposition, now, out);
+        // End the old cup only at its owning recipe's close, or on the
+        // original per-kept-shot path. This precedes the next physical start.
+        if !self.recipe_shot_finalized(disposition, now, out) {
+            self.cup_shot_completed(disposition, now, out);
+        }
         // A weigh held during the shot applies now (#664).
         self.dose_shot_completed(now, out);
+        self.seal_recipe_handoff(now);
         // Brew's weight tile: the cup's result, until it comes off.
         self.weight_chip.shot_ended(duration_to_ms(now));
     }
@@ -7341,6 +7372,7 @@ impl CremaCore {
                 // A flow first seen mid-pour has something in the cup already:
                 // no tare, here or at first flow (#317).
                 self.shot_began_unseen = self.began_unseen();
+                self.recipe_shot_started(now);
                 self.auto_tare_pending = self.user_session.auto_tare && !self.shot_began_unseen;
                 self.pre_flow_unwatched = false;
                 // With auto-tare off the user's own zero stands, unless the

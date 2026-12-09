@@ -229,6 +229,16 @@ pub enum CupEvent {
         #[serde(default = "yes")]
         reading_before_start: bool,
     },
+    /// The owning recipe run ended. Its component shots do not spend the
+    /// cup: the runner's one close does. Use the state at the run's actual
+    /// ending boundary, even if its final shot was assembled after settling.
+    RecipeEnded {
+        /// Changes to end; a newer edit stays for the next cup.
+        at_end: CupChanges,
+        /// The reading that belongs to the ended cup, by persisted dose
+        /// order. Never spend a newer or held reading by accident.
+        reading_seq: Option<u64>,
+    },
     /// Save wrote the changes to their owner.
     Saved,
     /// Reset all.
@@ -403,6 +413,17 @@ impl CupState {
                 }
                 self.end_done(at_stop.unwrap_or(self.changes))
             }
+            CupEvent::RecipeEnded {
+                at_end,
+                reading_seq,
+            } => {
+                if let Some(reading) = &mut self.dose_reading
+                    && Some(reading.seq) == *reading_seq
+                {
+                    reading.spent = true;
+                }
+                self.end_done(*at_end)
+            }
             CupEvent::Saved => self.end(CupEndReason::Saved),
             CupEvent::Reset => self.end(CupEndReason::Reset),
             CupEvent::Undo => {
@@ -558,6 +579,44 @@ mod tests {
         cup.apply(&set(CupField::Yield, 40.0, "a", 1));
         cup.apply(&set(CupField::BrewTemp, 94.0, "a", 2));
         cup
+    }
+
+    #[test]
+    fn a_recipe_close_ends_its_cup_and_spends_its_reading() {
+        let mut cup = dialled();
+        cup.apply(&CupEvent::Weigh { g: 18.6, now_ms: 3 });
+        let event = CupEvent::RecipeEnded {
+            at_end: cup.changes,
+            reading_seq: cup.dose_reading.map(|r| r.seq),
+        };
+        let ended = cup.apply(&event).unwrap();
+        assert_eq!(ended.reason, CupEndReason::Done);
+        assert_eq!(ended.ended.yield_g, Some(40.0));
+        assert!(cup.changes.is_empty());
+        assert!(cup.dose_reading.unwrap().spent);
+        assert_eq!(cup.apply(&event), None);
+    }
+
+    #[test]
+    fn recipe_close_keeps_changes_and_a_weigh_released_after_its_final_flow() {
+        let mut cup = dialled();
+        cup.apply(&CupEvent::Weigh { g: 18.6, now_ms: 3 });
+        let event = CupEvent::RecipeEnded {
+            at_end: cup.changes,
+            reading_seq: cup.dose_reading.map(|r| r.seq),
+        };
+        cup.apply(&CupEvent::WeighHeld { g: 19.0, now_ms: 4 });
+        cup.apply(&set(CupField::Yield, 42.0, "a", 5));
+        // The capture consumes the real shot row after the held reading was
+        // released. Its old cup's end cannot spend that newer reading.
+        cup.apply(&CupEvent::ReleaseHeld);
+        let ended = cup.apply(&event).unwrap();
+        assert_eq!(ended.ended.brew_temp, Some(94.0));
+        assert_eq!(ended.ended.yield_g, None);
+        assert_eq!(cup.changes.yield_g, Some(42.0));
+        let reading = cup.dose_reading.unwrap();
+        assert_eq!(reading.g, 19.0);
+        assert!(!reading.spent);
     }
 
     #[test]

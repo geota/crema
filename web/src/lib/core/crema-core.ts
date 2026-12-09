@@ -7341,6 +7341,20 @@ export interface PhotoPlan {
 	remove: string[];
 }
 
+/** The actual state that refuses a pick, not a lock supplied by a shell. */
+export enum PickLockReason {
+	Shot = "shot",
+	Steam = "steam",
+	Water = "water",
+	Flush = "flush",
+	Brew = "brew",
+}
+
+export interface PickLock {
+	reason: PickLockReason;
+	note: string;
+}
+
 /** One row of a picker, as [`rank_for_picker`] reads it. */
 export interface PickerItem {
 	id: string;

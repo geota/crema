@@ -543,18 +543,25 @@ impl CremaCore {
     /// unparsable blob starts an empty cup: the changes are one-offs, so
     /// losing them loses no stored data. The desired profile follows.
     pub fn load_cup_json(&mut self, json: Option<&str>, now: Duration) -> CoreOutput {
-        self.user_session.cup = json
+        let cup = json
             .and_then(|j| serde_json::from_str::<CupState>(j).ok())
-            .map(|c| persisted(&c))
             .unwrap_or_default();
-        self.user_session.cup_reading_at = None;
-        self.cup_normalized_away = None;
+        self.seed_session_cup(cup);
         let mut out = CoreOutput::default();
         // A weigh held for a shot (#664) stays held: the machine may still be
         // pouring that shot. It applies at the next completion, or when the
         // core first sees the machine out of Espresso with no shot.
         self.refresh_cup_targets(now, &mut out);
         out
+    }
+
+    /// Restore persisted cup state without running profile synchronization.
+    /// Session resume is a local-state operation, not a machine command.
+    pub(crate) fn seed_session_cup(&mut self, cup: CupState) {
+        self.user_session.cup = persisted(&cup);
+        self.user_session.cup_reading_at = None;
+        self.cup_normalized_away = None;
+        self.cup_ended_at = None;
     }
 
     /// Apply `event` to the cup: emit its end and [`Event::CupChanged`] when
@@ -749,6 +756,49 @@ impl CremaCore {
     pub(crate) fn cup_shot_stopped(&mut self) {
         if let Some(shot) = &mut self.shot_cup {
             shot.at_stop = Some(self.user_session.cup.changes);
+        }
+    }
+
+    /// Freeze the cup facts at a component shot's actual stop, including a
+    /// discarded shot whose Undo may close the run later.
+    pub(crate) fn recipe_cup_at_stop(&self) -> CupChanges {
+        self.shot_cup
+            .as_ref()
+            .and_then(|s| s.at_stop)
+            .unwrap_or(self.user_session.cup.changes)
+    }
+
+    pub(crate) fn cup_recipe_end_at(
+        &mut self,
+        at_end: CupChanges,
+        now: Duration,
+        out: &mut CoreOutput,
+    ) {
+        let reading_seq = self.user_session.recipe_reading_seq.take();
+        let o = self.cup_event(
+            &CupEvent::RecipeEnded {
+                at_end,
+                reading_seq,
+            },
+            now,
+        );
+        out.events.extend(o.events);
+        out.commands.extend(o.commands);
+    }
+
+    /// A component shot of a recipe: only the run's actual close can end
+    /// its cup. Use the old shot's stop facts, not a change during settle,
+    /// and the reading owned by that run rather than a newer weigh.
+    pub(crate) fn cup_recipe_shot_completed(
+        &mut self,
+        ended: bool,
+        now: Duration,
+        out: &mut CoreOutput,
+    ) {
+        let at_end = self.recipe_cup_at_stop();
+        self.shot_cup = None;
+        if ended {
+            self.cup_recipe_end_at(at_end, now, out);
         }
     }
 

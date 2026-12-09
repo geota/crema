@@ -7625,6 +7625,27 @@ data class PhotoPlan (
 	val remove: List<String>
 )
 
+/// The actual state that refuses a pick, not a lock supplied by a shell.
+@Serializable
+enum class PickLockReason(val string: String) {
+	@SerialName("shot")
+	Shot("shot"),
+	@SerialName("steam")
+	Steam("steam"),
+	@SerialName("water")
+	Water("water"),
+	@SerialName("flush")
+	Flush("flush"),
+	@SerialName("brew")
+	Brew("brew"),
+}
+
+@Serializable
+data class PickLock (
+	val reason: PickLockReason,
+	val note: String
+)
+
 /// One row of a picker, as [`rank_for_picker`] reads it.
 @Serializable
 data class PickerItem (

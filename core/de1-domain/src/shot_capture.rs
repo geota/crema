@@ -215,14 +215,20 @@ fn selected_id_for(sel: &ShotSelections, name: Option<&str>) -> Option<String> {
 /// the rules. `None` when the record holds no telemetry.
 #[must_use]
 pub fn assemble_stored_shot(shot: CompletedShot, ctx: ShotCaptureContext) -> Option<StoredShot> {
+    assemble_with_minter(shot, ctx, crate::new_shot_id)
+}
+
+fn assemble_with_minter(
+    shot: CompletedShot,
+    ctx: ShotCaptureContext,
+    mint_id: impl FnOnce() -> String,
+) -> Option<StoredShot> {
     if shot.record.samples.is_empty() {
         return None;
     }
     let sel = shot.selections;
-    let mut s = StoredShot::new(ctx.completed_at, shot.record);
-    if let Some(id) = ctx.id.filter(|id| !id.is_empty()) {
-        s.id = id;
-    }
+    let id = ctx.id.filter(|id| !id.is_empty()).unwrap_or_else(mint_id);
+    let mut s = StoredShot::with_capture_id(ctx.completed_at, shot.record, id);
     if let Some(as_run) = &shot.as_run {
         let effective = effective_crema_profile(&as_run.profile, &as_run.qc);
         s.profile_name = non_blank(Some(&effective.name));
@@ -400,6 +406,39 @@ mod tests {
         p.dose = 18.0;
         p.yield_out = 36.0;
         p
+    }
+
+    #[test]
+    fn capture_uses_allocated_id_without_minting_again() {
+        let ctx = ShotCaptureContext {
+            id: Some("shot:already-allocated".into()),
+            ..ShotCaptureContext::default()
+        };
+        let shot = assemble_with_minter(completed(None), ctx, || {
+            panic!("already allocated identity must not mint another")
+        })
+        .unwrap();
+        assert_eq!(shot.id, "shot:already-allocated");
+    }
+
+    #[test]
+    fn legacy_missing_or_empty_id_mints_once_but_empty_capture_does_not() {
+        for id in [None, Some(String::new())] {
+            let ctx = ShotCaptureContext {
+                id,
+                ..ShotCaptureContext::default()
+            };
+            let shot = assemble_with_minter(completed(None), ctx, || "shot:minted".into()).unwrap();
+            assert_eq!(shot.id, "shot:minted");
+        }
+        let mut empty = completed(None);
+        empty.record.samples.clear();
+        assert!(
+            assemble_with_minter(empty, ShotCaptureContext::default(), || {
+                panic!("no history row to allocate")
+            })
+            .is_none()
+        );
     }
 
     #[test]

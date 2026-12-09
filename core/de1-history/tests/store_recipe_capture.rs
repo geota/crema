@@ -10,7 +10,7 @@ use common::{create, dir, file, reopen};
 use de1_domain::RunRef;
 use de1_history::store::{
     Applied, CaptureAuthority, CaptureCheckpoint, CaptureRevision, Heavy, OpenOptions,
-    OpenRunProjection, OwnedShot, RecipeCaptureCommit, Role, RowIn, Store, Write,
+    OpenRunProjection, OwnedShot, OwnerRelease, RecipeCaptureCommit, Role, RowIn, Store, Write,
 };
 use serde_json::{Value, json};
 
@@ -66,6 +66,8 @@ fn active() -> RecipeCaptureCommit {
         run_id: RUN.into(),
         rows: vec![capture_row()],
         closed_run_json: None,
+        replaced_shots: vec![],
+        released_shots: vec![],
     }
 }
 
@@ -393,6 +395,135 @@ fn active_lineage_replacement_or_redo_cannot_drop_an_owner() {
     });
     assert!(matches!(apply(&mut s, "tab", 4, &close), Applied::Done(_)));
     assert!(s.recipe_capture_committed(&close).unwrap());
+}
+
+#[test]
+fn closing_redo_requires_exact_former_owner_and_redone_new_row() {
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let first = bind(&mut s, active());
+    assert!(matches!(apply(&mut s, "tab", 1, &first), Applied::Done(_)));
+    let old_owner = first.checkpoint.open_run.as_ref().unwrap().shots[0].clone();
+    let old_raw = s.get(&[SHOT.into()]).unwrap()[0].row_json.clone();
+    let mut close = close_after(&mut s, &first);
+    let mut row: Value = serde_json::from_str(&first.rows[0].row_json).unwrap();
+    row["id"] = json!("shot:replacement");
+    close.rows = vec![RowIn::new(row.to_string())];
+    let mut record: Value = serde_json::from_str(close.closed_run_json.as_ref().unwrap()).unwrap();
+    record["parts"][0]["shotId"] = json!("shot:replacement");
+    record["parts"][0]["status"] = json!("redone");
+    close.closed_run_json = Some(record.to_string());
+    close.replaced_shots = vec![old_owner.clone()];
+    let mut wrong_owner = close.clone();
+    wrong_owner.replaced_shots[0].id = "shot:not-the-owner".into();
+    let mut duplicate = close.clone();
+    duplicate.replaced_shots.push(old_owner);
+    let mut wrong_part = close.clone();
+    record["parts"][0]["status"] = json!("done");
+    wrong_part.closed_run_json = Some(record.to_string());
+    let mut wrong_lineage = close.clone();
+    wrong_lineage.checkpoint.stamp.lineage = "another-example".into();
+    wrong_lineage.checkpoint.stamp.revision = 1;
+    for (i, wrong) in [wrong_owner, duplicate, wrong_part, wrong_lineage]
+        .iter()
+        .enumerate()
+    {
+        assert!(matches!(
+            apply(&mut s, "tab", i as u64 + 2, wrong),
+            Applied::Refused { .. }
+        ));
+        assert!(s.recipe_capture_committed(&first).unwrap());
+        assert!(s.get_run(RUN).unwrap().is_none());
+        assert!(s.get(&["shot:replacement".into()]).unwrap().is_empty());
+    }
+    assert!(matches!(apply(&mut s, "tab", 6, &close), Applied::Done(_)));
+    assert!(s.recipe_capture_committed(&close).unwrap());
+    assert_eq!(s.get_run(RUN).unwrap(), close.closed_run_json);
+    assert_eq!(s.get(&[SHOT.into()]).unwrap()[0].row_json, old_raw);
+}
+
+#[test]
+fn release_requires_exact_prior_owner_and_keeps_the_active_group_fenced() {
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let first = bind(&mut s, active());
+    assert!(matches!(apply(&mut s, "tab", 1, &first), Applied::Done(_)));
+    let owner = first.checkpoint.open_run.as_ref().unwrap().shots[0].clone();
+    let old_raw = s.get(&[SHOT.into()]).unwrap()[0].row_json.clone();
+    let mut release = first.clone();
+    release.expected = Some(first.checkpoint.stamp.clone());
+    release.checkpoint.stamp.revision += 1;
+    release.rows.clear();
+    release.checkpoint.open_run.as_mut().unwrap().shots.clear();
+    release.released_shots = vec![OwnerRelease::Unconfirmed {
+        owner: owner.clone(),
+    }];
+    let mut unknown = release.clone();
+    unknown.released_shots = vec![OwnerRelease::Unconfirmed {
+        owner: OwnedShot {
+            id: "shot:unrelated".into(),
+            link: owner.link.clone(),
+        },
+    }];
+    let mut duplicate = release.clone();
+    duplicate
+        .released_shots
+        .push(duplicate.released_shots[0].clone());
+    let mut kept = release.clone();
+    kept.checkpoint
+        .open_run
+        .as_mut()
+        .unwrap()
+        .shots
+        .push(owner.clone());
+    let mut mixed = release.clone();
+    mixed.rows = vec![capture_row()];
+    let mut name = release.clone();
+    name.released_shots = vec![OwnerRelease::Detach {
+        owner,
+        recipe_name: "Unrelated recipe".into(),
+    }];
+    for (i, wrong) in [unknown, duplicate, kept, mixed, name].iter().enumerate() {
+        assert!(matches!(
+            apply(&mut s, "tab", i as u64 + 2, wrong),
+            Applied::Refused { .. }
+        ));
+        assert!(s.recipe_capture_committed(&first).unwrap());
+        assert_eq!(s.get(&[SHOT.into()]).unwrap()[0].row_json, old_raw);
+    }
+    assert!(matches!(
+        apply(&mut s, "tab", 7, &release),
+        Applied::Done(_)
+    ));
+    assert!(s.recipe_capture_committed(&release).unwrap());
+    assert_eq!(s.get(&[SHOT.into()]).unwrap()[0].row_json, old_raw);
+    let cut = s.portable_export_begin().unwrap();
+    assert_eq!((cut.count, cut.omitted_active), (0, 1));
+    s.export_end(cut.token).unwrap();
+    // The positive projection is empty, but an old linked row still makes
+    // this the active X42 group. An import/pick cannot abandon it silently.
+    assert!(s.put_run(&closed_record()).is_err());
+    let mut another = active();
+    another.expected = Some(release.checkpoint.stamp.clone());
+    another.checkpoint.stamp = release.checkpoint.stamp.clone();
+    another.checkpoint.stamp.lineage = "another-example".into();
+    another.checkpoint.stamp.revision = 1;
+    another.run_id = "run:another".into();
+    let next = another.checkpoint.open_run.as_mut().unwrap();
+    next.run_id = another.run_id.clone();
+    next.shots[0].id = "shot:another".into();
+    next.shots[0].link.run_id = another.run_id.clone();
+    let mut row: Value = serde_json::from_str(&another.rows[0].row_json).unwrap();
+    row["id"] = json!(next.shots[0].id);
+    row["run"] = json!(next.shots[0].link);
+    another.rows[0] = RowIn::new(row.to_string());
+    assert!(matches!(
+        apply(&mut s, "tab", 8, &another),
+        Applied::Refused { .. }
+    ));
+    assert!(s.recipe_capture_committed(&release).unwrap());
+    assert!(s.get(&["shot:another".into()]).unwrap().is_empty());
+    assert_eq!(s.get(&[SHOT.into()]).unwrap()[0].row_json, old_raw);
 }
 
 #[test]
