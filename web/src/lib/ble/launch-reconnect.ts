@@ -144,14 +144,15 @@ export function supportsLaunchReconnect(bluetooth: Bluetooth | undefined): boole
 	return bluetooth !== undefined && typeof bluetooth.getDevices === 'function';
 }
 
-/** Find the remembered device among the permitted ones: by id, else by name. */
+/** Find the remembered device among the permitted ones. Never infer a scale ID from its name. */
 export function findRemembered(
 	devices: readonly BluetoothDevice[],
-	remembered: DeviceIdentity
+	remembered: DeviceIdentity,
+	allowNameFallback = false
 ): BluetoothDevice | null {
 	return (
 		devices.find((d) => d.id === remembered.id) ??
-		(remembered.name !== null ? devices.find((d) => d.name === remembered.name) : undefined) ??
+		(allowNameFallback && remembered.name !== null ? devices.find((d) => d.name === remembered.name) : undefined) ??
 		null
 	);
 }
@@ -209,7 +210,8 @@ async function waitForAdvertisement(
 export async function reconnectOnLaunch(opts: {
 	bluetooth: Bluetooth | undefined;
 	remembered: RememberedDevice | null;
-	connect: (device: BluetoothDevice) => Promise<void> | void;
+	connect: (device: BluetoothDevice) => Promise<void | boolean> | void | boolean;
+	allowNameFallback?: boolean;
 	signal: AbortSignal;
 	timeoutMs?: number;
 }): Promise<LaunchOutcome> {
@@ -223,7 +225,7 @@ export async function reconnectOnLaunch(opts: {
 		return 'not-found';
 	}
 	if (signal.aborted) return 'aborted';
-	const device = findRemembered(devices, remembered);
+	const device = findRemembered(devices, remembered, opts.allowNameFallback);
 	if (device === null) return 'not-found';
 	if (typeof device.watchAdvertisements === 'function') {
 		const seen = await waitForAdvertisement(
@@ -235,8 +237,7 @@ export async function reconnectOnLaunch(opts: {
 		if (seen === 'aborted') return 'aborted';
 	}
 	if (signal.aborted) return 'aborted';
-	await connect(device);
-	return 'connecting';
+	return (await connect(device)) === false ? 'aborted' : 'connecting';
 }
 
 /**
@@ -330,6 +331,7 @@ export class LaunchReconnect {
 			return await reconnectOnLaunch({
 				bluetooth,
 				remembered,
+				allowNameFallback: kind !== 'scale' && kind !== 'dose-scale',
 				signal: abort.signal,
 				timeoutMs:
 					opts.timeoutMs ??
@@ -337,11 +339,16 @@ export class LaunchReconnect {
 				connect: async (device) => {
 					if (kind === 'dose-scale') {
 						await Promise.all(gates);
-						if (abort.signal.aborted) return;
+						if (abort.signal.aborted) return false;
 					}
 					// From here the connect is the managers' — no longer cancellable here.
 					if (this.#pending[kind] === abort) this.#pending[kind] = null;
-					if (!opts.isIdle(kind)) return;
+					if (!opts.isIdle(kind)) return false;
+					if (kind === 'scale' || kind === 'dose-scale') {
+						const current = readLastDevices();
+						const other = kind === 'scale' ? 'dose-scale' : 'scale';
+						if (current[kind]?.id !== device.id || current[other]?.id === device.id) return false;
+					}
 					const connecting = opts.connect(kind, device);
 					// The connect went out (its synchronous start ran): the dose
 					// scale may follow.

@@ -175,6 +175,22 @@ describe('Independent scale assignments', () => {
 		expect(connect).not.toHaveBeenCalled();
 	});
 
+	it('manual reconnect does not use a stale assignment after awaiting permitted devices', async () => {
+		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
+		let release!: (devices: BluetoothDevice[]) => void;
+		vi.stubGlobal('navigator', { bluetooth: { getDevices: () => new Promise<BluetoothDevice[]>((resolve) => { release = resolve; }) } });
+		const { app } = await makeApp();
+		const { ScaleManager } = await import('#lib/ble/index.js');
+		const connectKnown = vi.spyOn(ScaleManager.prototype, 'connectKnown').mockResolvedValue();
+		const connect = vi.spyOn(ScaleManager.prototype, 'connect').mockResolvedValue();
+		const pending = app.connectScale();
+		rememberDevice('scale', { id: 'replacement-id', name: 'BOOKOO' });
+		release([{ id: 'cup-id', name: 'BOOKOO' } as BluetoothDevice]);
+		await pending;
+		expect(connectKnown).not.toHaveBeenCalled();
+		expect(connect).not.toHaveBeenCalled();
+	});
+
 	it('fallback chooser is constrained to the remembered ID; Choose another is explicit', async () => {
 		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
 		vi.stubGlobal('navigator', { bluetooth: {} });

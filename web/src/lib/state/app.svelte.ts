@@ -854,7 +854,7 @@ export class CremaApp {
 			otherRoleDeviceId: () =>
 				this.doseScale.identity()?.id ?? null,
 			rememberedOtherRoleDeviceId: () => readLastDevices()['dose-scale']?.id ?? null,
-			canSelect: (expectedId) => expectedId !== undefined || !this.scaleAssignmentLocked,
+			canSelect: (expectedId) => this.#canSelectScale('scale', expectedId),
 			onSelected: this.#selectionStarted,
 			onRefused: (message) => toast.error(message)
 		});
@@ -889,7 +889,7 @@ export class CremaApp {
 			otherRoleDeviceId: () =>
 				this.scale.identity()?.id ?? null,
 			rememberedOtherRoleDeviceId: () => readLastDevices().scale?.id ?? null,
-			canSelect: (expectedId) => expectedId !== undefined || !this.scaleAssignmentLocked,
+			canSelect: (expectedId) => this.#canSelectScale('dose-scale', expectedId),
 			onSelected: this.#selectionStarted,
 			onRefused: (message) => toast.error(message)
 		});
@@ -2134,6 +2134,15 @@ export class CremaApp {
 		await this.#connectScaleRole(role, true);
 	}
 
+	/** Revalidate the request after the asynchronous browser chooser or identity lookup. */
+	#canSelectScale(role: 'scale' | 'dose-scale', expectedId?: string): boolean {
+		if (this.scalePairing?.role !== role) return false;
+		if (expectedId === undefined) return !this.scaleAssignmentLocked;
+		const last = readLastDevices();
+		const otherRole = role === 'scale' ? 'dose-scale' : 'scale';
+		return last[role]?.id === expectedId && last[otherRole]?.id !== expectedId;
+	}
+
 	async #connectScaleRole(role: 'scale' | 'dose-scale', replace: boolean): Promise<void> {
 		const state = role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
 		const remembered = replace ? null : readLastDevices()[role];
@@ -2151,6 +2160,9 @@ export class CremaApp {
 				const known = await bluetooth!.getDevices().then(
 					(devices) => devices.find((d) => d.id === remembered.id), () => undefined
 				);
+				if (!this.#canSelectScale(role, remembered.id)) return;
+				const currentState = role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
+				if (linkWanted(currentState)) return;
 				if (known) {
 					await manager.connectKnown(known);
 					return;

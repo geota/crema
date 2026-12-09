@@ -322,7 +322,7 @@ export class ScaleManager {
 		}
 		if (this.options.canSelect?.(expectedId) === false) {
 			this.setState('idle');
-			this.options.onRefused?.('Finish the shot before pairing');
+			this.options.onRefused?.('Scale assignment changed or machine is busy; choose again');
 			return;
 		}
 		this.options.onSelected?.();
