@@ -144,6 +144,7 @@ internal class RemoteConfigController(
                 grinder = grinderSnapshot(ui, grinderReading()),
                 doseFollow = ui.doseFollow,
                 doseScale = doseScaleSnapshot(ui),
+                brewScale = brewScaleSnapshot(ui),
                 machineSchedule = ui.machineSchedule,
             ),
         )
@@ -460,12 +461,25 @@ internal class RemoteConfigController(
  */
 /** The hub's dose scale for a snapshot (#667), from its core's dose follow:
  *  connected while the view isn't Off or Stale; null with no dose scale. */
-internal fun doseScaleSnapshot(ui: MainUiState): coffee.crema.settings.DoseScaleSnapshot? {
-    val view = ui.doseFollow ?: return null
-    if (view.status == coffee.crema.core.DoseFollowStatus.Off && view.scaleName == null) return null
+internal fun brewScaleSnapshot(ui: MainUiState): coffee.crema.settings.DoseScaleSnapshot? {
+    val connected = ui.scaleState == coffee.crema.ble.ScaleBleManager.State.READY
+    if (ui.rememberedScaleAddress == null && !connected) return null
     return coffee.crema.settings.DoseScaleSnapshot(
-        connected = view.status != coffee.crema.core.DoseFollowStatus.Off && view.status != coffee.crema.core.DoseFollowStatus.Stale,
-        name = view.scaleName,
+        connected = connected,
+        name = ui.scaleName ?: ui.rememberedScaleName,
+        shortId = coffee.crema.ui.components.shortScaleId(ui.rememberedScaleAddress),
+    )
+}
+
+internal fun doseScaleSnapshot(ui: MainUiState): coffee.crema.settings.DoseScaleSnapshot? {
+    val linked = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY
+    val view = ui.doseFollow
+    val viewConnected = view != null && view.status != coffee.crema.core.DoseFollowStatus.Off && view.status != coffee.crema.core.DoseFollowStatus.Stale
+    if (ui.doseScale.rememberedAddress == null && !linked && view?.scaleName == null) return null
+    return coffee.crema.settings.DoseScaleSnapshot(
+        connected = linked || viewConnected,
+        name = ui.doseScale.rememberedName ?: view?.scaleName,
+        shortId = coffee.crema.ui.components.shortScaleId(ui.doseScale.rememberedAddress),
     )
 }
 

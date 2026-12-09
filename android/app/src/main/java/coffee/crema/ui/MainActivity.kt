@@ -66,6 +66,7 @@ import android.os.SystemClock
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -96,6 +97,7 @@ import coffee.crema.ui.phone.PhoneRoasterEditScreen
 import coffee.crema.ui.phone.PhoneScaleScreen
 import coffee.crema.ui.phone.PhoneSettingsScreen
 import coffee.crema.ui.phone.TabletDevicesSheet
+import coffee.crema.ui.phone.rememberDevicesSheetOpen
 import coffee.crema.ui.phone.grinderDeviceHooks
 import coffee.crema.ui.screens.BeanEditScreen
 import coffee.crema.ui.screens.BeansScreen
@@ -409,8 +411,13 @@ class MainActivity : ComponentActivity() {
                             if (machineConnected) viewModel.requestDisconnect()
                             else withBlePermission(viewModel::connect)
                         "scale" ->
-                            if (scaleConnected) viewModel.disconnectScale()
-                            else withBlePermission(viewModel::connectScale)
+                            if (scaleConnected || ui.scaleState.isConnectingScale() || ui.scaleReconnecting) viewModel.disconnectScale()
+                            else withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Cup) }
+                        "dose-scale" ->
+                            if (ui.doseScale.link == ScaleBleManager.State.READY || ui.doseScale.link.isConnectingScale() || ui.doseScale.reconnecting) viewModel.disconnectDoseScale()
+                            else withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Dose) }
+                        "choose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Cup) }
+                        "choose-dose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Dose) }
                     }
                 }
                 // App surface — establishes the espresso background AND a real
@@ -630,7 +637,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 // Forget asks first (#618), in the core's words on both shells.
-                ui.forgetConfirm?.let { kind ->
+                ui.forgetConfirm?.takeIf { it != coffee.crema.core.ForgetKind.Scale || ui.scaleAssignmentIdle() }?.let { kind ->
                     val text = remember(kind) { forgetDeviceText(kind) }
                     CremaConfirmDialog(
                         title = text.title,
@@ -649,7 +656,7 @@ class MainActivity : ComponentActivity() {
                             viewModel = viewModel,
                             onConnect = { withBlePermission(viewModel::connect) },
                             onDisconnect = viewModel::requestDisconnect,
-                            onConnectScale = { withBlePermission(viewModel::connectScale) },
+                            onConnectScale = { withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Cup) } },
                             onDisconnectScale = viewModel::disconnectScale,
                             onTareScale = viewModel::tareScale,
                             onSetScaleVolume = viewModel::setScaleVolume,
@@ -928,8 +935,11 @@ class MainActivity : ComponentActivity() {
                 // Tablet: tapping a rail connection pip opens the shared Devices
                 // sheet (scale + DE1 status, connect/disconnect, auto-connect)
                 // instead of connecting directly — its buttons run onRailConnect (#2).
-                var showDevices by remember { mutableStateOf(false) }
-                val openDevices: (String) -> Unit = { showDevices = true }
+                val devicesSheet = rememberDevicesSheetOpen(ui)
+                var showDevices by devicesSheet
+                // NavHost may retain its destination lambdas across the activity transition.
+                val latestDevicesSheet by rememberUpdatedState(devicesSheet)
+                val openDevices: (String) -> Unit = { latestDevicesSheet.value = true }
                 // The remote status chip opens Settings ▸ Advanced, home of Multi-device.
                 AppNavHost(
                     topBar = { navTo ->
@@ -954,7 +964,7 @@ class MainActivity : ComponentActivity() {
                         HistoryScreen(viewModel, onNav = navTo, onConnect = openDevices)
                     },
                     scaleContent = { navTo ->
-                        ScaleScreen(viewModel, onNav = navTo, onConnect = openDevices)
+                        ScaleScreen(viewModel, onNav = navTo, onConnect = openDevices, onScaleAction = onRailConnect)
                     },
                     settingsContent = { navTo ->
                         SettingsScreen(
@@ -986,6 +996,7 @@ class MainActivity : ComponentActivity() {
                         onConnect = onRailConnect,
                         onForgetDe1 = viewModel::forgetDe1,
                         onForgetScale = viewModel::forgetScale,
+                        onForgetDoseScale = viewModel::forgetDoseScale,
                         onMirrorFrom = { host, port -> viewModel.switchToSecondary(host, port); showDevices = false },
                         onStopMirroring = { viewModel.switchToNormal(); showDevices = false },
                         onConnectDirectly = { viewModel.connectDirectly(); showDevices = false },
@@ -1010,6 +1021,15 @@ class MainActivity : ComponentActivity() {
                     onAction = viewModel::onScaleButtonPillAction,
                     onDismiss = viewModel::dismissScaleButtonPill,
                 )
+                val scalePicker by viewModel.scalePairing.state.collectAsStateWithLifecycle()
+                scalePicker?.takeIf { ui.scaleAssignmentIdle() }?.let { picker ->
+                    coffee.crema.ui.components.ScalePairingDialog(
+                        state = picker,
+                        onChoose = { address -> viewModel.scalePairing.choose(picker.session, address) },
+                        onRetry = { viewModel.rescanScales(picker.session) },
+                        onCancel = { viewModel.cancelScalePairing(picker.session) },
+                    )
+                }
                 // Hub: a remote asks to pair (relay v4) — type the code it shows.
                 // Modal over any screen; dismiss = Cancel.
                 ui.pendingPairing?.let { prompt ->

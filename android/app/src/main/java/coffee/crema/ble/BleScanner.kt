@@ -81,7 +81,8 @@ class BleScanner(
                     // Drop the want before firing, so a re-entrant
                     // scanFor/cancel from onFound is safe and the scan job
                     // does not deliver a second match.
-                    fire = wants.remove(label) === want
+                    fire = wants[label] === want
+                    if (fire) wants.remove(label)
                 }
                 if (fire) {
                     want.job?.cancel()
@@ -89,7 +90,7 @@ class BleScanner(
                 }
             }
             .catch { t ->
-                synchronized(this) { wants.remove(label) }
+                synchronized(this) { if (wants[label] === want) wants.remove(label) }
                 onStatus("Scan failed: ${t.message}")
                 Log.w(TAG, "Scan for '$label' failed", t)
             }

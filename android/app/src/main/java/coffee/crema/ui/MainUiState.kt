@@ -988,13 +988,11 @@ data class CupScaleUi(
  *  device, and "Fill Brew's dose". */
 data class DoseScaleUi(
     val link: coffee.crema.ble.ScaleBleManager.State = coffee.crema.ble.ScaleBleManager.State.IDLE,
+    val reconnecting: Boolean = false,
     val rememberedAddress: String? = null,
     val rememberedName: String? = null,
     /** "Fill Brew's dose" (default on): off, the dose scale only shows a weight. */
     val fillBrew: Boolean = true,
-    /** A new dose scale just connected beside a cup scale: ask which one
-     *  weighs the dose (the role sheet). In memory only. */
-    val askRole: Boolean = false,
     /** The connected dose scale's capabilities (its button layout, when its
      *  buttons reach Crema); null before it is identified. */
     val caps: coffee.crema.core.ScaleCapabilities? = null,
