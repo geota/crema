@@ -558,11 +558,11 @@ pub use recipe_rules::{
     step_end_json,
 };
 pub use recipe_run::{
-    ARMED_SCREEN_HOLD_MS, BrewDebitBag, BrewDebitPlan, CaptureAuthority, CaptureCheckpoint,
-    CaptureRevision, ComponentDebitPlan, DETACH_WINDOW_MS, DONE_FADE_MS, FlowClaim, FlowEnd,
-    LiveBrewSummaryDraft, OpenRunProjection, OwnedShot, OwnerRelease, RUN_TIMEOUT_MS, RecipeRun,
-    ResumeFacts, RunAction, RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading,
-    SCREEN_LONG_STEP_S, end_reason,
+    ARMED_SCREEN_HOLD_MS, AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, CaptureAuthority,
+    CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, DETACH_WINDOW_MS, DONE_FADE_MS,
+    FlowClaim, FlowEnd, LiveBrewSummaryDraft, OpenRunProjection, OwnedShot, OwnerRelease,
+    RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction, RunActionKind, RunArm, RunClosed, RunEvent,
+    RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
 };
 pub use recipe_store::{
     LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,

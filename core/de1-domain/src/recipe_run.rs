@@ -371,10 +371,32 @@ impl ComponentDebitPlan {
         bag: Option<&BrewDebitBag>,
         fallback_dose_g: Option<f32>,
     ) -> Option<Self> {
+        row.run.as_ref()?;
+        Self::physical_plan(row, bag, fallback_dose_g)
+    }
+
+    /// The same existing arithmetic for the actual unlinked aborted pull,
+    /// at its physical end rather than when Undo later keeps it.
+    #[must_use]
+    pub fn for_aborted_row(
+        row: &crate::StoredShot,
+        bag: Option<&BrewDebitBag>,
+        fallback_dose_g: Option<f32>,
+    ) -> Option<Self> {
+        if row.run.is_some() || row.recipe_name.is_some() || row.record.samples.is_empty() {
+            return None;
+        }
+        Self::physical_plan(row, bag, fallback_dose_g)
+    }
+
+    fn physical_plan(
+        row: &crate::StoredShot,
+        bag: Option<&BrewDebitBag>,
+        fallback_dose_g: Option<f32>,
+    ) -> Option<Self> {
         let bean_id = selected_bean(row);
         let dose_g = row.metadata.dose.or(fallback_dose_g);
-        if row.run.is_none()
-            || row.replay
+        if row.replay
             || row.mirror_copy
             || row.run_only
             || row.brew_method.is_some()
@@ -403,6 +425,13 @@ impl ComponentDebitPlan {
             && row.bag_debit == self.debit.bag_debit
     }
 
+    /// Exact stamped actual abort, before it acquires any RunRef on Undo.
+    #[must_use]
+    pub fn matches_aborted(&self, row: &crate::StoredShot) -> bool {
+        Self::for_aborted_row(row, self.bag.as_ref(), self.dose_g).as_ref() == Some(self)
+            && row.bag_debit == self.debit.bag_debit
+    }
+
     /// Input to a later summary using the same bag in this transaction.
     #[must_use]
     pub fn post_bag(&self) -> Option<BrewDebitBag> {
@@ -411,6 +440,16 @@ impl ComponentDebitPlan {
             bag
         })
     }
+}
+
+/// The journal-only effect of a real aborted pull. The captured row is not
+/// inserted into history before Undo; only its debit and the active session
+/// checkpoint are committed at physical completion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AbortedGroundEffect {
+    pub shot_json: String,
+    pub plan: ComponentDebitPlan,
 }
 
 /// An immutable once-debit plan bound to the new actual summary ID. The

@@ -18,6 +18,7 @@ use super::{Store, TxState};
 
 const CHECKPOINT_KEY: &str = "recipe_capture_checkpoint";
 const AUTHORITY_KEY: &str = "recipe_capture_authority";
+const GROUND_KEY: &str = "recipe_capture_ground";
 const DETACH_KEY_PREFIX: &str = "recipe_capture_detach:";
 
 pub use de1_domain::{
@@ -56,8 +57,16 @@ pub struct RecipeCaptureCommit {
     /// ordered caller. Undo/recovery must not re-debit a previously ground dose.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub component_debit: Option<de1_domain::ComponentDebitPlan>,
+    /// Rowless physical-abort effect, committed before offering Undo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aborted_ground: Option<de1_domain::AbortedGroundEffect>,
+    /// Exact previously acknowledged physical-abort effect when keeping
+    /// that actual row on Undo. No new component debit belongs to this row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prior_abort: Option<RecipeCaptureEffectMarker>,
     /// Exact prior marker of the device's atomic bean-library effect save.
-    /// This remains unchanged by session-only or no-effect captures.
+    /// This remains unchanged by ordinary session-only or no-effect captures;
+    /// a physical abort always advances it, even without any bag change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_library_effect: Option<RecipeCaptureEffectMarker>,
     /// A discrete session checkpoint without a capture or ownership change.
@@ -157,6 +166,72 @@ struct Receipt {
     /// original delivery identity can never acknowledge a shell journal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rpc: Option<CaptureRpcIdentity>,
+    /// A newer capture must wait for the acknowledged library marker of
+    /// this physical abort, even when its debit did not change a bag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ground_id: Option<String>,
+}
+
+/// Compact, local proof for an actual aborted pull still eligible for
+/// attributed Undo. Its full telemetry stays in the one pending journal,
+/// not in this map or the history table before Undo is actually kept.
+#[derive(Debug, Serialize, Deserialize)]
+struct GroundProof {
+    run_id: String,
+    marker: RecipeCaptureEffectMarker,
+    row_hash: [u8; 32],
+    acknowledged: bool,
+}
+
+type GroundProofs = BTreeMap<String, GroundProof>;
+
+fn read_ground(conn: &rusqlite::Connection) -> std::result::Result<GroundProofs, Fail> {
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key=?1", [GROUND_KEY], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    raw.map(|raw| {
+        serde_json::from_str(&raw).map_err(|_| refused("Unreadable aborted-ground proof"))
+    })
+    .transpose()
+    .map(Option::unwrap_or_default)
+}
+
+fn write_ground(tx: &Transaction<'_>, proofs: &GroundProofs) -> std::result::Result<(), Fail> {
+    if proofs.is_empty() {
+        tx.execute("DELETE FROM meta WHERE key=?1", [GROUND_KEY])?;
+    } else {
+        let raw =
+            serde_json::to_string(proofs).map_err(|_| refused("Invalid aborted-ground proof"))?;
+        tx.execute("INSERT INTO meta (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (GROUND_KEY, raw))?;
+    }
+    Ok(())
+}
+
+fn ground_acknowledged(receipt: Option<&Receipt>, proofs: &GroundProofs) -> bool {
+    receipt.is_none_or(|receipt| {
+        receipt.ground_id.as_ref().is_none_or(|id| {
+            proofs.get(id).is_some_and(|proof| {
+                proof.acknowledged
+                    && proof.marker.stamp == receipt.checkpoint.stamp
+                    && proof.marker.fingerprint == receipt.fingerprint
+            })
+        })
+    })
+}
+
+// Bind the actual retained row, excluding only the link/name attached on
+// Undo. Keep unknown raw fields in the hash as well as all telemetry/debit.
+fn ground_row_hash(raw: &str) -> std::result::Result<[u8; 32], Fail> {
+    let mut row: Value = serde_json::from_str(raw).map_err(|_| refused("Invalid aborted row"))?;
+    let row = row
+        .as_object_mut()
+        .ok_or_else(|| refused("Invalid aborted row"))?;
+    row.remove("run");
+    row.remove("recipeName");
+    let bytes = serde_json::to_vec(row).map_err(|_| refused("Invalid aborted row"))?;
+    Ok(Sha256::digest(bytes).into())
 }
 
 fn refused(why: impl Into<String>) -> Fail {
@@ -167,8 +242,8 @@ fn refused(why: impl Into<String>) -> Fail {
 /// number happens to be reused. No local checkpoint or receipt survives.
 pub(super) fn invalidate_authority(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
-        "DELETE FROM meta WHERE key IN (?1, ?2)",
-        (AUTHORITY_KEY, CHECKPOINT_KEY),
+        "DELETE FROM meta WHERE key IN (?1, ?2, ?3)",
+        (AUTHORITY_KEY, CHECKPOINT_KEY, GROUND_KEY),
     )?;
     Ok(())
 }
@@ -341,7 +416,9 @@ fn validate_stamp(
     if let Some(marker) = &c.expected_library_effect
         && (marker.stamp.authority != stamp.authority
             || (marker.stamp.lineage == stamp.lineage && marker.stamp.revision >= stamp.revision)
-            || (c.component_debit.is_none() && c.brew_debit.is_none()))
+            || (c.component_debit.is_none()
+                && c.brew_debit.is_none()
+                && c.aborted_ground.is_none()))
     {
         return Err(refused("Invalid library effect predecessor"));
     }
@@ -437,7 +514,8 @@ fn validate_session_only(
         || c.closed_run_json.is_some()
         || c.brew_debit.is_some()
         || c.component_debit.is_some()
-        || c.expected_library_effect.is_some()
+        || (c.expected_library_effect.is_some() && c.aborted_ground.is_none())
+        || c.prior_abort.is_some()
         || !c.replaced_shots.is_empty()
         || !c.released_shots.is_empty()
     {
@@ -857,6 +935,100 @@ fn validate_component_debit(
     Ok(())
 }
 
+/// Add a new physical-abort proof as part of its rowless capture, or
+/// consume the exact acknowledged proof of a row kept later by Undo.
+fn validate_ground(
+    tx: &Transaction<'_>,
+    c: &RecipeCaptureCommit,
+    previous: Option<&Receipt>,
+    summary: Option<&OwnedShot>,
+    hash: [u8; 32],
+    proofs: &mut GroundProofs,
+) -> std::result::Result<Option<String>, Fail> {
+    if let Some(ground) = &c.aborted_ground {
+        let row = de1_domain::StoredShot::from_json(&ground.shot_json)
+            .map_err(|_| refused("Unreadable actual abort"))?;
+        let old = previous.and_then(|r| r.checkpoint.open_run.as_ref());
+        let next = c.checkpoint.open_run.as_ref();
+        let raw: Value =
+            serde_json::from_str(&ground.shot_json).map_err(|_| refused("Invalid actual abort"))?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM shot WHERE id=?1)",
+            [&row.id],
+            |r| r.get(0),
+        )?;
+        if !c.session_only
+            || c.prior_abort.is_some()
+            || old.is_none()
+            || old != next
+            || crate::derive::row_id(&raw) != Some(row.id.as_str())
+            || row.id.trim().is_empty()
+            || !ground.plan.matches_aborted(&row)
+            || row.deleted_at.is_some()
+            || exists
+            || proofs.contains_key(&row.id)
+        {
+            return Err(refused(
+                "Invalid or duplicate rowless aborted-ground effect",
+            ));
+        }
+        proofs.insert(
+            row.id.clone(),
+            GroundProof {
+                run_id: c.run_id.clone(),
+                marker: RecipeCaptureEffectMarker {
+                    stamp: c.checkpoint.stamp.clone(),
+                    fingerprint: hash,
+                },
+                row_hash: ground_row_hash(&ground.shot_json)?,
+                acknowledged: false,
+            },
+        );
+        return Ok(Some(row.id));
+    }
+    let mut consumed = false;
+    let mut components = 0;
+    for row in &c.rows {
+        let raw: Value =
+            serde_json::from_str(&row.row_json).map_err(|_| refused("Invalid capture row"))?;
+        let id = crate::derive::row_id(&raw).ok_or_else(|| refused("Missing capture row id"))?;
+        if summary.is_some_and(|summary| summary.id == id) {
+            continue;
+        }
+        components += 1;
+        let Some(proof) = proofs.get(id) else {
+            continue;
+        };
+        if consumed
+            || c.component_debit.is_some()
+            || c.prior_abort.as_ref() != Some(&proof.marker)
+            || !proof.acknowledged
+            || proof.run_id != c.run_id
+            || proof.marker.stamp.authority != c.checkpoint.stamp.authority
+            || proof.row_hash != ground_row_hash(&row.row_json)?
+            || row.heavy.is_some()
+        {
+            return Err(refused(
+                "Undo does not match acknowledged original aborted-ground effect",
+            ));
+        }
+        proofs.remove(id);
+        consumed = true;
+    }
+    if c.prior_abort.is_some() != consumed || (consumed && components != 1) {
+        return Err(refused("Missing exact prior-abort proof"));
+    }
+    // Undo can remain ordinary after the group closes. No proof from a
+    // closed or superseded group may authorize a new attributed row.
+    let active = c
+        .checkpoint
+        .open_run
+        .as_ref()
+        .map(|open| open.run_id.as_str());
+    proofs.retain(|_, proof| Some(proof.run_id.as_str()) == active);
+    Ok(None)
+}
+
 // Fold component and summary in actual capture order against the caller's
 // current library. Output is one CAS per changed bag, never intermediate
 // writes. A missing component plan cannot be treated as already debited;
@@ -865,7 +1037,7 @@ fn library_effect_updates(
     c: &RecipeCaptureCommit,
     bags: &[de1_domain::BrewDebitBag],
 ) -> std::result::Result<Vec<RecipeCaptureBagUpdate>, String> {
-    let rows: Vec<_> = c
+    let mut rows: Vec<_> = c
         .rows
         .iter()
         .map(|row| {
@@ -876,11 +1048,18 @@ fn library_effect_updates(
     if rows.iter().any(|row| {
         !row.run_only
             && row.brew_method.is_none()
+            && c.prior_abort.is_none()
             && c.component_debit
                 .as_ref()
                 .is_none_or(|plan| plan.row_id != row.id)
     }) {
         return Err("Missing exact component debit or prior-abort effect proof".into());
+    }
+    if let Some(ground) = &c.aborted_ground {
+        rows.push(
+            de1_domain::StoredShot::from_json(&ground.shot_json)
+                .map_err(|_| "Invalid actual abort".to_owned())?,
+        );
     }
     let mut working = BTreeMap::new();
     for bag in bags {
@@ -892,6 +1071,7 @@ fn library_effect_updates(
     let plans = c
         .component_debit
         .as_ref()
+        .or_else(|| c.aborted_ground.as_ref().map(|g| &g.plan))
         .map(|p| (&p.row_id, p.bag.as_ref(), &p.debit))
         .into_iter()
         .chain(
@@ -1045,6 +1225,12 @@ pub(super) fn capture_in(
         };
     }
     validate_stamp(c, previous.as_ref())?;
+    let mut ground = read_ground(tx)?;
+    if !ground_acknowledged(previous.as_ref(), &ground) {
+        return Err(refused(
+            "Previous physical abort awaits durable library acknowledgement",
+        ));
+    }
     if c.session_only {
         validate_session_only(tx, previous.as_ref(), c)?;
     } else if c.closed_run_json.is_none()
@@ -1092,6 +1278,14 @@ pub(super) fn capture_in(
     }
     let summary = validate_summary(tx, previous.as_ref(), c, closed.as_ref())?;
     validate_component_debit(c, summary.as_ref())?;
+    let ground_id = validate_ground(
+        tx,
+        c,
+        previous.as_ref(),
+        summary.as_ref(),
+        fingerprint,
+        &mut ground,
+    )?;
     let incoming = new_links(tx, c, summary.as_ref())?;
     let patches = if c.released_shots.is_empty() || closed.is_some() {
         preserve_previous_owners(tx, previous.as_ref(), c, closed.as_ref(), &incoming)?;
@@ -1139,6 +1333,7 @@ pub(super) fn capture_in(
             )?;
         }
     }
+    write_ground(tx, &ground)?;
     faults.hit("recipe_capture.checkpoint")?;
     let receipt = serde_json::to_string(&Receipt {
         checkpoint: c.checkpoint.clone(),
@@ -1148,6 +1343,7 @@ pub(super) fn capture_in(
             seq: rpc.1,
             at_ms: rpc.2,
         }),
+        ground_id,
     })
     .map_err(|_| refused("Invalid capture receipt"))?;
     tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (CHECKPOINT_KEY, receipt))?;
@@ -1171,7 +1367,7 @@ impl Store {
             let authority = CaptureAuthority { generation: generation(tx)?, epoch: uuid::Uuid::now_v7().to_string() };
             let raw = serde_json::to_string(&authority).map_err(|_| refused("Invalid authority epoch"))?;
             tx.execute("INSERT INTO meta (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (AUTHORITY_KEY, raw))?;
-            tx.execute("DELETE FROM meta WHERE key = ?1", [CHECKPOINT_KEY])?;
+            tx.execute("DELETE FROM meta WHERE key IN (?1,?2)", (CHECKPOINT_KEY, GROUND_KEY))?;
             st.next();
             Ok(authority)
         }).map(|(authority, _)| authority)
@@ -1214,6 +1410,11 @@ impl Store {
                 } else {
                     Committed
                 });
+            }
+            if !ground_acknowledged(receipt.as_ref(), &read_ground(conn)?) {
+                return Ok(blocked(
+                    "Previous physical abort awaits durable library acknowledgement",
+                ));
             }
             if let Err(err) = validate_stamp(c, receipt.as_ref()) {
                 return match err {
@@ -1282,13 +1483,13 @@ impl Store {
             if marker == Some(&next) {
                 return Ok(AlreadyApplied);
             }
-            if (c.component_debit.is_some() || c.brew_debit.is_some())
+            if (c.component_debit.is_some() || c.brew_debit.is_some() || c.aborted_ground.is_some())
                 && marker != c.expected_library_effect.as_ref()
             {
                 return Ok(blocked("Local library effect marker changed"));
             }
             match library_effect_updates(c, bags) {
-                Ok(updates) if updates.is_empty() => Ok(NoChange),
+                Ok(updates) if updates.is_empty() && c.aborted_ground.is_none() => Ok(NoChange),
                 Ok(updates) => Ok(Apply {
                     marker: next,
                     updates,
@@ -1296,6 +1497,63 @@ impl Store {
                 Err(reason) => Ok(Blocked { reason }),
             }
         })
+    }
+
+    /// Acknowledge an actual abort only after the shell atomically saved
+    /// the exact library marker and any bag updates, even for zero debit.
+    /// Keep its immutable journal until this write succeeds. An uncertain
+    /// postcommit result retries the same original envelope safely.
+    ///
+    /// # Errors
+    /// Mismatched receipt, marker or local proof; store write failure.
+    pub fn acknowledge_aborted_ground(
+        &mut self,
+        item: &RecipeCaptureJournalItem,
+        marker: &RecipeCaptureEffectMarker,
+    ) -> Result<()> {
+        if self.info.role != super::Role::Authority || !item.valid_identity() {
+            return Err(StoreError::Refused(
+                "Invalid local abort acknowledgement".into(),
+            ));
+        }
+        self.write(
+            "recipe_ground.commit",
+            "recipe_ground.committed",
+            |tx, st, _| {
+                let c = &item.capture;
+                let hash = fingerprint(c)?;
+                let receipt = read_receipt(tx)?
+                    .filter(|r| {
+                        r.checkpoint.stamp == c.checkpoint.stamp
+                            && r.fingerprint == hash
+                            && r.rpc.as_ref().is_some_and(|rpc| rpc.matches(item))
+                    })
+                    .ok_or_else(|| refused("No exact committed abort receipt"))?;
+                let id = receipt
+                    .ground_id
+                    .ok_or_else(|| refused("No physical-abort effect in this receipt"))?;
+                let mut proofs = read_ground(tx)?;
+                let proof = proofs
+                    .get_mut(&id)
+                    .ok_or_else(|| refused("Missing aborted-ground proof"))?;
+                if &proof.marker != marker
+                    || marker.stamp != c.checkpoint.stamp
+                    || marker.fingerprint != hash
+                    || c.aborted_ground
+                        .as_ref()
+                        .is_none_or(|g| g.plan.row_id != id)
+                {
+                    return Err(refused("Mismatched aborted-ground marker"));
+                }
+                if !proof.acknowledged {
+                    proof.acknowledged = true;
+                    write_ground(tx, &proofs)?;
+                    st.next();
+                }
+                Ok(())
+            },
+        )
+        .map(|((), _)| ())
     }
 
     /// Confirm the *exact* latest committed payload before retiring a

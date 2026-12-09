@@ -71,6 +71,8 @@ fn active() -> RecipeCaptureCommit {
         released_shots: vec![],
         brew_debit: None,
         component_debit: None,
+        aborted_ground: None,
+        prior_abort: None,
         expected_library_effect: None,
         session_only: false,
     }
