@@ -4,52 +4,52 @@
     {
       "name": "weighed on a named scale",
       "input": { "dose": 18.1, "doseSource": "scale", "doseWeighed": { "grams": 18.1, "atMs": 1789999900000, "scale": "Lunar" }, "weightUnit": "g" },
-      "expected": { "line": "18.1 g · weighed on Lunar" }
+      "expected": { "line": "18.1 g · weighed on Lunar", "source": "weighed on Lunar" }
     },
     {
       "name": "weighed, scale unknown",
       "input": { "dose": 18.1, "doseSource": "scale", "doseWeighed": { "grams": 18.1, "atMs": 1789999900000 }, "weightUnit": "g" },
-      "expected": { "line": "18.1 g · weighed" }
+      "expected": { "line": "18.1 g · weighed", "source": "weighed" }
     },
     {
       "name": "typed over a weighed capture",
       "input": { "dose": 18.4, "doseSource": "typed", "doseWeighed": { "grams": 18.1, "atMs": 1789999900000, "scale": "Lunar" }, "weightUnit": "g" },
-      "expected": { "line": "18.4 g · typed (weighed 18.1 g)" }
+      "expected": { "line": "18.4 g · typed (weighed 18.1 g)", "source": "typed (weighed 18.1 g)" }
     },
     {
       "name": "typed with no capture",
       "input": { "dose": 18.0, "doseSource": "typed", "weightUnit": "g" },
-      "expected": { "line": "18.0 g · typed" }
+      "expected": { "line": "18.0 g · typed", "source": "typed" }
     },
     {
       "name": "from the profile",
       "input": { "dose": 18.0, "doseSource": "profile", "weightUnit": "g" },
-      "expected": { "line": "18.0 g · from profile" }
+      "expected": { "line": "18.0 g · from profile", "source": "from profile" }
     },
     {
       "name": "no source: just the dose",
       "input": { "dose": 18.0, "weightUnit": "g" },
-      "expected": { "line": "18.0 g" }
+      "expected": { "line": "18.0 g", "source": null }
     },
     {
       "name": "no dose: no line",
       "input": { "dose": null, "doseSource": "typed", "weightUnit": "g" },
-      "expected": { "line": null }
+      "expected": { "line": null, "source": null }
     },
     {
       "name": "a zero dose is no dose",
       "input": { "dose": 0, "doseSource": "profile", "weightUnit": "g" },
-      "expected": { "line": null }
+      "expected": { "line": null, "source": null }
     },
     {
       "name": "a malformed capture is no weighed NaN",
       "input": { "dose": 18.4, "doseSource": "typed", "doseWeighed": { "grams": "x" }, "weightUnit": "g" },
-      "expected": { "line": "18.4 g · typed" }
+      "expected": { "line": "18.4 g · typed", "source": "typed" }
     },
     {
       "name": "ounces",
       "input": { "dose": 18.4, "doseSource": "typed", "doseWeighed": { "grams": 18.1, "atMs": 1789999900000 }, "weightUnit": "oz" },
-      "expected": { "line": "0.65 oz · typed (weighed 0.64 oz)" }
+      "expected": { "line": "0.65 oz · typed (weighed 0.64 oz)", "source": "typed (weighed 0.64 oz)" }
     }
   ]
 }

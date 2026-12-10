@@ -626,7 +626,7 @@ pub use shot_capture::{
 };
 pub use shot_dose::{
     DoseProvenanceInput, DoseProvenanceLine, EditedShotDose, dose_provenance_line,
-    dose_provenance_line_json, edit_shot_dose, edit_shot_dose_json,
+    dose_provenance_line_json, dose_provenance_source, edit_shot_dose, edit_shot_dose_json,
 };
 pub use shot_effects::{
     BagWeight, ShotBagMove, ShotBagMoveInput, ShotDebit, ShotDebitInput, ShotEffects,

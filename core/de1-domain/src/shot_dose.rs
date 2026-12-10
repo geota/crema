@@ -117,6 +117,10 @@ fn lenient_weighed<'de, D: serde::Deserializer<'de>>(
 pub struct DoseProvenanceLine {
     /// "18.4 g · typed (weighed 18.1 g)"; `None` with no dose.
     pub line: Option<String>,
+    /// Just where the dose came from, for the line under shot detail's dose
+    /// stepper (X43): "typed (weighed 18.1 g)", "weighed on Lunar", "from
+    /// profile"; `None` with no dose or no source.
+    pub source: Option<String>,
 }
 
 /// The dose with its source, as shot detail shows it on both shells (#666,
@@ -126,23 +130,35 @@ pub struct DoseProvenanceLine {
 #[must_use]
 pub fn dose_provenance_line(input: &DoseProvenanceInput) -> Option<String> {
     let dose = input.dose.filter(|d| d.is_finite() && *d > 0.0)?;
-    let unit = input.weight_unit.as_str();
-    let shown = fixed_weight(dose, unit);
-    let weighed = input.dose_weighed.as_ref();
-    Some(match input.dose_source {
-        Some(DoseSource::Scale) => match weighed.and_then(|w| w.scale.as_deref()) {
-            Some(scale) if !scale.trim().is_empty() => {
-                format!("{shown} · weighed on {}", scale.trim())
-            }
-            _ => format!("{shown} · weighed"),
-        },
-        Some(DoseSource::Typed) => match weighed.filter(|w| w.grams.is_finite() && w.grams > 0.0) {
-            Some(w) => format!("{shown} · typed (weighed {})", fixed_weight(w.grams, unit)),
-            None => format!("{shown} · typed"),
-        },
-        Some(DoseSource::Profile) => format!("{shown} · from profile"),
+    let shown = fixed_weight(dose, input.weight_unit.as_str());
+    Some(match dose_provenance_source(input) {
+        Some(source) => format!("{shown} · {source}"),
         None => shown,
     })
+}
+
+/// Where the dose came from, without the dose (the part of
+/// [`dose_provenance_line`] after " · "): "weighed on Lunar", "weighed",
+/// "typed (weighed 18.1 g)", "typed", "from profile". `None` with no dose or
+/// no source.
+#[must_use]
+pub fn dose_provenance_source(input: &DoseProvenanceInput) -> Option<String> {
+    input.dose.filter(|d| d.is_finite() && *d > 0.0)?;
+    let unit = input.weight_unit.as_str();
+    let weighed = input.dose_weighed.as_ref();
+    match input.dose_source? {
+        DoseSource::Scale => Some(match weighed.and_then(|w| w.scale.as_deref()) {
+            Some(scale) if !scale.trim().is_empty() => format!("weighed on {}", scale.trim()),
+            _ => "weighed".to_owned(),
+        }),
+        DoseSource::Typed => Some(
+            match weighed.filter(|w| w.grams.is_finite() && w.grams > 0.0) {
+                Some(w) => format!("typed (weighed {})", fixed_weight(w.grams, unit)),
+                None => "typed".to_owned(),
+            },
+        ),
+        DoseSource::Profile => Some("from profile".to_owned()),
+    }
 }
 
 /// [`dose_provenance_line`] over JSON (the bridges and the conformance
@@ -156,6 +172,7 @@ pub fn dose_provenance_line_json(input_json: &str) -> Result<String, String> {
         serde_json::from_str(input_json).map_err(|e| format!("dose provenance line: {e}"))?;
     serde_json::to_string(&DoseProvenanceLine {
         line: dose_provenance_line(&input),
+        source: dose_provenance_source(&input),
     })
     .map_err(|e| e.to_string())
 }
@@ -307,11 +324,11 @@ mod tests {
             r#"{"dose":18.4,"doseSource":"typed","doseWeighed":{"grams":"x"},"weightUnit":"g"}"#,
         )
         .unwrap();
-        assert_eq!(out, r#"{"line":"18.4 g · typed"}"#);
+        assert_eq!(out, r#"{"line":"18.4 g · typed","source":"typed"}"#);
         let newer =
             dose_provenance_line_json(r#"{"dose":18.4,"doseSource":"guessed","weightUnit":"g"}"#)
                 .unwrap();
-        assert_eq!(newer, r#"{"line":"18.4 g"}"#);
+        assert_eq!(newer, r#"{"line":"18.4 g","source":null}"#);
     }
 
     #[test]
@@ -335,7 +352,10 @@ mod tests {
             line(Some(18.0), None, None, "kg").as_deref(),
             Some("18.0 g")
         );
-        assert_eq!(dose_provenance_line_json("{}").unwrap(), r#"{"line":null}"#);
+        assert_eq!(
+            dose_provenance_line_json("{}").unwrap(),
+            r#"{"line":null,"source":null}"#
+        );
         assert!(dose_provenance_line_json("[").is_err());
     }
 }
