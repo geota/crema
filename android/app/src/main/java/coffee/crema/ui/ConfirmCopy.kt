@@ -19,7 +19,7 @@ import java.util.Locale
 /** A confirm's title, body and action label. */
 data class ConfirmText(val title: String, val body: String, val confirmLabel: String)
 
-private const val UNDONE = "This can’t be undone."
+private const val CANT_UNDO = "This can’t be undone."
 
 /** "1 shot" / "2 shots". */
 internal fun plural(n: Int, one: String, many: String = "${one}s"): String = "$n ${if (n == 1) one else many}"
@@ -29,7 +29,7 @@ internal val ERASE_ALL_TEXT = ConfirmText(
     title = "Erase all data on this device?",
     body = "Every bag, roaster, shot, recipe and custom profile, bag photos, all preferences, Bluetooth captures, " +
         "and your Visualizer, Decent and Google Drive sign-ins are deleted from this device. Built-in profiles, " +
-        "backups you saved, and your DE1’s own settings stay. $UNDONE",
+        "backups you saved, and your DE1’s own settings stay. $CANT_UNDO",
     confirmLabel = "Erase everything",
 )
 
@@ -54,19 +54,19 @@ internal fun shotWhen(atMs: Long, nowMs: Long = System.currentTimeMillis(), zone
 /** Delete a shot: named by its profile (or method) and when it was pulled. */
 internal fun deleteShotBody(name: String, whenText: String?, pinned: Boolean, remote: Boolean): String =
     "“$name”${whenText?.let { " from $it" } ?: ""} will be removed from this device${if (remote) " and from Visualizer" else ""}. " +
-        (if (pinned) "It’s pinned. " else "") + UNDONE
+        (if (pinned) "It’s pinned. " else "") + CANT_UNDO
 
 /** Delete a bag. */
 internal fun deleteBagBody(name: String, remote: Boolean): String =
-    "“$name” will be removed from this device${if (remote) " and from Visualizer" else ""}. $UNDONE"
+    "“$name” will be removed from this device${if (remote) " and from Visualizer" else ""}. $CANT_UNDO"
 
 /** Delete a roaster: with [bagCount] bags, kept (with no roaster) or deleted too. */
 internal fun deleteRoasterBody(name: String, bagCount: Int, cascade: Boolean, remote: Boolean): String {
     val where = "from this device${if (remote) " and from Visualizer" else ""}"
     val bags = plural(bagCount, "bag")
     return when {
-        bagCount == 0 -> "“$name” will be removed $where. $UNDONE"
-        cascade -> "“$name” and its $bags will be removed $where. $UNDONE"
+        bagCount == 0 -> "“$name” will be removed $where. $CANT_UNDO"
+        cascade -> "“$name” and its $bags will be removed $where. $CANT_UNDO"
         else -> "“$name” will be removed. Its $bags stay in your library, with no roaster."
     }
 }
@@ -76,7 +76,7 @@ internal fun deleteRoasterLabel(bagCount: Int, cascade: Boolean): String =
     if (cascade && bagCount > 0) "Delete roaster and ${plural(bagCount, "bag")}" else "Delete"
 
 /** Delete a recipe. */
-internal fun deleteRecipeBody(name: String): String = "“$name” will be removed. $UNDONE"
+internal fun deleteRecipeBody(name: String): String = "“$name” will be removed. $CANT_UNDO"
 
 /** Delete a custom brew method; its recipes stay. */
 internal fun deleteBrewMethodBody(name: String, recipeCount: Int): String {
@@ -160,5 +160,5 @@ internal fun setFlowDefaultText(multiplier: String) = ConfirmText(
 internal fun freeUpQuestion(n: Int, date: String, size: String, pinnedKept: Int): String {
     val kept = if (pinnedKept > 0) " ${plural(pinnedKept, "pinned shot")} older than that ${if (pinnedKept == 1) "stays" else "stay"}." else ""
     return "Delete ${plural(n, "shot")} older than $date from this device, about $size?$kept " +
-        "Copies on Visualizer stay there and won’t come back with a sync. Bag weights don’t change. $UNDONE"
+        "Copies on Visualizer stay there and won’t come back with a sync. Bag weights don’t change. $CANT_UNDO"
 }
