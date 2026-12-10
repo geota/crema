@@ -4982,11 +4982,19 @@ impl CremaBridge {
     pub fn recipe_resume_local_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_resume_local_json(&request))
     }
+    pub fn recipe_pending_capture(&self) -> Option<u32> {
+        if self.read_only.load(Ordering::Relaxed) {
+            None
+        } else {
+            self.core().recipe_pending_capture()
+        }
+    }
     pub fn recipe_take_shot_json(
         &self,
+        capture_id: u32,
         ctx: String,
     ) -> Result<Option<Arc<RecipeShotHandoff>>, CremaError> {
-        self.local_recipe(|c| c.recipe_take_shot_json(&ctx))
+        self.local_recipe(|c| c.recipe_take_shot_json(capture_id, &ctx))
             .map(|h| {
                 h.map(|inner| {
                     Arc::new(RecipeShotHandoff {
@@ -4994,6 +5002,13 @@ impl CremaBridge {
                     })
                 })
             })
+    }
+    pub fn recipe_take_unowned_json(
+        &self,
+        capture_id: u32,
+        ctx: String,
+    ) -> Result<Option<String>, CremaError> {
+        self.local_recipe(|c| c.recipe_take_unowned_json(capture_id, &ctx))
     }
     pub fn recipe_take_session_json(&self, facts: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_take_session_json(&facts))

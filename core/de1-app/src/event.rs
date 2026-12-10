@@ -470,6 +470,14 @@ pub enum Event {
         /// event stream still decodes.
         #[serde(default)]
         ended_without_triggering_stop: bool,
+        /// The native identity of the ordered recipe-capture handoff this
+        /// completion queued — an attributed shot, or an unowned one queued
+        /// behind earlier handoffs — which the shell must name to take it.
+        /// `None` when it queued none: the ordinary `take_stored_shot` path
+        /// applies and no recipe context may be kept for it.
+        /// `serde(default)` so an older core's stream still decodes.
+        #[serde(default)]
+        recipe_capture: Option<u32>,
     },
     /// A hot-water or flush session began (the DE1 entered the `HotWater` or
     /// `HotWaterRinse` state).

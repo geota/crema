@@ -187,6 +187,8 @@ impl RecipeCapturedShot {
 
 #[derive(Debug)]
 pub(crate) struct PendingRecipeShot {
+    /// The completion identity its `ShotCompleted` carried.
+    capture_id: u32,
     /// Own the exact completed payload, never read the later legacy slot.
     pub(crate) completed: de1_domain::CompletedShot,
     flow_cal_draft: Option<(u32, de1_domain::flow_calibration::LedgerRow)>,
@@ -239,9 +241,22 @@ pub enum RecipeHandChange {
     },
 }
 
+/// A claimless physical completion (began unseen, no run, or a run that
+/// refused the flow claim) finalized while earlier handoffs were pending.
+/// It belongs to no run: the shell records it on its ordinary row path once
+/// it reaches the head, never with a recipe context or checkpoint.
+#[derive(Debug)]
+pub(crate) struct PendingUnownedShot {
+    capture_id: u32,
+    completed: de1_domain::CompletedShot,
+    flow_cal_draft: Option<(u32, de1_domain::flow_calibration::LedgerRow)>,
+    id: String,
+}
+
 #[derive(Debug)]
 pub(crate) enum PendingRecipeHandoff {
     Shot(Box<PendingRecipeShot>),
+    Unowned(Box<PendingUnownedShot>),
     Session(Box<RecipeSessionChange>),
 }
 
@@ -249,14 +264,26 @@ impl PendingRecipeHandoff {
     pub(crate) fn completed(&self) -> Option<&de1_domain::CompletedShot> {
         match self {
             Self::Shot(shot) => Some(&shot.completed),
+            Self::Unowned(shot) => Some(&shot.completed),
             Self::Session(_) => None,
         }
     }
 
-    fn session_json(&self) -> &str {
+    /// The completion identity of a physical head, never of a release.
+    pub(crate) fn capture_id(&self) -> Option<u32> {
         match self {
-            Self::Shot(shot) => &shot.session_json,
-            Self::Session(change) => &change.session_json,
+            Self::Shot(shot) => Some(shot.capture_id),
+            Self::Unowned(shot) => Some(shot.capture_id),
+            Self::Session(_) => None,
+        }
+    }
+
+    /// An unowned shot carries no checkpoint, so it is sealed on arrival.
+    pub(crate) fn sealed(&self) -> bool {
+        match self {
+            Self::Shot(shot) => !shot.session_json.is_empty(),
+            Self::Unowned(_) => true,
+            Self::Session(change) => !change.session_json.is_empty(),
         }
     }
 
@@ -266,6 +293,7 @@ impl PendingRecipeHandoff {
                 shot.session_json = session_json;
                 shot.open_run = open_run;
             }
+            Self::Unowned(_) => {}
             Self::Session(change) => {
                 change.session_json = session_json;
                 change.open_run = open_run;
@@ -534,8 +562,10 @@ impl CremaCore {
         self.cup_recipe_shot_completed(ended, now, out);
         self.refresh_armed_recipe_brew_selections();
         let flow_cal_draft = self.take_flow_cal_shot_draft();
+        let capture_id = self.next_recipe_capture_id();
         self.pending_recipe_handoffs
             .push_back(PendingRecipeHandoff::Shot(Box::new(PendingRecipeShot {
+                capture_id,
                 completed: shot,
                 flow_cal_draft,
                 id,
@@ -551,13 +581,65 @@ impl CremaCore {
         true
     }
 
+    fn next_recipe_capture_id(&mut self) -> u32 {
+        self.recipe_capture_seq = self.recipe_capture_seq.wrapping_add(1).max(1);
+        self.recipe_capture_seq
+    }
+
+    /// The identity `ShotCompleted` carries: the attributed shot this
+    /// completion just queued, else a claimless recordable shot queued as
+    /// unowned when earlier handoffs are still pending (the ordinary take
+    /// refuses while they are). Its grind and dose claims are made now,
+    /// before a later start can reuse them, as the ordinary take would.
+    /// `None` leaves the ordinary `take_stored_shot` path unchanged.
+    pub(crate) fn recipe_completion_capture(
+        &mut self,
+        capture_before: u32,
+        disposition: ShotDisposition,
+    ) -> Option<u32> {
+        if self.recipe_capture_seq != capture_before {
+            return Some(self.recipe_capture_seq);
+        }
+        if !self.recipe_attributed_active()
+            || self.pending_recipe_handoffs.is_empty()
+            || disposition == ShotDisposition::SkipCleaning
+            || self
+                .pending_shot
+                .as_ref()
+                .is_none_or(|shot| shot.record.samples.is_empty())
+        {
+            return None;
+        }
+        let completed = self.pending_shot.take()?;
+        #[cfg(test)]
+        let id = (self.recipe_shot_mint)();
+        #[cfg(not(test))]
+        let id = de1_domain::new_shot_id();
+        if let Some(at) = self.pending_grind_ended_at.take() {
+            self.claim_taken_grind(&id, at);
+        }
+        self.dose_shot_taken(&id);
+        let flow_cal_draft = self.take_flow_cal_shot_draft();
+        let capture_id = self.next_recipe_capture_id();
+        self.pending_recipe_handoffs
+            .push_back(PendingRecipeHandoff::Unowned(Box::new(
+                PendingUnownedShot {
+                    capture_id,
+                    completed,
+                    flow_cal_draft,
+                    id,
+                },
+            )));
+        Some(capture_id)
+    }
+
     /// Freeze the checkpoint after the cup and any held dose reading have
     /// transitioned, still before a next physical start in this output.
     pub(crate) fn seal_recipe_handoff(&mut self, now: Duration) {
         if self
             .pending_recipe_handoffs
             .back()
-            .is_some_and(|p| p.session_json().is_empty())
+            .is_some_and(|p| !p.sealed())
         {
             let at = self.recipe_now(now);
             let checkpoint = self.session_state_json(at.mono_ms, at.wall_ms);
@@ -629,8 +711,34 @@ impl CremaCore {
         }
         match self.pending_recipe_handoffs.pop_front()? {
             PendingRecipeHandoff::Session(change) => Some(*change),
-            PendingRecipeHandoff::Shot(_) => None,
+            PendingRecipeHandoff::Shot(_) | PendingRecipeHandoff::Unowned(_) => None,
         }
+    }
+
+    /// Take the unowned head named by its completion identity, assembled
+    /// as the ordinary take would (the native id, not the shell's). The
+    /// shell records it on its ordinary row path; it changes no run.
+    pub fn take_recipe_unowned_shot(
+        &mut self,
+        capture_id: u32,
+        mut ctx: ShotCaptureContext,
+    ) -> Option<StoredShot> {
+        if ctx.replay || ctx.mirror_copy {
+            return None;
+        }
+        if !matches!(self.pending_recipe_handoffs.front(), Some(PendingRecipeHandoff::Unowned(p)) if p.capture_id == capture_id)
+        {
+            return None;
+        }
+        let PendingRecipeHandoff::Unowned(pending) = self.pending_recipe_handoffs.pop_front()?
+        else {
+            return None;
+        };
+        let pending = *pending;
+        ctx.id = Some(pending.id);
+        let shot = de1_domain::assemble_stored_shot(pending.completed, ctx.clone())?;
+        self.flow_cal_shot_stored_with_draft(&shot, &ctx, pending.flow_cal_draft);
+        Some(shot)
     }
 
     /// Exact live detach of a positively owned shot. A stale, closed or
@@ -1671,6 +1779,16 @@ mod tests {
             core.on_notification(Source::De1ShotSample, &SHOT_SAMPLE, at + 250);
         }
         out
+    }
+
+    fn completion_capture(out: &CoreOutput) -> Option<u32> {
+        out.events
+            .iter()
+            .find_map(|e| match e {
+                Event::ShotCompleted { recipe_capture, .. } => Some(*recipe_capture),
+                _ => None,
+            })
+            .expect("a ShotCompleted")
     }
 
     fn kept_shot(core: &mut CremaCore, at: u64) -> CoreOutput {
@@ -4341,18 +4459,149 @@ mod tests {
         use crate::Source;
         let mut core = attributed_core(1);
         core.recipe_shot_mint = || "shot:earlier-linked".into();
-        kept_shot(&mut core, 1_000);
+        let linked = completion_capture(&kept_shot(&mut core, 1_000)).unwrap();
         // The next cup was rearmed, then parked. Its physical shot is plain.
         core.user_session.recipe_run.as_mut().unwrap().de1_slept();
         start_shot(&mut core, 14_000, false);
         let mut plain_sample = SHOT_SAMPLE;
         plain_sample[17] = 6;
         core.on_notification(Source::De1ShotSample, &plain_sample, 14_250);
-        core.on_notification(Source::De1State, &[2, 0], 30_000);
+        core.recipe_shot_mint = || "shot:plain-native".into();
+        let done = core.on_notification(Source::De1State, &[2, 0], 30_000);
+        // Behind a pending handoff the plain shot queues as unowned, with
+        // its own identity, rather than waiting in the ordinary slot.
+        let plain_capture = completion_capture(&done).expect("an unowned identity");
+        assert_ne!(plain_capture, linked);
+        assert_eq!(core.recipe_pending_capture(), Some(linked));
         let earlier = captured(&mut core);
         assert_eq!(earlier.shot.id, "shot:earlier-linked");
         assert_eq!(earlier.shot.record.samples[0].sample.frame_number, 3);
         assert!(earlier.shot.run.is_some());
+        assert!(
+            core.take_stored_shot(ShotCaptureContext::default())
+                .is_none(),
+            "the ordinary slot no longer holds it"
+        );
+        assert_eq!(core.recipe_pending_kind().as_deref(), Some("unowned"));
+        assert_eq!(core.recipe_pending_capture(), Some(plain_capture));
+        assert!(
+            core.take_recipe_unowned_shot(linked, ShotCaptureContext::default())
+                .is_none()
+        );
+        let plain = core
+            .take_recipe_unowned_shot(
+                plain_capture,
+                ShotCaptureContext {
+                    id: Some("shot:plain".into()),
+                    ..ShotCaptureContext::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(plain.id, "shot:plain-native");
+        assert_eq!(plain.record.samples[0].sample.frame_number, 6);
+        assert!(plain.run.is_none());
+        assert!(core.pending_recipe_handoffs.is_empty());
+    }
+
+    /// The review route: Redo, then a reconnect while espresso is still
+    /// flowing with no Idle between. The claimless completion (began unseen)
+    /// queues as unowned behind the release; the next claimed shot keeps
+    /// its own identity, so neither consumes the other's context.
+    #[test]
+    fn reconnect_mid_flow_queues_claimless_shot_as_unowned_behind_the_release() {
+        use crate::Source;
+        let mut core = attributed_core(2);
+        core.recipe_shot_mint = || "shot:prior-result".into();
+        let first = completion_capture(&kept_shot(&mut core, 1_000)).unwrap();
+        let prior = captured(&mut core);
+        assert!(prior.shot.run.is_some());
+        let owner = prior.open_run.as_ref().unwrap().shots[0].clone();
+        let at = core.recipe_now(ms_to_duration(13_100));
+        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let events = run.action(
+            &RunAction {
+                run_id: owner.link.run_id.clone(),
+                step_id: Some(owner.link.step_id.clone()),
+                action: RunActionKind::Redo,
+            },
+            at,
+        );
+        assert!(!events.iter().any(|e| matches!(e, RunEvent::Refused { .. })));
+        start_shot(&mut core, 14_000, true);
+        let reset = core.reset();
+        assert!(
+            !reset
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::ShotCompleted { .. }))
+        );
+        assert_eq!(core.recipe_pending_kind().as_deref(), Some("session"));
+        // Reconnected mid-pour: the first state seen is still Espresso.
+        core.recipe_shot_mint = || "shot:unseen-start".into();
+        start_shot(&mut core, 15_000, true);
+        let unseen = core.on_notification(Source::De1State, &[2, 0], 27_000);
+        let unowned = completion_capture(&unseen).expect("claimless shot behind a release");
+        assert_ne!(unowned, first);
+        // A genuinely claimed redo shot after a seen Idle.
+        core.recipe_shot_mint = || "shot:claimed-redo".into();
+        let claimed = completion_capture(&kept_shot(&mut core, 30_000)).unwrap();
+        assert_ne!(claimed, unowned);
+        let kinds: Vec<_> = core
+            .pending_recipe_handoffs
+            .iter()
+            .map(|p| (p.capture_id(), p.sealed()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![(None, true), (Some(unowned), true), (Some(claimed), true)]
+        );
+        let release = core.take_recipe_session_change().unwrap();
+        assert_eq!(
+            release.released_shots,
+            vec![OwnerRelease::Unconfirmed { owner }]
+        );
+        // Each head takes only with its own completion's identity.
+        assert!(core.recipe_take_shot_json(unowned, "{}").is_err());
+        assert!(core.recipe_take_unowned_json(claimed, "{}").is_err());
+        let plain = core
+            .take_recipe_unowned_shot(
+                unowned,
+                ShotCaptureContext {
+                    completed_at: 127_000,
+                    barista: Some("Unseen example".into()),
+                    ..ShotCaptureContext::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(plain.id, "shot:unseen-start");
+        assert!(plain.run.is_none());
+        assert_eq!(plain.completed_at, 127_000);
+        assert_eq!(plain.metadata.barista.as_deref(), Some("Unseen example"));
+        assert_eq!(core.recipe_pending_capture(), Some(claimed));
+        let handoff = core
+            .recipe_take_shot_json(
+                claimed,
+                r#"{"completedAt":142000,"barista":"Claimed example"}"#,
+            )
+            .unwrap()
+            .unwrap();
+        let snapshot: Value = serde_json::from_str(&handoff.snapshot_json().unwrap()).unwrap();
+        let shot: StoredShot = serde_json::from_value(snapshot["shot"].clone()).unwrap();
+        assert_eq!(shot.id, "shot:claimed-redo");
+        assert_eq!(shot.completed_at, 142_000);
+        assert_eq!(shot.metadata.barista.as_deref(), Some("Claimed example"));
+        assert_eq!(shot.run.as_ref().unwrap().step_id, "s_shot0000");
+        assert!(core.pending_recipe_handoffs.is_empty());
+    }
+
+    /// A claimless completion with nothing pending keeps the ordinary path.
+    #[test]
+    fn claimless_completion_with_an_empty_fifo_stays_on_the_ordinary_take() {
+        let mut core = attributed_core(1);
+        core.user_session.recipe_run.as_mut().unwrap().de1_slept();
+        let done = kept_shot(&mut core, 1_000);
+        assert_eq!(completion_capture(&done), None);
+        assert!(core.pending_recipe_handoffs.is_empty());
         let plain = core
             .take_stored_shot(ShotCaptureContext {
                 id: Some("shot:plain".into()),
@@ -4360,7 +4609,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(plain.id, "shot:plain");
-        assert_eq!(plain.record.samples[0].sample.frame_number, 6);
         assert!(plain.run.is_none());
     }
 
