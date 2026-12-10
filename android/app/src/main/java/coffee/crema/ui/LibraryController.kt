@@ -4354,6 +4354,7 @@ class LibraryController(
         shotId: String = newShotId(),
         disposition: ShotDisposition = ShotDisposition.Record,
         peakWeightG: Float? = null,
+        sampleCount: UInt,
     ) {
         // What the completion does is the core's rule (REVIEW-CORE M4): only
         // the device that records the shot acts on it. A remote's mirror copy
@@ -4365,11 +4366,17 @@ class LibraryController(
         // physical handoff replace the legacy assembly/debit, never both.
         val recipeHead = if (recipeTestRoute && s.mirror == null && !s.replayPrimary) bridge.recipePendingKind() else null
         if (recipeHead != null) {
-            if (recipeHead == "session") {
+            check(recipeHead == "shot" || recipeHead == "session") { "Unknown native capture head" }
+            // This event's own payload, not the kind of the (possibly older)
+            // FIFO head, decides whether it froze a physical shot: native
+            // queues a Shot handoff only for a completion with samples that is
+            // not a cleaning run (recipe_shot_finalized). A rowless release
+            // may sit ahead of it (session → shot); its context is queued
+            // behind that release and consumed only by its own shot head.
+            if (sampleCount == 0u || disposition == ShotDisposition.SkipCleaning) {
                 afterCoreOutputApplied()
                 return
             }
-            check(recipeHead == "shot") { "Unknown native capture head" }
             val ctx = ShotCaptureContext(completedAt = now, id = shotId, barista = s.baristaName.trim().ifEmpty { null },
                 machine = liveMachine(), replay = false, mirrorCopy = false)
             val fallback = s.profiles.firstOrNull { it.id == s.activeProfileId }?.dose

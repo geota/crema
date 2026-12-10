@@ -87,7 +87,7 @@ class RecipeCaptureVmTest {
         core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), at + duration)
         assertEquals("shot", core.recipePendingKind())
         VmHarness.library(vm).captureCompletedShot(duration.toLong(), 0f, null, null,
-            now = 100_000L + (at + duration).toLong(), shotId = "shot:caller-id", disposition = disposition)
+            now = 100_000L + (at + duration).toLong(), shotId = "shot:caller-id", disposition = disposition, sampleCount = 1u)
         waitWork(VmHarness.library(vm))
     }
 
@@ -362,6 +362,102 @@ class RecipeCaptureVmTest {
             assertEquals(raw, walk.next(5).single().nativeRaw)
             assertEquals(runId, obj(walk.exportRuns().single()).getValue("id").jsonPrimitive.content)
         }
+    }
+
+    @Test fun `actual shot event behind rowless head retains its own frozen context through delayed and failed drains`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        val history = controller.historyStoreForTest
+        val runId = obj(core.recipeRunViewJson()).getValue("runId").jsonPrimitive.content
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        val first = VmHarness.rows(vm).single()
+        val firstRaw = assertNotNull(history.truthRowJsonForTest(first.id))
+        val afterFirst = assertNotNull(remaining(vm))
+        assertEquals(22f, afterFirst)
+        VmHarness.onMain("redo prior actual owner") { controller.recipeRunnerActionForTest(runId, "s_shot0000", "redo", 13_100, 113_100) }
+        // Delay delivering reset's rowless output until the following actual
+        // physical completion is sealed in native FIFO behind the release.
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 14_000uL)
+        core.reset()
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 15_000uL)
+        assertEquals("session", core.recipePendingKind())
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 16_000uL)
+        core.onNotification(NotificationSource.DE1_SHOT_SAMPLE,
+            byteArrayOf(0x12, 0x34, 0x90.toByte(), 0, 0x28, 0, 0x5c, 0x80.toByte(), 0, 0x58, 0, 0x5a, 0, 0x5d, 0, 0x60, 0x40, 0x05, 0x96.toByte()), 16_250uL)
+        val physical = core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 28_000uL)
+        assertEquals("session", core.recipePendingKind(), "the physical completion is queued BEHIND the rowless release")
+        vm.setBaristaName("Completion example")
+        val journal = File(VmHarness.app().filesDir, RecipeCaptureJournal.FILE_NAME)
+        var releaseRaw: String? = null
+        SafeFile.beforeRename = { if (it.name == "${journal.name}.tmp") {
+            releaseRaw = it.readText(); throw IOException("synthetic rowless first rename failure")
+        } }
+        // The real ShotCompleted handler must freeze the physical context
+        // before persistence, even though recipePendingKind is session.
+        VmHarness.deliverCoreOutput(vm, physical)
+        VmHarness.drainCoreLane(vm)
+        waitWork(controller)
+        assertTrue(controller.recipeLibraryBlockedForTest)
+        assertEquals("shot", core.recipePendingKind())
+        val eventShot = assertNotNull(VmHarness.ownState(vm).lastShot)
+        val rowless = obj(assertNotNull(releaseRaw)).getValue("capture").jsonObject
+        assertTrue(rowless.getValue("rows").jsonArray.isEmpty())
+        assertEquals(first.id, rowless.getValue("released_shots").jsonArray.single().jsonObject.getValue("owner").jsonObject.getValue("id").jsonPrimitive.content)
+        assertEquals(afterFirst, remaining(vm), "a failed rowless drain debits nothing")
+        // A later UI context may not replace the one belonging to the event.
+        vm.setBaristaName("Later example")
+        val written = mutableListOf<String>()
+        var shotRaw: String? = null
+        SafeFile.beforeRename = { if (it.name == "${journal.name}.tmp") {
+            val raw = it.readText()
+            written += raw
+            if (obj(raw).getValue("capture").jsonObject.getValue("rows").jsonArray.isNotEmpty()) {
+                shotRaw = raw; throw IOException("synthetic physical journal rename failure")
+            }
+        } }
+        // Second, delayed drain: the release commits, then the physical head
+        // fails after consuming exactly its own queued context.
+        controller.retryRecipeCompletionForTest(128_001)
+        waitWork(controller)
+        assertTrue(controller.recipeLibraryBlockedForTest)
+        assertEquals(2, written.size)
+        assertEquals(releaseRaw, written.first())
+        assertEquals(assertNotNull(shotRaw), written.last())
+        assertNull(core.recipePendingKind(), "the native physical head was taken once, never re-taken")
+        assertEquals(afterFirst, remaining(vm), "a failed physical drain debits nothing")
+        vm.setBaristaName("Even later example")
+        written.clear()
+        SafeFile.beforeRename = { if (it.name == "${journal.name}.tmp") written += it.readText() }
+        controller.retryRecipeCompletionForTest(128_002)
+        waitWork(controller)
+        SafeFile.beforeRename = {}
+        assertFalse(controller.recipeLibraryBlockedForTest)
+        assertEquals(listOf(shotRaw), written, "the retry delivers the identical frozen physical capture")
+        val capture = obj(written.single()).getValue("capture").jsonObject
+        val savedRaw = capture.getValue("rows").jsonArray.single().jsonObject.getValue("row_json").jsonPrimitive.content
+        val savedId = obj(savedRaw).getValue("id").jsonPrimitive.content
+        assertTrue(savedId != eventShot.id && savedId != first.id)
+        assertEquals(savedRaw, history.truthRowJsonForTest(savedId))
+        assertEquals(firstRaw, history.truthRowJsonForTest(first.id))
+        val saved = VmHarness.whole(vm, savedId)
+        assertEquals(eventShot.completedAtMs, saved.completedAtMs)
+        assertEquals("Completion example", saved.barista)
+        assertEquals(1, saved.samples.size)
+        assertEquals(5, saved.samples.single().frameNumber)
+        assertEquals(savedId, VmHarness.ownState(vm).lastShot?.id)
+        // Exactly one debit, the physical capture's own, across all attempts.
+        val dose = capture.getValue("component_debit").jsonObject.getValue("doseG").jsonPrimitive.content.toFloat()
+        assertEquals(afterFirst - dose, remaining(vm))
+        assertEquals(2, VmHarness.rows(vm).size)
+        // Nothing is left queued: a further drain writes and debits nothing.
+        written.clear()
+        SafeFile.beforeRename = { if (it.name == "${journal.name}.tmp") written += it.readText() }
+        controller.retryRecipeCompletionForTest(128_003)
+        waitWork(controller)
+        SafeFile.beforeRename = {}
+        assertTrue(written.isEmpty())
+        assertEquals(afterFirst - dose, remaining(vm))
     }
 
     @Test fun `terminal MarkDone of real empty lost flow yields only a native light summary without ground`() {
