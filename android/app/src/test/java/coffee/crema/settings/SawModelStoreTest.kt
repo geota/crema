@@ -22,6 +22,26 @@ class SawModelStoreTest {
     private fun quarantined() = File(tmp.root, SawModelStore.QUARANTINE_FILE_NAME)
 
     @Test
+    fun failedQuarantineProtectsTheOnlyCopyFromLaterSaves() = runTest {
+        val store = store()
+        // Syntactically valid JSON rejected by the core, not the file loader.
+        val bad = """{"unreadable":true}"""
+        stored().writeText(bad)
+        // A directory in place of the quarantine temp file prevents copying.
+        val obstacle = File(tmp.root, quarantined().name + ".tmp")
+        obstacle.mkdir()
+        File(obstacle, "occupied").writeText("x")
+        val answer = """{"type":"Corrupt","content":{"raw":${JsonPrimitive(bad)},"error":"invalid shape"}}"""
+        assertIs<SawModelLoad.Corrupt>(store.seed({ assertEquals(bad, it); answer }, {}))
+        obstacle.deleteRecursively()
+
+        store.save("{}")
+        store.save("{}")
+        assertEquals(bad, stored().readText())
+        assertFalse(quarantined().exists())
+    }
+
+    @Test
     fun absentHandsTheCoreNullAndWritesNothing() = runTest {
         val seen = mutableListOf<String?>()
         val logs = mutableListOf<String>()
@@ -52,7 +72,8 @@ class SawModelStoreTest {
         val coreAnswer =
             """{"type":"Corrupt","content":{"raw":${JsonPrimitive(bad)},"error":"EOF while parsing"}}"""
 
-        val outcome = store().seed({ coreAnswer }, { logs += it })
+        val store = store()
+        val outcome = store.seed({ coreAnswer }, { logs += it })
 
         assertIs<SawModelLoad.Corrupt>(outcome)
         assertEquals(bad, quarantined().readText())
@@ -60,7 +81,10 @@ class SawModelStoreTest {
         assertEquals(1, logs.size)
         assertTrue("quarantined" in logs.single())
         // The next launch starts from Absent, not the same corruption again.
-        assertNull(store().load())
+        assertNull(store.load())
+        store.save("""{"pairHistory":{}}""")
+        assertEquals("""{"pairHistory":{}}""", stored().readText())
+        assertEquals(bad, quarantined().readText())
     }
 
     @Test

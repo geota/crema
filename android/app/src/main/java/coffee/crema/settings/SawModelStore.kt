@@ -31,6 +31,10 @@ class SawModelStore(private val dir: File) {
     private val file get() = File(dir, FILE_NAME)
     private val quarantine get() = File(dir, QUARANTINE_FILE_NAME)
 
+    // Keep the original bytes if the core rejected them and quarantine failed.
+    // Only an explicit erase or a successful quarantine may lift this refusal.
+    private var quarantineFailed = false
+
     suspend fun load(): String? = withContext(Dispatchers.IO) {
         // Decoded as JSON, so a partial temp file falls through to the backup,
         // and a file that isn't JSON at all (zero-filled by a kill, #576) is
@@ -40,15 +44,15 @@ class SawModelStore(private val dir: File) {
     }
 
     suspend fun save(json: String) {
-        inSaveOrder(file) {
-            runCatching { SafeFile.write(file, json) }
+        inSaveOrder<Unit>(file) {
+            if (!quarantineFailed) runCatching { SafeFile.write(file, json) }
         }
     }
 
     /** Delete the model, its backup and any quarantined copy (Erase all data). */
     suspend fun erase() {
         inSaveOrder(file) {
-            SafeFile.erase(file)
+            if (SafeFile.erase(file)) quarantineFailed = false
             SafeFile.erase(quarantine)
         }
     }
@@ -63,11 +67,13 @@ class SawModelStore(private val dir: File) {
         if (outcome is SawModelLoad.Corrupt) {
             val raw = outcome.content.raw
             val error = outcome.content.error
-            val kept = withContext(Dispatchers.IO) {
-                runCatching {
+            val kept = inSaveOrder(file) {
+                val copied = runCatching {
                     SafeFile.write(quarantine, raw, keepBackup = false)
                     file.delete()
                 }.isSuccess
+                quarantineFailed = !copied
+                copied
             }
             log(
                 if (kept) {

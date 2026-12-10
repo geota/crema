@@ -22,6 +22,36 @@ class FlowCalibrationStoreTest {
     private val ledger = """{"machines":{"1790":{"rows":[{"shotId":"a"},{"shotId":"b"}],"nextSeq":2,"checks":{}}}}"""
 
     @Test
+    fun failedQuarantineProtectsTheOnlyCopyFromLaterSaves() = runTest {
+        val store = store()
+        // Syntactically valid JSON rejected by the core, not the file loader.
+        val bad = """{"unreadable":true}"""
+        stored().writeText(bad)
+        // A directory in place of the quarantine temp file prevents copying.
+        val obstacle = File(tmp.root, quarantined().name + ".tmp")
+        obstacle.mkdir()
+        File(obstacle, "occupied").writeText("x")
+        val answer = """{"type":"Corrupt","content":{"raw":${JsonPrimitive(bad)},"error":"invalid shape"}}"""
+        assertIs<SawModelLoad.Corrupt>(store.seed({ assertEquals(bad, it); answer }, {}))
+        obstacle.deleteRecursively()
+
+        assertFalse(store.save("{}"))
+        assertFalse(store.save("{}"))
+        assertEquals(
+            FlowCalibrationStore.RestoreResult.Failed,
+            store.restore(
+                ledger, merge = false,
+                loadIntoCore = { error("a refused restore must not replace the seed") },
+                mergeIntoCore = { error("not merging") },
+                readCore = { error("must not read the core") },
+                log = {},
+            ),
+        )
+        assertEquals(bad, stored().readText())
+        assertFalse(quarantined().exists())
+    }
+
+    @Test
     fun savedLedgerSeedsTheCoreAtStartup() = runTest {
         store().save(ledger)
         val seen = mutableListOf<String?>()
@@ -42,9 +72,13 @@ class FlowCalibrationStoreTest {
         val bad = """{"machines":{"1790":"""
         stored().writeText(bad)
         val answer = """{"type":"Corrupt","content":{"raw":${JsonPrimitive(bad)},"error":"EOF"}}"""
-        assertIs<SawModelLoad.Corrupt>(store().seed({ answer }, {}, blob = bad))
+        val store = store()
+        assertIs<SawModelLoad.Corrupt>(store.seed({ answer }, {}, blob = bad))
         assertEquals(bad, quarantined().readText())
         assertFalse(stored().exists())
+        assertEquals(true, store.save(ledger))
+        assertEquals(ledger, stored().readText())
+        assertEquals(bad, quarantined().readText())
     }
 
     @Test

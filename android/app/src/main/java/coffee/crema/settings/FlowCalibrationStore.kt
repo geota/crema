@@ -30,13 +30,17 @@ class FlowCalibrationStore(private val dir: File) {
     private val file get() = File(dir, FILE_NAME)
     private val quarantine get() = File(dir, QUARANTINE_FILE_NAME)
 
+    // Keep the original bytes if the core rejected them and quarantine failed.
+    // Only an explicit erase or a successful quarantine may lift this refusal.
+    private var quarantineFailed = false
+
     suspend fun load(): String? = withContext(Dispatchers.IO) {
         (loadItem(file, what = null, open = true) { Json.parseToJsonElement(it); it } as? SafeLoad.Loaded)?.value
     }
 
     /** Whether the blob landed; ordinary learning saves may retry on the next shot. */
     suspend fun save(json: String): Boolean = inSaveOrder(file) {
-        runCatching { SafeFile.write(file, json) }.isSuccess
+        !quarantineFailed && runCatching { SafeFile.write(file, json) }.isSuccess
     }
 
     /** A declined merge must not read or save the core's potentially unloaded ledger. */
@@ -48,6 +52,9 @@ class FlowCalibrationStore(private val dir: File) {
         readCore: () -> String,
         log: (String) -> Unit,
     ): RestoreResult {
+        // Don't replace or merge into a core whose original ledger could not
+        // be preserved. A replacement seed could otherwise clear that file.
+        if (inSaveOrder(file) { quarantineFailed }) return RestoreResult.Failed
         if (merge) {
             if (!mergeIntoCore(blob)) {
                 log("Flow calibration: the backup's ledger wasn't merged; this device keeps its own")
@@ -62,7 +69,7 @@ class FlowCalibrationStore(private val dir: File) {
     /** Delete the ledger, its backup and any quarantined copy (Erase all data). */
     suspend fun erase() {
         inSaveOrder(file) {
-            SafeFile.erase(file)
+            if (SafeFile.erase(file)) quarantineFailed = false
             SafeFile.erase(quarantine)
         }
     }
@@ -80,11 +87,13 @@ class FlowCalibrationStore(private val dir: File) {
         val outcome = SawModelStore.decode(loadIntoCore(blob ?: load()))
         if (outcome is SawModelLoad.Corrupt) {
             val raw = outcome.content.raw
-            val kept = withContext(Dispatchers.IO) {
-                runCatching {
+            val kept = inSaveOrder(file) {
+                val copied = runCatching {
                     SafeFile.write(quarantine, raw, keepBackup = false)
                     file.delete()
                 }.isSuccess
+                quarantineFailed = !copied
+                copied
             }
             log(
                 if (kept) {
