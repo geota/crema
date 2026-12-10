@@ -676,7 +676,7 @@ impl HistoryDb {
         self.slot(|s| s.export_begin().map(WalkJson::from))
     }
 
-    /// `portableExportBegin()` → `{token, count, omittedActive}` at one
+    /// `portableExportBegin()` → `{token, count}` at one
     /// authority cut. The text token is shared by shot and run pages (X42).
     #[wasm_bindgen(js_name = portableExportBegin)]
     pub fn portable_export_begin(&self) -> Promise {

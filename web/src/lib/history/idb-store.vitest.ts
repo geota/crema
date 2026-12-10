@@ -348,10 +348,9 @@ describe('saves upsert, and only a delete by name removes', () => {
 		store.delete(shots[0].id); // never uploaded: removed outright
 		store.delete(shots[1].id); // uploaded: kept as a tombstone
 		await store.flushed();
-		const keys = deletedShots().map((d) => d.completedAt);
-		expect(keys.sort()).toEqual(
-			[shots[0].completedAt, shots[1].completedAt].map((t) => Math.floor(t / 1000) * 1000).sort()
-		);
+		// Each by its id and exact time (#1013).
+		const entries = deletedShots().map((d) => `${d.shotId}@${d.completedAt}`);
+		expect(entries.sort()).toEqual([`${shots[0].id}@${shots[0].completedAt}`, `${shots[1].id}@${shots[1].completedAt}`].sort());
 	});
 
 	it('a details write never thins a stored curve or profile', async () => {

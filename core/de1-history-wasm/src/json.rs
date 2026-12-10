@@ -300,7 +300,6 @@ impl From<ExportWalk> for WalkJson {
 pub struct PortableWalkJson {
     pub token: String,
     pub count: u32,
-    pub omitted_active: u32,
 }
 
 impl From<PortableExportWalk> for PortableWalkJson {
@@ -308,7 +307,6 @@ impl From<PortableExportWalk> for PortableWalkJson {
         Self {
             token: w.token.to_string(),
             count: w.count,
-            omitted_active: w.omitted_active,
         }
     }
 }

@@ -501,7 +501,7 @@ fn release_requires_exact_prior_owner_and_keeps_the_active_group_fenced() {
     assert!(s.recipe_capture_committed(&release).unwrap());
     assert_eq!(s.get(&[SHOT.into()]).unwrap()[0].row_json, old_raw);
     let cut = s.portable_export_begin().unwrap();
-    assert_eq!((cut.count, cut.omitted_active), (0, 1));
+    assert_eq!(cut.count, 1);
     s.export_end(cut.token).unwrap();
     // The positive projection is empty, but an old linked row still makes
     // this the active X42 group. An import/pick cannot abandon it silently.
@@ -810,7 +810,6 @@ fn authority_rebuild_or_erased_recreated_file_fences_old_payload() {
     // an active local run. They must remain eligible for portable backups.
     let cut = s.portable_export_begin().unwrap();
     assert_eq!(cut.count, 1);
-    assert_eq!(cut.omitted_active, 0);
     assert_eq!(s.export_next(cut.token, 10).unwrap()[0].row_json, rescued);
     assert!(
         s.portable_export_runs_after(cut.token, "", 10)
@@ -854,14 +853,14 @@ fn a_landed_link_mismatch_refuses_the_whole_capture_before_receipt() {
 }
 
 #[test]
-fn portable_cut_skips_every_active_linked_row_and_keeps_the_cut_across_close() {
+fn portable_cut_keeps_every_active_linked_row_and_leaves_out_only_the_open_run() {
     let d = dir();
     let mut s = create(&file(&d, "test.db"));
     let c = bind(&mut s, active());
     assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
-    // An earlier kept row from a redone step can still link the run without
-    // being its current positive owner. Exclusion must be by run ID, not
-    // just the current part's positive shot ID.
+    // X42 (amended): an earlier kept row from a redone step, the current
+    // owner, an ordinary row and an orphan link are all backed up; only the
+    // open run record waits for the first backup after it closes.
     let mut older: Value = serde_json::from_str(&c.rows[0].row_json).unwrap();
     older["id"] = json!("shot:earlier");
     older["completedAt"] = json!(9);
@@ -876,8 +875,7 @@ fn portable_cut_skips_every_active_linked_row_and_keeps_the_cut_across_close() {
     let opaque = r#"{ "id": "run:future", "updatedAt": 1, "future": [1,2] }"#;
     s.put_run(opaque).unwrap();
     let old = s.portable_export_begin().unwrap();
-    assert_eq!(old.count, 2);
-    assert_eq!(old.omitted_active, 2);
+    assert_eq!(old.count, 4);
     assert_eq!(
         s.portable_export_runs_after(old.token, "", 250).unwrap(),
         vec![opaque]
@@ -893,14 +891,17 @@ fn portable_cut_skips_every_active_linked_row_and_keeps_the_cut_across_close() {
         vec![opaque]
     );
     let rows = s.export_next(old.token, 10).unwrap();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].row_json, orphan);
-    assert_eq!(rows[1].row_json, ordinary);
+    let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, [SHOT, "shot:earlier", "shot:orphan", "shot:ordinary"]);
+    // The owner's bytes as they were at the cut, run link included.
+    assert_eq!(rows[0].row_json, c.rows[0].row_json);
+    assert_eq!(rows[1].row_json, older.to_string());
+    assert_eq!(rows[2].row_json, orphan);
+    assert_eq!(rows[3].row_json, ordinary);
     s.export_rewind(old.token).unwrap();
     assert_eq!(s.export_next(old.token, 10).unwrap(), rows);
     let new = s.portable_export_begin().unwrap();
     assert_eq!(new.count, 4);
-    assert_eq!(new.omitted_active, 0);
     let new_runs = s.portable_export_runs_after(new.token, "", 1).unwrap();
     assert_eq!(new_runs, vec![closed_record()]);
     assert_eq!(
@@ -920,6 +921,166 @@ fn portable_cut_skips_every_active_linked_row_and_keeps_the_cut_across_close() {
     s.export_end(old.token).unwrap();
     s.export_end(new.token).unwrap();
     assert!(s.portable_export_runs_after(new.token, "", 1).is_err());
+}
+
+/// One portable backup, as the shells write it: the shot rows and the raw
+/// run records from the same cut.
+struct Backup {
+    rows: Vec<de1_history::store::RowOut>,
+    runs: Vec<String>,
+}
+
+fn portable_backup(s: &mut Store) -> Backup {
+    let cut = s.portable_export_begin().unwrap();
+    let rows = s.export_next(cut.token, 100).unwrap();
+    let runs = s.portable_export_runs_after(cut.token, "", 100).unwrap();
+    assert_eq!(u32::try_from(rows.len()).unwrap(), cut.count);
+    s.export_end(cut.token).unwrap();
+    Backup { rows, runs }
+}
+
+fn live_rows(s: &mut Store) -> Vec<de1_history::store::RowOut> {
+    let walk = s.export_begin().unwrap();
+    let rows = s.export_next(walk.token, 100).unwrap();
+    s.export_end(walk.token).unwrap();
+    rows
+}
+
+/// A Merge restore as both shells run it: the core's plan decides which
+/// rows are added (rows merge by id), then the run records merge.
+fn merge_restore(s: &mut Store, b: &Backup) -> de1_domain::backup_plan::RestorePlan {
+    use de1_domain::backup_plan::{
+        BackupManifest, LocalShot, LocalState, ManifestHeader, ManifestShot, RestoreMode,
+        RestoreOpts, Verdict, plan_restore,
+    };
+    let manifest = BackupManifest {
+        header: Some(ManifestHeader {
+            shot_count: Some(u32::try_from(b.rows.len()).unwrap()),
+            run_count: Some(u32::try_from(b.runs.len()).unwrap()),
+            ..ManifestHeader::default()
+        }),
+        shots: b
+            .rows
+            .iter()
+            .map(|r| ManifestShot {
+                id: r.id.clone(),
+                bean_id: None,
+                bean_name: None,
+                has_samples: false,
+                completed_at: 0,
+                pinned: false,
+            })
+            .collect(),
+        runs: b
+            .runs
+            .iter()
+            .map(|r| {
+                serde_json::from_str::<Value>(r).unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .into()
+            })
+            .collect(),
+        ..BackupManifest::default()
+    };
+    let local = LocalState {
+        shots: live_rows(s)
+            .into_iter()
+            .map(|r| LocalShot {
+                id: r.id,
+                has_samples: false,
+                pinned: false,
+                deleted: false,
+            })
+            .collect(),
+        runs: Some(vec![]),
+        ..LocalState::default()
+    };
+    let plan = plan_restore(
+        &manifest,
+        &local,
+        RestoreMode::Merge,
+        RestoreOpts::default(),
+    );
+    assert_eq!(plan.verdict, Verdict::Ok, "{:?}", plan.refusals);
+    let add: Vec<RowIn> = b
+        .rows
+        .iter()
+        .filter(|r| plan.shots.add.contains(&r.id))
+        .map(|r| RowIn::new(r.row_json.clone()))
+        .collect();
+    if !add.is_empty() {
+        s.restore_batch(&add).unwrap();
+    }
+    if !b.runs.is_empty() {
+        s.merge_runs(&b.runs).unwrap();
+    }
+    plan
+}
+
+#[test]
+fn mid_run_backup_restores_unchanged_here_and_dedupes_when_the_run_closes() {
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let ordinary = json!({"id":"shot:ordinary","completedAt":3}).to_string();
+    s.upsert(&[RowIn::new(ordinary.clone())]).unwrap();
+    let c = bind(&mut s, active());
+    assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
+
+    // X42 (amended): a backup taken mid-run holds the linked shot, with its
+    // link, and not the open run record.
+    let mid = portable_backup(&mut s);
+    let ids: Vec<&str> = mid.rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, [SHOT, "shot:ordinary"]);
+    assert_eq!(mid.rows[0].row_json, c.rows[0].row_json);
+    assert!(mid.runs.is_empty());
+
+    // Restoring it on the same device changes nothing: every row is kept by
+    // id, nothing is written, and the open run stays open.
+    let seq = s.write_seq();
+    let rows = live_rows(&mut s);
+    let plan = merge_restore(&mut s, &mid);
+    assert!(plan.shots.add.is_empty());
+    assert_eq!(plan.shots.keep, 2);
+    assert_eq!(s.write_seq(), seq);
+    assert_eq!(live_rows(&mut s), rows);
+    assert!(s.get_run(RUN).unwrap().is_none());
+    assert_eq!(
+        s.recipe_capture_checkpoint().unwrap(),
+        Some(c.checkpoint.clone())
+    );
+
+    // Another device takes the mid-run backup: the shot arrives as ordinary
+    // history, its link to a run the file doesn't hold kept, never stripped.
+    let mut other = create(&file(&d, "other.db"));
+    let plan = merge_restore(&mut other, &mid);
+    assert_eq!(plan.shots.add.len(), 2);
+    assert_eq!(
+        other.get(&[SHOT.into()]).unwrap()[0].row_json,
+        c.rows[0].row_json
+    );
+    assert!(other.get_run(RUN).unwrap().is_none());
+    assert!(other.recipe_capture_checkpoint().unwrap().is_none());
+
+    // The run closes; a later backup brings the closed record. Restoring it
+    // there adds the run and no second copy of any shot.
+    let close = close_after(&mut s, &c);
+    assert!(matches!(apply(&mut s, "tab", 2, &close), Applied::Done(_)));
+    let later = portable_backup(&mut s);
+    assert_eq!(later.runs, vec![closed_record()]);
+    let plan = merge_restore(&mut other, &later);
+    assert!(plan.shots.add.is_empty());
+    assert_eq!(plan.shots.keep, 2);
+    let there = live_rows(&mut other);
+    assert_eq!(there.len(), 2);
+    assert_eq!(there, live_rows(&mut s));
+    assert_eq!(other.get_run(RUN).unwrap(), close.closed_run_json);
+    assert!(other.recipe_capture_checkpoint().unwrap().is_none());
+    // And the later backup restores on the first device unchanged too.
+    let seq = s.write_seq();
+    let plan = merge_restore(&mut s, &later);
+    assert!(plan.shots.add.is_empty());
+    assert_eq!(s.write_seq(), seq);
 }
 
 #[test]
@@ -1034,24 +1195,28 @@ fn overlapping_portable_cuts_keep_first_snapshots_during_repeated_upserts() {
 }
 
 #[test]
-fn portable_cut_uses_the_same_ownership_parser_as_history() {
+fn portable_cut_keeps_active_and_orphan_links_verbatim() {
     let d = dir();
     let mut s = create(&file(&d, "test.db"));
     let c = bind(&mut s, active());
     assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
-    // The cut agrees with the historical raw row parser even for repeated
-    // JSON keys. It does not rewrite the retained raw value.
+    // X42 (amended): a row linked to the open run, even through repeated
+    // JSON keys, and an orphan link are backed up byte for byte.
     let active_link =
         r#"{"id":"shot:raw","completedAt":1,"run":null,"run":{"runId":"run:example"}}"#;
     let orphan_link = r#"{"id":"shot:orphan","completedAt":2,"run":{"runId":"run:missing"}}"#;
     s.upsert(&[RowIn::new(active_link), RowIn::new(orphan_link)])
         .unwrap();
     let cut = s.portable_export_begin().unwrap();
-    assert_eq!(cut.count, 1);
-    assert_eq!(cut.omitted_active, 2);
-    assert_eq!(
-        s.export_next(cut.token, 10).unwrap()[0].row_json,
-        orphan_link
+    assert_eq!(cut.count, 3);
+    let rows = s.export_next(cut.token, 10).unwrap();
+    assert!(rows.iter().any(|row| row.row_json == active_link));
+    assert!(rows.iter().any(|row| row.row_json == orphan_link));
+    assert!(rows.iter().any(|row| row.row_json == c.rows[0].row_json));
+    assert!(
+        s.portable_export_runs_after(cut.token, "", 10)
+            .unwrap()
+            .is_empty()
     );
     s.export_end(cut.token).unwrap();
     let full = s.export_begin().unwrap();
@@ -1068,8 +1233,7 @@ fn local_authority_snapshot_does_not_filter_out_active_capture_or_checkpoint() {
     let c = bind(&mut s, active());
     assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
     let cut = s.portable_export_begin().unwrap();
-    assert_eq!(cut.count, 0);
-    assert_eq!(cut.omitted_active, 1);
+    assert_eq!(cut.count, 1);
     s.copy_to(&snap, None, common::journal()).unwrap();
     s.export_end(cut.token).unwrap();
     let mut snapshot = reopen(&snap);

@@ -4762,12 +4762,17 @@ export interface DecentMachine {
  * key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
  */
 export interface DeletedShot {
-	/** When the shot completed, Unix ms, down to the whole second. */
+	/**
+	 * When the shot completed, Unix ms: exact on an entry with a `shotId`,
+	 * down to the whole second on an older one.
+	 */
 	completedAt: number;
 	/** Its bag's name, trimmed and lowercased; empty for a shot with no bag. */
 	beanName: string;
 	/** When it was deleted, Unix ms. */
 	deletedAt: number;
+	/** The deleted shot's id (#1013); absent on entries written before. */
+	shotId?: string;
 }
 
 /**
@@ -4784,6 +4789,8 @@ export interface DeletingShot {
 	completedAt: number;
 	/** Its bag's name, as stored; `None` for a shot with no bag. */
 	beanName?: string;
+	/** Its id, so a Merge restore knows this very shot (#1013). */
+	shotId?: string;
 }
 
 /**
@@ -7075,6 +7082,17 @@ export interface LocalState {
 	 * prefix of the steps must end where a clean run does.
 	 */
 	addedBeans: string[];
+	/**
+	 * The device's deleted-shots ledger (#723, #956): Merge leaves out a
+	 * backup shot it proves was deleted ([`ShotPlan::deleted_left_out`]).
+	 */
+	deletedShots: DeletedShot[];
+	/**
+	 * The ledger couldn't be read (#1013): `deleted_shots` may be missing
+	 * deletes, so a Merge that carries shots is refused rather than bring
+	 * them back. Replace still runs.
+	 */
+	deletedShotsUnavailable: boolean;
 }
 
 /**
@@ -7442,6 +7460,12 @@ export enum PlanCode {
 	 * own (#697). A warning, never a refusal.
 	 */
 	FlowCalibrationKept = "flowCalibrationKept",
+	/**
+	 * The device's deleted-shots ledger couldn't be read (#1013): a Merge
+	 * with shots could bring deleted ones back, so it's refused. Replace
+	 * still runs.
+	 */
+	DeletedShotsUnavailable = "deletedShotsUnavailable",
 }
 
 /** One refusal or warning. */
@@ -8775,6 +8799,13 @@ export interface ShotPlan {
 	zeroDebit: string[];
 	/** Rows the backup has that were deleted here: skipped, and offered back. */
 	deletedHere: string[];
+	/**
+	 * Rows the backup has, not here, that the deleted-shots ledger proves
+	 * were deleted (#956): by id, or for an older entry without one, by exact
+	 * time and bag. Merge leaves them out and the report counts them, in
+	 * Beans import's words. Never offered back; Replace restores them.
+	 */
+	deletedLeftOut: string[];
 	/**
 	 * Rows here as tombstones that come back as the backup's row: on Replace,
 	 * and on Merge with "bring back". Their tombstones are cancelled.

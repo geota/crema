@@ -48,18 +48,22 @@ fun recordDeletedShots(
     ledgerJson.decodeFromString(ledgerSerializer, core(input))
 }.getOrDefault(ledger)
 
-/** The deleting shape of [row]: its completion time and its bag's name. */
-fun ShotMeta.deleting(): DeletingShot = DeletingShot(completedAt = completedAtMs, beanName = bean?.name)
+/** The deleting shape of [row]: its completion time, its bag's name and its id. */
+fun ShotMeta.deleting(): DeletingShot = DeletingShot(completedAt = completedAtMs, beanName = bean?.name, shotId = id)
 
 /** File-backed ledger (`filesDir/deletedShots.json`). */
 class DeletedShotStore(private val context: Context) {
     private val file get() = File(context.filesDir, FILE_NAME)
 
-    /** The entries, or none when absent or unreadable. */
-    suspend fun load(): List<DeletedShot> = withContext(Dispatchers.IO) {
+    /**
+     * The entries (none when absent), or null when the file couldn't be read:
+     * then the ledger may be missing deletes, and a Merge must not run (#1013).
+     */
+    suspend fun load(): List<DeletedShot>? = withContext(Dispatchers.IO) {
         when (val outcome = loadStore(file, WHAT) { ledgerJson.decodeFromString(ledgerSerializer, it) }) {
             is SafeLoad.Loaded -> outcome.value
-            SafeLoad.Absent, is SafeLoad.Corrupt, is SafeLoad.Unavailable -> emptyList()
+            SafeLoad.Absent -> emptyList()
+            is SafeLoad.Corrupt, is SafeLoad.Unavailable -> null
         }
     }
 

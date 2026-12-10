@@ -117,15 +117,15 @@ internal class SqliteHistorySource private constructor(
     private val portable = db.now { it.info().role == HistoryRole.AUTHORITY }
 
     override fun openWalk(): ShotWalk {
-        val (token, rowCount, excluded) = lock.withLock {
+        val (token, rowCount) = lock.withLock {
             db.now { db ->
                 if (portable) {
                     val cut = db.portableExportBegin()
-                    Triple(cut.token, cut.count.toInt(), cut.omittedActive.toInt())
+                    cut.token to cut.count.toInt()
                 } else {
                     // The stage-1 index has no capture checkpoint and retains its old walk.
                     val walk = db.exportBegin()
-                    Triple(walk.token, walk.count.toInt(), 0)
+                    walk.token to walk.count.toInt()
                 }
             }.also { walks++ }
         }
@@ -133,7 +133,6 @@ internal class SqliteHistorySource private constructor(
             private var closed = false
 
             override val count: Int = rowCount
-            override val omittedActive: Int = excluded
 
             override fun exportRuns(): List<String> = lock.withLock {
                 val rows = ArrayList<String>()

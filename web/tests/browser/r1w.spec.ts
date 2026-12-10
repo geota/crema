@@ -30,7 +30,7 @@ interface R1w {
 	until(want: Partial<Status>, ms?: number): Promise<Status>;
 	seed(shots: unknown[]): Promise<unknown>;
 	mergeRuns(records: string[]): Promise<void>;
-	beginExport(): Promise<{ total: number; omittedActive: number }>;
+	beginExport(): Promise<{ total: number }>;
 	finishExport(): Promise<{ runs: string[]; passes: { id: string; metadata: { rating: number }; run?: unknown }[][] }>;
 	restore(input: unknown, pauseAfter?: number): Promise<{ ok: boolean; value?: { stored: boolean }; message?: string }>;
 	paused(): boolean;
@@ -134,7 +134,7 @@ test('X42: portable run and shot walks keep one cut across real tabs', async ({ 
 	const linked = { ...shot('s1', 1), run: link };
 	await on(a, (r, s) => r.seed(s as unknown[]), [linked, shot('s2', 2)]);
 	await on(a, (r, runs) => r.mergeRuns(runs as string[]), [raw]);
-	expect(await on(b, (r) => r.beginExport())).toEqual({ total: 2, omittedActive: 0 });
+	expect(await on(b, (r) => r.beginExport())).toEqual({ total: 2 });
 	// Another tab updates the authority after the portable cut.
 	await on(a, (r, runs) => r.mergeRuns(runs as string[]), [raw.replace('20', '30'), '{"id":"run:other","updatedAt":30}']);
 	await on(a, (r, s) => r.seed(s as unknown[]), [{ ...shot('s1', 5), run: link }, shot('s3', 3)]);
@@ -143,7 +143,7 @@ test('X42: portable run and shot walks keep one cut across real tabs', async ({ 
 	expect(result.passes[0].map((s) => s.id)).toEqual(['s2', 's1']);
 	expect(result.passes[0][1]).toMatchObject({ metadata: { rating: 1 }, run: link });
 	expect(result.passes[1]).toEqual(result.passes[0]);
-	expect(await on(b, (r) => r.beginExport())).toEqual({ total: 3, omittedActive: 0 });
+	expect(await on(b, (r) => r.beginExport())).toEqual({ total: 3 });
 	const next = await on(b, (r) => r.finishExport());
 	expect(next.runs).toEqual([raw.replace('20', '30'), '{"id":"run:other","updatedAt":30}']);
 	expect(next.passes[0].find((s) => s.id === 's1')?.metadata.rating).toBe(5);

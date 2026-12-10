@@ -57,6 +57,8 @@ export function refusalMessage(plan: RestorePlan): string {
 			return `Couldn't read your ${STORE_NAMES[first.store ?? ''] ?? 'data'} just now, so nothing was changed.`;
 		case PlanCode.MachineBusy:
 			return 'Finish the shot or firmware update first. Nothing was changed.';
+		case PlanCode.DeletedShotsUnavailable:
+			return "Couldn't read the list of shots deleted on this device, so Merge could bring them back. Nothing was changed. Replace still works.";
 		case PlanCode.BadLines:
 		case PlanCode.HeaderDamaged:
 		case PlanCode.CountMismatch: {
@@ -154,6 +156,7 @@ export function confirmText(plan: RestorePlan): { title: string; message: string
 	]);
 	const keeps = counts([[plan.shots.keep, 'shot'], [bags(plan).keep, 'bag']]);
 	const deleted = plan.shots.deletedHere.length;
+	const leftOut = deletedLeftOutLine(plan);
 	return {
 		title: `Restore from ${sourceLine(plan)}?`,
 		message: [
@@ -163,7 +166,8 @@ export function confirmText(plan: RestorePlan): { title: string; message: string
 			...warningLines(plan),
 			deleted > 0
 				? `${plural(deleted, 'shot')} in this backup ${deleted === 1 ? 'was' : 'were'} deleted here and stay${deleted === 1 ? 's' : ''} deleted.`
-				: null
+				: null,
+			leftOut
 		]
 			.filter(Boolean)
 			.join(' ')
@@ -210,6 +214,8 @@ export function outcomeMessage(outcome: RestoreOutcome): string {
 				parts.push(`${plural(plan.shots.keep, 'shot')} already here ${plan.shots.keep === 1 ? 'was' : 'were'} kept.`);
 			}
 			if (plan.shots.fill.length > 0) parts.push(`Filled in ${plural(plan.shots.fill.length, 'curve')}.`);
+			const leftOut = deletedLeftOutLine(plan);
+			if (leftOut) parts.push(leftOut);
 			if (outcome.curvesFailed > 0) parts.push(`${plural(outcome.curvesFailed, 'curve')} couldn't be saved.`);
 			if (outcome.markerDropped) {
 				parts.push("Some old files from before the restore couldn't be cleaned up; they only take space.");
@@ -226,6 +232,15 @@ export function outcomeMessage(outcome: RestoreOutcome): string {
 			return parts.join(' ');
 		}
 	}
+}
+
+/**
+ * Shots the deleted-shots ledger kept out of a Merge (#956), in Beans import's
+ * words ("2 deleted shots left out"), or null when there are none.
+ */
+function deletedLeftOutLine(plan: RestorePlan): string | null {
+	const n = plan.shots.deletedLeftOut.length;
+	return n > 0 ? `${plural(n, 'deleted shot')} left out.` : null;
 }
 
 /** Shots the backup has that were deleted here: the report can bring them back. */

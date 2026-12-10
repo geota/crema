@@ -17,7 +17,13 @@
 //!
 //! **Merge only adds what's missing.** It never changes or removes what's
 //! here, whatever the timestamps say. The one exception is a curve: a row here
-//! with none takes the backup's ([`ShotPlan::fill`]). Replace makes the device
+//! with none takes the backup's ([`ShotPlan::fill`]). Nor does it bring back a
+//! shot deleted here: one with a tombstone is offered back
+//! ([`ShotPlan::deleted_here`]), and one the deleted-shots ledger proves was
+//! deleted is left out ([`ShotPlan::deleted_left_out`], #956): by its id, or
+//! for an older entry without one, its exact time and bag. A Merge of shots is
+//! refused when the ledger couldn't be read
+//! ([`PlanCode::DeletedShotsUnavailable`]). Replace makes the device
 //! match the backup for every store the backup carries, and leaves alone the
 //! stores it doesn't.
 //!
@@ -577,6 +583,10 @@ impl From<LineError> for LineIssue {
 pub struct ManifestShot {
     pub id: String,
     pub bean_id: Option<String>,
+    /// Its bag's name as the shot keeps it: with `completed_at`, how an
+    /// older deleted-shots ledger entry (one without an id) knows it (#956).
+    #[serde(default)]
+    pub bean_name: Option<String>,
     pub has_samples: bool,
     pub completed_at: u64,
     pub pinned: bool,
@@ -843,6 +853,7 @@ impl BackupScan {
                 if self.row(RowStore::Shots, &shot.id) {
                     self.manifest.shots.push(ManifestShot {
                         bean_id: shot.bean.as_ref().and_then(|b| b.bean_id.clone()),
+                        bean_name: shot.bean.as_ref().map(|b| b.name.clone()),
                         has_samples: !shot.record.samples.is_empty(),
                         completed_at: shot.completed_at,
                         pinned,
@@ -1272,6 +1283,13 @@ pub struct LocalState {
     /// marker. They don't count as here for `zero_debit`: a re-run after any
     /// prefix of the steps must end where a clean run does.
     pub added_beans: Vec<String>,
+    /// The device's deleted-shots ledger (#723, #956): Merge leaves out a
+    /// backup shot it proves was deleted ([`ShotPlan::deleted_left_out`]).
+    pub deleted_shots: Vec<crate::deleted_shots::DeletedShot>,
+    /// The ledger couldn't be read (#1013): `deleted_shots` may be missing
+    /// deletes, so a Merge that carries shots is refused rather than bring
+    /// them back. Replace still runs.
+    pub deleted_shots_unavailable: bool,
 }
 
 impl LocalState {
@@ -1364,6 +1382,10 @@ pub enum PlanCode {
     /// The backup's flow calibration can't be read: this device keeps its
     /// own (#697). A warning, never a refusal.
     FlowCalibrationKept,
+    /// The device's deleted-shots ledger couldn't be read (#1013): a Merge
+    /// with shots could bring deleted ones back, so it's refused. Replace
+    /// still runs.
+    DeletedShotsUnavailable,
 }
 
 /// One refusal or warning.
@@ -1454,6 +1476,11 @@ pub struct ShotPlan {
     pub zero_debit: Vec<String>,
     /// Rows the backup has that were deleted here: skipped, and offered back.
     pub deleted_here: Vec<String>,
+    /// Rows the backup has, not here, that the deleted-shots ledger proves
+    /// were deleted (#956): by id, or for an older entry without one, by exact
+    /// time and bag. Merge leaves them out and the report counts them, in
+    /// Beans import's words. Never offered back; Replace restores them.
+    pub deleted_left_out: Vec<String>,
     /// Rows here as tombstones that come back as the backup's row: on Replace,
     /// and on Merge with "bring back". Their tombstones are cancelled.
     pub revive: Vec<String>,
@@ -1800,6 +1827,9 @@ pub fn plan_restore(
     if local.machine_busy {
         refusals.push(PlanNote::new(PlanCode::MachineBusy));
     }
+    if !replace && local.deleted_shots_unavailable && !m.shots.is_empty() {
+        refusals.push(PlanNote::new(PlanCode::DeletedShotsUnavailable));
+    }
     let row_bad_lines = m.bad_lines.saturating_sub(u32::from(m.header_damaged));
     if m.header_damaged && !m.shots_export {
         let note = PlanNote::new(PlanCode::HeaderDamaged);
@@ -2030,6 +2060,46 @@ fn confirm_level(mode: RestoreMode, verdict: Verdict, shots: &ShotPlan) -> Confi
     }
 }
 
+/// The deleted-shots ledger as Merge reads it (#956, #1013).
+#[derive(Default)]
+struct MergeLedger<'a> {
+    ids: HashSet<&'a str>,
+    /// Entries without an id: exact completion ms and normalised bag.
+    older: HashSet<(i64, String)>,
+}
+
+impl<'a> MergeLedger<'a> {
+    fn of(entries: &'a [crate::deleted_shots::DeletedShot]) -> Self {
+        let mut ledger = Self::default();
+        for e in entries {
+            match e.shot_id.as_deref().filter(|id| !id.is_empty()) {
+                Some(id) => {
+                    ledger.ids.insert(id);
+                }
+                None => {
+                    ledger
+                        .older
+                        .insert((e.completed_at, normalised_bag(Some(&e.bean_name))));
+                }
+            }
+        }
+        ledger
+    }
+
+    fn proves_deleted(&self, shot: &ManifestShot) -> bool {
+        self.ids.contains(shot.id.as_str())
+            || i64::try_from(shot.completed_at).is_ok_and(|at| {
+                self.older
+                    .contains(&(at, normalised_bag(shot.bean_name.as_deref())))
+            })
+    }
+}
+
+/// A bag's name as the ledger keeps it: trimmed, lowercased, empty for none.
+fn normalised_bag(name: Option<&str>) -> String {
+    name.unwrap_or("").trim().to_lowercase()
+}
+
 fn shot_plan(
     m: &BackupManifest,
     local: &LocalState,
@@ -2050,6 +2120,14 @@ fn shot_plan(
     let mut plan = ShotPlan::default();
     let mut tombstones = TombstonePlan::default();
     let mut candidates: Vec<&ManifestShot> = Vec::new();
+    // Merge only: a shot deleted here whose row is gone, known by its id, or
+    // (an entry from before ids were kept) by its exact time and bag. Never
+    // the import's coarse key: another shot in the same second isn't it.
+    let ledger = if replace {
+        MergeLedger::default()
+    } else {
+        MergeLedger::of(&local.deleted_shots)
+    };
     for shot in &m.shots {
         match here.get(shot.id.as_str()) {
             Some(l) if l.deleted => {
@@ -2075,6 +2153,9 @@ fn shot_plan(
                 }
             }
             None if replace => plan.add.push(shot.id.clone()),
+            None if ledger.proves_deleted(shot) => {
+                plan.deleted_left_out.push(shot.id.clone());
+            }
             None => candidates.push(shot),
         }
     }

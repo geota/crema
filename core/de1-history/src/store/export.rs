@@ -107,15 +107,14 @@ pub struct ExportWalk {
     pub count: u32,
 }
 
-/// A portable export cut, with active-group omissions counted separately.
+/// A portable export cut (X42): every live shot row, and the run records
+/// but the open one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortableExportWalk {
     /// Names both the shot and run walks at this cut.
     pub token: u64,
     /// The rows the shot walk will return.
     pub count: u32,
-    /// Live shot rows excluded because they link to the current active run.
-    pub omitted_active: u32,
 }
 
 /// A row's `rid` and id, for paging by `rid`.
@@ -137,9 +136,9 @@ const WALK_SET: &str = "CREATE TEMP TABLE IF NOT EXISTS walk_set (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS temp.walk_set_rid ON walk_set(rid)";
 
-// X42: the active group's membership and the closed records are cut in
-// the same read transaction. Preserve a row's exact cut bytes on its
-// first edit while this walk is open (copy-on-write, no full shot copy).
+// X42: the shot membership and the closed records are cut in the same read
+// transaction. Preserve a row's exact cut bytes on its first edit while this
+// walk is open (copy-on-write, no full shot copy).
 // Legacy walks still use current rows. No permanent schema or portable
 // open record; heavy parts/series retain their existing hold semantics.
 // Explicitly skip already saved rows: the outer UPSERT's conflict policy
@@ -159,7 +158,6 @@ CREATE TEMP TABLE IF NOT EXISTS portable_row (
   row_json TEXT NOT NULL,
   PRIMARY KEY(token, rid)
 ) WITHOUT ROWID;
-CREATE TEMP TABLE IF NOT EXISTS portable_skip (rid INTEGER PRIMARY KEY) WITHOUT ROWID;
 CREATE TEMP TRIGGER IF NOT EXISTS portable_row_before_update
 BEFORE UPDATE OF row_json ON main.shot
 WHEN OLD.row_json IS NOT NEW.row_json
@@ -202,12 +200,14 @@ impl Store {
         })
     }
 
-    /// Begins a portable backup cut (X42), omitting exactly the current
-    /// active run and its linked shots, including older redo rows. Existing
-    /// dangling links outside that group are preserved verbatim.
-    /// The run table and eligible shot membership are read in the same
-    /// transaction. Local recovery copies use the full authority. Consumers
-    /// must use [Self::portable_export_runs_after] with this same token.
+    /// Begins a portable backup cut (X42, amended 2026-12-09): every live
+    /// shot row, those linked to the in-progress run included, and every run
+    /// record but the open one. A link to a run the cut doesn't hold is kept
+    /// verbatim; shots merge by id, so a later backup that brings the closed
+    /// run de-duplicates them. The run table and shot membership are read in
+    /// the same transaction. Local recovery copies use the full authority.
+    /// Consumers must use [Self::portable_export_runs_after] with this same
+    /// token.
     ///
     /// # Errors
     /// Not an authority, invalid local checkpoint, or a SQLite error.
@@ -222,47 +222,25 @@ impl Store {
         let token = self.walks.base + self.walks.issued;
         let token_i =
             i64::try_from(token).map_err(|_| StoreError::Refused("token range".into()))?;
-        let run = || -> std::result::Result<(usize, usize), super::error::Fail> {
+        let run = || -> std::result::Result<usize, super::error::Fail> {
             let tx = self.conn.unchecked_transaction()?;
             tx.execute_batch(WALK_SET)?;
             tx.execute_batch(PORTABLE_SET)?;
             let active = super::recipe_capture::active_projection(&tx)?.map(|o| o.run_id);
             tx.execute("INSERT INTO portable_token(token) VALUES (?1)", [token_i])?;
+            // Only the open run record is left out: it arrives in the first
+            // backup after it closes. Its linked shots are ordinary rows.
             tx.execute("INSERT INTO portable_run(token,id,row_json) SELECT ?1,id,row_json FROM run WHERE id IS NOT ?2", (token_i, active.as_deref()))?;
-            // Stream the light row JSON through the same RunRef parser as
-            // history, not a potentially stale derive or SQLite's JSON path
-            // interpretation of repeated keys. No full shot data is copied.
-            tx.execute("DELETE FROM portable_skip", [])?;
-            let mut omitted_active = 0;
-            if let Some(active_id) = active.as_deref() {
-                let mut q = tx.prepare(
-                    "SELECT rid,row_json FROM shot WHERE deleted_at IS NULL AND hold_delete=0",
-                )?;
-                let mut rows = q.query([])?;
-                let mut skip = tx.prepare("INSERT INTO portable_skip(rid) VALUES (?1)")?;
-                while let Some(row) = rows.next()? {
-                    let rid: i64 = row.get(0)?;
-                    let raw: String = row.get(1)?;
-                    // An unreadable row follows the existing shell's
-                    // unreadable-row omission/report path, not a fabricated link.
-                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
-                        continue;
-                    };
-                    if let Some(link) = v.get("run").and_then(de1_domain::RunRef::from_value)
-                        && link.run_id == active_id
-                    {
-                        omitted_active += skip.execute([rid])?;
-                    }
-                }
-            }
-            let n = tx.execute("INSERT INTO walk_set(token,pos,rid)
+            let n = tx.execute(
+                "INSERT INTO walk_set(token,pos,rid)
                 SELECT ?1, ROW_NUMBER() OVER (ORDER BY completed_at DESC,id DESC), rid FROM shot
-                WHERE deleted_at IS NULL AND hold_delete=0 AND rid NOT IN(SELECT rid FROM portable_skip)", [token_i])?;
-            tx.execute("DELETE FROM portable_skip", [])?;
+                WHERE deleted_at IS NULL AND hold_delete=0",
+                [token_i],
+            )?;
             tx.commit()?;
-            Ok((n, omitted_active))
+            Ok(n)
         };
-        let (n, omitted_active) = run().map_err(|e| match e {
+        let n = run().map_err(|e| match e {
             super::error::Fail::Store(e) => e,
             super::error::Fail::Sql(e, source) => error_of(&e, source),
         })?;
@@ -271,7 +249,6 @@ impl Store {
         Ok(PortableExportWalk {
             token,
             count: u32::try_from(n).unwrap_or(u32::MAX),
-            omitted_active: u32::try_from(omitted_active).unwrap_or(u32::MAX),
         })
     }
 
