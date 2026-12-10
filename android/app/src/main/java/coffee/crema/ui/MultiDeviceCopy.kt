@@ -253,12 +253,13 @@ internal fun pairWindowLine(openSeconds: Int, lockedSeconds: Int, thisHub: Strin
 
 // §6.5, forgetting and the key.
 
-internal fun forgetRemoteTitle(remote: String): String = "Forget $remote?"
-internal const val FORGET_REMOTE_BODY = "It will be disconnected now and has to pair again."
-internal fun forgetHubTitle(hub: String): String = "Forget $hub?"
-internal const val FORGET_HUB_BODY = "This device will stop connecting through it until you pair again."
-internal const val RESET_KEY_TITLE = "Reset this device's pairing key?"
-internal const val RESET_KEY_BODY = "Every paired device has to pair with it again."
+// The confirms follow X44: the name sits in the body, not the title.
+internal const val FORGET_REMOTE_TITLE = "Forget remote?"
+internal fun forgetRemoteBody(remote: String): String = "“$remote” is disconnected now and has to pair again."
+internal const val FORGET_HUB_TITLE = "Forget hub?"
+internal fun forgetHubBody(hub: String): String = "This device stops connecting through “$hub” until you pair again."
+internal const val RESET_KEY_TITLE = "Reset pairing key?"
+internal const val RESET_KEY_BODY = "Every paired device has to pair with this one again."
 
 /** A superseded hub pin's line (§2.10): "Last seen 3 days ago · replaced". */
 internal fun lastSeenReplaced(lastSeenMs: Long, nowMs: Long): String =

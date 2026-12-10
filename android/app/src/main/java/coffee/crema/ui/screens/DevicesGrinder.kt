@@ -356,8 +356,8 @@ private fun GrinderSettings(vm: MainViewModel, ui: MainUiState, g: Grinder, wide
     }
     if (removing) {
         CremaConfirmDialog(
-            title = "Remove ${g.name}?",
-            body = "It leaves Devices and the pickers. Shots and bags keep it, and you can restore it from Archived.",
+            title = "Remove grinder?",
+            body = coffee.crema.ui.removeGrinderBody(g.name),
             confirmLabel = "Remove",
             action = ConfirmAction.RemoveGrinder,
             onConfirm = { removing = false; vm.archiveGrinder(g.id) },

@@ -132,6 +132,7 @@
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { describeUnsyncedStop } from '#lib/services/shot-sync.js';
 	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { deleteShotText, shotWhen } from '#lib/components/shared/confirm-copy.js';
 	import { recallView } from '#lib/state/view-memory.js';
 	import { persistView, useScrollMemory } from '#lib/state/use-view-memory.svelte.js';
 	import { historyDb } from '#lib/history-db/start.js';
@@ -640,12 +641,12 @@
 	 * and drains it now, so the uploaded copy is removed too.
 	 */
 	async function handleDelete(shot: AnyShot, opts: { remote: boolean }): Promise<void> {
-		const label = shot.profileName ?? (methodOf(shot) ? methodLabel(methodOf(shot), shot.brewMethodLabel) : 'this shot');
-		const pinNote = shot.pinned === true ? ' It is pinned.' : '';
-		const msg = opts.remote
-			? `Delete "${label}" from this device and Visualizer?${pinNote} This cannot be undone.`
-			: `Delete "${label}" from this device?${pinNote} This cannot be undone.`;
-		if (!(await confirmAction({ type: 'deleteShot' }, { message: msg, confirmLabel: 'Delete' }))) return;
+		const name = shot.profileName ?? (methodOf(shot) ? methodLabel(methodOf(shot), shot.brewMethodLabel) : 'Shot');
+		const text = deleteShotText(
+			{ name, when: shot.completedAt ? shotWhen(shot.completedAt) : null, pinned: shot.pinned === true },
+			opts.remote
+		);
+		if (!(await confirmAction({ type: 'deleteShot' }, text))) return;
 		const visualizerId = shot.visualizerId ?? null;
 		const wasSelected = selected?.id === shot.id;
 		const onDetailScreen = phoneDetail && phoneShot === shot.id;

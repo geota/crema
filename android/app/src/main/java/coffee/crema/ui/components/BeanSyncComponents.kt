@@ -202,7 +202,6 @@ fun RoasterMergeBanner(
             title = "Merge roasters?",
             body = "Move ${suggestion.bagCount} bag(s) from “$dupe” to “$canonical” and tag “$dupe” as a duplicate of “$canonical”?",
             confirmLabel = "Merge",
-            icon = "link",
             onConfirm = { confirm = false; onMerge() },
             onDismiss = { confirm = false },
         )
@@ -268,12 +267,13 @@ fun AlsoDeleteOnVisualizer(checked: Boolean, onChange: (Boolean) -> Unit, what: 
  * A delete confirm with the remote option (web delete split-button:
  * "Delete from this device" / "Delete here and on Visualizer"). The option
  * shows only when [remoteAvailable] (signed in + the row is on Visualizer);
- * it defaults off, like the web's primary "this device" action.
+ * it defaults off, like the web's primary "this device" action. The body
+ * follows it ("… from this device and from Visualizer", X44).
  */
 @Composable
 fun DeleteWithVisualizerDialog(
     title: String,
-    body: String,
+    body: (alsoOnVisualizer: Boolean) -> String,
     what: String,
     /** The delete this confirms ([ConfirmAction.DeleteBag], [ConfirmAction.DeleteShot]): its gate is the core's. */
     action: ConfirmAction,
@@ -284,9 +284,8 @@ fun DeleteWithVisualizerDialog(
     var alsoRemote by remember { mutableStateOf(false) }
     CremaConfirmDialog(
         title = title,
-        body = body,
+        body = body(remoteAvailable && alsoRemote),
         confirmLabel = "Delete",
-        icon = "trash",
         action = action,
         onConfirm = { onConfirm(remoteAvailable && alsoRemote) },
         onDismiss = onDismiss,
@@ -310,17 +309,12 @@ fun RoasterDeleteDialog(
 ) {
     var cascade by remember { mutableStateOf(false) }
     var alsoRemote by remember { mutableStateOf(false) }
-    val bags = "$linkedBagCount bag${if (linkedBagCount == 1) "" else "s"}"
+    val bags = coffee.crema.ui.plural(linkedBagCount, "bag")
     val remote = remoteAvailable(cascade)
     CremaConfirmDialog(
         title = "Delete roaster?",
-        body = when {
-            linkedBagCount == 0 -> "“$roasterName” will be removed. This can’t be undone."
-            cascade -> "“$roasterName” and its $bags will be removed. This can’t be undone."
-            else -> "“$roasterName” will be removed. Its $bags stay in your library, unlinked."
-        },
-        confirmLabel = "Delete",
-        icon = "trash",
+        body = coffee.crema.ui.deleteRoasterBody(roasterName, linkedBagCount, cascade && linkedBagCount > 0, remote && alsoRemote),
+        confirmLabel = coffee.crema.ui.deleteRoasterLabel(linkedBagCount, cascade),
         action = ConfirmAction.DeleteRoaster,
         onConfirm = { onConfirm(remote && alsoRemote, cascade && linkedBagCount > 0) },
         onDismiss = onDismiss,

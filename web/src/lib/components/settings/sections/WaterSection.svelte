@@ -1,5 +1,4 @@
 <script lang="ts">
-	import InfoIcon from 'phosphor-svelte/lib/InfoIcon';
 	/**
 	 * Water & maintenance section — filter life, descaling, clean cycle, and the
 	 * water-chemistry block.
@@ -53,6 +52,8 @@
 	import StToggle from '../StToggle.svelte';
 	import StMaintenanceRow from '../StMaintenanceRow.svelte';
 	import { gateFor } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import ConfirmPanel from '#lib/components/shared/ConfirmPanel.svelte';
+	import { maintenanceText } from '#lib/components/shared/confirm-copy.js';
 
 	let { app }: { app: CremaApp | null } = $props();
 
@@ -162,34 +163,11 @@
 	type CycleKind = 'descale' | 'clean' | 'steamrinse';
 	/** A cycle's gate, from the core's table (#602): a plain yes. */
 	const cycleGate = gateFor({ type: 'startMaintenance' });
-	type CycleSpec = {
-		title: string;
-		copy: string;
-		runLabel: string;
-		state: MachineState;
-	};
-	const CYCLES: Record<CycleKind, CycleSpec> = {
-		descale: {
-			title: 'Run descale cycle?',
-			copy:
-				'This will pump descaling solution through the group head. The cycle takes ~15 minutes. Make sure the drip tray is empty.',
-			runLabel: 'Run cycle',
-			state: MachineState.Descale
-		},
-		clean: {
-			title: 'Run cleaning cycle?',
-			copy:
-				'Install a blind basket with cleaning tablet. The cycle pumps water through the puck-side at high pressure.',
-			runLabel: 'Run cycle',
-			state: MachineState.Clean
-		},
-		steamrinse: {
-			title: 'Run steam rinse?',
-			copy:
-				'Clears the steam line. Make sure the wand is over the drip tray.',
-			runLabel: 'Run cycle',
-			state: MachineState.SteamRinse
-		}
+	/** The machine state each cycle requests. */
+	const CYCLE_STATES: Record<CycleKind, MachineState> = {
+		descale: MachineState.Descale,
+		clean: MachineState.Clean,
+		steamrinse: MachineState.SteamRinse
 	};
 
 	/** Which cycle is being confirmed, or `null` when no modal is open. */
@@ -197,9 +175,7 @@
 	/** Whether the request is in-flight — disables the Run button. */
 	let running = $state(false);
 
-	const pendingSpec = $derived<CycleSpec | null>(
-		pendingCycle ? CYCLES[pendingCycle] : null
-	);
+	const pendingSpec = $derived(pendingCycle ? maintenanceText(pendingCycle) : null);
 
 	function openCycle(kind: CycleKind): void {
 		if (!connected || !machineIdle) return;
@@ -215,20 +191,13 @@
 		if (pendingCycle == null || pendingSpec == null || !app) return;
 		running = true;
 		try {
-			await app.requestMachineState(pendingSpec.state);
+			await app.requestMachineState(CYCLE_STATES[pendingCycle]);
 			pendingCycle = null;
 		} catch {
 			// The orchestrator already logged via the event stream; leave the
 			// modal open so the user can retry or cancel.
 		} finally {
 			running = false;
-		}
-	}
-
-	function onModalKeydown(e: KeyboardEvent): void {
-		if (e.key === 'Escape' && pendingCycle != null) {
-			e.preventDefault();
-			cancelCycle();
 		}
 	}
 
@@ -270,7 +239,6 @@
 	}
 </script>
 
-<svelte:window onkeydown={onModalKeydown} />
 
 <StSectionHead
 	eyebrow="Health"
@@ -615,60 +583,22 @@
 
 {#if pendingCycle != null && pendingSpec != null}
 	<!--
-		Cycle-confirmation modal — scrim + centred panel. Click the scrim or
-		press Escape to close. A single "Run cycle" button fires the
-		`requestMachineState` write; we do NOT auto-reset the tracker (the
-		cycle starting is not proof that it completed properly — the user
-		marks it complete manually after they've reinstalled the regular
-		basket). Type-to-confirm is overkill here: the cycle is user-
-		initiated and reversible by power-cycling, so a click + confirm is
-		enough.
+		The cycle confirm (X44): the shared panel. Starting a cycle does NOT
+		auto-reset the tracker (the cycle starting is not proof that it
+		completed properly: the user marks it complete after reinstalling the
+		regular basket). A plain yes is enough: the cycle is user-initiated and
+		reversible by power-cycling.
 	-->
-	<div
-		class="cyc-scrim"
-		role="presentation"
-		onclick={cancelCycle}
-		onkeydown={(e) => {
-			if (e.key === 'Enter' || e.key === ' ') cancelCycle();
-		}}
-	>
-		<div
-			class="cyc-panel"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="cyc-title"
-			tabindex="-1"
-			onclick={(e) => e.stopPropagation()}
-			onkeydown={(e) => e.stopPropagation()}
-		>
-			<div class="cyc-head">
-				<div class="t-eyebrow">Maintenance cycle</div>
-				<h2 id="cyc-title">{pendingSpec.title}</h2>
-			</div>
-			<div class="cyc-banner" role="alert">
-				<InfoIcon aria-hidden="true" />
-				<span>{pendingSpec.copy}</span>
-			</div>
-			<div class="cyc-actions">
-				<button
-					type="button"
-					class="st-btn st-btn-secondary"
-					onclick={cancelCycle}
-					disabled={running}
-				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					class={['st-btn', cycleGate.danger ? 'st-btn-danger' : 'st-btn-primary']}
-					onclick={confirmCycle}
-					disabled={running || !connected || !machineIdle}
-				>
-					{running ? 'Starting…' : pendingSpec.runLabel}
-				</button>
-			</div>
-		</div>
-	</div>
+	<ConfirmPanel
+		title={pendingSpec.title}
+		message={pendingSpec.message}
+		confirmLabel={running ? 'Starting…' : pendingSpec.confirmLabel}
+		danger={cycleGate.danger}
+		confirmDisabled={running || !connected || !machineIdle}
+		cancelDisabled={running}
+		onConfirm={confirmCycle}
+		onCancel={cancelCycle}
+	/>
 {/if}
 
 <style>
@@ -677,61 +607,5 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 12px;
-	}
-
-	.cyc-scrim {
-		position: fixed;
-		inset: 0;
-		background: rgba(0, 0, 0, 0.55);
-		backdrop-filter: blur(4px);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		z-index: 1000;
-		padding: 24px;
-	}
-	.cyc-panel {
-		background: var(--bg-surface);
-		color: var(--fg-1);
-		border: 1px solid rgba(var(--tint-rgb), 0.12);
-		border-radius: 12px;
-		box-shadow:
-			0 24px 48px rgba(0, 0, 0, 0.35),
-			0 4px 12px rgba(0, 0, 0, 0.2);
-		max-width: 440px;
-		width: 100%;
-		padding: 24px;
-		display: flex;
-		flex-direction: column;
-		gap: 20px;
-		outline: none;
-	}
-	.cyc-head h2 {
-		margin: 4px 0 0 0;
-		font-size: 18px;
-		font-weight: 600;
-	}
-	.cyc-banner {
-		display: flex;
-		align-items: flex-start;
-		gap: 10px;
-		padding: 12px 14px;
-		border-radius: 8px;
-		font-size: 13px;
-		line-height: 1.45;
-		background: rgba(var(--copper-rgb), 0.08);
-		border: 1px solid rgba(var(--copper-rgb), 0.25);
-		color: var(--fg-1);
-	}
-	.cyc-banner :global(svg) {
-		flex-shrink: 0;
-		font-size: 18px;
-		margin-top: 1px;
-		color: var(--fg-accent);
-	}
-	.cyc-actions {
-		display: flex;
-		gap: 8px;
-		justify-content: flex-end;
 	}
 </style>

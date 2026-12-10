@@ -11736,6 +11736,11 @@ sealed class ConfirmAction {
 	@Serializable
 	@SerialName("startEmptyHistory")
 	object StartEmptyHistory: ConfirmAction()
+	/// Put Crema's own settings back to their defaults; the library and
+	/// history stay.
+	@Serializable
+	@SerialName("resetPreferences")
+	object ResetPreferences: ConfirmAction()
 	@Serializable
 	@SerialName("deleteBag")
 	object DeleteBag: ConfirmAction()

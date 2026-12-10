@@ -62,7 +62,7 @@ class PhoneNavHostTest {
 
         compose.runOnIdle { request = "history" }
         compose.onNodeWithText("Discard unsaved changes?").assertExists()
-        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Keep editing").performClick()
         compose.onNodeWithText("Unsaved draft").assertExists()
         compose.onNodeWithText("History destination").assertDoesNotExist()
 

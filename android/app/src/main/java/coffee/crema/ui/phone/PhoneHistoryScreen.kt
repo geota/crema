@@ -1364,7 +1364,7 @@ private fun PhoneShotDetail(
     if (confirmDelete) {
         coffee.crema.ui.components.DeleteWithVisualizerDialog(
             title = "Delete shot?",
-            body = coffee.crema.ui.screens.deleteBody(shot),
+            body = { remote -> coffee.crema.ui.screens.deleteBody(shot, remote) },
             what = "shot",
             action = ConfirmAction.DeleteShot,
             remoteAvailable = vm.canDeleteShotOnVisualizer(shot),

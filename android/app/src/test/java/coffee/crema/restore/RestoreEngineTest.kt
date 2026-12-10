@@ -291,8 +291,8 @@ class RestoreEngineTest {
     /** #680: the "Back up first" label is the core's, as web's. */
     @Test
     fun backUpFirstSaysWhereItGoes() {
-        assertEquals("Back up to Drive first", backUpFirstLabel(coffee.crema.core.BackupDestination.Drive))
-        assertEquals("Back up to a file first", backUpFirstLabel(coffee.crema.core.BackupDestination.File))
+        assertEquals("To Drive", backUpFirstLabel(coffee.crema.core.BackupDestination.Drive))
+        assertEquals("To a file", backUpFirstLabel(coffee.crema.core.BackupDestination.File))
     }
 
     @Test

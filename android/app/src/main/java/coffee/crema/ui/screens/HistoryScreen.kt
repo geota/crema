@@ -1405,7 +1405,7 @@ private fun ShotDetail(
         if (confirmDelete) {
             coffee.crema.ui.components.DeleteWithVisualizerDialog(
                 title = "Delete shot?",
-                body = deleteBody(shot),
+                body = { remote -> deleteBody(shot, remote) },
                 what = "shot",
                 action = ConfirmAction.DeleteShot,
                 remoteAvailable = remoteDeleteAvailable,
@@ -1756,8 +1756,24 @@ private fun shotRatio(shot: ShotMeta): String? =
 internal const val REPLAY_MARK = "replay"
 
 /** The delete confirmation's body: a pinned shot says so (#311). */
-internal fun deleteBody(shot: ShotMeta): String =
-    "This shot will be removed from this device." + (if (shot.pinned) " It is pinned." else "") + " This can’t be undone."
+/** The name a Delete shot confirm gives a shot: its profile, or a brew's recipe or method. */
+internal fun shotDeleteName(shot: ShotMeta): String {
+    val method = shot.methodOf
+    return if (method != null) {
+        shot.recipeName ?: methodLabel(method)
+    } else {
+        shot.profileName?.trim()?.takeIf { it.isNotEmpty() } ?: coffee.crema.history.UNTITLED_SHOT
+    }
+}
+
+/** The Delete shot body (X44): the shot named by its profile (or method), date and time. */
+internal fun deleteBody(shot: ShotMeta, remote: Boolean, nowMs: Long = System.currentTimeMillis()): String =
+    coffee.crema.ui.deleteShotBody(
+        name = shotDeleteName(shot),
+        whenText = shot.completedAtMs.takeIf { it > 0 }?.let { coffee.crema.ui.shotWhen(it, nowMs) },
+        pinned = shot.pinned,
+        remote = remote,
+    )
 
 /** "Type at least 3 letters" under a search box holding 1 or 2 (#310 SPEC §5, owner question 3). */
 @Composable

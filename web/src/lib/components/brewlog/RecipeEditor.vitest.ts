@@ -122,7 +122,7 @@ describe('the recipe editor asks before dropping a draft', () => {
 				title: 'Discard unsaved changes?',
 				message: 'Your edits haven’t been saved.',
 				confirmLabel: 'Discard',
-				cancelLabel: 'Cancel',
+				cancelLabel: 'Keep editing',
 				danger: false
 			});
 			expect(onClose).not.toHaveBeenCalled();
@@ -152,7 +152,7 @@ describe('the recipe editor asks before dropping a draft', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		answer(true);
@@ -199,7 +199,7 @@ describe('the recipe editor asks before dropping a draft', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		answer(true);

@@ -4,7 +4,12 @@ import coffee.crema.ui.fmt
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -125,17 +130,17 @@ fun rememberSettingsConfirmState(vm: MainViewModel): SettingsConfirmState {
 @Composable
 fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: MainUiState) {
     if (state.confirmResetPrefs) CremaConfirmDialog(
-        title = "Reset preferences?",
-        body = "Crema's settings return to their defaults. Your beans, profiles and shots are kept.",
-        confirmLabel = "Reset",
+        title = coffee.crema.ui.RESET_PREFERENCES_TEXT.title,
+        body = coffee.crema.ui.RESET_PREFERENCES_TEXT.body,
+        confirmLabel = coffee.crema.ui.RESET_PREFERENCES_TEXT.confirmLabel,
+        action = ConfirmAction.ResetPreferences,
         onConfirm = { vm.resetPreferences(); state.confirmResetPrefs = false },
         onDismiss = { state.confirmResetPrefs = false },
     )
     if (state.confirmErase) CremaConfirmDialog(
-        title = "Erase all data?",
-        body = "Every bean, bag photo, roaster, shot, recipe and custom profile, all preferences, Bluetooth session captures, and your Visualizer, Decent and Google Drive sign-ins with their sync settings and activity will be permanently deleted from this device. Built-in profiles and backups you saved remain. This can't be undone.",
-        confirmLabel = "Erase everything",
-        icon = "trash",
+        title = coffee.crema.ui.ERASE_ALL_TEXT.title,
+        body = coffee.crema.ui.ERASE_ALL_TEXT.body,
+        confirmLabel = coffee.crema.ui.ERASE_ALL_TEXT.confirmLabel,
         action = ConfirmAction.EraseAll,
         onConfirm = { vm.eraseAll(); state.confirmErase = false },
         onDismiss = { state.confirmErase = false },
@@ -145,10 +150,11 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
     // dialog here requires the same typed value before Confirm arms.
     // The staged value is one of the row's choices ("120", "230"), so always a number.
     state.pendingHeaterVoltage?.toUShortOrNull()?.let { volts ->
+        val text = coffee.crema.ui.mainsVoltageText(volts.toInt())
         CremaConfirmDialog(
-            title = "Confirm machine voltage",
-            body = "Wrong voltage on your mains can permanently damage your heater. Verify your wall outlet matches before proceeding, then type $volts to confirm.",
-            confirmLabel = "Set $volts V",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.SetMainsVoltage(volts),
             onConfirm = {
                 vm.setHeaterVoltage(volts.toInt())
@@ -162,10 +168,11 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
     // mis-set: typed back like the voltage, but not shown as destructive (#602).
     // The staged value is one of the row's choices ("50", "60"), so always a number.
     state.pendingLineFreq?.toUShortOrNull()?.let { hz ->
+        val text = coffee.crema.ui.mainsFrequencyText(hz.toInt())
         CremaConfirmDialog(
-            title = "Confirm AC mains frequency",
-            body = "Wrong AC frequency mis-calibrates the volume integrator (no hardware damage, but shot volumes drift up to 5 %). Verify your mains frequency, then type $hz to confirm.",
-            confirmLabel = "Set $hz Hz",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.SetMainsFrequency(hz),
             onConfirm = {
                 vm.setLineFrequency(hz.toFloat())
@@ -186,10 +193,11 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
             val name = vm.ui.value.profiles.firstOrNull { it.id == p.profileId }?.name ?: "The active profile"
             " $name uses its own value (${coffee.crema.ui.FlowCalText.times(p.value)}). This applies to profiles without one."
         } ?: ""
+        val text = coffee.crema.ui.setFlowDefaultText(fmt("%.2f", mult))
         CremaConfirmDialog(
-            title = "Set the machine default?",
-            body = "Profiles without their own value pour at this multiplier (×${fmt("%.2f",  mult)}).$ownNote Calibrate only against a known reference. Type flow to confirm.",
-            confirmLabel = "Apply ×${fmt("%.2f",  mult)}",
+            title = text.title,
+            body = text.body + ownNote,
+            confirmLabel = text.confirmLabel,
             // A deliberate input, not a destructive one: no danger styling, any case (as web).
             action = ConfirmAction.SetFlowDefault,
             onConfirm = {
@@ -202,15 +210,11 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
     // Maintenance cycles take minutes and need the kit fitted — confirm first
     // (web WaterSection's cycle ConfirmDialog).
     state.pendingCycle?.let { cycle ->
-        val label = when (cycle) { "descale" -> "descale"; "clean" -> "cleaning"; else -> "steam rinse" }
+        val text = coffee.crema.ui.maintenanceText(cycle)
         CremaConfirmDialog(
-            title = "Start the $label cycle?",
-            body = when (cycle) {
-                "descale" -> "Have descaling solution in the tank and a container under the group. The cycle takes several minutes."
-                "clean" -> "Fit the blind basket with cleaning tablet before starting. The cycle takes several minutes."
-                else -> "Runs a short steam-wand rinse. Keep the wand over the drip tray."
-            },
-            confirmLabel = "Start",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.StartMaintenance,
             onConfirm = {
                 when (cycle) {
@@ -285,33 +289,50 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
         val wipes = report.confirm is ConfirmLevel.Typed
         // A wipe waits for every backup, its own Back up first and any other (#608 review).
         val backupRunning = report.backingUp || ui.backupProgress.isNotEmpty() || ui.drive.busy
+        val toDrive = ui.drive.connected
+        // X44: Back up first is a choice inside this one dialog, on by default.
+        var backUpFirst by rememberSaveable { mutableStateOf(true) }
+        val backUp = wipes && report.offerBackUpFirst && backUpFirst
         CremaConfirmDialog(
             title = report.title,
             body = report.message,
-            confirmLabel = if (wipes) "Replace everything" else "Restore",
-            icon = if (wipes) "trash" else null,
+            confirmLabel = when {
+                report.backingUp -> "Backing up…"
+                backUp -> "Back up, then replace"
+                wipes -> "Replace everything"
+                else -> "Restore"
+            },
             action = if (wipes) ConfirmAction.RestoreReplace else ConfirmAction.RestoreMerge,
             armed = !(wipes && backupRunning),
-            onConfirm = vm::confirmRestore,
+            onConfirm = { if (backUp) vm.restoreBackUpThenReplace(toDrive) else vm.confirmRestore() },
             onDismiss = vm::dismissRestore,
-            extra = if (report.offerBringBack || report.offerBackUpFirst) {
+            extra = if (report.bringBack > 0 || (wipes && report.offerBackUpFirst)) {
                 {
-                    if (report.offerBringBack) {
-                        CremaButton(onClick = vm::restoreBringBack, variant = CremaButtonVariant.Outlined, label = "Bring them back too")
-                    }
-                    if (report.offerBackUpFirst) {
-                        CremaButton(
-                            onClick = { vm.restoreBackUpFirst() },
-                            enabled = !backupRunning,
-                            variant = CremaButtonVariant.Outlined,
-                            icon = if (ui.drive.connected) "cloud-arrow-up" else "download-simple",
-                            label = when {
-                                report.backingUp -> "Backing up…"
-                                else -> coffee.crema.restore.backUpFirstLabel(
-                                    if (ui.drive.connected) coffee.crema.core.BackupDestination.Drive else coffee.crema.core.BackupDestination.File,
-                                )
-                            },
+                    if (!wipes && report.bringBack > 0) {
+                        coffee.crema.ui.components.ConfirmCheckbox(
+                            checked = report.reviving,
+                            label = "Also bring back ${coffee.crema.ui.plural(report.bringBack, "shot")} deleted on this device",
+                            onChange = { if (it) vm.restoreBringBack() else vm.restoreKeepDeleted() },
                         )
+                    }
+                    if (wipes && report.offerBackUpFirst) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Back up first", style = MaterialTheme.typography.labelMedium)
+                            coffee.crema.ui.components.CremaSegmentedButton(
+                                options = listOf(
+                                    coffee.crema.ui.components.SegOption(
+                                        "yes",
+                                        coffee.crema.restore.backUpFirstLabel(
+                                            if (toDrive) coffee.crema.core.BackupDestination.Drive else coffee.crema.core.BackupDestination.File,
+                                        ),
+                                    ),
+                                    coffee.crema.ui.components.SegOption("no", "Don’t back up"),
+                                ),
+                                value = if (backUpFirst) "yes" else "no",
+                                onChange = { backUpFirst = it == "yes" },
+                                fillWidth = true,
+                            )
+                        }
                     }
                 }
             } else {

@@ -333,7 +333,6 @@ fun PhoneProfilesScreen(
             title = "Delete profile?",
             body = coffee.crema.ui.profileDeleteBody(p.name, ui.beans.preferringProfileCount(p.id)),
             confirmLabel = "Delete",
-            icon = "trash",
             action = ConfirmAction.DeleteProfile,
             onConfirm = { vm.deleteProfile(p.id); confirmDelete = null },
             onDismiss = { confirmDelete = null },

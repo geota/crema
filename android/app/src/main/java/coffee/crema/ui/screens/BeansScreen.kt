@@ -206,10 +206,9 @@ fun BeansScreen(
     var importOpen by remember { mutableStateOf(false) }
     if (importOpen) {
         coffee.crema.ui.components.CremaConfirmDialog(
-            title = "Import beans",
+            title = "Import bags?",
             body = coffee.crema.ui.BEANS_IMPORT_BODY,
             confirmLabel = "Choose file",
-            icon = "upload-simple",
             onConfirm = { importOpen = false; importLauncher.launch(arrayOf("*/*")) },
             onDismiss = { importOpen = false },
         )
@@ -775,15 +774,15 @@ private fun BeanCard(
                 CremaOverflowMenu(items = buildList {
                     add(OverflowItem(if (frozen) "drop" else "snowflake", if (frozen) "Defrost" else "Freeze bag", onFreezeToggle))
                     add(OverflowItem("archive", if (bean.archivedAt != null) "Unarchive" else "Archive", onArchiveToggle))
-                    add(OverflowItem("trash", "Delete bean", { confirmDelete = true }, danger = true))
+                    add(OverflowItem("trash", "Delete bag", { confirmDelete = true }, danger = true))
                 })
             }
         }
     }
     if (confirmDelete) {
         coffee.crema.ui.components.DeleteWithVisualizerDialog(
-            title = "Delete bean?",
-            body = "“${bean.name}” will be removed. This can’t be undone.",
+            title = "Delete bag?",
+            body = { remote -> coffee.crema.ui.deleteBagBody(bean.name, remote) },
             what = "bag",
             action = ConfirmAction.DeleteBag,
             remoteAvailable = remoteDeleteAvailable,

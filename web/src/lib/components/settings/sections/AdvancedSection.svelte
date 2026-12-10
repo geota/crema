@@ -46,6 +46,7 @@
 	import MainsConfirmModal from '../MainsConfirmModal.svelte';
 	import { onMount } from 'svelte';
 	import { confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { ERASE_ALL, RESET_PREFERENCES } from '#lib/components/shared/confirm-copy.js';
 	import { appLogBody, appLogTarget, sendAppLog } from '#lib/decent/applog.js';
 	import { factoryResetLocalData } from '#lib/security/factory-reset.js';
 	import { stopHistoryDb } from '#lib/history-db/start.js';
@@ -77,6 +78,7 @@
 		const kb = Math.max(1, Math.round(body.logBytes / 1024));
 		const dropped = body.droppedLines > 0 ? ` (the oldest ${body.droppedLines} left out)` : '';
 		const ok = await confirmDialog({
+			title: 'Send the event log to Decent?',
 			message:
 				`Send this session's event log to Decent support? It goes to decentespresso.com under ${target.email}, ` +
 				`with Crema ${__APP_VERSION__}, DE1 ${target.serial}${target.firmware ? ` (firmware ${target.firmware})` : ''} ` +
@@ -229,9 +231,9 @@
 		if (!app || resetBusy) return;
 		if (
 			!(await confirmAction({ type: 'resetMachineSettings' }, {
-				message:
-					'Reset the 7 DE1 machine settings to factory defaults? Your flow calibration stays as it is.',
-				confirmLabel: 'Reset',
+				title: 'Reset machine settings?',
+				message: 'The 7 DE1 machine settings go back to factory defaults. Your flow calibration stays.',
+				confirmLabel: 'Reset'
 			}))
 		) {
 			return;
@@ -273,11 +275,7 @@
 
 	async function resetPreferences(): Promise<void> {
 		if (
-			await confirmDialog({
-				message:
-					'Restore default brew, display, sound and advanced settings? Profiles and shot history are untouched.',
-				confirmLabel: 'Restore'
-			})
+			await confirmAction({ type: 'resetPreferences' }, RESET_PREFERENCES)
 		) {
 			settings.reset();
 		}
@@ -296,21 +294,7 @@
 	async function factoryReset(): Promise<void> {
 		if (typeof window === 'undefined' || resetting) return;
 		// The highest-blast-radius action: a typed word, as on Android.
-		const ok = await confirmAction({ type: 'eraseAll' }, {
-			title: 'Reset the Crema app on this device?',
-			message:
-				'This permanently erases from this browser:\n' +
-				'  • custom profiles + library overrides\n' +
-				'  • shot history, telemetry + per-shot captures\n' +
-				'  • bean library, roasters + bag photos\n' +
-				'  • brew recipes + all app preferences\n' +
-				'  • Visualizer, Decent and Google Drive sign-ins\n' +
-				'    (Visualizer and Drive access is revoked too)\n\n' +
-				'Backups you saved to files or Google Drive are not deleted.\n' +
-				'Your DE1 is NOT affected — uploaded profiles, calibration, and\n' +
-				'machine settings stay on the firmware. The page will reload.',
-			confirmLabel: 'Reset app'
-		});
+		const ok = await confirmAction({ type: 'eraseAll' }, ERASE_ALL);
 		if (!ok) return;
 		resetting = true;
 		const services = appCtx().services;

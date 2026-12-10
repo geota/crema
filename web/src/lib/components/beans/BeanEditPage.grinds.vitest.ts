@@ -141,7 +141,7 @@ describe('Grind per grinder', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		d!.resolve(true);

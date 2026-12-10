@@ -40,7 +40,7 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 describe('promptBagEmpty', () => {
 	it('asks at once on a free machine, and archives on Archive', async () => {
 		const done = promptBagEmpty('a');
-		expect(title()).toBe('Bag empty');
+		expect(title()).toBe('Archive this bag?');
 		answer(true);
 		await done;
 		expect(getBeanStore().getBean('a')?.archivedAt).not.toBeNull();
@@ -53,7 +53,7 @@ describe('promptBagEmpty', () => {
 		await settle();
 		expect(getActiveDialog()).toBeNull();
 		setBagPromptMachine(false, MachineState.Idle);
-		expect(title()).toBe('Bag empty');
+		expect(title()).toBe('Archive this bag?');
 		answer(false);
 		await done;
 		expect(getBeanStore().getBean('a')?.archivedAt).toBeNull();
@@ -66,7 +66,7 @@ describe('promptBagEmpty', () => {
 		setBagPromptMachine(false, MachineState.HotWater);
 		expect(getActiveDialog()).toBeNull();
 		setBagPromptMachine(false, MachineState.Idle);
-		expect(title()).toBe('Bag empty');
+		expect(title()).toBe('Archive this bag?');
 		answer(false);
 		await done;
 	});
@@ -116,7 +116,7 @@ describe('the arm time', () => {
 		vi.advanceTimersByTime(100);
 		archive()?.click();
 		flushSync();
-		expect(title()).toBe('Bag empty');
+		expect(title()).toBe('Archive this bag?');
 		expect(getBeanStore().getBean('a')?.archivedAt).toBeNull();
 		vi.advanceTimersByTime(600);
 		flushSync();

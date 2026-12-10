@@ -202,8 +202,8 @@ fun BeanDetailSheet(
 
     if (confirmDelete) {
         coffee.crema.ui.components.DeleteWithVisualizerDialog(
-            title = "Delete bean?",
-            body = "“${bean.name}” will be removed. This can’t be undone.",
+            title = "Delete bag?",
+            body = { remote -> coffee.crema.ui.deleteBagBody(bean.name, remote) },
             what = "bag",
             action = ConfirmAction.DeleteBag,
             remoteAvailable = remoteDeleteAvailable,

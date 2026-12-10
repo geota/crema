@@ -884,8 +884,10 @@ data class RestoreReportUi(
     val message: String,
     /** The plan's gate ([coffee.crema.core.RestorePlan.confirm]): Replace asks for the core's typed word. */
     val confirm: coffee.crema.core.ConfirmLevel,
-    /** Shots in the backup were deleted here: offer to bring them back. */
-    val offerBringBack: Boolean,
+    /** Shots in the backup deleted here, which a checkbox can bring back (0: no checkbox). */
+    val bringBack: Int = 0,
+    /** The checkbox is ticked: the numbers are the plan that brings them back. */
+    val reviving: Boolean = false,
     /** Replace: offer a backup first, to Drive when it's connected, else to a file. */
     val offerBackUpFirst: Boolean,
     /** Its "Back up first" is running: Replace stays disarmed until it's done. */

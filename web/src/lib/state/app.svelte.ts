@@ -307,7 +307,8 @@ const SCALE_LOW_BATTERY_PCT = 25;
 
 /** The question a user Disconnect asks while the machine pours (#320). */
 export const DISCONNECT_WHILE_POURING = {
-	message: "The machine is pouring. Disconnect, and Crema's stops won't run?",
+	title: 'Disconnect while pouring?',
+	message: "The machine is pouring. If you disconnect, Crema\u2019s stops won\u2019t run.",
 	confirmLabel: 'Disconnect'
 } as const;
 

@@ -32,6 +32,7 @@ import java.util.zip.ZipOutputStream
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -266,6 +267,36 @@ class StreamedRestoreVmTest {
         assertEquals(rows, VmHarness.rows(vm).map { it.id }.toSet(), "still nothing ran")
     }
 
+    /**
+     * X44: "Back up, then replace" from the one dialog. A backup that isn't
+     * saved comes back to the report and replaces nothing; a saved one goes on
+     * to the Replace.
+     */
+    @Test
+    fun backUpThenReplaceReplacesOnlyAfterTheBackupIsSaved() {
+        val vm = vm()
+        restoreAll(vm, backupWithShots(2, 1_700_000_000_000), MainViewModel.RestoreMode.MERGE)
+        val rows = VmHarness.rows(vm).map { it.id }.toSet()
+        vm.startRestoreFile(backupWithShots(3, 1_790_000_000_000), "three", MainViewModel.RestoreMode.WIPE)
+        VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
+
+        vm.restoreBackUpThenReplace(toDrive = false)
+        VmHarness.idleUntil("the save picker", 120_000) { vm.ui.value.restoreSave != null }
+        vm.restoreSaved(null)
+        VmHarness.idleUntil("the report again") { vm.ui.value.restoreReport?.backingUp == false }
+        assertTrue(vm.ui.value.restoreReport!!.message.startsWith("The backup wasn't saved"), vm.ui.value.restoreReport!!.message)
+        assertEquals(rows, VmHarness.rows(vm).map { it.id }.toSet(), "nothing replaced without a backup")
+
+        val before = vm.ui.value.userMessages.size
+        vm.restoreBackUpThenReplace(toDrive = false)
+        VmHarness.idleUntil("the save picker", 120_000) { vm.ui.value.restoreSave != null }
+        val target = File(app.cacheDir, "then-replace.crema.zip")
+        vm.restoreSaved(android.net.Uri.fromFile(target))
+        VmHarness.idleUntil("the replace", 120_000) { vm.ui.value.restoreReport == null && vm.ui.value.userMessages.size > before }
+        assertTrue(target.length() > 0, "the backup was written first")
+        assertEquals((0 until 3).map { "s$it" }.toSet(), VmHarness.rows(vm).map { it.id }.toSet(), vm.ui.value.userMessages.last())
+    }
+
     /** #608 review: a Drive backup that fails says so in the report, where Replace is decided. */
     @Test
     fun aFailedDriveBackUpFirstSaysSoInTheReport() {
@@ -384,10 +415,12 @@ class StreamedRestoreVmTest {
         val before = vm.ui.value.userMessages.size
         vm.startRestoreFile(file, "three", MainViewModel.RestoreMode.MERGE)
         VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
-        assertTrue(vm.ui.value.restoreReport!!.offerBringBack)
+        assertEquals(1, vm.ui.value.restoreReport!!.bringBack, "a checkbox for the one shot deleted here")
+        assertFalse(vm.ui.value.restoreReport!!.reviving)
         assertEquals(ConfirmLevel.Ask, vm.ui.value.restoreReport!!.confirm, "the plan asks: a shot deleted here")
         vm.restoreBringBack()
-        VmHarness.idleUntil("the bring-back report") { vm.ui.value.restoreReport?.offerBringBack == false }
+        VmHarness.idleUntil("the bring-back report") { vm.ui.value.restoreReport?.reviving == true }
+        assertEquals(1, vm.ui.value.restoreReport!!.bringBack, "the checkbox stays, ticked")
         assertEquals(ConfirmLevel.None, vm.ui.value.restoreReport!!.confirm, "the bring-back plan has nothing to ask")
         vm.confirmRestore()
         VmHarness.idleUntil("the restore", 60_000) { vm.ui.value.userMessages.size > before }

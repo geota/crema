@@ -572,16 +572,26 @@ export async function exportBackup(
  * like any other, so the UI can't stay on "Building backup…".
  */
 export async function backupNote(run: () => Promise<BackupContents | null> = exportBackup): Promise<string> {
+	return (await backupOutcome(run)).line;
+}
+
+/**
+ * {@link backupNote}, and whether a backup was saved: a step that may only
+ * run after a backup (Replace's "Back up, then replace") runs only on `ok`.
+ */
+export async function backupOutcome(
+	run: () => Promise<BackupContents | null> = exportBackup
+): Promise<{ ok: boolean; line: string }> {
 	try {
 		const result = await run();
 		if (result) noteBackupMade();
 		return result
-			? `Backed up — ${describeBackup(result)}.${describeBackupGaps(result)}`
-			: 'Nothing to back up yet.';
+			? { ok: true, line: `Backed up — ${describeBackup(result)}.${describeBackupGaps(result)}` }
+			: { ok: false, line: 'Nothing to back up yet.' };
 	} catch (err) {
-		if (err instanceof BackupCancelled) return 'Backup cancelled: nothing was saved.';
+		if (err instanceof BackupCancelled) return { ok: false, line: 'Backup cancelled: nothing was saved.' };
 		console.error('Backup failed', err);
-		return `Backup failed: nothing was saved.${err instanceof Error ? ` ${err.message}` : ''}`;
+		return { ok: false, line: `Backup failed: nothing was saved.${err instanceof Error ? ` ${err.message}` : ''}` };
 	}
 }
 

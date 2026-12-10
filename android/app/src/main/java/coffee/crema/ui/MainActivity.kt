@@ -630,9 +630,9 @@ class MainActivity : ComponentActivity() {
                 // A user Disconnect while the machine pours asks first (#320).
                 if (ui.disconnectConfirm) {
                     CremaConfirmDialog(
-                        title = "Disconnect?",
-                        body = DISCONNECT_WHILE_POURING,
-                        confirmLabel = "Disconnect",
+                        title = DISCONNECT_WHILE_POURING_TEXT.title,
+                        body = DISCONNECT_WHILE_POURING_TEXT.body,
+                        confirmLabel = DISCONNECT_WHILE_POURING_TEXT.confirmLabel,
                         action = ConfirmAction.DisconnectWhilePouring,
                         onConfirm = { viewModel.answerDisconnect(true) },
                         onDismiss = { viewModel.answerDisconnect(false) },

@@ -20,7 +20,7 @@ function roasterRows(plan: RestorePlan): BagCounts {
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
-/** "12 shots, 2 beans and 1 profile", or `null` when it's all zeros. */
+/** "12 shots, 2 bags and 1 profile", or `null` when it's all zeros. */
 function counts(parts: [number, string][]): string | null {
 	const named = parts.filter(([n]) => n > 0).map(([n, what]) => plural(n, what));
 	if (named.length === 0) return null;
@@ -33,7 +33,7 @@ function note(plan: RestorePlan, code: PlanCode): PlanNote | undefined {
 
 const STORE_NAMES: Record<string, string> = {
 	shots: 'shot history',
-	beans: 'bean library',
+	beans: 'bag library',
 	profiles: 'custom profiles',
 	recipes: 'brew recipes',
 	customMethods: 'brew methods',
@@ -69,7 +69,7 @@ export function refusalMessage(plan: RestorePlan): string {
 		case PlanCode.OverCapacity:
 			return `This backup has ${first.count ?? 0} shots; Crema keeps ${capacity} for now. Nothing was changed.`;
 		case PlanCode.EmptyBackup:
-			return 'This backup has no shots, beans or profiles, so Replace would empty this device. Nothing was changed. Use Merge, or Erase all data first.';
+			return 'This backup has no shots, bags or profiles, so Replace would empty this device. Nothing was changed. Use Merge, or Erase all data first.';
 		default:
 			return 'This backup can’t be restored. Nothing was changed.';
 	}
@@ -124,14 +124,14 @@ export function confirmText(plan: RestorePlan): { title: string; message: string
 	if (plan.mode === RestoreMode.Replace) {
 		const gone = counts([
 			[plan.shots.remove.length, 'shot'],
-			[bags(plan).remove, 'bean'],
+			[bags(plan).remove, 'bag'],
 			[plan.profiles.remove.length, 'profile'],
 			[plan.recipes.remove.length, 'recipe']
 		]);
 		const pinned = plan.shots.pinnedRemoved > 0 ? ` (${plan.shots.pinnedRemoved} pinned)` : '';
 		const set = counts([
 			[plan.shots.add.length + plan.shots.overwrite.length + plan.shots.revive.length, 'shot'],
-			[bags(plan).add + bags(plan).overwrite, 'bean'],
+			[bags(plan).add + bags(plan).overwrite, 'bag'],
 			[plan.profiles.add.length + plan.profiles.overwrite.length, 'profile']
 		]);
 		return {
@@ -149,12 +149,12 @@ export function confirmText(plan: RestorePlan): { title: string; message: string
 	}
 	const adds = counts([
 		[plan.shots.add.length + plan.shots.revive.length, 'shot'],
-		[bags(plan).add, 'bean'],
+		[bags(plan).add, 'bag'],
 		[roasterRows(plan).add, 'roaster'],
 		[plan.profiles.add.length, 'profile'],
 		[plan.recipes.add.length, 'recipe']
 	]);
-	const keeps = counts([[plan.shots.keep, 'shot'], [bags(plan).keep, 'bean']]);
+	const keeps = counts([[plan.shots.keep, 'shot'], [bags(plan).keep, 'bag']]);
 	const deleted = plan.shots.deletedHere.length;
 	const leftOut = deletedLeftOutLine(plan);
 	return {
@@ -177,9 +177,9 @@ export function confirmText(plan: RestorePlan): { title: string; message: string
 const STEP_NAMES: Record<RestoreStep, string> = {
 	marker: 'the restore record',
 	tombstones: 'deleted shots',
-	photos: 'bean photos',
+	photos: 'bag photos',
 	recipes: 'recipes',
-	beans: 'beans',
+	beans: 'bags',
 	profiles: 'profiles',
 	shots: 'shots',
 	settings: 'settings'
@@ -205,7 +205,7 @@ export function outcomeMessage(outcome: RestoreOutcome): string {
 			const plan = outcome.plan;
 			const added = counts([
 				[plan.shots.add.length + plan.shots.revive.length + plan.shots.overwrite.length, 'shot'],
-				[bags(plan).add + bags(plan).overwrite, 'bean'],
+				[bags(plan).add + bags(plan).overwrite, 'bag'],
 				[plan.profiles.add.length + plan.profiles.overwrite.length, 'profile'],
 				[plan.recipes.add.length + plan.recipes.overwrite.length, 'recipe']
 			]);

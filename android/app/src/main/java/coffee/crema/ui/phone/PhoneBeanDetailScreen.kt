@@ -155,7 +155,7 @@ fun PhoneBeanDetailScreen(
     if (confirmDelete) {
         coffee.crema.ui.components.DeleteWithVisualizerDialog(
             title = "Delete bag?",
-            body = "“${bean.name}” will be removed from your library. This can’t be undone.",
+            body = { remote -> coffee.crema.ui.deleteBagBody(bean.name, remote) },
             what = "bag",
             action = ConfirmAction.DeleteBag,
             remoteAvailable = vm.canDeleteOnVisualizer(bean.visualizerId),

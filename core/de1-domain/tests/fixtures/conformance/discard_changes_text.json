@@ -8,7 +8,7 @@
         "title": "Discard unsaved changes?",
         "body": "Your edits haven’t been saved.",
         "confirmLabel": "Discard",
-        "cancelLabel": "Cancel"
+        "cancelLabel": "Keep editing"
       }
     }
   ]
