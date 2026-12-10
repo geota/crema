@@ -23,6 +23,10 @@ use de1_domain::session::ActiveMode;
 
 use crate::{CoreOutput, CremaCore, Event, duration_to_ms, ms_to_duration};
 
+/// The refusal of a terminal recipe transition that needs the exact durable
+/// linked-group evidence of its cut; the shell fetches it and retries.
+pub const GROUP_EVIDENCE_REQUIRED: &str = "Exact durable linked group evidence is required";
+
 /// The actual state that refuses a pick, not a lock supplied by a shell.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1056,7 +1060,39 @@ impl CremaCore {
         at: RunNow,
         bag: Option<&BrewDebitBag>,
     ) -> Result<RecipeHandChange, String> {
-        self.recipe_live_input(input, at, bag, true, None)
+        self.recipe_live_hand_input_with_evidence(input, at, bag, None)
+    }
+
+    /// [`Self::recipe_live_hand_input`] with the exact durable group
+    /// evidence of this cut. A hand step that closes a recipe with shot
+    /// steps and no positive owner (e.g. after a Redo whose replacement
+    /// was lost) refuses with [`GROUP_EVIDENCE_REQUIRED`] until the shell
+    /// supplies it; nothing changes on that refusal.
+    ///
+    /// # Errors
+    /// As [`Self::recipe_live_hand_input`], or evidence for another run.
+    pub fn recipe_live_hand_input_with_evidence(
+        &mut self,
+        input: RecipeHandInput,
+        at: RunNow,
+        bag: Option<&BrewDebitBag>,
+        group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
+    ) -> Result<RecipeHandChange, String> {
+        if group_evidence.is_some_and(|g| {
+            self.user_session
+                .recipe_run
+                .as_ref()
+                .is_none_or(|run| run.run_id() != g.run_id)
+        }) {
+            return Err("Linked group evidence addresses another run".into());
+        }
+        self.recipe_live_input(
+            input,
+            at,
+            bag,
+            true,
+            group_evidence.map(|g| g.has_linked_rows),
+        )
     }
 
     /// Back, Redo and Mark done concern the actual runner, including its
@@ -1185,8 +1221,15 @@ impl CremaCore {
                 // MarkDone can close an interrupted redo whose old row still
                 // represents the durable group but no longer owns a part.
                 // Without exact history evidence do not advance the candidate.
-                if !hand_only && has_linked_rows.is_none() {
-                    return Err("Exact durable linked group evidence is required".into());
+                // Every terminal transition, hand-side included: a recipe
+                // with shot steps never gets a run-only row by inference.
+                let has_shot_steps = run
+                    .doc()
+                    .steps
+                    .iter()
+                    .any(|step| matches!(step.kind, StepKind::Shot(_)));
+                if has_linked_rows.is_none() && (!hand_only || has_shot_steps) {
+                    return Err(GROUP_EVIDENCE_REQUIRED.into());
                 }
                 if has_linked_rows != Some(true) {
                     closed.record.summary_shot_id = Some(de1_domain::new_shot_id());
@@ -4130,6 +4173,129 @@ mod tests {
                 .current_index(),
             Some(0)
         );
+    }
+
+    /// Two shot steps then an instruction: Redo the first shot, lose its
+    /// replacement, lose the second shot too, and finish on the hand step.
+    /// That closure has no positive owner and a shot-step recipe, so it
+    /// needs the exact durable group evidence like a terminal MarkDone.
+    #[test]
+    fn hand_closure_after_a_lost_redo_needs_and_accepts_group_evidence() {
+        let mut core = attributed_core(2);
+        let shot = |id: &str| {
+            serde_json::json!({
+                "id": id, "kind": "shot",
+                "profile": {"type":"profile", "id":"profile:example", "name":"Example"},
+                "doseG":18, "yieldTarget":{"mode":"grams", "value":36}
+            })
+        };
+        let steps = vec![
+            shot("s_shot0000"),
+            shot("s_shot0001"),
+            serde_json::json!({"id":"s_close001", "kind":"instruction", "body":"Serve"}),
+        ];
+        let doc = de1_domain::RecipeDoc::from_value(serde_json::json!({
+            "v":1, "id":"recipe:example", "name":"Example drink", "createdAt":1, "updatedAt":1,
+            "steps": steps
+        }))
+        .unwrap();
+        core.user_session.recipe_run = Some(RecipeRun::arm(
+            doc,
+            RunArm::default(),
+            "run:example".into(),
+            core.recipe_now(Duration::ZERO),
+        ));
+        core.recipe_shot_mint = || "shot:redone-example".into();
+        kept_shot(&mut core, 1_000);
+        let first = captured(&mut core);
+        let run_id = first.open_run.unwrap().run_id;
+        let runner = |core: &mut CremaCore, step: &str, kind, at: u64| {
+            let at = core.recipe_now(ms_to_duration(at));
+            core.recipe_live_runner_action(
+                RunAction {
+                    run_id: "run:example".into(),
+                    step_id: Some(step.into()),
+                    action: kind,
+                },
+                at,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let lose = |core: &mut CremaCore, at: u64| {
+            start_shot(core, at, true);
+            core.reset();
+            core.on_notification(crate::Source::De1State, &[2, 0], at + 1_000);
+            let released = core.take_recipe_session_change().map(|c| c.released_shots);
+            assert!(core.pending_recipe_handoffs.is_empty());
+            released
+        };
+        runner(&mut core, "s_shot0000", RunActionKind::Redo, 13_100);
+        assert_eq!(lose(&mut core, 14_000).map(|r| r.len()), Some(1));
+        runner(&mut core, "s_shot0000", RunActionKind::MarkDone, 15_100);
+        lose(&mut core, 16_000);
+        runner(&mut core, "s_shot0001", RunActionKind::MarkDone, 17_100);
+        let run = core.user_session.recipe_run.as_ref().unwrap();
+        assert_eq!(run.current_index(), Some(2));
+        assert!(run.open_projection().unwrap().shots.is_empty());
+        let next = || {
+            RecipeHandInput::Action(RunAction {
+                run_id: run_id.clone(),
+                step_id: Some("s_close001".into()),
+                action: RunActionKind::Next,
+            })
+        };
+        let at = core.recipe_now(ms_to_duration(17_200));
+        let refused = core.recipe_live_hand_input(next(), at, None).unwrap_err();
+        assert_eq!(refused, GROUP_EVIDENCE_REQUIRED);
+        assert_eq!(
+            core.user_session
+                .recipe_run
+                .as_ref()
+                .unwrap()
+                .current_index(),
+            Some(2),
+            "a refusal changes nothing"
+        );
+        let stamp = de1_domain::CaptureRevision {
+            authority: de1_domain::CaptureAuthority {
+                generation: 0,
+                epoch: "epoch:example".into(),
+            },
+            lineage: "lineage:example".into(),
+            revision: 7,
+        };
+        let evidence = |run_id: &str| de1_history::capture::RecipeCaptureGroupEvidence {
+            stamp: stamp.clone(),
+            run_id: run_id.into(),
+            has_linked_rows: true,
+        };
+        assert!(
+            core.recipe_live_hand_input_with_evidence(
+                next(),
+                at,
+                None,
+                Some(&evidence("run:other"))
+            )
+            .is_err()
+        );
+        let RecipeHandChange::Checkpoint { change, output } = core
+            .recipe_live_hand_input_with_evidence(next(), at, None, Some(&evidence(&run_id)))
+            .unwrap()
+        else {
+            panic!("the hand closure is a discrete checkpoint");
+        };
+        assert!(output.commands.is_empty());
+        assert!(!change.session_only);
+        assert!(
+            change
+                .events
+                .iter()
+                .any(|e| matches!(e, RunEvent::Closed(_)))
+        );
+        // The redone shot's durable row stays the group; no light row.
+        assert!(change.summary_row.is_none());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

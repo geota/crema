@@ -216,6 +216,8 @@ struct HandRequest {
     facts: LocalFacts,
     at: RunNow,
     input: HandInput,
+    #[serde(default)]
+    group_evidence: Option<RecipeCaptureGroupEvidence>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -459,6 +461,12 @@ impl CremaCore {
     pub fn recipe_hand_input_json(&mut self, request: &str) -> Result<String, String> {
         let r: HandRequest = parse(request)?;
         r.facts.validate()?;
+        if r.group_evidence
+            .as_ref()
+            .is_some_and(|g| r.facts.expected.as_ref() != Some(&g.stamp))
+        {
+            return Err("Linked group evidence changed".into());
+        }
         let bean = self
             .user_session
             .recipe_brew_selections
@@ -467,7 +475,12 @@ impl CremaCore {
             .and_then(|b| b.bean_id.as_deref());
         let bag = r.facts.bag(bean);
         transition_json(
-            self.recipe_live_hand_input(r.input.into(), r.at, bag)?,
+            self.recipe_live_hand_input_with_evidence(
+                r.input.into(),
+                r.at,
+                bag,
+                r.group_evidence.as_ref(),
+            )?,
             &r.facts,
         )
     }
