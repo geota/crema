@@ -850,6 +850,45 @@ fn beverages(m: &MeasureView) -> Vec<f32> {
         .collect()
 }
 
+/// The last drip is real, but a single knock immediately before lift-off
+/// is not coffee. Both the ledger and the return reference must survive it.
+fn shot_with_optional_knock(knock: bool) {
+    let mut core = shot_to_idle_at_35g();
+    hold(&mut core, 35.5, 17_200, 17_500);
+    if knock {
+        hold(&mut core, 95.5, 17_600, 17_600);
+    } else {
+        hold(&mut core, 35.5, 17_600, 17_600);
+    }
+    let mut out = hold(&mut core, -241.0, 17_700, 19_000);
+    out.events.extend(core.on_tick(22_000).events);
+    assert_eq!(
+        out.events
+            .iter()
+            .filter(|e| matches!(e, Event::ShotCompleted { .. }))
+            .count(),
+        1
+    );
+    let back = hold(&mut core, 35.5, 23_000, 25_000);
+    assert_eq!(
+        vessel_changes(&back),
+        [(Some("container:glass".into()), VesselSource::Returned)]
+    );
+    let measure = last_measure(&back).expect("the returned cup's measure");
+    assert_eq!(beverages(&measure), [35.5]);
+    assert_eq!(measure.ledger.len(), 2, "the carried contents and coffee");
+}
+
+#[test]
+fn a_knock_before_shot_completion_does_not_lose_the_returned_cup() {
+    shot_with_optional_knock(true);
+}
+
+#[test]
+fn a_normal_shot_keeps_its_beverage_and_returned_cup() {
+    shot_with_optional_knock(false);
+}
+
 /// Review-cw2 re-check probe: the cup lifted during the drip settle. The
 /// readings with it off say nothing about the shot: the ledger keeps what
 /// the measure read on the scale, once, and shows it when the cup is back.
