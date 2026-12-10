@@ -88,6 +88,42 @@ class ScaleRoleAssignmentVmTest {
     }
 
     @Test
+    fun `confirming Forget keeps a replacement paired while the question was open`() {
+        val vm = build()
+        val cup = field<ConnectionController>(vm)
+        val dose = field<DoseScaleConnection>(vm)
+        cup.seedRememberedScale(cupAddress, "Test cup scale")
+        dose.seedRemembered(doseAddress, "Test dose scale")
+        vm.forgetDoseScale()
+        val replacement = "AA:BB:CC:DD:EE:03"
+        dose.seedRemembered(replacement, "Test spare scale")
+        vm.answerForget(true)
+        assertNull(vm.ui.value.forgetConfirm)
+        assertEquals(replacement, dose.state.value.rememberedAddress)
+        assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
+    }
+
+    @Test
+    fun `confirming Forget leaves a pairing started while the question was open`() {
+        val vm = build()
+        val cup = field<ConnectionController>(vm)
+        cup.seedRememberedScale(cupAddress, "Test cup scale")
+        vm.forgetScale()
+        vm.scalePairing.begin(ScaleRole.Cup, listOf("BOOKOO"))
+        vm.answerForget(true)
+        assertTrue(vm.scalePairing.state.value != null)
+        assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
+    }
+
+    @Test
+    fun `Forget is not asked while a pairing is open`() {
+        val vm = build()
+        vm.scalePairing.begin(ScaleRole.Dose, listOf("BOOKOO"))
+        vm.forgetDoseScale()
+        assertNull(vm.ui.value.forgetConfirm)
+    }
+
+    @Test
     fun `active shot cannot forget a scale assignment`() {
         val vm = build()
         val cup = field<ConnectionController>(vm)

@@ -31,28 +31,32 @@ class SawModelStore(private val dir: File) {
     private val file get() = File(dir, FILE_NAME)
     private val quarantine get() = File(dir, QUARANTINE_FILE_NAME)
 
-    // Keep the original bytes if the core rejected them and quarantine failed.
-    // Only an explicit erase or a successful quarantine may lift this refusal.
-    private var quarantineFailed = false
+    // Saves are refused until [seed] has loaded and decoded the stored blob and
+    // settled any quarantine, all in save order: a save queued before then could
+    // replace a corrupt original (and then its .bak) that was never set aside.
+    // A failed quarantine keeps the refusal; only an explicit erase or a later
+    // clean seed may lift it.
+    private var seeded = false
 
-    suspend fun load(): String? = withContext(Dispatchers.IO) {
+    suspend fun load(): String? = withContext(Dispatchers.IO) { loadNow() }
+
+    private fun loadNow(): String? =
         // Decoded as JSON, so a partial temp file falls through to the backup,
         // and a file that isn't JSON at all (zero-filled by a kill, #576) is
         // moved aside as `.corrupt-<ms>` before a save of the fresh model could
         // replace it. Logged only, like the core's own quarantine below.
         (loadItem(file, what = null, open = true) { Json.parseToJsonElement(it); it } as? SafeLoad.Loaded)?.value
-    }
 
     suspend fun save(json: String) {
         inSaveOrder<Unit>(file) {
-            if (!quarantineFailed) runCatching { SafeFile.write(file, json) }
+            if (seeded) runCatching { SafeFile.write(file, json) }
         }
     }
 
     /** Delete the model, its backup and any quarantined copy (Erase all data). */
     suspend fun erase() {
         inSaveOrder(file) {
-            if (SafeFile.erase(file)) quarantineFailed = false
+            if (SafeFile.erase(file)) seeded = true
             SafeFile.erase(quarantine)
         }
     }
@@ -60,21 +64,25 @@ class SawModelStore(private val dir: File) {
     /**
      * Load the stored blob into the core via [loadIntoCore] (the bridge's
      * `loadSawModelJson`, which returns a JSON `SawModelLoad`) and quarantine
-     * it if the core reports it corrupt. [log] receives the warning.
+     * it if the core reports it corrupt. [log] receives the warning. The
+     * load, the core's decode and the quarantine run as one turn of the save
+     * order, and saves stay refused until it has run.
      */
     suspend fun seed(loadIntoCore: (String?) -> String, log: (String) -> Unit): SawModelLoad {
-        val outcome = decode(loadIntoCore(load()))
+        val (outcome, kept) = inSaveOrder(file) {
+            // Any throw below leaves saves refused: fail closed.
+            seeded = false
+            val outcome = decode(loadIntoCore(loadNow()))
+            val kept = outcome !is SawModelLoad.Corrupt || runCatching {
+                SafeFile.write(quarantine, outcome.content.raw, keepBackup = false)
+                file.delete()
+            }.isSuccess
+            seeded = kept
+            outcome to kept
+        }
         if (outcome is SawModelLoad.Corrupt) {
             val raw = outcome.content.raw
             val error = outcome.content.error
-            val kept = inSaveOrder(file) {
-                val copied = runCatching {
-                    SafeFile.write(quarantine, raw, keepBackup = false)
-                    file.delete()
-                }.isSuccess
-                quarantineFailed = !copied
-                copied
-            }
             log(
                 if (kept) {
                     "SAW model corrupt ($error) — ${raw.length} chars quarantined at " +

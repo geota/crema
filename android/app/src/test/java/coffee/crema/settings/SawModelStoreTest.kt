@@ -1,12 +1,20 @@
 package coffee.crema.settings
 
 import coffee.crema.core.SawModelLoad
+import coffee.crema.persist.SafeFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -107,12 +115,13 @@ class SawModelStoreTest {
         val zeros = ByteArray(4096)
         stored().writeBytes(zeros)
         val seen = mutableListOf<String?>()
-        store().seed({ seen += it; """{"type":"Absent"}""" }, {})
+        val store = store()
+        store.seed({ seen += it; """{"type":"Absent"}""" }, {})
         assertEquals(listOf<String?>(null), seen)
         val kept = tmp.root.listFiles { f -> f.name.startsWith(SawModelStore.FILE_NAME + ".corrupt-") }!!.single()
         assertTrue(zeros.contentEquals(kept.readBytes()))
 
-        store().save("""{"pairHistory":{}}""")
+        store.save("""{"pairHistory":{}}""")
         assertEquals("""{"pairHistory":{}}""", stored().readText())
         assertTrue(zeros.contentEquals(kept.readBytes()))
     }
@@ -128,5 +137,56 @@ class SawModelStoreTest {
     @Test
     fun unreadableBridgeAnswerDecodesAsAbsent() {
         assertIs<SawModelLoad.Absent>(SawModelStore.decode("not json"))
+    }
+
+    @Test
+    fun aSaveBeforeTheSeedIsRefused() = runTest {
+        val model = """{"pairHistory":{"p::s":[]}}"""
+        stored().writeText(model)
+        SafeFile.backupOf(stored()).writeText(model)
+        val store = store()
+        store.save("{}")
+        store.save("{}")
+        assertEquals(model, stored().readText())
+        assertEquals(model, SafeFile.backupOf(stored()).readText())
+        store.seed({ """{"type":"Loaded"}""" }, {})
+        store.save("{}")
+        assertEquals("{}", stored().readText())
+    }
+
+    @Test
+    fun savesQueuedDuringTheStartupSeedWaitForItsQuarantine() = savesQueuedDuringASeed(reseed = false)
+
+    @Test
+    fun savesQueuedDuringALaterSeedWaitForItsQuarantine() = savesQueuedDuringASeed(reseed = true)
+
+    // The review-1011 race: saves issued while the core decodes the stored
+    // blob must not run before the quarantine decision, or two of them
+    // replace both the corrupt original and its .bak. [reseed]: the store
+    // was already seeded once, so only the save order holds them back.
+    private fun savesQueuedDuringASeed(reseed: Boolean) = runBlocking {
+        val store = store()
+        if (reseed) store.seed({ """{"type":"Absent"}""" }, {})
+        val bad = """{"unreadable":true}"""
+        stored().writeText(bad)
+        SafeFile.backupOf(stored()).writeText(bad)
+        val obstacle = File(tmp.root, quarantined().name + ".tmp")
+        obstacle.mkdir()
+        File(obstacle, "occupied").writeText("x")
+        val answer = """{"type":"Corrupt","content":{"raw":${JsonPrimitive(bad)},"error":"invalid shape"}}"""
+        val decoding = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val seeding = launch(Dispatchers.Default) {
+            store.seed({ decoding.countDown(); release.await(); answer }, {})
+        }
+        assertTrue(decoding.await(5, TimeUnit.SECONDS))
+        val saves = List(2) { launch(Dispatchers.Default) { store.save("{}") } }
+        delay(200)
+        release.countDown()
+        seeding.join()
+        saves.joinAll()
+        obstacle.deleteRecursively()
+        assertEquals(bad, stored().readText())
+        assertEquals(bad, SafeFile.backupOf(stored()).readText())
     }
 }

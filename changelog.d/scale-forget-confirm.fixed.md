@@ -1,1 +1,1 @@
-- **Scale assignments** — Forget asks for confirmation for both brew and dose scales on Android and web.
+- **Scale assignments** — Forget asks for confirmation for both brew and dose scales on Android and web. On Android, a confirmation no longer forgets or cancels a scale paired while the question was open.

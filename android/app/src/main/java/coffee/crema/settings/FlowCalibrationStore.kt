@@ -30,17 +30,21 @@ class FlowCalibrationStore(private val dir: File) {
     private val file get() = File(dir, FILE_NAME)
     private val quarantine get() = File(dir, QUARANTINE_FILE_NAME)
 
-    // Keep the original bytes if the core rejected them and quarantine failed.
-    // Only an explicit erase or a successful quarantine may lift this refusal.
-    private var quarantineFailed = false
+    // Saves are refused until a seed has loaded and decoded the stored blob and
+    // settled any quarantine, all in save order: a save queued before then could
+    // replace a corrupt original (and then its .bak) that was never set aside.
+    // A failed quarantine keeps the refusal; only an explicit erase or a later
+    // clean seed may lift it.
+    private var seeded = false
 
-    suspend fun load(): String? = withContext(Dispatchers.IO) {
+    suspend fun load(): String? = withContext(Dispatchers.IO) { loadNow() }
+
+    private fun loadNow(): String? =
         (loadItem(file, what = null, open = true) { Json.parseToJsonElement(it); it } as? SafeLoad.Loaded)?.value
-    }
 
     /** Whether the blob landed; ordinary learning saves may retry on the next shot. */
     suspend fun save(json: String): Boolean = inSaveOrder(file) {
-        !quarantineFailed && runCatching { SafeFile.write(file, json) }.isSuccess
+        seeded && runCatching { SafeFile.write(file, json) }.isSuccess
     }
 
     /** A declined merge must not read or save the core's potentially unloaded ledger. */
@@ -52,9 +56,10 @@ class FlowCalibrationStore(private val dir: File) {
         readCore: () -> String,
         log: (String) -> Unit,
     ): RestoreResult {
-        // Don't replace or merge into a core whose original ledger could not
-        // be preserved. A replacement seed could otherwise clear that file.
-        if (inSaveOrder(file) { quarantineFailed }) return RestoreResult.Failed
+        // Don't replace or merge into a core that hasn't been seeded, or whose
+        // original ledger could not be preserved. A replacement seed could
+        // otherwise clear that file.
+        if (!inSaveOrder(file) { seeded }) return RestoreResult.Failed
         if (merge) {
             if (!mergeIntoCore(blob)) {
                 log("Flow calibration: the backup's ledger wasn't merged; this device keeps its own")
@@ -69,7 +74,7 @@ class FlowCalibrationStore(private val dir: File) {
     /** Delete the ledger, its backup and any quarantined copy (Erase all data). */
     suspend fun erase() {
         inSaveOrder(file) {
-            if (SafeFile.erase(file)) quarantineFailed = false
+            if (SafeFile.erase(file)) seeded = true
             SafeFile.erase(quarantine)
         }
     }
@@ -78,23 +83,26 @@ class FlowCalibrationStore(private val dir: File) {
      * Load [blob] (the stored one by default, or a restored backup's) into the
      * core via [loadIntoCore] (the bridge's `loadFlowCalibrationJson`) and
      * quarantine it if the core reports it corrupt. [log] receives the warning.
+     * The load, the core's decode and the quarantine run as one turn of the
+     * save order, and saves stay refused until it has run.
      */
     suspend fun seed(
         loadIntoCore: (String?) -> String,
         log: (String) -> Unit,
         blob: String? = null,
     ): SawModelLoad {
-        val outcome = SawModelStore.decode(loadIntoCore(blob ?: load()))
+        val (outcome, kept) = inSaveOrder(file) {
+            // Any throw below leaves saves refused: fail closed.
+            seeded = false
+            val outcome = SawModelStore.decode(loadIntoCore(blob ?: loadNow()))
+            val kept = outcome !is SawModelLoad.Corrupt || runCatching {
+                SafeFile.write(quarantine, outcome.content.raw, keepBackup = false)
+                file.delete()
+            }.isSuccess
+            seeded = kept
+            outcome to kept
+        }
         if (outcome is SawModelLoad.Corrupt) {
-            val raw = outcome.content.raw
-            val kept = inSaveOrder(file) {
-                val copied = runCatching {
-                    SafeFile.write(quarantine, raw, keepBackup = false)
-                    file.delete()
-                }.isSuccess
-                quarantineFailed = !copied
-                copied
-            }
             log(
                 if (kept) {
                     "Flow calibration corrupt (${outcome.content.error}) — quarantined at " +
