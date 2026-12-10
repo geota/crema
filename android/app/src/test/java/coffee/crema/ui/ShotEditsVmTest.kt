@@ -10,6 +10,7 @@ import coffee.crema.history.HistoryStore
 import coffee.crema.history.StoredShot
 import coffee.crema.history.isManualLog
 import coffee.crema.history.methodRatioLabel
+import coffee.crema.ui.components.shotDoseCaption
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -168,6 +169,42 @@ class ShotEditsVmTest {
         VmHarness.idle()
         assertSame(before, vm.row())
         assertEquals(200f, vm.remaining("a"))
+    }
+
+    @Test
+    fun `Save is live only while something differs`() {
+        val vm = vmWith(listOf(bag("a")), listOf(shot()))
+        val before = vm.row()
+        assertFalse(vm.shotEdits.unsaved(before), "Save starts greyed out")
+        assertEquals("weighed on Lunar", shotDoseCaption(vm.shotEdits.shown(before), pending = false, weightUnit = "g"))
+        vm.editShotDose(before, 18.5f)
+        assertTrue(vm.shotEdits.unsaved(before), "a stepped dose lights Save")
+        // Under the stepper: where the dose came from, and the ratio Save would leave.
+        assertEquals("typed (weighed 18.0 g) · ratio 1:1.9", shotDoseCaption(vm.shotEdits.shown(before), pending = true, weightUnit = "g"))
+        vm.editShotDose(before, 18f)
+        assertFalse(vm.shotEdits.unsaved(before), "stepped back: greyed out again")
+        vm.editShot("s") { it.copy(rating = 4) }
+        assertTrue(vm.shotEdits.unsaved(before))
+        vm.editShot("s") { it.copy(rating = 3) }
+        assertFalse(vm.shotEdits.unsaved(before))
+        vm.editShot("s") { it.copy(notes = "Bright, long") }
+        assertTrue(vm.shotEdits.unsaved(before), "a changed note counts")
+    }
+
+    @Test
+    fun `Discard changes puts the saved shot back on screen`() {
+        val vm = vmWith(listOf(bag("a")), listOf(shot()))
+        val before = vm.row()
+        vm.editMany()
+        assertEquals(20f, vm.shotEdits.shown(before).doseG)
+        val counts = vm.counts()
+        vm.discardShotEdits()
+        assertFalse(vm.shotEdits.unsaved(before), "Save and Discard changes grey out")
+        assertSame(before, vm.shotEdits.shown(before), "the detail shows the shot as saved")
+        assertEquals("weighed on Lunar", shotDoseCaption(vm.shotEdits.shown(before), pending = false, weightUnit = "g"))
+        assertEquals(counts, vm.counts(), "Discard writes nothing")
+        VmHarness.idle()
+        assertSame(before, vm.row())
     }
 
     @Test

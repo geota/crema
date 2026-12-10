@@ -1,9 +1,7 @@
 package coffee.crema.ui.screens
 
-import androidx.compose.ui.zIndex
 import coffee.crema.ui.HoldEditedShot
 import coffee.crema.ui.shotDetailShown
-import coffee.crema.ui.components.stickyViewport
 import coffee.crema.core.ConfirmAction
 import coffee.crema.ui.grinderRailDot
 import kotlinx.coroutines.launch
@@ -780,6 +778,7 @@ fun HistoryScreen(
                             stored = selected,
                             onDoseChange = { d -> vm.editShotDose(selected, d, gen) },
                             onSaveEdits = { vm.saveShotEdits(selected.id) },
+                            onDiscardEdits = vm::discardShotEdits,
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                         )
                     }
@@ -1148,7 +1147,7 @@ private fun ShotDetail(
     onManualTimeChange: ((Long?) -> Unit)? = null,
     /** When it was brewed; the row moves to its place by date. */
     onManualDateChange: ((Long) -> Unit)? = null,
-    /** The shot's pending edits (X43): null hides the dose line and the edits row. */
+    /** The shot's pending edits (X43): null hides Save, Discard changes and the dose stepper. */
     edits: coffee.crema.ui.ShotEditSession? = null,
     /** The shot as stored ([shot] is as Save would leave it). */
     stored: HistoryRow? = null,
@@ -1156,24 +1155,13 @@ private fun ShotDetail(
     onDoseChange: ((Float) -> Unit)? = null,
     /** Save every pending edit: one write, one bag re-settle, one sync. */
     onSaveEdits: (() -> Unit)? = null,
+    /** Drop every pending edit (⋮ Discard changes). */
+    onDiscardEdits: (() -> Unit)? = null,
     /** Run a delete's question after any unsaved edits are discarded. */
     askBeforeDelete: (go: () -> Unit) -> Unit = { it() },
 ) {
-    val sticky = coffee.crema.ui.components.rememberStickyScroll()
-    val editsLine: @Composable () -> Unit = {
-        if (edits != null && stored != null && onSaveEdits != null) {
-            coffee.crema.ui.components.ShotEditsLine(
-                row = stored,
-                shown = shot,
-                session = edits,
-                weightUnit = weightUnit,
-                onDoseChange = { onDoseChange?.invoke(it) },
-                onSave = onSaveEdits,
-                sticky = sticky,
-                modifier = Modifier.zIndex(10f),
-            )
-        }
-    }
+    // Whether Save would change the shot: Save and Discard changes are live only then.
+    val unsaved = edits != null && edits.unsaved(stored)
     // Brew Log rows (issue #10).
     val method = shot.methodOf
     val isBrew = method != null
@@ -1184,15 +1172,10 @@ private fun ShotDetail(
     // The pane's visible height (measured before the scroll), so the brew
     // chart never outgrows it: a phone in landscape leaves this pane ~200dp.
     var paneHeightPx by remember { mutableStateOf(0) }
-    Column(
-        modifier
-            .onSizeChanged { paneHeightPx = it.height }
-            .stickyViewport(sticky)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        var confirmDelete by remember(shot.id) { mutableStateOf(false) }
-        var changeBean by remember(shot.id) { mutableStateOf(false) }
+    var confirmDelete by remember(shot.id) { mutableStateOf(false) }
+    var changeBean by remember(shot.id) { mutableStateOf(false) }
+    // The head (profile, bean, Save, ⋮) stays pinned; the rest scrolls under it.
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Detail head — the Brew header's PROFILE + BEAN blocks over the shot's
         // frozen snapshot (issue #16 round 4: the SAME shared components, not a
         // lookalike). The one deliberate difference from Brew: the pull
@@ -1308,6 +1291,19 @@ private fun ShotDetail(
                     )
                 }
             }
+            // Discard changes drops every pending edit; greyed out with none.
+            val discardItem = onDiscardEdits?.let { OverflowItem("x", coffee.crema.ui.components.DISCARD_CHANGES_LABEL, it, enabled = unsaved) }
+            // Save, always in the head beside ⋮: greyed out until something differs.
+            val save: @Composable () -> Unit = {
+                onSaveEdits?.let { onSave ->
+                    CremaButton(
+                        onClick = onSave,
+                        label = "Save",
+                        enabled = unsaved,
+                        modifier = Modifier.testTag(coffee.crema.ui.components.SHOT_SAVE_TAG),
+                    )
+                }
+            }
             val menu: @Composable () -> Unit = {
                 CremaOverflowMenu(items = buildList {
                     if (isBrew) {
@@ -1317,6 +1313,7 @@ private fun ShotDetail(
                         onLogAgain?.let { add(OverflowItem("arrow-counter-clockwise", "Log again", it)) }
                         add(OverflowItem("download-simple", "Download shot", onExport))
                         onPinnedChange?.let { add(OverflowItem(if (shot.pinned) "push-pin-fill" else "push-pin", if (shot.pinned) "Unpin" else "Pin", { it(!shot.pinned) })) }
+                        discardItem?.let(::add)
                         add(OverflowItem("trash", "Delete brew", { askBeforeDelete { confirmDelete = true } }, danger = true))
                         return@buildList
                     }
@@ -1346,13 +1343,15 @@ private fun ShotDetail(
                         add(OverflowItem("share-network", if (shareable.size == 1) "Share link" else "Share ${t.name} link", { onShareUploaded(t) }))
                     }
                     onPinnedChange?.let { add(OverflowItem(if (shot.pinned) "push-pin-fill" else "push-pin", if (shot.pinned) "Unpin" else "Pin", { it(!shot.pinned) })) }
+                    discardItem?.let(::add)
                     add(OverflowItem("trash", "Delete shot", { askBeforeDelete { confirmDelete = true } }, danger = true))
                 })
             }
             if (narrow) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         profileBlock(Modifier.weight(1f))
+                        save()
                         menu()
                     }
                     beanBlock(Modifier.fillMaxWidth())
@@ -1361,11 +1360,22 @@ private fun ShotDetail(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Top) {
                     profileBlock(Modifier.weight(1f))
                     beanBlock(Modifier.width(264.dp))
-                    menu()
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        save()
+                        menu()
+                    }
                 }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .onSizeChanged { paneHeightPx = it.height }
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
         if (confirmDelete) {
             coffee.crema.ui.components.DeleteWithVisualizerDialog(
                 title = "Delete shot?",
@@ -1411,8 +1421,6 @@ private fun ShotDetail(
                     MetricCard("Temp", shot.brewTempC?.let { fmt("%.0f", it.toDouble()) } ?: "—", shot.brewTempC?.let { "°C" }, Modifier.weight(1f))
                 }
             }
-            // A brew row has no dose line: its edits row sits here.
-            editsLine()
             // Manual rows keep their user-entered facts editable — steppers in
             // one wrapping row (the QC idiom), re-settling the bag on dose.
             if (manual && onManualDateChange != null) {
@@ -1513,8 +1521,6 @@ private fun ShotDetail(
             MetricCard("Ratio", shotRatio(shot) ?: "—", null, Modifier.weight(1f), isText = true)
             MetricCard("Samples", shot.summary.sampleCount?.let { "$it" } ?: "—", null, Modifier.weight(1f))
         }
-        // The dose with its source, its stepper and the edits row (X43, #666).
-        editsLine()
         // The pour's averages (#299), beside the peaks; nothing without a pour.
         pourAverageLine(pourAverages, pressureUnit, tempUnit)?.let {
             Text(
@@ -1574,26 +1580,28 @@ private fun ShotDetail(
         if (quality != null) ShotQualityCard(quality)
         // The fields reset to the saved values after a Save or Discard.
         androidx.compose.runtime.key(edits?.generation) {
-        // Rating (left) + the grind stepper (right) share one line (user
-        // direction, issue #16 round 4) — a FlowRow so a narrow detail pane
-        // (7-8" tablets) wraps the stepper onto its own line instead of
-        // crushing it. Every edit waits for Save.
-        FlowRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Eyebrow("Rating")
-                CremaStarRating(shot.rating ?: 0, onChange = onRatingChange)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Eyebrow("Grind")
-                coffee.crema.ui.components.ShotGrindStepper(shot, grinders, onGrindChange)
-            }
-            // The grinder's speed (grinder-ble §4.2), on variable-speed grinders.
-            coffee.crema.ui.components.ShotRpmField(shot, grinders, onGrindRpmChange)
+        // The rating on its own line; under it Grind and Dose side by side
+        // (X43 second layout), the dose only on a machine shot (a brew log's
+        // dose is one of its facts). Every edit waits for Save.
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Eyebrow("Rating")
+            CremaStarRating(shot.rating ?: 0, onChange = onRatingChange)
         }
+        coffee.crema.ui.components.ShotGrindDoseRow(
+            grind = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Eyebrow("Grind")
+                    coffee.crema.ui.components.ShotGrindStepper(shot, grinders, onGrindChange)
+                }
+            },
+            dose = if (!isBrew && stored != null && onDoseChange != null) {
+                { coffee.crema.ui.components.ShotDoseStepper(stored, shot, weightUnit, onDoseChange) }
+            } else {
+                null
+            },
+        )
+        // The grinder's speed (grinder-ble §4.2), on variable-speed grinders.
+        coffee.crema.ui.components.ShotRpmField(shot, grinders, onGrindRpmChange)
         // What the connected grinder said (§7): "From Motto 80 · 700 rpm …", "Edited (grinder said 480)".
         coffee.crema.ui.components.ShotGrinderObservedLine(shot)
         // The grinder the shot names (N7): its id follows the name through the core.
@@ -1648,6 +1656,7 @@ private fun ShotDetail(
                     ) { onPrivacyChange(if (shot.privacy == v) null else v) }
                 }
             }
+        }
         }
         }
     }

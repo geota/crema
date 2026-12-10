@@ -73,7 +73,6 @@ import coffee.crema.ui.convertWeight
 import coffee.crema.ui.formatRatio
 import coffee.crema.ui.relativeAgo
 import coffee.crema.ui.components.*
-import androidx.compose.ui.zIndex
 import coffee.crema.ui.phone.components.*
 import coffee.crema.ui.compare.ComparePhoneScreen
 import coffee.crema.ui.compare.PhoneSelectBar
@@ -865,7 +864,6 @@ private fun PhoneShotDetail(
     val askDelete: () -> Unit = {
         if (unsaved && leaveGuard != null) leaveGuard.leaveThen { confirmDelete = true } else confirmDelete = true
     }
-    val sticky = coffee.crema.ui.components.rememberStickyScroll()
     // A draft left from another shot (one opened from elsewhere) is dropped.
     LaunchedEffect(stored.id) { if (edits.draft.let { it != null && it.shotId != stored.id }) edits.discard() }
 
@@ -881,6 +879,12 @@ private fun PhoneShotDetail(
                 },
                 onBack = leave,
                 actions = {
+                    // Save, always in the bar beside ⋮: greyed out until something differs.
+                    Button(
+                        onClick = { vm.saveShotEdits(stored.id) },
+                        enabled = unsaved,
+                        modifier = Modifier.testTag(coffee.crema.ui.components.SHOT_SAVE_TAG),
+                    ) { Text("Save") }
                     IconButton(onClick = { menu = true }) { PhIcon("dots-three-vertical", sizeDp = 20) }
                 },
             )
@@ -923,7 +927,6 @@ private fun PhoneShotDetail(
             Modifier
                 .padding(inner)
                 .fillMaxSize()
-                .stickyViewport(sticky)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = CremaEdge),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1047,18 +1050,6 @@ private fun PhoneShotDetail(
                     if (est != null) "Yield est." else "Yield", tel.weight, Modifier.weight(1f),
                 )
             }
-            // The dose with its source, its stepper, and the edits row (X43, #666).
-            coffee.crema.ui.components.ShotEditsLine(
-                row = stored,
-                shown = shot,
-                session = edits,
-                weightUnit = weightUnit,
-                onDoseChange = { vm.editShotDose(stored, it, gen) },
-                onSave = { vm.saveShotEdits(stored.id) },
-                sticky = sticky,
-                centered = true,
-                modifier = Modifier.zIndex(10f),
-            )
             // The pour's averages (#299), beside the peaks; nothing without a pour.
             val pourAverages = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::pourAverages) }
             val pourAverage = pourAverageLine(pourAverages, pressureUnit, tempUnit)
@@ -1102,18 +1093,6 @@ private fun PhoneShotDetail(
             // dose re-settles the bag through the credit/debit pair; brew time
             // and temp are editable too (web parity). Two-up from 360dp.
             if (manual) {
-                // A logged brew has no dose line: its edits row sits here.
-                coffee.crema.ui.components.ShotEditsLine(
-                    row = stored,
-                    shown = shot,
-                    session = edits,
-                    weightUnit = weightUnit,
-                    onDoseChange = {},
-                    onSave = { vm.saveShotEdits(stored.id) },
-                    sticky = sticky,
-                    centered = true,
-                    modifier = Modifier.zIndex(10f),
-                )
                 val esp = method == "espresso"
                 BrewDateEditor(
                     completedAtMs = shot.completedAtMs,
@@ -1202,17 +1181,24 @@ private fun PhoneShotDetail(
                             touchDp = 34,
                         )
                     }
-                    // Grind stepper — the shot's recorded grind, editable in
-                    // place (issue #16 round 3); it waits for Save like every field.
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Eyebrow("Grind")
-                        val grinders by remember { vm.ui.map { it.grinders }.distinctUntilChanged() }.collectAsStateWithLifecycle(emptyList())
-                        coffee.crema.ui.components.ShotGrindStepper(shot, grinders, { g, scale -> vm.editShotGrind(shot, g, scale, gen) })
-                    }
+                    // Grind and Dose side by side (X43 second layout; Dose
+                    // wraps under Grind only when the two don't fit), each
+                    // editable in place and waiting for Save. A logged brew's
+                    // dose is one of its facts above, so it has no stepper here.
+                    coffee.crema.ui.components.ShotGrindDoseRow(
+                        grind = {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Eyebrow("Grind")
+                                val grinders by remember { vm.ui.map { it.grinders }.distinctUntilChanged() }.collectAsStateWithLifecycle(emptyList())
+                                coffee.crema.ui.components.ShotGrindStepper(shot, grinders, { g, scale -> vm.editShotGrind(shot, g, scale, gen) })
+                            }
+                        },
+                        dose = if (!isBrew) {
+                            { coffee.crema.ui.components.ShotDoseStepper(stored, shot, weightUnit, { vm.editShotDose(stored, it, gen) }) }
+                        } else {
+                            null
+                        },
+                    )
                     // The grinder's speed and what the connected grinder said (grinder-ble §4.2, §7).
                     run {
                         val grinders by remember { vm.ui.map { it.grinders }.distinctUntilChanged() }.collectAsStateWithLifecycle(emptyList())
@@ -1301,6 +1287,12 @@ private fun PhoneShotDetail(
     }
 
     if (menu) {
+        // Discard changes drops every pending edit; greyed out with none.
+        val discardItem = SheetItem(
+            "x", coffee.crema.ui.components.DISCARD_CHANGES_LABEL,
+            sub = if (unsaved) "Back to the saved shot" else "Nothing to discard",
+            disabled = !unsaved,
+        ) { edits.discard() }
         CremaOverflowSheet(
             title = shotTitle(shot) + " · " + remember(shot.completedAtMs) {
                 java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(shot.completedAtMs))
@@ -1312,6 +1304,7 @@ private fun PhoneShotDetail(
                     add(SheetItem("download-simple", "Download brew", sub = "Community v2 (.shot.json)") { onExport() })
                     add(pinSheetItem(shot) { vm.setShotPinned(shot.id, it) })
                     add(SheetItem(divider = true))
+                    add(discardItem)
                     add(SheetItem("trash", "Delete brew", danger = true) { askDelete() })
                     return@buildList
                 }
@@ -1348,6 +1341,7 @@ private fun PhoneShotDetail(
                 }
                 add(pinSheetItem(shot) { vm.setShotPinned(shot.id, it) })
                 add(SheetItem(divider = true))
+                add(discardItem)
                 add(SheetItem("trash", "Delete shot", danger = true) { askDelete() })
             },
             onDismiss = { menu = false },

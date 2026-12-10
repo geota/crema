@@ -34,7 +34,20 @@ fun ShotMeta.doseProvenanceLine(
     weightUnit: String,
     doseG: Float? = this.doseG,
     doseSource: String? = this.doseSource,
-): String? {
+): String? = doseProvenance(weightUnit, doseG, doseSource, "line")
+
+/**
+ * Where the dose came from, as shot detail shows it under the dose stepper
+ * (the core's `source`): "typed (weighed 18.1 g)", "weighed on Lunar",
+ * "from profile"; null with no dose or no source.
+ */
+fun ShotMeta.doseProvenanceSource(
+    weightUnit: String,
+    doseG: Float? = this.doseG,
+    doseSource: String? = this.doseSource,
+): String? = doseProvenance(weightUnit, doseG, doseSource, "source")
+
+private fun ShotMeta.doseProvenance(weightUnit: String, doseG: Float?, doseSource: String?, field: String): String? {
     val input = buildJsonObject {
         put("dose", doseG)
         put("doseSource", doseSource)
@@ -43,7 +56,7 @@ fun ShotMeta.doseProvenanceLine(
     }
     return runCatching {
         val out = doseJson.parseToJsonElement(doseProvenanceLineJson(input.toString())).jsonObject
-        (out["line"] as? JsonPrimitive)?.contentOrNull
+        (out[field] as? JsonPrimitive)?.contentOrNull
     }.getOrNull()
 }
 

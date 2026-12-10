@@ -24,10 +24,6 @@ class ShotEditSession {
     var draft by mutableStateOf<ShotEditDraft?>(null)
         private set
 
-    /** The shot whose dose stepper is open, if any. */
-    var doseEditorFor by mutableStateOf<String?>(null)
-        private set
-
     var generation by mutableIntStateOf(0)
         private set
 
@@ -39,22 +35,15 @@ class ShotEditSession {
         draft = change(draftFor(id) ?: ShotEditDraft(id))
     }
 
-    fun openDoseEditor(id: String) {
-        doseEditorFor = id
-    }
-
-    fun editingDose(id: String): Boolean = doseEditorFor == id
-
     /** Whether Save would change [row] (the net change). */
     fun unsaved(row: ShotRow?): Boolean = row != null && draftFor(row.id)?.changes(row) == true
 
     /** [row] as Save would leave it: what the detail shows. */
     fun shown(row: ShotRow): ShotRow = draftFor(row.id)?.applyTo(row) ?: row
 
-    /** Drop every pending edit and close the stepper. */
+    /** Drop every pending edit (Discard changes, or leaving with Discard). */
     fun discard() {
         draft = null
-        doseEditorFor = null
         generation++
     }
 }
@@ -90,7 +79,7 @@ fun HoldEditedShot(
     val discardNow = androidx.compose.runtime.rememberUpdatedState(discard)
     androidx.compose.runtime.LaunchedEffect(diverged, listedId) {
         if (!diverged) return@LaunchedEffect
-        val restore = holdNow.value(editedId ?: return@LaunchedEffect)
+        val restore = holdNow.value(editedId)
         if (guard == null) {
             discardNow.value()
             restore()
