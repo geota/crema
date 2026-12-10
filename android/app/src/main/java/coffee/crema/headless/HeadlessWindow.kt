@@ -143,7 +143,8 @@ interface WindowPort {
  * - **One wake.** [wakeSent] latches for the window: no second wake after a
  *   refusal, a failed write or a link drop. An awake DE1 gets no wake and no
  *   sleep duty: the window ends. A link drop while waking waits for the
- *   reconnect (up to [CONNECT_TIMEOUT_MS] from the wake) and its report: the
+ *   reconnect (up to [CONNECT_TIMEOUT_MS] from the wake) and its report (a
+ *   full [WAKING_TIMEOUT_MS] after that reconnect): the
  *   wake may have taken, and the core keeps its unattended cap across the
  *   drop, so the window must stay to see the core sleep it.
  * - **The core sleeps it** (X36): its idle timer, with the 2 h cap for an
@@ -286,11 +287,17 @@ class HeadlessWindow(private val port: WindowPort) {
         linkReady = ready
         if (phase == Phase.Waking && changed) {
             // A drop right after the wake: the DE1 may be awake from it, so
-            // give the reconnect a first connect's time, then a fresh minute
-            // for its report, all bounded from the wake.
+            // give the reconnect a first connect's time from the wake, then a
+            // full minute for its report. Only a reconnect inside that wait
+            // gets the minute, so a flapping link ends by the wait plus one
+            // minute.
             val now = port.now()
             deadline = if (ready) {
-                minOf(deadline, now + WAKING_TIMEOUT_MS)
+                if (now < wakingSince + CONNECT_TIMEOUT_MS) {
+                    now + WAKING_TIMEOUT_MS
+                } else {
+                    minOf(deadline, now + WAKING_TIMEOUT_MS)
+                }
             } else {
                 maxOf(deadline, wakingSince + CONNECT_TIMEOUT_MS)
             }

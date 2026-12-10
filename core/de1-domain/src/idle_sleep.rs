@@ -67,7 +67,9 @@
 //! A link drop doesn't end it: a wake written just before the drop may
 //! have taken, and the machine reporting awake on the reconnect is that
 //! wake, so it keeps the cap (otherwise Never would leave it awake with
-//! nobody there). [`IdleSleepPolicy::sleep_due_ms`] is when it will.
+//! nobody there). A machine reporting asleep on the reconnect shows the
+//! wake didn't take, which ends it. [`IdleSleepPolicy::sleep_due_ms`] is
+//! when it will.
 
 use de1_protocol::{MachineState, SubState, sleep_request_latches_in_refill};
 use serde::{Deserialize, Serialize};
@@ -262,8 +264,13 @@ enum Unattended {
     /// The wake went out; the machine hasn't reported it woke yet.
     /// `since_ms`: the first tick after it (or after the reconnect) with
     /// the link ready, from which it has [`UNATTENDED_WAKE_TAKE_MS`] to
-    /// take.
-    Sent { since_ms: Option<u64> },
+    /// take. `dropped`: the link dropped since the wake, so the next report
+    /// is the reconnect's, made long after the wake could have landed: a
+    /// machine still asleep then means it didn't take.
+    Sent {
+        since_ms: Option<u64>,
+        dropped: bool,
+    },
     /// The machine woke from it: the cap holds until it sleeps.
     Awake,
 }
@@ -408,12 +415,16 @@ impl IdleSleepPolicy {
     /// choice is Never (X36), until the machine next sleeps. A wake that
     /// never takes ([`UNATTENDED_WAKE_TAKE_MS`] of ready link pass with no
     /// awake report) leaves no cap behind; a link drop in between keeps it
-    /// waiting for the reconnect's report. A machine already awake has the
+    /// waiting for the reconnect's report, and that report showing the
+    /// machine still asleep ends it. A machine already awake has the
     /// cap at once, until it sleeps.
     pub fn note_unattended_wake(&mut self) {
         self.unattended = match self.state {
             Some((state, _)) if !asleep(state) => Unattended::Awake,
-            _ => Unattended::Sent { since_ms: None },
+            _ => Unattended::Sent {
+                since_ms: None,
+                dropped: false,
+            },
         };
     }
 
@@ -461,7 +472,13 @@ impl IdleSleepPolicy {
         let prev = self.state.map(|(s, _)| s);
         self.state = Some((state, substate));
         if asleep(state) {
-            if self.unattended == Unattended::Awake {
+            // Asleep after the wake took, or asleep on the reconnect after a
+            // drop (the wake didn't take): either way the cap ends here, and
+            // a later wake at the group head isn't Crema's.
+            if matches!(
+                self.unattended,
+                Unattended::Awake | Unattended::Sent { dropped: true, .. }
+            ) {
                 self.unattended = Unattended::No;
             }
             self.phase = Phase::Asleep;
@@ -488,7 +505,8 @@ impl IdleSleepPolicy {
     /// disconnect: an expired timer re-sends only once the link is back and
     /// the machine reports a sleepable state. An unattended wake still
     /// waiting for its report keeps waiting, its take window restarting on
-    /// the reconnect: the report the drop cut off arrives then.
+    /// the reconnect: the report the drop cut off arrives then (asleep, the
+    /// wake is over; awake, it took).
     pub fn link(&mut self, ready: bool) {
         if ready {
             if !self.link_ready {
@@ -500,7 +518,10 @@ impl IdleSleepPolicy {
         self.link_ready = false;
         self.state = None;
         if matches!(self.unattended, Unattended::Sent { .. }) {
-            self.unattended = Unattended::Sent { since_ms: None };
+            self.unattended = Unattended::Sent {
+                since_ms: None,
+                dropped: true,
+            };
         }
         if matches!(self.phase, Phase::Requested { .. }) {
             self.phase = Phase::Counting;
@@ -512,11 +533,12 @@ impl IdleSleepPolicy {
     /// cycle — which pins the countdown like an active machine state.
     pub fn tick(&mut self, now_ms: u64, busy: bool) -> IdleSleepAction {
         // The take window counts only with the link up (see `link`).
-        if let (Unattended::Sent { since_ms }, true) = (self.unattended, self.link_ready) {
+        if let (Unattended::Sent { since_ms, dropped }, true) = (self.unattended, self.link_ready) {
             match since_ms {
                 None => {
                     self.unattended = Unattended::Sent {
                         since_ms: Some(now_ms),
+                        dropped,
                     }
                 }
                 Some(t) if now_ms.saturating_sub(t) >= UNATTENDED_WAKE_TAKE_MS => {
@@ -760,6 +782,46 @@ mod tests {
         p.machine_state(MachineState::Idle, SubState::Ready);
         assert_eq!(p.sleep_due_ms(), None);
         assert!(run(&mut p, T0 + 10 * MIN, T0 + 600 * MIN).is_empty());
+    }
+
+    /// The #1010 review's case: a reconnect that finds the machine still
+    /// asleep shows the wake didn't take, so it is over at once. Someone
+    /// waking the DE1 at the group head right after (inside a take window
+    /// a flapping link would keep restarting) doesn't get the cap.
+    #[test]
+    fn a_reconnect_to_a_machine_still_asleep_ends_the_wake() {
+        let mut p = ready();
+        p.configure(0);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.note_unattended_wake();
+        assert_eq!(p.tick(T0, false), IdleSleepAction::None);
+        p.link(false);
+        p.link(true);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        assert_eq!(p.tick(T0 + 30_000, false), IdleSleepAction::None);
+        // More flaps change nothing.
+        p.link(false);
+        p.link(true);
+        assert_eq!(p.tick(T0 + 60_000, false), IdleSleepAction::None);
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert_eq!(p.sleep_due_ms(), None);
+        assert!(run(&mut p, T0 + 60_000, T0 + 600 * MIN).is_empty());
+    }
+
+    /// Without a drop, a Sleep report right after the wake is the one sent
+    /// before it landed: the wake still has its take window.
+    #[test]
+    fn a_sleep_report_before_the_wake_lands_keeps_it_waiting() {
+        let mut p = ready();
+        p.configure(0);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.note_unattended_wake();
+        assert_eq!(p.tick(T0, false), IdleSleepAction::None);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert_eq!(p.tick(T0 + 30_000, false), IdleSleepAction::None);
+        let cap = u64::from(UNATTENDED_SLEEP_CAP_MIN) * MIN;
+        assert_eq!(p.sleep_due_ms(), Some(T0 + 30_000 + cap));
     }
 
     /// The #952 review's case: Sleep after = Never, an unattended wake goes

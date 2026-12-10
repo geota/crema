@@ -325,13 +325,57 @@ class HeadlessWindowTest {
         port.clock = wokeAt + HeadlessWindow.CONNECT_TIMEOUT_MS - 1
         window.check()
         assertEquals(HeadlessWindow.Phase.Waking, window.phase)
-        // A flapping link doesn't move the bound on.
-        window.onLink(true)
-        window.onLink(false)
         port.clock = wokeAt + HeadlessWindow.CONNECT_TIMEOUT_MS
         window.check()
         assertNull(window.phase)
         assertTrue(port.notices.single() is WindowNotice.CouldNotWake)
+    }
+
+    /** A reconnect late in the ten-minute wait still gets a full minute
+     *  for the DE1's report. */
+    @Test
+    fun a_late_reconnect_gets_a_full_minute_for_the_report() {
+        startWake()
+        window.onLink(true)
+        val wokeAt = port.clock
+        window.onLink(false)
+        port.clock = wokeAt + HeadlessWindow.CONNECT_TIMEOUT_MS - 10_000
+        val back = port.clock
+        window.onLink(true)
+        port.clock = back + HeadlessWindow.WAKING_TIMEOUT_MS - 1
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        window.onMachineState(asleep = false)
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+        assertTrue(port.notices.isEmpty())
+        assertEquals(1, port.wakes.size)
+    }
+
+    /** A flapping link: only a reconnect inside the ten-minute wait gets
+     *  the minute, so the window ends by the wait plus one minute. */
+    @Test
+    fun a_flapping_link_gives_up_a_minute_after_the_wait_at_most() {
+        startWake()
+        window.onLink(true)
+        val wokeAt = port.clock
+        window.onLink(false)
+        port.clock = wokeAt + HeadlessWindow.CONNECT_TIMEOUT_MS - 1
+        val lastMinute = port.clock + HeadlessWindow.WAKING_TIMEOUT_MS
+        window.onLink(true)
+        window.onLink(false)
+        // Past the wait: these reconnects move nothing on.
+        port.clock = wokeAt + HeadlessWindow.CONNECT_TIMEOUT_MS + 30_000
+        window.onLink(true)
+        window.onLink(false)
+        window.onLink(true)
+        port.clock = lastMinute - 1
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        port.clock = lastMinute
+        window.check()
+        assertNull(window.phase)
+        assertTrue(port.notices.single() is WindowNotice.CouldNotWake)
+        assertEquals(1, port.wakes.size)
     }
 
     @Test

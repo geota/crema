@@ -4653,11 +4653,18 @@ impl CremaCore {
                 self.stop_on_return(info, now, out);
             }
         }
-        if self.last_state != Some(info) {
+        let changed = self.last_state != Some(info);
+        // The idle-sleep timer forgets the state on a link drop: the first
+        // report on each link reaches it, even one repeating the state from
+        // before the drop, or an expired timer would wait on StateUnknown
+        // (and an unattended wake on its report) for good.
+        if changed || first_on_link {
+            self.idle_sleep.machine_state(info.state, info.substate);
+        }
+        if changed {
             let prev_info = self.last_state;
             let prev_state = prev_info.map(|s| s.state);
             self.last_state = Some(info);
-            self.idle_sleep.machine_state(info.state, info.substate);
             self.schedule_on_machine_state(prev_state, info.state);
             self.descale.on_state(prev_info, info, now);
             self.advance_maintenance(info, now, out);
