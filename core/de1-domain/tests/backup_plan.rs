@@ -1326,6 +1326,81 @@ fn a_merge_with_shots_deleted_here_asks_and_bringing_them_back_does_not() {
     assert_eq!(replace.confirm, erase());
 }
 
+/// #956: Merge never brings back a shot deleted here whose row is gone; the
+/// deleted-shots ledger knows it by its key, as Beans import does.
+#[test]
+fn a_merge_leaves_out_a_shot_on_the_deleted_shots_ledger() {
+    let mut lines = lines_of(WEB);
+    let shot = lines.iter_mut().find(|l| l["kind"] == "shot").unwrap();
+    // The key is the second and the bag's name, trimmed, any case.
+    shot["completedAt"] = json!(1_700_000_000_250_u64);
+    shot["bean"]["name"] = json!("  Example Bag ");
+    let bytes = to_bytes(&lines);
+    let local_with = |extra: Value, at: u64, name: &str| -> LocalState {
+        let mut local = json!({
+            "shell": "web",
+            "deletedShots": [{ "completedAt": at, "beanName": name, "deletedAt": 1_700_000_500_000_u64 }],
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            local[k] = v.clone();
+        }
+        serde_json::from_value(local).unwrap()
+    };
+    let deleted = local_with(json!({}), 1_700_000_000_000, "example bag");
+
+    for revive in [false, true] {
+        let plan = plan_of(&bytes, &deleted, RestoreMode::Merge, revive);
+        assert_eq!(
+            plan.shots.deleted_left_out,
+            ["shot:web-1"],
+            "revive {revive}"
+        );
+        assert!(plan.shots.add.is_empty() && plan.shots.revive.is_empty());
+        assert!(plan.shots.deleted_here.is_empty());
+        assert_eq!(plan.verdict, Verdict::Ok);
+        assert_eq!(plan.confirm, ConfirmLevel::None);
+    }
+
+    // Replace makes the device the backup: the shot comes back.
+    let replace = plan_of(&bytes, &deleted, RestoreMode::Replace, false);
+    assert_eq!(replace.shots.add, ["shot:web-1"]);
+    assert!(replace.shots.deleted_left_out.is_empty());
+
+    // Another second or another bag is another shot.
+    for (at, name) in [
+        (1_700_000_001_000, "example bag"),
+        (1_700_000_000_000, "other bag"),
+    ] {
+        let plan = plan_of(
+            &bytes,
+            &local_with(json!({}), at, name),
+            RestoreMode::Merge,
+            false,
+        );
+        assert_eq!(plan.shots.add, ["shot:web-1"], "{at} {name}");
+        assert!(plan.shots.deleted_left_out.is_empty());
+    }
+
+    // A live row with the id is kept, and a tombstone is offered back as
+    // before: the ledger only speaks for a shot with no row here.
+    let live = local_with(
+        json!({ "shots": [{ "id": "shot:web-1", "hasSamples": true }] }),
+        1_700_000_000_000,
+        "example bag",
+    );
+    let plan = plan_of(&bytes, &live, RestoreMode::Merge, false);
+    assert_eq!(plan.shots.keep, 1);
+    assert!(plan.shots.deleted_left_out.is_empty());
+    let tombstone = local_with(
+        json!({ "shots": [{ "id": "shot:web-1", "hasSamples": true, "deleted": true }] }),
+        1_700_000_000_000,
+        "example bag",
+    );
+    let plan = plan_of(&bytes, &tombstone, RestoreMode::Merge, false);
+    assert_eq!(plan.shots.deleted_here, ["shot:web-1"]);
+    assert!(plan.shots.deleted_left_out.is_empty());
+}
+
 #[test]
 fn a_refused_merge_asks_nothing() {
     let plan = plan_of(

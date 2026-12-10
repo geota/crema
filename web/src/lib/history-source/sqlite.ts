@@ -6,7 +6,8 @@
  * **Export: the walk.** A backup reads its shots twice, once to count what it
  * can write and once to write it. One walk fixes its set and order at
  * `portableExportBegin` (newest first, ties by id, as the P3 store lists its rows),
- * excluding the active recipe group and fixing the raw run records at the same cut,
+ * every live shot (those linked to an in-progress recipe included, X42) with
+ * the raw run records but the open one fixed at the same cut,
  * and `exportRewind` starts it again for the second pass, which must yield
  * the first's ids in the same order, or the backup stops with
  * {@link ShotsMoved}. A delete
@@ -83,7 +84,6 @@ export interface SqliteSourceOptions {
 interface Walk {
 	token: string;
 	count: number;
-	omittedActive: number;
 }
 interface RowOut {
 	id: string;
@@ -279,7 +279,6 @@ export class SqliteSource implements HistorySource {
 		};
 		return {
 			total: w.count,
-			omittedActive: w.omittedActive,
 			runs: () => this.#exportRuns(w),
 			pass: () => {
 				const n = passes++;

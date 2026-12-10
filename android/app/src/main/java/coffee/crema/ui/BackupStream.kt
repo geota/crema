@@ -86,8 +86,6 @@ internal class StreamedBackup(
     val degraded: List<String>,
     /** Rows left out, of every kind, shots included. */
     val omitted: List<OmittedBackupRow>,
-    /** Linked shots left on this device until the active recipe closes; not backup gaps. */
-    val omittedActive: Int = 0,
     /** Photos that couldn't be read, so went without: bean id and why. */
     val photosSkipped: List<String> = emptyList(),
     /** Every shot the walk held, in its order, the ones left out too (#310 R1a). */
@@ -341,7 +339,6 @@ private fun walk(
         contentHash = hash.digest().joinToString("") { "%02x".format(it) },
         degraded = degraded,
         omitted = prelude.omitted + omitted,
-        omittedActive = shots.omittedActive,
         photosSkipped = photosSkipped,
         shotIds = ids,
         mark = mark,

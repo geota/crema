@@ -20,7 +20,9 @@
 //! doesn't re-import a shot deleted on the old one. A restore adds the
 //! backup's entries to the device's, in either mode: `ledger` is both
 //! ledgers and `deleted` is empty, so each key keeps its newer delete and the
-//! cap holds.
+//! cap holds. A Merge restore also leaves out a backup shot whose key the
+//! device's ledger holds (#956, [`crate::backup_plan::ShotPlan::deleted_left_out`]);
+//! Replace restores it.
 //!
 //! - One entry per dedupe key: deleting the same shot again (a shot imported
 //!   twice and deleted twice) refreshes its time.

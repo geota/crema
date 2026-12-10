@@ -64,6 +64,7 @@ class RestoreEngineTest {
         visualizerPrefs = DEFAULT_VISUALIZER_SYNC_PREFS,
         totalLitres = 5.0,
         addedBeans = emptyList(),
+        deletedShots = emptyList(),
     )
 
     /** The core's Android backup fixture: a bean, a roaster, a shot, a profile, settings. */
@@ -157,6 +158,29 @@ class RestoreEngineTest {
         assertTrue("deletes" in sink.calls, "${sink.calls}")
         assertNull(marker.read())
         assertTrue("The deleted-shots list wasn't fully restored." in outcomeMessage(out), outcomeMessage(out))
+    }
+
+    /** #956: Merge leaves out a shot deleted here whose row is gone, known by
+     *  the deleted-shots ledger's key, in Beans import's words; Replace restores it. */
+    @Test
+    fun aMergeLeavesOutAShotOnTheDeletedShotsLedgerAndSaysSo() = runBlocking<Unit> {
+        // The fixture's shot: its second, and its bag's name as the ledger keeps it.
+        val gone = coffee.crema.core.DeletedShot(completedAt = 1_790_000_000_000, beanName = "halo hambela", deletedAt = 1_790_000_500_000)
+        val sink = FakeSink(local(beans = listOf(BEAN)).copy(deletedShots = listOf(gone)))
+        val e = engine(sink)
+        val p = prepared()
+        val plan = e.plan(p, RestoreKind.MERGE)
+        assertEquals(listOf("shot:android-1"), plan.shots.deletedLeftOut)
+        assertTrue(plan.shots.add.isEmpty(), "${plan.shots}")
+        assertTrue("1 deleted shot left out." in confirmText(plan).second, confirmText(plan).second)
+        val out = assertIs<RestoreOutcome.Done>(e.run(p, RestoreKind.MERGE, records(p), expected = plan))
+        assertTrue("1 deleted shot left out." in outcomeMessage(out), outcomeMessage(out))
+        // Bringing back deleted shots is for tombstones; the ledger's stay out.
+        assertEquals(listOf("shot:android-1"), e.plan(p, RestoreKind.MERGE, reviveDeleted = true).shots.deletedLeftOut)
+        // Replace makes the device the backup.
+        val replace = planFor(p, RestoreKind.REPLACE, sink.state, json)
+        assertEquals(listOf("shot:android-1"), replace.shots.add)
+        assertTrue(replace.shots.deletedLeftOut.isEmpty())
     }
 
     @Test

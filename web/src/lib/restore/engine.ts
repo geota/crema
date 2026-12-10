@@ -57,7 +57,7 @@ import {
 	readFlowCalibrationBlob,
 	type FlowCalibrationRestoreResult
 } from '#lib/state/flow-calibration-store.js';
-import { deletedShotsLine, restoreDeletedShots } from '#lib/history/deleted-shots.js';
+import { deletedShots, deletedShotsLine, restoreDeletedShots } from '#lib/history/deleted-shots.js';
 import { visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { dequeueEntry } from '#lib/services/queue-store.js';
 import { cancelUnboundTombstone, releaseRemoteOut } from '#lib/visualizer/upload-marks.js';
@@ -436,7 +436,9 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 		activeBeanId: beans.activeBeanId,
 		activeGrinderId: beans.activeGrinderId ?? undefined,
 		// Filled per backup by planNow, from the marker of a run of that same backup.
-		addedBeans: []
+		addedBeans: [],
+		// Merge leaves out a backup shot deleted here whose row is gone (#956).
+		deletedShots: deletedShots()
 	} as unknown as LocalState;
 }
 

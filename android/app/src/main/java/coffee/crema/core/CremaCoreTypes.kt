@@ -7336,7 +7336,10 @@ data class LocalState (
 	/// Beans an earlier, interrupted run of this restore added, from its
 	/// marker. They don't count as here for `zero_debit`: a re-run after any
 	/// prefix of the steps must end where a clean run does.
-	val addedBeans: List<String>
+	val addedBeans: List<String>,
+	/// The device's deleted-shots ledger (#723, #956): Merge leaves out a
+	/// backup shot it names, as Beans import does.
+	val deletedShots: List<DeletedShot>
 )
 
 /// A derived maintenance readout — counters, percentages, and due/ok
@@ -9120,6 +9123,10 @@ data class ShotPlan (
 	val zeroDebit: List<String>,
 	/// Rows the backup has that were deleted here: skipped, and offered back.
 	val deletedHere: List<String>,
+	/// Rows the backup has, not here, whose key the deleted-shots ledger
+	/// holds (#956): Merge leaves them out and the report counts them, in
+	/// Beans import's words. Never offered back; Replace restores them.
+	val deletedLeftOut: List<String>,
 	/// Rows here as tombstones that come back as the backup's row: on Replace,
 	/// and on Merge with "bring back". Their tombstones are cancelled.
 	val revive: List<String>,

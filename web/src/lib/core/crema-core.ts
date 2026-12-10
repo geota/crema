@@ -7035,6 +7035,11 @@ export interface LocalState {
 	 * prefix of the steps must end where a clean run does.
 	 */
 	addedBeans: string[];
+	/**
+	 * The device's deleted-shots ledger (#723, #956): Merge leaves out a
+	 * backup shot it names, as Beans import does.
+	 */
+	deletedShots: DeletedShot[];
 }
 
 /**
@@ -8735,6 +8740,12 @@ export interface ShotPlan {
 	zeroDebit: string[];
 	/** Rows the backup has that were deleted here: skipped, and offered back. */
 	deletedHere: string[];
+	/**
+	 * Rows the backup has, not here, whose key the deleted-shots ledger
+	 * holds (#956): Merge leaves them out and the report counts them, in
+	 * Beans import's words. Never offered back; Replace restores them.
+	 */
+	deletedLeftOut: string[];
 	/**
 	 * Rows here as tombstones that come back as the backup's row: on Replace,
 	 * and on Merge with "bring back". Their tombstones are cancelled.

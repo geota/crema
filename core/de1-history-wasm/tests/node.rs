@@ -408,7 +408,7 @@ async fn portable_shots_and_runs_share_one_text_token() {
     wait(db.put_run(run.into())).await.expect("writes run");
     let cut = wait(db.portable_export_begin()).await.expect("begins");
     assert_eq!(cut["count"], 1);
-    assert_eq!(cut["omittedActive"], 0);
+    assert!(cut.get("omittedActive").is_none());
     let token = cut["token"].as_str().expect("text token");
     let page = |token: &str| json!({"token":token,"afterId":"","limit":10}).to_string();
     let legacy = wait(db.export_begin()).await.expect("begins legacy");

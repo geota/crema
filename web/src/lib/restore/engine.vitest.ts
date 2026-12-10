@@ -373,6 +373,35 @@ describe('the plan, written per store', () => {
 		expect(readQueue().entries.some((e) => e.id === 's1' && e.op === 'delete')).toBe(false);
 	});
 
+	it('Merge leaves out a shot deleted here with no row left (#956), in Beans import’s words; Replace brings it back', async () => {
+		// A second apart: the ledger knows a shot by its second and its bag.
+		const prepared = await backupOf(['b1'], ['s1000', 's3000']);
+		const bean = { beanId: 'b1', name: 'x', roasterName: null, roastedOn: null, roastLevel: null, tags: [], grinderSetting: null } as never;
+		// Never offered to Visualizer: the row goes outright, and only the ledger remembers it.
+		getHistoryStore().insertPulled(shot('s1000', { bean }));
+		getHistoryStore().delete('s1000');
+		expect(getHistoryStore().get('s1000')).toBeUndefined();
+		expect(deletedShots()).toHaveLength(1);
+		captureMessages(new FakeLocks());
+		const plan = await planNow(prepared, 'merge', false, new FakeLocks());
+		expect(plan.shots.deletedLeftOut).toEqual(['s1000']);
+		expect(plan.shots.add).toEqual(['s3000']);
+		expect(plan.verdict).toBe(Verdict.Ok);
+		expect(confirmText(plan).message).toContain('1 deleted shot left out.');
+		const out = await runRestore(prepared, 'merge', { expected: plan }, deps(new FakeLocks()));
+		expect(out.kind).toBe('done');
+		expect(outcomeMessage(out)).toContain('1 deleted shot left out.');
+		expect(getHistoryStore().get('s1000')).toBeUndefined();
+		expect(getHistoryStore().get('s3000')?.deletedAt ?? null).toBeNull();
+		// Bringing back deleted shots is for tombstones; the ledger's stay out.
+		const back = await planNow(prepared, 'merge', true, new FakeLocks());
+		expect(back.shots.deletedLeftOut).toEqual(['s1000']);
+		// Replace makes this device the backup.
+		const wipe = await planNow(prepared, 'wipe', false, new FakeLocks());
+		expect(wipe.shots.deletedLeftOut).toEqual([]);
+		expect(wipe.shots.add).toContain('s1000');
+	});
+
 	it('a device that changed while the report was open runs nothing and shows the new numbers', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
 		captureMessages(new FakeLocks());

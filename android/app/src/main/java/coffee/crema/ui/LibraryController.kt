@@ -2196,6 +2196,8 @@ class LibraryController(
     fun restoreSink(deps: RestoreDeps): coffee.crema.restore.RestoreSink = object : coffee.crema.restore.RestoreSink {
         override suspend fun localState(): coffee.crema.core.LocalState {
             awaitRows()
+            // Merge leaves out a backup shot deleted here whose row is gone (#956).
+            deletedShotsLoaded.await()
             val s = uiState()
             fun health(store: String, file: String) = coffee.crema.core.LocalStoreHealth(
                 store,
@@ -2251,6 +2253,7 @@ class LibraryController(
                 activeBeanId = s.activeBeanId,
                 // The engine fills this from its marker.
                 addedBeans = emptyList(),
+                deletedShots = deletedShots,
             )
         }
 

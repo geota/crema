@@ -1134,7 +1134,6 @@ impl From<ExportWalk> for HistoryExportWalk {
 pub struct HistoryPortableExportWalk {
     pub token: u64,
     pub count: u32,
-    pub omitted_active: u32,
 }
 
 impl From<PortableExportWalk> for HistoryPortableExportWalk {
@@ -1142,7 +1141,6 @@ impl From<PortableExportWalk> for HistoryPortableExportWalk {
         Self {
             token: w.token,
             count: w.count,
-            omitted_active: w.omitted_active,
         }
     }
 }
@@ -1663,8 +1661,9 @@ impl HistoryDb {
         self.with(Store::export_begin).map(Into::into)
     }
 
-    /// Begins a portable authority backup cut (X42), omitting the active run
-    /// and every shot linked to it. The same token must be used for both
+    /// Begins a portable authority backup cut (X42): every live shot, those
+    /// linked to an in-progress run included, and every run record but the
+    /// open one. The same token must be used for both
     /// shot and run pages, not a later live `runs_after` read.
     ///
     /// # Errors
@@ -2215,7 +2214,7 @@ mod tests {
         db.upsert(vec![original.clone()]).unwrap();
         db.put_run(run.into()).unwrap();
         let cut = db.portable_export_begin().unwrap();
-        assert_eq!((cut.count, cut.omitted_active), (1, 0));
+        assert_eq!(cut.count, 1);
         let legacy = db.export_begin().unwrap();
         assert!(matches!(
             db.portable_export_runs_after(legacy.token, String::new(), 10),

@@ -52,6 +52,7 @@ const plan = (p: Partial<ShotPlan>): ShotPlan => ({
 	fill: [],
 	zeroDebit: [],
 	deletedHere: [],
+	deletedLeftOut: [],
 	revive: [],
 	notAdded: 0,
 	notRevived: [],

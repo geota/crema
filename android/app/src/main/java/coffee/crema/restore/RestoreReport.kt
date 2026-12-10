@@ -120,8 +120,16 @@ fun confirmText(plan: RestorePlan): Pair<String, String> {
         keeps?.let { "Keeps $it and your settings as they are, even where the backup's copy is newer." },
         *warningLines(plan).toTypedArray(),
         if (deleted > 0) "${plural(deleted, "shot")} in this backup ${if (deleted == 1) "was" else "were"} deleted here and stay${if (deleted == 1) "s" else ""} deleted." else null,
+        deletedLeftOutLine(plan),
     ).joinToString(" ")
 }
+
+/**
+ * Shots the deleted-shots ledger kept out of a Merge (#956), in Beans import's
+ * words ("2 deleted shots left out"), as web's, or null when there are none.
+ */
+private fun deletedLeftOutLine(plan: RestorePlan): String? =
+    plan.shots.deletedLeftOut.size.takeIf { it > 0 }?.let { "${plural(it, "deleted shot")} left out." }
 
 private val STEP_NAMES = mapOf(
     RestoreStep.PHOTOS to "bean photos", RestoreStep.RECIPES to "recipes", RestoreStep.BEANS to "beans",
@@ -180,6 +188,7 @@ fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
             p.shots.keep.toInt().takeIf { p.mode == RestoreMode.Merge && it > 0 }
                 ?.let { "${plural(it, "shot")} already here ${if (it == 1) "was" else "were"} kept." },
             p.shots.fill.size.takeIf { it > 0 }?.let { "Filled in ${plural(it, "curve")}." },
+            deletedLeftOutLine(p),
             p.shots.notAdded.toInt().takeIf { it > 0 }?.let { left ->
                 val added = p.shots.add.size
                 if (added == 0) "History is full at 300 shots, so no shots were added. None of yours were removed."

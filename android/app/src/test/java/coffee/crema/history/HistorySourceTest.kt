@@ -265,7 +265,7 @@ class HistorySourceTest {
     }
 
     @Test
-    fun `portable authority backup leaves the active group local and includes it after close`() = runBlocking<Unit> {
+    fun `portable authority backup keeps the active run's shots and leaves out only its open record`() = runBlocking<Unit> {
         val details = FileDetails(File(root, "series"), json)
         val file = File(root, "portable.db")
         val options = HistoryDbBridge.options(HistoryRole.AUTHORITY)
@@ -304,7 +304,8 @@ class HistorySourceTest {
         val source = SqliteHistorySource.open(db, json, details)
         val snap = sqliteSnapshot(source)
         val before = source.writeMark()
-        val expectedIds = all.map { it.id }.toSet() - active.id - superseded.id
+        // X42 (amended 2026-12-09): every shot, the in-progress run's linked ones too.
+        val expectedIds = all.map { it.id }.toSet()
         val whole = backupBundleJsonl(snap, json, 1_790_000_000_000, "test", "R1a")
         val wholeParsed = parseBackupBytes(whole.jsonl.toByteArray(), json, 1_790_000_000_000)
         assertEquals(expectedIds, wholeParsed.shots.map { it.id }.toSet())
@@ -320,7 +321,6 @@ class HistorySourceTest {
             db.now { it.mergeRuns(listOf(closingRaw, editedRaw)) }
         }
         source.openWalk().use { cut ->
-            assertEquals(2, cut.omittedActive)
             assertEquals(expectedIds.size, cut.count)
             assertTrue(cut.next(1).single().id in expectedIds)
             // Close just after the backup's cut opens, before either its run
@@ -332,10 +332,10 @@ class HistorySourceTest {
             val built = build(sqliteSnapshot(closingSource), batch = 1)
             val first = parseBackupBytes(linesOf(built.file).joinToString("\n", postfix = "\n").toByteArray(), json, 1_790_000_000_000)
             assertEquals(expectedIds, first.shots.map { it.id }.toSet())
-            assertEquals(expectedIds, built.shotIds.toSet(), "free-up-space may erase only eligible backed-up rows")
-            assertEquals(2, built.omittedActive)
+            assertEquals(expectedIds, built.shotIds.toSet(), "free-up-space sees every backed-up row")
             assertEquals(backupMark(before, backupEnvelope(snap, json).toString(), emptyList()), built.mark)
-            assertTrue(built.omitted.isEmpty(), "intentional exclusion is not an unreadable backup gap")
+            assertTrue(built.omitted.isEmpty(), "nothing is left out")
+            assertTrue(first.runs.none { it.contains("run:active") }, "the open run record waits for the next backup")
             assertEquals(runs.toSet(), first.runs.toSet(), "raw closed run records frozen across all pages")
             assertEquals(runs.toSet(), cut.exportRuns().toSet(), "run pages use this token, not the live table")
             cut.rewind()
@@ -352,7 +352,6 @@ class HistorySourceTest {
         val next = build(snap)
         val after = parseBackupBytes(linesOf(next.file).joinToString("\n", postfix = "\n").toByteArray(), json, 1_790_000_000_000)
         assertEquals(all.map { it.id }.toSet(), after.shots.map { it.id }.toSet())
-        assertEquals(0, next.omittedActive)
         assertEquals((runs - completeRaw + editedRaw + closingRaw).toSet(), after.runs.toSet())
         assertEquals(emptyList(), db.releaseHolds())
     }
@@ -503,6 +502,7 @@ class HistorySourceTest {
             visualizerPrefs = DEFAULT_VISUALIZER_SYNC_PREFS,
             totalLitres = 0.0,
             addedBeans = emptyList(),
+            deletedShots = emptyList(),
         )
 
         override fun machineBusy() = false

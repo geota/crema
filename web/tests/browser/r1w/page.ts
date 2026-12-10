@@ -78,7 +78,7 @@ const r1w = {
 	mergeRuns: (records: string[]) => source.mergeRuns(records),
 	async beginExport() {
 		cut = await source.exportShots();
-		return { total: cut.total, omittedActive: cut.omittedActive };
+		return { total: cut.total };
 	},
 	async finishExport() {
 		if (!cut) throw new Error('No cut');

@@ -1173,6 +1173,117 @@
       }
     },
     {
+      "name": "shots: merge leaves out a shot on the deleted-shots ledger, and counts it",
+      "store": "shots",
+      "mode": "merge",
+      "local": {
+        "deletedShots": [
+          {
+            "completedAt": 1700000000000,
+            "beanName": "",
+            "deletedAt": 1700000500000
+          }
+        ]
+      },
+      "backup": {
+        "shots": [
+          {
+            "id": "gone",
+            "completedAt": 1700000000000
+          },
+          {
+            "id": "s2",
+            "completedAt": 1700000001000
+          }
+        ]
+      },
+      "expect": {
+        "/shots/add": [
+          "s2"
+        ],
+        "/shots/deletedLeftOut": [
+          "gone"
+        ],
+        "/shots/deletedHere": [],
+        "/tombstones/cancel": [],
+        "/verdict": "ok",
+        "/confirm": {
+          "type": "none"
+        }
+      }
+    },
+    {
+      "name": "shots: merge with bring-back still leaves out a shot on the deleted-shots ledger",
+      "store": "shots",
+      "mode": "merge",
+      "opts": {
+        "reviveDeleted": true
+      },
+      "local": {
+        "deletedShots": [
+          {
+            "completedAt": 1700000000000,
+            "beanName": "",
+            "deletedAt": 1700000500000
+          }
+        ]
+      },
+      "backup": {
+        "shots": [
+          {
+            "id": "gone",
+            "completedAt": 1700000000000
+          },
+          {
+            "id": "s2",
+            "completedAt": 1700000001000
+          }
+        ]
+      },
+      "expect": {
+        "/shots/add": [
+          "s2"
+        ],
+        "/shots/deletedLeftOut": [
+          "gone"
+        ],
+        "/shots/revive": []
+      }
+    },
+    {
+      "name": "shots: replace restores a shot on the deleted-shots ledger",
+      "store": "shots",
+      "mode": "replace",
+      "local": {
+        "deletedShots": [
+          {
+            "completedAt": 1700000000000,
+            "beanName": "",
+            "deletedAt": 1700000500000
+          }
+        ]
+      },
+      "backup": {
+        "shots": [
+          {
+            "id": "gone",
+            "completedAt": 1700000000000
+          },
+          {
+            "id": "s2",
+            "completedAt": 1700000001000
+          }
+        ]
+      },
+      "expect": {
+        "/shots/add": [
+          "gone",
+          "s2"
+        ],
+        "/shots/deletedLeftOut": []
+      }
+    },
+    {
       "name": "methods: an old header with no method count carries none, and checks none",
       "store": "customMethods",
       "mode": "replace",

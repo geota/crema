@@ -1,2 +1,3 @@
-- Android portable backups leave a recipe in progress and its linked shots
-  on the device until the recipe closes; the next backup includes the whole group.
+- Android portable backups use one history cut for recipe runs and shots.
+  Every shot is backed up, including shots of a recipe still in progress; that
+  recipe's run record follows in the first backup after it closes (X42).
