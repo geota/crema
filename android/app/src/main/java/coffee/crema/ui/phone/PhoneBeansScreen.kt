@@ -153,10 +153,9 @@ fun PhoneBeansScreen(
     var importOpen by remember { mutableStateOf(false) }
     if (importOpen) {
         coffee.crema.ui.components.CremaConfirmDialog(
-            title = "Import beans",
+            title = "Import bags?",
             body = coffee.crema.ui.BEANS_IMPORT_BODY,
             confirmLabel = "Choose file",
-            icon = "upload-simple",
             onConfirm = { importOpen = false; importLauncher.launch(arrayOf("*/*")) },
             onDismiss = { importOpen = false },
         )
@@ -433,7 +432,7 @@ fun PhoneBeansScreen(
     confirmDelete?.let { b ->
         coffee.crema.ui.components.DeleteWithVisualizerDialog(
             title = "Delete bag?",
-            body = "“${b.name}” will be removed from your library. This can’t be undone.",
+            body = { remote -> coffee.crema.ui.deleteBagBody(b.name, remote) },
             what = "bag",
             action = ConfirmAction.DeleteBag,
             remoteAvailable = vm.canDeleteOnVisualizer(b.visualizerId),

@@ -11248,6 +11248,11 @@ export type ConfirmAction =
 	| { type: "resetMachineSettings", content?: undefined }
 	/** Start with an empty history after the stored one couldn't open. */
 	| { type: "startEmptyHistory", content?: undefined }
+	/**
+	 * Put Crema's own settings back to their defaults; the library and
+	 * history stay.
+	 */
+	| { type: "resetPreferences", content?: undefined }
 	| { type: "deleteBag", content?: undefined }
 	| { type: "deleteRoaster", content?: undefined }
 	| { type: "deleteShot", content?: undefined }

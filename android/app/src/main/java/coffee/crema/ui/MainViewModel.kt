@@ -112,9 +112,6 @@ import coffee.crema.decent.DecentSync
 import coffee.crema.decent.UniffiDecentCore
 import coffee.crema.decent.decentShotRecordJson
 
-/** The question a user Disconnect asks while the machine pours (#320; web's
- *  `DISCONNECT_WHILE_POURING`). */
-const val DISCONNECT_WHILE_POURING = "The machine is pouring. Disconnect, and Crema's stops won't run?"
 
 /**
  * Owns the [CremaBridge] and the [De1BleManager], parses the JSON `CoreOutput`
@@ -2498,6 +2495,8 @@ class MainViewModel @JvmOverloads constructor(
         val stage: java.io.File? = null,
         /** Which pick it is, in the order picks start: a newer pick wins (#413). */
         val pick: Int = 0,
+        /** Shots in the backup deleted here, from the plan without bringing them back: the checkbox's count. */
+        var deletedHere: Int = 0,
     )
 
     /** Picks started so far, Main thread only (#413). */
@@ -2700,6 +2699,7 @@ class MainViewModel @JvmOverloads constructor(
 
     private fun showReport(pending: PendingRestore, lead: String? = null, backingUp: Boolean = false) {
         pendingRestore = pending
+        if (!pending.revive) pending.deletedHere = pending.plan.shots.deletedHere.size
         val (title, message) = coffee.crema.restore.confirmText(pending.plan)
         _ui.update {
             it.copy(
@@ -2707,7 +2707,8 @@ class MainViewModel @JvmOverloads constructor(
                     title = title,
                     message = listOfNotNull(lead, message, "Screensaver photos and folders are not part of backups; choose them again on another device.").joinToString(" "),
                     confirm = pending.plan.confirm,
-                    offerBringBack = pending.plan.shots.deletedHere.isNotEmpty() && !pending.revive,
+                    bringBack = pending.deletedHere,
+                    reviving = pending.revive,
                     offerBackUpFirst = pending.kind == coffee.crema.restore.RestoreKind.REPLACE,
                     backingUp = backingUp,
                 ),
@@ -2744,24 +2745,36 @@ class MainViewModel @JvmOverloads constructor(
      * its Replace disarmed, until it's done, then says how it went, so no one
      * types ERASE thinking they have a backup they don't.
      */
-    fun restoreBackUpFirst(toDrive: Boolean = drive.state.value.connected) {
+    fun restoreBackUpFirst(toDrive: Boolean = drive.state.value.connected) = backUpThen(toDrive, replace = false)
+
+    /**
+     * The report's "Back up, then replace" (X44): Back up first chosen inside
+     * the one dialog, the word typed. The backup runs as [restoreBackUpFirst]'s
+     * does; only a backup that was saved goes on to the Replace. One that
+     * wasn't comes back to the report, saying so, and replaces nothing.
+     */
+    fun restoreBackUpThenReplace(toDrive: Boolean = drive.state.value.connected) = backUpThen(toDrive, replace = true)
+
+    private fun backUpThen(toDrive: Boolean, replace: Boolean) {
         val pending = pendingRestore ?: return
         if (_ui.value.restoreReport?.backingUp != false) return
         _ui.update { it.copy(restoreReport = it.restoreReport?.copy(backingUp = true)) }
         viewModelScope.launch {
-            val line = try {
+            val (saved, line) = try {
                 backUpBeforeRestore(toDrive) { pendingRestore === pending && _ui.value.restoreReport != null }
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (e: Exception) {
                 appendLog("Back up first failed: ${e.message}")
-                "The backup failed, so nothing was saved."
+                false to "The backup failed, so nothing was saved."
             } finally {
                 restoreSaveReply = null
                 _ui.update { it.copy(restoreSave = null) }
             }
             // Only the report still open says it; one dismissed or replaced has had its notices.
-            if (pendingRestore === pending && _ui.value.restoreReport != null) showReport(pending, lead = line)
+            if (pendingRestore !== pending || _ui.value.restoreReport == null) return@launch
+            showReport(pending, lead = line)
+            if (replace && saved) confirmRestore()
         }
     }
 
@@ -2783,15 +2796,15 @@ class MainViewModel @JvmOverloads constructor(
      * dismissed while the file backup builds ([reportOpen] false) opens no
      * save picker afterwards: nothing is waiting for it (#680).
      */
-    private suspend fun backUpBeforeRestore(toDrive: Boolean, reportOpen: () -> Boolean): String {
+    private suspend fun backUpBeforeRestore(toDrive: Boolean, reportOpen: () -> Boolean): Pair<Boolean, String> {
         if (toDrive) {
-            return if (drive.backupNowAwait() != null) "Backed up to Google Drive."
-            else "The Drive backup didn't finish, so nothing was saved there."
+            return if (drive.backupNowAwait() != null) true to "Backed up to Google Drive."
+            else false to "The Drive backup didn't finish, so nothing was saved there."
         }
-        val zip = library.buildBackupZip(BackupKind.FILE) ?: return "No backup was made, so nothing was saved."
+        val zip = library.buildBackupZip(BackupKind.FILE) ?: return false to "No backup was made, so nothing was saved."
         if (!reportOpen()) {
             coffee.crema.ui.releaseBackupFile(zip.file)
-            return "No backup was made, so nothing was saved."
+            return false to "No backup was made, so nothing was saved."
         }
         restoreSavePickerFailed = false
         val reply = kotlinx.coroutines.CompletableDeferred<Uri?>().also { restoreSaveReply = it }
@@ -2803,29 +2816,34 @@ class MainViewModel @JvmOverloads constructor(
         }
         if (uri == null) {
             coffee.crema.ui.releaseBackupFile(zip.file)
-            if (restoreSavePickerFailed) return "The save picker couldn't open, so nothing was saved."
-            return "The backup wasn't saved: the save picker was closed."
+            if (restoreSavePickerFailed) return false to "The save picker couldn't open, so nothing was saved."
+            return false to "The backup wasn't saved: the save picker was closed."
         }
-        if (!library.saveBackupFile(uri, zip.file)) return "The backup couldn't be written, so nothing was saved."
-        return "Backed up to a file."
+        if (!library.saveBackupFile(uri, zip.file)) return false to "The backup couldn't be written, so nothing was saved."
+        return true to "Backed up to a file."
     }
 
-    /** The report's "Bring them back too": show what that would do first. */
+    /** The report's "Also bring back N shots" checkbox, ticked: its numbers follow first. */
     fun restoreBringBack() {
         bringBack()
     }
 
+    /** The checkbox, unticked: back to the plan that leaves them deleted. */
+    fun restoreKeepDeleted() {
+        bringBack(revive = false)
+    }
+
     /** [restoreBringBack]'s re-plan, as a job: internal for tests. */
-    internal fun bringBack(): kotlinx.coroutines.Job? {
+    internal fun bringBack(revive: Boolean = true): kotlinx.coroutines.Job? {
         val pending = pendingRestore ?: return null
         return viewModelScope.launch {
             beforeRestorePlan?.invoke()
-            val plan = restoreEngine.plan(pending.prepared, pending.kind, reviveDeleted = true)
+            val plan = restoreEngine.plan(pending.prepared, pending.kind, reviveDeleted = revive)
             // Its report may have gone while that planned (#425): replaced by a
             // newer pick's, dismissed (its stage released), or confirmed. Only
             // the report still open shows the new numbers.
             if (pendingRestore !== pending || _ui.value.restoreReport == null) return@launch
-            pending.revive = true
+            pending.revive = revive
             pending.plan = plan
             showReport(pending)
         }
@@ -3612,7 +3630,7 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    /** The answer to [requestDisconnect]'s question, [DISCONNECT_WHILE_POURING]. */
+    /** The answer to [requestDisconnect]'s question, [coffee.crema.ui.DISCONNECT_WHILE_POURING_TEXT]. */
     fun answerDisconnect(disconnect: Boolean) {
         _ui.update { it.copy(disconnectConfirm = false) }
         val forgetting = forgetAfterDisconnect
@@ -3991,7 +4009,7 @@ class MainViewModel @JvmOverloads constructor(
      * The answer to Forget's question (#618). Yes: no more reconnects (after
      * a dropout or on launch), the "nearby" association goes, and the device
      * disconnects, a deliberate disconnect, not a dropout. A DE1 that is
-     * pouring asks [DISCONNECT_WHILE_POURING] first, and is forgotten only
+     * pouring asks [coffee.crema.ui.DISCONNECT_WHILE_POURING_TEXT] first, and is forgotten only
      * when that is confirmed too.
      */
     fun answerForget(forget: Boolean) {

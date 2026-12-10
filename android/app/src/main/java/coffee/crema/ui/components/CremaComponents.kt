@@ -749,19 +749,24 @@ fun CremaSlider(
     }
 }
 
-// ── Confirm dialog — the single espresso-themed destructive-action confirm ──
-// A 1:1 port of the PWA `confirmDialog` / `confirmAction` contract onto an M3
-// AlertDialog (M3 gives scrim/elevation/back-dismiss/a11y for free; we just
-// theme it + bake in the danger/Cancel pair). Caller owns visibility: render
+// ── Confirm dialog — the one confirm anatomy (X44) ──────────────────────────
+// A port of the PWA `confirmAction` contract onto an M3 AlertDialog (M3 gives
+// scrim/elevation/back-dismiss/a11y for free). Caller owns visibility: render
 // inside `if (showConfirm) { … }`, clear the flag in both onConfirm and
 // onDismiss. This is the confirm adapter (#602, #680): pass the [ConfirmAction]
 // and the core's table (`confirm_gate`) gives its gate — destructive or not,
 // and a word to type, matched exactly or in any case. Without an action it's a
 // plain question: nothing here can make one destructive or typed by hand.
-// scripts/check-confirm-gates.sh backs that up. Pass `onCancel` when the second
-// button is an answer of its own, distinct from dismissing (back / tap
-// outside) — e.g. the catalogue clash prompt's "Use catalogue" vs dismiss =
-// apply nothing.
+// scripts/check-confirm-gates.sh backs that up.
+//
+// The anatomy is the same on both shells (X44): no icon (so M3 always uses its
+// start-aligned layout), a question title in the serif face, the body naming
+// the object, any choice inside this one dialog ([extra]), a typed word once —
+// in the field — then dismiss and the action. The action is red only when the
+// core marks it dangerous. Over an editor the dismiss reads "Keep editing".
+// Pass `onCancel` when the second button is an answer of its own, distinct
+// from dismissing (back / tap outside) — e.g. the catalogue clash prompt's
+// "Use catalogue" vs dismiss = apply nothing.
 @Composable
 fun CremaConfirmDialog(
     title: String,
@@ -772,8 +777,7 @@ fun CremaConfirmDialog(
     cancelLabel: String = "Cancel",
     /** The action this confirms: its gate comes from the core's table. Null asks a plain question. */
     action: ConfirmAction? = null,
-    icon: String? = null,
-    /** Optional extra content under the body (e.g. an "also delete on Visualizer" option). */
+    /** Choices or shell-only lines under the body, above the typed field (e.g. "Also delete on Visualizer"). */
     extra: (@Composable () -> Unit)? = null,
     /** The second button's action; defaults to [onDismiss]. */
     onCancel: () -> Unit = onDismiss,
@@ -790,30 +794,50 @@ fun CremaConfirmDialog(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 0.dp,
         shape = MaterialTheme.shapes.large,
-        icon = icon?.let {
-            { PhIcon(it, sizeDp = 24, tint = if (isDanger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
+        title = {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Start,
+                modifier = Modifier.fillMaxWidth(),
+            )
         },
-        title = { Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (word != null) {
+                extra?.invoke()
+                if (gate != null && word != null) {
+                    val hint = typedFieldLabel(gate)
+                    val caseOnly = typedCaseOnly(gate, typed)
                     OutlinedTextField(
                         value = typed,
                         onValueChange = { typed = it },
                         singleLine = true,
-                        label = { Text("Type “$word” to confirm") },
-                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(hint) },
+                        supportingText = if (caseOnly) ({ Text(typedCaseHelp(word)) }) else null,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = if (gate.ignoreCase) {
+                                androidx.compose.ui.text.input.KeyboardCapitalization.None
+                            } else {
+                                androidx.compose.ui.text.input.KeyboardCapitalization.Characters
+                            },
+                            keyboardType = if (word.all(Char::isDigit)) KeyboardType.Number else KeyboardType.Text,
+                            autoCorrectEnabled = false,
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("confirm-typed"),
                     )
                 }
-                extra?.invoke()
             }
         },
         confirmButton = {
             CremaButton(onClick = onConfirm, variant = CremaButtonVariant.Text, danger = isDanger, enabled = confirmEnabled, label = confirmLabel)
         },
         // Cancel stays neutral (onSurfaceVariant) so it doesn't compete with the
-        // warm copper/rose confirm — the danger action should be the only tinted one.
+        // warm copper/rose confirm — the action should be the only tinted one.
         dismissButton = {
             TextButton(
                 onClick = onCancel,
@@ -822,6 +846,34 @@ fun CremaConfirmDialog(
         },
     )
 }
+
+/** A checkbox inside a confirm (X44): one choice, its label the whole tap target. */
+@Composable
+fun ConfirmCheckbox(checked: Boolean, label: String, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onChange(!checked) }.testTag("confirm-check"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = onChange)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+    }
+}
+
+/** The typed field's words for [gate]: "Type ERASE to confirm", plus "(any case)" where any case matches (X44). */
+fun typedFieldLabel(gate: ConfirmGate): String {
+    val word = gate.level.typedWord() ?: return ""
+    return "Type $word to confirm" + if (gate.ignoreCase) " (any case)" else ""
+}
+
+/** The right letters in the wrong case, for an exact word: the field then says how to fix it. */
+fun typedCaseOnly(gate: ConfirmGate, typed: String): Boolean {
+    val word = gate.level.typedWord() ?: return false
+    return !gate.ignoreCase && word.any(Char::isLetter) && !typedMatches(gate, typed) && typed.trim().equals(word, ignoreCase = true)
+}
+
+/** The helper line under a wrong-case word: "Use capitals: ERASE". */
+fun typedCaseHelp(word: String): String =
+    if (word == word.uppercase()) "Use capitals: $word" else "Match the case: $word"
 
 /** The word a [ConfirmLevel] asks the user to type, or null. */
 fun ConfirmLevel.typedWord(): String? = (this as? ConfirmLevel.Typed)?.content

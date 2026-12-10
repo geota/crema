@@ -556,7 +556,6 @@ private fun ProfileCard(
             title = "Delete profile?",
             body = coffee.crema.ui.profileDeleteBody(profile.name, linkedBags),
             confirmLabel = "Delete",
-            icon = "trash",
             action = ConfirmAction.DeleteProfile,
             onConfirm = { onDelete(); confirmDelete = false },
             onDismiss = { confirmDelete = false },

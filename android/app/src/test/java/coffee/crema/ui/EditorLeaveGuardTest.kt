@@ -131,7 +131,7 @@ class EditorLeaveGuardTest {
             compose.onNodeWithText("Discard unsaved changes?").assertExists()
             compose.onNodeWithText("Your edits haven’t been saved.").assertExists()
             compose.onNodeWithText("Discard").assertExists()
-            compose.onAllNodesWithText("Cancel").onFirst().assertExists()
+            compose.onNodeWithText("Keep editing").assertExists()
         } else compose.onNodeWithText("Discard unsaved changes?").assertDoesNotExist()
     }
 

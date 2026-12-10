@@ -106,7 +106,7 @@ describe('ProfileEditor leave guard (FINAL S6)', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		d!.resolve(true);
@@ -142,7 +142,7 @@ describe('ProfileEditor leave guard (FINAL S6)', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		resolveActive(false);
@@ -173,7 +173,7 @@ describe('ProfileEditor leave guard (FINAL S6)', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		d!.resolve(true);
@@ -321,7 +321,7 @@ describe('ProfileEditor writes nothing before Save (#649)', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		d!.resolve(true);

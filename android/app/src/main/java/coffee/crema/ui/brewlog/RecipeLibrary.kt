@@ -321,9 +321,8 @@ fun BrewRecipeCard(
     if (confirmDelete) {
         CremaConfirmDialog(
             title = "Delete recipe?",
-            body = "“${recipe.name}” will be removed. This can’t be undone.",
+            body = coffee.crema.ui.deleteRecipeBody(recipe.name),
             confirmLabel = "Delete",
-            icon = "trash",
             action = ConfirmAction.DeleteRecipe,
             onConfirm = { onDelete(); confirmDelete = false },
             onDismiss = { confirmDelete = false },

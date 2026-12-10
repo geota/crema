@@ -20,6 +20,7 @@
 	import { useVisualizerConnection } from '#lib/visualizer/useVisualizerConnection.svelte.js';
 	import SplitButton from '#lib/components/shared/SplitButton.svelte';
 	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { deleteBagText } from '#lib/components/shared/confirm-copy.js';
 	import PhoneOverflowSheet from '#lib/shell/PhoneOverflowSheet.svelte';
 
 	let {
@@ -55,10 +56,7 @@
 	);
 
 	async function run(remote: boolean): Promise<void> {
-		const msg = remote
-			? `Delete "${beanName}" from this device and Visualizer? This cannot be undone.`
-			: `Delete "${beanName}" from this device? This cannot be undone.`;
-		if (!(await confirmAction({ type: 'deleteBag' }, { message: msg, confirmLabel: 'Delete' }))) return;
+		if (!(await confirmAction({ type: 'deleteBag' }, deleteBagText(beanName, remote)))) return;
 		// Capture the remote id BEFORE the local delete removes the row.
 		const visualizerId = remote ? (library.getBean(beanId)?.visualizerId ?? null) : null;
 		library.deleteBean(beanId);

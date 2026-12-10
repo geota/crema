@@ -1,8 +1,8 @@
 /**
  * #310 P6w: Free up space in Settings. It deletes only when the user says so:
- * it offers a backup first, says how many shots and about how much, and
- * pinned shots always stay. A backup that doesn't finish, a dismissed
- * question or a No deletes nothing.
+ * one dialog (X44) says how many shots and about how much, with Back up
+ * first inside it (on by default), and pinned shots always stay. A backup
+ * that doesn't finish, or a dismissed dialog, deletes nothing.
  */
 import '#lib/testing/dom-stubs.js';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -14,13 +14,14 @@ import { writeDoneMarker } from '#lib/history/store-marker.js';
 import { summarize } from '#lib/history/summary.js';
 import { boot, freshStorage, stored } from '#lib/history/idb-test-kit.js';
 import type { HistoryStore } from '#lib/history/store.svelte.js';
-import { choiceDialog, confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { choiceText, confirmAction, confirmActionWith, type ConfirmOptions } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { exportBackup, lastBackupAt } from '#lib/backup/index.js';
 import { p3RowsOf } from '#lib/history/p3-rows.js';
 
-vi.mock('#lib/components/shared/confirm-dialog.svelte.js', () => ({
+vi.mock('#lib/components/shared/confirm-dialog.svelte.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('#lib/components/shared/confirm-dialog.svelte.js')>()),
 	confirmAction: vi.fn(async () => true),
-	choiceDialog: vi.fn(async () => 'secondary')
+	confirmActionWith: vi.fn(async () => ({ backup: 'yes' }))
 }));
 vi.mock('#lib/backup/index.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/backup/index.js')>()),
@@ -43,9 +44,12 @@ afterAll(() => {
 });
 beforeEach(() => {
 	vi.mocked(confirmAction).mockReset().mockResolvedValue(true);
-	vi.mocked(choiceDialog).mockReset().mockResolvedValue('secondary');
+	vi.mocked(confirmActionWith).mockReset().mockResolvedValue({ backup: 'yes' });
 	vi.mocked(exportBackup).mockReset().mockResolvedValue({ shots: 20 } as never);
 });
+
+/** The options the Free up space dialog opened with. */
+const asked = (): ConfirmOptions => vi.mocked(confirmActionWith).mock.calls[0][1];
 
 const settle = async (ms = 20) => {
 	await new Promise((r) => setTimeout(r, ms));
@@ -97,14 +101,20 @@ async function freeUpBefore(cut: number): Promise<{ target: HTMLElement; done: (
 	return { target, done: () => unmount(app) };
 }
 
-it('offers a backup, previews the count, and deletes the unpinned shots older than the date', async () => {
+it('previews the count in one dialog with Back up first on, then backs up and deletes the unpinned shots older than the date', async () => {
 	const { shots, history } = await seed();
-	vi.mocked(choiceDialog).mockResolvedValue('primary');
 	// Shot 9's day, from midnight: shots 10 to 19 are older.
 	const { target, done } = await freeUpBefore(midnightOf(shots[9].completedAt));
+	expect(vi.mocked(confirmActionWith)).toHaveBeenCalledTimes(1);
+	expect(vi.mocked(confirmActionWith).mock.calls[0][0]).toEqual({ type: 'freeUpSpace' });
+	const o = asked();
+	expect(o.title).toBe('Free up space?');
+	expect(o.choices?.[0]).toMatchObject({ id: 'backup', value: 'yes' });
+	expect(o.choices?.[0].options.map((x) => x.label)).toEqual(['To a file', 'Don’t back up']);
+	expect(choiceText(o.confirmLabel!, { backup: 'yes' })).toBe('Back up, then delete 8');
+	expect(choiceText(o.confirmLabel!, { backup: 'no' })).toBe('Delete 8 shots');
 	expect(exportBackup).toHaveBeenCalledTimes(1);
-	expect(vi.mocked(confirmAction).mock.calls[0][0]).toEqual({ type: 'freeUpSpace' });
-	const message = vi.mocked(confirmAction).mock.calls[0][1].message;
+	const message = choiceText(o.message, {});
 	expect(message).toMatch(/^Delete 8 shots older than .* about \d+(\.\d)? KB\? 2 pinned shots older than that stay\./);
 	const { rows } = await stored();
 	expect(rows.size).toBe(12);
@@ -115,21 +125,27 @@ it('offers a backup, previews the count, and deletes the unpinned shots older th
 	done();
 });
 
-it('a backup that doesn’t finish, a dismissed question or a No deletes nothing', async () => {
-	for (const step of ['backup fails', 'dismissed', 'no'] as const) {
+it('Don’t back up deletes without a backup', async () => {
+	const { shots } = await seed();
+	vi.mocked(confirmActionWith).mockResolvedValue({ backup: 'no' });
+	const { target, done } = await freeUpBefore(midnightOf(shots[9].completedAt));
+	expect(exportBackup).not.toHaveBeenCalled();
+	expect((await stored()).rows.size).toBe(12);
+	expect(target.textContent).toContain('Deleted 8 shots.');
+	done();
+});
+
+it('a backup that doesn’t finish, or a dismissed dialog, deletes nothing', async () => {
+	for (const step of ['backup fails', 'dismissed'] as const) {
 		const { history } = await seed();
-		if (step === 'backup fails') {
-			vi.mocked(choiceDialog).mockResolvedValue('primary');
-			vi.mocked(exportBackup).mockResolvedValue(null);
-		}
-		if (step === 'dismissed') vi.mocked(choiceDialog).mockResolvedValue(null);
-		if (step === 'no') vi.mocked(confirmAction).mockResolvedValue(false);
+		if (step === 'backup fails') vi.mocked(exportBackup).mockResolvedValue(null);
+		if (step === 'dismissed') vi.mocked(confirmActionWith).mockResolvedValue(null);
 		const { target, done } = await freeUpBefore(midnightOf(NOW - 9 * DAY));
 		expect((await stored()).rows.size, step).toBe(20);
 		expect(p3RowsOf(history).live, step).toHaveLength(20);
 		if (step === 'backup fails') expect(target.textContent).toContain('nothing was deleted');
 		done();
-		vi.mocked(confirmAction).mockResolvedValue(true);
+		vi.mocked(confirmActionWith).mockResolvedValue({ backup: 'yes' });
 		vi.mocked(exportBackup).mockResolvedValue({ shots: 20 } as never);
 	}
 });
@@ -140,14 +156,12 @@ const backupWith = (gaps: Record<string, unknown>) =>
 
 it('#437 B1: a shot the "Back up first" backup left out is kept, and said so', async () => {
 	const { shots } = await seed();
-	vi.mocked(choiceDialog).mockResolvedValue('primary');
 	// The backup finished, but the core couldn't write shot 12, so it isn't in the file.
 	vi.mocked(exportBackup).mockResolvedValue(backupWith({ omitted: [{ kind: 'shot', index: 12, id: shots[12].id }] }));
 	const { target, done } = await freeUpBefore(midnightOf(shots[9].completedAt));
 	expect(exportBackup).toHaveBeenCalledTimes(1);
-	const message = vi.mocked(confirmAction).mock.calls[0][1].message;
-	expect(message).toMatch(/^Delete 7 shots older than/);
-	expect(message).toContain('One of these shots couldn’t be backed up and was kept.');
+	// Asked once, before the backup: up to 8 go, and only what the backup holds whole does.
+	expect(choiceText(asked().message, {})).toMatch(/^Delete 8 shots older than/);
 	const { rows } = await stored();
 	expect(rows.has(shots[12].id), 'shot 12 is in no backup').toBe(true);
 	for (const s of [10, 11, 13, 14, 15, 16, 17]) expect(rows.has(shots[s].id), String(s)).toBe(false);
@@ -162,10 +176,9 @@ it('#437 B1: a shot the "Back up first" backup left out is kept, and said so', a
 
 it('#437 B1: shots the backup wrote without their curve are kept too', async () => {
 	const { shots } = await seed();
-	vi.mocked(choiceDialog).mockResolvedValue('primary');
 	vi.mocked(exportBackup).mockResolvedValue(backupWith({ noCurves: 2, noCurveIds: [shots[11].id, shots[16].id] }));
 	const { target, done } = await freeUpBefore(midnightOf(shots[9].completedAt));
-	expect(vi.mocked(confirmAction).mock.calls[0][1].message).toContain('2 of these shots couldn’t be backed up and were kept.');
+	expect(target.textContent).toContain('2 of these shots couldn’t be backed up and were kept.');
 	const { rows } = await stored();
 	expect(rows.has(shots[11].id) && rows.has(shots[16].id)).toBe(true);
 	expect(rows.size).toBe(14);
@@ -176,10 +189,10 @@ it('#437 B1: shots the backup wrote without their curve are kept too', async () 
 it('#437 B1: a backup that can’t say which shots it holds whole deletes nothing', async () => {
 	for (const gaps of [{ omitted: [{ kind: 'shot', index: 3, id: null }] }, { noCurves: 1, noCurveIds: undefined }, { missing: ['shot history'] }]) {
 		const { history } = await seed();
-		vi.mocked(choiceDialog).mockResolvedValue('primary');
+		vi.mocked(confirmActionWith).mockClear();
 		vi.mocked(exportBackup).mockResolvedValue(backupWith(gaps));
 		const { target, done } = await freeUpBefore(midnightOf(NOW - 9 * DAY));
-		expect(confirmAction, JSON.stringify(gaps)).not.toHaveBeenCalled();
+		expect(confirmActionWith, JSON.stringify(gaps)).toHaveBeenCalledTimes(1);
 		expect((await stored()).rows.size).toBe(20);
 		expect(p3RowsOf(history).live).toHaveLength(20);
 		expect(target.textContent).toContain('nothing was deleted');
@@ -189,11 +202,10 @@ it('#437 B1: a backup that can’t say which shots it holds whole deletes nothin
 
 it('X42: a portable backup omitted active-linked shots; no unverified delete is offered', async () => {
 	const { shots, history } = await seed();
-	vi.mocked(choiceDialog).mockResolvedValue('primary');
 	vi.mocked(exportBackup).mockResolvedValue(backupWith({ omittedActive: 1 }));
 	const { target, done } = await freeUpBefore(midnightOf(shots[9].completedAt));
 	expect(exportBackup).toHaveBeenCalledTimes(1);
-	expect(confirmAction).not.toHaveBeenCalled();
+	expect(confirmActionWith).toHaveBeenCalledTimes(1);
 	expect((await stored()).rows.size).toBe(20);
 	expect(p3RowsOf(history).live).toHaveLength(20);
 	expect(target.textContent).toContain('An in-progress recipe and its linked shot were left out.');

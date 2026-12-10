@@ -35,24 +35,23 @@ class StorageNoticesTest {
         assertEquals(LocalDate.of(2025, 11, 15).atStartOfDay(zone).toInstant().toEpochMilli(), cut)
     }
 
-    /** REVIEW-440: the preview says the backup comes first and only what it holds whole goes; unsent shots stay. */
-    @Test fun thePreviewSaysBackUpThenDeleteAndWhatStays() {
+    /** X44: the table's words; a shot still waiting to reach Visualizer stays, and Android says so. */
+    @Test fun thePreviewAsksAndSaysWhatStays() {
         val plan = FreeUpPlan(1_700_000_000_000, listOf("a"), pinnedKept = 0, bytes = StorageSpace.MB, syncKept = 2)
-        val body = freeUpBody(plan, false, plan.beforeMs, coffee.crema.history.FreeUpBackup.FILE)
-        assertTrue("It backs up first, then deletes only the shots the backup holds whole" in body, body)
-        assertTrue("nothing is deleted" in body, body)
-        assertTrue("2 shots still waiting to reach Visualizer are kept" in body, body)
-        assertTrue("can't be undone" in freeUpBody(plan, false, plan.beforeMs, coffee.crema.history.FreeUpBackup.NONE))
+        val body = freeUpBody(plan, false, plan.beforeMs)
+        assertTrue(body.startsWith("Delete 1 shot older than "), body)
+        assertTrue("2 shots still waiting to reach Visualizer stay." in body, body)
+        assertTrue("This can’t be undone." in body, body)
     }
 
     @Test fun thePreviewSaysWhatGoesWhatStaysAndThatBagsDontChange() {
         val plan = FreeUpPlan(1_700_000_000_000, listOf("a", "b", "c"), pinnedKept = 2, bytes = 3 * StorageSpace.MB)
         val body = freeUpBody(plan, counting = false, beforeMs = plan.beforeMs)
-        assertTrue(body.startsWith("Deletes 3 shots from before "), body)
-        assertTrue("3.0 MB" in body, body)
-        assertTrue("2 pinned shots from then are kept" in body, body)
-        assertTrue("Bag weights don't change" in body, body)
-        assertTrue("backs up first" in body, body)
+        assertTrue(body.startsWith("Delete 3 shots older than "), body)
+        assertTrue("about 3.0 MB?" in body, body)
+        assertTrue("2 pinned shots older than that stay." in body, body)
+        assertTrue("Copies on Visualizer stay there and won’t come back with a sync." in body, body)
+        assertTrue("Bag weights don’t change." in body, body)
         assertTrue(freeUpBody(plan.copy(ids = emptyList()), false, plan.beforeMs).startsWith("No unpinned shots"))
         assertTrue("fully read" in freeUpBody(null, counting = false, beforeMs = plan.beforeMs))
         assertTrue(freeUpBody(null, counting = true, beforeMs = plan.beforeMs).startsWith("Counting"))

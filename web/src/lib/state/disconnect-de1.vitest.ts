@@ -58,9 +58,10 @@ describe('disconnectDe1', () => {
 		getActiveShotStore().set(LIVE_SHOT);
 		const done = app.disconnectDe1();
 		await vi.waitFor(() => expect(getActiveDialog()).not.toBeNull());
-		expect(getActiveDialog()?.options.message).toBe(
-			"The machine is pouring. Disconnect, and Crema's stops won't run?"
-		);
+		expect(getActiveDialog()?.options).toMatchObject({
+			title: 'Disconnect while pouring?',
+			message: 'The machine is pouring. If you disconnect, Crema\u2019s stops won\u2019t run.'
+		});
 		resolveActive(false);
 		expect(await done).toBe(false);
 		expect(de1Disconnect).not.toHaveBeenCalled();

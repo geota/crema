@@ -78,7 +78,7 @@ class ShotEditsGuardTest {
         compose.waitForIdle()
         compose.onNodeWithText("Discard unsaved changes?").assertExists()
         compose.onNodeWithText("shown:a").assertExists()
-        compose.onAllNodesWithText("Cancel").onFirst().performClick()
+        compose.onNodeWithText("Keep editing").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Discard unsaved changes?").assertDoesNotExist()
         compose.onNodeWithText("shown:a").assertExists()

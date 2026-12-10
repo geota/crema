@@ -179,7 +179,8 @@ describe('the Grinder tab', () => {
 		const root = render();
 		click(root, 'Remove grinder');
 		await tick();
-		expect(getActiveDialog()?.options.title).toBe('Remove Garage Grinder?');
+		expect(getActiveDialog()?.options.title).toBe('Remove grinder?');
+		expect(getActiveDialog()?.options.message).toContain('“Garage Grinder” leaves Devices');
 		expect(lib.getGrinder(g.id)?.archivedAt ?? null, 'nothing archived before the answer').toBeNull();
 		await answer(false);
 		expect(lib.grinders.map((x) => x.id)).toEqual([g.id]);
@@ -496,7 +497,7 @@ describe('leaving the Grinder tab with a typed scale (REVIEW-515 follow-up 1, #4
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		await answer(true);

@@ -33,7 +33,7 @@ private fun counts(vararg parts: Pair<Int, String>): String? {
 }
 
 private val STORE_NAMES = mapOf(
-    "shots" to "shot history", "beans" to "bean library", "profiles" to "custom profiles",
+    "shots" to "shot history", "beans" to "bag library", "profiles" to "custom profiles",
     "recipes" to "brew recipes", "settings" to "settings", "maintenance" to "maintenance log",
     "profileMeta" to "profile pins", "flowCalibration" to "flow calibration",
 )
@@ -58,7 +58,7 @@ fun refusalMessage(plan: RestorePlan): String {
         }
         PlanCode.OverCapacity -> "This backup has ${first.count ?: 0u} shots; Crema keeps 300 for now. Nothing was changed."
         PlanCode.EmptyBackup ->
-            "This backup has no shots, beans or profiles, so Replace would empty this device. Nothing was changed. Use Merge, or Erase all data first."
+            "This backup has no shots, bags or profiles, so Replace would empty this device. Nothing was changed. Use Merge, or Erase all data first."
         else -> "This backup can't be restored. Nothing was changed."
     }
 }
@@ -90,13 +90,13 @@ private fun sourceLine(plan: RestorePlan): String {
 fun confirmText(plan: RestorePlan): Pair<String, String> {
     if (plan.mode == RestoreMode.Replace) {
         val gone = counts(
-            plan.shots.remove.size to "shot", bags(plan).remove.toInt() to "bean",
+            plan.shots.remove.size to "shot", bags(plan).remove.toInt() to "bag",
             plan.profiles.remove.size to "profile", plan.recipes.remove.size to "recipe",
         )
         val pinned = if (plan.shots.pinnedRemoved > 0u) " (${plan.shots.pinnedRemoved} pinned)" else ""
         val set = counts(
             plan.shots.add.size + plan.shots.overwrite.size + plan.shots.revive.size to "shot",
-            (bags(plan).add + bags(plan).overwrite).toInt() to "bean",
+            (bags(plan).add + bags(plan).overwrite).toInt() to "bag",
             plan.profiles.add.size + plan.profiles.overwrite.size to "profile",
         )
         return "Replace everything on this device?" to listOfNotNull(
@@ -104,14 +104,14 @@ fun confirmText(plan: RestorePlan): Pair<String, String> {
             gone?.let { "Deletes $it$pinned that aren't in this backup." },
             set?.let { "Sets up $it." },
             *warningLines(plan).toTypedArray(),
-            "This can't be undone. Type ERASE to confirm.",
+            "This can't be undone.",
         ).joinToString(" ")
     }
     val adds = counts(
-        plan.shots.add.size + plan.shots.revive.size to "shot", bags(plan).add.toInt() to "bean",
+        plan.shots.add.size + plan.shots.revive.size to "shot", bags(plan).add.toInt() to "bag",
         roasters(plan).add.toInt() to "roaster", plan.profiles.add.size to "profile", plan.recipes.add.size to "recipe",
     )
-    val keeps = counts(plan.shots.keep.toInt() to "shot", bags(plan).keep.toInt() to "bean")
+    val keeps = counts(plan.shots.keep.toInt() to "shot", bags(plan).keep.toInt() to "bag")
     val deleted = plan.shots.deletedHere.size
     return "Restore from ${sourceLine(plan)}?" to listOfNotNull(
         adds?.let { "Adds $it." } ?: "Adds nothing new.",
@@ -124,7 +124,7 @@ fun confirmText(plan: RestorePlan): Pair<String, String> {
 }
 
 private val STEP_NAMES = mapOf(
-    RestoreStep.PHOTOS to "bean photos", RestoreStep.RECIPES to "recipes", RestoreStep.BEANS to "beans",
+    RestoreStep.PHOTOS to "bag photos", RestoreStep.RECIPES to "recipes", RestoreStep.BEANS to "bags",
     RestoreStep.PROFILES to "profiles", RestoreStep.SHOTS to "shots", RestoreStep.SETTINGS to "settings",
 )
 
@@ -171,7 +171,7 @@ fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
         val p = outcome.plan
         val added = counts(
             p.shots.add.size + p.shots.revive.size + p.shots.overwrite.size to "shot",
-            (bags(p).add + bags(p).overwrite).toInt() to "bean",
+            (bags(p).add + bags(p).overwrite).toInt() to "bag",
             p.profiles.add.size + p.profiles.overwrite.size to "profile",
             p.recipes.add.size + p.recipes.overwrite.size to "recipe",
         )

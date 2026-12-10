@@ -60,6 +60,7 @@
 	import {
 		backupFileName,
 		backupNote as runBackup,
+		backupOutcome,
 		exportBackup,
 		buildBackupFile,
 		noteBackupMade,
@@ -74,7 +75,7 @@
 		type RestoreMode
 	} from '#lib/backup/index.js';
 	import type { BackupProgress } from '#lib/backup/stream.js';
-	import { choiceDialog, confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmActionWith, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { planNow, prepareBackupFile, runRestore } from '#lib/restore/engine.js';
 	import { RestorePicks, restoreFlow as runRestoreFlow, type RestorePick } from '#lib/restore/flow.js';
 	import { getDriveAuthStore } from '#lib/drive/store.svelte.js';
@@ -463,11 +464,10 @@
 			plan: (revive) => planNow(prepared, mode, revive),
 			run: (revive, expected) =>
 				runRestore(prepared, mode, { reviveDeleted: revive, expected }, { singletons: singletons.sink }),
-			choose: (o) => choiceDialog(o),
 			// The action's gate from the core's table, rendered by the confirm adapter (#608).
-			confirm: ({ action, ...o }) => confirmAction(action, o),
+			confirm: ({ action, ...o }) => confirmActionWith(action, o),
 			// To Drive when it's connected, as Android does; else to a file.
-			backUp: () => (drive.connected ? driveBackupLine(say) : runBackup()),
+			backUp: () => (drive.connected ? driveBackupOutcome(say) : backupOutcome()),
 			backUpTo: () => (drive.connected ? BackupDestination.Drive : BackupDestination.File),
 			say,
 			// The newest pick wins (#413, #425): a newer one at its report or running.
@@ -527,6 +527,11 @@
 	 * saying how it went. Also a Replace restore's "Back up to Drive first".
 	 */
 	async function driveBackupLine(say: (line: string) => void): Promise<string> {
+		return (await driveBackupOutcome(say)).line;
+	}
+
+	/** A Drive backup, and whether it was uploaded whole (`ok`). */
+	async function driveBackupOutcome(say: (line: string) => void): Promise<{ ok: boolean; line: string }> {
 		let uploading = false;
 		try {
 			const run = new AbortController();
@@ -535,21 +540,24 @@
 				signal: run.signal,
 				onProgress: (p) => say(progressLine(p))
 			});
-			if (!built) return 'Nothing to back up yet.';
+			if (!built) return { ok: false, line: 'Nothing to back up yet.' };
 			try {
 				const refusal = driveBackupRefusal(built.contents);
-				if (refusal) return refusal;
+				if (refusal) return { ok: false, line: refusal };
 				say('Backing up to Drive…');
 				const token = await drive.accessToken();
 				uploading = true;
 				await uploadBackup(token, backupFileName(), built.file, 'application/zip', run.signal);
 				noteBackupMade();
-				return `Backed up to Drive — ${describeBackup(built.contents)}.${describeBackupGaps(built.contents)}`;
+				return {
+					ok: true,
+					line: `Backed up to Drive — ${describeBackup(built.contents)}.${describeBackupGaps(built.contents)}`
+				};
 			} finally {
 				await built.release();
 			}
 		} catch (err) {
-			return driveBackupFailure(err, uploading);
+			return { ok: false, line: driveBackupFailure(err, uploading) };
 		} finally {
 			backupRun = null;
 		}
