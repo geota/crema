@@ -162,15 +162,24 @@ impl CremaCore {
     ///
     /// The same schedule again is a no-op: the shells re-push it with every
     /// settings push (start-up, a reconnect, a restore), and a wake waiting
-    /// out a reconnect must not be dropped by it. A real edit drops a wake or
-    /// sleep still waiting: the user changed what's due.
+    /// out a reconnect must not be dropped by it. A real edit keeps a wake or
+    /// sleep still waiting only if the edited schedule still has it (#954):
+    /// editing another time leaves the 07:00 wake that waits for the link,
+    /// while removing, moving or disabling it drops it.
     pub fn set_machine_schedule(&mut self, schedule: MachineSchedule, local_ms: i64) -> CoreOutput {
         if self.schedule == schedule {
             return CoreOutput::default();
         }
+        let (keep_wake, keep_sleep) = self
+            .schedule_runner
+            .fired_still_scheduled(&schedule, local_ms);
         self.schedule_runner.rebase(local_ms);
-        self.schedule_pending_wake_until = None;
-        self.schedule_pending_sleep_until = None;
+        if !keep_wake {
+            self.schedule_pending_wake_until = None;
+        }
+        if !keep_sleep {
+            self.schedule_pending_sleep_until = None;
+        }
         self.schedule = schedule;
         // The hold follows the new schedule at once, not a tick later (review
         // of #867).
@@ -301,6 +310,9 @@ impl CremaCore {
         } else if self.in_bengle_window(local_ms) {
             // A Bengle woke itself for its window: unattended too (X36). The
             // window's hold (X18) pins the countdown; the cap counts after it.
+            // Accepted (#954 item 4): a Bengle someone woke or is using before
+            // its window gets the cap too. Work pins the countdown, so it only
+            // sleeps 2 h idle after the window instead of never.
             self.idle_sleep.note_unattended_wake();
         }
     }
@@ -1096,21 +1108,112 @@ mod tests {
     }
 
     /// S1: the user woke the machine at 06:50, so the 07:00 wake writes
-    /// nothing, and the schedule sleeps nothing after it.
+    /// nothing, and the schedule sleeps nothing after it. With "Sleep
+    /// after" = Never that wake is the user's, not an unattended one: no
+    /// 2 h cap, it stays awake (#954 item 3; a classic DE1 has no window of
+    /// its own, X36).
     #[test]
     fn a_wake_that_woke_nothing_sleeps_nothing() {
-        let mut core = linked(0);
-        core.set_machine_schedule(wake_only(), MONDAY);
-        state_at(&mut core, 2, MONDAY + 6 * H + 50 * M); // the user wakes it
-        let out = tick_at(&mut core, MONDAY + 7 * H);
-        assert!(state_writes(&out).is_empty());
-        assert!(!out.events.contains(&Event::ScheduleWoke));
-        for k in 1..=12 {
-            let out = tick_at(&mut core, MONDAY + 7 * H + k * 5 * M);
-            assert!(
-                state_writes(&out).is_empty(),
-                "nothing slept at +{} min",
-                k * 5
+        for never in [false, true] {
+            let mut core = linked(0);
+            core.de1_machine_model = Some(1);
+            if never {
+                core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+            }
+            core.set_machine_schedule(wake_only(), MONDAY);
+            state_at(&mut core, 2, MONDAY + 6 * H + 50 * M); // the user wakes it
+            let out = tick_at(&mut core, MONDAY + 7 * H);
+            assert!(state_writes(&out).is_empty());
+            assert!(!out.events.contains(&Event::ScheduleWoke));
+            for k in 1..=12 {
+                let out = tick_at(&mut core, MONDAY + 7 * H + k * 5 * M);
+                assert!(
+                    state_writes(&out).is_empty(),
+                    "nothing slept at +{} min",
+                    k * 5
+                );
+            }
+            if never {
+                let (sleeps, blocked) = run_idle(&mut core, MONDAY + 8 * H, MONDAY + 12 * H);
+                assert_eq!(blocked, 0);
+                assert!(sleeps.is_empty(), "Never holds: {sleeps:?}");
+                assert_eq!(core.idle_sleep_due_ms(), None);
+            }
+        }
+    }
+
+    /// #954 item 2: the 07:00 wake comes due while the DE1 is dropping and
+    /// the user edits the schedule at 07:02. An edit that keeps 07:00 (here
+    /// it adds an evening sleep time) keeps the wake waiting for the link;
+    /// one that moves or disables it, or turns the schedule off, drops it.
+    #[test]
+    fn an_edit_keeps_a_pending_wake_only_while_the_schedule_has_it() {
+        type Edit = fn(&mut MachineSchedule);
+        let edits: [(&str, Edit, bool); 4] = [
+            (
+                "adds a sleep time",
+                |s| {
+                    s.sleeps.push(SleepTime {
+                        hour: 22,
+                        minute: 0,
+                        days: vec![],
+                        enabled: true,
+                    });
+                },
+                true,
+            ),
+            ("moves the wake", |s| s.wakes[0].minute = 30, false),
+            ("disables the wake", |s| s.wakes[0].enabled = false, false),
+            ("turns the schedule off", |s| s.enabled = false, false),
+        ];
+        for (what, edit, kept) in edits {
+            let mut core = linked(0);
+            core.set_machine_schedule(wake_only(), MONDAY);
+            core.idle_sleep(IdleSleepInput::Link { ready: false }, 0);
+            assert!(state_writes(&tick_at(&mut core, MONDAY + 7 * H)).is_empty());
+            let mut edited = wake_only();
+            edit(&mut edited);
+            core.set_machine_schedule(edited, MONDAY + 7 * H + 2 * M);
+            core.reset();
+            core.idle_sleep(IdleSleepInput::Link { ready: true }, 0);
+            state_at(&mut core, 0, MONDAY + 7 * H + 3 * M);
+            let out = tick_at(&mut core, MONDAY + 7 * H + 4 * M);
+            assert_eq!(
+                out.events.contains(&Event::ScheduleWoke),
+                kept,
+                "an edit that {what}"
+            );
+            assert_eq!(state_writes(&out).len(), usize::from(kept), "{what}");
+        }
+    }
+
+    /// The same for a sleep time waiting out a busy machine: an edit that
+    /// keeps 22:00 keeps it; one that removes it drops it.
+    #[test]
+    fn an_edit_keeps_a_pending_sleep_only_while_the_schedule_has_it() {
+        for keep in [true, false] {
+            let mut core = linked(4); // a shot runs at 22:00
+            let mut s = wake_only();
+            s.sleeps.push(SleepTime {
+                hour: 22,
+                minute: 0,
+                days: vec![],
+                enabled: true,
+            });
+            core.set_machine_schedule(s.clone(), MONDAY);
+            assert!(state_writes(&tick_at(&mut core, MONDAY + 22 * H)).is_empty());
+            if keep {
+                s.wakes[0].hour = 6;
+            } else {
+                s.sleeps.clear();
+            }
+            core.set_machine_schedule(s, MONDAY + 22 * H + M);
+            state_at(&mut core, 2, MONDAY + 22 * H + 2 * M);
+            let out = tick_at(&mut core, MONDAY + 22 * H + 3 * M);
+            assert_eq!(
+                out.events.contains(&Event::ScheduleSlept),
+                keep,
+                "keep={keep}"
             );
         }
     }

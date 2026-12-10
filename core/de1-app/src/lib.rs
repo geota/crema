@@ -4471,8 +4471,8 @@ impl CremaCore {
         let mut idle_sleep = std::mem::take(&mut self.idle_sleep);
         idle_sleep.link(false);
         // The schedule is user configuration; what fired stays fired, and a
-        // wake or sleep waiting for the link waits on across the drop. A Bengle gets its windows again on the
-        // next link.
+        // wake or sleep waiting for the link waits on across the drop. A
+        // Bengle gets its windows again on the next link.
         let schedule = std::mem::take(&mut self.schedule);
         let schedule_runner = std::mem::take(&mut self.schedule_runner);
         let schedule_pending = (

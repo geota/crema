@@ -27,7 +27,10 @@
 //! the foreground; mirror relay activity; the machine entering, running or
 //! leaving any non-idle state (espresso, steam, hot water, flush, descale,
 //! clean, …); a shot, a profile upload, a guided brew or a maintenance cycle
-//! in progress; a machine woken from sleep (a GHC tap restarts the timer).
+//! in progress; a machine woken from sleep (a GHC tap restarts the timer);
+//! the first report on a new link that finds the machine awake (what
+//! happened while the link was down is unknown, so a reconnect is a possible
+//! wake, as in decaid and Decenza).
 //! **Scale weight is not activity**, as in all three reference apps.
 //!
 //! ## When the timer expires
@@ -491,6 +494,16 @@ impl IdleSleepPolicy {
         if self.phase == Phase::Asleep {
             // Woken — by Crema, the GHC, or anything else: a new episode.
             self.phase = Phase::Counting;
+            self.activity_pending = true;
+        } else if prev.is_none() {
+            // The first report on a link, awake: what the machine did while
+            // the link was down is unknown (slept and woken at the group
+            // head, a Bengle's own timeout, a power cycle), so this is a new
+            // episode too, never an expired one that sleeps it at once
+            // (#954). decaid restarts its timer on the first snapshot after
+            // a connect (`presence_controller.dart:176-187`, the state is
+            // null on connect) and Decenza on the phase change a disconnect
+            // and a reconnect make (`main.qml:577-583`).
             self.activity_pending = true;
         }
         let was_active = prev.is_some_and(active);
@@ -1181,11 +1194,56 @@ mod tests {
                 state: None,
             }
         );
+        // The reconnect finds it awake: a new episode (#954), so a full
+        // "Sleep after" from the reconnect, never a Sleep at once.
         p.machine_state(MachineState::Idle, SubState::Ready);
+        assert!(run(&mut p, T0 + 201 * MIN, T0 + 260 * MIN).is_empty());
         assert_eq!(
-            p.tick(T0 + 201 * MIN, false),
+            p.tick(T0 + 261 * MIN, false),
             IdleSleepAction::Sleep { attempt: 1 }
         );
+    }
+
+    /// #954 item 1: the link drops mid-countdown; while it is down the DE1
+    /// is put to sleep and woken at its button (or a Bengle sleeps on its
+    /// own timeout and is woken), so the timer never sees Asleep. The
+    /// reconnect comes a minute after that wake, long past "Sleep after"
+    /// since the last use Crema saw: the DE1 must not be slept on the next
+    /// tick, right after someone woke it.
+    #[test]
+    fn a_button_wake_the_timer_missed_across_a_drop_is_a_new_episode() {
+        for minutes in [15, 60] {
+            let mut p = ready();
+            p.configure(minutes);
+            assert_eq!(p.tick(T0 + 30_000, false), IdleSleepAction::None);
+            p.link(false);
+            let back = T0 + 30_000 + u64::from(minutes) * MIN + 20 * MIN;
+            p.link(true);
+            p.machine_state(MachineState::Idle, SubState::Heating);
+            let full = u64::from(minutes) * MIN;
+            assert!(
+                run(&mut p, back, back + full - 30_000).is_empty(),
+                "{minutes} min"
+            );
+            assert_eq!(p.sleep_due_ms(), Some(back + full));
+            assert_eq!(
+                p.tick(back + full, false),
+                IdleSleepAction::Sleep { attempt: 1 }
+            );
+        }
+    }
+
+    /// The same rule never wakes or sleeps an asleep machine: a reconnect
+    /// that finds it asleep stays quiet, and its wake later restarts the
+    /// countdown as any wake does.
+    #[test]
+    fn a_reconnect_to_an_asleep_machine_stays_quiet() {
+        let mut p = ready();
+        p.link(false);
+        p.link(true);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        assert!(run(&mut p, T0 + 30_000, T0 + 300 * MIN).is_empty());
+        assert_eq!(p.sleep_due_ms(), None);
     }
 
     #[test]

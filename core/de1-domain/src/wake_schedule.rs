@@ -357,6 +357,33 @@ impl ScheduleRunner {
         self.fired_sleep = Some(local_ms);
     }
 
+    /// Whether the wake and the sleep occurrences that fired last are still
+    /// times of `schedule` at local `local_ms` (an enabled schedule with an
+    /// enabled wake, or sleep, at that time): an edit keeps a wake or sleep
+    /// still waiting for the machine only if so (#954 item 2). Call before
+    /// [`rebase`](Self::rebase), which forgets them.
+    #[must_use]
+    pub fn fired_still_scheduled(&self, schedule: &MachineSchedule, local_ms: i64) -> (bool, bool) {
+        if !schedule.enabled {
+            return (false, false);
+        }
+        let wake = self.fired_wake.is_some_and(|f| {
+            schedule
+                .wakes
+                .iter()
+                .filter(|w| w.enabled)
+                .any(|w| last_occurrence(w.hour, w.minute, &w.days, local_ms) == Some(f))
+        });
+        let sleep = self.fired_sleep.is_some_and(|f| {
+            schedule
+                .sleeps
+                .iter()
+                .filter(|s| s.enabled)
+                .any(|s| last_occurrence(s.hour, s.minute, &s.days, local_ms) == Some(f))
+        });
+        (wake, sleep)
+    }
+
     /// What is due at local `local_ms` (UTC `utc_ms`), at most one thing. A
     /// wake and a sleep due together resolve to the later of the two.
     pub fn tick(&mut self, schedule: &MachineSchedule, local_ms: i64, utc_ms: i64) -> Option<Due> {

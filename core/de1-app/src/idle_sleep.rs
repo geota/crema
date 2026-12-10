@@ -391,8 +391,9 @@ mod tests {
             let back = at + 5 * MIN;
             drop_and_return(&mut core, at, back);
             drop_and_return(&mut core, back + MIN, back + 3 * MIN);
-            // Woken at the first reconnect's report: due from there.
-            let due = back + u64::from(sleeps_after) * MIN;
+            // Each reconnect that finds it awake starts a new episode
+            // (#954), the cap included: due from the last one.
+            let due = back + 3 * MIN + u64::from(sleeps_after) * MIN;
             assert_eq!(core.idle_sleep_due_ms(), Some(due), "{minutes}");
             assert_eq!(sleep_writes(&tick(&mut core, due - 1)), 0, "{minutes}");
             assert_eq!(sleep_writes(&tick(&mut core, due)), 1, "{minutes}");
@@ -539,10 +540,14 @@ mod tests {
         core.reset();
         assert_eq!(sleep_writes(&tick(&mut core, T0 + 60 * MIN)), 0);
         // …and the timer survives it: once the link is back and the machine
-        // reports Idle, the expired timer sends.
+        // reports Idle, it sleeps it after "Sleep after". Counted from the
+        // reconnect, not at once: the machine may have been slept and woken
+        // while the link was down (#954).
         core.idle_sleep(IdleSleepInput::Link { ready: true }, T0 + 61 * MIN);
         report(&mut core, MachineState::Idle, 0);
-        assert_eq!(sleep_writes(&tick(&mut core, T0 + 61 * MIN)), 1);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 61 * MIN)), 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 121 * MIN - 1)), 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 121 * MIN)), 1);
     }
 
     #[test]
