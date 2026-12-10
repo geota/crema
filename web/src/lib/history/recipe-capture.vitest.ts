@@ -46,6 +46,11 @@ async function fixture() {
 	return { history, journal, get core() { return core; }, get library() { return library; }, get coordinator() { return coordinator; },
 		failAfter(name: OnceName) { failAfter = name; },
 		failBefore(name: OnceName) { failBefore = name; },
+		async replaceAuthority() {
+			db.close(); db.free();
+			// Reuse the generation: only the fresh epoch distinguishes the authority.
+			db = await HistoryDb.createRecovery(JSON.stringify({ place: 'memory', file: `web-recipe-${++id}.db`, generation: 0, journal: 'exclusiveWal', recovery: { migrationSource: [], lateBaseline: '{}' } }));
+		},
 		async reopen() {
 			db.close(); db.free(); db = await open();
 			coordinator.dispose(); core.free(); core = new CremaBridge(); library = new BeanLibraryStore();
@@ -242,5 +247,90 @@ test('ordinary bean writers cannot alter the envelope during the local lease; on
 		expect(f.library.getBean('bean:example')?.name).toBe('Updated bag');
 		f.library.updateBean('bean:example', { remaining: 39 });
 		expect(f.library.getBean('bean:example')?.remaining).toBe(39);
+	} finally { f.close(); }
+});
+
+test.each(['delivery', 'save'] as const)('a second coordinator retires and advances after lost %s acknowledgement; stale retry never republishes', async (boundary) => {
+	const f = await fixture();
+	const other = new CremaBridge();
+	const coordinator = new RecipeCaptureCoordinator(other, f.history, new BeanLibraryStore(), f.journal);
+	const persist = f.journal.save;
+	const save = vi.spyOn(f.journal, 'save');
+	try {
+		if (boundary === 'delivery') f.failAfter('recipeCaptureApply');
+		else {
+			save.mockImplementationOnce(async (item) => { await persist(item); throw new Error('lost acknowledgement'); });
+		}
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)))).rejects.toThrow('lost acknowledgement');
+		const original = (await f.journal.read())!;
+		await coordinator.exclusive((lease) => lease.recover());
+		expect(await f.journal.read()).toBeNull();
+		await coordinator.exclusive(async (lease) => {
+			await lease.resume(at, null);
+			await lease.input(null, (facts) => ({ capture: JSON.parse(other.recipe_checkpoint_local_json(JSON.stringify({ facts, at }))), output: null }));
+		});
+		const advanced = await f.history.once<CaptureCommit['checkpoint']>('recipeCaptureCheckpoint');
+		expect(advanced.stamp.revision).toBeGreaterThan(original.capture.checkpoint.stamp.revision);
+		save.mockClear();
+		await expect(f.coordinator.exclusive((lease) => lease.retry())).rejects.toThrow('reload');
+		expect(save).not.toHaveBeenCalled();
+		expect(await f.journal.read()).toBeNull();
+		expect(await f.history.once('recipeCaptureCheckpoint')).toEqual(advanced);
+	} finally { save.mockRestore(); coordinator.dispose(); other.free(); f.close(); }
+});
+
+test('initial save failure can retry the identical unstored item only at its original predecessor', async () => {
+	const f = await fixture();
+	const save = vi.spyOn(f.journal, 'save').mockRejectedValueOnce(new Error('save failed'));
+	try {
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)))).rejects.toThrow('save failed');
+		const original = save.mock.calls[0][0];
+		expect(await f.journal.read()).toBeNull();
+		await f.coordinator.exclusive((lease) => lease.retry());
+		expect(save.mock.calls).toEqual([[original], [original]]);
+		expect(await f.history.once('recipeCaptureDelivery', original)).toEqual({ state: 'committed' });
+		expect(await f.journal.read()).toBeNull();
+	} finally { save.mockRestore(); f.close(); }
+});
+
+test.each(['predecessor', 'authority'] as const)('initial save failure cannot publish after %s changes', async (changed) => {
+	const f = await fixture();
+	const other = new CremaBridge();
+	const coordinator = new RecipeCaptureCoordinator(other, f.history, new BeanLibraryStore(), f.journal);
+	const save = vi.spyOn(f.journal, 'save').mockRejectedValueOnce(new Error('save failed'));
+	try {
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)))).rejects.toThrow('save failed');
+		const original = save.mock.calls[0][0];
+		if (changed === 'predecessor') await coordinator.exclusive((lease) => lease.input(null, (facts) => arm(other, facts)));
+		else {
+			await f.replaceAuthority();
+			const authority = await f.history.once('recipeCaptureAuthority');
+			expect(authority).not.toEqual(original.capture.checkpoint.stamp.authority);
+		}
+		const checkpoint = await f.history.once('recipeCaptureCheckpoint');
+		save.mockClear();
+		await expect(f.coordinator.exclusive((lease) => lease.retry())).rejects.toThrow('reload');
+		expect(save).not.toHaveBeenCalled();
+		expect(await f.journal.read()).toBeNull();
+		expect(await f.history.once('recipeCaptureCheckpoint')).toEqual(checkpoint);
+		const input = vi.fn();
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, input))).rejects.toThrow('not yet durable');
+		expect(input).not.toHaveBeenCalled();
+	} finally { save.mockRestore(); coordinator.dispose(); other.free(); f.close(); }
+});
+
+test('no-checkpoint resume after authority reset rejects a live attributed core', async () => {
+	const f = await fixture();
+	try {
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		expect(f.core.recipe_attributed_active()).toBe(true);
+		expect(f.core.recipe_pending_kind()).toBeFalsy();
+		await f.replaceAuthority();
+		expect(await f.history.once('recipeCaptureCheckpoint')).toBeNull();
+		await expect(f.coordinator.exclusive((lease) => lease.resume(at, null))).rejects.toThrow('fresh local session');
+		const input = vi.fn();
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, input))).rejects.toThrow('Pending local recipe handoff');
+		expect(input).not.toHaveBeenCalled();
+		expect(await f.journal.read()).toBeNull();
 	} finally { f.close(); }
 });

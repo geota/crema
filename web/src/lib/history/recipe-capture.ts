@@ -36,7 +36,7 @@ export interface RecipeCaptureLease {
  * outbox or its row-only fallback for these captures.
  */
 export class RecipeCaptureCoordinator {
-	#staged: CaptureItem | null = null;
+	#staged: { item: CaptureItem; durable: boolean } | null = null;
 	#heldShot: RecipeShotHandoff | null = null;
 	#halted = false;
 	#known: CaptureRevision | null = null;
@@ -105,10 +105,13 @@ export class RecipeCaptureCoordinator {
 	async #recover(): Promise<CaptureMarker | null> {
 		const item = await this.journal.read();
 		if (!item) {
-			if (this.#staged) throw new Error('Local recipe capture not yet durable');
+			if (this.#staged) throw new Error(this.#staged.durable ? 'Durable local recipe journal retired; reload' : 'Local recipe capture not yet durable');
 			return null;
 		}
-		if (this.#staged && JSON.stringify(item) !== JSON.stringify(this.#staged)) throw new Error('Local recipe journal changed');
+		if (this.#staged) {
+			if (JSON.stringify(item) !== JSON.stringify(this.#staged.item)) throw new Error('Local recipe journal changed; reload');
+			this.#staged.durable = true;
+		}
 		return (await this.#deliver(item)).marker;
 	}
 
@@ -144,8 +147,9 @@ export class RecipeCaptureCoordinator {
 	async #commit(capture: CaptureCommit): Promise<Acknowledged> {
 		if (this.#staged) throw new Error('Local recipe capture unresolved');
 		const item = { tab: `recipe:${crypto.randomUUID()}`, seq: 1, atMs: Date.now(), capture };
-		this.#staged = item;
+		this.#staged = { item, durable: false };
 		await this.journal.save(item);
+		this.#staged.durable = true;
 		const acknowledged = await this.#deliver(item);
 		this.#known = capture.checkpoint.stamp;
 		return acknowledged;
@@ -163,7 +167,19 @@ export class RecipeCaptureCoordinator {
 
 	/** Explicit recovery of a prepared in-memory item when its initial journal save failed. */
 	async #retry(): Promise<void> {
-		if (this.#staged) await this.journal.save(this.#staged);
+		const staged = this.#staged;
+		if (staged && !await this.journal.read()) {
+			// A known-durable item may have been completed and retired by another
+			// coordinator. Never recreate it, even if the receipt still matches.
+			if (staged.durable) throw new Error('Durable local recipe journal retired; reload');
+			// The original save's acknowledgement was uncertain. Only the Rust
+			// authority's exact Ready proof (epoch, predecessor, RPC identity)
+			// permits publishing this still-uncommitted item for the first time.
+			const delivery = await this.history.once<Delivery>('recipeCaptureDelivery', staged.item);
+			if (delivery.state !== 'ready') throw new Error('Local recipe capture predecessor changed; reload');
+			await this.journal.save(staged.item);
+			staged.durable = true;
+		}
 		await this.#recover();
 		// If an actual core handle is still retained, never silently accept
 		// another input: the caller must resolve its physical handoff first.
@@ -179,7 +195,10 @@ export class RecipeCaptureCoordinator {
 				const capture = JSON.parse(this.core.recipe_resume_local_json(JSON.stringify({ facts, checkpoint, at }))) as CaptureCommit | null;
 				if (capture) await this.#commit(capture);
 				else this.#known = checkpoint.stamp;
-			} else this.#known = null;
+			} else {
+				if (this.core.recipe_attributed_active()) throw new Error('Local recipe authority lost; restore requires a fresh local session');
+				this.#known = null;
+			}
 		} catch (e) {
 			this.#halted = true;
 			throw e;
