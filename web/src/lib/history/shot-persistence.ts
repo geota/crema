@@ -145,6 +145,9 @@ export interface ShotCompletionContext {
 	 * runtime) skips the push, same fire-and-forget non-fatal posture as before.
 	 */
 	readonly runtime: AppRuntime | null;
+	/** Dormant attributed boot: its unowned ordinary Undo must re-admit its
+	 * non-debit library edits too, after the toast's asynchronous lifetime. */
+	ordinaryLibraryEffect?(effect: () => void): Promise<void>;
 }
 
 /**
@@ -156,11 +159,21 @@ export interface ShotCompletionContext {
  * Clears the `ActiveShot` store; the orchestrator handles its own
  * timer / brewParams clears since they're orchestrator-owned state.
  */
+export type PreparedOrdinaryShot = { active: ActiveShotData | null; captured: Record<string, unknown> | null; staged?: StoredShot };
+
+/** Take an ordinary fallback while the ordered core lease still owns the
+ * physical handoff. Its legacy effects run only after shared admission. */
+export function prepareOrdinaryShot(ctx: ShotCompletionContext, active: ActiveShotData | null): PreparedOrdinaryShot {
+	return { active, captured: ctx.takeStoredShot(captureContext(active)) };
+}
+
 export function commitShotCompletion(
 	event: ShotCompletedEvent,
-	ctx: ShotCompletionContext
+	ctx: ShotCompletionContext,
+	prepared?: PreparedOrdinaryShot
 ): void {
-	const activeShot = getActiveShotStore().current;
+	const activeShot = prepared ? prepared.active : getActiveShotStore().current;
+	const clearActive = () => { if (!prepared) getActiveShotStore().clear(); };
 	// The core classifies every completion (review #40 —
 	// `de1_domain::shot_disposition`, same rule on Android): `SkipCleaning`
 	// when the active profile is a cleaning/backflush routine (machine
@@ -183,20 +196,20 @@ export function commitShotCompletion(
 	// only the shell knows. Taken now, whatever the disposition, so the
 	// core's pending shot never outlives its completion; an aborted
 	// discard keeps it for the undo.
-	const captured = ctx.takeStoredShot(captureContext(activeShot));
+	const captured = prepared ? prepared.captured : ctx.takeStoredShot(captureContext(activeShot));
 	const dose = recordedDose(captured, activeShot);
 	const capturedId = typeof captured?.id === 'string' ? captured.id : null;
 	if (!effects.record && !effects.offerUndo) {
 		// Not kept (a cleaning run): its grind is the next shot's.
 		if (capturedId) ctx.shotGrind?.release(capturedId);
-		getActiveShotStore().clear();
+		clearActive();
 		return;
 	}
 	if (restoreFrozen()) {
 		// A restore runs in another tab, and every write here is being dropped:
 		// keep the shot for after the reload, which records it the normal way.
 		if (captured && effects.record) keepFrozenShot(captured, effects, dose);
-		getActiveShotStore().clear();
+		clearActive();
 		return;
 	}
 	// The bag the shot debits is the one it recorded (frozen by the core at
@@ -226,28 +239,32 @@ export function commitShotCompletion(
 			`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`,
 			'Undo',
 			() => {
-				const record = captured ? getHistoryStore().recordCaptured(captured) : null;
-				if (!record) return;
-				if (capturedId) shotGrind?.claim(capturedId);
-				getHistoryStore().setBagDebit(record.id, bagDebit);
-				// An undone discard is a kept shot: auto-save counts it.
-				if (effects.autoSave) autoSaveGrind(record);
-				if (effects.upload && frozenCtx.runtime) {
-					registerUploadBatch(record.id, autoUploadDestinations());
-					frozenCtx.runtime.runFork(pushShotToVisualizer(record.id));
-					frozenCtx.runtime.runFork(pushShotToDecent(record.id));
-				}
-				if (frozenCtx.shotStartedAtMs !== null) {
-					const fromMs = frozenCtx.shotStartedAtMs - CAPTURE_LEAD_MS;
-					const toMs = frozenCtx.lastNotificationAtMs ?? performance.now();
-					void persistCaptureSlice(record, frozenMeta, fromMs, toMs, frozenCtx.sliceJsonl);
-				}
+				const keep = () => {
+					const record = captured ? getHistoryStore().recordCaptured(captured) : null;
+					if (!record) return;
+					if (capturedId) shotGrind?.claim(capturedId);
+					getHistoryStore().setBagDebit(record.id, bagDebit);
+					// An undone discard is a kept shot: auto-save counts it.
+					if (effects.autoSave) autoSaveGrind(record);
+					if (effects.upload && frozenCtx.runtime) {
+						registerUploadBatch(record.id, autoUploadDestinations());
+						frozenCtx.runtime.runFork(pushShotToVisualizer(record.id));
+						frozenCtx.runtime.runFork(pushShotToDecent(record.id));
+					}
+					if (frozenCtx.shotStartedAtMs !== null) {
+						const fromMs = frozenCtx.shotStartedAtMs - CAPTURE_LEAD_MS;
+						const toMs = frozenCtx.lastNotificationAtMs ?? performance.now();
+						void persistCaptureSlice(record, frozenMeta, fromMs, toMs, frozenCtx.sliceJsonl);
+					}
+				};
+				if (ctx.ordinaryLibraryEffect) void ctx.ordinaryLibraryEffect(keep).catch(() => toast.error('Cannot keep the discarded shot'));
+				else keep();
 			}
 		);
-		getActiveShotStore().clear();
+		clearActive();
 		return;
 	}
-	const record = captured ? getHistoryStore().recordCaptured(captured) : null;
+	const record = prepared?.staged ?? (captured ? getHistoryStore().recordCaptured(captured) : null);
 
 	if (record) {
 		getHistoryStore().setBagDebit(record.id, debitShotBag(beanId, dose, effects.debit));
@@ -276,7 +293,7 @@ export function commitShotCompletion(
 	}
 
 	// The replay path also clears in its `finally`; clear() is idempotent.
-	getActiveShotStore().clear();
+	clearActive();
 }
 
 /**
@@ -290,10 +307,12 @@ export async function commitAttributedShotCompletion(
 	ctx: ShotCompletionContext,
 	coordinator: RecipeCaptureCoordinator,
 	lease: RecipeCaptureLease,
-	applyOutput: (output: CoreOutput) => void
-): Promise<void> {
+	applyOutput: (output: CoreOutput) => void,
+	active = getActiveShotStore().current,
+	queue: (work: () => Promise<void>) => Promise<void> = (work) => work()
+): Promise<boolean> {
 	if (restoreFrozen()) throw new Error('Cannot capture a recipe during restore');
-	const active = getActiveShotStore().current;
+	let physicalCaptured = false;
 	const meta = atShotStartMeta(active);
 	const fallback = active?.dose ?? null;
 	const fromMs = ctx.shotStartedAtMs === null ? null : ctx.shotStartedAtMs - CAPTURE_LEAD_MS;
@@ -315,6 +334,7 @@ export async function commitAttributedShotCompletion(
 		if (rows.length) await getHistoryStore().adoptRecipeCaptureRows(rows.map((r) => String(r.id)));
 		for (const beanId of emptied) void promptBagEmpty(beanId);
 		if (!physical) return;
+		physicalCaptured = true;
 		const dose = recordedDose(physical, active);
 		const effects = shotEffects({ disposition: undo ? ShotDisposition.DiscardAborted : ShotDisposition.Record, recordedHere: true, replay: false });
 		countShotUpkeep(physical, dose, effects.debit);
@@ -330,7 +350,8 @@ export async function commitAttributedShotCompletion(
 		let keeping = false;
 		toast.action(`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`, 'Undo', () => {
 			keeping = true;
-			void coordinator.exclusive((lease) => lease.keepDiscard(undo, { monoMs: Math.floor(performance.now()), wallMs: Date.now() }, fallback)).then(async (result) => {
+			void queue(async () => {
+				const result = await coordinator.exclusive((lease) => lease.keepDiscard(undo, { monoMs: Math.floor(performance.now()), wallMs: Date.now() }, fallback));
 				const kept = result.capture?.rows.map((r) => JSON.parse(r.row_json) as Record<string, unknown>) ??
 					(result.ordinaryRowJson ? [JSON.parse(result.ordinaryRowJson) as Record<string, unknown>] : []);
 				if (kept.length) await getHistoryStore().adoptRecipeCaptureRows(kept.map((r) => String(r.id)));
@@ -347,7 +368,7 @@ export async function commitAttributedShotCompletion(
 			}).catch(() => toast.error('Cannot keep the discarded recipe shot')).finally(() => undo.free());
 		}, 8000, 'info', { onDismiss: () => { if (!keeping) undo.free(); } });
 	});
-	getActiveShotStore().clear();
+	return physicalCaptured;
 }
 
 /** What a completed shot does (`de1_domain::shot_effects`, REVIEW-CORE M4). */

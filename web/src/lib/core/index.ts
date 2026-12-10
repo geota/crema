@@ -329,6 +329,8 @@ export type NotificationSource =
  * mirror the bridge surface; `reset` is passed through.
  */
 export interface CremaCore {
+	/** Exact ordered capture surface on this same guarded bridge. No second core. */
+	readonly recipeCore?: import('#lib/history/recipe-capture.js').RecipeCore;
 	/**
 	 * Feed a raw GATT notification — `source` identifies the characteristic,
 	 * `data` is the payload, `nowMs` is a `performance.now()` timestamp.
@@ -1362,6 +1364,7 @@ async function createCore(): Promise<CremaCore> {
 	// number from the outside.
 	let lastNotificationAtMs: number | null = null;
 	return {
+		recipeCore: bridge,
 		async onNotification(source, data, nowMs) {
 			lastNotificationAtMs = nowMs;
 			return parseOutput(bridge.on_notification(toWasmSource(source), data, nowMs));

@@ -29,6 +29,9 @@ import {
 import {
 	FollowStatus,
 	ForgetKind,
+	DeviceRole,
+	RunPhase,
+	StepGroup,
 	MachineState,
 	MmrRegister,
 	ScaleRecovery,
@@ -44,6 +47,10 @@ import type {
 	CupGrindInput,
 	CupView,
 	ResolvedCup,
+	RecipeRunView,
+	RecipeFacts,
+	RunAction,
+	RunNow,
 	YieldMode,
 	GrindSession,
 	MachineSchedule,
@@ -74,7 +81,12 @@ import {
 	type ShotBean as HistoryShotBean,
 	type StoredShot
 } from '#lib/history/index.js';
-import { commitShotCompletion } from '#lib/history/shot-persistence.js';
+import { coerceStoredShot } from '#lib/history/store.svelte.js';
+import { commitAttributedShotCompletion, commitShotCompletion, prepareOrdinaryShot, type PreparedOrdinaryShot, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
+import { RecipeCaptureCoordinator, type RecipeCaptureLease, type RecipeHandInput } from '#lib/history/recipe-capture.js';
+import type { CaptureCommit } from '#lib/history-db/recipe-capture.js';
+import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
+import { bootHistoryDb } from '#lib/history-db/start.js';
 import { isCremaJsonl, shotsFromCremaJsonl } from '#lib/history/crema-jsonl.js';
 import {
 	getProfileStore,
@@ -347,6 +359,9 @@ export interface ReplayCaptureOptions {
 	readonly speed?: number;
 }
 
+type OrderedCompletion = { event: ShotCompletedEvent; context: ShotCompletionContext; active: ActiveShotData | null };
+type OrdinaryCompletion = OrderedCompletion & { prepared: PreparedOrdinaryShot };
+
 /**
  * The orchestrator. One instance per app. The screen reads {@link state} and
  * calls the action methods; it never touches the core or the BLE layer.
@@ -604,6 +619,10 @@ export class CremaApp {
 	 * snapshot into the next one.
 	 */
 	private brewParamsAtShotStart: ShotStartBrewParams | null = null;
+	#recipeInput = Promise.resolve();
+	#recipeFailed = false;
+	#recipeOutputs = new WeakSet<CoreOutput>();
+	#lastRecipeSelections: string | null = null;
 
 	constructor(
 		private readonly core: CremaCore,
@@ -613,8 +632,13 @@ export class CremaApp {
 		 * side effect this orchestrator owns (`UploadQueue.armLifecycle`, the
 		 * shot-completion upload) routes through it and is a no-op when absent.
 		 */
-		private readonly runtime: AppRuntime | null = null
+		private readonly runtime: AppRuntime | null = null,
+		private readonly localRecipe: RecipeCaptureCoordinator | null = null
 	) {
+		// Only the separate, dormant local-recipe boot constructs this app with
+		// a recovered coordinator. Its actual device managers and ticker get
+		// the ordered ingress, rather than a second core or a test-only runner.
+		if (localRecipe) core = this.core = this.#recipeIngress(core);
 		// The Reload goes through the update offer's idle gate (final review
 		// 03 P3-2): never mid-shot, mid-steam, mid-brew or mid-flash.
 		this.coreResetNotice = new CoreResetNotice({
@@ -655,6 +679,7 @@ export class CremaApp {
 			reload: () => location.reload()
 		});
 		this.#coreRecovery = new CoreRecoveryWatch(core.panicRecoveries?.bind(core), (count) => {
+			if (this.localRecipe) { this.#recipeFailed = true; this.stopBrewTick(); }
 			this.state.log(`Core reset after an internal error (reset #${count})`);
 			// The fresh core runs no upload and numbers uploads from 1 again:
 			// no old batch may write, ack or report into it (C2 P3-1).
@@ -672,6 +697,7 @@ export class CremaApp {
 		// failures that follow are not logged (V2 P3-2), so this line and the
 		// panic before it stay in the diagnostics export.
 		core.onCoreStopped?.((reason) => {
+			if (this.localRecipe) { this.#recipeFailed = true; this.stopBrewTick(); }
 			this.state.log(
 				`Core stopped after repeated internal errors; reload required${reason ? ` (${reason})` : ''}`
 			);
@@ -1026,6 +1052,176 @@ export class CremaApp {
 					.catch((e: unknown) => this.state.log(`Grinder: link update failed: ${describeError(e)}`));
 			});
 		});
+		if (this.localRecipe) this.#syncLocalRecipeTick();
+	}
+
+	/** Same-page FIFO for real notification/tick and explicit runner inputs.
+	 * A failure may leave a sealed core handoff or journal; never run later
+	 * input against it. The production ordinary boot does not use this lane. */
+	#queueRecipe<T>(work: () => Promise<T>): Promise<T> {
+		const next = this.#recipeInput.then(async () => {
+			if (this.#recipeFailed) throw new Error('Local recipe input stopped; reload to recover');
+			try {
+				const result = await work();
+				this.#syncLocalRecipeTick();
+				return result;
+			} catch (e) {
+				this.#recipeFailed = true;
+				this.stopBrewTick();
+				this.state.log(`Local recipe input stopped: ${describeError(e)}`);
+				throw e;
+			}
+		});
+		this.#recipeInput = next.then(() => {}, () => {});
+		return next;
+	}
+
+	#recipeNow(monoMs = performance.now(), wallMs = Date.now()): RunNow {
+		return { monoMs: Math.floor(monoMs), wallMs: Math.floor(wallMs) };
+	}
+
+	/** Wrap only concrete recipe-relevant live inputs at their existing core
+	 * facade entry points. All regular command dispatch remains in applyCoreOutput. */
+	#recipeIngress(raw: CremaCore): CremaCore {
+		const transport = (perform: () => Promise<CoreOutput>, at: RunNow, tick = false) =>
+			this.#orderedRecipeInput(perform, (output) => output, at, tick);
+		const now = () => this.#recipeNow();
+		return Object.assign(Object.create(raw) as CremaCore, {
+			onNotification: (source: Parameters<CremaCore['onNotification']>[0], data: Uint8Array, monoMs: number) => {
+				// The BLE sink can reuse the original buffer while this input waits.
+				const bytes = data.slice();
+				return transport(() => raw.onNotification(source, bytes, monoMs), this.#recipeNow(monoMs));
+			},
+			onTick: (monoMs: number) => transport(() => raw.onTick(monoMs), this.#recipeNow(monoMs), true),
+			de1LinkLost: () => transport(() => raw.de1LinkLost(), now()),
+			reset: () => transport(() => raw.reset(), now()),
+			onProfileWriteAck: (...args: Parameters<CremaCore['onProfileWriteAck']>) => transport(() => raw.onProfileWriteAck(...args), this.#recipeNow(args[2])),
+			onScaleWriteResult: (ok: boolean) => transport(() => raw.onScaleWriteResult(ok), now()),
+			setCupValue: (...args: Parameters<CremaCore['setCupValue']>) => transport(() => raw.setCupValue(...args), this.#recipeNow(args[2], args[3])),
+			setCupYieldMode: (...args: Parameters<CremaCore['setCupYieldMode']>) => transport(() => raw.setCupYieldMode(...args), this.#recipeNow(args[2], args[3])),
+			resetCup: (monoMs: number) => transport(() => raw.resetCup(monoMs), this.#recipeNow(monoMs)),
+			undoCupEnd: (monoMs: number) => transport(() => raw.undoCupEnd(monoMs), this.#recipeNow(monoMs)),
+			cupSaved: (...args: Parameters<CremaCore['cupSaved']>) => transport(() => raw.cupSaved(...args), this.#recipeNow(args[1])),
+			setDesiredProfile: (...args: Parameters<CremaCore['setDesiredProfile']>) => this.#orderedRecipeInput(() => raw.setDesiredProfile(...args), (result) => result.output, this.#recipeNow(args[1])),
+			setShotSelections: (selections: ShotSelections) => {
+				const json = JSON.stringify(selections);
+				if (json === this.#lastRecipeSelections) return;
+				this.#lastRecipeSelections = json;
+				void this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
+					await lease.input(null, () => { raw.setShotSelections(JSON.parse(json)); return { capture: null, output: null }; });
+					if (this.localRecipe!.attributed) await this.localRecipe!.checkpoint(lease, now(), null);
+				})).catch(() => {});
+			}
+		});
+	}
+
+	async #adoptRecipe(capture: CaptureCommit): Promise<void> {
+		if (capture.rows.length) await getHistoryStore().adoptRecipeCaptureRows(capture.rows.map((r) => String(JSON.parse(r.row_json).id)));
+	}
+
+	#orderedRecipeInput<T>(perform: () => Promise<T>, outputOf: (result: T) => CoreOutput, at: RunNow, tick = false): Promise<T> {
+		return this.#queueRecipe(async () => {
+			const recipe = this.localRecipe!;
+			const ordinary: OrdinaryCompletion[] = [];
+			const result = await recipe.exclusive(async (lease) => {
+				// Check/recover the journal and exact predecessor before the raw
+				// core sees this input; a resolved promise is still inside the lease.
+				const result = await lease.input(null, () => ({ capture: null, output: perform() }));
+				const output = outputOf(result);
+				const completions: OrderedCompletion[] = [];
+				this.applyCoreOutput(output, completions);
+				this.#recipeOutputs.add(output); // the existing caller may fold it again
+				if (completions.length > 1) throw new Error('Multiple physical completions in one local recipe input');
+				let physical = false;
+				for (const completion of completions) {
+					const { event, context, active } = completion;
+					physical = await commitAttributedShotCompletion(event, context, recipe, lease, (out) => this.applyCoreOutput(out), active, (work) => this.#queueRecipe(work));
+					if (!physical) ordinary.push({ ...completion, prepared: prepareOrdinaryShot(context, active) });
+				}
+				// Rowless FIFO heads (e.g. a lost former owner) need no fake
+				// physical metadata. A shot without its completion fails closed.
+				await lease.drain(null, null, ({ capture }) => this.#adoptRecipe(capture));
+				if (this.#recipeFailed) throw new Error('Local recipe engine stopped; reload');
+				if (recipe.attributed && (output.events.some((e) => e.type === 'ShotStarted') ||
+					(!physical && output.events.some((e) => e.type === 'CupChanged' || e.type === 'CupEnded')))) {
+					await recipe.checkpoint(lease, at, null);
+				}
+				// The core disables the legacy brew runner in attributed mode. Feed
+				// its actual smoothed scale reading or tick into the ordered hand ABI
+				// only when its view names a hand step, never a machine-flow action.
+				const reading = output.events.find((e) => e.type === 'ScaleReading');
+				if ((reading || tick) && this.#hasHandRecipeStep() && !this.state.current.shotInProgress &&
+					!isAppStartedFlow(this.state.current.machineStateName)) {
+					const input: RecipeHandInput = reading?.type === 'ScaleReading'
+						? { kind: 'reading', role: DeviceRole.CupScale, weightG: reading.content.weight, flowGS: reading.content.flow }
+						: { kind: 'tick' };
+					await this.#handRecipe(lease, at, input);
+				}
+				for (const shot of ordinary) {
+					if (shot.event.content.disposition === 'Record' && shot.prepared.captured) {
+						const record = coerceStoredShot(shot.prepared.captured);
+						if (record?.record.samples.length) {
+							lease.stageOrdinary(JSON.stringify(shot.prepared.captured));
+							shot.prepared.staged = record;
+						}
+					}
+				}
+				return result;
+			});
+			// A genuinely unowned shot (e.g. parked recipe) uses the existing
+			// ordinary row path with its frozen raw handoff and fresh admission.
+			for (const shot of ordinary) {
+				if (shot.prepared.staged) {
+					const history = getHistoryStore();
+					await history.adoptRecipeCaptureRows([shot.prepared.staged.id]);
+					if (!history.get(shot.prepared.staged.id)) throw new Error('Ordinary shot journaled; await history recovery');
+				}
+				await recipe.ordinaryLibraryEffect(() => commitShotCompletion(shot.event, shot.context, shot.prepared));
+			}
+			if (outputOf(result).events.some((e) => e.type === 'ShotCompleted') && !this.state.current.shotInProgress) shotFinished();
+			return result;
+		});
+	}
+
+	get localRecipeView(): RecipeRunView | null { return this.localRecipe?.view ?? null; }
+	#hasHandRecipeStep(): boolean {
+		const view = this.localRecipeView;
+		const step = view?.current ? view.steps.find((s) => s.id === view.current) : view?.steps[0];
+		return !!view && [RunPhase.Armed, RunPhase.Running, RunPhase.Paused].includes(view.phase) && step?.group === StepGroup.Hand;
+	}
+
+	async #handRecipe(lease: RecipeCaptureLease, at: RunNow, input: RecipeHandInput): Promise<void> {
+		const result = await this.localRecipe!.hand(lease, at, input, null);
+		if (result.capture) await this.#adoptRecipe(result.capture);
+		this.applyCoreOutput(result.output);
+		for (const event of result.events) {
+			const cue = event as { kind?: string; cue?: 'approach' | 'boundary' };
+			if (cue.kind === 'cue' && cue.cue) playBrewCue(cue.cue);
+		}
+	}
+
+	/** Explicit local recipe actions. No production UI calls these yet. */
+	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts): Promise<void> {
+		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
+		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
+			await this.#adoptRecipe(await this.localRecipe!.arm(lease, this.#recipeNow(), recipeJson, arm, validation, null));
+		}));
+	}
+
+	localRecipeHandAction(action: RunAction): Promise<void> {
+		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
+		return this.#queueRecipe(() => this.localRecipe!.exclusive((lease) => this.#handRecipe(lease, this.#recipeNow(), { kind: 'action', action })));
+	}
+
+	detachLocalRecipeShot(action: RunAction, shotId: string): Promise<void> {
+		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
+		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
+			const capture = await this.localRecipe!.detach(lease, this.#recipeNow(), action, shotId, null);
+			await this.#adoptRecipe(capture);
+			// Released owners' old rows stay present; adopt their exact updated
+			// authority representation, not a TypeScript link rewrite.
+			await getHistoryStore().adoptRecipeCaptureRows([shotId]);
+		}));
 	}
 
 	// ---- CoreOutput plumbing ----------------------------------------------
@@ -1057,7 +1253,12 @@ export class CremaApp {
 		});
 	}
 
-	private applyCoreOutput(output: CoreOutput): void {
+	private applyCoreOutput(output: CoreOutput, ordered?: OrderedCompletion[]): void {
+		if (this.#recipeOutputs.has(output)) return;
+		if (this.localRecipe && !ordered && output.events.some((e) => e.type === 'ShotCompleted')) {
+			this.#recipeFailed = true;
+			throw new Error('Unordered local recipe completion');
+		}
 		this.#coreRecovery.check();
 		for (const event of output.events) {
 			// Stash the prior error text so we can detect a `null → text`
@@ -1182,7 +1383,7 @@ export class CremaApp {
 				this.replayFiber === null
 			) {
 				// This cup changed (#662): save it, and read the next cup again.
-				if (event.type === 'CupChanged') {
+				if (event.type === 'CupChanged' && !this.localRecipe?.attributed) {
 					void this.core
 						.cupJson()
 						.then(saveCup)
@@ -1369,7 +1570,7 @@ export class CremaApp {
 				// and persist the capture slice with both META preludes.
 				// See `#lib/history/shot-persistence.js` for the whole pipeline.
 				try {
-					commitShotCompletion(event, {
+					const context: ShotCompletionContext = {
 						snapshot: this.state.current,
 						shotStartedAtMs: this.shotStartedAtMs,
 						lastNotificationAtMs: this.core.lastNotificationAtMs,
@@ -1380,10 +1581,15 @@ export class CremaApp {
 							claim: (id) => this.core.claimShotGrind(id)
 						},
 						fireWebhook: (eventType, payload) => this.fireWebhook(eventType, payload),
-						runtime: this.runtime
-					});
+						runtime: this.runtime,
+						ordinaryLibraryEffect: this.localRecipe ? (effect) => this.localRecipe!.ordinaryLibraryEffect(effect) : undefined
+					};
+					if (ordered) {
+						ordered.push({ event, context, active: getActiveShotStore().current });
+						getActiveShotStore().clear();
+					} else commitShotCompletion(event, context);
 				} finally {
-					shotFinished();
+					if (!ordered) shotFinished();
 				}
 				// Persist the flow-calibration ledger (#673): the commit's
 				// `takeStoredShot` just appended the shot's row. Never a
@@ -3104,10 +3310,23 @@ export class CremaApp {
 
 	/** The session-countdown tick, live only while a session runs. */
 	private brewTick: ReturnType<typeof setInterval> | null = null;
+	#localTickPending = false;
+
+	#syncLocalRecipeTick(): void {
+		if (!this.localRecipe) return;
+		if (!this.#recipeFailed && this.#hasHandRecipeStep()) this.startBrewTick();
+		else this.stopBrewTick();
+	}
 
 	private startBrewTick(): void {
 		this.brewTick ??= setInterval(() => {
 			const now = performance.now();
+			if (this.localRecipe) {
+				if (this.#localTickPending || this.#recipeFailed) return;
+				this.#localTickPending = true;
+				void this.core.onTick(now).catch(() => {}).finally(() => { this.#localTickPending = false; });
+				return;
+			}
 			void this.core.onTick(now).then((out) => this.applyCoreOutput(out));
 			// Feed the live session chart (display-only; the core records
 			// the series that gets saved).
@@ -3125,6 +3344,7 @@ export class CremaApp {
 
 	/** Arm a session for `recipe`; `startOnPour` starts it at first pour. */
 	async brewSessionArm(recipe: BrewRecipe, startOnPour: boolean): Promise<void> {
+		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
 		this.applyCoreOutput(
 			await this.core.brewSessionArm(JSON.stringify(recipe), startOnPour)
 		);
@@ -3134,31 +3354,37 @@ export class CremaApp {
 
 	/** Start an armed session's clock (the Start tap). */
 	async brewSessionBegin(): Promise<void> {
+		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
 		this.applyCoreOutput(await this.core.brewSessionBegin(performance.now()));
 	}
 
 	async brewSessionPause(): Promise<void> {
+		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
 		const now = performance.now();
 		this.applyCoreOutput(await this.core.brewSessionPause(now));
 		getGuidedBrewStore().paused(now);
 	}
 
 	async brewSessionResume(): Promise<void> {
+		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
 		const now = performance.now();
 		this.applyCoreOutput(await this.core.brewSessionResume(now));
 		getGuidedBrewStore().resumed(now);
 	}
 
 	async brewSessionSkip(): Promise<void> {
+		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
 		this.applyCoreOutput(await this.core.brewSessionSkip(performance.now()));
 	}
 
 	async brewSessionFinish(): Promise<void> {
+		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
 		this.applyCoreOutput(await this.core.brewSessionFinish(performance.now()));
 	}
 
 	/** Drop the session without a summary (backing out of setup). */
 	async brewSessionCancel(): Promise<void> {
+		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
 		this.applyCoreOutput(await this.core.brewSessionCancel());
 		getGuidedBrewStore().reset();
 		this.stopBrewTick();
@@ -3582,6 +3808,7 @@ export class CremaApp {
 	 * is strictly an offline diagnostic.
 	 */
 	async replayCapture(file: File, opts: ReplayCaptureOptions = {}): Promise<void> {
+		if (this.localRecipe) throw new Error('Replay is disabled in local attributed mode');
 		// A replay swaps the live core out; a firmware flash must not lose its
 		// notifications and link events to it (audit L3).
 		if (this.firmware.status !== null) {
@@ -3680,8 +3907,27 @@ export class CremaApp {
  * e.g. in the screen's `onMount`.
  */
 export async function createCremaApp(runtime: AppRuntime | null = null): Promise<CremaApp> {
+	return createAppWithCore(await loadCore(), runtime, null);
+}
+
+/** Separate local-only boot, not selected by the production layout. Recovery
+ * of the exact stage-2 checkpoint precedes construction, listeners or BLE. */
+export async function createLocalRecipeApp(runtime: AppRuntime | null = null): Promise<CremaApp> {
+	requireLocalRecipeWriterAdmission();
 	const core = await loadCore();
-	const app = new CremaApp(core, runtime);
+	const boot = await bootHistoryDb({ existingAuthorityOnly: true });
+	if (!core.recipeCore || !boot?.client || boot.choice.stage !== 2) throw new Error('Local recipe capture requires the existing history authority');
+	await boot.client.read('writeSeq'); // first owner heartbeat before once-only calls
+	const recipe = new RecipeCaptureCoordinator(core.recipeCore, boot.client, getBeanStore());
+	try {
+		await recipe.exclusive((lease) => lease.resume({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, null));
+		await getHistoryStore().whenReady();
+		return await createAppWithCore(core, runtime, recipe);
+	} catch (e) { recipe.dispose(); throw e; }
+}
+
+async function createAppWithCore(core: CremaCore, runtime: AppRuntime | null, recipe: RecipeCaptureCoordinator | null): Promise<CremaApp> {
+	const app = new CremaApp(core, runtime, recipe);
 	// The read-side context singletons (BrewContext, MachineReadout,
 	// HistoryContext) construct themselves lazily on first access via
 	// the shared store + `getCremaUiState()` singletons — no bind step
@@ -3710,7 +3956,7 @@ export async function createCremaApp(runtime: AppRuntime | null = null): Promise
 	// The learned warm-ups (#671, time to ready); device-local.
 	void seedWarmupModel(core).catch(() => undefined);
 	// This cup (#662): persisted until it ends, device-local.
-	void app.seedCup().catch(() => undefined);
+	if (!recipe?.attributed) void app.seedCup().catch(() => undefined);
 	// The idle-sleep timer ("Sleep after", `idle-sleep.ts`): the core owns
 	// the decision; the shell feeds it the setting, DOM activity (pointer,
 	// keyboard, the tab turning visible), the link state and a 30 s tick

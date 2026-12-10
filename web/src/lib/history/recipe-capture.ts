@@ -1,5 +1,5 @@
 import type { CremaBridge, RecipeShotHandoff } from '#lib/wasm/de1_wasm.js';
-import type { ShotCaptureContext } from '#lib/core/crema-core.js';
+import type { CoreOutput, DeviceRole, RecipeFacts, RecipeRunView, RunAction, RunNow, ShotCaptureContext } from '#lib/core/crema-core.js';
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
@@ -7,7 +7,19 @@ import {
 	type CaptureCommit, type CaptureItem, type CaptureMarker, type CaptureRevision, type Delivery, type LibraryEffects, type LocalFacts, type BagUpdate
 } from '#lib/history-db/recipe-capture.js';
 
-type At = { monoMs: number; wallMs: number };
+type At = RunNow;
+// Nested captures can arrive via serde's Value map (sorted object keys),
+// whereas the checkpoint RPC serializes a struct. Compare identity fields.
+function sameRevision(a: CaptureRevision | null, b: CaptureRevision | null): boolean {
+	return a === null || b === null ? a === b : a.lineage === b.lineage && a.revision === b.revision &&
+		a.authority.generation === b.authority.generation && a.authority.epoch === b.authority.epoch;
+}
+export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_run_view_json' |
+	'recipe_arm_local_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_take_shot_json' |
+	'recipe_take_session_json' | 'recipe_hand_input_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json'>;
+export type RecipeHandInput = { kind: 'action'; action: RunAction } | { kind: 'reading'; role: DeviceRole; weightG: number; flowGS?: number } | { kind: 'tick' };
+export interface RecipeHandResult { capture: CaptureCommit | null; output: CoreOutput; events: unknown[] };
+
 export class DiscardUndo {
 	constructor(public handle: RecipeShotHandoff | null, readonly proof: CaptureMarker) {}
 	free(): void { this.handle?.free(); this.handle = null; }
@@ -21,11 +33,12 @@ type History = Pick<HistoryDbClient, 'once' | 'capture'>;
 
 export interface RecipeCaptureLease {
 	libraryEffect(effect: () => void): void;
+	stageOrdinary(rowJson: string): void;
 	recover(): Promise<CaptureMarker | null>;
 	retry(): Promise<void>;
 	resume(at: At, fallbackDoseG: number | null): Promise<void>;
-	input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => { capture: CaptureCommit | null; output: T }): Promise<T>;
-	drain(ctx: ShotCaptureContext, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void>;
+	input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => { capture: CaptureCommit | null; output: T | Promise<T> }): Promise<T>;
+	drain(ctx: ShotCaptureContext | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void>;
 	keepDiscard(undo: DiscardUndo, at: At, fallbackDoseG: number | null): Promise<{ capture: CaptureCommit | null; ordinaryRowJson: string | null; output: unknown }>;
 }
 
@@ -45,11 +58,39 @@ export class RecipeCaptureCoordinator {
 	#postCommitEffect = false;
 
 	constructor(
-		private readonly core: CremaBridge,
+		private readonly core: RecipeCore,
 		private readonly history: History,
 		private readonly library: Library,
 		private readonly journal: Journal = recipeJournal
 	) { requireLocalRecipeWriterAdmission(); }
+
+	get attributed(): boolean { return this.core.recipe_attributed_active(); }
+	get view(): RecipeRunView | null { return JSON.parse(this.core.recipe_run_view_json()) as RecipeRunView | null; }
+
+	async arm(lease: RecipeCaptureLease, at: At, recipeJson: string, arm: unknown, validation: RecipeFacts, fallbackDoseG: number | null): Promise<CaptureCommit> {
+		return lease.input(fallbackDoseG, (facts) => {
+			const capture = JSON.parse(this.core.recipe_arm_local_json(JSON.stringify({ facts, at, recipe: JSON.parse(recipeJson), arm, validation }))) as CaptureCommit;
+			return { capture, output: capture };
+		});
+	}
+
+	async checkpoint(lease: RecipeCaptureLease, at: At, fallbackDoseG: number | null): Promise<void> {
+		await lease.input(fallbackDoseG, (facts) => ({ capture: JSON.parse(this.core.recipe_checkpoint_local_json(JSON.stringify({ facts, at }))), output: null }));
+	}
+
+	async hand(lease: RecipeCaptureLease, at: At, input: RecipeHandInput, fallbackDoseG: number | null): Promise<RecipeHandResult> {
+		return lease.input(fallbackDoseG, (facts) => {
+			const result = JSON.parse(this.core.recipe_hand_input_json(JSON.stringify({ facts, at, input }))) as RecipeHandResult;
+			return { capture: result.capture, output: result };
+		});
+	}
+
+	async detach(lease: RecipeCaptureLease, at: At, action: RunAction, shotId: string, fallbackDoseG: number | null): Promise<CaptureCommit> {
+		return lease.input(fallbackDoseG, (facts) => {
+			const capture = JSON.parse(this.core.recipe_detach_local_json(JSON.stringify({ facts, at, action, shotId }))) as CaptureCommit;
+			return { capture, output: capture };
+		});
+	}
 
 	/** Once an ordinary Undo row has been acknowledged outside the exclusive
 	 * lock, admit its synchronous non-debit library side effects anew. The
@@ -82,6 +123,10 @@ export class RecipeCaptureCoordinator {
 					if (!active || !this.#postCommitEffect) throw new Error('No acknowledged local recipe effect');
 					runCommittedLibraryEffect(effect);
 				},
+				stageOrdinary: (rowJson) => {
+					if (!active || pending || this.#halted || this.#staged || this.#ordinaryPending || this.core.recipe_pending_kind()) throw new Error('Cannot stage an ordinary local shot');
+					this.#stageOrdinary(rowJson);
+				},
 				recover: () => run(() => this.#recover()),
 				retry: () => run(() => this.#retry()),
 				resume: (...args) => run(() => this.#resume(...args)),
@@ -98,7 +143,7 @@ export class RecipeCaptureCoordinator {
 				leave();
 			}
 		});
-		// Only stale ordinary Undo uses the legacy row path. It must not await
+		// A genuinely unowned shot or stale Undo uses the ordinary row path. Never await
 		// an ordinary history RPC while the exclusive writer lease is held.
 		if (this.#ordinaryPending) {
 			try {
@@ -169,7 +214,7 @@ export class RecipeCaptureCoordinator {
 	async #facts(fallbackDoseG: number | null, restoring = false): Promise<{ facts: LocalFacts; checkpoint: CaptureCheckpoint | null }> {
 		const authority = await this.history.once<CaptureAuthority>('recipeCaptureAuthority');
 		const checkpoint = await this.history.once<CaptureCheckpoint | null>('recipeCaptureCheckpoint');
-		if (!restoring && JSON.stringify(checkpoint?.stamp ?? null) !== JSON.stringify(this.#known)) {
+		if (!restoring && !sameRevision(checkpoint?.stamp ?? null, this.#known)) {
 			throw new Error('Local recipe checkpoint changed; restore before input');
 		}
 		return { checkpoint, facts: { authority, expected: checkpoint?.stamp ?? null,
@@ -217,14 +262,14 @@ export class RecipeCaptureCoordinator {
 	}
 
 	/** Actual arm/checkpoint/hand/detach binding inputs, not a parallel runner. */
-	async #input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => { capture: CaptureCommit | null; output: T }): Promise<T> {
+	async #input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => { capture: CaptureCommit | null; output: T | Promise<T> }): Promise<T> {
 		await this.#recover();
 		if (this.#halted || this.#ordinaryPending || this.#heldShot || this.core.recipe_pending_kind()) throw new Error('Pending local recipe handoff');
 		const { facts } = await this.#facts(fallbackDoseG);
 		try {
 			const { capture, output } = perform(facts);
 			if (capture) await this.#commit(capture);
-			return output;
+			return await output;
 		} catch (e) {
 			// Uncertain core mutation must not be rerun; reload from durable state.
 			this.#halted = true;
@@ -233,7 +278,7 @@ export class RecipeCaptureCoordinator {
 	}
 
 	/** The real FIFO: take the typed head, retain the original physical handle. */
-	async #drain(ctx: ShotCaptureContext, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void> {
+	async #drain(ctx: ShotCaptureContext | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void> {
 		await this.#recover();
 		if (this.#halted || this.#ordinaryPending || this.#heldShot) throw new Error('Pending local recipe handoff');
 		while (this.core.recipe_pending_kind()) {
@@ -244,6 +289,7 @@ export class RecipeCaptureCoordinator {
 					const { updates } = await this.#commit(capture);
 					await this.#afterCommit({ capture, physical: null, undo: null, emptied: updates.filter((u) => u.emptied).map((u) => u.beanId) }, committed);
 				} else if (this.core.recipe_pending_kind() === 'shot') {
+					if (!ctx) throw new Error('Physical recipe handoff has no matching completion event');
 					const handle = this.core.recipe_take_shot_json(JSON.stringify(ctx));
 					if (!handle) throw new Error('Missing physical recipe handoff');
 					this.#heldShot = handle;
@@ -283,11 +329,16 @@ export class RecipeCaptureCoordinator {
 			// run link and includes the original ground debit stamp. The
 			// outer exclusive() waits for the ordinary RPC only after releasing
 			// the lock. capture() journals synchronously before its first await.
-			this.#ordinaryPending = result.ordinaryRowJson;
-			this.#ordinaryFlight = this.history.capture(result.ordinaryRowJson);
-			void this.#ordinaryFlight.catch(() => {});
+			this.#stageOrdinary(result.ordinaryRowJson);
 		}
 		return result;
+	}
+
+	#stageOrdinary(rowJson: string): void {
+		if (JSON.parse(rowJson).run != null) throw new Error('Attributed row requires its exact recipe capture');
+		this.#ordinaryPending = rowJson;
+		this.#ordinaryFlight = this.history.capture(rowJson);
+		void this.#ordinaryFlight.catch(() => {});
 	}
 
 	/** Called when abandoning a halted core, not on an uncertain delivery. */
