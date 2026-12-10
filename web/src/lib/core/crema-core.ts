@@ -11976,6 +11976,16 @@ export enum MmrRegister {
 	 * `BengleMmr.scheduleControl` (`bengle_mmr.dart:95-102`).
 	 */
 	ScheduleControl = "ScheduleControl",
+	/**
+	 * The milk-probe steam stop target, °C × 10, `0..=850`; `0` disables
+	 * the stop (Bengle models only). With the wired probe in, the firmware
+	 * ends steam itself when the milk reaches it. de1app
+	 * `set_target_milk_temp` (`de1_comms.tcl:1573-1585`, `8038A8`), decaid
+	 * `BengleSteamMmr.targetMilkTemp` (`bengle_mmr.dart:171-181`, readScale
+	 * 0.1, writeScale 10, min 0, max 850). Encode and decode with
+	 * [`target_milk_temp_raw`] and [`target_milk_temp_from_raw`].
+	 */
+	TargetMilkTemp = "TargetMilkTemp",
 }
 
 /** Why a run stopped before the end of its work, with the rows it applied kept. */

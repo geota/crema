@@ -256,6 +256,8 @@ pub enum MmrReg {
     ScheduleEntry,
     /// The Bengle wake-window table's control (0 clear, 1 enable).
     ScheduleControl,
+    /// The Bengle milk-probe steam stop target, °C × 10 (0 disables).
+    TargetMilkTemp,
 }
 
 impl From<MmrReg> for MmrRegister {
@@ -291,6 +293,7 @@ impl From<MmrReg> for MmrRegister {
             MmrReg::SetLocalTimeOfWeek => MmrRegister::SetLocalTimeOfWeek,
             MmrReg::ScheduleEntry => MmrRegister::ScheduleEntry,
             MmrReg::ScheduleControl => MmrRegister::ScheduleControl,
+            MmrReg::TargetMilkTemp => MmrRegister::TargetMilkTemp,
         }
     }
 }
@@ -7289,6 +7292,7 @@ mod tests {
                     MmrRegister::SetLocalTimeOfWeek => MmrReg::SetLocalTimeOfWeek,
                     MmrRegister::ScheduleEntry => MmrReg::ScheduleEntry,
                     MmrRegister::ScheduleControl => MmrReg::ScheduleControl,
+                    MmrRegister::TargetMilkTemp => MmrReg::TargetMilkTemp,
                 };
                 (mirror, core_reg)
             })
