@@ -15,9 +15,12 @@ function sameRevision(a: CaptureRevision | null, b: CaptureRevision | null): boo
 	return a === null || b === null ? a === b : a.lineage === b.lineage && a.revision === b.revision &&
 		a.authority.generation === b.authority.generation && a.authority.epoch === b.authority.epoch;
 }
-export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_run_view_json' |
+export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_run_view_json' |
 	'recipe_arm_local_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_take_shot_json' |
 	'recipe_take_session_json' | 'recipe_hand_input_json' | 'recipe_runner_action_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json'>;
+/** The core's refusal of a terminal transition that needs group evidence
+ * (`GROUP_EVIDENCE_REQUIRED` in recipe_session.rs). */
+const GROUP_EVIDENCE_REQUIRED = 'Exact durable linked group evidence is required';
 export type RecipeHandInput = { kind: 'action'; action: RunAction } | { kind: 'reading'; role: DeviceRole; weightG: number; flowGS?: number } | { kind: 'tick' };
 export interface RecipeHandResult { capture: CaptureCommit | null; output: CoreOutput; events: unknown[] };
 
@@ -25,6 +28,9 @@ export class DiscardUndo {
 	constructor(public handle: RecipeShotHandoff | null, readonly proof: CaptureMarker) {}
 	free(): void { this.handle?.free(); this.handle = null; }
 }
+/** A physical completion as the core announced it: its context and the native
+ * identity of the handoff it belongs to (`ShotCompleted.recipe_capture`). */
+export type RecipeCompletion = { ctx: ShotCaptureContext; capture: number | null };
 export type KeptCapture = { capture: CaptureCommit; physical: Record<string, unknown> | null; undo: DiscardUndo | null; emptied: string[] };
 type Acknowledged = { marker: CaptureMarker | null; updates: BagUpdate[] };
 
@@ -36,12 +42,13 @@ type PreparedInput<T> = { capture: CaptureCommit | null; output: T | Promise<T> 
 
 export interface RecipeCaptureLease {
 	libraryEffect(effect: () => void): void;
+	exclusiveLibraryEffect(effect: () => void): Promise<void>;
 	stageOrdinary(rowJson: string): void;
 	recover(): Promise<CaptureMarker | null>;
 	retry(): Promise<void>;
 	resume(at: At, fallbackDoseG: number | null): Promise<void>;
 	input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => PreparedInput<T> | Promise<PreparedInput<T>>): Promise<T>;
-	drain(ctx: ShotCaptureContext | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void>;
+	drain(completion: RecipeCompletion | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void>;
 	keepDiscard(undo: DiscardUndo, at: At, fallbackDoseG: number | null): Promise<{ capture: CaptureCommit | null; ordinaryRowJson: string | null; output: unknown }>;
 }
 
@@ -81,9 +88,20 @@ export class RecipeCaptureCoordinator {
 		await lease.input(fallbackDoseG, (facts) => ({ capture: JSON.parse(this.core.recipe_checkpoint_local_json(JSON.stringify({ facts, at }))), output: null }));
 	}
 
+	/** A hand input that closes a shot-step recipe with no positive owner
+	 * (a Redo whose replacement was lost) is refused, unchanged, until it
+	 * carries this cut's group proof: fetch it then, inside the same lease. */
 	async hand(lease: RecipeCaptureLease, at: At, input: RecipeHandInput, fallbackDoseG: number | null): Promise<RecipeHandResult> {
-		return lease.input(fallbackDoseG, (facts) => {
-			const result = JSON.parse(this.core.recipe_hand_input_json(JSON.stringify({ facts, at, input }))) as RecipeHandResult;
+		return lease.input(fallbackDoseG, async (facts) => {
+			const send = (groupEvidence: CaptureGroupEvidence | null) =>
+				JSON.parse(this.core.recipe_hand_input_json(JSON.stringify({ facts, at, input, groupEvidence }))) as RecipeHandResult;
+			let result: RecipeHandResult;
+			try {
+				result = send(null);
+			} catch (e) {
+				if ((e instanceof Error ? e.message : String(e)) !== GROUP_EVIDENCE_REQUIRED) throw e;
+				result = send(await this.history.once<CaptureGroupEvidence | null>('recipeCaptureGroupEvidence'));
+			}
 			return { capture: result.capture, output: result };
 		});
 	}
@@ -138,6 +156,19 @@ export class RecipeCaptureCoordinator {
 					if (!active || !this.#postCommitEffect) throw new Error('No acknowledged local recipe effect');
 					runCommittedLibraryEffect(effect);
 				},
+				// A non-debit library replacement (the load migration) with every
+				// other writer excluded: ordinary pages hold shared admission for
+				// their lifetime, so none is open while this lease is held, and
+				// none can be admitted until the replacement has landed.
+				exclusiveLibraryEffect: (effect) => run(async () => {
+					if (this.#halted || this.#staged || this.#ordinaryPending || this.#heldShot || this.core.recipe_pending_kind() || await this.journal.read()) {
+						throw new Error('Pending local recipe handoff');
+					}
+					const before = this.library.recipeCaptureFacts();
+					runCommittedLibraryEffect(effect);
+					// Never a bag weight or capture marker: those belong to captures.
+					if (JSON.stringify(this.library.recipeCaptureFacts()) !== JSON.stringify(before)) throw new Error('Library effect changed recipe facts');
+				}),
 				stageOrdinary: (rowJson) => {
 					if (!active || pending || this.#halted || this.#staged || this.#ordinaryPending || this.core.recipe_pending_kind()) throw new Error('Cannot stage an ordinary local shot');
 					this.#stageOrdinary(rowJson);
@@ -293,7 +324,7 @@ export class RecipeCaptureCoordinator {
 	}
 
 	/** The real FIFO: take the typed head, retain the original physical handle. */
-	async #drain(ctx: ShotCaptureContext | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void> {
+	async #drain(completion: RecipeCompletion | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void> {
 		await this.#recover();
 		if (this.#halted || this.#ordinaryPending || this.#heldShot) throw new Error('Pending local recipe handoff');
 		while (this.core.recipe_pending_kind()) {
@@ -304,8 +335,13 @@ export class RecipeCaptureCoordinator {
 					const { updates } = await this.#commit(capture);
 					await this.#afterCommit({ capture, physical: null, undo: null, emptied: updates.filter((u) => u.emptied).map((u) => u.beanId) }, committed);
 				} else if (this.core.recipe_pending_kind() === 'shot') {
-					if (!ctx) throw new Error('Physical recipe handoff has no matching completion event');
-					const handle = this.core.recipe_take_shot_json(JSON.stringify(ctx));
+					// Only the completion the core stamped with this head's identity
+					// may consume it; any other context fails closed.
+					const head = this.core.recipe_pending_capture();
+					if (!completion || completion.capture === null || head !== completion.capture) {
+						throw new Error('Physical recipe handoff has no matching completion event');
+					}
+					const handle = this.core.recipe_take_shot_json(head, JSON.stringify(completion.ctx));
 					if (!handle) throw new Error('Missing physical recipe handoff');
 					this.#heldShot = handle;
 					const capture = JSON.parse(handle.prepare_capture_json(JSON.stringify(facts))) as CaptureCommit;
@@ -316,7 +352,13 @@ export class RecipeCaptureCoordinator {
 					if (!undo) { handle.free(); this.#heldShot = null; }
 					await this.#afterCommit({ capture, physical, undo, emptied: updates.filter((u) => u.emptied).map((u) => u.beanId) }, committed);
 					this.#heldShot = null;
-				} else throw new Error('Unknown recipe handoff');
+				} else {
+					// 'unowned' (a claimless recordable completion queued behind an
+					// earlier handoff) needs a shell that drains asynchronously,
+					// as Android does. This page drains every input before the
+					// next, and a failed drain halts it, so it never reaches one.
+					throw new Error('Unknown recipe handoff');
+				}
 			} catch (e) {
 				this.#halted = true;
 				throw e;

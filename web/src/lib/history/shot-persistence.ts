@@ -101,6 +101,9 @@ export interface ShotCompletedEvent {
 		/** Core-classified disposition (review #40). Absent only on a
 		 *  version-skewed (stale-wasm) event stream → treat as `Record`. */
 		readonly disposition?: 'Record' | 'DiscardAborted' | 'SkipCleaning';
+		/** Native identity of the ordered recipe handoff this completion
+		 *  belongs to; absent or null on the ordinary path. */
+		readonly recipe_capture?: number | null;
 	};
 }
 
@@ -329,7 +332,7 @@ export async function commitAttributedShotCompletion(
 		}
 		if (fromMs !== null) void persistCaptureSlice(record, meta, fromMs, toMs, ctx.sliceJsonl);
 	};
-	await lease.drain(captureContext(active), fallback, async ({ capture, physical, undo, emptied }) => {
+	await lease.drain({ ctx: captureContext(active), capture: event.content.recipe_capture ?? null }, fallback, async ({ capture, physical, undo, emptied }) => {
 		const rows = capture.rows.map((r) => JSON.parse(r.row_json) as Record<string, unknown>);
 		if (rows.length) await getHistoryStore().adoptRecipeCaptureRows(rows.map((r) => String(r.id)));
 		for (const beanId of emptied) void promptBagEmpty(beanId);

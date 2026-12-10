@@ -69,10 +69,15 @@ function arm(core: CremaBridge, facts: LocalFacts) {
 }
 
 const sample = new Uint8Array([0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00, 0x60, 0x40, 0x03, 0x96]);
-function abort(core: CremaBridge) {
+/** The native handoff identity the core stamped on the completion. */
+function completion(out: string): number | null {
+	const event = (JSON.parse(out) as { events: { type: string; content?: { recipe_capture?: number | null } }[] }).events.find((e) => e.type === 'ShotCompleted');
+	return event?.content?.recipe_capture ?? null;
+}
+function abort(core: CremaBridge): number | null {
 	core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 1000);
 	core.on_notification(NotificationSource.De1ShotSample, sample, 1250);
-	core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 2000);
+	return completion(core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 2000));
 }
 
 test('uncertain history delivery is reconciled by the original envelope after reopen', async () => {
@@ -96,9 +101,9 @@ test('abort without a bag saves the marker before ack and Undo uses the same act
 	try {
 		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
 		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
-		abort(f.core);
+		const capture = abort(f.core);
 		const captures: KeptCapture[] = [];
-		await f.coordinator.exclusive((lease) => lease.drain({ completedAt: 102_000 }, 18, (c) => { captures.push(c); }));
+		await f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, (c) => { captures.push(c); }));
 		const discarded = captures.find((c) => c.undo);
 		expect(discarded?.capture.rows).toEqual([]);
 		expect(discarded?.undo?.proof).toEqual(f.library.recipeCaptureFacts().marker);
@@ -109,14 +114,30 @@ test('abort without a bag saves the marker before ack and Undo uses the same act
 	} finally { f.close(); }
 });
 
+test('a physical head is taken only by the completion carrying its native identity', async () => {
+	const f = await fixture();
+	try {
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		const capture = abort(f.core);
+		expect(capture).not.toBeNull();
+		expect(f.core.recipe_pending_capture()).toBe(capture);
+		const committed = vi.fn();
+		await expect(f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture: capture! + 1 }, 18, committed))).rejects.toThrow('no matching completion');
+		expect(committed).not.toHaveBeenCalled();
+		expect(f.core.recipe_pending_kind()).toBe('shot');
+		expect(f.core.recipe_pending_capture()).toBe(capture);
+	} finally { f.close(); }
+});
+
 test('postcommit ground ack failure leaves the journal and the stored marker survives a fresh library', async () => {
 	const f = await fixture();
 	try {
 		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
 		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
-		abort(f.core);
+		const capture = abort(f.core);
 		f.failAfter('recipeCaptureAckGround');
-		await expect(f.coordinator.exclusive((lease) => lease.drain({ completedAt: 102_000 }, 18, () => {}))).rejects.toThrow('lost acknowledgement');
+		await expect(f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, () => {}))).rejects.toThrow('lost acknowledgement');
 		const original = await f.journal.read();
 		expect(original?.capture.aborted_ground).toBeTruthy();
 		const marker = f.library.recipeCaptureFacts().marker;
@@ -139,9 +160,9 @@ test('a physical abort with a bag is debited only once, even after lost ground a
 		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
 		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
 		f.core.set_cup_dose_reading(18, 1, 100_001);
-		abort(f.core);
+		const capture = abort(f.core);
 		f.failAfter('recipeCaptureAckGround');
-		await expect(f.coordinator.exclusive((lease) => lease.drain({ completedAt: 102_000 }, 18, () => {}))).rejects.toThrow('lost acknowledgement');
+		await expect(f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, () => {}))).rejects.toThrow('lost acknowledgement');
 		expect(f.library.getBean('bean:example')?.remaining).toBe(22);
 		await f.reopen();
 		await f.coordinator.exclusive((lease) => lease.recover());
@@ -156,9 +177,9 @@ test('failed atomic library storage leaves the committed journal and no debit in
 		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
 		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
 		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
-		abort(f.core);
+		const capture = abort(f.core);
 		const store = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('unavailable'); });
-		await expect(f.coordinator.exclusive((lease) => lease.drain({ completedAt: 102_000 }, 18, () => {}))).rejects.toThrow('Local recipe library save failed');
+		await expect(f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, () => {}))).rejects.toThrow('Local recipe library save failed');
 		store.mockRestore();
 		expect(f.library.getBean('bean:example')?.remaining).toBe(40);
 		expect(f.library.recipeCaptureFacts().marker).toBeNull();
@@ -194,9 +215,9 @@ test('stale Undo during a newer pull keeps only the original ordinary row and do
 		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
 		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
 		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
-		abort(f.core);
+		const capture = abort(f.core);
 		const captures: KeptCapture[] = [];
-		await f.coordinator.exclusive((lease) => lease.drain({ completedAt: 102_000 }, 18, (c) => { captures.push(c); }));
+		await f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, (c) => { captures.push(c); }));
 		const discarded = captures.find((c) => c.undo)!;
 		f.core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 3000);
 		f.core.on_notification(NotificationSource.De1ShotSample, sample, 3250);
@@ -237,8 +258,8 @@ test('ordinary bean writers cannot alter the envelope during the local lease; on
 			expect(() => lease.libraryEffect(() => f.library.updateBean('bean:example', { remaining: 3 }))).toThrow('No acknowledged');
 			expect(f.library.getBean('bean:example')?.remaining).toBe(40);
 			await lease.input(null, (facts) => arm(f.core, facts));
-			abort(f.core);
-			await lease.drain({ completedAt: 102_000 }, 18, (c) => {
+			const capture = abort(f.core);
+			await lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, (c) => {
 				expect(() => f.library.clearAll()).toThrow('Local recipe capture is committing');
 				lease.libraryEffect(() => f.library.updateBean('bean:example', { name: 'Updated bag' }));
 				c.undo?.free();
@@ -358,9 +379,9 @@ test('ordinary Undo row awaits outside the exclusive lease; fresh admission pres
 		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
 		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
 		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
-		abort(f.core);
+		const capture = abort(f.core);
 		const captures: KeptCapture[] = [];
-		await f.coordinator.exclusive((lease) => lease.drain({ completedAt: 102_000 }, 18, (c) => { captures.push(c); }));
+		await f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, (c) => { captures.push(c); }));
 		const discarded = captures.find((c) => c.undo)!;
 		f.core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 3000);
 		f.core.on_notification(NotificationSource.De1ShotSample, sample, 3250);
@@ -376,8 +397,8 @@ test('ordinary Undo row awaits outside the exclusive lease; fresh admission pres
 			other.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
 			await lease.resume(at, null);
 			other.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
-			abort(other);
-			await lease.drain({ completedAt: 104_000 }, 18, (c) => c.undo?.free());
+			const capture = abort(other);
+			await lease.drain({ ctx: { completedAt: 104_000 }, capture }, 18, (c) => c.undo?.free());
 		});
 		const newer = otherLibrary.recipeCaptureFacts();
 		expect(newer.bags[0].weight.remaining).toBe(4);

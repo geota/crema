@@ -621,6 +621,7 @@ export class CremaApp {
 	 */
 	private brewParamsAtShotStart: ShotStartBrewParams | null = null;
 	#recipeInput = Promise.resolve();
+	#disposeEffects: (() => void) | null = null;
 	#recipeFailed = false;
 	#recipeOutputs = new WeakSet<CoreOutput>();
 	#lastRecipeSelections: string | null = null;
@@ -1020,7 +1021,7 @@ export class CremaApp {
 		reconnectTimelines.onFinished = (t) => this.state.log(compactLine(t));
 		// The start settings live in the core (it runs the start, the purge
 		// and the group-head banner): keep them current as they change.
-		$effect.root(() => {
+		this.#disposeEffects = $effect.root(() => {
 			$effect(() => {
 				const s = getSettingsStore().current;
 				void this.core.setStartSettings(s.groupFlushBeforeShot, s.requireScale, s.autoPurgeAfterSteam);
@@ -1084,6 +1085,7 @@ export class CremaApp {
 	/** Wrap only concrete recipe-relevant live inputs at their existing core
 	 * facade entry points. All regular command dispatch remains in applyCoreOutput. */
 	#recipeIngress(raw: CremaCore): CremaCore {
+		const noOutput = (): CoreOutput => ({ events: [], commands: [] });
 		const transport = (perform: () => Promise<CoreOutput>, at: RunNow, tick = false, discrete = false) =>
 			this.#orderedRecipeInput(perform, (output) => output, at, tick, discrete);
 		const now = () => this.#recipeNow();
@@ -1103,11 +1105,23 @@ export class CremaApp {
 			resetCup: (monoMs: number) => transport(() => raw.resetCup(monoMs), this.#recipeNow(monoMs)),
 			undoCupEnd: (monoMs: number) => transport(() => raw.undoCupEnd(monoMs), this.#recipeNow(monoMs)),
 			cupSaved: (...args: Parameters<CremaCore['cupSaved']>) => transport(() => raw.cupSaved(...args), this.#recipeNow(args[1])),
-			loadCupJson: (...args: Parameters<CremaCore['loadCupJson']>) => transport(() => raw.loadCupJson(...args), this.#recipeNow(args[1])),
+			// The loader can replace the cup without a CupChanged/CupEnded:
+			// always a discrete checkpoint, so a reopen restores what it loaded.
+			loadCupJson: (...args: Parameters<CremaCore['loadCupJson']>) => transport(() => raw.loadCupJson(...args), this.#recipeNow(args[1]), false, true),
 			// Dose-follow inputs that set or drop this cup's dose reading.
 			useCupWeightAsDose: (...args: Parameters<CremaCore['useCupWeightAsDose']>) => transport(() => raw.useCupWeightAsDose(...args), this.#recipeNow(args[0], args[1])),
 			setDoseFillEnabled: (enabled: boolean) => transport(() => raw.setDoseFillEnabled(enabled), now()),
 			setDesiredProfile: (...args: Parameters<CremaCore['setDesiredProfile']>) => this.#orderedRecipeInput(() => raw.setDesiredProfile(...args), (result) => result.output, this.#recipeNow(args[1])),
+			// Scale lifecycle shares the weight notifications' FIFO: a reading
+			// queued behind a journal commit runs against the scale state it
+			// arrived with, never after a later disconnect. A
+			// teardown clears the slot's readings: a discrete checkpoint.
+			connectScale: (...args: Parameters<CremaCore['connectScale']>) => this.#orderedRecipeInput(() => raw.connectScale(...args), noOutput, now()),
+			disconnectScale: () => this.#orderedRecipeInput(() => raw.disconnectScale(), noOutput, now(), false, true),
+			connectDoseScale: (...args: Parameters<CremaCore['connectDoseScale']>) => this.#orderedRecipeInput(() => raw.connectDoseScale(...args), noOutput, now()),
+			disconnectDoseScale: () => transport(() => raw.disconnectDoseScale(), now(), false, true),
+			// No app path swaps roles (#991); a direct swap would skip the ordered lane.
+			swapScaleRoles: (): boolean => { throw new Error('A scale role swap bypasses the ordered local recipe input'); },
 			setShotSelections: (selections: ShotSelections) => {
 				const json = JSON.stringify(selections);
 				if (json === this.#lastRecipeSelections) return;
@@ -3326,6 +3340,18 @@ export class CremaApp {
 	// its countdowns (the core's `on_tick` is timestamp-based, so cadence
 	// jitter is harmless). No DE1 write ever originates here.
 
+	/** Tear the page down: its reactive root, timers and held recipe
+	 * handle, as closing the page does (tests reload over the same storage). */
+	dispose(): void {
+		this.#disposeEffects?.();
+		this.#disposeEffects = null;
+		this.stopBrewTick();
+		this.idleSleep.stop();
+		this.clearScaleHeartbeat();
+		this.#clearDoseScaleHeartbeat();
+		this.localRecipe?.dispose();
+	}
+
 	/** The session-countdown tick, live only while a session runs. */
 	private brewTick: ReturnType<typeof setInterval> | null = null;
 	#localTickPending = false;
@@ -3941,9 +3967,13 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 	const library = getBeanLibraryStoreForRecovery();
 	const recipe = new RecipeCaptureCoordinator(core.recipeCore, boot.client, library);
 	try {
-		await recipe.exclusive((lease) => lease.resume({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, null));
-		// Recovered: the idempotent load migration under checked shared admission.
-		await recipe.ordinaryLibraryEffect(() => { runGrinderMigration(library); });
+		// Recovered, then the idempotent load migration in the same exclusive
+		// lease: no ordinary library writer (another tab's bag debit) can run
+		// between its read of the library and its replacement.
+		await recipe.exclusive(async (lease) => {
+			await lease.resume({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, null);
+			await lease.exclusiveLibraryEffect(() => { runGrinderMigration(library); });
+		});
 		await getHistoryStore().whenReady();
 		return await createAppWithCore(core, runtime, recipe);
 	} catch (e) { recipe.dispose(); throw e; }
