@@ -5036,6 +5036,9 @@ enum class DeviceKind(val string: String) {
 	/// A grinder (`de1-grinder`).
 	@SerialName("Grinder")
 	Grinder("Grinder"),
+	/// A milk thermometer (`de1-thermometer`).
+	@SerialName("Thermometer")
+	Thermometer("Thermometer"),
 }
 
 /// A scan match: the kind and the model id its driver is built from.
@@ -7088,26 +7091,60 @@ data class HubProfileInput (
 /// Idle display decision. Required brew, recipe and flash holds are separate.
 @Serializable
 data class IdleDisplayDecision (
-	/// True at the saver deadline, unless the finite screen-off deadline won.
-	/// The shell still applies its existing saver activity/busy guards.
+	/// True from the saver deadline on. The shell still applies its existing
+	/// saver activity/busy guards.
 	val saverDue: Boolean,
 	/// Passed to `holds_screen`; the visible app holds only while this is true
 	/// or a required hold applies. The OS alone blanks the display.
 	val idleHoldsScreen: Boolean,
-	/// Delay to the next idle hold transition, if the finite deadline is ahead.
-	val screenOffInMs: Long? = null
+	/// Delay to the end of a timed hold, while it is ahead. The end of
+	/// [`KeepAwakeMode::UntilSaver`] is the saver showing, which the shell
+	/// reports through `saver_showing`, not a delay.
+	val holdEndsInMs: Long? = null
 )
 
-/// Display-only idle choices. Both deadlines count from the same activity.
-/// The shell supplies elapsed monotonic time, not a wall-clock timestamp.
+/// "Keep screen awake" (X41, amended 2026-12-09): how long the visible app
+/// holds the screen on after the last activity. Crema never turns the screen
+/// off; once the hold ends, the device's own timeout does.
+@Serializable
+enum class KeepAwakeMode(val string: String) {
+	/// Hold until the screensaver shows, then release. With no saver set
+	/// (Never), nothing to wait for: no hold.
+	@SerialName("untilSaver")
+	UntilSaver("untilSaver"),
+	/// Hold for [`KeepScreenAwake::minutes`] after the last activity. With a
+	/// saver set, the hold lasts at least until the saver shows.
+	@SerialName("minutes")
+	Minutes("minutes"),
+	/// Hold while the app is visible.
+	@SerialName("always")
+	Always("always"),
+	/// No hold: the device setting decides.
+	@SerialName("device")
+	Device("device"),
+}
+
+/// The stored "Keep screen awake" choice. `minutes` is kept whatever the
+/// mode, so a custom duration survives switching away and back.
+@Serializable
+data class KeepScreenAwake (
+	val mode: KeepAwakeMode,
+	/// Minutes for [`KeepAwakeMode::Minutes`]; zero reads as one.
+	val minutes: UInt
+)
+
+/// Display-only idle choices. Both the saver and the hold count from the same
+/// activity. The shell supplies elapsed monotonic time, not a wall-clock
+/// timestamp.
 @Serializable
 data class IdleDisplayInput (
 	val idleMs: Long,
 	/// Zero means the saver never starts on the idle clock.
 	val screensaverAfterMin: UInt,
-	/// None follows the system timeout, zero means Never, positive means
-	/// release the app's idle hold after this many minutes.
-	val screenOffAfterMin: UInt? = null
+	val keepAwake: KeepScreenAwake,
+	/// The saver is on screen now, whatever showed it (its idle deadline or
+	/// the machine going to sleep).
+	val saverShowing: Boolean
 )
 
 /// Which imported shots land.
@@ -10879,6 +10916,41 @@ data class TemplateCtx (
 	val currentProfile: ShotProfile
 )
 
+/// What a thermometer has said about itself.
+@Serializable
+data class ThermometerInfo (
+	/// The model id ([`THERMOMETERS`]).
+	val model: String,
+	/// What the Devices page calls it ("Decent Temp", "MEATER").
+	val name: String,
+	/// Battery, percent, once the thermometer has reported it (MEATER only).
+	val battery_pct: UByte? = null
+)
+
+/// One temperature reading, in range.
+@Serializable
+data class ThermometerReading (
+	/// When it arrived (the core's clock, ms). The core alone decides
+	/// whether a reading is still fresh (milk-probes spec §3.1 (c)).
+	val at_ms: Long,
+	/// The probe's temperature, °C, within [`MIN_VALID_C`]..=[`MAX_VALID_C`].
+	val celsius: Float
+)
+
+/// The GATT UUIDs a shell needs for a connected thermometer.
+@Serializable
+data class ThermometerUuids (
+	/// The thermometer's service.
+	val service: String,
+	/// Subscribe to this one; its notifications go to
+	/// [`ThermometerDriver::on_notify`].
+	val notify: String,
+	/// Read this once on connect and subscribe to it; both go to
+	/// [`ThermometerDriver::on_battery`]. `None` when the model has no
+	/// battery characteristic.
+	val battery: String? = null
+)
+
 /// Where the time to ready stands.
 @Serializable
 enum class TtrStatus(val string: String) {
@@ -12644,6 +12716,15 @@ enum class MmrRegister(val string: String) {
 	/// `BengleMmr.scheduleControl` (`bengle_mmr.dart:95-102`).
 	@SerialName("ScheduleControl")
 	ScheduleControl("ScheduleControl"),
+	/// The milk-probe steam stop target, °C × 10, `0..=850`; `0` disables
+	/// the stop (Bengle models only). With the wired probe in, the firmware
+	/// ends steam itself when the milk reaches it. de1app
+	/// `set_target_milk_temp` (`de1_comms.tcl:1573-1585`, `8038A8`), decaid
+	/// `BengleSteamMmr.targetMilkTemp` (`bengle_mmr.dart:171-181`, readScale
+	/// 0.1, writeScale 10, min 0, max 850). Encode and decode with
+	/// [`target_milk_temp_raw`] and [`target_milk_temp_from_raw`].
+	@SerialName("TargetMilkTemp")
+	TargetMilkTemp("TargetMilkTemp"),
 }
 
 /// Why a run stopped before the end of its work, with the rows it applied kept.
@@ -13991,6 +14072,22 @@ enum class Texture(val string: String) {
 	Smooth("smooth"),
 	@SerialName("foamy")
 	Foamy("foamy"),
+}
+
+/// Why a thermometer link counts as dead. The shell drops the link and
+/// reconnects; the core disarms the probe stop and the steam timer stays
+/// the backstop (milk-probes spec §3.4).
+@Serializable
+enum class ThermometerLinkDeadReason(val string: String) {
+	/// Nothing well-formed arrived within 5 s of [`ThermometerDriver::start`].
+	@SerialName("NoFirstReading")
+	NoFirstReading("NoFirstReading"),
+	/// Nothing well-formed for 5 s.
+	@SerialName("Silent")
+	Silent("Silent"),
+	/// [`MALFORMED_LIMIT`] malformed notifications in a row.
+	@SerialName("Malformed")
+	Malformed("Malformed"),
 }
 
 /// How a step moves to its target value. Serializes as lowercase

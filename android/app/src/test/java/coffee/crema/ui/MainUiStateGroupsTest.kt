@@ -115,11 +115,11 @@ class MainUiStateGroupsTest {
     fun `display idle settings read their group without changing defaults`() {
         val defaults = MainUiState()
         assertEquals(30, defaults.screensaverAfterMin)
-        assertEquals(null, defaults.screenOffAfterMin)
+        assertEquals(coffee.crema.core.KeepScreenAwake(coffee.crema.core.KeepAwakeMode.UntilSaver, 30u), defaults.keepScreenAwake)
         assertEquals(true, defaults.wakeMachineWithSaver)
-        val ui = MainUiState(displayIdle = DisplayIdleUi(137, 203, false))
+        val ui = MainUiState(displayIdle = DisplayIdleUi(137, coffee.crema.core.KeepScreenAwake(coffee.crema.core.KeepAwakeMode.Minutes, 203u), false))
         assertEquals(137, ui.screensaverAfterMin)
-        assertEquals(203, ui.screenOffAfterMin)
+        assertEquals(coffee.crema.core.KeepScreenAwake(coffee.crema.core.KeepAwakeMode.Minutes, 203u), ui.keepScreenAwake)
         assertEquals(false, ui.wakeMachineWithSaver)
     }
 

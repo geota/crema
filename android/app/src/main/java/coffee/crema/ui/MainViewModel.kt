@@ -4690,7 +4690,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Set the screensaver idle timeout, minutes (0 = never). Persisted. */
     fun setScreensaverAfterMin(minutes: Int) = settings.setScreensaverAfterMin(minutes)
 
-    fun setScreenOffAfterMin(minutes: Int?) = settings.setScreenOffAfterMin(minutes)
+    fun setKeepScreenAwake(choice: coffee.crema.core.KeepScreenAwake) = settings.setKeepScreenAwake(choice)
 
     /** Toggle the coupled machine wake on saver dismiss. Persisted. */
     fun setWakeMachineWithSaver(on: Boolean) = settings.setWakeMachineWithSaver(on)

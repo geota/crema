@@ -13,6 +13,8 @@
 //!
 //! - [`fixed_point`] — the DE1's packed fixed-point number formats.
 //! - [`ShotSample`] — the ~4–10 Hz telemetry packet (`cuuid_0D`).
+//! - [`BengleShotSample`] — the Bengle's high-resolution sample with the
+//!   milk probe (`A013`).
 //! - [`StateInfo`] — the machine state / substate packet (`cuuid_0E`).
 //! - [`profile`] — the espresso profile upload codec (`cuuid_0F` / `cuuid_10`).
 //! - [`command`] — command and settings packets (`cuuid_02` / `0B` / `11`).
@@ -22,6 +24,7 @@
 //!
 //! `unsafe` is forbidden crate-wide via the workspace lint table.
 
+pub mod bengle_shot_sample;
 pub mod calibration;
 pub mod command;
 pub mod error;
@@ -32,6 +35,9 @@ pub mod profile;
 pub mod shot_sample;
 pub mod state;
 
+pub use bengle_shot_sample::{
+    BENGLE_FLAG_FIRMWARE_TARED, BENGLE_SHOT_SAMPLE_LEN, BengleShotSample,
+};
 pub use calibration::{CALIBRATION_LEN, CalCommand, CalTarget, Calibration, REPLY_VALUE_KEY};
 pub use command::{ShotSettings, WaterLevels, requested_state};
 pub use error::ProtocolError;
@@ -40,8 +46,9 @@ pub use firmware::{
     FW_MAP_REQUEST_LEN, FWMapRequest, VERSION_LEN, Version, VersionBlock, firmware_write_frame,
 };
 pub use mmr::{
-    MMR_PACKET_LEN, MmrReadReply, MmrRegister, has_cup_warmer, heater_voltage_from_raw,
-    is_bengle_model, machine_model_name,
+    MMR_PACKET_LEN, MmrReadReply, MmrRegister, TARGET_MILK_TEMP_MAX_RAW, has_cup_warmer,
+    heater_voltage_from_raw, is_bengle_model, machine_model_name, target_milk_temp_from_raw,
+    target_milk_temp_raw,
 };
 pub use profile::{
     EXTENSION_FRAME_INDEX_OFFSET, ExtensionFrame, FrameEncoding, FrameFlags, SHOT_FRAME_LEN,

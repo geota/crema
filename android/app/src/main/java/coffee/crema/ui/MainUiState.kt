@@ -774,7 +774,7 @@ data class MainUiState(
 ) {
     // ── Display idle preferences, read as before (#880) ──
     val screensaverAfterMin get() = displayIdle.screensaverAfterMin
-    val screenOffAfterMin get() = displayIdle.screenOffAfterMin
+    val keepScreenAwake get() = displayIdle.keepScreenAwake
     val wakeMachineWithSaver get() = displayIdle.wakeMachineWithSaver
 
     // ── The cup scale's fields, read as before (#880) ──
@@ -830,8 +830,9 @@ data class DisplayIdleUi(
     /** Idle minutes before the screensaver shows; 0 = never. Display only —
      *  machine sleep is independent. */
     val screensaverAfterMin: Int = 30,
-    /** Null follows OS timeout, 0 holds while visible, positive is idle minutes. */
-    val screenOffAfterMin: Int? = null,
+    /** "Keep screen awake" (X41, amended 2026-12-09); the tablet default
+     *  until load resolves the form factor. */
+    val keepScreenAwake: coffee.crema.core.KeepScreenAwake = coffee.crema.settings.defaultKeepScreenAwake(isTablet = true),
     /** Wake a sleeping DE1 when the saver is tapped (de1app's saver button runs
      *  `start_idle`; Decenza's ScreensaverPage wakes too). OFF = the tap only
      *  dismisses; the machine stays asleep until the power button. */

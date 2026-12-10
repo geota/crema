@@ -4896,6 +4896,8 @@ export enum DeviceKind {
 	Scale = "Scale",
 	/** A grinder (`de1-grinder`). */
 	Grinder = "Grinder",
+	/** A milk thermometer (`de1-thermometer`). */
+	Thermometer = "Thermometer",
 }
 
 /** A scan match: the kind and the model id its driver is built from. */
@@ -6767,8 +6769,8 @@ export interface HubProfileInput {
 /** Idle display decision. Required brew, recipe and flash holds are separate. */
 export interface IdleDisplayDecision {
 	/**
-	 * True at the saver deadline, unless the finite screen-off deadline won.
-	 * The shell still applies its existing saver activity/busy guards.
+	 * True from the saver deadline on. The shell still applies its existing
+	 * saver activity/busy guards.
 	 */
 	saverDue: boolean;
 	/**
@@ -6776,23 +6778,61 @@ export interface IdleDisplayDecision {
 	 * or a required hold applies. The OS alone blanks the display.
 	 */
 	idleHoldsScreen: boolean;
-	/** Delay to the next idle hold transition, if the finite deadline is ahead. */
-	screenOffInMs?: number;
+	/**
+	 * Delay to the end of a timed hold, while it is ahead. The end of
+	 * [`KeepAwakeMode::UntilSaver`] is the saver showing, which the shell
+	 * reports through `saver_showing`, not a delay.
+	 */
+	holdEndsInMs?: number;
 }
 
 /**
- * Display-only idle choices. Both deadlines count from the same activity.
- * The shell supplies elapsed monotonic time, not a wall-clock timestamp.
+ * "Keep screen awake" (X41, amended 2026-12-09): how long the visible app
+ * holds the screen on after the last activity. Crema never turns the screen
+ * off; once the hold ends, the device's own timeout does.
+ */
+export enum KeepAwakeMode {
+	/**
+	 * Hold until the screensaver shows, then release. With no saver set
+	 * (Never), nothing to wait for: no hold.
+	 */
+	UntilSaver = "untilSaver",
+	/**
+	 * Hold for [`KeepScreenAwake::minutes`] after the last activity. With a
+	 * saver set, the hold lasts at least until the saver shows.
+	 */
+	Minutes = "minutes",
+	/** Hold while the app is visible. */
+	Always = "always",
+	/** No hold: the device setting decides. */
+	Device = "device",
+}
+
+/**
+ * The stored "Keep screen awake" choice. `minutes` is kept whatever the
+ * mode, so a custom duration survives switching away and back.
+ */
+export interface KeepScreenAwake {
+	mode: KeepAwakeMode;
+	/** Minutes for [`KeepAwakeMode::Minutes`]; zero reads as one. */
+	minutes: number;
+}
+
+/**
+ * Display-only idle choices. Both the saver and the hold count from the same
+ * activity. The shell supplies elapsed monotonic time, not a wall-clock
+ * timestamp.
  */
 export interface IdleDisplayInput {
 	idleMs: number;
 	/** Zero means the saver never starts on the idle clock. */
 	screensaverAfterMin: number;
+	keepAwake: KeepScreenAwake;
 	/**
-	 * None follows the system timeout, zero means Never, positive means
-	 * release the app's idle hold after this many minutes.
+	 * The saver is on screen now, whatever showed it (its idle deadline or
+	 * the machine going to sleep).
 	 */
-	screenOffAfterMin?: number;
+	saverShowing: boolean;
 }
 
 /** Which imported shots land. */
@@ -10608,6 +10648,44 @@ export interface TemplateCtx {
 	currentProfile: ShotProfile;
 }
 
+/** What a thermometer has said about itself. */
+export interface ThermometerInfo {
+	/** The model id ([`THERMOMETERS`]). */
+	model: string;
+	/** What the Devices page calls it ("Decent Temp", "MEATER"). */
+	name: string;
+	/** Battery, percent, once the thermometer has reported it (MEATER only). */
+	battery_pct?: number;
+}
+
+/** One temperature reading, in range. */
+export interface ThermometerReading {
+	/**
+	 * When it arrived (the core's clock, ms). The core alone decides
+	 * whether a reading is still fresh (milk-probes spec §3.1 (c)).
+	 */
+	at_ms: number;
+	/** The probe's temperature, °C, within [`MIN_VALID_C`]..=[`MAX_VALID_C`]. */
+	celsius: number;
+}
+
+/** The GATT UUIDs a shell needs for a connected thermometer. */
+export interface ThermometerUuids {
+	/** The thermometer's service. */
+	service: string;
+	/**
+	 * Subscribe to this one; its notifications go to
+	 * [`ThermometerDriver::on_notify`].
+	 */
+	notify: string;
+	/**
+	 * Read this once on connect and subscribe to it; both go to
+	 * [`ThermometerDriver::on_battery`]. `None` when the model has no
+	 * battery characteristic.
+	 */
+	battery?: string;
+}
+
 /** Where the time to ready stands. */
 export enum TtrStatus {
 	/** Not heating after a wake (or a firmware flash, or a read-only core). */
@@ -11943,6 +12021,16 @@ export enum MmrRegister {
 	 * `BengleMmr.scheduleControl` (`bengle_mmr.dart:95-102`).
 	 */
 	ScheduleControl = "ScheduleControl",
+	/**
+	 * The milk-probe steam stop target, °C × 10, `0..=850`; `0` disables
+	 * the stop (Bengle models only). With the wired probe in, the firmware
+	 * ends steam itself when the milk reaches it. de1app
+	 * `set_target_milk_temp` (`de1_comms.tcl:1573-1585`, `8038A8`), decaid
+	 * `BengleSteamMmr.targetMilkTemp` (`bengle_mmr.dart:171-181`, readScale
+	 * 0.1, writeScale 10, min 0, max 850). Encode and decode with
+	 * [`target_milk_temp_raw`] and [`target_milk_temp_from_raw`].
+	 */
+	TargetMilkTemp = "TargetMilkTemp",
 }
 
 /** Why a run stopped before the end of its work, with the rows it applied kept. */
@@ -12776,6 +12864,20 @@ export enum Texture {
 	Silky = "silky",
 	Smooth = "smooth",
 	Foamy = "foamy",
+}
+
+/**
+ * Why a thermometer link counts as dead. The shell drops the link and
+ * reconnects; the core disarms the probe stop and the steam timer stays
+ * the backstop (milk-probes spec §3.4).
+ */
+export enum ThermometerLinkDeadReason {
+	/** Nothing well-formed arrived within 5 s of [`ThermometerDriver::start`]. */
+	NoFirstReading = "NoFirstReading",
+	/** Nothing well-formed for 5 s. */
+	Silent = "Silent",
+	/** [`MALFORMED_LIMIT`] malformed notifications in a row. */
+	Malformed = "Malformed",
 }
 
 /**

@@ -214,6 +214,8 @@ pub enum MmrReg {
     ScheduleEntry,
     /// The Bengle wake-window table's control (0 clear, 1 enable).
     ScheduleControl,
+    /// The Bengle milk-probe steam stop target, °C × 10 (0 disables).
+    TargetMilkTemp,
 }
 
 impl From<MmrReg> for MmrRegister {
@@ -249,6 +251,7 @@ impl From<MmrReg> for MmrRegister {
             MmrReg::SetLocalTimeOfWeek => MmrRegister::SetLocalTimeOfWeek,
             MmrReg::ScheduleEntry => MmrRegister::ScheduleEntry,
             MmrReg::ScheduleControl => MmrRegister::ScheduleControl,
+            MmrReg::TargetMilkTemp => MmrRegister::TargetMilkTemp,
         }
     }
 }
@@ -1426,6 +1429,20 @@ pub fn holds_screen_json(input_json: String) -> Result<String, CremaError> {
 #[uniffi::export]
 pub fn idle_display_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::idle_display_json(&input_json).map_err(crema_err)
+}
+
+/// The timed "Keep screen awake" choices, minutes, ascending (X41). See
+/// [`de1_domain::keep_awake_minute_choices`].
+#[uniffi::export]
+pub fn keep_awake_minute_choices(saver_min: u32, chosen: Option<u32>) -> Vec<u32> {
+    de1_domain::keep_awake_minute_choices(saver_min, chosen)
+}
+
+/// The minutes a timed "Keep screen awake" hold runs (X41). See
+/// [`de1_domain::keep_awake_effective_minutes`].
+#[uniffi::export]
+pub fn keep_awake_effective_minutes(minutes: u32, saver_min: u32) -> u32 {
+    de1_domain::keep_awake_effective_minutes(minutes, saver_min)
 }
 
 /// A setting row's words (#782): a `SettingCopyInput` JSON in, a
@@ -4748,6 +4765,7 @@ fn mmr_reg_for(register: MmrRegister) -> Option<MmrReg> {
         MmrRegister::SetLocalTimeOfWeek => MmrReg::SetLocalTimeOfWeek,
         MmrRegister::ScheduleEntry => MmrReg::ScheduleEntry,
         MmrRegister::ScheduleControl => MmrReg::ScheduleControl,
+        MmrRegister::TargetMilkTemp => MmrReg::TargetMilkTemp,
         #[allow(unreachable_patterns)]
         _ => return None,
     })
@@ -6871,6 +6889,7 @@ mod tests {
                     MmrRegister::SetLocalTimeOfWeek => MmrReg::SetLocalTimeOfWeek,
                     MmrRegister::ScheduleEntry => MmrReg::ScheduleEntry,
                     MmrRegister::ScheduleControl => MmrReg::ScheduleControl,
+                    MmrRegister::TargetMilkTemp => MmrReg::TargetMilkTemp,
                 };
                 (mirror, core_reg)
             })

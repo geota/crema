@@ -595,8 +595,8 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                // Display holds are visible-window only (#961). A finite off
-                // deadline is scheduled from activity, not saver entry or telemetry.
+                // Display holds are visible-window only (#961). A timed "Keep
+                // screen awake" runs from activity, not saver entry or telemetry.
                 LaunchedEffect(viewModel) {
                     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
@@ -606,9 +606,9 @@ class MainActivity : ComponentActivity() {
                         }
                         try {
                             combine(viewModel.ui, viewModel.firmware.ui) { s, firmware ->
-                                s.screenHoldInput(firmware.running) to s.screenOffAfterMin
-                            }.distinctUntilChanged().collectLatest { (input, screenOff) ->
-                                followIdleScreenHold(viewModel.displayLastActivity, screenOff, input, SystemClock::elapsedRealtime, ::applyHold)
+                                s.screenHoldInput(firmware.running) to IdleHoldPrefs(s.screensaverAfterMin, s.keepScreenAwake, s.saverVisible)
+                            }.distinctUntilChanged().collectLatest { (input, prefs) ->
+                                followIdleScreenHold(viewModel.displayLastActivity, prefs, input, SystemClock::elapsedRealtime, ::applyHold)
                             }
                         } finally {
                             applyHold(false)

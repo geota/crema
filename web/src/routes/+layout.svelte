@@ -301,7 +301,7 @@
 			runHoldsScreen,
 			firmwareFlashing: a.firmware.running,
 			idleHoldsScreen: false
-		}, prefs.screenOffAfterMin, displayVisible);
+		}, prefs.keepScreenAwake, displayVisible);
 	});
 
 	// The empty-bag prompt (#620) waits while the machine runs a shot, steam,

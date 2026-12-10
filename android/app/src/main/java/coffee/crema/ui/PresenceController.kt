@@ -290,21 +290,21 @@ internal class PresenceController(
             }
         }
         scope.launch {
-            val prefs = ui.map { Triple(it.screensaverAfterMin, it.screenOffAfterMin, it.saverVisible) }
+            val prefs = ui.map { it.screensaverAfterMin to it.saverVisible }
                 .distinctUntilChanged()
             combine(lastInteractionAtMs, prefs) { last, settings -> last to settings }
                 .collectLatest { (last, settings) ->
-                    val (afterMin, offMin, visible) = settings
+                    val (afterMin, visible) = settings
                     if (visible) return@collectLatest
                     followIdleScreensaver(
-                        last, afterMin, offMin, SystemClock::elapsedRealtime,
+                        last, afterMin, SystemClock::elapsedRealtime,
                         busy = { machineBusyForSaver(uiState()) },
                         show = {
                             // A fresh touch or preference change may already
                             // have landed before the flow cancels this job.
                             val s = uiState()
                             if (lastInteractionAtMs.value == last &&
-                                Triple(s.screensaverAfterMin, s.screenOffAfterMin, s.saverVisible) == settings
+                                (s.screensaverAfterMin to s.saverVisible) == settings
                             ) showSaver()
                         },
                     )

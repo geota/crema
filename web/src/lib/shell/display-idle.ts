@@ -1,12 +1,13 @@
-import type { IdleDisplayDecision, ScreenHoldInput } from '#lib/core/crema-core.js';
+import type { IdleDisplayDecision, KeepScreenAwake, ScreenHoldInput } from '#lib/core/crema-core.js';
 import { idleDisplayJson } from '#lib/wasm/de1_wasm.js';
 import { holdsScreen, setScreenWakeLock } from './wake-lock.js';
 
-/** Both display deadlines count from the same monotonic last activity. */
-export function idleDisplay(idleMs: number, saverMin: number, offMin: number | null): IdleDisplayDecision {
+/** The saver and the "Keep screen awake" hold count from the same monotonic
+ *  last activity (X41). */
+export function idleDisplay(idleMs: number, saverMin: number, keepAwake: KeepScreenAwake, saverShowing: boolean): IdleDisplayDecision {
 	try {
 		return JSON.parse(idleDisplayJson(JSON.stringify({
-			idleMs: Math.max(0, Math.floor(idleMs)), screensaverAfterMin: saverMin, screenOffAfterMin: offMin
+			idleMs: Math.max(0, Math.floor(idleMs)), screensaverAfterMin: saverMin, keepAwake, saverShowing
 		}))) as IdleDisplayDecision;
 	} catch {
 		return { saverDue: false, idleHoldsScreen: false };
@@ -19,7 +20,7 @@ export class DisplayIdleClock {
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private visible = false;
 	private input: ScreenHoldInput | null = null;
-	private offMin: number | null = null;
+	private keepAwake: KeepScreenAwake | null = null;
 
 	constructor(private readonly now = () => performance.now(), private readonly apply = setScreenWakeLock) {
 		this.lastActivity = now();
@@ -31,32 +32,32 @@ export class DisplayIdleClock {
 		this.refresh();
 	}
 
-	configure(input: ScreenHoldInput | null, offMin: number | null, visible: boolean): void {
+	configure(input: ScreenHoldInput | null, keepAwake: KeepScreenAwake | null, visible: boolean): void {
 		if (visible && (!this.visible || input?.machineState !== this.input?.machineState || input?.shotRunning !== this.input?.shotRunning)) {
 			// Only machine activity, not scheduled heating, telemetry or clock frames.
 			const machineRunning = input && holdsScreen({ ...input, settingOn: true, runHoldsScreen: false, firmwareFlashing: false, idleHoldsScreen: false });
 			if (!this.visible || machineRunning) this.lastActivity = this.now();
 		}
 		this.input = input;
-		this.offMin = offMin;
+		this.keepAwake = keepAwake;
 		this.visible = visible;
 		this.refresh();
 	}
 
 	private refresh(): void {
 		clearTimeout(this.timer);
-		if (!this.visible || !this.input) {
+		if (!this.visible || !this.input || !this.keepAwake) {
 			this.apply(false);
 			return;
 		}
-		// Web's saver row is deferred until it exists; only the screen-off
-		// deadline runs here. SS3 can add saver scheduling to the same clock.
-		const decision = idleDisplay(this.now() - this.lastActivity, 0, this.offMin);
+		// Web has no saver yet (#841): only the hold runs here. The saver can
+		// join the same clock, passing its deadline and whether it shows.
+		const decision = idleDisplay(this.now() - this.lastActivity, 0, this.keepAwake, false);
 		this.apply(holdsScreen({ ...this.input, idleHoldsScreen: decision.idleHoldsScreen }));
-		if (decision.screenOffInMs != null) {
+		if (decision.holdEndsInMs != null) {
 			// Browsers cap setTimeout at a signed 32-bit millisecond delay.
 			// Recompute from elapsed time after the wake, never chain deadlines.
-			this.timer = setTimeout(() => this.refresh(), Math.min(decision.screenOffInMs, 2147483647));
+			this.timer = setTimeout(() => this.refresh(), Math.min(decision.holdEndsInMs, 2147483647));
 		}
 	}
 

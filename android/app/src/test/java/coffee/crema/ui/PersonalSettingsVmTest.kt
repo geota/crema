@@ -43,7 +43,7 @@ class PersonalSettingsVmTest {
         first.setThemeMode("dark")
         first.setTempUnit("F")
         first.setScreensaverAfterMin(137)
-        first.setScreenOffAfterMin(203)
+        first.setKeepScreenAwake(coffee.crema.core.KeepScreenAwake(coffee.crema.core.KeepAwakeMode.Minutes, 203u))
         first.setBaristaName("Ana")
         first.setBrewDefaults(17f, 2.5f, 91f, 6f)
         first.toggleChartChannel("pressure", false)
@@ -51,7 +51,7 @@ class PersonalSettingsVmTest {
         val s = first.ui.value
         assertEquals("dark", s.themeMode)
         assertEquals(137, s.screensaverAfterMin)
-        assertEquals(203, s.screenOffAfterMin)
+        assertEquals(coffee.crema.core.KeepScreenAwake(coffee.crema.core.KeepAwakeMode.Minutes, 203u), s.keepScreenAwake)
         assertEquals("10.0.0.2", s.proxyPrimaryHost)
         val prefs = File(VmHarness.app().filesDir, "prefs.json")
         VmHarness.idleUntil("the last save") { savedPrefs(prefs).contains("10.0.0.2") }
@@ -62,7 +62,7 @@ class PersonalSettingsVmTest {
         assertEquals("dark", next.themeMode)
         assertEquals("F", next.tempUnit)
         assertEquals(137, next.screensaverAfterMin)
-        assertEquals(203, next.screenOffAfterMin)
+        assertEquals(coffee.crema.core.KeepScreenAwake(coffee.crema.core.KeepAwakeMode.Minutes, 203u), next.keepScreenAwake)
         assertEquals("Ana", next.baristaName)
         assertEquals(17f, next.defaultDoseG)
         assertEquals(91f, next.defaultBrewTempC)
