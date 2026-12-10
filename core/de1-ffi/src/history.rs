@@ -1524,6 +1524,11 @@ impl HistoryDb {
         })
     }
 
+    /// Exact active raw linked-group evidence for terminal runner actions.
+    pub fn recipe_capture_group_evidence(&self) -> HResult<String> {
+        self.with(|s| capture_json(&s.recipe_capture_group_evidence()?))
+    }
+
     /// Deliver the immutable original envelope. Only the delivery query
     /// (not this RPC result) proves commit after an uncertain result.
     pub fn recipe_capture_apply(&self, item_json: String) -> HResult<HistoryApplied> {
@@ -2508,7 +2513,163 @@ mod tests {
             json!([])
         );
         commit(&db, 5, 115100, &marked["capture"], &facts);
+        assert_eq!(db.get(vec![id.clone()]).unwrap()[0].row_json, raw);
+        let older = decode(db.recipe_capture_group_evidence().unwrap());
+        assert_eq!(older["hasLinkedRows"], true);
+        facts["expected"] = marked["capture"]["checkpoint"]["stamp"].clone();
+        // The final flow is lost as well. No positive owner survives, but
+        // the first actual shot still links to this exact durable group.
+        start_shot(16000);
+        bridge.reset();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 17000);
+        assert!(bridge.recipe_pending_kind().is_none());
+        let lost = decode(
+            bridge
+                .recipe_checkpoint_local_json(
+                    json!({"facts":facts,"at":{"monoMs":17000,"wallMs":117000}}).to_string(),
+                )
+                .unwrap(),
+        );
+        commit(&db, 6, 117000, &lost, &facts);
+        facts["expected"] = lost["checkpoint"]["stamp"].clone();
+        let evidence = decode(db.recipe_capture_group_evidence().unwrap());
+        assert_eq!(
+            evidence,
+            json!({"stamp":facts["expected"],"runId":arm["run_id"],"hasLinkedRows":true})
+        );
+        let mut terminal = request(&facts, 17100, "s_shot0001", "markDone");
+        let before = bridge.recipe_run_view_json().unwrap();
+        assert!(
+            bridge
+                .recipe_runner_action_json(terminal.to_string())
+                .is_err()
+        );
+        assert_eq!(bridge.recipe_run_view_json().unwrap(), before);
+        terminal["groupEvidence"] = older;
+        assert!(
+            bridge
+                .recipe_runner_action_json(terminal.to_string())
+                .is_err()
+        );
+        assert_eq!(bridge.recipe_run_view_json().unwrap(), before);
+        terminal["groupEvidence"] = evidence;
+        let terminal = decode(
+            bridge
+                .recipe_runner_action_json(terminal.to_string())
+                .unwrap(),
+        );
+        let close = &terminal["capture"];
+        assert_eq!(close["rows"], json!([]));
+        assert!(close["brew_debit"].is_null());
+        let record = decode(close["closed_run_json"].as_str().unwrap().to_owned());
+        assert!(record["summaryShotId"].is_null());
+        assert_eq!(record["parts"].as_array().unwrap().len(), 2);
+        commit(&db, 7, 117100, close, &facts);
+        assert_eq!(
+            db.get_run(arm["run_id"].as_str().unwrap().to_owned())
+                .unwrap()
+                .as_deref(),
+            close["closed_run_json"].as_str()
+        );
         assert_eq!(db.get(vec![id]).unwrap()[0].row_json, raw);
+    }
+
+    #[test]
+    fn terminal_mark_done_with_no_actual_shot_uses_one_proven_empty_group_row() {
+        use crate::{CremaBridge, NotificationSource};
+        use serde_json::{Value, json};
+        let decode = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = HistoryDb::create_recovery(
+            path(&dir, "empty-group.db"),
+            opts(HistoryRole::Authority, false),
+            HistoryRecovery {
+                migration_source: vec![],
+                late_baseline: "{}".into(),
+            },
+        )
+        .unwrap();
+        let bridge = CremaBridge::new();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 0);
+        bridge.set_wall_clock(0, 100000);
+        let mut facts = json!({"authority":decode(db.recipe_capture_authority().unwrap()),"expected":null,"marker":null,"bags":[],"fallbackDoseG":18});
+        let arm=decode(bridge.recipe_arm_local_json(json!({"facts":facts,"at":{"monoMs":0,"wallMs":100000},"recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[{"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}).to_string()).unwrap());
+        let commit = |seq, at_ms, capture: &Value| {
+            let item = json!({"tab":"local-test","seq":seq,"atMs":at_ms,"capture":capture});
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "ready"
+            );
+            let result = db.recipe_capture_apply(item.to_string()).unwrap();
+            assert!(matches!(result, HistoryApplied::Done { .. }), "{result:?}");
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "committed"
+            );
+            assert_eq!(
+                decode(
+                    db.recipe_capture_effects(
+                        json!({"item":item,"marker":null,"bags":[]}).to_string()
+                    )
+                    .unwrap()
+                )["state"],
+                "noChange"
+            );
+        };
+        assert!(decode(db.recipe_capture_group_evidence().unwrap()).is_null());
+        commit(1, 100000, &arm);
+        facts["expected"] = arm["checkpoint"]["stamp"].clone();
+        bridge.on_notification(NotificationSource::De1State, vec![4, 5], 1000);
+        bridge.reset();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 2000);
+        let lost = decode(
+            bridge
+                .recipe_checkpoint_local_json(
+                    json!({"facts":facts,"at":{"monoMs":2000,"wallMs":102000}}).to_string(),
+                )
+                .unwrap(),
+        );
+        commit(2, 102000, &lost);
+        facts["expected"] = lost["checkpoint"]["stamp"].clone();
+        let evidence = decode(db.recipe_capture_group_evidence().unwrap());
+        assert_eq!(
+            evidence,
+            json!({"stamp":facts["expected"],"runId":arm["run_id"],"hasLinkedRows":false})
+        );
+        let output=decode(bridge.recipe_runner_action_json(json!({"facts":facts,"at":{"monoMs":2100,"wallMs":102100},"action":{"runId":arm["run_id"],"stepId":"s_shot0000","action":"markDone"},"groupEvidence":evidence}).to_string()).unwrap());
+        let capture = &output["capture"];
+        let rows = capture["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = decode(rows[0]["row_json"].as_str().unwrap().to_owned());
+        let record = decode(capture["closed_run_json"].as_str().unwrap().to_owned());
+        assert_eq!(record["summaryShotId"], row["id"]);
+        assert!(record["parts"][0]["shotId"].is_null());
+        assert_eq!(row["runOnly"], true);
+        assert!(row["record"]["samples"].as_array().unwrap().is_empty());
+        assert!(row["bagDebit"].is_null());
+        // The store independently refuses a fabricated assertion of an
+        // existing group: no summary and no linked raw row is not a close.
+        let mut missing = capture.clone();
+        let mut closed = record.clone();
+        closed.as_object_mut().unwrap().remove("summaryShotId");
+        missing["closed_run_json"] = json!(closed.to_string());
+        missing["rows"] = json!([]);
+        let refused = db
+            .recipe_capture_apply(
+                json!({"tab":"other-test","seq":1,"atMs":102100,"capture":missing}).to_string(),
+            )
+            .unwrap();
+        assert!(
+            matches!(refused, HistoryApplied::Refused { .. }),
+            "{refused:?}"
+        );
+        commit(3, 102100, capture);
+        assert_eq!(
+            db.get(vec![row["id"].as_str().unwrap().into()])
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

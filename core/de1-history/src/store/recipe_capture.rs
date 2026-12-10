@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use de1_domain::{RunRecord, RunRef, RunStatus};
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -24,7 +24,7 @@ const DETACH_KEY_PREFIX: &str = "recipe_capture_detach:";
 use crate::capture::{
     CaptureAuthority, CaptureCheckpoint, OpenRunProjection, OwnedShot, OwnerRelease,
     RecipeCaptureBagUpdate, RecipeCaptureCommit, RecipeCaptureDelivery, RecipeCaptureEffectMarker,
-    RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
+    RecipeCaptureGroupEvidence, RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
 };
 
 /// The RPC that actually landed the immutable payload. A later payload-only
@@ -354,7 +354,7 @@ fn validate_stamp(
 
 /// Use the canonical raw link parser, including held or tombstoned rows:
 /// empty current positive ownership is not proof of an unused group.
-fn group_has_rows(tx: &Transaction<'_>, id: &str) -> std::result::Result<bool, Fail> {
+fn group_has_rows(tx: &Connection, id: &str) -> std::result::Result<bool, Fail> {
     group_has(tx, id, |_| true)
 }
 
@@ -368,7 +368,7 @@ fn group_has_summary(tx: &Transaction<'_>, id: &str) -> std::result::Result<bool
 }
 
 fn group_has(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     id: &str,
     matches: impl Fn(&Value) -> bool,
 ) -> std::result::Result<bool, Fail> {
@@ -716,7 +716,10 @@ fn validate_summary(
             || !old.shots.is_empty()
             || c.brew_debit.is_some()
             || group_has_rows(tx, &c.run_id)?
-            || record.run_only_row(actual.record.duration).as_ref() != Some(&actual)
+            || record
+                .run_only_row_for_empty_group(actual.record.duration)
+                .as_ref()
+                != Some(&actual)
         {
             return Err(refused("Run-only row does not match an empty closed group"));
         }
@@ -1001,6 +1004,7 @@ fn library_effect_updates(
 
 fn validate_owners(
     tx: &Transaction<'_>,
+    previous: Option<&Receipt>,
     c: &RecipeCaptureCommit,
     closed: Option<&Value>,
     incoming: &BTreeMap<String, RunRef>,
@@ -1065,10 +1069,17 @@ fn validate_owners(
             }
             check_owner(tx, incoming, &summary.id, &summary.link)?;
         }
-        // A validated closing Unconfirmed release proves at least one
-        // actual linked row already represents this group. Do not mint a
-        // second placeholder row just because no positive owner survives.
-        if matched.is_empty() && c.released_shots.is_empty() {
+        // A validated closing Unconfirmed release or an exact prior active
+        // group's canonical linked row represents this run. An empty positive
+        // projection alone does not mean it needs a new summary. Check raw
+        // evidence again in the commit transaction, never trust a shell flag.
+        if matched.is_empty()
+            && c.released_shots.is_empty()
+            && (!previous
+                .and_then(|r| r.checkpoint.open_run.as_ref())
+                .is_some_and(|open| open.run_id == c.run_id)
+                || !group_has_rows(tx, &c.run_id)?)
+        {
             return Err(refused("Shot-less close needs a separate row contract"));
         }
     }
@@ -1177,7 +1188,14 @@ pub(super) fn capture_in(
     } else {
         active_release_rows(tx, previous.as_ref(), c)?
     };
-    validate_owners(tx, c, closed.as_ref(), &incoming, summary.as_ref())?;
+    validate_owners(
+        tx,
+        previous.as_ref(),
+        c,
+        closed.as_ref(),
+        &incoming,
+        summary.as_ref(),
+    )?;
     if let Some(raw) = &c.closed_run_json {
         super::run::insert_capture_run_in(tx, st, faults, raw)?;
     }
@@ -1201,7 +1219,14 @@ pub(super) fn capture_in(
     for (id, link) in &incoming {
         check_owner(tx, &BTreeMap::new(), id, link)?;
     }
-    validate_owners(tx, c, closed.as_ref(), &BTreeMap::new(), summary.as_ref())?;
+    validate_owners(
+        tx,
+        previous.as_ref(),
+        c,
+        closed.as_ref(),
+        &BTreeMap::new(),
+        summary.as_ref(),
+    )?;
     if !out.duplicates.is_empty() {
         return Err(refused("Capture row was not inserted"));
     }
@@ -1494,6 +1519,32 @@ impl Store {
             let fingerprint = fingerprint(c)?;
             Ok(read_receipt(conn)?.is_some_and(|r| {
                 r.checkpoint.stamp == c.checkpoint.stamp && r.fingerprint == fingerprint
+            }))
+        })
+    }
+
+    /// Read canonical raw group evidence and its exact durable stamp in one
+    /// transaction. The caller must hold its exclusive local input/history
+    /// gate until the resulting capture is delivered.
+    ///
+    /// # Errors
+    /// Incompatible authority or unreadable receipt/group.
+    pub fn recipe_capture_group_evidence(&mut self) -> Result<Option<RecipeCaptureGroupEvidence>> {
+        self.require_recipe_capture_compatibility()?;
+        self.read(|conn, _, _| {
+            let Some(receipt) = read_receipt(conn)? else {
+                return Ok(None);
+            };
+            let Some(open) = receipt.checkpoint.open_run else {
+                return Ok(None);
+            };
+            if read_authority(conn)?.as_ref() != Some(&receipt.checkpoint.stamp.authority) {
+                return Err(refused("Capture authority changed"));
+            }
+            Ok(Some(RecipeCaptureGroupEvidence {
+                stamp: receipt.checkpoint.stamp,
+                has_linked_rows: group_has_rows(conn, &open.run_id)?,
+                run_id: open.run_id,
             }))
         })
     }

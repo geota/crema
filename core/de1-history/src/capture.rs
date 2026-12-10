@@ -46,6 +46,17 @@ pub use de1_domain::{
     OwnerRelease,
 };
 
+/// Local evidence for a potentially rowless terminal transition. Read from
+/// the current durable receipt and its canonical raw linked group under the
+/// same exclusive history/input gate; never infer it from positive owners.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipeCaptureGroupEvidence {
+    pub stamp: CaptureRevision,
+    pub run_id: String,
+    pub has_linked_rows: bool,
+}
+
 /// One immutable capture of a newly kept shot (including Undo), a run close,
 /// or both, including a light whole-run row for a recipe with no shots.
 /// Existing rows and closed runs are never replaced.

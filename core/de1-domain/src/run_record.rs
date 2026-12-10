@@ -539,11 +539,31 @@ pub struct RunRecord {
 }
 
 impl RunRecord {
-    /// Build a new light summary under its already allocated identity. This
-    /// first contract covers recipes with no shot or hand-brew step at all;
-    /// an empty positive owner set alone cannot establish that fact.
+    /// A recipe with no shot or hand-brew step can have a light summary.
+    /// The history caller still checks its canonical linked group is empty.
     #[must_use]
     pub fn run_only_row(&self, duration: std::time::Duration) -> Option<crate::StoredShot> {
+        let RecipeEntry::Doc(doc) = &self.recipe else {
+            return None;
+        };
+        if doc
+            .steps
+            .iter()
+            .any(|step| matches!(step.kind, crate::StepKind::Shot(_)))
+        {
+            return None;
+        }
+        self.run_only_row_for_empty_group(duration)
+    }
+
+    /// The exact empty-group terminal contract also covers a known shot
+    /// step whose flow was lost and has no actual recorded shot. Only a
+    /// caller with canonical durable group evidence may use this extension.
+    #[must_use]
+    pub fn run_only_row_for_empty_group(
+        &self,
+        duration: std::time::Duration,
+    ) -> Option<crate::StoredShot> {
         let RecipeEntry::Doc(doc) = &self.recipe else {
             return None;
         };
@@ -552,11 +572,20 @@ impl RunRecord {
             || doc.brew.is_some()
             || doc.steps.len() != self.parts.len()
             || doc.steps.iter().zip(&self.parts).any(|(step, part)| {
-                matches!(
-                    step.kind,
-                    crate::StepKind::Shot(_) | crate::StepKind::Unknown(_)
-                ) || !matches!(part, RunPart::Known(p) if p.step_id == step.id
-                        && !matches!(p.detail, PartDetail::Shot { .. }))
+                let RunPart::Known(p) = part else { return true };
+                p.step_id != step.id
+                    || !match (&step.kind, &p.detail) {
+                        (
+                            crate::StepKind::Shot(_),
+                            PartDetail::Shot {
+                                shot_id: None,
+                                previous_profile: false,
+                            },
+                        ) => true,
+                        (crate::StepKind::Shot(_) | crate::StepKind::Unknown(_), _)
+                        | (_, PartDetail::Shot { .. }) => false,
+                        _ => true,
+                    }
             })
         {
             return None;

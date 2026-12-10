@@ -948,7 +948,7 @@ impl CremaCore {
         at: RunNow,
         bag: Option<&BrewDebitBag>,
     ) -> Result<RecipeHandChange, String> {
-        self.recipe_live_input(input, at, bag, true)
+        self.recipe_live_input(input, at, bag, true, None)
     }
 
     /// Back, Redo and Mark done concern the actual runner, including its
@@ -960,6 +960,7 @@ impl CremaCore {
         action: RunAction,
         at: RunNow,
         bag: Option<&BrewDebitBag>,
+        group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
     ) -> Result<RecipeHandChange, String> {
         if !matches!(
             action.action,
@@ -967,7 +968,16 @@ impl CremaCore {
         ) {
             return Err("Not a recipe runner navigation or recovery action".into());
         }
-        self.recipe_live_input(RecipeHandInput::Action(action), at, bag, false)
+        if group_evidence.is_some_and(|g| g.run_id != action.run_id) {
+            return Err("Linked group evidence addresses another run".into());
+        }
+        self.recipe_live_input(
+            RecipeHandInput::Action(action),
+            at,
+            bag,
+            false,
+            group_evidence.map(|g| g.has_linked_rows),
+        )
     }
 
     fn recipe_live_input(
@@ -976,6 +986,7 @@ impl CremaCore {
         at: RunNow,
         bag: Option<&BrewDebitBag>,
         hand_only: bool,
+        has_linked_rows: Option<bool>,
     ) -> Result<RecipeHandChange, String> {
         if self.read_only
             || !self.user_session.recipe_attribution
@@ -1063,13 +1074,22 @@ impl CremaCore {
                 summary_row = Some(Box::new(row));
                 brew_debit = Some(plan);
             } else if before.as_ref().is_none_or(|old| old.shots.is_empty()) {
-                closed.record.summary_shot_id = Some(de1_domain::new_shot_id());
-                summary_row = Some(Box::new(
-                    closed
-                        .record
-                        .run_only_row(Duration::from_millis(closed.duration_ms))
-                        .ok_or("No proven run-only summary")?,
-                ));
+                // MarkDone can close an interrupted redo whose old row still
+                // represents the durable group but no longer owns a part.
+                // Without exact history evidence do not advance the candidate.
+                if !hand_only && has_linked_rows.is_none() {
+                    return Err("Exact durable linked group evidence is required".into());
+                }
+                if has_linked_rows != Some(true) {
+                    closed.record.summary_shot_id = Some(de1_domain::new_shot_id());
+                    let duration = Duration::from_millis(closed.duration_ms);
+                    let row = if has_linked_rows == Some(false) {
+                        closed.record.run_only_row_for_empty_group(duration)
+                    } else {
+                        closed.record.run_only_row(duration)
+                    };
+                    summary_row = Some(Box::new(row.ok_or("No proven run-only summary")?));
+                }
             }
             (closed.record.id.clone(), false)
         } else {
@@ -3975,8 +3995,9 @@ mod tests {
             action: RunActionKind::Back,
         };
         let at = core.recipe_now(ms_to_duration(13_100));
-        let RecipeHandChange::Checkpoint { change, output } =
-            core.recipe_live_runner_action(action, at, None).unwrap()
+        let RecipeHandChange::Checkpoint { change, output } = core
+            .recipe_live_runner_action(action, at, None, None)
+            .unwrap()
         else {
             panic!("Back must yield a discrete checkpoint");
         };

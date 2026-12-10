@@ -553,6 +553,12 @@ impl HistoryDb {
         })
     }
 
+    /// Exact active raw linked-group evidence for terminal runner actions.
+    #[wasm_bindgen(js_name = recipeCaptureGroupEvidence)]
+    pub fn recipe_capture_group_evidence(&self) -> Result<String, JsValue> {
+        self.sync(|s| s.recipe_capture_group_evidence())
+    }
+
     /// Deliver the exact original journal envelope through its RPC.
     #[wasm_bindgen(js_name = recipeCaptureApply)]
     pub fn recipe_capture_apply(&self, item_json: &str) -> Promise {
