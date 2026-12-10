@@ -324,4 +324,54 @@ class RecipeCaptureJournalTest {
         assertTrue(SafeFile.backupOf(libraryFile).exists())
         assertEquals("not-json", journalFile.readText())
     }
+
+    private val stagedFile = File(journalFile.parentFile, "${journalFile.name}.tmp")
+    private val envelope = """{"tab":"android-unowned:example","seq":1,"atMs":1,"unowned":{"rowJson":null,"debit":null}}"""
+    private val other = RecipeCaptureJournal.Item("""{"tab":"android-recipe:other","seq":1,"atMs":2,"capture":{}}""")
+
+    @Test
+    fun `one reader for both journal files - missing is absent`() {
+        assertNull(RecipeCaptureJournal(journalFile).read())
+        assertFalse(recipeJournalPending(journalFile))
+    }
+
+    @Test
+    fun `a torn staged write is ignored and the next persist replaces it`() {
+        stagedFile.writeText(envelope.dropLast(7))
+        val journal = RecipeCaptureJournal(journalFile)
+        assertFalse(recipeJournalPending(journalFile))
+        assertNull(journal.read())
+        assertEquals(other.raw, journal.persist(other).raw)
+        assertEquals(other.raw, journalFile.readText())
+    }
+
+    @Test
+    fun `a primary that does not parse is corruption, not a torn write, and fails closed`() {
+        journalFile.writeText(envelope.dropLast(7))
+        val journal = RecipeCaptureJournal(journalFile)
+        assertFails { recipeJournalPending(journalFile) }
+        assertFails { journal.read() }
+        assertFails { journal.persist(other) }
+        assertEquals(envelope.dropLast(7), journalFile.readText())
+        assertFalse(stagedFile.exists())
+    }
+
+    @Test
+    fun `an unreadable primary or staged copy fails closed and is never overwritten`() {
+        for (file in listOf(journalFile, stagedFile)) {
+            file.writeText(envelope)
+            file.setReadable(false)
+            org.junit.Assume.assumeFalse("needs a file this user can't read", file.canRead())
+            try {
+                val journal = RecipeCaptureJournal(journalFile)
+                assertFails { recipeJournalPending(journalFile) }
+                assertFails { journal.read() }
+                assertFails { journal.persist(other) }
+            } finally {
+                file.setReadable(true)
+            }
+            assertEquals(envelope, file.readText(), "${file.name} kept")
+            assertTrue(file.delete())
+        }
+    }
 }

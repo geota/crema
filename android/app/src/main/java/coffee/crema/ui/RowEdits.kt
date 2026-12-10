@@ -126,13 +126,8 @@ class UiStore(initial: MainUiState) {
 
     internal class RecipeOwner internal constructor(var snapshot: LibraryStore.Snapshot, var flushed: Boolean)
 
-    internal val recipeLibraryBlocked: Boolean get() = synchronized(libraryGate) { blocked || token != null }.also { afterRecipeGateReadForTest?.invoke() }
-    internal val recipeCutInFlight: Boolean get() = synchronized(libraryGate) { token != null }.also { afterRecipeGateReadForTest?.invoke() }
-    /** Blocked after a failed cut and waiting for the explicit retry, with no
-     * cut holding the token: one consistent read of both. */
-    internal val recipeAwaitingRetry: Boolean get() = synchronized(libraryGate) { blocked && token == null }.also { afterRecipeGateReadForTest?.invoke() }
-
-    @Volatile internal var afterRecipeGateReadForTest: (() -> Unit)? = null
+    internal val recipeLibraryBlocked: Boolean get() = synchronized(libraryGate) { blocked || token != null }
+    internal val recipeCutInFlight: Boolean get() = synchronized(libraryGate) { token != null }
 
     internal fun requireLibraryWritable() = synchronized(libraryGate) {
         check(!blocked && token == null) { "Recipe capture is awaiting its durable library acknowledgement" }

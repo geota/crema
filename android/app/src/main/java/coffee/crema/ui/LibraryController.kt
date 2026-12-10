@@ -274,11 +274,19 @@ class LibraryController(
     // Each context is keyed by its native completion identity
     // (`ShotCompleted.recipe_capture`), so only that completion's head takes it.
     private val recipeContexts = LinkedHashMap<UInt, RecipePhysicalContext>()
-    // Guarded by [recipeRouteLock]: one drain worker at a time, named by its
-    // own token, and a request made while it runs makes it go round again
-    // instead of being lost. Only the owner releases, exactly once.
-    private var recipeDrainOwner: Any? = null
-    private var recipeDrainAgain = false
+    // The one drain consumer, started with the route and stopped on close.
+    // Producers only signal; a conflated channel keeps a signal sent while a
+    // round runs, so it always goes round again. Only the consumer decides
+    // whether it is blocked: after a failed round it waits for the explicit retry.
+    private var recipeSignals: kotlinx.coroutines.channels.Channel<Unit>? = null
+    private var recipeConsumer: Job? = null
+    private val recipeRetryWanted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val recipeSignalled = java.util.concurrent.atomic.AtomicLong()
+    @Volatile private var recipeHandled = 0L
+    @Volatile private var recipeDrainAtMs = 0L
+    // A claimless completion's frozen context. Its shot stays in the core's
+    // one-shot ordinary slot until the consumer's cut takes and journals it.
+    private var recipeClaimless: RecipePhysicalContext? = null
     // Earlier heads may finish before a later head blocks the cut. Keep their
     // physical post-processing receipts until the whole UI cut can publish.
     private val recipePresentation = mutableListOf<RecipeCaptureCut.Receipt>()
@@ -304,18 +312,12 @@ class LibraryController(
     @androidx.annotation.VisibleForTesting
     internal fun updateUiForTest(transform: (MainUiState) -> MainUiState) = updateUi(transform)
 
+    /** Every signal so far has been handled by a finished consumer round. */
     @androidx.annotation.VisibleForTesting
-    internal val recipeDrainOwnedForTest get() = synchronized(recipeRouteLock) { recipeDrainOwner != null }
+    internal val recipeDrainIdleForTest get() = recipeHandled == recipeSignalled.get()
 
-    /** Runs after a drain worker has decided to stop and released ownership. */
     @androidx.annotation.VisibleForTesting
-    @Volatile internal var afterRecipeDrainStopForTest: (() -> Unit)? = null
-
-    /** Runs after each read of the recipe library gate's state. */
-    @androidx.annotation.VisibleForTesting
-    internal var afterRecipeGateReadForTest: (() -> Unit)?
-        get() = uiStore.afterRecipeGateReadForTest
-        set(value) { uiStore.afterRecipeGateReadForTest = value }
+    internal val recipeConsumerForTest get() = recipeConsumer
 
     /** Runs after a cut's work, while it still holds the writer token. */
     @androidx.annotation.VisibleForTesting
@@ -406,6 +408,7 @@ class LibraryController(
             }
         }
         recipeRouteReady = true
+        startRecipeConsumer()
     }
 
     @androidx.annotation.VisibleForTesting
@@ -499,28 +502,23 @@ class LibraryController(
 
     /** Reset/loss can enqueue a native rowless head without a ShotCompleted
      * event. Called after the actual CoreLane output application; only the
-     * explicitly opted-in synthetic route may drain it, with no fake context.
-     * A cut in flight is not a block: the request is kept for when it ends. */
+     * explicitly opted-in synthetic route may drain it, with no fake context. */
     internal fun afterCoreOutputApplied() {
         if (!recipeTestRoute || !recipeRouteReady) return
         val state = uiState()
-        if (state.mirror == null && !state.replayPrimary && !recipeAwaitingRetry() && bridge.recipePendingKind() == "session") {
-            retryRecipeCompletionForTest(System.currentTimeMillis())
+        if (state.mirror == null && !state.replayPrimary && bridge.recipePendingKind() == "session") {
+            signalRecipeDrain(System.currentTimeMillis())
         }
     }
 
-    /** Blocked after a failed cut, waiting for the explicit retry — not merely
-     * another cut still holding the writer token. One read of the gate: a cut
-     * releasing between two reads must not look like a failed one. */
-    private fun recipeAwaitingRetry() = uiStore.recipeAwaitingRetry
-
-    internal suspend fun drainRecipeCaptures(
-        atMs: Long,
-        contextFor: (UInt) -> RecipePhysicalContext?,
-    ): List<RecipeCaptureCut.Receipt> {
+    internal suspend fun drainRecipeCaptures(atMs: Long): List<RecipeCaptureCut.Receipt> {
         return recipeCut(preflight = {
             check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
-        }) { cut, recovered -> recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, ::unownedDelivery, contextFor) }
+        }) { cut, recovered ->
+            recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, ::unownedDelivery,
+                claimless = { synchronized(recipeRouteLock) { recipeClaimless.also { recipeClaimless = null } } },
+                contextFor = { capture -> synchronized(recipeRouteLock) { recipeContexts.remove(capture) } })
+        }
     }
 
     @androidx.annotation.VisibleForTesting
@@ -530,6 +528,8 @@ class LibraryController(
         synchronized(recipeRouteLock) {
             recipeTestRoute = false
             recipeRouteClosing = true
+            // The consumer finishes a round in progress, then stops.
+            recipeSignals?.close()
             if (!uiStore.recipeCutInFlight && recipeFifoDelegate.isInitialized()) recipeFifo.close()
         }
     }
@@ -538,55 +538,46 @@ class LibraryController(
         synchronized(recipeRouteLock) {
             check(recipeContexts.put(capture, context) == null) { "Recipe completion $capture delivered twice" }
         }
-        scheduleRecipeDrain(context.shot.completedAt)
+        signalRecipeDrain(context.shot.completedAt)
     }
 
-    private fun scheduleRecipeDrain(atMs: Long) {
-        if (recipeAwaitingRetry()) return // retain the work; explicit retry drains it
-        retryRecipeCompletionForTest(atMs)
+    /** Producers always signal; the consumer alone decides what to do. */
+    private fun signalRecipeDrain(atMs: Long) {
+        recipeDrainAtMs = atMs
+        recipeSignalled.incrementAndGet()
+        recipeSignals?.trySend(Unit)
     }
 
-    /** Start the drain worker, or make the running one go round once more: a
-     * completion that lands after it saw an empty FIFO, but before its cut
-     * released the writer token, is still drained. Another cut in flight is
-     * waited for on the store lock. A failed round stops; the context stays
-     * for the explicit retry. */
+    /** The explicit retry after a failed round: the only way past a block. */
     @androidx.annotation.VisibleForTesting
     internal fun retryRecipeCompletionForTest(atMs: Long) {
-        val me = Any()
+        recipeRetryWanted.set(true)
+        signalRecipeDrain(atMs)
+    }
+
+    private fun startRecipeConsumer() {
+        val signals = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
         synchronized(recipeRouteLock) {
-            if (recipeDrainOwner != null) {
-                recipeDrainAgain = true
-                return
-            }
-            recipeDrainOwner = me
-            recipeDrainAgain = false
+            check(recipeSignals == null) { "Recipe drain consumer already started" }
+            recipeSignals = signals
+            // Work queued before the route was ready is drained at once.
+            if (recipeContexts.isNotEmpty() || recipeClaimless != null) signals.trySend(Unit)
         }
-        recipeWorkForTest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                do {
-                    val ok = runCatching {
-                        drainRecipeCaptures(atMs) { capture -> synchronized(recipeRouteLock) { recipeContexts.remove(capture) } }
+        recipeConsumer = scope.launch {
+            var blocked = false
+            for (signal in signals) {
+                val seen = recipeSignalled.get()
+                val retry = recipeRetryWanted.getAndSet(false)
+                if (!blocked || retry) {
+                    blocked = runCatching {
+                        drainRecipeCaptures(recipeDrainAtMs)
                         // Every receipt here, unowned ones included, is durable already.
                         val receipts = recipePresentation.toList()
                         recipePresentation.clear()
                         for (receipt in receipts) presentRecipeReceipt(receipt)
-                    }.onFailure { appendLog("Recipe capture blocked: ${it.message}") }.isSuccess
-                    // Decide and release under one lock, so a request made
-                    // after this check always finds the worker stopped. This
-                    // is the one release on the normal path.
-                    val again = synchronized(recipeRouteLock) {
-                        (ok && recipeDrainAgain).also {
-                            recipeDrainAgain = false
-                            if (!it) recipeDrainOwner = null
-                        }
-                    }
-                    if (!again) afterRecipeDrainStopForTest?.invoke()
-                } while (again)
-            } finally {
-                // Only an abnormal exit still owns the worker here; a retired
-                // worker never clears a successor's ownership.
-                synchronized(recipeRouteLock) { if (recipeDrainOwner === me) recipeDrainOwner = null }
+                    }.onFailure { appendLog("Recipe capture blocked: ${it.message}") }.isFailure
+                }
+                recipeHandled = seen
             }
         }
     }
@@ -4577,26 +4568,23 @@ class LibraryController(
             // (#488 follow-up 51): a History move of it then moves nothing.
             mirrorCopy = s.mirror != null,
         )
+        // Explicit synthetic route: one shot-persistence path. A claimless
+        // completion is not taken here: its frozen context waits for the
+        // consumer's cut, which takes the shot and journals its row and
+        // debit in that same cut, never a bare library edit a held writer
+        // cut would refuse after the destructive take.
+        if (recipeTestRoute && recipeRouteReady && s.mirror == null && !s.replayPrimary) {
+            val fallback = s.profiles.firstOrNull { it.id == s.activeProfileId }?.dose
+            val facts = RecipeCompletionFacts(durationMs, yieldG, peakPressure, peakTemp, peakWeightG, disposition)
+            val replaced = synchronized(recipeRouteLock) { recipeClaimless.also { recipeClaimless = RecipePhysicalContext(ctx, fallback, facts) } }
+            if (replaced != null) appendLog("Recipe capture: an untaken claimless shot was replaced by a later one")
+            signalRecipeDrain(now)
+            return
+        }
         assembling()
         val assembled = runCatching {
             bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ctx))
         }.onFailure { appendLog("Shot assembly failed: ${it.message}") }.getOrNull()
-        // Explicit synthetic route: a claimless completion's row and debit go
-        // through the recipe journal like an unowned head's, retained until
-        // they land, never a bare library edit a held writer cut would refuse
-        // after the destructive take. Its dose is frozen now.
-        if (recipeTestRoute && recipeRouteReady && s.mirror == null && !s.replayPrimary) {
-            val captured = assembled?.let { json.parseToJsonElement(it) as? JsonObject }?.let { storedShotFromBackupJson(it, json) }
-            if (assembled == null || captured == null) {
-                appendLog("Shot had no telemetry — not recorded")
-                return
-            }
-            val fallback = captured.profileId?.let { id -> s.profiles.firstOrNull { it.id == id }?.dose }
-            val facts = RecipeCompletionFacts(durationMs, yieldG, peakPressure, peakTemp, peakWeightG, disposition)
-            recipeFifo.queueOrdinary(coffee.crema.history.RecipeOrdinaryShot(assembled, RecipePhysicalContext(ctx, fallback, facts)))
-            scheduleRecipeDrain(now)
-            return
-        }
         recordAssembledShot(assembled, s, effects, durationMs, yieldG, peakPressure, peakTemp, peakWeightG)
     }
 

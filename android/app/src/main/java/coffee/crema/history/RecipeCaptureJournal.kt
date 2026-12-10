@@ -46,27 +46,45 @@ private fun envelopeKind(envelope: JsonObject): String? {
 }
 
 /**
- * A complete staged item, or null for none or a torn write (it was never
- * durable as a whole). A staged copy that exists but can't be read, or that
- * parses but is not a prepared envelope, is not evidence of absence: it
- * throws, so writers stay fenced and nothing overwrites it.
+ * The one reader of a journal file, primary or staged, by one classification:
+ *
+ * - missing: absent.
+ * - exists but can't be read (any other I/O error): throws, so writers stay
+ *   fenced and nothing overwrites the file.
+ * - incomplete from a torn write: ignored as absent. Only
+ *   [RecipeCaptureJournal.persist] writes these files: the staged copy in
+ *   full and synced before its rename, so an interrupted staged write was
+ *   never acknowledged as durable (the shell still retains its item, or died
+ *   holding it) and is no receipt; the next persist replaces it. The primary
+ *   appears only by renaming a whole synced copy, so it is never torn
+ *   ([tearable] false): bytes there that don't decode or parse are
+ *   corruption, not a torn write, and throw like an unreadable file.
+ * - parses but is not a prepared envelope: corruption either way; throws.
  */
-internal fun readRecipeStaged(file: File): String? {
+internal fun readRecipeReceipt(path: File, tearable: Boolean): String? {
     val bytes = try {
-        Files.readAllBytes(recipeJournalStaged(file).toPath())
+        Files.readAllBytes(path.toPath())
     } catch (_: NoSuchFileException) {
         return null
     }
-    // Only an interrupted write leaves bytes that don't decode or parse.
-    val raw = runCatching { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString() }.getOrNull() ?: return null
-    val envelope = runCatching { Json.parseToJsonElement(raw) }.getOrNull() ?: return null
-    check(envelope is JsonObject && envelopeKind(envelope) != null) { "Unrecognized staged recipe journal" }
-    return raw
+    val envelope = runCatching {
+        val raw = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        raw to Json.parseToJsonElement(raw)
+    }.getOrElse { e ->
+        if (tearable) return null
+        throw IllegalStateException("Corrupt recipe journal ${path.name}", e)
+    }
+    check(envelope.second is JsonObject && envelopeKind(envelope.second as JsonObject) != null) { "Unrecognized recipe journal ${path.name}" }
+    return envelope.first
 }
+
+internal fun readRecipeStaged(file: File): String? = readRecipeReceipt(recipeJournalStaged(file), tearable = true)
+
+private fun readRecipeJournalPrimary(file: File): String? = readRecipeReceipt(file, tearable = false)
 
 /** A capture is pending: the primary, or a complete staged copy whose rename
  * failed. Either fences ordinary writers until recovery delivers it. */
-internal fun recipeJournalPending(file: File): Boolean = readRecipePrimary(file) != null || readRecipeStaged(file) != null
+internal fun recipeJournalPending(file: File): Boolean = readRecipeJournalPrimary(file) != null || readRecipeStaged(file) != null
 
 /**
  * The renamed primary is the delivered item. A prepared item is first written
@@ -87,10 +105,10 @@ internal class RecipeCaptureJournal(private val file: File) {
     private val staged = recipeJournalStaged(file)
 
     fun read(): Item? {
-        readRecipePrimary(file)?.let { return Item(it) }
+        readRecipeJournalPrimary(file)?.let { return Item(it) }
         val raw = readRecipeStaged(file) ?: return null
         promote()
-        return Item(checkNotNull(readRecipePrimary(file)).also { check(it == raw) { "Recipe journal changed while promoting" } })
+        return Item(checkNotNull(readRecipeJournalPrimary(file)).also { check(it == raw) { "Recipe journal changed while promoting" } })
     }
 
     private fun promote() {

@@ -27,8 +27,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFalse
@@ -52,7 +50,7 @@ class RecipeCaptureVmTest {
     private fun obj(raw: String) = Json.parseToJsonElement(raw).jsonObject
     private fun remaining(vm: MainViewModel) = VmHarness.ownState(vm).beans.single().remaining
     private fun waitWork(controller: LibraryController) = VmHarness.idleUntil("recipe controller work") {
-        controller.recipeWorkForTest?.isCompleted == true
+        controller.recipeDrainIdleForTest && controller.recipeWorkForTest?.isCompleted != false
     }
 
     private fun setup(stepCount: Int = 2): MainViewModel {
@@ -748,7 +746,7 @@ class RecipeCaptureVmTest {
         }
         VmHarness.deliverCoreOutput(vm, firstOut)
         VmHarness.drainCoreLane(vm)
-        VmHarness.idleUntil("the claimless shot's row") { VmHarness.rows(vm).size == 2 && controller.recipeWorkForTest?.isCompleted == true }
+        VmHarness.idleUntil("the claimless shot's row") { VmHarness.rows(vm).size == 2 && controller.recipeDrainIdleForTest }
         assertNotNull(claimless)
         assertFalse(controller.recipeLibraryBlockedForTest)
         assertFalse(journalFile.exists())
@@ -759,67 +757,42 @@ class RecipeCaptureVmTest {
         assertEquals(22f - assertNotNull(plainShot.bagDebitG), remaining(vm), "its own debit, after the attributed one")
     }
 
-    @Test fun `a retiring drain worker never clears its successor's ownership`() {
-        val vm = setup()
-        val controller = VmHarness.library(vm)
-        val firstOut = pull(vm, 1_000uL, 12_000uL, frame = 3)
-        var successorOwned: Boolean? = null
-        var ownedDuringSuccessorCut: Boolean? = null
-        controller.afterRecipeDrainStopForTest = {
-            controller.afterRecipeDrainStopForTest = null
-            // Worker A has decided to stop; before its own exit runs, a new
-            // request starts worker B, which is mid-cut when A exits.
-            controller.beforeRecipeCutReleaseForTest = {
-                controller.beforeRecipeCutReleaseForTest = null
-                ownedDuringSuccessorCut = controller.recipeDrainOwnedForTest
-            }
-            controller.retryRecipeCompletionForTest(13_001)
-            successorOwned = controller.recipeDrainOwnedForTest
-        }
-        VmHarness.deliverCoreOutput(vm, firstOut)
-        VmHarness.drainCoreLane(vm)
-        VmHarness.idleUntil("the successor's cut") { ownedDuringSuccessorCut != null }
-        waitWork(controller)
-        assertEquals(true, successorOwned)
-        assertEquals(true, ownedDuringSuccessorCut, "the retired worker left its successor's ownership in place")
-        assertFalse(controller.recipeDrainOwnedForTest)
-        assertEquals(1, VmHarness.rows(vm).size)
-    }
-
-    @Test fun `a completion whose retry check straddles a cut's release still drains`() {
+    @Test fun `a completion signalled while a failed round blocks waits for the explicit retry`() {
         val vm = setup()
         val controller = VmHarness.library(vm)
         val core = VmHarness.bridge(vm)
-        val main = Thread.currentThread()
-        val read = CountDownLatch(1)
-        val stopped = CountDownLatch(1)
-        val firstOut = pull(vm, 1_000uL, 12_000uL, frame = 3)
-        controller.beforeRecipeCutReleaseForTest = {
-            controller.beforeRecipeCutReleaseForTest = null
-            // The late completion reads the gate while this cut holds the
-            // token, then waits until the cut has released and its worker stopped.
-            controller.afterRecipeGateReadForTest = {
-                if (Thread.currentThread() !== main && read.count > 0) {
-                    read.countDown()
-                    stopped.await(5, TimeUnit.SECONDS)
-                }
-            }
-            controller.afterRecipeDrainStopForTest = {
-                controller.afterRecipeDrainStopForTest = null
-                stopped.countDown()
-            }
-            VmHarness.deliverCoreOutput(vm, pull(vm, 14_000uL, 12_000uL, frame = 6))
-            assertTrue(read.await(5, TimeUnit.SECONDS), "the late completion reached its retry check")
-        }
-        VmHarness.deliverCoreOutput(vm, firstOut)
+        val written = mutableListOf<String>()
+        SafeFile.beforeRename = { if (it.name == stagedFile.name) {
+            written += it.readText(); throw IOException("synthetic physical journal rename failure")
+        } }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        assertTrue(controller.recipeLibraryBlockedForTest)
+        assertEquals(1, written.size)
+        // A later completion signals the consumer; it stays blocked.
+        val later = pull(vm, 14_000uL, 12_000uL, frame = 6)
+        VmHarness.deliverCoreOutput(vm, later)
         VmHarness.drainCoreLane(vm)
-        VmHarness.idleUntil("the late completion drained", timeoutMs = 5_000) {
-            VmHarness.rows(vm).size == 2 && core.recipePendingKind() == null && controller.recipeWorkForTest?.isCompleted == true
-        }
-        controller.afterRecipeGateReadForTest = null
-        assertEquals(0, controller.recipeContextCountForTest)
+        waitWork(controller)
+        assertEquals(1, written.size, "no round runs past a failed one without the explicit retry")
+        assertEquals("shot", core.recipePendingKind())
+        assertEquals(1, controller.recipeContextCountForTest)
+        assertTrue(VmHarness.rows(vm).isEmpty())
+        SafeFile.beforeRename = {}
+        controller.retryRecipeCompletionForTest(127_000)
+        waitWork(controller)
         assertFalse(controller.recipeLibraryBlockedForTest)
+        assertNull(core.recipePendingKind())
+        assertEquals(0, controller.recipeContextCountForTest)
         assertEquals(setOf("s_shot0000", "s_shot0001"), VmHarness.rows(vm).map { stepOf(it) }.toSet())
+    }
+
+    @Test fun `the drain consumer runs with the route and stops when it closes`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val consumer = assertNotNull(controller.recipeConsumerForTest)
+        assertTrue(consumer.isActive)
+        controller.closeRecipeTestRoute()
+        VmHarness.idleUntil("the consumer stops") { consumer.isCompleted }
     }
 
     @Test fun `an unreadable staged receipt fences writers and is never overwritten`() {
