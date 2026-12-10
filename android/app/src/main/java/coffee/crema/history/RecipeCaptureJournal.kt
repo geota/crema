@@ -95,7 +95,8 @@ internal class RecipeCaptureCut(
     /** Recovery always uses the original stored RPC identity and the current durable library cut. */
     fun recover(): Receipt? = journal.read()?.let(::finish)
 
-    fun flushBeforeCapture(snapshot: LibraryStore.Snapshot) = library.flushBeforeCapture(snapshot)
+    fun flushBeforeCapture(snapshot: LibraryStore.Snapshot, admitted: (LibraryStore.Snapshot) -> Unit) =
+        library.flushBeforeCapture(snapshot, admitted)
     fun librarySnapshot(): LibraryStore.Snapshot = library.snapshot()
 
     /** Exact authority + checkpoint, never an inferred predecessor or portable record. */

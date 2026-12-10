@@ -309,11 +309,10 @@ class LibraryController(
                 val (result, snapshot) = historyStore.withRecipeCaptureCut(library) { cut, recovered ->
                     if (recovered != null) owner.flushed = true
                     if (!owner.flushed) {
-                        val original = owner.snapshot
-                        // The next retry uses the epoch taken by this cut,
-                        // not the stale snapshot of the preceding cut.
-                        owner.snapshot = original.copy(epoch = cut.librarySnapshot().epoch)
-                        cut.flushBeforeCapture(original)
+                        // The retained owner advances only after its ORIGINAL
+                        // snapshot passes epoch and marker admission. It may
+                        // then retry an uncertain write, never a refused CAS.
+                        cut.flushBeforeCapture(owner.snapshot) { admitted -> owner.snapshot = admitted }
                         owner.flushed = true
                     }
                     block(cut, recovered) to cut.librarySnapshot()

@@ -217,6 +217,68 @@ class RecipeCaptureVmTest {
         assertEquals(after, remaining(vm))
     }
 
+    @Test fun `a stale UI cut cannot acquire a new epoch after same-marker refusal`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val store = LibraryStore(VmHarness.app(), coreJson)
+        val file = File(VmHarness.app().filesDir, LibraryStore.FILE_NAME)
+        val original = VmHarness.onMain("original durable snapshot") { store.loadSnapshot() }
+        VmHarness.onMain("another owner completes an exclusive cut") { store.withRecipeCut { _, _ -> Unit } }
+        val newer = VmHarness.onMain("new owner snapshot") { store.loadSnapshot() }
+        assertEquals(original.marker, newer.marker)
+        assertTrue(original.epoch != newer.epoch)
+        val edited = newer.copy(library = newer.library.copy(beans = newer.library.beans.map { it.copy(name = "Newer bag", remaining = 31f) }))
+        assertTrue(VmHarness.onMain("save ordinary newer owner edit") { store.save(edited) })
+        val raw = file.readText()
+        val before = VmHarness.bridge(vm).recipeRunViewJson()
+        repeat(2) {
+            assertFails { VmHarness.onMain("refused stale UI cut, attempt $it") { controller.recipeLossCheckpointForTest(1, 100_001) } }
+            assertTrue(controller.recipeLibraryBlockedForTest)
+            assertEquals(raw, file.readText())
+            assertEquals(before, VmHarness.bridge(vm).recipeRunViewJson())
+        }
+        assertEquals(31f, VmHarness.onMain("newer bag remains durable") { store.loadSnapshot().library.beans.single().remaining })
+    }
+
+    @Test fun `a refused stale UI owner cannot resurrect an erased library on retry`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val store = LibraryStore(VmHarness.app(), coreJson)
+        val file = File(VmHarness.app().filesDir, LibraryStore.FILE_NAME)
+        val before = VmHarness.bridge(vm).recipeRunViewJson()
+        assertTrue(VmHarness.onMain("erase actual library files from another owner") { store.erase() }.isEmpty())
+        assertFalse(file.exists())
+        repeat(2) {
+            assertFails { VmHarness.onMain("refused stale post-erase cut, attempt $it") { controller.recipeLossCheckpointForTest(1, 100_001) } }
+            assertTrue(controller.recipeLibraryBlockedForTest)
+            assertFalse(file.exists())
+            assertEquals(before, VmHarness.bridge(vm).recipeRunViewJson())
+        }
+    }
+
+    @Test fun `an admitted UI owner can retry a failed library flush without re-taking native input`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val store = LibraryStore(VmHarness.app(), coreJson)
+        val file = File(VmHarness.app().filesDir, LibraryStore.FILE_NAME)
+        var failedWrites = 0
+        SafeFile.beforeRename = { if (it.name == "${file.name}.tmp") {
+            failedWrites++
+            throw IOException("synthetic library flush failure")
+        } }
+        controller.mutateBean(bagId) { it.copy(name = "Admitted bag", remaining = 33f) }
+        assertFails { VmHarness.onMain("flush admitted UI snapshot") { controller.recipeLossCheckpointForTest(1, 100_001) } }
+        assertTrue(controller.recipeLibraryBlockedForTest)
+        assertTrue(failedWrites >= 2, "ordinary queued save and exclusive flush both failed")
+        assertEquals(40f, VmHarness.onMain("old durable library") { store.loadSnapshot().library.beans.single().remaining })
+        SafeFile.beforeRename = {}
+        VmHarness.onMain("retry the admitted but unwritten UI snapshot") { controller.recipeLossCheckpointForTest(1, 100_001) }
+        assertFalse(controller.recipeLibraryBlockedForTest)
+        val saved = VmHarness.onMain("admitted library is durable") { store.loadSnapshot().library.beans.single() }
+        assertEquals(33f, saved.remaining)
+        assertEquals("Admitted bag", saved.name)
+    }
+
     @Test fun `runner Redo retains exact positive owner until rowless loss and closes linked group without summary`() {
         val vm = setup()
         val controller = VmHarness.library(vm)

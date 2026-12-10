@@ -173,10 +173,13 @@ class LibraryStore(private val context: Context, private val json: Json) {
 
         fun snapshot() = Snapshot(library, marker, cutEpoch)
 
-        /** Flush the last admitted UI state before fresh input, never during recovery. */
-        fun flushBeforeCapture(snapshot: Snapshot) {
+        /** Admit the original UI state before any rebase or physical write.
+         * Only a validated owner may retry with the epoch taken by this cut.
+         * A refused CAS cannot acquire a new epoch for its stale bytes. */
+        fun flushBeforeCapture(snapshot: Snapshot, admitted: (Snapshot) -> Unit) {
             check(readRecipePrimary(journalFile) == null) { "Recover the recipe receipt before flushing UI" }
             check(!snapshot.pending && snapshot.epoch == beforeEpoch && snapshot.marker == marker) { "UI library cut changed" }
+            admitted(snapshot.copy(epoch = cutEpoch))
             if (snapshot.library == library) return
             SafeFile.write(file, encodeLocal(snapshot.library, marker), keepBackup = marker == null)
             library = snapshot.library
