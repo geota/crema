@@ -64,6 +64,7 @@ import type {
 	ShotDebit,
 	ShotDebitInput
 } from '#lib/core/crema-core.js';
+import type { ShotEditSettle, ShotEditSettled } from '#lib/history/shot-edits.js';
 import {
 	type Bean,
 	type Roaster,
@@ -642,6 +643,70 @@ export class BeanLibraryStore {
 		if (from && plan.fromRemaining != null) this.updateBean(from.id, { remaining: plan.fromRemaining });
 		if (to && plan.toRemaining != null) this.updateBean(to.id, { remaining: plan.toRemaining });
 		return plan;
+	}
+
+	/**
+	 * Shot detail's Save (X43): the bags a shot's saved edits move, each
+	 * written at most once. A new bag is the core's `shot_bag_move` with what
+	 * the row recorded (its `bagDebit` and its old dose, as {@link
+	 * moveShotDebit}); a dose change then re-settles the new bag from the
+	 * plan's debit (`resettle_remaining`), unless the row took nothing here (a
+	 * replay or a remote's copy of the hub's shot). A dose change on the same
+	 * bag is {@link resettleBean}. Never worked out from a weight.
+	 */
+	settleShotEdit(input: ShotEditSettle): ShotEditSettled {
+		const none: ShotEditSettled = { moves: false, bagDebit: null, emptiedBagId: null };
+		const tookNothing = input.replay || input.mirrorCopy;
+		const doseChanged = (input.oldDoseG ?? 0) !== (input.newDoseG ?? 0);
+		if (input.fromBagId === input.toBagId) {
+			if (!doseChanged || !input.fromBagId || tookNothing) return none;
+			const before = this.getBean(input.fromBagId)?.remaining ?? null;
+			const taken = this.resettleBean(input.fromBagId, input.bagDebit, input.oldDoseG, input.newDoseG);
+			const left = this.getBean(input.fromBagId)?.remaining ?? null;
+			const emptied = before != null && before > 0 && left === 0 ? input.fromBagId : null;
+			return { moves: true, bagDebit: taken, emptiedBagId: emptied };
+		}
+		const from = input.fromBagId ? this.getBean(input.fromBagId) : null;
+		const to = input.toBagId ? this.getBean(input.toBagId) : null;
+		const plan = JSON.parse(
+			wasmShotBagMoveJson(
+				JSON.stringify({
+					fromBagId: input.fromBagId ?? undefined,
+					fromBag: from ? bagWeight(from) : undefined,
+					toBagId: input.toBagId ?? undefined,
+					toBag: to ? bagWeight(to) : undefined,
+					bagDebit: input.bagDebit ?? undefined,
+					// The dose the row took at; a new dose re-settles below.
+					doseG: input.oldDoseG ?? undefined,
+					remote: false,
+					mirrorRow: false,
+					mirrorCopy: input.mirrorCopy,
+					replay: input.replay
+				} satisfies ShotBagMoveInput)
+			)
+		) as ShotBagMove;
+		if (!plan.moves) return none;
+		let toRemaining = plan.toRemaining ?? null;
+		let bagDebit = plan.bagDebit ?? null;
+		let emptied = plan.toEmptied;
+		if (to && doseChanged && !tookNothing) {
+			const row = [
+				toRemaining ?? to.remaining,
+				to.bagSize,
+				bagDebit ?? undefined,
+				input.oldDoseG ?? 0,
+				input.newDoseG ?? 0
+			] as const;
+			bagDebit = resettled_bag_debit(...row);
+			const next = resettle_remaining(...row);
+			if (next !== undefined) {
+				toRemaining = next;
+				emptied = to.remaining > 0 && next === 0;
+			}
+		}
+		if (from && plan.fromRemaining != null) this.updateBean(from.id, { remaining: plan.fromRemaining });
+		if (to && toRemaining != null) this.updateBean(to.id, { remaining: toRemaining });
+		return { moves: true, bagDebit, emptiedBagId: emptied && to ? to.id : null };
 	}
 
 	/**

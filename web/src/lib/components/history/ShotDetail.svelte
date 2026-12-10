@@ -7,7 +7,6 @@
 	import { uploadMenuEntry, viewableTargets, type UploadTarget } from '#lib/history/upload-targets.js';
 	import Icon from '#lib/icons/Icon.svelte';
 	import StarRating from '#lib/components/common/StarRating.svelte';
-	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
 	import DropIcon from 'phosphor-svelte/lib/DropIcon';
 	import GaugeIcon from 'phosphor-svelte/lib/GaugeIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
@@ -19,11 +18,12 @@
 	 * editable tasting-notes / star-rating block.
 	 *
 	 * The curve chart is the **real** stored telemetry, redrawn by
-	 * {@link StaticShotChart}. Tasting notes and the star rating are editable
-	 * and persisted to the `lib/history` store. Save-as-profile is a stub
-	 * (`// TODO`).
+	 * {@link StaticShotChart}. Every field edit (rating, notes, tags, grind,
+	 * bean, grinder, people, privacy, dose, a manual log's facts) waits in one
+	 * draft that the detail shows applied; one Save hands it to the page
+	 * (X43, `#lib/history/shot-edits.js`), Discard drops it.
 	 */
-	import type { AnyShot, ManualBrewPatch, StoredShot } from '#lib/history/index.js';
+	import type { AnyShot, StoredShot } from '#lib/history/index.js';
 	import {
 		brewSampleCountOf,
 		getHistoryStore,
@@ -83,8 +83,9 @@
 	import BeanPicker from './BeanPicker.svelte';
 	import HeaderBlock from '#lib/components/brew/HeaderBlock.svelte';
 	import QuickStepper from '#lib/components/brew/QuickStepper.svelte';
-	import { doseProvenanceLine, editedShotDose } from '#lib/history/dose-edit.js';
-	import { guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
+	import { doseProvenanceLine } from '#lib/history/dose-edit.js';
+	import { applyShotEdits, changedFields, type ShotEditDraft } from '#lib/history/shot-edits.js';
+	import { confirmDiscardChanges, guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import { quickControlBounds } from '#lib/core/bounds.js';
 	import { requestDialIn } from '#lib/components/brew/dial-in.svelte.js';
 	import { goto } from '$app/navigation';
@@ -114,25 +115,14 @@
 
 	let {
 		shot: shotProp,
-		onNotesChange,
-		onNextPlanChange,
-		onRatingChange,
-		onPrivacyChange,
-		onGrinderModelChange,
-		onPersonChange,
+		onSaveEdits = null,
 		baristaSuggestions = [],
 		drinkerSuggestions = [],
-		onTagsChange,
-		onGrindChange,
-		onGrindRpmChange,
-		onBeanChange,
 		onDelete,
 		canDeleteRemote = false,
 		uploadTargets = [],
 		onUpload = null,
 		onLogAgain = null,
-		onManualBrewEdit = null,
-		onShotDoseEdit = null,
 		onUnsavedChange = null,
 		onPinnedChange = null,
 		phoneMenuOpen = $bindable(false),
@@ -146,52 +136,18 @@
 		shot: AnyShot | null;
 		/** Load the whole shot; the history's `loadShot` by default. */
 		loadShot?: (id: string) => Promise<StoredShot | undefined>;
-		/** Persist edited tasting notes. */
-		onNotesChange: (id: string, notes: string) => void;
-		/** Persist the edited forward-looking "next time" plan. */
-		onNextPlanChange: (id: string, nextPlan: string) => void;
-		/** Persist an edited star rating. */
-		onRatingChange: (id: string, rating: number) => void;
 		/**
-		 * Persist a per-shot Visualizer privacy override; `null` reverts to
-		 * the `Settings.visualizerPrivacy` default.
+		 * Shot detail's one Save (X43): every pending field edit at once, by
+		 * the id this detail was mounted for. The page writes it once,
+		 * settles the bag once and syncs once (`saveShotEdits`). `null` keeps
+		 * the dose, a manual log's facts and the speed read-only; other edits
+		 * then have nowhere to go.
 		 */
-		onPrivacyChange: (id: string, privacy: 'public' | 'unlisted' | 'private' | null) => void;
-		/**
-		 * Persist an edited grinder name. `null` clears it (the shot then has
-		 * no grinder), a string sets it.
-		 */
-		onGrinderModelChange: (id: string, grinderModel: string | null) => void;
-		/**
-		 * Persist who made (`barista`) or drank (`drinker`) the shot. `null`
-		 * clears it.
-		 */
-		onPersonChange: (id: string, field: 'barista' | 'drinker', name: string | null) => void;
+		onSaveEdits?: ((id: string, draft: ShotEditDraft) => void) | null;
 		/** Barista names used before, most recent first. */
 		baristaSuggestions?: readonly string[];
 		/** Drinker names used before, most recent first. */
 		drinkerSuggestions?: readonly string[];
-		/** Persist edited shot-level tags. */
-		onTagsChange: (id: string, tags: string[]) => void;
-		/**
-		 * Persist the grind THIS shot was pulled at (issue #16) — the
-		 * detail's grind stepper. Writes the per-shot value; display and
-		 * the Visualizer wire fall back to the bean snapshot when unset.
-		 */
-		onGrindChange: (id: string, grinderSetting: string | null) => void;
-		/**
-		 * Persist the shot's grinding speed (rpm; `null` clears it) — the RPM
-		 * field for a variable-speed grinder (spec grinder-ble §4.2). Optional:
-		 * without it the field is read-only.
-		 */
-		onGrindRpmChange?: (id: string, grindRpm: number | null) => void;
-		/**
-		 * Retroactively (re)bind the shot to a live bean — caller wraps
-		 * `HistoryStore.setBeanFromLive` so the shared `snapshotFromBean`
-		 * helper handles the live → snapshot mapping. Passing `null`
-		 * clears the binding (shot becomes bean-less).
-		 */
-		onBeanChange: (id: string, bean: Bean | null, roaster: Roaster | null) => void;
 		/**
 		 * Delete this shot. `remote: false` removes it from the local
 		 * history only; `remote: true` also pushes a DELETE to Visualizer.
@@ -230,26 +186,12 @@
 		 */
 		onPinnedChange?: ((id: string, pinned: boolean) => void) | null;
 		/**
-		 * Persist an edited user-entered fact of a MANUAL brew row
-		 * (dose / water / temp / time). The caller re-settles bean
-		 * inventory on dose changes. `null` (or a non-manual row)
-		 * renders the facts read-only.
+		 * Told whether the detail holds unsaved edits, with the id it was
+		 * mounted for, so the page asks "Discard unsaved changes?" before
+		 * showing another shot and keeps this one meanwhile. Told `false` when
+		 * the detail goes.
 		 */
-		onManualBrewEdit?: ((id: string, patch: ManualBrewPatch) => void) | null;
-		/**
-		 * A machine shot's dose Save (#666, X43): the stepper holds the new
-		 * dose here until Save, which calls this once; the page saves it
-		 * through the core's `edit_shot_dose` (the source becomes typed, the
-		 * weighed capture stays) and re-settles the bag. `null` keeps it
-		 * read-only.
-		 */
-		onShotDoseEdit?: ((id: string, doseG: number) => void) | null;
-		/**
-		 * Told whether the detail holds unsaved edits (the stepped dose), so
-		 * the page asks "Discard unsaved changes?" before showing another
-		 * shot. Told `false` when the detail goes.
-		 */
-		onUnsavedChange?: ((unsaved: boolean) => void) | null;
+		onUnsavedChange?: ((unsaved: boolean, id: string) => void) | null;
 		/** The phone arrangement's ⋮ sheet. The top bar's button opens it. */
 		phoneMenuOpen?: boolean;
 	} = $props();
@@ -263,10 +205,43 @@
 	 */
 	const shotId = untrack(() => (shotProp as AnyShot).id);
 	let lastShot = untrack(() => shotProp as AnyShot);
-	const shot = $derived.by(() => {
+	/** The shot as stored: what Save compares with, and Discard returns to. */
+	const saved = $derived.by(() => {
 		if (shotProp?.id === shotId) lastShot = shotProp;
 		return lastShot;
 	});
+
+	// ── One save model (X43) ─────────────────────────────────────────────
+	const library = getBeanStore();
+	/** Every field edited and not yet saved; an absent field is untouched. */
+	let edits = $state.raw<ShotEditDraft>({});
+	/**
+	 * The shot as Save would store it, so a derived value (the ratio, the dose
+	 * line, the grind label) reads the pending edits. The page reads this.
+	 */
+	const shot = $derived(applyShotEdits(saved, edits, { grinders: library.allGrinders }));
+	/** Some field differs from the stored shot (edited and put back is not). */
+	const unsaved = $derived(changedFields(saved, shot).size > 0);
+	/** Put one field in the draft. */
+	function edit<K extends keyof ShotEditDraft>(key: K, value: ShotEditDraft[K]): void {
+		edits = { ...edits, [key]: value };
+	}
+	/**
+	 * The tags as the field now shows them. Save applies the change from the
+	 * stored tags, so a tag a pull adds meanwhile stays (#626, #942).
+	 */
+	function editTags(tags: string[]): void {
+		edits = { ...edits, tags, tagsBase: edits.tagsBase ?? saved.tags ?? [] };
+	}
+	/** Take one field back out of the draft. */
+	function unedit(key: keyof ShotEditDraft): void {
+		const { [key]: _gone, ...rest } = edits;
+		edits = rest;
+	}
+	/** A text field's value: as typed while edited, else as stored. */
+	function typed(key: 'notes' | 'nextPlan' | 'grinderModel' | 'barista' | 'drinker', stored: string | null | undefined): string {
+		return key in edits ? (edits[key] ?? '') : (stored ?? '');
+	}
 
 	// ── The whole shot (#310 P4w) ────────────────────────────────────────
 	/**
@@ -280,7 +255,7 @@
 	let loadedWhole = $state.raw<StoredShot | null>(null);
 	let loadFailed = $state(false);
 	$effect(() => {
-		const row = shot;
+		const row = saved;
 		if (!isShotRow(row)) return;
 		void row.summary;
 		loadFailed = false;
@@ -293,14 +268,15 @@
 	});
 	/** The shot whole: the row's fields as they are now, with the loaded heavy parts. */
 	const full = $derived.by<StoredShot | null>(() => {
-		if (!isShotRow(shot)) return shot;
+		const row = saved;
+		if (!isShotRow(row)) return row;
 		const w = loadedWhole;
-		if (!w || w.id !== shot.id) return null;
-		const { summary: _s, ...fields } = shot;
+		if (!w || w.id !== row.id) return null;
+		const { summary: _s, ...fields } = row;
 		return {
 			...fields,
 			profile: w.profile ?? null,
-			record: { duration: shot.record.duration, samples: w.record.samples },
+			record: { duration: row.record.duration, samples: w.record.samples },
 			...(w.brewSeries ? { brewSeries: w.brewSeries } : {})
 		};
 	});
@@ -339,14 +315,15 @@
 	const isBrew = $derived(isBrewLog(shot));
 	/** Manually logged: user-entered facts stay editable. */
 	const manual = $derived(isManualLog(shot));
-	const factsEditable = $derived(manual && onManualBrewEdit != null);
+	const factsEditable = $derived(manual && onSaveEdits != null);
 	/** Why the date just entered was refused; the field keeps it to correct. */
 	let dateError = $state<string | null>(null);
 	function commitDate(value: string): void {
-		const at = fromLocalInput(value, shot.completedAt);
+		const at = fromLocalInput(value, saved.completedAt);
 		dateError = brewDateError(at, Date.now());
-		if (dateError || value === toLocalInput(shot.completedAt)) return;
-		onManualBrewEdit?.(shotId, { completedAt: at });
+		if (dateError) return;
+		if (value === toLocalInput(saved.completedAt)) unedit('completedAt');
+		else edit('completedAt', at);
 	}
 
 	/** "0:27" / "3:05" — one duration format for shots and pourovers. */
@@ -366,12 +343,8 @@
 	let editing = $state(false);
 	/** Tap-to-enlarge: the shot chart in a full-viewport modal (issue #11). */
 	let chartExpanded = $state(false);
-	/** The draft notes text while editing. */
-	let draft = $state('');
 	/** Whether the bean-picker modal is open. */
 	let pickerOpen = $state(false);
-
-	const library = getBeanStore();
 
 	/**
 	 * Tag suggestions for the inline TagInput — every other shot's
@@ -436,7 +409,7 @@
 	 */
 	let quality = $state.raw<ShotQualityReport | null>(null);
 	$effect(() => {
-		const id = shot.id;
+		const id = shotId;
 		const whole = full;
 		quality = null;
 		// Over the whole shot only: a row has no samples to analyse.
@@ -509,43 +482,57 @@
 	// ── The dose and where it came from (#666) ─────────────────────────
 	/** The dose stepper is open. */
 	let editingDose = $state(false);
-	/**
-	 * The stepped dose, held until Save (X43): nothing is written, re-settled
-	 * or synced while stepping. `null` until the first step.
-	 */
-	let pendingDose = $state<number | null>(null);
-	/** The shot has an unsaved dose: stepped away from the saved one. */
-	const doseUnsaved = $derived(pendingDose !== null && pendingDose !== (shot.metadata.dose ?? null));
+	/** A machine shot's dose can be stepped (a manual log's is a fact below). */
+	const doseEditable = $derived(onSaveEdits != null && !manual);
 	/**
 	 * "18.1 g · weighed on Lunar", "18.4 g · typed (weighed 18.1 g)", or null
-	 * with no dose. An unsaved dose reads as the core's edit would save it.
+	 * with no dose. A pending dose reads as the core's edit would save it.
 	 */
-	const doseLine = $derived(
-		doseProvenanceLine(
-			doseUnsaved && pendingDose !== null
-				? { ...shot.metadata, ...editedShotDose(shot, pendingDose) }
-				: shot.metadata,
-			settings.current.weightUnit
-		)
-	);
+	const doseLine = $derived(doseProvenanceLine(shot.metadata, settings.current.weightUnit));
 	const doseBounds = quickControlBounds().doseG;
-	/** Leave the dose as saved and close the stepper. */
-	function discardDose(): void {
-		pendingDose = null;
+	/** The Discard / Save row shows: the dose stepper is open, or an edit waits. */
+	const editsOpen = $derived(editingDose || unsaved);
+	/**
+	 * The row is out of the viewport. It sticks to the top of the scrolling
+	 * page, but where the window scrolls instead (the wide page, unless Brew
+	 * pinned it) it can scroll away: a floating Discard / Save then stands in
+	 * on the wide layout, so pending edits always show they aren't saved.
+	 */
+	let rowOut = $state(false);
+	const watchRow: Attachment<HTMLElement> = (node) => {
+		if (typeof IntersectionObserver === 'undefined') return;
+		const io = new IntersectionObserver((entries) => (rowOut = !entries[entries.length - 1].isIntersecting));
+		io.observe(node);
+		// The observer reports at once on the next row, so no reset here (a
+		// state write mid-teardown is refused).
+		return () => io.disconnect();
+	};
+	/** Drop every pending edit and close the editors. */
+	function discardEdits(): void {
+		edits = {};
 		editingDose = false;
+		editing = false;
+		planEditing = false;
+		dateError = null;
 	}
-	/** Save the stepped dose: one call, and only when it changed. */
-	function saveDose(): void {
-		if (doseUnsaved && pendingDose !== null) onShotDoseEdit?.(shotId, pendingDose);
-		discardDose();
+	/** Save every pending edit: one call, and only with a net change. */
+	function saveEdits(): void {
+		if (unsaved) onSaveEdits?.(shotId, edits);
+		discardEdits();
 	}
-	// Leaving with an unsaved dose asks first, as the editors do: Back, a tab,
-	// a link (the page asks before showing another shot).
-	guardUnsavedChanges(() => doseUnsaved, discardDose);
+	// Leaving with unsaved edits asks first, as the editors do: Back, a tab,
+	// a link. The page asks before showing another shot.
+	guardUnsavedChanges(() => unsaved, discardEdits);
 	$effect(() => {
-		onUnsavedChange?.(doseUnsaved);
+		onUnsavedChange?.(unsaved, shotId);
 	});
-	$effect(() => () => onUnsavedChange?.(false));
+	$effect(() => () => onUnsavedChange?.(false, shotId));
+	/** Delete the shot, its unsaved edits discarded first. */
+	async function deleteShot(remote: boolean): Promise<void> {
+		if (unsaved && !(await confirmDiscardChanges())) return;
+		discardEdits();
+		onDelete?.(shotId, { remote });
+	}
 	/** Peak pressure in the chosen pressure unit. */
 	const peakPressureM = $derived(convertPressure(peaks.peakPressure, settings.current.pressureUnit));
 	/** Peak temperature in the chosen temperature unit. */
@@ -561,7 +548,7 @@
 	 *  estimate (#675), from the core. */
 	let estimateSuffix = $state('');
 	$effect(() => {
-		const n = full?.estimateModelShots ?? shot.estimateModelShots ?? null;
+		const n = full?.estimateModelShots ?? saved.estimateModelShots ?? null;
 		let live = true;
 		estimateSuffix = '';
 		if (n != null) void flowCal.estimateSuffix(n).then((s) => live && (estimateSuffix = s));
@@ -612,22 +599,6 @@
 	// sends no grinder (no settings fallback, REVIEW-FINAL S3).
 	const detailUid = $props.id();
 	const grinderInputId = `${detailUid}-grinder`;
-	function commitGrinderModel(raw: string): void {
-		const trimmed = raw.trim();
-		const next = trimmed.length > 0 ? trimmed : null;
-		// Only persist on real changes so a click-and-blur doesn't churn.
-		if ((shot.grinderModel ?? null) === next) return;
-		onGrinderModelChange(shotId, next);
-	}
-
-	// ── Barista / drinker (dye2 audit #1) ─────────────────────────────────
-	// Free text with the names used before offered as suggestions. Blank
-	// clears; only real changes persist, like the grinder model.
-	function commitPerson(field: 'barista' | 'drinker', raw: string): void {
-		const next = raw.trim() || null;
-		if ((shot.metadata[field] ?? null) === next) return;
-		onPersonChange(shotId, field, next);
-	}
 
 	// ── Header blocks (issue #16 round 4) — the Brew page's profile/bean
 	// blocks over the shot's frozen snapshot, via the SAME shared
@@ -692,7 +663,7 @@
 	const grindStart = $derived(grindStartFromBlank(grindScale));
 	const grindFmt = (v: number): string => grindText(v, grindScale);
 	function commitGrind(v: number): void {
-		onGrindChange(shotId, grindText(v, grindScale));
+		edit('grinderSetting', grindText(v, grindScale));
 	}
 
 	// ── The connected grinder (spec grinder-ble §4.2, §7) ─────────────────
@@ -709,42 +680,18 @@
 		const t = raw.trim();
 		const n = t === '' ? null : Math.round(Number(t));
 		if (n !== null && (!Number.isFinite(n) || n <= 0)) return;
-		if ((shot.grindRpm ?? null) === n) return;
-		onGrindRpmChange?.(shotId, n);
+		edit('grindRpm', n);
 	}
 
-	/** Open the notes editor, seeding the draft from the current notes. */
-	function startEdit(): void {
-		draft = shot.metadata.notes ?? '';
-		editing = true;
-	}
-	/** Save the draft notes and leave edit mode. */
-	function saveNotes(): void {
-		onNotesChange(shotId, draft);
-		editing = false;
-	}
-
-	// ── "Next time" plan — same edit pattern as the notes block.
+	// ── Notes and the "next time" plan: their text is in the draft.
 	/** Whether the plan block is in edit mode. */
 	let planEditing = $state(false);
-	/** The draft plan text while editing. */
-	let planDraft = $state('');
-	/** Open the plan editor, seeding the draft from the current plan. */
-	function startPlanEdit(): void {
-		planDraft = shot.metadata.nextPlan ?? '';
-		planEditing = true;
-	}
-	/** Save the draft plan and leave edit mode. */
-	function savePlan(): void {
-		onNextPlanChange(shotId, planDraft);
-		planEditing = false;
-	}
 
-	/** Current star rating (0..5); coerce undefined/null to 0. */
+	/** Current star rating (0..5), pending included; undefined/null is 0. */
 	const rating = $derived(shot.metadata.rating ?? 0);
 	/** Set the star rating (clicking the same star again clears it). */
 	function setStar(n: number): void {
-		onRatingChange(shotId, rating === n ? 0 : n);
+		edit('rating', rating === n ? 0 : n);
 	}
 
 	/**
@@ -756,16 +703,16 @@
 	 */
 	let hasCapture = $state<boolean | null>(null);
 	$effect(() => {
-		const id = shot.id;
+		const id = shotId;
 		hasCapture = null;
 		void getCaptureStore()
 			.has(id)
 			.then((present) => {
 				// Guard against a stale resolve landing after the shot changed.
-				if (shot.id === id) hasCapture = present;
+				if (shotId === id) hasCapture = present;
 			})
 			.catch(() => {
-				if (shot.id === id) hasCapture = null;
+				if (shotId === id) hasCapture = null;
 			});
 	});
 
@@ -782,7 +729,7 @@
 			if (!whole) throw new Error('This shot could not be read.');
 			const json = exportStoredShotAsV2Json(whole);
 			const blob = new Blob([json], { type: 'application/json' });
-			downloadBlob(shotFilename(shot), blob);
+			downloadBlob(shotFilename(saved), blob);
 		} catch (err) {
 			console.error('Shot export failed', err);
 			toast.error(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -872,8 +819,11 @@
 	 * dose and the persisted dial targets. Load-into-brew — no duplicate
 	 * history record is created.
 	 */
-	function startFromShot(): void {
-		requestDialIn(shot);
+	async function startFromShot(): Promise<void> {
+		// It leaves the page: unsaved edits are discarded first.
+		if (unsaved && !(await confirmDiscardChanges())) return;
+		discardEdits();
+		requestDialIn(saved);
 		void goto(resolve('/'));
 	}
 
@@ -895,37 +845,6 @@
 	/** Open an uploaded copy that has no public page (the owner's account view). */
 	function openView(target: UploadTarget): void {
 		if (target.viewUrl) window.open(target.viewUrl, '_blank', 'noopener');
-	}
-
-	/**
-	 * Commit a text field on `change`, and as it leaves the page with text in
-	 * it: Back or a rotation takes the field away mid-edit, and whether a removed
-	 * element fires `change` is up to the browser. Each value commits once.
-	 */
-	function commitField(
-		stored: () => string,
-		commit: (value: string) => void
-	): Attachment<HTMLInputElement | HTMLTextAreaElement> {
-		return (node) => {
-			/** Queued but not yet in the store, so `stored()` can't rule it out. */
-			let pending: string | null = null;
-			const flush = (): void => {
-				const value = node.value;
-				if (value === pending || value === stored()) return;
-				pending = value;
-				// In a microtask: removing a focused field fires `change` in the
-				// middle of Svelte's teardown, where state writes are forbidden.
-				queueMicrotask(() => {
-					pending = null;
-					commit(value);
-				});
-			};
-			node.addEventListener('change', flush);
-			return () => {
-				node.removeEventListener('change', flush);
-				flush();
-			};
-		};
 	}
 
 	// ── Phone arrangement ────────────────────────────────────────────────
@@ -967,7 +886,7 @@
 						sub: 'From this device. Anything uploaded stays there.',
 						danger: true,
 						dividerAbove: true,
-						onclick: () => onDelete?.(shotId, { remote: false })
+						onclick: () => void deleteShot(false)
 					},
 					{
 						id: 'delete-remote',
@@ -978,7 +897,7 @@
 							: 'Unavailable — this shot is not on Visualizer, or sync is off / signed out.',
 						danger: true,
 						disabled: !canDeleteRemote,
-						onclick: () => onDelete?.(shotId, { remote: true })
+						onclick: () => void deleteShot(true)
 					}
 				]
 			: [];
@@ -1061,11 +980,11 @@
 		pickerOpen = false;
 	}
 	function pickBean(bean: Bean, roaster: Roaster | null): void {
-		onBeanChange(shotId, bean, roaster);
+		edit('bean', { bean, roaster });
 		pickerOpen = false;
 	}
 	function clearBean(): void {
-		onBeanChange(shotId, null, null);
+		edit('bean', { bean: null, roaster: null });
 		pickerOpen = false;
 	}
 </script>
@@ -1138,36 +1057,49 @@
 	{/if}
 {/snippet}
 
+{#snippet editsRow()}
+	<!-- The page's one Save (X43): every pending edit, the stepped dose with them. -->
+	<span class="hi-edits" data-testid="shot-edits">
+		{#if editingDose}
+			<QuickStepper
+				value={shot.metadata.dose ?? null}
+				blankStart={shot.metadata.doseWeighed?.grams ?? 18}
+				name="Dose"
+				unit="g"
+				min={doseBounds.min}
+				max={doseBounds.max}
+				step={doseBounds.step}
+				onChange={(n) => edit('dose', n)}
+			/>
+		{/if}
+		<span class="hi-dose-actions">
+			<button type="button" class="hi-dose-btn" onclick={discardEdits}>Discard</button>
+			<button type="button" class="hi-dose-btn is-primary" disabled={!unsaved} onclick={saveEdits}
+				>Save</button
+			>
+		</span>
+	</span>
+{/snippet}
+
 {#snippet doseFact(cls: string)}
-	<!-- A machine shot's dose and its source (#666); Save makes it typed (X43). -->
-	<div class={['hi-dose', cls]} data-testid="dose-provenance">
+	<!-- A machine shot's dose and its source (#666); Save makes it typed (X43).
+	     With edits pending the row holds Discard / Save and stays in view. -->
+	<div class={['hi-dose', cls, editsOpen && 'is-pending']} data-testid="dose-provenance" {@attach watchRow}>
 		<span class="hi-dose-line">Dose {doseLine ?? '—'}</span>
-		{#if onShotDoseEdit}
-			{#if editingDose}
-				<QuickStepper
-					value={pendingDose ?? shot.metadata.dose ?? null}
-					blankStart={shot.metadata.doseWeighed?.grams ?? 18}
-					name="Dose"
-					unit="g"
-					min={doseBounds.min}
-					max={doseBounds.max}
-					step={doseBounds.step}
-					onChange={(n) => (pendingDose = n)}
-				/>
-				<span class="hi-dose-actions">
-					<button type="button" class="hi-dose-btn" onclick={discardDose}>Discard</button>
-					<button
-						type="button"
-						class="hi-dose-btn is-primary"
-						disabled={!doseUnsaved}
-						onclick={saveDose}>Save</button
-					>
-				</span>
-			{:else}
-				<button type="button" class="hi-dose-btn" onclick={() => (editingDose = true)}>Edit dose</button>
-			{/if}
+		{#if doseEditable && !editingDose}
+			<button type="button" class="hi-dose-btn" onclick={() => (editingDose = true)}>Edit dose</button>
+		{/if}
+		{#if editsOpen}
+			{@render editsRow()}
 		{/if}
 	</div>
+{/snippet}
+
+{#snippet brewEdits(cls: string)}
+	<!-- A brew row has no dose line: its Discard / Save row sits under the facts. -->
+	{#if editsOpen}
+		<div class={['hi-dose', cls, 'is-pending']} {@attach watchRow}>{@render editsRow()}</div>
+	{/if}
 {/snippet}
 
 {#snippet brewFacts()}
@@ -1191,10 +1123,10 @@
 							const raw = e.currentTarget.value.trim();
 							const m = /^(\d+):([0-5]?\d)$/.exec(raw);
 							const secs = m ? Number(m[1]) * 60 + Number(m[2]) : Number(raw);
-							onManualBrewEdit?.(shotId, {
-								durationMs:
-									Number.isFinite(secs) && secs > 0 ? Math.round(secs * 1000) : null
-							});
+							edit(
+								'durationMs',
+								Number.isFinite(secs) && secs > 0 ? Math.round(secs * 1000) : null
+							);
 						}}
 					/>
 				{:else}
@@ -1212,7 +1144,7 @@
 						min={0}
 						max={200}
 						step={0.5}
-						onChange={(n) => onManualBrewEdit?.(shotId, { dose: n > 0 ? n : null })}
+						onChange={(n) => edit('dose', n > 0 ? n : null)}
 					/>
 				{:else}
 					<div class="hi-metric-v">
@@ -1229,13 +1161,7 @@
 						min={0}
 						max={2000}
 						step={method === 'espresso' ? 1 : 10}
-						onChange={(n) =>
-							onManualBrewEdit?.(
-								shotId,
-								method === 'espresso'
-									? { yieldOut: n > 0 ? n : null }
-									: { waterG: n > 0 ? n : null }
-							)}
+						onChange={(n) => edit(method === 'espresso' ? 'yieldOut' : 'waterG', n > 0 ? n : null)}
 					/>
 				{:else}
 					<div class="hi-metric-v">{brewOutValue}<em>g</em></div>
@@ -1254,7 +1180,7 @@
 						min={0}
 						max={100}
 						step={1}
-						onChange={(n) => onManualBrewEdit?.(shotId, { brewTempC: n > 0 ? n : null })}
+						onChange={(n) => edit('brewTempC', n > 0 ? n : null)}
 					/>
 				{:else}
 					<div class="hi-metric-v">
@@ -1286,7 +1212,7 @@
 		<TagInput
 			tags={shot.tags ?? []}
 			suggestions={tagSuggestions}
-			onChange={(tags) => onTagsChange(shotId, tags)}
+			onChange={editTags}
 		/>
 	</div>
 {/snippet}
@@ -1299,8 +1225,8 @@
 			class="hi-grinder-input"
 			type="text"
 			placeholder="No grinder"
-			value={shot.grinderModel ?? ''}
-			{@attach commitField(() => shot.grinderModel ?? '', commitGrinderModel)}
+			value={typed('grinderModel', saved.grinderModel)}
+			oninput={(e) => edit('grinderModel', e.currentTarget.value)}
 		/>
 		<span class="hi-grinder-hint">
 			{shot.grinderModel ? 'The grinder this shot names.' : 'No grinder recorded. Free text.'}
@@ -1320,9 +1246,9 @@
 						type="text"
 						inputmode="numeric"
 						placeholder="—"
-						readonly={!onGrindRpmChange}
+						readonly={!onSaveEdits}
 						value={shot.grindRpm != null ? String(shot.grindRpm) : ''}
-						{@attach commitField(() => (shot.grindRpm != null ? String(shot.grindRpm) : ''), commitRpm)}
+						oninput={(e) => commitRpm(e.currentTarget.value)}
 					/>
 					<span class="hi-grinder-hint">rpm</span>
 				</span>
@@ -1348,11 +1274,8 @@
 					autocomplete="off"
 					list={`hi-${field}-names`}
 					placeholder={field === 'barista' ? 'Who made it' : 'Who drank it'}
-					value={shot.metadata[field] ?? ''}
-					{@attach commitField(
-						() => shot.metadata[field] ?? '',
-						(value) => commitPerson(field, value)
-					)}
+					value={typed(field, saved.metadata[field])}
+					oninput={(e) => edit(field, e.currentTarget.value)}
 				/>
 				<datalist id={`hi-${field}-names`}>
 					{#each p.names as name (name)}
@@ -1371,7 +1294,7 @@
 					class="hi-privacy-chip"
 					class:is-on={shot.privacy === p || (shot.privacy == null && defaultPrivacy === p)}
 					aria-pressed={shot.privacy === p || (shot.privacy == null && defaultPrivacy === p)}
-					onclick={() => onPrivacyChange(shotId, shot.privacy === p ? null : p)}
+					onclick={() => edit('privacy', shot.privacy === p ? null : p)}
 					title={shot.privacy == null && defaultPrivacy === p
 						? 'Following the Settings → Sharing default'
 						: undefined}
@@ -1452,6 +1375,7 @@
 
 			{#if isBrew}
 				{@render brewFacts()}
+				{@render brewEdits('is-phone')}
 			{:else}
 				<div class="pshot-tiles">
 					<div class="pshot-tile">
@@ -1529,11 +1453,8 @@
 					<textarea
 						rows="3"
 						placeholder="How did it taste?"
-						value={shot.metadata.notes ?? ''}
-						{@attach commitField(
-							() => shot.metadata.notes ?? '',
-							(value) => onNotesChange(shotId, value)
-						)}
+						value={typed('notes', saved.metadata.notes)}
+						oninput={(e) => edit('notes', e.currentTarget.value)}
 					></textarea>
 				</label>
 				<label class="pshot-field">
@@ -1541,11 +1462,8 @@
 					<textarea
 						rows="2"
 						placeholder={isBrew ? 'What will you change next time?' : 'What will you change next shot?'}
-						value={shot.metadata.nextPlan ?? ''}
-						{@attach commitField(
-							() => shot.metadata.nextPlan ?? '',
-							(value) => onNextPlanChange(shotId, value)
-						)}
+						value={typed('nextPlan', saved.metadata.nextPlan)}
+						oninput={(e) => edit('nextPlan', e.currentTarget.value)}
 					></textarea>
 				</label>
 				{@render tagsField()}
@@ -1568,7 +1486,7 @@
 					</button>
 				{/if}
 			{:else}
-				<button type="button" class="pshot-btn" onclick={startFromShot}>
+				<button type="button" class="pshot-btn" onclick={() => void startFromShot()}>
 					<CoffeeIcon aria-hidden="true" /> Start from shot
 				</button>
 			{/if}
@@ -1667,7 +1585,7 @@
 				icon="ph ph-coffee"
 				label="Start from this shot"
 				title="Prefill the Brew page from this shot — profile, bean, grind and targets"
-				onPrimary={startFromShot}
+				onPrimary={() => void startFromShot()}
 				caretAriaLabel="More shot actions"
 				menuHead="Shot actions"
 				items={[
@@ -1731,7 +1649,7 @@
 					icon="ph ph-trash"
 					label="Delete"
 					title="Delete this shot from your local history"
-					onPrimary={() => onDelete?.(shotId, { remote: false })}
+					onPrimary={() => void deleteShot(false)}
 					caretAriaLabel="Choose delete scope"
 					menuHead="Delete shot"
 					items={[
@@ -1739,7 +1657,7 @@
 							icon: 'ph-duotone ph-device-mobile',
 							title: 'Delete from this device',
 							sub: 'Removes the shot from your local history. Anything uploaded to Visualizer stays there.',
-							onclick: () => onDelete?.(shotId, { remote: false })
+							onclick: () => void deleteShot(false)
 						},
 						{
 							icon: 'ph-duotone ph-cloud-slash',
@@ -1748,7 +1666,7 @@
 								? 'Removes it locally and deletes the uploaded copy from Visualizer too.'
 								: 'Unavailable — this shot is not on Visualizer, or sync is off / signed out.',
 							disabled: !canDeleteRemote,
-							onclick: () => onDelete?.(shotId, { remote: true })
+							onclick: () => void deleteShot(true)
 						}
 					]}
 				/>
@@ -1852,6 +1770,7 @@
 		     facts are user-entered, so they stay editable (steppers /
 		     time field); measured (guided) rows render read-only. -->
 		{@render brewFacts()}
+		{@render brewEdits('')}
 	{:else}
 	<div class="hi-metrics">
 		<div class="hi-metric">
@@ -1943,20 +1862,19 @@
 	<div class="hi-notes">
 		<div class="hi-notes-head">
 			<span class="t-eyebrow" style="color:var(--fg-3)">Tasting notes</span>
-			{#if editing}
-				<button class="hi-notes-edit" onclick={saveNotes}>
-					<CheckIcon aria-hidden="true" /> Save
-				</button>
-			{:else}
-				<button class="hi-notes-edit" onclick={startEdit}>
+			{#if !editing}
+				<button class="hi-notes-edit" onclick={() => (editing = true)}>
 					<PencilSimpleIcon aria-hidden="true" /> Edit
 				</button>
 			{/if}
 		</div>
 		{#if editing}
+			<!-- The text joins the shot's pending edits: the page's Save keeps it. -->
 			<textarea
 				class="hi-notes-input"
-				bind:value={draft}
+				value={typed('notes', saved.metadata.notes)}
+				oninput={(e) => edit('notes', e.currentTarget.value)}
+				aria-label="Tasting notes"
 				placeholder="How did this shot taste?"
 				rows="3"
 			></textarea>
@@ -1973,12 +1891,8 @@
 	<div class="hi-notes">
 		<div class="hi-notes-head">
 			<span class="t-eyebrow" style="color:var(--fg-3)">Next time</span>
-			{#if planEditing}
-				<button class="hi-notes-edit" onclick={savePlan}>
-					<CheckIcon aria-hidden="true" /> Save
-				</button>
-			{:else}
-				<button class="hi-notes-edit" onclick={startPlanEdit}>
+			{#if !planEditing}
+				<button class="hi-notes-edit" onclick={() => (planEditing = true)}>
 					<PencilSimpleIcon aria-hidden="true" /> Edit
 				</button>
 			{/if}
@@ -1986,7 +1900,9 @@
 		{#if planEditing}
 			<textarea
 				class="hi-notes-input"
-				bind:value={planDraft}
+				value={typed('nextPlan', saved.metadata.nextPlan)}
+				oninput={(e) => edit('nextPlan', e.currentTarget.value)}
+				aria-label="Next time"
 				placeholder={isBrew
 					? 'What will you change next time? (e.g. go finer, longer bloom)'
 					: 'What will you change next shot? (e.g. go finer, +2 g yield)'}
@@ -2012,6 +1928,16 @@
 	</div>
 	{/if}
 </div>
+{/if}
+
+{#if unsaved && rowOut && !phoneLayout.current}
+	<!-- The row scrolled away with edits pending: Save / Discard stay in view.
+	     The phone screen scrolls in the page, where the row sticks. -->
+	<div class="hi-edits-float" data-testid="shot-edits-float">
+		<span>Unsaved changes</span>
+		<button type="button" class="hi-dose-btn" onclick={discardEdits}>Discard</button>
+		<button type="button" class="hi-dose-btn is-primary" onclick={saveEdits}>Save</button>
+	</div>
 {/if}
 
 {#if chartExpanded}
@@ -2191,6 +2117,45 @@
 	}
 	.hi-dose.is-phone {
 		justify-content: center;
+	}
+	/* Edits pending (X43): the row stays in view while the detail scrolls, so
+	   it's plain the edits aren't saved yet. */
+	.hi-dose.is-pending {
+		position: sticky;
+		top: 0;
+		z-index: 3;
+		padding: 8px 0;
+		background: var(--bg-surface);
+	}
+	.hi-dose.is-phone.is-pending {
+		background: var(--bg-page);
+	}
+	/* Stepper, Discard and Save: one compact line under the dose line. */
+	.hi-edits {
+		flex-basis: 100%;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 12px;
+	}
+	.hi-dose.is-phone .hi-edits {
+		justify-content: center;
+	}
+	.hi-edits-float {
+		position: fixed;
+		right: 24px;
+		bottom: 24px;
+		z-index: 20;
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 8px 8px 8px 16px;
+		border: 1px solid rgba(var(--tint-rgb), 0.12);
+		border-radius: 999px;
+		background: var(--bg-surface);
+		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+		font-size: 12px;
+		color: var(--fg-2, var(--fg-1));
 	}
 	.hi-dose-btn {
 		min-height: 32px;

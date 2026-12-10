@@ -63,7 +63,6 @@ import { readDecentAccount } from '#lib/decent/account.js';
 import type { RustStoredShot, TimedSample } from '#lib/core/index.js';
 import type {
 	BrewSeries,
-	DoseSource,
 	ShotPatch as RemoteShotPatch,
 	ShotSummary
 } from '#lib/core/crema-core.js';
@@ -120,6 +119,7 @@ import {
 import type { Bean, Roaster } from '#lib/bean/index.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { grinderIdForName } from '#lib/bean/grinder.js';
+import { applyShotEdits, type ShotEditDraft } from './shot-edits';
 import { getCaptureStore } from '#lib/capture/store.js';
 import { readCaptureKeep } from '#lib/capture/limit.js';
 import {
@@ -3417,32 +3417,30 @@ export class HistoryStore {
 	}
 
 	/**
-	 * A machine shot's dose edit (#666): the core's new dose and source
-	 * (`edit_shot_dose`, see `#lib/history/dose-edit.js`). The weighed
-	 * capture, the yield and its target stay. `bagDebit`, when given, is what
-	 * the re-settled bag says the row took (`null` clears it), written in the
-	 * same edit. A manual log edits its dose through {@link updateManualBrew}.
+	 * Shot detail's Save (X43): every field of `draft` applied to the row by
+	 * the single setters' rules (`applyShotEdits`), in ONE write. `bagDebit`,
+	 * when given, is what the settled bag says the row took (`null` clears
+	 * it), in the same write. A manual log's new date moves the row to its
+	 * place in the list; a refused date refuses the whole Save. The caller
+	 * marks, settles and syncs (`saveShotEdits` in `#lib/history/shot-edits.js`).
 	 */
-	setShotDose(
-		id: string,
-		edit: { dose: number | null; doseSource: DoseSource | null },
-		bagDebit?: number | null
-	): void {
-		this.edit(id, (target) => {
-			if (isManualLog(this.rowOf(target))) return null;
-			const { dose: _dose, doseSource: _source, ...rest } = target.metadata;
-			// The re-settled bag's take rides the same write (X43: one Save, one write).
-			const { bagDebit: _previous, ...row } = target;
-			const debit = bagDebit === undefined ? target : bagDebit == null ? row : { ...row, bagDebit };
-			return {
-				...debit,
-				metadata: {
-					...rest,
-					...(edit.dose != null ? { dose: edit.dose } : {}),
-					...(edit.doseSource != null ? { doseSource: edit.doseSource } : {})
-				}
-			};
-		});
+	saveShotEdits(id: string, draft: ShotEditDraft, bagDebit?: number | null): void {
+		const idx = this.shots.findIndex((s) => s.id === id);
+		if (idx < 0) return;
+		const shot = this.shots[idx];
+		const manual = isManualLog(this.rowOf(shot));
+		if (manual && draft.completedAt !== undefined && brewDateError(draft.completedAt, Date.now())) return;
+		let next = applyShotEdits(shot, draft, { grinders: getBeanStore().allGrinders, manual });
+		if (bagDebit !== undefined) {
+			const { bagDebit: _previous, ...rest } = next;
+			next = bagDebit == null ? rest : { ...rest, bagDebit };
+		}
+		if (next === shot) return;
+		// Edited here before its first write: this tab's own now (REVIEW-476 N5).
+		this.pulled.delete(id);
+		const edited = [...this.shots.slice(0, idx), next, ...this.shots.slice(idx + 1)];
+		this.shots = next.completedAt !== shot.completedAt ? newestFirst(edited) : edited;
+		this.persist();
 	}
 
 	/** Update a shot's tasting notes and persist. */

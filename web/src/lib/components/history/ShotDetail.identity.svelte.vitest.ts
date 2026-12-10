@@ -1,7 +1,8 @@
 /**
- * A field commits as its screen goes: Back, a filter change or a rotation takes
- * it away after the page's selection has moved on, or gone. The edit must still
- * land on the shot it was typed on.
+ * Shot detail keeps to the shot it was mounted for: the selection can move
+ * on (Back, a filter, a rotation) while its edits wait in the draft, and the
+ * one Save (X43) still names the first shot. Nothing is written as a field
+ * leaves the page: only Save writes.
  */
 import '#lib/testing/dom-stubs.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -40,17 +41,7 @@ describe('ShotDetail keeps to the shot it was mounted for', () => {
 	function show() {
 		let shot = $state<StoredShot | null>(A);
 		let menuOpen = $state(false);
-		const calls = {
-			onNotesChange: vi.fn(),
-			onNextPlanChange: vi.fn(),
-			onRatingChange: vi.fn(),
-			onPrivacyChange: vi.fn(),
-			onGrinderModelChange: vi.fn(),
-			onPersonChange: vi.fn(),
-			onTagsChange: vi.fn(),
-			onGrindChange: vi.fn(),
-			onBeanChange: vi.fn()
-		};
+		const calls = { onSaveEdits: vi.fn(), onUnsavedChange: vi.fn() };
 		host = mount(WithAppContext, {
 			target: document.body,
 			props: {
@@ -97,102 +88,65 @@ describe('ShotDetail keeps to the shot it was mounted for', () => {
 	}
 	const change = (el: Element): boolean => el.dispatchEvent(new Event('change', { bubbles: true }));
 
+	const save = (): void => {
+		const btn = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="shot-edits"] button')].find(
+			(x) => x.textContent?.trim() === 'Save'
+		)!;
+		btn.click();
+		flushSync();
+	};
+
 	it.each([
-		['Tasting notes', 'onNotesChange'],
-		['Next time', 'onNextPlanChange']
-	] as const)('%s: a change after the selection moved still names the first shot', async (label, cb) => {
+		['Tasting notes', 'notes'],
+		['Next time', 'nextPlan']
+	] as const)('%s: typed text is unsaved at once, and Save after the selection moved names the first shot', (label, key) => {
 		const { calls, field, moveTo } = show();
-		const el = field(label);
-		type(el, 'typed on A');
+		type(field(label), 'typed on A');
+		flushSync();
+		expect(calls.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a');
+		expect(calls.onSaveEdits).not.toHaveBeenCalled();
 		moveTo(B);
-		change(el);
-		await Promise.resolve();
-		expect(calls[cb]).toHaveBeenCalledExactlyOnceWith('shot:a', 'typed on A');
+		save();
+		expect(calls.onSaveEdits).toHaveBeenCalledOnce();
+		expect(calls.onSaveEdits.mock.calls[0][0]).toBe('shot:a');
+		expect(calls.onSaveEdits.mock.calls[0][1]).toEqual({ [key]: 'typed on A' });
 	});
 
-	it.each([
-		['Tasting notes', 'onNotesChange'],
-		['Next time', 'onNextPlanChange']
-	] as const)('%s: a change after the selection emptied neither throws nor loses it', async (label, cb) => {
-		const { calls, field, moveTo } = show();
-		const el = field(label);
-		type(el, 'typed on A');
-		moveTo(null);
-		change(el);
-		await Promise.resolve();
-		expect(calls[cb]).toHaveBeenCalledExactlyOnceWith('shot:a', 'typed on A');
-	});
-
-	it('saves typed text when the field leaves with no change event, once', async () => {
+	it('leaving with typed text writes nothing (only Save writes)', async () => {
 		const { calls, field } = show();
 		type(field('Tasting notes'), 'typed on A');
+		change(field('Tasting notes'));
 		unmount(host!);
 		host = null;
 		await Promise.resolve();
-		expect(calls.onNotesChange).toHaveBeenCalledExactlyOnceWith('shot:a', 'typed on A');
-		expect(calls.onNextPlanChange).not.toHaveBeenCalled();
+		expect(calls.onSaveEdits).not.toHaveBeenCalled();
+		expect(calls.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
 	});
 
-	it('does not save a field nobody typed in', async () => {
-		const { calls } = show();
-		unmount(host!);
-		host = null;
-		await Promise.resolve();
-		expect(calls.onNotesChange).not.toHaveBeenCalled();
-	});
-
-	it('does not save twice when change already committed', async () => {
-		const { calls, field } = show();
-		const el = field('Tasting notes');
-		type(el, 'typed on A');
-		change(el);
-		unmount(host!);
-		host = null;
-		await Promise.resolve();
-		expect(calls.onNotesChange).toHaveBeenCalledOnce();
-	});
-
-	it('saves a value retyped after the store moved away from it', async () => {
-		const { calls, field, moveTo } = show();
+	it('typed text survives a store update under it', () => {
+		const { field, moveTo } = show();
 		const el = field('Tasting notes');
 		type(el, 'VALUE-X');
-		change(el);
-		await Promise.resolve();
-		moveTo(shotOf('shot:a', 'VALUE-X'));
+		flushSync();
 		moveTo(shotOf('shot:a', 'VALUE-Y'));
-		expect(el.value).toBe('VALUE-Y');
-		type(el, 'VALUE-X');
-		change(el);
-		await Promise.resolve();
-		expect(calls.onNotesChange.mock.calls).toEqual([
-			['shot:a', 'VALUE-X'],
-			['shot:a', 'VALUE-X']
-		]);
+		expect(el.value).toBe('VALUE-X');
 	});
 
-	it('barista and grinder model name the first shot too', async () => {
+	it('barista, grinder model, a star and a privacy chip all go in one Save, for the first shot', () => {
 		const { calls, moveTo } = show();
 		const barista = document.querySelector<HTMLInputElement>('.hi-person input')!;
 		const grinder = document.querySelector<HTMLInputElement>('.hi-grinder input')!;
 		type(barista, 'Ada');
 		type(grinder, 'Niche');
 		moveTo(B);
-		change(barista);
-		change(grinder);
-		await Promise.resolve();
-		expect(calls.onPersonChange).toHaveBeenCalledExactlyOnceWith('shot:a', 'barista', 'Ada');
-		expect(calls.onGrinderModelChange).toHaveBeenCalledExactlyOnceWith('shot:a', 'Niche');
-	});
-
-	it('a star and a privacy chip name the first shot after the selection moved', () => {
-		const { calls, moveTo } = show();
-		const star = document.querySelector<HTMLButtonElement>('[role="radio"]')!;
-		const chip = document.querySelector<HTMLButtonElement>('.hi-privacy-chip')!;
-		moveTo(B);
-		star.click();
-		chip.click();
-		expect(calls.onRatingChange.mock.calls[0][0]).toBe('shot:a');
-		expect(calls.onPrivacyChange.mock.calls[0][0]).toBe('shot:a');
+		document.querySelector<HTMLButtonElement>('[role="radio"]')!.click();
+		document.querySelector<HTMLButtonElement>('.hi-privacy-chip')!.click();
+		flushSync();
+		save();
+		expect(calls.onSaveEdits).toHaveBeenCalledOnce();
+		const [id, draft] = calls.onSaveEdits.mock.calls[0];
+		expect(id).toBe('shot:a');
+		expect(draft).toMatchObject({ barista: 'Ada', grinderModel: 'Niche', rating: 1, privacy: 'public' });
 	});
 
 	it('stays on the first shot on screen once the selection moved', () => {
