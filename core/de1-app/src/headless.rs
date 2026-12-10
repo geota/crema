@@ -31,6 +31,9 @@
 //! [`UNATTENDED_SLEEP_CAP_MIN`](de1_domain::idle_sleep::UNATTENDED_SLEEP_CAP_MIN) instead of never (X36), and
 //! [`CremaCore::idle_sleep_due_ms`] says when the timer will sleep it.
 //! Neither retries: the shell decides what a refusal means for its window.
+//! A sleep, asked at any point and whatever its outcome, drops a scheduled
+//! wake still waiting for the link or the machine's state: the user's last
+//! ask wins (#968).
 //!
 //! The split follows the power button's two directions
 //! ([`CremaCore::button_wake_sleep`]), each made one-way. The wake goes to
@@ -105,6 +108,7 @@ impl CremaCore {
     /// module docs.
     pub fn headless_sleep(&mut self, now: Duration) -> (HeadlessOutcome, CoreOutput) {
         self.clock = self.clock.max(now);
+        self.drop_scheduled_wake_for_sleep();
         let mut out = CoreOutput::default();
         let outcome = match self.headless_sleep_gate() {
             Err(outcome) => outcome,
@@ -129,6 +133,7 @@ impl CremaCore {
         now: Duration,
     ) -> (HeadlessOutcome, CoreOutput) {
         self.clock = self.clock.max(now);
+        self.drop_scheduled_wake_for_sleep();
         let mut out = CoreOutput::default();
         let outcome = match self.headless_sleep_gate() {
             Err(outcome) => outcome,
@@ -156,6 +161,17 @@ impl CremaCore {
         self.note_state_written(MachineState::Sleep);
         self.note_headless_sleep();
         true
+    }
+
+    /// The user asked for sleep: a scheduled wake still waiting for the link
+    /// or the machine's state must not go out after it (last intent wins,
+    /// #968). Whatever the outcome, even before the link is ready, so the
+    /// wake can't land between the reconnect and the sleep. Never on a
+    /// read-only mirror, which runs no schedule.
+    fn drop_scheduled_wake_for_sleep(&mut self) {
+        if !self.read_only {
+            self.schedule_pending_wake_until = None;
+        }
     }
 
     fn note_headless_sleep(&mut self) {

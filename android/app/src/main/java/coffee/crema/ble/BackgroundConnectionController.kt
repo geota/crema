@@ -169,7 +169,7 @@ class BackgroundConnectionController(
      */
     fun startHeadlessLeg(): LegStart {
         headlessActive = true
-        service.onForeground = { ok -> onServiceForeground(ok) }
+        service.onForeground = ::onForegroundAnswer
         exemptStart = true
         try {
             if (running) pushMode() else reconcile()
@@ -276,9 +276,26 @@ class BackgroundConnectionController(
         service.update(next)
     }
 
+    /**
+     * The service's answer for a start, for every start (a window's or the
+     * charging keep-alive's): a refused startForeground() means no service
+     * runs, so nothing is tracked as running (#968). Not restarted from here:
+     * the next gate change or a return to the foreground tries again, so a
+     * refusal can't loop. Then the window hears it.
+     */
+    private fun onForegroundAnswer(ok: Boolean) {
+        if (!ok) {
+            running = false
+            service.wanted = false
+            shownMode = null
+        }
+        onServiceForeground(ok)
+    }
+
     private fun startService() {
         running = true
         service.wanted = true
+        service.onForeground = ::onForegroundAnswer
         val start = mode()
         shownMode = start
         if (!service.start(start)) {
