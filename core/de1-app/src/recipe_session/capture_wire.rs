@@ -129,6 +129,20 @@ fn hand_events(events: &[RunEvent]) -> Vec<Value> {
         .collect()
 }
 
+fn transition_json(change: RecipeHandChange, facts: &LocalFacts) -> Result<String, String> {
+    match change {
+        RecipeHandChange::Observed(events) => encode(
+            &json!({"capture":null,"output":CoreOutput::default(),"events":hand_events(&events)}),
+        ),
+        RecipeHandChange::Checkpoint { change, output } => {
+            let events = hand_events(&change.events);
+            encode(
+                &json!({"capture":session_capture(*change, facts)?,"output":output,"events":events}),
+            )
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AtFacts {
@@ -200,6 +214,13 @@ struct HandRequest {
     facts: LocalFacts,
     at: RunNow,
     input: HandInput,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RunnerActionRequest {
+    facts: LocalFacts,
+    at: RunNow,
+    action: RunAction,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -402,17 +423,27 @@ impl CremaCore {
             .and_then(|s| s.bean.as_ref())
             .and_then(|b| b.bean_id.as_deref());
         let bag = r.facts.bag(bean);
-        match self.recipe_live_hand_input(r.input.into(), r.at, bag)? {
-            RecipeHandChange::Observed(events) => encode(
-                &json!({"capture":null,"output":CoreOutput::default(),"events":hand_events(&events)}),
-            ),
-            RecipeHandChange::Checkpoint { change, output } => {
-                let events = hand_events(&change.events);
-                encode(
-                    &json!({"capture":session_capture(*change, &r.facts)?,"output":output,"events":events}),
-                )
-            }
-        }
+        transition_json(
+            self.recipe_live_hand_input(r.input.into(), r.at, bag)?,
+            &r.facts,
+        )
+    }
+    /// Actual navigation/recovery action on the runner, including machine
+    /// steps. No synthetic flow start or physical command is sent.
+    pub fn recipe_runner_action_json(&mut self, request: &str) -> Result<String, String> {
+        let r: RunnerActionRequest = parse(request)?;
+        r.facts.validate()?;
+        let bean = self
+            .user_session
+            .recipe_brew_selections
+            .as_ref()
+            .and_then(|s| s.bean.as_ref())
+            .and_then(|b| b.bean_id.as_deref());
+        let bag = r.facts.bag(bean);
+        transition_json(
+            self.recipe_live_runner_action(r.action, r.at, bag)?,
+            &r.facts,
+        )
     }
     /// Exact active detach; never an independent row edit.
     pub fn recipe_detach_local_json(&mut self, request: &str) -> Result<String, String> {
