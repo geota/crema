@@ -337,7 +337,7 @@ fn physical_capture(
 impl CremaCore {
     /// The head of the sealed FIFO, if any. Never skip an earlier handoff.
     pub fn recipe_pending_kind(&self) -> Option<String> {
-        if !self.recipe_attributed_active() {
+        if !self.recipe_local_capture_active() {
             return None;
         }
         match self.pending_recipe_handoffs.front()? {
@@ -353,7 +353,7 @@ impl CremaCore {
     /// the shell supplies only the context it kept for that exact
     /// `ShotCompleted.recipe_capture`, whatever order outputs arrived in.
     pub fn recipe_pending_capture(&self) -> Option<u32> {
-        if !self.recipe_attributed_active() {
+        if !self.recipe_local_capture_active() {
             return None;
         }
         self.pending_recipe_handoffs
@@ -368,6 +368,20 @@ impl CremaCore {
     /// Whether the local runner owns recipe capture; legacy shells stay off.
     pub fn recipe_attributed_active(&self) -> bool {
         self.user_session.recipe_attribution && !self.read_only
+    }
+    /// Whether the shell's local capture route owns completions: set by
+    /// the route, or implied by an attributed arm. Then every recordable
+    /// completion carries a native FIFO identity and none is left in the
+    /// ordinary slot.
+    pub fn recipe_local_capture_active(&self) -> bool {
+        !self.read_only && (self.recipe_local_capture || self.user_session.recipe_attribution)
+    }
+    /// The shell's local capture route takes (or gives up) ownership of
+    /// completions: from now on each recordable completion is queued with
+    /// its own identity for the route's one consumer. Enable it before the
+    /// route accepts a completion.
+    pub fn recipe_set_local_capture(&mut self, enabled: bool) {
+        self.recipe_local_capture = enabled;
     }
     /// Arm locally against the supplied real history authority.
     pub fn recipe_arm_local_json(&mut self, request: &str) -> Result<String, String> {
@@ -429,8 +443,8 @@ impl CremaCore {
         capture_id: u32,
         ctx: &str,
     ) -> Result<Option<String>, String> {
-        if !self.recipe_attributed_active() {
-            return Err("Not a local attributed capture".into());
+        if !self.recipe_local_capture_active() {
+            return Err("Not a local capture".into());
         }
         let ctx: ShotCaptureContext = parse(ctx)?;
         if self.recipe_pending_kind().as_deref() != Some("unowned")

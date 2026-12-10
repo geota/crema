@@ -1,0 +1,1 @@
+Under the local recipe capture route, every recordable shot completion now carries its own native identity, claimless shots too, even when nothing else is queued, so a later shot can no longer replace a claimless one waiting behind a blocked consumer.
