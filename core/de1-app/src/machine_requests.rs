@@ -466,6 +466,12 @@ impl CremaCore {
         true
     }
 
+    /// A prepared command waits for the shell's final admission: nothing
+    /// else goes out ahead of it.
+    pub(crate) fn state_prepared(&self) -> bool {
+        self.request_guard.prepared.is_some()
+    }
+
     pub(crate) fn invalidate_prepared_state(&mut self) {
         self.request_guard.prepared = None;
     }

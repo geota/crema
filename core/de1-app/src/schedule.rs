@@ -24,17 +24,14 @@
 //!   profile, so the user's selection stays. After it, the idle "Sleep
 //!   after" sleeps the machine, as after any wake (decision X36: the
 //!   schedule has no sleep rule of its own). A sleep time writes Sleep to an
-//!   idle machine with nothing in progress. A wake and a sleep time wait out
-//!   a busy or unreachable machine within the grace, across a reconnect.
+//!   idle machine with nothing in progress.
 //!
-//! A due time becomes one [`ScheduleIntent`]: what the schedule still asks
-//! of the machine. Only the machine's reported state settles it, never the
-//! write going out: an asleep machine has a sleep time's answer and an awake
-//! one a wake time's, whether Crema sent it or not; the machine leaving the
-//! way the intent points by any other hand (a button wake while a sleep
-//! waits, someone starting a flow) drops it; a write lost with the link goes
-//! out once more on the next link, within the grace (#1026 review). The
-//! shells drive the schedule and the idle sleep through one entry,
+//! A due time becomes the core's one power intent
+//! ([`crate::power`]), as a user's wake or sleep does, and the newest of
+//! them wins: it waits out a busy or unreachable machine within the grace,
+//! only the machine's reported state settles it, and a write lost with the
+//! link goes out once more on the next (#1026 review). The shells drive the
+//! schedule and the idle sleep through one entry,
 //! [`CremaCore::presence_tick`], in that order, so neither shell can race
 //! them differently.
 //!
@@ -49,7 +46,7 @@ use de1_domain::wake_schedule::{
 };
 use de1_protocol::{MachineState, MmrRegister, is_bengle_model};
 
-use crate::machine_requests::Initiator;
+use crate::power::{PowerAction, PowerDeadline, PowerSource};
 use crate::{CoreOutput, CremaCore, Event, mmr_write_command};
 
 /// How often the Bengle's clock is re-sent (de1app `machine_clock_resync`,
@@ -64,30 +61,6 @@ pub(crate) const BENGLE_PUSH_ATTEMPTS: u8 = 3;
 /// The wait before rewriting a failed push (decaid `_firmwareSyncRetryDelay`,
 /// `presence_controller.dart:355`).
 pub(crate) const BENGLE_PUSH_RETRY: Duration = Duration::from_secs(2);
-
-/// The most times one due wake or sleep goes out: once, and once more on a
-/// later link if the first was lost with the link before the machine showed
-/// it (#1026 review 3).
-pub(crate) const SCHEDULE_MAX_SENDS: u8 = 2;
-
-/// What a due wake or sleep time still asks of the machine. At most one
-/// stands; a newer due time replaces it. It is settled only by what the
-/// machine reports (see the module docs), runs out with the grace, and
-/// survives a reconnect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ScheduleIntent {
-    action: ScheduleAction,
-    /// The occurrence it came from, local ms: an edit keeps the intent while
-    /// the schedule still has this occurrence.
-    occurrence_ms: i64,
-    /// The grace runs out after this local time.
-    until_ms: i64,
-    /// The link generation the write last went out on: no second write on
-    /// the same link, where the machine's report is the answer.
-    sent_on: Option<u32>,
-    /// How many times the write went out.
-    sends: u8,
-}
 
 /// A push whose writes the shell hasn't answered in this long counts as
 /// failed.
@@ -187,20 +160,6 @@ impl BengleScheduleSync {
     }
 }
 
-/// Asleep or going to sleep.
-fn asleep(state: MachineState) -> bool {
-    matches!(state, MachineState::Sleep | MachineState::GoingToSleep)
-}
-
-/// Doing something: neither resting nor asleep (the idle sleep's `active`).
-fn working(state: MachineState) -> bool {
-    !asleep(state)
-        && !matches!(
-            state,
-            MachineState::Idle | MachineState::SchedIdle | MachineState::Refill
-        )
-}
-
 impl CremaCore {
     /// Set the user's schedule at local wall-clock `local_ms` (Unix ms plus
     /// the zone's offset). Times already past never fire; a Bengle gets its
@@ -218,9 +177,15 @@ impl CremaCore {
             return CoreOutput::default();
         }
         self.schedule_runner.rebase(local_ms);
-        self.schedule_intent = self
-            .schedule_intent
-            .filter(|i| schedule.occurs_at(i.action, i.occurrence_ms));
+        self.power_schedule_edited(|action, at| {
+            schedule.occurs_at(
+                match action {
+                    PowerAction::Wake => ScheduleAction::Wake,
+                    PowerAction::Sleep => ScheduleAction::Sleep,
+                },
+                at,
+            )
+        });
         self.schedule = schedule;
         // The hold follows the new schedule at once, not a tick later (review
         // of #867).
@@ -270,15 +235,17 @@ impl CremaCore {
             // The occurrence's own time, not the runner's watermark (which a
             // later edit moves).
             let occurrence_ms = self.schedule_runner.occurrence(due).unwrap_or(local_ms);
-            self.schedule_intent = Some(ScheduleIntent {
-                action: due.action(),
-                occurrence_ms,
-                until_ms: local_ms + SCHEDULE_GRACE_MS,
-                sent_on: None,
-                sends: 0,
-            });
+            let action = match due.action() {
+                ScheduleAction::Wake => PowerAction::Wake,
+                ScheduleAction::Sleep => PowerAction::Sleep,
+            };
+            self.ask_power(
+                action,
+                PowerSource::Schedule { occurrence_ms },
+                PowerDeadline::Local(local_ms + SCHEDULE_GRACE_MS),
+            );
         }
-        self.run_schedule_intent(local_ms, &mut out);
+        self.admit_power(Some(local_ms), None, &mut out);
         self.schedule_hold = self.in_bengle_window(local_ms);
         self.bengle_push_timeout();
         self.maybe_push_bengle_schedule(local_ms, &mut out);
@@ -311,7 +278,7 @@ impl CremaCore {
     /// [`FIRMWARE_MAX_WAKE_WINDOWS`](de1_domain::wake_schedule::FIRMWARE_MAX_WAKE_WINDOWS),
     /// what the firmware holds). A window split at midnight is its own
     /// next-day entry.
-    fn in_bengle_window(&self, local_ms: i64) -> bool {
+    pub(crate) fn in_bengle_window(&self, local_ms: i64) -> bool {
         if !self.de1_machine_model.is_some_and(is_bengle_model) {
             return false;
         }
@@ -336,129 +303,6 @@ impl CremaCore {
     /// countdown over ([`presence_tick`](Self::presence_tick)).
     pub(crate) fn schedule_holds_idle_sleep(&self) -> bool {
         self.schedule_hold
-    }
-
-    /// Run the standing intent at local `local_ms`: drop it once the grace
-    /// is over, settle it against the machine's last report, and otherwise
-    /// write it once the machine is free.
-    fn run_schedule_intent(&mut self, local_ms: i64, out: &mut CoreOutput) {
-        if self.schedule_intent.is_some_and(|i| local_ms > i.until_ms) {
-            self.schedule_intent = None;
-        }
-        let Some(state) = self.last_state.map(|info| info.state) else {
-            return;
-        };
-        self.settle_schedule_intent(None, state);
-        let Some(intent) = self.schedule_intent else {
-            return;
-        };
-        // One write per link: on the link it went out on, the machine's
-        // report is the answer. A later link gets one more.
-        if intent.sent_on == Some(self.link.generation) || intent.sends >= SCHEDULE_MAX_SENDS {
-            return;
-        }
-        // The same fence as every other core-initiated state write, plus the
-        // work the idle sleep never cuts off (#1026 review 6).
-        if !self.quiet_dispatch_ready() || self.idle_sleep_busy() {
-            return;
-        }
-        let sent = match intent.action {
-            ScheduleAction::Wake => {
-                // SchedIdle from firmware 1293 (de1app `machine.tcl:1248-1254`;
-                // decaid `presence_controller.dart:515`): a scheduled wake,
-                // not a user's.
-                let target = if self
-                    .de1_firmware_build
-                    .is_some_and(|b| b >= SCHED_IDLE_MIN_FIRMWARE)
-                {
-                    MachineState::SchedIdle
-                } else {
-                    MachineState::Idle
-                };
-                let sent = self.request_state(target, Initiator::Core, out);
-                if sent {
-                    out.events.push(Event::ScheduleWoke);
-                    // Nobody may come (X36, B1-sleep): with Sleep after =
-                    // Never, this wake still sleeps after the unattended cap.
-                    self.idle_sleep.note_unattended_wake();
-                }
-                sent
-            }
-            ScheduleAction::Sleep => {
-                // An idle machine only: a flow or a cycle in progress waits.
-                if !matches!(state, MachineState::Idle | MachineState::SchedIdle) {
-                    return;
-                }
-                let sent = self.request_state(MachineState::Sleep, Initiator::Core, out);
-                if sent {
-                    out.events.push(Event::ScheduleSlept);
-                }
-                sent
-            }
-        };
-        if sent {
-            self.schedule_intent = Some(ScheduleIntent {
-                sent_on: Some(self.link.generation),
-                sends: intent.sends + 1,
-                ..intent
-            });
-        }
-    }
-
-    /// Settle the standing intent against a machine report, `prev` → `state`
-    /// on this link (`prev` is `None` for the first report on a link, and
-    /// when the tick re-checks the last report). Only what the machine shows
-    /// settles it:
-    ///
-    /// - asleep answers a sleep time, awake a wake time, whoever sent it
-    ///   (#1026 review 2: a sleep time that finds the machine already asleep
-    ///   is done, and a button wake after it is left alone);
-    /// - the machine leaving the other way by another hand drops it: a wake
-    ///   time on a machine seen going to sleep, a sleep time on a machine
-    ///   seen woken or put to work (a flow, a cycle).
-    fn settle_schedule_intent(&mut self, prev: Option<MachineState>, state: MachineState) {
-        let Some(intent) = self.schedule_intent else {
-            return;
-        };
-        let moved = prev.filter(|p| *p != state);
-        let (answered, overruled) = match intent.action {
-            ScheduleAction::Wake => (
-                !asleep(state),
-                moved.is_some_and(|p| !asleep(p)) && asleep(state),
-            ),
-            ScheduleAction::Sleep => (
-                asleep(state),
-                moved.is_some_and(|p| !working(p)) && working(state),
-            ),
-        };
-        if !(answered || overruled) {
-            return;
-        }
-        self.schedule_intent = None;
-        if answered && intent.action == ScheduleAction::Wake {
-            // The wake time is when the countdown starts over, whoever woke
-            // the machine: a countdown that ran out on that tick must not
-            // sleep it (#1026 review 7).
-            self.idle_sleep.note_activity();
-            if intent.sent_on.is_none() && self.in_bengle_window(intent.occurrence_ms) {
-                // A Bengle woke itself for its window: unattended too (X36).
-                // The window's hold (X18) pins the countdown; the cap counts
-                // after it. Accepted (#954 item 4): a Bengle someone woke or
-                // is using before its window gets the cap too. Work pins the
-                // countdown, so it only sleeps 2 h idle after the window
-                // instead of never.
-                self.idle_sleep.note_unattended_wake();
-            }
-        }
-    }
-
-    /// A machine state report on this link (`prev` the last one on it).
-    pub(crate) fn schedule_on_machine_state(
-        &mut self,
-        prev: Option<MachineState>,
-        state: MachineState,
-    ) {
-        self.settle_schedule_intent(prev, state);
     }
 
     /// A known Bengle on a ready link.

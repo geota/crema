@@ -54,6 +54,7 @@ mod maintenance_run;
 mod packet_sync;
 #[cfg(test)]
 mod packet_sync_tests;
+mod power;
 mod profile_sync;
 mod recipe_session;
 #[cfg(test)]
@@ -1309,10 +1310,10 @@ pub struct CremaCore {
     schedule: de1_domain::wake_schedule::MachineSchedule,
     /// What of the schedule has fired; survives [`reset`](Self::reset).
     schedule_runner: de1_domain::wake_schedule::ScheduleRunner,
-    /// What the last due wake or sleep still asks of the machine, until the
-    /// machine shows it (see [`ScheduleIntent`](crate::schedule::ScheduleIntent)).
-    /// Survives [`reset`](Self::reset).
-    schedule_intent: Option<crate::schedule::ScheduleIntent>,
+    /// The one wake / sleep Crema still asks of the machine, from any
+    /// source, until the machine shows it (see [`crate::power`]). Survives
+    /// [`reset`](Self::reset) (the link it bound to is let go first).
+    power_intent: Option<crate::power::PowerIntent>,
     /// The last schedule tick found a Bengle inside its scheduled wake
     /// window: idle sleep holds off (X18, #678).
     schedule_hold: bool,
@@ -1713,7 +1714,7 @@ impl CremaCore {
             idle_sleep: de1_domain::idle_sleep::IdleSleepPolicy::new(),
             schedule: de1_domain::wake_schedule::MachineSchedule::default(),
             schedule_runner: de1_domain::wake_schedule::ScheduleRunner::default(),
-            schedule_intent: None,
+            power_intent: None,
             schedule_hold: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
@@ -2351,13 +2352,22 @@ impl CremaCore {
         if let Some(out) = self.refuse_run_now(state) {
             return out;
         }
-        // The idle-sleep timer: an app Sleep (power button, sleep-on-quit) is
-        // adopted as the idle episode's send so the timer never doubles it;
-        // any other request is the user doing something.
+        // A Sleep (power button, sleep-on-quit) or a wake of a sleeping
+        // machine is the user's power intent, which the idle-sleep timer
+        // waits on, so it never doubles it; any other request is the user
+        // doing something, which no pending sleep outlives.
+        let asleep = self
+            .last_state
+            .is_some_and(|i| matches!(i.state, MachineState::Sleep | MachineState::GoingToSleep));
         if state == MachineState::Sleep {
-            self.idle_sleep.note_app_sleep();
+            self.note_power_sent(crate::power::PowerAction::Sleep);
         } else {
             self.idle_sleep.note_activity();
+            if asleep {
+                self.note_power_sent(crate::power::PowerAction::Wake);
+            } else {
+                self.power_attended();
+            }
         }
         let current = self.last_state.map(|info| info.state);
         if state == MachineState::Espresso && current == Some(MachineState::Espresso) {
@@ -4473,7 +4483,7 @@ impl CremaCore {
         // Bengle gets its windows again on the next link.
         let schedule = std::mem::take(&mut self.schedule);
         let schedule_runner = std::mem::take(&mut self.schedule_runner);
-        let schedule_intent = self.schedule_intent;
+        let power_intent = self.power_intent;
         // Upload numbers stay unique across a reconnect (see the field).
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
@@ -4491,7 +4501,7 @@ impl CremaCore {
         self.idle_sleep = idle_sleep;
         self.schedule = schedule;
         self.schedule_runner = schedule_runner;
-        self.schedule_intent = schedule_intent;
+        self.power_intent = power_intent;
         self.firmware_flash = firmware_flash;
         self.read_only = read_only;
         self.scale = scale;
@@ -4646,6 +4656,10 @@ impl CremaCore {
             }
         }
         let changed = self.last_state != Some(info);
+        let power_prev = (!first_on_link)
+            .then_some(self.last_state)
+            .flatten()
+            .map(|s| s.state);
         // The idle-sleep timer forgets the state on a link drop: the first
         // report on each link reaches it, even one repeating the state from
         // before the drop, or an expired timer would wait on StateUnknown
@@ -4657,7 +4671,6 @@ impl CremaCore {
             let prev_info = self.last_state;
             let prev_state = prev_info.map(|s| s.state);
             self.last_state = Some(info);
-            self.schedule_on_machine_state(prev_state, info.state);
             self.descale.on_state(prev_info, info, now);
             self.advance_maintenance(info, now, out);
             out.events.push(Event::MachineStateChanged {
@@ -4816,6 +4829,11 @@ impl CremaCore {
             self.map_steam_event(event, out);
         }
         self.enforce_owed_stop(now, out);
+        // The power intent: settled by this report, then admitted if it can
+        // go now (after everything above has had its say on the state).
+        if changed || first_on_link {
+            self.power_on_report(power_prev, info.state, out);
+        }
     }
 
     /// Decode and process a `ShotSample` telemetry notification.

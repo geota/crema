@@ -319,12 +319,6 @@ pub struct IdleSleepPolicy {
     /// A reconnect found the machine awake: the user's countdown restarts at
     /// the next tick (#954); the cap's doesn't.
     reconnect_pending: bool,
-    /// A Sleep the app sent outside this policy (power button, quit) —
-    /// adopted at the next tick so the timer never sends a second one. An
-    /// intent the machine's Sleep report resolves: a Sleep seen first
-    /// consumes it, so a wake right after starts a clean countdown with no
-    /// stale retry (#1026 review 4).
-    app_sleep_pending: bool,
     state: Option<(MachineState, SubState)>,
     link_ready: bool,
     firmware_build: Option<u32>,
@@ -351,7 +345,6 @@ impl IdleSleepPolicy {
             last_use_ms: None,
             activity_pending: false,
             reconnect_pending: false,
-            app_sleep_pending: false,
             state: None,
             link_ready: false,
             firmware_build: None,
@@ -419,12 +412,6 @@ impl IdleSleepPolicy {
     /// profile upload): stamped at the next tick.
     pub fn note_activity(&mut self) {
         self.activity_pending = true;
-    }
-
-    /// The app sent Sleep itself (the power button, sleep-on-quit). The
-    /// timer adopts it as this episode's send instead of sending another.
-    pub fn note_app_sleep(&mut self) {
-        self.app_sleep_pending = true;
     }
 
     /// Crema sent a wake nobody is watching (a headless window or a
@@ -516,8 +503,6 @@ impl IdleSleepPolicy {
             ) {
                 self.unattended = Unattended::No;
             }
-            // Crema's own Sleep, if one is waiting to be adopted, is done.
-            self.app_sleep_pending = false;
             self.phase = Phase::Asleep;
             self.reported_block = None;
             return;
@@ -598,15 +583,6 @@ impl IdleSleepPolicy {
         // Inert until configured, unless an unattended wake's cap applies.
         if self.minutes.is_none() && !self.unattended() {
             return IdleSleepAction::None;
-        }
-        if self.app_sleep_pending {
-            self.app_sleep_pending = false;
-            if self.phase != Phase::Asleep {
-                self.phase = Phase::Requested {
-                    at_ms: now_ms,
-                    attempts: 1,
-                };
-            }
         }
         // A clock that stepped backwards must not stall the countdown.
         if self.activity_pending
@@ -1179,10 +1155,11 @@ mod tests {
         );
     }
 
-    /// A Sleep adopted from the app (a headless Sleep) is lost, then the
-    /// machine starts work: no retry lands in the middle of it.
+    /// The timer's Sleep is lost, then the machine starts work: no retry
+    /// lands in the middle of it.
     #[test]
     fn a_retry_never_lands_on_work() {
+        let due = T0 + 60 * MIN;
         for work in [
             MachineState::Busy,
             MachineState::Descale,
@@ -1190,25 +1167,23 @@ mod tests {
             MachineState::AirPurge,
         ] {
             let mut p = ready();
-            p.note_app_sleep();
-            assert_eq!(p.tick(T0 + MIN, false), IdleSleepAction::None, "adopted");
+            assert_eq!(p.tick(due, false), IdleSleepAction::Sleep { attempt: 1 });
             p.machine_state(work, SubState::Ready);
             assert!(
-                run(&mut p, T0 + MIN, T0 + 10 * MIN).is_empty(),
+                run(&mut p, due + 30_000, due + 10 * MIN).is_empty(),
                 "{work:?}: no second Sleep"
             );
         }
         // Work the orchestrator holds (a shot, an upload) the same.
         let mut p = ready();
-        p.note_app_sleep();
-        assert_eq!(p.tick(T0 + MIN, false), IdleSleepAction::None);
+        assert_eq!(p.tick(due, false), IdleSleepAction::Sleep { attempt: 1 });
         assert_eq!(
-            p.tick(T0 + MIN + IDLE_SLEEP_CONFIRM_MS, true),
+            p.tick(due + IDLE_SLEEP_CONFIRM_MS, true),
             IdleSleepAction::None,
             "busy: no retry"
         );
         // Back to resting, the countdown runs again in full.
-        let restart = T0 + MIN + IDLE_SLEEP_CONFIRM_MS;
+        let restart = due + IDLE_SLEEP_CONFIRM_MS;
         assert!(run(&mut p, restart + 30_000, restart + 59 * MIN).is_empty());
     }
 
@@ -1332,23 +1307,6 @@ mod tests {
             }
         }
         assert_eq!(slept, Some(T0 + cap));
-    }
-
-    /// #1026 review 4: Sleep from Crema's power button, the DE1 confirms it,
-    /// and someone wakes it at the group head before the next tick. The
-    /// confirmed Sleep consumed the app's request, so the wake starts a
-    /// clean countdown: no retry Sleep a minute later.
-    #[test]
-    fn a_confirmed_app_sleep_leaves_no_stale_retry() {
-        let mut p = ready();
-        p.note_app_sleep();
-        p.machine_state(MachineState::Sleep, SubState::Ready);
-        p.machine_state(MachineState::Idle, SubState::Heating);
-        assert!(run(&mut p, T0 + 30_000, T0 + 60 * MIN).is_empty());
-        assert_eq!(
-            p.tick(T0 + 60 * MIN + 30_000, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
     }
 
     #[test]
@@ -1480,16 +1438,6 @@ mod tests {
             p.tick(T0 + 160 * MIN, false),
             IdleSleepAction::Sleep { attempt: 1 }
         );
-    }
-
-    #[test]
-    fn an_app_sleep_is_adopted_not_doubled() {
-        let mut p = ready();
-        // Sleep-on-quit (or the power button) right at expiry.
-        p.note_app_sleep();
-        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::None);
-        p.machine_state(MachineState::Sleep, SubState::Ready);
-        assert!(run(&mut p, T0 + 61 * MIN, T0 + 300 * MIN).is_empty());
     }
 
     #[test]

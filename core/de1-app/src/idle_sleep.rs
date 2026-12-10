@@ -65,6 +65,7 @@ impl CremaCore {
                         | IdleActivity::Foreground
                 ) {
                     self.idle_sleep.note_attended();
+                    self.power_attended();
                 }
                 // No presence poke into a DE1 a firmware flash holds (its
                 // transfer, erase hold or reboot window): the activity still
@@ -100,9 +101,14 @@ impl CremaCore {
                     // work does (X18), without holding the schedule's own
                     // Sleep; so does any state write the Sleep could race
                     // (the fence every core-initiated write shares).
+                    // And a wake or sleep Crema asked for and the machine
+                    // hasn't shown yet: the timer never doubles a sleep or
+                    // undoes a wake (#1026 review 4, #1027 review 1).
+                    self.power_expire(None);
                     let busy = self.idle_sleep_busy()
                         || self.state_write_contended()
-                        || self.schedule_holds_idle_sleep();
+                        || self.schedule_holds_idle_sleep()
+                        || self.power_intent().is_some();
                     let action = self.idle_sleep.tick(now_ms, busy);
                     self.apply_idle_sleep_action(action, &mut out);
                 }
@@ -425,8 +431,12 @@ mod tests {
         core.de1_link_lost();
         core.idle_sleep(IdleSleepInput::Link { ready: false }, at);
         let back = at + 3 * MIN;
+        // The wake's ask ran out during the 3-min outage: the reconnect
+        // doesn't send it again.
+        let _ = core.on_tick(back);
         core.idle_sleep(IdleSleepInput::Link { ready: true }, back);
-        report(&mut core, MachineState::Sleep, 0);
+        let out = report(&mut core, MachineState::Sleep, 0);
+        assert!(out.state_requests().is_empty(), "no second wake");
         assert_eq!(sleep_writes(&tick(&mut core, back)), 0);
         report(&mut core, MachineState::Idle, 0);
         assert_eq!(sleep_writes(&tick(&mut core, back + 30_000)), 0);
