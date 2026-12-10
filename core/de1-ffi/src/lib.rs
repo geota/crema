@@ -1273,6 +1273,18 @@ pub fn edit_shot_dose_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::edit_shot_dose_json(&input_json).map_err(crema_err)
 }
 
+/// Shot detail's dose line with its source (#666, X43): `{ dose,
+/// doseSource, doseWeighed, weightUnit }` in, `{ line }` out ("18.4 g ·
+/// typed (weighed 18.1 g)", or null with no dose). See
+/// [`de1_domain::dose_provenance_line`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn dose_provenance_line_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::dose_provenance_line_json(&input_json).map_err(crema_err)
+}
+
 /// Brew's weight tile replayed over JSON (#666, the conformance suite): see
 /// [`de1_domain::weight_chip_json`].
 ///

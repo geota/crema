@@ -817,6 +817,33 @@ private fun PhoneShotDetail(
     val full = (load as? coffee.crema.ui.ShotLoad.Ready)?.shot
     val loading = load is coffee.crema.ui.ShotLoad.Loading
     val samples = full?.samples.orEmpty()
+    // A machine shot's stepped dose waits for Save (X43); leaving with it
+    // unsaved asks first, by Back, the bar's arrow or a tab (LeaveGuard).
+    // A tab change leaves the detail open behind it, so only Back closes it.
+    val doseDraft = coffee.crema.ui.components.rememberShotDoseDraft(shot.id)
+    val doseUnsaved = doseDraft.unsaved(shot.doseG)
+    var leavingBack by remember(shot.id) { mutableStateOf(false) }
+    LaunchedEffect(doseUnsaved) { if (!doseUnsaved) leavingBack = false }
+    val confirmLeave = coffee.crema.ui.components.rememberConfirmLeave(
+        dirty = doseUnsaved,
+        handleBack = false,
+        onLeave = {
+            doseDraft.discard()
+            if (leavingBack) {
+                leavingBack = false
+                onBack()
+            }
+        },
+    )
+    val leave: () -> Unit = {
+        if (doseUnsaved) {
+            leavingBack = true
+            confirmLeave()
+        } else {
+            onBack()
+        }
+    }
+    BackHandler(enabled = doseUnsaved, onBack = leave)
 
     Scaffold(
         topBar = {
@@ -828,7 +855,7 @@ private fun PhoneShotDetail(
                     java.text.SimpleDateFormat("MMM d · HH:mm", java.util.Locale.getDefault())
                         .format(java.util.Date(shot.completedAtMs))
                 },
-                onBack = onBack,
+                onBack = leave,
                 actions = {
                     IconButton(onClick = { menu = true }) { PhIcon("dots-three-vertical", sizeDp = 20) }
                 },
@@ -995,6 +1022,14 @@ private fun PhoneShotDetail(
                     if (est != null) "Yield est." else "Yield", tel.weight, Modifier.weight(1f),
                 )
             }
+            // The dose with its source, and its stepper (X43, #666).
+            coffee.crema.ui.components.ShotDoseLine(
+                shot = shot,
+                draft = doseDraft,
+                weightUnit = weightUnit,
+                onSave = { vm.setShotDose(shot.id, it) },
+                centered = true,
+            )
             // The pour's averages (#299), beside the peaks; nothing without a pour.
             val pourAverages = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::pourAverages) }
             val pourAverage = pourAverageLine(pourAverages, pressureUnit, tempUnit)

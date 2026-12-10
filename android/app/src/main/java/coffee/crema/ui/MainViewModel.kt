@@ -3118,6 +3118,9 @@ class MainViewModel @JvmOverloads constructor(
     /** Re-attribute a logged shot to another bean, or none (issue #16). */
     fun setShotBean(id: String, beanId: String?) = library.setShotBean(id, beanId)
 
+    /** Shot detail's dose Save (X43): one write, one bag re-settle, one sync. */
+    fun setShotDose(id: String, doseG: Float): Boolean = library.setShotDose(id, doseG)
+
     // ── Brew Log (issue #10) ─────────────────────────────────────────
     /** Record a manual brew / guided-session result; debits the bag. */
     fun addManualBrew(input: LibraryController.ManualBrewInput) = library.addManualBrew(input)

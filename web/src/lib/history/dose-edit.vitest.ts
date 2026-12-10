@@ -7,6 +7,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { DoseSource } from '#lib/core/crema-core.js';
+import { BeanLibraryStore } from '#lib/bean/store.svelte.js';
+import { coerceBean } from '#lib/bean/model.js';
 import { HistoryStore } from './store.svelte';
 import type { ShotMetadata, StoredShot } from './model';
 import { doseProvenanceLine, editedShotDose, saveManualBrewEdit, saveShotDose } from './dose-edit';
@@ -108,12 +110,104 @@ describe("a machine shot's dose edit", () => {
 		const history = new HistoryStore();
 		history.insertPulled(machineShot({ dose: 18, doseSource: DoseSource.Profile }));
 		const beans = { resettleBean: vi.fn(() => null) };
-		saveShotDose('shot:m', 17.5, { history, beans });
+		expect(saveShotDose('shot:m', 17.5, { history, beans })).toBe(true);
 		expect(beans.resettleBean).not.toHaveBeenCalled();
 		expect(history.get('shot:m')!.metadata).toMatchObject({
 			dose: 17.5,
 			doseSource: DoseSource.Typed
 		});
+	});
+
+	it('a Save that changes nothing writes nothing and moves no bag (X43)', () => {
+		const history = new HistoryStore();
+		history.insertPulled(
+			machineShot(
+				{ dose: 18.1, doseSource: DoseSource.Scale, doseWeighed: WEIGHED },
+				{ bean: { beanId: 'bean:1', name: 'Guji' }, bagDebit: 18.1 } as Partial<StoredShot>
+			)
+		);
+		const setShotDose = vi.spyOn(history, 'setShotDose');
+		const beans = { resettleBean: vi.fn(() => 18.1) };
+		expect(saveShotDose('shot:m', 18.1, { history, beans })).toBe(false);
+		expect(beans.resettleBean).not.toHaveBeenCalled();
+		expect(setShotDose).not.toHaveBeenCalled();
+		// Still weighed: the source flips only with a real change.
+		expect(history.get('shot:m')!.metadata.doseSource).toBe(DoseSource.Scale);
+	});
+
+	it.each([
+		{ mark: 'a replay', extra: { replay: true } },
+		{ mark: "a remote's copy of the hub's shot", extra: { mirrorCopy: true } }
+	])('$mark took nothing from the bag: its dose edit moves none', ({ extra }) => {
+		const history = new HistoryStore();
+		history.insertPulled(
+			machineShot({ dose: 18, doseSource: DoseSource.Profile }, {
+				bean: { beanId: 'bean:1', name: 'Guji' },
+				bagDebit: 0,
+				...extra
+			} as Partial<StoredShot>)
+		);
+		const beans = { resettleBean: vi.fn(() => 2) };
+		expect(saveShotDose('shot:m', 20, { history, beans })).toBe(true);
+		expect(beans.resettleBean).not.toHaveBeenCalled();
+		expect(history.get('shot:m')!.metadata.dose).toBe(20);
+		expect(history.get('shot:m')!.bagDebit).toBe(0);
+	});
+});
+
+describe("a machine shot's dose Save settles the bag from what the row took (X43)", () => {
+	/** A bag of `bagSize` (0 = sizeless) holding `remaining`, and a shot of `dose` that took `bagDebit`. */
+	function setup(bagSize: number, remaining: number, dose: number, bagDebit: number) {
+		const beans = new BeanLibraryStore();
+		beans.upsertBean({ ...coerceBean({ id: 'bean:1', name: 'House' })!, bagSize, remaining });
+		const history = new HistoryStore();
+		history.insertPulled(
+			machineShot({ dose, doseSource: DoseSource.Profile }, {
+				bean: { beanId: 'bean:1', name: 'House' },
+				bagDebit
+			} as Partial<StoredShot>)
+		);
+		const stores = { history, beans };
+		const bag = (): number | null | undefined => beans.getBean('bean:1')?.remaining;
+		return { stores, history, bag };
+	}
+
+	it('a raise debits only the extra', () => {
+		const t = setup(250, 200, 18, 18);
+		saveShotDose('shot:m', 20, t.stores);
+		expect(t.bag()).toBeCloseTo(198, 4);
+		expect(t.history.get('shot:m')!.bagDebit).toBeCloseTo(20, 4);
+	});
+
+	it('a drop below what the row took credits the difference back', () => {
+		const t = setup(250, 200, 18, 18);
+		saveShotDose('shot:m', 15, t.stores);
+		expect(t.bag()).toBeCloseTo(203, 4);
+		expect(t.history.get('shot:m')!.bagDebit).toBeCloseTo(15, 4);
+	});
+
+	it('a drop that stays above what the row took moves nothing (the bag ran out under it)', () => {
+		// The shot asked 18 g of a bag holding 10: it took 10 and emptied it.
+		const t = setup(250, 0, 18, 10);
+		saveShotDose('shot:m', 14, t.stores);
+		expect(t.bag()).toBe(0);
+		expect(t.history.get('shot:m')!.bagDebit).toBeCloseTo(10, 4);
+		expect(t.history.get('shot:m')!.metadata.dose).toBe(14);
+	});
+
+	it('a sizeless bag takes the credit back too', () => {
+		const t = setup(0, 50, 18, 18);
+		saveShotDose('shot:m', 16, t.stores);
+		expect(t.bag()).toBeCloseTo(52, 4);
+		expect(t.history.get('shot:m')!.bagDebit).toBeCloseTo(16, 4);
+	});
+
+	it('stepping up and back, then Save, leaves the bag and the row as they were', () => {
+		const t = setup(250, 200, 18, 18);
+		const before = t.history.get('shot:m');
+		expect(saveShotDose('shot:m', 18, t.stores)).toBe(false);
+		expect(t.bag()).toBe(200);
+		expect(t.history.get('shot:m')).toBe(before);
 	});
 });
 

@@ -263,6 +263,12 @@ data class StoredShot(
      * [samples]) and manual logs (none at all).
      */
     val brewSeries: BrewSeries? = null,
+    /** Where [doseG] came from (core `ShotMetadata.dose_source`, #664). A
+     *  shot-detail dose edit makes it `"typed"` (X43). */
+    override val doseSource: String? = null,
+    /** The dose-scale capture the shot locked (core
+     *  `ShotMetadata.dose_weighed`), kept through a dose edit. */
+    override val doseWeighed: JsonObject? = null,
 ) : ShotMeta
 
 /** Id prefix of a shot materialised from a Visualizer pull (see `storedShotFromWire`). */

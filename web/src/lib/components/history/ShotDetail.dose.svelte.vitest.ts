@@ -1,7 +1,8 @@
 /**
  * A machine shot's dose in its detail (#666): where it came from ("18.1 g ·
- * weighed on Lunar"), and the dose edit, which goes to the page (the core's
- * `edit_shot_dose`), in both arrangements.
+ * weighed on Lunar"), and the dose edit (X43): the stepper holds the dose
+ * until Save, which goes to the page once (the core's `edit_shot_dose`);
+ * Discard puts it back. Both arrangements.
  */
 import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -43,6 +44,7 @@ afterEach(() => {
 
 function show(shot: StoredShot) {
 	const onShotDoseEdit = vi.fn();
+	const onUnsavedChange = vi.fn();
 	const noop = vi.fn();
 	host = mount(WithAppContext, {
 		target: document.body,
@@ -60,13 +62,22 @@ function show(shot: StoredShot) {
 				onTagsChange: noop,
 				onGrindChange: noop,
 				onBeanChange: noop,
-				onShotDoseEdit
+				onShotDoseEdit,
+				onUnsavedChange
 			}
 		}
 	});
 	flushSync();
-	return { onShotDoseEdit };
+	return { onShotDoseEdit, onUnsavedChange };
 }
+
+const fact = (): Element => document.querySelector('[data-testid="dose-provenance"]')!;
+const button = (label: string): HTMLButtonElement =>
+	[...fact().querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+const step = (dir: 'Increase' | 'Decrease'): void => {
+	fact().querySelector<HTMLButtonElement>(`[aria-label="${dir} Dose"]`)!.click();
+	flushSync();
+};
 
 const WEIGHED = { grams: 18.1, atMs: 1_796_000_000_000, scale: 'Lunar' };
 
@@ -88,21 +99,61 @@ for (const phone of [true, false]) {
 			expect(line).toContain('Dose 18.4 g · typed (weighed 18.1 g)');
 		});
 
-		it('Edit dose opens a stepper whose change goes to the page', () => {
+		it('stepping saves nothing; Save sends the dose once', () => {
 			layout.current = phone;
 			const t = show(
 				shotOf({ metadata: { dose: 18.1, doseSource: DoseSource.Scale, doseWeighed: WEIGHED } })
 			);
-			const fact = document.querySelector('[data-testid="dose-provenance"]')!;
-			expect(fact.textContent).toContain('18.1 g · weighed on Lunar');
-			[...fact.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Edit dose')!.click();
+			expect(fact().textContent).toContain('18.1 g · weighed on Lunar');
+			button('Edit dose').click();
 			flushSync();
-			fact.querySelector<HTMLButtonElement>('[aria-label="Increase Dose"]')!.click();
+			step('Increase');
+			step('Increase');
+			expect(t.onShotDoseEdit).not.toHaveBeenCalled();
+			// The line reads as the Save would leave it.
+			expect(fact().textContent).toContain('Dose 18.3 g · typed (weighed 18.1 g)');
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true);
+			button('Save').click();
 			flushSync();
 			expect(t.onShotDoseEdit).toHaveBeenCalledTimes(1);
 			const [id, dose] = t.onShotDoseEdit.mock.calls[0];
 			expect(id).toBe('shot:a');
-			expect(dose).toBeCloseTo(18.2, 5);
+			expect(dose).toBeCloseTo(18.3, 5);
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false);
+			expect(button('Edit dose')).toBeTruthy();
+		});
+
+		it('Discard puts the saved dose back and sends nothing', () => {
+			layout.current = phone;
+			const t = show(
+				shotOf({ metadata: { dose: 18.1, doseSource: DoseSource.Scale, doseWeighed: WEIGHED } })
+			);
+			button('Edit dose').click();
+			flushSync();
+			step('Decrease');
+			expect(fact().textContent).toContain('18.0 g · typed');
+			button('Discard').click();
+			flushSync();
+			expect(t.onShotDoseEdit).not.toHaveBeenCalled();
+			expect(fact().textContent).toContain('Dose 18.1 g · weighed on Lunar');
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false);
+		});
+
+		it('stepping up and back leaves nothing to save', () => {
+			layout.current = phone;
+			const t = show(
+				shotOf({ metadata: { dose: 18.1, doseSource: DoseSource.Scale, doseWeighed: WEIGHED } })
+			);
+			button('Edit dose').click();
+			flushSync();
+			step('Increase');
+			step('Decrease');
+			expect(fact().textContent).toContain('Dose 18.1 g · weighed on Lunar');
+			expect(button('Save').disabled).toBe(true);
+			button('Save').click();
+			flushSync();
+			expect(t.onShotDoseEdit).not.toHaveBeenCalled();
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false);
 		});
 	});
 }

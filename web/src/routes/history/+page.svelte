@@ -78,7 +78,8 @@
 		type SelectionPin
 	} from '#lib/history/index.js';
 	import type { AnyShot, ManualBrewPatch, ShotRow as Row, StoredShot } from '#lib/history/index.js';
-	import { saveManualBrewEdit, saveShotDose } from '#lib/history/dose-edit.js';
+	import { editedShotDose, saveManualBrewEdit, saveShotDose } from '#lib/history/dose-edit.js';
+	import { confirmDiscardChanges } from '#lib/beans/unsaved-guard.js';
 	import { ShotRow, ShotDetail, CompareOverlay } from '#lib/components/history/index.js';
 	import PhoneShotRow from '#lib/components/history/PhoneShotRow.svelte';
 	import VirtualShotList from '#lib/components/history/VirtualShotList.svelte';
@@ -692,12 +693,17 @@
 			pin = { id, scope: filterScope };
 		}
 	}
-	/** Shot detail's dose edit: update eligible remote copies too (#899). */
+	/**
+	 * Shot detail's dose Save (X43): one row write, one bag re-settle, and one
+	 * update of the eligible remote copies (#899). A Save that changes
+	 * nothing (stepped up and back) writes and sends nothing.
+	 */
 	function saveDose(id: string, doseG: number): void {
 		const shot = liveShot(store.get(id));
 		if (!shot || isManualLog(shot)) return;
+		if (editedShotDose(shot, doseG).dose === (shot.metadata.dose ?? null)) return;
 		markForVisualizer(id, 'annotations');
-		saveShotDose(id, doseG, { history: store, beans: beanLibrary });
+		if (!saveShotDose(id, doseG, { history: store, beans: beanLibrary })) return;
 		syncEditToVisualizer(id);
 		scheduleDecentReplaceAfterEdit(id);
 	}
@@ -1442,10 +1448,25 @@
 		pin = null;
 	}
 
+	/** The open detail holds an unsaved dose (X43). */
+	let detailUnsaved = $state(false);
+	/**
+	 * Run `go`, which takes the detail away, once its unsaved edits are
+	 * discarded ("Discard unsaved changes?"), or at once with none.
+	 */
+	async function afterDiscard(go: () => void): Promise<void> {
+		if (detailUnsaved && !(await confirmDiscardChanges())) return;
+		go();
+	}
+
 	/** Tap a row: select it and, at phone width, open its detail screen. */
 	function showShot(id: string): void {
-		select(id);
-		openShot(id);
+		const show = (): void => {
+			select(id);
+			openShot(id);
+		};
+		if (id === selected?.id) show();
+		else void afterDiscard(show);
 	}
 
 	// ── Compare state ────────────────────────────────────────────────────
@@ -1474,7 +1495,8 @@
 			selectMode = false;
 			selectedIds = [];
 		} else if (shots.length >= 2) {
-			selectMode = true;
+			// The picker takes the detail's place.
+			void afterDiscard(() => (selectMode = true));
 		}
 	}
 
@@ -2187,6 +2209,7 @@
 						onLogAgain={logAgainById}
 						onManualBrewEdit={saveManualBrew}
 						onShotDoseEdit={saveDose}
+						onUnsavedChange={(unsaved) => (detailUnsaved = unsaved)}
 					/>
 				{/key}
 			{:else if !phoneLayout.current}

@@ -273,6 +273,15 @@ fun HistoryScreen(
     val topId = shots.rowAt(0)?.id
     val topRow = remember(ui.history.version, topId) { topId?.let { id -> ui.history[id] } } ?: shots.rowAt(0)
     val selected = pickedRow?.takeIf { pickedListed != false || it.id == heldShotId } ?: topRow
+    // A machine shot's stepped dose waits for Save (X43). Picking another
+    // shot, a tab or Back with it unsaved asks "Discard unsaved changes?".
+    val doseDraft = coffee.crema.ui.components.rememberShotDoseDraft(selected?.id.orEmpty())
+    val doseUnsaved = selected != null && doseDraft.unsaved(selected.doseG)
+    coffee.crema.ui.components.rememberConfirmLeave(dirty = doseUnsaved, handleBack = doseUnsaved, onLeave = doseDraft::discard)
+    val leaveGuard = coffee.crema.ui.components.LocalLeaveGuard.current
+    val pickShot: (String) -> Unit = { id ->
+        if (id == selected?.id || leaveGuard == null) selectedId = id else leaveGuard.leaveThen { selectedId = id }
+    }
     // Whether the shot on screen has a replayable capture (#645), off the main thread.
     val selectedHasCapture by androidx.compose.runtime.produceState(false, selected?.id, ui.history.version) {
         value = selected?.id?.let { id -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.hasShotCapture(id) } } ?: false
@@ -643,7 +652,7 @@ fun HistoryScreen(
                                 selecting = sel.selecting,
                                 picked = sel.isPicked(shot.id),
                                 dimmed = sel.atCap(shot.id),
-                                onClick = { if (sel.selecting) sel.toggle(shot.id) else selectedId = shot.id },
+                                onClick = { if (sel.selecting) sel.toggle(shot.id) else pickShot(shot.id) },
                             )
                         }
                     }
@@ -733,6 +742,8 @@ fun HistoryScreen(
                             grinders = ui.grinders,
                             onGrinderChange = { name -> vm.setShotGrinder(selected.id, name) },
                             onBeanChange = { bid -> vm.setShotBean(selected.id, bid) },
+                            doseDraft = doseDraft,
+                            onDoseSave = { d -> vm.setShotDose(selected.id, d) },
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                         )
                     }
@@ -1096,6 +1107,10 @@ private fun ShotDetail(
     onManualTimeChange: ((Long?) -> Unit)? = null,
     /** When it was brewed; the row moves to its place by date. */
     onManualDateChange: ((Long) -> Unit)? = null,
+    /** A machine shot's stepped dose, held until Save (X43); null hides the line. */
+    doseDraft: coffee.crema.ui.components.ShotDoseDraft? = null,
+    /** Save the stepped dose: one write, one bag re-settle, one sync. */
+    onDoseSave: ((Float) -> Unit)? = null,
 ) {
     // Brew Log rows (issue #10).
     val method = shot.methodOf
@@ -1432,6 +1447,15 @@ private fun ShotDetail(
             }
             MetricCard("Ratio", shotRatio(shot) ?: "—", null, Modifier.weight(1f), isText = true)
             MetricCard("Samples", shot.summary.sampleCount?.let { "$it" } ?: "—", null, Modifier.weight(1f))
+        }
+        // The dose with its source, and its stepper (X43, #666).
+        if (doseDraft != null && onDoseSave != null) {
+            coffee.crema.ui.components.ShotDoseLine(
+                shot = shot,
+                draft = doseDraft,
+                weightUnit = weightUnit,
+                onSave = onDoseSave,
+            )
         }
         // The pour's averages (#299), beside the peaks; nothing without a pour.
         pourAverageLine(pourAverages, pressureUnit, tempUnit)?.let {

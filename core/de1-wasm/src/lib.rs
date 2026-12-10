@@ -953,6 +953,17 @@ pub fn edit_shot_dose_json(input_json: &str) -> Result<String, String> {
     de1_domain::edit_shot_dose_json(input_json)
 }
 
+/// Shot detail's dose line with its source (#666, X43): `{ dose, doseSource,
+/// doseWeighed, weightUnit }` in, `{ line }` out ("18.4 g · typed (weighed
+/// 18.1 g)", or null with no dose). See `de1_domain::dose_provenance_line`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = doseProvenanceLineJson)]
+pub fn dose_provenance_line_json(input_json: &str) -> Result<String, String> {
+    de1_domain::dose_provenance_line_json(input_json)
+}
+
 /// Brew's weight tile replayed over JSON (#666, the conformance suite). See
 /// `de1_domain::weight_chip_json`.
 ///

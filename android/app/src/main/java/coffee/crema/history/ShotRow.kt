@@ -104,6 +104,14 @@ interface ShotMeta {
     /** The one light row of a run with neither a shot nor a brew (core
      *  `StoredShot.run_only`). */
     val runOnly: Boolean
+    /** Where [doseG] came from (core `ShotMetadata.dose_source`, #664):
+     *  `"scale"`, `"typed"` or `"profile"`. Kept as the core's string, so a
+     *  newer build's value survives a re-save; null on older rows. */
+    val doseSource: String?
+    /** The dose-scale capture the shot locked (core
+     *  `ShotMetadata.dose_weighed`), kept through a dose edit ("18.4 g ·
+     *  typed (weighed 18.1 g)"). Kept as JSON, as [grinderObserved] is. */
+    val doseWeighed: JsonObject?
 }
 
 /** One History row: a [StoredShot] without its series, profile and brew series, with its [summary]. */
@@ -158,6 +166,8 @@ data class ShotRow(
     override val brewTempC: Float? = null,
     override val run: kotlinx.serialization.json.JsonElement? = null,
     override val runOnly: Boolean = false,
+    override val doseSource: String? = null,
+    override val doseWeighed: JsonObject? = null,
     /** Peaks, sample counts and the row chart, from the core when the series was last written. */
     val summary: ShotSummary,
 ) : ShotMeta
@@ -175,7 +185,7 @@ fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     grinderObserved = grinderObserved, grindRpm = grindRpm, machineSerial = machineSerial,
     machineFirmware = machineFirmware, machineModel = machineModel, brewMethod = brewMethod,
     brewMethodLabel = brewMethodLabel, recipeName = recipeName, waterG = waterG, brewTempC = brewTempC,
-    run = run, runOnly = runOnly, summary = summary,
+    run = run, runOnly = runOnly, doseSource = doseSource, doseWeighed = doseWeighed, summary = summary,
 )
 
 /**
@@ -199,7 +209,8 @@ fun ShotRow.withHeavy(
     pinned = pinned, replay = replay, mirrorCopy = mirrorCopy, grinderObserved = grinderObserved, grindRpm = grindRpm,
     machineSerial = machineSerial, machineFirmware = machineFirmware, machineModel = machineModel,
     brewMethod = brewMethod, brewMethodLabel = brewMethodLabel, recipeName = recipeName, waterG = waterG,
-    brewTempC = brewTempC, run = run, runOnly = runOnly, brewSeries = brewSeries,
+    brewTempC = brewTempC, run = run, runOnly = runOnly, doseSource = doseSource, doseWeighed = doseWeighed,
+    brewSeries = brewSeries,
 )
 
 /** [full]'s heavy parts under this row's fields: a loaded shot as the row now stands (an edit since the load wins). */

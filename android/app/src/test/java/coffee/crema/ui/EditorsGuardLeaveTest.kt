@@ -24,6 +24,7 @@ class EditorsGuardLeaveTest {
         "coffee/crema/ui/screens/BeansScreen.kt", // the tablet's RoasterDialog
         "coffee/crema/ui/brewlog/CustomMethodUi.kt", // the brewing-method sheet and screen (#684)
         "coffee/crema/ui/brewlog/LogBrewSheet.kt", // the Log-brew sheet and screen (#684)
+        "coffee/crema/ui/phone/PhoneHistoryScreen.kt", // the shot detail's unsaved dose (X43)
     )
 
     private val editorName = Regex("""(^|/)[^/]*(Edit[^/]*Screen|Editor)\.kt$""")

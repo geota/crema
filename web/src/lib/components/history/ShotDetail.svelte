@@ -83,7 +83,8 @@
 	import BeanPicker from './BeanPicker.svelte';
 	import HeaderBlock from '#lib/components/brew/HeaderBlock.svelte';
 	import QuickStepper from '#lib/components/brew/QuickStepper.svelte';
-	import { doseProvenanceLine } from '#lib/history/dose-edit.js';
+	import { doseProvenanceLine, editedShotDose } from '#lib/history/dose-edit.js';
+	import { guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import { quickControlBounds } from '#lib/core/bounds.js';
 	import { requestDialIn } from '#lib/components/brew/dial-in.svelte.js';
 	import { goto } from '$app/navigation';
@@ -132,6 +133,7 @@
 		onLogAgain = null,
 		onManualBrewEdit = null,
 		onShotDoseEdit = null,
+		onUnsavedChange = null,
 		onPinnedChange = null,
 		phoneMenuOpen = $bindable(false),
 		loadShot = (id: string) => getHistoryStore().loadShot(id)
@@ -235,11 +237,19 @@
 		 */
 		onManualBrewEdit?: ((id: string, patch: ManualBrewPatch) => void) | null;
 		/**
-		 * A machine shot's dose edit (#666): the page saves it through the
-		 * core's `edit_shot_dose` (the source becomes typed, the weighed
-		 * capture stays) and re-settles the bag. `null` keeps it read-only.
+		 * A machine shot's dose Save (#666, X43): the stepper holds the new
+		 * dose here until Save, which calls this once; the page saves it
+		 * through the core's `edit_shot_dose` (the source becomes typed, the
+		 * weighed capture stays) and re-settles the bag. `null` keeps it
+		 * read-only.
 		 */
 		onShotDoseEdit?: ((id: string, doseG: number) => void) | null;
+		/**
+		 * Told whether the detail holds unsaved edits (the stepped dose), so
+		 * the page asks "Discard unsaved changes?" before showing another
+		 * shot. Told `false` when the detail goes.
+		 */
+		onUnsavedChange?: ((unsaved: boolean) => void) | null;
 		/** The phone arrangement's ⋮ sheet. The top bar's button opens it. */
 		phoneMenuOpen?: boolean;
 	} = $props();
@@ -497,11 +507,45 @@
 	const peakWeightM = $derived(convertWeight(peaks.peakWeight, settings.current.weightUnit));
 
 	// ── The dose and where it came from (#666) ─────────────────────────
-	/** "18.1 g · weighed on Lunar", "18.4 g · typed (weighed 18.1 g)", or null with no dose. */
-	const doseLine = $derived(doseProvenanceLine(shot.metadata, settings.current.weightUnit));
 	/** The dose stepper is open. */
 	let editingDose = $state(false);
+	/**
+	 * The stepped dose, held until Save (X43): nothing is written, re-settled
+	 * or synced while stepping. `null` until the first step.
+	 */
+	let pendingDose = $state<number | null>(null);
+	/** The shot has an unsaved dose: stepped away from the saved one. */
+	const doseUnsaved = $derived(pendingDose !== null && pendingDose !== (shot.metadata.dose ?? null));
+	/**
+	 * "18.1 g · weighed on Lunar", "18.4 g · typed (weighed 18.1 g)", or null
+	 * with no dose. An unsaved dose reads as the core's edit would save it.
+	 */
+	const doseLine = $derived(
+		doseProvenanceLine(
+			doseUnsaved && pendingDose !== null
+				? { ...shot.metadata, ...editedShotDose(shot, pendingDose) }
+				: shot.metadata,
+			settings.current.weightUnit
+		)
+	);
 	const doseBounds = quickControlBounds().doseG;
+	/** Leave the dose as saved and close the stepper. */
+	function discardDose(): void {
+		pendingDose = null;
+		editingDose = false;
+	}
+	/** Save the stepped dose: one call, and only when it changed. */
+	function saveDose(): void {
+		if (doseUnsaved && pendingDose !== null) onShotDoseEdit?.(shotId, pendingDose);
+		discardDose();
+	}
+	// Leaving with an unsaved dose asks first, as the editors do: Back, a tab,
+	// a link (the page asks before showing another shot).
+	guardUnsavedChanges(() => doseUnsaved, discardDose);
+	$effect(() => {
+		onUnsavedChange?.(doseUnsaved);
+	});
+	$effect(() => () => onUnsavedChange?.(false));
 	/** Peak pressure in the chosen pressure unit. */
 	const peakPressureM = $derived(convertPressure(peaks.peakPressure, settings.current.pressureUnit));
 	/** Peak temperature in the chosen temperature unit. */
@@ -1095,22 +1139,30 @@
 {/snippet}
 
 {#snippet doseFact(cls: string)}
-	<!-- A machine shot's dose and its source (#666); the edit makes it typed. -->
+	<!-- A machine shot's dose and its source (#666); Save makes it typed (X43). -->
 	<div class={['hi-dose', cls]} data-testid="dose-provenance">
 		<span class="hi-dose-line">Dose {doseLine ?? '—'}</span>
 		{#if onShotDoseEdit}
 			{#if editingDose}
 				<QuickStepper
-					value={shot.metadata.dose ?? null}
+					value={pendingDose ?? shot.metadata.dose ?? null}
 					blankStart={shot.metadata.doseWeighed?.grams ?? 18}
 					name="Dose"
 					unit="g"
 					min={doseBounds.min}
 					max={doseBounds.max}
 					step={doseBounds.step}
-					onChange={(n) => onShotDoseEdit?.(shotId, n)}
+					onChange={(n) => (pendingDose = n)}
 				/>
-				<button type="button" class="hi-dose-btn" onclick={() => (editingDose = false)}>Done</button>
+				<span class="hi-dose-actions">
+					<button type="button" class="hi-dose-btn" onclick={discardDose}>Discard</button>
+					<button
+						type="button"
+						class="hi-dose-btn is-primary"
+						disabled={!doseUnsaved}
+						onclick={saveDose}>Save</button
+					>
+				</span>
 			{:else}
 				<button type="button" class="hi-dose-btn" onclick={() => (editingDose = true)}>Edit dose</button>
 			{/if}
@@ -2150,6 +2202,19 @@
 		font-family: var(--font-sans);
 		font-size: 12px;
 		cursor: pointer;
+	}
+	.hi-dose-actions {
+		display: inline-flex;
+		gap: 8px;
+	}
+	.hi-dose-btn.is-primary {
+		border-color: transparent;
+		background: var(--copper-500);
+		color: var(--fg-on-accent);
+	}
+	.hi-dose-btn:disabled {
+		opacity: 0.45;
+		cursor: default;
 	}
 	.hi-pour-avg {
 		margin: -4px 0 0;

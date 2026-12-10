@@ -37,6 +37,7 @@ import coffee.crema.core.withDerivedBrewTemp
 import coffee.crema.core.preinfusionSeconds
 import coffee.crema.core.resettleRemaining
 import coffee.crema.core.resettledBagDebit
+import coffee.crema.history.editedDose
 import coffee.crema.core.ShotCaptureContext
 import coffee.crema.core.ShotSelections
 import coffee.crema.core.ShotEffects
@@ -4530,6 +4531,64 @@ class LibraryController(
         } ?: return
         if (bagMoved) persistLibrary()
         saveHistory()
+    }
+
+    /**
+     * Shot detail's dose Save on a machine shot (X43, #666): the core's
+     * `edit_shot_dose` (the new dose, its source `typed`, the weighed capture
+     * kept), the bag re-settled by the net change from what the row recorded
+     * as taken (`bagDebitG`, the core's `resettleRemaining` /
+     * `resettledBagDebit`; never a weight difference), in one row write, then
+     * one Visualizer PATCH and one Decent re-send. False, with nothing
+     * written, when the dose doesn't change (stepped up and back), for a
+     * manual log (its own edit, [updateManualBrew]) or a row no longer held.
+     *
+     * A row that took nothing from this device's bag moves none: a replay, or
+     * a remote's copy of the hub's shot (by its mark, or for an older row the
+     * same guess [setShotBean] makes), as moving its bag doesn't. The edit
+     * stays on this device's row, as every other shot edit does: no shot edit
+     * goes over the relay to the hub's library.
+     */
+    fun setShotDose(id: String, doseG: Float, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val shot = findShot(id) ?: return false
+        if (shot.isManualLog) return false
+        val edit = runCatching { shot.editedDose(doseG) }
+            .onFailure { appendLog("Dose edit failed: ${it.message}") }.getOrNull() ?: return false
+        if (edit.doseG == shot.doseG) return false
+        val legacyMirrorRow = uiState().mirror != null && !shot.isBrewLog && (shot.bagDebitG ?: 0f) <= 0f
+        val movesBag = !shot.replay && !shot.mirrorCopy && !legacyMirrorRow
+        val marked = markForVisualizer(id, annotations = true)
+        var bagMoved = false
+        // The row as the store holds it now and its bag's change worked out
+        // from it, in one step: the delta lands on the bag as it stands (#324).
+        historyStore.update(id) { row ->
+            var bagDebit = row.bagDebitG
+            bagMoved = false
+            if (movesBag) {
+                editBeans { beans ->
+                    // The update can run its lambda again: from scratch each time.
+                    bagDebit = row.bagDebitG
+                    bagMoved = false
+                    beans.firstOrNull { it.id == row.bean?.beanId && it.deletedAt == null }?.let { bean ->
+                        val rem = bean.remaining ?: 0f
+                        val size = bean.bagSize ?: 0f
+                        val old = row.doseG ?: 0f
+                        val new = edit.doseG ?: 0f
+                        bagDebit = resettledBagDebit(rem, size, row.bagDebitG, old, new)
+                        resettleRemaining(rem, size, row.bagDebitG, old, new)?.let { next ->
+                            bagMoved = true
+                            beans.mapped { if (it.id == bean.id) it.copy(remaining = next, updatedAt = nowMs) else it }
+                        }
+                    } ?: beans
+                }
+            }
+            row.copy(doseG = edit.doseG, doseSource = edit.doseSource, bagDebitG = bagDebit)
+        } ?: return false
+        if (bagMoved) persistLibrary()
+        saveMarkedEdit(marked)
+        schedulePatchEdited(id)
+        onShotAnnotationsEdited(id)
+        return true
     }
 
     /** Apply a user rating / tasting-notes edit to a logged shot. Persisted.

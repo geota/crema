@@ -3419,15 +3419,23 @@ export class HistoryStore {
 	/**
 	 * A machine shot's dose edit (#666): the core's new dose and source
 	 * (`edit_shot_dose`, see `#lib/history/dose-edit.js`). The weighed
-	 * capture, the yield and its target stay. A manual log edits its dose
-	 * through {@link updateManualBrew}.
+	 * capture, the yield and its target stay. `bagDebit`, when given, is what
+	 * the re-settled bag says the row took (`null` clears it), written in the
+	 * same edit. A manual log edits its dose through {@link updateManualBrew}.
 	 */
-	setShotDose(id: string, edit: { dose: number | null; doseSource: DoseSource | null }): void {
+	setShotDose(
+		id: string,
+		edit: { dose: number | null; doseSource: DoseSource | null },
+		bagDebit?: number | null
+	): void {
 		this.edit(id, (target) => {
 			if (isManualLog(this.rowOf(target))) return null;
 			const { dose: _dose, doseSource: _source, ...rest } = target.metadata;
+			// The re-settled bag's take rides the same write (X43: one Save, one write).
+			const { bagDebit: _previous, ...row } = target;
+			const debit = bagDebit === undefined ? target : bagDebit == null ? row : { ...row, bagDebit };
 			return {
-				...target,
+				...debit,
 				metadata: {
 					...rest,
 					...(edit.dose != null ? { dose: edit.dose } : {}),

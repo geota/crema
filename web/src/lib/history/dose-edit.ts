@@ -5,12 +5,13 @@
  * The edit is the core's `edit_shot_dose`: the new dose, its source becomes
  * `typed`, and the weighed capture, the measured yield and the yield target
  * stay. The bag re-settles through the core's `resettle_remaining`, as the
- * manual-row dose edit does.
+ * manual-row dose edit does. Shot detail holds the stepped dose until its
+ * Save (X43), so one Save is one row write and one re-settle.
  */
 
 import { DoseSource } from '#lib/core/crema-core.js';
-import { editShotDoseJson } from '#lib/wasm/de1_wasm.js';
-import { convertWeight, type WeightUnit } from '#lib/settings/index.js';
+import { doseProvenanceLineJson, editShotDoseJson } from '#lib/wasm/de1_wasm.js';
+import type { WeightUnit } from '#lib/settings/index.js';
 import { isManualLog, type AnyShot, type ShotMetadata } from './model';
 import { brewDateError } from './brew-date';
 import type { ManualBrewPatch } from './store.svelte';
@@ -23,37 +24,24 @@ export interface DoseShot {
 	readonly bean?: { readonly beanId?: string | null } | null;
 	readonly bagDebit?: number | null;
 	readonly deletedAt?: number | null;
-}
-
-/** A weight as the detail prints it: "18.1 g". */
-function grams(g: number, unit: WeightUnit): string {
-	const m = convertWeight(g, unit);
-	return `${m.value} ${m.unit}`;
+	readonly replay?: boolean;
+	readonly mirrorCopy?: boolean;
 }
 
 /**
- * The dose with its source, as shot detail shows it: "18.1 g · weighed on
- * Lunar", "18.0 g · typed", "18.0 g · from profile", "18.4 g · typed
- * (weighed 18.1 g)". Just the dose with no source; `null` with no dose.
+ * The dose with its source, as shot detail shows it on both shells (the
+ * core's `dose_provenance_line`): "18.1 g · weighed on Lunar", "18.0 g ·
+ * typed", "18.0 g · from profile", "18.4 g · typed (weighed 18.1 g)". Just
+ * the dose with no source; `null` with no dose.
  */
 export function doseProvenanceLine(meta: ShotMetadata, unit: WeightUnit): string | null {
-	const dose = meta.dose;
-	if (dose == null || !(dose > 0)) return null;
-	const shown = grams(dose, unit);
-	const weighed = meta.doseWeighed ?? null;
-	switch (meta.doseSource ?? null) {
-		case DoseSource.Scale:
-			return weighed?.scale ? `${shown} · weighed on ${weighed.scale}` : `${shown} · weighed`;
-		case DoseSource.Typed:
-			// A malformed capture (an import, a hand edit) is no "weighed NaN g".
-			return weighed != null && typeof weighed.grams === 'number' && Number.isFinite(weighed.grams)
-				? `${shown} · typed (weighed ${grams(weighed.grams, unit)})`
-				: `${shown} · typed`;
-		case DoseSource.Profile:
-			return `${shown} · from profile`;
-		default:
-			return shown;
-	}
+	const input = {
+		dose: meta.dose ?? null,
+		doseSource: meta.doseSource ?? null,
+		doseWeighed: meta.doseWeighed ?? null,
+		weightUnit: unit
+	};
+	return (JSON.parse(doseProvenanceLineJson(JSON.stringify(input))) as { line: string | null }).line;
 }
 
 /** The part of the core's `EditedShotDose` JSON this reads. */
@@ -100,7 +88,7 @@ export function editedShotDose(shot: DoseShot, doseG: number): ShotDoseEdit {
 export interface ShotDoseStores {
 	readonly history: {
 		get(id: string): (AnyShot & DoseShot) | undefined;
-		setShotDose(id: string, edit: ShotDoseEdit): void;
+		setShotDose(id: string, edit: ShotDoseEdit, bagDebit?: number | null): void;
 		setBagDebit(id: string, grams: number | null): void;
 		updateManualBrew(id: string, patch: ManualBrewPatch): void;
 	};
@@ -115,28 +103,37 @@ export interface ShotDoseStores {
 }
 
 /**
- * Shot detail's dose edit on a machine shot: the core's new dose and source
- * on the row, and the bag re-settled by the net change (credit the old dose,
- * debit the new; a no-op when unchanged), recording what the row took.
+ * Shot detail's Save of a machine shot's dose (X43): the core's new dose and
+ * source on the row, and the bag re-settled by the net change from what the
+ * row recorded as taken (`bagDebit`, never a weight difference), in one row
+ * write. False, with nothing written, when the dose doesn't change (stepped
+ * up and back), for a manual log (its own edit), or for a shot that took
+ * nothing from this device's bag: a replay, or a remote's copy of the hub's
+ * shot, whose dose edit moves no bag, as moving its bag doesn't
+ * (`shot_bag_move`).
  */
-export function saveShotDose(id: string, doseG: number, stores: ShotDoseStores): void {
+export function saveShotDose(id: string, doseG: number, stores: ShotDoseStores): boolean {
 	const shot = stores.history.get(id);
-	if (!shot || shot.deletedAt != null) return;
+	if (!shot || shot.deletedAt != null) return false;
 	// A manual log edits its dose through its own path (`updateManualBrew`):
 	// here the row wouldn't change, so the bag must not move (review-759).
-	if (isManualLog(shot)) return;
+	if (isManualLog(shot)) return false;
 	const edit = editedShotDose(shot, doseG);
+	if (edit.dose === (shot.metadata.dose ?? null)) return false;
 	const beanId = shot.bean?.beanId ?? null;
-	if (beanId) {
+	const movesBag = beanId != null && shot.replay !== true && shot.mirrorCopy !== true;
+	if (movesBag) {
 		const taken = stores.beans.resettleBean(
 			beanId,
 			shot.bagDebit ?? null,
 			shot.metadata.dose ?? null,
 			edit.dose
 		);
-		stores.history.setBagDebit(id, taken);
+		stores.history.setShotDose(id, edit, taken);
+	} else {
+		stores.history.setShotDose(id, edit);
 	}
-	stores.history.setShotDose(id, edit);
+	return true;
 }
 
 /**
