@@ -10,6 +10,7 @@ import { Effect } from 'effect';
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import { readLastDevices, rememberDevice } from '#lib/ble/launch-reconnect.js';
 import { getCremaUiState, INITIAL_SNAPSHOT } from '#lib/state/ui-state.svelte.js';
+import { getActiveDialog, resolveActive } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { ScaleLinkDeadReason } from '#lib/core/crema-core.js';
 
 interface Internals {
@@ -329,6 +330,56 @@ describe('Independent scale assignments', () => {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(known).not.toHaveBeenCalled();
 		expect(readLastDevices()['dose-scale']?.id).toBe('previous-id');
+	});
+
+	it.each(['scale', 'dose-scale'] as const)('forgetting %s asks before changing its assignment', async (role) => {
+		const other = role === 'scale' ? 'dose-scale' : 'scale';
+		rememberDevice(role, { id: 'selected-id', name: 'Test scale' });
+		rememberDevice(other, { id: 'other-id', name: 'Other test scale' });
+		const { app } = await makeApp();
+		const { ScaleManager } = await import('#lib/ble/index.js');
+		const disconnect = vi.spyOn(ScaleManager.prototype, 'disconnect').mockResolvedValue();
+		const forget = () => role === 'scale' ? app.forgetScale() : app.forgetDoseScale();
+		const cancelled = forget();
+		expect(getActiveDialog()?.options.title).toBe('Forget this scale?');
+		expect(disconnect).not.toHaveBeenCalled();
+		resolveActive(false);
+		await cancelled;
+		expect(readLastDevices()[role]?.id).toBe('selected-id');
+
+		const confirmed = forget();
+		expect(disconnect).not.toHaveBeenCalled();
+		resolveActive(true);
+		await confirmed;
+		expect(disconnect).toHaveBeenCalledOnce();
+		expect(readLastDevices()[role]).toBeNull();
+		expect(readLastDevices()[other]?.id).toBe('other-id');
+	});
+
+	it('forget rechecks the assignment lock after confirmation', async () => {
+		rememberDevice('dose-scale', { id: 'selected-id', name: 'Test scale' });
+		const { app } = await makeApp();
+		const { ScaleManager } = await import('#lib/ble/index.js');
+		const disconnect = vi.spyOn(ScaleManager.prototype, 'disconnect').mockResolvedValue();
+		const pending = app.forgetDoseScale();
+		app.state.patch({ shotStarting: true });
+		resolveActive(true);
+		await pending;
+		expect(disconnect).not.toHaveBeenCalled();
+		expect(readLastDevices()['dose-scale']?.id).toBe('selected-id');
+	});
+
+	it('confirmation does not forget an assignment that changed while the question was open', async () => {
+		rememberDevice('scale', { id: 'selected-id', name: 'Test scale' });
+		const { app } = await makeApp();
+		const { ScaleManager } = await import('#lib/ble/index.js');
+		const disconnect = vi.spyOn(ScaleManager.prototype, 'disconnect').mockResolvedValue();
+		const pending = app.forgetScale();
+		rememberDevice('scale', { id: 'new-id', name: 'Replacement test scale' });
+		resolveActive(true);
+		await pending;
+		expect(disconnect).not.toHaveBeenCalled();
+		expect(readLastDevices().scale?.id).toBe('new-id');
 	});
 
 	it('forget is refused during a shot', async () => {

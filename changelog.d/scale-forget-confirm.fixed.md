@@ -1,0 +1,1 @@
+- **Scale assignments** — Forget asks for confirmation for both brew and dose scales on Android and web.

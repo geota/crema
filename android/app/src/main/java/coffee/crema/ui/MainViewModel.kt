@@ -3844,15 +3844,18 @@ class MainViewModel @JvmOverloads constructor(
     /** "Forget" the remembered DE1: asks first (#618), on both shells. */
     fun forgetDe1() = _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.De1) }
 
-    /** "Forget" the remembered scale: asks first (#618). */
-    fun forgetScale() {
-        if (scaleAssignmentAllowed()) _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.Scale) }
-    }
+    /** Which scale the shared Forget question is asking about. */
+    private var forgetScaleRole = ScaleRole.Cup
 
-    fun forgetDoseScale() {
+    /** "Forget" either remembered scale: asks first (#618). */
+    fun forgetScale() = requestScaleForget(ScaleRole.Cup)
+
+    fun forgetDoseScale() = requestScaleForget(ScaleRole.Dose)
+
+    private fun requestScaleForget(role: ScaleRole) {
         if (!scaleAssignmentAllowed()) return
-        scalePairing.cancelRole(ScaleRole.Dose)
-        doseConnection.disconnect(forget = true)
+        forgetScaleRole = role
+        _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.Scale) }
     }
 
     /**
@@ -3869,8 +3872,16 @@ class MainViewModel @JvmOverloads constructor(
         when (kind) {
             coffee.crema.core.ForgetKind.Scale -> {
                 if (!scaleAssignmentAllowed()) return
-                setScaleAutoConnect(false)
-                disconnectScale()
+                when (forgetScaleRole) {
+                    ScaleRole.Cup -> {
+                        setScaleAutoConnect(false)
+                        disconnectScale()
+                    }
+                    ScaleRole.Dose -> {
+                        scalePairing.cancelRole(ScaleRole.Dose)
+                        doseConnection.disconnect(forget = true)
+                    }
+                }
             }
             coffee.crema.core.ForgetKind.De1 -> {
                 if (runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(false)) {
