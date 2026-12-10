@@ -528,6 +528,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "de1-thermometer"
+version = "0.1.0"
+dependencies = [
+ "de1-device",
+ "serde",
+ "typeshare-annotation",
+]
+
+[[package]]
 name = "de1-wasm"
 version = "0.1.0"
 dependencies = [

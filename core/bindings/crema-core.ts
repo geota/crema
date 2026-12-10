@@ -4896,6 +4896,8 @@ export enum DeviceKind {
 	Scale = "Scale",
 	/** A grinder (`de1-grinder`). */
 	Grinder = "Grinder",
+	/** A milk thermometer (`de1-thermometer`). */
+	Thermometer = "Thermometer",
 }
 
 /** A scan match: the kind and the model id its driver is built from. */
@@ -10646,6 +10648,44 @@ export interface TemplateCtx {
 	currentProfile: ShotProfile;
 }
 
+/** What a thermometer has said about itself. */
+export interface ThermometerInfo {
+	/** The model id ([`THERMOMETERS`]). */
+	model: string;
+	/** What the Devices page calls it ("Decent Temp", "MEATER"). */
+	name: string;
+	/** Battery, percent, once the thermometer has reported it (MEATER only). */
+	battery_pct?: number;
+}
+
+/** One temperature reading, in range. */
+export interface ThermometerReading {
+	/**
+	 * When it arrived (the core's clock, ms). The core alone decides
+	 * whether a reading is still fresh (milk-probes spec §3.1 (c)).
+	 */
+	at_ms: number;
+	/** The probe's temperature, °C, within [`MIN_VALID_C`]..=[`MAX_VALID_C`]. */
+	celsius: number;
+}
+
+/** The GATT UUIDs a shell needs for a connected thermometer. */
+export interface ThermometerUuids {
+	/** The thermometer's service. */
+	service: string;
+	/**
+	 * Subscribe to this one; its notifications go to
+	 * [`ThermometerDriver::on_notify`].
+	 */
+	notify: string;
+	/**
+	 * Read this once on connect and subscribe to it; both go to
+	 * [`ThermometerDriver::on_battery`]. `None` when the model has no
+	 * battery characteristic.
+	 */
+	battery?: string;
+}
+
 /** Where the time to ready stands. */
 export enum TtrStatus {
 	/** Not heating after a wake (or a firmware flash, or a read-only core). */
@@ -12809,6 +12849,20 @@ export enum Texture {
 	Silky = "silky",
 	Smooth = "smooth",
 	Foamy = "foamy",
+}
+
+/**
+ * Why a thermometer link counts as dead. The shell drops the link and
+ * reconnects; the core disarms the probe stop and the steam timer stays
+ * the backstop (milk-probes spec §3.4).
+ */
+export enum ThermometerLinkDeadReason {
+	/** Nothing well-formed arrived within 5 s of [`ThermometerDriver::start`]. */
+	NoFirstReading = "NoFirstReading",
+	/** Nothing well-formed for 5 s. */
+	Silent = "Silent",
+	/** [`MALFORMED_LIMIT`] malformed notifications in a row. */
+	Malformed = "Malformed",
 }
 
 /**

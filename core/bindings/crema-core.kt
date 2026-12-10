@@ -5036,6 +5036,9 @@ enum class DeviceKind(val string: String) {
 	/// A grinder (`de1-grinder`).
 	@SerialName("Grinder")
 	Grinder("Grinder"),
+	/// A milk thermometer (`de1-thermometer`).
+	@SerialName("Thermometer")
+	Thermometer("Thermometer"),
 }
 
 /// A scan match: the kind and the model id its driver is built from.
@@ -10913,6 +10916,41 @@ data class TemplateCtx (
 	val currentProfile: ShotProfile
 )
 
+/// What a thermometer has said about itself.
+@Serializable
+data class ThermometerInfo (
+	/// The model id ([`THERMOMETERS`]).
+	val model: String,
+	/// What the Devices page calls it ("Decent Temp", "MEATER").
+	val name: String,
+	/// Battery, percent, once the thermometer has reported it (MEATER only).
+	val battery_pct: UByte? = null
+)
+
+/// One temperature reading, in range.
+@Serializable
+data class ThermometerReading (
+	/// When it arrived (the core's clock, ms). The core alone decides
+	/// whether a reading is still fresh (milk-probes spec §3.1 (c)).
+	val at_ms: Long,
+	/// The probe's temperature, °C, within [`MIN_VALID_C`]..=[`MAX_VALID_C`].
+	val celsius: Float
+)
+
+/// The GATT UUIDs a shell needs for a connected thermometer.
+@Serializable
+data class ThermometerUuids (
+	/// The thermometer's service.
+	val service: String,
+	/// Subscribe to this one; its notifications go to
+	/// [`ThermometerDriver::on_notify`].
+	val notify: String,
+	/// Read this once on connect and subscribe to it; both go to
+	/// [`ThermometerDriver::on_battery`]. `None` when the model has no
+	/// battery characteristic.
+	val battery: String? = null
+)
+
 /// Where the time to ready stands.
 @Serializable
 enum class TtrStatus(val string: String) {
@@ -14020,6 +14058,22 @@ enum class Texture(val string: String) {
 	Smooth("smooth"),
 	@SerialName("foamy")
 	Foamy("foamy"),
+}
+
+/// Why a thermometer link counts as dead. The shell drops the link and
+/// reconnects; the core disarms the probe stop and the steam timer stays
+/// the backstop (milk-probes spec §3.4).
+@Serializable
+enum class ThermometerLinkDeadReason(val string: String) {
+	/// Nothing well-formed arrived within 5 s of [`ThermometerDriver::start`].
+	@SerialName("NoFirstReading")
+	NoFirstReading("NoFirstReading"),
+	/// Nothing well-formed for 5 s.
+	@SerialName("Silent")
+	Silent("Silent"),
+	/// [`MALFORMED_LIMIT`] malformed notifications in a row.
+	@SerialName("Malformed")
+	Malformed("Malformed"),
 }
 
 /// How a step moves to its target value. Serializes as lowercase
