@@ -151,7 +151,7 @@ class OwnStateReadsTest {
             // Visualizer beanLibrary.
             "visualizer",
         ),
-        "LibraryController.kt" to setOf("quickSave", "captureCompletedShot", "recordUnownedShot"),
+        "LibraryController.kt" to setOf("quickSave", "captureCompletedShot"),
         "GuidedBrewController.kt" to setOf(
             "guidedBeanId", "openGuidedLogBrew", "openLogBrew", "defaultBrewRecipeFor", "resolveGuidedSetup",
         ),

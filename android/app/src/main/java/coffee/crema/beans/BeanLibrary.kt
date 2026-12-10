@@ -82,7 +82,8 @@ class LibraryStore(private val context: Context, private val json: Json) {
     suspend fun load(): BeanLibrary = loadSnapshot().library
 
     internal suspend fun loadSnapshot(): Snapshot = inSaveOrder(file) {
-        if (coffee.crema.history.recipeJournalPending(journalFile)) {
+        // An unreadable receipt is not an absent one: fence writers.
+        if (runCatching { coffee.crema.history.recipeJournalPending(journalFile) }.getOrDefault(true)) {
             val cut = strictCut(epoch.get(), epoch.get())
             Stores.record(file, WHAT, SafeLoad.Loaded(cut.library))
             return@inSaveOrder cut.snapshot().copy(pending = true)
@@ -196,6 +197,35 @@ class LibraryStore(private val context: Context, private val json: Json) {
                 put("weight", weight(bean))
             }
         })
+
+        /** An unowned shot's exact debit: `beanId`, `before` (the bag's
+         * remaining grams when it was frozen) and `remaining`. */
+        fun checkUnownedDebit(debit: JsonObject) {
+            val id = debit.getValue("beanId").jsonPrimitive.content
+            val before = debit.getValue("before").jsonPrimitive.float
+            val remaining = debit.getValue("remaining").jsonPrimitive.float
+            check(remaining.isFinite() && remaining >= 0f && before.isFinite()) { "Invalid unowned bag update" }
+            val bean = library.beans.singleOrNull { it.id == id && it.deletedAt == null }
+            check(bean != null && (bean.remaining ?: 0f) == before) { "Unowned debit does not match its bag" }
+        }
+
+        /** Idempotent under the fenced journal: no other writer can move the
+         * bag while the item is pending, so it is either still at `before`
+         * (apply) or already at `remaining` (landed before a lost reply or a
+         * kill). Anything else fails closed. The marker is unchanged: this is
+         * not a native recipe effect. */
+        fun applyUnownedDebit(debit: JsonObject, atMs: Long) {
+            val id = debit.getValue("beanId").jsonPrimitive.content
+            val before = debit.getValue("before").jsonPrimitive.float
+            val remaining = debit.getValue("remaining").jsonPrimitive.float
+            val bean = checkNotNull(library.beans.singleOrNull { it.id == id && it.deletedAt == null }) { "Unowned debit names a missing bag" }
+            val now = bean.remaining ?: 0f
+            if (now == remaining && bean.remaining != null) return
+            check(now == before) { "Unowned debit bag weight changed" }
+            val next = library.copy(beans = library.beans.map { if (it.id == id) it.copy(remaining = remaining, updatedAt = atMs) else it })
+            SafeFile.write(file, encodeLocal(next, marker), keepBackup = marker == null)
+            library = next
+        }
 
         fun apply(plan: JsonObject, atMs: Long) {
             val nextMarker = plan.getValue("marker").jsonObject

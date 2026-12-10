@@ -1355,7 +1355,7 @@ class HistoryStore(
     }
 
     private fun landRecipeReceipts(a: HistoryAuthority, receipts: List<RecipeCaptureCut.Receipt>, ordinaryIds: List<String>) {
-        val ids = (receipts.flatMap { receipt ->
+        val ids = (receipts.filterNot { it.item.unowned }.flatMap { receipt ->
             val c = receipt.item.capture
             val added = (c["rows"] as? JsonArray).orEmpty().map { row ->
                 Json.parseToJsonElement(row.jsonObject.getValue("row_json").jsonPrimitive.content).jsonObject.getValue("id").jsonPrimitive.content

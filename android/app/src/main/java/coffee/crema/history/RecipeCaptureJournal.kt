@@ -30,15 +30,38 @@ internal fun readRecipePrimary(file: File): String? = try {
 /** The journal's staged copy: written and synced in full before its rename. */
 internal fun recipeJournalStaged(file: File) = File(file.parentFile, "${file.name}.tmp")
 
-/** A complete staged item, or null for none, a torn write, or anything that
- * is not exactly a prepared envelope (it was never durable as a whole). */
+/** Envelope identities: a recipe capture, or an unowned shot's row + debit. */
+internal const val RECIPE_CAPTURE_TAB = "android-recipe:"
+internal const val RECIPE_UNOWNED_TAB = "android-unowned:"
+
+/** The payload key of a complete envelope of either kind, or null. */
+private fun envelopeKind(envelope: JsonObject): String? {
+    val tab = (envelope["tab"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+    val key = when {
+        tab.startsWith(RECIPE_CAPTURE_TAB) -> "capture"
+        tab.startsWith(RECIPE_UNOWNED_TAB) -> "unowned"
+        else -> return null
+    }
+    return key.takeIf { envelope.keys == setOf("tab", "seq", "atMs", key) && envelope[key] is JsonObject }
+}
+
+/**
+ * A complete staged item, or null for none or a torn write (it was never
+ * durable as a whole). A staged copy that exists but can't be read, or that
+ * parses but is not a prepared envelope, is not evidence of absence: it
+ * throws, so writers stay fenced and nothing overwrites it.
+ */
 internal fun readRecipeStaged(file: File): String? {
-    val raw = runCatching { readRecipePrimary(recipeJournalStaged(file)) }.getOrNull() ?: return null
-    val envelope = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
-    val tab = (envelope["tab"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-    val complete = tab?.startsWith("android-recipe:") == true && envelope.keys == setOf("tab", "seq", "atMs", "capture") &&
-        envelope["capture"] is JsonObject
-    return raw.takeIf { complete }
+    val bytes = try {
+        Files.readAllBytes(recipeJournalStaged(file).toPath())
+    } catch (_: NoSuchFileException) {
+        return null
+    }
+    // Only an interrupted write leaves bytes that don't decode or parse.
+    val raw = runCatching { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString() }.getOrNull() ?: return null
+    val envelope = runCatching { Json.parseToJsonElement(raw) }.getOrNull() ?: return null
+    check(envelope is JsonObject && envelopeKind(envelope) != null) { "Unrecognized staged recipe journal" }
+    return raw
 }
 
 /** A capture is pending: the primary, or a complete staged copy whose rename
@@ -55,7 +78,10 @@ internal fun recipeJournalPending(file: File): Boolean = readRecipePrimary(file)
 internal class RecipeCaptureJournal(private val file: File) {
     class Item(val raw: String) {
         val envelope = Json.parseToJsonElement(raw).jsonObject
+        /** An unowned shot's ordinary row and debit, not a native recipe capture. */
+        val unowned get() = envelope.getValue("tab").jsonPrimitive.content.startsWith(RECIPE_UNOWNED_TAB)
         val capture get() = envelope.getValue("capture").jsonObject
+        val ordinary get() = envelope.getValue("unowned").jsonObject
     }
 
     private val staged = recipeJournalStaged(file)
@@ -73,14 +99,19 @@ internal class RecipeCaptureJournal(private val file: File) {
     }
 
     /** The caller keeps this immutable identity even if the first file write fails. */
-    fun prepare(capture: JsonObject, atMs: Long): Item {
+    fun prepare(capture: JsonObject, atMs: Long): Item = envelope(RECIPE_CAPTURE_TAB, "capture", capture, atMs)
+
+    /** An unowned shot's exact row and debit, delivered by [RecipeCaptureCut]. */
+    fun prepareUnowned(unowned: JsonObject, atMs: Long): Item = envelope(RECIPE_UNOWNED_TAB, "unowned", unowned, atMs)
+
+    private fun envelope(tab: String, key: String, payload: JsonObject, atMs: Long): Item {
         check(read() == null) { "A recipe capture is already pending" }
         val envelope = buildJsonObject {
             // Dedicated identity per capture. No ordinary history writer can consume its sequence.
-            put("tab", "android-recipe:${UUID.randomUUID()}")
+            put("tab", "$tab${UUID.randomUUID()}")
             put("seq", 1)
             put("atMs", atMs)
-            put("capture", capture)
+            put(key, payload)
         }
         return Item(envelope.toString())
     }
@@ -173,28 +204,58 @@ internal class RecipeCaptureCut(
      * item (and physical handle, if any) until journal persistence succeeds. */
     fun prepare(capture: JsonObject, atMs: Long): RecipeCaptureJournal.Item = journal.prepare(capture, atMs)
 
+    /** An unowned shot's frozen delivery: `rowJson` (the exact native row, or
+     * null when none is recorded) and `debit` (the exact bag update, or null).
+     * Other keys are the caller's own presentation facts. Retain the item
+     * through every failure, like a capture's. */
+    fun prepareUnowned(unowned: JsonObject, atMs: Long): RecipeCaptureJournal.Item {
+        (unowned["rowJson"] as? JsonPrimitive)?.content?.let(::checkOrdinaryRow)
+        (unowned["debit"] as? JsonObject)?.let(library::checkUnownedDebit)
+        return journal.prepareUnowned(unowned, atMs)
+    }
+
     fun commit(item: RecipeCaptureJournal.Item): Receipt = finish(journal.persist(item))
 
     /** A stale keep is a raw ordinary row, never a new ground effect. The
      * caller retains these exact bytes until success, including lost replies. */
     fun keepOrdinaryRaw(raw: String): String {
         check(journal.read() == null) { "Recover the recipe capture before keeping a discarded shot" }
+        return landOrdinaryRow(raw)
+    }
+
+    private fun checkOrdinaryRow(raw: String): String {
         val row = state(raw)
-        check(isNativeRow(row) && row["run"].let { it == null || it == JsonNull }) { "Stale keep has recipe ownership" }
+        check(isNativeRow(row) && row["run"].let { it == null || it == JsonNull }) { "Ordinary row has recipe ownership" }
         shotSummary(raw) // validate the native row, not the Android projection
-        val id = row.getValue("id").jsonPrimitive.content
+        return row.getValue("id").jsonPrimitive.content
+    }
+
+    /** The exact raw ordinary row, idempotently: already there is success. */
+    private fun landOrdinaryRow(raw: String): String {
+        val id = checkOrdinaryRow(raw)
         fun actual() = db.now { it.get(listOf(id)) }.firstOrNull()?.rowJson
         val before = actual()
         if (before == null) {
-            check(db.now { it.syncProjection() }.rows.none { it.id == id }) { "Stale keep collides with a hidden row" }
+            check(db.now { it.syncProjection() }.rows.none { it.id == id }) { "Ordinary row collides with a hidden row" }
             db.now { it.upsert(listOf(HistoryRowIn(raw, null, false))) }
-        } else check(before == raw) { "Stale keep collides with another row" }
-        check(actual() == raw) { "Stale keep did not land its exact row" }
+        } else check(before == raw) { "Ordinary row collides with another row" }
+        check(actual() == raw) { "Ordinary row did not land exactly" }
         onOrdinaryRow(id)
         return id
     }
 
+    /** An unowned shot: its debit, then its row, then retirement. Each step
+     * is idempotent, so recovery replays the same item to completion. */
+    private fun finishUnowned(item: RecipeCaptureJournal.Item): Receipt {
+        val unowned = item.ordinary
+        (unowned["debit"] as? JsonObject)?.let { library.applyUnownedDebit(it, item.envelope.getValue("atMs").jsonPrimitive.content.toLong()) }
+        (unowned["rowJson"] as? JsonPrimitive)?.content?.let(::landOrdinaryRow)
+        journal.retire(item)
+        return Receipt(item, null).also(onReceipt)
+    }
+
     private fun finish(item: RecipeCaptureJournal.Item): Receipt {
+        if (item.unowned) return finishUnowned(item)
         fun delivery() = state(db.now { it.recipeCaptureDelivery(item.raw) })
         var result = delivery()
         if (result.kind() == "ready") {
