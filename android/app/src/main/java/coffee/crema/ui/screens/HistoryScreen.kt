@@ -256,12 +256,12 @@ fun HistoryScreen(
     // A shot with unsaved edits from the phone's detail (a resize or a
     // rotation across the breakpoint) opens here, held, with its edits: the
     // swap neither drops them nor asks (PR #1014 review 9).
-    remember {
-        vm.shotEdits.draft?.shotId?.takeIf { id -> vm.shotEdits.unsaved(ui.history[id]) }?.let { id ->
+    @Suppress("UNUSED_VARIABLE")
+    val adoptedDraftShotId = remember {
+        vm.shotEdits.draft?.shotId?.takeIf { id -> vm.shotEdits.unsaved(ui.history[id]) }?.also { id ->
             selectedId = id
             heldShotId = id
         }
-        Unit
     }
     // A filter change lets the held shot go; the first run is no change.
     val filterKey = listOf(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly)

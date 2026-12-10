@@ -122,9 +122,9 @@ fun PhoneHistoryScreen(
     // A shot with unsaved edits from the tablet's pane (a resize or a rotation
     // across the breakpoint) opens here with its edits: the swap neither drops
     // them nor asks (PR #1014 review 9).
-    remember {
-        vm.shotEdits.draft?.shotId?.takeIf { id -> vm.shotEdits.unsaved(ui.history[id]) }?.let { detailId = it }
-        Unit
+    @Suppress("UNUSED_VARIABLE")
+    val adoptedDraftShotId = remember {
+        vm.shotEdits.draft?.shotId?.takeIf { id -> vm.shotEdits.unsaved(ui.history[id]) }?.also { detailId = it }
     }
     var query by rememberListString("history/query", "")
     var searchOpen by rememberListBool("history/searchOpen", false)
