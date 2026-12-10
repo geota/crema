@@ -41,12 +41,18 @@ afterEach(() => {
 
 function show(shot: StoredShot) {
 	const onSaveEdits = vi.fn();
+	let detail: { saveEdits(): void } | undefined;
 	host = mount(WithAppContext, {
 		target: document.body,
-		props: { app: null, component: ShotDetail, props: { shot, onSaveEdits } }
+		props: {
+			app: null,
+			component: ShotDetail,
+			props: { shot, onSaveEdits },
+			onRef: (r: Record<string, unknown>) => (detail = r as unknown as { saveEdits(): void })
+		}
 	});
 	flushSync();
-	return { onSaveEdits };
+	return { onSaveEdits, save: () => detail!.saveEdits() };
 }
 
 describe('the connected grinder in the shot detail', () => {
@@ -67,9 +73,8 @@ describe('the connected grinder in the shot detail', () => {
 		flushSync();
 		// The speed waits in the draft until the one Save (X43).
 		expect(t.onSaveEdits).not.toHaveBeenCalled();
-		[...document.querySelectorAll<HTMLButtonElement>('[data-testid="shot-edits"] button')]
-			.find((b) => b.textContent?.trim() === 'Save')!
-			.click();
+		// The phone's Save: the page's top bar calls the detail's `saveEdits`.
+		t.save();
 		flushSync();
 		expect(t.onSaveEdits).toHaveBeenCalledExactlyOnceWith('shot:a', { grindRpm: 800 });
 	});

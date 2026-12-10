@@ -21,20 +21,28 @@ export interface DoseShot {
 	readonly metadata: ShotMetadata;
 }
 
-/**
- * The dose with its source, as shot detail shows it on both shells (the
- * core's `dose_provenance_line`): "18.1 g · weighed on Lunar", "18.0 g ·
- * typed", "18.0 g · from profile", "18.4 g · typed (weighed 18.1 g)". Just
- * the dose with no source; `null` with no dose.
- */
-export function doseProvenanceLine(meta: ShotMetadata, unit: WeightUnit): string | null {
+/** The dose with its source, as the core's `dose_provenance_line` words it. */
+export interface DoseProvenance {
+	/** "18.1 g · weighed on Lunar", "18.4 g · typed (weighed 18.1 g)"; just the dose with no source; `null` with no dose. */
+	readonly line: string | null;
+	/**
+	 * The source on its own, as shot detail shows it under the dose stepper:
+	 * "weighed on Lunar", "typed (weighed 18.1 g)", "from profile"; `null`
+	 * with no dose or no source.
+	 */
+	readonly source: string | null;
+}
+
+/** The core's dose line and source for a shot's metadata, in the chosen unit. */
+export function doseProvenance(meta: ShotMetadata, unit: WeightUnit): DoseProvenance {
 	const input = {
 		dose: meta.dose ?? null,
 		doseSource: meta.doseSource ?? null,
 		doseWeighed: meta.doseWeighed ?? null,
 		weightUnit: unit
 	};
-	return (JSON.parse(doseProvenanceLineJson(JSON.stringify(input))) as { line: string | null }).line;
+	const out = JSON.parse(doseProvenanceLineJson(JSON.stringify(input))) as Partial<DoseProvenance>;
+	return { line: out.line ?? null, source: out.source ?? null };
 }
 
 /** The part of the core's `EditedShotDose` JSON this reads. */

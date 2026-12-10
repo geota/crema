@@ -38,6 +38,9 @@ describe('ShotDetail keeps to the shot it was mounted for', () => {
 		document.body.innerHTML = '';
 	});
 
+	/** The detail's exports, as the page's `bind:this` holds them: its top bar Save calls `saveEdits`. */
+	let detail: { saveEdits(): void } | undefined;
+
 	function show() {
 		let shot = $state<StoredShot | null>(A);
 		let menuOpen = $state(false);
@@ -58,7 +61,8 @@ describe('ShotDetail keeps to the shot it was mounted for', () => {
 						menuOpen = v;
 					},
 					...calls
-				}
+				},
+				onRef: (r: Record<string, unknown>) => (detail = r as unknown as { saveEdits(): void })
 			}
 		});
 		flushSync();
@@ -88,11 +92,9 @@ describe('ShotDetail keeps to the shot it was mounted for', () => {
 	}
 	const change = (el: Element): boolean => el.dispatchEvent(new Event('change', { bubbles: true }));
 
+	/** The phone's Save: the page's top bar calls the detail's `saveEdits`. */
 	const save = (): void => {
-		const btn = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="shot-edits"] button')].find(
-			(x) => x.textContent?.trim() === 'Save'
-		)!;
-		btn.click();
+		detail!.saveEdits();
 		flushSync();
 	};
 

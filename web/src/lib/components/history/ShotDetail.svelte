@@ -9,7 +9,7 @@
 	import StarRating from '#lib/components/common/StarRating.svelte';
 	import DropIcon from 'phosphor-svelte/lib/DropIcon';
 	import GaugeIcon from 'phosphor-svelte/lib/GaugeIcon';
-	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
+	import ArrowUUpLeftIcon from 'phosphor-svelte/lib/ArrowUUpLeftIcon';
 	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
 	import ThermometerIcon from 'phosphor-svelte/lib/ThermometerIcon';
 	/**
@@ -83,7 +83,7 @@
 	import BeanPicker from './BeanPicker.svelte';
 	import HeaderBlock from '#lib/components/brew/HeaderBlock.svelte';
 	import QuickStepper from '#lib/components/brew/QuickStepper.svelte';
-	import { doseProvenanceLine } from '#lib/history/dose-edit.js';
+	import { doseProvenance } from '#lib/history/dose-edit.js';
 	import { applyShotEdits, changedFields, type ShotEditDraft } from '#lib/history/shot-edits.js';
 	import { confirmDiscardChanges, guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import { quickControlBounds } from '#lib/core/bounds.js';
@@ -92,7 +92,6 @@
 	import { resolve } from '$app/paths';
 	import { untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import type { Attachment } from 'svelte/attachments';
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import PhoneOverflowSheet, { type OverflowItem } from '#lib/shell/PhoneOverflowSheet.svelte';
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
@@ -339,8 +338,6 @@
 		return v != null && v > 0 ? String(Math.round(v)) : '—';
 	});
 
-	/** Whether the notes block is in edit mode. */
-	let editing = $state(false);
 	/** Tap-to-enlarge: the shot chart in a full-viewport modal (issue #11). */
 	let chartExpanded = $state(false);
 	/** Whether the bean-picker modal is open. */
@@ -480,46 +477,38 @@
 	const peakWeightM = $derived(convertWeight(peaks.peakWeight, settings.current.weightUnit));
 
 	// ── The dose and where it came from (#666) ─────────────────────────
-	/** The dose stepper is open. */
-	let editingDose = $state(false);
-	/** A machine shot's dose can be stepped (a manual log's is a fact below). */
+	/** A machine shot's dose can be stepped (a manual log's is a fact). */
 	const doseEditable = $derived(onSaveEdits != null && !manual);
 	/**
-	 * "18.1 g · weighed on Lunar", "18.4 g · typed (weighed 18.1 g)", or null
-	 * with no dose. A pending dose reads as the core's edit would save it.
+	 * Under the dose stepper: the core's source ("weighed on Lunar", "typed
+	 * (weighed 18.1 g)", "from profile"), with the ratio the pending dose
+	 * gives once the dose is stepped.
 	 */
-	const doseLine = $derived(doseProvenanceLine(shot.metadata, settings.current.weightUnit));
+	const doseNote = $derived.by(() => {
+		const { source } = doseProvenance(shot.metadata, settings.current.weightUnit);
+		const pending = shot.metadata.dose !== saved.metadata.dose;
+		return [source, pending ? `ratio ${ratioLabel(shot)}` : null].filter(Boolean).join(' · ');
+	});
 	const doseBounds = quickControlBounds().doseG;
-	/** The Discard / Save row shows: the dose stepper is open, or an edit waits. */
-	const editsOpen = $derived(editingDose || unsaved);
-	/**
-	 * The row is out of the viewport. It sticks to the top of the scrolling
-	 * page, but where the window scrolls instead (the wide page, unless Brew
-	 * pinned it) it can scroll away: a floating Discard / Save then stands in
-	 * on the wide layout, so pending edits always show they aren't saved.
-	 */
-	let rowOut = $state(false);
-	const watchRow: Attachment<HTMLElement> = (node) => {
-		if (typeof IntersectionObserver === 'undefined') return;
-		const io = new IntersectionObserver((entries) => (rowOut = !entries[entries.length - 1].isIntersecting));
-		io.observe(node);
-		// The observer reports at once on the next row, so no reset here (a
-		// state write mid-teardown is refused).
-		return () => io.disconnect();
-	};
-	/** Drop every pending edit and close the editors. */
-	function discardEdits(): void {
+	/** Drop every pending edit: the header's ⋮ "Discard changes". */
+	export function discardEdits(): void {
 		edits = {};
-		editingDose = false;
-		editing = false;
-		planEditing = false;
 		dateError = null;
 	}
-	/** Save every pending edit: one call, and only with a net change. */
-	function saveEdits(): void {
+	/**
+	 * Save every pending edit, the header's Save: one call, and only with a
+	 * net change. The phone's Save sits in the page's top bar and calls this.
+	 */
+	export function saveEdits(): void {
 		if (unsaved) onSaveEdits?.(shotId, edits);
 		discardEdits();
 	}
+	/** The ⋮ menu's "Discard changes", greyed with nothing to discard. */
+	const discardItem = $derived({
+		label: 'Discard changes',
+		sub: unsaved ? 'Put back what this shot had when it was saved.' : 'No changes yet.',
+		disabled: !unsaved
+	});
 	// Leaving with unsaved edits asks first, as the editors do: Back, a tab,
 	// a link. The page asks before showing another shot.
 	guardUnsavedChanges(() => unsaved, discardEdits);
@@ -684,8 +673,6 @@
 	}
 
 	// ── Notes and the "next time" plan: their text is in the draft.
-	/** Whether the plan block is in edit mode. */
-	let planEditing = $state(false);
 
 	/** Current star rating (0..5), pending included; undefined/null is 0. */
 	const rating = $derived(shot.metadata.rating ?? 0);
@@ -901,8 +888,10 @@
 					}
 				]
 			: [];
+		const discard: OverflowItem = { id: 'discard', icon: ArrowUUpLeftIcon, ...discardItem, onclick: discardEdits };
 		if (isBrew) {
 			return [
+				discard,
 				{
 					id: 'download',
 					icon: DownloadSimpleIcon,
@@ -915,6 +904,7 @@
 			];
 		}
 		return [
+			discard,
 			{
 				id: 'load',
 				icon: ArrowCounterClockwiseIcon,
@@ -1057,49 +1047,26 @@
 	{/if}
 {/snippet}
 
-{#snippet editsRow()}
-	<!-- The page's one Save (X43): every pending edit, the stepped dose with them. -->
-	<span class="hi-edits" data-testid="shot-edits">
-		{#if editingDose}
-			<QuickStepper
-				value={shot.metadata.dose ?? null}
-				blankStart={shot.metadata.doseWeighed?.grams ?? 18}
-				name="Dose"
-				unit="g"
-				min={doseBounds.min}
-				max={doseBounds.max}
-				step={doseBounds.step}
-				onChange={(n) => edit('dose', n)}
-			/>
-		{/if}
-		<span class="hi-dose-actions">
-			<button type="button" class="hi-dose-btn" onclick={discardEdits}>Discard</button>
-			<button type="button" class="hi-dose-btn is-primary" disabled={!unsaved} onclick={saveEdits}
-				>Save</button
-			>
-		</span>
-	</span>
-{/snippet}
-
-{#snippet doseFact(cls: string)}
-	<!-- A machine shot's dose and its source (#666); Save makes it typed (X43).
-	     With edits pending the row holds Discard / Save and stays in view. -->
-	<div class={['hi-dose', cls, editsOpen && 'is-pending']} data-testid="dose-provenance" {@attach watchRow}>
-		<span class="hi-dose-line">Dose {doseLine ?? '—'}</span>
-		{#if doseEditable && !editingDose}
-			<button type="button" class="hi-dose-btn" onclick={() => (editingDose = true)}>Edit dose</button>
-		{/if}
-		{#if editsOpen}
-			{@render editsRow()}
+{#snippet doseStepper(cls: string)}
+	<!-- A machine shot's dose beside the grind, styled as it (X43): stepping it
+	     joins the draft; under it, where the dose came from and, once stepped,
+	     the ratio it gives. -->
+	<div class={['hi-dose', cls]} data-testid="dose-stepper">
+		<span class={['t-eyebrow', cls === 'is-phone' ? 'pshot-eye' : 'hi-eye']}>Dose</span>
+		<QuickStepper
+			value={shot.metadata.dose ?? null}
+			blankStart={saved.metadata.doseWeighed?.grams ?? 18}
+			name="Dose"
+			unit="g"
+			min={doseBounds.min}
+			max={doseBounds.max}
+			step={doseBounds.step}
+			onChange={(n) => edit('dose', n)}
+		/>
+		{#if doseNote}
+			<span class="hi-dose-note" data-testid="dose-source">{doseNote}</span>
 		{/if}
 	</div>
-{/snippet}
-
-{#snippet brewEdits(cls: string)}
-	<!-- A brew row has no dose line: its Discard / Save row sits under the facts. -->
-	{#if editsOpen}
-		<div class={['hi-dose', cls, 'is-pending']} {@attach watchRow}>{@render editsRow()}</div>
-	{/if}
 {/snippet}
 
 {#snippet brewFacts()}
@@ -1375,7 +1342,6 @@
 
 			{#if isBrew}
 				{@render brewFacts()}
-				{@render brewEdits('is-phone')}
 			{:else}
 				<div class="pshot-tiles">
 					<div class="pshot-tile">
@@ -1405,7 +1371,6 @@
 				<p class="pshot-more">
 					Peak weight {peakWeightM.value} {peakWeightM.unit} · Ratio {ratioLabel(shot)} · {sampleCountOf(shot) ?? '—'} samples
 				</p>
-				{@render doseFact('is-phone')}
 				{#if pourAverageLine}
 					<p class="pshot-more" data-testid="pour-averages">Pour average {pourAverageLine}</p>
 				{/if}
@@ -1428,24 +1393,29 @@
 						emptyColor="var(--fg-3)"
 					/>
 				</div>
-				<div class="pshot-row">
-					<span class="t-eyebrow pshot-eye">Grind</span>
-					<QuickStepper
-						name="Grind"
-						value={grindValue}
-						blankStart={grindStart}
-						blankText={grindValue === null ? (grindRecorded ?? '') : ''}
-						unit={grindScale.unit}
-						min={grindScale.min}
-						max={grindScale.max}
-						step={grindScale.step}
-						precision={6}
-						clampTyped={false}
-						onChange={commitGrind}
-						fmt={grindFmt}
-						parse={grindNumber}
-						inputmode={grindInputMode(grindScale)}
-					/>
+				<div class="pshot-steppers">
+					<div class="hi-grind is-phone">
+						<span class="t-eyebrow pshot-eye">Grind</span>
+						<QuickStepper
+							name="Grind"
+							value={grindValue}
+							blankStart={grindStart}
+							blankText={grindValue === null ? (grindRecorded ?? '') : ''}
+							unit={grindScale.unit}
+							min={grindScale.min}
+							max={grindScale.max}
+							step={grindScale.step}
+							precision={6}
+							clampTyped={false}
+							onChange={commitGrind}
+							fmt={grindFmt}
+							parse={grindNumber}
+							inputmode={grindInputMode(grindScale)}
+						/>
+					</div>
+					{#if doseEditable}
+						{@render doseStepper('is-phone')}
+					{/if}
 				</div>
 				{@render peopleFields()}
 				<label class="pshot-field">
@@ -1671,6 +1641,32 @@
 					]}
 				/>
 			{/if}
+			<!-- The page's one Save (X43), greyed until something differs; Discard
+			     rides the ⋮ beside it. The header stays put while the detail scrolls. -->
+			<button
+				type="button"
+				class="st-btn st-btn-primary hi-save"
+				disabled={!unsaved}
+				onclick={saveEdits}
+				data-testid="shot-save">Save</button
+			>
+			<SplitButton
+				menuOnly
+				icon=""
+				caretAriaLabel="Shot options"
+				title="Shot options"
+				menuHead="This shot"
+				onPrimary={() => {}}
+				items={[
+					{
+						icon: 'ph-duotone ph-arrow-counter-clockwise',
+						title: discardItem.label,
+						sub: discardItem.sub,
+						disabled: discardItem.disabled,
+						onclick: discardEdits
+					}
+				]}
+			/>
 		</div>
 	</div>
 
@@ -1770,7 +1766,6 @@
 		     facts are user-entered, so they stay editable (steppers /
 		     time field); measured (guided) rows render read-only. -->
 		{@render brewFacts()}
-		{@render brewEdits('')}
 	{:else}
 	<div class="hi-metrics">
 		<div class="hi-metric">
@@ -1802,7 +1797,6 @@
 			<div class="hi-metric-v">{sampleCountOf(shot) ?? '—'}</div>
 		</div>
 	</div>
-	{@render doseFact('')}
 	{#if pourAverageLine}
 		<!-- The pour's averages (#299), beside the peaks above. -->
 		<p class="hi-pour-avg" data-testid="pour-averages">Pour average {pourAverageLine}</p>
@@ -1812,10 +1806,8 @@
 	{/if}
 	{/if}
 
-	<!-- Rating (left) + the grind stepper (right) share one line (issue
-	     #16 round 4, Android parity). The stepper edits the grind THIS
-	     shot was pulled at; each click persists and the Visualizer PATCH
-	     debounces behind it. -->
+	<!-- Rating on its own line; under it the grind and the dose steppers side
+	     by side (X43). Each step joins the draft; the header's Save keeps it. -->
 	<div class="hi-rating-row">
 		<div class="hi-rating">
 			<span class="t-eyebrow" style="color:var(--fg-3)">Rating</span>
@@ -1823,9 +1815,12 @@
 				<StarRating rating={rating} interactive onRate={setStar} size={18} emptyColor="rgba(var(--tint-rgb), 0.3)" />
 			</div>
 		</div>
+	</div>
+	<div class="hi-steppers">
 		<div class="hi-grind">
-			<span class="t-eyebrow" style="color:var(--fg-3)">Grind</span>
+			<span class="t-eyebrow hi-eye">Grind</span>
 			<QuickStepper
+				name="Grind"
 				value={grindValue}
 				blankStart={grindStart}
 				blankText={grindValue === null ? (grindRecorded ?? '') : ''}
@@ -1841,6 +1836,9 @@
 				inputmode={grindInputMode(grindScale)}
 			/>
 		</div>
+		{#if doseEditable}
+			{@render doseStepper('')}
+		{/if}
 	</div>
 
 	<!-- Shot-level tags — free-form, edited via the canonical TagInput.
@@ -1858,62 +1856,32 @@
 	     the names already in History, most recent first. -->
 	{@render peopleFields()}
 
-	<!-- Notes -->
-	<div class="hi-notes">
-		<div class="hi-notes-head">
-			<span class="t-eyebrow" style="color:var(--fg-3)">Tasting notes</span>
-			{#if !editing}
-				<button class="hi-notes-edit" onclick={() => (editing = true)}>
-					<PencilSimpleIcon aria-hidden="true" /> Edit
-				</button>
-			{/if}
-		</div>
-		{#if editing}
-			<!-- The text joins the shot's pending edits: the page's Save keeps it. -->
-			<textarea
-				class="hi-notes-input"
-				value={typed('notes', saved.metadata.notes)}
-				oninput={(e) => edit('notes', e.currentTarget.value)}
-				aria-label="Tasting notes"
-				placeholder="How did this shot taste?"
-				rows="3"
-			></textarea>
-		{:else}
-			<div class="hi-notes-body" class:is-empty={!shot.metadata.notes}>
-				{shot.metadata.notes || 'No notes for this shot yet.'}
-			</div>
-		{/if}
-	</div>
+	<!-- Notes and the next-time plan: plain inputs whose text joins the draft. -->
+	<label class="hi-notes">
+		<span class="t-eyebrow" style="color:var(--fg-3)">Tasting notes</span>
+		<textarea
+			class="hi-notes-input"
+			value={typed('notes', saved.metadata.notes)}
+			oninput={(e) => edit('notes', e.currentTarget.value)}
+			placeholder="How did this shot taste?"
+			rows="3"
+		></textarea>
+	</label>
 
-	<!-- Next time — the forward-looking dial-in plan. Same edit pattern
-	     as the notes block; surfaces on the Brew dial-in card when this
-	     bag is next selected. -->
-	<div class="hi-notes">
-		<div class="hi-notes-head">
-			<span class="t-eyebrow" style="color:var(--fg-3)">Next time</span>
-			{#if !planEditing}
-				<button class="hi-notes-edit" onclick={() => (planEditing = true)}>
-					<PencilSimpleIcon aria-hidden="true" /> Edit
-				</button>
-			{/if}
-		</div>
-		{#if planEditing}
-			<textarea
-				class="hi-notes-input"
-				value={typed('nextPlan', saved.metadata.nextPlan)}
-				oninput={(e) => edit('nextPlan', e.currentTarget.value)}
-				aria-label="Next time"
-				placeholder={isBrew
-					? 'What will you change next time? (e.g. go finer, longer bloom)'
-					: 'What will you change next shot? (e.g. go finer, +2 g yield)'}
-				rows="3"
-			></textarea>
-		{:else}
-			<div class="hi-notes-body" class:is-empty={!shot.metadata.nextPlan}>
-				{shot.metadata.nextPlan || 'No plan yet — jot what to change next time.'}
-			</div>
-		{/if}
-	</div>
+	<!-- Next time — the forward-looking dial-in plan; surfaces on the Brew
+	     dial-in card when this bag is next selected. -->
+	<label class="hi-notes">
+		<span class="t-eyebrow" style="color:var(--fg-3)">Next time</span>
+		<textarea
+			class="hi-notes-input"
+			value={typed('nextPlan', saved.metadata.nextPlan)}
+			oninput={(e) => edit('nextPlan', e.currentTarget.value)}
+			placeholder={isBrew
+				? 'What will you change next time? (e.g. go finer, longer bloom)'
+				: 'What will you change next shot? (e.g. go finer, +2 g yield)'}
+			rows="3"
+		></textarea>
+	</label>
 
 	<!-- Privacy — below the notes with its label (issue #16 round 4,
 	     Android parity). The per-shot Visualizer visibility override: with
@@ -1928,16 +1896,6 @@
 	</div>
 	{/if}
 </div>
-{/if}
-
-{#if unsaved && rowOut && !phoneLayout.current}
-	<!-- The row scrolled away with edits pending: Save / Discard stay in view.
-	     The phone screen scrolls in the page, where the row sticks. -->
-	<div class="hi-edits-float" data-testid="shot-edits-float">
-		<span>Unsaved changes</span>
-		<button type="button" class="hi-dose-btn" onclick={discardEdits}>Discard</button>
-		<button type="button" class="hi-dose-btn is-primary" onclick={saveEdits}>Save</button>
-	</div>
 {/if}
 
 {#if chartExpanded}
@@ -2004,6 +1962,17 @@
 		gap: 16px;
 		padding-bottom: 16px;
 		border-bottom: 1px solid rgba(var(--tint-rgb), 0.05);
+		/* Pinned while the detail scrolls, so Save never leaves view (X43). The
+		   pane's own padding is taken in, so the bar covers the pane's width. */
+		position: sticky;
+		/* The History page scrolls in itself; a sticky edge sits inside its
+		   top padding, so reach up through it to the very top. */
+		top: calc(-1 * var(--page-pad-top, 0px));
+		z-index: 4;
+		margin: -20px -24px 0;
+		padding: 20px 24px 16px;
+		border-radius: var(--radius-lg, 14px) var(--radius-lg, 14px) 0 0;
+		background: var(--bg-surface);
 	}
 	/* The Brew header blocks, side by side; the shared .bh-* CSS carries
 	   the anatomy (web-kit.css) — only the layout shell lives here. */
@@ -2106,79 +2075,37 @@
 		grid-template-columns: repeat(7, minmax(0, 1fr));
 		gap: 6px;
 	}
+	/* The dose beside the grind (X43): label, stepper, and its source under. */
+	.hi-steppers {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-start;
+		gap: 12px 40px;
+	}
 	.hi-dose {
-		display: flex;
-		flex-wrap: wrap;
+		display: grid;
+		grid-template-columns: auto auto;
 		align-items: center;
-		gap: 8px 12px;
-		font-family: var(--font-mono);
-		font-size: 12px;
-		color: var(--fg-2, var(--fg-1));
+		column-gap: 14px;
+		row-gap: 4px;
 	}
-	.hi-dose.is-phone {
-		justify-content: center;
+	.hi-dose :global(.qcs) {
+		min-width: 180px;
 	}
-	/* Edits pending (X43): the row stays in view while the detail scrolls, so
-	   it's plain the edits aren't saved yet. */
-	.hi-dose.is-pending {
-		position: sticky;
-		top: 0;
-		z-index: 3;
-		padding: 8px 0;
-		background: var(--bg-surface);
+	.hi-eye {
+		color: var(--fg-3);
 	}
-	.hi-dose.is-phone.is-pending {
-		background: var(--bg-page);
-	}
-	/* Stepper, Discard and Save: one compact line under the dose line. */
-	.hi-edits {
-		flex-basis: 100%;
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 8px 12px;
-	}
-	.hi-dose.is-phone .hi-edits {
-		justify-content: center;
-	}
-	.hi-edits-float {
-		position: fixed;
-		right: 24px;
-		bottom: 24px;
-		z-index: 20;
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		padding: 8px 8px 8px 16px;
-		border: 1px solid rgba(var(--tint-rgb), 0.12);
-		border-radius: 999px;
-		background: var(--bg-surface);
-		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-		font-size: 12px;
-		color: var(--fg-2, var(--fg-1));
-	}
-	.hi-dose-btn {
-		min-height: 32px;
-		padding: 0 12px;
-		border: 1px solid rgba(var(--tint-rgb), 0.16);
-		border-radius: 999px;
-		background: transparent;
-		color: var(--fg-1);
+	.hi-dose-note {
+		grid-column: 2;
 		font-family: var(--font-sans);
 		font-size: 12px;
-		cursor: pointer;
+		color: var(--fg-3);
+		text-align: center;
 	}
-	.hi-dose-actions {
-		display: inline-flex;
-		gap: 8px;
-	}
-	.hi-dose-btn.is-primary {
-		border-color: transparent;
-		background: var(--copper-500);
-		color: var(--fg-on-accent);
-	}
-	.hi-dose-btn:disabled {
-		opacity: 0.45;
+	/* Save greyed until an edit differs from the stored shot. */
+	.hi-save:disabled {
+		background: rgba(var(--tint-rgb), 0.08);
+		color: var(--fg-muted);
 		cursor: default;
 	}
 	.hi-pour-avg {
@@ -2474,35 +2401,6 @@
 		color: var(--fg-3);
 		font-style: italic;
 	}
-	.hi-notes-head {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-	}
-	.hi-notes-edit {
-		background: transparent;
-		border: 0;
-		color: var(--fg-3);
-		font-family: var(--font-sans);
-		font-size: 11px;
-		cursor: pointer;
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-	}
-	.hi-notes-edit:hover {
-		color: var(--fg-1);
-	}
-	.hi-notes-body {
-		font-family: var(--font-sans);
-		font-size: 13px;
-		line-height: 1.55;
-		color: var(--fg-1);
-	}
-	.hi-notes-body.is-empty {
-		color: var(--fg-muted);
-		font-style: italic;
-	}
 	.hi-notes-input {
 		width: 100%;
 		background: rgba(var(--tint-rgb), 0.04);
@@ -2750,6 +2648,28 @@
 			gap: 12px;
 			min-height: 44px;
 		}
+		/* Grind and dose side by side where both fit at full size; each drops
+		   to its own line on a narrow phone rather than shrink (X43). */
+		.pshot-steppers {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 12px 24px;
+		}
+		.hi-grind.is-phone,
+		.hi-dose.is-phone {
+			flex: 1 1 auto;
+			display: grid;
+			grid-template-columns: 1fr auto;
+			align-items: center;
+			column-gap: 12px;
+			min-height: 44px;
+		}
+		/* Grind's phone size, grown only as far as a dose such as "18.1 g" needs. */
+		.hi-grind.is-phone :global(.qcs),
+		.hi-dose.is-phone :global(.qcs) {
+			width: auto;
+			min-width: 172px;
+		}
 		.pshot-eye,
 		.hi-quality :global(.t-eyebrow) {
 			letter-spacing: 0.02em;
@@ -2770,20 +2690,20 @@
 			width: min(44px, calc((100vw - 160px) / 5));
 			height: 44px;
 		}
-		.pshot-row :global(.qcs-num-btn) {
+		:is(.pshot-row, .pshot-steppers) :global(.qcs-num-btn) {
 			min-height: 44px;
 		}
-		.pshot-row :global(.qcs) {
+		:is(.pshot-row, .pshot-steppers) :global(.qcs) {
 			flex: none;
 			width: 172px;
 		}
-		.pshot-row :global(.qcs-row) {
+		:is(.pshot-row, .pshot-steppers) :global(.qcs-row) {
 			gap: 8px;
 			padding: 0;
 			border: 0;
 			background: transparent;
 		}
-		.pshot-row :global(.qcs-btn) {
+		:is(.pshot-row, .pshot-steppers) :global(.qcs-btn) {
 			flex: 0 0 48px;
 			width: 48px;
 			height: 48px;
@@ -2792,7 +2712,7 @@
 			background: var(--ph-tonal);
 			color: var(--ph-on-tonal);
 		}
-		.pshot-row :global(.qcs-num) {
+		:is(.pshot-row, .pshot-steppers) :global(.qcs-num) {
 			font-size: 22px;
 		}
 		.pshot-field {

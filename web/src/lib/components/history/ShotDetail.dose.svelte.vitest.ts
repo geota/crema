@@ -1,10 +1,12 @@
 /**
- * A machine shot's dose in its detail (#666): where it came from ("18.1 g ·
- * weighed on Lunar"), and shot detail's one save model (X43, amended
- * 2026-12-10): the dose stepper and every other field edit wait in one draft
- * the detail shows applied (the ratio too); one Save hands it to the page
- * once; Discard puts it all back; delete and start-from-shot ask first. Both
- * arrangements.
+ * Shot detail's one save model (X43, amended 2026-12-10), both arrangements:
+ * the Dose stepper sits beside Grind below the chart with the core's source
+ * under it ("weighed on Lunar"), and the pending ratio once stepped; every
+ * edit waits in one draft the detail shows applied; the header's Save (the
+ * phone's sits in the page's top bar and calls the detail's `saveEdits`) is
+ * greyed until something differs and hands the draft to the page once; the
+ * ⋮ menu's "Discard changes" puts it all back; delete and start-from-shot ask
+ * first.
  */
 import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -50,26 +52,43 @@ afterEach(() => {
 	document.body.innerHTML = '';
 });
 
-function show(shot: StoredShot) {
+afterEach(() => {
+	guard.confirm.mockReset();
+	guard.confirm.mockImplementation(async () => true);
+	guard.goto.mockReset();
+});
+
+interface Shown {
+	onSaveEdits: ReturnType<typeof vi.fn>;
+	onUnsavedChange: ReturnType<typeof vi.fn>;
+	onDelete: ReturnType<typeof vi.fn>;
+	/** The detail's exports, as the page's `bind:this` holds them. */
+	detail: { saveEdits(): void; discardEdits(): void };
+}
+
+function show(shot: StoredShot, extra: Record<string, unknown> = {}): Shown {
 	const onSaveEdits = vi.fn();
 	const onUnsavedChange = vi.fn();
 	const onDelete = vi.fn();
+	let detail: Shown['detail'] | undefined;
 	host = mount(WithAppContext, {
 		target: document.body,
 		props: {
 			app: null,
 			component: ShotDetail,
-			// The phone's ⋮ sheet open, so its Delete rows are on the page.
-			props: { shot, onSaveEdits, onUnsavedChange, onDelete, phoneMenuOpen: true }
+			// The phone's ⋮ sheet open, so its rows are on the page.
+			props: { shot, onSaveEdits, onUnsavedChange, onDelete, phoneMenuOpen: true, ...extra },
+			onRef: (r: Record<string, unknown>) => (detail = r as unknown as Shown['detail'])
 		}
 	});
 	flushSync();
-	return { onSaveEdits, onUnsavedChange, onDelete };
+	return { onSaveEdits, onUnsavedChange, onDelete, detail: detail! };
 }
 
-const fact = (): Element => document.querySelector('[data-testid="dose-provenance"]')!;
-const button = (label: string): HTMLButtonElement =>
-	[...fact().querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+const stepper = (): Element => document.querySelector('[data-testid="dose-stepper"]')!;
+const note = (): string => document.querySelector('[data-testid="dose-source"]')?.textContent?.trim() ?? '';
+const byText = (label: string): HTMLButtonElement | undefined =>
+	[...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label);
 /** The ratio as the detail shows it, phone line or wide tile. */
 const ratio = (): string => {
 	const text = document.body.textContent ?? '';
@@ -80,142 +99,177 @@ const star = (n: number): void => {
 	flushSync();
 };
 const step = (dir: 'Increase' | 'Decrease'): void => {
-	fact().querySelector<HTMLButtonElement>(`[aria-label="${dir} Dose"]`)!.click();
+	stepper().querySelector<HTMLButtonElement>(`[aria-label="${dir} Dose"]`)!.click();
 	flushSync();
 };
+/** The wide header's Save. */
+const headerSave = (): HTMLButtonElement | null => document.querySelector('[data-testid="shot-save"]');
+/** Save as the user would: the header's button wide, the top bar's call on the phone. */
+function save(t: Shown, phone: boolean): void {
+	if (phone) t.detail.saveEdits();
+	else headerSave()!.click();
+	flushSync();
+}
+/** The ⋮ menu's "Discard changes": the phone sheet's row, the wide header menu's item. */
+function discardRow(phone: boolean): HTMLButtonElement {
+	if (!phone && !document.querySelector('[role="menu"]')) {
+		document.querySelector<HTMLButtonElement>('[aria-label="Shot options"]')!.click();
+		flushSync();
+	}
+	return [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+		b.textContent?.includes('Discard changes')
+	)!;
+}
+function discard(phone: boolean): void {
+	discardRow(phone).click();
+	flushSync();
+}
 
 const WEIGHED = { grams: 18.1, atMs: 1_796_000_000_000, scale: 'Lunar' };
+const scaleShot = () =>
+	shotOf({ metadata: { dose: 18.1, doseSource: DoseSource.Scale, doseWeighed: WEIGHED, yieldOut: 36.2 } });
+
+describe('the wide header Save', () => {
+	it('is there and greyed with nothing pending; a pending edit turns it on; it saves once', () => {
+		layout.current = false;
+		const t = show(scaleShot());
+		expect(headerSave()).not.toBeNull();
+		expect(headerSave()!.disabled).toBe(true);
+		star(4);
+		expect(headerSave()!.disabled).toBe(false);
+		headerSave()!.click();
+		flushSync();
+		headerSave()!.click();
+		flushSync();
+		expect(t.onSaveEdits).toHaveBeenCalledOnce();
+		expect(t.onSaveEdits.mock.calls[0][1]).toMatchObject({ rating: 4 });
+		expect(headerSave()!.disabled).toBe(true);
+	});
+
+	it('sits in the pinned header beside the ⋮, not beside any field', () => {
+		layout.current = false;
+		show(scaleShot());
+		star(4);
+		const head = document.querySelector('.hi-detail-head')!;
+		expect(head.contains(headerSave())).toBe(true);
+		expect(head.querySelector('[aria-label="Shot options"]')).not.toBeNull();
+		expect(document.querySelectorAll('[data-testid="shot-save"]')).toHaveLength(1);
+		expect(byText('Discard')).toBeUndefined();
+		expect(byText('Edit dose')).toBeUndefined();
+	});
+});
 
 for (const phone of [true, false]) {
-	describe(`a machine shot's dose in its detail (${phone ? 'phone' : 'wide'})`, () => {
-		it('names where the dose came from', () => {
+	describe(`shot detail's one Save (${phone ? 'phone' : 'wide'})`, () => {
+		it('the Dose stepper beside Grind shows where the dose came from', () => {
 			layout.current = phone;
-			show(
-				shotOf({
-					metadata: {
-						dose: 18.4,
-						doseSource: DoseSource.Typed,
-						doseWeighed: WEIGHED,
-						yieldOut: 36.2
-					}
-				})
-			);
-			const line = document.querySelector('[data-testid="dose-provenance"]')!.textContent;
-			expect(line).toContain('Dose 18.4 g · typed (weighed 18.1 g)');
+			show(shotOf({ metadata: { dose: 18.4, doseSource: DoseSource.Typed, doseWeighed: WEIGHED, yieldOut: 36.2 } }));
+			const pair = stepper().parentElement!;
+			expect(pair.querySelector('[aria-label="Increase Grind"]')).not.toBeNull();
+			expect(stepper().textContent).toContain('Dose');
+			expect(note()).toBe('typed (weighed 18.1 g)');
 		});
 
-		it('stepping saves nothing; Save sends the draft once', () => {
+		it('stepping the dose saves nothing; the note gains the pending ratio; Save sends it once', () => {
 			layout.current = phone;
-			const t = show(
-				shotOf({ metadata: { dose: 18.1, doseSource: DoseSource.Scale, doseWeighed: WEIGHED } })
-			);
-			expect(fact().textContent).toContain('18.1 g · weighed on Lunar');
-			button('Edit dose').click();
-			flushSync();
+			const t = show(scaleShot());
+			expect(note()).toBe('weighed on Lunar');
 			step('Increase');
 			step('Increase');
 			expect(t.onSaveEdits).not.toHaveBeenCalled();
-			// The line reads as the Save would leave it.
-			expect(fact().textContent).toContain('Dose 18.3 g · typed (weighed 18.1 g)');
+			expect(note()).toBe('typed (weighed 18.1 g) · ratio 1:2.0');
 			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a');
-			button('Save').click();
-			flushSync();
+			save(t, phone);
 			expect(t.onSaveEdits).toHaveBeenCalledTimes(1);
 			const [id, draft] = t.onSaveEdits.mock.calls[0];
 			expect(id).toBe('shot:a');
 			expect(draft.dose).toBeCloseTo(18.3, 5);
 			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
-			expect(button('Edit dose')).toBeTruthy();
 		});
 
-		it('Discard puts the saved dose back and sends nothing', () => {
+		it('"Discard changes" is greyed with nothing pending, and puts the edits back', () => {
 			layout.current = phone;
-			const t = show(
-				shotOf({ metadata: { dose: 18.1, doseSource: DoseSource.Scale, doseWeighed: WEIGHED } })
-			);
-			button('Edit dose').click();
-			flushSync();
+			const t = show(scaleShot());
+			expect(discardRow(phone).disabled).toBe(true);
 			step('Decrease');
-			expect(fact().textContent).toContain('18.0 g · typed');
-			button('Discard').click();
-			flushSync();
+			star(5);
+			expect(discardRow(phone).disabled).toBe(false);
+			discard(phone);
 			expect(t.onSaveEdits).not.toHaveBeenCalled();
-			expect(fact().textContent).toContain('Dose 18.1 g · weighed on Lunar');
+			expect(note()).toBe('weighed on Lunar');
+			expect(document.querySelectorAll('[role="radio"][aria-checked="true"]').length).toBeLessThanOrEqual(1);
 			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
+			// A sheet row closes the phone sheet; the wide menu stays to be read.
+			if (!phone) expect(discardRow(phone).disabled).toBe(true);
 		});
 
 		it('stepping up and back leaves nothing to save', () => {
 			layout.current = phone;
-			const t = show(
-				shotOf({ metadata: { dose: 18.1, doseSource: DoseSource.Scale, doseWeighed: WEIGHED } })
-			);
-			button('Edit dose').click();
-			flushSync();
+			const t = show(scaleShot());
 			step('Increase');
 			step('Decrease');
-			expect(fact().textContent).toContain('Dose 18.1 g · weighed on Lunar');
-			expect(button('Save').disabled).toBe(true);
-			button('Save').click();
-			flushSync();
+			expect(note()).toBe('weighed on Lunar');
+			if (!phone) expect(headerSave()!.disabled).toBe(true);
+			save(t, phone);
 			expect(t.onSaveEdits).not.toHaveBeenCalled();
 			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
 		});
 
-		it('the ratio shows the pending dose; Save and Discard show while any edit waits', () => {
+		it('the ratio shows the pending dose', () => {
 			layout.current = phone;
 			show(shotOf({ metadata: { dose: 18, doseSource: DoseSource.Profile, yieldOut: 36 } }));
 			expect(ratio()).toBe('1:2.0');
-			expect(document.querySelector('[data-testid="shot-edits"]')).toBeNull();
-			button('Edit dose').click();
-			flushSync();
+			expect(note()).toBe('from profile');
 			for (let i = 0; i < 20; i++) step('Increase');
-			expect(fact().textContent).toContain('Dose 20.0 g · typed');
 			expect(ratio()).toBe('1:1.8');
-			// The rating alone is enough to bring the row up, stepper closed.
-			button('Discard').click();
-			flushSync();
+			expect(note()).toBe('typed · ratio 1:1.8');
+			discard(phone);
 			expect(ratio()).toBe('1:2.0');
-			star(4);
-			expect(document.querySelector('[data-testid="shot-edits"]')).not.toBeNull();
-			expect(fact().classList.contains('is-pending')).toBe(true);
 		});
 
-		it('every field joins one Save; Discard puts every one back', () => {
+		it('every field joins one Save; "Discard changes" puts every one back', () => {
 			layout.current = phone;
 			const t = show(shotOf({ metadata: { dose: 18, rating: 2, notes: '', yieldOut: 36 } }));
-			star(5);
-			button('Edit dose').click();
-			flushSync();
-			step('Increase');
-			document.querySelectorAll<HTMLButtonElement>('.hi-privacy-chip')[2].click();
-			flushSync();
-			button('Discard').click();
-			flushSync();
+			const edit = () => {
+				star(5);
+				step('Increase');
+				document.querySelectorAll<HTMLButtonElement>('.hi-privacy-chip')[2].click();
+				const notes = document.querySelector<HTMLTextAreaElement>('textarea')!;
+				notes.value = 'Sweet, short finish.';
+				notes.dispatchEvent(new Event('input', { bubbles: true }));
+				flushSync();
+			};
+			edit();
+			discard(phone);
 			expect(t.onSaveEdits).not.toHaveBeenCalled();
-			expect(document.querySelectorAll('[role="radio"][aria-checked="true"]').length).toBeLessThanOrEqual(1);
-			expect(document.querySelector('[data-testid="shot-edits"]')).toBeNull();
+			expect(document.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('');
 			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
-			star(5);
-			button('Edit dose').click();
-			flushSync();
-			step('Increase');
-			document.querySelectorAll<HTMLButtonElement>('.hi-privacy-chip')[2].click();
-			flushSync();
-			button('Save').click();
-			flushSync();
+			edit();
+			save(t, phone);
 			expect(t.onSaveEdits).toHaveBeenCalledOnce();
 			const [, draft] = t.onSaveEdits.mock.calls[0];
-			expect(draft).toMatchObject({ rating: 5, privacy: 'private' });
+			expect(draft).toMatchObject({ rating: 5, privacy: 'private', notes: 'Sweet, short finish.' });
 			expect(draft.dose).toBeCloseTo(18.1, 5);
+		});
+
+		it('notes and next plan are plain inputs, always there', () => {
+			layout.current = phone;
+			show(shotOf({ metadata: { dose: 18, notes: 'Bright.' } }));
+			const areas = document.querySelectorAll<HTMLTextAreaElement>('textarea');
+			expect(areas).toHaveLength(2);
+			expect(areas[0].value).toBe('Bright.');
+			expect(byText('Edit')).toBeUndefined();
 		});
 
 		it('a star set and set back leaves nothing to save', () => {
 			layout.current = phone;
 			const t = show(shotOf({ metadata: { dose: 18, rating: 3 } }));
 			star(5);
-			expect(button('Save').disabled).toBe(false);
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a');
 			star(3);
-			expect(document.querySelector('[data-testid="shot-edits"]')).toBeNull();
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
+			expect(discardRow(phone).disabled).toBe(true);
+			save(t, phone);
 			expect(t.onSaveEdits).not.toHaveBeenCalled();
 		});
 
@@ -257,32 +311,19 @@ for (const phone of [true, false]) {
 		it('pin keeps the pending edits', () => {
 			layout.current = phone;
 			const onPinnedChange = vi.fn();
-			host = mount(WithAppContext, {
-				target: document.body,
-				props: {
-					app: null,
-					component: ShotDetail,
-					props: { shot: shotOf({ metadata: { dose: 18 } }), onSaveEdits: vi.fn(), onPinnedChange, phoneMenuOpen: false }
-				}
-			});
-			flushSync();
+			const t = show(shotOf({ metadata: { dose: 18 } }), { onPinnedChange, phoneMenuOpen: false });
 			star(4);
-			onPinnedChange.mockClear();
 			if (!phone) {
-				[...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Pin')!.click();
+				byText('Pin')!.click();
 				flushSync();
 				expect(onPinnedChange).toHaveBeenCalledOnce();
 			}
-			expect(document.querySelector('[data-testid="shot-edits"]')).not.toBeNull();
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a');
+			save(t, phone);
+			expect(t.onSaveEdits.mock.calls[0][1]).toMatchObject({ rating: 4 });
 		});
 	});
 }
-
-afterEach(() => {
-	guard.confirm.mockReset();
-	guard.confirm.mockImplementation(async () => true);
-	guard.goto.mockReset();
-});
 
 /** Delete from this device: the ⋮ sheet on the phone, the Delete button wide. */
 async function deleteFromMenu(phone: boolean): Promise<void> {
@@ -291,80 +332,14 @@ async function deleteFromMenu(phone: boolean): Promise<void> {
 			.find((b) => b.textContent?.includes('Delete shot'))!
 			.click();
 	} else {
-		[...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Delete')!.click();
+		byText('Delete')!.click();
 	}
 	await new Promise((r) => setTimeout(r, 0));
 	flushSync();
 }
 
 async function startFromShot(phone: boolean): Promise<void> {
-	const label = phone ? 'Start from shot' : 'Start from this shot';
-	[...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label)!.click();
+	byText(phone ? 'Start from shot' : 'Start from this shot')!.click();
 	await new Promise((r) => setTimeout(r, 0));
 	flushSync();
 }
-
-describe('the edits row scrolled out of view', () => {
-	/** Stand in for the browser's observer: `scroll(false)` reports the row gone. */
-	function observe() {
-		const seen: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
-		vi.stubGlobal(
-			'IntersectionObserver',
-			class {
-				constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
-					seen.push(cb);
-				}
-				observe() {}
-				disconnect() {}
-			}
-		);
-		return (inView: boolean) => {
-			for (const cb of seen) cb([{ isIntersecting: inView }]);
-			flushSync();
-		};
-	}
-	const float = () => document.querySelector('[data-testid="shot-edits-float"]');
-	const floatButton = (label: string) =>
-		[...float()!.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
-
-	afterEach(() => vi.unstubAllGlobals());
-
-	it('wide: a floating Save sends the draft once, only while edits wait', () => {
-		layout.current = false;
-		const scroll = observe();
-		const t = show(shotOf({ metadata: { dose: 18 } }));
-		scroll(false);
-		expect(float()).toBeNull();
-		star(4);
-		expect(float()).not.toBeNull();
-		scroll(true);
-		expect(float()).toBeNull();
-		scroll(false);
-		floatButton('Save').click();
-		flushSync();
-		expect(t.onSaveEdits).toHaveBeenCalledTimes(1);
-		expect(t.onSaveEdits.mock.calls[0][1].rating).toBe(4);
-	});
-
-	it('wide: the floating Discard puts the edits back', () => {
-		layout.current = false;
-		const scroll = observe();
-		const t = show(shotOf({ metadata: { dose: 18 } }));
-		star(4);
-		scroll(false);
-		floatButton('Discard').click();
-		flushSync();
-		expect(float()).toBeNull();
-		expect(document.querySelector('[data-testid="shot-edits"]')).toBeNull();
-		expect(t.onSaveEdits).not.toHaveBeenCalled();
-	});
-
-	it('phone: no floating bar; the row sticks in the scrolling page', () => {
-		layout.current = true;
-		const scroll = observe();
-		show(shotOf({ metadata: { dose: 18 } }));
-		star(4);
-		scroll(false);
-		expect(float()).toBeNull();
-	});
-});

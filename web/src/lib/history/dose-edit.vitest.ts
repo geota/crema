@@ -9,7 +9,9 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { DoseSource } from '#lib/core/crema-core.js';
 import type { ShotMetadata, StoredShot } from './model';
-import { doseProvenanceLine, editedShotDose } from './dose-edit';
+import { doseProvenance, editedShotDose } from './dose-edit';
+
+const doseProvenanceLine = (m: ShotMetadata, unit: 'g') => doseProvenance(m, unit).line;
 
 beforeAll(async () => {
 	await initTestWasm();
@@ -45,6 +47,17 @@ describe('doseProvenanceLine', () => {
 		);
 		expect(line({ dose: 18 })).toBe('18.0 g');
 		expect(line({})).toBeNull();
+	});
+
+	it('gives the source on its own, for under the dose stepper', () => {
+		const source = (m: ShotMetadata) => doseProvenance(m, 'g').source;
+		expect(source({ dose: 18.1, doseSource: DoseSource.Scale, doseWeighed: WEIGHED })).toBe('weighed on Lunar');
+		expect(source({ dose: 18.4, doseSource: DoseSource.Typed, doseWeighed: WEIGHED })).toBe(
+			'typed (weighed 18.1 g)'
+		);
+		expect(source({ dose: 18, doseSource: DoseSource.Profile })).toBe('from profile');
+		expect(source({ dose: 18 })).toBeNull();
+		expect(source({})).toBeNull();
 	});
 
 	it('a malformed weighed capture is never "weighed NaN g" (review-759)', () => {

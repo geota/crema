@@ -1369,6 +1369,8 @@
 	 * they wait, and a pick that would replace the detail asks first.
 	 */
 	const hold = new DetailHold(confirmDiscardChanges);
+	/** The open shot's detail: the phone bar's Save calls into its draft. */
+	let shotDetail = $state<ReturnType<typeof ShotDetail>>();
 	const afterDiscard = (go: () => void): Promise<boolean> => hold.afterDiscard(go);
 
 	/** Tap a row: select it and, at phone width, open its detail screen. */
@@ -1501,6 +1503,16 @@
 				title: shotStamp(selected.completedAt),
 				back: { label: 'Back to shot list', onBack: leaveShot },
 				actions: [
+					// The shot's one Save (X43), greyed until an edit differs; Discard
+					// is in the ⋮ sheet.
+					{
+						id: 'save',
+						label: 'Save shot edits',
+						text: 'Save',
+						primary: true,
+						disabled: !hold.unsaved,
+						onclick: () => shotDetail?.saveEdits()
+					},
 					{
 						id: 'more',
 						label: 'More shot actions',
@@ -2099,6 +2111,7 @@
 				     whenever the selection moves. -->
 				{#key selected.id}
 					<ShotDetail
+						bind:this={shotDetail}
 						shot={selected}
 						onPinnedChange={(id, pinned) => store.setPinned(id, pinned)}
 						bind:phoneMenuOpen={shotMenuOpen}
@@ -2220,6 +2233,11 @@
 		padding: var(--page-pad-top) var(--page-pad-x) 40px;
 		gap: 20px;
 		overflow-y: auto;
+		/* The page scrolls in itself, never the window: the shot detail's header
+		   (and its Save) sticks to the top of this scroller (X43). Brew's route
+		   CSS pins `.qcontain` to the viewport too; this holds without it. */
+		max-height: 100vh;
+		max-height: 100dvh;
 	}
 
 	/* Header */
@@ -2633,6 +2651,9 @@
 		}
 		.hi-split {
 			grid-template-columns: minmax(0, 1fr);
+			/* Stacked in a page held to the viewport, the split keeps its
+			   height rather than squeeze the list to nothing. */
+			flex: none;
 		}
 		/* Short enough to show the top of the detail, so that picking a row
 		   visibly opens it. */
