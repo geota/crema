@@ -119,6 +119,13 @@ fun PhoneHistoryScreen(
     // the brew's detail, and a tab switch or host swap must not reset the log.
     // The filters are shared with the tablet's History.
     var detailId by rememberListOptString("history/detail")
+    // A shot with unsaved edits from the tablet's pane (a resize or a rotation
+    // across the breakpoint) opens here with its edits: the swap neither drops
+    // them nor asks (PR #1014 review 9).
+    remember {
+        vm.shotEdits.draft?.shotId?.takeIf { id -> vm.shotEdits.unsaved(ui.history[id]) }?.let { detailId = it }
+        Unit
+    }
     var query by rememberListString("history/query", "")
     var searchOpen by rememberListBool("history/searchOpen", false)
     var profileFilter by rememberListOptString("history/profile")
@@ -882,7 +889,7 @@ private fun PhoneShotDetail(
                     // Save, always in the bar beside ⋮: greyed out until something differs.
                     Button(
                         onClick = { vm.saveShotEdits(stored.id) },
-                        enabled = unsaved,
+                        enabled = edits.saveable(stored),
                         modifier = Modifier.testTag(coffee.crema.ui.components.SHOT_SAVE_TAG),
                     ) { Text("Save") }
                     IconButton(onClick = { menu = true }) { PhIcon("dots-three-vertical", sizeDp = 20) }
@@ -1096,11 +1103,13 @@ private fun PhoneShotDetail(
                 val esp = method == "espresso"
                 BrewDateEditor(
                     completedAtMs = shot.completedAtMs,
-                    onCommit = { at -> vm.editShot(stored.id, gen) { it.copy(completedAtMs = at) } },
+                    onCommit = { at -> vm.editShot(stored.id, gen) { it.copy(completedAtMs = at, dateRefused = false) } },
+                    onRefused = { bad -> vm.editShotDateRefused(stored, bad, gen) },
                 )
                 val editors: List<@Composable (Modifier) -> Unit> = listOf(
                     { m ->
                         CremaStepper(
+                            commitAsTyped = true,
                             label = "Dose",
                             value = (shot.doseG ?: 0f).toDouble(),
                             unit = "g",
@@ -1111,6 +1120,7 @@ private fun PhoneShotDetail(
                     },
                     { m ->
                         CremaStepper(
+                            commitAsTyped = true,
                             label = if (esp) "Yield" else "Water",
                             value = ((if (esp) shot.yieldG else shot.waterG) ?: 0f).toDouble(),
                             unit = "g",
@@ -1126,6 +1136,7 @@ private fun PhoneShotDetail(
                     },
                     { m ->
                         CremaStepper(
+                            commitAsTyped = true,
                             label = "Time",
                             value = (shot.durationMs / 1000L).toDouble(),
                             onChange = { (it * 1000).toLong().takeIf { v -> v > 0L }?.let { v -> vm.editShot(stored.id, gen) { d -> d.copy(durationMs = v) } } },
@@ -1136,6 +1147,7 @@ private fun PhoneShotDetail(
                     },
                     { m ->
                         CremaStepper(
+                            commitAsTyped = true,
                             label = "Temp",
                             value = (shot.brewTempC ?: 0f).toDouble(),
                             unit = "°C",
@@ -1258,6 +1270,7 @@ private fun PhoneShotDetail(
                         tagSuggestions,
                         { t -> vm.editShotTags(stored, t, gen) },
                         Modifier.fillMaxWidth(),
+                        onTyping = { t -> vm.editShotTagsTyped(stored, t, gen) },
                     )
                     // No override (privacy == null) highlights the chip matching
                     // the Settings → Sharing default — no duplicated "Default · x"

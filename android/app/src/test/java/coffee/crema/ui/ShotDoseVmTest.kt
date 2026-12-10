@@ -82,7 +82,7 @@ class ShotDoseVmTest {
     /** Step the dose to [doseG] on the shot's detail and Save (X43). */
     private fun MainViewModel.setShotDose(id: String, doseG: Float): Boolean {
         editShotDose(row(id), doseG)
-        return saveShotEdits(id)
+        return VmHarness.onMain("the save") { saveShotEditsNow(id) } == coffee.crema.history.ShotSaveResult.Saved
     }
 
     @Test

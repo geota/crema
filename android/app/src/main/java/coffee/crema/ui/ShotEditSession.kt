@@ -20,26 +20,65 @@ import coffee.crema.history.ShotRow
  * generation (a field flushing as it leaves) is dropped.
  */
 @Stable
-class ShotEditSession {
+class ShotEditSession(
+    /** The row as stored now: a new draft's [ShotEditDraft.base]. */
+    private val stored: (String) -> ShotRow? = { null },
+) {
     var draft by mutableStateOf<ShotEditDraft?>(null)
         private set
 
     var generation by mutableIntStateOf(0)
         private set
 
+    /** A Save is running (off the main thread): Save is off until it ends. */
+    var saving by mutableStateOf(false)
+        internal set
+
     fun draftFor(id: String): ShotEditDraft? = draft?.takeIf { it.shotId == id }
 
-    /** Change [id]'s draft by [change]; dropped when [gen] is an older generation. */
+    /**
+     * Change [id]'s draft by [change]; dropped when [gen] is an older
+     * generation. A field the change leaves as the draft's base had it goes
+     * ([ShotEditDraft.pruned]): stepped away and back is no edit (review 6).
+     */
     fun edit(id: String, gen: Int = generation, change: (ShotEditDraft) -> ShotEditDraft) {
         if (gen != generation) return
-        draft = change(draftFor(id) ?: ShotEditDraft(id))
+        val start = draftFor(id) ?: ShotEditDraft(id, base = stored(id))
+        draft = change(start).pruned()
     }
 
-    /** Whether Save would change [row] (the net change). */
-    fun unsaved(row: ShotRow?): Boolean = row != null && draftFor(row.id)?.changes(row) == true
+    /** Whether the detail holds anything unsaved for [row]: a net change, a refused date, a tag being typed. */
+    fun unsaved(row: ShotRow?): Boolean = row != null && draftFor(row.id)?.unsaved(row) == true
 
-    /** [row] as Save would leave it: what the detail shows. */
-    fun shown(row: ShotRow): ShotRow = draftFor(row.id)?.applyTo(row) ?: row
+    /** Whether Save can run for [row]: a net change, no refused date, no Save running. */
+    fun saveable(row: ShotRow?): Boolean = !saving && row != null && draftFor(row.id)?.saveable(row) == true
+
+    /** [row] as Save would leave it: what the detail shows (a tag still being typed isn't a chip yet). */
+    fun shown(row: ShotRow): ShotRow = draftFor(row.id)?.applyTo(row, typed = false) ?: row
+
+    /**
+     * After a refused Save over a newer stored value ([ShotEditDraft.conflicts]):
+     * the draft now starts from [row] as stored, so the next Save writes the
+     * user's value over it on purpose. Fields now equal to it go.
+     */
+    fun rebase(row: ShotRow) {
+        val d = draftFor(row.id) ?: return
+        draft = d.copy(base = row).pruned()
+    }
+
+    /**
+     * A Save of [saved] finished: the draft goes, unless the user edited on
+     * while it ran; then what they edited stays, from the row as stored now.
+     */
+    fun saved(saved: ShotEditDraft, row: ShotRow?) {
+        val now = draft
+        if (now == null || now === saved || now.shotId != saved.shotId || row == null) {
+            discard()
+            return
+        }
+        draft = now.copy(base = row).pruned().takeIf { it.unsaved(row) }
+        if (draft == null) generation++
+    }
 
     /** Drop every pending edit (Discard changes, or leaving with Discard). */
     fun discard() {

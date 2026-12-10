@@ -76,6 +76,8 @@ fun ShotDoseStepper(
                 value = (shown.doseG ?: shown.weighedGrams() ?: 18f).toDouble(),
                 unit = "g",
                 onChange = { onChange(it.toFloat()) },
+                // A typed dose joins the draft as it's typed (review 8).
+                commitAsTyped = true,
                 step = bounds.step.toDouble(),
                 min = bounds.min.toDouble(),
                 max = bounds.max.toDouble(),

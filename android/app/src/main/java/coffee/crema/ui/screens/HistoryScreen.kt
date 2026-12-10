@@ -253,7 +253,25 @@ fun HistoryScreen(
     // changes: a brew re-dated out of the filtered list, or a shot opened from
     // elsewhere (X6, #629).
     var heldShotId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly) { heldShotId = null }
+    // A shot with unsaved edits from the phone's detail (a resize or a
+    // rotation across the breakpoint) opens here, held, with its edits: the
+    // swap neither drops them nor asks (PR #1014 review 9).
+    remember {
+        vm.shotEdits.draft?.shotId?.takeIf { id -> vm.shotEdits.unsaved(ui.history[id]) }?.let { id ->
+            selectedId = id
+            heldShotId = id
+        }
+        Unit
+    }
+    // A filter change lets the held shot go; the first run is no change.
+    val filterKey = listOf(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly)
+    var heldForFilters by remember { mutableStateOf(filterKey) }
+    LaunchedEffect(filterKey) {
+        if (filterKey != heldForFilters) {
+            heldForFilters = filterKey
+            heldShotId = null
+        }
+    }
     // Brew's "Last shot" card (or a deep link) opens one shot here (X6, #629):
     // the filters stay as they are and the shot is held in the detail; the
     // list notes when the filters hide it. After the reset above, so it holds.
@@ -720,6 +738,7 @@ fun HistoryScreen(
                             onNextPlanChange = { t -> vm.editShot(selected.id, gen) { it.copy(nextPlan = t) } },
                             tagSuggestions = history.facets.tags.map { it.first },
                             onTagsChange = { t -> vm.editShotTags(selected, t, gen) },
+                            onTagsTyping = { t -> vm.editShotTagsTyped(selected, t, gen) },
                             // Sorted once per history change, not per recomposition.
                             baristaNames = ui.history.baristaNames,
                             drinkerNames = ui.history.drinkerNames,
@@ -761,8 +780,9 @@ fun HistoryScreen(
                                 // its detail stays open until a filter changes.
                                 selectedId = selected.id
                                 heldShotId = selected.id
-                                vm.editShot(selected.id, gen) { it.copy(completedAtMs = at) }
+                                vm.editShot(selected.id, gen) { it.copy(completedAtMs = at, dateRefused = false) }
                             },
+                            onManualDateRefused = { bad -> vm.editShotDateRefused(selected, bad, gen) },
                             defaultPrivacy = ui.visualizer.privacy,
                             onPrivacyChange = { p -> vm.editShot(selected.id, gen) { it.copy(privacy = coffee.crema.history.Edit(p)) } },
                             // Post-hoc log fix-ups (issue #16): the dial-in loop spans
@@ -1128,6 +1148,8 @@ private fun ShotDetail(
     tagSuggestions: List<String> = emptyList(),
     /** A tag edit (#626); null hides the field. */
     onTagsChange: ((List<String>) -> Unit)? = null,
+    /** The tag being typed, before Done (held in the draft, review 8). */
+    onTagsTyping: ((String) -> Unit)? = null,
     /** Barista / drinker names used before, most recent first. */
     baristaNames: List<String> = emptyList(),
     drinkerNames: List<String> = emptyList(),
@@ -1147,6 +1169,8 @@ private fun ShotDetail(
     onManualTimeChange: ((Long?) -> Unit)? = null,
     /** When it was brewed; the row moves to its place by date. */
     onManualDateChange: ((Long) -> Unit)? = null,
+    /** The date field holds a refused date (true) or a good one again (review 11). */
+    onManualDateRefused: ((Boolean) -> Unit)? = null,
     /** The shot's pending edits (X43): null hides Save, Discard changes and the dose stepper. */
     edits: coffee.crema.ui.ShotEditSession? = null,
     /** The shot as stored ([shot] is as Save would leave it). */
@@ -1160,8 +1184,10 @@ private fun ShotDetail(
     /** Run a delete's question after any unsaved edits are discarded. */
     askBeforeDelete: (go: () -> Unit) -> Unit = { it() },
 ) {
-    // Whether Save would change the shot: Save and Discard changes are live only then.
+    // Whether there's anything to discard, and whether Save can run (a net
+    // change, no refused date, no Save running).
     val unsaved = edits != null && edits.unsaved(stored)
+    val saveable = edits != null && edits.saveable(stored)
     // Brew Log rows (issue #10).
     val method = shot.methodOf
     val isBrew = method != null
@@ -1299,7 +1325,7 @@ private fun ShotDetail(
                     CremaButton(
                         onClick = onSave,
                         label = "Save",
-                        enabled = unsaved,
+                        enabled = saveable,
                         modifier = Modifier.testTag(coffee.crema.ui.components.SHOT_SAVE_TAG),
                     )
                 }
@@ -1427,6 +1453,7 @@ private fun ShotDetail(
                 BrewDateEditor(
                     completedAtMs = shot.completedAtMs,
                     onCommit = onManualDateChange,
+                    onRefused = onManualDateRefused,
                     modifier = Modifier.widthIn(max = 280.dp),
                 )
             }
@@ -1434,6 +1461,7 @@ private fun ShotDetail(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     onManualDoseChange?.let { commit ->
                         CremaStepper(
+                            commitAsTyped = true,
                             label = "Dose",
                             value = (shot.doseG ?: 0f).toDouble(),
                             unit = "g",
@@ -1445,6 +1473,7 @@ private fun ShotDetail(
                     }
                     onManualWaterChange?.let { commit ->
                         CremaStepper(
+                            commitAsTyped = true,
                             label = if (espressoRow) "Yield" else "Water",
                             value = ((if (espressoRow) shot.yieldG else shot.waterG) ?: 0f).toDouble(),
                             unit = "g",
@@ -1457,6 +1486,7 @@ private fun ShotDetail(
                     }
                     onManualTempChange?.let { commit ->
                         CremaStepper(
+                            commitAsTyped = true,
                             label = "Temp",
                             value = (shot.brewTempC ?: 0f).toDouble(),
                             unit = "°C",
@@ -1469,6 +1499,7 @@ private fun ShotDetail(
                     }
                     onManualTimeChange?.let { commit ->
                         CremaStepper(
+                            commitAsTyped = true,
                             label = "Time",
                             value = (shot.durationMs / 1000L).toDouble(),
                             unit = null,
@@ -1638,7 +1669,7 @@ private fun ShotDetail(
         )
         // The shot's own tags (#626), under the notes as on web.
         onTagsChange?.let { change ->
-            coffee.crema.ui.components.ShotTagsField(shot.tags, tagSuggestions, change, Modifier.fillMaxWidth())
+            coffee.crema.ui.components.ShotTagsField(shot.tags, tagSuggestions, change, Modifier.fillMaxWidth(), onTyping = onTagsTyping)
         }
         // Privacy moves BELOW the notes with its label restored (user
         // direction) — the per-shot Visualizer visibility override: with no

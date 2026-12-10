@@ -57,9 +57,29 @@ data class ShotEditDraft(
     val brewTempC: Float? = null,
     val durationMs: Long? = null,
     val completedAtMs: Long? = null,
+    /**
+     * A tag typed in the tags field and not yet added (no Done, the field
+     * still focused): Save adds it, and it counts as unsaved, so neither the
+     * leave guard nor a Save before the field commits loses it (PR #1014
+     * review 8). [ShotEditSession.shown] leaves it out, so the chips don't
+     * grow while it's typed.
+     */
+    val tagsTyped: String? = null,
+    /** The date field holds a refused date: Save is off until it's corrected (review 11). */
+    val dateRefused: Boolean = false,
+    /**
+     * The row as stored when the draft began. A field edited back to its
+     * value is dropped ([pruned]), and Save refuses a field whose stored
+     * value moved since ([conflicts]) rather than writing over it (review 6).
+     */
+    val base: ShotRow? = null,
 ) {
-    /** [row] with this draft's edits on it; [freshBean] overrides the snapshot taken at edit time. */
-    fun applyTo(row: ShotRow, freshBean: Edit<ShotBean?>? = null): ShotRow {
+    /**
+     * [row] with this draft's edits on it; [freshBean] overrides the snapshot
+     * taken at edit time. [typed] lays on the tag still being typed
+     * ([tagsTyped]), as Save does.
+     */
+    fun applyTo(row: ShotRow, freshBean: Edit<ShotBean?>? = null, typed: Boolean = true): ShotRow {
         var next = row
         val beanEdit = freshBean ?: bean
         // The same attribution changes nothing (setShotBean's rule).
@@ -100,11 +120,144 @@ data class ShotEditDraft(
                 next = next.copy(tags = normalizedTags(row.tags.filter { it !in removed } + added))
             }
         }
+        if (typed) {
+            val more = typedTags(tagsTyped).filter { t -> next.tags.none { it.equals(t, ignoreCase = true) } }
+            if (more.isNotEmpty()) next = next.copy(tags = normalizedTags(next.tags + more))
+        }
         return next
     }
 
     /** Whether Save would change [row]: the net change, so a dose stepped up and back is none. */
     fun changes(row: ShotRow): Boolean = row.id == shotId && applyTo(row) != row
+
+    /**
+     * The tags field now shows [wanted], edited from [shown] (the tags as the
+     * detail showed them, the draft applied). The draft keeps every tag the
+     * user added and took away across edits, so a tag that arrived from the
+     * website meanwhile, then taken away here, goes too (review 10), and one
+     * the user never touched stays.
+     */
+    fun withTags(shown: List<String>, wanted: List<String>): ShotEditDraft {
+        val oldBase = if (tags == null) emptyList() else tagsBase
+        val oldWanted = tags ?: emptyList()
+        val added0 = oldWanted.filter { it !in oldBase }
+        val removed0 = oldBase.filter { it !in oldWanted }
+        val addedNow = wanted.filter { it !in shown }
+        val removedNow = shown.filter { it !in wanted }
+        val added = (added0 + addedNow).distinct().filter { it !in removedNow }
+        val removed = (removed0 + removedNow).distinct().filter { it !in addedNow }
+        return copy(tags = wanted, tagsBase = (removed + wanted.filter { it !in added }).distinct())
+    }
+
+    /** Whether the draft has anything the user hasn't saved: a net change, or a refused date waiting. */
+    fun unsaved(row: ShotRow): Boolean = row.id == shotId && (dateRefused || applyTo(row) != row)
+
+    /** Whether Save may run on [row]: a net change and no refused date. */
+    fun saveable(row: ShotRow): Boolean = !dateRefused && changes(row)
+
+    /**
+     * This draft without the fields that leave [base] as it was: a field
+     * stepped away and back is no edit, so it never writes over a newer
+     * value from elsewhere (review 6). Unchanged without a [base].
+     */
+    fun pruned(): ShotEditDraft {
+        val b = base ?: return this
+        val none = ShotEditDraft(shotId, base = b)
+        fun ShotEditDraft.moves() = applyTo(b) != b
+        val keepTags = tags != null && none.copy(tags = tags, tagsBase = tagsBase).moves()
+        return copy(
+            rating = rating?.takeIf { none.copy(rating = it).moves() },
+            // The text fields show the draft's text as typed: they go only when
+            // the text is the stored text exactly, so a space typed into a blank
+            // field isn't taken back from under the cursor.
+            notes = notes?.takeIf { it != b.notes.orEmpty() },
+            nextPlan = nextPlan?.takeIf { it != b.nextPlan.orEmpty() },
+            tags = tags.takeIf { keepTags },
+            tagsBase = if (keepTags) tagsBase else emptyList(),
+            grind = grind?.takeIf { none.copy(grind = it).moves() },
+            grinder = grinder?.takeIf { none.copy(grinder = it).moves() },
+            bean = bean?.takeIf { none.copy(bean = it).moves() },
+            barista = barista?.takeIf { none.copy(barista = it).moves() },
+            drinker = drinker?.takeIf { none.copy(drinker = it).moves() },
+            privacy = privacy?.takeIf { none.copy(privacy = it).moves() },
+            dose = dose?.takeIf { none.copy(dose = it).moves() },
+            waterG = waterG?.takeIf { none.copy(waterG = it).moves() },
+            yieldG = yieldG?.takeIf { none.copy(yieldG = it).moves() },
+            brewTempC = brewTempC?.takeIf { none.copy(brewTempC = it).moves() },
+            durationMs = durationMs?.takeIf { none.copy(durationMs = it).moves() },
+            completedAtMs = completedAtMs?.takeIf { none.copy(completedAtMs = it).moves() },
+            tagsTyped = tagsTyped?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    /**
+     * The fields this draft changes whose stored value in [stored] moved
+     * since the draft began ([base]): another device, a Visualizer pull. Save
+     * refuses rather than write over them (review 6). Tags never conflict:
+     * they go on as a net change. Empty without a [base].
+     */
+    fun conflicts(stored: ShotRow): List<String> {
+        val b = base ?: return emptyList()
+        val out = ArrayList<String>()
+        fun check(name: String, touched: Boolean, read: (ShotRow) -> Any?) {
+            if (touched && read(b) != read(stored)) out += name
+        }
+        check("rating", rating != null) { it.rating }
+        check("notes", notes != null) { it.notes }
+        check("next time", nextPlan != null) { it.nextPlan }
+        check("grind", grind != null) { it.grindSetting to it.grindRpm }
+        check("grinder", grinder != null) { it.grinderModel to it.grinderId }
+        check("bean", bean != null) { it.bean?.beanId }
+        check("barista", barista != null) { it.barista }
+        check("drinker", drinker != null) { it.drinker }
+        check("privacy", privacy != null) { it.privacy }
+        check("dose", dose != null) { it.doseG }
+        check("water", waterG != null) { it.waterG }
+        check("yield", yieldG != null) { it.yieldG }
+        check("temperature", brewTempC != null) { it.brewTempC }
+        check("time", durationMs != null) { it.durationMs }
+        check("date", completedAtMs != null) { it.completedAtMs }
+        return out
+    }
+}
+
+/**
+ * What a Save refused over a newer stored value says (review 6): which
+ * fields, and that a second Save writes the user's values over them. Web's
+ * `shotConflictMessage` is the same text.
+ */
+fun shotConflictMessage(fields: List<String>): String {
+    val names = when (fields.size) {
+        0 -> "this shot"
+        1 -> "the ${fields[0]}"
+        else -> "the " + fields.dropLast(1).joinToString(", ") + " and " + fields.last()
+    }
+    return "Not saved: $names changed elsewhere since you started editing. " +
+        "Save again to replace it with your edit, or Discard changes to keep it."
+}
+
+/** The tags [typed] text names: comma-separated, trimmed, each once. */
+fun typedTags(typed: String?): List<String> =
+    typed.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+
+/** What a shot detail Save did. */
+sealed interface ShotSaveResult {
+    /** Written: the draft goes. */
+    data object Saved : ShotSaveResult
+
+    /** Nothing to write: no net change, or the row is gone. The draft goes. */
+    data object Unchanged : ShotSaveResult
+
+    /** Refused (a refused date, a refused bag move): nothing written, the draft stays. */
+    data object Refused : ShotSaveResult
+
+    /**
+     * Refused because [fields] changed elsewhere since the draft began
+     * ([ShotEditDraft.conflicts]); [row] is the row as stored now. Nothing
+     * written; the draft stays, re-based on [row], so a second Save writes
+     * the user's values on purpose.
+     */
+    data class Conflict(val fields: List<String>, val row: ShotRow) : ShotSaveResult
 }
 
 /** What a Save does besides the row write, from the row before and after. */

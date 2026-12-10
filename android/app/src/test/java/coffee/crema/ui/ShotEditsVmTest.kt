@@ -92,6 +92,11 @@ class ShotEditsVmTest {
 
     private fun MainViewModel.row(id: String = "s") = VmHarness.rows(this).single { it.id == id }
 
+    /** Shot detail's Save, awaited: whether it wrote. */
+    private fun MainViewModel.save(id: String = "s") = saveResult(id) == coffee.crema.history.ShotSaveResult.Saved
+
+    private fun MainViewModel.saveResult(id: String = "s") = VmHarness.onMain("the save") { saveShotEditsNow(id) }
+
     /** Saves, PATCHes and Decent re-sends so far. */
     private fun MainViewModel.counts() = shotEditCounts.let { Triple(it.historySaves, it.patches, it.decentResends) }
 
@@ -129,7 +134,7 @@ class ShotEditsVmTest {
         val vm = vmWith(listOf(bag("a")), listOf(shot()))
         vm.editMany()
         val (saves, patches, decent) = vm.counts()
-        assertTrue(vm.saveShotEdits("s"))
+        assertTrue(vm.save("s"))
         assertEquals(Triple(saves + 1, patches + 1, decent + 1), vm.counts(), "one of each for seven fields")
         VmHarness.idle()
         val row = vm.row()
@@ -165,7 +170,7 @@ class ShotEditsVmTest {
         // A field flushing as it leaves, for the old generation, is dropped.
         vm.editShot("s", gen) { it.copy(notes = "Late") }
         assertNull(vm.shotEdits.draft)
-        assertFalse(vm.saveShotEdits("s"))
+        assertFalse(vm.save("s"))
         VmHarness.idle()
         assertSame(before, vm.row())
         assertEquals(200f, vm.remaining("a"))
@@ -219,7 +224,7 @@ class ShotEditsVmTest {
         vm.editShot("s") { it.copy(rating = 3, notes = "Bright", barista = Edit(" Robin ")) }
         assertFalse(vm.shotEdits.unsaved(before), "nothing to save")
         val counts = vm.counts()
-        assertFalse(vm.saveShotEdits("s"))
+        assertFalse(vm.save("s"))
         assertEquals(counts, vm.counts())
         VmHarness.idle()
         assertSame(before, vm.row())
@@ -233,7 +238,7 @@ class ShotEditsVmTest {
         val vm = vmWith(listOf(bag("a"), bag("b")), listOf(shot()))
         vm.editShotBean(vm.row(), "b")
         val saves = vm.counts().first
-        assertTrue(vm.saveShotEdits("s"))
+        assertTrue(vm.save("s"))
         assertEquals(saves + 1, vm.counts().first)
         VmHarness.idle()
         assertEquals(218f, vm.remaining("a"), "the 18 g it took come back")
@@ -249,7 +254,7 @@ class ShotEditsVmTest {
         val row = vm.row()
         vm.editShotDose(row, 20f)
         vm.editShotBean(row, "b")
-        assertTrue(vm.saveShotEdits("s"))
+        assertTrue(vm.save("s"))
         VmHarness.idle()
         assertEquals(218f, vm.remaining("a"), "the old bag gets back what the row took, not the new dose")
         assertEquals(180f, vm.remaining("b"), "the new bag gives the new dose")
@@ -263,7 +268,7 @@ class ShotEditsVmTest {
         val row = vm.row()
         vm.editShotDose(row, 20f)
         vm.editShotBean(row, "b")
-        assertTrue(vm.saveShotEdits("s"))
+        assertTrue(vm.save("s"))
         VmHarness.idle()
         assertEquals(218f, vm.remaining("a"))
         assertEquals(0f, vm.remaining("b"))
@@ -279,7 +284,7 @@ class ShotEditsVmTest {
         VmHarness.library(vm).addRemoteTags("s", listOf("espresso"))
         VmHarness.idle()
         val patches = vm.counts().second
-        assertTrue(vm.saveShotEdits("s"))
+        assertTrue(vm.save("s"))
         assertEquals(patches + 1, vm.counts().second)
         VmHarness.idle()
         assertEquals(setOf("espresso", "washed"), vm.row().tags.toSet())
@@ -293,7 +298,7 @@ class ShotEditsVmTest {
         val row = vm.row()
         vm.editShotDose(row, 20f)
         vm.editShotBean(row, "b")
-        assertTrue(vm.saveShotEdits("s"))
+        assertTrue(vm.save("s"))
         VmHarness.idle()
         assertEquals(200f, vm.remaining("a"), "it took nothing, so nothing comes back")
         assertEquals(200f, vm.remaining("b"), "nor is anything taken")
@@ -325,7 +330,7 @@ class ShotEditsVmTest {
             vm.editShotDose(row, 21f)
             vm.editShotBean(row, RemoteFixture.BEAN_P)
             vm.editShot(id) { it.copy(rating = 4) }
-            assertTrue(vm.saveShotEdits(id))
+            assertTrue(vm.save(id))
             VmHarness.idle()
             assertEquals(4, vm.row(id).rating, "$id: the edit stays on this device's copy")
             assertEquals(21f, vm.row(id).doseG)
@@ -345,7 +350,7 @@ class ShotEditsVmTest {
         vm.editShotDose(row, 16f)
         vm.editShot("s") { it.copy(waterG = 260f, brewTempC = 94f, rating = 4) }
         val saves = vm.counts().first
-        assertTrue(vm.saveShotEdits("s"))
+        assertTrue(vm.save("s"))
         assertEquals(saves + 1, vm.counts().first)
         VmHarness.idle()
         assertEquals(16f, vm.row().doseG)
@@ -362,9 +367,196 @@ class ShotEditsVmTest {
         val vm = vmWith(listOf(bag("a")), listOf(brew))
         val before = vm.row()
         vm.editShot("s") { it.copy(completedAtMs = System.currentTimeMillis() + 86_400_000L, rating = 5) }
-        assertFalse(vm.saveShotEdits("s"))
+        assertFalse(vm.save("s"))
         VmHarness.idle()
         assertSame(before, vm.row())
         assertTrue(vm.shotEdits.unsaved(before), "the edits wait to be corrected")
+    }
+
+    // ── PR #1014 review fixes ─────────────────────────────────────────
+
+    /** A change made elsewhere (another device's sync, a Visualizer pull) to the stored row. */
+    private fun MainViewModel.changedElsewhere(change: (coffee.crema.history.ShotRow) -> coffee.crema.history.ShotRow) {
+        VmHarness.library(this).historyStoreForTest.update("s", change)
+    }
+
+    @Test
+    fun `review 3 - a recorded zero take on a remote still settles a new dose`() {
+        // Recorded here with 0 taken (the bag was empty then, since refilled);
+        // the device is a remote now. Not a legacy mirror row: the core and
+        // web settle the change (web's shot-edits test has the same numbers).
+        val row0 = StoredShot(
+            id = "zero", completedAtMs = 1_700_000_000_000, durationMs = 28_000, doseG = 18f, bagDebitG = 0f,
+            bean = ShotBean(beanId = RemoteFixture.BEAN_S, name = "Bag S"),
+        )
+        runBlocking { HistoryStore(VmHarness.app(), coreJson).save(listOf(row0)) }
+        val library = BeanLibrary(listOf(bag(RemoteFixture.BEAN_P), bag(RemoteFixture.BEAN_S)), emptyList(), RemoteFixture.BEAN_P)
+        val vm = fixture.start(library = library)
+        fixture.push()
+        VmHarness.idleUntil("the row") { VmHarness.rows(vm).any { it.id == "zero" } }
+        vm.editShotDose(vm.row("zero"), 21f)
+        assertTrue(vm.save("zero"))
+        VmHarness.idle()
+        assertEquals(197f, vm.remaining(RemoteFixture.BEAN_S), "the 3 g more come from the bag")
+        assertEquals(3f, vm.row("zero").bagDebitG)
+    }
+
+    @Test
+    fun `review 7 - a replay with a recorded take moves no bag`() = assertSaveMovesNoBag(shot(bagDebit = 18f).copy(replay = true))
+
+    @Test
+    fun `review 7 - a mirror copy with a recorded take moves no bag`() = assertSaveMovesNoBag(shot(bagDebit = 18f).copy(mirrorCopy = true))
+
+    @Test
+    fun `review 7 - a replay with a recorded take moved to another bag records none taken`() {
+        val vm = vmWith(listOf(bag("a"), bag("b")), listOf(shot(bagDebit = 18f).copy(replay = true)))
+        vm.editShotBean(vm.row(), "b")
+        assertTrue(vm.save())
+        VmHarness.idle()
+        assertEquals(200f, vm.remaining("a"))
+        assertEquals(200f, vm.remaining("b"))
+        assertEquals(0f, vm.row().bagDebitG, "the new bag gave nothing")
+    }
+
+    @Test
+    fun `review 6 - a field stepped away and back leaves the draft`() {
+        val vm = vmWith(listOf(bag("a")), listOf(shot()))
+        val row = vm.row()
+        vm.editShotDose(row, 20f)
+        vm.editShotDose(row, 18f)
+        vm.editShot("s") { it.copy(rating = 5) }
+        vm.editShot("s") { it.copy(rating = 3) }
+        assertNull(vm.shotEdits.draft?.dose, "the dose is no edit")
+        assertNull(vm.shotEdits.draft?.rating, "nor is the rating")
+        // Another device sets the dose to 19 g; this detail edits only the notes.
+        vm.changedElsewhere { it.copy(doseG = 19f) }
+        vm.editShot("s") { it.copy(notes = "Juicy") }
+        assertTrue(vm.save())
+        VmHarness.idle()
+        assertEquals(19f, vm.row().doseG, "the newer dose stays")
+        assertEquals("Juicy", vm.row().notes)
+        assertEquals(200f, vm.remaining("a"), "no bag moves for a dose nobody here changed")
+    }
+
+    @Test
+    fun `review 6 - a Save over a field changed elsewhere writes nothing, says so, and keeps the draft`() {
+        val vm = vmWith(listOf(bag("a")), listOf(shot()))
+        vm.editShotDose(vm.row(), 20f)
+        vm.editShot("s") { it.copy(notes = "Juicy") }
+        vm.changedElsewhere { it.copy(doseG = 19f) }
+        val result = vm.saveResult()
+        assertEquals(listOf("dose"), (result as coffee.crema.history.ShotSaveResult.Conflict).fields)
+        VmHarness.idle()
+        assertEquals(19f, vm.row().doseG, "nothing written over it")
+        assertEquals("Bright", vm.row().notes, "nor anything else")
+        assertEquals(200f, vm.remaining("a"))
+        assertTrue(VmHarness.ownState(vm).userMessages.any { it.startsWith("Not saved: the dose changed elsewhere") })
+        assertTrue(vm.shotEdits.unsaved(vm.row()), "the edits stay")
+        // A second Save writes the user's dose over it on purpose.
+        assertTrue(vm.save())
+        VmHarness.idle()
+        assertEquals(20f, vm.row().doseG)
+        assertEquals("Juicy", vm.row().notes)
+        assertEquals(199f, vm.remaining("a"), "the 1 g more from 19 g")
+    }
+
+    @Test
+    fun `review 8 - a tag typed before Done counts as unsaved and Save keeps it`() {
+        val vm = vmWith(listOf(bag("a")), listOf(shot()))
+        val row = vm.row()
+        vm.editShotTagsTyped(row, "washed")
+        assertTrue(vm.shotEdits.unsaved(row), "the leave guard asks")
+        assertEquals(listOf("kenya"), vm.shotEdits.shown(row).tags, "no chip while it's typed")
+        assertTrue(vm.save())
+        VmHarness.idle()
+        assertEquals(listOf("kenya", "washed"), vm.row().tags)
+        vm.editShotTagsTyped(vm.row(), "  ")
+        assertFalse(vm.shotEdits.unsaved(vm.row()), "blank is nothing")
+    }
+
+    @Test
+    fun `review 11 - a refused date turns Save off and keeps the draft`() {
+        val brew = shot().copy(brewMethod = "v60", doseSource = null, doseWeighed = null, visualizerId = null)
+        val vm = vmWith(listOf(bag("a")), listOf(brew))
+        val before = vm.row()
+        // A good new date, then a refused one in the field.
+        vm.editShot("s") { it.copy(completedAtMs = before.completedAtMs - 3_600_000L, rating = 5) }
+        vm.editShotDateRefused(before, true)
+        assertFalse(vm.shotEdits.saveable(before), "Save is off")
+        assertTrue(vm.shotEdits.unsaved(before))
+        assertEquals(coffee.crema.history.ShotSaveResult.Refused, vm.saveResult())
+        VmHarness.idle()
+        assertSame(before, vm.row(), "the earlier good date isn't saved")
+        assertTrue(vm.shotEdits.unsaved(before), "the draft stays")
+        // Corrected: Save is back.
+        vm.editShotDateRefused(before, false)
+        assertTrue(vm.shotEdits.saveable(before))
+    }
+
+    @Test
+    fun `review 12 - the bag-empty prompt reads the final balance`() {
+        // Moved to a bag holding 18 g with the dose cut to 16 g: 2 g left, no prompt.
+        val vm = vmWith(listOf(bag("a"), bag("b", remaining = 18f)), listOf(shot()))
+        vm.editShotBean(vm.row(), "b")
+        vm.editShotDose(vm.row(), 16f)
+        assertTrue(vm.save())
+        VmHarness.idle()
+        assertEquals(2f, vm.remaining("b"))
+        assertNull(VmHarness.ownState(vm).bagEmptyPrompt, "not empty")
+    }
+
+    @Test
+    fun `review 12 - a dose alone that empties the bag prompts`() {
+        val vm = vmWith(listOf(bag("a", remaining = 2f)), listOf(shot()))
+        vm.editShotDose(vm.row(), 20f)
+        assertTrue(vm.save())
+        VmHarness.idle()
+        assertEquals(0f, vm.remaining("a"))
+        assertEquals("a", VmHarness.ownState(vm).bagEmptyPrompt?.beanId)
+    }
+
+    @Test
+    fun `review 13 - saving another shot keeps the first shot's PATCH`() {
+        val vm = vmWith(listOf(bag("a")), listOf(shot("s"), shot("t", doseG = 18f)))
+        vm.editShot("s") { it.copy(rating = 5) }
+        assertTrue(vm.save("s"))
+        vm.editShot("t") { it.copy(rating = 4) }
+        assertTrue(vm.save("t"))
+        VmHarness.advance(2_000)
+        assertEquals(setOf("s", "t"), vm.shotEditCounts.patched.toSet(), "one PATCH each")
+    }
+
+    @Test
+    fun `review 14 - Save runs off the main thread`() {
+        val vm = vmWith(listOf(bag("a")), listOf(shot()))
+        vm.editShot("s") { it.copy(rating = 5) }
+        assertTrue(vm.save())
+        val main = Thread.currentThread().name.substringBefore(" @")
+        val ran = vm.shotEditCounts.saveThread
+        assertTrue(ran != null && ran != main, "ran on $ran, Main is $main")
+    }
+
+    @Test
+    fun `review 10 - a website tag that arrives mid-draft can be taken away before Save`() {
+        val vm = vmWith(listOf(bag("a")), listOf(shot()))
+        vm.editShotTags(vm.row(), listOf("kenya", "washed"))
+        VmHarness.library(vm).addRemoteTags("s", listOf("espresso"))
+        VmHarness.idle()
+        val shown = vm.shotEdits.shown(vm.row()).tags
+        assertTrue("espresso" in shown)
+        vm.editShotTags(vm.row(), shown - "espresso")
+        assertTrue(vm.save())
+        VmHarness.idle()
+        assertEquals(setOf("kenya", "washed"), vm.row().tags.toSet())
+    }
+
+    @Test
+    fun `review 6 - text typed into a field stays as typed`() {
+        val vm = vmWith(listOf(bag("a")), listOf(shot()))
+        // A space in the blank plan isn't taken back from under the cursor.
+        vm.editShot("s") { it.copy(nextPlan = " ") }
+        assertEquals(" ", vm.shotEdits.draft?.nextPlan)
+        vm.editShot("s") { it.copy(nextPlan = "") }
+        assertNull(vm.shotEdits.draft?.nextPlan, "back to the stored text")
     }
 }

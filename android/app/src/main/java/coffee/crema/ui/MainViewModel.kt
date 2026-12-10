@@ -3124,7 +3124,7 @@ class MainViewModel @JvmOverloads constructor(
 
     // ── Shot detail's pending edits (X43, amended 2026-12-10) ───────────
     /** The open detail's draft: every field edit waits here until Save. */
-    val shotEdits = ShotEditSession()
+    val shotEdits = ShotEditSession { id -> library.findShot(id) }
 
     /** What the history edits did, for the tests. */
     internal val shotEditCounts get() = library.shotEditCounts
@@ -3178,20 +3178,54 @@ class MainViewModel @JvmOverloads constructor(
 
     /** [row]'s tags as the field now shows them; Save applies the net change. */
     fun editShotTags(row: coffee.crema.history.ShotRow, tags: List<String>, gen: Int = shotEdits.generation) {
-        val stored = library.findShot(row.id)?.tags ?: row.tags
-        shotEdits.edit(row.id, gen) { d -> d.copy(tags = tags, tagsBase = if (d.tags == null) stored else d.tagsBase) }
+        val stored = library.findShot(row.id) ?: row
+        // From the tags as the field showed them (review 10).
+        val shown = shotEdits.shown(stored).tags
+        shotEdits.edit(row.id, gen) { d -> d.withTags(shown, tags) }
     }
+
+    /** The tag being typed in [row]'s tags field, before Done (review 8): Save adds it, and it counts as unsaved. */
+    fun editShotTagsTyped(row: coffee.crema.history.ShotRow, typed: String, gen: Int = shotEdits.generation) =
+        shotEdits.edit(row.id, gen) { it.copy(tagsTyped = typed) }
+
+    /** The date field holds a refused date ([refused]) or a good one again (review 11). */
+    fun editShotDateRefused(row: coffee.crema.history.ShotRow, refused: Boolean, gen: Int = shotEdits.generation) =
+        shotEdits.edit(row.id, gen) { it.copy(dateRefused = refused) }
+
+    /** Saves run here, one at a time and in order, never on Main (review 14). */
+    private val shotSaveLane = Dispatchers.Default.limitedParallelism(1)
 
     /**
      * Save [id]'s pending edits: one write, one bag re-settle, one sync
-     * ([LibraryController.saveShotEdits]). The draft goes when saved or when
-     * it changes nothing; a refused Save keeps it.
+     * ([LibraryController.saveShotEdits]), off the main thread. The draft
+     * goes when saved or when it changes nothing; a refused Save keeps it;
+     * a Save over a field changed elsewhere since the draft began writes
+     * nothing, says so, and keeps the draft so a second Save writes it
+     * (review 6).
      */
-    fun saveShotEdits(id: String): Boolean {
-        val draft = shotEdits.draftFor(id) ?: return false
-        val saved = library.saveShotEdits(id, draft)
-        if (saved || library.findShot(id)?.let { draft.changes(it) } != true) shotEdits.discard()
-        return saved
+    fun saveShotEdits(id: String): kotlinx.coroutines.Job = viewModelScope.launch { saveShotEditsNow(id) }
+
+    /** [saveShotEdits], awaited. */
+    internal suspend fun saveShotEditsNow(id: String): coffee.crema.history.ShotSaveResult {
+        val draft = shotEdits.draftFor(id) ?: return coffee.crema.history.ShotSaveResult.Unchanged
+        if (shotEdits.saving) return coffee.crema.history.ShotSaveResult.Refused
+        shotEdits.saving = true
+        val result = try {
+            withContext(shotSaveLane) { library.saveShotEdits(id, draft) }
+        } finally {
+            shotEdits.saving = false
+        }
+        when (result) {
+            coffee.crema.history.ShotSaveResult.Saved, coffee.crema.history.ShotSaveResult.Unchanged ->
+                shotEdits.saved(draft, library.findShot(id))
+            coffee.crema.history.ShotSaveResult.Refused ->
+                if (draft.dateRefused) notifyUser("Fix the date before saving")
+            is coffee.crema.history.ShotSaveResult.Conflict -> {
+                shotEdits.rebase(result.row)
+                notifyUser(coffee.crema.history.shotConflictMessage(result.fields))
+            }
+        }
+        return result
     }
 
     /** Drop every pending edit. */
