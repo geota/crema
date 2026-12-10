@@ -563,6 +563,7 @@ class LibraryController(
      * the write takes what memory holds as it runs.
      */
     private fun saveHistory() {
+        shotEditCounts.historySaves++
         scope.launch { persistHistory() }
     }
 
@@ -4533,61 +4534,142 @@ class LibraryController(
         saveHistory()
     }
 
+    /** What the history edits did (tests read it): row saves, PATCHes scheduled, Decent re-sends. */
+    internal class ShotEditCounts {
+        @Volatile var historySaves = 0
+        @Volatile var patches = 0
+        @Volatile var decentResends = 0
+    }
+    internal val shotEditCounts = ShotEditCounts()
+
+    /** Queue the Decent copy's re-send after an edit of what its record carries. */
+    private fun resendDecent(id: String) {
+        shotEditCounts.decentResends++
+        onShotAnnotationsEdited(id)
+    }
+
     /**
-     * Shot detail's dose Save on a machine shot (X43, #666): the core's
-     * `edit_shot_dose` (the new dose, its source `typed`, the weighed capture
-     * kept), the bag re-settled by the net change from what the row recorded
-     * as taken (`bagDebitG`, the core's `resettleRemaining` /
-     * `resettledBagDebit`; never a weight difference), in one row write, then
-     * one Visualizer PATCH and one Decent re-send. False, with nothing
-     * written, when the dose doesn't change (stepped up and back), for a
-     * manual log (its own edit, [updateManualBrew]) or a row no longer held.
+     * Shot detail's Save (X43, amended 2026-12-10): every pending edit of the
+     * shot ([draft]) in one row write, one bag re-settle, one Visualizer PATCH
+     * and one Decent re-send. False, with nothing written, moved or sent, when
+     * the draft changes nothing (net: a dose stepped up and back, a tag added
+     * and taken away), for a row no longer held, or for a refused brew date.
      *
-     * A row that took nothing from this device's bag moves none: a replay, or
-     * a remote's copy of the hub's shot (by its mark, or for an older row the
-     * same guess [setShotBean] makes), as moving its bag doesn't. The edit
-     * stays on this device's row, as every other shot edit does: no shot edit
-     * goes over the relay to the hub's library.
+     * The bags follow the row's recorded take (`bagDebitG`), never a weight
+     * difference: a new bag is the core's `shot_bag_move` with the dose the
+     * row has (the old bag gets back what the row took, the new bag gives what
+     * a recorded shot would), then a new dose is the core's
+     * `resettleRemaining` on the bag the shot now names. A replay, a mirror
+     * copy of the hub's shot, or an older row a remote can't tell from one
+     * moves no bag (as [setShotBean] moves none). On a remote the edit stays
+     * on this device's copy: no shot edit goes over the relay.
+     *
+     * Tags go on as a net change ([ShotEditDraft.applyTo]) and are marked once
+     * with it (#626, #942), so the website's own tag edits stay.
      */
-    fun setShotDose(id: String, doseG: Float, nowMs: Long = System.currentTimeMillis()): Boolean {
+    fun saveShotEdits(id: String, draft: coffee.crema.history.ShotEditDraft, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (draft.shotId != id) return false
         val shot = findShot(id) ?: return false
-        if (shot.isManualLog) return false
-        val edit = runCatching { shot.editedDose(doseG) }
-            .onFailure { appendLog("Dose edit failed: ${it.message}") }.getOrNull() ?: return false
-        if (edit.doseG == shot.doseG) return false
-        val legacyMirrorRow = uiState().mirror != null && !shot.isBrewLog && (shot.bagDebitG ?: 0f) <= 0f
-        val movesBag = !shot.replay && !shot.mirrorCopy && !legacyMirrorRow
-        val marked = markForVisualizer(id, annotations = true)
-        var bagMoved = false
-        // The row as the store holds it now and its bag's change worked out
-        // from it, in one step: the delta lands on the bag as it stands (#324).
+        val s = uiState()
+        // The new bag's snapshot from the library as it is now (setShotBean's).
+        val freshBean = draft.bean?.let { e ->
+            val bid = e.value?.beanId
+            val bean = bid?.let { b -> s.beans.firstOrNull { it.id == b } }
+            val roasterName = bean?.roasterId?.let { rid -> s.roasters.firstOrNull { it.id == rid }?.name }
+            coffee.crema.history.Edit(bean?.let { shotBeanSnapshot(it, roasterName) } ?: e.value)
+        }
+        val target = draft.applyTo(shot, freshBean)
+        if (target == shot) return false
+        if (shot.isManualLog && target.completedAtMs != shot.completedAtMs &&
+            brewDateError(target.completedAtMs, nowMs) != null
+        ) return false
+        val effects = coffee.crema.history.ShotEditEffects.between(shot, target)
+        val decent = coffee.crema.history.decentResend(shot, target)
+        // The marks before the row changes (saveMarkedEdit), once each.
+        var marked = (effects.annotations || effects.barista) &&
+            markForVisualizer(id, annotations = effects.annotations, barista = effects.barista)
+        if (effects.tags && shot.visualizerId != null && visualizer.markTagEdited(id, shot.tags, target.tags)) marked = true
+        // The flags describe the row, not the device (setShotBean, REVIEW-521 M1).
+        val legacyMirrorRow = s.mirror != null && !shot.isBrewLog && (shot.bagDebitG ?: 0f) <= 0f
+        var bagsMoved = false
+        var emptied: coffee.crema.core.Bean? = null
+        var refused = false
+        // The row as the store holds it now, and its bags' change worked out
+        // from it, in one step: the deltas land on the bags as they stand (#324).
         historyStore.update(id) { row ->
+            val next = draft.applyTo(row, freshBean)
+            val beanMoves = row.bean?.beanId != next.bean?.beanId
+            val doseMoves = row.doseG != next.doseG
             var bagDebit = row.bagDebitG
-            bagMoved = false
-            if (movesBag) {
+            bagsMoved = false
+            emptied = null
+            refused = false
+            if (beanMoves || doseMoves) {
                 editBeans { beans ->
-                    // The update can run its lambda again: from scratch each time.
+                    // The edit can run its lambda again: from scratch each time.
                     bagDebit = row.bagDebitG
-                    bagMoved = false
-                    beans.firstOrNull { it.id == row.bean?.beanId && it.deletedAt == null }?.let { bean ->
-                        val rem = bean.remaining ?: 0f
-                        val size = bean.bagSize ?: 0f
-                        val old = row.doseG ?: 0f
-                        val new = edit.doseG ?: 0f
-                        bagDebit = resettledBagDebit(rem, size, row.bagDebitG, old, new)
-                        resettleRemaining(rem, size, row.bagDebitG, old, new)?.let { next ->
-                            bagMoved = true
-                            beans.mapped { if (it.id == bean.id) it.copy(remaining = next, updatedAt = nowMs) else it }
+                    bagsMoved = false
+                    emptied = null
+                    refused = false
+                    fun held(bid: String?) = bid?.let { b -> beans.firstOrNull { it.id == b && it.deletedAt == null } }
+                    val left = HashMap<String, Float>()
+                    val oldBagId = row.bean?.beanId
+                    val newBagId = next.bean?.beanId
+                    if (beanMoves) {
+                        val plan = shotBagMove(
+                            ShotBagMoveInput(
+                                fromBagId = oldBagId,
+                                fromBag = held(oldBagId)?.weight(),
+                                toBagId = newBagId,
+                                toBag = held(newBagId)?.weight(),
+                                bagDebit = row.bagDebitG,
+                                // The dose the row took with; a new one re-settles below.
+                                doseG = row.doseG,
+                                remote = false,
+                                replay = row.replay,
+                                mirrorCopy = row.mirrorCopy,
+                                mirrorRow = legacyMirrorRow,
+                            ),
+                        )
+                        if (plan == null) {
+                            refused = true
+                            return@editBeans beans
                         }
-                    } ?: beans
+                        if (plan.moves) {
+                            oldBagId?.let { b -> plan.fromRemaining?.let { left[b] = it } }
+                            newBagId?.let { b -> plan.toRemaining?.let { left[b] = it } }
+                            bagDebit = plan.bagDebit
+                            if (plan.toEmptied) emptied = held(newBagId)
+                        }
+                    }
+                    val movesBag = !row.replay && !row.mirrorCopy && !legacyMirrorRow
+                    if (doseMoves && movesBag) {
+                        held(newBagId)?.let { bag ->
+                            val rem = left[bag.id] ?: bag.remaining ?: 0f
+                            val size = bag.bagSize ?: 0f
+                            val old = row.doseG ?: 0f
+                            val new = next.doseG ?: 0f
+                            val taken = bagDebit
+                            bagDebit = resettledBagDebit(rem, size, taken, old, new)
+                            resettleRemaining(rem, size, taken, old, new)?.let { left[bag.id] = it }
+                        }
+                    }
+                    bagsMoved = left.isNotEmpty()
+                    if (left.isEmpty()) beans
+                    else beans.mapped { b -> left[b.id]?.takeIf { b.deletedAt == null }?.let { b.copy(remaining = it, updatedAt = nowMs) } ?: b }
                 }
             }
-            row.copy(doseG = edit.doseG, doseSource = edit.doseSource, bagDebitG = bagDebit)
+            if (refused) row else next.copy(bagDebitG = bagDebit)
         } ?: return false
-        if (bagMoved) persistLibrary()
+        if (refused) {
+            appendLog("Saving the shot's edits failed: the bag move was refused")
+            return false
+        }
+        if (bagsMoved) persistLibrary()
         saveMarkedEdit(marked)
-        schedulePatchEdited(id)
-        onShotAnnotationsEdited(id)
+        if (effects.patch) schedulePatchEdited(id)
+        if (decent) resendDecent(id)
+        emptied?.let(::onBagEmptied)
         return true
     }
 
@@ -4598,7 +4680,7 @@ class LibraryController(
         historyStore.update(id) { it.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = notes.ifBlank { null }) }
         saveMarkedEdit(marked)
         schedulePatchEdited(id)
-        onShotAnnotationsEdited(id)
+        resendDecent(id)
     }
 
     /**
@@ -4641,7 +4723,7 @@ class LibraryController(
         }
         saveMarkedEdit(marked)
         if (field == "barista") schedulePatchEdited(id)
-        onShotAnnotationsEdited(id)
+        resendDecent(id)
     }
 
     /**
@@ -4711,7 +4793,7 @@ class LibraryController(
         historyStore.update(id) { it.copy(grindSetting = grind, grindRpm = grindEditSpeed(grind, it.grindRpm)) }
         saveMarkedEdit(marked)
         schedulePatchEdited(id)
-        onShotAnnotationsEdited(id)
+        resendDecent(id)
     }
 
     /**
@@ -4733,7 +4815,7 @@ class LibraryController(
         }
         saveMarkedEdit(marked)
         schedulePatchEdited(id)
-        onShotAnnotationsEdited(id)
+        resendDecent(id)
     }
 
     /**
@@ -4755,7 +4837,7 @@ class LibraryController(
         historyStore.update(id) { it.copy(grinderModel = typed, grinderId = grinderId) }
         saveMarkedEdit(marked)
         schedulePatchEdited(id)
-        onShotAnnotationsEdited(id)
+        resendDecent(id)
     }
 
     /**
@@ -4835,7 +4917,7 @@ class LibraryController(
         historyStore.update(id) { it.copy(bean = beanSnapshot, bagDebitG = bagDebit) }
         saveMarkedEdit(marked)
         schedulePatchEdited(id)
-        onShotAnnotationsEdited(id)
+        resendDecent(id)
     }
 
     /**
@@ -4860,6 +4942,7 @@ class LibraryController(
             saveHistory()
             return
         }
+        shotEditCounts.historySaves++
         // Every reader has the edit now (it's in the store's memory); its write waits for the marks.
         scope.launch {
             visualizer.storeMarks()
@@ -4872,6 +4955,7 @@ class LibraryController(
      *  edit, with the shot's then-current state. */
     private var shotPatchJob: Job? = null
     private fun schedulePatchEdited(id: String) {
+        shotEditCounts.patches++
         shotPatchJob?.cancel()
         shotPatchJob = scope.launch {
             delay(1_500)

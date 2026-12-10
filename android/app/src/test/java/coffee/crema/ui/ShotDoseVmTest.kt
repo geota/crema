@@ -26,7 +26,8 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
- * Shot detail's dose Save on a machine shot (X43, #666), through the real
+ * Shot detail's dose Save on a machine shot (X43, #666): stepped into the
+ * shot's draft, then Save, through the real
  * view model and the host build of the core: the core's edit (typed, the
  * weighed capture kept), the bag re-settled from what the row recorded as
  * taken (never a weight difference), and a Save that changes nothing writes
@@ -77,6 +78,12 @@ class ShotDoseVmTest {
     private fun MainViewModel.remaining(id: String) = VmHarness.ownState(this).beans.single { it.id == id }.remaining
 
     private fun MainViewModel.row(id: String) = VmHarness.rows(this).single { it.id == id }
+
+    /** Step the dose to [doseG] on the shot's detail and Save (X43). */
+    private fun MainViewModel.setShotDose(id: String, doseG: Float): Boolean {
+        editShotDose(row(id), doseG)
+        return saveShotEdits(id)
+    }
 
     @Test
     fun `Save makes the dose typed and keeps the weighed capture`() {
@@ -158,13 +165,14 @@ class ShotDoseVmTest {
     fun `a remote's copy of the hub's shot moves no bag`() = assertMovesNoBag(shot("a", 18f, 0f).copy(mirrorCopy = true))
 
     @Test
-    fun `a manual log keeps its own dose edit`() {
+    fun `a manual log's dose stays its own, never the core's typed edit`() {
         val manual = shot("a", 15f, 15f).copy(brewMethod = "v60", doseSource = null, doseWeighed = null)
         val vm = vmWith(listOf(bag("a", 200f, 250f)), listOf(manual))
-        assertFalse(vm.setShotDose("s", 16f))
+        assertTrue(vm.setShotDose("s", 16f))
         VmHarness.idle()
-        assertEquals(15f, vm.row("s").doseG)
-        assertEquals(200f, vm.remaining("a"))
+        assertEquals(16f, vm.row("s").doseG)
+        assertEquals(null, vm.row("s").doseSource)
+        assertEquals(199f, vm.remaining("a"), "re-settled by the net change")
     }
 
     @Test

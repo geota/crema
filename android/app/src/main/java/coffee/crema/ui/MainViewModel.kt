@@ -1,5 +1,8 @@
 package coffee.crema.ui
 
+import coffee.crema.beans.grinderNamed
+import coffee.crema.history.editedDose
+import coffee.crema.history.isManualLog
 import android.app.Application
 import android.content.Intent
 import android.os.SystemClock
@@ -3118,8 +3121,81 @@ class MainViewModel @JvmOverloads constructor(
     /** Re-attribute a logged shot to another bean, or none (issue #16). */
     fun setShotBean(id: String, beanId: String?) = library.setShotBean(id, beanId)
 
-    /** Shot detail's dose Save (X43): one write, one bag re-settle, one sync. */
-    fun setShotDose(id: String, doseG: Float): Boolean = library.setShotDose(id, doseG)
+
+    // ── Shot detail's pending edits (X43, amended 2026-12-10) ───────────
+    /** The open detail's draft: every field edit waits here until Save. */
+    val shotEdits = ShotEditSession()
+
+    /** What the history edits did, for the tests. */
+    internal val shotEditCounts get() = library.shotEditCounts
+
+    /** Change [id]'s draft; dropped for an older generation ([ShotEditSession.generation]). */
+    fun editShot(id: String, gen: Int = shotEdits.generation, change: (coffee.crema.history.ShotEditDraft) -> coffee.crema.history.ShotEditDraft) =
+        shotEdits.edit(id, gen, change)
+
+    /** A new bag (or none) for [row], with the snapshot Save will take. */
+    fun editShotBean(row: coffee.crema.history.ShotRow, beanId: String?, gen: Int = shotEdits.generation) {
+        val s = ui.value
+        val bean = beanId?.let { b -> s.beans.firstOrNull { it.id == b } }
+        val roasterName = bean?.roasterId?.let { rid -> s.roasters.firstOrNull { it.id == rid }?.name }
+        val snapshot = bean?.let { shotBeanSnapshot(it, roasterName) }
+        shotEdits.edit(row.id, gen) { it.copy(bean = coffee.crema.history.Edit(snapshot)) }
+    }
+
+    /** The grinder [row] names; its id follows the name (setShotGrinder's rule). */
+    fun editShotGrinder(row: coffee.crema.history.ShotRow, name: String?, gen: Int = shotEdits.generation) {
+        val typed = name?.let { coffee.crema.core.cleanGrinderName(it) }?.takeIf { it.isNotEmpty() }
+        val grinderId = ui.value.grinders.grinderNamed(typed)?.id
+        shotEdits.edit(row.id, gen) { it.copy(grinder = coffee.crema.history.Edit(coffee.crema.history.GrinderEdit(typed, grinderId))) }
+    }
+
+    /** [shown]'s grind stepped to [grind] on [scale]; a speed typed in it becomes the shot's (setShotGrind's rule). */
+    fun editShotGrind(shown: coffee.crema.history.ShotRow, grind: Double?, scale: coffee.crema.core.GrindScale, gen: Int = shotEdits.generation) {
+        val text = grind?.let { coffee.crema.beans.grindText(it, scale) }
+        shotEdits.edit(shown.id, gen) { d ->
+            d.copy(grind = coffee.crema.history.GrindEdit(text, grindEditSpeed(text, shown.grindRpm), d.grind?.clearBeanGrind == true))
+        }
+    }
+
+    /** [shown]'s speed set to [rpm] (null clears); the grind's trailing speed follows (setShotGrindRpm's rule). */
+    fun editShotRpm(shown: coffee.crema.history.ShotRow, rpm: Int?, gen: Int = shotEdits.generation) {
+        val value = rpm?.takeIf { it > 0 }
+        val edit = rpmEditGrind(shown, value)
+        shotEdits.edit(shown.id, gen) { d ->
+            d.copy(grind = coffee.crema.history.GrindEdit(edit.grinderSetting, value, edit.clearBeanGrind || d.grind?.clearBeanGrind == true))
+        }
+    }
+
+    /** [row]'s dose: a machine shot's through the core's edit (typed), a logged brew's as given. */
+    fun editShotDose(row: coffee.crema.history.ShotRow, doseG: Float, gen: Int = shotEdits.generation) {
+        val edit = if (row.isManualLog) {
+            coffee.crema.history.EditedDose(doseG, row.doseSource)
+        } else {
+            runCatching { row.editedDose(doseG) }.onFailure { appendLog("Dose edit failed: ${it.message}") }.getOrNull() ?: return
+        }
+        shotEdits.edit(row.id, gen) { it.copy(dose = edit) }
+    }
+
+    /** [row]'s tags as the field now shows them; Save applies the net change. */
+    fun editShotTags(row: coffee.crema.history.ShotRow, tags: List<String>, gen: Int = shotEdits.generation) {
+        val stored = library.findShot(row.id)?.tags ?: row.tags
+        shotEdits.edit(row.id, gen) { d -> d.copy(tags = tags, tagsBase = if (d.tags == null) stored else d.tagsBase) }
+    }
+
+    /**
+     * Save [id]'s pending edits: one write, one bag re-settle, one sync
+     * ([LibraryController.saveShotEdits]). The draft goes when saved or when
+     * it changes nothing; a refused Save keeps it.
+     */
+    fun saveShotEdits(id: String): Boolean {
+        val draft = shotEdits.draftFor(id) ?: return false
+        val saved = library.saveShotEdits(id, draft)
+        if (saved || library.findShot(id)?.let { draft.changes(it) } != true) shotEdits.discard()
+        return saved
+    }
+
+    /** Drop every pending edit. */
+    fun discardShotEdits() = shotEdits.discard()
 
     // ── Brew Log (issue #10) ─────────────────────────────────────────
     /** Record a manual brew / guided-session result; debits the bag. */

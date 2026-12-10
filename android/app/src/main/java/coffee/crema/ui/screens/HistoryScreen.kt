@@ -1,5 +1,9 @@
 package coffee.crema.ui.screens
 
+import androidx.compose.ui.zIndex
+import coffee.crema.ui.HoldEditedShot
+import coffee.crema.ui.shotDetailShown
+import coffee.crema.ui.components.stickyViewport
 import coffee.crema.core.ConfirmAction
 import coffee.crema.ui.grinderRailDot
 import kotlinx.coroutines.launch
@@ -272,15 +276,34 @@ fun HistoryScreen(
     }
     val topId = shots.rowAt(0)?.id
     val topRow = remember(ui.history.version, topId) { topId?.let { id -> ui.history[id] } } ?: shots.rowAt(0)
-    val selected = pickedRow?.takeIf { pickedListed != false || it.id == heldShotId } ?: topRow
-    // A machine shot's stepped dose waits for Save (X43). Picking another
-    // shot, a tab or Back with it unsaved asks "Discard unsaved changes?".
-    val doseDraft = coffee.crema.ui.components.rememberShotDoseDraft(selected?.id.orEmpty())
-    val doseUnsaved = selected != null && doseDraft.unsaved(selected.doseG)
-    coffee.crema.ui.components.rememberConfirmLeave(dirty = doseUnsaved, handleBack = doseUnsaved, onLeave = doseDraft::discard)
+    val listedSelection = pickedRow?.takeIf { pickedListed != false || it.id == heldShotId } ?: topRow
+    // Every field edit waits in the shot's draft until Save (X43, amended
+    // 2026-12-10). Picking another shot, a tab or Back with unsaved edits
+    // asks "Discard unsaved changes?"; so does anything else that would show
+    // another shot (a filter that drops it, a shot opened from elsewhere, a
+    // new brew selecting itself, a delete): the edited shot stays held in the
+    // detail while the question is up, and stays if the edits are kept.
+    val edits = vm.shotEdits
+    val draftRow = remember(ui.history.version, edits.draft?.shotId) { edits.draft?.shotId?.let { id -> ui.history[id] } }
+    val unsaved = edits.unsaved(draftRow)
+    val selected = shotDetailShown(listedSelection, draftRow, unsaved)
+    coffee.crema.ui.components.rememberConfirmLeave(dirty = unsaved, handleBack = unsaved, onLeave = edits::discard)
     val leaveGuard = coffee.crema.ui.components.LocalLeaveGuard.current
     val pickShot: (String) -> Unit = { id ->
         if (id == selected?.id || leaveGuard == null) selectedId = id else leaveGuard.leaveThen { selectedId = id }
+    }
+    HoldEditedShot(listedSelection?.id, draftRow?.id, unsaved, leaveGuard, edits::discard) { hold ->
+        // While asking (and after Keep editing) the edited shot is held; after
+        // Discard, the selection the change asked for.
+        val wantSel = selectedId
+        val wantHeld = heldShotId
+        selectedId = hold
+        heldShotId = hold
+        return@HoldEditedShot { selectedId = wantSel; heldShotId = wantHeld }
+    }
+    // A draft left from a shot no longer on screen (deleted, or a swap) is dropped.
+    LaunchedEffect(edits.draft?.shotId, draftRow == null) {
+        if (edits.draft != null && draftRow == null) edits.discard()
     }
     // Whether the shot on screen has a replayable capture (#645), off the main thread.
     val selectedHasCapture by androidx.compose.runtime.produceState(false, selected?.id, ui.history.version) {
@@ -667,8 +690,11 @@ fun HistoryScreen(
                         val quality = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::analyzeShotQuality) }
                         // The pour's averages (#299), from the core, likewise.
                         val pourAverages = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::pourAverages) }
+                        val gen = edits.generation
+                        val draft = edits.draftFor(selected.id)
                         ShotDetail(
-                            shot = selected,
+                            // As Save would leave it: the tiles and lines read the pending edits.
+                            shot = edits.shown(selected),
                             full = full,
                             estimateSuffix = vm.flowCal.estimateSuffix(selected.estimateModelShots),
                             flowLine = { st, c ->
@@ -689,14 +715,21 @@ fun HistoryScreen(
                             weightUnit = ui.weightUnit,
                             tempUnit = ui.tempUnit,
                             pressureUnit = ui.pressureUnit,
-                            onRate = { r, n -> vm.updateShot(selected.id, r, n) },
-                            onNextPlanChange = { p -> vm.setShotNextPlan(selected.id, p) },
+                            onRatingChange = { r -> vm.editShot(selected.id, gen) { it.copy(rating = r) } },
+                            notesText = draft?.notes ?: selected.notes.orEmpty(),
+                            onNotesChange = { t -> vm.editShot(selected.id, gen) { it.copy(notes = t) } },
+                            nextPlanText = draft?.nextPlan ?: selected.nextPlan.orEmpty(),
+                            onNextPlanChange = { t -> vm.editShot(selected.id, gen) { it.copy(nextPlan = t) } },
                             tagSuggestions = history.facets.tags.map { it.first },
-                            onTagsChange = { t -> vm.setShotTags(selected.id, t) },
+                            onTagsChange = { t -> vm.editShotTags(selected, t, gen) },
                             // Sorted once per history change, not per recomposition.
                             baristaNames = ui.history.baristaNames,
                             drinkerNames = ui.history.drinkerNames,
-                            onPersonChange = { field, name -> vm.setShotPerson(selected.id, field, name) },
+                            onPersonChange = { field, name ->
+                                vm.editShot(selected.id, gen) {
+                                    if (field == "barista") it.copy(barista = coffee.crema.history.Edit(name)) else it.copy(drinker = coffee.crema.history.Edit(name))
+                                }
+                            },
                             onStartFromShot = { vm.startFromShot(selected.id) },
                             onLoadOnBrew = { vm.loadProfileOnBrew(selected.profileName) },
                             onExport = { exportScope.launch { vm.shotFile(selected.id)?.let { (name, text) -> launchSave(name, text) } } },
@@ -711,39 +744,42 @@ fun HistoryScreen(
                             uploadTargets = ui.sharing.uploadTargets[selected.id].orEmpty(),
                             syncing = selected.id in ui.sharing.uploadingShotIds,
                             onUpload = { targets -> vm.uploadShotTo(selected, targets) },
+                            // Delete drops the edits too: ask about them before the delete's own question.
+                            askBeforeDelete = { go -> if (unsaved && leaveGuard != null) leaveGuard.leaveThen(go) else go() },
                             onViewUploaded = { t -> openUploadedCopy(detailContext, t) },
                             onShareUploaded = { t -> shareUploadedLink(detailContext, t) },
                             // Brew rows (issue #10): Log again re-opens the form
                             // seeded from this brew; manual rows keep their facts
                             // editable, re-settling the bag on a dose change.
                             onLogAgain = { vm.openLogBrew(BrewLogOwner.HISTORY, prefill = selected) },
-                            onManualDoseChange = { vm.updateManualBrew(selected.id, doseG = it) },
-                            onManualWaterChange = {
-                                if (selected.methodOf == "espresso") vm.updateManualBrew(selected.id, yieldG = it)
-                                else vm.updateManualBrew(selected.id, waterG = it)
+                            onManualDoseChange = { v -> v?.let { vm.editShotDose(selected, it, gen) } },
+                            onManualWaterChange = { v ->
+                                v?.let { w -> vm.editShot(selected.id, gen) { if (selected.methodOf == "espresso") it.copy(yieldG = w) else it.copy(waterG = w) } }
                             },
-                            onManualTempChange = { vm.updateManualBrew(selected.id, brewTempC = it) },
-                            onManualTimeChange = { vm.updateManualBrew(selected.id, durationMs = it) },
-                            onManualDateChange = {
+                            onManualTempChange = { v -> v?.let { t -> vm.editShot(selected.id, gen) { it.copy(brewTempC = t) } } },
+                            onManualTimeChange = { v -> v?.let { t -> vm.editShot(selected.id, gen) { it.copy(durationMs = t) } } },
+                            onManualDateChange = { at ->
                                 // A new date can move the brew out of the range:
                                 // its detail stays open until a filter changes.
                                 selectedId = selected.id
                                 heldShotId = selected.id
-                                vm.updateManualBrew(selected.id, completedAtMs = it)
+                                vm.editShot(selected.id, gen) { it.copy(completedAtMs = at) }
                             },
                             defaultPrivacy = ui.visualizer.privacy,
-                            onPrivacyChange = { p -> vm.setShotPrivacy(selected.id, p) },
+                            onPrivacyChange = { p -> vm.editShot(selected.id, gen) { it.copy(privacy = coffee.crema.history.Edit(p)) } },
                             // Post-hoc log fix-ups (issue #16): the dial-in loop spans
                             // shots, and the wrong bean is sometimes active at pull time.
                             beans = ui.beans,
                             roasters = ui.roasters,
-                            onGrindChange = { g, scale -> vm.setShotGrind(selected.id, g, scale) },
-                            onGrindRpmChange = { rpm -> vm.setShotGrindRpm(selected.id, rpm) },
+                            onGrindChange = { g, scale -> vm.editShotGrind(edits.shown(selected), g, scale, gen) },
+                            onGrindRpmChange = { rpm -> vm.editShotRpm(edits.shown(selected), rpm, gen) },
                             grinders = ui.grinders,
-                            onGrinderChange = { name -> vm.setShotGrinder(selected.id, name) },
-                            onBeanChange = { bid -> vm.setShotBean(selected.id, bid) },
-                            doseDraft = doseDraft,
-                            onDoseSave = { d -> vm.setShotDose(selected.id, d) },
+                            onGrinderChange = { name -> vm.editShotGrinder(selected, name, gen) },
+                            onBeanChange = { bid -> vm.editShotBean(selected, bid, gen) },
+                            edits = edits,
+                            stored = selected,
+                            onDoseChange = { d -> vm.editShotDose(selected, d, gen) },
+                            onSaveEdits = { vm.saveShotEdits(selected.id) },
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                         )
                     }
@@ -1033,7 +1069,12 @@ private fun ShotDetail(
     tempUnit: String,
     pressureUnit: String,
     modifier: Modifier,
-    onRate: (Int, String) -> Unit,
+    /** The star rating (0 clears); it waits for Save. */
+    onRatingChange: (Int) -> Unit,
+    /** The notes as typed (the draft's, else the saved), and their edit. */
+    notesText: String = shot.notes.orEmpty(),
+    onNotesChange: (String) -> Unit = {},
+    nextPlanText: String = shot.nextPlan.orEmpty(),
     onLoadOnBrew: () -> Unit,
     onExport: () -> Unit,
     onDelete: (alsoOnVisualizer: Boolean) -> Unit,
@@ -1107,11 +1148,32 @@ private fun ShotDetail(
     onManualTimeChange: ((Long?) -> Unit)? = null,
     /** When it was brewed; the row moves to its place by date. */
     onManualDateChange: ((Long) -> Unit)? = null,
-    /** A machine shot's stepped dose, held until Save (X43); null hides the line. */
-    doseDraft: coffee.crema.ui.components.ShotDoseDraft? = null,
-    /** Save the stepped dose: one write, one bag re-settle, one sync. */
-    onDoseSave: ((Float) -> Unit)? = null,
+    /** The shot's pending edits (X43): null hides the dose line and the edits row. */
+    edits: coffee.crema.ui.ShotEditSession? = null,
+    /** The shot as stored ([shot] is as Save would leave it). */
+    stored: HistoryRow? = null,
+    /** A dose step (held until Save). */
+    onDoseChange: ((Float) -> Unit)? = null,
+    /** Save every pending edit: one write, one bag re-settle, one sync. */
+    onSaveEdits: (() -> Unit)? = null,
+    /** Run a delete's question after any unsaved edits are discarded. */
+    askBeforeDelete: (go: () -> Unit) -> Unit = { it() },
 ) {
+    val sticky = coffee.crema.ui.components.rememberStickyScroll()
+    val editsLine: @Composable () -> Unit = {
+        if (edits != null && stored != null && onSaveEdits != null) {
+            coffee.crema.ui.components.ShotEditsLine(
+                row = stored,
+                shown = shot,
+                session = edits,
+                weightUnit = weightUnit,
+                onDoseChange = { onDoseChange?.invoke(it) },
+                onSave = onSaveEdits,
+                sticky = sticky,
+                modifier = Modifier.zIndex(10f),
+            )
+        }
+    }
     // Brew Log rows (issue #10).
     val method = shot.methodOf
     val isBrew = method != null
@@ -1125,6 +1187,7 @@ private fun ShotDetail(
     Column(
         modifier
             .onSizeChanged { paneHeightPx = it.height }
+            .stickyViewport(sticky)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1254,7 +1317,7 @@ private fun ShotDetail(
                         onLogAgain?.let { add(OverflowItem("arrow-counter-clockwise", "Log again", it)) }
                         add(OverflowItem("download-simple", "Download shot", onExport))
                         onPinnedChange?.let { add(OverflowItem(if (shot.pinned) "push-pin-fill" else "push-pin", if (shot.pinned) "Unpin" else "Pin", { it(!shot.pinned) })) }
-                        add(OverflowItem("trash", "Delete brew", { confirmDelete = true }, danger = true))
+                        add(OverflowItem("trash", "Delete brew", { askBeforeDelete { confirmDelete = true } }, danger = true))
                         return@buildList
                     }
                     // The full dial-in leads; the profile-only reload stays for
@@ -1283,7 +1346,7 @@ private fun ShotDetail(
                         add(OverflowItem("share-network", if (shareable.size == 1) "Share link" else "Share ${t.name} link", { onShareUploaded(t) }))
                     }
                     onPinnedChange?.let { add(OverflowItem(if (shot.pinned) "push-pin-fill" else "push-pin", if (shot.pinned) "Unpin" else "Pin", { it(!shot.pinned) })) }
-                    add(OverflowItem("trash", "Delete shot", { confirmDelete = true }, danger = true))
+                    add(OverflowItem("trash", "Delete shot", { askBeforeDelete { confirmDelete = true } }, danger = true))
                 })
             }
             if (narrow) {
@@ -1348,6 +1411,8 @@ private fun ShotDetail(
                     MetricCard("Temp", shot.brewTempC?.let { fmt("%.0f", it.toDouble()) } ?: "—", shot.brewTempC?.let { "°C" }, Modifier.weight(1f))
                 }
             }
+            // A brew row has no dose line: its edits row sits here.
+            editsLine()
             // Manual rows keep their user-entered facts editable — steppers in
             // one wrapping row (the QC idiom), re-settling the bag on dose.
             if (manual && onManualDateChange != null) {
@@ -1448,15 +1513,8 @@ private fun ShotDetail(
             MetricCard("Ratio", shotRatio(shot) ?: "—", null, Modifier.weight(1f), isText = true)
             MetricCard("Samples", shot.summary.sampleCount?.let { "$it" } ?: "—", null, Modifier.weight(1f))
         }
-        // The dose with its source, and its stepper (X43, #666).
-        if (doseDraft != null && onDoseSave != null) {
-            coffee.crema.ui.components.ShotDoseLine(
-                shot = shot,
-                draft = doseDraft,
-                weightUnit = weightUnit,
-                onSave = onDoseSave,
-            )
-        }
+        // The dose with its source, its stepper and the edits row (X43, #666).
+        editsLine()
         // The pour's averages (#299), beside the peaks; nothing without a pour.
         pourAverageLine(pourAverages, pressureUnit, tempUnit)?.let {
             Text(
@@ -1514,14 +1572,12 @@ private fun ShotDetail(
         // Shot quality — the core's analysis over the stored telemetry, right
         // below the chart it describes. Absent (null) for thin/legacy shots.
         if (quality != null) ShotQualityCard(quality)
-        var rating by remember(shot.id) { mutableStateOf(shot.rating ?: 0) }
-        var notes by remember(shot.id) { mutableStateOf(shot.notes ?: "") }
-        var nextPlan by remember(shot.id) { mutableStateOf(shot.nextPlan ?: "") }
+        // The fields reset to the saved values after a Save or Discard.
+        androidx.compose.runtime.key(edits?.generation) {
         // Rating (left) + the grind stepper (right) share one line (user
         // direction, issue #16 round 4) — a FlowRow so a narrow detail pane
         // (7-8" tablets) wraps the stepper onto its own line instead of
-        // crushing it. Each stepper click persists; the Visualizer PATCH
-        // debounces behind it.
+        // crushing it. Every edit waits for Save.
         FlowRow(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1529,7 +1585,7 @@ private fun ShotDetail(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Eyebrow("Rating")
-                CremaStarRating(rating, onChange = { rating = it; onRate(it, notes) })
+                CremaStarRating(shot.rating ?: 0, onChange = onRatingChange)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Eyebrow("Grind")
@@ -1552,8 +1608,8 @@ private fun ShotDetail(
             onChange = onPersonChange,
         )
         CremaTextField(
-            value = notes,
-            onValueChange = { notes = it; onRate(rating, it) },
+            value = notesText,
+            onValueChange = onNotesChange,
             label = "Tasting notes",
             placeholder = "How did it taste?",
             singleLine = false,
@@ -1564,8 +1620,8 @@ private fun ShotDetail(
         // NEXT shot. Surfaces on the Brew dial-in card when this bag is
         // selected again — the reason it is a separate field from notes.
         CremaTextField(
-            value = nextPlan,
-            onValueChange = { nextPlan = it; onNextPlanChange(it) },
+            value = nextPlanText,
+            onValueChange = onNextPlanChange,
             label = "Next time",
             placeholder = if (shot.isBrewLog) "What will you change next time?" else "What will you change next shot?",
             singleLine = false,
@@ -1592,6 +1648,7 @@ private fun ShotDetail(
                     ) { onPrivacyChange(if (shot.privacy == v) null else v) }
                 }
             }
+        }
         }
     }
 }

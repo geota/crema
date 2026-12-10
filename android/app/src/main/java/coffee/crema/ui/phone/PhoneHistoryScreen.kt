@@ -73,6 +73,7 @@ import coffee.crema.ui.convertWeight
 import coffee.crema.ui.formatRatio
 import coffee.crema.ui.relativeAgo
 import coffee.crema.ui.components.*
+import androidx.compose.ui.zIndex
 import coffee.crema.ui.phone.components.*
 import coffee.crema.ui.compare.ComparePhoneScreen
 import coffee.crema.ui.compare.PhoneSelectBar
@@ -152,12 +153,18 @@ fun PhoneHistoryScreen(
     LaunchedEffect(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly) { openedShotId = null }
     // Brew's "Last shot" peek deep-links here: open that shot's detail, with
     // the filters as they are (X6, #629). After the reset above, so it holds.
+    val pendingGuard = coffee.crema.ui.components.LocalLeaveGuard.current
     LaunchedEffect(ui.pendingHistoryShotId) {
-        ui.pendingHistoryShotId?.let {
-            detailId = it
-            openedShotId = it
-            reveal = it
+        ui.pendingHistoryShotId?.let { id ->
             vm.consumePendingHistoryShot()
+            val go = {
+                detailId = id
+                openedShotId = id
+                reveal = id
+            }
+            // Another shot over a detail with unsaved edits asks first (X43).
+            val open = detailId?.let { ui.history[it] }
+            if (id != detailId && vm.shotEdits.unsaved(open) && pendingGuard != null) pendingGuard.leaveThen(go) else go()
         }
     }
     // The bean detail's "See all N shots" deep-links here: scope to that bag.
@@ -213,11 +220,12 @@ fun PhoneHistoryScreen(
         value = detail?.id?.let { id -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.hasShotCapture(id) } } ?: false
     }
 
+    val phoneLeaveGuard = coffee.crema.ui.components.LocalLeaveGuard.current
     if (detail != null) {
         BackHandler { detailId = null }
         PhoneShotDetail(
             vm = vm,
-            shot = detail,
+            stored = detail,
             tagSuggestions = history.facets.tags.map { it.first },
             uploadTargets = ui.sharing.uploadTargets[detail.id].orEmpty(),
             syncing = detail.id in ui.sharing.uploadingShotIds,
@@ -228,7 +236,11 @@ fun PhoneHistoryScreen(
             onBack = { detailId = null },
             onDeleted = { detailId = null },
             onLoadOnBrew = { vm.loadProfileOnBrew(detail.profileName); onNav("brew") },
-            onStartFromShot = { vm.startFromShot(detail.id); onNav("brew") },
+            // Leaving drops unsaved edits: ask before the dial-in is applied.
+            onStartFromShot = {
+                val go = { vm.startFromShot(detail.id); onNav("brew") }
+                phoneLeaveGuard?.leaveThen(go) ?: go()
+            },
             onExport = { exportScope.launch { vm.shotFile(detail.id)?.let { (name, text) -> launchSave(name, text) } } },
             hasCapture = detailHasCapture,
             onDownloadCapture = { exportScope.launch { vm.shotCaptureFile(detail.id)?.let { (name, text) -> launchSave(name, text) } } },
@@ -778,7 +790,8 @@ private fun RowMono(text: String) {
 @Composable
 private fun PhoneShotDetail(
     vm: MainViewModel,
-    shot: HistoryRow,
+    /** The shot as stored; the detail shows it with its pending edits ([shot]). */
+    stored: HistoryRow,
     /** Tags used on other shots, the tags field's suggestions (#626). */
     tagSuggestions: List<String>,
     /** Cloud destinations + their state for this shot — one Upload row via [uploadMenuEntry]. */
@@ -802,33 +815,36 @@ private fun PhoneShotDetail(
 ) {
     val tel = CremaTheme.telemetry
     // Brew Log rows (issue #10).
-    val method = shot.methodOf
+    val method = stored.methodOf
     val isBrew = method != null
-    val manual = shot.isManualLog
+    val manual = stored.isManualLog
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    // Every field edit waits in the shot's draft until Save (X43, amended
+    // 2026-12-10): the detail shows the shot as Save would leave it, so the
+    // ratio, the dose line and the rest read the pending values.
+    val edits = vm.shotEdits
+    val gen = edits.generation
+    val draft = edits.draftFor(stored.id)
+    val shot = edits.shown(stored)
     var changeBean by remember(shot.id) { mutableStateOf(false) }
-    var rating by remember(shot.id) { mutableStateOf(shot.rating ?: 0) }
-    var notes by remember(shot.id) { mutableStateOf(shot.notes ?: "") }
-    var nextPlan by remember(shot.id) { mutableStateOf(shot.nextPlan ?: "") }
     val context = androidx.compose.ui.platform.LocalContext.current
     // The shot whole (#310 P4a): its curve, recipe and brew series load with the detail.
-    val load = coffee.crema.ui.rememberLoadedShot(shot, vm::loadShot)
+    val load = coffee.crema.ui.rememberLoadedShot(stored, vm::loadShot)
     val full = (load as? coffee.crema.ui.ShotLoad.Ready)?.shot
     val loading = load is coffee.crema.ui.ShotLoad.Loading
     val samples = full?.samples.orEmpty()
-    // A machine shot's stepped dose waits for Save (X43); leaving with it
-    // unsaved asks first, by Back, the bar's arrow or a tab (LeaveGuard).
-    // A tab change leaves the detail open behind it, so only Back closes it.
-    val doseDraft = coffee.crema.ui.components.rememberShotDoseDraft(shot.id)
-    val doseUnsaved = doseDraft.unsaved(shot.doseG)
+    // Leaving with unsaved edits asks first, by Back, the bar's arrow, a tab
+    // or Start from shot (LeaveGuard). A tab change leaves the detail open
+    // behind it, so only Back closes it.
+    val unsaved = edits.unsaved(stored)
     var leavingBack by remember(shot.id) { mutableStateOf(false) }
-    LaunchedEffect(doseUnsaved) { if (!doseUnsaved) leavingBack = false }
+    LaunchedEffect(unsaved) { if (!unsaved) leavingBack = false }
     val confirmLeave = coffee.crema.ui.components.rememberConfirmLeave(
-        dirty = doseUnsaved,
+        dirty = unsaved,
         handleBack = false,
         onLeave = {
-            doseDraft.discard()
+            edits.discard()
             if (leavingBack) {
                 leavingBack = false
                 onBack()
@@ -836,14 +852,22 @@ private fun PhoneShotDetail(
         },
     )
     val leave: () -> Unit = {
-        if (doseUnsaved) {
+        if (unsaved) {
             leavingBack = true
             confirmLeave()
         } else {
             onBack()
         }
     }
-    BackHandler(enabled = doseUnsaved, onBack = leave)
+    BackHandler(enabled = unsaved, onBack = leave)
+    // Delete drops the edits too: it asks about them first, then the delete's own question.
+    val leaveGuard = coffee.crema.ui.components.LocalLeaveGuard.current
+    val askDelete: () -> Unit = {
+        if (unsaved && leaveGuard != null) leaveGuard.leaveThen { confirmDelete = true } else confirmDelete = true
+    }
+    val sticky = coffee.crema.ui.components.rememberStickyScroll()
+    // A draft left from another shot (one opened from elsewhere) is dropped.
+    LaunchedEffect(stored.id) { if (edits.draft.let { it != null && it.shotId != stored.id }) edits.discard() }
 
     Scaffold(
         topBar = {
@@ -899,6 +923,7 @@ private fun PhoneShotDetail(
             Modifier
                 .padding(inner)
                 .fillMaxSize()
+                .stickyViewport(sticky)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = CremaEdge),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -936,7 +961,7 @@ private fun PhoneShotDetail(
                         beans = ui.beans,
                         roasters = ui.roasters,
                         currentBeanId = shot.bean?.beanId,
-                        onSelect = { vm.setShotBean(shot.id, it); changeBean = false },
+                        onSelect = { vm.editShotBean(stored, it, gen); changeBean = false },
                         onDismiss = { changeBean = false },
                     )
                 }
@@ -1022,13 +1047,17 @@ private fun PhoneShotDetail(
                     if (est != null) "Yield est." else "Yield", tel.weight, Modifier.weight(1f),
                 )
             }
-            // The dose with its source, and its stepper (X43, #666).
-            coffee.crema.ui.components.ShotDoseLine(
-                shot = shot,
-                draft = doseDraft,
+            // The dose with its source, its stepper, and the edits row (X43, #666).
+            coffee.crema.ui.components.ShotEditsLine(
+                row = stored,
+                shown = shot,
+                session = edits,
                 weightUnit = weightUnit,
-                onSave = { vm.setShotDose(shot.id, it) },
+                onDoseChange = { vm.editShotDose(stored, it, gen) },
+                onSave = { vm.saveShotEdits(stored.id) },
+                sticky = sticky,
                 centered = true,
+                modifier = Modifier.zIndex(10f),
             )
             // The pour's averages (#299), beside the peaks; nothing without a pour.
             val pourAverages = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::pourAverages) }
@@ -1073,10 +1102,22 @@ private fun PhoneShotDetail(
             // dose re-settles the bag through the credit/debit pair; brew time
             // and temp are editable too (web parity). Two-up from 360dp.
             if (manual) {
+                // A logged brew has no dose line: its edits row sits here.
+                coffee.crema.ui.components.ShotEditsLine(
+                    row = stored,
+                    shown = shot,
+                    session = edits,
+                    weightUnit = weightUnit,
+                    onDoseChange = {},
+                    onSave = { vm.saveShotEdits(stored.id) },
+                    sticky = sticky,
+                    centered = true,
+                    modifier = Modifier.zIndex(10f),
+                )
                 val esp = method == "espresso"
                 BrewDateEditor(
                     completedAtMs = shot.completedAtMs,
-                    onCommit = { vm.updateManualBrew(shot.id, completedAtMs = it) },
+                    onCommit = { at -> vm.editShot(stored.id, gen) { it.copy(completedAtMs = at) } },
                 )
                 val editors: List<@Composable (Modifier) -> Unit> = listOf(
                     { m ->
@@ -1084,7 +1125,7 @@ private fun PhoneShotDetail(
                             label = "Dose",
                             value = (shot.doseG ?: 0f).toDouble(),
                             unit = "g",
-                            onChange = { vm.updateManualBrew(shot.id, doseG = it.toFloat().takeIf { v -> v > 0f }) },
+                            onChange = { it.toFloat().takeIf { v -> v > 0f }?.let { v -> vm.editShotDose(stored, v, gen) } },
                             step = 0.5, min = 0.0, max = 200.0,
                             modifier = m, style = CremaStepperStyle.Boxed,
                         )
@@ -1095,8 +1136,9 @@ private fun PhoneShotDetail(
                             value = ((if (esp) shot.yieldG else shot.waterG) ?: 0f).toDouble(),
                             unit = "g",
                             onChange = {
-                                val v = it.toFloat().takeIf { f -> f > 0f }
-                                if (esp) vm.updateManualBrew(shot.id, yieldG = v) else vm.updateManualBrew(shot.id, waterG = v)
+                                it.toFloat().takeIf { f -> f > 0f }?.let { v ->
+                                    vm.editShot(stored.id, gen) { d -> if (esp) d.copy(yieldG = v) else d.copy(waterG = v) }
+                                }
                             },
                             step = if (esp) 1.0 else 10.0, min = 0.0, max = 2000.0,
                             fmt = { fmt("%.0f", it) },
@@ -1107,7 +1149,7 @@ private fun PhoneShotDetail(
                         CremaStepper(
                             label = "Time",
                             value = (shot.durationMs / 1000L).toDouble(),
-                            onChange = { vm.updateManualBrew(shot.id, durationMs = (it * 1000).toLong().takeIf { v -> v > 0L }) },
+                            onChange = { (it * 1000).toLong().takeIf { v -> v > 0L }?.let { v -> vm.editShot(stored.id, gen) { d -> d.copy(durationMs = v) } } },
                             step = 5.0, min = 0.0, max = 86_400.0,
                             fmt = { coffee.crema.brew.formatClock((it * 1000).toLong()) },
                             modifier = m, style = CremaStepperStyle.Boxed,
@@ -1118,7 +1160,7 @@ private fun PhoneShotDetail(
                             label = "Temp",
                             value = (shot.brewTempC ?: 0f).toDouble(),
                             unit = "°C",
-                            onChange = { vm.updateManualBrew(shot.id, brewTempC = it.toFloat().takeIf { v -> v > 0f }) },
+                            onChange = { it.toFloat().takeIf { v -> v > 0f }?.let { v -> vm.editShot(stored.id, gen) { d -> d.copy(brewTempC = v) } } },
                             step = 1.0, min = 0.0, max = 100.0,
                             fmt = { fmt("%.0f", it) },
                             modifier = m, style = CremaStepperStyle.Boxed,
@@ -1143,7 +1185,9 @@ private fun PhoneShotDetail(
             val quality = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::analyzeShotQuality) }
             if (quality != null) ShotQualityCard(quality)
 
-            // Rating + privacy + notes.
+            // Rating + privacy + notes. Keyed on the draft's generation, so a
+            // Save or Discard resets the fields to the saved values.
+            androidx.compose.runtime.key(gen) {
             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -1153,14 +1197,13 @@ private fun PhoneShotDetail(
                     ) {
                         Eyebrow("Your rating")
                         CremaStarRating(
-                            rating,
-                            onChange = { rating = it; vm.updateShot(shot.id, rating, notes) },
+                            shot.rating ?: 0,
+                            onChange = { r -> vm.editShot(stored.id, gen) { it.copy(rating = r) } },
                             touchDp = 34,
                         )
                     }
                     // Grind stepper — the shot's recorded grind, editable in
-                    // place (issue #16 round 3). Each click persists; the
-                    // Visualizer PATCH debounces behind it.
+                    // place (issue #16 round 3); it waits for Save like every field.
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1168,18 +1211,18 @@ private fun PhoneShotDetail(
                     ) {
                         Eyebrow("Grind")
                         val grinders by remember { vm.ui.map { it.grinders }.distinctUntilChanged() }.collectAsStateWithLifecycle(emptyList())
-                        coffee.crema.ui.components.ShotGrindStepper(shot, grinders, { g, scale -> vm.setShotGrind(shot.id, g, scale) })
+                        coffee.crema.ui.components.ShotGrindStepper(shot, grinders, { g, scale -> vm.editShotGrind(shot, g, scale, gen) })
                     }
                     // The grinder's speed and what the connected grinder said (grinder-ble §4.2, §7).
                     run {
                         val grinders by remember { vm.ui.map { it.grinders }.distinctUntilChanged() }.collectAsStateWithLifecycle(emptyList())
-                        coffee.crema.ui.components.ShotRpmField(shot, grinders, { rpm -> vm.setShotGrindRpm(shot.id, rpm) })
+                        coffee.crema.ui.components.ShotRpmField(shot, grinders, { rpm -> vm.editShotRpm(shot, rpm, gen) })
                     }
                     coffee.crema.ui.components.ShotGrinderObservedLine(shot)
                     // The grinder the shot names (N7): its id follows the name through the core.
                     val grinderNames by remember(vm) { vm.ui.map { s -> s.liveGrinders.map { it.name } }.distinctUntilChanged() }
                         .collectAsStateWithLifecycle(emptyList())
-                    coffee.crema.ui.components.ShotGrinderField(shot.id, shot.grinderModel, grinderNames, { name -> vm.setShotGrinder(shot.id, name) })
+                    coffee.crema.ui.components.ShotGrinderField(shot.id, shot.grinderModel, grinderNames, { name -> vm.editShotGrinder(stored, name, gen) })
                     // Only the name lists, recomputed when the history list changes
                     // — not a second collect of the whole UI state, which ticks
                     // with live telemetry and re-sorted the history each time.
@@ -1196,11 +1239,15 @@ private fun PhoneShotDetail(
                         drinker = shot.drinker,
                         baristaNames = people.first,
                         drinkerNames = people.second,
-                        onChange = { field, name -> vm.setShotPerson(shot.id, field, name) },
+                        onChange = { field, name ->
+                            vm.editShot(stored.id, gen) {
+                                if (field == "barista") it.copy(barista = coffee.crema.history.Edit(name)) else it.copy(drinker = coffee.crema.history.Edit(name))
+                            }
+                        },
                     )
                     CremaTextField(
-                        value = notes,
-                        onValueChange = { notes = it; vm.updateShot(shot.id, rating, it) },
+                        value = draft?.notes ?: stored.notes.orEmpty(),
+                        onValueChange = { t -> vm.editShot(stored.id, gen) { it.copy(notes = t) } },
                         label = "Tasting notes",
                         placeholder = "How did it taste?",
                         singleLine = false,
@@ -1211,8 +1258,8 @@ private fun PhoneShotDetail(
                     // on the NEXT shot. Surfaces on the Brew dial-in card when
                     // this bag is selected again (tablet parity).
                     CremaTextField(
-                        value = nextPlan,
-                        onValueChange = { nextPlan = it; vm.setShotNextPlan(shot.id, it) },
+                        value = draft?.nextPlan ?: stored.nextPlan.orEmpty(),
+                        onValueChange = { t -> vm.editShot(stored.id, gen) { it.copy(nextPlan = t) } },
                         label = "Next time",
                         placeholder = if (shot.isBrewLog) "What will you change next time?" else "What will you change next shot?",
                         singleLine = false,
@@ -1223,7 +1270,7 @@ private fun PhoneShotDetail(
                     coffee.crema.ui.components.ShotTagsField(
                         shot.tags,
                         tagSuggestions,
-                        { t -> vm.setShotTags(shot.id, t) },
+                        { t -> vm.editShotTags(stored, t, gen) },
                         Modifier.fillMaxWidth(),
                     )
                     // No override (privacy == null) highlights the chip matching
@@ -1242,11 +1289,12 @@ private fun PhoneShotDetail(
                                 PrivacyPill(
                                     label,
                                     on = shot.privacy == v || (shot.privacy == null && defaultPrivacy == v),
-                                ) { vm.setShotPrivacy(shot.id, if (shot.privacy == v) null else v) }
+                                ) { vm.editShot(stored.id, gen) { it.copy(privacy = coffee.crema.history.Edit(if (shot.privacy == v) null else v)) } }
                             }
                         }
                     }
                 }
+            }
             }
             Spacer(Modifier.height(4.dp))
         }
@@ -1264,7 +1312,7 @@ private fun PhoneShotDetail(
                     add(SheetItem("download-simple", "Download brew", sub = "Community v2 (.shot.json)") { onExport() })
                     add(pinSheetItem(shot) { vm.setShotPinned(shot.id, it) })
                     add(SheetItem(divider = true))
-                    add(SheetItem("trash", "Delete brew", danger = true) { confirmDelete = true })
+                    add(SheetItem("trash", "Delete brew", danger = true) { askDelete() })
                     return@buildList
                 }
                 add(SheetItem("arrow-counter-clockwise", "Load profile only", sub = "Just this shot’s recipe, nothing else") { onLoadOnBrew() })
@@ -1285,7 +1333,7 @@ private fun PhoneShotDetail(
                 // undiscoverable). Then a "View on X" per destination that has it.
                 if (!syncing) {
                     val entry = uploadMenuEntry(uploadTargets)
-                    add(SheetItem("cloud-arrow-up", entry.title, sub = entry.sub, disabled = !entry.enabled) { vm.uploadShotTo(shot, entry.targets) })
+                    add(SheetItem("cloud-arrow-up", entry.title, sub = entry.sub, disabled = !entry.enabled) { vm.uploadShotTo(stored, entry.targets) })
                 }
                 viewableTargets(uploadTargets).forEach { t ->
                     add(SheetItem("arrow-square-out", "View on ${t.name}") { openUploadedCopy(context, t) })
@@ -1300,7 +1348,7 @@ private fun PhoneShotDetail(
                 }
                 add(pinSheetItem(shot) { vm.setShotPinned(shot.id, it) })
                 add(SheetItem(divider = true))
-                add(SheetItem("trash", "Delete shot", danger = true) { confirmDelete = true })
+                add(SheetItem("trash", "Delete shot", danger = true) { askDelete() })
             },
             onDismiss = { menu = false },
         )
