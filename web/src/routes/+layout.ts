@@ -36,7 +36,19 @@ export const prerender = false;
 import { loadCore } from '#lib/core/index.js';
 import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
 import { describeError } from '#lib/utils/error.js';
+import { migrateLegacyBasicAuth } from '#lib/visualizer/migrate-basic-auth.js';
 import type { LayoutLoad } from './$types';
+
+// ─── One-shot Visualizer Basic-auth → OAuth migration ──────────────────
+//
+// Prior versions stored a Visualizer email + cleartext password in
+// `crema.beans.sync.v1`. The 2026-05-24 cut moves to OAuth-only, so we
+// strip those fields out of `localStorage` on every boot (idempotent
+// no-op once clean). The Settings UI then shows the "Sign in with
+// Visualizer" button as if it's first-run — the intended re-auth nudge.
+// Credential cleanup is independent of the library/history writer admission
+// and wasm startup; neither failure may leave the obsolete credentials behind.
+migrateLegacyBasicAuth();
 
 let coreError: string | null = null;
 let releaseRecipeWriter: (() => void) | undefined;
@@ -53,13 +65,4 @@ try {
 
 export const load: LayoutLoad = () => ({ coreError });
 
-// ─── One-shot Visualizer Basic-auth → OAuth migration ──────────────────
-//
-// Prior versions stored a Visualizer email + cleartext password in
-// `crema.beans.sync.v1`. The 2026-05-24 cut moves to OAuth-only, so we
-// strip those fields out of `localStorage` on every boot (idempotent
-// no-op once clean). The Settings UI then shows the "Sign in with
-// Visualizer" button as if it's first-run — the intended re-auth nudge.
-import { migrateLegacyBasicAuth } from '#lib/visualizer/index.js';
-if (coreError === null) migrateLegacyBasicAuth();
 import.meta.hot?.dispose(() => releaseRecipeWriter?.());
