@@ -129,6 +129,8 @@ it.runIf(historyWasmBuilt)('recipe capture uses the exact journal envelope acros
 	const { a, b, env } = await setup(0, async () => pending);
 	const writer = <T>(work: () => Promise<T>) => drive(env.locks.forCtx(b.ctx).request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, work) as Promise<T>);
 	await expect(drive(b.client.once('recipeCaptureAuthority'))).rejects.toMatchObject({ code: 'refused' });
+	await expect(drive(b.client.once('recipeCaptureGroupEvidence'))).rejects.toMatchObject({ code: 'refused' });
+	await expect(writer(() => b.client.once('recipeCaptureGroupEvidence'))).resolves.toBeNull();
 	const authority = await writer(() => b.client.once<CaptureAuthority>('recipeCaptureAuthority'));
 	const stamp = { authority, lineage: 'local-example', revision: 1 };
 	const checkpoint = { stamp, openRun: { runId: 'run:example', shots: [] }, sessionJson: '{"v":1,"cup":{},"run":{"id":"run:example"}}' };
@@ -145,6 +147,8 @@ it.runIf(historyWasmBuilt)('recipe capture uses the exact journal envelope acros
 	await expect(drive(b.client.once('recipeCaptureDelivery', item))).resolves.toEqual({ state: 'committed' });
 	await expect(writer(() => b.client.once('recipeCaptureEffects', { item, bags: [], marker: null }))).resolves.toEqual({ state: 'noChange' });
 	expect(await drive(b.client.once('recipeCaptureCheckpoint'))).toEqual(checkpoint);
+	await expect(writer(() => b.client.once('recipeCaptureGroupEvidence'))).resolves.toEqual({ stamp, runId: 'run:example', hasLinkedRows: false });
+	await expect(drive(b.client.once('recipeCaptureGroupEvidence'))).rejects.toMatchObject({ code: 'refused' });
 	expect(env.bus.log.filter((l) => (l.data as Request).op === 'write' && (l.data as Request).tab === b.ctx)).toEqual([]);
 	b.close();
 });

@@ -83,7 +83,7 @@ import {
 } from '#lib/history/index.js';
 import { coerceStoredShot } from '#lib/history/store.svelte.js';
 import { commitAttributedShotCompletion, commitShotCompletion, prepareOrdinaryShot, type PreparedOrdinaryShot, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
-import { RecipeCaptureCoordinator, type RecipeCaptureLease, type RecipeHandInput } from '#lib/history/recipe-capture.js';
+import { RecipeCaptureCoordinator, type RecipeCaptureLease, type RecipeHandInput, type RecipeHandResult } from '#lib/history/recipe-capture.js';
 import type { CaptureCommit } from '#lib/history-db/recipe-capture.js';
 import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
 import { bootHistoryDb } from '#lib/history-db/start.js';
@@ -1083,8 +1083,8 @@ export class CremaApp {
 	/** Wrap only concrete recipe-relevant live inputs at their existing core
 	 * facade entry points. All regular command dispatch remains in applyCoreOutput. */
 	#recipeIngress(raw: CremaCore): CremaCore {
-		const transport = (perform: () => Promise<CoreOutput>, at: RunNow, tick = false) =>
-			this.#orderedRecipeInput(perform, (output) => output, at, tick);
+		const transport = (perform: () => Promise<CoreOutput>, at: RunNow, tick = false, discrete = false) =>
+			this.#orderedRecipeInput(perform, (output) => output, at, tick, discrete);
 		const now = () => this.#recipeNow();
 		return Object.assign(Object.create(raw) as CremaCore, {
 			onNotification: (source: Parameters<CremaCore['onNotification']>[0], data: Uint8Array, monoMs: number) => {
@@ -1093,8 +1093,8 @@ export class CremaApp {
 				return transport(() => raw.onNotification(source, bytes, monoMs), this.#recipeNow(monoMs));
 			},
 			onTick: (monoMs: number) => transport(() => raw.onTick(monoMs), this.#recipeNow(monoMs), true),
-			de1LinkLost: () => transport(() => raw.de1LinkLost(), now()),
-			reset: () => transport(() => raw.reset(), now()),
+			de1LinkLost: () => transport(() => raw.de1LinkLost(), now(), false, true),
+			reset: () => transport(() => raw.reset(), now(), false, true),
 			onProfileWriteAck: (...args: Parameters<CremaCore['onProfileWriteAck']>) => transport(() => raw.onProfileWriteAck(...args), this.#recipeNow(args[2])),
 			onScaleWriteResult: (ok: boolean) => transport(() => raw.onScaleWriteResult(ok), now()),
 			setCupValue: (...args: Parameters<CremaCore['setCupValue']>) => transport(() => raw.setCupValue(...args), this.#recipeNow(args[2], args[3])),
@@ -1119,7 +1119,7 @@ export class CremaApp {
 		if (capture.rows.length) await getHistoryStore().adoptRecipeCaptureRows(capture.rows.map((r) => String(JSON.parse(r.row_json).id)));
 	}
 
-	#orderedRecipeInput<T>(perform: () => Promise<T>, outputOf: (result: T) => CoreOutput, at: RunNow, tick = false): Promise<T> {
+	#orderedRecipeInput<T>(perform: () => Promise<T>, outputOf: (result: T) => CoreOutput, at: RunNow, tick = false, discrete = false): Promise<T> {
 		return this.#queueRecipe(async () => {
 			const recipe = this.localRecipe!;
 			const ordinary: OrdinaryCompletion[] = [];
@@ -1142,7 +1142,7 @@ export class CremaApp {
 				// physical metadata. A shot without its completion fails closed.
 				await lease.drain(null, null, ({ capture }) => this.#adoptRecipe(capture));
 				if (this.#recipeFailed) throw new Error('Local recipe engine stopped; reload');
-				if (recipe.attributed && (output.events.some((e) => e.type === 'ShotStarted') ||
+				if (recipe.attributed && (discrete || output.events.some((e) => e.type === 'ShotStarted') ||
 					(!physical && output.events.some((e) => e.type === 'CupChanged' || e.type === 'CupEnded')))) {
 					await recipe.checkpoint(lease, at, null);
 				}
@@ -1191,7 +1191,10 @@ export class CremaApp {
 	}
 
 	async #handRecipe(lease: RecipeCaptureLease, at: RunNow, input: RecipeHandInput): Promise<void> {
-		const result = await this.localRecipe!.hand(lease, at, input, null);
+		await this.#applyRecipeTransition(await this.localRecipe!.hand(lease, at, input, null));
+	}
+
+	async #applyRecipeTransition(result: RecipeHandResult): Promise<void> {
 		if (result.capture) await this.#adoptRecipe(result.capture);
 		this.applyCoreOutput(result.output);
 		for (const event of result.events) {
@@ -1211,6 +1214,13 @@ export class CremaApp {
 	localRecipeHandAction(action: RunAction): Promise<void> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
 		return this.#queueRecipe(() => this.localRecipe!.exclusive((lease) => this.#handRecipe(lease, this.#recipeNow(), { kind: 'action', action })));
+	}
+
+	localRecipeRunnerAction(action: RunAction): Promise<void> {
+		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
+		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
+			await this.#applyRecipeTransition(await this.localRecipe!.runnerAction(lease, this.#recipeNow(), action, null));
+		}));
 	}
 
 	detachLocalRecipeShot(action: RunAction, shotId: string): Promise<void> {

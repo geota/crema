@@ -784,7 +784,7 @@ class Owner {
 					throw { code: 'otherStage', message: 'the export walk is stage 2’s' };
 				}
 				this.#sameFile(req);
-				if (req.name === 'recipeCaptureAuthority') await this.#requireRecipeWriter();
+				if (req.name === 'recipeCaptureAuthority' || req.name === 'recipeCaptureGroupEvidence') await this.#requireRecipeWriter();
 				if (req.name === 'recipeCaptureApply') {
 					const item = req.arg as import('./recipe-capture.js').CaptureItem;
 					await this.#requireRecipeJournal(item);

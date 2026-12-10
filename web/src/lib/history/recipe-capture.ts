@@ -1,10 +1,11 @@
 import type { CremaBridge, RecipeShotHandoff } from '#lib/wasm/de1_wasm.js';
+import { RunActionKind } from '#lib/core/crema-core.js';
 import type { CoreOutput, DeviceRole, RecipeFacts, RecipeRunView, RunAction, RunNow, ShotCaptureContext } from '#lib/core/crema-core.js';
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
 	recipeJournal, RECIPE_CAPTURE_LOCK, enterLocalRecipeWriter, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission, withOrdinaryRecipeWriter, type CaptureAuthority, type CaptureCheckpoint,
-	type CaptureCommit, type CaptureItem, type CaptureMarker, type CaptureRevision, type Delivery, type LibraryEffects, type LocalFacts, type BagUpdate
+	type CaptureCommit, type CaptureGroupEvidence, type CaptureItem, type CaptureMarker, type CaptureRevision, type Delivery, type LibraryEffects, type LocalFacts, type BagUpdate
 } from '#lib/history-db/recipe-capture.js';
 
 type At = RunNow;
@@ -16,7 +17,7 @@ function sameRevision(a: CaptureRevision | null, b: CaptureRevision | null): boo
 }
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_run_view_json' |
 	'recipe_arm_local_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_take_shot_json' |
-	'recipe_take_session_json' | 'recipe_hand_input_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json'>;
+	'recipe_take_session_json' | 'recipe_hand_input_json' | 'recipe_runner_action_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json'>;
 export type RecipeHandInput = { kind: 'action'; action: RunAction } | { kind: 'reading'; role: DeviceRole; weightG: number; flowGS?: number } | { kind: 'tick' };
 export interface RecipeHandResult { capture: CaptureCommit | null; output: CoreOutput; events: unknown[] };
 
@@ -31,13 +32,15 @@ type Journal = typeof recipeJournal;
 type Library = Pick<BeanLibraryStore, 'recipeCaptureFacts' | 'saveRecipeCaptureEffects'>;
 type History = Pick<HistoryDbClient, 'once' | 'capture'>;
 
+type PreparedInput<T> = { capture: CaptureCommit | null; output: T | Promise<T> };
+
 export interface RecipeCaptureLease {
 	libraryEffect(effect: () => void): void;
 	stageOrdinary(rowJson: string): void;
 	recover(): Promise<CaptureMarker | null>;
 	retry(): Promise<void>;
 	resume(at: At, fallbackDoseG: number | null): Promise<void>;
-	input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => { capture: CaptureCommit | null; output: T | Promise<T> }): Promise<T>;
+	input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => PreparedInput<T> | Promise<PreparedInput<T>>): Promise<T>;
 	drain(ctx: ShotCaptureContext | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void>;
 	keepDiscard(undo: DiscardUndo, at: At, fallbackDoseG: number | null): Promise<{ capture: CaptureCommit | null; ordinaryRowJson: string | null; output: unknown }>;
 }
@@ -81,6 +84,18 @@ export class RecipeCaptureCoordinator {
 	async hand(lease: RecipeCaptureLease, at: At, input: RecipeHandInput, fallbackDoseG: number | null): Promise<RecipeHandResult> {
 		return lease.input(fallbackDoseG, (facts) => {
 			const result = JSON.parse(this.core.recipe_hand_input_json(JSON.stringify({ facts, at, input }))) as RecipeHandResult;
+			return { capture: result.capture, output: result };
+		});
+	}
+
+	/** The group proof belongs to this exact cut: obtain it after recovery
+	 * and facts, before invoking MarkDone, without releasing the lease. */
+	async runnerAction(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult> {
+		return lease.input(fallbackDoseG, async (facts) => {
+			const groupEvidence = action.action === RunActionKind.MarkDone
+				? await this.history.once<CaptureGroupEvidence | null>('recipeCaptureGroupEvidence') : null;
+			const result = JSON.parse(this.core.recipe_runner_action_json(JSON.stringify({ facts, at, action, groupEvidence }))) as RecipeHandResult;
+			if (!result.capture) throw new Error('Missing discrete recipe runner capture');
 			return { capture: result.capture, output: result };
 		});
 	}
@@ -262,12 +277,12 @@ export class RecipeCaptureCoordinator {
 	}
 
 	/** Actual arm/checkpoint/hand/detach binding inputs, not a parallel runner. */
-	async #input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => { capture: CaptureCommit | null; output: T | Promise<T> }): Promise<T> {
+	async #input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => PreparedInput<T> | Promise<PreparedInput<T>>): Promise<T> {
 		await this.#recover();
 		if (this.#halted || this.#ordinaryPending || this.#heldShot || this.core.recipe_pending_kind()) throw new Error('Pending local recipe handoff');
 		const { facts } = await this.#facts(fallbackDoseG);
 		try {
-			const { capture, output } = perform(facts);
+			const { capture, output } = await perform(facts);
 			if (capture) await this.#commit(capture);
 			return await output;
 		} catch (e) {

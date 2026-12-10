@@ -2,6 +2,7 @@
 export interface CaptureAuthority { generation: number; epoch: string }
 export interface CaptureRevision { authority: CaptureAuthority; lineage: string; revision: number }
 export interface CaptureCheckpoint { stamp: CaptureRevision; openRun: unknown; sessionJson: string }
+export interface CaptureGroupEvidence { stamp: CaptureRevision; runId: string; hasLinkedRows: boolean }
 export interface CaptureMarker { stamp: CaptureRevision; fingerprint: number[] }
 export interface BagWeight { remaining: number; bagSize: number }
 export interface CaptureBag { beanId: string; weight: BagWeight }
