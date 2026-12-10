@@ -290,9 +290,6 @@ class LibraryController(
     private var recipeConsumer: RecipeConsumer? = null
     // Rounds running now; the consumer's own count, read by tests.
     @Volatile private var recipeRounds = 0
-    // A claimless completion's frozen context. Its shot stays in the core's
-    // one-shot ordinary slot until the consumer's cut takes and journals it.
-    private var recipeClaimless: RecipePhysicalContext? = null
     // Earlier heads may finish before a later head blocks the cut. Keep their
     // physical post-processing receipts until the whole UI cut can publish.
     private val recipePresentation = mutableListOf<RecipeCaptureCut.Receipt>()
@@ -420,6 +417,9 @@ class LibraryController(
                 }
             }
         }
+        // From here every recordable completion carries a native identity
+        // and queues for the one consumer, never the ordinary slot.
+        bridge.recipeSetLocalCapture(true)
         recipeRouteReady = true
         startRecipeConsumer()
     }
@@ -529,7 +529,6 @@ class LibraryController(
             check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
         }) { cut, recovered ->
             recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, ::unownedDelivery,
-                claimless = { synchronized(recipeRouteLock) { recipeClaimless.also { recipeClaimless = null } } },
                 contextFor = { capture -> synchronized(recipeRouteLock) { recipeContexts.remove(capture) } })
         }
     }
@@ -549,6 +548,8 @@ class LibraryController(
             }
             if (!uiStore.recipeCutInFlight && recipeFifoDelegate.isInitialized()) recipeFifo.close()
         }
+        // Later completions are ordinary again.
+        runCatching { bridge.recipeSetLocalCapture(false) }
     }
 
     private fun queueRecipeCompletion(capture: UInt, context: RecipePhysicalContext) {
@@ -577,7 +578,7 @@ class LibraryController(
             check(recipeConsumer == null) { "Recipe drain consumer already started" }
             recipeConsumer = consumer
             // Work queued before the route was ready is drained at once.
-            if (recipeContexts.isNotEmpty() || recipeClaimless != null) consumer.wake.trySend(Unit)
+            if (recipeContexts.isNotEmpty()) consumer.wake.trySend(Unit)
         }
         consumer.job = scope.launch { consumeRecipeSignals(consumer) }
     }
@@ -4550,8 +4551,11 @@ class LibraryController(
         // The event's own native identity decides: it names the handoff this
         // completion queued (attributed or unowned), and its context is kept
         // for that identity alone, whatever the FIFO head is right now and
-        // whatever order outputs arrive in. No identity: nothing was queued,
-        // and the ordinary take below applies.
+        // whatever order outputs arrive in. While the route holds the core's
+        // local capture, every recordable completion has one, claimless ones
+        // too, so none waits in the core's one-shot ordinary slot. No
+        // identity: nothing recordable was queued (a cleaning run, no
+        // telemetry, or no route), and the ordinary take below applies.
         if (recipeCapture != null && recipeTestRoute && s.mirror == null && !s.replayPrimary) {
             val ctx = ShotCaptureContext(completedAt = now, id = shotId, barista = s.baristaName.trim().ifEmpty { null },
                 machine = liveMachine(), replay = false, mirrorCopy = false)
@@ -4599,19 +4603,6 @@ class LibraryController(
             // (#488 follow-up 51): a History move of it then moves nothing.
             mirrorCopy = s.mirror != null,
         )
-        // Explicit synthetic route: one shot-persistence path. A claimless
-        // completion is not taken here: its frozen context waits for the
-        // consumer's cut, which takes the shot and journals its row and
-        // debit in that same cut, never a bare library edit a held writer
-        // cut would refuse after the destructive take.
-        if (recipeTestRoute && recipeRouteReady && s.mirror == null && !s.replayPrimary) {
-            val fallback = s.profiles.firstOrNull { it.id == s.activeProfileId }?.dose
-            val facts = RecipeCompletionFacts(durationMs, yieldG, peakPressure, peakTemp, peakWeightG, disposition)
-            val replaced = synchronized(recipeRouteLock) { recipeClaimless.also { recipeClaimless = RecipePhysicalContext(ctx, fallback, facts) } }
-            if (replaced != null) appendLog("Recipe capture: an untaken claimless shot was replaced by a later one")
-            signalRecipeDrain()
-            return
-        }
         assembling()
         val assembled = runCatching {
             bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ctx))

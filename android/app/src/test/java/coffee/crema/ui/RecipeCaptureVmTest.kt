@@ -53,7 +53,7 @@ class RecipeCaptureVmTest {
         controller.recipeDrainIdleForTest && controller.recipeWorkForTest?.isCompleted != false
     }
 
-    private fun setup(stepCount: Int = 2): MainViewModel {
+    private fun setup(stepCount: Int = 2, arm: Boolean = true): MainViewModel {
         val bean = newBean("Example bag", null, null, null, 1).copy(id = bagId, remaining = 40f, bagSize = 40f)
         File(VmHarness.app().filesDir, LibraryStore.FILE_NAME).writeText(coreJson.encodeToString(BeanLibrary.serializer(), BeanLibrary(beans = listOf(bean), activeBeanId = bagId)))
         val vm = VmHarness.build(viewModels)
@@ -63,6 +63,11 @@ class RecipeCaptureVmTest {
         core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
         core.setWallClock(0uL, 100_000uL)
         VmHarness.onMain("enable explicit recipe test route") { controller.enableRecipeTestRoute() }
+        if (!arm) {
+            core.setShotSelections("""{"bean":{"beanId":"$bagId","name":"Example bag"}}""")
+            core.setCupDoseReading(18f, 1uL, 100_001uL)
+            return vm
+        }
         val store = LibraryStore(VmHarness.app(), coreJson)
         val stale = VmHarness.onMain("pre-arm ordinary snapshot") { store.loadSnapshot() }
         val steps = (0 until stepCount).joinToString(",") { i ->
@@ -735,12 +740,12 @@ class RecipeCaptureVmTest {
             controller.beforeRecipeCutReleaseForTest = null
             assertNull(core.recipePendingKind())
             assertTrue(controller.recipeLibraryBlockedForTest)
-            // A reconnect mid-pour with nothing queued natively: no identity,
-            // so the ordinary take runs while this cut holds the writer token.
+            // A reconnect mid-pour with nothing queued natively: the claimless
+            // completion still gets its own identity, never the ordinary slot.
             core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 14_000uL)
             core.reset()
             val out = pull(vm, 15_000uL, 12_000uL, frame = 4).also { claimless = it }
-            assertNull(captureOf(out))
+            assertNotNull(captureOf(out))
             VmHarness.deliverCoreOutput(vm, out)
             VmHarness.drainCoreLane(vm)
         }
@@ -755,6 +760,50 @@ class RecipeCaptureVmTest {
         assertEquals(4, plainShot.samples.single().frameNumber)
         assertNotNull(controller.historyStoreForTest.truthRowJsonForTest(plain.id))
         assertEquals(22f - assertNotNull(plainShot.bagDebitG), remaining(vm), "its own debit, after the attributed one")
+    }
+
+    /** The pre-activation residual: before any recipe is armed, claimless
+     * shot A's cut fails and blocks the consumer. Shots B and C complete
+     * meanwhile. Each carries its own native identity, so C never replaces
+     * B in the core's one-shot ordinary slot; the retry persists all three. */
+    @Test fun `shots completing while the consumer is blocked on a failed cut all persist`() {
+        val vm = setup(arm = false)
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        assertFalse(core.recipeAttributedActive())
+        val written = mutableListOf<String>()
+        SafeFile.beforeRename = { if (it.name == stagedFile.name) {
+            written += it.readText(); throw IOException("synthetic unowned journal rename failure")
+        } }
+        val first = pull(vm, 1_000uL, 12_000uL, frame = 3)
+        assertNotNull(captureOf(first), "a claimless completion with nothing queued still names its own head")
+        VmHarness.deliverCoreOutput(vm, first)
+        VmHarness.drainCoreLane(vm)
+        waitWork(controller)
+        assertTrue(controller.recipeLibraryBlockedForTest)
+        assertEquals(1, written.size)
+        for ((at, frame) in listOf(14_000uL to 4.toByte(), 27_000uL to 5.toByte())) {
+            val later = pull(vm, at, 12_000uL, frame = frame)
+            assertNotNull(captureOf(later))
+            VmHarness.deliverCoreOutput(vm, later)
+            VmHarness.drainCoreLane(vm)
+        }
+        waitWork(controller)
+        assertEquals(1, written.size, "no round runs past the failed one without the explicit retry")
+        assertEquals("unowned", core.recipePendingKind())
+        assertEquals(2, controller.recipeContextCountForTest)
+        assertTrue(VmHarness.rows(vm).isEmpty())
+        SafeFile.beforeRename = {}
+        controller.retryRecipeCompletionForTest(140_000)
+        waitWork(controller)
+        assertFalse(controller.recipeLibraryBlockedForTest)
+        assertNull(core.recipePendingKind())
+        assertEquals(0, controller.recipeContextCountForTest)
+        assertFalse(journalFile.exists())
+        val rows = VmHarness.rows(vm)
+        assertTrue(rows.all { it.run == null })
+        assertEquals(setOf(3, 4, 5), rows.map { VmHarness.whole(vm, it.id).samples.single().frameNumber }.toSet())
+        rows.forEach { assertNotNull(controller.historyStoreForTest.truthRowJsonForTest(it.id)) }
     }
 
     @Test fun `a completion signalled while a failed round blocks waits for the explicit retry`() {

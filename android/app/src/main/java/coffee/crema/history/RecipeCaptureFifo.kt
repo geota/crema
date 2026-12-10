@@ -95,8 +95,8 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
      * order completion outputs were delivered in cannot matter. It is called
      * only when the head is physical and no retained handle exists; a head
      * whose completion has not been delivered yet stops the drain until it is.
-     * An unowned head, or a claimless completion's shot (taken here from
-     * the core's ordinary slot, with the context [claimless] hands over), is
+     * An unowned head (a claimless completion, queued natively with its own
+     * identity like every recordable completion under local capture) is
      * retained like a capture: [unownedFor] freezes its row and debit once,
      * and the journal delivers both in this cut before any later head.
      */
@@ -106,7 +106,6 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
         atMs: Long,
         acknowledged: (RecipeCaptureCut.Receipt) -> Unit = {},
         unownedFor: (RecipeOrdinaryShot, RecipeCaptureCut) -> JsonObject = { _, _ -> error("No unowned delivery") },
-        claimless: () -> RecipePhysicalContext? = { null },
         contextFor: (UInt) -> RecipePhysicalContext?,
     ): List<RecipeCaptureCut.Receipt> {
         check(!closed && !takeFailed && keeping == null) { "Recipe FIFO is closed or blocked after an uncertain native take/keep" }
@@ -118,10 +117,7 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
             done += recovered
         }
         while (true) {
-            // A claimless completion found the native FIFO empty: anything
-            // queued natively came after it, so its shot is taken first.
-            val head = (pending ?: takeClaimless(claimless)
-                ?: when (core.recipePendingKind()) {
+            val head = (pending ?: when (core.recipePendingKind()) {
                 null -> break
                 "shot" -> {
                     val capture = checkNotNull(core.recipePendingCapture()) { "Recipe shot head has no completion identity" }
@@ -172,19 +168,6 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
             done += receipt
         }
         return done
-    }
-
-    /** The core's one-shot ordinary take for a claimless completion's own
-     * context; no shot (no telemetry) records nothing. */
-    private fun takeClaimless(claimless: () -> RecipePhysicalContext?): Pending.Unowned? {
-        val context = claimless() ?: return null
-        val raw = take {
-            check(context.shot.replay != true && context.shot.mirrorCopy != true) { "Not a local physical capture" }
-            checkNotNull(context.event) { "Claimless completion has no event facts" }
-            core.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), context.shot))
-        }
-        if (raw == "null") return null
-        return Pending.Unowned(RecipeOrdinaryShot(raw, context))
     }
 
     /** The future UI owner uses the original proof, not a stored row or current bag lookup. */
