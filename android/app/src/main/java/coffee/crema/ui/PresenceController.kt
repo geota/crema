@@ -7,6 +7,7 @@ import coffee.crema.ble.companion.CompanionCoordinator
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
 import coffee.crema.core.IdleActivity
+import coffee.crema.core.IdleSleepInput
 import coffee.crema.core.MachineState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -67,6 +68,8 @@ internal class PresenceController(
     appInForeground: Boolean = true,
     /** The user's wake / sleep schedule as the core's `MachineSchedule` JSON. */
     private val scheduleJson: () -> String = { """{"enabled":false}""" },
+    /** The keep-alive may need the fresh deadline on the first tick after a wake. */
+    private val onIdleSleepTick: () -> Unit = {},
 ) {
     /** The idle-sleep timer's feed (see [IdleSleepRunner]): every input goes to
      *  the core with `elapsedRealtime`, and the output (the Sleep write, a
@@ -77,6 +80,7 @@ internal class PresenceController(
             clock = { SystemClock.elapsedRealtime() },
             feed = { input, now ->
                 lane.route("Idle sleep") { bridge.idleSleep(idleSleepInputJson(input), now.toULong()) }
+                if (input == IdleSleepInput.Tick) onIdleSleepTick()
             },
         )
     }

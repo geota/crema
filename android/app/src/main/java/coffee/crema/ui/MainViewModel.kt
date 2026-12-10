@@ -1033,7 +1033,8 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Hand the keep-alive its current wake-lock end: on a link or machine
      *  state change, and as Crema goes to the background (the sleep time
-     *  moves with use, which needs the screen). */
+     *  moves with use, which needs the screen), and after a wake's first
+     *  idle-sleep tick. */
     private fun pushKeepAliveLock() {
         val due = runCatching { bridge.idleSleepDueMs()?.toLong() }.getOrNull()
         bgConnection.setKeepAliveLockUntil(keepAliveLock.until(due))
@@ -1411,6 +1412,9 @@ class MainViewModel @JvmOverloads constructor(
         disconnect = { disconnect() },
         setBackgroundStartAllowed = { bgConnection.setBackgroundStartAllowed(it) },
         appInForeground = startMode == coffee.crema.SessionMode.Activity,
+        onIdleSleepTick = {
+            if (keepAliveLock.onIdleSleepTick()) pushKeepAliveLock()
+        },
         scheduleJson = {
             json.encodeToString(
                 coffee.crema.core.MachineSchedule.serializer(),
