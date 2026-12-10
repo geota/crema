@@ -73,6 +73,7 @@ import {
 	type ReconnectTrigger
 } from '#lib/ble/index.js';
 import { getBeanStore, getBeanLibraryStore } from '#lib/bean/index.js';
+import { getBeanLibraryStoreForRecovery, runGrinderMigration } from '#lib/bean/store.svelte.js';
 import { setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
 import {
 	getHistoryStore,
@@ -1102,6 +1103,10 @@ export class CremaApp {
 			resetCup: (monoMs: number) => transport(() => raw.resetCup(monoMs), this.#recipeNow(monoMs)),
 			undoCupEnd: (monoMs: number) => transport(() => raw.undoCupEnd(monoMs), this.#recipeNow(monoMs)),
 			cupSaved: (...args: Parameters<CremaCore['cupSaved']>) => transport(() => raw.cupSaved(...args), this.#recipeNow(args[1])),
+			loadCupJson: (...args: Parameters<CremaCore['loadCupJson']>) => transport(() => raw.loadCupJson(...args), this.#recipeNow(args[1])),
+			// Dose-follow inputs that set or drop this cup's dose reading.
+			useCupWeightAsDose: (...args: Parameters<CremaCore['useCupWeightAsDose']>) => transport(() => raw.useCupWeightAsDose(...args), this.#recipeNow(args[0], args[1])),
+			setDoseFillEnabled: (enabled: boolean) => transport(() => raw.setDoseFillEnabled(enabled), now()),
 			setDesiredProfile: (...args: Parameters<CremaCore['setDesiredProfile']>) => this.#orderedRecipeInput(() => raw.setDesiredProfile(...args), (result) => result.output, this.#recipeNow(args[1])),
 			setShotSelections: (selections: ShotSelections) => {
 				const json = JSON.stringify(selections);
@@ -2446,9 +2451,12 @@ export class CremaApp {
 	 * weight. Device-local (not a setting), re-applied at launch.
 	 */
 	async setDoseFillBrew(on: boolean): Promise<void> {
+		// Kept only once the core took it: a refused local recipe input
+		// leaves the stored choice and the core as they were.
+		const output = await this.core.setDoseFillEnabled(on);
 		writeJson(DOSE_FILL_KEY, on);
 		this.#patchDoseScale({ fillBrew: on });
-		this.applyCoreOutput(await this.core.setDoseFillEnabled(on));
+		this.applyCoreOutput(output);
 	}
 
 	/** Resume only the exact remembered role, rechecking after flash teardown. */
@@ -3928,9 +3936,14 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 	const boot = await bootHistoryDb({ existingAuthorityOnly: true });
 	if (!core.recipeCore || !boot?.client || boot.choice.stage !== 2) throw new Error('Local recipe capture requires the existing history authority');
 	await boot.client.read('writeSeq'); // first owner heartbeat before once-only calls
-	const recipe = new RecipeCaptureCoordinator(core.recipeCore, boot.client, getBeanStore());
+	// Construct (or read) the library without its load migration: no
+	// writer is admitted yet, and recovery must precede any library write.
+	const library = getBeanLibraryStoreForRecovery();
+	const recipe = new RecipeCaptureCoordinator(core.recipeCore, boot.client, library);
 	try {
 		await recipe.exclusive((lease) => lease.resume({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, null));
+		// Recovered: the idempotent load migration under checked shared admission.
+		await recipe.ordinaryLibraryEffect(() => { runGrinderMigration(library); });
 		await getHistoryStore().whenReady();
 		return await createAppWithCore(core, runtime, recipe);
 	} catch (e) { recipe.dispose(); throw e; }

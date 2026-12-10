@@ -1307,6 +1307,17 @@ export function getBeanLibraryStore(): BeanLibraryStore {
 	return store;
 }
 
+/**
+ * The local recipe boot's library before recovery: the same singleton, but
+ * its first construction skips the load migration, a library write that
+ * needs admission no writer holds yet. The caller runs
+ * {@link runGrinderMigration} under checked admission once recovery is done.
+ */
+export function getBeanLibraryStoreForRecovery(): BeanLibraryStore {
+	store ??= new BeanLibraryStore();
+	return store;
+}
+
 /** The settings key the migration reads `grinderModel` from. */
 const SETTINGS_KEY = 'crema.settings.v1';
 
