@@ -77,6 +77,7 @@ internal class RecipeCaptureCut(
     private val db: HistoryDbBridge,
     private val journal: RecipeCaptureJournal,
     private val library: LibraryStore.RecipeCut,
+    private val onReceipt: (Receipt) -> Unit = {},
 ) {
     private fun decode(raw: String) = Json.parseToJsonElement(raw)
     private fun state(raw: String): JsonObject = decode(raw).jsonObject
@@ -152,6 +153,6 @@ internal class RecipeCaptureCut(
             marker
         } else null
         journal.retire(item)
-        return Receipt(item, proof)
+        return Receipt(item, proof).also(onReceipt)
     }
 }

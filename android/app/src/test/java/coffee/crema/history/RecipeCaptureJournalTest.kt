@@ -9,6 +9,7 @@ import coffee.crema.core.CremaBridge
 import coffee.crema.core.HistoryRecovery
 import coffee.crema.core.HistoryRole
 import coffee.crema.core.NotificationSource
+import coffee.crema.core.ShotCaptureContext
 import coffee.crema.persist.SafeFile
 import coffee.crema.ui.coreJson
 import kotlinx.coroutines.runBlocking
@@ -171,6 +172,130 @@ class RecipeCaptureJournalTest {
         } finally {
             SafeFile.beforeRename = {}
             db.closeAll()
+            core.close()
+        }
+    }
+
+    @Test
+    fun `FIFO retains the taken handle and exact envelope across uncertain writes`() = runBlocking<Unit> {
+        seed()
+        val db = HistoryDbBridge.createRecovery(File(app.filesDir, "fifo.db"),
+            HistoryDbBridge.options(HistoryRole.AUTHORITY), HistoryRecovery(emptyList(), "{}"))
+        val core = CremaBridge()
+        val fifo = RecipeCaptureFifo(core, coreJson)
+        try {
+            core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
+            core.setWallClock(0uL, 100_000uL)
+            core.setShotSelections("""{"bean":{"beanId":"bean:example","name":"Example bag"}}""")
+            cut(db) { c ->
+                val arm = core.recipeArmLocalJson("""{"facts":${c.facts(18f)},"at":{"monoMs":0,"wallMs":100000},
+                    "recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
+                    {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}},
+                    {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}""")
+                c.commit(c.prepare(obj(arm), 100_000))
+            }
+            core.setCupDoseReading(18f, 1uL, 100_001uL)
+            core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 1_000uL)
+            core.onNotification(NotificationSource.DE1_SHOT_SAMPLE,
+                byteArrayOf(0x12, 0x34, 0x90.toByte(), 0, 0x28, 0, 0x5c, 0x80.toByte(), 0, 0x58, 0, 0x5a, 0, 0x5d, 0, 0x60, 0x40, 0x03, 0x96.toByte()), 1_250uL)
+            core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 2_000uL)
+            var consumed = 0
+            suspend fun drain() = cut(db) { c ->
+                fifo.drain(c, c.recover(), 102_000) {
+                    check(++consumed == 1) { "Physical head taken twice" }
+                    RecipePhysicalContext(ShotCaptureContext(completedAt = 102_000), 18f)
+                }
+            }
+            var firstRaw: String? = null
+            SafeFile.beforeRename = {
+                if (it.name == "${journalFile.name}.tmp") {
+                    firstRaw = it.readText()
+                    throw IOException("test uncertain journal write")
+                }
+            }
+            assertFails { drain() }
+            assertNull(core.recipePendingKind(), "native head already popped")
+            assertFalse(fifo.canKeepDiscard)
+            assertFalse(journalFile.exists())
+            SafeFile.beforeRename = { if (it.name == "${LibraryStore.FILE_NAME}.tmp") throw IOException("test uncertain library cut") }
+            assertFails { drain() }
+            assertEquals(assertNotNull(firstRaw), journalFile.readText())
+            assertFalse(fifo.canKeepDiscard)
+            SafeFile.beforeRename = {}
+            val receipt = drain().single()
+            assertEquals(firstRaw, receipt.item.raw)
+            assertEquals(receipt.abortProof, fifo.discardProof())
+            assertTrue(fifo.canKeepDiscard)
+            assertEquals(22f, lib.load().beans.single().remaining)
+            assertTrue(drain().isEmpty())
+            assertEquals(1, consumed)
+            fifo.expireDiscard()
+            assertFalse(fifo.canKeepDiscard)
+        } finally {
+            SafeFile.beforeRename = {}
+            fifo.close()
+            core.close()
+            db.closeAll()
+        }
+    }
+
+    @Test
+    fun `actual history cut lands native physical rows and excludes active group until close`() = runBlocking<Unit> {
+        seed(BeanLibrary())
+        val oldStage2 = HistoryStore.stage2Enabled
+        HistoryStore.stage2Enabled = true
+        val history = HistoryStore(app, coreJson)
+        val core = CremaBridge()
+        val fifo = RecipeCaptureFifo(core, coreJson)
+        try {
+            history.loadAll()
+            history.syncIndex()
+            assertTrue(history.supportsRuns)
+            core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
+            core.setWallClock(0uL, 100_000uL)
+            history.withRecipeCaptureCut(lib) { c, recovered ->
+                assertNull(recovered)
+                val arm = core.recipeArmLocalJson("""{"facts":${c.facts(18f)},"at":{"monoMs":0,"wallMs":100000},
+                    "recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
+                    {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}},
+                    {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}""")
+                c.commit(c.prepare(obj(arm), 100_000))
+            }
+            suspend fun capture(at: ULong): Pair<String, String> {
+                core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), at)
+                core.onNotification(NotificationSource.DE1_SHOT_SAMPLE,
+                    byteArrayOf(0x12, 0x34, 0x90.toByte(), 0, 0x28, 0, 0x5c, 0x80.toByte(), 0, 0x58, 0, 0x5a, 0, 0x5d, 0, 0x60, 0x40, 0x03, 0x96.toByte()), at + 250uL)
+                core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), at + 12_000uL)
+                val completedAt = at.toLong() + 112_000
+                val receipt = history.withRecipeCaptureCut(lib) { c, recovered ->
+                    fifo.drain(c, recovered, completedAt) { RecipePhysicalContext(ShotCaptureContext(completedAt = completedAt), 18f) }.single()
+                }
+                val rows = receipt.item.capture.getValue("rows") as kotlinx.serialization.json.JsonArray
+                val raw = rows.single().jsonObject.getValue("row_json").let { (it as kotlinx.serialization.json.JsonPrimitive).content }
+                val id = (obj(raw).getValue("id") as kotlinx.serialization.json.JsonPrimitive).content
+                assertEquals(1, assertNotNull(history.loadShot(id)).samples.size)
+                assertEquals(raw, history.truthRowJsonForTest(id))
+                return id to raw
+            }
+            core.setCupDoseReading(18f, 1uL, 100_001uL)
+            val first = capture(1_000uL)
+            val source = assertNotNull(history.backupSource { error("native rows use their own walk bytes") })
+            // X42 amended (#1013): a shot linked to the open run is backed up; only the open run is left out.
+            source.openWalk().use { walk ->
+                assertEquals(1, walk.count)
+                assertTrue(walk.exportRuns().isEmpty())
+                assertEquals(mapOf(first), walk.next(5).associate { it.id to it.nativeRaw })
+            }
+            val second = capture(14_000uL)
+            source.openWalk().use { walk ->
+                assertEquals(2, walk.count)
+                assertEquals(1, walk.exportRuns().size)
+                assertEquals(mapOf(first, second), walk.next(5).associate { it.id to it.nativeRaw })
+            }
+        } finally {
+            history.closeForTest()
+            HistoryStore.stage2Enabled = oldStage2
+            fifo.close()
             core.close()
         }
     }

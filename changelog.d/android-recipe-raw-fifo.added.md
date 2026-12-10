@@ -1,0 +1,1 @@
+Stage Android's native recipe history reader, lossless portable row export, ordinary flat-write guard, and ordered native handoff consumer. Recipe capture remains inactive pending the complete UI/library writer and Undo integration.

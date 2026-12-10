@@ -59,6 +59,9 @@ import coffee.crema.core.importProfileFile
 import coffee.crema.core.exportV2JsonShot
 import coffee.crema.core.newShotId
 import coffee.crema.history.HistoryStore
+import coffee.crema.history.RecipeCaptureFifo
+import coffee.crema.history.RecipePhysicalContext
+import coffee.crema.history.RecipeCaptureCut
 import coffee.crema.history.effectiveGrindSetting
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.beans.savedGrind
@@ -259,6 +262,17 @@ class LibraryController(
 
     /** Shot-history persistence — a JSON file in filesDir. */
     private val historyStore = HistoryStore(app, json)
+
+    // Dormant owner seam: no event hook, ordinary capture, or UI input calls
+    // this until the full library/input writer gate has been reviewed.
+    private val recipeFifo by lazy { RecipeCaptureFifo(bridge, json) }
+
+    internal suspend fun drainRecipeCaptures(
+        atMs: Long,
+        nextPhysical: () -> RecipePhysicalContext?,
+    ): List<RecipeCaptureCut.Receipt> = historyStore.withRecipeCaptureCut(library) { cut, recovered ->
+        recipeFifo.drain(cut, recovered, atMs, nextPhysical)
+    }
 
     /**
      * The deleted-shots ledger (#723): a deleted shot's import key, so a
@@ -4901,6 +4915,7 @@ class LibraryController(
      * the physical pull, not the attribution.
      */
     fun setShotBean(id: String, beanId: String?) {
+        if (!historyStore.ordinaryRowsWritable(listOf(id))) return
         val s = uiState()
         val shot = findShot(id) ?: return
         val oldBeanId = shot.bean?.beanId

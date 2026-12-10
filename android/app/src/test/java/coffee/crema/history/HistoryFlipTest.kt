@@ -132,6 +132,49 @@ class HistoryFlipTest {
 
     // ── The flip ─────────────────────────────────────────────────────────────
 
+    @Test fun `authority reads canonical native telemetry and portable walk keeps its raw row`() = runBlocking<Unit> {
+        HistoryStore.stage2Enabled = true
+        val original = store()
+        original.boot()
+        val old = shots("flat", 1).single()
+        assertTrue(original.save(listOf(old)))
+        original.closeForTest()
+        val native = HistoryFixtures.rows(10, samplesPer = 8)
+        val nativeProfile = (kotlinx.serialization.json.Json.parseToJsonElement(coffee.crema.core.builtinCremaProfiles()) as kotlinx.serialization.json.JsonArray).first()
+        val profile = kotlinx.serialization.json.Json.parseToJsonElement(coffee.crema.core.cremaProfileToWire(nativeProfile.toString())) as kotlinx.serialization.json.JsonObject
+        val machine = native[0].copy(id = "shot:native-machine", profile = profile)
+        val brew = native[9].copy(id = "shot:native-brew")
+        val raws = listOf(machine, brew).associate { it.id to coffee.crema.visualizer.wireShotJson(it, forBackup = true).toString() }
+        raws.values.forEach { HistoryTables(coreJson).decodeRow(it) }
+        val db = HistoryDbBridge.open(historyDb, HistoryDbBridge.options(HistoryRole.AUTHORITY))
+        try {
+            db.upsert(raws.values.map { coffee.crema.core.HistoryRowIn(rowJson = it, heavy = null, pulled = false) })
+        } finally { db.closeAll() }
+        val reopened = store()
+        reopened.boot()
+        val loaded = assertNotNull(reopened.loadShot(machine.id))
+        assertEquals(machine.samples.size, loaded.samples.size)
+        assertNotNull(loaded.profile)
+        assertEquals(brew.brewSeries, assertNotNull(reopened.loadShot(brew.id)).brewSeries)
+        assertTrue(reopened.hasCurve(machine.id))
+        assertTrue(reopened.hasCurve(old.id))
+        assertEquals(old.samples.size, assertNotNull(reopened.loadShot(old.id)).samples.size)
+        assertNull(reopened.update(machine.id) { it.copy(notes = "flat rewrite") })
+        kotlin.test.assertFails { reopened.stage(machine.copy(notes = "flat rewrite")) }
+        assertEquals(1, reopened.writeSeriesOf(listOf(machine)))
+        assertFalse(SeriesFiles(File(filesDir, "shot-series"), coreJson).gzFile(machine.id).exists())
+        val source = assertNotNull(reopened.backupSource { error("native export must use its frozen raw bytes") })
+        source.openWalk().use { walk ->
+            assertEquals(3, walk.count)
+            reopened.delete(listOf(machine.id))
+            kotlin.test.assertFails { reopened.stage(machine) }
+            val rows = walk.next(10).associateBy { it.id }
+            assertEquals(raws[machine.id], rows[machine.id]?.nativeRaw)
+            assertEquals(raws[brew.id], rows[brew.id]?.nativeRaw)
+            assertNull(rows[old.id]?.nativeRaw)
+        }
+    }
+
     @Test fun `the flip copies every row and heavy part, then the store reads and writes history-db only`() = runBlocking {
         val rows = shots("f", 60)
         stage1(rows)
