@@ -256,6 +256,7 @@ crema/
 │   ├── de1-scale/            #   Per-scale BLE codecs (13 scale families)
 │   ├── de1-device/           #   What BLE devices share: kinds, scan registry, link health, firmware
 │   ├── de1-grinder/          #   Connected-grinder drivers (BOOKOO Motto 80) + grind detection
+│   ├── de1-thermometer/      #   Milk-thermometer drivers (Decent Temp, MEATER), alpha
 │   ├── de1-domain/           #   Shots, profiles, beans, grinders, recipes, stop-at-weight, sync, import/export
 │   ├── de1-app/              #   Orchestrator: the `CremaCore` facade + event stream, capture/replay
 │   ├── de1-relay/            #   LAN relay secure channel: SPAKE2 pairing, Noise sessions
