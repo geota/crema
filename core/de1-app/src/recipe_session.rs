@@ -325,7 +325,7 @@ impl CremaCore {
         run.flow_lost_claimed(claim, MachineSession::Shot);
         // Losing a first shot has no previous row to reconcile. Losing a
         // redo clears that step's positive result, but the old physical row
-        // still exists and stays linked to this run for the X42 cut.
+        // still exists and stays linked to this run.
         if !self.read_only
             && let Some(owner) = previous
             && let Some(open) = run.open_projection()
@@ -1845,7 +1845,7 @@ mod tests {
             old_raw
         );
         let cut = store.portable_export_begin().unwrap();
-        assert_eq!((cut.count, cut.omitted_active), (0, 1));
+        assert_eq!(cut.count, 1);
         store.export_end(cut.token).unwrap();
         assert!(resumed.recipe_shot_claim.is_none());
         resumed.on_notification(crate::Source::De1State, &[2, 0], 1);
@@ -2047,7 +2047,7 @@ mod tests {
         );
         store.export_end(before.token).unwrap();
         let after = store.portable_export_begin().unwrap();
-        assert_eq!((after.count, after.omitted_active), (1, 0));
+        assert_eq!(after.count, 1);
         assert_eq!(
             store.export_next(after.token, 10).unwrap()[0].row_json,
             close.rows[0].row_json
@@ -2315,7 +2315,7 @@ mod tests {
         );
         store.export_end(cut.token).unwrap();
         let after = store.portable_export_begin().unwrap();
-        assert_eq!((after.count, after.omitted_active), (1, 0));
+        assert_eq!(after.count, 1);
         assert_eq!(
             store.export_next(after.token, 10).unwrap()[0].row_json,
             close.rows[0].row_json
@@ -2992,7 +2992,12 @@ mod tests {
                 RecipeCaptureDelivery::Blocked { .. }
             ));
             assert_eq!(store.get_run(&run_id).unwrap(), close.closed_run_json);
-            assert!(store.export_next(before_cut.token, 10).unwrap().is_empty());
+            // X42: the mid-run cut holds the run's linked shots, not its record.
+            let held = store.export_next(before_cut.token, 10).unwrap();
+            assert_eq!(u32::try_from(held.len()).unwrap(), before_cut.count);
+            assert!(held.iter().all(|row| {
+                serde_json::from_str::<Value>(&row.row_json).unwrap()["run"]["runId"] == *run_id
+            }));
             assert!(
                 store
                     .portable_export_runs_after(before_cut.token, "", 10)
@@ -3001,10 +3006,7 @@ mod tests {
             );
             store.export_end(before_cut.token).unwrap();
             let cut = store.portable_export_begin().unwrap();
-            assert_eq!(
-                (cut.count, cut.omitted_active),
-                (1 + u32::from(prior_shot.is_some()), 0)
-            );
+            assert_eq!(cut.count, 1 + u32::from(prior_shot.is_some()));
             let exported = store.export_next(cut.token, 10).unwrap();
             assert!(
                 exported
@@ -3081,7 +3083,7 @@ mod tests {
         ));
         assert_eq!(store.get_run(&first.run_id).unwrap(), close.closed_run_json);
         let cut = store.portable_export_begin().unwrap();
-        assert_eq!((cut.count, cut.omitted_active), (1, 0));
+        assert_eq!(cut.count, 1);
         store.export_end(cut.token).unwrap();
     }
 
@@ -3138,7 +3140,7 @@ mod tests {
         let mut store = Store::open(&path, OpenOptions::new(Role::Authority)).unwrap();
         let durable = store.recipe_capture_checkpoint().unwrap().unwrap();
         let cut = store.portable_export_begin().unwrap();
-        assert_eq!((cut.count, cut.omitted_active), (0, 1));
+        assert_eq!(cut.count, 1);
         let mut resumed = CremaCore::new();
         let change = resumed
             .recipe_resume_local(
@@ -3227,7 +3229,10 @@ mod tests {
             store.get(std::slice::from_ref(&owner.id)).unwrap()[0].row_json,
             raw
         );
-        assert!(store.export_next(cut.token, 10).unwrap().is_empty());
+        // X42: the mid-run cut holds the linked shot as it was, not the run.
+        let held = store.export_next(cut.token, 10).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].row_json, raw);
         assert!(
             store
                 .portable_export_runs_after(cut.token, "", 10)
@@ -3236,7 +3241,7 @@ mod tests {
         );
         store.export_end(cut.token).unwrap();
         let after = store.portable_export_begin().unwrap();
-        assert_eq!((after.count, after.omitted_active), (1, 0));
+        assert_eq!(after.count, 1);
         assert_eq!(store.export_next(after.token, 10).unwrap()[0].row_json, raw);
         assert_eq!(
             store
@@ -3278,7 +3283,7 @@ mod tests {
         assert_eq!(store.get(&["shot:persist-first".into()]).unwrap().len(), 1);
         assert!(store.get_run("run:example").unwrap().is_none());
         let before = store.portable_export_begin().unwrap();
-        assert_eq!((before.count, before.omitted_active), (0, 1));
+        assert_eq!(before.count, 1);
         // Failure before commit leaves the first active group intact; this
         // payload can be retried unchanged. Lost acknowledgement afterward
         // is reconciled against its exact receipt rather than just RPC seq.
@@ -3303,7 +3308,10 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert!(store.export_next(before.token, 10).unwrap().is_empty());
+        // X42: the mid-run cut holds the first linked shot, not the run.
+        let held = store.export_next(before.token, 10).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].id, "shot:persist-first");
         store.export_end(before.token).unwrap();
         drop(store);
         let mut store = Store::open(&path, OpenOptions::new(Role::Authority)).unwrap();
@@ -3314,7 +3322,7 @@ mod tests {
         );
         assert_eq!(store.get_run("run:example").unwrap(), close.closed_run_json);
         let after = store.portable_export_begin().unwrap();
-        assert_eq!((after.count, after.omitted_active), (2, 0));
+        assert_eq!(after.count, 2);
         let rows = store.export_next(after.token, 10).unwrap();
         for row in &rows {
             let shot = StoredShot::from_json(&row.row_json).unwrap();
@@ -3417,7 +3425,7 @@ mod tests {
             old_raw
         );
         let cut = store.portable_export_begin().unwrap();
-        assert_eq!((cut.count, cut.omitted_active), (0, 2));
+        assert_eq!(cut.count, 2);
         core.recipe_shot_mint = || "shot:second-step".into();
         kept_shot(&mut core, 27_000);
         let close = capture_commit(
@@ -3439,7 +3447,13 @@ mod tests {
             store.get(std::slice::from_ref(&old_owner.id)).unwrap()[0].row_json,
             old_raw
         );
-        assert!(store.export_next(cut.token, 10).unwrap().is_empty());
+        // X42: the mid-run cut holds both linked rows, the redone one too.
+        let held = store.export_next(cut.token, 10).unwrap();
+        assert_eq!(held.len(), 2);
+        assert!(
+            held.iter()
+                .any(|row| row.id == old_owner.id && row.row_json == old_raw)
+        );
         assert!(
             store
                 .portable_export_runs_after(cut.token, "", 10)
@@ -3448,7 +3462,7 @@ mod tests {
         );
         store.export_end(cut.token).unwrap();
         let after = store.portable_export_begin().unwrap();
-        assert_eq!((after.count, after.omitted_active), (3, 0));
+        assert_eq!(after.count, 3);
         store.export_end(after.token).unwrap();
     }
 
@@ -3480,7 +3494,7 @@ mod tests {
         edited["future"] = serde_json::json!([1, 2, 3]);
         store.upsert(&[RowIn::new(edited.to_string())]).unwrap();
         let cut = store.portable_export_begin().unwrap();
-        assert_eq!((cut.count, cut.omitted_active), (0, 1));
+        assert_eq!(cut.count, 1);
         let action = RunAction {
             run_id: owner.link.run_id.clone(),
             step_id: Some(owner.link.step_id.clone()),
@@ -3535,10 +3549,13 @@ mod tests {
             .unwrap(),
             edited
         );
-        assert!(store.export_next(cut.token, 10).unwrap().is_empty());
+        // X42: the cut taken before the detach keeps the row as it was then.
+        let held = store.export_next(cut.token, 10).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].row_json, stale_linked.to_string());
         store.export_end(cut.token).unwrap();
         let after = store.portable_export_begin().unwrap();
-        assert_eq!((after.count, after.omitted_active), (1, 0));
+        assert_eq!(after.count, 1);
         store.export_end(after.token).unwrap();
         // A later legitimate edit isn't reverted by replaying the exact
         // acknowledged detach, even through a different RPC client.
@@ -3590,7 +3607,7 @@ mod tests {
             edited.to_string()
         );
         let cut = store.portable_export_begin().unwrap();
-        assert_eq!((cut.count, cut.omitted_active), (1, 1));
+        assert_eq!(cut.count, 2);
         assert_eq!(
             store.export_next(cut.token, 10).unwrap()[0].row_json,
             edited.to_string()
@@ -3625,7 +3642,7 @@ mod tests {
             edited.to_string()
         );
         let cut = store.portable_export_begin().unwrap();
-        assert_eq!((cut.count, cut.omitted_active), (4, 0));
+        assert_eq!(cut.count, 4);
         store.export_end(cut.token).unwrap();
     }
 
@@ -3729,7 +3746,7 @@ mod tests {
             old_raw
         );
         let cut = store.portable_export_begin().unwrap();
-        assert_eq!((cut.count, cut.omitted_active), (0, 1));
+        assert_eq!(cut.count, 1);
         store.export_end(cut.token).unwrap();
         assert!(core.take_recipe_session_change().is_none());
         let next = capture_commit(

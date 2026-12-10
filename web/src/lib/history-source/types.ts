@@ -12,8 +12,6 @@ import type { LocalShot } from '#lib/restore/shots.js';
 export interface ExportShots {
 	/** How many shots each pass yields: the walk's count, before any is read. */
 	readonly total: number;
-	/** Live shots deliberately excluded with the active recipe at this cut (X42). */
-	readonly omittedActive?: number;
 	/** Raw portable run records at this same cut; absent on the legacy source. */
 	runs?(): Promise<string[]>;
 	/**

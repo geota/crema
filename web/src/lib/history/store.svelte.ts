@@ -3621,7 +3621,7 @@ export class HistoryStore {
 		const target = this.shots[idx];
 		// Kept out of a re-import of the same archive, whatever happens to the
 		// row (#723): removed now, or a tombstone until its remote delete lands.
-		recordDeletedShots([{ completedAt: target.completedAt, beanName: target.bean?.name ?? undefined }]);
+		recordDeletedShots([{ completedAt: target.completedAt, beanName: target.bean?.name ?? undefined, shotId: target.id }]);
 		const keepsTombstone = Boolean(target.visualizerId) || uploadPending(id);
 		if (!keepsTombstone) {
 			// Never synced — hard delete is safe, by name.

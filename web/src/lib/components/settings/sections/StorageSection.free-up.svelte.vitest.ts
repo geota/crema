@@ -186,17 +186,3 @@ it('#437 B1: a backup that can’t say which shots it holds whole deletes nothin
 		done();
 	}
 });
-
-it('X42: a portable backup omitted active-linked shots; no unverified delete is offered', async () => {
-	const { shots, history } = await seed();
-	vi.mocked(choiceDialog).mockResolvedValue('primary');
-	vi.mocked(exportBackup).mockResolvedValue(backupWith({ omittedActive: 1 }));
-	const { target, done } = await freeUpBefore(midnightOf(shots[9].completedAt));
-	expect(exportBackup).toHaveBeenCalledTimes(1);
-	expect(confirmAction).not.toHaveBeenCalled();
-	expect((await stored()).rows.size).toBe(20);
-	expect(p3RowsOf(history).live).toHaveLength(20);
-	expect(target.textContent).toContain('An in-progress recipe and its linked shot were left out.');
-	expect(target.textContent).toContain('nothing was deleted.');
-	done();
-});

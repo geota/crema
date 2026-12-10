@@ -64,6 +64,8 @@ class RestoreEngineTest {
         visualizerPrefs = DEFAULT_VISUALIZER_SYNC_PREFS,
         totalLitres = 5.0,
         addedBeans = emptyList(),
+        deletedShots = emptyList(),
+        deletedShotsUnavailable = false,
     )
 
     /** The core's Android backup fixture: a bean, a roaster, a shot, a profile, settings. */
@@ -157,6 +159,61 @@ class RestoreEngineTest {
         assertTrue("deletes" in sink.calls, "${sink.calls}")
         assertNull(marker.read())
         assertTrue("The deleted-shots list wasn't fully restored." in outcomeMessage(out), outcomeMessage(out))
+    }
+
+    /** #1013: a ledger that couldn't be read can't keep deleted shots out, so
+     *  Merge is refused, in words; Replace still runs. */
+    @Test
+    fun aMergeIsRefusedWhileTheDeletedShotsLedgerCantBeRead() = runBlocking<Unit> {
+        val sink = FakeSink(local(beans = listOf(BEAN)).copy(deletedShotsUnavailable = true))
+        val e = engine(sink)
+        val p = prepared()
+        for (revive in listOf(false, true)) {
+            val plan = e.plan(p, RestoreKind.MERGE, reviveDeleted = revive)
+            assertEquals(coffee.crema.core.Verdict.Refused, plan.verdict)
+            assertEquals(coffee.crema.core.PlanCode.DeletedShotsUnavailable, plan.refusals.first().code)
+            assertEquals(
+                "Couldn't read the list of shots deleted on this device, so Merge could bring them back. Nothing was changed. Replace still works.",
+                refusalMessage(plan),
+            )
+        }
+        val replace = planFor(p, RestoreKind.REPLACE, sink.state, json)
+        assertTrue(replace.refusals.none { it.code == coffee.crema.core.PlanCode.DeletedShotsUnavailable }, "${replace.refusals}")
+        assertEquals(listOf("shot:android-1"), replace.shots.add)
+    }
+
+    /** #956: Merge leaves out a shot deleted here whose row is gone, known by
+     *  the deleted-shots ledger's entry for its id (#1013), in Beans import's
+     *  words; Replace restores it. */
+    @Test
+    fun aMergeLeavesOutAShotOnTheDeletedShotsLedgerAndSaysSo() = runBlocking<Unit> {
+        // The fixture's shot, by its id; and the same second on another shot's
+        // entry, which mustn't leave it out.
+        val gone = coffee.crema.core.DeletedShot(
+            completedAt = 1_790_000_000_000, beanName = "halo hambela", deletedAt = 1_790_000_500_000, shotId = "shot:android-1",
+        )
+        val other = coffee.crema.core.DeletedShot(
+            completedAt = 1_790_000_000_400, beanName = "halo hambela", deletedAt = 1_790_000_500_000, shotId = "shot:android-9",
+        )
+        assertEquals(
+            listOf("shot:android-1"),
+            engine(FakeSink(local(beans = listOf(BEAN)).copy(deletedShots = listOf(other)))).plan(prepared(), RestoreKind.MERGE).shots.add,
+        )
+        val sink = FakeSink(local(beans = listOf(BEAN)).copy(deletedShots = listOf(gone)))
+        val e = engine(sink)
+        val p = prepared()
+        val plan = e.plan(p, RestoreKind.MERGE)
+        assertEquals(listOf("shot:android-1"), plan.shots.deletedLeftOut)
+        assertTrue(plan.shots.add.isEmpty(), "${plan.shots}")
+        assertTrue("1 deleted shot left out." in confirmText(plan).second, confirmText(plan).second)
+        val out = assertIs<RestoreOutcome.Done>(e.run(p, RestoreKind.MERGE, records(p), expected = plan))
+        assertTrue("1 deleted shot left out." in outcomeMessage(out), outcomeMessage(out))
+        // Bringing back deleted shots is for tombstones; the ledger's stay out.
+        assertEquals(listOf("shot:android-1"), e.plan(p, RestoreKind.MERGE, reviveDeleted = true).shots.deletedLeftOut)
+        // Replace makes the device the backup.
+        val replace = planFor(p, RestoreKind.REPLACE, sink.state, json)
+        assertEquals(listOf("shot:android-1"), replace.shots.add)
+        assertTrue(replace.shots.deletedLeftOut.isEmpty())
     }
 
     @Test

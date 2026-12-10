@@ -4916,12 +4916,15 @@ data class DecentMachine (
 /// key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
 @Serializable
 data class DeletedShot (
-	/// When the shot completed, Unix ms, down to the whole second.
+	/// When the shot completed, Unix ms: exact on an entry with a `shotId`,
+	/// down to the whole second on an older one.
 	val completedAt: Long,
 	/// Its bag's name, trimmed and lowercased; empty for a shot with no bag.
 	val beanName: String,
 	/// When it was deleted, Unix ms.
-	val deletedAt: Long
+	val deletedAt: Long,
+	/// The deleted shot's id (#1013); absent on entries written before.
+	val shotId: String? = null
 )
 
 /// The deleted-shots line (#944, `kind` removed): the ledger's entries, as
@@ -4937,7 +4940,9 @@ data class DeletingShot (
 	/// When it completed, Unix ms.
 	val completedAt: Long,
 	/// Its bag's name, as stored; `None` for a shot with no bag.
-	val beanName: String? = null
+	val beanName: String? = null,
+	/// Its id, so a Merge restore knows this very shot (#1013).
+	val shotId: String? = null
 )
 
 /// "↺ Not part of this recipe" (§3.9): for a minute after a machine step is
@@ -7373,7 +7378,14 @@ data class LocalState (
 	/// Beans an earlier, interrupted run of this restore added, from its
 	/// marker. They don't count as here for `zero_debit`: a re-run after any
 	/// prefix of the steps must end where a clean run does.
-	val addedBeans: List<String>
+	val addedBeans: List<String>,
+	/// The device's deleted-shots ledger (#723, #956): Merge leaves out a
+	/// backup shot it proves was deleted ([`ShotPlan::deleted_left_out`]).
+	val deletedShots: List<DeletedShot>,
+	/// The ledger couldn't be read (#1013): `deleted_shots` may be missing
+	/// deletes, so a Merge that carries shots is refused rather than bring
+	/// them back. Replace still runs.
+	val deletedShotsUnavailable: Boolean
 )
 
 /// A derived maintenance readout — counters, percentages, and due/ok
@@ -7750,6 +7762,11 @@ enum class PlanCode(val string: String) {
 	/// own (#697). A warning, never a refusal.
 	@SerialName("flowCalibrationKept")
 	FlowCalibrationKept("flowCalibrationKept"),
+	/// The device's deleted-shots ledger couldn't be read (#1013): a Merge
+	/// with shots could bring deleted ones back, so it's refused. Replace
+	/// still runs.
+	@SerialName("deletedShotsUnavailable")
+	DeletedShotsUnavailable("deletedShotsUnavailable"),
 }
 
 /// One refusal or warning.
@@ -9157,6 +9174,11 @@ data class ShotPlan (
 	val zeroDebit: List<String>,
 	/// Rows the backup has that were deleted here: skipped, and offered back.
 	val deletedHere: List<String>,
+	/// Rows the backup has, not here, that the deleted-shots ledger proves
+	/// were deleted (#956): by id, or for an older entry without one, by exact
+	/// time and bag. Merge leaves them out and the report counts them, in
+	/// Beans import's words. Never offered back; Replace restores them.
+	val deletedLeftOut: List<String>,
 	/// Rows here as tombstones that come back as the backup's row: on Replace,
 	/// and on Merge with "bring back". Their tombstones are cancelled.
 	val revive: List<String>,

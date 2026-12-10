@@ -272,6 +272,8 @@ class LibraryController(
     private val deletedShotStore = coffee.crema.history.DeletedShotStore(app)
     private val ledgerLock = Any()
     @Volatile private var deletedShots: List<coffee.crema.core.DeletedShot> = emptyList()
+    /** The stored ledger couldn't be read this session: Merge is refused (#1013). */
+    @Volatile private var deletedShotsUnavailable = false
     /** Guarded by [ledgerLock]. */
     private var ledgerLoaded = false
     /** Deletes before the first load, guarded by [ledgerLock]. */
@@ -2203,6 +2205,8 @@ class LibraryController(
     fun restoreSink(deps: RestoreDeps): coffee.crema.restore.RestoreSink = object : coffee.crema.restore.RestoreSink {
         override suspend fun localState(): coffee.crema.core.LocalState {
             awaitRows()
+            // Merge leaves out a backup shot deleted here whose row is gone (#956).
+            deletedShotsLoaded.await()
             val s = uiState()
             fun health(store: String, file: String) = coffee.crema.core.LocalStoreHealth(
                 store,
@@ -2258,6 +2262,8 @@ class LibraryController(
                 activeBeanId = s.activeBeanId,
                 // The engine fills this from its marker.
                 addedBeans = emptyList(),
+                deletedShots = deletedShots,
+                deletedShotsUnavailable = deletedShotsUnavailable,
             )
         }
 
@@ -2638,8 +2644,11 @@ class LibraryController(
     /** Load the ledger, fold in the deletes made before it, and save those. */
     private suspend fun loadDeletedShots() {
         val stored = deletedShotStore.load()
+        // An unreadable ledger may be missing deletes: Merge is refused until
+        // Erase all data, and the deletes made here still go on it.
+        if (stored == null) deletedShotsUnavailable = true
         val folded = synchronized(ledgerLock) {
-            var ledger = stored
+            var ledger = stored.orEmpty()
             for ((shots, at) in ledgerPending) ledger = coffee.crema.history.recordDeletedShots(ledger, shots, at)
             val any = ledgerPending.isNotEmpty()
             ledgerPending.clear()
@@ -2710,6 +2719,7 @@ class LibraryController(
             ledgerPending.clear()
         }
         deletedShotStore.erase()
+        deletedShotsUnavailable = false
         withContext(Dispatchers.IO) { profileUseStore.erase() }
         withContext(Dispatchers.IO) {
             BeanImageStore.deleteAll(app)

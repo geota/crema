@@ -101,8 +101,9 @@ describe.runIf(historyWasmBuilt)('HistoryDbClient.once (#310 R1w)', () => {
 		const { env, a, b } = await setup();
 		const raw = '{ "id": "run:example", "updatedAt": 20, "future": [null] }';
 		await drive(a.client.write({ kind: 'mergeRuns', records: [raw] }));
-		const walk = await drive(b.client.once<{ token: string; count: number; omittedActive: number }>('portableExportBegin'));
-		expect(walk).toMatchObject({ count: 6, omittedActive: 0 });
+		const walk = await drive(b.client.once<{ token: string; count: number }>('portableExportBegin'));
+		expect(walk).toMatchObject({ count: 6 });
+		expect(walk).not.toHaveProperty('omittedActive');
 		env.bus.route = (m, _from, to) => ((m as { t?: string }).t === 'reply' && to === b.ctx ? 7_000 : undefined);
 		const args = { token: walk.token, afterId: '', limit: 2 };
 		expect(await drive(b.client.once('portableExportRunsAfter', args))).toEqual([raw]);
