@@ -57,7 +57,8 @@ data class WindowView(
     val windowId: Int,
     val title: String,
     val text: String,
-    /** Sleep now, Keep awake and Open: while waking or awake. */
+    /** Sleep now, Keep awake and Open: once awake. While waking the core
+     *  takes neither action yet (the wake's report is still due). */
     val actions: Boolean,
 )
 
@@ -141,7 +142,11 @@ interface WindowPort {
  *
  * - **One wake.** [wakeSent] latches for the window: no second wake after a
  *   refusal, a failed write or a link drop. An awake DE1 gets no wake and no
- *   sleep duty: the window ends.
+ *   sleep duty: the window ends. A link drop while waking waits for the
+ *   reconnect (up to [CONNECT_TIMEOUT_MS] from the wake) and its report (a
+ *   full [WAKING_TIMEOUT_MS] after that reconnect): the
+ *   wake may have taken, and the core keeps its unattended cap across the
+ *   drop, so the window must stay to see the core sleep it.
  * - **The core sleeps it** (X36): its idle timer, with the 2 h cap for an
  *   unattended wake on Never. The window ends on the Sleep report; at the
  *   core's due time plus [CEILING_SLACK_MS] it posts "still awake" and ends.
@@ -184,6 +189,9 @@ class HeadlessWindow(private val port: WindowPort) {
 
     /** The current phase's deadline. */
     private var deadline = 0L
+
+    /** Waking: when the wake went out (or the schedule's was seen). */
+    private var wakingSince = 0L
 
     /** Awake: the core's sleep time plus the slack, the last one known. */
     private var ceiling = 0L
@@ -275,7 +283,25 @@ class HeadlessWindow(private val port: WindowPort) {
 
     /** The DE1 link is READY, or not. */
     fun onLink(ready: Boolean) {
+        val changed = ready != linkReady
         linkReady = ready
+        if (phase == Phase.Waking && changed) {
+            // A drop right after the wake: the DE1 may be awake from it, so
+            // give the reconnect a first connect's time from the wake, then a
+            // full minute for its report. Only a reconnect inside that wait
+            // gets the minute, so a flapping link ends by the wait plus one
+            // minute.
+            val now = port.now()
+            deadline = if (ready) {
+                if (now < wakingSince + CONNECT_TIMEOUT_MS) {
+                    now + WAKING_TIMEOUT_MS
+                } else {
+                    minOf(deadline, now + WAKING_TIMEOUT_MS)
+                }
+            } else {
+                maxOf(deadline, wakingSince + CONNECT_TIMEOUT_MS)
+            }
+        }
         drive()
     }
 
@@ -359,6 +385,7 @@ class HeadlessWindow(private val port: WindowPort) {
     private fun enter(next: Phase, timeout: Long) {
         phase = next
         deadline = port.now() + timeout
+        if (next == Phase.Waking) wakingSince = port.now()
         drive()
     }
 
@@ -431,7 +458,8 @@ class HeadlessWindow(private val port: WindowPort) {
                     port.log("Headless window $windowId: wake written")
                     wakeSent = true
                     phase = Phase.Waking
-                    deadline = port.now() + WAKING_TIMEOUT_MS
+                    wakingSince = port.now()
+                    deadline = wakingSince + WAKING_TIMEOUT_MS
                 }
                 HeadlessOutcome.NOT_READY -> Unit
                 HeadlessOutcome.ALREADY_THERE -> {
@@ -522,7 +550,7 @@ class HeadlessWindow(private val port: WindowPort) {
                 }
             }
         }
-        return WindowView(windowId, title, text, actions = current == Phase.Waking || current == Phase.Awake)
+        return WindowView(windowId, title, text, actions = current == Phase.Awake)
     }
 
     private fun refusal(outcome: HeadlessOutcome): String = when (outcome) {
