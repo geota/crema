@@ -3848,15 +3848,30 @@ class MainViewModel @JvmOverloads constructor(
     /** "Forget" the remembered DE1: asks first (#618), on both shells. */
     fun forgetDe1() = _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.De1) }
 
-    /** "Forget" the remembered scale: asks first (#618). */
-    fun forgetScale() {
-        if (scaleAssignmentAllowed()) _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.Scale) }
+    /**
+     * Which scale the shared Forget question is asking about, and the address
+     * that role remembered when it was asked: a Yes forgets only that
+     * assignment, never a replacement paired meanwhile.
+     */
+    private data class ScaleForget(val role: ScaleRole, val address: String?)
+    private var scaleForget: ScaleForget? = null
+
+    private fun rememberedScaleAddress(role: ScaleRole): String? = when (role) {
+        ScaleRole.Cup -> connection.state.value.rememberedScaleAddress
+        ScaleRole.Dose -> doseConnection.state.value.rememberedAddress
     }
 
-    fun forgetDoseScale() {
-        if (!scaleAssignmentAllowed()) return
-        scalePairing.cancelRole(ScaleRole.Dose)
-        doseConnection.disconnect(forget = true)
+    private fun scalePairingInProgress() = scalePairing.state.value != null || scalePairing.pending
+
+    /** "Forget" either remembered scale: asks first (#618). */
+    fun forgetScale() = requestScaleForget(ScaleRole.Cup)
+
+    fun forgetDoseScale() = requestScaleForget(ScaleRole.Dose)
+
+    private fun requestScaleForget(role: ScaleRole) {
+        if (!scaleAssignmentAllowed() || scalePairingInProgress()) return
+        scaleForget = ScaleForget(role, rememberedScaleAddress(role))
+        _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.Scale) }
     }
 
     /**
@@ -3872,9 +3887,22 @@ class MainViewModel @JvmOverloads constructor(
         if (!forget) return
         when (kind) {
             coffee.crema.core.ForgetKind.Scale -> {
-                if (!scaleAssignmentAllowed()) return
-                setScaleAutoConnect(false)
-                disconnectScale()
+                val asked = scaleForget ?: return
+                scaleForget = null
+                // Dropped if a pairing started, or the role's assignment changed,
+                // while the question was open.
+                if (!scaleAssignmentAllowed() || scalePairingInProgress()) return
+                if (rememberedScaleAddress(asked.role) != asked.address) return
+                when (asked.role) {
+                    ScaleRole.Cup -> {
+                        setScaleAutoConnect(false)
+                        disconnectScale()
+                    }
+                    ScaleRole.Dose -> {
+                        scalePairing.cancelRole(ScaleRole.Dose)
+                        doseConnection.disconnect(forget = true)
+                    }
+                }
             }
             coffee.crema.core.ForgetKind.De1 -> {
                 if (runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(false)) {

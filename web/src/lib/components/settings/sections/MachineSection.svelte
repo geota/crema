@@ -145,15 +145,15 @@
 	 * Forget a device: disconnect, stop reconnecting it, revoke the permission.
 	 * The words are the core's (#618), as Android's; web adds its own step.
 	 */
-	async function forget(kind: 'de1' | 'scale'): Promise<void> {
-		const text = forgetDeviceText(kind === 'de1' ? ForgetKind.De1 : ForgetKind.Scale);
+	async function forgetDe1(): Promise<void> {
+		const text = forgetDeviceText(ForgetKind.De1);
 		const ok = await confirmAction({ type: 'forgetDevice' }, {
 			title: text.title,
 			message: `${text.body} Where the browser allows, this site's Bluetooth permission for it is removed too.`,
 			confirmLabel: text.confirmLabel
 		});
 		if (!ok) return;
-		await (kind === 'de1' ? app?.forgetDe1() : app?.forgetScale());
+		await app?.forgetDe1();
 		forgotten += 1;
 	}
 
@@ -365,7 +365,7 @@
 				/>
 			{/if}
 			{#if connected || de1Remembered}
-				<StButton label="Forget" icon="trash" disabled={!app} onClick={() => forget('de1')} />
+				<StButton label="Forget" icon="trash" disabled={!app} onClick={forgetDe1} />
 			{/if}
 		</div>
 	</div>

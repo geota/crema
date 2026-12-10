@@ -1,0 +1,1 @@
+- **Bean import** — the preview totals wrap on narrow screens so every count is visible.

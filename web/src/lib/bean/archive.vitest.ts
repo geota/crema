@@ -232,6 +232,18 @@ class Shell implements ArchiveTarget {
 	}
 }
 
+describe('archive directory limits', () => {
+	it('refuses more than 20000 entries even when most are not imported', async () => {
+		const entries = unzipSync(await cremaZip());
+		const count = 20_001 - Object.keys(entries).length;
+		for (let i = 0; i < count; i++) entries[`unused/${i}.txt`] = new Uint8Array();
+		const zip = file(zipSync(entries, { level: 0 }), 'crema-library.crema.zip');
+		await expect(readArchiveFiles([zip], lib().nowMs)).rejects.toThrow(
+			'The archive has more than 20000 files to import.'
+		);
+	});
+});
+
 describe('round trips and re-imports', () => {
 	it('a Beanconqueror archive imports back with its brews and photos, and only once', async () => {
 		const shell = new Shell();

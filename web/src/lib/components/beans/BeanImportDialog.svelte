@@ -439,7 +439,8 @@
 		z-index: 71;
 		display: flex;
 		flex-direction: column;
-		overflow: hidden;
+		overflow-x: hidden;
+		overflow-y: auto;
 	}
 	.bd-head {
 		display: flex;
@@ -524,7 +525,8 @@
 	}
 	.bd-preview {
 		display: flex;
-		gap: 24px;
+		flex-wrap: wrap;
+		gap: 12px 24px;
 		padding: 20px 24px;
 		border-bottom: 1px solid rgba(var(--tint-rgb), 0.06);
 	}

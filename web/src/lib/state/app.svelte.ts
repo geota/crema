@@ -28,6 +28,7 @@ import {
 } from '#lib/core/index.js';
 import {
 	FollowStatus,
+	ForgetKind,
 	MachineState,
 	MmrRegister,
 	ScaleRecovery,
@@ -98,6 +99,7 @@ import { cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { isAppStartedFlow } from './start-policy';
+import { forgetDeviceText } from '#lib/ble/device-copy.js';
 import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
@@ -1942,6 +1944,14 @@ export class CremaApp {
 
 	async #forgetScaleRole(role: 'scale' | 'dose-scale'): Promise<void> {
 		if (this.scalePairing || this.scaleAssignmentLocked) return;
+		const rememberedId = readLastDevices()[role]?.id;
+		const text = forgetDeviceText(ForgetKind.Scale);
+		const ok = await confirmAction({ type: 'forgetDevice' }, {
+			title: text.title,
+			message: `${text.body} Where the browser allows, this site's Bluetooth permission for it is removed too.`,
+			confirmLabel: text.confirmLabel
+		});
+		if (!ok || this.scalePairing || this.scaleAssignmentLocked || readLastDevices()[role]?.id !== rememberedId) return;
 		this.scalePairing = { role, stage: 'forgetting' };
 		try {
 			const manager = role === 'scale' ? this.scale : this.doseScale;

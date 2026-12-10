@@ -18,6 +18,7 @@ function fakeCore(verdict: (json: string | null) => SawModelLoad) {
 	const seen: (string | null)[] = [];
 	return {
 		seen,
+		sawModelJson: async () => '{"pairHistory":{}}',
 		loadSawModelJson: async (json: string | null) => {
 			seen.push(json);
 			return verdict(json);
@@ -28,7 +29,11 @@ function fakeCore(verdict: (json: string | null) => SawModelLoad) {
 const AT = new Date('2026-10-02T12:00:00.000Z');
 
 describe('SAW model seed', () => {
-	beforeEach(() => localStorage.clear());
+	beforeEach(() => {
+		localStorage.clear();
+		resetStorageStateForTest();
+		resetSawModelStoreForTest();
+	});
 	afterEach(() => vi.restoreAllMocks());
 
 	it('absent: hands the core null and writes nothing', async () => {
@@ -48,6 +53,22 @@ describe('SAW model seed', () => {
 		expect(localStorage.getItem(SAW_MODEL_QUARANTINE_KEY)).toBeNull();
 	});
 
+	it('refuses saves when a corrupt blob could not be copied aside', async () => {
+		const bad = '{"unreadable":';
+		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(bad));
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		const core = fakeCore(() => ({ type: 'Corrupt', content: { raw: bad, error: 'EOF' } }));
+		const fail = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+			throw new DOMException('full', 'QuotaExceededError');
+		});
+		expect((await seedSawModel(core)).type).toBe('Corrupt');
+		fail.mockRestore();
+		// Even once storage is writable again, the only copy must survive.
+		await saveSawModel(core);
+		await saveSawModel(core);
+		expect(localStorage.getItem(SAW_MODEL_KEY)).toBe(JSON.stringify(bad));
+	});
+
 	it('corrupt: quarantines the raw text with a timestamp, clears the store, warns', async () => {
 		const bad = '{"pairHistory":{"p::s":[{"drip":1.35,';
 		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(bad));
@@ -64,7 +85,10 @@ describe('SAW model seed', () => {
 		expect(localStorage.getItem(SAW_MODEL_QUARANTINE_AT_KEY)).toBe(AT.toISOString());
 		expect(localStorage.getItem(SAW_MODEL_KEY)).toBeNull();
 		expect(warn).toHaveBeenCalledOnce();
-		expect(String(warn.mock.calls[0][0])).toContain('quarantined');
+		expect(String(warn.mock.calls[0][0])).toContain('kept at');
+		await saveSawModel(core);
+		expect(readSawModelBlob()).toBe('{"pairHistory":{}}');
+		expect(localStorage.getItem(SAW_MODEL_QUARANTINE_KEY)).toBe(bad);
 	});
 
 	it('newest capture wins, as in Decenza', async () => {

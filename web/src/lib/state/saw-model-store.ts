@@ -12,7 +12,7 @@
  * No UI: the bytes are kept for manual recovery and a warning is logged.
  */
 import type { SawModelLoad } from '#lib/core/crema-core.js';
-import { followOtherTabs, writeJsonChecked } from '#lib/utils/storage.js';
+import { followOtherTabs, quarantineStored, writeJsonChecked } from '#lib/utils/storage.js';
 
 /** localStorage key for the persisted model blob. */
 export const SAW_MODEL_KEY = 'crema.saw-model.v1';
@@ -115,11 +115,9 @@ export async function seedSawModel(
 	seeded = false;
 	followOtherTabsModel(core);
 	const outcome = await core.loadSawModelJson(readSawModelBlob());
-	seeded = true;
 	seededRecoveries = core.panicRecoveries?.() ?? 0;
-	if (outcome.type === 'Corrupt') {
-		quarantineSawModel(outcome.content.raw, outcome.content.error, now());
-	}
+	seeded = outcome.type !== 'Corrupt' ||
+		quarantineStored(SAW_MODEL_KEY, outcome.content.raw, outcome.content.error, undefined, now());
 	return outcome;
 }
 
@@ -148,21 +146,4 @@ function followOtherTabsModel(core: SawModelLoader): void {
 				.catch(() => undefined);
 		}
 	);
-}
-
-/** Keep `raw` aside, then clear the store — only once the copy is safe. */
-function quarantineSawModel(raw: string, error: string, at: Date): void {
-	try {
-		localStorage.setItem(SAW_MODEL_QUARANTINE_KEY, raw);
-		localStorage.setItem(SAW_MODEL_QUARANTINE_AT_KEY, at.toISOString());
-		localStorage.removeItem(SAW_MODEL_KEY);
-		console.warn(
-			`[SAW] Corrupt ${SAW_MODEL_KEY}: ${error} — ${raw.length} chars quarantined at ` +
-				`${SAW_MODEL_QUARANTINE_KEY}, learning starts fresh`
-		);
-	} catch {
-		// Quota / unavailable storage: never delete the original when no copy
-		// was made — it is still the only one.
-		console.warn(`[SAW] Corrupt ${SAW_MODEL_KEY}: ${error} — quarantine write failed`);
-	}
 }

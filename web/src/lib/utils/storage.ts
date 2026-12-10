@@ -266,11 +266,11 @@ export function readStored(key: string): StoredRead {
  * the copy is safe. When the copy fails the key is blocked instead (left in
  * place, writes refused). `what` queues a user notice. Returns whether kept.
  */
-export function quarantineStored(key: string, raw: string, error: string, what?: string): boolean {
+export function quarantineStored(key: string, raw: string, error: string, what?: string, at = new Date()): boolean {
 	let kept = false;
 	try {
 		localStorage.setItem(corruptKeyOf(key), raw);
-		localStorage.setItem(corruptAtKeyOf(key), new Date().toISOString());
+		localStorage.setItem(corruptAtKeyOf(key), at.toISOString());
 		localStorage.removeItem(key);
 		kept = true;
 		console.warn(

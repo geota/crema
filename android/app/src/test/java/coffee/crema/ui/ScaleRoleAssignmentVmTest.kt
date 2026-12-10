@@ -57,8 +57,70 @@ class ScaleRoleAssignmentVmTest {
         cup.seedRememberedScale(cupAddress, "BOOKOO_SC 0001")
         dose.seedRemembered(doseAddress, "BOOKOO_SC 0002")
         vm.forgetDoseScale()
+        assertEquals(coffee.crema.core.ForgetKind.Scale, vm.ui.value.forgetConfirm)
+        assertEquals(doseAddress, dose.state.value.rememberedAddress)
+        vm.answerForget(false)
+        assertEquals(doseAddress, dose.state.value.rememberedAddress)
+        assertNull(vm.ui.value.forgetConfirm)
+        vm.forgetDoseScale()
+        vm.answerForget(true)
         assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
         assertNull(dose.state.value.rememberedAddress)
+    }
+
+    @Test
+    fun `forgetting brew asks first and leaves dose assignment intact`() {
+        val vm = build()
+        val cup = field<ConnectionController>(vm)
+        val dose = field<DoseScaleConnection>(vm)
+        cup.seedRememberedScale(cupAddress, "Test cup scale")
+        dose.seedRemembered(doseAddress, "Test dose scale")
+        vm.forgetScale()
+        assertEquals(coffee.crema.core.ForgetKind.Scale, vm.ui.value.forgetConfirm)
+        assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
+        vm.answerForget(false)
+        assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
+        assertNull(vm.ui.value.forgetConfirm)
+        vm.forgetScale()
+        vm.answerForget(true)
+        assertNull(cup.state.value.rememberedScaleAddress)
+        assertEquals(doseAddress, dose.state.value.rememberedAddress)
+    }
+
+    @Test
+    fun `confirming Forget keeps a replacement paired while the question was open`() {
+        val vm = build()
+        val cup = field<ConnectionController>(vm)
+        val dose = field<DoseScaleConnection>(vm)
+        cup.seedRememberedScale(cupAddress, "Test cup scale")
+        dose.seedRemembered(doseAddress, "Test dose scale")
+        vm.forgetDoseScale()
+        val replacement = "AA:BB:CC:DD:EE:03"
+        dose.seedRemembered(replacement, "Test spare scale")
+        vm.answerForget(true)
+        assertNull(vm.ui.value.forgetConfirm)
+        assertEquals(replacement, dose.state.value.rememberedAddress)
+        assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
+    }
+
+    @Test
+    fun `confirming Forget leaves a pairing started while the question was open`() {
+        val vm = build()
+        val cup = field<ConnectionController>(vm)
+        cup.seedRememberedScale(cupAddress, "Test cup scale")
+        vm.forgetScale()
+        vm.scalePairing.begin(ScaleRole.Cup, listOf("BOOKOO"))
+        vm.answerForget(true)
+        assertTrue(vm.scalePairing.state.value != null)
+        assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
+    }
+
+    @Test
+    fun `Forget is not asked while a pairing is open`() {
+        val vm = build()
+        vm.scalePairing.begin(ScaleRole.Dose, listOf("BOOKOO"))
+        vm.forgetDoseScale()
+        assertNull(vm.ui.value.forgetConfirm)
     }
 
     @Test
@@ -122,6 +184,15 @@ class ScaleRoleAssignmentVmTest {
         assertFalse(dose.connectSelected(match(cupAddress)))
         assertEquals(cupAddress, cup.state.value.rememberedScaleAddress)
         assertEquals(doseAddress, dose.state.value.rememberedAddress)
+    }
+
+    @Test
+    fun `machine side shot dismisses dose scale Forget confirmation`() {
+        val vm = build()
+        vm.forgetDoseScale()
+        assertEquals(coffee.crema.core.ForgetKind.Scale, VmHarness.ownState(vm).forgetConfirm)
+        machineStarts(vm)
+        assertNull(VmHarness.ownState(vm).forgetConfirm)
     }
 
     @Test

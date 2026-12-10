@@ -107,6 +107,24 @@ describe('flow-calibration ledger persistence', () => {
 		expect(core.seen).toEqual(['{"machines":{}}']);
 	});
 
+	it('refuses saves when a corrupt blob could not be copied aside', async () => {
+		const bad = '{"unreadable":';
+		localStorage.setItem(FLOW_CALIBRATION_KEY, bad);
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		const core = fakeCore(() => ({ type: 'Corrupt', content: { raw: bad, error: 'EOF' } }));
+		const fail = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+			throw new DOMException('full', 'QuotaExceededError');
+		});
+		expect((await seedFlowCalibration(core)).type).toBe('Corrupt');
+		fail.mockRestore();
+		// Even once storage is writable again, the only copy must survive.
+		await saveFlowCalibration(core);
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(bad);
+		expect(await restoreFlowCalibration({ machines: {} })).toBe('failed');
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(bad);
+	});
+
 	it('corrupt: quarantines the raw text and clears the store', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 		localStorage.setItem(FLOW_CALIBRATION_KEY, '{"machines":{');
@@ -118,6 +136,9 @@ describe('flow-calibration ledger persistence', () => {
 		expect(localStorage.getItem(FLOW_CALIBRATION_QUARANTINE_KEY)).toBe('{"machines":{');
 		expect(localStorage.getItem(FLOW_CALIBRATION_QUARANTINE_AT_KEY)).toBe(AT.toISOString());
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBeNull();
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(EMPTY);
+		expect(localStorage.getItem(FLOW_CALIBRATION_QUARANTINE_KEY)).toBe('{"machines":{');
 	});
 });
 
