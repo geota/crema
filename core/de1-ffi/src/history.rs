@@ -2159,6 +2159,20 @@ pub fn history_change_moves_stats(kinds: HistoryChangeKinds, query: HistoryQuery
 mod tests {
     use super::*;
 
+    /// The native completion identity a `ShotCompleted` output carries.
+    fn completion_capture(output: &str) -> u32 {
+        let output: serde_json::Value = serde_json::from_str(output).unwrap();
+        let capture = output["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["type"] == "ShotCompleted")
+            .expect("a ShotCompleted")["content"]["recipe_capture"]
+            .as_u64()
+            .expect("an attributed completion identity");
+        u32::try_from(capture).unwrap()
+    }
+
     fn opts(role: HistoryRole, create: bool) -> HistoryOpenOptions {
         HistoryOpenOptions {
             role,
@@ -2262,10 +2276,18 @@ mod tests {
             ],
             1250,
         );
-        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 2000);
+        let done = bridge.on_notification(NotificationSource::De1State, vec![2, 0], 2000);
         assert_eq!(bridge.recipe_pending_kind().as_deref(), Some("shot"));
+        let capture = completion_capture(&done);
+        assert_eq!(bridge.recipe_pending_capture(), Some(capture));
+        assert!(
+            bridge
+                .recipe_take_shot_json(capture + 1, json!({"completedAt":102000}).to_string())
+                .is_err(),
+            "another completion's context cannot take this head"
+        );
         let handle = bridge
-            .recipe_take_shot_json(json!({"completedAt":102000}).to_string())
+            .recipe_take_shot_json(capture, json!({"completedAt":102000}).to_string())
             .unwrap()
             .unwrap();
         let snapshot = decode(handle.snapshot_json().unwrap());
@@ -2412,9 +2434,12 @@ mod tests {
             );
         };
         start_shot(1000);
-        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 13000);
+        let done = bridge.on_notification(NotificationSource::De1State, vec![2, 0], 13000);
         let handle = bridge
-            .recipe_take_shot_json(json!({"completedAt":113000}).to_string())
+            .recipe_take_shot_json(
+                completion_capture(&done),
+                json!({"completedAt":113000}).to_string(),
+            )
             .unwrap()
             .unwrap();
         let first = decode(handle.prepare_capture_json(facts.to_string()).unwrap());
@@ -2477,11 +2502,11 @@ mod tests {
                 )
                 .is_err()
         );
+        assert_eq!(bridge.recipe_pending_capture(), None);
         assert!(
             bridge
-                .recipe_take_shot_json(json!({"completedAt":115000}).to_string())
-                .unwrap()
-                .is_none()
+                .recipe_take_shot_json(1, json!({"completedAt":115000}).to_string())
+                .is_err()
         );
         let release = decode(bridge.recipe_take_session_json(facts.to_string()).unwrap());
         assert_eq!(release["rows"], json!([]));

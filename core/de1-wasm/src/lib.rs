@@ -4626,11 +4626,23 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_resume_local_json(request)
     }
-    pub fn recipe_take_shot_json(&self, ctx: &str) -> Result<Option<RecipeShotHandoff>, String> {
+    pub fn recipe_pending_capture(&self) -> Option<u32> {
+        let s = self.state();
+        if s.stashed.is_some() {
+            None
+        } else {
+            s.core.recipe_pending_capture()
+        }
+    }
+    pub fn recipe_take_shot_json(
+        &self,
+        capture_id: u32,
+        ctx: &str,
+    ) -> Result<Option<RecipeShotHandoff>, String> {
         Ok(self
             .state()
             .local_recipe_core()?
-            .recipe_take_shot_json(ctx)?
+            .recipe_take_shot_json(capture_id, ctx)?
             .map(|inner| RecipeShotHandoff { inner }))
     }
     pub fn recipe_take_session_json(&self, facts: &str) -> Result<String, String> {

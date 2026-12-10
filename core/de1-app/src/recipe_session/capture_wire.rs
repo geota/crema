@@ -340,11 +340,24 @@ impl CremaCore {
         }
         match self.pending_recipe_handoffs.front()? {
             PendingRecipeHandoff::Shot(p) if !p.session_json.is_empty() => Some("shot".into()),
+            PendingRecipeHandoff::Unowned(_) => Some("unowned".into()),
             PendingRecipeHandoff::Session(c) if !c.session_json.is_empty() => {
                 Some("session".into())
             }
             _ => None,
         }
+    }
+    /// The completion identity of a sealed physical head (shot or unowned):
+    /// the shell supplies only the context it kept for that exact
+    /// `ShotCompleted.recipe_capture`, whatever order outputs arrived in.
+    pub fn recipe_pending_capture(&self) -> Option<u32> {
+        if !self.recipe_attributed_active() {
+            return None;
+        }
+        self.pending_recipe_handoffs
+            .front()
+            .filter(|p| p.sealed())
+            .and_then(PendingRecipeHandoff::capture_id)
     }
     /// Actual core output view, not a shell timer or runner.
     pub fn recipe_run_view_json(&self) -> Result<String, String> {
@@ -385,20 +398,47 @@ impl CremaCore {
         encode(&change.map(|c| session_capture(c, &r.facts)).transpose()?)
     }
     /// Drain the real typed head, holding the original captured shot in Rust.
+    /// The head must be the attributed shot of completion `capture_id`.
     pub fn recipe_take_shot_json(
         &mut self,
+        capture_id: u32,
         ctx: &str,
     ) -> Result<Option<RecipeShotHandoff>, String> {
         if !self.recipe_attributed_active() {
             return Err("Not a local attributed capture".into());
         }
         let ctx: ShotCaptureContext = parse(ctx)?;
+        if self.recipe_pending_kind().as_deref() != Some("shot")
+            || self.recipe_pending_capture() != Some(capture_id)
+        {
+            return Err("The recipe head is not that completion's shot".into());
+        }
         Ok(self
             .take_recipe_captured_shot(ctx)
             .map(|capture| RecipeShotHandoff {
                 capture,
                 prepared: None,
             }))
+    }
+    /// The unowned head of completion `capture_id`, as the ordinary
+    /// `StoredShot` JSON for the shell's ordinary row path.
+    pub fn recipe_take_unowned_json(
+        &mut self,
+        capture_id: u32,
+        ctx: &str,
+    ) -> Result<Option<String>, String> {
+        if !self.recipe_attributed_active() {
+            return Err("Not a local attributed capture".into());
+        }
+        let ctx: ShotCaptureContext = parse(ctx)?;
+        if self.recipe_pending_kind().as_deref() != Some("unowned")
+            || self.recipe_pending_capture() != Some(capture_id)
+        {
+            return Err("The recipe head is not that completion's unowned shot".into());
+        }
+        self.take_recipe_unowned_shot(capture_id, ctx)
+            .map(|shot| encode(&shot))
+            .transpose()
     }
     /// The rowless typed head shares the FIFO with physical shot captures.
     pub fn recipe_take_session_json(&mut self, facts_json: &str) -> Result<String, String> {
