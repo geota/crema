@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.assertEquals
 
 /**
@@ -59,18 +60,44 @@ class ScreenHoldTest {
     fun `finite display hold releases on the original deadline and renews on activity`() = runTest {
         val applied = mutableListOf<Boolean>()
         val input = MainUiState().screenHoldInput(false)
-        val first = launch { followIdleScreenHold(0, 1, input, { testScheduler.currentTime }, { applied.add(it) }) }
+        val lastActivity = MutableStateFlow(0L)
+        val job = launch { followIdleScreenHold(lastActivity, 1, input, { testScheduler.currentTime }, { applied.add(it) }) }
         runCurrent()
-        advanceTimeBy(45_000)
-        first.cancel()
-        val last = testScheduler.currentTime
-        launch { followIdleScreenHold(last, 1, input, { testScheduler.currentTime }, { applied.add(it) }) }
-        runCurrent()
+        // A burst of pointer events extends the deadline without reapplying.
+        repeat(45) {
+            advanceTimeBy(1_000)
+            lastActivity.value = testScheduler.currentTime
+            runCurrent()
+        }
         advanceTimeBy(59_999)
-        assertEquals(listOf(true, true), applied)
+        assertEquals(listOf(true), applied)
         advanceTimeBy(1)
         runCurrent()
-        assertEquals(listOf(true, true, false), applied)
+        assertEquals(listOf(true, false), applied)
+
+        // Once the finite deadline expires, activity renews the hold immediately.
+        lastActivity.value = testScheduler.currentTime
+        runCurrent()
+        assertEquals(listOf(true, false, true), applied)
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(listOf(true, false, true, false), applied)
+        job.cancel()
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `system timeout and Never do not follow activity`() = runTest {
+        val input = MainUiState().screenHoldInput(false)
+        for ((minutes, expected) in listOf(null to false, 0 to true)) {
+            val applied = mutableListOf<Boolean>()
+            val lastActivity = MutableStateFlow(testScheduler.currentTime)
+            val job = launch { followIdleScreenHold(lastActivity, minutes, input, { testScheduler.currentTime }, { applied.add(it) }) }
+            job.join()
+            lastActivity.value += 1_000
+            runCurrent()
+            assertEquals(listOf(expected), applied)
+        }
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
