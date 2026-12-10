@@ -78,6 +78,7 @@ import { freezeOverlay } from '#lib/restore/freeze-overlay.svelte.js';
 import { isBrewLog } from './model';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import type { RecipeCaptureCoordinator, RecipeCaptureLease } from './recipe-capture.js';
+import type { UnownedDelivery } from '#lib/history-db/recipe-capture.js';
 import type { CoreOutput } from '#lib/core/crema-core.js';
 
 /**
@@ -320,7 +321,7 @@ export async function commitAttributedShotCompletion(
 	const fallback = active?.dose ?? null;
 	const fromMs = ctx.shotStartedAtMs === null ? null : ctx.shotStartedAtMs - CAPTURE_LEAD_MS;
 	const toMs = ctx.lastNotificationAtMs ?? performance.now();
-	const keepEffects = (record: StoredShot, effects: ShotEffects, libraryPermit?: RecipeCaptureLease) => {
+	const keepEffects = (record: StoredShot, effects: ShotEffects, libraryPermit?: RecipeCaptureLease, slice = true) => {
 		if (effects.autoSave) {
 			if (libraryPermit) libraryPermit.libraryEffect(() => autoSaveGrind(record));
 			else autoSaveGrind(record);
@@ -330,9 +331,16 @@ export async function commitAttributedShotCompletion(
 			ctx.runtime.runFork(pushShotToVisualizer(record.id));
 			ctx.runtime.runFork(pushShotToDecent(record.id));
 		}
-		if (fromMs !== null) void persistCaptureSlice(record, meta, fromMs, toMs, ctx.sliceJsonl);
+		if (slice && fromMs !== null) void persistCaptureSlice(record, meta, fromMs, toMs, ctx.sliceJsonl);
 	};
-	await lease.drain({ ctx: captureContext(active), capture: event.content.recipe_capture ?? null }, fallback, async ({ capture, physical, undo, emptied }) => {
+	await lease.drain({ ctx: captureContext(active), capture: event.content.recipe_capture ?? null, content: event.content }, fallback, async (kept) => {
+		const { capture, physical, undo, emptied } = kept;
+		if (kept.unowned) {
+			physicalCaptured = true;
+			await presentUnownedShot(kept.unowned, kept.completion === (event.content.recipe_capture ?? null), ctx, lease, keepEffects);
+			return;
+		}
+		if (!capture) return;
 		const rows = capture.rows.map((r) => JSON.parse(r.row_json) as Record<string, unknown>);
 		if (rows.length) await getHistoryStore().adoptRecipeCaptureRows(rows.map((r) => String(r.id)));
 		for (const beanId of emptied) void promptBagEmpty(beanId);
@@ -372,6 +380,48 @@ export async function commitAttributedShotCompletion(
 		}, 8000, 'info', { onDismiss: () => { if (!keeping) undo.free(); } });
 	});
 	return physicalCaptured;
+}
+
+/**
+ * An unowned (claimless) shot the local recipe journal delivered: its row
+ * and bag debit already landed. Only the kept-shot effects run here, from
+ * the facts its envelope froze; the capture slice only for this
+ * completion's own shot (`own`), whose capture window is the one in hand.
+ * An aborted pull offers its Undo, which keeps the delivered row as an
+ * ordinary write with fresh admission and no second debit.
+ */
+async function presentUnownedShot(
+	unowned: UnownedDelivery,
+	own: boolean,
+	ctx: ShotCompletionContext,
+	lease: RecipeCaptureLease,
+	keepEffects: (record: StoredShot, effects: ShotEffects, libraryPermit?: RecipeCaptureLease, slice?: boolean) => void
+): Promise<void> {
+	const present = unowned.present as { shotJson: string; content: ShotCompletedEvent['content']; doseG: number | null; beanId: string | null; emptied: boolean };
+	const shot = JSON.parse(present.shotJson) as Record<string, unknown>;
+	const effects = shotEffects({ disposition: ShotDisposition[present.content.disposition ?? 'Record'], recordedHere: true, replay: false });
+	const event: ShotCompletedEvent = { type: 'ShotCompleted', content: present.content };
+	if (unowned.rowJson !== null) await getHistoryStore().adoptRecipeCaptureRows([String(shot.id)]);
+	if (present.emptied && present.beanId) void promptBagEmpty(present.beanId);
+	countShotUpkeep(shot, present.doseG, effects.debit);
+	if (effects.webhook) fireShotWebhook(event, null, present.doseG, ctx.snapshot, ctx.fireWebhook);
+	const id = String(shot.id);
+	if (!effects.offerUndo) {
+		const record = coerceStoredShot(shot);
+		if (record) keepEffects(record, effects, lease, own);
+		return;
+	}
+	ctx.shotGrind?.release(id);
+	toast.action(`Aborted shot discarded (${(present.content.duration / 1000).toFixed(1)} s)`, 'Undo', () => {
+		const keep = () => {
+			const record = getHistoryStore().recordCaptured(shot);
+			if (!record) return;
+			ctx.shotGrind?.claim(id);
+			keepEffects(record, effects, undefined, own);
+		};
+		if (ctx.ordinaryLibraryEffect) void ctx.ordinaryLibraryEffect(keep).catch(() => toast.error('Cannot keep the discarded shot'));
+		else keep();
+	});
 }
 
 /** What a completed shot does (`de1_domain::shot_effects`, REVIEW-CORE M4). */

@@ -127,7 +127,7 @@ export type ReadName = (typeof READS)[number];
  */
 export const ONCE = ['exportBegin', 'portableExportBegin', 'portableExportRunsAfter', 'exportNext', 'exportRewind', 'exportEnd', 'releaseHolds', 'deleteHeld',
 	'recipeCaptureAuthority', 'recipeCaptureCheckpoint', 'recipeCaptureApply', 'recipeCaptureDelivery',
-	'recipeCaptureEffects', 'recipeCaptureAckGround', 'recipeCaptureGroupEvidence'] as const;
+	'recipeCaptureEffects', 'recipeCaptureAckGround', 'recipeCaptureGroupEvidence', 'recipeUnownedRow'] as const;
 export type OnceName = (typeof ONCE)[number];
 
 /** A client's write (C4's `WriteJson`), applied through `apply` in its tab's seq order. */

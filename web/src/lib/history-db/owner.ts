@@ -140,7 +140,7 @@ export interface WorkerScope {
 
 export interface OwnerDeps {
 	/** The outstanding recipe RPC identity must not be pruned before acknowledgement. */
-	recipeJournal?(): Promise<import('./recipe-capture.js').CaptureItem | null>;
+	recipeJournal?(): Promise<import('./recipe-capture.js').RecipeJournalItem | null>;
 	scope: WorkerScope;
 	engine: Engine;
 	locks: LockManagerLike;
@@ -793,6 +793,7 @@ class Owner {
 					if (applied.outcome === 'done') this.#notify(applied.written.change);
 					return applied;
 				}
+				if (req.name === 'recipeUnownedRow') return this.#unownedRow(db, req.arg as import('./recipe-capture.js').UnownedItem);
 				if (req.name === 'recipeCaptureAckGround' || req.name === 'recipeCaptureEffects') {
 					await this.#requireRecipeJournal((req.arg as { item: import('./recipe-capture.js').CaptureItem }).item);
 				}
@@ -824,8 +825,26 @@ class Owner {
 		}
 	}
 
+	/**
+	 * An unowned shot's exact row, under the journal that froze it: applied
+	 * once as the envelope's own tab and sequence, so a resend after a lost
+	 * reply is `alreadyApplied`, never a second write. Ordinary writes stay
+	 * fenced while the envelope is pending; this is its delivery.
+	 */
+	async #unownedRow(db: EngineDb, item: import('./recipe-capture.js').UnownedItem): Promise<Applied['outcome']> {
+		await this.#requireRecipeJournal(item);
+		const rowJson = item.unowned?.rowJson;
+		if (!item.tab.startsWith('unowned:') || typeof rowJson !== 'string') throw { code: 'refused', message: 'No unowned row to deliver' };
+		if ((JSON.parse(rowJson) as { run?: unknown }).run != null) throw { code: 'refused', message: 'Ordinary row has recipe ownership' };
+		this.#seen.add(item.tab);
+		const applied = (await db.call('apply', { tab: item.tab, seq: item.seq, atMs: item.atMs, write: { kind: 'upsert', rows: [{ rowJson }] } })) as Applied;
+		if (applied.outcome === 'done') this.#notify(applied.written.change);
+		else if (applied.outcome !== 'alreadyApplied') throw { code: 'refused', message: `Unowned row ${applied.outcome}` };
+		return applied.outcome;
+	}
+
 	/** Capture mutations/effects are never accepted without the actual journal. */
-	async #requireRecipeJournal(item: import('./recipe-capture.js').CaptureItem): Promise<void> {
+	async #requireRecipeJournal(item: import('./recipe-capture.js').RecipeJournalItem): Promise<void> {
 		await this.#requireRecipeWriter();
 		const pending = await this.#d.recipeJournal?.();
 		if (!pending || JSON.stringify(pending) !== JSON.stringify(item)) {

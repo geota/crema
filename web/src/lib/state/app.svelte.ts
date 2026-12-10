@@ -1159,7 +1159,7 @@ export class CremaApp {
 				}
 				// Rowless FIFO heads (e.g. a lost former owner) need no fake
 				// physical metadata. A shot without its completion fails closed.
-				await lease.drain(null, null, ({ capture }) => this.#adoptRecipe(capture));
+				await lease.drain(null, null, async ({ capture }) => { if (capture) await this.#adoptRecipe(capture); });
 				if (this.#recipeFailed) throw new Error('Local recipe engine stopped; reload');
 				if (recipe.attributed && (discrete || output.events.some((e) => e.type === 'ShotStarted') ||
 					(!physical && output.events.some((e) => e.type === 'CupChanged' || e.type === 'CupEnded')))) {

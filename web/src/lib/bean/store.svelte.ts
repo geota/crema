@@ -78,7 +78,7 @@ import {
 } from './model';
 import { getBeanImageStore } from './image-storage';
 import { planRoasterDelete } from './roaster-delete';
-import { assertOrdinaryLibraryWriter, type CaptureMarker, type LibraryFacts, type BagUpdate } from '#lib/history-db/recipe-capture.js';
+import { assertOrdinaryLibraryWriter, type CaptureMarker, type LibraryFacts, type BagUpdate, type UnownedDebit } from '#lib/history-db/recipe-capture.js';
 
 // ── localStorage keys (versioned envelope) ─────────────────────────────
 
@@ -410,6 +410,43 @@ export class BeanLibraryStore {
 		const now = Date.now();
 		const envelope = { ...this.envelope, recipeEffect: marker, beans: this.envelope.beans.map((b) =>
 			next.has(b.id) ? { ...b, remaining: next.get(b.id)!, updatedAt: now } : b) };
+		if (!writeJsonChecked(LIBRARY_KEY, envelope)) throw new Error('Local recipe library save failed');
+		this.envelope = envelope;
+	}
+
+	/**
+	 * An unowned shot's bag change by the core's rule (`shot_debit`), from
+	 * the library as stored now, without writing it: the local recipe
+	 * journal freezes it, then delivers it ({@link applyUnownedDebit}).
+	 */
+	unownedDebitPlan(beanId: string, doseG: number | null, debit: boolean): { plan: ShotDebit; debit: UnownedDebit | null } {
+		this.recipeCaptureFacts();
+		const bean = this.getBean(beanId);
+		const plan = JSON.parse(wasmShotDebitJson(JSON.stringify({
+			hasBag: true,
+			bag: bean ? bagWeight(bean) : undefined,
+			doseG: doseG ?? undefined,
+			debit
+		} satisfies ShotDebitInput))) as ShotDebit;
+		return { plan, debit: bean && plan.remaining != null ? { beanId: bean.id, before: bean.remaining, remaining: plan.remaining } : null };
+	}
+
+	/**
+	 * Deliver an unowned shot's frozen bag update, idempotently: while its
+	 * journal is pending no other writer moves the bag, so it is still at
+	 * `before` (apply) or already at `remaining` (landed before a lost reply
+	 * or a reload). Anything else fails closed. The recipe marker is
+	 * unchanged: this is not a native recipe effect.
+	 */
+	applyUnownedDebit(debit: UnownedDebit): void {
+		this.recipeCaptureFacts();
+		const bean = this.getBean(debit.beanId);
+		if (!bean || !Number.isFinite(debit.remaining) || debit.remaining < 0) throw new Error('Unowned debit names a missing bag');
+		if (Math.fround(bean.remaining) === Math.fround(debit.remaining)) return;
+		if (Math.fround(bean.remaining) !== Math.fround(debit.before)) throw new Error('Unowned debit bag weight changed');
+		const now = Date.now();
+		const envelope = { ...this.envelope, beans: this.envelope.beans.map((b) =>
+			b.id === bean.id ? { ...b, remaining: debit.remaining, updatedAt: now } : b) };
 		if (!writeJsonChecked(LIBRARY_KEY, envelope)) throw new Error('Local recipe library save failed');
 		this.envelope = envelope;
 	}

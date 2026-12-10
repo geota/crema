@@ -4,7 +4,7 @@ import { getBeanStore } from '#lib/bean/index.js';
 import { blankBean } from '#lib/bean/model.js';
 import type { CremaCore } from '#lib/core/index.js';
 import type { CaptureAuthority, CaptureCheckpoint, CaptureCommit, CaptureGroupEvidence } from '#lib/history-db/recipe-capture.js';
-import { RECIPE_CAPTURE_LOCK, recipeJournal } from '#lib/history-db/recipe-capture.js';
+import { RECIPE_CAPTURE_LOCK, isUnownedItem, recipeJournal, type CaptureItem } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
@@ -113,7 +113,7 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 		await drive(core.onNotification('De1ShotSample', SAMPLE, await advance(250)));
 		const captures = vi.spyOn(recipeJournal, 'save');
 		await drive(core.onNotification('De1State', new Uint8Array([2, 0]), await advance(750)));
-		const ground = captures.mock.calls.find(([item]) => item.capture.aborted_ground)?.[0].capture.aborted_ground as { shotJson: string };
+		const ground = (captures.mock.calls.find(([item]) => (item as CaptureItem).capture?.aborted_ground)?.[0] as CaptureItem | undefined)?.capture.aborted_ground as { shotJson: string };
 		captures.mockRestore();
 		const shotId = JSON.parse(ground.shotJson).id as string;
 		expect(library.getBean('bean:example')?.remaining).toBe(22);
@@ -145,15 +145,23 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 			brew: { method: 'pourover', doseG: 15, water: { mode: 'ratio', value: 15 }, tempC: 92 },
 			steps: [{ id: 's_pour0001', kind: 'pour', target: { mode: 'total', g: 225, on: 'cupScale' }, advance: 'manual' }]
 		}), {}, {}));
-		// The next pull is truly unowned. Retain its raw ordinary row before
-		// releasing the exclusive input lease; no attributed re-assembly.
+		// The next pull is truly unowned: the core queues it with its own
+		// identity, and the one consumer journals its exact native row and
+		// debit in an unowned envelope, then delivers both under the lease.
+		// No ordinary outbox write, no attributed re-assembly.
 		const rawCapture = vi.spyOn(tab.client, 'capture');
+		const unownedSaves = vi.spyOn(recipeJournal, 'save');
 		await drive(core.onNotification('De1State', new Uint8Array([4, 5]), await advance(1000)));
 		await drive(core.onNotification('De1ShotSample', SAMPLE, await advance(250)));
 		await drive(core.onNotification('De1State', new Uint8Array([2, 0]), await advance(11_750)));
-		expect(rawCapture).toHaveBeenCalledTimes(1);
-		const ordinaryId = JSON.parse(rawCapture.mock.calls[0][0]).id;
+		expect(rawCapture).not.toHaveBeenCalled();
+		const envelope = unownedSaves.mock.calls.map(([item]) => item).find(isUnownedItem)!;
+		expect(envelope.unowned.debit).toMatchObject({ beanId: 'bean:example', before: 22, remaining: 4 });
+		const ordinaryId = JSON.parse(envelope.unowned.rowJson!).id;
+		expect(JSON.parse(envelope.unowned.rowJson!).bagDebit).toBe(18);
 		rawCapture.mockRestore();
+		unownedSaves.mockRestore();
+		expect(await drive(recipeJournal.read())).toBeNull();
 		await drive(history.flushed());
 		expect((await drive(history.loadShot(ordinaryId)))?.record.samples).toHaveLength(1);
 		expect(library.getBean('bean:example')?.remaining).toBe(4);
@@ -182,7 +190,7 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 			await advance(100);
 			await drive(app.localRecipeRunnerAction({ runId: run, stepId, action }));
 		};
-		const closeOf = (run: string) => saved.mock.calls.map(([item]) => item.capture as CaptureCommit & { run_id: string; closed_run_json?: string }).find((capture) => capture.run_id === run && capture.closed_run_json)!;
+		const closeOf = (run: string) => saved.mock.calls.map(([item]) => (item as CaptureItem).capture as CaptureCommit & { run_id: string; closed_run_json?: string }).find((capture) => capture.run_id === run && capture.closed_run_json)!;
 		await drive(app.armLocalRecipe(JSON.stringify({ ...recipe, id: 'recipe:two-shots', steps }), {}, {}));
 		const twoRun = app.localRecipeView!.runId!;
 		await pull();
@@ -194,7 +202,7 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 		expect((await checkpoint()).openRun).toEqual(beforeRedo.openRun);
 		await lose();
 		expect((await checkpoint()).openRun).toMatchObject({ shots: [] });
-		expect(saved.mock.calls.some(([item]) => (item.capture as unknown as { released_shots?: unknown[] }).released_shots?.length === 1)).toBe(true);
+		expect(saved.mock.calls.some(([item]) => ((item as CaptureItem).capture as unknown as { released_shots?: unknown[] }).released_shots?.length === 1)).toBe(true);
 		await runner(twoRun, 's_shot0000', RunActionKind.MarkDone);
 		await lose();
 		const beforeTerminal = await checkpoint();
@@ -281,7 +289,7 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 		try {
 			await advance(100);
 			await expect(drive(app.localRecipeRunnerAction({ runId: failedRun, stepId: 's_shot0000', action: RunActionKind.MarkDone }))).rejects.toThrow('lost journal acknowledgement');
-			const pending = (await drive(recipeJournal.read()))!;
+			const pending = (await drive(recipeJournal.read())) as CaptureItem;
 			expect(pending.capture.rows).toHaveLength(1);
 			expect(await drive(tab.client.once('recipeCaptureDelivery', pending))).toEqual({ state: 'ready' });
 			expect(await checkpoint()).toEqual(predecessor);

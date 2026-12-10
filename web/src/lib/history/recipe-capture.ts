@@ -1,11 +1,12 @@
-import type { CremaBridge, RecipeShotHandoff } from '#lib/wasm/de1_wasm.js';
-import { RunActionKind } from '#lib/core/crema-core.js';
-import type { CoreOutput, DeviceRole, RecipeFacts, RecipeRunView, RunAction, RunNow, ShotCaptureContext } from '#lib/core/crema-core.js';
+import { shotEffectsJson, type CremaBridge, type RecipeShotHandoff } from '#lib/wasm/de1_wasm.js';
+import { RunActionKind, ShotDisposition } from '#lib/core/crema-core.js';
+import type { CoreOutput, DeviceRole, RecipeFacts, RecipeRunView, RunAction, RunNow, ShotCaptureContext, ShotEffects } from '#lib/core/crema-core.js';
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
-	recipeJournal, RECIPE_CAPTURE_LOCK, enterLocalRecipeWriter, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission, withOrdinaryRecipeWriter, type CaptureAuthority, type CaptureCheckpoint,
-	type CaptureCommit, type CaptureGroupEvidence, type CaptureItem, type CaptureMarker, type CaptureRevision, type Delivery, type LibraryEffects, type LocalFacts, type BagUpdate
+	recipeJournal, RECIPE_CAPTURE_LOCK, RECIPE_UNOWNED_TAB, enterLocalRecipeWriter, isUnownedItem, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission, withOrdinaryRecipeWriter,
+	type CaptureAuthority, type CaptureCheckpoint, type CaptureCommit, type CaptureGroupEvidence, type CaptureMarker, type CaptureRevision, type Delivery,
+	type LibraryEffects, type LocalFacts, type BagUpdate, type RecipeJournalItem, type UnownedDelivery, type UnownedItem
 } from '#lib/history-db/recipe-capture.js';
 
 type At = RunNow;
@@ -17,7 +18,8 @@ function sameRevision(a: CaptureRevision | null, b: CaptureRevision | null): boo
 }
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_run_view_json' |
 	'recipe_arm_local_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_take_shot_json' |
-	'recipe_take_session_json' | 'recipe_hand_input_json' | 'recipe_runner_action_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json'>;
+	'recipe_take_session_json' | 'recipe_hand_input_json' | 'recipe_runner_action_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
+	'recipe_take_unowned_json' | 'recipe_set_local_capture'>;
 /** The core's refusal of a terminal transition that needs group evidence
  * (`GROUP_EVIDENCE_REQUIRED` in recipe_session.rs). */
 const GROUP_EVIDENCE_REQUIRED = 'Exact durable linked group evidence is required';
@@ -28,14 +30,35 @@ export class DiscardUndo {
 	constructor(public handle: RecipeShotHandoff | null, readonly proof: CaptureMarker) {}
 	free(): void { this.handle?.free(); this.handle = null; }
 }
+/** What the completion event said, kept with an unowned shot's delivery. */
+export type RecipeCompletionContent = { duration: number; final_weight?: number | null; disposition?: 'Record' | 'DiscardAborted' | 'SkipCleaning' };
 /** A physical completion as the core announced it: its context and the native
  * identity of the handoff it belongs to (`ShotCompleted.recipe_capture`). */
-export type RecipeCompletion = { ctx: ShotCaptureContext; capture: number | null };
-export type KeptCapture = { capture: CaptureCommit; physical: Record<string, unknown> | null; undo: DiscardUndo | null; emptied: string[] };
+export type RecipeCompletion = { ctx: ShotCaptureContext; capture: number | null; content?: RecipeCompletionContent };
+/** A delivered head. `completion` is its native identity (none for a rowless
+ * head); an unowned shot has no recipe capture, only its own delivery. */
+export type KeptCapture = {
+	completion: number | null;
+	capture: CaptureCommit | null;
+	unowned: UnownedDelivery | null;
+	physical: Record<string, unknown> | null;
+	undo: DiscardUndo | null;
+	emptied: string[];
+};
 type Acknowledged = { marker: CaptureMarker | null; updates: BagUpdate[] };
 
 type Journal = typeof recipeJournal;
-type Library = Pick<BeanLibraryStore, 'recipeCaptureFacts' | 'saveRecipeCaptureEffects'>;
+type Library = Pick<BeanLibraryStore, 'recipeCaptureFacts' | 'saveRecipeCaptureEffects' | 'unownedDebitPlan' | 'applyUnownedDebit'>;
+/** A taken head, kept with everything its delivery and presentation need
+ * until both are done: a failed journal save or delivery leaves it here,
+ * and the next drain delivers that same envelope before any later head. */
+type Retained = {
+	completion: number | null;
+	capture: CaptureCommit | null;
+	unowned: UnownedDelivery | null;
+	handle: RecipeShotHandoff | null;
+	physical: Record<string, unknown> | null;
+};
 type History = Pick<HistoryDbClient, 'once' | 'capture'>;
 
 type PreparedInput<T> = { capture: CaptureCommit | null; output: T | Promise<T> };
@@ -48,7 +71,7 @@ export interface RecipeCaptureLease {
 	retry(): Promise<void>;
 	resume(at: At, fallbackDoseG: number | null): Promise<void>;
 	input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => PreparedInput<T> | Promise<PreparedInput<T>>): Promise<T>;
-	drain(completion: RecipeCompletion | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void>;
+	drain(completion: RecipeCompletion | readonly RecipeCompletion[] | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void>;
 	keepDiscard(undo: DiscardUndo, at: At, fallbackDoseG: number | null): Promise<{ capture: CaptureCommit | null; ordinaryRowJson: string | null; output: unknown }>;
 }
 
@@ -59,8 +82,11 @@ export interface RecipeCaptureLease {
  * outbox or its row-only fallback for these captures.
  */
 export class RecipeCaptureCoordinator {
-	#staged: { item: CaptureItem; durable: boolean } | null = null;
+	#staged: { item: RecipeJournalItem; durable: boolean } | null = null;
 	#heldShot: RecipeShotHandoff | null = null;
+	#retained: Retained | null = null;
+	/** Each completion's context, kept for its own native identity alone. */
+	#contexts = new Map<number, RecipeCompletion>();
 	#halted = false;
 	#known: CaptureRevision | null = null;
 	#ordinaryPending: string | null = null;
@@ -205,6 +231,8 @@ export class RecipeCaptureCoordinator {
 
 	/** Only under the exclusive writer lease, before any core input. */
 	async #recover(): Promise<CaptureMarker | null> {
+		// A retained head's envelope is delivered by the drain that presents it.
+		if (this.#retained) throw new Error('Pending local recipe handoff');
 		const item = await this.journal.read();
 		if (!item) {
 			if (this.#staged) throw new Error(this.#staged.durable ? 'Durable local recipe journal retired; reload' : 'Local recipe capture not yet durable');
@@ -217,7 +245,8 @@ export class RecipeCaptureCoordinator {
 		return (await this.#deliver(item)).marker;
 	}
 
-	async #deliver(item: CaptureItem): Promise<Acknowledged> {
+	async #deliver(item: RecipeJournalItem): Promise<Acknowledged> {
+		if (isUnownedItem(item)) return this.#deliverUnowned(item);
 		let delivery = await this.history.once<Delivery>('recipeCaptureDelivery', item);
 		if (delivery.state === 'ready') {
 			// Even an AlreadyApplied reply isn't receipt evidence. Re-read the
@@ -245,6 +274,16 @@ export class RecipeCaptureCoordinator {
 		return { marker, updates: effects.state === 'apply' ? effects.updates : [] };
 	}
 
+	/** An unowned shot: its debit, then its row, then retirement. Each step
+	 * is idempotent, so a retry or a reload replays the same envelope. */
+	async #deliverUnowned(item: UnownedItem): Promise<Acknowledged> {
+		if (item.unowned.debit) this.library.applyUnownedDebit(item.unowned.debit);
+		if (item.unowned.rowJson !== null) await this.history.once('recipeUnownedRow', item);
+		await this.journal.retire(item);
+		this.#staged = null;
+		return { marker: null, updates: [] };
+	}
+
 	/** Seal the exact payload once. Retrying must never call the core again. */
 	async #commit(capture: CaptureCommit): Promise<Acknowledged> {
 		if (this.#staged) throw new Error('Local recipe capture unresolved');
@@ -254,6 +293,36 @@ export class RecipeCaptureCoordinator {
 		this.#staged.durable = true;
 		const acknowledged = await this.#deliver(item);
 		this.#known = capture.checkpoint.stamp;
+		return acknowledged;
+	}
+
+	/** An unowned shot's frozen row and debit, in their own envelope. */
+	async #commitUnowned(unowned: UnownedDelivery): Promise<Acknowledged> {
+		if (this.#staged) throw new Error('Local recipe capture unresolved');
+		const item: UnownedItem = { tab: `${RECIPE_UNOWNED_TAB}${crypto.randomUUID()}`, seq: 1, atMs: Date.now(), unowned };
+		this.#staged = { item, durable: false };
+		await this.journal.save(item);
+		this.#staged.durable = true;
+		return this.#deliver(item);
+	}
+
+	/** The retained head's own staged envelope, never a new one: saved if
+	 * its first save failed (a capture only at its original predecessor),
+	 * then delivered. */
+	async #redeliver(): Promise<Acknowledged> {
+		const staged = this.#staged!;
+		const item = await this.journal.read();
+		if (!item) {
+			if (staged.durable) throw new Error('Durable local recipe journal retired; reload');
+			if (!isUnownedItem(staged.item)) {
+				const delivery = await this.history.once<Delivery>('recipeCaptureDelivery', staged.item);
+				if (delivery.state !== 'ready') throw new Error('Local recipe capture predecessor changed; reload');
+			}
+			await this.journal.save(staged.item);
+		} else if (JSON.stringify(item) !== JSON.stringify(staged.item)) throw new Error('Local recipe journal changed; reload');
+		staged.durable = true;
+		const acknowledged = await this.#deliver(staged.item);
+		if (!isUnownedItem(staged.item)) this.#known = staged.item.capture.checkpoint.stamp;
 		return acknowledged;
 	}
 
@@ -270,6 +339,7 @@ export class RecipeCaptureCoordinator {
 	/** Explicit recovery of a prepared in-memory item when its initial journal save failed. */
 	async #retry(): Promise<void> {
 		const staged = this.#staged;
+		if (this.#retained) throw new Error('Pending local recipe handoff');
 		if (staged && !await this.journal.read()) {
 			// A known-durable item may have been completed and retired by another
 			// coordinator. Never recreate it, even if the receipt still matches.
@@ -277,6 +347,7 @@ export class RecipeCaptureCoordinator {
 			// The original save's acknowledgement was uncertain. Only the Rust
 			// authority's exact Ready proof (epoch, predecessor, RPC identity)
 			// permits publishing this still-uncommitted item for the first time.
+			if (isUnownedItem(staged.item)) throw new Error('Pending local recipe handoff');
 			const delivery = await this.history.once<Delivery>('recipeCaptureDelivery', staged.item);
 			if (delivery.state !== 'ready') throw new Error('Local recipe capture predecessor changed; reload');
 			await this.journal.save(staged.item);
@@ -291,6 +362,9 @@ export class RecipeCaptureCoordinator {
 	async #resume(at: At, fallbackDoseG: number | null): Promise<void> {
 		await this.#recover();
 		if (this.#halted || this.#ordinaryPending || this.#heldShot || this.core.recipe_pending_kind()) throw new Error('Pending local recipe handoff');
+		// From here every recordable completion carries its own native
+		// identity and queues for this one consumer, never the ordinary slot.
+		this.core.recipe_set_local_capture(true);
 		const { facts, checkpoint } = await this.#facts(fallbackDoseG, true);
 		try {
 			if (checkpoint) {
@@ -323,46 +397,115 @@ export class RecipeCaptureCoordinator {
 		}
 	}
 
-	/** The real FIFO: take the typed head, retain the original physical handle. */
-	async #drain(completion: RecipeCompletion | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void> {
-		await this.#recover();
-		if (this.#halted || this.#ordinaryPending || this.#heldShot) throw new Error('Pending local recipe handoff');
+	/**
+	 * The real FIFO, the one consumer of every native head: take the typed
+	 * head, retain it (and its original physical handle), journal and deliver
+	 * it, then present it. A shot or unowned head is taken only with the
+	 * context of the completion the core stamped with its identity; any
+	 * other context fails closed. A failed journal save or delivery keeps the
+	 * head retained, and the next drain delivers that same envelope first.
+	 */
+	async #drain(completions: RecipeCompletion | readonly RecipeCompletion[] | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void> {
+		for (const c of completions === null ? [] : Array.isArray(completions) ? completions : [completions as RecipeCompletion]) {
+			if (c.capture !== null && !this.#contexts.has(c.capture)) this.#contexts.set(c.capture, c);
+		}
+		if (this.#halted || this.#ordinaryPending) throw new Error('Pending local recipe handoff');
+		if (this.#retained) await this.#land(this.#retained, committed);
+		else {
+			await this.#recover();
+			if (this.#heldShot) throw new Error('Pending local recipe handoff');
+		}
 		while (this.core.recipe_pending_kind()) {
-			const { facts } = await this.#facts(fallbackDoseG);
+			let head: Retained;
 			try {
-				if (this.core.recipe_pending_kind() === 'session') {
-					const capture = JSON.parse(this.core.recipe_take_session_json(JSON.stringify(facts))) as CaptureCommit;
-					const { updates } = await this.#commit(capture);
-					await this.#afterCommit({ capture, physical: null, undo: null, emptied: updates.filter((u) => u.emptied).map((u) => u.beanId) }, committed);
-				} else if (this.core.recipe_pending_kind() === 'shot') {
-					// Only the completion the core stamped with this head's identity
-					// may consume it; any other context fails closed.
-					const head = this.core.recipe_pending_capture();
-					if (!completion || completion.capture === null || head !== completion.capture) {
-						throw new Error('Physical recipe handoff has no matching completion event');
-					}
-					const handle = this.core.recipe_take_shot_json(head, JSON.stringify(completion.ctx));
-					if (!handle) throw new Error('Missing physical recipe handoff');
-					this.#heldShot = handle;
-					const capture = JSON.parse(handle.prepare_capture_json(JSON.stringify(facts))) as CaptureCommit;
-					const physical = JSON.parse(handle.snapshot_json()).shot as Record<string, unknown>;
-					const { marker: proof, updates } = await this.#commit(capture);
-					if (capture.aborted_ground && !proof) throw new Error('Missing acknowledged abort proof');
-					const undo = capture.aborted_ground && proof ? new DiscardUndo(handle, proof) : null;
-					if (!undo) { handle.free(); this.#heldShot = null; }
-					await this.#afterCommit({ capture, physical, undo, emptied: updates.filter((u) => u.emptied).map((u) => u.beanId) }, committed);
-					this.#heldShot = null;
-				} else {
-					// 'unowned' (a claimless recordable completion queued behind an
-					// earlier handoff) needs a shell that drains asynchronously,
-					// as Android does. This page drains every input before the
-					// next, and a failed drain halts it, so it never reaches one.
-					throw new Error('Unknown recipe handoff');
-				}
+				const { facts } = await this.#facts(fallbackDoseG);
+				head = this.#take(facts, fallbackDoseG);
 			} catch (e) {
+				// A take may have popped its head: never move on past it.
 				this.#halted = true;
 				throw e;
 			}
+			await this.#land(head, committed);
+		}
+	}
+
+	#take(facts: LocalFacts, fallbackDoseG: number | null): Retained {
+		const kind = this.core.recipe_pending_kind();
+		if (kind === 'session') {
+			const capture = JSON.parse(this.core.recipe_take_session_json(JSON.stringify(facts))) as CaptureCommit;
+			return { completion: null, capture, unowned: null, handle: null, physical: null };
+		}
+		if (kind !== 'shot' && kind !== 'unowned') throw new Error('Unknown recipe handoff');
+		const head = this.core.recipe_pending_capture();
+		const completion = head == null ? undefined : this.#contexts.get(head);
+		if (head == null || !completion) throw new Error('Physical recipe handoff has no matching completion event');
+		this.#contexts.delete(head);
+		if (kind === 'shot') {
+			const handle = this.core.recipe_take_shot_json(head, JSON.stringify(completion.ctx));
+			if (!handle) throw new Error('Missing physical recipe handoff');
+			this.#heldShot = handle;
+			const capture = JSON.parse(handle.prepare_capture_json(JSON.stringify(facts))) as CaptureCommit;
+			const physical = JSON.parse(handle.snapshot_json()).shot as Record<string, unknown>;
+			return { completion: head, capture, unowned: null, handle, physical };
+		}
+		// A claimless completion: the native row the ordinary take would
+		// assemble, with its debit frozen here and delivered in its envelope.
+		const raw = this.core.recipe_take_unowned_json(head, JSON.stringify(completion.ctx));
+		if (raw === 'null') throw new Error('Missing unowned recipe shot');
+		const shot = JSON.parse(raw) as Record<string, unknown>;
+		return { completion: head, capture: null, unowned: this.#unownedDelivery(shot, completion, fallbackDoseG), handle: null, physical: shot };
+	}
+
+	/** Android's unowned delivery: the shot's own bag debit by the core's
+	 * rule, the row with its `bagDebit` (none while an aborted pull waits for
+	 * its Undo), and the facts its presentation needs. */
+	#unownedDelivery(shot: Record<string, unknown>, completion: RecipeCompletion, fallbackDoseG: number | null): UnownedDelivery {
+		if (!completion.content) throw new Error('Unowned completion has no event facts');
+		const disposition = completion.content.disposition ?? 'Record';
+		const effects = JSON.parse(shotEffectsJson(JSON.stringify({ disposition: ShotDisposition[disposition], recordedHere: true, replay: false }))) as ShotEffects;
+		const dose = (shot.metadata as { dose?: number | null } | undefined)?.dose ?? fallbackDoseG;
+		const beanId = (shot.bean as { beanId?: string | null } | null | undefined)?.beanId || null;
+		const planned = beanId ? this.library.unownedDebitPlan(beanId, dose, effects.debit) : null;
+		const row = planned?.plan.bagDebit != null ? { ...shot, bagDebit: planned.plan.bagDebit } : shot;
+		const rowJson = JSON.stringify(row);
+		return {
+			rowJson: effects.record && !effects.offerUndo ? rowJson : null,
+			debit: planned?.debit ?? null,
+			present: { shotJson: rowJson, content: completion.content, doseG: dose, beanId, emptied: planned?.plan.emptied === true }
+		};
+	}
+
+	/** Journal and deliver the retained head (its staged envelope, if it has
+	 * one), then present it. Only an unsaved or undelivered envelope keeps it
+	 * retained; any other failure is uncertain and halts. */
+	async #land(head: Retained, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void> {
+		this.#retained = head;
+		let acknowledged: Acknowledged;
+		try {
+			if (this.#staged) acknowledged = await this.#redeliver();
+			else if (head.unowned) acknowledged = await this.#commitUnowned(head.unowned);
+			else acknowledged = await this.#commit(head.capture!);
+		} catch (e) {
+			if (!this.#staged) this.#halted = true;
+			throw e;
+		}
+		try {
+			let undo: DiscardUndo | null = null;
+			if (head.handle) {
+				const { marker: proof } = acknowledged;
+				if (head.capture?.aborted_ground && !proof) throw new Error('Missing acknowledged abort proof');
+				undo = head.capture?.aborted_ground && proof ? new DiscardUndo(head.handle, proof) : null;
+				if (!undo) { head.handle.free(); this.#heldShot = null; }
+			}
+			this.#retained = null;
+			const present = head.unowned?.present;
+			const emptied = present ? (present.emptied && typeof present.beanId === 'string' ? [present.beanId] : []) :
+				acknowledged.updates.filter((u) => u.emptied).map((u) => u.beanId);
+			await this.#afterCommit({ completion: head.completion, capture: head.capture, unowned: head.unowned, physical: head.physical, undo, emptied }, committed);
+			this.#heldShot = null;
+		} catch (e) {
+			this.#halted = true;
+			throw e;
 		}
 	}
 

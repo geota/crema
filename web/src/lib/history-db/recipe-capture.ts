@@ -19,6 +19,22 @@ export interface CaptureCommit {
 	aborted_ground?: unknown;
 }
 export interface CaptureItem { tab: string; seq: number; atMs: number; capture: CaptureCommit }
+/** An unowned shot's exact bag update: the bag was at `before` when frozen. */
+export interface UnownedDebit { beanId: string; before: number; remaining: number }
+/**
+ * An unowned (claimless) shot's frozen delivery: the exact native row with
+ * its `bagDebit` (`null` when the shot isn't kept as a row, an aborted
+ * pull's until its Undo), the exact bag update, and the shell's own
+ * presentation facts. Android's `android-unowned:` envelope.
+ */
+export interface UnownedDelivery { rowJson: string | null; debit: UnownedDebit | null; present: Record<string, unknown> }
+export interface UnownedItem { tab: string; seq: number; atMs: number; unowned: UnownedDelivery }
+/** The journal holds one envelope of either kind. */
+export type RecipeJournalItem = CaptureItem | UnownedItem;
+export const RECIPE_UNOWNED_TAB = 'unowned:';
+export function isUnownedItem(item: RecipeJournalItem): item is UnownedItem {
+	return item.tab.startsWith(RECIPE_UNOWNED_TAB) && 'unowned' in item;
+}
 export type Delivery = { state: 'ready' | 'committed' } | { state: 'blocked'; reason: string };
 export type LibraryEffects = { state: 'noChange' | 'alreadyApplied' } |
 	{ state: 'apply'; marker: CaptureMarker; updates: BagUpdate[] } |
@@ -29,7 +45,7 @@ export const RECIPE_JOURNAL_NAME = 'crema-recipe-capture.v1.json';
 export const RECIPE_CAPTURE_LOCK = 'crema-recipe-local-writer';
 
 /** Only absence is recoverable as no entry. Malformed/unreadable data blocks. */
-export async function readRecipeJournal(): Promise<CaptureItem | null> {
+export async function readRecipeJournal(): Promise<RecipeJournalItem | null> {
 	const root = await navigator.storage.getDirectory();
 	let handle: FileSystemFileHandle;
 	try {
@@ -42,16 +58,22 @@ export async function readRecipeJournal(): Promise<CaptureItem | null> {
 	// A newly created file can be empty after death before the atomic close.
 	// No history call may have occurred before that close succeeds.
 	if (text === '') return null;
-	const item = JSON.parse(text) as CaptureItem;
+	const item = JSON.parse(text) as RecipeJournalItem;
 	if (!item || typeof item.tab !== 'string' || !item.tab || !Number.isSafeInteger(item.seq) || item.seq < 1 ||
-		!Number.isSafeInteger(item.atMs) || !item.capture?.checkpoint?.stamp) throw new Error('Invalid local recipe journal');
+		!Number.isSafeInteger(item.atMs) || !validPayload(item)) throw new Error('Invalid local recipe journal');
 	return item;
+}
+
+function validPayload(item: RecipeJournalItem): boolean {
+	if (!isUnownedItem(item)) return !!(item as Partial<CaptureItem>).capture?.checkpoint?.stamp;
+	const { rowJson, debit } = item.unowned ?? {};
+	return (rowJson === null || typeof rowJson === 'string') && (debit === null || (typeof debit === 'object' && typeof debit.beanId === 'string'));
 }
 
 /** The OPFS writable stream replaces the old file only on successful close. */
 export const recipeJournal = {
 	read: readRecipeJournal,
-	async save(item: CaptureItem): Promise<void> {
+	async save(item: RecipeJournalItem): Promise<void> {
 		const existing = await readRecipeJournal();
 		if (existing) {
 			if (JSON.stringify(existing) !== JSON.stringify(item)) throw new Error('Unresolved local recipe journal');
@@ -68,7 +90,7 @@ export const recipeJournal = {
 			throw e;
 		}
 	},
-	async retire(item: CaptureItem): Promise<void> {
+	async retire(item: RecipeJournalItem): Promise<void> {
 		const existing = await readRecipeJournal();
 		if (!existing || JSON.stringify(existing) !== JSON.stringify(item)) throw new Error('Local recipe journal changed');
 		await (await navigator.storage.getDirectory()).removeEntry(RECIPE_JOURNAL_NAME);
@@ -105,7 +127,7 @@ function enterOrdinaryWriter(): () => void {
 
 /** A short ordinary side effect uses the same checked shared admission as a
  * normal page, never the exclusive recipe lease. No legacy fallback here. */
-export async function withOrdinaryRecipeWriter<T>(readJournal: () => Promise<CaptureItem | null>, work: () => T | Promise<T>): Promise<T> {
+export async function withOrdinaryRecipeWriter<T>(readJournal: () => Promise<RecipeJournalItem | null>, work: () => T | Promise<T>): Promise<T> {
 	requireLocalRecipeWriterAdmission();
 	if (!navigator.locks) throw new Error('Local recipe writer requires Web Locks');
 	return navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
