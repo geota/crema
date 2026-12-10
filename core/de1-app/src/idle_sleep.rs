@@ -6,7 +6,8 @@
 //!
 //! - **by the shells**, through [`CremaCore::idle_sleep`]: the user's
 //!   timeout, user activity (touch, keys, navigation, foreground return,
-//!   mirror relay), the link state and a periodic tick;
+//!   mirror relay) and the link state, and the periodic tick through
+//!   [`CremaCore::presence_tick`], after the schedule;
 //! - **by the core itself**: every machine-state report, the firmware build
 //!   and model reads, every state the app requests (a Sleep is adopted as the
 //!   episode's send, anything else counts as activity), every profile upload,
@@ -97,8 +98,11 @@ impl CremaCore {
                 if !self.read_only {
                     // A Bengle's scheduled wake window pins the countdown like
                     // work does (X18), without holding the schedule's own
-                    // Sleep.
-                    let busy = self.idle_sleep_busy() || self.schedule_holds_idle_sleep();
+                    // Sleep; so does any state write the Sleep could race
+                    // (the fence every core-initiated write shares).
+                    let busy = self.idle_sleep_busy()
+                        || self.state_write_contended()
+                        || self.schedule_holds_idle_sleep();
                     let action = self.idle_sleep.tick(now_ms, busy);
                     self.apply_idle_sleep_action(action, &mut out);
                 }
@@ -391,9 +395,15 @@ mod tests {
             let back = at + 5 * MIN;
             drop_and_return(&mut core, at, back);
             drop_and_return(&mut core, back + MIN, back + 3 * MIN);
-            // Each reconnect that finds it awake starts a new episode
-            // (#954), the cap included: due from the last one.
-            let due = back + 3 * MIN + u64::from(sleeps_after) * MIN;
+            // Each reconnect that finds it awake restarts the user's
+            // "Sleep after" (#954); the unattended cap stays 2 h from the
+            // wake seen taking (the first reconnect's report), however often
+            // the link comes back after it (#1026 review 5).
+            let due = if minutes == 0 {
+                back + u64::from(sleeps_after) * MIN
+            } else {
+                back + 3 * MIN + u64::from(sleeps_after) * MIN
+            };
             assert_eq!(core.idle_sleep_due_ms(), Some(due), "{minutes}");
             assert_eq!(sleep_writes(&tick(&mut core, due - 1)), 0, "{minutes}");
             assert_eq!(sleep_writes(&tick(&mut core, due)), 1, "{minutes}");

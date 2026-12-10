@@ -284,6 +284,37 @@ fn iso_weekday(local_ms: i64) -> u8 {
     u8::try_from((day + 3).rem_euclid(7) + 1).unwrap_or(1)
 }
 
+/// Whether `hour:minute` on one of `days` occurs exactly at local `at_ms`.
+fn occurs_at(hour: u8, minute: u8, days: &[u8], at_ms: i64) -> bool {
+    valid_time(hour, minute)
+        && at_ms.rem_euclid(DAY_MS) == (i64::from(hour) * 60 + i64::from(minute)) * MINUTE_MS
+        && days_or_all(days).contains(&iso_weekday(at_ms))
+}
+
+impl MachineSchedule {
+    /// Whether this schedule, as it stands, has an enabled `action` time
+    /// occurring at local `at_ms`: an edit keeps a due wake or sleep still
+    /// waiting for the machine only if so (#954, #1026 review 1). It reads
+    /// the occurrence itself, never the runner's watermark, so it gives the
+    /// same answer after any number of edits.
+    #[must_use]
+    pub fn occurs_at(&self, action: ScheduleAction, at_ms: i64) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        match action {
+            ScheduleAction::Wake => self
+                .wakes
+                .iter()
+                .any(|w| w.enabled && occurs_at(w.hour, w.minute, &w.days, at_ms)),
+            ScheduleAction::Sleep => self
+                .sleeps
+                .iter()
+                .any(|s| s.enabled && occurs_at(s.hour, s.minute, &s.days, at_ms)),
+        }
+    }
+}
+
 /// The latest occurrence of `hour:minute` on one of `days` at or before
 /// `local_ms`, within the last week.
 fn last_occurrence(hour: u8, minute: u8, days: &[u8], local_ms: i64) -> Option<i64> {
@@ -357,31 +388,14 @@ impl ScheduleRunner {
         self.fired_sleep = Some(local_ms);
     }
 
-    /// Whether the wake and the sleep occurrences that fired last are still
-    /// times of `schedule` at local `local_ms` (an enabled schedule with an
-    /// enabled wake, or sleep, at that time): an edit keeps a wake or sleep
-    /// still waiting for the machine only if so (#954 item 2). Call before
-    /// [`rebase`](Self::rebase), which forgets them.
+    /// The occurrence (local ms) that `due`, just returned by
+    /// [`tick`](Self::tick), fired for.
     #[must_use]
-    pub fn fired_still_scheduled(&self, schedule: &MachineSchedule, local_ms: i64) -> (bool, bool) {
-        if !schedule.enabled {
-            return (false, false);
+    pub fn occurrence(&self, due: Due) -> Option<i64> {
+        match due {
+            Due::Wake => self.fired_wake,
+            Due::ClockSleep => self.fired_sleep,
         }
-        let wake = self.fired_wake.is_some_and(|f| {
-            schedule
-                .wakes
-                .iter()
-                .filter(|w| w.enabled)
-                .any(|w| last_occurrence(w.hour, w.minute, &w.days, local_ms) == Some(f))
-        });
-        let sleep = self.fired_sleep.is_some_and(|f| {
-            schedule
-                .sleeps
-                .iter()
-                .filter(|s| s.enabled)
-                .any(|s| last_occurrence(s.hour, s.minute, &s.days, local_ms) == Some(f))
-        });
-        (wake, sleep)
     }
 
     /// What is due at local `local_ms` (UTC `utc_ms`), at most one thing. A

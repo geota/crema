@@ -1309,11 +1309,10 @@ pub struct CremaCore {
     schedule: de1_domain::wake_schedule::MachineSchedule,
     /// What of the schedule has fired; survives [`reset`](Self::reset).
     schedule_runner: de1_domain::wake_schedule::ScheduleRunner,
-    /// A due wake waiting for the link or the machine's state, until this
-    /// local time.
-    schedule_pending_wake_until: Option<i64>,
-    /// A due sleep waiting for an idle machine, until this local time.
-    schedule_pending_sleep_until: Option<i64>,
+    /// What the last due wake or sleep still asks of the machine, until the
+    /// machine shows it (see [`ScheduleIntent`](crate::schedule::ScheduleIntent)).
+    /// Survives [`reset`](Self::reset).
+    schedule_intent: Option<crate::schedule::ScheduleIntent>,
     /// The last schedule tick found a Bengle inside its scheduled wake
     /// window: idle sleep holds off (X18, #678).
     schedule_hold: bool,
@@ -1714,8 +1713,7 @@ impl CremaCore {
             idle_sleep: de1_domain::idle_sleep::IdleSleepPolicy::new(),
             schedule: de1_domain::wake_schedule::MachineSchedule::default(),
             schedule_runner: de1_domain::wake_schedule::ScheduleRunner::default(),
-            schedule_pending_wake_until: None,
-            schedule_pending_sleep_until: None,
+            schedule_intent: None,
             schedule_hold: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
@@ -4475,10 +4473,7 @@ impl CremaCore {
         // Bengle gets its windows again on the next link.
         let schedule = std::mem::take(&mut self.schedule);
         let schedule_runner = std::mem::take(&mut self.schedule_runner);
-        let schedule_pending = (
-            self.schedule_pending_wake_until,
-            self.schedule_pending_sleep_until,
-        );
+        let schedule_intent = self.schedule_intent;
         // Upload numbers stay unique across a reconnect (see the field).
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
@@ -4496,10 +4491,7 @@ impl CremaCore {
         self.idle_sleep = idle_sleep;
         self.schedule = schedule;
         self.schedule_runner = schedule_runner;
-        (
-            self.schedule_pending_wake_until,
-            self.schedule_pending_sleep_until,
-        ) = schedule_pending;
+        self.schedule_intent = schedule_intent;
         self.firmware_flash = firmware_flash;
         self.read_only = read_only;
         self.scale = scale;

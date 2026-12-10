@@ -305,13 +305,25 @@ pub struct IdleSleepPolicy {
     /// The timeout, minutes; `None` until the shell configures it (inert),
     /// `Some(0)` = Never.
     minutes: Option<u32>,
+    /// The user's countdown runs from here: the last use, or the last
+    /// reconnect that found the machine awake.
     last_activity_ms: Option<u64>,
+    /// The unattended cap runs from here: the last use (activity, work, the
+    /// wake itself), never a reconnect, so a flapping link can't hold an
+    /// unattended wake awake for good (#1026 review 5).
+    last_use_ms: Option<u64>,
     /// Activity the orchestrator saw without a shell timestamp (a command,
     /// a profile upload, a machine-state transition) — stamped at the next
     /// tick.
     activity_pending: bool,
+    /// A reconnect found the machine awake: the user's countdown restarts at
+    /// the next tick (#954); the cap's doesn't.
+    reconnect_pending: bool,
     /// A Sleep the app sent outside this policy (power button, quit) —
-    /// adopted at the next tick so the timer never sends a second one.
+    /// adopted at the next tick so the timer never sends a second one. An
+    /// intent the machine's Sleep report resolves: a Sleep seen first
+    /// consumes it, so a wake right after starts a clean countdown with no
+    /// stale retry (#1026 review 4).
     app_sleep_pending: bool,
     state: Option<(MachineState, SubState)>,
     link_ready: bool,
@@ -336,7 +348,9 @@ impl IdleSleepPolicy {
         Self {
             minutes: None,
             last_activity_ms: None,
+            last_use_ms: None,
             activity_pending: false,
+            reconnect_pending: false,
             app_sleep_pending: false,
             state: None,
             link_ready: false,
@@ -381,6 +395,7 @@ impl IdleSleepPolicy {
     /// once per [`PRESENCE_THROTTLE_MS`].
     pub fn activity(&mut self, now_ms: u64) -> bool {
         self.last_activity_ms = Some(now_ms);
+        self.last_use_ms = Some(now_ms);
         self.activity_pending = false;
         self.reported_block = None;
         if matches!(self.phase, Phase::Requested { .. }) {
@@ -422,6 +437,9 @@ impl IdleSleepPolicy {
     /// machine still asleep ends it. A machine already awake has the
     /// cap at once, until it sleeps.
     pub fn note_unattended_wake(&mut self) {
+        // The cap counts from the wake at the latest (from a later use if
+        // any), even for a machine that was already awake.
+        self.activity_pending = true;
         self.unattended = match self.state {
             Some((state, _)) if !asleep(state) => Unattended::Awake,
             _ => Unattended::Sent {
@@ -438,14 +456,30 @@ impl IdleSleepPolicy {
         self.unattended = Unattended::No;
     }
 
-    /// The timeout this episode runs on: the user's, or the unattended cap
-    /// in place of Never or of a timeout not configured yet.
-    fn effective_minutes(&self) -> Option<u32> {
-        match (self.minutes, self.unattended) {
-            (None | Some(0), Unattended::Sent { .. } | Unattended::Awake) => {
-                Some(UNATTENDED_SLEEP_CAP_MIN)
-            }
-            (minutes, _) => minutes,
+    /// An unattended wake's cap applies (sent or taken).
+    fn unattended(&self) -> bool {
+        matches!(self.unattended, Unattended::Sent { .. } | Unattended::Awake)
+    }
+
+    /// When this episode's countdown runs out: the user's "Sleep after" from
+    /// the last use or reconnect, and for an unattended wake (X36) also
+    /// [`UNATTENDED_SLEEP_CAP_MIN`] from the last use, whichever is first.
+    /// The cap stands in for Never and for a timer not configured yet, and a
+    /// reconnect never moves it (#1026 review 5). `None`: nothing will
+    /// sleep it (Never, attended; or unconfigured).
+    fn due_ms(&self) -> Option<u64> {
+        let user = self
+            .minutes
+            .filter(|&m| m > 0)
+            .zip(self.last_activity_ms)
+            .map(|(m, last)| last + u64::from(m) * 60_000);
+        let cap = self
+            .last_use_ms
+            .filter(|_| self.unattended())
+            .map(|last| last + u64::from(UNATTENDED_SLEEP_CAP_MIN) * 60_000);
+        match (user, cap) {
+            (Some(user), Some(cap)) => Some(user.min(cap)),
+            (user, cap) => user.or(cap),
         }
     }
 
@@ -455,12 +489,10 @@ impl IdleSleepPolicy {
     /// countdown moves it on at every tick.
     #[must_use]
     pub fn sleep_due_ms(&self) -> Option<u64> {
-        let minutes = self.effective_minutes().filter(|&m| m > 0)?;
         if self.phase != Phase::Counting {
             return None;
         }
-        self.last_activity_ms
-            .map(|last| last + u64::from(minutes) * 60_000)
+        self.due_ms()
     }
 
     /// The firmware build and machine model, once read — they decide the
@@ -484,6 +516,8 @@ impl IdleSleepPolicy {
             ) {
                 self.unattended = Unattended::No;
             }
+            // Crema's own Sleep, if one is waiting to be adopted, is done.
+            self.app_sleep_pending = false;
             self.phase = Phase::Asleep;
             self.reported_block = None;
             return;
@@ -503,8 +537,9 @@ impl IdleSleepPolicy {
             // (#954). decaid restarts its timer on the first snapshot after
             // a connect (`presence_controller.dart:176-187`, the state is
             // null on connect) and Decenza on the phase change a disconnect
-            // and a reconnect make (`main.qml:577-583`).
-            self.activity_pending = true;
+            // and a reconnect make (`main.qml:577-583`). The unattended
+            // cap's start stays where it was.
+            self.reconnect_pending = true;
         }
         let was_active = prev.is_some_and(active);
         if active(state) != was_active || (active(state) && prev != Some(state)) {
@@ -560,9 +595,10 @@ impl IdleSleepPolicy {
                 Some(_) => {}
             }
         }
-        let Some(minutes) = self.effective_minutes() else {
+        // Inert until configured, unless an unattended wake's cap applies.
+        if self.minutes.is_none() && !self.unattended() {
             return IdleSleepAction::None;
-        };
+        }
         if self.app_sleep_pending {
             self.app_sleep_pending = false;
             if self.phase != Phase::Asleep {
@@ -576,15 +612,21 @@ impl IdleSleepPolicy {
         if self.activity_pending
             || busy
             || self.state.is_some_and(|(s, _)| active(s))
-            || self.last_activity_ms.is_none_or(|t| t > now_ms)
+            || self.last_use_ms.is_none_or(|t| t > now_ms)
         {
             self.activity_pending = false;
+            self.reconnect_pending = false;
+            self.last_activity_ms = Some(now_ms);
+            self.last_use_ms = Some(now_ms);
+            self.reported_block = None;
+        } else if self.reconnect_pending || self.last_activity_ms.is_none_or(|t| t > now_ms) {
+            self.reconnect_pending = false;
             self.last_activity_ms = Some(now_ms);
             self.reported_block = None;
         }
-        if minutes == 0 {
+        let Some(due) = self.due_ms() else {
             return IdleSleepAction::None;
-        }
+        };
         match self.phase {
             Phase::Asleep => return IdleSleepAction::None,
             Phase::Requested { at_ms, attempts } => {
@@ -594,6 +636,7 @@ impl IdleSleepPolicy {
                 if attempts >= IDLE_SLEEP_MAX_ATTEMPTS {
                     self.phase = Phase::Counting;
                     self.last_activity_ms = Some(now_ms);
+                    self.last_use_ms = Some(now_ms);
                     return IdleSleepAction::Unconfirmed;
                 }
                 // The retry checks for work as the first send did: a lost
@@ -612,8 +655,7 @@ impl IdleSleepPolicy {
             }
             Phase::Counting => {}
         }
-        let last = self.last_activity_ms.unwrap_or(now_ms);
-        if now_ms.saturating_sub(last) < u64::from(minutes) * 60_000 {
+        if now_ms < due {
             return IdleSleepAction::None;
         }
         if self.state.is_some_and(|(s, _)| asleep(s)) {
@@ -1236,6 +1278,79 @@ mod tests {
     /// The same rule never wakes or sleeps an asleep machine: a reconnect
     /// that finds it asleep stays quiet, and its wake later restarts the
     /// countdown as any wake does.
+    /// #1026 review 5: a flapping link restarts the user's countdown on
+    /// every reconnect (#954), but never the unattended cap: an unattended
+    /// wake on Never still sleeps 2 h after its wake, however often the
+    /// link comes back in between.
+    #[test]
+    fn reconnects_never_move_the_unattended_cap() {
+        let mut p = unattended_wake();
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert_eq!(p.tick(T0, false), IdleSleepAction::None);
+        let cap = u64::from(UNATTENDED_SLEEP_CAP_MIN) * MIN;
+        let mut t = T0;
+        while t + 10 * MIN < T0 + cap {
+            t += 10 * MIN;
+            p.link(false);
+            p.link(true);
+            p.machine_state(MachineState::Idle, SubState::Ready);
+            assert_eq!(
+                p.tick(t, false),
+                IdleSleepAction::None,
+                "+{} min",
+                (t - T0) / MIN
+            );
+        }
+        assert_eq!(p.sleep_due_ms(), Some(T0 + cap));
+        assert_eq!(
+            p.tick(T0 + cap, false),
+            IdleSleepAction::Sleep { attempt: 1 }
+        );
+    }
+
+    /// The same with a finite "Sleep after" on an unattended wake: each
+    /// reconnect restarts the user's 60 min, and the cap still bounds it.
+    #[test]
+    fn the_cap_bounds_a_finite_sleep_after_under_reconnects() {
+        let mut p = unattended_wake();
+        p.configure(60);
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert_eq!(p.tick(T0, false), IdleSleepAction::None);
+        let cap = u64::from(UNATTENDED_SLEEP_CAP_MIN) * MIN;
+        let mut t = T0;
+        let mut slept = None;
+        while t < T0 + cap + 30 * MIN {
+            t += 30_000;
+            if (t - T0).is_multiple_of(40 * MIN) {
+                p.link(false);
+                p.link(true);
+                p.machine_state(MachineState::Idle, SubState::Ready);
+            }
+            if p.tick(t, false) == (IdleSleepAction::Sleep { attempt: 1 }) {
+                slept = Some(t);
+                break;
+            }
+        }
+        assert_eq!(slept, Some(T0 + cap));
+    }
+
+    /// #1026 review 4: Sleep from Crema's power button, the DE1 confirms it,
+    /// and someone wakes it at the group head before the next tick. The
+    /// confirmed Sleep consumed the app's request, so the wake starts a
+    /// clean countdown: no retry Sleep a minute later.
+    #[test]
+    fn a_confirmed_app_sleep_leaves_no_stale_retry() {
+        let mut p = ready();
+        p.note_app_sleep();
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.machine_state(MachineState::Idle, SubState::Heating);
+        assert!(run(&mut p, T0 + 30_000, T0 + 60 * MIN).is_empty());
+        assert_eq!(
+            p.tick(T0 + 60 * MIN + 30_000, false),
+            IdleSleepAction::Sleep { attempt: 1 }
+        );
+    }
+
     #[test]
     fn a_reconnect_to_an_asleep_machine_stays_quiet() {
         let mut p = ready();

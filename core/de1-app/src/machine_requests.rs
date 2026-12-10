@@ -404,17 +404,30 @@ impl CremaCore {
     }
 
     /// Shared admission fence for delayed one-way commands (notification
-    /// sleep, scheduled wake). No core state request or shot may be pending.
+    /// sleep, headless sleep and wake, the schedule's wake and sleep). No
+    /// core state request or shot may be pending.
     pub(crate) fn quiet_dispatch_ready(&self) -> bool {
         !self.read_only
             && self.link.state_seen
             && !self.link.headless_written
             && self.idle_sleep.link_ready()
-            && self.session.is_none()
-            && !self.state_request_outstanding()
-            && !self.request_held()
-            && self.guard() == Guard::Clear
+            && !self.state_write_contended()
             && !self.firmware_locks_writes()
+    }
+
+    /// Something in flight that a Sleep or a wake the core sends by itself
+    /// could race: a shot or a start on its way, a state request the machine
+    /// hasn't shown taken yet, a held request, a profile upload and its
+    /// guard window. The one predicate behind every core-initiated state
+    /// write: the quiet commands above, the schedule, and the idle sleep,
+    /// whose countdown it pins (#1026 review 6). The last report may still
+    /// say Idle while one of these is on its way.
+    pub(crate) fn state_write_contended(&self) -> bool {
+        self.session.is_some()
+            || self.shot_starting()
+            || self.state_request_outstanding()
+            || self.request_held()
+            || self.guard() != Guard::Clear
     }
 
     /// Build the usual request, but defer its write accounting until the

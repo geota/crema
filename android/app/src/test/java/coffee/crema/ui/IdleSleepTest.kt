@@ -100,6 +100,28 @@ class IdleSleepTest {
         assertEquals("""{"type":"Configure","content":{"minutes":0}}""", idleSleepInputJson(configureInput(-5)))
     }
 
+    /** The app's tick is the core's one presence tick (the schedule, then the
+     *  idle sleep, #1026 review 7): the periodic tick and [IdleSleepRunner.tick]
+     *  both go there, never to the plain idle-sleep feed. */
+    @Test
+    fun theTickGoesToTheOnePresenceTick() = runTest {
+        val fed = mutableListOf<IdleSleepInput>()
+        val ticks = mutableListOf<Long>()
+        val runner = IdleSleepRunner(
+            TestScope(testScheduler),
+            clock = { testScheduler.currentTime },
+            feed = { i, _ -> fed += i },
+            onTick = { now -> ticks += now },
+        )
+        runner.start()
+        advanceTimeBy(IDLE_SLEEP_TICK_MS + 1)
+        runCurrent()
+        runner.tick()
+        assertEquals(listOf(IDLE_SLEEP_TICK_MS, IDLE_SLEEP_TICK_MS + 1), ticks)
+        assertEquals(emptyList<IdleSleepInput>(), fed)
+        runner.stop()
+    }
+
     @Test
     fun theRunnerTicksEveryThirtySecondsOnTheInjectedClock() = runTest {
         val fed = mutableListOf<Pair<IdleSleepInput, Long>>()

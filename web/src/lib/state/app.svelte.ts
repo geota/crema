@@ -705,9 +705,9 @@ export class CremaApp {
 		this.idleSleep = new IdleSleepRunner({
 			core,
 			apply: (out) => this.applyCoreOutput(out),
-			minutes: () => getSettingsStore().current.idleSleepMin,
-			// The scheduled wake / sleep: only while this tab is open.
-			onTick: () => void this.scheduleTick()
+			// Its tick runs the scheduled wake / sleep too: only while this
+			// tab is open.
+			minutes: () => getSettingsStore().current.idleSleepMin
 		});
 		this.de1 = new De1Manager(core, {
 			onCoreOutput: (output) => this.applyCoreOutput(output),
@@ -2612,14 +2612,6 @@ export class CremaApp {
 	async applyMachineSchedule(schedule: MachineSchedule | null): Promise<void> {
 		const off: MachineSchedule = { enabled: false, wakes: [], sleeps: [] };
 		this.applyCoreOutput(await this.core.setMachineSchedule(schedule ?? off, localNowMs()));
-	}
-
-	/** One schedule check: the idle-sleep tick and a tab turning visible run it. */
-	async scheduleTick(): Promise<void> {
-		// Local and UTC of one instant: `performance.now()` pauses while the
-		// laptop sleeps, so it can't tell a DST jump from a long nap.
-		const now = new Date();
-		this.applyCoreOutput(await this.core.scheduleTick(localNowMs(now), now.getTime(), performance.now()));
 	}
 
 	/**
