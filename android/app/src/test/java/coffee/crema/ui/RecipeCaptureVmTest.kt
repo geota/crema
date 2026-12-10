@@ -786,6 +786,38 @@ class RecipeCaptureVmTest {
         assertEquals(setOf("s_shot0000", "s_shot0001"), VmHarness.rows(vm).map { stepOf(it) }.toSet())
     }
 
+    @Test fun `a signal during a round is kept for the one consumer, never a second concurrent round`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        val firstOut = pull(vm, 1_000uL, 12_000uL, frame = 3)
+        val secondOut = pull(vm, 14_000uL, 12_000uL, frame = 6)
+        var maxRounds = 0
+        var signalled = false
+        SafeFile.beforeRename = { if (it.name == stagedFile.name && !signalled) {
+            signalled = true
+            // Inside the first round's cut, off the main thread: the second
+            // completion's producer signals while the round runs. The main
+            // looper stays free meanwhile, so another consumer could start.
+            VmHarness.deliverCoreOutput(vm, secondOut)
+            VmHarness.drainCoreLane(vm)
+            val deadline = System.nanoTime() + 300_000_000L
+            while (System.nanoTime() < deadline) {
+                maxRounds = maxOf(maxRounds, controller.recipeRoundsInFlightForTest)
+                Thread.sleep(5)
+            }
+        } }
+        VmHarness.deliverCoreOutput(vm, firstOut)
+        VmHarness.drainCoreLane(vm)
+        waitWork(controller)
+        SafeFile.beforeRename = {}
+        assertTrue(signalled)
+        assertEquals(1, maxRounds, "one consumer: no second round runs alongside the first")
+        assertNull(core.recipePendingKind())
+        assertEquals(0, controller.recipeContextCountForTest)
+        assertEquals(setOf("s_shot0000", "s_shot0001"), VmHarness.rows(vm).map { stepOf(it) }.toSet())
+    }
+
     @Test fun `the drain consumer runs with the route and stops when it closes`() {
         val vm = setup()
         val controller = VmHarness.library(vm)

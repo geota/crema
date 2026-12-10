@@ -278,12 +278,18 @@ class LibraryController(
     // Producers only signal; a conflated channel keeps a signal sent while a
     // round runs, so it always goes round again. Only the consumer decides
     // whether it is blocked: after a failed round it waits for the explicit retry.
-    private var recipeSignals: kotlinx.coroutines.channels.Channel<Unit>? = null
-    private var recipeConsumer: Job? = null
-    private val recipeRetryWanted = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val recipeSignalled = java.util.concurrent.atomic.AtomicLong()
-    @Volatile private var recipeHandled = 0L
-    @Volatile private var recipeDrainAtMs = 0L
+    // Two conflated signals: a wake from any producer, and the explicit
+    // retry, which is the only way past a failed round. Guarded by
+    // [recipeRouteLock]; one consumer per open route.
+    private class RecipeConsumer(
+        val wake: kotlinx.coroutines.channels.Channel<Unit>,
+        val retry: kotlinx.coroutines.channels.Channel<Unit>,
+    ) {
+        lateinit var job: Job
+    }
+    private var recipeConsumer: RecipeConsumer? = null
+    // Rounds running now; the consumer's own count, read by tests.
+    @Volatile private var recipeRounds = 0
     // A claimless completion's frozen context. Its shot stays in the core's
     // one-shot ordinary slot until the consumer's cut takes and journals it.
     private var recipeClaimless: RecipePhysicalContext? = null
@@ -312,12 +318,19 @@ class LibraryController(
     @androidx.annotation.VisibleForTesting
     internal fun updateUiForTest(transform: (MainUiState) -> MainUiState) = updateUi(transform)
 
-    /** Every signal so far has been handled by a finished consumer round. */
+    /** No round running and no signal waiting. A signal handed straight to
+     * the suspended consumer resumes it on the main looper, which a test
+     * idles before asking. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @androidx.annotation.VisibleForTesting
-    internal val recipeDrainIdleForTest get() = recipeHandled == recipeSignalled.get()
+    internal val recipeDrainIdleForTest get() = recipeRounds == 0 &&
+        synchronized(recipeRouteLock) { recipeConsumer }.let { it == null || (it.wake.isEmpty && it.retry.isEmpty) }
 
     @androidx.annotation.VisibleForTesting
-    internal val recipeConsumerForTest get() = recipeConsumer
+    internal val recipeRoundsInFlightForTest get() = recipeRounds
+
+    @androidx.annotation.VisibleForTesting
+    internal val recipeConsumerForTest get() = synchronized(recipeRouteLock) { recipeConsumer }?.job
 
     /** Runs after a cut's work, while it still holds the writer token. */
     @androidx.annotation.VisibleForTesting
@@ -507,7 +520,7 @@ class LibraryController(
         if (!recipeTestRoute || !recipeRouteReady) return
         val state = uiState()
         if (state.mirror == null && !state.replayPrimary && bridge.recipePendingKind() == "session") {
-            signalRecipeDrain(System.currentTimeMillis())
+            signalRecipeDrain()
         }
     }
 
@@ -528,8 +541,12 @@ class LibraryController(
         synchronized(recipeRouteLock) {
             recipeTestRoute = false
             recipeRouteClosing = true
-            // The consumer finishes a round in progress, then stops.
-            recipeSignals?.close()
+            // A cut in progress still finishes (it runs NonCancellable).
+            recipeConsumer?.let { consumer ->
+                consumer.job.cancel()
+                consumer.wake.close()
+                consumer.retry.close()
+            }
             if (!uiStore.recipeCutInFlight && recipeFifoDelegate.isInitialized()) recipeFifo.close()
         }
     }
@@ -538,46 +555,60 @@ class LibraryController(
         synchronized(recipeRouteLock) {
             check(recipeContexts.put(capture, context) == null) { "Recipe completion $capture delivered twice" }
         }
-        signalRecipeDrain(context.shot.completedAt)
+        signalRecipeDrain()
     }
 
-    /** Producers always signal; the consumer alone decides what to do. */
-    private fun signalRecipeDrain(atMs: Long) {
-        recipeDrainAtMs = atMs
-        recipeSignalled.incrementAndGet()
-        recipeSignals?.trySend(Unit)
+    /** Producers only signal; the consumer alone decides what to do. */
+    private fun signalRecipeDrain() {
+        synchronized(recipeRouteLock) { recipeConsumer }?.wake?.trySend(Unit)
     }
 
     /** The explicit retry after a failed round: the only way past a block. */
     @androidx.annotation.VisibleForTesting
+    @Suppress("UNUSED_PARAMETER")
     internal fun retryRecipeCompletionForTest(atMs: Long) {
-        recipeRetryWanted.set(true)
-        signalRecipeDrain(atMs)
+        synchronized(recipeRouteLock) { recipeConsumer }?.retry?.trySend(Unit)
     }
 
     private fun startRecipeConsumer() {
-        val signals = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        val conflated = kotlinx.coroutines.channels.Channel.CONFLATED
+        val consumer = RecipeConsumer(kotlinx.coroutines.channels.Channel(conflated), kotlinx.coroutines.channels.Channel(conflated))
         synchronized(recipeRouteLock) {
-            check(recipeSignals == null) { "Recipe drain consumer already started" }
-            recipeSignals = signals
+            check(recipeConsumer == null) { "Recipe drain consumer already started" }
+            recipeConsumer = consumer
             // Work queued before the route was ready is drained at once.
-            if (recipeContexts.isNotEmpty() || recipeClaimless != null) signals.trySend(Unit)
+            if (recipeContexts.isNotEmpty() || recipeClaimless != null) consumer.wake.trySend(Unit)
         }
-        recipeConsumer = scope.launch {
-            var blocked = false
-            for (signal in signals) {
-                val seen = recipeSignalled.get()
-                val retry = recipeRetryWanted.getAndSet(false)
-                if (!blocked || retry) {
-                    blocked = runCatching {
-                        drainRecipeCaptures(recipeDrainAtMs)
-                        // Every receipt here, unowned ones included, is durable already.
-                        val receipts = recipePresentation.toList()
-                        recipePresentation.clear()
-                        for (receipt in receipts) presentRecipeReceipt(receipt)
-                    }.onFailure { appendLog("Recipe capture blocked: ${it.message}") }.isFailure
-                }
-                recipeHandled = seen
+        consumer.job = scope.launch { consumeRecipeSignals(consumer) }
+    }
+
+    /** The consumer loop: receive, drain one round, present its receipts. */
+    private suspend fun consumeRecipeSignals(consumer: RecipeConsumer) {
+        // The consumer's own state: after a failed round it is blocked, and
+        // only the explicit retry runs another; a wake is dropped, never spun
+        // on (the retry drains everything waiting).
+        var blocked = false
+        while (true) {
+            val retried = kotlinx.coroutines.selects.select<Boolean?> {
+                consumer.wake.onReceiveCatching { if (it.isClosed) null else false }
+                consumer.retry.onReceiveCatching { if (it.isClosed) null else true }
+            } ?: break
+            if (blocked && !retried) continue
+            recipeRounds++
+            try {
+                drainRecipeCaptures(System.currentTimeMillis())
+                // Every receipt here, unowned ones included, is durable already.
+                val receipts = recipePresentation.toList()
+                recipePresentation.clear()
+                for (receipt in receipts) presentRecipeReceipt(receipt)
+                blocked = false
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                appendLog("Recipe capture blocked: ${e.message}")
+                blocked = true
+            } finally {
+                recipeRounds--
             }
         }
     }
@@ -4578,7 +4609,7 @@ class LibraryController(
             val facts = RecipeCompletionFacts(durationMs, yieldG, peakPressure, peakTemp, peakWeightG, disposition)
             val replaced = synchronized(recipeRouteLock) { recipeClaimless.also { recipeClaimless = RecipePhysicalContext(ctx, fallback, facts) } }
             if (replaced != null) appendLog("Recipe capture: an untaken claimless shot was replaced by a later one")
-            signalRecipeDrain(now)
+            signalRecipeDrain()
             return
         }
         assembling()
