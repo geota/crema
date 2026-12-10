@@ -7088,26 +7088,60 @@ data class HubProfileInput (
 /// Idle display decision. Required brew, recipe and flash holds are separate.
 @Serializable
 data class IdleDisplayDecision (
-	/// True at the saver deadline, unless the finite screen-off deadline won.
-	/// The shell still applies its existing saver activity/busy guards.
+	/// True from the saver deadline on. The shell still applies its existing
+	/// saver activity/busy guards.
 	val saverDue: Boolean,
 	/// Passed to `holds_screen`; the visible app holds only while this is true
 	/// or a required hold applies. The OS alone blanks the display.
 	val idleHoldsScreen: Boolean,
-	/// Delay to the next idle hold transition, if the finite deadline is ahead.
-	val screenOffInMs: Long? = null
+	/// Delay to the end of a timed hold, while it is ahead. The end of
+	/// [`KeepAwakeMode::UntilSaver`] is the saver showing, which the shell
+	/// reports through `saver_showing`, not a delay.
+	val holdEndsInMs: Long? = null
 )
 
-/// Display-only idle choices. Both deadlines count from the same activity.
-/// The shell supplies elapsed monotonic time, not a wall-clock timestamp.
+/// "Keep screen awake" (X41, amended 2026-12-09): how long the visible app
+/// holds the screen on after the last activity. Crema never turns the screen
+/// off; once the hold ends, the device's own timeout does.
+@Serializable
+enum class KeepAwakeMode(val string: String) {
+	/// Hold until the screensaver shows, then release. With no saver set
+	/// (Never), nothing to wait for: no hold.
+	@SerialName("untilSaver")
+	UntilSaver("untilSaver"),
+	/// Hold for [`KeepScreenAwake::minutes`] after the last activity. With a
+	/// saver set, the hold lasts at least until the saver shows.
+	@SerialName("minutes")
+	Minutes("minutes"),
+	/// Hold while the app is visible.
+	@SerialName("always")
+	Always("always"),
+	/// No hold: the device setting decides.
+	@SerialName("device")
+	Device("device"),
+}
+
+/// The stored "Keep screen awake" choice. `minutes` is kept whatever the
+/// mode, so a custom duration survives switching away and back.
+@Serializable
+data class KeepScreenAwake (
+	val mode: KeepAwakeMode,
+	/// Minutes for [`KeepAwakeMode::Minutes`]; zero reads as one.
+	val minutes: UInt
+)
+
+/// Display-only idle choices. Both the saver and the hold count from the same
+/// activity. The shell supplies elapsed monotonic time, not a wall-clock
+/// timestamp.
 @Serializable
 data class IdleDisplayInput (
 	val idleMs: Long,
 	/// Zero means the saver never starts on the idle clock.
 	val screensaverAfterMin: UInt,
-	/// None follows the system timeout, zero means Never, positive means
-	/// release the app's idle hold after this many minutes.
-	val screenOffAfterMin: UInt? = null
+	val keepAwake: KeepScreenAwake,
+	/// The saver is on screen now, whatever showed it (its idle deadline or
+	/// the machine going to sleep).
+	val saverShowing: Boolean
 )
 
 /// Which imported shots land.

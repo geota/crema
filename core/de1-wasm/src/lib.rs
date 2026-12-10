@@ -1105,6 +1105,14 @@ pub fn idle_display_json(input_json: &str) -> Result<String, String> {
     de1_domain::idle_display_json(input_json)
 }
 
+/// The timed "Keep screen awake" choices, minutes, ascending (X41). See
+/// `de1_domain::keep_awake_minute_choices`.
+#[wasm_bindgen(js_name = keepAwakeMinuteChoices)]
+#[must_use]
+pub fn keep_awake_minute_choices(saver_min: u32, chosen: Option<u32>) -> Vec<u32> {
+    de1_domain::keep_awake_minute_choices(saver_min, chosen)
+}
+
 /// A setting row's words (#782): a `SettingCopyInput` JSON in, a
 /// `SettingCopy` JSON out. See `de1_domain::setting_copy`.
 ///

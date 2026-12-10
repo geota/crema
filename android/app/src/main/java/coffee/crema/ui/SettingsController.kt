@@ -2,6 +2,8 @@ package coffee.crema.ui
 
 import coffee.crema.settings.AppPrefs
 import coffee.crema.settings.SettingsStore
+import coffee.crema.settings.defaultKeepScreenAwake
+import coffee.crema.settings.defaultScreensaverAfterMin
 import coffee.crema.settings.hotWaterDose
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -21,7 +23,8 @@ internal class SettingsController(
     private val uiState: () -> MainUiState,
     private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
     /** True on tablet-class displays (≥600dp smallest width) — the form-factor
-     *  default for [MainUiState.keepConnectedScreenOff] (tablet on / phone off). */
+     *  default for [MainUiState.keepConnectedScreenOff] (tablet on / phone off),
+     *  the screensaver and "Keep screen awake" (X41). */
     val isTablet: Boolean,
     /** The remembered addresses live on the connection controller. */
     private val connectionState: () -> ConnectionController.State,
@@ -76,8 +79,8 @@ internal class SettingsController(
             idleSleepMin = p.idleSleepMin ?: DEFAULT_IDLE_SLEEP_MIN,
             machineSchedule = p.machineSchedule,
             displayIdle = DisplayIdleUi(
-                screensaverAfterMin = p.screensaverAfterMin.coerceAtLeast(0),
-                screenOffAfterMin = p.screenOffAfterMin?.takeIf { it >= 0 },
+                screensaverAfterMin = (p.screensaverAfterMin ?: defaultScreensaverAfterMin(isTablet)).coerceAtLeast(0),
+                keepScreenAwake = p.keepScreenAwake ?: defaultKeepScreenAwake(isTablet),
                 wakeMachineWithSaver = p.wakeMachineWithSaver,
             ),
             sleepOnQuit = p.sleepOnQuit,
@@ -234,7 +237,7 @@ internal class SettingsController(
         idleSleepMin = uiState().idleSleepMin,
         machineSchedule = uiState().machineSchedule,
         screensaverAfterMin = uiState().screensaverAfterMin,
-        screenOffAfterMin = uiState().screenOffAfterMin,
+        keepScreenAwake = uiState().keepScreenAwake,
         wakeMachineWithSaver = uiState().wakeMachineWithSaver,
         sleepOnQuit = uiState().sleepOnQuit,
         keepConnectedScreenOff = uiState().keepConnectedScreenOff,
@@ -480,9 +483,11 @@ internal class SettingsController(
         persistPrefs()
     }
 
-    /** Device-local display hold; never changes the DE1 sleep timer. */
-    fun setScreenOffAfterMin(minutes: Int?) {
-        updateUi { it.copy(displayIdle = it.displayIdle.copy(screenOffAfterMin = minutes?.takeIf { value -> value >= 0 })) }
+    /** "Keep screen awake": a device-local display hold; never changes the
+     *  DE1 sleep timer. Zero minutes read as one. */
+    fun setKeepScreenAwake(choice: coffee.crema.core.KeepScreenAwake) {
+        val clean = choice.copy(minutes = choice.minutes.coerceIn(1u, Int.MAX_VALUE.toUInt()))
+        updateUi { it.copy(displayIdle = it.displayIdle.copy(keepScreenAwake = clean)) }
         persistPrefs()
     }
 

@@ -16,7 +16,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import coffee.crema.core.KeepAwakeMode
+import coffee.crema.core.KeepScreenAwake
 import coffee.crema.ui.fmt
 import coffee.crema.ui.idleSleepChoices
 import coffee.crema.ui.idleSleepIndex
@@ -218,21 +222,87 @@ internal fun firmwareWakeWindowPlan(
     )
 }.getOrNull()
 
-/** Both phone and tablet use the same modes and editable idle minutes. */
+/** The minutes a timed hold actually runs: never shorter than the saver
+ *  (X41: app, then saver, then dark). The core's rule. */
+internal fun keepAwakeEffectiveMinutes(keepAwake: KeepScreenAwake, saverMin: Int): Int =
+    coffee.crema.core.keepAwakeEffectiveMinutes(keepAwake.minutes, saverMin.coerceAtLeast(0).toUInt())
+        .coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
+
+/** The timed choices to offer: the core's presets that don't end before the
+ *  saver, plus the chosen time when it is none of them. */
+private fun keepAwakeMinuteChoices(keepAwake: KeepScreenAwake, saverMin: Int): List<Int> =
+    coffee.crema.core.keepAwakeMinuteChoices(
+        saverMin.coerceAtLeast(0).toUInt(),
+        keepAwake.minutes.takeIf { keepAwake.mode == KeepAwakeMode.Minutes },
+    ).map { it.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt() }
+
+/** The device's screen timeout as people read it ("30 s", "2 min"), or null
+ *  for none (Never). */
+internal fun deviceTimeoutLabel(ms: Long): String? = when {
+    ms <= 0L || ms >= 24L * 60 * 60_000 -> null
+    ms < 60_000L -> "${ms / 1000} s"
+    ms < 60L * 60_000 -> "${ms / 60_000} min"
+    else -> "${ms / (60L * 60_000)} h"
+}
+
+/**
+ * The hint under "Keep screen awake": what Crema does, then what happens once
+ * it lets go. Android keeps the screen on for one more device timeout after
+ * Crema releases its hold (the window lock is `ON_AFTER_RELEASE`).
+ * [deviceTimeoutMs] is `Settings.System.SCREEN_OFF_TIMEOUT`, or null when it
+ * can't be read.
+ */
+internal fun keepAwakeHint(keepAwake: KeepScreenAwake, saverMin: Int, deviceTimeoutMs: Long?): String {
+    val never = deviceTimeoutMs != null && deviceTimeoutLabel(deviceTimeoutMs) == null
+    val named = deviceTimeoutMs?.let(::deviceTimeoutLabel)?.let { " ($it)" } ?: ""
+    val afterRelease = if (never) "Your device's screen timeout is Never, so the screen then stays on."
+    else "Then the screen turns off after one more device timeout$named."
+    val deviceOnly = if (never) "Your device's screen timeout is Never, so the screen stays on."
+    else "The screen turns off after the device timeout$named."
+    return when (keepAwake.mode) {
+        KeepAwakeMode.UntilSaver ->
+            if (saverMin > 0) "Crema keeps the screen on until the screensaver starts. $afterRelease"
+            else "No screensaver is set, so Crema doesn't keep the screen on. $deviceOnly"
+        KeepAwakeMode.Minutes ->
+            "Crema keeps the screen on for ${keepAwakeEffectiveMinutes(keepAwake, saverMin)} min after you last use it. $afterRelease"
+        KeepAwakeMode.Always -> "Crema keeps the screen on while it's open."
+        KeepAwakeMode.Device -> "Crema doesn't keep the screen on. $deviceOnly"
+    }
+}
+
+/** `Settings.System.SCREEN_OFF_TIMEOUT`, read again whenever Crema resumes
+ *  (it may have changed in the system settings); null if unreadable. */
+@Composable
+private fun rememberDeviceScreenTimeoutMs(): Long? {
+    val context = LocalContext.current
+    var timeout by remember { mutableStateOf<Long?>(null) }
+    LifecycleResumeEffect(context) {
+        timeout = runCatching {
+            android.provider.Settings.System.getLong(context.contentResolver, android.provider.Settings.System.SCREEN_OFF_TIMEOUT)
+        }.getOrNull()
+        onPauseOrDispose {}
+    }
+    return timeout
+}
+
+/**
+ * Settings › Display › Screensaver: "Screensaver after" and "Keep screen
+ * awake" (X41, amended 2026-12-09), shared by the tablet and phone settings.
+ * Crema only holds the screen on; it never turns it off. With a saver set, a
+ * timed hold can't end before the saver starts, so the shorter presets go and
+ * the stepper starts at the saver's time.
+ */
 @Composable
 fun DisplayIdleRows(
     saverMin: Int, onSaver: (Int) -> Unit,
-    screenOffMin: Int?, onScreenOff: (Int?) -> Unit,
+    keepAwake: KeepScreenAwake, onKeepAwake: (KeepScreenAwake) -> Unit,
     style: CremaStepperStyle,
 ) {
+    val deviceTimeoutMs = rememberDeviceScreenTimeoutMs()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val stacked = LocalSettingsRowDense.current || maxWidth < 600.dp
         Column {
-            CremaSettingsRow(
-                "Screensaver after",
-                "$SCREENSAVER_HINT Both display deadlines count from the same last activity; the screen may turn off before the saver.",
-                stacked = stacked,
-            ) {
+            CremaSettingsRow("Screensaver after", SCREENSAVER_HINT, stacked = stacked) {
                 IdleControls(stacked) {
                     CremaSegmentedButton(
                         options = listOf(SegOption("never", "Never"), SegOption("after", "After")),
@@ -244,30 +314,38 @@ fun DisplayIdleRows(
                     if (saverMin > 0) IdleMinutes(saverMin, onSaver, style)
                 }
             }
-            CremaSettingsRow(
-                "Screen off after",
-                "System default follows the device timeout. Never holds while Crema is visible. After releases the hold once that many idle minutes have passed; the device turns the screen off. Brewing and required recipe or firmware holds still apply.",
-                stacked = stacked,
-            ) {
+            CremaSettingsRow("Keep screen awake", keepAwakeHint(keepAwake, saverMin, deviceTimeoutMs), stacked = stacked) {
                 IdleControls(stacked) {
-                    val selected = when (screenOffMin) { null -> "System default"; 0 -> "Never"; else -> "After" }
+                    val effective = keepAwakeEffectiveMinutes(keepAwake, saverMin)
+                    val timed = keepAwake.mode == KeepAwakeMode.Minutes
+                    val minutes = keepAwakeMinuteChoices(keepAwake, saverMin)
+                    val choices = buildList {
+                        add("Until the screensaver starts" to keepAwake.copy(mode = KeepAwakeMode.UntilSaver))
+                        minutes.forEach { add("For $it min" to KeepScreenAwake(KeepAwakeMode.Minutes, it.toUInt())) }
+                        add("Always" to keepAwake.copy(mode = KeepAwakeMode.Always))
+                        add("No, use device setting" to keepAwake.copy(mode = KeepAwakeMode.Device))
+                    }
+                    val selected = when (keepAwake.mode) {
+                        KeepAwakeMode.UntilSaver -> "Until the screensaver starts"
+                        KeepAwakeMode.Minutes -> "For $effective min"
+                        KeepAwakeMode.Always -> "Always"
+                        KeepAwakeMode.Device -> "No, use device setting"
+                    }
                     var open by remember { mutableStateOf(false) }
                     Box {
                         CremaSettingsSelect(selected, onClick = { open = true })
                         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                            listOf("System default", "Never", "After").forEach { mode ->
-                                DropdownMenuItem(text = { Text(mode) }, onClick = {
+                            choices.forEach { (label, choice) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = {
                                     open = false
-                                    onScreenOff(when (mode) {
-                                        "System default" -> null
-                                        "Never" -> 0
-                                        else -> screenOffMin?.takeIf { it > 0 } ?: 30
-                                    })
+                                    onKeepAwake(choice)
                                 })
                             }
                         }
                     }
-                    if (screenOffMin != null && screenOffMin > 0) IdleMinutes(screenOffMin, onScreenOff, style)
+                    if (timed) {
+                        IdleMinutes(effective, { onKeepAwake(KeepScreenAwake(KeepAwakeMode.Minutes, it.toUInt())) }, style, min = maxOf(1, saverMin))
+                    }
                 }
             }
         }
@@ -284,10 +362,10 @@ private fun IdleControls(stacked: Boolean, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun IdleMinutes(minutes: Int, onChange: (Int) -> Unit, style: CremaStepperStyle) {
+private fun IdleMinutes(minutes: Int, onChange: (Int) -> Unit, style: CremaStepperStyle, min: Int = 1) {
     CremaStepper(
         value = minutes.toDouble(), unit = "min", step = 1.0,
-        min = 1.0, max = Int.MAX_VALUE.toDouble(), fmt = { fmt("%.0f", it) },
+        min = min.toDouble(), max = Int.MAX_VALUE.toDouble(), fmt = { fmt("%.0f", it) },
         style = style, onChange = { onChange(it.roundToInt()) },
     )
 }
