@@ -4645,6 +4645,22 @@ impl CremaBridge {
             .recipe_take_shot_json(capture_id, ctx)?
             .map(|inner| RecipeShotHandoff { inner }))
     }
+    /// The unowned head of completion `capture_id`, as `StoredShot` JSON
+    /// (`null` when it has no telemetry).
+    pub fn recipe_take_unowned_json(&self, capture_id: u32, ctx: &str) -> Result<String, String> {
+        Ok(self
+            .state()
+            .local_recipe_core()?
+            .recipe_take_unowned_json(capture_id, ctx)?
+            .unwrap_or_else(|| "null".into()))
+    }
+    /// The local capture route takes ownership of every recordable completion.
+    pub fn recipe_set_local_capture(&self, enabled: bool) -> Result<(), String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_set_local_capture(enabled);
+        Ok(())
+    }
     pub fn recipe_take_session_json(&self, facts: &str) -> Result<String, String> {
         self.state()
             .local_recipe_core()?

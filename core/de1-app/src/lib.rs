@@ -1144,6 +1144,10 @@ pub struct CremaCore {
     /// `Event::ShotCompleted.recipe_capture`. Carried across a reset with
     /// the handoffs it names, so a pending identity is never reissued.
     recipe_capture_seq: u32,
+    /// The shell's local capture route owns completions
+    /// ([`recipe_set_local_capture`](Self::recipe_set_local_capture)).
+    /// Carried across a reset, as the route outlives a reconnect.
+    recipe_local_capture: bool,
     #[cfg(test)]
     recipe_shot_mint: fn() -> String,
     /// Rolling BLE-capture buffer + identity-keeper. Fed at the top of
@@ -1681,6 +1685,7 @@ impl CremaCore {
             recipe_shot_claim: None,
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,
+            recipe_local_capture: false,
             #[cfg(test)]
             recipe_shot_mint: de1_domain::new_shot_id,
             capture: CaptureRecorder::default(),
@@ -4395,6 +4400,7 @@ impl CremaCore {
         let pending_shot = self.pending_shot.take();
         let pending_recipe_handoffs = std::mem::take(&mut self.pending_recipe_handoffs);
         let recipe_capture_seq = self.recipe_capture_seq;
+        let recipe_local_capture = self.recipe_local_capture;
         // No session survives a reset, so no stop is owed.
         out.commands.push(Command::CancelStop);
         self.stop_scale_timer_for_link_loss(&mut out);
@@ -4497,6 +4503,7 @@ impl CremaCore {
         self.pending_shot = pending_shot;
         self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.recipe_capture_seq = recipe_capture_seq;
+        self.recipe_local_capture = recipe_local_capture;
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
         self.scale_buttons = scale_buttons;
@@ -7199,9 +7206,9 @@ impl CremaCore {
         // A weigh held during the shot applies now (#664).
         self.dose_shot_completed(now, out);
         self.seal_recipe_handoff(now);
-        // A claimless completion behind earlier handoffs queues in order
-        // too: the shell's ordinary take would refuse it, and its context
-        // must never be left for a later shot to consume.
+        // Under local capture every recordable completion queues in order
+        // with its own identity, claimless ones too: none waits in the
+        // one-shot ordinary slot, where a later completion would replace it.
         let recipe_capture = self.recipe_completion_capture(capture_before, disposition);
         if let Some(Event::ShotCompleted {
             recipe_capture: slot,

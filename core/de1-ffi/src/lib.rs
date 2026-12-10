@@ -5010,6 +5010,14 @@ impl CremaBridge {
     ) -> Result<Option<String>, CremaError> {
         self.local_recipe(|c| c.recipe_take_unowned_json(capture_id, &ctx))
     }
+    /// The local capture route takes ownership of every recordable
+    /// completion: each is queued with its own native identity.
+    pub fn recipe_set_local_capture(&self, enabled: bool) -> Result<(), CremaError> {
+        self.local_recipe(|c| {
+            c.recipe_set_local_capture(enabled);
+            Ok(())
+        })
+    }
     pub fn recipe_take_session_json(&self, facts: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_take_session_json(&facts))
     }

@@ -591,11 +591,14 @@ impl CremaCore {
     }
 
     /// The identity `ShotCompleted` carries: the attributed shot this
-    /// completion just queued, else a claimless recordable shot queued as
-    /// unowned when earlier handoffs are still pending (the ordinary take
-    /// refuses while they are). Its grind and dose claims are made now,
-    /// before a later start can reuse them, as the ordinary take would.
-    /// `None` leaves the ordinary `take_stored_shot` path unchanged.
+    /// completion just queued, else, under local capture, the claimless
+    /// recordable shot it queues as unowned, whatever the FIFO holds. The
+    /// shell's consumer may be blocked on an earlier head; the one-shot
+    /// ordinary slot would let the next completion replace this one. Its
+    /// grind and dose claims are made now, before a later start can reuse
+    /// them, as the ordinary take would. `None` (no local capture, a
+    /// cleaning run, or no telemetry) leaves the ordinary
+    /// `take_stored_shot` path unchanged.
     pub(crate) fn recipe_completion_capture(
         &mut self,
         capture_before: u32,
@@ -604,8 +607,7 @@ impl CremaCore {
         if self.recipe_capture_seq != capture_before {
             return Some(self.recipe_capture_seq);
         }
-        if !self.recipe_attributed_active()
-            || self.pending_recipe_handoffs.is_empty()
+        if !self.recipe_local_capture_active()
             || disposition == ShotDisposition::SkipCleaning
             || self
                 .pending_shot
@@ -4760,14 +4762,90 @@ mod tests {
         assert!(core.pending_recipe_handoffs.is_empty());
     }
 
-    /// A claimless completion with nothing pending keeps the ordinary path.
+    /// Under local capture a claimless completion queues with its own
+    /// identity even when nothing is pending: never the ordinary slot.
     #[test]
-    fn claimless_completion_with_an_empty_fifo_stays_on_the_ordinary_take() {
+    fn claimless_completion_with_an_empty_fifo_queues_with_its_own_identity() {
         let mut core = attributed_core(1);
         core.user_session.recipe_run.as_mut().unwrap().de1_slept();
+        core.recipe_shot_mint = || "shot:plain-native".into();
+        let done = kept_shot(&mut core, 1_000);
+        let capture = completion_capture(&done).expect("an unowned identity");
+        assert_eq!(core.recipe_pending_kind().as_deref(), Some("unowned"));
+        assert_eq!(core.recipe_pending_capture(), Some(capture));
+        assert!(
+            core.take_stored_shot(ShotCaptureContext::default())
+                .is_none(),
+            "the ordinary slot does not hold it"
+        );
+        let plain = core
+            .take_recipe_unowned_shot(capture, ShotCaptureContext::default())
+            .unwrap();
+        assert_eq!(plain.id, "shot:plain-native");
+        assert!(plain.run.is_none());
+        assert!(core.pending_recipe_handoffs.is_empty());
+    }
+
+    /// The shell's consumer took claimless shot A and is blocked on its
+    /// failed cut. Shots B and C complete meanwhile, before any recipe is
+    /// armed: each queues with its own identity, so C never replaces B.
+    #[test]
+    fn shots_completing_behind_a_blocked_consumer_each_keep_their_own_identity() {
+        let mut core = CremaCore::new();
+        core.on_notification(crate::Source::De1State, &[2, 0], 0);
+        core.set_wall_clock(0, 100_000);
+        core.recipe_set_local_capture(true);
+        assert!(!core.recipe_attributed_active());
+        core.recipe_shot_mint = || "shot:example-a".into();
+        let a = completion_capture(&kept_shot(&mut core, 1_000)).expect("A's identity");
+        // The consumer takes A; its cut then fails, and it holds A.
+        let held = core
+            .recipe_take_unowned_json(a, r#"{"completedAt":113000}"#)
+            .unwrap()
+            .expect("A's shot");
+        assert!(held.contains("shot:example-a"));
+        assert!(core.pending_recipe_handoffs.is_empty());
+        core.recipe_shot_mint = || "shot:example-b".into();
+        let b = completion_capture(&kept_shot(&mut core, 20_000)).expect("B's identity");
+        core.recipe_shot_mint = || "shot:example-c".into();
+        let c = completion_capture(&kept_shot(&mut core, 40_000)).expect("C's identity");
+        assert!(a != b && b != c && a != c);
+        let queued: Vec<_> = core
+            .pending_recipe_handoffs
+            .iter()
+            .map(PendingRecipeHandoff::capture_id)
+            .collect();
+        assert_eq!(queued, vec![Some(b), Some(c)]);
+        assert!(
+            core.take_stored_shot(ShotCaptureContext::default())
+                .is_none()
+        );
+        // Only each completion's own identity takes its head, in order.
+        assert!(core.recipe_take_unowned_json(c, "{}").is_err());
+        for (capture, id) in [(b, "shot:example-b"), (c, "shot:example-c")] {
+            let shot = core
+                .take_recipe_unowned_shot(capture, ShotCaptureContext::default())
+                .unwrap();
+            assert_eq!(shot.id, id);
+            assert!(!shot.record.samples.is_empty());
+        }
+        assert!(core.pending_recipe_handoffs.is_empty());
+        // The route survives a reconnect: the next shot still queues.
+        core.reset();
+        core.on_notification(crate::Source::De1State, &[2, 0], 50_000);
+        assert!(completion_capture(&kept_shot(&mut core, 60_000)).is_some());
+    }
+
+    /// Without the local route, a completion stays on the ordinary take.
+    #[test]
+    fn without_local_capture_a_completion_stays_on_the_ordinary_take() {
+        let mut core = CremaCore::new();
+        core.on_notification(crate::Source::De1State, &[2, 0], 0);
+        core.set_wall_clock(0, 100_000);
         let done = kept_shot(&mut core, 1_000);
         assert_eq!(completion_capture(&done), None);
         assert!(core.pending_recipe_handoffs.is_empty());
+        assert_eq!(core.recipe_pending_kind(), None);
         let plain = core
             .take_stored_shot(ShotCaptureContext {
                 id: Some("shot:plain".into()),
@@ -4775,7 +4853,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(plain.id, "shot:plain");
-        assert!(plain.run.is_none());
+        // A route that let go is ordinary again.
+        core.recipe_set_local_capture(true);
+        core.recipe_set_local_capture(false);
+        assert_eq!(completion_capture(&kept_shot(&mut core, 20_000)), None);
     }
 
     #[test]
