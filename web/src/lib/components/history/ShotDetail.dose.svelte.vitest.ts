@@ -178,13 +178,13 @@ for (const phone of [true, false]) {
 			step('Increase');
 			expect(t.onSaveEdits).not.toHaveBeenCalled();
 			expect(note()).toBe('typed (weighed 18.1 g) · ratio 1:2.0');
-			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a');
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a', true);
 			save(t, phone);
 			expect(t.onSaveEdits).toHaveBeenCalledTimes(1);
 			const [id, draft] = t.onSaveEdits.mock.calls[0];
 			expect(id).toBe('shot:a');
 			expect(draft.dose).toBeCloseTo(18.3, 5);
-			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a', false);
 		});
 
 		it('"Discard changes" is greyed with nothing pending, and puts the edits back', () => {
@@ -198,7 +198,7 @@ for (const phone of [true, false]) {
 			expect(t.onSaveEdits).not.toHaveBeenCalled();
 			expect(note()).toBe('weighed on Lunar');
 			expect(document.querySelectorAll('[role="radio"][aria-checked="true"]').length).toBeLessThanOrEqual(1);
-			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a', false);
 			// A sheet row closes the phone sheet; the wide menu stays to be read.
 			if (!phone) expect(discardRow(phone).disabled).toBe(true);
 		});
@@ -212,7 +212,7 @@ for (const phone of [true, false]) {
 			if (!phone) expect(headerSave()!.disabled).toBe(true);
 			save(t, phone);
 			expect(t.onSaveEdits).not.toHaveBeenCalled();
-			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a', false);
 		});
 
 		it('the ratio shows the pending dose', () => {
@@ -243,7 +243,7 @@ for (const phone of [true, false]) {
 			discard(phone);
 			expect(t.onSaveEdits).not.toHaveBeenCalled();
 			expect(document.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('');
-			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a', false);
 			edit();
 			save(t, phone);
 			expect(t.onSaveEdits).toHaveBeenCalledOnce();
@@ -265,9 +265,9 @@ for (const phone of [true, false]) {
 			layout.current = phone;
 			const t = show(shotOf({ metadata: { dose: 18, rating: 3 } }));
 			star(5);
-			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a');
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a', true);
 			star(3);
-			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a', false);
 			expect(discardRow(phone).disabled).toBe(true);
 			save(t, phone);
 			expect(t.onSaveEdits).not.toHaveBeenCalled();
@@ -318,12 +318,89 @@ for (const phone of [true, false]) {
 				flushSync();
 				expect(onPinnedChange).toHaveBeenCalledOnce();
 			}
-			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a');
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a', true);
 			save(t, phone);
 			expect(t.onSaveEdits.mock.calls[0][1]).toMatchObject({ rating: 4 });
 		});
 	});
 }
+
+describe('PR #1014 review fixes', () => {
+	it('review 6: a field stepped away and back is not in the Save\'s draft', () => {
+		layout.current = false;
+		const t = show(scaleShot());
+		step('Increase');
+		step('Decrease');
+		star(5);
+		save(t, false);
+		expect(t.onSaveEdits).toHaveBeenCalledOnce();
+		const [, draft, base] = t.onSaveEdits.mock.calls[0];
+		expect(draft).toEqual({ rating: 5 });
+		expect(base.id).toBe('shot:a');
+	});
+
+	it('review 6: a Save refused over a newer value keeps the draft for a second Save', () => {
+		layout.current = false;
+		const t = show(scaleShot());
+		const onSaveEdits = t.onSaveEdits;
+		step('Increase');
+		const newer = scaleShot();
+		newer.metadata = { ...newer.metadata, dose: 19 };
+		onSaveEdits.mockReturnValueOnce({ kind: 'conflict', fields: ['dose'], row: newer, message: 'Not saved' });
+		save(t, false);
+		expect(onSaveEdits).toHaveBeenCalledOnce();
+		expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a', true);
+		save(t, false);
+		expect(onSaveEdits).toHaveBeenCalledTimes(2);
+		const [, draft, base] = onSaveEdits.mock.calls[1];
+		expect(draft.dose).toBeCloseTo(18.2, 5);
+		expect(base.metadata.dose).toBe(19);
+	});
+
+	it('review 11: a refused Save keeps the draft', () => {
+		layout.current = true;
+		const t = show(scaleShot());
+		star(4);
+		t.onSaveEdits.mockReturnValueOnce({ kind: 'refused', message: 'Fix the date before saving.' });
+		save(t, true);
+		expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a', true);
+		save(t, true);
+		expect(t.onSaveEdits).toHaveBeenCalledTimes(2);
+		expect(t.onSaveEdits.mock.calls[1][1]).toMatchObject({ rating: 4 });
+	});
+
+	for (const phone of [true, false]) {
+		it(`review 11: a refused brew date turns Save off and keeps the draft (${phone ? 'phone' : 'wide'})`, () => {
+			layout.current = phone;
+			const t = show(
+				shotOf({ brewMethod: 'v60', metadata: { dose: 15, waterG: 250, rating: 0 } } as Partial<StoredShot>)
+			);
+			const date = document.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+			// A good earlier date, then a refused one in the field.
+			date.value = '2026-09-01T08:00';
+			date.dispatchEvent(new Event('change', { bubbles: true }));
+			flushSync();
+			star(4);
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a', true);
+			date.value = '2099-01-01T08:00';
+			date.dispatchEvent(new Event('change', { bubbles: true }));
+			flushSync();
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a', false);
+			if (!phone) expect(headerSave()!.disabled).toBe(true);
+			t.detail.saveEdits();
+			flushSync();
+			expect(t.onSaveEdits).not.toHaveBeenCalled();
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a', false);
+			// Corrected: Save is back, with the edits kept.
+			date.value = '2026-09-02T08:00';
+			date.dispatchEvent(new Event('change', { bubbles: true }));
+			flushSync();
+			expect(t.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a', true);
+			save(t, phone);
+			expect(t.onSaveEdits.mock.calls[0][1]).toMatchObject({ rating: 4 });
+		});
+	}
+});
 
 /** Delete from this device: the ⋮ sheet on the phone, the Delete button wide. */
 async function deleteFromMenu(phone: boolean): Promise<void> {

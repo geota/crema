@@ -660,6 +660,9 @@ export class BeanLibraryStore {
 		const doseChanged = (input.oldDoseG ?? 0) !== (input.newDoseG ?? 0);
 		if (input.fromBagId === input.toBagId) {
 			if (!doseChanged || !input.fromBagId || tookNothing) return none;
+			// A deleted bag (a tombstone, or gone) is never moved, and the row
+			// keeps what it recorded as taken (PR #1014 review 4, Android's rule).
+			if (!this.getBean(input.fromBagId)) return none;
 			const before = this.getBean(input.fromBagId)?.remaining ?? null;
 			const taken = this.resettleBean(input.fromBagId, input.bagDebit, input.oldDoseG, input.newDoseG);
 			const left = this.getBean(input.fromBagId)?.remaining ?? null;
@@ -725,7 +728,8 @@ export class BeanLibraryStore {
 		oldDoseG: number | null,
 		newDoseG: number | null
 	): number | null {
-		const bean = this.envelope.beans.find((b) => b.id === beanId);
+		// A tombstone is not a bag: it never gets grams back (review 4).
+		const bean = this.getBean(beanId);
 		if (!bean) return null;
 		const row = [
 			bean.remaining,

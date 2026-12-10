@@ -340,3 +340,205 @@ export function saveShotEdits(
 	if (emptied) out.bagEmptied(emptied);
 	return changed;
 }
+
+// ── The draft's base, conflicts and net tags (PR #1014 review 6, 10) ─────
+
+/** The draft keys that hold text as typed. */
+const TEXT_KEYS = ['notes', 'nextPlan', 'grinderModel', 'barista', 'drinker'] as const;
+type TextKey = (typeof TEXT_KEYS)[number];
+
+/** Every draft key that is an edit of its own (`tagsBase` goes with `tags`). */
+const EDIT_KEYS = [
+	'rating',
+	'notes',
+	'nextPlan',
+	'tags',
+	'grinderSetting',
+	'grindRpm',
+	'bean',
+	'grinderModel',
+	'barista',
+	'drinker',
+	'privacy',
+	'dose',
+	'waterG',
+	'yieldOut',
+	'brewTempC',
+	'durationMs',
+	'completedAt'
+] as const satisfies readonly (keyof ShotEditDraft)[];
+
+/** A text key's text as the row stores it. */
+function storedText(row: AnyShot | StoredShot, key: TextKey): string {
+	switch (key) {
+		case 'notes':
+			return row.metadata.notes ?? '';
+		case 'nextPlan':
+			return row.metadata.nextPlan ?? '';
+		case 'grinderModel':
+			return row.grinderModel ?? '';
+		case 'barista':
+			return row.metadata.barista ?? '';
+		case 'drinker':
+			return row.metadata.drinker ?? '';
+	}
+}
+
+/**
+ * `draft` without the edits that leave `base` (the row as stored when the
+ * draft began) as it was: a field stepped away and back is no edit, so a
+ * Save never writes it over a newer value from another tab or a pull
+ * (review 6). With `asTyped`, a text field goes only when its text is the
+ * stored text exactly, so a field showing the draft's text never loses a
+ * space from under the cursor; without, by what Save would store.
+ */
+export function pruneDraft(
+	base: AnyShot | StoredShot,
+	draft: ShotEditDraft,
+	ctx: ApplyContext,
+	opts: { asTyped?: boolean } = {}
+): ShotEditDraft {
+	const out: Record<string, unknown> = {};
+	for (const key of EDIT_KEYS) {
+		if (!has(draft, key)) continue;
+		let keep: boolean;
+		if (opts.asTyped && (TEXT_KEYS as readonly string[]).includes(key)) {
+			keep = ((draft[key] as string | null) ?? '') !== storedText(base, key as TextKey);
+		} else if (key === 'tags') {
+			// On top of the rest: a new bean's copied tags taken away is an edit.
+			const { tags: _t, tagsBase: _b, ...rest } = draft;
+			keep = changedFields(applyShotEdits(base, rest, ctx), applyShotEdits(base, draft, ctx)).has('tags');
+		} else {
+			keep = changedFields(base, applyShotEdits(base, { [key]: draft[key] }, ctx)).size > 0;
+		}
+		if (!keep) continue;
+		out[key] = draft[key];
+		if (key === 'tags' && draft.tagsBase !== undefined) out.tagsBase = draft.tagsBase;
+	}
+	return out as ShotEditDraft;
+}
+
+/** What each conflict check reads, by the draft keys that edit it. */
+const CONFLICTS: readonly (readonly [string, readonly (keyof ShotEditDraft)[], (s: StoredShot) => unknown])[] = [
+	['rating', ['rating'], (s) => s.metadata.rating ?? 0],
+	['notes', ['notes'], (s) => s.metadata.notes ?? ''],
+	['next time', ['nextPlan'], (s) => s.metadata.nextPlan ?? null],
+	['grind', ['grinderSetting', 'grindRpm'], (s) => [s.metadata.grinderSetting ?? null, s.grindRpm ?? null]],
+	['grinder', ['grinderModel'], (s) => s.grinderModel ?? null],
+	['bean', ['bean'], (s) => s.bean?.beanId ?? null],
+	['barista', ['barista'], (s) => s.metadata.barista ?? null],
+	['drinker', ['drinker'], (s) => s.metadata.drinker ?? null],
+	['privacy', ['privacy'], (s) => s.privacy ?? null],
+	['dose', ['dose'], (s) => s.metadata.dose ?? null],
+	['water', ['waterG'], (s) => s.metadata.waterG ?? null],
+	['yield', ['yieldOut'], (s) => s.metadata.yieldOut ?? null],
+	['temperature', ['brewTempC'], (s) => s.brewTempTarget ?? null],
+	['time', ['durationMs'], (s) => s.record?.duration ?? 0],
+	['date', ['completedAt'], (s) => s.completedAt]
+];
+
+/**
+ * The fields `draft` edits whose stored value in `stored` moved since the
+ * draft began (`base`): another tab, a pull. Save refuses rather than
+ * write over them (review 6). Tags never conflict: they go on as a net
+ * change. Android's `ShotEditDraft.conflicts` is the same list.
+ */
+export function draftConflicts(
+	base: AnyShot | StoredShot,
+	stored: AnyShot | StoredShot,
+	draft: ShotEditDraft
+): string[] {
+	const out: string[] = [];
+	for (const [label, keys, read] of CONFLICTS) {
+		if (!keys.some((k) => has(draft, k))) continue;
+		if (!same(read(base as StoredShot), read(stored as StoredShot))) out.push(label);
+	}
+	return out;
+}
+
+/**
+ * What a Save refused over a newer stored value says: which fields, and
+ * that a second Save writes the user's values over them. Android's
+ * `shotConflictMessage` is the same text.
+ */
+export function shotConflictMessage(fields: readonly string[]): string {
+	const names =
+		fields.length === 0
+			? 'this shot'
+			: fields.length === 1
+				? `the ${fields[0]}`
+				: `the ${fields.slice(0, -1).join(', ')} and ${fields[fields.length - 1]}`;
+	return (
+		`Not saved: ${names} changed elsewhere since you started editing. ` +
+		'Save again to replace it with your edit, or Discard changes to keep it.'
+	);
+}
+
+/**
+ * `draft` with the tags field now showing `wanted`, edited from `shown` (the
+ * tags as the detail showed them, the draft applied: a new bean's copied
+ * tags, a tag a pull brought in). Every tag the user added and took away
+ * stays in the draft across edits, so a copied or newly pulled tag taken
+ * away goes at Save (review 10), and a tag the user never touched stays.
+ */
+export function editDraftTags(
+	draft: ShotEditDraft,
+	shown: readonly string[],
+	wanted: readonly string[]
+): ShotEditDraft {
+	const oldBase = draft.tags === undefined ? [] : (draft.tagsBase ?? []);
+	const oldWanted = draft.tags ?? [];
+	const addedNow = wanted.filter((t) => !shown.includes(t));
+	const removedNow = shown.filter((t) => !wanted.includes(t));
+	const added = [...new Set([...oldWanted.filter((t) => !oldBase.includes(t)), ...addedNow])].filter(
+		(t) => !removedNow.includes(t)
+	);
+	const removed = [...new Set([...oldBase.filter((t) => !oldWanted.includes(t)), ...removedNow])].filter(
+		(t) => !addedNow.includes(t)
+	);
+	return { ...draft, tags: [...wanted], tagsBase: [...new Set([...removed, ...wanted.filter((t) => !added.includes(t))])] };
+}
+
+/** What {@link saveShotDraft} did. */
+export type ShotSaveOutcome =
+	| { readonly kind: 'saved'; readonly changed: Set<ShotEditField> }
+	/** Nothing to write (no net change, the row gone): the draft goes. */
+	| { readonly kind: 'unchanged' }
+	/** Refused (a refused date): nothing written, the draft stays. */
+	| { readonly kind: 'refused'; readonly message: string }
+	/**
+	 * A field the draft edits changed elsewhere since it began: nothing
+	 * written; the draft stays, to be re-based on `row` so a second Save
+	 * writes the user's values on purpose.
+	 */
+	| { readonly kind: 'conflict'; readonly fields: string[]; readonly row: AnyShot; readonly message: string };
+
+/**
+ * Shot detail's Save with the draft's base (`base`, the row as stored when
+ * the draft began): refused over a field changed elsewhere since
+ * ({@link draftConflicts}); then only the fields that change `base` are
+ * written ({@link pruneDraft}), through {@link saveShotEdits}. Web is
+ * single-threaded, so the check and the write see the same row.
+ */
+export function saveShotDraft(
+	id: string,
+	draft: ShotEditDraft,
+	base: AnyShot | StoredShot | null,
+	stores: ShotEditStores,
+	out: ShotEditOutlets
+): ShotSaveOutcome {
+	const row = stores.history.get(id);
+	if (!row || row.deletedAt != null) return { kind: 'unchanged' };
+	// Only what changes the base is an edit: a field put back is no edit, so
+	// it neither conflicts nor writes.
+	const net = base ? pruneDraft(base, draft, { grinders: stores.beans.allGrinders }) : draft;
+	if (base) {
+		const fields = draftConflicts(base, row, net);
+		if (fields.length > 0) return { kind: 'conflict', fields, row, message: shotConflictMessage(fields) };
+	}
+	if (isManualLog(row) && net.completedAt !== undefined && brewDateError(net.completedAt, Date.now())) {
+		return { kind: 'refused', message: 'Fix the date before saving.' };
+	}
+	const changed = saveShotEdits(id, net, stores, out);
+	return changed ? { kind: 'saved', changed } : { kind: 'unchanged' };
+}

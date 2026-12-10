@@ -77,7 +77,8 @@
 		type SelectionPin
 	} from '#lib/history/index.js';
 	import type { AnyShot, ShotRow as Row, StoredShot } from '#lib/history/index.js';
-	import { saveShotEdits, type ShotEditDraft } from '#lib/history/shot-edits.js';
+	import { saveShotDraft, type ShotEditDraft, type ShotSaveOutcome } from '#lib/history/shot-edits.js';
+	import { historyPageScroller } from '#lib/history/page-scroll.js';
 	import { confirmDiscardChanges } from '#lib/beans/unsaved-guard.js';
 	import { DetailHold } from '#lib/history/detail-hold.svelte.js';
 	import { ShotRow, ShotDetail, CompareOverlay } from '#lib/components/history/index.js';
@@ -596,12 +597,14 @@
 	 * Shot detail's one Save (X43): every pending field at once, as one row
 	 * write, one bag settle, one set of Visualizer marks, one Visualizer sync
 	 * and one Decent re-send (`saveShotEdits`). A Save that changes nothing
-	 * writes and sends nothing.
+	 * writes and sends nothing. One over a field changed in another tab since
+	 * the draft began (`base`) writes nothing and says so (PR #1014 review 6).
 	 */
-	function saveEdits(id: string, draft: ShotEditDraft): void {
-		const changed = saveShotEdits(
+	function saveEdits(id: string, draft: ShotEditDraft, base: AnyShot): ShotSaveOutcome {
+		const outcome = saveShotDraft(
 			id,
 			draft,
+			base,
 			{ history: store, beans: beanLibrary },
 			{
 				mark: (marks) => {
@@ -612,12 +615,14 @@
 				bagEmptied: (beanId) => void promptBagEmpty(beanId)
 			}
 		);
+		if (outcome.kind === 'conflict' || outcome.kind === 'refused') toast.error(outcome.message);
 		// A new date can move the brew out of the range: its detail stays open
 		// until a filter changes, the same way a just-saved brew's does.
-		if (changed?.has('facts') && draft.completedAt !== undefined) {
+		if (outcome.kind === 'saved' && outcome.changed.has('facts') && draft.completedAt !== undefined) {
 			selectedId = id;
 			pin = { id, scope: filterScope };
 		}
+		return outcome;
 	}
 	function deleteById(id: string, opts: { remote: boolean }): void {
 		const shot = liveShot(store.get(id));
@@ -801,7 +806,14 @@
 		container: () => (phoneLayout.current ? pageEl : listEl),
 		scrollToKey: (key) => (phoneDetail ? null : (shotList?.scrollTopForKey(key) ?? null))
 	});
-	useScrollMemory({ key: () => 'history/page', pixelOnly: true });
+	// The page's own place on a wide layout: `.hi-page` scrolls itself now (its
+	// header is sticky), not the window (PR #1014 review 15). On a phone the
+	// memory above has it.
+	useScrollMemory({
+		key: () => 'history/page',
+		pixelOnly: true,
+		container: () => historyPageScroller(phoneLayout.current, pageEl)
+	});
 
 	/**
 	 * The current minute, ticking by itself so a range and the day headings stay
@@ -1510,7 +1522,7 @@
 						label: 'Save shot edits',
 						text: 'Save',
 						primary: true,
-						disabled: !hold.unsaved,
+						disabled: !hold.saveable,
 						onclick: () => shotDetail?.saveEdits()
 					},
 					{
@@ -2123,7 +2135,7 @@
 						uploadTargets={uploadTargetsFor(selected)}
 						onUpload={uploadShotTo}
 						onLogAgain={logAgainById}
-						onUnsavedChange={(unsaved, id) => hold.report(unsaved, id)}
+						onUnsavedChange={(unsaved, id, saveable) => hold.report(unsaved, id, saveable)}
 					/>
 				{/key}
 			{:else if !phoneLayout.current}

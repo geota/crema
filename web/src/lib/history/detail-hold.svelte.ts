@@ -15,18 +15,25 @@ export class DetailHold {
 	unsaved = $state(false);
 	/** The shot those edits are on. */
 	heldId = $state<string | null>(null);
+	/** The page's Save can run: a net change, and no refused value in a field (review 11). */
+	saveable = $state(false);
 
 	/** `confirm` asks "Discard unsaved changes?"; true discards. */
 	constructor(private readonly confirm: () => Promise<boolean>) {}
 
-	/** The detail mounted for `id` says whether it holds unsaved edits. */
-	report(unsaved: boolean, id: string): void {
+	/**
+	 * The detail mounted for `id` says whether it holds unsaved edits, and
+	 * whether its Save can run (`saveable`, default: whenever unsaved).
+	 */
+	report(unsaved: boolean, id: string, saveable: boolean = unsaved): void {
 		if (unsaved) {
 			this.unsaved = true;
 			this.heldId = id;
+			this.saveable = saveable;
 		} else if (this.heldId === id || this.heldId === null) {
 			this.unsaved = false;
 			this.heldId = null;
+			this.saveable = false;
 		}
 	}
 
@@ -43,6 +50,7 @@ export class DetailHold {
 		if (this.unsaved && !(await this.confirm())) return false;
 		this.unsaved = false;
 		this.heldId = null;
+		this.saveable = false;
 		go();
 		return true;
 	}

@@ -12,7 +12,16 @@ import { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import { coerceBean } from '#lib/bean/model.js';
 import { HistoryStore } from './store.svelte';
 import type { ShotMetadata, StoredShot } from './model';
-import { applyShotEdits, changedFields, saveShotEdits, type ShotEditDraft } from './shot-edits';
+import {
+	applyShotEdits,
+	changedFields,
+	draftConflicts,
+	editDraftTags,
+	pruneDraft,
+	saveShotDraft,
+	saveShotEdits,
+	type ShotEditDraft
+} from './shot-edits';
 
 beforeAll(async () => {
 	await initTestWasm();
@@ -363,5 +372,155 @@ describe('the preview: the shot as Save would store it', () => {
 	it('an empty draft is the stored shot itself', () => {
 		const shot = machineShot({ dose: 18 });
 		expect(applyShotEdits(shot, {}, { grinders: [] })).toBe(shot);
+	});
+});
+
+describe('PR #1014 review fixes', () => {
+	const onA = (bagDebit: number | undefined, extra: Partial<StoredShot> = {}) =>
+		machineShot({ dose: 18, doseSource: DoseSource.Profile, notes: 'Bright' }, {
+			bean: { beanId: 'bag:a', name: 'Bag a' },
+			...(bagDebit !== undefined ? { bagDebit } : {}),
+			...extra
+		} as Partial<StoredShot>);
+	const pick = (t: ReturnType<typeof setup>, id: string | null): ShotEditDraft['bean'] => ({
+		bean: id ? t.beans.getBean(id)! : null,
+		roaster: null
+	});
+	/** A bag as the store holds it, tombstones included. */
+	const stored = (t: ReturnType<typeof setup>, id: string) =>
+		(t.beans as unknown as { envelope: { beans: { id: string; remaining: number; deletedAt?: number }[] } }).envelope.beans.find(
+			(b) => b.id === id
+		);
+	const ctx = { grinders: [] };
+
+	it('review 3: a recorded zero take settles a new dose (Android has the same numbers)', () => {
+		const t = setup(onA(0), { 'bag:a': [250, 200] });
+		t.save({ dose: 21 });
+		expect(t.bag('bag:a')).toBeCloseTo(197, 4);
+		expect(t.row().bagDebit).toBeCloseTo(3, 4);
+	});
+
+	it('review 4: a dose edit never credits a deleted (tombstoned) bag and keeps the recorded take', () => {
+		const t = setup(onA(18), { 'bag:a': [250, 100] });
+		t.beans.upsertBean({ ...t.beans.getBean('bag:a')!, visualizerId: 'viz:bag' });
+		t.beans.deleteBean('bag:a');
+		expect(stored(t, 'bag:a')?.deletedAt).toBeTruthy();
+		const before = stored(t, 'bag:a')?.remaining;
+		t.save({ dose: 15 });
+		expect(stored(t, 'bag:a')?.remaining).toBe(before);
+		expect(t.row().bagDebit).toBe(18);
+		expect(t.row().metadata.dose).toBe(15);
+	});
+
+	it('review 4: a dose edit on a hard-deleted bag keeps the recorded take', () => {
+		const t = setup(onA(18), { 'bag:a': [250, 100] });
+		t.beans.deleteBean('bag:a');
+		expect(stored(t, 'bag:a')).toBeUndefined();
+		t.save({ dose: 15 });
+		expect(t.row().bagDebit).toBe(18);
+	});
+
+	it('review 4: a move never credits a tombstoned old bag', () => {
+		const t = setup(onA(18), { 'bag:a': [250, 100], 'bag:b': [250, 200] });
+		t.beans.upsertBean({ ...t.beans.getBean('bag:a')!, visualizerId: 'viz:bag' });
+		const b = pick(t, 'bag:b');
+		t.beans.deleteBean('bag:a');
+		const before = stored(t, 'bag:a')?.remaining;
+		t.save({ bean: b });
+		expect(stored(t, 'bag:a')?.remaining).toBe(before);
+		expect(t.bag('bag:b')).toBeCloseTo(182, 4);
+	});
+
+	it.each([
+		{ mark: 'a replay', extra: { replay: true } },
+		{ mark: "a remote's copy of the hub's shot", extra: { mirrorCopy: true } }
+	])('review 7: $mark with a positive recorded take moves no bag, old or new', ({ extra }) => {
+		const t = setup(onA(18, extra), { 'bag:a': [250, 100], 'bag:b': [250, 200] });
+		t.save({ bean: pick(t, 'bag:b'), dose: 20 });
+		expect(t.bag('bag:a')).toBe(100);
+		expect(t.bag('bag:b')).toBe(200);
+		expect(t.row().bean?.beanId).toBe('bag:b');
+		expect(t.row().bagDebit).toBe(0);
+	});
+
+	it('review 6: a field edited back to the base leaves the draft', () => {
+		const base = onA(18);
+		const draft = pruneDraft(base, { dose: 18, rating: 0, notes: 'Bright', tags: [], tagsBase: [] }, ctx);
+		expect(draft).toEqual({});
+		// As typed, a text field stays unless it is the stored text exactly.
+		expect(pruneDraft(base, { barista: ' ' }, ctx, { asTyped: true })).toEqual({ barista: ' ' });
+		expect(pruneDraft(base, { notes: 'Bright' }, ctx, { asTyped: true })).toEqual({});
+	});
+
+	it('review 6: a reverted field never overwrites a newer value; only the changed field is written', () => {
+		const t = setup(onA(18), { 'bag:a': [250, 200] });
+		const base = t.row();
+		// Another tab sets the dose to 19 g meanwhile; this draft kept the 18 g it stepped back to.
+		t.history.saveShotEdits('shot:m', { dose: 19 });
+		const out = saveShotDraft('shot:m', { dose: 18, notes: 'Juicy' }, base, { history: t.history, beans: t.beans }, t.out);
+		expect(out.kind).toBe('saved');
+		expect(t.row().metadata.dose).toBe(19);
+		expect(t.row().metadata.notes).toBe('Juicy');
+	});
+
+	it('review 6: a Save over a field changed elsewhere writes nothing and names it', () => {
+		const t = setup(onA(18), { 'bag:a': [250, 200] });
+		const base = t.row();
+		t.history.saveShotEdits('shot:m', { dose: 19 });
+		t.persist.mockClear();
+		const out = saveShotDraft('shot:m', { dose: 20, rating: 4 }, base, { history: t.history, beans: t.beans }, t.out);
+		expect(out.kind).toBe('conflict');
+		if (out.kind !== 'conflict') return;
+		expect(out.fields).toEqual(['dose']);
+		expect(out.message).toBe(
+			'Not saved: the dose changed elsewhere since you started editing. Save again to replace it with your edit, or Discard changes to keep it.'
+		);
+		expect(t.persist).not.toHaveBeenCalled();
+		expect(t.row().metadata.rating ?? 0).toBe(0);
+		// Re-based on the row as stored now, the second Save writes it.
+		expect(draftConflicts(out.row, t.row(), { dose: 20 })).toEqual([]);
+		const again = saveShotDraft('shot:m', { dose: 20, rating: 4 }, out.row, { history: t.history, beans: t.beans }, t.out);
+		expect(again.kind).toBe('saved');
+		expect(t.row().metadata.dose).toBe(20);
+	});
+
+	it('review 10: a tag copied from a new bean can be taken away before Save', () => {
+		const t = setup(onA(18, { tags: [] }), { 'bag:a': [250, 100] });
+		t.beans.upsertBean({ ...coerceBean({ id: 'bag:t', name: 'Tagged' })!, tags: ['washed'] });
+		let draft: ShotEditDraft = { bean: pick(t, 'bag:t') };
+		const shown = applyShotEdits(t.row(), draft, ctx).tags ?? [];
+		expect(shown).toEqual(['washed']);
+		draft = editDraftTags(draft, shown, []);
+		expect(applyShotEdits(t.row(), draft, ctx).tags).toEqual([]);
+		expect(pruneDraft(t.row(), draft, ctx).tags).toEqual([]);
+		t.save(pruneDraft(t.row(), draft, ctx));
+		expect(t.row().tags).toEqual([]);
+	});
+
+	it('review 10: a tag a pull brings in mid-draft can be taken away; untouched ones stay', () => {
+		const t = setup(onA(18, { tags: ['house'] }), { 'bag:a': [250, 100] });
+		let draft = editDraftTags({}, ['house'], ['house', 'mine']);
+		// A pull adds "website" to the stored row meanwhile.
+		t.history.saveShotEdits('shot:m', { tags: ['house', 'website'], tagsBase: ['house'] });
+		const shown = applyShotEdits(t.row(), draft, ctx).tags ?? [];
+		expect(shown).toEqual(['house', 'website', 'mine']);
+		draft = editDraftTags(draft, shown, ['house', 'mine']);
+		t.save(draft);
+		expect(t.row().tags).toEqual(['house', 'mine']);
+	});
+
+	it('review 11: a refused brew date is refused with a message', () => {
+		const t = setup(
+			machineShot({ dose: 15, waterG: 240 }, { brewMethod: 'v60' } as Partial<StoredShot>)
+		);
+		const out = saveShotDraft(
+			'shot:m',
+			{ completedAt: Date.now() + 86_400_000, rating: 4 },
+			t.row(),
+			{ history: t.history, beans: t.beans },
+			t.out
+		);
+		expect(out).toEqual({ kind: 'refused', message: 'Fix the date before saving.' });
+		expect(t.row().metadata.rating ?? 0).toBe(0);
 	});
 });

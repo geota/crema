@@ -105,7 +105,7 @@ describe('ShotDetail keeps to the shot it was mounted for', () => {
 		const { calls, field, moveTo } = show();
 		type(field(label), 'typed on A');
 		flushSync();
-		expect(calls.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a');
+		expect(calls.onUnsavedChange).toHaveBeenLastCalledWith(true, 'shot:a', true);
 		expect(calls.onSaveEdits).not.toHaveBeenCalled();
 		moveTo(B);
 		save();
@@ -122,7 +122,7 @@ describe('ShotDetail keeps to the shot it was mounted for', () => {
 		host = null;
 		await Promise.resolve();
 		expect(calls.onSaveEdits).not.toHaveBeenCalled();
-		expect(calls.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a');
+		expect(calls.onUnsavedChange).toHaveBeenLastCalledWith(false, 'shot:a', false);
 	});
 
 	it('typed text survives a store update under it', () => {

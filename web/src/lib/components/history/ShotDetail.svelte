@@ -84,7 +84,14 @@
 	import HeaderBlock from '#lib/components/brew/HeaderBlock.svelte';
 	import QuickStepper from '#lib/components/brew/QuickStepper.svelte';
 	import { doseProvenance } from '#lib/history/dose-edit.js';
-	import { applyShotEdits, changedFields, type ShotEditDraft } from '#lib/history/shot-edits.js';
+	import {
+		applyShotEdits,
+		changedFields,
+		editDraftTags,
+		pruneDraft,
+		type ShotEditDraft,
+		type ShotSaveOutcome
+	} from '#lib/history/shot-edits.js';
 	import { confirmDiscardChanges, guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import { quickControlBounds } from '#lib/core/bounds.js';
 	import { requestDialIn } from '#lib/components/brew/dial-in.svelte.js';
@@ -142,7 +149,9 @@
 		 * the dose, a manual log's facts and the speed read-only; other edits
 		 * then have nowhere to go.
 		 */
-		onSaveEdits?: ((id: string, draft: ShotEditDraft) => void) | null;
+		onSaveEdits?:
+			| ((id: string, draft: ShotEditDraft, base: AnyShot) => ShotSaveOutcome | void)
+			| null;
 		/** Barista names used before, most recent first. */
 		baristaSuggestions?: readonly string[];
 		/** Drinker names used before, most recent first. */
@@ -190,7 +199,7 @@
 		 * showing another shot and keeps this one meanwhile. Told `false` when
 		 * the detail goes.
 		 */
-		onUnsavedChange?: ((unsaved: boolean, id: string) => void) | null;
+		onUnsavedChange?: ((unsaved: boolean, id: string, saveable: boolean) => void) | null;
 		/** The phone arrangement's ⋮ sheet. The top bar's button opens it. */
 		phoneMenuOpen?: boolean;
 	} = $props();
@@ -215,27 +224,42 @@
 	/** Every field edited and not yet saved; an absent field is untouched. */
 	let edits = $state.raw<ShotEditDraft>({});
 	/**
+	 * The shot as stored when the draft began (PR #1014 review 6): a field
+	 * edited back to it leaves the draft, and Save refuses a field whose
+	 * stored value moved since rather than write over it.
+	 */
+	let base = $state.raw<AnyShot | null>(null);
+	/**
 	 * The shot as Save would store it, so a derived value (the ratio, the dose
 	 * line, the grind label) reads the pending edits. The page reads this.
 	 */
 	const shot = $derived(applyShotEdits(saved, edits, { grinders: library.allGrinders }));
 	/** Some field differs from the stored shot (edited and put back is not). */
 	const unsaved = $derived(changedFields(saved, shot).size > 0);
+	/** The draft as `next`, without the fields that leave its base as it was. */
+	function setDraft(next: ShotEditDraft): void {
+		const from = base ?? saved;
+		const pruned = pruneDraft(from, next, { grinders: library.allGrinders }, { asTyped: true });
+		const empty = Object.keys(pruned).length === 0;
+		base = empty ? null : from;
+		edits = pruned;
+	}
 	/** Put one field in the draft. */
 	function edit<K extends keyof ShotEditDraft>(key: K, value: ShotEditDraft[K]): void {
-		edits = { ...edits, [key]: value };
+		setDraft({ ...edits, [key]: value });
 	}
 	/**
-	 * The tags as the field now shows them. Save applies the change from the
-	 * stored tags, so a tag a pull adds meanwhile stays (#626, #942).
+	 * The tags as the field now shows them, edited from the tags it showed
+	 * (a new bean's copied tags, a tag a pull brought in, review 10). Save
+	 * applies the net change, so a tag a pull adds meanwhile stays (#626, #942).
 	 */
 	function editTags(tags: string[]): void {
-		edits = { ...edits, tags, tagsBase: edits.tagsBase ?? saved.tags ?? [] };
+		setDraft(editDraftTags(edits, shot.tags ?? [], tags));
 	}
 	/** Take one field back out of the draft. */
 	function unedit(key: keyof ShotEditDraft): void {
 		const { [key]: _gone, ...rest } = edits;
-		edits = rest;
+		setDraft(rest);
 	}
 	/** A text field's value: as typed while edited, else as stored. */
 	function typed(key: 'notes' | 'nextPlan' | 'grinderModel' | 'barista' | 'drinker', stored: string | null | undefined): string {
@@ -493,29 +517,50 @@
 	/** Drop every pending edit: the header's ⋮ "Discard changes". */
 	export function discardEdits(): void {
 		edits = {};
+		base = null;
 		dateError = null;
 	}
 	/**
+	 * Save can run: a net change and no refused value in a field (a brew
+	 * date the field still shows refused, review 11).
+	 */
+	const saveable = $derived(unsaved && dateError == null);
+	/**
 	 * Save every pending edit, the header's Save: one call, and only with a
 	 * net change. The phone's Save sits in the page's top bar and calls this.
+	 * The draft goes once saved, or when it changes nothing. A refused Save
+	 * (a refused date) keeps it; one refused over a field changed elsewhere
+	 * keeps it re-based on the row as stored now, so a second Save writes it
+	 * on purpose (review 6). The page says why.
 	 */
 	export function saveEdits(): void {
-		if (unsaved) onSaveEdits?.(shotId, edits);
-		discardEdits();
+		if (!saveable) {
+			// Nothing to save: an empty draft goes; a refused field keeps it.
+			if (dateError == null) discardEdits();
+			return;
+		}
+		const outcome = onSaveEdits?.(shotId, edits, base ?? saved);
+		if (!outcome || outcome.kind === 'saved' || outcome.kind === 'unchanged') {
+			discardEdits();
+		} else if (outcome.kind === 'conflict') {
+			base = outcome.row;
+			setDraft(edits);
+		}
 	}
 	/** The ⋮ menu's "Discard changes", greyed with nothing to discard. */
 	const discardItem = $derived({
 		label: 'Discard changes',
-		sub: unsaved ? 'Put back what this shot had when it was saved.' : 'No changes yet.',
-		disabled: !unsaved
+		sub: unsaved || dateError != null ? 'Put back what this shot had when it was saved.' : 'No changes yet.',
+		disabled: !unsaved && dateError == null
 	});
 	// Leaving with unsaved edits asks first, as the editors do: Back, a tab,
 	// a link. The page asks before showing another shot.
-	guardUnsavedChanges(() => unsaved, discardEdits);
+	guardUnsavedChanges(() => unsaved || dateError != null, discardEdits);
 	$effect(() => {
-		onUnsavedChange?.(unsaved, shotId);
+		// A refused date waiting in its field is unsaved too.
+		onUnsavedChange?.(unsaved || dateError != null, shotId, saveable);
 	});
-	$effect(() => () => onUnsavedChange?.(false, shotId));
+	$effect(() => () => onUnsavedChange?.(false, shotId, false));
 	/** Delete the shot, its unsaved edits discarded first. */
 	async function deleteShot(remote: boolean): Promise<void> {
 		if (unsaved && !(await confirmDiscardChanges())) return;
@@ -1646,7 +1691,7 @@
 			<button
 				type="button"
 				class="st-btn st-btn-primary hi-save"
-				disabled={!unsaved}
+				disabled={!saveable}
 				onclick={saveEdits}
 				data-testid="shot-save">Save</button
 			>

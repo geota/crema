@@ -76,7 +76,7 @@ describe('the connected grinder in the shot detail', () => {
 		// The phone's Save: the page's top bar calls the detail's `saveEdits`.
 		t.save();
 		flushSync();
-		expect(t.onSaveEdits).toHaveBeenCalledExactlyOnceWith('shot:a', { grindRpm: 800 });
+		expect(t.onSaveEdits).toHaveBeenCalledExactlyOnceWith('shot:a', { grindRpm: 800 }, expect.objectContaining({ id: 'shot:a' }));
 	});
 
 	it('a shot with no grinder speed and no observation shows neither', () => {
