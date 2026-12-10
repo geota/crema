@@ -1428,6 +1428,20 @@ pub fn idle_display_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::idle_display_json(&input_json).map_err(crema_err)
 }
 
+/// The timed "Keep screen awake" choices, minutes, ascending (X41). See
+/// [`de1_domain::keep_awake_minute_choices`].
+#[uniffi::export]
+pub fn keep_awake_minute_choices(saver_min: u32, chosen: Option<u32>) -> Vec<u32> {
+    de1_domain::keep_awake_minute_choices(saver_min, chosen)
+}
+
+/// The minutes a timed "Keep screen awake" hold runs (X41). See
+/// [`de1_domain::keep_awake_effective_minutes`].
+#[uniffi::export]
+pub fn keep_awake_effective_minutes(minutes: u32, saver_min: u32) -> u32 {
+    de1_domain::keep_awake_effective_minutes(minutes, saver_min)
+}
+
 /// A setting row's words (#782): a `SettingCopyInput` JSON in, a
 /// `SettingCopy` JSON out. See [`de1_domain::setting_copy`].
 ///

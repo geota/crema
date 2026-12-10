@@ -606,8 +606,9 @@ pub use scale_buttons::{
     resolve_button_action,
 };
 pub use screen_hold::{
-    IdleDisplayDecision, IdleDisplayInput, ScreenHoldInput, holds_screen, holds_screen_json,
-    idle_display, idle_display_json,
+    IdleDisplayDecision, IdleDisplayInput, KeepAwakeMode, KeepScreenAwake, ScreenHoldInput,
+    holds_screen, holds_screen_json, idle_display, idle_display_json, keep_awake_effective_minutes,
+    keep_awake_minute_choices,
 };
 pub use session::SessionTimer;
 pub use setting_copy::{SettingCopy, SettingCopyInput, setting_copy, setting_copy_json};

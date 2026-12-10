@@ -79,7 +79,7 @@ class PresenceVmTest {
     fun `the active display deadline follows new activity and shortened settings`() {
         val vm = build()
         vm.setScreensaverAfterMin(1)
-        vm.setScreenOffAfterMin(2)
+        vm.setKeepScreenAwake(coffee.crema.core.KeepScreenAwake(coffee.crema.core.KeepAwakeMode.Minutes, 2u))
         vm.noteDisplayActivity()
         VmHarness.idle()
         VmHarness.advance(45_000)
@@ -92,7 +92,7 @@ class PresenceVmTest {
 
         vm.dismissSaver()
         vm.setScreensaverAfterMin(2)
-        vm.setScreenOffAfterMin(null)
+        vm.setKeepScreenAwake(coffee.crema.core.KeepScreenAwake(coffee.crema.core.KeepAwakeMode.Device, 2u))
         VmHarness.idle()
         VmHarness.advance(60_000)
         assertFalse(vm.ui.value.saverVisible)
