@@ -9,8 +9,25 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
+/** What the completion event itself said, for an unowned shot's ordinary row path. */
+internal data class RecipeCompletionFacts(
+    val durationMs: Long,
+    val yieldG: Float?,
+    val peakPressure: Float?,
+    val peakTemp: Float?,
+    val peakWeightG: Float?,
+    val disposition: coffee.crema.core.ShotDisposition,
+)
+
 /** A frozen physical completion context, supplied by the actual completion's owner. */
-internal data class RecipePhysicalContext(val shot: ShotCaptureContext, val fallbackDoseG: Float?)
+internal data class RecipePhysicalContext(
+    val shot: ShotCaptureContext,
+    val fallbackDoseG: Float?,
+    val event: RecipeCompletionFacts? = null,
+)
+
+/** A taken unowned head: the native-assembled ordinary row and its own completion's context. */
+internal data class RecipeOrdinaryShot(val storedShotJson: String, val context: RecipePhysicalContext)
 
 /**
  * Controller-owned local FIFO consumer, dormant until the shell's ordinary input
@@ -36,11 +53,17 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
     private data class Keeping(val undo: Undo, val raw: String, val atMs: Long, var item: RecipeCaptureJournal.Item? = null)
     internal data class Kept(val receipt: RecipeCaptureCut.Receipt?, val ordinaryId: String?)
     private var keeping: Keeping? = null
+    // A taken unowned head waits here for the ordinary row path, which runs
+    // outside the exclusive cut; a later failed cut cannot drop it.
+    private val ordinary = ArrayDeque<RecipeOrdinaryShot>()
     private var takeFailed = false
     private var closed = false
 
     /** Undo is only possible with the original, durable ground acknowledgement and live handle. */
-    val inputSettled get() = !closed && pending == null && keeping == null && !takeFailed && core.recipePendingKind() == null
+    val inputSettled get() = !closed && pending == null && keeping == null && !takeFailed && ordinary.isEmpty() && core.recipePendingKind() == null
+
+    /** Hand the taken unowned shots to the ordinary row path, oldest first. */
+    fun takeOrdinary(): List<RecipeOrdinaryShot> = ordinary.toList().also { ordinary.clear() }
     val canKeepDiscard get() = undo != null && inputSettled
     val keepPending get() = keeping != null
 
@@ -70,16 +93,21 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
     }
 
     /**
-     * Commit the oldest sealed native head first. [nextPhysical] consumes the
-     * caller's actual physical-context queue (not a recreated latest snapshot).
-     * It is called only when the head is a shot and no retained handle exists.
+     * Commit the oldest sealed native head first. [contextFor] consumes the
+     * caller's context kept for that exact native completion identity
+     * (`ShotCompleted.recipe_capture`), never the next queued one, so the
+     * order completion outputs were delivered in cannot matter. It is called
+     * only when the head is physical and no retained handle exists; a head
+     * whose completion has not been delivered yet stops the drain until it is.
+     * An unowned head is taken and kept for [takeOrdinary], then the drain
+     * stops so its ordinary row lands before any later head.
      */
     fun drain(
         cut: RecipeCaptureCut,
         recovered: RecipeCaptureCut.Receipt?,
         atMs: Long,
         acknowledged: (RecipeCaptureCut.Receipt) -> Unit = {},
-        nextPhysical: () -> RecipePhysicalContext?,
+        contextFor: (UInt) -> RecipePhysicalContext?,
     ): List<RecipeCaptureCut.Receipt> {
         check(!closed && !takeFailed && keeping == null) { "Recipe FIFO is closed or blocked after an uncertain native take/keep" }
         val done = mutableListOf<RecipeCaptureCut.Receipt>()
@@ -89,19 +117,32 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
             if (liveHead) acknowledged(recovered)
             done += recovered
         }
-        while (true) {
+        while (ordinary.isEmpty()) {
             val head = pending ?: when (core.recipePendingKind()) {
                 null -> break
                 "shot" -> {
-                    val context = checkNotNull(nextPhysical()) { "Missing physical recipe completion context" }
-                    // The context queue has now consumed its corresponding
-                    // completion. Refuse to move on even if pre-take validation fails.
+                    val capture = checkNotNull(core.recipePendingCapture()) { "Recipe shot head has no completion identity" }
+                    val context = contextFor(capture) ?: break // its completion is still on its way
+                    // The context has now been consumed by its own completion.
+                    // Refuse to move on even if pre-take validation fails.
                     val handle = take {
                         check(context.shot.replay != true && context.shot.mirrorCopy != true) { "Not a local physical capture" }
                         val raw = json.encodeToString(ShotCaptureContext.serializer(), context.shot)
-                        checkNotNull(core.recipeTakeShotJson(raw)) { "Recipe shot head changed" }
+                        checkNotNull(core.recipeTakeShotJson(capture, raw)) { "Recipe shot head changed" }
                     }
                     Pending.Shot(handle, context)
+                }
+                "unowned" -> {
+                    val capture = checkNotNull(core.recipePendingCapture()) { "Unowned recipe head has no completion identity" }
+                    val context = contextFor(capture) ?: break
+                    val shot = take {
+                        check(context.shot.replay != true && context.shot.mirrorCopy != true) { "Not a local physical capture" }
+                        checkNotNull(context.event) { "Unowned completion has no event facts" }
+                        val raw = json.encodeToString(ShotCaptureContext.serializer(), context.shot)
+                        checkNotNull(core.recipeTakeUnownedJson(capture, raw)) { "Unowned recipe head changed" }
+                    }
+                    ordinary.addLast(RecipeOrdinaryShot(shot, context))
+                    break
                 }
                 "session" -> {
                     val facts = cut.facts()

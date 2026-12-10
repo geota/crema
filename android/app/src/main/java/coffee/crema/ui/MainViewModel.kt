@@ -268,8 +268,9 @@ class MainViewModel @JvmOverloads constructor(
         notify = { notifyUser(it) },
         onMachineState = { prev, state, mode -> presence.onMachineState(prev, state, mode) },
         setLinkPriority = { high -> ble.setConnectionPriority(high = high) },
-        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount ->
-            library.captureCompletedShot(durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG = peakWeightG, sampleCount = sampleCount)
+        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount, recipeCapture ->
+            library.captureCompletedShot(durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG = peakWeightG,
+                sampleCount = sampleCount, recipeCapture = recipeCapture)
         },
         saveShotCapture = { id, jsonl, atStart, toMs -> library.saveShotCapture(id, jsonl, atStart, toMs) },
         setHotWaterTarget = { machineConfig.setHotWaterTarget(it) },

@@ -61,6 +61,7 @@ import coffee.crema.core.newShotId
 import coffee.crema.history.HistoryStore
 import coffee.crema.history.RecipeCaptureFifo
 import coffee.crema.history.RecipePhysicalContext
+import coffee.crema.history.RecipeCompletionFacts
 import coffee.crema.history.RecipeCaptureCut
 import coffee.crema.history.RecipeCaptureJournal
 import coffee.crema.history.effectiveGrindSetting
@@ -270,7 +271,13 @@ class LibraryController(
     @Volatile private var recipeTestRoute = false
     private val recipeFifoDelegate = lazy { RecipeCaptureFifo(bridge, json) }
     private val recipeFifo by recipeFifoDelegate
-    private val recipeContexts = ArrayDeque<RecipePhysicalContext>()
+    // Each context is keyed by its native completion identity
+    // (`ShotCompleted.recipe_capture`), so only that completion's head takes it.
+    private val recipeContexts = LinkedHashMap<UInt, RecipePhysicalContext>()
+    // Guarded by [recipeRouteLock]: one drain worker at a time, and a request
+    // made while it runs makes it go round again instead of being lost.
+    private var recipeDrainRunning = false
+    private var recipeDrainAgain = false
     // Earlier heads may finish before a later head blocks the cut. Keep their
     // physical post-processing receipts until the whole UI cut can publish.
     private val recipePresentation = mutableListOf<RecipeCaptureCut.Receipt>()
@@ -292,6 +299,10 @@ class LibraryController(
         private set
 
     internal val recipeLibraryBlockedForTest get() = uiStore.recipeLibraryBlocked
+
+    /** Runs after a cut's work, while it still holds the writer token. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var beforeRecipeCutReleaseForTest: (() -> Unit)? = null
 
     /** One exclusive UI + history + primary library writer cut. The gate's
      * original UI snapshot survives a failed first flush as well as capture.
@@ -317,6 +328,7 @@ class LibraryController(
                     }
                     block(cut, recovered) to cut.librarySnapshot()
                 }
+                beforeRecipeCutReleaseForTest?.invoke()
                 uiStore.finishRecipeCut(owner, snapshot)
                 result
             } catch (e: Throwable) {
@@ -470,23 +482,31 @@ class LibraryController(
 
     /** Reset/loss can enqueue a native rowless head without a ShotCompleted
      * event. Called after the actual CoreLane output application; only the
-     * explicitly opted-in synthetic route may drain it, with no fake context. */
+     * explicitly opted-in synthetic route may drain it, with no fake context.
+     * A cut in flight is not a block: the request is kept for when it ends. */
     internal fun afterCoreOutputApplied() {
         if (!recipeTestRoute || !recipeRouteReady) return
         val state = uiState()
-        if (state.mirror == null && !state.replayPrimary && !uiStore.recipeLibraryBlocked && bridge.recipePendingKind() == "session") {
+        if (state.mirror == null && !state.replayPrimary && !recipeAwaitingRetry() && bridge.recipePendingKind() == "session") {
             retryRecipeCompletionForTest(System.currentTimeMillis())
         }
     }
 
+    /** Blocked after a failed cut, waiting for the explicit retry — not merely
+     * another cut still holding the writer token. */
+    private fun recipeAwaitingRetry() = uiStore.recipeLibraryBlocked && !uiStore.recipeCutInFlight
+
     internal suspend fun drainRecipeCaptures(
         atMs: Long,
-        nextPhysical: () -> RecipePhysicalContext?,
+        contextFor: (UInt) -> RecipePhysicalContext?,
     ): List<RecipeCaptureCut.Receipt> {
         return recipeCut(preflight = {
             check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
-        }) { cut, recovered -> recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, nextPhysical) }
+        }) { cut, recovered -> recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, contextFor) }
     }
+
+    @androidx.annotation.VisibleForTesting
+    internal val recipeContextCountForTest get() = synchronized(recipeRouteLock) { recipeContexts.size }
 
     internal fun closeRecipeTestRoute() {
         synchronized(recipeRouteLock) {
@@ -496,24 +516,67 @@ class LibraryController(
         }
     }
 
-    private fun queueRecipeCompletion(context: RecipePhysicalContext) {
-        synchronized(recipeRouteLock) { recipeContexts.addLast(context) }
-        if (uiStore.recipeLibraryBlocked) return // retain the context; explicit retry drains it
+    private fun queueRecipeCompletion(capture: UInt, context: RecipePhysicalContext) {
+        synchronized(recipeRouteLock) {
+            check(recipeContexts.put(capture, context) == null) { "Recipe completion $capture delivered twice" }
+        }
+        if (recipeAwaitingRetry()) return // retain the context; explicit retry drains it
         retryRecipeCompletionForTest(context.shot.completedAt)
     }
 
+    /** Start the drain worker, or make the running one go round once more: a
+     * completion that lands after it saw an empty FIFO, but before its cut
+     * released the writer token, is still drained. Another cut in flight is
+     * waited for on the store lock. A failed round stops; the context stays
+     * for the explicit retry. */
     @androidx.annotation.VisibleForTesting
     internal fun retryRecipeCompletionForTest(atMs: Long) {
-        if (uiStore.recipeCutInFlight) return
-        recipeWorkForTest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            runCatching {
-                drainRecipeCaptures(atMs) { synchronized(recipeRouteLock) { recipeContexts.removeFirstOrNull() } }
-            }.onSuccess {
-                val receipts = recipePresentation.toList()
-                recipePresentation.clear()
-                for (receipt in receipts) presentRecipeReceipt(receipt)
-            }.onFailure { appendLog("Recipe capture blocked: ${it.message}") }
+        synchronized(recipeRouteLock) {
+            if (recipeDrainRunning) {
+                recipeDrainAgain = true
+                return
+            }
+            recipeDrainRunning = true
+            recipeDrainAgain = false
         }
+        recipeWorkForTest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                do {
+                    val ok = runCatching {
+                        drainRecipeCaptures(atMs) { capture -> synchronized(recipeRouteLock) { recipeContexts.remove(capture) } }
+                    }.onSuccess {
+                        val receipts = recipePresentation.toList()
+                        recipePresentation.clear()
+                        for (receipt in receipts) presentRecipeReceipt(receipt)
+                        // Unowned heads take the ordinary row path now the cut
+                        // has released the library; then drain what follows them.
+                        val unowned = recipeFifo.takeOrdinary()
+                        for (shot in unowned) recordUnownedShot(shot)
+                        if (unowned.isNotEmpty()) synchronized(recipeRouteLock) { recipeDrainAgain = true }
+                    }.onFailure { appendLog("Recipe capture blocked: ${it.message}") }.isSuccess
+                    // Decide and release under one lock, so a request made
+                    // after this check always finds the worker stopped.
+                    val again = synchronized(recipeRouteLock) {
+                        (ok && recipeDrainAgain).also {
+                            recipeDrainAgain = false
+                            if (!it) recipeDrainRunning = false
+                        }
+                    }
+                } while (again)
+            } finally {
+                synchronized(recipeRouteLock) { recipeDrainRunning = false }
+            }
+        }
+    }
+
+    /** A claimless completion queued behind earlier heads: the ordinary
+     * row path with the native-assembled shot and its own event's facts. */
+    private fun recordUnownedShot(shot: coffee.crema.history.RecipeOrdinaryShot) {
+        val facts = checkNotNull(shot.context.event)
+        val s = effectiveState()
+        val effects = shotEffects(facts.disposition, recordedHere = true, replay = false)
+        recordAssembledShot(shot.storedShotJson, s, effects, facts.durationMs, facts.yieldG, facts.peakPressure,
+            facts.peakTemp, facts.peakWeightG)
     }
 
     private fun presentRecipeReceipt(receipt: RecipeCaptureCut.Receipt) {
@@ -4355,6 +4418,7 @@ class LibraryController(
         disposition: ShotDisposition = ShotDisposition.Record,
         peakWeightG: Float? = null,
         sampleCount: UInt,
+        recipeCapture: UInt? = null,
     ) {
         // What the completion does is the core's rule (REVIEW-CORE M4): only
         // the device that records the shot acts on it. A remote's mirror copy
@@ -4364,23 +4428,17 @@ class LibraryController(
         val s = effectiveState()
         // Explicit synthetic route only: native allocated identity and exact
         // physical handoff replace the legacy assembly/debit, never both.
-        val recipeHead = if (recipeTestRoute && s.mirror == null && !s.replayPrimary) bridge.recipePendingKind() else null
-        if (recipeHead != null) {
-            check(recipeHead == "shot" || recipeHead == "session") { "Unknown native capture head" }
-            // This event's own payload, not the kind of the (possibly older)
-            // FIFO head, decides whether it froze a physical shot: native
-            // queues a Shot handoff only for a completion with samples that is
-            // not a cleaning run (recipe_shot_finalized). A rowless release
-            // may sit ahead of it (session → shot); its context is queued
-            // behind that release and consumed only by its own shot head.
-            if (sampleCount == 0u || disposition == ShotDisposition.SkipCleaning) {
-                afterCoreOutputApplied()
-                return
-            }
+        // The event's own native identity decides: it names the handoff this
+        // completion queued (attributed or unowned), and its context is kept
+        // for that identity alone, whatever the FIFO head is right now and
+        // whatever order outputs arrive in. No identity: nothing was queued,
+        // and the ordinary take below applies.
+        if (recipeCapture != null && recipeTestRoute && s.mirror == null && !s.replayPrimary) {
             val ctx = ShotCaptureContext(completedAt = now, id = shotId, barista = s.baristaName.trim().ifEmpty { null },
                 machine = liveMachine(), replay = false, mirrorCopy = false)
             val fallback = s.profiles.firstOrNull { it.id == s.activeProfileId }?.dose
-            queueRecipeCompletion(RecipePhysicalContext(ctx, fallback))
+            val facts = RecipeCompletionFacts(durationMs, yieldG, peakPressure, peakTemp, peakWeightG, disposition)
+            queueRecipeCompletion(recipeCapture, RecipePhysicalContext(ctx, fallback, facts))
             return
         }
         val effects = shotEffects(disposition, recordedHere = s.mirror == null, replay = s.replayPrimary)
@@ -4426,6 +4484,21 @@ class LibraryController(
         val assembled = runCatching {
             bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ctx))
         }.onFailure { appendLog("Shot assembly failed: ${it.message}") }.getOrNull()
+        recordAssembledShot(assembled, s, effects, durationMs, yieldG, peakPressure, peakTemp, peakWeightG)
+    }
+
+    /** Record a shot the core assembled ([captureCompletedShot]'s ordinary
+     * take, or an unowned recipe head): row, debit and the kept-shot effects. */
+    private fun recordAssembledShot(
+        assembled: String?,
+        s: MainUiState,
+        effects: coffee.crema.core.ShotEffects,
+        durationMs: Long,
+        yieldG: Float?,
+        peakPressure: Float?,
+        peakTemp: Float?,
+        peakWeightG: Float?,
+    ) {
         val core = assembled?.let { json.parseToJsonElement(it) as? JsonObject }
         // No telemetry at all (or the core refused): nothing to record.
         val captured = core?.let { storedShotFromBackupJson(it, json) }?.let { c ->
