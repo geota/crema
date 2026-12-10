@@ -1397,7 +1397,7 @@ class HistoryStore(
     /** Only explicitly allowed annotation changes, never a reconstructed flat
      * row. Run the native patch under the same history/source writer cut. */
     internal suspend fun editNativeMetadata(id: String, transform: (ShotRow) -> ShotRow): ShotRow? = lockedOnIo {
-        check(readRecipePrimary(File(context.filesDir, RecipeCaptureJournal.FILE_NAME)) == null) { "Recipe capture is pending" }
+        check(!recipeJournalPending(File(context.filesDir, RecipeCaptureJournal.FILE_NAME))) { "Recipe capture is pending" }
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo null
         val changed = a.source.lock.withThreadLock {
             val actual = a.db.now { it.get(listOf(id)) }.firstOrNull() ?: return@withThreadLock false

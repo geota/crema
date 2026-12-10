@@ -82,7 +82,7 @@ class LibraryStore(private val context: Context, private val json: Json) {
     suspend fun load(): BeanLibrary = loadSnapshot().library
 
     internal suspend fun loadSnapshot(): Snapshot = inSaveOrder(file) {
-        if (readRecipePrimary(journalFile) != null) {
+        if (coffee.crema.history.recipeJournalPending(journalFile)) {
             val cut = strictCut(epoch.get(), epoch.get())
             Stores.record(file, WHAT, SafeLoad.Loaded(cut.library))
             return@inSaveOrder cut.snapshot().copy(pending = true)
@@ -104,7 +104,7 @@ class LibraryStore(private val context: Context, private val json: Json) {
      * or marker. Normal writes remain refused after staged capture until activation
      * implements the UI/library writer gate and marker-preserving edits. */
     suspend fun save(library: BeanLibrary): Boolean = saveStore(file, WHAT) {
-        check(readRecipePrimary(journalFile) == null) { "Recipe capture is pending" }
+        check(!coffee.crema.history.recipeJournalPending(journalFile)) { "Recipe capture is pending" }
         val primary = readRecipePrimary(file)?.let { Json.parseToJsonElement(it).jsonObject }
         check(primary?.get(MARKER).let { it == null || it == JsonNull }) { "Recipe library writer gate is not active" }
         json.encodeToString(BeanLibrary.serializer(), library)
@@ -114,7 +114,7 @@ class LibraryStore(private val context: Context, private val json: Json) {
      * current marker is never fetched for a previously built snapshot. */
     internal suspend fun save(snapshot: Snapshot): Boolean = saveStore(file, WHAT, keepBackup = snapshot.marker == null) {
         check(epoch.get() == snapshot.epoch) { "A newer recipe library cut owns this file" }
-        check(readRecipePrimary(journalFile) == null) { "Recipe capture is pending" }
+        check(!coffee.crema.history.recipeJournalPending(journalFile)) { "Recipe capture is pending" }
         val raw = readRecipePrimary(file)
         val primary = raw?.let { Json.parseToJsonElement(it).jsonObject }
         val actual = primary?.get(MARKER)?.takeUnless { it == JsonNull }?.jsonObject
@@ -177,7 +177,7 @@ class LibraryStore(private val context: Context, private val json: Json) {
          * Only a validated owner may retry with the epoch taken by this cut.
          * A refused CAS cannot acquire a new epoch for its stale bytes. */
         fun flushBeforeCapture(snapshot: Snapshot, admitted: (Snapshot) -> Unit) {
-            check(readRecipePrimary(journalFile) == null) { "Recover the recipe receipt before flushing UI" }
+            check(!coffee.crema.history.recipeJournalPending(journalFile)) { "Recover the recipe receipt before flushing UI" }
             check(!snapshot.pending && snapshot.epoch == beforeEpoch && snapshot.marker == marker) { "UI library cut changed" }
             admitted(snapshot.copy(epoch = cutEpoch))
             if (snapshot.library == library) return

@@ -84,10 +84,14 @@ class RecipeCaptureJournalTest {
                 SafeFile.beforeRename = { if (it.name == "${journalFile.name}.tmp") throw IOException("test journal write failure") }
                 try {
                     assertFails { journal.persist(prepared) }
-                    assertNull(journal.read())
+                    assertFalse(journalFile.exists(), "the primary rename failed")
                 } finally {
                     SafeFile.beforeRename = {}
                 }
+                // The synced staged copy survives the failed rename, and is
+                // promoted as the very item, never a different one.
+                assertEquals(prepared.raw, journal.read()?.raw)
+                assertTrue(journalFile.exists())
                 assertEquals(prepared.raw, journal.persist(prepared).raw)
             }
             val armEnvelope = journalFile.readText()
@@ -105,7 +109,7 @@ class RecipeCaptureJournalTest {
                 byteArrayOf(0x12, 0x34, 0x90.toByte(), 0, 0x28, 0, 0x5c, 0x80.toByte(), 0, 0x58, 0, 0x5a, 0, 0x5d, 0, 0x60, 0x40, 0x03, 0x96.toByte()), 1_250uL)
             core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 2_000uL)
             assertEquals("shot", core.recipePendingKind())
-            val handle = assertNotNull(core.recipeTakeShotJson("""{"completedAt":102000}"""))
+            val handle = assertNotNull(core.recipeTakeShotJson(assertNotNull(core.recipePendingCapture()), """{"completedAt":102000}"""))
             try {
                 // Capture is history-committed, but failure before the library rename leaves
                 // exactly the original journal and the old bag balance on disk.

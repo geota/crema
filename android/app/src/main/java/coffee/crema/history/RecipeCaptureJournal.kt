@@ -13,6 +13,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
@@ -25,14 +27,50 @@ internal fun readRecipePrimary(file: File): String? = try {
     null
 }
 
-/** Only the renamed primary is a delivered item; a leftover temp is not a receipt. */
+/** The journal's staged copy: written and synced in full before its rename. */
+internal fun recipeJournalStaged(file: File) = File(file.parentFile, "${file.name}.tmp")
+
+/** A complete staged item, or null for none, a torn write, or anything that
+ * is not exactly a prepared envelope (it was never durable as a whole). */
+internal fun readRecipeStaged(file: File): String? {
+    val raw = runCatching { readRecipePrimary(recipeJournalStaged(file)) }.getOrNull() ?: return null
+    val envelope = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+    val tab = (envelope["tab"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val complete = tab?.startsWith("android-recipe:") == true && envelope.keys == setOf("tab", "seq", "atMs", "capture") &&
+        envelope["capture"] is JsonObject
+    return raw.takeIf { complete }
+}
+
+/** A capture is pending: the primary, or a complete staged copy whose rename
+ * failed. Either fences ordinary writers until recovery delivers it. */
+internal fun recipeJournalPending(file: File): Boolean = readRecipePrimary(file) != null || readRecipeStaged(file) != null
+
+/**
+ * The renamed primary is the delivered item. A prepared item is first written
+ * and synced in full to its staged copy, so a failed rename — after the
+ * native head was destructively taken — still leaves it durable: [read]
+ * promotes a complete staged copy to the primary, in this process or after a
+ * kill. A torn staged write was never durable and is not a receipt.
+ */
 internal class RecipeCaptureJournal(private val file: File) {
     class Item(val raw: String) {
         val envelope = Json.parseToJsonElement(raw).jsonObject
         val capture get() = envelope.getValue("capture").jsonObject
     }
 
-    fun read(): Item? = readRecipePrimary(file)?.let(::Item)
+    private val staged = recipeJournalStaged(file)
+
+    fun read(): Item? {
+        readRecipePrimary(file)?.let { return Item(it) }
+        val raw = readRecipeStaged(file) ?: return null
+        promote()
+        return Item(checkNotNull(readRecipePrimary(file)).also { check(it == raw) { "Recipe journal changed while promoting" } })
+    }
+
+    private fun promote() {
+        SafeFile.beforeRename(staged)
+        if (!staged.renameTo(file)) throw IOException("couldn't rename ${staged.name} over ${file.name}")
+    }
 
     /** The caller keeps this immutable identity even if the first file write fails. */
     fun prepare(capture: JsonObject, atMs: Long): Item {
@@ -53,7 +91,13 @@ internal class RecipeCaptureJournal(private val file: File) {
             check(existing.raw == item.raw) { "A different recipe capture is already pending" }
             return existing
         }
-        SafeFile.write(file, item.raw, keepBackup = false)
+        // Durable before the rename can fail: never delete this copy on error.
+        FileOutputStream(staged).use { out ->
+            out.write(item.raw.toByteArray(Charsets.UTF_8))
+            out.flush()
+            out.fd.sync()
+        }
+        promote()
         return item
     }
 
