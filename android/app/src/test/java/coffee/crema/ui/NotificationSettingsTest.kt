@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
 import coffee.crema.NotificationSwitches
 import coffee.crema.ui.components.NotificationSettingsRows
+import coffee.crema.ui.phone.PhoneSettingsScreen
 import coffee.crema.ui.theme.CremaTheme
 import androidx.compose.foundation.layout.Column
 import org.junit.After
@@ -82,6 +83,41 @@ class NotificationSettingsTest {
             else -> coffee.crema.ui.components.TAG_BACKGROUND_WAKE
         },
     )
+
+    @Test
+    fun phoneListReadsDeniedPermissionWithoutOpeningNotifications() {
+        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        compose.setContent {
+            CremaTheme { PhoneSettingsScreen(vm, onNav = {}, onConnect = {}) }
+        }
+        compose.onNodeWithText("Off").assertExists()
+        compose.onNodeWithText("Background wake updates").assertDoesNotExist()
+        assertFalse(vm.ui.value.notifications.allowed)
+    }
+
+    @Test
+    fun phoneListReflectsTheBackgroundWakeSwitchAndChannel() {
+        NotificationSwitches.setBackgroundWake(app, false)
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        compose.setContent {
+            CremaTheme { PhoneSettingsScreen(vm, onNav = {}, onConnect = {}) }
+        }
+        compose.onNodeWithText("Background wake updates off").assertExists()
+        compose.runOnIdle { vm.setBackgroundWakeUpdates(true) }
+        compose.onNodeWithText("Background wake updates").assertExists()
+        compose.runOnIdle {
+            manager.createNotificationChannel(
+                NotificationChannel(NotificationSwitches.BACKGROUND_WAKE_CHANNEL, "Background wake updates", NotificationManager.IMPORTANCE_NONE),
+            )
+            vm.refreshNotifications()
+        }
+        compose.onNodeWithText("Background wake updates off").assertExists()
+        compose.runOnIdle { vm.setNotificationsOn(false) }
+        compose.onNodeWithText("Off").assertExists()
+    }
 
     /** #825: Shot done and Descale due, each its own channel, on by default, dimmed with the master off. */
     @Test
