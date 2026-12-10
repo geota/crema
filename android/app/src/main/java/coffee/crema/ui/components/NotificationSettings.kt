@@ -37,6 +37,20 @@ private const val DIMMED = 0.4f
 const val NOTIFICATIONS_MASTER_HINT =
     "Crema's own alerts. The ongoing notice Android shows while Crema keeps your DE1 connected in the background can't be turned off; it stays silent."
 
+/** Re-read Android's permission, channels and the stored switches on entry and resume. */
+@Composable
+internal fun RefreshNotificationsOnResume(vm: MainViewModel) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, vm) {
+        vm.refreshNotifications()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.refreshNotifications()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+}
+
 /**
  * Settings › Notifications (X37), shared by the tablet and phone settings:
  * the permission row while Android won't let Crema post, the master switch,
@@ -53,15 +67,7 @@ fun NotificationSettingsRows(
     group: @Composable (title: String, content: @Composable () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        vm.refreshNotifications()
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.refreshNotifications()
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
+    RefreshNotificationsOnResume(vm)
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         vm.refreshNotifications()
     }

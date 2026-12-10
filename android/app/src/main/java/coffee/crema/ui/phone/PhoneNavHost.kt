@@ -17,6 +17,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -40,6 +41,9 @@ import coffee.crema.ui.NavRestore
 import coffee.crema.ui.SyncNavRoute
 import coffee.crema.ui.profilesDestination
 import coffee.crema.ui.remoteStatus
+import coffee.crema.ui.navigateTo
+import coffee.crema.ui.components.LeaveGuard
+import coffee.crema.ui.components.LocalLeaveGuard
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.phone.components.CremaBottomNav
 
@@ -111,82 +115,76 @@ fun PhoneNavHost(
     val secondary = ui.proxyRole == "secondary"
     var devicesOpen by rememberDevicesSheetOpen(ui)
 
-    val onNav: (String) -> Unit = { dest ->
-        nav.navigate(dest) {
-            launchSingleTop = true
-            if (NavRestore.baseRoute(dest) in tabRoutes) {
-                // Standard bottom-nav pattern: save the outgoing tab's state and
-                // pop to the start so tabs don't stack on back. A tab with
-                // arguments (`profiles?filter=recipes`) opens fresh on them.
-                popUpTo(nav.graph.startDestinationId) { saveState = true }
-                restoreState = NavRestore.restoresState(dest)
-            }
-        }
-    }
+    // Like the tablet, all ways out of an open editor ask before navigating.
+    val leaveGuard = remember { LeaveGuard() }
+    val onNav: (String) -> Unit = { dest -> leaveGuard.leaveThen { navigateTo(nav, dest, tabRoutes) } }
     val onBack: () -> Unit = { nav.popBackStack() }
 
-    BagEmptyDialog(ui, vm, onNav)
+    CompositionLocalProvider(LocalLeaveGuard provides leaveGuard) {
+        BagEmptyDialog(ui, vm, onNav)
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        // Each screen's own TopAppBar consumes the status-bar inset; consuming
-        // it here too would double the top spacing. The NavigationBar handles
-        // the bottom system inset itself.
-        contentWindowInsets = WindowInsets(0.dp),
-        bottomBar = {
-            if (showBottomBar) {
-                CremaBottomNav(active = activeTab, onNav = onNav)
-            }
-        },
-    ) { inner ->
-        Column(Modifier.padding(inner).fillMaxSize()) {
-            // App-wide authority banner (issue 10). It takes the status-bar inset
-            // (so it sits below the system bar); the content Box below then
-            // CONSUMES that inset so each screen's own TopAppBar doesn't re-pad
-            // and leave a gap under the banner.
-            if (secondary) {
-                RemoteBanner(
-                    status = ui.remoteStatus().orEmpty(),
-                    onClick = { devicesOpen = true },
-                    modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
-                )
-            }
-            Box(
-                Modifier
-                    .weight(1f)
-                    .then(if (secondary) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
-            ) {
-                NavHost(
-                    navController = nav,
-                    startDestination = "brew",
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            // Each screen's own TopAppBar consumes the status-bar inset; consuming
+            // it here too would double the top spacing. The NavigationBar handles
+            // the bottom system inset itself.
+            contentWindowInsets = WindowInsets(0.dp),
+            bottomBar = {
+                if (showBottomBar) {
+                    CremaBottomNav(active = activeTab, onNav = onNav)
+                }
+            },
+        ) { inner ->
+            Column(Modifier.padding(inner).fillMaxSize()) {
+                // App-wide authority banner (issue 10). It takes the status-bar inset
+                // (so it sits below the system bar); the content Box below then
+                // CONSUMES that inset so each screen's own TopAppBar doesn't re-pad
+                // and leave a gap under the banner.
+                if (secondary) {
+                    RemoteBanner(
+                        status = ui.remoteStatus().orEmpty(),
+                        onClick = { devicesOpen = true },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
+                    )
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .then(if (secondary) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
                 ) {
-                    // ── Top-level destinations (bottom bar visible) ──────────────
-                    composable("brew") { brewContent(onNav) }
-                    composable("scale") { scaleContent(onNav) }
-                    profilesDestination { filter -> profilesContent(onNav, filter) }
-                    composable("beans") { beansContent(onNav) }
-                    composable("history") { historyContent(onNav) }
-                    composable("settings") { settingsContent(onNav) }
+                    NavHost(
+                        navController = nav,
+                        startDestination = "brew",
+                    ) {
+                        // ── Top-level destinations (bottom bar visible) ──────────────
+                        composable("brew") { brewContent(onNav) }
+                        composable("scale") { scaleContent(onNav) }
+                        profilesDestination { filter -> profilesContent(onNav, filter) }
+                        composable("beans") { beansContent(onNav) }
+                        composable("history") { historyContent(onNav) }
+                        composable("settings") { settingsContent(onNav) }
 
-                    // ── Pushed editors (full-screen; bottom bar hidden) ──────────
-                    composable("profile-edit") { profileEditContent(onBack) }
-                    composable("bean-edit") { beanEditContent(onBack) }
-                    composable("roaster-edit") { roasterEditContent(onBack) }
-                    composable(NavRestore.LOG_BREW) { logBrewContent(onBack) }
-                    composable(NavRestore.RECIPE_EDIT) { recipeEditContent(onBack) }
-                    composable(NavRestore.METHOD_EDIT) { methodEditContent(onBack) }
-                    composable("debug") { debugContent() }
-                }
-                SyncNavRoute(nav, initialRoute, NavRestore.PHONE_ROUTES, onNav, onRouteChange, routeOwners)
-                LaunchedEffect(navRequest) {
-                    navRequest?.let { onNav(it); onNavRequestHandled() }
-                }
-                // The brewing-method dialog opens from inside other pushed
-                // routes (the log form, the recipe editor) and from tabs; it
-                // follows the VM-held draft — pushed once per open session.
-                LaunchedEffect(methodEditSession) {
-                    if (methodEditSession != null && nav.currentBackStackEntry?.destination?.route != NavRestore.METHOD_EDIT) {
-                        nav.navigate(NavRestore.METHOD_EDIT) { launchSingleTop = true }
+                        // ── Pushed editors (full-screen; bottom bar hidden) ──────────
+                        composable("profile-edit") { profileEditContent(onBack) }
+                        composable("bean-edit") { beanEditContent(onBack) }
+                        composable("roaster-edit") { roasterEditContent(onBack) }
+                        composable(NavRestore.LOG_BREW) { logBrewContent(onBack) }
+                        composable(NavRestore.RECIPE_EDIT) { recipeEditContent(onBack) }
+                        composable(NavRestore.METHOD_EDIT) { methodEditContent(onBack) }
+                        composable("debug") { debugContent() }
+                    }
+                    SyncNavRoute(nav, initialRoute, NavRestore.PHONE_ROUTES, onNav, onRouteChange, routeOwners)
+                    LaunchedEffect(navRequest) {
+                        navRequest?.let { onNav(it); onNavRequestHandled() }
+                    }
+                    // This is a nested editor, not a request to leave its parent.
+                    // The brewing-method dialog opens from inside other pushed
+                    // routes (the log form, the recipe editor) and from tabs; it
+                    // follows the VM-held draft — pushed once per open session.
+                    LaunchedEffect(methodEditSession) {
+                        if (methodEditSession != null && nav.currentBackStackEntry?.destination?.route != NavRestore.METHOD_EDIT) {
+                            nav.navigate(NavRestore.METHOD_EDIT) { launchSingleTop = true }
+                        }
                     }
                 }
             }

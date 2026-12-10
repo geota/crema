@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -118,6 +120,23 @@ fun BackupReminderBanner(
 /** How far back Free up space reaches: shots dated before this many months ago. */
 internal val FREE_UP_CHOICES = listOf(6 to "6 months", 12 to "1 year", 24 to "2 years", 36 to "3 years", 60 to "5 years")
 
+/** The age labels must fit whole, even in a narrow confirmation dialog. */
+@Composable
+internal fun FreeUpAgeChoices(months: Int, onChange: (Int) -> Unit) {
+    FlowRow(
+        modifier = Modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FREE_UP_CHOICES.forEach { (age, label) ->
+            FilterChip(
+                selected = months == age,
+                onClick = { onChange(age) },
+                label = { Text(label) },
+            )
+        }
+    }
+}
+
 /** The start of the day [months] before [today]: Free up space deletes unpinned shots dated before it. */
 internal fun freeUpCutoff(months: Int, today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Long =
     today.minusMonths(months.toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -197,12 +216,7 @@ fun FreeUpSpaceDialog(
         extra = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Shots older than", style = MaterialTheme.typography.labelMedium)
-                CremaSegmentedButton(
-                    options = FREE_UP_CHOICES.map { (m, label) -> SegOption(m.toString(), label) },
-                    value = months.toString(),
-                    onChange = { months = it.toInt() },
-                    fillWidth = true,
-                )
+                FreeUpAgeChoices(months, onChange = { months = it })
                 Text("Back up first", style = MaterialTheme.typography.labelMedium)
                 CremaSegmentedButton(
                     options = buildList {

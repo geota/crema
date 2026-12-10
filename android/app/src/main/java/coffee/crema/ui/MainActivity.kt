@@ -599,17 +599,19 @@ class MainActivity : ComponentActivity() {
                 // deadline is scheduled from activity, not saver entry or telemetry.
                 LaunchedEffect(viewModel) {
                     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                        fun applyHold(keepOn: Boolean) {
+                            if (((window.attributes.flags and flag) != 0) == keepOn) return
+                            if (keepOn) window.addFlags(flag) else window.clearFlags(flag)
+                        }
                         try {
-                            combine(viewModel.ui, viewModel.firmware.ui, viewModel.displayLastActivity) { s, firmware, lastActivity ->
-                                Triple(s.screenHoldInput(firmware.running), s.screenOffAfterMin, lastActivity)
-                            }.distinctUntilChanged().collectLatest { (input, screenOff, lastActivity) ->
-                                followIdleScreenHold(lastActivity, screenOff, input, SystemClock::elapsedRealtime) { keepOn ->
-                                    if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                                }
+                            combine(viewModel.ui, viewModel.firmware.ui) { s, firmware ->
+                                s.screenHoldInput(firmware.running) to s.screenOffAfterMin
+                            }.distinctUntilChanged().collectLatest { (input, screenOff) ->
+                                followIdleScreenHold(viewModel.displayLastActivity, screenOff, input, SystemClock::elapsedRealtime, ::applyHold)
                             }
                         } finally {
-                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            applyHold(false)
                         }
                     }
                 }

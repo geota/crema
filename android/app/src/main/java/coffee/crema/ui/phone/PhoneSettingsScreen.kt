@@ -223,6 +223,7 @@ fun PhoneSettingsScreen(
     }
 
     // ── Section list ─────────────────────────────────────────────────────────
+    coffee.crema.ui.components.RefreshNotificationsOnResume(vm)
     Scaffold(
         topBar = { CremaPhoneTopBar(title = "Settings") },
         containerColor = MaterialTheme.colorScheme.background,
@@ -289,7 +290,11 @@ fun PhoneSettingsScreen(
                     val sub = when (id) {
                         "machine" -> if (connected) listOfNotNull("DE1", "connected", firmwareLabel(ui.de1MachineInfo, ui.de1Firmware).takeIf { it != "—" }?.let { "FW $it" }).joinToString(" · ") else "Not connected"
                         "peripherals" -> if (scaleConnected) (ui.scaleName ?: "Scale connected") else "Scale, grinder"
-                        "notifications" -> if (ui.notifications.allowed && ui.notifications.master) "Background wake updates" else "Off"
+                        "notifications" -> when {
+                            !ui.notifications.kindsEnabled -> "Off"
+                            ui.notifications.backgroundWakeShown -> "Background wake updates"
+                            else -> "Background wake updates off"
+                        }
                         "brew" -> "Targets, shot behaviour"
                         "water" -> "Tank, cycles, reminders"
                         "display" -> "Theme, density, units"

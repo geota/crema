@@ -4,6 +4,8 @@ import coffee.crema.core.ScreenHoldInput
 import coffee.crema.core.IdleDisplayInput
 import coffee.crema.core.IdleDisplayDecision
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.builtins.serializer
 
 /*
@@ -46,18 +48,38 @@ fun idleDisplay(idleMs: Long, saverMin: Int, screenOffMin: Int?): IdleDisplayDec
     )
 }.getOrDefault(IdleDisplayDecision(false, false, null))
 
-/** Runs until the finite hold expires, or until new activity/settings cancel this job. */
+/**
+ * Follow the idle deadline without restarting on every touch. While holding,
+ * wait until the current deadline, then read the latest activity: it may have
+ * extended the hold. Once expired, new activity renews it immediately.
+ */
 internal suspend fun followIdleScreenHold(
-    lastActivity: Long,
+    lastActivity: StateFlow<Long>,
     screenOffMin: Int?,
     input: ScreenHoldInput,
     clock: () -> Long,
     apply: (Boolean) -> Unit,
 ) {
+    var applied: Boolean? = null
     while (true) {
-        val decision = idleDisplay(clock() - lastActivity, 0, screenOffMin)
-        apply(holdsScreen(input.copy(idleHoldsScreen = decision.idleHoldsScreen)))
-        delay(decision.screenOffInMs ?: return)
+        val activity = lastActivity.value
+        val decision = idleDisplay(clock() - activity, 0, screenOffMin)
+        val keepOn = holdsScreen(input.copy(idleHoldsScreen = decision.idleHoldsScreen))
+        if (keepOn != applied) {
+            apply(keepOn)
+            applied = keepOn
+        }
+        val remaining = decision.screenOffInMs
+        if (remaining != null) {
+            delay(remaining)
+        } else if (screenOffMin != null && screenOffMin > 0) {
+            // The deadline passed. StateFlow also catches an activity update
+            // between our snapshot above and subscribing here.
+            lastActivity.first { it != activity }
+        } else {
+            // Android's timeout or Never: activity cannot change this decision.
+            return
+        }
     }
 }
 

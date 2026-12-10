@@ -133,10 +133,14 @@ internal fun ScaleBleManager.State.isConnectingScale(): Boolean = when (this) {
     else -> false
 }
 
-/** Known machine activity that supersedes a scale-assignment interaction. */
+/**
+ * Machine activity that supersedes a scale-assignment interaction: a shot or a
+ * flow the app starts (espresso, steam, hot water, flush), as on web. Between
+ * recipe steps, during descale or any other idle-ish state, scales may change
+ * (owner, 2026-12-09).
+ */
 internal fun MainUiState.scaleAssignmentBusy(): Boolean = shotInProgress || shotStarting ||
-    guidedBrew.phase in MainViewModel.RECIPE_RUN_PHASES ||
-    machineStateName?.let { it != coffee.crema.core.MachineState.Idle && it != coffee.crema.core.MachineState.Sleep } == true
+    machineStateName?.isAppStartedFlow() == true
 
 /** Assignment edits also wait for the first state on a connected machine. */
 internal fun MainUiState.scaleAssignmentIdle(): Boolean = !scaleAssignmentBusy() &&
