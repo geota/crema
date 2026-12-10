@@ -107,6 +107,43 @@ class DeletedShotsVmTest {
         assertEquals(1, shots(again).size)
     }
 
+    /** What a restore plan reads of this device. */
+    private fun localState(vm: MainViewModel) = VmHarness.onMain("the local state") {
+        VmHarness.library(vm).restoreSink(
+            LibraryController.RestoreDeps(
+                machineBusy = { false },
+                totalLitres = { 0.0 },
+                restoreRecipes = { _, _, _, _ -> error("read only") },
+                restoreSettings = { error("read only") },
+                restoreMaintenance = { error("read only") },
+            ),
+        ).localState()
+    }
+
+    /**
+     * #1013: a ledger file that doesn't read may be missing deletes, so the
+     * restore plan hears it couldn't be read (Merge is refused) until Erase
+     * all data. A delete meanwhile still goes on the ledger, with its id.
+     */
+    @Test
+    fun `an unreadable ledger is reported to the restore plan until Erase all`() {
+        ledgerFile().writeText("{not json")
+        val vm = vmWith(listOf(StoredShot(id = "shot-1", completedAtMs = 1_700_000_000_100, durationMs = 30_000)))
+        assertTrue(localState(vm).deletedShotsUnavailable)
+        deleteWritten(vm, "shot-1")
+        val after = localState(vm)
+        assertTrue(after.deletedShotsUnavailable, "a delete doesn't make up for what was lost")
+        assertEquals(listOf("shot-1" to 1_700_000_000_100L), after.deletedShots.map { it.shotId to it.completedAt })
+        vm.eraseAll()
+        VmHarness.idleUntil("the ledger erased") { !ledgerFile().exists() }
+        assertFalse(localState(vm).deletedShotsUnavailable)
+    }
+
+    @Test
+    fun `a readable ledger, or none, is not reported unavailable`() {
+        assertFalse(localState(vmWith()).deletedShotsUnavailable)
+    }
+
     @Test
     fun `Erase all clears the ledger, and a re-import lands the brew again`() {
         val vm = vmWith()

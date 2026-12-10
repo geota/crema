@@ -38,7 +38,12 @@ import { coerceBean } from '#lib/bean/model.js';
 import { DELETE_AFTER_MS, MARKER_KEY, beginMarker, checkMarkerAtBoot, readMarker } from './marker';
 import { confirmText, outcomeMessage, refusalMessage } from './report';
 import { p3RowsOf } from '#lib/history/p3-rows.js';
-import { DELETED_SHOT_PREFIX, deletedShots, recordDeletedShots } from '#lib/history/deleted-shots.js';
+import {
+	DELETED_SHOT_PREFIX,
+	deletedShots,
+	recordDeletedShots,
+	resetDeletedShotsForTest
+} from '#lib/history/deleted-shots.js';
 
 const samples = [
 	{
@@ -92,6 +97,7 @@ function resetAll(): void {
 	getRecipeStore().applyBackup([], null, true);
 	getCustomMethodStore().applyBackup([], true);
 	localStorage.clear();
+	resetDeletedShotsForTest();
 }
 
 /** A backup of beans `beanIds` and shots `shotIds`, then the device emptied. */
@@ -399,6 +405,36 @@ describe('the plan, written per store', () => {
 		// Replace makes this device the backup.
 		const wipe = await planNow(prepared, 'wipe', false, new FakeLocks());
 		expect(wipe.shots.deletedLeftOut).toEqual([]);
+		expect(wipe.shots.add).toContain('s1000');
+	});
+
+	it('Merge keeps a shot in the same second and bag as one deleted here (#1013): the ledger knows that one by id', async () => {
+		const prepared = await backupOf(['b1'], ['s100', 's900']);
+		const bean = { beanId: 'b1', name: 'x', roasterName: null, roastedOn: null, roastLevel: null, tags: [], grinderSetting: null } as never;
+		getHistoryStore().insertPulled(shot('s100', { bean }));
+		getHistoryStore().delete('s100');
+		expect(deletedShots().map((e) => e.shotId)).toEqual(['s100']);
+		for (const revive of [false, true]) {
+			const plan = await planNow(prepared, 'merge', revive, new FakeLocks());
+			expect(plan.shots.deletedLeftOut, `revive ${revive}`).toEqual(['s100']);
+			expect(plan.shots.add, `revive ${revive}`).toEqual(['s900']);
+		}
+	});
+
+	it('Merge is refused while the deleted-shots ledger can’t be read (#1013); Replace still runs', async () => {
+		const prepared = await backupOf(['b1'], ['s1000']);
+		localStorage.setItem(`${DELETED_SHOT_PREFIX}1700000000000|x`, 'not json');
+		const plan = await planNow(prepared, 'merge', false, new FakeLocks());
+		expect(plan.verdict).toBe(Verdict.Refused);
+		expect(plan.refusals[0]?.code).toBe(PlanCode.DeletedShotsUnavailable);
+		expect(refusalMessage(plan)).toBe(
+			"Couldn't read the list of shots deleted on this device, so Merge could bring them back. Nothing was changed. Replace still works."
+		);
+		// The unreadable entry goes at the next delete; the refusal stays this load.
+		recordDeletedShots([{ completedAt: 1_700_000_500_000, shotId: 's-other' }]);
+		expect((await planNow(prepared, 'merge', false, new FakeLocks())).verdict).toBe(Verdict.Refused);
+		const wipe = await planNow(prepared, 'wipe', false, new FakeLocks());
+		expect(wipe.refusals.map((n) => n.code)).not.toContain(PlanCode.DeletedShotsUnavailable);
 		expect(wipe.shots.add).toContain('s1000');
 	});
 

@@ -503,6 +503,7 @@ class HistorySourceTest {
             totalLitres = 0.0,
             addedBeans = emptyList(),
             deletedShots = emptyList(),
+            deletedShotsUnavailable = false,
         )
 
         override fun machineBusy() = false

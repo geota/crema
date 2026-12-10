@@ -1284,6 +1284,95 @@
       }
     },
     {
+      "name": "shots: merge keeps a shot in the same second as one on the deleted-shots ledger (#1013)",
+      "store": "shots",
+      "mode": "merge",
+      "local": {
+        "deletedShots": [
+          {
+            "completedAt": 1700000000100,
+            "beanName": "",
+            "deletedAt": 1700000500000,
+            "shotId": "gone"
+          },
+          {
+            "completedAt": 1700000000000,
+            "beanName": "",
+            "deletedAt": 1700000400000
+          }
+        ]
+      },
+      "backup": {
+        "shots": [
+          {
+            "id": "gone",
+            "completedAt": 1700000000100
+          },
+          {
+            "id": "near",
+            "completedAt": 1700000000900
+          }
+        ]
+      },
+      "expect": {
+        "/shots/add": [
+          "near"
+        ],
+        "/shots/deletedLeftOut": [
+          "gone"
+        ],
+        "/shots/deletedHere": [],
+        "/verdict": "ok",
+        "/confirm": {
+          "type": "none"
+        }
+      }
+    },
+    {
+      "name": "shots: merge with bring-back keeps a shot in the same second as one on the deleted-shots ledger (#1013)",
+      "store": "shots",
+      "mode": "merge",
+      "opts": {
+        "reviveDeleted": true
+      },
+      "local": {
+        "deletedShots": [
+          {
+            "completedAt": 1700000000100,
+            "beanName": "",
+            "deletedAt": 1700000500000,
+            "shotId": "gone"
+          },
+          {
+            "completedAt": 1700000000000,
+            "beanName": "",
+            "deletedAt": 1700000400000
+          }
+        ]
+      },
+      "backup": {
+        "shots": [
+          {
+            "id": "gone",
+            "completedAt": 1700000000100
+          },
+          {
+            "id": "near",
+            "completedAt": 1700000000900
+          }
+        ]
+      },
+      "expect": {
+        "/shots/add": [
+          "near"
+        ],
+        "/shots/deletedLeftOut": [
+          "gone"
+        ],
+        "/shots/revive": []
+      }
+    },
+    {
       "name": "methods: an old header with no method count carries none, and checks none",
       "store": "customMethods",
       "mode": "replace",

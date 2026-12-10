@@ -292,6 +292,71 @@
           "deletedAt": 500
         }
       ]
+    },
+    {
+      "name": "#1013: a shot with an id keeps its exact time, and two in one second on one bag are two entries",
+      "input": {
+        "ledger": [],
+        "deleted": [
+          {
+            "completedAt": 1700000000100,
+            "beanName": " Sample Bag ",
+            "shotId": "shot-a"
+          },
+          {
+            "completedAt": 1700000000900,
+            "beanName": "sample bag",
+            "shotId": "shot-b"
+          }
+        ],
+        "nowMs": 7
+      },
+      "expected": [
+        {
+          "completedAt": 1700000000900,
+          "beanName": "sample bag",
+          "deletedAt": 7,
+          "shotId": "shot-b"
+        },
+        {
+          "completedAt": 1700000000100,
+          "beanName": "sample bag",
+          "deletedAt": 7,
+          "shotId": "shot-a"
+        }
+      ]
+    },
+    {
+      "name": "#1013: an older entry without an id stays beside one with an id in the same second",
+      "input": {
+        "ledger": [
+          {
+            "completedAt": 1700000000000,
+            "beanName": "",
+            "deletedAt": 3
+          }
+        ],
+        "deleted": [
+          {
+            "completedAt": 1700000000400,
+            "shotId": "shot-c"
+          }
+        ],
+        "nowMs": 7
+      },
+      "expected": [
+        {
+          "completedAt": 1700000000400,
+          "beanName": "",
+          "deletedAt": 7,
+          "shotId": "shot-c"
+        },
+        {
+          "completedAt": 1700000000000,
+          "beanName": "",
+          "deletedAt": 3
+        }
+      ]
     }
   ]
 }

@@ -57,7 +57,7 @@ import {
 	readFlowCalibrationBlob,
 	type FlowCalibrationRestoreResult
 } from '#lib/state/flow-calibration-store.js';
-import { deletedShots, deletedShotsLine, restoreDeletedShots } from '#lib/history/deleted-shots.js';
+import { deletedShotsLine, readDeletedShots, restoreDeletedShots } from '#lib/history/deleted-shots.js';
 import { visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { dequeueEntry } from '#lib/services/queue-store.js';
 import { cancelUnboundTombstone, releaseRemoteOut } from '#lib/visualizer/upload-marks.js';
@@ -408,6 +408,7 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 	).map(([store, key]) => ({ store, health: storeHealth(key) }));
 	// The rows' health is the history store's: `crema-history`, or the old copy on the legacy backend.
 	health.unshift({ store: 'shots', health: history.rowsHealth() });
+	const ledger = readDeletedShots();
 	return {
 		shell: 'web',
 		// Every row is kept on `crema-history`, past the view (SPEC §7).
@@ -437,8 +438,10 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 		activeGrinderId: beans.activeGrinderId ?? undefined,
 		// Filled per backup by planNow, from the marker of a run of that same backup.
 		addedBeans: [],
-		// Merge leaves out a backup shot deleted here whose row is gone (#956).
-		deletedShots: deletedShots()
+		// Merge leaves out a backup shot deleted here whose row is gone (#956),
+		// and is refused while the ledger can't be read (#1013).
+		deletedShots: ledger.entries,
+		deletedShotsUnavailable: ledger.unavailable
 	} as unknown as LocalState;
 }
 

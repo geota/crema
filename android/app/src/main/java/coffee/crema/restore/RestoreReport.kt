@@ -51,6 +51,8 @@ fun refusalMessage(plan: RestorePlan): String {
         PlanCode.StoreUnavailable, PlanCode.StoreLoading ->
             "Couldn't read your ${STORE_NAMES[first.store] ?: "data"} just now, so nothing was changed."
         PlanCode.MachineBusy -> "Finish the shot or firmware update first. Nothing was changed."
+        PlanCode.DeletedShotsUnavailable ->
+            "Couldn't read the list of shots deleted on this device, so Merge could bring them back. Nothing was changed. Replace still works."
         PlanCode.BadLines, PlanCode.HeaderDamaged, PlanCode.CountMismatch -> {
             val bad = plan.note(PlanCode.BadLines)?.count?.toInt() ?: 0
             val lines = if (bad > 0) " (${plural(bad, "line")} can't be read)" else ""
