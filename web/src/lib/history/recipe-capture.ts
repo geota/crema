@@ -3,7 +3,7 @@ import type { ShotCaptureContext } from '#lib/core/crema-core.js';
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
-	recipeJournal, RECIPE_CAPTURE_LOCK, enterLocalRecipeWriter, runCommittedLibraryEffect, type CaptureAuthority, type CaptureCheckpoint,
+	recipeJournal, RECIPE_CAPTURE_LOCK, enterLocalRecipeWriter, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission, withOrdinaryRecipeWriter, type CaptureAuthority, type CaptureCheckpoint,
 	type CaptureCommit, type CaptureItem, type CaptureMarker, type CaptureRevision, type Delivery, type LibraryEffects, type LocalFacts, type BagUpdate
 } from '#lib/history-db/recipe-capture.js';
 
@@ -49,7 +49,18 @@ export class RecipeCaptureCoordinator {
 		private readonly history: History,
 		private readonly library: Library,
 		private readonly journal: Journal = recipeJournal
-	) {}
+	) { requireLocalRecipeWriterAdmission(); }
+
+	/** Once an ordinary Undo row has been acknowledged outside the exclusive
+	 * lock, admit its synchronous non-debit library side effects anew. The
+	 * envelope may have changed while waiting for the row or its projection. */
+	async ordinaryLibraryEffect(effect: () => void): Promise<void> {
+		if (this.#ordinaryPending) throw new Error('Ordinary recipe row is awaiting acknowledgement');
+		await withOrdinaryRecipeWriter(() => this.journal.read(), () => {
+			this.library.recipeCaptureFacts();
+			effect();
+		});
+	}
 
 	/** Lease cannot be used after the cross-tab lock has been released. */
 	async exclusive<T>(work: (lease: RecipeCaptureLease) => Promise<T>): Promise<T> {

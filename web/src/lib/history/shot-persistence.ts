@@ -336,7 +336,13 @@ export async function commitAttributedShotCompletion(
 				if (kept.length) await getHistoryStore().adoptRecipeCaptureRows(kept.map((r) => String(r.id)));
 				const row = kept.find((r) => r.id === id);
 				const record = row && coerceStoredShot(row);
-				if (record) { ctx.shotGrind?.claim(id); keepEffects(record, effects); }
+				if (record) await coordinator.ordinaryLibraryEffect(() => {
+					// Refresh the actual singleton used by autoSaveGrind, after the
+					// authority row wait and under the new checked shared admission.
+					getBeanStore().recipeCaptureFacts();
+					ctx.shotGrind?.claim(id);
+					keepEffects(record, effects);
+				});
 				applyOutput(result.output as CoreOutput);
 			}).catch(() => toast.error('Cannot keep the discarded recipe shot')).finally(() => undo.free());
 		}, 8000, 'info', { onDismiss: () => { if (!keeping) undo.free(); } });

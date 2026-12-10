@@ -381,7 +381,7 @@ export class BeanLibraryStore {
 
 	// ── Persistence ──────────────────────────────────────────────────
 
-	/** Called only under the exclusive local history/library writer lease. */
+	/** Reload the envelope under exclusive capture or checked shared admission. */
 	recipeCaptureFacts(): LibraryFacts {
 		const { env, read } = readLibrary();
 		if ((read !== 'loaded' && read !== 'absent') || storeHealth(LIBRARY_KEY) === 'damaged') {

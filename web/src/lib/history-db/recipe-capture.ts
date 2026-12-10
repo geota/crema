@@ -83,13 +83,36 @@ export const recipeJournal = {
  * Browsers without OPFS/Web Locks cannot capture attributed recipes at all.
  */
 export async function holdOrdinaryRecipeWriter(): Promise<() => void> {
-	if (typeof navigator === 'undefined' || !navigator.locks || !navigator.storage?.getDirectory) return () => {};
+	requireLocalRecipeWriterAdmission();
+	if (typeof navigator === 'undefined' || !navigator.locks || !navigator.storage?.getDirectory) return enterOrdinaryWriter();
 	return new Promise((resolve, reject) => {
-		void navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
-			if (!lock) throw new Error('Another tab is completing a local recipe. Reload when it is ready.');
-			if (await readRecipeJournal()) throw new Error('A local recipe capture must be recovered before starting another writer.');
-			await new Promise<void>((release) => resolve(release));
-		}).catch(reject);
+		void withOrdinaryRecipeWriter(readRecipeJournal, () => new Promise<void>((release) => resolve(release))).catch(reject);
+	});
+}
+
+// Both boot modes opt into fail-closed admission. In particular, constructing
+// an attributed coordinator cannot leave ordinary writes enabled between its
+// leases, after a denied lease, or after abandoning a halted core.
+let admissionRequired = false;
+let ordinaryWriters = 0;
+export function requireLocalRecipeWriterAdmission(): void { admissionRequired = true; }
+function enterOrdinaryWriter(): () => void {
+	ordinaryWriters++;
+	let active = true;
+	return () => { if (active) { active = false; ordinaryWriters--; } };
+}
+
+/** A short ordinary side effect uses the same checked shared admission as a
+ * normal page, never the exclusive recipe lease. No legacy fallback here. */
+export async function withOrdinaryRecipeWriter<T>(readJournal: () => Promise<CaptureItem | null>, work: () => T | Promise<T>): Promise<T> {
+	requireLocalRecipeWriterAdmission();
+	if (!navigator.locks) throw new Error('Local recipe writer requires Web Locks');
+	return navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
+		if (!lock) throw new Error('Another tab is completing a local recipe. Reload when it is ready.');
+		if (await readJournal()) throw new Error('A local recipe capture must be recovered before starting another writer.');
+		const leave = enterOrdinaryWriter();
+		try { return await work(); }
+		finally { leave(); }
 	});
 }
 
@@ -105,6 +128,7 @@ export function enterLocalRecipeWriter(): () => void {
 }
 export function assertOrdinaryLibraryWriter(): void {
 	if (localCapture && !committedLibraryEffect) throw new Error('Local recipe capture is committing; try again after it finishes');
+	if (admissionRequired && !committedLibraryEffect && ordinaryWriters === 0) throw new Error('Local library writer admission required');
 }
 export function runCommittedLibraryEffect(effect: () => void): void {
 	if (!localCapture || committedLibraryEffect) throw new Error('Committed effect requires the local recipe writer');

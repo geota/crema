@@ -197,6 +197,7 @@ class Owner {
 	#indexReason = 'ok';
 	/** The last `write_seq` posted (S14). */
 	#posted = 0;
+	#lateRowsPending = false;
 	#reopen: ReturnType<typeof setTimeout> | null = null;
 	/** The recovery this owner made (W5c): from the lost file, into generation `n`. */
 	#recovered: { from: string; generation: number } | null = null;
@@ -512,22 +513,11 @@ class Owner {
 			}
 			if (gone()) return;
 			if (stage1 && t.role === 'index') this.#startSync(db);
-			// Stage 2: late rows, before the first answer (SPEC §11 steps 8 and 9, M9).
-			if (!stage1 && t.role === 'authority' && this.#d.flip) {
-				const source = this.#d.flip.source();
-				try {
-					await lateRows({ db, source, notify: (c) => this.#notify(c), log: this.#d.flip.log });
-				} catch (e) {
-					// The P3 store couldn't be read: the rows wait for the next open.
-					this.#d.flip.log?.(`late rows: ${engineError(e).code} ${engineError(e).message}`);
-				} finally {
-					try {
-						source.close();
-					} catch {
-						// Best-effort.
-					}
-				}
-			}
+			// Stage 2: late rows before the first answer, unless a recipe
+			// journal or exclusive writer fences them. Recovery RPCs must
+			// still be able to reach this newly opened owner.
+			this.#lateRowsPending = !stage1 && t.role === 'authority' && !!this.#d.flip;
+			await this.#tryLateRows();
 		} catch (e) {
 			const code = engineError(e).code;
 			if (stage1) this.#fail('index_fallback', code);
@@ -599,6 +589,7 @@ class Owner {
 		this.#indexReason = 'ok';
 		const db = this.#db;
 		this.#db = null;
+		this.#lateRowsPending = false;
 		if (db) {
 			try {
 				db.close();
@@ -617,6 +608,7 @@ class Owner {
 
 	/** Forget tabs whose lock went more than a day ago (M11). */
 	async #pruneTabs(): Promise<void> {
+		await this.#tryLateRows();
 		const db = this.#db;
 		if (!db || !this.#d.locks.query || this.#seen.size === 0) return;
 		try {
@@ -685,15 +677,49 @@ class Owner {
 	 * lock on the owner queue: the exclusive holder still needs our exact
 	 * recipe RPCs to finish and retire the journal. A refused ordinary write
 	 * has not consumed its sequence and follows its existing retry path. */
-	async #serveWithWriterGate(req: Request): Promise<unknown> {
-		const ordinaryMutation = req.op === 'write' || req.op === 'drain' || req.op === 'importLate' ||
-			req.op === 'recover' || req.op === 'snapshot' ||
-			(req.op === 'once' && (req.name === 'releaseHolds' || req.name === 'deleteHeld'));
-		if (this.#stage !== 2 || !ordinaryMutation) return this.#serve(req);
+	async #withOrdinaryWriter(work: () => Promise<unknown>): Promise<unknown> {
 		return this.#d.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
 			if (!lock || await this.#d.recipeJournal?.()) {
 				throw { code: 'recipeBusy', message: 'Local recipe capture must be acknowledged before history writes' };
 			}
+			return work();
+		});
+	}
+
+	/** Deferred startup import runs only under admitted shared mutation. */
+	async #runLateRows(): Promise<void> {
+		const db = this.#db;
+		const flip = this.#d.flip;
+		if (!this.#lateRowsPending || !db || !flip || this.#releasing) return;
+		this.#lateRowsPending = false;
+		const source = flip.source();
+		try {
+			await lateRows({ db, source, notify: (c) => this.#notify(c), log: flip.log });
+		} catch (e) {
+			// The P3 store couldn't be read: the rows wait for the next open.
+			flip.log?.(`late rows: ${engineError(e).code} ${engineError(e).message}`);
+		} finally {
+			try { source.close(); } catch { /* Best-effort. */ }
+		}
+	}
+
+	async #tryLateRows(): Promise<void> {
+		if (!this.#lateRowsPending) return;
+		try { await this.#withOrdinaryWriter(() => this.#runLateRows()); }
+		catch { /* Pending journal, unreadable journal, or exclusive holder: defer. */ }
+	}
+
+	async #serveWithWriterGate(req: Request): Promise<unknown> {
+		const ordinaryMutation = req.op === 'write' || req.op === 'drain' || req.op === 'importLate' ||
+			req.op === 'recover' || req.op === 'snapshot' ||
+			(req.op === 'once' && (req.name === 'releaseHolds' || req.name === 'deleteHeld'));
+		if (this.#stage !== 2) return this.#serve(req);
+		if (!ordinaryMutation) {
+			if (req.op === 'read') await this.#tryLateRows();
+			return this.#serve(req);
+		}
+		return this.#withOrdinaryWriter(async () => {
+			await this.#runLateRows();
 			return this.#serve(req);
 		});
 	}

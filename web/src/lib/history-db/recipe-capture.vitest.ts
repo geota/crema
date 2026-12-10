@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
-import { recipeJournal, holdOrdinaryRecipeWriter, RECIPE_CAPTURE_LOCK, type CaptureItem } from './recipe-capture.js';
+import { recipeJournal, holdOrdinaryRecipeWriter, assertOrdinaryLibraryWriter, RECIPE_CAPTURE_LOCK, type CaptureItem } from './recipe-capture.js';
 
 import { FakeLocks } from './test-kit.js';
 
@@ -76,15 +76,18 @@ test('ordinary page admission holds a shared lifetime lock and refuses a pending
 	const locks = new FakeLocks();
 	Object.defineProperty(navigator, 'locks', { configurable: true, value: locks.forCtx('ordinary') });
 	const release = await holdOrdinaryRecipeWriter();
+	expect(() => assertOrdinaryLibraryWriter()).not.toThrow();
 	const recipe = locks.forCtx('recipe');
 	await expect(recipe.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => lock)).resolves.toBeNull();
 	release();
 	await recipe.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, async (lock) => {
 		expect(lock).not.toBeNull();
 		await expect(holdOrdinaryRecipeWriter()).rejects.toThrow('Another tab');
+		expect(() => assertOrdinaryLibraryWriter()).toThrow('admission required');
 		await recipeJournal.save(item);
 	});
 	await expect(holdOrdinaryRecipeWriter()).rejects.toThrow('must be recovered');
+	expect(() => assertOrdinaryLibraryWriter()).toThrow('admission required');
 	await recipe.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, () => recipeJournal.retire(item));
 	const again = await holdOrdinaryRecipeWriter();
 	again();
