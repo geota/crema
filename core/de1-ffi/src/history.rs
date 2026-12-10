@@ -2344,6 +2344,174 @@ mod tests {
     }
 
     #[test]
+    fn runner_redo_owns_the_old_row_until_actual_loss_through_native_bindings() {
+        use crate::{CremaBridge, NotificationSource};
+        use serde_json::{Value, json};
+
+        let decode = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(&dir, "redo.db");
+        let options = opts(HistoryRole::Authority, false);
+        let db = HistoryDb::create_recovery(
+            file.clone(),
+            options.clone(),
+            HistoryRecovery {
+                migration_source: vec![],
+                late_baseline: "{}".into(),
+            },
+        )
+        .unwrap();
+        let bridge = CremaBridge::new();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 0);
+        bridge.set_wall_clock(0, 100000);
+        let mut facts = json!({"authority":decode(db.recipe_capture_authority().unwrap()),"expected":null,"marker":null,"bags":[],"fallbackDoseG":18});
+        let steps = ["s_shot0000","s_shot0001"].map(|id| json!({"id":id,"kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}));
+        let arm = decode(bridge.recipe_arm_local_json(json!({"facts":facts,"at":{"monoMs":0,"wallMs":100000},"recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":steps,"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}).to_string()).unwrap());
+        let commit = |db: &HistoryDb, seq, at_ms, capture: &Value, facts: &Value| {
+            let item = json!({"tab":"local-test","seq":seq,"atMs":at_ms,"capture":capture});
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "ready"
+            );
+            let applied = db.recipe_capture_apply(item.to_string()).unwrap();
+            assert!(
+                matches!(applied, HistoryApplied::Done { .. }),
+                "{applied:?}"
+            );
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "committed"
+            );
+            assert_eq!(
+                decode(
+                    db.recipe_capture_effects(
+                        json!({"item":item,"marker":facts["marker"],"bags":facts["bags"]})
+                            .to_string()
+                    )
+                    .unwrap()
+                )["state"],
+                "noChange"
+            );
+        };
+        commit(&db, 1, 100000, &arm, &facts);
+        facts["expected"] = arm["checkpoint"]["stamp"].clone();
+        let start_shot = |at| {
+            bridge.on_notification(NotificationSource::De1State, vec![4, 5], at);
+            bridge.on_notification(
+                NotificationSource::De1ShotSample,
+                vec![
+                    0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00,
+                    0x5D, 0x00, 0x60, 0x40, 0x03, 0x96,
+                ],
+                at + 250,
+            );
+        };
+        start_shot(1000);
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 13000);
+        let handle = bridge
+            .recipe_take_shot_json(json!({"completedAt":113000}).to_string())
+            .unwrap()
+            .unwrap();
+        let first = decode(handle.prepare_capture_json(facts.to_string()).unwrap());
+        commit(&db, 2, 113000, &first, &facts);
+        facts["expected"] = first["checkpoint"]["stamp"].clone();
+        let owner = first["checkpoint"]["openRun"]["shots"][0].clone();
+        let id = owner["id"].as_str().unwrap().to_owned();
+        let raw = db.get(vec![id.clone()]).unwrap()[0].row_json.clone();
+        let request = |facts: &Value, t, step: &str, action: &str| json!({"facts":facts,"at":{"monoMs":t,"wallMs":100000+t},"action":{"runId":arm["run_id"],"stepId":step,"action":action}});
+        let before = bridge.recipe_run_view_json().unwrap();
+        // No bypass of the hand-only path or runner compare-and-set checks.
+        assert!(bridge.recipe_hand_input_json(json!({"facts":facts,"at":{"monoMs":13100,"wallMs":113100},"input":{"kind":"action","action":request(&facts,13100,"s_shot0000","redo")["action"]}}).to_string()).is_err());
+        for bad in [
+            request(&facts, 12999, "s_shot0000", "redo"),
+            request(&facts, 13100, "s_shot0001", "redo"),
+            request(&facts, 13100, "s_shot0001", "markDone"),
+            request(&facts, 13100, "s_shot0001", "next"),
+        ] {
+            assert!(bridge.recipe_runner_action_json(bad.to_string()).is_err());
+            assert_eq!(bridge.recipe_run_view_json().unwrap(), before);
+        }
+        bridge.set_read_only(true);
+        assert!(
+            bridge
+                .recipe_runner_action_json(request(&facts, 13100, "s_shot0000", "redo").to_string())
+                .is_err()
+        );
+        bridge.set_read_only(false);
+        assert_eq!(bridge.recipe_run_view_json().unwrap(), before);
+        let redo = decode(
+            bridge
+                .recipe_runner_action_json(request(&facts, 13100, "s_shot0000", "redo").to_string())
+                .unwrap(),
+        );
+        assert_eq!(redo["output"]["commands"], json!([]));
+        let redo = &redo["capture"];
+        assert_eq!(redo["session_only"], true);
+        assert_eq!(redo["rows"], json!([]));
+        assert_eq!(
+            redo["checkpoint"]["openRun"],
+            first["checkpoint"]["openRun"]
+        );
+        commit(&db, 3, 113100, redo, &facts);
+        facts["expected"] = redo["checkpoint"]["stamp"].clone();
+        start_shot(14000);
+        assert!(
+            bridge
+                .recipe_runner_action_json(
+                    request(&facts, 14300, "s_shot0000", "markDone").to_string()
+                )
+                .is_err()
+        );
+        bridge.reset();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 15000);
+        assert_eq!(bridge.recipe_pending_kind().as_deref(), Some("session"));
+        assert!(
+            bridge
+                .recipe_runner_action_json(
+                    request(&facts, 15100, "s_shot0000", "markDone").to_string()
+                )
+                .is_err()
+        );
+        assert!(
+            bridge
+                .recipe_take_shot_json(json!({"completedAt":115000}).to_string())
+                .unwrap()
+                .is_none()
+        );
+        let release = decode(bridge.recipe_take_session_json(facts.to_string()).unwrap());
+        assert_eq!(release["rows"], json!([]));
+        assert_eq!(release["checkpoint"]["openRun"]["shots"], json!([]));
+        assert_eq!(
+            release["released_shots"],
+            json!([{"kind":"unconfirmed","owner":owner}])
+        );
+        commit(&db, 4, 115000, &release, &facts);
+        db.close_all();
+        let db = HistoryDb::open(file, options).unwrap();
+        assert_eq!(
+            decode(db.recipe_capture_checkpoint().unwrap()),
+            release["checkpoint"]
+        );
+        assert_eq!(db.get(vec![id.clone()]).unwrap()[0].row_json, raw);
+        facts["expected"] = release["checkpoint"]["stamp"].clone();
+        let marked = decode(
+            bridge
+                .recipe_runner_action_json(
+                    request(&facts, 15100, "s_shot0000", "markDone").to_string(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(marked["output"]["commands"], json!([]));
+        assert_eq!(marked["capture"]["rows"], json!([]));
+        assert_eq!(
+            marked["capture"]["checkpoint"]["openRun"]["shots"],
+            json!([])
+        );
+        commit(&db, 5, 115100, &marked["capture"], &facts);
+        assert_eq!(db.get(vec![id]).unwrap()[0].row_json, raw);
+    }
+
+    #[test]
     fn an_authority_file_is_never_created_by_open() {
         let dir = tempfile::tempdir().unwrap();
         let p = path(&dir, "history.db");

@@ -4643,6 +4643,11 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_hand_input_json(request)
     }
+    pub fn recipe_runner_action_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_runner_action_json(request)
+    }
     pub fn recipe_detach_local_json(&self, request: &str) -> Result<String, String> {
         self.state()
             .local_recipe_core()?

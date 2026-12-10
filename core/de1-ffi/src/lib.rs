@@ -5001,6 +5001,9 @@ impl CremaBridge {
     pub fn recipe_hand_input_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_hand_input_json(&request)))
     }
+    pub fn recipe_runner_action_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_runner_action_json(&request)))
+    }
     pub fn recipe_detach_local_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_detach_local_json(&request))
     }

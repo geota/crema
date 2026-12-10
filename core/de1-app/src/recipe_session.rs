@@ -948,6 +948,35 @@ impl CremaCore {
         at: RunNow,
         bag: Option<&BrewDebitBag>,
     ) -> Result<RecipeHandChange, String> {
+        self.recipe_live_input(input, at, bag, true)
+    }
+
+    /// Back, Redo and Mark done concern the actual runner, including its
+    /// machine steps, rather than a hand-side sample or physical command.
+    /// The existing runner validates the addressed run, step and phase.
+    /// Positive shot owners stay held until a new physical result or loss.
+    pub fn recipe_live_runner_action(
+        &mut self,
+        action: RunAction,
+        at: RunNow,
+        bag: Option<&BrewDebitBag>,
+    ) -> Result<RecipeHandChange, String> {
+        if !matches!(
+            action.action,
+            RunActionKind::Back | RunActionKind::Redo | RunActionKind::MarkDone
+        ) {
+            return Err("Not a recipe runner navigation or recovery action".into());
+        }
+        self.recipe_live_input(RecipeHandInput::Action(action), at, bag, false)
+    }
+
+    fn recipe_live_input(
+        &mut self,
+        input: RecipeHandInput,
+        at: RunNow,
+        bag: Option<&BrewDebitBag>,
+        hand_only: bool,
+    ) -> Result<RecipeHandChange, String> {
         if self.read_only
             || !self.user_session.recipe_attribution
             || !self.pending_recipe_handoffs.is_empty()
@@ -956,7 +985,7 @@ impl CremaCore {
                 .is_some_and(|lock| lock.reason != PickLockReason::Brew)
             || at.mono_ms < duration_to_ms(self.clock)
         {
-            return Err("Hand input requires a quiet ordered local run".into());
+            return Err("Recipe input requires a quiet ordered local run".into());
         }
         let run = self
             .user_session
@@ -968,9 +997,10 @@ impl CremaCore {
             RunPhase::Running | RunPhase::Paused => run.current_index(),
             _ => None,
         };
-        if !index
-            .and_then(|i| run.doc().steps.get(i))
-            .is_some_and(|s| s.group() == StepGroup::Hand)
+        if hand_only
+            && !index
+                .and_then(|i| run.doc().steps.get(i))
+                .is_some_and(|s| s.group() == StepGroup::Hand)
         {
             return Err("This is not an active hand step".into());
         }
@@ -979,15 +1009,17 @@ impl CremaCore {
         let discrete = matches!(input, RecipeHandInput::Action(_));
         let mut events = match input {
             RecipeHandInput::Action(action) => {
-                if !matches!(
-                    action.action,
-                    RunActionKind::Start
-                        | RunActionKind::Pause
-                        | RunActionKind::Resume
-                        | RunActionKind::Next
-                        | RunActionKind::Skip
-                        | RunActionKind::End
-                ) {
+                if hand_only
+                    && !matches!(
+                        action.action,
+                        RunActionKind::Start
+                            | RunActionKind::Pause
+                            | RunActionKind::Resume
+                            | RunActionKind::Next
+                            | RunActionKind::Skip
+                            | RunActionKind::End
+                    )
+                {
                     return Err("This action needs its own ownership contract".into());
                 }
                 candidate.action(&action, at)
@@ -1042,7 +1074,7 @@ impl CremaCore {
             (closed.record.id.clone(), false)
         } else {
             if before != next {
-                return Err("Hand input changed physical shot ownership".into());
+                return Err("Recipe input changed physical shot ownership".into());
             }
             (candidate.run_id().to_owned(), true)
         };
@@ -3929,6 +3961,36 @@ mod tests {
         let cut = store.portable_export_begin().unwrap();
         assert_eq!(cut.count, 4);
         store.export_end(cut.token).unwrap();
+    }
+
+    #[test]
+    fn actual_runner_back_keeps_the_prior_physical_owner() {
+        let mut core = attributed_core(2);
+        kept_shot(&mut core, 1_000);
+        let first = captured(&mut core);
+        let before = first.open_run.unwrap();
+        let action = RunAction {
+            run_id: before.run_id.clone(),
+            step_id: Some("s_shot0001".into()),
+            action: RunActionKind::Back,
+        };
+        let at = core.recipe_now(ms_to_duration(13_100));
+        let RecipeHandChange::Checkpoint { change, output } =
+            core.recipe_live_runner_action(action, at, None).unwrap()
+        else {
+            panic!("Back must yield a discrete checkpoint");
+        };
+        assert!(output.commands.is_empty());
+        assert_eq!(change.open_run, Some(before));
+        assert!(change.session_only && change.released_shots.is_empty());
+        assert_eq!(
+            core.user_session
+                .recipe_run
+                .as_ref()
+                .unwrap()
+                .current_index(),
+            Some(0)
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
