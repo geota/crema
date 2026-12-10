@@ -72,6 +72,14 @@ codegen-units = 1
 # dependencies optimised, our own crates left at opt-level 0 with their debug
 # assertions. At opt-level 0, curve25519-dalek's x86_64 SIMD backend took
 # de1-relay's pake.rs (2,000 SPAKE2 runs) 85 s in CI; optimised, under 3 s.
+# Dev builds carry line tables only, not full DWARF: panics and test failures
+# still show file:line, but `core/target` shrinks a lot. With a dozen parallel
+# worktrees each holding its own debug target/, full debuginfo was the largest
+# single disk cost on the dev machine. Step-debugging a dev build needs
+# `CARGO_PROFILE_DEV_DEBUG=2` (or `debug = 2` here) for that run.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package.curve25519-dalek]
 opt-level = 3
 
