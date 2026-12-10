@@ -57,6 +57,7 @@ import { CHANGES_CHANNEL, OWNER_LOCK, RPC_CHANNEL, TAB_LOCK_PREFIX } from './nam
 import type { IndexSyncLike, P3Source, SyncDeps } from './index-sync.js';
 import { runFlip, type FlipArgs, type FlipCapture, type FlipOutcome } from './flip.js';
 import { lateRows, type LateImport } from './late.js';
+import { RECIPE_CAPTURE_LOCK } from './recipe-capture.js';
 import { dbFileName, doneRecordText, generationOf, parseDoneRecord } from './marker.js';
 import { SNAPSHOT_FILE, SNAPSHOT_PREV_FILE } from './names.js';
 import {
@@ -669,7 +670,7 @@ class Owner {
 				return;
 			}
 			try {
-				answer(true, await this.#serve(req));
+				answer(true, await this.#serveWithWriterGate(req));
 			} catch (e) {
 				const err = engineError(e);
 				answer(false, err);
@@ -677,6 +678,23 @@ class Owner {
 				// corrupt): reopen it, so it's rebuilt (W2).
 				if (this.#sync && BROKEN.has(err.code)) this.#broken(err.code);
 			}
+		});
+	}
+
+	/** Ordinary mutations share the recipe writer gate. Never queue for its
+	 * lock on the owner queue: the exclusive holder still needs our exact
+	 * recipe RPCs to finish and retire the journal. A refused ordinary write
+	 * has not consumed its sequence and follows its existing retry path. */
+	async #serveWithWriterGate(req: Request): Promise<unknown> {
+		const ordinaryMutation = req.op === 'write' || req.op === 'drain' || req.op === 'importLate' ||
+			req.op === 'recover' || req.op === 'snapshot' ||
+			(req.op === 'once' && (req.name === 'releaseHolds' || req.name === 'deleteHeld'));
+		if (this.#stage !== 2 || !ordinaryMutation) return this.#serve(req);
+		return this.#d.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
+			if (!lock || await this.#d.recipeJournal?.()) {
+				throw { code: 'recipeBusy', message: 'Local recipe capture must be acknowledged before history writes' };
+			}
+			return this.#serve(req);
 		});
 	}
 
@@ -740,6 +758,7 @@ class Owner {
 					throw { code: 'otherStage', message: 'the export walk is stage 2’s' };
 				}
 				this.#sameFile(req);
+				if (req.name === 'recipeCaptureAuthority') await this.#requireRecipeWriter();
 				if (req.name === 'recipeCaptureApply') {
 					const item = req.arg as import('./recipe-capture.js').CaptureItem;
 					await this.#requireRecipeJournal(item);
@@ -770,8 +789,18 @@ class Owner {
 		}
 	}
 
+	/** The exact path runs under the page's exclusive lock, rather than taking
+	 * a shared lock of its own and deadlocking the owner queue. */
+	async #requireRecipeWriter(): Promise<void> {
+		const held = (await this.#d.locks.query?.())?.held;
+		if (!held?.some((lock) => lock.name === RECIPE_CAPTURE_LOCK && lock.mode === 'exclusive')) {
+			throw { code: 'refused', message: 'No exclusive local recipe writer' };
+		}
+	}
+
 	/** Capture mutations/effects are never accepted without the actual journal. */
 	async #requireRecipeJournal(item: import('./recipe-capture.js').CaptureItem): Promise<void> {
+		await this.#requireRecipeWriter();
 		const pending = await this.#d.recipeJournal?.();
 		if (!pending || JSON.stringify(pending) !== JSON.stringify(item)) {
 			throw { code: 'refused', message: 'No matching local recipe capture journal' };

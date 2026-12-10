@@ -117,7 +117,7 @@ export class FakeLocks {
 					});
 				}),
 			query: async () => ({
-				held: this.held.map((h) => ({ name: h.name })),
+				held: this.held.map((h) => ({ name: h.name, mode: h.mode })),
 				pending: this.queue.map((q) => ({ name: q.name }))
 			})
 		};

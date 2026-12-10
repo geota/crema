@@ -220,3 +220,27 @@ test('a fresh tab cannot bind its stale core to the current predecessor without 
 		expect(() => lease.recover()).toThrow('lease expired');
 	} finally { f.close(); }
 });
+
+
+test('ordinary bean writers cannot alter the envelope during the local lease; only an acknowledged effect has a permit', async () => {
+	const f = await fixture();
+	try {
+		f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 });
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive(async (lease) => {
+			expect(() => f.library.updateBean('bean:example', { remaining: 3 })).toThrow('Local recipe capture is committing');
+			expect(() => lease.libraryEffect(() => f.library.updateBean('bean:example', { remaining: 3 }))).toThrow('No acknowledged');
+			expect(f.library.getBean('bean:example')?.remaining).toBe(40);
+			await lease.input(null, (facts) => arm(f.core, facts));
+			abort(f.core);
+			await lease.drain({ completedAt: 102_000 }, 18, (c) => {
+				expect(() => f.library.clearAll()).toThrow('Local recipe capture is committing');
+				lease.libraryEffect(() => f.library.updateBean('bean:example', { name: 'Updated bag' }));
+				c.undo?.free();
+			});
+		});
+		expect(f.library.getBean('bean:example')?.name).toBe('Updated bag');
+		f.library.updateBean('bean:example', { remaining: 39 });
+		expect(f.library.getBean('bean:example')?.remaining).toBe(39);
+	} finally { f.close(); }
+});

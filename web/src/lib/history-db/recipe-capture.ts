@@ -73,3 +73,42 @@ export const recipeJournal = {
 		await (await navigator.storage.getDirectory()).removeEntry(RECIPE_JOURNAL_NAME);
 	}
 };
+
+/**
+ * Ordinary app pages hold shared admission before constructing any core input,
+ * library or history writers, until the page dies. This keeps synchronous
+ * library mutators out of another tab's exclusive capture without converting
+ * their public APIs into promises. An attributed mode must boot separately;
+ * it cannot upgrade a live ordinary page or take a lease under it.
+ * Browsers without OPFS/Web Locks cannot capture attributed recipes at all.
+ */
+export async function holdOrdinaryRecipeWriter(): Promise<() => void> {
+	if (typeof navigator === 'undefined' || !navigator.locks || !navigator.storage?.getDirectory) return () => {};
+	return new Promise((resolve, reject) => {
+		void navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
+			if (!lock) throw new Error('Another tab is completing a local recipe. Reload when it is ready.');
+			if (await readRecipeJournal()) throw new Error('A local recipe capture must be recovered before starting another writer.');
+			await new Promise<void>((release) => resolve(release));
+		}).catch(reject);
+	});
+}
+
+// In the attributed page the exclusive capture lease may span awaits. Its
+// ordinary synchronous library writers must not touch the envelope then. A
+// committed non-debit effect may write synchronously with an explicit permit.
+let localCapture = false;
+let committedLibraryEffect = false;
+export function enterLocalRecipeWriter(): () => void {
+	if (localCapture) throw new Error('Local recipe writer already held');
+	localCapture = true;
+	return () => { localCapture = false; };
+}
+export function assertOrdinaryLibraryWriter(): void {
+	if (localCapture && !committedLibraryEffect) throw new Error('Local recipe capture is committing; try again after it finishes');
+}
+export function runCommittedLibraryEffect(effect: () => void): void {
+	if (!localCapture || committedLibraryEffect) throw new Error('Committed effect requires the local recipe writer');
+	committedLibraryEffect = true;
+	try { effect(); }
+	finally { committedLibraryEffect = false; }
+}

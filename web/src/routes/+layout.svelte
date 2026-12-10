@@ -143,6 +143,13 @@
 	let restoreListener: RestoreListener | null = null;
 
 	onMount(async () => {
+		if (data.coreError !== null) {
+			// The writer admission or core load failed (see +layout.ts). Do
+			// not start restore/reset listeners or construct local writers.
+			loadState = 'failed';
+			loadError = data.coreError;
+			return;
+		}
 		// Another tab's reset: freeze, and the history store lets its pools go
 		// before that tab removes them (S10).
 		stopResetListener = installResetListener({
@@ -165,13 +172,7 @@
 		const resetReport = takeResetReport();
 		const resetNotice = resetReport && resetReportMessage(resetReport);
 		if (resetNotice) toast.error(resetNotice, 0);
-		if (data.coreError !== null) {
-			// The core never loaded (see +layout.ts): nothing can run, so build no
-			// runtime or app; the template shows CoreLoadFailed instead.
-			loadState = 'failed';
-			loadError = data.coreError;
-			return;
-		}
+
 		stopStorageNotices = installStorageNotices();
 		stopVisualizerNotices = installVisualizerNotices();
 		if (import.meta.env.PROD) {
@@ -320,6 +321,7 @@
 	// a parked engine-reset reload are retried whenever the inputs change —
 	// reading them here is what subscribes.
 	$effect(() => {
+		if (data.coreError !== null) return;
 		reloadInputs();
 		serviceWorker?.onStateChange();
 		app?.coreResetNotice.onStateChange();
@@ -329,6 +331,7 @@
 	// in any tab refuses while it's held. And a frozen tab's reload, once
 	// neither runs.
 	$effect(() => {
+		if (data.coreError !== null) return;
 		const busy = getMachineBusy();
 		const flash = flashRunning();
 		busy.set(FLASH_RUNNING, flash);

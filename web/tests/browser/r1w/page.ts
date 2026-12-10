@@ -17,6 +17,10 @@ import type { ShotSummary } from '../../../src/lib/core/crema-core.ts';
 import { SqliteSource, type HistoryDbPort } from '../../../src/lib/history-source/sqlite.ts';
 import { clientPort } from '../../../src/lib/history-source/port.ts';
 import { idbDetails } from '../../../src/lib/history-source/details.ts';
+import initCore, { CremaBridge, NotificationSource } from '../../../src/lib/wasm/de1_wasm.js';
+import { RecipeCaptureCoordinator } from '../../../src/lib/history/recipe-capture.ts';
+import { recipeJournal, holdOrdinaryRecipeWriter, type CaptureCommit, type CaptureItem, type CaptureMarker, type BagUpdate, type LibraryFacts } from '../../../src/lib/history-db/recipe-capture.ts';
+import type { OnceName } from '../../../src/lib/history-db/protocol.ts';
 import type { ExportShots, RestoreShotsInput } from '../../../src/lib/history-source/types.ts';
 
 const g = Number(new URLSearchParams(location.search).get('g') ?? 0);
@@ -67,8 +71,93 @@ const err = (e: unknown) => ({ ok: false, code: (e as { code?: string }).code ??
 
 let cut: ExportShots | null = null;
 
+// R6 fault boundaries use the real core, history client/owner, and OPFS
+// journal. This isolated test profile's synthetic library uses one checked
+// localStorage envelope; BeanLibraryStore itself is exercised in Vitest.
+const RECIPE_LIBRARY = 'recipe-test-library';
+const initialLibrary: LibraryFacts = { marker: null, bags: [{ beanId: 'bean:example', weight: { remaining: 40, bagSize: 40 } }] };
+const recipeFacts = (): LibraryFacts => JSON.parse(localStorage.getItem(RECIPE_LIBRARY) ?? JSON.stringify(initialLibrary));
+let recipePhase: 'journal' | 'apply' | 'marker' | 'ack' | null = null;
+let recipePaused = false;
+async function pauseRecipe() { recipePaused = true; await new Promise<void>(() => {}); }
+async function createRecipeCoordinator() {
+	await initCore();
+	const core = new CremaBridge();
+	const history = {
+		async once<T>(name: OnceName, arg?: unknown): Promise<T> {
+			if (recipePhase === 'marker' && name === 'recipeCaptureAckGround') await pauseRecipe();
+			const out = await client.once<T>(name, arg);
+			if ((recipePhase === 'apply' && name === 'recipeCaptureApply') || (recipePhase === 'ack' && name === 'recipeCaptureAckGround')) await pauseRecipe();
+			return out;
+		},
+		capture: (row: string) => client.capture(row)
+	};
+	const library = {
+		recipeCaptureFacts: recipeFacts,
+		saveRecipeCaptureEffects(expected: LibraryFacts, marker: CaptureMarker, updates: BagUpdate[]) {
+			const facts = recipeFacts();
+			if (JSON.stringify(facts) !== JSON.stringify(expected)) throw new Error('Library changed');
+			const bags = facts.bags.map((b) => {
+				const change = updates.find((u) => u.beanId === b.beanId);
+				return change ? { ...b, weight: { ...b.weight, remaining: change.remaining } } : b;
+			});
+			localStorage.setItem(RECIPE_LIBRARY, JSON.stringify({ marker, bags }));
+		}
+	};
+	const journal = {
+		...recipeJournal,
+		async save(item: CaptureItem) {
+			await recipeJournal.save(item);
+			if (recipePhase === 'journal' && item.capture.aborted_ground) await pauseRecipe();
+		}
+	};
+	return { core, coordinator: new RecipeCaptureCoordinator(core, history, library, journal) };
+}
+
 const r1w = {
 	tab: client.tab,
+	async recipeAbortAt(phase: NonNullable<typeof recipePhase>) {
+		const { core, coordinator } = await createRecipeCoordinator();
+		const recipe = { v: 1, id: 'recipe:example', name: 'Example', createdAt: 1, updatedAt: 1, steps: [
+			{ id: 's_shot0001', kind: 'shot', profile: { type: 'profile', id: 'profile:example', name: 'Example' }, doseG: 18, yieldTarget: { mode: 'grams', value: 36 } }
+		] };
+		await coordinator.exclusive(async (lease) => {
+			await lease.recover();
+			core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+			core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+			await lease.input(null, (facts) => ({ capture: JSON.parse(core.recipe_arm_local_json(JSON.stringify({ facts,
+				at: { monoMs: 0, wallMs: 100_000 }, recipe, arm: {}, validation: {} }))) as CaptureCommit, output: null }));
+		});
+		recipePhase = phase;
+		await coordinator.exclusive(async (lease) => {
+			await lease.recover();
+			core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 1000);
+			core.on_notification(NotificationSource.De1ShotSample, new Uint8Array([0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00, 0x60, 0x40, 0x03, 0x96]), 1250);
+			core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 2000);
+			await lease.drain({ completedAt: 102_000 }, 18, () => {});
+		});
+	},
+	recipePaused: () => recipePaused,
+	recipeJournal: () => recipeJournal.read(),
+	recipeFacts,
+	recipeDelivery: (item: CaptureItem) => client.once('recipeCaptureDelivery', item),
+	async recipeRecover() {
+		const { core, coordinator } = await createRecipeCoordinator();
+		try { await coordinator.exclusive((lease) => lease.recover()); }
+		finally { coordinator.dispose(); core.free(); }
+	},
+	async ordinaryAdmission() {
+		try { const release = await holdOrdinaryRecipeWriter(); release(); return { ok: true }; }
+		catch (e) { return err(e); }
+	},
+	ordinaryWriteProbe() {
+		void client.write({ kind: 'upsert', rows: [{ rowJson: JSON.stringify({ id: 'ordinary-during-capture', completedAt: 1, record: { duration: 1 } }) }] }).catch(() => {});
+		return client.read('writeSeq'); // same sender's barrier after the attempted write
+	},
+	async ordinaryMutation() {
+		try { await client.once('releaseHolds', []); return { ok: true }; }
+		catch (e) { return err(e); }
+	},
 	status: () => client.status,
 	/** `shots`, whole: details, then rows, as a capture writes them. */
 	async seed(shots: StoredShot[]) {

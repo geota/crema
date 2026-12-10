@@ -298,8 +298,11 @@ export async function commitAttributedShotCompletion(
 	const fallback = active?.dose ?? null;
 	const fromMs = ctx.shotStartedAtMs === null ? null : ctx.shotStartedAtMs - CAPTURE_LEAD_MS;
 	const toMs = ctx.lastNotificationAtMs ?? performance.now();
-	const keepEffects = (record: StoredShot, effects: ShotEffects) => {
-		if (effects.autoSave) autoSaveGrind(record);
+	const keepEffects = (record: StoredShot, effects: ShotEffects, libraryPermit?: RecipeCaptureLease) => {
+		if (effects.autoSave) {
+			if (libraryPermit) libraryPermit.libraryEffect(() => autoSaveGrind(record));
+			else autoSaveGrind(record);
+		}
 		if (effects.upload && ctx.runtime) {
 			registerUploadBatch(record.id, autoUploadDestinations());
 			ctx.runtime.runFork(pushShotToVisualizer(record.id));
@@ -319,7 +322,7 @@ export async function commitAttributedShotCompletion(
 		if (!undo) {
 			const row = rows.find((r) => r.id === physical.id);
 			const record = row && coerceStoredShot(row);
-			if (record) keepEffects(record, effects);
+			if (record) keepEffects(record, effects, lease);
 			return;
 		}
 		const id = String(physical.id);
@@ -327,8 +330,7 @@ export async function commitAttributedShotCompletion(
 		let keeping = false;
 		toast.action(`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`, 'Undo', () => {
 			keeping = true;
-			void coordinator.exclusive(async (lease) => {
-				const result = await lease.keepDiscard(undo, { monoMs: Math.floor(performance.now()), wallMs: Date.now() }, fallback);
+			void coordinator.exclusive((lease) => lease.keepDiscard(undo, { monoMs: Math.floor(performance.now()), wallMs: Date.now() }, fallback)).then(async (result) => {
 				const kept = result.capture?.rows.map((r) => JSON.parse(r.row_json) as Record<string, unknown>) ??
 					(result.ordinaryRowJson ? [JSON.parse(result.ordinaryRowJson) as Record<string, unknown>] : []);
 				if (kept.length) await getHistoryStore().adoptRecipeCaptureRows(kept.map((r) => String(r.id)));

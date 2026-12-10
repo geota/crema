@@ -9,7 +9,7 @@ import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { GATED_MS } from '#lib/history-db/client.js';
 import { RPC_CHANNEL } from '#lib/history-db/names.js';
 import type { Expect, Request, Target } from '#lib/history-db/protocol.js';
-import type { CaptureAuthority, CaptureItem } from '#lib/history-db/recipe-capture.js';
+import { RECIPE_CAPTURE_LOCK, type CaptureAuthority, type CaptureItem } from '#lib/history-db/recipe-capture.js';
 import { freshFile, historyWasmBuilt, memoryDisk } from './sqlite-kit';
 
 beforeEach(() => vi.useFakeTimers());
@@ -127,20 +127,23 @@ describe.runIf(historyWasmBuilt)('HistoryDbClient.once (#310 R1w)', () => {
 it.runIf(historyWasmBuilt)('recipe capture uses the exact journal envelope across the real owner RPC, not generic Write', async () => {
 	let pending: CaptureItem | null = null;
 	const { a, b, env } = await setup(0, async () => pending);
-	const authority = await drive(b.client.once<CaptureAuthority>('recipeCaptureAuthority'));
+	const writer = <T>(work: () => Promise<T>) => drive(env.locks.forCtx(b.ctx).request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, work) as Promise<T>);
+	await expect(drive(b.client.once('recipeCaptureAuthority'))).rejects.toMatchObject({ code: 'refused' });
+	const authority = await writer(() => b.client.once<CaptureAuthority>('recipeCaptureAuthority'));
 	const stamp = { authority, lineage: 'local-example', revision: 1 };
 	const checkpoint = { stamp, openRun: { runId: 'run:example', shots: [] }, sessionJson: '{"v":1,"cup":{},"run":{"id":"run:example"}}' };
 	const capture = { expected: null, checkpoint, run_id: 'run:example', rows: [], closed_run_json: null, session_only: true };
 	const item = { tab: 'original-recipe-tab', seq: 1, atMs: 1000, capture };
-	await expect(drive(b.client.once('recipeCaptureApply', item))).rejects.toMatchObject({ code: 'refused' });
+	await expect(writer(() => b.client.once('recipeCaptureApply', item))).rejects.toMatchObject({ code: 'refused' });
 	pending = item;
+	await expect(drive(b.client.once('recipeCaptureApply', item))).rejects.toMatchObject({ code: 'refused' });
 	await expect(drive(b.client.once('recipeCaptureDelivery', item))).resolves.toEqual({ state: 'ready' });
-	await expect(drive(b.client.once('recipeCaptureApply', { ...item, atMs: 1001 }))).rejects.toMatchObject({ code: 'refused' });
-	await expect(drive(b.client.once('recipeCaptureApply', item))).resolves.toMatchObject({ outcome: 'done' });
+	await expect(writer(() => b.client.once('recipeCaptureApply', { ...item, atMs: 1001 }))).rejects.toMatchObject({ code: 'refused' });
+	await expect(writer(() => b.client.once('recipeCaptureApply', item))).resolves.toMatchObject({ outcome: 'done' });
 	a.close();
 	await drive(b.client.read('writeSeq'));
 	await expect(drive(b.client.once('recipeCaptureDelivery', item))).resolves.toEqual({ state: 'committed' });
-	await expect(drive(b.client.once('recipeCaptureEffects', { item, bags: [], marker: null }))).resolves.toEqual({ state: 'noChange' });
+	await expect(writer(() => b.client.once('recipeCaptureEffects', { item, bags: [], marker: null }))).resolves.toEqual({ state: 'noChange' });
 	expect(await drive(b.client.once('recipeCaptureCheckpoint'))).toEqual(checkpoint);
 	expect(env.bus.log.filter((l) => (l.data as Request).op === 'write' && (l.data as Request).tab === b.ctx)).toEqual([]);
 	b.close();

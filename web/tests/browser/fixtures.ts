@@ -45,7 +45,7 @@ export function isAndroid(projectName: string): boolean {
 
 const used = new Set<number>();
 
-async function openTab(ctx: BrowserContext): Promise<Tab> {
+async function openTab(ctx: BrowserContext, base = BASE): Promise<Tab> {
 	const page = await ctx.newPage();
 	const events: W0Event[] = [];
 	const waiters: { pred: (e: W0Event) => boolean; resolve: (e: W0Event) => void }[] = [];
@@ -58,7 +58,7 @@ async function openTab(ctx: BrowserContext): Promise<Tab> {
 			}
 		}
 	});
-	await page.goto(BASE + HARNESS);
+	await page.goto(base + HARNESS);
 	await page.waitForFunction(() => document.body.dataset.ready === '1');
 	const info = (await page.evaluate(() => window.w0.start())) as Tab['info'];
 	let session: CDPSession | null = null;
@@ -101,7 +101,7 @@ async function openTab(ctx: BrowserContext): Promise<Tab> {
 
 export const test = base.extend<{
 	profile: BrowserContext;
-	tab: () => Promise<Tab>;
+	tab: (base?: string) => Promise<Tab>;
 	gen: () => number;
 }>({
 	profile: async ({ playwright, browserName, baseURL }, use, testInfo) => {
@@ -128,7 +128,7 @@ export const test = base.extend<{
 		fs.rmSync(dir, { recursive: true, force: true });
 	},
 	tab: async ({ profile }, use) => {
-		await use(() => openTab(profile));
+		await use((base) => openTab(profile, base));
 	},
 	// eslint-disable-next-line no-empty-pattern
 	gen: async ({}, use) => {

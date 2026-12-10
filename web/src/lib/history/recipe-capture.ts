@@ -3,7 +3,7 @@ import type { ShotCaptureContext } from '#lib/core/crema-core.js';
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
-	recipeJournal, RECIPE_CAPTURE_LOCK, type CaptureAuthority, type CaptureCheckpoint,
+	recipeJournal, RECIPE_CAPTURE_LOCK, enterLocalRecipeWriter, runCommittedLibraryEffect, type CaptureAuthority, type CaptureCheckpoint,
 	type CaptureCommit, type CaptureItem, type CaptureMarker, type CaptureRevision, type Delivery, type LibraryEffects, type LocalFacts, type BagUpdate
 } from '#lib/history-db/recipe-capture.js';
 
@@ -20,6 +20,7 @@ type Library = Pick<BeanLibraryStore, 'recipeCaptureFacts' | 'saveRecipeCaptureE
 type History = Pick<HistoryDbClient, 'once' | 'capture'>;
 
 export interface RecipeCaptureLease {
+	libraryEffect(effect: () => void): void;
 	recover(): Promise<CaptureMarker | null>;
 	retry(): Promise<void>;
 	resume(at: At, fallbackDoseG: number | null): Promise<void>;
@@ -40,6 +41,8 @@ export class RecipeCaptureCoordinator {
 	#halted = false;
 	#known: CaptureRevision | null = null;
 	#ordinaryPending: string | null = null;
+	#ordinaryFlight: Promise<unknown> | null = null;
+	#postCommitEffect = false;
 
 	constructor(
 		private readonly core: CremaBridge,
@@ -51,7 +54,9 @@ export class RecipeCaptureCoordinator {
 	/** Lease cannot be used after the cross-tab lock has been released. */
 	async exclusive<T>(work: (lease: RecipeCaptureLease) => Promise<T>): Promise<T> {
 		if (!navigator.locks) throw new Error('Local recipe capture requires Web Locks');
-		return navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, async () => {
+		const result = await navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', ifAvailable: true }, async (lock) => {
+			if (!lock) throw new Error('Another local writer is active');
+			const leave = enterLocalRecipeWriter();
 			let active = true;
 			let pending: Promise<unknown> | null = null;
 			const run = <R>(operation: () => Promise<R>): Promise<R> => {
@@ -62,6 +67,10 @@ export class RecipeCaptureCoordinator {
 				return result;
 			};
 			const lease: RecipeCaptureLease = {
+				libraryEffect: (effect) => {
+					if (!active || !this.#postCommitEffect) throw new Error('No acknowledged local recipe effect');
+					runCommittedLibraryEffect(effect);
+				},
 				recover: () => run(() => this.#recover()),
 				retry: () => run(() => this.#retry()),
 				resume: (...args) => run(() => this.#resume(...args)),
@@ -75,8 +84,21 @@ export class RecipeCaptureCoordinator {
 				// Even a caller that forgets to await an input cannot release the
 				// cross-tab lock while that input's journal is still in flight.
 				if (pending) await (pending as Promise<unknown>).catch(() => {});
+				leave();
 			}
 		});
+		// Only stale ordinary Undo uses the legacy row path. It must not await
+		// an ordinary history RPC while the exclusive writer lease is held.
+		if (this.#ordinaryPending) {
+			try {
+				await (this.#ordinaryFlight ?? this.history.capture(this.#ordinaryPending));
+				this.#ordinaryPending = null;
+			} catch (e) {
+				this.#halted = true;
+				throw e;
+			} finally { this.#ordinaryFlight = null; }
+		}
+		return result;
 	}
 
 	/** Only under the exclusive writer lease, before any core input. */
@@ -143,10 +165,6 @@ export class RecipeCaptureCoordinator {
 	async #retry(): Promise<void> {
 		if (this.#staged) await this.journal.save(this.#staged);
 		await this.#recover();
-		if (this.#ordinaryPending) {
-			await this.history.capture(this.#ordinaryPending);
-			this.#ordinaryPending = null;
-		}
 		// If an actual core handle is still retained, never silently accept
 		// another input: the caller must resolve its physical handoff first.
 	}
@@ -154,7 +172,7 @@ export class RecipeCaptureCoordinator {
 	/** Before starting a new core input. Restores only the authority checkpoint. */
 	async #resume(at: At, fallbackDoseG: number | null): Promise<void> {
 		await this.#recover();
-		if (this.#halted || this.#heldShot || this.core.recipe_pending_kind()) throw new Error('Pending local recipe handoff');
+		if (this.#halted || this.#ordinaryPending || this.#heldShot || this.core.recipe_pending_kind()) throw new Error('Pending local recipe handoff');
 		const { facts, checkpoint } = await this.#facts(fallbackDoseG, true);
 		try {
 			if (checkpoint) {
@@ -171,7 +189,7 @@ export class RecipeCaptureCoordinator {
 	/** Actual arm/checkpoint/hand/detach binding inputs, not a parallel runner. */
 	async #input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => { capture: CaptureCommit | null; output: T }): Promise<T> {
 		await this.#recover();
-		if (this.#halted || this.#heldShot || this.core.recipe_pending_kind()) throw new Error('Pending local recipe handoff');
+		if (this.#halted || this.#ordinaryPending || this.#heldShot || this.core.recipe_pending_kind()) throw new Error('Pending local recipe handoff');
 		const { facts } = await this.#facts(fallbackDoseG);
 		try {
 			const { capture, output } = perform(facts);
@@ -187,14 +205,14 @@ export class RecipeCaptureCoordinator {
 	/** The real FIFO: take the typed head, retain the original physical handle. */
 	async #drain(ctx: ShotCaptureContext, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void> {
 		await this.#recover();
-		if (this.#halted || this.#heldShot) throw new Error('Pending local recipe handoff');
+		if (this.#halted || this.#ordinaryPending || this.#heldShot) throw new Error('Pending local recipe handoff');
 		while (this.core.recipe_pending_kind()) {
 			const { facts } = await this.#facts(fallbackDoseG);
 			try {
 				if (this.core.recipe_pending_kind() === 'session') {
 					const capture = JSON.parse(this.core.recipe_take_session_json(JSON.stringify(facts))) as CaptureCommit;
 					const { updates } = await this.#commit(capture);
-					await committed({ capture, physical: null, undo: null, emptied: updates.filter((u) => u.emptied).map((u) => u.beanId) });
+					await this.#afterCommit({ capture, physical: null, undo: null, emptied: updates.filter((u) => u.emptied).map((u) => u.beanId) }, committed);
 				} else if (this.core.recipe_pending_kind() === 'shot') {
 					const handle = this.core.recipe_take_shot_json(JSON.stringify(ctx));
 					if (!handle) throw new Error('Missing physical recipe handoff');
@@ -205,7 +223,7 @@ export class RecipeCaptureCoordinator {
 					if (capture.aborted_ground && !proof) throw new Error('Missing acknowledged abort proof');
 					const undo = capture.aborted_ground && proof ? new DiscardUndo(handle, proof) : null;
 					if (!undo) { handle.free(); this.#heldShot = null; }
-					await committed({ capture, physical, undo, emptied: updates.filter((u) => u.emptied).map((u) => u.beanId) });
+					await this.#afterCommit({ capture, physical, undo, emptied: updates.filter((u) => u.emptied).map((u) => u.beanId) }, committed);
 					this.#heldShot = null;
 				} else throw new Error('Unknown recipe handoff');
 			} catch (e) {
@@ -213,6 +231,12 @@ export class RecipeCaptureCoordinator {
 				throw e;
 			}
 		}
+	}
+
+	async #afterCommit(capture: KeptCapture, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void> {
+		this.#postCommitEffect = true;
+		try { await committed(capture); }
+		finally { this.#postCommitEffect = false; }
 	}
 
 	/** The original handle and acknowledged proof only. Stale Undo returns an
@@ -225,16 +249,13 @@ export class RecipeCaptureCoordinator {
 			return { capture: result.capture, output: result };
 		});
 		if (result.ordinaryRowJson) {
-			// This is the sole ordinary fallback authorized by the core. It has
-			// no run link and already contains the original ground debit stamp.
+			// The sole ordinary fallback authorized by the core. It has no
+			// run link and includes the original ground debit stamp. The
+			// outer exclusive() waits for the ordinary RPC only after releasing
+			// the lock. capture() journals synchronously before its first await.
 			this.#ordinaryPending = result.ordinaryRowJson;
-			try {
-				await this.history.capture(result.ordinaryRowJson);
-				this.#ordinaryPending = null;
-			} catch (e) {
-				this.#halted = true;
-				throw e;
-			}
+			this.#ordinaryFlight = this.history.capture(result.ordinaryRowJson);
+			void this.#ordinaryFlight.catch(() => {});
 		}
 		return result;
 	}

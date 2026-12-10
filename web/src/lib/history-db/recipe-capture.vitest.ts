@@ -1,10 +1,15 @@
 import { afterEach, expect, test } from 'vitest';
-import { recipeJournal, type CaptureItem } from './recipe-capture.js';
+import { recipeJournal, holdOrdinaryRecipeWriter, RECIPE_CAPTURE_LOCK, type CaptureItem } from './recipe-capture.js';
+
+import { FakeLocks } from './test-kit.js';
 
 const originalStorage = Object.getOwnPropertyDescriptor(navigator, 'storage');
+const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
 afterEach(() => {
 	if (originalStorage) Object.defineProperty(navigator, 'storage', originalStorage);
 	else Reflect.deleteProperty(navigator, 'storage');
+	if (originalLocks) Object.defineProperty(navigator, 'locks', originalLocks);
+	else Reflect.deleteProperty(navigator, 'locks');
 });
 
 /** File System API model: the replacement only publishes on close. */
@@ -63,4 +68,24 @@ test('unreadable journal is never replaced by a new capture', async () => {
 	await expect(recipeJournal.read()).rejects.toThrow();
 	await expect(recipeJournal.save(item)).rejects.toThrow();
 	expect(fs.text).toBe('{broken');
+});
+
+
+test('ordinary page admission holds a shared lifetime lock and refuses a pending capture', async () => {
+	opfs();
+	const locks = new FakeLocks();
+	Object.defineProperty(navigator, 'locks', { configurable: true, value: locks.forCtx('ordinary') });
+	const release = await holdOrdinaryRecipeWriter();
+	const recipe = locks.forCtx('recipe');
+	await expect(recipe.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => lock)).resolves.toBeNull();
+	release();
+	await recipe.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, async (lock) => {
+		expect(lock).not.toBeNull();
+		await expect(holdOrdinaryRecipeWriter()).rejects.toThrow('Another tab');
+		await recipeJournal.save(item);
+	});
+	await expect(holdOrdinaryRecipeWriter()).rejects.toThrow('must be recovered');
+	await recipe.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, () => recipeJournal.retire(item));
+	const again = await holdOrdinaryRecipeWriter();
+	again();
 });

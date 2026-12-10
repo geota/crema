@@ -34,13 +34,19 @@ export const prerender = false;
 // unstyled fallback page. The failure is passed to the layout through `data`,
 // which renders the "Failed to load the core" screen instead (review 03 P3-7).
 import { loadCore } from '#lib/core/index.js';
+import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
 import { describeError } from '#lib/utils/error.js';
 import type { LayoutLoad } from './$types';
 
 let coreError: string | null = null;
+let releaseRecipeWriter: (() => void) | undefined;
 try {
+	// Admission covers all ordinary local inputs and synchronous library
+	// writes before any route or the orchestrator is constructed.
+	releaseRecipeWriter = await holdOrdinaryRecipeWriter();
 	await loadCore();
 } catch (err) {
+	releaseRecipeWriter?.();
 	coreError = describeError(err);
 	console.error('[Crema] The wasm core failed to load:', err);
 }
@@ -55,4 +61,5 @@ export const load: LayoutLoad = () => ({ coreError });
 // no-op once clean). The Settings UI then shows the "Sign in with
 // Visualizer" button as if it's first-run — the intended re-auth nudge.
 import { migrateLegacyBasicAuth } from '#lib/visualizer/index.js';
-migrateLegacyBasicAuth();
+if (coreError === null) migrateLegacyBasicAuth();
+import.meta.hot?.dispose(() => releaseRecipeWriter?.());
