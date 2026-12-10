@@ -1,6 +1,8 @@
 package coffee.crema.history
 
 import coffee.crema.beans.LibraryStore
+import coffee.crema.core.HistoryRowIn
+import coffee.crema.core.shotSummary
 import coffee.crema.persist.SafeFile
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -78,6 +80,7 @@ internal class RecipeCaptureCut(
     private val journal: RecipeCaptureJournal,
     private val library: LibraryStore.RecipeCut,
     private val onReceipt: (Receipt) -> Unit = {},
+    private val onOrdinaryRow: (String) -> Unit = {},
 ) {
     private fun decode(raw: String) = Json.parseToJsonElement(raw)
     private fun state(raw: String): JsonObject = decode(raw).jsonObject
@@ -91,6 +94,9 @@ internal class RecipeCaptureCut(
 
     /** Recovery always uses the original stored RPC identity and the current durable library cut. */
     fun recover(): Receipt? = journal.read()?.let(::finish)
+
+    fun flushBeforeCapture(snapshot: LibraryStore.Snapshot) = library.flushBeforeCapture(snapshot)
+    fun librarySnapshot(): LibraryStore.Snapshot = library.snapshot()
 
     /** Exact authority + checkpoint, never an inferred predecessor or portable record. */
     fun facts(fallbackDoseG: Float? = null): JsonObject {
@@ -117,6 +123,25 @@ internal class RecipeCaptureCut(
     fun prepare(capture: JsonObject, atMs: Long): RecipeCaptureJournal.Item = journal.prepare(capture, atMs)
 
     fun commit(item: RecipeCaptureJournal.Item): Receipt = finish(journal.persist(item))
+
+    /** A stale keep is a raw ordinary row, never a new ground effect. The
+     * caller retains these exact bytes until success, including lost replies. */
+    fun keepOrdinaryRaw(raw: String): String {
+        check(journal.read() == null) { "Recover the recipe capture before keeping a discarded shot" }
+        val row = state(raw)
+        check(isNativeRow(row) && row["run"].let { it == null || it == JsonNull }) { "Stale keep has recipe ownership" }
+        shotSummary(raw) // validate the native row, not the Android projection
+        val id = row.getValue("id").jsonPrimitive.content
+        fun actual() = db.now { it.get(listOf(id)) }.firstOrNull()?.rowJson
+        val before = actual()
+        if (before == null) {
+            check(db.now { it.syncProjection() }.rows.none { it.id == id }) { "Stale keep collides with a hidden row" }
+            db.now { it.upsert(listOf(HistoryRowIn(raw, null, false))) }
+        } else check(before == raw) { "Stale keep collides with another row" }
+        check(actual() == raw) { "Stale keep did not land its exact row" }
+        onOrdinaryRow(id)
+        return id
+    }
 
     private fun finish(item: RecipeCaptureJournal.Item): Receipt {
         fun delivery() = state(db.now { it.recipeCaptureDelivery(item.raw) })

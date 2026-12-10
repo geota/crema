@@ -62,6 +62,7 @@ import coffee.crema.history.HistoryStore
 import coffee.crema.history.RecipeCaptureFifo
 import coffee.crema.history.RecipePhysicalContext
 import coffee.crema.history.RecipeCaptureCut
+import coffee.crema.history.RecipeCaptureJournal
 import coffee.crema.history.effectiveGrindSetting
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.beans.savedGrind
@@ -188,6 +189,7 @@ class LibraryController(
     /** Read this device's own UI snapshot (library rows, active ids,
      *  live-shot state): what the library persists. */
     private val uiState: () -> MainUiState,
+    private val uiStore: UiStore,
     /** The UI snapshot as the screens show it: on a remote, the hub's machine
      *  and session settings over this device's own (spec §7.2). Library
      *  actions that act on what is on screen read this. */
@@ -263,15 +265,206 @@ class LibraryController(
     /** Shot-history persistence — a JSON file in filesDir. */
     private val historyStore = HistoryStore(app, json)
 
-    // Dormant owner seam: no event hook, ordinary capture, or UI input calls
-    // this until the full library/input writer gate has been reviewed.
-    private val recipeFifo by lazy { RecipeCaptureFifo(bridge, json) }
+    // The real controller path is available only to explicit synthetic tests.
+    // Production still has no public recipe-arm/input or machine hook activation.
+    @Volatile private var recipeTestRoute = false
+    private val recipeFifoDelegate = lazy { RecipeCaptureFifo(bridge, json) }
+    private val recipeFifo by recipeFifoDelegate
+    private val recipeContexts = ArrayDeque<RecipePhysicalContext>()
+    // Earlier heads may finish before a later head blocks the cut. Keep their
+    // physical post-processing receipts until the whole UI cut can publish.
+    private val recipePresentation = mutableListOf<RecipeCaptureCut.Receipt>()
+    private val recipeRouteLock = Any()
+    private var recipeRouteClosing = false
+    private var recipeRouteReady = false
+    private var pendingRecipeResume: RecipeArm? = null
+    private var recipeResumeUncertain = false
+    private var expireRecipeDiscard = false
+    private data class RecipeArm(val raw: String, val atMs: Long, var item: RecipeCaptureJournal.Item? = null)
+    private var pendingRecipeArm: RecipeArm? = null
+    private var recipeArmUncertain = false
+    @androidx.annotation.VisibleForTesting
+    internal var recipeWorkForTest: Job? = null
+        private set
+
+    internal val recipeLibraryBlockedForTest get() = uiStore.recipeLibraryBlocked
+
+    /** One exclusive UI + history + primary library writer cut. The gate's
+     * original UI snapshot survives a failed first flush as well as capture.
+     * Pending recovery precedes that flush, and no UI library is published
+     * until the durable cut has finished. */
+    private suspend fun <T> recipeCut(block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T): T = coffee.crema.persist.StoreLock.mutex.withLock {
+        val owner = synchronized(recipeRouteLock) {
+            check(recipeTestRoute && !recipeRouteClosing && !restoreRunning())
+            uiStore.beginRecipeCut()
+        }
+        withContext(NonCancellable) {
+            try {
+                val (result, snapshot) = historyStore.withRecipeCaptureCut(library) { cut, recovered ->
+                    if (recovered != null) owner.flushed = true
+                    if (!owner.flushed) {
+                        val original = owner.snapshot
+                        // The next retry uses the epoch taken by this cut,
+                        // not the stale snapshot of the preceding cut.
+                        owner.snapshot = original.copy(epoch = cut.librarySnapshot().epoch)
+                        cut.flushBeforeCapture(original)
+                        owner.flushed = true
+                    }
+                    block(cut, recovered) to cut.librarySnapshot()
+                }
+                uiStore.finishRecipeCut(owner, snapshot)
+                result
+            } catch (e: Throwable) {
+                uiStore.blockRecipeCut(owner)
+                throw e
+            } finally {
+                synchronized(recipeRouteLock) {
+                    if (recipeFifoDelegate.isInitialized()) {
+                        if (recipeRouteClosing) recipeFifo.close()
+                        else if (expireRecipeDiscard) recipeFifo.expireDiscard()
+                    }
+                    expireRecipeDiscard = false
+                }
+            }
+        }
+    }
+
+    /** Explicit opt-in after actual startup, with recovery before arming or
+     * other native input. A recovered process cannot synthesize Undo. */
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun enableRecipeTestRoute(
+        monoMs: Long = android.os.SystemClock.elapsedRealtime(),
+        atMs: Long = System.currentTimeMillis(),
+    ) {
+        awaitRows()
+        check(historyStore.supportsRuns && uiState().mirror == null && !uiState().replayPrimary)
+        synchronized(recipeRouteLock) {
+            check(!recipeRouteClosing && !recipeRouteReady && !recipeResumeUncertain)
+            recipeTestRoute = true
+        }
+        recipeCut { cut, recovered ->
+            val held = pendingRecipeResume
+            if (held != null) {
+                if (recovered != null) check(held.item?.raw == recovered.item.raw)
+                else {
+                    val item = held.item ?: cut.prepare(json.parseToJsonElement(held.raw).jsonObject, held.atMs).also { held.item = it }
+                    cut.commit(item)
+                }
+                pendingRecipeResume = null
+            } else {
+                // A rebuilt owner reads only the durable checkpoint after exact
+                // journal recovery. It never recreates a prior physical Undo.
+                val checkpoint = cut.checkpoint()
+                if (checkpoint != null) {
+                    val facts = cut.facts()
+                    val input = """{"facts":$facts,"checkpoint":$checkpoint,"at":{"monoMs":$monoMs,"wallMs":$atMs}}"""
+                    val raw = try { bridge.recipeResumeLocalJson(input) } catch (e: Exception) {
+                        recipeResumeUncertain = true
+                        throw e
+                    }
+                    if (raw != "null") {
+                        val resume = RecipeArm(raw, atMs).also { pendingRecipeResume = it }
+                        val item = cut.prepare(json.parseToJsonElement(raw).jsonObject, atMs).also { resume.item = it }
+                        cut.commit(item)
+                        pendingRecipeResume = null
+                    }
+                }
+            }
+        }
+        recipeRouteReady = true
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun armRecipeForTest(request: (JsonObject) -> String, atMs: Long) {
+        check(recipeTestRoute && recipeRouteReady && !recipeArmUncertain)
+        recipeCut { cut, recovered ->
+            check(recipeFifo.inputSettled && synchronized(recipeRouteLock) { recipeContexts.isEmpty() })
+            val arm = pendingRecipeArm ?: run {
+                check(recovered == null)
+                val input = request(cut.facts())
+                val raw = try { bridge.recipeArmLocalJson(input) } catch (e: Exception) {
+                    recipeArmUncertain = true
+                    throw e
+                }
+                RecipeArm(raw, atMs).also { pendingRecipeArm = it }
+            }
+            if (recovered != null) check(arm.item?.raw == recovered.item.raw)
+            else {
+                val item = arm.item ?: cut.prepare(json.parseToJsonElement(arm.raw).jsonObject, arm.atMs).also { arm.item = it }
+                cut.commit(item)
+            }
+            pendingRecipeArm = null
+        }
+    }
 
     internal suspend fun drainRecipeCaptures(
         atMs: Long,
         nextPhysical: () -> RecipePhysicalContext?,
-    ): List<RecipeCaptureCut.Receipt> = historyStore.withRecipeCaptureCut(library) { cut, recovered ->
-        recipeFifo.drain(cut, recovered, atMs, nextPhysical)
+    ): List<RecipeCaptureCut.Receipt> {
+        check(recipeTestRoute && recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain)
+        return recipeCut { cut, recovered -> recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, nextPhysical) }
+    }
+
+    internal fun closeRecipeTestRoute() {
+        synchronized(recipeRouteLock) {
+            recipeTestRoute = false
+            recipeRouteClosing = true
+            if (!uiStore.recipeCutInFlight && recipeFifoDelegate.isInitialized()) recipeFifo.close()
+        }
+    }
+
+    private fun queueRecipeCompletion(context: RecipePhysicalContext) {
+        synchronized(recipeRouteLock) { recipeContexts.addLast(context) }
+        if (uiStore.recipeLibraryBlocked) return // retain the context; explicit retry drains it
+        retryRecipeCompletionForTest(context.shot.completedAt)
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun retryRecipeCompletionForTest(atMs: Long) {
+        if (uiStore.recipeCutInFlight) return
+        recipeWorkForTest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            runCatching {
+                drainRecipeCaptures(atMs) { synchronized(recipeRouteLock) { recipeContexts.removeFirstOrNull() } }
+            }.onSuccess {
+                val receipts = recipePresentation.toList()
+                recipePresentation.clear()
+                for (receipt in receipts) presentRecipeReceipt(receipt)
+            }.onFailure { appendLog("Recipe capture blocked: ${it.message}") }
+        }
+    }
+
+    private fun presentRecipeReceipt(receipt: RecipeCaptureCut.Receipt) {
+        val capture = receipt.item.capture
+        val ground = capture["aborted_ground"] as? JsonObject
+        val physical = capture["component_debit"] as? JsonObject ?: ground?.get("plan") as? JsonObject
+        val rawRows = (capture["rows"] as? JsonArray).orEmpty().map { row ->
+            json.parseToJsonElement(row.jsonObject.getValue("row_json").jsonPrimitive.content).jsonObject
+        }
+        val physicalId = (physical?.get("rowId") as? JsonPrimitive)?.content
+        val rawShot = ground?.get("shotJson")?.jsonPrimitive?.content?.let { json.parseToJsonElement(it).jsonObject }
+            ?: rawRows.firstOrNull { it["id"]?.jsonPrimitive?.content == physicalId }
+        val shot = rawShot?.let { storedShotFromBackupJson(it, json) }
+        if (physical != null && shot != null) {
+            val dose = physical["doseG"]?.jsonPrimitive?.floatOrNull
+            onShotGround(shot.grinderId, dose)
+            val debit = physical["debit"] as? JsonObject
+            val emptied = debit?.get("emptied")?.jsonPrimitive?.content == "true"
+            if (emptied) uiState().beans.firstOrNull { it.id == shot.bean?.beanId }?.let(::onBagEmptied)
+            fireWebhook("shotCompleted", coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId,
+                shot.durationMs, shot.yieldG, shot.peakPressure, shot.peakTemp,
+                if (dose != null && shot.yieldG != null) coffee.crema.core.brewRatio(dose, shot.yieldG) else null))
+        }
+        if (ground != null && receipt.abortProof != null && recipeFifo.canKeepDiscard) {
+            discardedShot = null
+            updateUi { it.copy(lastShot = null, discardToastMessage = "Aborted recipe shot discarded") }
+        } else if (shot != null) {
+            val row = findShot(shot.id) ?: return
+            updateUi { it.copy(lastShot = LastShot(row.durationMs, row.yieldG, row.peakPressure, row.peakTemp, row.completedAtMs, row.id)) }
+            kept(row, shotEffects(ShotDisposition.Record, recordedHere = true, replay = false))
+            onShotKept(shot)
+        }
+        scope.launch { persistSawModel() }
+        scope.launch { persistFlowCalibration() }
     }
 
     /**
@@ -590,7 +783,8 @@ class LibraryController(
 
     /** Load the persisted bean library into the UI snapshot at startup. */
     suspend fun loadLibrary() {
-        val lib = library.load()
+        val snapshot = library.loadSnapshot()
+        val lib = snapshot.library
         // Photos stored under the old, colliding file names move to the new
         // ones before anything reads them (#722 review), only for bags that
         // still have a photo (#730); then any a migration set aside that a
@@ -602,13 +796,7 @@ class LibraryController(
             }
                 .onFailure { appendLog("Bag photos: couldn't move to the new file names: ${it.message}") }
         }
-        editRows(
-            { it.copy(beans = it.beans.with(lib.beans), roasters = it.roasters.with(lib.roasters), grinders = it.grinders.with(lib.grinders)) },
-            // No bean is picked for the user: "none", once chosen or left by a
-            // restore or an archive, lasts (restore-safety §3, #312). The
-            // grinder pointer is the device's own too (#488).
-            { it.copy(activeBeanId = lib.activeBeanId, activeGrinderId = lib.activeGrinderId) },
-        )
+        uiStore.installLibrary(snapshot)
         library.openSaves()
     }
 
@@ -2322,7 +2510,7 @@ class LibraryController(
                     )
                 },
             )
-            return library.save(uiState().libraryFile())
+            return library.save(uiStore.librarySnapshot())
         }
 
         override suspend fun applyProfiles(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
@@ -2700,6 +2888,8 @@ class LibraryController(
      *  via [refreshProfiles]. The disk half is [eraseStoredData]. The VM
      *  composes both with its settings + maintenance resets. */
     fun eraseAll() {
+        uiStore.requireLibraryWritable()
+        if (recipeTestRoute) closeRecipeTestRoute()
         customProfilesJson = emptyList()
         pinnedIds = emptySet()
         hiddenIds = emptySet()
@@ -2724,6 +2914,7 @@ class LibraryController(
      */
     suspend fun eraseStoredData(): List<String> {
         val libraryStayed = library.erase()
+        if (libraryStayed.isEmpty()) uiStore.resetLibraryStamp(library.loadSnapshot())
         val historyStayed = historyStore.erase()
         customProfileStore.erase()
         pinnedProfileStore.erase()
@@ -2851,14 +3042,16 @@ class LibraryController(
 
     /** Persist the current bean library (beans + roasters + active selection). */
     fun persistLibrary() {
-        val lib = uiState().libraryFile()
-        scope.launch { library.save(lib) }
+        val snapshot = uiStore.librarySnapshot()
+        // Queue before returning, so the exclusive recipe cut waits for all
+        // saves already launched from ordinary UI mutations.
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { library.save(snapshot) }
     }
 
     /** [persistLibrary], awaited: the remote → standalone commit saves the
      *  adopted bean before the role switch starts (spec §7.5, I3). */
     suspend fun persistLibraryNow() {
-        library.save(uiState().libraryFile())
+        library.save(uiStore.librarySnapshot())
     }
 
     /**
@@ -3358,6 +3551,7 @@ class LibraryController(
      * the bags it returns, and only onto bags that still have none.
      */
     fun migrateGrinderLibrary(now: Long = System.currentTimeMillis()) {
+        if (uiStore.recipeLibraryBlocked) return
         val s = uiState()
         // Only over a library and settings that read (REVIEW-CORE H5): the core runs nothing otherwise.
         val settingsFile = java.io.File(app.filesDir, coffee.crema.settings.SettingsStore.FILE_NAME)
@@ -3450,7 +3644,7 @@ class LibraryController(
         // on the device that owns the session; a remote's pick goes to its hub.
         val s = uiState()
         if (s.mirror == null && s.grinders.activeGrinder(s.activeGrinderId) == null) {
-            updateUi { it.copy(activeGrinderId = add.grinder.id) }
+            editRows({ it }, { it.copy(activeGrinderId = add.grinder.id) })
             onGrinderSelected(add.grinder.id)
             pushConfig()
         }
@@ -3531,7 +3725,7 @@ class LibraryController(
         // A remote's pick goes to its hub: the pointer only on the device that owns the session.
         val active = out.activeGrinderId?.value
         if (active != null && uiState().mirror == null) {
-            updateUi { it.copy(activeGrinderId = active) }
+            editRows({ it }, { it.copy(activeGrinderId = active) })
             onGrinderSelected(active)
             pushConfig()
         }
@@ -3707,7 +3901,7 @@ class LibraryController(
             }
         }
         change.grinderId?.let { to ->
-            updateUi { it.copy(activeGrinderId = to.value) }
+            editRows({ it }, { it.copy(activeGrinderId = to.value) })
             persistLibrary()
             pushConfig()
         }
@@ -4084,6 +4278,15 @@ class LibraryController(
         // debits its own copy of the hub's bag, uploads or auto-saves; a replay
         // touches nothing real but still uploads.
         val s = effectiveState()
+        // Explicit synthetic route only: native allocated identity and exact
+        // physical handoff replace the legacy assembly/debit, never both.
+        if (recipeTestRoute && s.mirror == null && !s.replayPrimary && bridge.recipePendingKind() != null) {
+            val ctx = ShotCaptureContext(completedAt = now, id = shotId, barista = s.baristaName.trim().ifEmpty { null },
+                machine = liveMachine(), replay = false, mirrorCopy = false)
+            val fallback = s.profiles.firstOrNull { it.id == s.activeProfileId }?.dose
+            queueRecipeCompletion(RecipePhysicalContext(ctx, fallback))
+            return
+        }
         val effects = shotEffects(disposition, recordedHere = s.mirror == null, replay = s.replayPrimary)
         // SkipCleaning: machine maintenance runs in the DE1's Espresso state, so a
         // cleaning/backflush profile would be recorded as a shot — skip the
@@ -4739,9 +4942,24 @@ class LibraryController(
         return coffee.crema.history.ShotSaveResult.Saved
     }
 
+    /** Test-enabled native annotation route: no staged flat row or side file,
+     * projection only after the authoritative raw patch succeeds. */
+    private fun editNativeIfEnabled(id: String, transform: (ShotRow) -> ShotRow, after: () -> Unit = {}): Boolean {
+        if (!recipeTestRoute || !historyStore.isNativeCaptureRow(id)) return false
+        uiStore.requireLibraryWritable()
+        recipeWorkForTest = scope.launch {
+            runCatching { historyStore.editNativeMetadata(id, transform) }
+                .onSuccess { if (it != null) after() }
+                .onFailure { appendLog("Native shot edit blocked: ${it.message}") }
+        }
+        return true
+    }
+
     /** Apply a user rating / tasting-notes edit to a logged shot. Persisted.
      *  An already-uploaded shot mirrors the edit to Visualizer (soft). */
     fun updateShot(id: String, rating: Int, notes: String) {
+        if (editNativeIfEnabled(id, { it.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = notes.ifBlank { null }) },
+                { resendDecent(id) })) return
         val marked = markForVisualizer(id, annotations = true)
         historyStore.update(id) { it.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = notes.ifBlank { null }) }
         saveMarkedEdit(marked)
@@ -4756,6 +4974,7 @@ class LibraryController(
      * would be a no-op round trip.
      */
     fun setShotNextPlan(id: String, nextPlan: String) {
+        if (editNativeIfEnabled(id, { it.copy(nextPlan = nextPlan.ifBlank { null }) })) return
         historyStore.update(id) { it.copy(nextPlan = nextPlan.ifBlank { null }) } ?: return
         saveHistory()
     }
@@ -4766,6 +4985,7 @@ class LibraryController(
      * so nothing goes to Visualizer.
      */
     fun setShotPinned(id: String, pinned: Boolean) {
+        if (editNativeIfEnabled(id, { it.copy(pinned = pinned) })) return
         historyStore.update(id) { it.copy(pinned = pinned) }
         saveHistory()
     }
@@ -5036,6 +5256,26 @@ class LibraryController(
 
     /** Undo an aborted-shot discard: persist the held shot after all. */
     fun undoDiscardShot() {
+        if (recipeTestRoute && (recipeFifo.canKeepDiscard || recipeFifo.keepPending)) {
+            if (uiStore.recipeCutInFlight) return
+            recipeWorkForTest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val now = System.currentTimeMillis()
+                runCatching { recipeCut { cut, recovered ->
+                    recipeFifo.keepDiscard(cut, recovered, android.os.SystemClock.elapsedRealtime(), now)
+                } }.onSuccess { result ->
+                    val id = result.ordinaryId ?: (result.receipt?.item?.capture?.get("rows") as? JsonArray)
+                        ?.firstOrNull()?.jsonObject?.get("row_json")?.jsonPrimitive?.content
+                        ?.let { json.parseToJsonElement(it).jsonObject.getValue("id").jsonPrimitive.content }
+                    val row = id?.let(::findShot)
+                    if (row != null) {
+                        updateUi { it.copy(discardToastMessage = null,
+                            lastShot = LastShot(row.durationMs, row.yieldG, row.peakPressure, row.peakTemp, row.completedAtMs, row.id)) }
+                        kept(row, shotEffects(ShotDisposition.Record, recordedHere = true, replay = false))
+                    }
+                }.onFailure { appendLog("Recipe Keep blocked: ${it.message}") }
+            }
+            return
+        }
         val (shot, effects) = discardedShot ?: return
         discardedShot = null
         runCatching { bridge.claimShotGrind(shot.id) }
@@ -5063,6 +5303,9 @@ class LibraryController(
 
     /** The discard snackbar timed out / was dismissed — drop the held shot. */
     fun consumeDiscardToast() {
+        if (recipeTestRoute && recipeFifoDelegate.isInitialized()) synchronized(recipeRouteLock) {
+            if (uiStore.recipeCutInFlight) expireRecipeDiscard = true else recipeFifo.expireDiscard()
+        }
         discardedShot = null
         updateUi { it.copy(discardToastMessage = null) }
     }

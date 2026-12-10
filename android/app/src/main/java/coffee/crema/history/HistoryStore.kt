@@ -1337,10 +1337,11 @@ class HistoryStore(
     ): T = lockedOnIo {
         val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No writable recipe history authority" }
         val receipts = mutableListOf<RecipeCaptureCut.Receipt>()
+        val ordinaryIds = mutableListOf<String>()
         try {
             library.withRecipeCut { cut, journal ->
                 a.source.lock.withThreadLock {
-                    val capture = RecipeCaptureCut(a.db, journal, cut, receipts::add)
+                    val capture = RecipeCaptureCut(a.db, journal, cut, receipts::add, ordinaryIds::add)
                     val recovered = capture.recover()
                     block(capture, recovered)
                 }
@@ -1348,13 +1349,13 @@ class HistoryStore(
         } finally {
             // A successful receipt remains successful even if a later FIFO head
             // or cache read fails. The durable canonical row is reloaded at boot.
-            if (receipts.isNotEmpty()) runCatching { landRecipeReceipts(a, receipts) }
+            if (receipts.isNotEmpty() || ordinaryIds.isNotEmpty()) runCatching { landRecipeReceipts(a, receipts, ordinaryIds) }
                 .onFailure { persistLine("Recipe history refresh failed: ${it.message}; receipt landed") }
         }
     }
 
-    private fun landRecipeReceipts(a: HistoryAuthority, receipts: List<RecipeCaptureCut.Receipt>) {
-        val ids = receipts.flatMap { receipt ->
+    private fun landRecipeReceipts(a: HistoryAuthority, receipts: List<RecipeCaptureCut.Receipt>, ordinaryIds: List<String>) {
+        val ids = (receipts.flatMap { receipt ->
             val c = receipt.item.capture
             val added = (c["rows"] as? JsonArray).orEmpty().map { row ->
                 Json.parseToJsonElement(row.jsonObject.getValue("row_json").jsonPrimitive.content).jsonObject.getValue("id").jsonPrimitive.content
@@ -1363,7 +1364,11 @@ class HistoryStore(
                 release.jsonObject.getValue("owner").jsonObject.getValue("id").jsonPrimitive.content
             }
             added + released
-        }.distinct()
+        } + ordinaryIds).distinct()
+        landNativeRows(a, ids)
+    }
+
+    private fun landNativeRows(a: HistoryAuthority, ids: List<String>) {
         val rows = a.db.now { it.get(ids) }.map { tables.decodeRow(it.rowJson) }
         synchronized(edits) {
             for (row in rows) {
@@ -1384,6 +1389,70 @@ class HistoryStore(
         }
         a.send(null)
         refreshReads()
+    }
+
+    /** A view hint only; the actual writer below checks durable native shape. */
+    internal fun isNativeCaptureRow(id: String) = id in inlineRows
+
+    /** Only explicitly allowed annotation changes, never a reconstructed flat
+     * row. Run the native patch under the same history/source writer cut. */
+    internal suspend fun editNativeMetadata(id: String, transform: (ShotRow) -> ShotRow): ShotRow? = lockedOnIo {
+        check(readRecipePrimary(File(context.filesDir, RecipeCaptureJournal.FILE_NAME)) == null) { "Recipe capture is pending" }
+        val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo null
+        val changed = a.source.lock.withThreadLock {
+            val actual = a.db.now { it.get(listOf(id)) }.firstOrNull() ?: return@withThreadLock false
+            if (!isNativeRow(actual.rowJson)) return@withThreadLock false
+            val decoded = tables.decodeRow(actual.rowJson)
+            val before = decoded.shot.toRow(checkNotNull(decoded.summary))
+            val after = transform(before)
+            // A new field must be explicitly reviewed before it gets a writer.
+            check(after.copy(rating = before.rating, notes = before.notes, nextPlan = before.nextPlan,
+                barista = before.barista, drinker = before.drinker, pinned = before.pinned,
+                privacy = before.privacy, tags = before.tags, grindSetting = before.grindSetting,
+                grindRpm = before.grindRpm, visualizerId = before.visualizerId, decentId = before.decentId,
+                visualizerUpdatedAt = before.visualizerUpdatedAt) == before) { "Unsupported native shot edit" }
+            if (after == before) return@withThreadLock true
+            val obj = Json.parseToJsonElement(actual.rowJson).jsonObject
+            val raw = obj.toMutableMap()
+            val metadata = obj.getValue("metadata").jsonObject.toMutableMap()
+            fun edit(target: MutableMap<String, kotlinx.serialization.json.JsonElement>, key: String, old: Any?, new: Any?) {
+                if (old == new) return
+                if (new == null) target.remove(key) else target[key] = when (new) {
+                    is String -> JsonPrimitive(new)
+                    is Number -> JsonPrimitive(new)
+                    is Boolean -> JsonPrimitive(new)
+                    else -> error("Unsupported metadata value")
+                }
+            }
+            edit(metadata, "rating", before.rating, after.rating)
+            edit(metadata, "notes", before.notes, after.notes)
+            edit(metadata, "nextPlan", before.nextPlan, after.nextPlan)
+            edit(metadata, "barista", before.barista, after.barista)
+            edit(metadata, "drinker", before.drinker, after.drinker)
+            edit(metadata, "grinderSetting", before.grindSetting, after.grindSetting)
+            raw["metadata"] = JsonObject(metadata)
+            edit(raw, "pinned", before.pinned, after.pinned)
+            edit(raw, "privacy", before.privacy, after.privacy)
+            edit(raw, "grindRpm", before.grindRpm, after.grindRpm)
+            edit(raw, "visualizerId", before.visualizerId, after.visualizerId)
+            edit(raw, "decentId", before.decentId, after.decentId)
+            edit(raw, "visualizerUpdatedAt", before.visualizerUpdatedAt, after.visualizerUpdatedAt)
+            if (before.tags != after.tags) raw["tags"] = JsonArray(after.tags.map(::JsonPrimitive))
+            val patched = JsonObject(raw).toString()
+            val verified = tables.decodeRow(patched)
+            check(verified.shot.toRow(checkNotNull(verified.summary)) == after) { "Native metadata projection changed unexpectedly" }
+            try {
+                a.db.now { it.upsert(listOf(HistoryRowIn(patched, null, false))) }
+            } catch (e: Exception) {
+                // A lost reply is not a license to re-encode the row.
+                if (a.db.now { it.get(listOf(id)) }.firstOrNull()?.rowJson != patched) throw e
+            }
+            check(a.db.now { it.get(listOf(id)) }.firstOrNull()?.rowJson == patched) { "Native metadata write did not land" }
+            true
+        }
+        if (!changed) return@lockedOnIo null
+        landNativeRows(a, listOf(id))
+        row(id)
     }
 
     /** Check off Main; a failed read must not make a nonempty store appear empty. */

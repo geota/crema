@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import coffee.crema.beans.LibraryStore
 import coffee.crema.core.Bean
 import coffee.crema.core.Grinder
 import coffee.crema.core.Roaster
@@ -115,17 +116,84 @@ class UiStore(initial: MainUiState) {
     val state: StateFlow<MainUiState> = flow.asStateFlow()
     val value: MainUiState get() = flow.value
 
-    /** Apply [transform] to the current state. The rows stay as they are now. */
-    fun update(transform: (MainUiState) -> MainUiState) {
-        flow.update { current -> transform(current).keepingRowsOf(current) }
+    // A logical ownership gate: never hold a thread lock across an IO
+    // suspension. All ordinary library writes enter this monitor first.
+    private val libraryGate = Any()
+    private var token: RecipeOwner? = null
+    private var blocked = false
+    private var blockedOwner: RecipeOwner? = null
+    private var stamp = LibraryStore.Snapshot(initial.libraryFile(), null, 0)
+
+    internal class RecipeOwner internal constructor(var snapshot: LibraryStore.Snapshot, var flushed: Boolean)
+
+    internal val recipeLibraryBlocked: Boolean get() = synchronized(libraryGate) { blocked || token != null }
+    internal val recipeCutInFlight: Boolean get() = synchronized(libraryGate) { token != null }
+
+    internal fun requireLibraryWritable() = synchronized(libraryGate) {
+        check(!blocked && token == null) { "Recipe capture is awaiting its durable library acknowledgement" }
     }
 
-    /**
-     * Apply [rows] to the current rows, and [rest] to the rest of the state, in
-     * one write. They run on the state as it stands, and again if another write
-     * lands first, so neither should have an effect of its own.
-     */
-    fun edit(rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState = { it }) {
+    /** Ordinary library snapshots take their stamp at the same instant. */
+    internal fun librarySnapshot(): LibraryStore.Snapshot = synchronized(libraryGate) {
+        requireLibraryWritable()
+        stamp.copy(library = flow.value.libraryFile())
+    }
+
+    internal fun installLibrary(snapshot: LibraryStore.Snapshot) = synchronized(libraryGate) {
+        check(token == null && blockedOwner == null) { "Recipe capture owns the library" }
+        install(snapshot)
+        blocked = snapshot.pending
+    }
+
+    internal fun resetLibraryStamp(snapshot: LibraryStore.Snapshot) = synchronized(libraryGate) {
+        requireLibraryWritable()
+        stamp = snapshot
+    }
+
+    internal fun beginRecipeCut(): RecipeOwner = synchronized(libraryGate) {
+        check(token == null) { "Another recipe capture owns the library" }
+        (blockedOwner ?: RecipeOwner(stamp.copy(library = flow.value.libraryFile()), blocked)).also { token = it }
+    }
+
+    internal fun finishRecipeCut(owner: RecipeOwner, snapshot: LibraryStore.Snapshot) = synchronized(libraryGate) {
+        check(token === owner) { "Recipe library owner changed" }
+        install(snapshot)
+        blocked = false
+        blockedOwner = null
+        token = null
+    }
+
+    internal fun blockRecipeCut(owner: RecipeOwner) = synchronized(libraryGate) {
+        check(token === owner) { "Recipe library owner changed" }
+        blocked = true
+        blockedOwner = owner
+        token = null // only the explicit recovery route may re-enter
+    }
+
+    private fun install(snapshot: LibraryStore.Snapshot) {
+        val lib = snapshot.library
+        flow.update {
+            it.copy(beans = beanViewOf(lib.beans), roasters = roasterViewOf(lib.roasters), grinders = rowViewOf(lib.grinders),
+                activeBeanId = lib.activeBeanId, activeGrinderId = lib.activeGrinderId)
+        }
+        stamp = snapshot
+    }
+
+    /** Apply [transform] to the current state. Rows stay as they are now.
+     * Explicit pointer mutations use [edit]; the check also catches accidental
+     * pointer changes through an ordinary pure UI transform. */
+    fun update(transform: (MainUiState) -> MainUiState) = synchronized(libraryGate) {
+        flow.update { current ->
+            val next = transform(current).keepingRowsOf(current)
+            if (next.activeBeanId != current.activeBeanId || next.activeGrinderId != current.activeGrinderId) requireLibraryWritable()
+            next
+        }
+    }
+
+    /** Apply rows plus pointer/other state changes at the actual UI boundary.
+     * A refused recipe gate never invokes the ordinary row edit lambda. */
+    fun edit(rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState = { it }) = synchronized(libraryGate) {
+        requireLibraryWritable()
         flow.update { current ->
             val edited = rows(LibraryRows(current.beans.forEdit(), current.roasters.forEdit(), current.grinders.forEdit()))
             rest(current).copy(

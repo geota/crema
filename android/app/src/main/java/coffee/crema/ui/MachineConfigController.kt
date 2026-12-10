@@ -69,6 +69,7 @@ internal class MachineConfigController(
     private val resetCup: () -> Unit = {},
     /** Clear one of this cup's values (a remote's ↺). */
     private val clearCupValue: (coffee.crema.core.CupField) -> Unit = {},
+    private val editLibraryState: ((MainUiState) -> MainUiState) -> Unit = updateUi,
 ) {
     /**
      * Run [edit], the body of a read-only machine or session setter (§7.3),
@@ -90,8 +91,12 @@ internal class MachineConfigController(
      *  shows its relayed edits in its mirror slice instead ([RemoteConfigController.showPending]). */
     fun showConfig(cmd: MachineCommand.Config) {
         // The bag selected before a pick, for its commit (re-picking it is a no-op, FINAL N7).
-        if (cmd is MachineCommand.SetActiveBean) bagBefore = cmd to uiState().activeBeanId
         when (cmd) {
+            is MachineCommand.SetActiveBean -> editLibraryState { state ->
+                bagBefore = cmd to state.activeBeanId
+                cmd.applyTo(state)
+            }
+            is MachineCommand.SetActiveGrinder -> editLibraryState { cmd.applyTo(it) }
             // This cup is the core's (#662): a remote's relayed dial sets only
             // the values that moved, one at a time, and Reset ends the cup.
             is MachineCommand.AdjustCup -> adjustCup(cmd.changes)

@@ -4,6 +4,8 @@ import coffee.crema.core.CremaBridge
 import coffee.crema.core.RecipeShotHandoff
 import coffee.crema.core.ShotCaptureContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
@@ -31,11 +33,16 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
     private data class Undo(val handle: RecipeShotHandoff, val proof: JsonObject)
     private var pending: Pending? = null
     private var undo: Undo? = null
+    private data class Keeping(val undo: Undo, val raw: String, val atMs: Long, var item: RecipeCaptureJournal.Item? = null)
+    internal data class Kept(val receipt: RecipeCaptureCut.Receipt?, val ordinaryId: String?)
+    private var keeping: Keeping? = null
     private var takeFailed = false
     private var closed = false
 
     /** Undo is only possible with the original, durable ground acknowledgement and live handle. */
-    val canKeepDiscard get() = !closed && undo != null && pending == null && !takeFailed && core.recipePendingKind() == null
+    val inputSettled get() = !closed && pending == null && keeping == null && !takeFailed && core.recipePendingKind() == null
+    val canKeepDiscard get() = undo != null && inputSettled
+    val keepPending get() = keeping != null
 
     private fun acknowledge(receipt: RecipeCaptureCut.Receipt) {
         val held = pending ?: return // recovery after process death cannot synthesize Undo
@@ -71,12 +78,15 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
         cut: RecipeCaptureCut,
         recovered: RecipeCaptureCut.Receipt?,
         atMs: Long,
+        acknowledged: (RecipeCaptureCut.Receipt) -> Unit = {},
         nextPhysical: () -> RecipePhysicalContext?,
     ): List<RecipeCaptureCut.Receipt> {
-        check(!closed && !takeFailed) { "Recipe FIFO is closed or blocked after an uncertain native take" }
+        check(!closed && !takeFailed && keeping == null) { "Recipe FIFO is closed or blocked after an uncertain native take/keep" }
         val done = mutableListOf<RecipeCaptureCut.Receipt>()
         if (recovered != null) {
+            val liveHead = pending != null
             acknowledge(recovered)
+            if (liveHead) acknowledged(recovered)
             done += recovered
         }
         while (true) {
@@ -112,6 +122,7 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
             }
             val receipt = cut.commit(item)
             acknowledge(receipt)
+            acknowledged(receipt)
             done += receipt
         }
         return done
@@ -120,8 +131,45 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
     /** The future UI owner uses the original proof, not a stored row or current bag lookup. */
     fun discardProof(): JsonObject? = undo?.proof.takeIf { canKeepDiscard }
 
+    fun discardSnapshot(): JsonObject? = undo?.handle?.snapshotJson()?.let { Json.parseToJsonElement(it).jsonObject }
+
+    /** Keep the real discard; a successful native call consumes its proof.
+     * Retain its result through every fallible local delivery operation. */
+    fun keepDiscard(cut: RecipeCaptureCut, recovered: RecipeCaptureCut.Receipt?, monoMs: Long, atMs: Long): Kept {
+        check(!closed && !takeFailed && pending == null) { "Recipe FIFO is blocked" }
+        val held = keeping ?: run {
+            check(canKeepDiscard && recovered == null) { "No acknowledged physical discard" }
+            val original = checkNotNull(undo)
+            val facts = cut.facts()
+            val raw = take { core.recipeKeepDiscardJson(original.handle,
+                """{"facts":$facts,"proof":${original.proof},"at":{"monoMs":$monoMs,"wallMs":$atMs}}""") }
+            Keeping(original, raw, atMs).also { keeping = it }
+        }
+        val result = Json.parseToJsonElement(held.raw).jsonObject
+        val capture = result.getValue("capture")
+        val kept = if (capture != JsonNull) {
+            val receipt = if (recovered != null) {
+                check(held.item?.raw == recovered.item.raw) { "Recovered Keep does not match the original result" }
+                recovered
+            } else {
+                val item = held.item ?: cut.prepare(capture.jsonObject, held.atMs).also { held.item = it }
+                cut.commit(item)
+            }
+            check(receipt.abortProof == null)
+            Kept(receipt, null)
+        } else {
+            check(recovered == null)
+            Kept(null, cut.keepOrdinaryRaw(result.getValue("ordinaryRowJson").jsonPrimitive.content))
+        }
+        held.undo.handle.close()
+        undo = null
+        keeping = null
+        return kept
+    }
+
     /** Discard Undo expiry. Never drop a still-unacknowledged pending head. */
     fun expireDiscard() {
+        if (keeping != null) return // a destructive Keep cannot be expired mid-delivery
         undo?.handle?.close()
         undo = null
     }
@@ -131,6 +179,7 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
         closed = true
         (pending as? Pending.Shot)?.handle?.close()
         pending = null
+        keeping = null
         expireDiscard()
     }
 }

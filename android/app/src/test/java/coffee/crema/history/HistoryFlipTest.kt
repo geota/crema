@@ -144,7 +144,10 @@ class HistoryFlipTest {
         val profile = kotlinx.serialization.json.Json.parseToJsonElement(coffee.crema.core.cremaProfileToWire(nativeProfile.toString())) as kotlinx.serialization.json.JsonObject
         val machine = native[0].copy(id = "shot:native-machine", profile = profile)
         val brew = native[9].copy(id = "shot:native-brew")
-        val raws = listOf(machine, brew).associate { it.id to coffee.crema.visualizer.wireShotJson(it, forBackup = true).toString() }
+        val raws = listOf(machine, brew).associate { shot ->
+            val raw = coffee.crema.visualizer.wireShotJson(shot, forBackup = true)
+            shot.id to kotlinx.serialization.json.JsonObject(raw + ("future" to kotlinx.serialization.json.JsonPrimitive("opaque"))).toString()
+        }
         raws.values.forEach { HistoryTables(coreJson).decodeRow(it) }
         val db = HistoryDbBridge.open(historyDb, HistoryDbBridge.options(HistoryRole.AUTHORITY))
         try {
@@ -160,6 +163,14 @@ class HistoryFlipTest {
         assertTrue(reopened.hasCurve(old.id))
         assertEquals(old.samples.size, assertNotNull(reopened.loadShot(old.id)).samples.size)
         assertNull(reopened.update(machine.id) { it.copy(notes = "flat rewrite") })
+        val metadata = assertNotNull(reopened.editNativeMetadata(machine.id) { it.copy(notes = "Native annotation", pinned = true) })
+        assertEquals("Native annotation", metadata.notes)
+        val patched = assertNotNull(reopened.truthRowJsonForTest(machine.id))
+        val beforeJson = kotlinx.serialization.json.Json.parseToJsonElement(raws.getValue(machine.id)) as kotlinx.serialization.json.JsonObject
+        val afterJson = kotlinx.serialization.json.Json.parseToJsonElement(patched) as kotlinx.serialization.json.JsonObject
+        assertEquals(beforeJson - setOf("metadata", "pinned"), afterJson - setOf("metadata", "pinned"))
+        kotlin.test.assertFails { reopened.editNativeMetadata(machine.id) { it.copy(bagDebitG = 1f) } }
+        assertEquals(patched, reopened.truthRowJsonForTest(machine.id))
         kotlin.test.assertFails { reopened.stage(machine.copy(notes = "flat rewrite")) }
         assertEquals(1, reopened.writeSeriesOf(listOf(machine)))
         assertFalse(SeriesFiles(File(filesDir, "shot-series"), coreJson).gzFile(machine.id).exists())
@@ -169,7 +180,7 @@ class HistoryFlipTest {
             reopened.delete(listOf(machine.id))
             kotlin.test.assertFails { reopened.stage(machine) }
             val rows = walk.next(10).associateBy { it.id }
-            assertEquals(raws[machine.id], rows[machine.id]?.nativeRaw)
+            assertEquals(patched, rows[machine.id]?.nativeRaw)
             assertEquals(raws[brew.id], rows[brew.id]?.nativeRaw)
             assertNull(rows[old.id]?.nativeRaw)
         }
