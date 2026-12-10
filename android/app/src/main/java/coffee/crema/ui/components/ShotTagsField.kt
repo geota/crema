@@ -40,6 +40,12 @@ fun ShotTagsField(
     suggestions: List<String>,
     onChange: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * The text in "Add tag" as it's typed, "" once added: shot detail's
+     * draft holds it, so the leave guard sees it and a Save before Done or
+     * focus loss keeps it (PR #1014 review 8).
+     */
+    onTyping: ((String) -> Unit)? = null,
 ) {
     var input by remember { mutableStateOf("") }
     fun add(raw: String) {
@@ -47,6 +53,7 @@ fun ShotTagsField(
             .filter { t -> tags.none { it.equals(t, ignoreCase = true) } }
             .distinctBy { it.lowercase() }
         input = ""
+        onTyping?.invoke("")
         if (added.isNotEmpty()) onChange(tags + added)
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -65,7 +72,10 @@ fun ShotTagsField(
         }
         OutlinedTextField(
             value = input,
-            onValueChange = { input = it },
+            onValueChange = {
+                input = it
+                onTyping?.invoke(it)
+            },
             label = { Text("Add tag") },
             singleLine = true,
             modifier = Modifier

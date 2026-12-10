@@ -624,7 +624,10 @@ pub use shot_capture::{
     AsRunShot, CompletedShot, DoseProvenance, LockedCapture, ShotCaptureContext, ShotSelections,
     assemble_stored_shot, parse_shot_capture_context, parse_shot_selections,
 };
-pub use shot_dose::{EditedShotDose, edit_shot_dose, edit_shot_dose_json};
+pub use shot_dose::{
+    DoseProvenanceInput, DoseProvenanceLine, EditedShotDose, dose_provenance_line,
+    dose_provenance_line_json, dose_provenance_source, edit_shot_dose, edit_shot_dose_json,
+};
 pub use shot_effects::{
     BagWeight, ShotBagMove, ShotBagMoveInput, ShotDebit, ShotDebitInput, ShotEffects,
     ShotEffectsInput, shot_bag_move, shot_bag_move_json, shot_debit, shot_debit_json, shot_effects,

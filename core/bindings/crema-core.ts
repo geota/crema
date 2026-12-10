@@ -9643,15 +9643,15 @@ export interface ShotBagMoveInput {
 	remote: boolean;
 	/**
 	 * The row is a replay ([`StoredShot::replay`](crate::StoredShot::replay)):
-	 * it never debits.
+	 * it never debits, so its move changes no bag.
 	 */
 	replay: boolean;
 	/**
 	 * The row's mirror-copy mark
 	 * ([`StoredShot::mirror_copy`](crate::StoredShot::mirror_copy)): a
 	 * remote's copy of the hub's shot, recorded elsewhere and never debited
-	 * here. It credits only what its `bag_debit` says it took (0 when
-	 * `None`), and the new bag isn't debited. `None` (absent) = `false`;
+	 * here. Its move changes no bag, whatever its `bag_debit` says (PR #1014
+	 * review 7). `None` (absent) = `false`;
 	 * optional so the generated shell types decode JSON without it
 	 * (closing check, PLAN 63).
 	 */

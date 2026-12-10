@@ -79,6 +79,9 @@ fun wireShotJson(shot: StoredShot, forBackup: Boolean = false): JsonObject {
                 // Brew Log water-in (issue #10) — a backup must keep it.
                 if (forBackup) shot.waterG?.let { put("waterG", it) }
                 if (forBackup) shot.nextPlan?.let { put("nextPlan", it) }
+                // Where the dose came from (#664): a backup keeps it.
+                if (forBackup) shot.doseSource?.let { put("doseSource", it) }
+                if (forBackup) shot.doseWeighed?.let { put("doseWeighed", it) }
                 // Who made / drank it: the v2 export turns these into de1app's
                 // my_name / drinker_name, the Decent record into baristaName /
                 // drinkerName — so they ride the upload too, not just a backup.
@@ -360,6 +363,8 @@ fun storedShotFromBackupJson(o: JsonObject, json: kotlinx.serialization.json.Jso
         run = o["run"]?.takeIf { it !is JsonNull },
         runOnly = boolOf("runOnly") == true,
         nextPlan = metaStr("nextPlan"),
+        doseSource = metaStr("doseSource")?.takeIf { it.isNotBlank() },
+        doseWeighed = meta?.get("doseWeighed") as? JsonObject,
         barista = metaStr("barista")?.takeIf { it.isNotBlank() },
         grinderModel = str("grinderModel")?.takeIf { it.isNotBlank() },
         grinderId = str("grinderId")?.takeIf { it.isNotBlank() },

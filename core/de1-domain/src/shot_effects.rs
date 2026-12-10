@@ -184,13 +184,13 @@ pub struct ShotBagMoveInput {
     /// 51) that is [`Self::mirror_copy`]. Drop once no shell sends it.
     pub remote: bool,
     /// The row is a replay ([`StoredShot::replay`](crate::StoredShot::replay)):
-    /// it never debits.
+    /// it never debits, so its move changes no bag.
     pub replay: bool,
     /// The row's mirror-copy mark
     /// ([`StoredShot::mirror_copy`](crate::StoredShot::mirror_copy)): a
     /// remote's copy of the hub's shot, recorded elsewhere and never debited
-    /// here. It credits only what its `bag_debit` says it took (0 when
-    /// `None`), and the new bag isn't debited. `None` (absent) = `false`;
+    /// here. Its move changes no bag, whatever its `bag_debit` says (PR #1014
+    /// review 7). `None` (absent) = `false`;
     /// optional so the generated shell types decode JSON without it
     /// (closing check, PLAN 63).
     pub mirror_copy: Option<bool>,
@@ -230,20 +230,21 @@ pub struct ShotBagMove {
 /// came from the bag the user now names, so the debit moves with the
 /// attribution.
 ///
-/// - **A mirror copy** (a remote's copy of the hub's shot) was never debited
-///   here and moves nothing: the old bag gets back only what its `bag_debit`
-///   records (nothing for `None`), the new bag isn't debited, and the row
-///   records 0. A row is a mirror copy when it carries the mark
-///   ([`ShotBagMoveInput::mirror_copy`]), or, for a legacy row without it,
-///   when the shell guesses so and the row records no `bag_debit`
-///   ([`ShotBagMoveInput::mirror_row`]).
+/// - **A mirror copy or a replay moves no bag at all** (PR #1014 review 7):
+///   a mirror copy (a remote's copy of the hub's shot) was never debited
+///   here, and a replay never debits. Neither bag changes, whatever the row
+///   records as taken (an imported row can carry a positive `bag_debit`;
+///   crediting it would put grams into a bag that never gave them here), and
+///   the row records 0 with a new bag. A row is a mirror copy when it
+///   carries the mark ([`ShotBagMoveInput::mirror_copy`]), or, for a legacy
+///   row without it, when the shell guesses so and the row records no
+///   `bag_debit` ([`ShotBagMoveInput::mirror_row`]).
 /// - **Any other row was recorded here**, on whatever device it is moved: the
 ///   old bag gets back **only what the row took**
-///   ([`crate::credit_shot_debit`]; `Some(0)`, e.g. a replay or an empty bag,
+///   ([`crate::credit_shot_debit`]; `Some(0)`, an empty bag at the time,
 ///   credits nothing; a row from before the field, `None`, took its dose if
 ///   the bag still holds grams), and the new bag is debited by the dose
-///   unless the row is a replay ([`shot_effects`]); the row records what it
-///   took ([`shot_debit`]), 0 when nothing.
+///   ([`shot_debit`]); the row records what it took, 0 when nothing.
 /// - Moving to no bag records `None`.
 #[must_use]
 pub fn shot_bag_move(input: &ShotBagMoveInput) -> ShotBagMove {
@@ -259,22 +260,21 @@ pub fn shot_bag_move(input: &ShotBagMoveInput) -> ShotBagMove {
     let dose = input.dose_g.unwrap_or(0.0);
     let legacy_guess = (input.mirror_row || input.remote) && input.bag_debit.is_none();
     let mirror = input.mirror_copy == Some(true) || legacy_guess;
-    // A mirror copy took nothing here unless it says otherwise.
-    let taken = if mirror {
-        Some(input.bag_debit.unwrap_or(0.0))
-    } else {
-        input.bag_debit
-    };
-    let from_remaining = from
-        .as_ref()
-        .and(input.from_bag)
-        .and_then(|bag| crate::credit_shot_debit(bag.remaining, bag.bag_size, taken, dose));
     let debit = shot_effects(&ShotEffectsInput {
         disposition: ShotDisposition::Record,
         recorded_here: !mirror,
         replay: input.replay,
     })
     .debit;
+    // A row that never debits here (a mirror copy, a replay) moves no grams
+    // either way: nothing back to the old bag, nothing from the new one.
+    let from_remaining = if debit {
+        from.as_ref().and(input.from_bag).and_then(|bag| {
+            crate::credit_shot_debit(bag.remaining, bag.bag_size, input.bag_debit, dose)
+        })
+    } else {
+        None
+    };
     let to_debit = shot_debit(&ShotDebitInput {
         has_bag: to.is_some(),
         bag: input.to_bag,
@@ -512,12 +512,34 @@ mod tests {
                 "{bag_debit:?}"
             );
         }
-        // A recorded debit on a mirror copy still says what it took.
-        let plan = shot_bag_move(&mv(Some(5.0), true, false));
-        assert_eq!(
-            (plan.from_remaining, plan.to_remaining),
-            (Some(305.0), None)
-        );
+    }
+
+    #[test]
+    fn a_mirror_copy_or_replay_with_a_recorded_debit_moves_no_bag() {
+        // PR #1014 review 7: an imported mirror copy or replay can carry a
+        // positive debit; it was never taken here, so neither bag changes.
+        for (mirror_copy, replay) in [(true, false), (false, true), (true, true)] {
+            for bag_debit in [Some(5.0), Some(18.0)] {
+                let plan = shot_bag_move(&mv(bag_debit, mirror_copy, replay));
+                assert_eq!(
+                    plan,
+                    ShotBagMove {
+                        moves: true,
+                        from_remaining: None,
+                        to_remaining: None,
+                        bag_debit: Some(0.0),
+                        to_emptied: false
+                    },
+                    "mirror {mirror_copy} replay {replay} debit {bag_debit:?}"
+                );
+            }
+        }
+        // To no bag: still nothing back, and the row records no bag's debit.
+        let mut input = mv(Some(18.0), false, true);
+        input.to_bag_id = None;
+        input.to_bag = None;
+        let plan = shot_bag_move(&input);
+        assert_eq!((plan.from_remaining, plan.bag_debit), (None, None));
     }
 
     #[test]

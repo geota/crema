@@ -40,34 +40,23 @@ afterEach(() => {
 });
 
 function show(shot: StoredShot) {
-	const onGrindRpmChange = vi.fn();
-	const noop = vi.fn();
+	const onSaveEdits = vi.fn();
+	let detail: { saveEdits(): void } | undefined;
 	host = mount(WithAppContext, {
 		target: document.body,
 		props: {
 			app: null,
 			component: ShotDetail,
-			props: {
-				shot,
-				onNotesChange: noop,
-				onNextPlanChange: noop,
-				onRatingChange: noop,
-				onPrivacyChange: noop,
-				onGrinderModelChange: noop,
-				onPersonChange: noop,
-				onTagsChange: noop,
-				onGrindChange: noop,
-				onBeanChange: noop,
-				onGrindRpmChange
-			}
+			props: { shot, onSaveEdits },
+			onRef: (r: Record<string, unknown>) => (detail = r as unknown as { saveEdits(): void })
 		}
 	});
 	flushSync();
-	return { onGrindRpmChange };
+	return { onSaveEdits, save: () => detail!.saveEdits() };
 }
 
 describe('the connected grinder in the shot detail', () => {
-	it("shows what the grinder said, Edited when the grind differs, and the shot's speed", async () => {
+	it("shows what the grinder said, Edited when the grind differs, and the shot's speed", () => {
 		const t = show(
 			shotOf({
 				grindRpm: 700,
@@ -80,9 +69,14 @@ describe('the connected grinder in the shot detail', () => {
 		const rpm = document.querySelector<HTMLInputElement>('.hi-rpm-input')!;
 		expect(rpm.value).toBe('700');
 		rpm.value = '800';
-		rpm.dispatchEvent(new Event('change'));
-		await Promise.resolve();
-		expect(t.onGrindRpmChange).toHaveBeenCalledWith('shot:a', 800);
+		rpm.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		// The speed waits in the draft until the one Save (X43).
+		expect(t.onSaveEdits).not.toHaveBeenCalled();
+		// The phone's Save: the page's top bar calls the detail's `saveEdits`.
+		t.save();
+		flushSync();
+		expect(t.onSaveEdits).toHaveBeenCalledExactlyOnceWith('shot:a', { grindRpm: 800 }, expect.objectContaining({ id: 'shot:a' }));
 	});
 
 	it('a shot with no grinder speed and no observation shows neither', () => {

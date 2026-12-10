@@ -1208,6 +1208,13 @@ fun TapToEditValue(
     initialText: String? = null,
     /** Takes typed text [parse] doesn't read as a number (Brew's text grind, #28); null drops it. */
     onText: ((String) -> Unit)? = null,
+    /**
+     * Every number typed so far, before Done or focus loss (clamped as a
+     * commit would be): shot detail's draft takes the dose as it's typed, so
+     * the leave guard sees it and a Save before the field commits keeps it
+     * (PR #1014 review 8). Null: only the commit counts.
+     */
+    onTyping: ((Double) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     var editing by remember { mutableStateOf(false) }
@@ -1247,7 +1254,12 @@ fun TapToEditValue(
     }
     BasicTextField(
         value = text,
-        onValueChange = { new -> text = if (parse != null) new else new.filter { it.isDigit() || it == '.' || it == ',' } },
+        onValueChange = { new ->
+            text = if (parse != null) new else new.filter { it.isDigit() || it == '.' || it == ',' }
+            onTyping?.let { report ->
+                (typedValue(text, parse) as? TypedValue.Number)?.let { n -> report(if (clampTyped) n.value.coerceIn(min, max) else n.value) }
+            }
+        },
         singleLine = true,
         enabled = enabled,
         textStyle = editStyle.copy(textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurface),
@@ -2157,6 +2169,10 @@ fun CremaStepper(
     fullKeyboard: Boolean = false,
     // Takes typed text [parse] doesn't read as a number (Brew's text grind, #28).
     onText: ((String) -> Unit)? = null,
+    // Each number typed goes to [onChange] as it's typed, before Done or focus
+    // loss ([TapToEditValue]'s onTyping): shot detail's draft takes it at once,
+    // so the leave guard sees it and a Save first keeps it (PR #1014 review 8).
+    commitAsTyped: Boolean = false,
 ) {
     val chipLabel = gate.fmt(chipFmt ?: fmt)
     val fmtRaw = fmt
@@ -2192,6 +2208,7 @@ fun CremaStepper(
                         fullKeyboard = fullKeyboard,
                         initialText = blank?.editText,
                         onText = onText,
+                        onTyping = if (commitAsTyped) { x: Double -> onChange(typed(x)) } else null,
                         editStyle = CremaTheme.readout.readoutSm,
                         enabled = enabled,
                     ) {
@@ -2255,6 +2272,7 @@ fun CremaStepper(
                         fullKeyboard = fullKeyboard,
                         initialText = blank?.editText,
                         onText = onText,
+                        onTyping = if (commitAsTyped) { x: Double -> onChange(typed(x)) } else null,
                         editStyle = TextStyle(fontFamily = JetBrainsMono, fontSize = style.valueSize),
                         enabled = enabled,
                     ) {
