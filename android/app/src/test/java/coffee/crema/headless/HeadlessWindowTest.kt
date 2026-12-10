@@ -270,6 +270,70 @@ class HeadlessWindowTest {
         assertTrue(port.notices.single() is WindowNotice.CouldNotWake)
     }
 
+    /** The #952 review's case: the link drops right after the wake and
+     *  comes back after the waking minute with the DE1 awake. The window
+     *  stays to see the core's capped sleep instead of ending the session
+     *  on a DE1 its wake left awake. */
+    @Test
+    fun a_link_drop_after_the_wake_waits_for_the_reconnect() {
+        startWake()
+        window.onLink(true)
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        assertFalse(port.view!!.actions, "no actions the core can't take yet")
+        window.onLink(false)
+        port.clock += 5 * MIN
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        window.onLink(true)
+        window.onMachineState(asleep = false)
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+        assertTrue(port.view!!.actions)
+        assertEquals(1, port.wakes.size, "still one wake")
+        port.due = port.clock + 120 * MIN
+        port.clock += 120 * MIN
+        window.check()
+        window.onMachineState(asleep = true)
+        assertNull(window.phase)
+        assertTrue(port.notices.isEmpty())
+        assertEquals("endSession", port.calls.last())
+    }
+
+    @Test
+    fun a_reconnect_to_a_de1_still_asleep_gives_up_a_minute_later() {
+        startWake()
+        window.onLink(true)
+        window.onLink(false)
+        port.clock += 3 * MIN
+        window.onLink(true)
+        window.onMachineState(asleep = true)
+        port.clock += HeadlessWindow.WAKING_TIMEOUT_MS - 1
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        port.clock += 1
+        window.check()
+        assertNull(window.phase)
+        assertTrue(port.notices.single() is WindowNotice.CouldNotWake)
+        assertEquals(1, port.wakes.size)
+    }
+
+    @Test
+    fun a_link_that_never_comes_back_gives_up_ten_minutes_after_the_wake() {
+        startWake()
+        window.onLink(true)
+        val wokeAt = port.clock
+        window.onLink(false)
+        port.clock = wokeAt + HeadlessWindow.CONNECT_TIMEOUT_MS - 1
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        // A flapping link doesn't move the bound on.
+        window.onLink(true)
+        window.onLink(false)
+        port.clock = wokeAt + HeadlessWindow.CONNECT_TIMEOUT_MS
+        window.check()
+        assertNull(window.phase)
+        assertTrue(port.notices.single() is WindowNotice.CouldNotWake)
+    }
+
     @Test
     fun a_widget_sleep_sleeps_and_ends_on_the_report() {
         window.start(WindowReason.WidgetSleep, builtSession = true, appInFront = false)

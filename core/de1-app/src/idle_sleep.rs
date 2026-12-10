@@ -334,6 +334,37 @@ mod tests {
         assert_eq!(sleep_writes(&tick(&mut core, at + 600 * MIN)), 0);
     }
 
+    /// The #952 review's case end to end: Sleep after Never (and a finite
+    /// value), a headless unattended wake, the link drops before the DE1
+    /// reports it woke, and the reconnect finds it Idle. The wake keeps its
+    /// cap, so the core's timer sleeps it and the window ends on that.
+    #[test]
+    fn a_link_drop_after_an_unattended_wake_keeps_the_sleep() {
+        let cap = de1_domain::idle_sleep::UNATTENDED_SLEEP_CAP_MIN;
+        for (minutes, sleeps_after) in [(0, cap), (30, 30)] {
+            let mut core = ready_core();
+            core.idle_sleep(IdleSleepInput::Configure { minutes }, T0);
+            report(&mut core, MachineState::Sleep, 0);
+            let at = T0 + 30 * MIN;
+            let (outcome, _) = core.headless_wake(std::time::Duration::from_millis(at), true);
+            assert_eq!(outcome, crate::HeadlessOutcome::Sent);
+            assert_eq!(sleep_writes(&tick(&mut core, at)), 0);
+            core.de1_link_lost();
+            core.idle_sleep(IdleSleepInput::Link { ready: false }, at);
+            let back = at + 5 * MIN;
+            for t in (at..back).step_by(30_000) {
+                assert_eq!(sleep_writes(&tick(&mut core, t)), 0);
+            }
+            core.idle_sleep(IdleSleepInput::Link { ready: true }, back);
+            report(&mut core, MachineState::Idle, 0);
+            assert_eq!(sleep_writes(&tick(&mut core, back)), 0);
+            let due = back + u64::from(sleeps_after) * MIN;
+            assert_eq!(core.idle_sleep_due_ms(), Some(due), "{minutes}");
+            assert_eq!(sleep_writes(&tick(&mut core, due - 1)), 0, "{minutes}");
+            assert_eq!(sleep_writes(&tick(&mut core, due)), 1, "{minutes}");
+        }
+    }
+
     /// Opening Crema during an unattended wake: "normal rules resume", so
     /// Never is never again. A window's "Keep awake" (a command) keeps the cap.
     #[test]
