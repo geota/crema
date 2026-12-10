@@ -206,6 +206,7 @@ class MainViewModel @JvmOverloads constructor(
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
         faults = faults,
+        afterOutputApplied = { library.afterCoreOutputApplied() },
     )
 
     private val _ui = UiStore(MainUiState())

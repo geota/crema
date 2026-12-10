@@ -112,6 +112,12 @@ internal class RecipeCaptureCut(
         }
     }
 
+    /** Exact canonical linked-group evidence from the same authority cut. */
+    fun groupEvidence(): kotlinx.serialization.json.JsonElement {
+        check(journal.read() == null) { "Recover the pending recipe capture first" }
+        return decode(db.now { it.recipeCaptureGroupEvidence() })
+    }
+
     fun checkpoint(): JsonObject? {
         check(journal.read() == null) { "Recover the pending recipe capture first" }
         val checkpoint = decode(db.now { it.recipeCaptureCheckpoint() })

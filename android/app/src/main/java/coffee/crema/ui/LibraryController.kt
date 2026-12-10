@@ -276,15 +276,19 @@ class LibraryController(
     private val recipePresentation = mutableListOf<RecipeCaptureCut.Receipt>()
     private val recipeRouteLock = Any()
     private var recipeRouteClosing = false
-    private var recipeRouteReady = false
+    @Volatile private var recipeRouteReady = false
     private var pendingRecipeResume: RecipeArm? = null
     private var recipeResumeUncertain = false
     private var expireRecipeDiscard = false
     private data class RecipeArm(val raw: String, val atMs: Long, var item: RecipeCaptureJournal.Item? = null)
     private var pendingRecipeArm: RecipeArm? = null
     private var recipeArmUncertain = false
+    private data class RecipeTransition(val key: String, val raw: String, val atMs: Long,
+        var item: RecipeCaptureJournal.Item? = null)
+    private var pendingRecipeTransition: RecipeTransition? = null
+    private var recipeTransitionUncertain = false
     @androidx.annotation.VisibleForTesting
-    internal var recipeWorkForTest: Job? = null
+    @Volatile internal var recipeWorkForTest: Job? = null
         private set
 
     internal val recipeLibraryBlockedForTest get() = uiStore.recipeLibraryBlocked
@@ -293,9 +297,11 @@ class LibraryController(
      * original UI snapshot survives a failed first flush as well as capture.
      * Pending recovery precedes that flush, and no UI library is published
      * until the durable cut has finished. */
-    private suspend fun <T> recipeCut(block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T): T = coffee.crema.persist.StoreLock.mutex.withLock {
+    private suspend fun <T> recipeCut(preflight: () -> Unit = {}, block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T): T = coffee.crema.persist.StoreLock.mutex.withLock {
         val owner = synchronized(recipeRouteLock) {
-            check(recipeTestRoute && !recipeRouteClosing && !restoreRunning())
+            val state = uiState()
+            check(recipeTestRoute && !recipeRouteClosing && !restoreRunning() && state.mirror == null && !state.replayPrimary)
+            preflight()
             uiStore.beginRecipeCut()
         }
         withContext(NonCancellable) {
@@ -376,9 +382,10 @@ class LibraryController(
 
     @androidx.annotation.VisibleForTesting
     internal suspend fun armRecipeForTest(request: (JsonObject) -> String, atMs: Long) {
-        check(recipeTestRoute && recipeRouteReady && !recipeArmUncertain)
-        recipeCut { cut, recovered ->
-            check(recipeFifo.inputSettled && synchronized(recipeRouteLock) { recipeContexts.isEmpty() })
+        recipeCut(preflight = {
+            check(recipeRouteReady && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
+            check(recipeFifo.inputSettled && recipeContexts.isEmpty())
+        }) { cut, recovered ->
             val arm = pendingRecipeArm ?: run {
                 check(recovered == null)
                 val input = request(cut.facts())
@@ -397,12 +404,89 @@ class LibraryController(
         }
     }
 
+    /** Discrete non-physical transitions use the same UI/history/library cut
+     * as captured shots. Retain the full native reply before parsing or I/O;
+     * only the original action may retry an uncertain delivery. */
+    private suspend fun recipeTransition(
+        key: String,
+        atMs: Long,
+        captureOf: (JsonObject) -> JsonObject,
+        request: (RecipeCaptureCut) -> String,
+        apply: (String) -> String,
+    ): JsonObject {
+        return recipeCut(preflight = {
+            check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && !recipeTransitionUncertain)
+            check(recipeFifo.inputSettled && recipeContexts.isEmpty())
+            check(pendingRecipeTransition?.key.let { it == null || it == key }) { "An earlier recipe transition is awaiting acknowledgement" }
+        }) { cut, recovered ->
+            val held = pendingRecipeTransition ?: run {
+                check(recovered == null) { "An earlier recipe capture must be reconciled first" }
+                val input = request(cut) // a failed authoritative read has not taken native input yet
+                val raw = try { apply(input) } catch (e: Exception) {
+                    recipeTransitionUncertain = true
+                    throw e
+                }
+                RecipeTransition(key, raw, atMs).also { pendingRecipeTransition = it }
+            }
+            val result = json.parseToJsonElement(held.raw).jsonObject
+            val capture = captureOf(result)
+            if (recovered != null) check(held.item?.raw == recovered.item.raw)
+            else {
+                val item = held.item ?: cut.prepare(capture, held.atMs).also { held.item = it }
+                cut.commit(item)
+            }
+            pendingRecipeTransition = null
+            result
+        }
+    }
+
+    /** Explicit synthetic runner action route; no physical command is sent.
+     * Terminal MarkDone uses native proof from the exact held authority, not
+     * the display cache, visible row count, or an inferred open group. */
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun recipeRunnerActionForTest(runId: String, stepId: String, action: String, monoMs: Long, atMs: Long): JsonObject {
+        check(action in setOf("back", "redo", "markDone"))
+        val key = "runner:$runId:$stepId:$action"
+        return recipeTransition(key, atMs, { result ->
+            check(result.getValue("output").jsonObject.getValue("commands").jsonArray.isEmpty()) { "Runner action emitted a physical command" }
+            result.getValue("capture").jsonObject
+        }, request = { cut ->
+            buildJsonObject {
+                put("facts", cut.facts())
+                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+                put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", action) })
+                if (action == "markDone") put("groupEvidence", cut.groupEvidence())
+            }.toString()
+        }, apply = bridge::recipeRunnerActionJson)
+    }
+
+    /** A genuine reset/lost first flow has no positive row release. The
+     * caller checkpoints that live native state, not a fabricated shot. */
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun recipeLossCheckpointForTest(monoMs: Long, atMs: Long): JsonObject =
+        recipeTransition("loss-checkpoint", atMs, { it }, request = { cut ->
+            val facts = cut.facts()
+            """{"facts":$facts,"at":{"monoMs":$monoMs,"wallMs":$atMs}}"""
+        }, apply = bridge::recipeCheckpointLocalJson)
+
+    /** Reset/loss can enqueue a native rowless head without a ShotCompleted
+     * event. Called after the actual CoreLane output application; only the
+     * explicitly opted-in synthetic route may drain it, with no fake context. */
+    internal fun afterCoreOutputApplied() {
+        if (!recipeTestRoute || !recipeRouteReady) return
+        val state = uiState()
+        if (state.mirror == null && !state.replayPrimary && !uiStore.recipeLibraryBlocked && bridge.recipePendingKind() == "session") {
+            retryRecipeCompletionForTest(System.currentTimeMillis())
+        }
+    }
+
     internal suspend fun drainRecipeCaptures(
         atMs: Long,
         nextPhysical: () -> RecipePhysicalContext?,
     ): List<RecipeCaptureCut.Receipt> {
-        check(recipeTestRoute && recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain)
-        return recipeCut { cut, recovered -> recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, nextPhysical) }
+        return recipeCut(preflight = {
+            check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
+        }) { cut, recovered -> recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, nextPhysical) }
     }
 
     internal fun closeRecipeTestRoute() {
@@ -4280,7 +4364,13 @@ class LibraryController(
         val s = effectiveState()
         // Explicit synthetic route only: native allocated identity and exact
         // physical handoff replace the legacy assembly/debit, never both.
-        if (recipeTestRoute && s.mirror == null && !s.replayPrimary && bridge.recipePendingKind() != null) {
+        val recipeHead = if (recipeTestRoute && s.mirror == null && !s.replayPrimary) bridge.recipePendingKind() else null
+        if (recipeHead != null) {
+            if (recipeHead == "session") {
+                afterCoreOutputApplied()
+                return
+            }
+            check(recipeHead == "shot") { "Unknown native capture head" }
             val ctx = ShotCaptureContext(completedAt = now, id = shotId, barista = s.baristaName.trim().ifEmpty { null },
                 machine = liveMachine(), replay = false, mirrorCopy = false)
             val fallback = s.profiles.firstOrNull { it.id == s.activeProfileId }?.dose
@@ -5260,7 +5350,9 @@ class LibraryController(
             if (uiStore.recipeCutInFlight) return
             recipeWorkForTest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 val now = System.currentTimeMillis()
-                runCatching { recipeCut { cut, recovered ->
+                runCatching { recipeCut(preflight = {
+                    check(pendingRecipeTransition == null && !recipeTransitionUncertain && pendingRecipeArm == null)
+                }) { cut, recovered ->
                     recipeFifo.keepDiscard(cut, recovered, android.os.SystemClock.elapsedRealtime(), now)
                 } }.onSuccess { result ->
                     val id = result.ordinaryId ?: (result.receipt?.item?.capture?.get("rows") as? JsonArray)

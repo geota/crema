@@ -12,6 +12,9 @@ import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -213,4 +216,111 @@ class RecipeCaptureVmTest {
         assertEquals(2, VmHarness.rows(vm).size)
         assertEquals(after, remaining(vm))
     }
+
+    @Test fun `runner Redo retains exact positive owner until rowless loss and closes linked group without summary`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        val runId = obj(core.recipeRunViewJson()).getValue("runId").jsonPrimitive.content
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        val history = controller.historyStoreForTest
+        val shot = VmHarness.rows(vm).single()
+        val raw = assertNotNull(history.truthRowJsonForTest(shot.id))
+        val afterGround = remaining(vm)
+        val journal = File(VmHarness.app().filesDir, RecipeCaptureJournal.FILE_NAME)
+        var frozen: String? = null
+        SafeFile.beforeRename = { if (it.name == "${journal.name}.tmp") {
+            frozen = it.readText(); throw IOException("synthetic runner rename failure")
+        } }
+        assertFails { VmHarness.onMain("runner Redo first delivery") {
+            controller.recipeRunnerActionForTest(runId, "s_shot0000", "redo", 13_100, 113_100)
+        } }
+        assertTrue(controller.recipeLibraryBlockedForTest)
+        assertNotNull(frozen)
+        val before = core.recipeRunViewJson()
+        assertFails { VmHarness.onMain("refuse different action while Redo receipt is pending") {
+            controller.recipeRunnerActionForTest(runId, "s_shot0000", "markDone", 13_120, 113_120)
+        } }
+        assertEquals(before, core.recipeRunViewJson())
+        SafeFile.beforeRename = { if (it.name == "${journal.name}.tmp") assertEquals(frozen, it.readText()) }
+        val redo = VmHarness.onMain("retry original Redo without calling core again") {
+            controller.recipeRunnerActionForTest(runId, "s_shot0000", "redo", 13_150, 113_150)
+        }.getValue("capture").jsonObject
+        SafeFile.beforeRename = {}
+        assertTrue(redo.getValue("rows").jsonArray.isEmpty())
+        val owner = redo.getValue("checkpoint").jsonObject.getValue("openRun").jsonObject.getValue("shots").jsonArray.single()
+        assertEquals(shot.id, owner.jsonObject.getValue("id").jsonPrimitive.content)
+        assertEquals(raw, history.truthRowJsonForTest(shot.id))
+        assertEquals(afterGround, remaining(vm))
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 14_000uL)
+        val reset = core.reset()
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 15_000uL)
+        assertEquals("session", core.recipePendingKind())
+        SafeFile.beforeRename = { if (it.name == "${journal.name}.tmp") {
+            frozen = it.readText(); throw IOException("synthetic rowless rename failure")
+        } }
+        VmHarness.deliverCoreOutput(vm, reset)
+        VmHarness.drainCoreLane(vm)
+        waitWork(controller)
+        assertTrue(controller.recipeLibraryBlockedForTest)
+        assertNull(core.recipePendingKind(), "the actual destructive native head is retained by the shell")
+        SafeFile.beforeRename = { if (it.name == "${journal.name}.tmp") assertEquals(frozen, it.readText()) }
+        controller.retryRecipeCompletionForTest(115_001)
+        waitWork(controller)
+        SafeFile.beforeRename = {}
+        assertFalse(controller.recipeLibraryBlockedForTest)
+        val release = obj(assertNotNull(frozen)).getValue("capture").jsonObject
+        assertEquals(owner, release.getValue("released_shots").jsonArray.single().jsonObject.getValue("owner"))
+        assertTrue(release.getValue("rows").jsonArray.isEmpty())
+        assertEquals(raw, history.truthRowJsonForTest(shot.id))
+        assertEquals(afterGround, remaining(vm))
+        val source = assertNotNull(history.backupSource { error("canonical recipe row must bypass flat serialization") })
+        // X42 amended (#1013): the shot linked to the open run is backed up; the open run is not.
+        source.openWalk().use { walk ->
+            assertEquals(1, walk.count)
+            assertEquals(raw, walk.next(5).single().nativeRaw)
+            assertTrue(walk.exportRuns().isEmpty())
+        }
+        VmHarness.onMain("MarkDone lost first flow") { controller.recipeRunnerActionForTest(runId, "s_shot0000", "markDone", 15_100, 115_100) }
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 16_000uL)
+        core.reset()
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 17_000uL)
+        assertNull(core.recipePendingKind())
+        VmHarness.onMain("checkpoint real final lost flow") { controller.recipeLossCheckpointForTest(17_000, 117_000) }
+        val terminal = VmHarness.onMain("terminal MarkDone uses native linked-group evidence") {
+            controller.recipeRunnerActionForTest(runId, "s_shot0001", "markDone", 17_100, 117_100)
+        }.getValue("capture").jsonObject
+        assertTrue(terminal.getValue("rows").jsonArray.isEmpty())
+        val record = obj(terminal.getValue("closed_run_json").jsonPrimitive.content)
+        assertTrue(record["summaryShotId"].let { it == null || it == JsonNull })
+        assertEquals(afterGround, remaining(vm))
+        assertEquals(raw, history.truthRowJsonForTest(shot.id))
+        source.openWalk().use { walk ->
+            assertEquals(1, walk.count)
+            assertEquals(raw, walk.next(5).single().nativeRaw)
+            assertEquals(runId, obj(walk.exportRuns().single()).getValue("id").jsonPrimitive.content)
+        }
+    }
+
+    @Test fun `terminal MarkDone of real empty lost flow yields only a native light summary without ground`() {
+        val vm = setup(stepCount = 1)
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        val runId = obj(core.recipeRunViewJson()).getValue("runId").jsonPrimitive.content
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 1_000uL)
+        core.reset()
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 2_000uL)
+        assertNull(core.recipePendingKind())
+        VmHarness.onMain("checkpoint lost initial machine flow") { controller.recipeLossCheckpointForTest(2_000, 102_000) }
+        val terminal = VmHarness.onMain("terminal MarkDone receives exact empty-group evidence") {
+            controller.recipeRunnerActionForTest(runId, "s_shot0000", "markDone", 2_100, 102_100)
+        }.getValue("capture").jsonObject
+        val row = VmHarness.rows(vm).single()
+        assertTrue(row.runOnly)
+        assertEquals(0, VmHarness.whole(vm, row.id).samples.size)
+        assertNull(row.bagDebitG)
+        assertEquals(40f, remaining(vm))
+        assertEquals(row.id, obj(terminal.getValue("closed_run_json").jsonPrimitive.content).getValue("summaryShotId").jsonPrimitive.content)
+    }
+
 }
