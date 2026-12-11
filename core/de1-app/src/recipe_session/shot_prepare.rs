@@ -312,7 +312,13 @@ impl CremaCore {
             return;
         };
         let Some(summary_row) = self.recipe_core_close_row(run, closed) else {
-            self.user_session.recipe_close_pending = Some(run.run_id().to_owned());
+            // Deactivated: its close ends the recipe and arms no next cup,
+            // so nothing prepares over the profile just picked.
+            let run_id = run.run_id().to_owned();
+            if let Some(run) = self.user_session.recipe_run.as_mut() {
+                run.hold_rearm();
+            }
+            self.recipe_enter_close_pending(run_id, now);
             return;
         };
         let closed_id = closed.record.id.clone();

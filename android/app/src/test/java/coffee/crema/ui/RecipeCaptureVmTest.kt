@@ -1019,4 +1019,87 @@ class RecipeCaptureVmTest {
         assertEquals(22f - completionDose, remaining(vm))
     }
 
+    private fun backupLines(bytes: ByteArray): List<JsonObject> {
+        var jsonl: String? = null
+        java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
+            while (true) {
+                val e = z.nextEntry ?: break
+                if (e.name == "backup.jsonl") jsonl = z.readBytes().decodeToString()
+            }
+        }
+        return assertNotNull(jsonl).lines().filter { it.isNotBlank() }.map(::obj)
+    }
+
+    private fun localState(vm: MainViewModel) = VmHarness.onMain("the local state") {
+        VmHarness.library(vm).restoreSink(
+            LibraryController.RestoreDeps(
+                machineBusy = { false },
+                totalLitres = { 0.0 },
+                restoreRecipes = { _, _, _, _ -> error("read only") },
+                restoreSettings = { error("read only") },
+                restoreMaintenance = { error("read only") },
+            ),
+        ).localState()
+    }
+
+    /** #1033 D: a backup is taken only at a capture boundary. While a capture
+     * is pending none is made; once it lands, the shot and its bag's debit
+     * are in the backup together. */
+    @Test fun `a backup waits for a pending capture and then holds the shot with its debit`() {
+        val vm = setup()
+        val journal = File(VmHarness.app().filesDir, RecipeCaptureJournal.FILE_NAME)
+        val staged = File(journal.parentFile, "${journal.name}.tmp")
+        SafeFile.beforeRename = { if (it.name == staged.name) throw IOException("synthetic physical journal rename failure") }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        SafeFile.beforeRename = {}
+        VmHarness.end(viewModels)
+        val rebuilt = VmHarness.build(viewModels)
+        VmHarness.awaitStartupLoaded(rebuilt)
+        val fresh = VmHarness.library(rebuilt)
+        assertTrue(fresh.recipeLibraryBlockedForTest)
+        assertNull(VmHarness.backupBytes(rebuilt), "no backup while the capture is pending")
+        assertTrue(rebuilt.ui.value.userMessages.any { it.startsWith("A recipe shot is still being saved") }, "${rebuilt.ui.value.userMessages}")
+        VmHarness.onMain("recover the staged capture") { fresh.enableRecipeRoute(0, 120_000) }
+        assertFalse(fresh.recipeLibraryBlockedForTest)
+        val lines = backupLines(assertNotNull(VmHarness.backupBytes(rebuilt)))
+        val shotId = VmHarness.rows(rebuilt).single().id
+        assertTrue(lines.any { it.toString().contains(shotId) }, "the captured shot is in the backup")
+        val bean = lines.single { it.toString().contains(bagId) && it.toString().contains("\"remaining\"") }
+        assertTrue(bean.toString().contains("\"remaining\":${remaining(rebuilt)}"), "its bag carries the debit: $bean")
+    }
+
+    /** #1033 D: Replace during an unfinished recipe run is refused before any
+     * write; it would wipe the shots the run owns. */
+    @Test fun `Replace is refused while a recipe run is open`() {
+        val vm = setup()
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        assertTrue(localState(vm).recipeRunOpen)
+        val backup = assertNotNull(VmHarness.backupBytes(vm))
+        val rows = VmHarness.rows(vm).map { it.id }
+        VmHarness.onMain("the Replace") { vm.restoreBackupBytes(backup, MainViewModel.RestoreMode.WIPE) }
+        VmHarness.idleUntil("the refusal") { vm.ui.value.userMessages.any { it.startsWith("Finish the recipe first") } }
+        assertEquals(rows, VmHarness.rows(vm).map { it.id })
+        // A run opened after the plan: the wipe itself refuses, never a
+        // delete deferred behind a reported success.
+        val history = VmHarness.library(vm).historyStoreForTest
+        val owned = assertNotNull(history.openRecipeRunShots())
+        assertTrue(owned.isNotEmpty())
+        assertFails { kotlinx.coroutines.runBlocking { history.restoreRemove(owned.toList(), emptySet(), null) } }
+        assertEquals(rows, VmHarness.rows(vm).map { it.id })
+        assertTrue(owned.all { history.truthRowJsonForTest(it) != null })
+    }
+
+    /** #1033 D: Erase ends an open route and drops every completion it stored. */
+    @Test fun `erase ends the route and empties the inbox`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        val seen = pull(vm, 1_000uL, 12_000uL, frame = 3)
+        controller.captureCompletedShot(12_000L, 0f, null, null, now = 113_000L, shotId = "shot:caller-id",
+            disposition = ShotDisposition.Record, sampleCount = 1u, recipeCapture = assertNotNull(captureOf(seen)))
+        assertTrue(core.recipeAttributedActive())
+        vm.eraseAll()
+        VmHarness.idleUntil("the erase") { !core.recipeAttributedActive() && controller.recipeInboxKindsForTest.isEmpty() }
+        assertNull(core.recipePendingKind())
+    }
 }

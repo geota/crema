@@ -1308,9 +1308,29 @@ class HistoryStore(
      * A shot made during the restore is never in it. On `shots.db` the named
      * rows, as P3a always did.
      */
+    /**
+     * The shots an unfinished local recipe run owns, from the capture
+     * checkpoint (#1033 D), or null when no run is open. Only `history.db`
+     * captures: any other store has none. One small read on the caller's
+     * thread, as the restore plan's other local reads are: a restore marks
+     * itself running before its first suspension.
+     */
+    fun openRecipeRunShots(): Set<String>? {
+        val a = auth?.takeIf { mode == Mode.AUTH } ?: return null
+        val raw = a.db.now { it.recipeCaptureCheckpoint() }
+        val open = (Json.parseToJsonElement(raw) as? JsonObject)?.get("openRun") as? JsonObject ?: return null
+        return (open["shots"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.get("id")?.jsonPrimitive?.content }.toSet()
+    }
+
     suspend fun restoreRemove(named: List<String>, backupIds: Set<String>, beginSeq: ULong?) {
         if (named.isEmpty()) return
         val a = auth?.takeIf { mode == Mode.AUTH }
+        // A shot an open recipe run owns is never wiped (#1033 D): the plan
+        // refuses Replace while a run is open, and one opened since is a
+        // stopped restore, never a delete deferred behind a success.
+        openRecipeRunShots()?.let { owned ->
+            check(named.none { it in owned && it !in backupIds }) { "An unfinished recipe run owns shots this restore would remove" }
+        }
         if (a == null || beginSeq == null) return delete(named)
         val want = named.filterNot { it in backupIds }.toHashSet()
         val wipe = ArrayList<String>()

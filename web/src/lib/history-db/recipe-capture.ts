@@ -186,6 +186,13 @@ export async function holdOrdinaryRecipeWriter(): Promise<() => void> {
 	});
 }
 
+/** Whether a local recipe capture is pending in this origin's journal: an
+ * unreadable journal counts as pending. Backup and Replace wait for it (#1033 D). */
+export async function recipeCapturePending(): Promise<boolean> {
+	try { return (await admissionJournal()) !== null; }
+	catch { return true; }
+}
+
 /** A storage whose OPFS root cannot be opened at all (WebKit's private
  * browsing and automation contexts) holds no journal, and no local capture
  * can run on it: the page is admitted as an ordinary writer. */

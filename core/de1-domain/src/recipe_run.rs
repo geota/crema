@@ -266,6 +266,9 @@ impl FlowClaim {
 pub struct ResumeFacts {
     /// The DE1 is asleep, or slept since the snapshot was written.
     pub de1_slept: bool,
+    /// The run is deactivated with its close waiting for the user (End or
+    /// Mark done with the history's facts): no timeout closes it at resume.
+    pub close_pending: bool,
 }
 
 /// Identity of the actual local history authority. The epoch is renewed
@@ -848,6 +851,10 @@ pub struct RecipeRun {
     /// ([`RecipeRun::shot_kept`]), one is matched again.
     discarded: Vec<FlowEnd>,
     detach: Option<Detach>,
+    /// Deactivated (another profile picked while its close can't be
+    /// proven): its close ends the recipe, never arms the next cup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rearm_held: bool,
 }
 
 fn ms_u64(d: std::time::Duration) -> u64 {
@@ -900,6 +907,7 @@ impl RecipeRun {
             next_flow_claim: 0,
             discarded: Vec::new(),
             detach: None,
+            rearm_held: false,
         }
     }
 
@@ -933,6 +941,12 @@ impl RecipeRun {
     #[must_use]
     pub fn run_id(&self) -> &str {
         &self.run_id
+    }
+
+    /// Deactivate the run: whatever closes it (End, Mark done) ends the
+    /// recipe instead of arming the next cup.
+    pub fn hold_rearm(&mut self) {
+        self.rearm_held = true;
     }
 
     #[must_use]
@@ -2242,11 +2256,14 @@ impl RecipeRun {
         run.shift = i64::try_from(shift).map_err(|e| e.to_string())?;
         let now = run.local(now);
         run.lose_flow();
-        let mut events: Vec<RunEvent> = run
-            .tick_at(now, end_reason::TIMED_OUT_CLOSED)
-            .into_iter()
-            .filter(|e| !matches!(e, RunEvent::Cue { .. }))
-            .collect();
+        let mut events: Vec<RunEvent> = if facts.close_pending {
+            Vec::new()
+        } else {
+            run.tick_at(now, end_reason::TIMED_OUT_CLOSED)
+                .into_iter()
+                .filter(|e| !matches!(e, RunEvent::Cue { .. }))
+                .collect()
+        };
         if facts.de1_slept {
             events.extend(run.de1_slept());
         }
@@ -2303,7 +2320,7 @@ impl RecipeRun {
             final_weight_g: self.final_weight,
         };
         let events = vec![RunEvent::Closed(Box::new(closed)), RunEvent::CupEnded];
-        if status == RunStatus::Complete {
+        if status == RunStatus::Complete && !self.rearm_held {
             self.rearm(now);
         } else {
             self.phase = RunPhase::Ended;

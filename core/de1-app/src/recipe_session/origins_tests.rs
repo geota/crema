@@ -586,8 +586,33 @@ fn a_deactivated_run_refuses_start_and_stays_deactivated() {
         );
     };
     check(&mut core);
-    // Across a resume.
-    let checkpoint = core.recipe_local_checkpoint(now(6_000)).unwrap();
+    // Across a resume, from the checkpoint its deactivation queued.
+    let change = core.take_recipe_session_change().unwrap();
+    let mut core = resume_from(change, 60_000);
+    assert!(core.recipe_close_waits());
+    check(&mut core);
+}
+
+/// A single-shot recipe whose shot was lost, then another profile picked:
+/// the close can't be proven, so the run is close-pending.
+fn deactivated_single_shot(daily: &CremaProfile, latte: &CremaProfile) -> CremaCore {
+    let mut core = synced(daily);
+    arm_local(&mut core, json!([shot()]), latte);
+    let _ = core.on_tick(1_000);
+    let run = core.user_session.recipe_run.as_mut().unwrap();
+    let (claim, _) = run.flow_started_claim(de1_domain::MachineSession::Shot, now(2_000));
+    run.flow_lost_claimed(&claim.unwrap(), de1_domain::MachineSession::Shot);
+    let _ = core.set_desired_profile_settling(
+        Some(daily),
+        &CupChanges::default(),
+        Duration::from_millis(3_000),
+        false,
+    );
+    assert!(core.recipe_close_waits());
+    core
+}
+
+fn resume_from(change: crate::RecipeSessionChange, at_ms: u64) -> CremaCore {
     let stamp = de1_domain::CaptureRevision {
         authority: authority(),
         lineage: "local-test".into(),
@@ -595,17 +620,118 @@ fn a_deactivated_run_refuses_start_and_stays_deactivated() {
     };
     let saved = de1_domain::CaptureCheckpoint {
         stamp: stamp.clone(),
-        open_run: checkpoint.open_run,
-        session_json: checkpoint.session_json,
+        open_run: change.open_run,
+        session_json: change.session_json,
     };
     let mut core = CremaCore::new_app_start(1);
     let _ = core.on_notification(Source::De1State, &[2, 0], 0);
     let _ = core.connect_sweep(&ConnectSweepSettings::default(), 10);
     let _ = core
-        .recipe_resume_local(&saved, &stamp, now(60_000))
-        .unwrap();
-    assert!(core.recipe_close_waits());
-    check(&mut core);
+        .recipe_resume_local(&saved, &stamp, now(at_ms))
+        .unwrap_or_else(|e| panic!("resume: {e}"));
+    core
+}
+
+/// Codex #1043b (R8 #8): entering close-pending saves itself, with no
+/// manual checkpoint: its handoff resumes close-pending.
+#[test]
+fn entering_close_pending_queues_its_checkpoint() {
+    let mut core = deactivated_single_shot(&profile("profile:daily"), &profile("profile:latte"));
+    let change = core
+        .take_recipe_session_change()
+        .expect("a checkpoint was queued");
+    assert!(change.session_only && !change.session_json.is_empty());
+    let resumed = resume_from(change, 60_000);
+    assert!(resumed.recipe_close_waits());
+}
+
+/// Codex #1043b (new P2): a close-pending run resumed after more than the
+/// 20-minute timeout comes back close-pending; the timeout never tries a
+/// close it can't record.
+#[test]
+fn a_close_pending_run_resumed_after_the_timeout_stays_close_pending() {
+    let mut core = deactivated_single_shot(&profile("profile:daily"), &profile("profile:latte"));
+    let change = core.take_recipe_session_change().unwrap();
+    let late = 3_000 + de1_domain::recipe_run::RUN_TIMEOUT_MS + 60_000;
+    let resumed = resume_from(change, late);
+    assert!(resumed.recipe_close_waits());
+    assert_eq!(resumed.recipe_run_view().unwrap().phase, RunPhase::Ended);
+}
+
+/// Codex #1043b (new P2): Mark done on a deactivated run closes it and
+/// ends the recipe: no next cup is armed and nothing is prepared over the
+/// profile the user picked.
+#[test]
+fn closing_a_deactivated_run_arms_no_next_cup() {
+    let daily = profile("profile:daily");
+    let mut core = deactivated_single_shot(&daily, &profile("profile:latte"));
+    while core.take_recipe_session_change().is_some() {}
+    let run = run_id(&core);
+    let evidence = de1_history::capture::RecipeCaptureGroupEvidence {
+        stamp: de1_domain::CaptureRevision {
+            authority: authority(),
+            lineage: "local-test".into(),
+            revision: 1,
+        },
+        run_id: run.clone(),
+        has_linked_rows: false,
+    };
+    let action = RunAction {
+        run_id: run.clone(),
+        step_id: Some("s_shot0001".into()),
+        action: RunActionKind::MarkDone,
+    };
+    core.recipe_action(
+        action,
+        &ActionOrigin::LocalTap,
+        now(4_000),
+        None,
+        Some(&evidence),
+    )
+    .expect("Mark done closes it");
+    let after = core.user_session.recipe_run.as_ref().unwrap();
+    assert_eq!(after.run_id(), run, "no next cup armed");
+    assert_eq!(after.phase(), RunPhase::Ended);
+    assert!(!core.recipe_close_waits());
+    assert!(
+        core.user_session.recipe_prepared.is_none(),
+        "nothing prepared"
+    );
+    let out = core.on_tick(5_000);
+    assert!(
+        !out.commands.iter().any(|c| matches!(
+            c,
+            Command::WriteCharacteristic {
+                target: WriteTarget::De1ProfileHeader,
+                ..
+            }
+        )),
+        "no upload over the picked profile"
+    );
+}
+
+/// Codex #1043b (P1): a second Start refused while the first uploads
+/// leaves the first one bound: replacing the run still drops it.
+#[test]
+fn a_refused_second_start_keeps_the_first_bound() {
+    let latte = profile("profile:latte");
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(&mut core, json!([shot(), water()]), &latte);
+    let out = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_000).unwrap();
+    assert!(flow_requests(&out).is_empty(), "waiting on the upload");
+    assert!(
+        start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_100).is_err(),
+        "the second is refused"
+    );
+    arm_headless(&mut core, json!([water()]), &latte);
+    let mut outs = ack_out(&mut core, &out, 1_500);
+    outs.push(core.on_tick(2_000));
+    outs.push(core.on_tick(3_000));
+    assert!(
+        outs.iter().all(|o| flow_requests(o).is_empty()),
+        "nothing sent"
+    );
+    assert!(!core.shot_starting());
 }
 
 /// On a running hand recipe, End stays the hand input's, which needs no

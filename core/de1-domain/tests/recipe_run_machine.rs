@@ -882,7 +882,15 @@ fn only_an_armed_run_that_needs_the_de1_parks() {
 // ── Snapshot and resume (§3.14, M10) ──
 
 fn resumed(run: &RecipeRun, saved: RunNow, at: RunNow, slept: bool) -> (RecipeRun, Vec<RunEvent>) {
-    RecipeRun::resume(run.snapshot(saved), at, ResumeFacts { de1_slept: slept }).unwrap()
+    RecipeRun::resume(
+        run.snapshot(saved),
+        at,
+        ResumeFacts {
+            de1_slept: slept,
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 
 /// `ms` later on the wall clock, with the monotonic clock restarted at
@@ -1416,7 +1424,10 @@ fn a_resumed_run_carries_on_as_if_it_was_never_closed() {
                         mono_ms: base,
                         wall_ms: WALL0 + at,
                     },
-                    ResumeFacts { de1_slept: slept },
+                    ResumeFacts {
+                        de1_slept: slept,
+                        ..Default::default()
+                    },
                 )
                 .unwrap();
                 assert!(!evs.contains(&RunEvent::Started), "seed {seed}");

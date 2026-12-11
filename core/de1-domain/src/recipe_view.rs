@@ -821,16 +821,10 @@ pub struct RecipeRunView {
     pub armed_by: Option<HeadlessSource>,
 }
 
-/// Where a headless arm came from (§3.8). A headless source arms, and only
-/// arms: its entry point can't express a step or a start.
-#[typeshare]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum HeadlessSource {
-    Mqtt,
-    HomeAssistant,
-    Widget,
-}
+/// Where a headless arm came from (§3.8): the pick verdict's source. A
+/// headless source arms, and only arms: its entry point can't express a
+/// step or a start.
+pub use crate::recipe_pick::HeadlessSource;
 
 /// "↺ Not part of this recipe" (§3.9): for a minute after a machine step is
 /// done, its flow can be taken out of the run, this one or (on the Done
