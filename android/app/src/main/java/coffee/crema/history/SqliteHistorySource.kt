@@ -89,6 +89,23 @@ internal class SqliteHistorySource private constructor(
     /** Rows deleted while a walk was open whose details wait for the walk's end. */
     private val deferred: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    // A held row is omitted by native get(). Observe its actual shape before
+    // the delete, then retain that protection until the core releases the hold.
+    private val nativeHeld = HashSet<String>()
+
+    /** Refuse even a partial flat replacement before a side file or row can be
+     * changed. Read the actual current authority under the same source gate. */
+    fun requireOrdinaryRows(ids: Collection<String>) = lock.withLock {
+        if (ids.isEmpty()) return@withLock
+        val actual = db.now { it.get(ids.distinct()) }
+        check(actual.none { isNativeRow(it.rowJson) }) { "Native recipe history is read-only in this build" }
+        val held = ids.filter { it in nativeHeld && actual.none { row -> row.id == it } }
+        if (held.isNotEmpty()) {
+            val hidden = db.now { it.syncProjection() }.rows.filter { it.held }.mapTo(HashSet()) { it.id }
+            check(held.none { it in hidden }) { "Held native recipe history is read-only in this build" }
+        }
+    }
+
     companion object {
         /** [db] as a source, releasing the holds a closed or killed session left (S6). Blocking. */
         fun open(db: HistoryDbBridge, json: Json, details: ShotDetails): SqliteHistorySource =
@@ -150,7 +167,10 @@ internal class SqliteHistorySource private constructor(
             }
 
             override fun next(n: Int): List<WalkRow> =
-                db.now { it.exportNext(token, n.toUInt()) }.map { WalkRow(it.id, decode(it.rowJson)) }
+                db.now { it.exportNext(token, n.toUInt()) }.map { row ->
+                    val native = runCatching { isNativeRow(row.rowJson) }.getOrDefault(false)
+                    WalkRow(row.id, decode(row.rowJson), row.rowJson.takeIf { native })
+                }
 
             override fun rewind() = db.now { it.exportRewind(token) }
 
@@ -205,6 +225,7 @@ internal class SqliteHistorySource private constructor(
         val back = db.now { it.get(candidates) }.mapTo(HashSet()) { it.id }
         val orphaned = candidates.filterNot { it in back }
         if (orphaned.isNotEmpty()) details.delete(orphaned)
+        nativeHeld.removeAll(orphaned.toSet())
         removed
     }
 
@@ -218,6 +239,7 @@ internal class SqliteHistorySource private constructor(
     /** [delete] on the calling thread, for a caller on IO (the store's writes, under its lock). */
     fun deleteNow(ids: List<String>): HistoryChangeSet? = lock.withLock {
         if (ids.isEmpty()) return@withLock null
+        if (walks > 0) nativeHeld += db.now { it.get(ids) }.filter { isNativeRow(it.rowJson) }.map { it.id }
         val change = db.now { it.delete(ids) }
         if (walks == 0) details.delete(ids) else deferred += ids
         change
@@ -275,20 +297,31 @@ internal class SqliteHistorySource private constructor(
 
         override fun rowFor(shot: StoredShot): ShotRow = details.rowFor(shot)
 
-        override suspend fun writeSeries(shots: List<StoredShot>): Int = withContext(Dispatchers.IO) { details.write(shots) }
+        override suspend fun writeSeries(shots: List<StoredShot>): Int = withContext(Dispatchers.IO) {
+            lock.withLock {
+                requireOrdinaryRows(shots.map { it.id })
+                details.write(shots)
+            }
+        }
 
         override suspend fun settle(next: (List<ShotRow>) -> NextShots): NextShots = next(rows())
 
         override fun stage(shot: StoredShot) {
             // A backup row without a profile or brew series keeps the stored one (P3 spec §7, #419 N1).
-            heavy[shot.id] = HistoryHeavy(tables.profileJson(shot), tables.brewSeriesJson(shot))
+            lock.withLock {
+                requireOrdinaryRows(listOf(shot.id))
+                heavy[shot.id] = HistoryHeavy(tables.profileJson(shot), tables.brewSeriesJson(shot))
+            }
         }
 
         override suspend fun merge(rows: List<ShotRow>): Boolean = withContext(Dispatchers.IO) {
             try {
                 crash(SourceFault.BEFORE_MERGE_BATCH)
                 val batch = rows.map { HistoryRowIn(encode(it), heavy[it.id]) }
-                lock.withLock { db.now { it.restoreBatch(batch) } }
+                lock.withLock {
+                    requireOrdinaryRows(rows.map { it.id })
+                    db.now { it.restoreBatch(batch) }
+                }
                 true
             } catch (e: SimulatedCrash) {
                 throw e

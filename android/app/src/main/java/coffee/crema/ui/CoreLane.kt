@@ -65,6 +65,8 @@ internal class CoreLane(
     private val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.NoFaults,
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val dispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
+    /** A rowless native capture may be sealed by an output with no shot event. */
+    private val afterOutputApplied: () -> Unit = {},
 ) {
     /** Event type → its handlers, in registration order. */
     private val handlers = ConcurrentHashMap<KClass<out Event>, List<(Event) -> Unit>>()
@@ -184,6 +186,7 @@ internal class CoreLane(
         val powerToken = output.events.firstNotNullOfOrNull { (it as? Event.PowerAdmission)?.content?.token }
         val powerGuard: (() -> Boolean)? = powerToken?.let { token -> { acceptPower?.invoke(token) == true } }
         if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write, powerGuard)
+        afterOutputApplied()
     }
 
     /** `Command.WriteGrinder`s, in order on one coroutine. */

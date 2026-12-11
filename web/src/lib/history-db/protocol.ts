@@ -27,9 +27,11 @@
  * request. 3: the store's schema v2 (`min_writer_v = 2`, recipes-unified
  * §4.2). `min_writer_v` guards only opening the file, so without the bump an
  * older build's tab could still write through a newer owner (or a newer tab
- * through an older one) and re-encode a row without its `run` ref.
+ * through an older one) and re-encode a row without its `run` ref. 4: schema
+ * v3 fences both readers and writers before active linked recipe capture,
+ * since an old tab must not export a partial active group (X42).
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /** 1: the index beside the P3 store. 2: `history.db` is the truth (SPEC §3). */
 export type Stage = 1 | 2;
@@ -123,7 +125,9 @@ export type ReadName = (typeof READS)[number];
  * and an owner change ends the walk, so the call is refused, not sent on. A
  * hold's release (`releaseHolds`, `deleteHeld`) goes with them.
  */
-export const ONCE = ['exportBegin', 'portableExportBegin', 'portableExportRunsAfter', 'exportNext', 'exportRewind', 'exportEnd', 'releaseHolds', 'deleteHeld'] as const;
+export const ONCE = ['exportBegin', 'portableExportBegin', 'portableExportRunsAfter', 'exportNext', 'exportRewind', 'exportEnd', 'releaseHolds', 'deleteHeld',
+	'recipeCaptureAuthority', 'recipeCaptureCheckpoint', 'recipeCaptureApply', 'recipeCaptureDelivery',
+	'recipeCaptureEffects', 'recipeCaptureAckGround', 'recipeCaptureGroupEvidence', 'recipeUnownedRow'] as const;
 export type OnceName = (typeof ONCE)[number];
 
 /** A client's write (C4's `WriteJson`), applied through `apply` in its tab's seq order. */

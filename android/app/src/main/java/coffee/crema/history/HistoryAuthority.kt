@@ -36,6 +36,8 @@ internal class HistoryAuthority(
     val source: SqliteHistorySource,
     private val tables: HistoryTables,
 ) {
+    init { rememberSource(db, source) }
+
     private var sent = 0L
     private val noticeFlow = MutableSharedFlow<IndexNotice>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -55,7 +57,9 @@ internal class HistoryAuthority(
             if (page.isEmpty()) break
             for (r in db.now { it.get(page.map { p -> p.id }) }) {
                 val row = runCatching { tables.decodeRow(r.rowJson) }.getOrNull()
-                if (row != null) out += row else unreadable += r.id
+                if (row != null) {
+                    out += if (row.native) row.copy(shot = row.shot.copy(samples = emptyList(), profile = null, brewSeries = null)) else row
+                } else unreadable += r.id
             }
             after = page.last().rid
             if (page.size < PAGE) break
@@ -64,6 +68,11 @@ internal class HistoryAuthority(
     }
 
     fun idsWithProfile(): Set<String> = db.now { it.idsWithProfile() }.toHashSet()
+
+    /** The actual visible canonical row, if native; null for legacy side-series rows. */
+    fun inline(id: String): DbRow? = db.now { it.get(listOf(id)) }.firstOrNull()?.let { r ->
+        if (isNativeRow(r.rowJson)) tables.decodeRow(r.rowJson) else null
+    }
 
     /** [id]'s profile and brew series as stored; both null when it has none. */
     fun heavy(id: String): Pair<JsonObject?, BrewSeries?> {
@@ -85,7 +94,10 @@ internal class HistoryAuthority(
                 pulled = shot.id in pulled,
             )
         }
-        val written = source.lock.withLock { db.now { it.upsert(ins) } }
+        val written = source.lock.withLock {
+            source.requireOrdinaryRows(rows.map { it.first.id })
+            db.now { it.upsert(ins) }
+        }
         send(written.change)
         return written.duplicates.mapTo(HashSet()) { it.id }
     }
@@ -117,10 +129,33 @@ internal class HistoryAuthority(
          * fail into stage 2's journal rather than refusing the new store.
          */
         private val HELD = HashMap<String, HistoryDbBridge>()
+        private val SOURCES = HashMap<String, Pair<HistoryDbBridge, SqliteHistorySource>>()
+
+        private fun rememberSource(db: HistoryDbBridge, source: SqliteHistorySource) = synchronized(HELD) {
+            if (HELD[db.path] === db) SOURCES[db.path] = db to source
+        }
+
+        /** Check while the holding lock prevents a concurrent authority takeover.
+         * The new bridge is available even before its source has been installed. */
+        internal fun requireCurrentOrdinary(path: String, ids: Collection<String>): Boolean = synchronized(HELD) {
+            val db = HELD[path]?.takeUnless { it.isClosed } ?: return@synchronized false
+            val source = SOURCES[path]?.takeIf { it.first === db }?.second
+            if (source != null) source.requireOrdinaryRows(ids)
+            else {
+                check(db.now { it.get(ids.distinct()) }.none { isNativeRow(it.rowJson) }) {
+                    "Native recipe history is read-only in this build"
+                }
+                check(db.now { it.syncProjection() }.rows.none { it.held && it.id in ids }) {
+                    "Cannot verify a held history row during authority takeover"
+                }
+            }
+            true
+        }
 
         /** Opens [file] as the truth, taking it over from another store in this process. */
         fun openTakingOver(file: File): HistoryDbBridge = synchronized(HELD) {
             val key = file.absolutePath
+            SOURCES.remove(key)
             HELD.remove(key)?.let { old -> runCatching { old.now { it.closeAll() } } }
             HistoryDbBridge.openNow(file, HistoryDbBridge.options(HistoryRole.AUTHORITY)).also { HELD[key] = it }
         }
@@ -128,15 +163,19 @@ internal class HistoryAuthority(
         /** [db], opened elsewhere (the flip's copy), is this process's holder of [file]. */
         fun hold(file: File, db: HistoryDbBridge) = synchronized(HELD) {
             val key = file.absolutePath
+            if (HELD[key] !== db) SOURCES.remove(key)
             HELD.remove(key)?.takeIf { it !== db }?.let { old -> runCatching { old.now { it.closeAll() } } }
             HELD[key] = db
         }
 
-        private fun release(db: HistoryDbBridge) = synchronized(HELD) { HELD.entries.removeAll { it.value === db } }
+        private fun release(db: HistoryDbBridge) = synchronized(HELD) {
+            HELD.entries.removeAll { it.value === db }
+            SOURCES.entries.removeAll { it.value.first === db }
+        }
 
         /** Erase (S11): every truth file this process holds, closed under the core's lock, before anything goes. */
         fun closeEveryHeld() {
-            val all = synchronized(HELD) { HELD.values.toList().also { HELD.clear() } }
+            val all = synchronized(HELD) { HELD.values.toList().also { HELD.clear(); SOURCES.clear() } }
             for (b in all) runCatching { b.now { it.closeAll() } }
         }
     }

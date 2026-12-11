@@ -428,6 +428,7 @@ dependencies = [
  "de1-relay",
  "de1-relay-app",
  "getrandom",
+ "serde",
  "serde_json",
  "tempfile",
  "uniffi",

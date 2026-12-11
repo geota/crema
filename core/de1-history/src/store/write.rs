@@ -27,43 +27,7 @@ use crate::change::{ChangeKinds, ChangeSet};
 use crate::derive::{DERIVE_V, Derived, derive_live, derive_row, derive_value, row_id};
 use crate::query::Live;
 
-/// A row to write: its `row_json` (the P3 `ShotRow`, the truth), and on
-/// Android its heavy parts.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RowIn {
-    /// The row, as a JSON object with an `id`.
-    pub row_json: String,
-    /// Profile and brew series, for `shot_heavy`. `None`, or a field `None`,
-    /// keeps what is stored (M10).
-    pub heavy: Option<Heavy>,
-    /// The row was pulled from a remote (Visualizer): when it is new and
-    /// another row already holds its `visualizer_id`, nothing is written and
-    /// the existing row's id comes back (N8).
-    pub pulled: bool,
-}
-
-impl RowIn {
-    /// A row with no heavy parts, not pulled.
-    #[must_use]
-    pub fn new(row_json: impl Into<String>) -> RowIn {
-        RowIn {
-            row_json: row_json.into(),
-            heavy: None,
-            pulled: false,
-        }
-    }
-}
-
-/// A row's heavy parts (`shot_heavy`, Android). Truth after the flip.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Heavy {
-    /// The profile, as JSON.
-    pub profile_json: Option<String>,
-    /// The brew series, as JSON.
-    pub brew_series_json: Option<String>,
-}
+pub use crate::capture::{Heavy, RowIn};
 
 /// A pulled row that wasn't inserted, because another row holds its
 /// `visualizer_id` (N8).

@@ -334,6 +334,124 @@ pub struct BrewDebitBag {
     pub weight: crate::BagWeight,
 }
 
+impl BrewDebitBag {
+    fn matches_bean(&self, bean_id: Option<&str>) -> bool {
+        Some(self.bean_id.as_str()) == bean_id
+            && !self.bean_id.trim().is_empty()
+            && self.weight.remaining.is_finite()
+            && self.weight.remaining >= 0.0
+            && self.weight.bag_size.is_finite()
+            && self.weight.bag_size >= 0.0
+    }
+}
+
+fn selected_bean(row: &crate::StoredShot) -> Option<&str> {
+    row.bean.as_ref().and_then(|bean| bean.bean_id.as_deref())
+}
+
+/// Fresh actual kept component's existing shot debit, before any closing
+/// hand-brew effect. A recorded dose takes precedence over the shell's
+/// ordinary profile-dose fallback. Undo never creates a new plan: its
+/// physical completion already debited the ground coffee.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentDebitPlan {
+    pub row_id: String,
+    pub bag: Option<BrewDebitBag>,
+    pub dose_g: Option<f32>,
+    pub debit: crate::ShotDebit,
+}
+
+impl ComponentDebitPlan {
+    /// Exact plan for a fresh kept component. The caller supplies current
+    /// local bag facts and the existing fallback dose if the row lacks it.
+    #[must_use]
+    pub fn for_row(
+        row: &crate::StoredShot,
+        bag: Option<&BrewDebitBag>,
+        fallback_dose_g: Option<f32>,
+    ) -> Option<Self> {
+        row.run.as_ref()?;
+        Self::physical_plan(row, bag, fallback_dose_g)
+    }
+
+    /// The same existing arithmetic for the actual unlinked aborted pull,
+    /// at its physical end rather than when Undo later keeps it.
+    #[must_use]
+    pub fn for_aborted_row(
+        row: &crate::StoredShot,
+        bag: Option<&BrewDebitBag>,
+        fallback_dose_g: Option<f32>,
+    ) -> Option<Self> {
+        if row.run.is_some() || row.recipe_name.is_some() || row.record.samples.is_empty() {
+            return None;
+        }
+        Self::physical_plan(row, bag, fallback_dose_g)
+    }
+
+    fn physical_plan(
+        row: &crate::StoredShot,
+        bag: Option<&BrewDebitBag>,
+        fallback_dose_g: Option<f32>,
+    ) -> Option<Self> {
+        let bean_id = selected_bean(row);
+        let dose_g = row.metadata.dose.or(fallback_dose_g);
+        if row.replay
+            || row.mirror_copy
+            || row.run_only
+            || row.brew_method.is_some()
+            || dose_g.is_some_and(|g| !g.is_finite())
+            || bag.is_some_and(|b| !b.matches_bean(bean_id))
+        {
+            return None;
+        }
+        Some(Self {
+            row_id: row.id.clone(),
+            bag: bag.cloned(),
+            dose_g,
+            debit: crate::shot_debit(&crate::ShotDebitInput {
+                has_bag: bean_id.is_some(),
+                bag: bag.map(|b| b.weight),
+                dose_g,
+                debit: true,
+            }),
+        })
+    }
+
+    /// The actual captured row must already be stamped with this effect.
+    #[must_use]
+    pub fn matches(&self, row: &crate::StoredShot) -> bool {
+        Self::for_row(row, self.bag.as_ref(), self.dose_g).as_ref() == Some(self)
+            && row.bag_debit == self.debit.bag_debit
+    }
+
+    /// Exact stamped actual abort, before it acquires any RunRef on Undo.
+    #[must_use]
+    pub fn matches_aborted(&self, row: &crate::StoredShot) -> bool {
+        Self::for_aborted_row(row, self.bag.as_ref(), self.dose_g).as_ref() == Some(self)
+            && row.bag_debit == self.debit.bag_debit
+    }
+
+    /// Input to a later summary using the same bag in this transaction.
+    #[must_use]
+    pub fn post_bag(&self) -> Option<BrewDebitBag> {
+        self.bag.clone().map(|mut bag| {
+            bag.weight.remaining = self.debit.remaining.unwrap_or(bag.weight.remaining);
+            bag
+        })
+    }
+}
+
+/// The journal-only effect of a real aborted pull. The captured row is not
+/// inserted into history before Undo; only its debit and the active session
+/// checkpoint are committed at physical completion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AbortedGroundEffect {
+    pub shot_json: String,
+    pub plan: ComponentDebitPlan,
+}
+
 /// An immutable once-debit plan bound to the new actual summary ID. The
 /// history receipt fingerprints this plan; it does not itself edit bags.
 /// Shell journal/ack integration must apply it once, after the history write.
@@ -347,15 +465,8 @@ pub struct BrewDebitPlan {
 
 impl BrewDebitPlan {
     fn for_row(row: &crate::StoredShot, bag: Option<&BrewDebitBag>) -> Option<Self> {
-        let bean_id = row.bean.as_ref().and_then(|bean| bean.bean_id.as_deref());
-        if bag.is_some_and(|b| {
-            Some(b.bean_id.as_str()) != bean_id
-                || b.bean_id.trim().is_empty()
-                || !b.weight.remaining.is_finite()
-                || b.weight.remaining < 0.0
-                || !b.weight.bag_size.is_finite()
-                || b.weight.bag_size < 0.0
-        }) {
+        let bean_id = selected_bean(row);
+        if bag.is_some_and(|b| !b.matches_bean(bean_id)) {
             return None;
         }
         Some(Self {
@@ -382,7 +493,7 @@ impl BrewDebitPlan {
 /// The one actual row, allocated at live closure but not writable until the
 /// caller supplies its ordered bag facts. A failed match leaves it intact;
 /// successful completion consumes it. Never created by resume or import.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LiveBrewSummaryDraft {
     row: Option<crate::StoredShot>,
 }

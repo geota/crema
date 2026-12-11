@@ -3048,7 +3048,14 @@ data class EventShotCompletedInner (
 	/// armed at all (nothing was expected to fire). `serde(default)` (=
 	/// `false`) so a version-skewed consumer parsing an older core's
 	/// event stream still decodes.
-	val ended_without_triggering_stop: Boolean? = null
+	val ended_without_triggering_stop: Boolean? = null,
+	/// The native identity of the ordered recipe-capture handoff this
+	/// completion queued — an attributed shot, or an unowned one queued
+	/// behind earlier handoffs — which the shell must name to take it.
+	/// `None` when it queued none: the ordinary `take_stored_shot` path
+	/// applies and no recipe context may be kept for it.
+	/// `serde(default)` so an older core's stream still decodes.
+	val recipe_capture: UInt? = null
 )
 
 /// Generated type representing the anonymous struct variant `WaterSessionStarted` of the `Event` Rust enum
@@ -13919,6 +13926,12 @@ enum class StopReason(val string: String) {
 	/// `stop_by_scale_button`; the shells show it on the live Last shot card.
 	@SerialName("ScaleButton")
 	ScaleButton("ScaleButton"),
+	/// The milk probe reached the steam target (`crate::milk_stop`,
+	/// milk-probes spec §3.2). A steam stop, never an espresso one: it ends
+	/// the open `Steam` session with an Idle request, as every app stop does
+	/// (decision 41).
+	@SerialName("MilkTemperature")
+	MilkTemperature("MilkTemperature"),
 }
 
 /// Generated type representing the anonymous struct variant `RateLimited` of the `SyncFailure` Rust enum

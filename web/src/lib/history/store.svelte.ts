@@ -1781,6 +1781,14 @@ export class HistoryStore {
 		this.adoptRecords(new Map(records.map((r) => [r.id, r])), null);
 	}
 
+	/** An ordered recipe capture was committed by the authority, not by
+	 * `recordCaptured`. Refresh only these rows; never upsert them again. */
+	async adoptRecipeCaptureRows(ids: readonly string[]): Promise<void> {
+		if (!this.sqlite || !this.db || this.mode !== 'idb') throw new Error('Local recipe capture requires stage 2');
+		const found = await this.db.rowsOf(ids);
+		this.adoptRecords(found, ids);
+	}
+
 	private applyHeard(): void {
 		const ids = [...this.heard];
 		this.heard.clear();

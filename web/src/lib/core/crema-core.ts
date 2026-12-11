@@ -3326,6 +3326,15 @@ export type Event =
 	 * event stream still decodes.
 	 */
 	ended_without_triggering_stop?: boolean;
+	/**
+	 * The native identity of the ordered recipe-capture handoff this
+	 * completion queued — an attributed shot, or an unowned one queued
+	 * behind earlier handoffs — which the shell must name to take it.
+	 * `None` when it queued none: the ordinary `take_stored_shot` path
+	 * applies and no recipe context may be kept for it.
+	 * `serde(default)` so an older core's stream still decodes.
+	 */
+	recipe_capture?: number;
 }}
 	/**
 	 * A hot-water or flush session began (the DE1 entered the `HotWater` or
@@ -12792,6 +12801,13 @@ export enum StopReason {
 	 * `stop_by_scale_button`; the shells show it on the live Last shot card.
 	 */
 	ScaleButton = "ScaleButton",
+	/**
+	 * The milk probe reached the steam target (`crate::milk_stop`,
+	 * milk-probes spec §3.2). A steam stop, never an espresso one: it ends
+	 * the open `Steam` session with an Idle request, as every app stop does
+	 * (decision 41).
+	 */
+	MilkTemperature = "MilkTemperature",
 }
 
 /** What a failed cloud call means. */

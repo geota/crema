@@ -57,6 +57,7 @@ import { CHANGES_CHANNEL, OWNER_LOCK, RPC_CHANNEL, TAB_LOCK_PREFIX } from './nam
 import type { IndexSyncLike, P3Source, SyncDeps } from './index-sync.js';
 import { runFlip, type FlipArgs, type FlipCapture, type FlipOutcome } from './flip.js';
 import { lateRows, type LateImport } from './late.js';
+import { RECIPE_CAPTURE_LOCK } from './recipe-capture.js';
 import { dbFileName, doneRecordText, generationOf, parseDoneRecord } from './marker.js';
 import { SNAPSHOT_FILE, SNAPSHOT_PREV_FILE } from './names.js';
 import {
@@ -138,6 +139,8 @@ export interface WorkerScope {
 }
 
 export interface OwnerDeps {
+	/** The outstanding recipe RPC identity must not be pruned before acknowledgement. */
+	recipeJournal?(): Promise<import('./recipe-capture.js').RecipeJournalItem | null>;
 	scope: WorkerScope;
 	engine: Engine;
 	locks: LockManagerLike;
@@ -194,6 +197,7 @@ class Owner {
 	#indexReason = 'ok';
 	/** The last `write_seq` posted (S14). */
 	#posted = 0;
+	#lateRowsPending = false;
 	#reopen: ReturnType<typeof setTimeout> | null = null;
 	/** The recovery this owner made (W5c): from the lost file, into generation `n`. */
 	#recovered: { from: string; generation: number } | null = null;
@@ -509,22 +513,11 @@ class Owner {
 			}
 			if (gone()) return;
 			if (stage1 && t.role === 'index') this.#startSync(db);
-			// Stage 2: late rows, before the first answer (SPEC §11 steps 8 and 9, M9).
-			if (!stage1 && t.role === 'authority' && this.#d.flip) {
-				const source = this.#d.flip.source();
-				try {
-					await lateRows({ db, source, notify: (c) => this.#notify(c), log: this.#d.flip.log });
-				} catch (e) {
-					// The P3 store couldn't be read: the rows wait for the next open.
-					this.#d.flip.log?.(`late rows: ${engineError(e).code} ${engineError(e).message}`);
-				} finally {
-					try {
-						source.close();
-					} catch {
-						// Best-effort.
-					}
-				}
-			}
+			// Stage 2: late rows before the first answer, unless a recipe
+			// journal or exclusive writer fences them. Recovery RPCs must
+			// still be able to reach this newly opened owner.
+			this.#lateRowsPending = !stage1 && t.role === 'authority' && !!this.#d.flip;
+			await this.#tryLateRows();
 		} catch (e) {
 			const code = engineError(e).code;
 			if (stage1) this.#fail('index_fallback', code);
@@ -596,6 +589,7 @@ class Owner {
 		this.#indexReason = 'ok';
 		const db = this.#db;
 		this.#db = null;
+		this.#lateRowsPending = false;
 		if (db) {
 			try {
 				db.close();
@@ -614,12 +608,14 @@ class Owner {
 
 	/** Forget tabs whose lock went more than a day ago (M11). */
 	async #pruneTabs(): Promise<void> {
+		await this.#tryLateRows();
 		const db = this.#db;
 		if (!db || !this.#d.locks.query || this.#seen.size === 0) return;
 		try {
 			const q = await this.#d.locks.query();
 			const held = new Set((q.held ?? []).map((l) => l.name ?? ''));
-			const gone = [...this.#seen].filter((tab) => !held.has(TAB_LOCK_PREFIX + tab));
+			const pendingRecipeTab = (await this.#d.recipeJournal?.())?.tab;
+			const gone = [...this.#seen].filter((tab) => tab !== pendingRecipeTab && !held.has(TAB_LOCK_PREFIX + tab));
 			if (gone.length === 0) return;
 			await db.call('pruneTabs', { gone, beforeMs: this.#now() - PRUNE_AFTER_MS });
 		} catch {
@@ -666,7 +662,7 @@ class Owner {
 				return;
 			}
 			try {
-				answer(true, await this.#serve(req));
+				answer(true, await this.#serveWithWriterGate(req));
 			} catch (e) {
 				const err = engineError(e);
 				answer(false, err);
@@ -674,6 +670,57 @@ class Owner {
 				// corrupt): reopen it, so it's rebuilt (W2).
 				if (this.#sync && BROKEN.has(err.code)) this.#broken(err.code);
 			}
+		});
+	}
+
+	/** Ordinary mutations share the recipe writer gate. Never queue for its
+	 * lock on the owner queue: the exclusive holder still needs our exact
+	 * recipe RPCs to finish and retire the journal. A refused ordinary write
+	 * has not consumed its sequence and follows its existing retry path. */
+	async #withOrdinaryWriter(work: () => Promise<unknown>): Promise<unknown> {
+		return this.#d.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
+			if (!lock || await this.#d.recipeJournal?.()) {
+				throw { code: 'recipeBusy', message: 'Local recipe capture must be acknowledged before history writes' };
+			}
+			return work();
+		});
+	}
+
+	/** Deferred startup import runs only under admitted shared mutation. */
+	async #runLateRows(): Promise<void> {
+		const db = this.#db;
+		const flip = this.#d.flip;
+		if (!this.#lateRowsPending || !db || !flip || this.#releasing) return;
+		this.#lateRowsPending = false;
+		const source = flip.source();
+		try {
+			await lateRows({ db, source, notify: (c) => this.#notify(c), log: flip.log });
+		} catch (e) {
+			// The P3 store couldn't be read: the rows wait for the next open.
+			flip.log?.(`late rows: ${engineError(e).code} ${engineError(e).message}`);
+		} finally {
+			try { source.close(); } catch { /* Best-effort. */ }
+		}
+	}
+
+	async #tryLateRows(): Promise<void> {
+		if (!this.#lateRowsPending) return;
+		try { await this.#withOrdinaryWriter(() => this.#runLateRows()); }
+		catch { /* Pending journal, unreadable journal, or exclusive holder: defer. */ }
+	}
+
+	async #serveWithWriterGate(req: Request): Promise<unknown> {
+		const ordinaryMutation = req.op === 'write' || req.op === 'drain' || req.op === 'importLate' ||
+			req.op === 'recover' || req.op === 'snapshot' ||
+			(req.op === 'once' && (req.name === 'releaseHolds' || req.name === 'deleteHeld'));
+		if (this.#stage !== 2) return this.#serve(req);
+		if (!ordinaryMutation) {
+			if (req.op === 'read') await this.#tryLateRows();
+			return this.#serve(req);
+		}
+		return this.#withOrdinaryWriter(async () => {
+			await this.#runLateRows();
+			return this.#serve(req);
 		});
 	}
 
@@ -737,6 +784,19 @@ class Owner {
 					throw { code: 'otherStage', message: 'the export walk is stage 2’s' };
 				}
 				this.#sameFile(req);
+				if (req.name === 'recipeCaptureAuthority' || req.name === 'recipeCaptureGroupEvidence') await this.#requireRecipeWriter();
+				if (req.name === 'recipeCaptureApply') {
+					const item = req.arg as import('./recipe-capture.js').CaptureItem;
+					await this.#requireRecipeJournal(item);
+					const applied = (await db.call(req.name, item)) as Applied;
+					this.#seen.add(item.tab);
+					if (applied.outcome === 'done') this.#notify(applied.written.change);
+					return applied;
+				}
+				if (req.name === 'recipeUnownedRow') return this.#unownedRow(db, req.arg as import('./recipe-capture.js').UnownedItem);
+				if (req.name === 'recipeCaptureAckGround' || req.name === 'recipeCaptureEffects') {
+					await this.#requireRecipeJournal((req.arg as { item: import('./recipe-capture.js').CaptureItem }).item);
+				}
 				return db.call(req.name, req.arg);
 			case 'drain':
 				if (req.stage !== 2 || this.#stage !== 2) {
@@ -753,6 +813,42 @@ class Owner {
 				this.#notify(out.change);
 				return { imported: out.imported, known: out.known, duplicates: out.duplicates };
 			}
+		}
+	}
+
+	/** The exact path runs under the page's exclusive lock, rather than taking
+	 * a shared lock of its own and deadlocking the owner queue. */
+	async #requireRecipeWriter(): Promise<void> {
+		const held = (await this.#d.locks.query?.())?.held;
+		if (!held?.some((lock) => lock.name === RECIPE_CAPTURE_LOCK && lock.mode === 'exclusive')) {
+			throw { code: 'refused', message: 'No exclusive local recipe writer' };
+		}
+	}
+
+	/**
+	 * An unowned shot's exact row, under the journal that froze it: applied
+	 * once as the envelope's own tab and sequence, so a resend after a lost
+	 * reply is `alreadyApplied`, never a second write. Ordinary writes stay
+	 * fenced while the envelope is pending; this is its delivery.
+	 */
+	async #unownedRow(db: EngineDb, item: import('./recipe-capture.js').UnownedItem): Promise<Applied['outcome']> {
+		await this.#requireRecipeJournal(item);
+		const rowJson = item.unowned?.rowJson;
+		if (!item.tab.startsWith('unowned:') || typeof rowJson !== 'string') throw { code: 'refused', message: 'No unowned row to deliver' };
+		if ((JSON.parse(rowJson) as { run?: unknown }).run != null) throw { code: 'refused', message: 'Ordinary row has recipe ownership' };
+		this.#seen.add(item.tab);
+		const applied = (await db.call('apply', { tab: item.tab, seq: item.seq, atMs: item.atMs, write: { kind: 'upsert', rows: [{ rowJson }] } })) as Applied;
+		if (applied.outcome === 'done') this.#notify(applied.written.change);
+		else if (applied.outcome !== 'alreadyApplied') throw { code: 'refused', message: `Unowned row ${applied.outcome}` };
+		return applied.outcome;
+	}
+
+	/** Capture mutations/effects are never accepted without the actual journal. */
+	async #requireRecipeJournal(item: import('./recipe-capture.js').RecipeJournalItem): Promise<void> {
+		await this.#requireRecipeWriter();
+		const pending = await this.#d.recipeJournal?.();
+		if (!pending || JSON.stringify(pending) !== JSON.stringify(item)) {
+			throw { code: 'refused', message: 'No matching local recipe capture journal' };
 		}
 	}
 

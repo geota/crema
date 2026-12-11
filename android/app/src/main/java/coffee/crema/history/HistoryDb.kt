@@ -7,6 +7,10 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import coffee.crema.core.BrewSeries
 import coffee.crema.core.ShotSummary
+import coffee.crema.core.shotSummary
+import coffee.crema.visualizer.storedShotFromBackupJson
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -148,7 +152,12 @@ internal class HistoryDb(
 }
 
 /** A row as `shots.db` holds it: the shot without its series, and its summary. */
-internal data class DbRow(val shot: StoredShot, val summary: ShotSummary?)
+internal data class DbRow(
+    val shot: StoredShot,
+    val summary: ShotSummary?,
+    val native: Boolean = false,
+    val inlineProfile: Boolean = native && shot.profile != null,
+)
 
 /**
  * The M4 hook (#310 A1, SQLite SPEC §3): what [HistoryTables.write] calls
@@ -265,6 +274,20 @@ internal class HistoryTables(private val json: Json, private val hook: ShotsHook
 
     fun decodeRow(rowJson: String): DbRow {
         val obj = json.parseToJsonElement(rowJson).jsonObject
+        if (isNativeRow(obj)) {
+            // Rust's actual row is the truth, including inline samples, profile
+            // and brew series. Validate in Rust before using Android's tolerant
+            // backup adapter as a display projection (never a rewrite).
+            val summary = json.decodeFromString(ShotSummary.serializer(), shotSummary(rowJson))
+            val projected = checkNotNull(storedShotFromBackupJson(obj, json))
+            val record = obj.getValue("record").jsonObject
+            val samples = record.getValue("samples") as JsonArray
+            check(projected.samples.size == samples.size && summary.sampleCount == samples.size.toUInt()) { "Unreadable native shot samples" }
+            check(obj["profile"].let { it == null || it == JsonNull || projected.profile != null }) { "Unreadable native shot profile" }
+            check(obj["brewSeries"].let { it == null || it == JsonNull || projected.brewSeries != null }) { "Unreadable native brew series" }
+            check(summary.brewSampleCount == (projected.brewSeries?.samples?.size ?: 0).toUInt()) { "Unreadable native brew samples" }
+            return DbRow(projected.copy(peakWeightG = summary.peakWeight), summary, native = true)
+        }
         val summary = obj[SUMMARY]?.let { runCatching { json.decodeFromJsonElement(ShotSummary.serializer(), it) }.getOrNull() }
         return DbRow(json.decodeFromJsonElement(StoredShot.serializer(), JsonObject(obj - SUMMARY)), summary)
     }
@@ -470,3 +493,7 @@ internal inline fun <T> SQLiteDatabase.inTransaction(block: SQLiteDatabase.() ->
         endTransaction()
     }
 }
+
+/** A native row must stay in its canonical format until lossless editing is supported. */
+internal fun isNativeRow(obj: JsonObject): Boolean = "record" in obj || "formatVersion" in obj && "completedAt" in obj
+internal fun isNativeRow(raw: String): Boolean = isNativeRow(Json.parseToJsonElement(raw).jsonObject)

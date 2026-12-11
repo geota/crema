@@ -4321,6 +4321,22 @@ pub struct CremaBridge {
     trap_simulated: Cell<bool>,
 }
 
+/// Opaque actual physical handoff, with the same Rust draft and Undo
+/// provenance as the native bridge. Free it after commit or Undo expiry.
+#[wasm_bindgen]
+pub struct RecipeShotHandoff {
+    inner: de1_app::RecipeShotHandoff,
+}
+#[wasm_bindgen]
+impl RecipeShotHandoff {
+    pub fn snapshot_json(&self) -> Result<String, String> {
+        self.inner.snapshot_json()
+    }
+    pub fn prepare_capture_json(&mut self, facts_json: &str) -> Result<String, String> {
+        self.inner.prepare_capture_json(facts_json)
+    }
+}
+
 /// Everything a [`CremaBridge`] call may touch — see "Surviving a panic".
 struct BridgeState {
     core: CremaCore,
@@ -4332,6 +4348,12 @@ struct BridgeState {
 }
 
 impl BridgeState {
+    fn local_recipe_core(&mut self) -> Result<&mut CremaCore, String> {
+        if self.stashed.is_some() {
+            return Err("Replay cannot capture a local recipe".into());
+        }
+        Ok(&mut self.core)
+    }
     fn new() -> Self {
         Self {
             core: CremaCore::new(),
@@ -4579,6 +4601,103 @@ impl CremaBridge {
     /// `ShotCompleted`; one-shot. See `CremaCore::take_stored_shot`.
     pub fn take_stored_shot(&self, ctx_json: &str) -> Result<String, String> {
         self.state().core.take_stored_shot_json(ctx_json)
+    }
+
+    // ── Ordered local recipe capture (schema-3 authority only) ──
+
+    pub fn recipe_attributed_active(&self) -> bool {
+        let s = self.state();
+        s.stashed.is_none() && s.core.recipe_attributed_active()
+    }
+    pub fn recipe_pending_kind(&self) -> Option<String> {
+        let s = self.state();
+        if s.stashed.is_some() {
+            None
+        } else {
+            s.core.recipe_pending_kind()
+        }
+    }
+    pub fn recipe_run_view_json(&self) -> Result<String, String> {
+        self.state().core.recipe_run_view_json()
+    }
+    pub fn recipe_arm_local_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_arm_local_json(request)
+    }
+    pub fn recipe_checkpoint_local_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_checkpoint_local_json(request)
+    }
+    pub fn recipe_resume_local_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_resume_local_json(request)
+    }
+    pub fn recipe_pending_capture(&self) -> Option<u32> {
+        let s = self.state();
+        if s.stashed.is_some() {
+            None
+        } else {
+            s.core.recipe_pending_capture()
+        }
+    }
+    pub fn recipe_take_shot_json(
+        &self,
+        capture_id: u32,
+        ctx: &str,
+    ) -> Result<Option<RecipeShotHandoff>, String> {
+        Ok(self
+            .state()
+            .local_recipe_core()?
+            .recipe_take_shot_json(capture_id, ctx)?
+            .map(|inner| RecipeShotHandoff { inner }))
+    }
+    /// The unowned head of completion `capture_id`, as `StoredShot` JSON
+    /// (`null` when it has no telemetry).
+    pub fn recipe_take_unowned_json(&self, capture_id: u32, ctx: &str) -> Result<String, String> {
+        Ok(self
+            .state()
+            .local_recipe_core()?
+            .recipe_take_unowned_json(capture_id, ctx)?
+            .unwrap_or_else(|| "null".into()))
+    }
+    /// The local capture route takes ownership of every recordable completion.
+    pub fn recipe_set_local_capture(&self, enabled: bool) -> Result<(), String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_set_local_capture(enabled);
+        Ok(())
+    }
+    pub fn recipe_take_session_json(&self, facts: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_take_session_json(facts)
+    }
+    pub fn recipe_hand_input_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_hand_input_json(request)
+    }
+    pub fn recipe_runner_action_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_runner_action_json(request)
+    }
+    pub fn recipe_detach_local_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_detach_local_json(request)
+    }
+    pub fn recipe_keep_discard_json(
+        &self,
+        handle: &mut RecipeShotHandoff,
+        request: &str,
+    ) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_keep_discard_json(&mut handle.inner, request)
     }
 
     // ── Guided brew sessions (issue #10) ─────────────────────────
