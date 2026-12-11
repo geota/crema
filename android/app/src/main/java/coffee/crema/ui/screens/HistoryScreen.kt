@@ -500,7 +500,7 @@ fun HistoryScreen(
                         CremaFilterChip(
                             label = "All",
                             selected = profileFilter == null,
-                            count = ui.history.size,
+                            count = coffee.crema.ui.rememberChipTotal(vm, chip, ui.history.size, ui.history.version),
                             onClick = { profileFilter = null },
                         )
                         // Pinned shots, once there are any (or while the filter is on).

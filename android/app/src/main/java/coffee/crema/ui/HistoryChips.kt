@@ -21,6 +21,17 @@ private val CHIP_OPTIONS = listOf(
     SegOption(HistoryChip.RECIPES.name, "Recipes"),
 )
 
+/**
+ * The "All" pill's count under [chip]: every row with the chip on All, else
+ * only the rows the chip keeps, so the two "All"s never disagree.
+ */
+@Composable
+internal fun rememberChipTotal(vm: MainViewModel, chip: HistoryChip, total: Int, version: Any): Int {
+    return if (chip == HistoryChip.ALL) total else androidx.compose.runtime.remember(version, chip, total) {
+        vm.historyRows().count { coffee.crema.history.inHistoryChip(it, chip) }
+    }
+}
+
 /** The chip as the list memory keeps it (a name), and back. */
 internal fun historyChipOf(saved: String): HistoryChip = HistoryChip.entries.firstOrNull { it.name == saved } ?: HistoryChip.ALL
 

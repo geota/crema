@@ -230,8 +230,10 @@ fun PhoneHistoryScreen(
     }
 
     val phoneLeaveGuard = coffee.crema.ui.components.LocalLeaveGuard.current
-    // Save as recipe's Includes sheet; the recipe then opens in the pushed editor.
-    coffee.crema.ui.recipes.SaveAsRecipeSheet(vm, onOpened = { onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE) })
+    // Save as recipe's Includes sheet; the recipe then opens in the pushed editor
+    // (with one part only, the VM opens it without the sheet).
+    val openRecipeEditor = { onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE) }
+    coffee.crema.ui.recipes.SaveAsRecipeSheet(vm, onOpened = openRecipeEditor)
     if (detail != null) {
         BackHandler { detailId = null }
         PhoneShotDetail(
@@ -256,7 +258,7 @@ fun PhoneHistoryScreen(
             hasCapture = detailHasCapture,
             onDownloadCapture = { exportScope.launch { vm.shotCaptureFile(detail.id)?.let { (name, text) -> launchSave(name, text) } } },
             onLogAgain = { openLogBrew(detail) },
-            onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, detail.id) }.takeIf { ui.recipeRun.onRecipes },
+            onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, detail.id, openRecipeEditor) }.takeIf { ui.recipeRun.onRecipes },
         )
         return
     }
@@ -353,11 +355,12 @@ fun PhoneHistoryScreen(
                 // The six most used, the selected one, then "More…" (X10, #643).
                 val profileSplit = coffee.crema.history.profilePills(byProfile, profileFilter)
                 val pinnedCount = history.facets.pinned
+                val allCount = coffee.crema.ui.rememberChipTotal(vm, chip, ui.history.size, ui.history.version)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     CremaFilterChipRow(
                         modifier = Modifier.weight(1f),
                         chips = buildList {
-                            add(FilterChipSpec("all", "All", ui.history.size))
+                            add(FilterChipSpec("all", "All", allCount))
                             // Pinned shots, once there are any (or while the filter is on).
                             if (pinnedCount > 0 || pinnedOnly) add(FilterChipSpec("pinned", "Pinned", pinnedCount))
                             profileSplit.pills.forEach { (name, count) -> add(FilterChipSpec("p:$name", name, count)) }

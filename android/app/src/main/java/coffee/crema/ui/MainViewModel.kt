@@ -798,9 +798,10 @@ class MainViewModel @JvmOverloads constructor(
 
     /**
      * Save shot [id] as a recipe: its run's recipe when it was part of a run,
-     * else the hand brew or the shot itself. Opens the Includes sheet.
+     * else the hand brew or the shot itself. Opens the Includes sheet, or with
+     * one part only (a lone shot) the editor straight away, then [onOpened].
      */
-    fun startSaveAsRecipe(owner: String, id: String) {
+    fun startSaveAsRecipe(owner: String, id: String, onOpened: () -> Unit = {}) {
         viewModelScope.launch {
             val shot = library.loadShotOrNull(id) ?: run { notifyUser("Couldn’t read that shot just now."); return@launch }
             val runId = (shot.run as? kotlinx.serialization.json.JsonObject)?.get("runId")
@@ -816,7 +817,11 @@ class MainViewModel @JvmOverloads constructor(
                 else -> coffee.crema.ui.recipes.SaveAsSource.Shot(coffee.crema.visualizer.wireShotJson(shot, forBackup = true))
             }
             coffee.crema.ui.recipes.RecipeSaveAs.plan({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, source)
-                .onSuccess { plan -> _saveAs.value = coffee.crema.ui.recipes.SaveAsSheet(owner, plan) }
+                .onSuccess { plan ->
+                    _saveAs.value = coffee.crema.ui.recipes.SaveAsSheet(owner, plan)
+                    // One part only (a shot's Shot step): nothing to choose, straight to the editor.
+                    if (plan.rows.size <= 1 && confirmSaveAsRecipe(plan.rows.map { true })) onOpened()
+                }
                 .onFailure { notifyUser(it.message ?: "Couldn’t save that as a recipe.") }
         }
     }
