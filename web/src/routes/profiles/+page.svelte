@@ -1,7 +1,11 @@
 <script lang="ts">
 	import Icon from '#lib/icons/Icon.svelte';
 	import RecipeMigrationNotice from '#lib/components/brew/RecipeMigrationNotice.svelte';
-	import { appBoot } from '#lib/state/app-boot.svelte.js';
+	import { appBoot, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
+	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
+	import NewRecipeSheet from '#lib/components/recipes/NewRecipeSheet.svelte';
+	import RecipeImportSheet from '#lib/components/recipes/RecipeImportSheet.svelte';
+	import { importLibrary, importPreview, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -524,9 +528,18 @@
 	 */
 	async function onImportFilesChosen(event: Event): Promise<void> {
 		const input = event.currentTarget as HTMLInputElement;
-		const files = input.files;
+		// Copy first: Chromium empties the same FileList when the value is reset.
+		const files = input.files ? [...input.files] : [];
 		input.value = '';
-		if (!files || files.length === 0) return;
+		if (files.length === 0) return;
+		// On the recipe boot a recipe file opens the recipe import (R11).
+		if (RECIPE_BOOT_ENABLED && files.length === 1) {
+			const text = await files[0].text();
+			if (isRecipeFile(files[0].name, text)) {
+				recipeImport = { text, fileName: files[0].name };
+				return;
+			}
+		}
 		importing = true;
 		importBanner = null;
 		// The whole library — hidden built-ins included — so a re-import is
@@ -625,6 +638,28 @@
 	let recipeEditing = $state<BrewRecipe | null>(null);
 	let recipeEditingNew = $state(false);
 
+	// ── The one editor, New recipe and recipe import (R11, recipe boot) ──
+	let docEditing = $state<{ doc: RecipeDocJson; isNew: boolean } | null>(null);
+	let newSheet = $state(false);
+	let recipeImport = $state<{ text: string; fileName: string } | null>(null);
+
+	/** Open a stored recipe (or a built-in, read only) in the one editor. */
+	function editDoc(id: string): void {
+		const doc = recipeStore.doc(id);
+		if (doc) docEditing = { doc, isNew: false };
+	}
+
+	/** A Crema share file by name, else anything the recipe importer reads. */
+	function isRecipeFile(name: string, text: string): boolean {
+		if (name.toLowerCase().endsWith('.crema-recipe.json')) return true;
+		try {
+			importPreview(text, importLibrary([], []));
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	// ── Your methods — the user's own brewers (issue #10 feedback) ───────
 	const customMethods = getCustomMethodStore();
 	/** The add / edit dialog: `null` closed, `'new'` adding, else the method being edited. */
@@ -647,6 +682,10 @@
 	}
 
 	function newRecipe(): void {
+		if (RECIPE_BOOT_ENABLED) {
+			newSheet = true;
+			return;
+		}
 		recipeEditing = newRecipeFor('pourover');
 		recipeEditingNew = true;
 	}
@@ -655,7 +694,9 @@
 	 *  save a credited copy and open it in the editor. */
 	function duplicateRecipe(r: BrewRecipe): void {
 		const copy = recipeStore.duplicate(r.id);
-		if (copy) {
+		if (copy && RECIPE_BOOT_ENABLED) {
+			editDoc(copy.id);
+		} else if (copy) {
 			recipeEditing = copy;
 			recipeEditingNew = false;
 		}
@@ -879,6 +920,21 @@
 					</button>
 				</div>
 			{/if}
+			{#if RECIPE_BOOT_ENABLED && recipeStore.docOnlyRows.length > 0}
+				<div class="pp-recipe-group" data-testid="doc-recipes">
+					<div class="pp-recipe-group-head">Drinks and mixed recipes</div>
+					<div class="pp-recipes-grid">
+						{#each recipeStore.docOnlyRows as r (r.id)}
+							<div class="pp-recipe-card" data-scroll-key={r.id}>
+								<div class="pp-recipe-name">{r.name || 'New recipe'}</div>
+								<div class="pp-recipe-actions">
+									<button class="pp-recipe-btn" onclick={() => editDoc(r.id)}>Edit</button>
+								</div>
+							</div>
+						{/each}
+					</div>
+				</div>
+			{/if}
 			{#if recipeGroups.length > 0}
 				{#each recipeGroups as g (g.method)}
 					<div class="pp-recipe-group">
@@ -928,6 +984,7 @@
 											<button
 												class="pp-recipe-btn"
 												onclick={() => {
+													if (RECIPE_BOOT_ENABLED) return editDoc(r.id);
 													recipeEditingNew = false;
 													recipeEditing = r;
 												}}>Edit</button
@@ -1081,6 +1138,31 @@
 		editing={methodDialog === 'new' ? null : methodDialog}
 		onSave={() => methodDialog = null}
 		onClose={() => methodDialog = null}
+	/>
+{/if}
+
+{#if newSheet}
+	<NewRecipeSheet
+		onPick={(doc) => {
+			newSheet = false;
+			docEditing = { doc, isNew: true };
+		}}
+		onClose={() => (newSheet = false)}
+	/>
+{/if}
+
+{#if docEditing}
+	{#key docEditing.doc.id}
+		<RecipeDocEditor doc={docEditing.doc} isNew={docEditing.isNew} onClose={() => (docEditing = null)} />
+	{/key}
+{/if}
+
+{#if recipeImport}
+	<RecipeImportSheet
+		text={recipeImport.text}
+		fileName={recipeImport.fileName}
+		onImported={(doc) => (docEditing = { doc, isNew: false })}
+		onClose={() => (recipeImport = null)}
 	/>
 {/if}
 

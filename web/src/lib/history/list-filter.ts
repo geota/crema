@@ -28,6 +28,23 @@ export interface ListFilters {
 	readonly method: string;
 	/** Every one must be on the row. */
 	readonly tags: readonly string[];
+	/** The History chip (recipes-unified §4.6, Q5); absent = All. */
+	readonly chip?: HistoryChip;
+}
+
+/** The History chips: All · Shots · Recipes (the core's `Chip`). */
+export type HistoryChip = 'all' | 'shots' | 'recipes';
+
+/**
+ * Whether `s` is under `chip`, as the index's `in_recipe` and Shots rules
+ * read it: Shots are DE1 shot rows (no brew method, not a run-only row),
+ * in a run or not; Recipes are rows in a run, and old guided brews by
+ * their recipe name.
+ */
+export function passesChip(s: AnyShot, chip: HistoryChip): boolean {
+	if (chip === 'shots') return methodOf(s) == null && s.runOnly !== true;
+	if (chip === 'recipes') return !!s.run?.runId?.trim() || !!s.recipeName?.trim();
+	return true;
 }
 
 /** What the predicate looks up beyond the row. */
@@ -52,6 +69,7 @@ export function shotPasses(s: AnyShot, f: ListFilters, lookups: FilterLookups): 
 	if (f.cutoff != null && s.completedAt < f.cutoff) return false;
 	if (f.profile !== 'all' && s.profileName !== f.profile) return false;
 	if (f.pinnedOnly && s.pinned !== true) return false;
+	if (f.chip && !passesChip(s, f.chip)) return false;
 	if (!passesBean(s, f.bean, lookups)) return false;
 	if (f.method !== 'all' && (methodOf(s) ?? 'espresso') !== f.method) return false;
 	// AND semantics: a shot must carry every selected tag, its own or its

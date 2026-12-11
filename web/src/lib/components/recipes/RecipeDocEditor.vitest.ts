@@ -1,0 +1,157 @@
+/**
+ * The one recipe editor (recipes-unified §6.2, R11): every change is a
+ * core op on a draft, Remove offers Undo, nothing saves until Save, and
+ * every way out with changes asks once. Real core, invented recipes.
+ */
+
+import '#lib/testing/dom-stubs.js';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushSync, mount, tick, unmount } from 'svelte';
+
+vi.mock('$app/navigation', () => ({
+	goto: vi.fn(async () => {}),
+	afterNavigate: () => {},
+	beforeNavigate: () => {}
+}));
+
+import { initTestWasm } from '#lib/testing/test-init.js';
+import { resetStorageStateForTest } from '#lib/utils/storage.js';
+import { dismissConfirm, getActiveDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { resetRecipeStoreForTest } from '#lib/brew/recipes.svelte.js';
+import { getToasts, dismissToast } from '#lib/components/shared/toast.svelte.js';
+import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+import { blankRecipeDoc, editRecipe, mintRecipeId, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
+import { StepKindName } from '#lib/core/crema-core.js';
+import RecipeDocEditor from './RecipeDocEditor.svelte';
+
+beforeAll(async () => {
+	await initTestWasm();
+});
+
+let component: ReturnType<typeof mount> | null = null;
+const onClose = vi.fn<() => void>();
+
+/** A V60 with a bloom and a pour, stored. */
+function v60(): RecipeDocJson {
+	let doc = blankRecipeDoc(mintRecipeId(), 1);
+	doc = editRecipe(doc, { type: 'addStep', content: { kind: StepKindName.Bloom, method: 'v60' } }).doc;
+	doc = editRecipe(doc, { type: 'addStep', content: { kind: StepKindName.Pour } }).doc;
+	return editRecipe(doc, { type: 'setName', content: { name: 'Example V60' } }).doc;
+}
+
+function open(doc: RecipeDocJson, isNew = false): HTMLElement {
+	component = mount(RecipeDocEditor, { target: document.body, props: { doc, isNew, onClose } });
+	flushSync();
+	return document.body;
+}
+
+const steps = (root: HTMLElement) => [...root.querySelectorAll('[data-testid="recipe-step"]')];
+const saveBtn = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('[data-testid="recipe-save"]')!;
+
+beforeEach(() => {
+	localStorage.clear();
+	resetStorageStateForTest();
+	resetRecipeStoreForTest();
+	onClose.mockReset();
+});
+
+afterEach(() => {
+	if (component) unmount(component);
+	component = null;
+	for (const t of getToasts()) dismissToast(t.id);
+	const d = getActiveDialog();
+	if (d) dismissConfirm(d.options);
+	document.body.innerHTML = '';
+});
+
+describe('RecipeDocEditor', () => {
+	it('draws the hand brew and one row per step from the core view', () => {
+		const root = open(v60());
+		expect(root.textContent).toContain('Hand brew');
+		expect(steps(root)).toHaveLength(2);
+		expect(saveBtn(root).disabled).toBe(true);
+	});
+
+	it('Remove takes the step out at once, and Undo puts it back', () => {
+		const root = open(v60());
+		steps(root)[0].querySelector<HTMLButtonElement>('[data-testid="recipe-step-remove"]')!.click();
+		flushSync();
+		expect(steps(root)).toHaveLength(1);
+		expect(saveBtn(root).disabled).toBe(false);
+		const undo = getToasts().find((t) => t.action?.label === 'Undo');
+		expect(undo).toBeDefined();
+		undo!.action!.run();
+		flushSync();
+		expect(steps(root)).toHaveLength(2);
+		expect(saveBtn(root).disabled).toBe(true);
+	});
+
+	it('moves a step down, keeping its id', () => {
+		const doc = v60();
+		const root = open(doc);
+		const labels = () => steps(root).map((s) => s.querySelector('.rde-step-label')?.textContent);
+		expect(labels()).toEqual(['Bloom', 'Pour']);
+		root.querySelector<HTMLButtonElement>('[aria-label="Move Bloom down"]')!.click();
+		flushSync();
+		expect(labels()).toEqual(['Pour', 'Bloom']);
+	});
+
+	it('adds a step from the Add a step sheet and opens its sheet', () => {
+		const root = open(v60());
+		root.querySelector<HTMLButtonElement>('[data-testid="recipe-add-step"]')!.click();
+		flushSync();
+		const sheet = root.querySelector('[data-testid="recipe-add-sheet"]')!;
+		const wait = [...sheet.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Wait')!;
+		wait.click();
+		flushSync();
+		expect(steps(root)).toHaveLength(3);
+		expect(root.querySelector('[data-testid="recipe-step-sheet"]')).not.toBeNull();
+	});
+
+	it('saves only on Save, through the store', () => {
+		const doc = v60();
+		getRecipeStore().putDoc(doc);
+		const root = open(doc);
+		const name = root.querySelector<HTMLInputElement>('[data-testid="recipe-name"]')!;
+		name.value = 'Renamed V60';
+		name.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+		expect(getRecipeStore().doc(doc.id)?.name).toBe('Example V60');
+		saveBtn(root).click();
+		flushSync();
+		expect(getRecipeStore().doc(doc.id)?.name).toBe('Renamed V60');
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+
+	it('a new recipe can be saved as it is', () => {
+		const doc = v60();
+		const root = open(doc, true);
+		expect(saveBtn(root).disabled).toBe(false);
+		saveBtn(root).click();
+		flushSync();
+		expect(getToasts().map((t) => t.message)).toEqual(['Saved Example V60']);
+		expect(getRecipeStore().doc(doc.id)).not.toBeNull();
+	});
+
+	it('leaving with changes asks once; keeping them stays open', async () => {
+		const root = open(v60());
+		steps(root)[0].querySelector<HTMLButtonElement>('[data-testid="recipe-step-remove"]')!.click();
+		flushSync();
+		[...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click();
+		await tick();
+		const d = getActiveDialog();
+		expect(d).not.toBeNull();
+		dismissConfirm(d!.options);
+		await tick();
+		await tick();
+		expect(onClose).not.toHaveBeenCalled();
+	});
+
+	it('leaving without changes closes at once', () => {
+		const root = open(v60());
+		[...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click();
+		flushSync();
+		expect(getActiveDialog()).toBeNull();
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+});

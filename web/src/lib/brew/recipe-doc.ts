@@ -1,0 +1,260 @@
+/**
+ * The recipe document calls R11 draws on (recipes-unified §6, §7.3): the
+ * editor's view and ops, Save as recipe's plan, and the Crema share file.
+ * Every rule is the core's (`recipe_call`); this file only types the JSON
+ * and gathers the library facts the views check against.
+ */
+import type {
+	RecipeEditOp,
+	RecipeEditorView,
+	RecipeFacts,
+	RecipeTemplateInfo,
+	ShotProfile,
+	SuggestedName
+} from '#lib/core/crema-core.js';
+import { EditRefusal } from '#lib/core/crema-core.js';
+import { newProfileId, newRecipeId, recipeCall } from '#lib/wasm/de1_wasm.js';
+import { getBeanStore } from '#lib/bean/store.svelte.js';
+import { getProfileStore } from '#lib/profiles/store.svelte.js';
+import { coffeeKey } from '#lib/history/search.js';
+
+/** A stored recipe document: opaque JSON only the core reads. */
+export type RecipeDocJson = Record<string, unknown> & { id: string };
+
+function call<T>(fn: string, input: unknown): T {
+	return JSON.parse(recipeCall(fn, JSON.stringify(input))) as T;
+}
+
+/** What `recipe_edit` gives back. */
+export interface RecipeEditResult {
+	doc: RecipeDocJson;
+	view: RecipeEditorView;
+	/** The op that puts it back; absent when nothing changed. */
+	undo?: RecipeEditOp | null;
+	refused?: EditRefusal | null;
+}
+
+/** A fresh `recipe:` UUID v7, as the core's save and import ask. */
+export const mintRecipeId = (): string => newRecipeId();
+/** A fresh profile UUID v7, for a profile an import brings along. */
+export const mintProfileId = (): string => newProfileId();
+
+/** An empty recipe: the start of New recipe's "By hand" and blank rows. */
+export function blankRecipeDoc(id: string = mintRecipeId(), now: number = Date.now()): RecipeDocJson {
+	return { v: 1, id, name: '', steps: [], createdAt: now, updatedAt: now };
+}
+
+/** The units the views write values in. */
+const UNITS = { weight: 'g', temp: 'c' };
+
+/** The facts the editor checks a recipe against: what this device has. */
+export function recipeFacts(): RecipeFacts {
+	const beans = getBeanStore();
+	const profiles = getProfileStore();
+	const roasterName = (id: string | null | undefined): string | undefined =>
+		id ? beans.allRoasters.find((r) => r.id === id)?.name : undefined;
+	const open = beans.beans.filter((b) => !b.archivedAt && !b.deletedAt);
+	return {
+		library: {
+			profileIds: profiles.all.map((p) => p.id),
+			openCoffeeKeys: [
+				...new Set(
+					open.map((b) => coffeeKey(b.name, roasterName(b.roasterId))).filter((k): k is string => !!k)
+				)
+			],
+			grinderIds: beans.grinders.map((g) => g.id),
+			grinderModels: beans.grinders.map((g) => g.presetId).filter((m): m is string => !!m)
+		}
+	};
+}
+
+export function editorView(doc: RecipeDocJson, facts: RecipeFacts = recipeFacts()): RecipeEditorView {
+	return call<RecipeEditorView>('recipe_editor_view', { doc, facts, units: UNITS });
+}
+
+export function editRecipe(
+	doc: RecipeDocJson,
+	op: RecipeEditOp,
+	facts: RecipeFacts = recipeFacts()
+): RecipeEditResult {
+	return call<RecipeEditResult>('recipe_edit', { doc, op, facts, units: UNITS });
+}
+
+/** Whether `draft` differs from `saved` in anything stored (the leave guard). */
+export function recipeDirty(saved: RecipeDocJson, draft: RecipeDocJson): boolean {
+	return call<{ dirty: boolean }>('recipe_dirty', { saved, draft }).dirty;
+}
+
+/** Why an edit changed nothing, in words. */
+export function refusalText(r: EditRefusal): string {
+	switch (r) {
+		case EditRefusal.StepCap:
+			return '20 steps is the most';
+		case EditRefusal.NoSuchStep:
+			return 'That step is gone';
+		case EditRefusal.UnknownStep:
+			return 'A step from a newer Crema can only move or be removed';
+		case EditRefusal.NotThisKind:
+			return "This step doesn't have that";
+		case EditRefusal.NoHandBrew:
+			return 'There is no hand brew';
+		case EditRefusal.NeedsProfile:
+			return 'Pick a profile first';
+		case EditRefusal.BadValue:
+			return "That value can't be used";
+	}
+}
+
+/** The name a suggestion shows, a hand brew's from its method label. */
+export function suggestionText(s: SuggestedName, methodLabel: (m: string) => string): string {
+	return s.type === 'text' ? s.content.name : methodLabel(s.content.method);
+}
+
+// ── New recipe (§5.3) ──────────────────────────────────────────────────
+
+export function recipeTemplates(): RecipeTemplateInfo[] {
+	return call<RecipeTemplateInfo[]>('recipe_templates', {});
+}
+
+export function recipeFromTemplate(
+	slug: string,
+	ctx: { bagProfileLink: boolean; currentProfile: ShotProfile },
+	id: string,
+	nowMs: number
+): RecipeDocJson | null {
+	return call<RecipeDocJson | null>('recipe_from_template', { slug, ctx, id, nowMs });
+}
+
+// ── Save as recipe (§6.1) ──────────────────────────────────────────────
+
+export type SaveSource =
+	| { kind: 'shot'; shot: unknown }
+	| { kind: 'handBrew'; shot: unknown }
+	| { kind: 'run'; run: unknown };
+
+export interface SavePlanRow {
+	/** The step as it will be stored. */
+	step: Record<string, unknown>;
+	defaultTicked: boolean;
+	/** A capture-ring session: seconds from the shot's end. */
+	offsetS?: number;
+}
+
+export interface SavePlan {
+	rows: SavePlanRow[];
+	suggestedName: SuggestedName;
+	name: string;
+	brew?: Record<string, unknown>;
+	base: Record<string, unknown>;
+}
+
+/** A capture-ring session (none recorded on web yet). */
+export interface CapturedSession {
+	kind: 'water';
+	startedAt: number;
+	grams?: number;
+	volumeMl?: number;
+	tempC?: number;
+}
+
+export function saveAsRecipePlan(source: SaveSource, sessions: CapturedSession[] = []): SavePlan {
+	return call<SavePlan>('save_as_recipe_plan', { source, sessions });
+}
+
+export function recipeFromPlan(plan: SavePlan, ticked: boolean[], id: string, now: number): RecipeDocJson {
+	return call<RecipeDocJson>('recipe_from_plan', { plan, ticked, id, now });
+}
+
+// ── The Crema share file (§7.3) ────────────────────────────────────────
+
+export interface ExportPlan {
+	fileName: string;
+	label: string;
+	text: string;
+}
+
+export function recipeExportPlan(doc: RecipeDocJson): ExportPlan {
+	const beans = getBeanStore();
+	return call<ExportPlan>('recipe_export_plan', {
+		doc,
+		profiles: getProfileStore().customProfiles,
+		grinders: beans.allGrinders.map((g) => ({ id: g.id, name: g.name, presetId: g.presetId ?? null })),
+		containers: []
+	});
+}
+
+/** One reference the import matches against this library. */
+export interface ImportMatch {
+	/** `profile`, `coffee`, `grinder` or `container:<step>`. */
+	key: string;
+	/** The source's name for it. */
+	name?: string | null;
+	/** Local ids that may stand for it. */
+	candidates: string[];
+	/** Only the profile is required: without one the recipe can't run. */
+	required: boolean;
+	/** The one certain match, taken unless the user picks another. */
+	suggestedId?: string | null;
+}
+
+/** The import preview: kept whole and handed back to apply. */
+export interface ImportPreview {
+	format: string;
+	name: string;
+	matches: ImportMatch[];
+	clashes: string[];
+	unknownParts: string[];
+	needsNewerCrema: boolean;
+	grind?: string | null;
+	steps: Record<string, unknown>[];
+	[key: string]: unknown;
+}
+
+export interface ImportResult {
+	recipes: RecipeDocJson[];
+	profiles: unknown[];
+	writes: { kind: string; id?: string }[];
+}
+
+/** What the importer matches against: this device's library. */
+export function importLibrary(recipeNames: string[], recipeIds: string[]): unknown {
+	const beans = getBeanStore();
+	const roasterName = (id: string | null | undefined): string | undefined =>
+		id ? beans.allRoasters.find((r) => r.id === id)?.name : undefined;
+	const coffees = new Map<string, { coffeeKey: string; name: string; roaster: string | null; bagIds: string[] }>();
+	for (const b of beans.beans.filter((b) => !b.archivedAt && !b.deletedAt)) {
+		const roaster = roasterName(b.roasterId);
+		const key = coffeeKey(b.name, roaster);
+		if (!key) continue;
+		const c = coffees.get(key) ?? { coffeeKey: key, name: b.name, roaster: roaster ?? null, bagIds: [] };
+		c.bagIds.push(b.id);
+		coffees.set(key, c);
+	}
+	return {
+		recipeNames,
+		recipeIds,
+		profiles: getProfileStore().all,
+		coffees: [...coffees.values()],
+		grinders: beans.grinders.map((g) => ({ id: g.id, name: g.name, presetId: g.presetId ?? null })),
+		containers: []
+	};
+}
+
+export function importPreview(text: string, library: unknown): ImportPreview {
+	return call<ImportPreview>('recipe_import_preview', { text, library });
+}
+
+export function importApply(
+	preview: ImportPreview,
+	choices: {
+		recipeId: string;
+		nowMs: number;
+		newProfileId: string | null;
+		references: Record<string, string | null>;
+	}
+): ImportResult {
+	return call<ImportResult>('recipe_import_apply', {
+		preview,
+		choices: { ...choices, grindBagId: null }
+	});
+}
