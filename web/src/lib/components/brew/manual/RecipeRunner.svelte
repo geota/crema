@@ -19,6 +19,7 @@
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 	import ExtractionTimer from '../ExtractionTimer.svelte';
 	import ChannelReadout from '../ChannelReadout.svelte';
+	import ManualSteps, { type StepRow } from './ManualSteps.svelte';
 
 	let {
 		run,
@@ -74,6 +75,18 @@
 		[StepStatus.NotRun]: 'Not run'
 	};
 
+	/** The steps as Manual's list draws them: the core's label, key numbers and outcome. */
+	const rows = $derived<StepRow[]>(
+		(view?.steps ?? []).map((s) => ({
+			label: s.label,
+			spec: s.primary ?? '',
+			note: s.secondary ?? null,
+			tap: s.ends.holdsForTap,
+			status: STATUS_LABEL[s.status] ?? null
+		}))
+	);
+	const currentIndex = $derived(view?.steps.findIndex((s) => s.id === view.current) ?? -1);
+
 	/** The current step's actions, as the core allows them. */
 	const stepActions = $derived.by(() => {
 		const a = current?.actions;
@@ -93,18 +106,7 @@
 <div class="crema-dash-main mb rr" data-testid="recipe-runner">
 	<div class="crema-dash-timercol">
 		<ExtractionTimer seconds={run.elapsedMs / 1000} step={caption} />
-		<ol class="rr-steps" aria-label="Steps">
-			{#each view?.steps ?? [] as s (s.id)}
-				<li class="rr-step" class:is-current={s.id === view?.current && run.live} data-status={s.status}>
-					<span class="rr-glyph" aria-hidden="true">{s.glyph}</span>
-					<span class="rr-step-main">
-						<span class="rr-step-label">{s.label}</span>
-						{#if s.primary}<span class="rr-step-num">{s.primary}</span>{/if}
-					</span>
-					{#if STATUS_LABEL[s.status]}<span class="rr-step-status">{STATUS_LABEL[s.status]}</span>{/if}
-				</li>
-			{/each}
-		</ol>
+		<ManualSteps items={rows} current={run.live ? currentIndex : null} />
 	</div>
 	<div class="crema-dash-chartcol">
 		<div class="crema-readouts mb-tiles">
@@ -181,44 +183,6 @@
 			flex: 1 1 0;
 			grid-template-rows: minmax(0, 1fr);
 		}
-	}
-	.rr-steps {
-		list-style: none;
-		margin: 0;
-		padding: 8px 0;
-		overflow: auto;
-		font-family: var(--font-sans);
-	}
-	.rr-step {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		padding: 8px 12px;
-		border-radius: var(--radius-sm);
-		color: var(--fg-2);
-	}
-	.rr-step.is-current {
-		background: rgba(var(--tint-rgb), 0.08);
-		color: var(--fg-1);
-	}
-	.rr-step[data-status='done'],
-	.rr-step[data-status='skipped'] {
-		color: var(--fg-3);
-	}
-	.rr-glyph {
-		width: 1.5em;
-		text-align: center;
-	}
-	.rr-step-main {
-		display: flex;
-		flex-direction: column;
-		flex: 1;
-		min-width: 0;
-	}
-	.rr-step-num,
-	.rr-step-status {
-		font-size: 12px;
-		color: var(--fg-3);
 	}
 	.rr-card {
 		flex: 1;

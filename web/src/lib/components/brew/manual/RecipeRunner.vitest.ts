@@ -74,8 +74,8 @@ describe('RecipeRunner', () => {
 			]
 		});
 		const t = render(run);
-		expect([...t.querySelectorAll('.rr-step')].map((li) => li.classList.contains('is-current'))).toEqual([false, true]);
-		expect(t.querySelector('.rr-step[data-status="done"] .rr-step-status')?.textContent).toBe('Done');
+		expect([...t.querySelectorAll('.ms-step')].map((li) => li.classList.contains('is-now'))).toEqual([false, true]);
+		expect(t.querySelector('.ms-step .ms-badge')?.textContent).toBe('Done');
 		expect(t.querySelector('.rr-card')?.textContent).toContain('Pour slowly');
 		expect(t.querySelector('.rr-clock')?.textContent).toBe('0:30');
 		expect(buttons(t).map((b) => b.textContent)).toEqual(['Pause', 'Back', 'Skip', 'Next']);

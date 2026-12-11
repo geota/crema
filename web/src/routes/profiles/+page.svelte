@@ -826,12 +826,12 @@
 							Recipes need the history upgrade to run; until then your guided brews run as before. See the history notice.
 						</p>
 					{/if}
-					<RecipeMigrationNotice />
 				</div>
 				<button class="pp-btn pp-btn-secondary" onclick={newRecipe}>
 					<PlusIcon aria-hidden="true" /> New recipe
 				</button>
 			</div>
+			<RecipeMigrationNotice />
 			<div class="pp-methods" aria-label="Your methods">
 				<div class="pp-methods-head">
 					<span class="pp-recipe-group-head" style="margin:0">Your methods</span>
