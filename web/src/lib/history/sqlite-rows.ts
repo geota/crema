@@ -29,6 +29,8 @@ import {
 	META_MIGRATION,
 	META_WRITE_SEQ,
 	detailsOf,
+	fillHeavy,
+	keepHeavy,
 	rowOf,
 	withDetails,
 	type DetailsRecord,
@@ -37,6 +39,7 @@ import {
 	type WrittenDetails
 } from './history-db';
 import type { StoredShot } from './model';
+import { summarize as summarizeShot } from './summary';
 
 /** What the adapter uses of a stage-2 client. */
 export type SqliteClient = Pick<
@@ -89,6 +92,8 @@ const GET_ROWS = 200;
 export class SqliteRows {
 	readonly #c: SqliteClient;
 	readonly #details: DetailsStore;
+	// Ordered captures hold the whole shot in SQLite, not P3 details.
+	readonly #inlineRows = new Set<string>();
 
 	constructor(client: SqliteClient, details: DetailsStore) {
 		this.#c = client;
@@ -179,7 +184,15 @@ export class SqliteRows {
 			const got = await this.#read<{ id: string; rowJson: string }[]>('get', ids.slice(i, i + GET_ROWS));
 			for (const g of got) {
 				try {
-					out.set(g.id, JSON.parse(g.rowJson) as RowRecord);
+					const raw = JSON.parse(g.rowJson) as RowRecord;
+					if (!raw.summary && Array.isArray(raw.record?.samples)) {
+						const shot = raw as unknown as StoredShot;
+						this.#inlineRows.add(g.id);
+						out.set(g.id, rowOf(shot, summarizeShot(shot)));
+					} else {
+						this.#inlineRows.delete(g.id);
+						out.set(g.id, raw);
+					}
 				} catch {
 					// Not a row object: the core stores only JSON objects, so never here.
 				}
@@ -188,8 +201,22 @@ export class SqliteRows {
 		return out;
 	}
 
-	detailsOf(ids: readonly string[]): Promise<Map<string, DetailsRecord>> {
-		return this.#details.get(ids);
+	async detailsOf(ids: readonly string[]): Promise<Map<string, DetailsRecord>> {
+		const inline = ids.filter((id) => this.#inlineRows.has(id));
+		if (!inline.length) return this.#details.get(ids);
+		const found = new Map<string, DetailsRecord>();
+		for (let i = 0; i < inline.length; i += GET_ROWS) {
+			const got = await this.#read<{ id: string; rowJson: string }[]>('get', inline.slice(i, i + GET_ROWS));
+			for (const g of got) {
+				const raw = JSON.parse(g.rowJson) as StoredShot & { summary?: ShotSummary };
+				if (!raw.summary && Array.isArray(raw.record?.samples)) found.set(g.id, detailsOf(raw));
+			}
+		}
+		// Older ordinary rows still keep their details in IndexedDB. Never
+		// substitute those stale details for an inline authority row.
+		const rest = ids.filter((id) => !this.#inlineRows.has(id));
+		if (rest.length) for (const [id, detail] of await this.#details.get(rest)) found.set(id, detail);
+		return found;
 	}
 
 	/** Details first, then the rows, in this tab's write order (M11). */
@@ -198,8 +225,10 @@ export class SqliteRows {
 		summarize: (shot: StoredShot) => ShotSummary
 	): Promise<{ seq: number; written: WrittenDetails; duplicates: { id: string; existingId: string }[] }> {
 		const written: WrittenDetails = new Map();
-		const keep = shots.filter((w) => w.details && !w.fill).map((w) => detailsOf(w.shot));
-		const fill = shots.filter((w) => w.details && w.fill).map((w) => detailsOf(w.shot));
+		const inline = shots.filter((w) => this.#inlineRows.has(w.shot.id));
+		const inlineDetails = inline.length ? await this.detailsOf(inline.map((w) => w.shot.id)) : new Map<string, DetailsRecord>();
+		const keep = shots.filter((w) => !this.#inlineRows.has(w.shot.id) && w.details && !w.fill).map((w) => detailsOf(w.shot));
+		const fill = shots.filter((w) => !this.#inlineRows.has(w.shot.id) && w.details && w.fill).map((w) => detailsOf(w.shot));
 		const kept = new Map<string, DetailsRecord>();
 		for (const [part, how] of [
 			[keep, 'keep'],
@@ -210,6 +239,17 @@ export class SqliteRows {
 		}
 		const rows: { rowJson: string; pulled?: boolean }[] = [];
 		for (const w of shots) {
+			if (this.#inlineRows.has(w.shot.id)) {
+				const stored = inlineDetails.get(w.shot.id);
+				if (!stored) throw new Error('Inline authority shot changed; reload before editing');
+				const details = w.details ? (w.fill ? fillHeavy(detailsOf(w.shot), stored) : keepHeavy(detailsOf(w.shot), stored)) : stored;
+				const whole = withDetails(w.shot, details);
+				if (w.details) written.set(w.shot.id, { details, summary: summarize(whole) });
+				// Metadata edits of an inline row must never turn it into a
+				// legacy row with missing IndexedDB telemetry.
+				rows.push({ rowJson: JSON.stringify(whole), ...(w.pulled ? { pulled: true } : {}) });
+				continue;
+			}
 			let summary: ShotSummary;
 			if (w.details) {
 				const d = kept.get(w.shot.id);

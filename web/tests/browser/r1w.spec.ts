@@ -7,7 +7,8 @@
  * (one captured meanwhile) stays.
  */
 import type { BrowserContext, Page } from '@playwright/test';
-import { BASE, dbDir, expect, listFiles, newTruth, test, type Tab } from './fixtures.ts';
+import type { CaptureItem, LibraryFacts } from '../../src/lib/history-db/recipe-capture.ts';
+import { BASE, dbDir, expect, isAndroid, listFiles, newTruth, test, type Tab } from './fixtures.ts';
 
 /** `history.db` in `crema-db` generation `g`, empty, made through W0's harness, then let go. */
 async function makeTruth(t: Tab, g: number) {
@@ -17,15 +18,24 @@ async function makeTruth(t: Tab, g: number) {
 	await t.call('writeText', { path: `${dbDir(g)}/.repair-done`, text: JSON.stringify({ copied: ['/history.db'] }) });
 }
 
-async function r1w(ctx: BrowserContext, g: number): Promise<Page> {
+async function r1w(ctx: BrowserContext, g: number, base = BASE): Promise<Page> {
 	const page = await ctx.newPage();
-	await page.goto(`${BASE}/tests/browser/r1w/index.html?g=${g}`);
+	await page.goto(`${base}/tests/browser/r1w/index.html?g=${g}`);
 	await page.waitForFunction(() => document.body.dataset.ready === '1');
 	return page;
 }
 
 type Status = { health: string; ownerHere: boolean };
 interface R1w {
+	recipeAbortAt(phase: 'journal' | 'apply' | 'marker' | 'ack'): Promise<void>;
+	recipePaused(): boolean;
+	recipeJournal(): Promise<CaptureItem | null>;
+	recipeFacts(): LibraryFacts;
+	recipeDelivery(item: CaptureItem): Promise<{ state: string }>;
+	recipeRecover(): Promise<void>;
+	ordinaryAdmission(): Promise<{ ok: boolean; message?: string }>;
+	ordinaryMutation(): Promise<{ ok: boolean; code?: string }>;
+	ordinaryWriteProbe(): Promise<unknown>;
 	status(): Status;
 	until(want: Partial<Status>, ms?: number): Promise<Status>;
 	seed(shots: unknown[]): Promise<unknown>;
@@ -149,4 +159,64 @@ test('X42: portable run and shot walks keep one cut across real tabs', async ({ 
 	expect(next.passes[0].find((s) => s.id === 's1')?.metadata.rating).toBe(5);
 	await on(b, (r) => r.stop());
 	await on(a, (r) => r.stop());
+});
+
+
+// Actual OPFS journal and SQLite receipt survive termination of the holder.
+// Do not use Android's real Chrome profile: this local-only journal has a
+// single origin-wide name and these tests intentionally kill its holder.
+test.describe('R6 ordered local capture across page death', () => {
+	test.describe.configure({ mode: 'serial' });
+	// WebKit shares OPFS across test profiles on some runners. Keep the
+	// origin-wide recipe journal separate from unrelated history tests.
+	const recipeBase = BASE.replace('127.0.0.1', 'localhost');
+	for (const phase of ['journal', 'apply', 'marker', 'ack'] as const) {
+		test(`recover exact abort from ${phase} boundary`, async ({ profile, tab, gen, browserName }, testInfo) => {
+			test.skip(isAndroid(testInfo.project.name), 'isolated desktop browser profile only');
+			const g = gen();
+			const h = await tab(recipeBase);
+			await makeTruth(h, g);
+			await h.page.close();
+			const a = await r1w(profile, g, recipeBase);
+			await on(a, (r) => r.until({ health: 'ok', ownerHere: true }));
+			void on(a, (r, p) => r.recipeAbortAt(p as 'journal' | 'apply' | 'marker' | 'ack'), phase).catch(() => {});
+			await a.waitForFunction(() => (window as unknown as { r1w: R1w }).r1w.recipePaused());
+			const item = (await on(a, (r) => r.recipeJournal()))!;
+			expect(item.capture.aborted_ground).toBeTruthy();
+			const debited = phase === 'marker' || phase === 'ack';
+			expect((await on(a, (r) => r.recipeFacts())).bags[0].weight.remaining).toBe(debited ? 22 : 40);
+			const b = await r1w(profile, g, recipeBase);
+			await on(b, (r) => r.until({ health: 'ok', ownerHere: false }));
+			expect(await on(b, (r) => r.ordinaryAdmission())).toMatchObject({ ok: false });
+			expect(await on(b, (r) => r.ordinaryMutation())).toMatchObject({ ok: false, code: 'recipeBusy' });
+			await on(b, (r) => r.ordinaryWriteProbe());
+			expect(await on(b, (r) => r.rows())).not.toHaveProperty('ordinary-during-capture');
+			await b.close();
+			if (browserName === 'chromium') {
+				const cdp = await profile.newCDPSession(a);
+				const crashed = a.waitForEvent('crash');
+				void cdp.send('Page.crash').catch(() => {});
+				await crashed;
+			}
+			await a.close().catch(() => {});
+			const next = await r1w(profile, g, recipeBase);
+			await on(next, (r) => r.until({ health: 'ok', ownerHere: true }));
+			expect(await on(next, (r) => r.recipeJournal())).toEqual(item);
+			expect(await on(next, (r, i) => r.recipeDelivery(i as CaptureItem), item)).toEqual({ state: phase === 'journal' ? 'ready' : 'committed' });
+			// The crashed holder's lock went, not the pending journal's fence.
+			expect(await on(next, (r) => r.ordinaryAdmission())).toMatchObject({ ok: false });
+			expect(await on(next, (r) => r.ordinaryMutation())).toMatchObject({ ok: false, code: 'recipeBusy' });
+			await on(next, (r) => r.recipeRecover());
+			await on(next, (r) => r.recipeRecover());
+			expect(await on(next, (r) => r.recipeJournal())).toBeNull();
+			const facts = await on(next, (r) => r.recipeFacts());
+			expect(facts.bags[0].weight.remaining).toBe(22);
+			expect(facts.marker?.stamp).toEqual(item.capture.checkpoint.stamp);
+			expect(await on(next, (r) => r.ordinaryAdmission())).toMatchObject({ ok: true });
+			await on(next, (r, row) => r.seed([row]), shot('ordinary-after-recovery', 4));
+			expect(await on(next, (r) => r.rows())).toHaveProperty('ordinary-after-recovery', 4);
+			await on(next, (r) => r.stop());
+			await next.close();
+		});
+	}
 });

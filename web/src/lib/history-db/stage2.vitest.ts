@@ -32,6 +32,7 @@ import { chooseStage, type StageChoice } from './stage.js';
 import { canonical } from './flip.js';
 import { dbFileName, parseDoneRecord } from './marker.js';
 import { MARKER_KEY } from './names.js';
+import { RECIPE_CAPTURE_LOCK, type CaptureItem } from './recipe-capture.js';
 
 const realIdb = (globalThis as { indexedDB?: unknown }).indexedDB;
 beforeAll(async () => {
@@ -374,6 +375,28 @@ describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 });
 
 describe.runIf(historyWasmBuilt)('older builds after the flip (SPEC §11 "Downgrade")', () => {
+	it('defers owner startup late rows while a recipe writer or its durable journal fences mutations', async () => {
+		let pending: CaptureItem | null = null;
+		env = flipEnv(disk, done, { recipeJournal: async () => pending });
+		const { t } = await flipped(3);
+		await olderBuild((db) => db.putShots([{ shot: { ...realShot(300), id: 'deferred-late' }, details: true }], summarize));
+		let next: Tab | null = null;
+		const stamp = { authority: { generation: 0, epoch: 'example' }, lineage: 'example', revision: 1 };
+		await env.locks.forCtx('recipe-test').request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, async () => {
+			next = await reboot(t);
+			expect((await dbRows(next)).has('deferred-late')).toBe(false);
+			pending = { tab: 'recipe-test', seq: 1, atMs: 1000, capture: { checkpoint: { stamp, openRun: null, sessionJson: '{}' }, rows: [] } };
+		});
+		// A replacement owner can answer reads/recovery while the original
+		// journal survives even though its exclusive holder has gone away.
+		const owner = next!;
+		expect((await dbRows(owner)).has('deferred-late')).toBe(false);
+		expect(await owner.client.once('recipeCaptureCheckpoint')).toBeNull();
+		pending = null;
+		expect((await dbRows(owner)).has('deferred-late')).toBe(true);
+		expect((await dbRows(owner)).size).toBe(4);
+	});
+
 	it('their rows merge at the next open by the id rule; edits and deletes of migrated rows don’t come back', async () => {
 		const seed = shots(10).map((s, i) => (i === 0 ? { ...s, visualizerId: 'viz-held' } : s));
 		const { t } = await flipped(10, seed);
