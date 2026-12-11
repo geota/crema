@@ -28,8 +28,10 @@
 //!   report, no firmware flash holds the DE1, and the machine is where the
 //!   command makes sense (asleep for a wake; idle with nothing in progress
 //!   for a sleep). One write per link: on the link it went out on, the
-//!   machine's report is the answer; a write lost with its link goes out once
-//!   more on the next, within the deadline (#1026 review 3).
+//!   machine's report is the answer; a wake lost with its link goes out once
+//!   more on the next, within the deadline, to a machine seen asleep there
+//!   (#1026 review 3). A sleep never goes out twice: lost with its link, it
+//!   is dropped, so it can't undo a wake at the machine's button.
 //!
 //! An intent binds to the link it was asked on (or, asked with no link, to
 //! the next one): that link dropping drops it unless its write went out and
@@ -60,9 +62,9 @@ use crate::machine_requests::Initiator;
 use crate::schedule::SCHED_IDLE_MIN_FIRMWARE;
 use crate::{CoreOutput, CremaCore, Event};
 
-/// The most times one intent's command goes out: once, and once more on a
+/// The most times one wake's command goes out: once, and once more on a
 /// later link if the first was lost with its link before the machine showed
-/// it (#1026 review 3).
+/// it (#1026 review 3). A sleep goes out once.
 pub(crate) const POWER_MAX_SENDS: u8 = 2;
 
 /// How long a user's ask stands with no deadline of its own: long enough for
@@ -83,7 +85,8 @@ pub enum PowerEnd {
     Overruled,
     /// A newer ask the other way replaced it, or a schedule edit removed it.
     Superseded,
-    /// Its link dropped before its command could go out.
+    /// Its link dropped before the machine showed it: a sleep, sent or
+    /// not, or a wake not sent (a sent wake gets one more try).
     LinkLost,
     /// Someone at Crema's screen (a sleep only).
     Attended,
@@ -550,9 +553,13 @@ impl CremaCore {
         self.admit_power(None, None, out);
     }
 
-    /// The link is going: an intent bound to it is dropped, unless its
-    /// command went out on it and may be the one lost, which waits for the
-    /// next link (once). Call before the generation moves on.
+    /// The link is going: an intent bound to it is dropped, unless it is a
+    /// wake whose command went out on it and may be the one lost, which
+    /// waits for the next link (once), going out only to a machine seen
+    /// asleep there. A sleep is never sent again: one that went out unseen
+    /// could undo a wake at the machine's button during the drop (decaid
+    /// wakes only a machine it sees asleep, and never resends a sleep).
+    /// Call before the generation moves on.
     pub(crate) fn power_link_lost(&mut self) {
         if self.read_only {
             return;
@@ -564,7 +571,10 @@ impl CremaCore {
         if intent.link != Some(link) {
             return;
         }
-        if intent.sent_on == Some(link) && intent.sends < POWER_MAX_SENDS {
+        if intent.action == PowerAction::Wake
+            && intent.sent_on == Some(link)
+            && intent.sends < POWER_MAX_SENDS
+        {
             intent.link = None;
             intent.await_report = false;
         } else {
@@ -1044,6 +1054,19 @@ mod tests {
             let out = report(&mut core, SLEEP, back_ms);
             assert_eq!(wakes(&out), wakes_expected, "back at {back_ms}");
         }
+    }
+
+    /// A sent Sleep is never sent again: lost with its link, it is dropped,
+    /// so a reconnect finding the machine idle (woken at its button during
+    /// the drop) gets no Sleep. A wake keeps its one resend.
+    #[test]
+    fn a_sleep_lost_with_its_link_is_never_resent() {
+        let mut core = linked(IDLE);
+        assert_eq!(core.headless_sleep(secs(2)).0, HeadlessOutcome::Sent);
+        drop_and_return(&mut core, 3_000);
+        assert!(core.power_intent().is_none());
+        assert_eq!(sleeps(&report(&mut core, IDLE, 4_000)), 0);
+        assert_eq!(idle_ticks(&mut core, 5_000, 5_000 + 2 * MIN), 0);
     }
 
     /// A read-only mirror never touches the intent: its asks are refused,

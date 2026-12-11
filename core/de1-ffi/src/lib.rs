@@ -299,7 +299,8 @@ pub enum PowerEnd {
     Overruled,
     /// A newer ask the other way replaced it.
     Superseded,
-    /// Its link dropped before its command could go out.
+    /// Its link dropped before the machine showed it (a sleep, or a wake
+    /// not sent).
     LinkLost,
     /// Someone at Crema's screen (a sleep only).
     Attended,

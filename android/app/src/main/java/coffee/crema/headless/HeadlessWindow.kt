@@ -589,7 +589,8 @@ class HeadlessWindow(private val port: WindowPort) {
         if (why == PowerEnd.Expired) return true
         port.log("Headless window $windowId: the core dropped $reason (${why ?: "unknown"})")
         if (wasAwake || wakeSent) return notDone("dropped")
-        if (why == PowerEnd.LinkLost && !detached) {
+        // A sleep that went out may have landed: no failure to report.
+        if (why == PowerEnd.LinkLost && !detached && !intentSent) {
             val text = "The DE1 disconnected."
             port.notice(if (reason.sleep) WindowNotice.CouldNotSleep(text) else WindowNotice.CouldNotWake(text))
         }

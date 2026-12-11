@@ -201,8 +201,8 @@ class HeadlessWindowTest {
             admit(prepared = false)
         }
 
-        /** The core's side of the link: a drop ends an unsent intent bound to
-         *  it; a sent one may go out once more on the next. */
+        /** The core's side of the link: a drop ends an intent bound to it,
+         *  but a sent wake, which may go out once more on the next. */
         fun link(ready: Boolean) {
             linkReady = ready
             if (ready) return
@@ -210,7 +210,7 @@ class HeadlessWindowTest {
             inFlight = false
             val i = intent ?: return
             if (!i.bound) return
-            if (i.sentOnLink) {
+            if (i.sentOnLink && !i.sleep) {
                 i.sentOnLink = false
                 i.bound = false
                 i.awaitReport = false
@@ -633,19 +633,21 @@ class HeadlessWindowTest {
         assertTrue(port.notices.isEmpty())
     }
 
+    /** A Sleep is never sent twice (decaid): the link dropping before the
+     *  DE1 reports drops it, and the window ends quietly (it may have
+     *  landed); the reconnect gets no second Sleep. */
     @Test
     fun a_sleep_window_sends_one_sleep_whatever_the_link_does() {
         window.start(WindowReason.WidgetSleep, builtSession = true, appInFront = false)
         link(true)
         report(asleep = false)
         assertEquals(HeadlessWindow.Phase.Sleeping, window.phase)
-        // The link drops and comes back before the DE1 reports: no second Sleep.
         link(false)
-        link(true)
-        report(asleep = false)
-        window.check()
+        assertNull(window.phase)
+        assertTrue(port.notices.isEmpty())
+        port.link(true)
+        port.report(false)
         assertEquals(listOf("sleep"), port.writes)
-        assertEquals(HeadlessWindow.Phase.Sleeping, window.phase)
     }
 
     @Test
