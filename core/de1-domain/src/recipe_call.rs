@@ -19,6 +19,9 @@ use crate::recipe_edit::{recipe_dirty_json, recipe_edit_json, recipe_editor_view
 use crate::recipe_import::{recipe_import_apply_json, recipe_import_preview_json};
 use crate::recipe_lists::{recipe_library_view_json, recipe_menu_json, recipe_picker_view_json};
 
+use crate::recipe_legacy::{
+    recipe_from_legacy_json, recipe_legacy_views_json, recipe_row_set_json,
+};
 use crate::recipe_rules::{resolve_steps_json, step_end_json};
 use crate::recipe_store::recipe_store_load_json;
 use crate::recipe_templates::{recipe_from_template_json, recipe_templates_json};
@@ -32,6 +35,9 @@ use crate::recipe_view::{recipe_armed_view_json, recipe_doc_summary_json};
 /// on every bridge.
 pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_store_load",
+    "recipe_legacy_views",
+    "recipe_from_legacy",
+    "recipe_row_set",
     "recipe_edit",
     "recipe_editor_view",
     "recipe_dirty",
@@ -58,6 +64,9 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
 pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
     match fn_name {
         "recipe_store_load" => recipe_store_load_json(input_json),
+        "recipe_legacy_views" => recipe_legacy_views_json(input_json),
+        "recipe_from_legacy" => recipe_from_legacy_json(input_json),
+        "recipe_row_set" => recipe_row_set_json(input_json),
         "recipe_edit" => recipe_edit_json(input_json),
         "recipe_editor_view" => recipe_editor_view_json(input_json),
         "recipe_dirty" => recipe_dirty_json(input_json),

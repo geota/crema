@@ -1,0 +1,95 @@
+/**
+ * Which app this tab boots (recipes-unified R10). The one place the choice is
+ * made:
+ *
+ * - **recipes**: the history store runs on its stage-2 authority (history.db
+ *   is the truth after the flip, nearly every install). The tab boots
+ *   `createLocalRecipeApp`, and the recipe runner is offered.
+ * - **facade**: anything else (a flip that failed, with its banner; a store
+ *   unavailable this boot; a browser that can't run it). The tab boots
+ *   `createCremaApp` exactly as before: guided brews run on the old facade,
+ *   and the recipe runner isn't offered. No new migration is started here.
+ *
+ * The recipe boot is behind a build-time switch, off by default
+ * (`VITE_RECIPE_BOOT=1` turns it on): the page's ordinary library-writer
+ * admission (`+layout.ts`) and the bean store's writes don't yet go through
+ * the recipe app's lease, so it can't start in a real tab. While it's off,
+ * every tab boots the facade, and no history line is shown.
+ *
+ * Once `recipes` is chosen, a failure to boot it is the boot's failure: a
+ * local recipe capture may be waiting to be recovered, and the old facade
+ * must not write history around it.
+ */
+import type { AppRuntime } from '#lib/effect/runtime.js';
+import type { RecipeRunView } from '#lib/core/crema-core.js';
+import type { CremaApp } from './app.svelte.js';
+
+export type AppBootKind = 'recipes' | 'facade';
+
+/** What the history store's staged boot chose (`bootHistoryDb`), as far as this needs. */
+export interface HistoryBootChoice {
+	readonly client: unknown;
+	readonly choice: { readonly stage: number; readonly unavailable?: string };
+}
+
+/** The build's switch for the recipe boot: off unless `VITE_RECIPE_BOOT=1`. */
+export const RECIPE_BOOT_ENABLED: boolean = import.meta.env.VITE_RECIPE_BOOT === '1';
+
+/** The choice, from the switch and the history boot. */
+export function chooseAppBoot(history: HistoryBootChoice | null, enabled: boolean = RECIPE_BOOT_ENABLED): AppBootKind {
+	if (!enabled || !history || history.client == null) return 'facade';
+	return history.choice.stage === 2 && !history.choice.unavailable ? 'recipes' : 'facade';
+}
+
+/**
+ * The boot this tab chose, for the screens: null until it has. `held` when
+ * the switch, not the history, chose the facade (no history line then).
+ */
+export const appBoot = $state<{ kind: AppBootKind | null; held: boolean }>({ kind: null, held: false });
+let booted = $state.raw<CremaApp | null>(null);
+
+/**
+ * The recipe run as the core draws it, on the recipe boot; null on the
+ * facade or before boot. For the holds and locks read outside a screen (the
+ * pick lock, the reload gate, the screen hold).
+ */
+export function bootedRecipeView(): RecipeRunView | null {
+	return booted?.localRecipeView ?? null;
+}
+
+/** The booted app on the recipe boot; `null` on the facade or before boot. */
+export function bootedRecipeApp(): CremaApp | null {
+	return appBoot.kind === 'recipes' ? booted : null;
+}
+
+export interface BootDeps {
+	history: () => Promise<HistoryBootChoice | null>;
+	recipes: (runtime: AppRuntime | null) => Promise<CremaApp>;
+	facade: (runtime: AppRuntime | null) => Promise<CremaApp>;
+	/** The switch; the build's when absent. */
+	enabled?: boolean;
+}
+
+async function defaultDeps(): Promise<BootDeps> {
+	const [{ bootHistoryDb }, app] = await Promise.all([import('#lib/history-db/start.js'), import('./app.svelte.js')]);
+	return { history: () => bootHistoryDb(), recipes: app.createLocalRecipeApp, facade: app.createCremaApp };
+}
+
+/** Boot the app this tab's history allows. */
+export async function createBootedApp(runtime: AppRuntime | null, deps?: BootDeps): Promise<CremaApp> {
+	const d = deps ?? (await defaultDeps());
+	const enabled = d.enabled ?? RECIPE_BOOT_ENABLED;
+	const kind = chooseAppBoot(await d.history(), enabled);
+	const app = await (kind === 'recipes' ? d.recipes(runtime) : d.facade(runtime));
+	appBoot.kind = kind;
+	appBoot.held = !enabled;
+	booted = app;
+	return app;
+}
+
+/** Tests: forget the boot. */
+export function resetAppBootForTest(): void {
+	appBoot.kind = null;
+	appBoot.held = false;
+	booted = null;
+}

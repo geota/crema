@@ -33,8 +33,9 @@ import {
 	resolveGrinderSwitch,
 	type LastGrind
 } from './grinder';
-import type { SelectionChange } from '#lib/core/crema-core.js';
+import { PickTarget, type PickOrigin, type SelectionChange } from '#lib/core/crema-core.js';
 import { currentPickLockInput, profileLoadVerdict } from '#lib/brew/load-verdict.js';
+import { endRunForPick, recipeBootGate } from '#lib/brew/pick-gate.js';
 
 /** The bag's newest grind per grinder; none when the history can't say yet. */
 async function bagLastGrinds(beanId: string): Promise<LastGrind[]> {
@@ -71,12 +72,29 @@ function holdsProfile(): boolean {
  * `bag_selection_undo`): a dial, grinder or profile change made since
  * stands, and with a shot or a brew in progress the profile stays (FINAL S9).
  */
-export async function activateBean(id: string): Promise<void> {
+export async function activateBean(id: string, origin: PickOrigin = { kind: 'picker' }): Promise<void> {
 	const library = getBeanStore();
 	const before = library.activeBeanId;
+	const bean = library.beans.find((b) => b.id === id);
+	// On the recipe boot the core's gate decides first (§3.4): refused while
+	// anything is being made; a bag that changes a pending "bean's profile"
+	// Shot step after the first step ends the run.
+	if (bean != null && before !== id) {
+		const current = before ? library.beans.find((b) => b.id === before) : undefined;
+		const gate = recipeBootGate({
+			target: PickTarget.Bag,
+			id,
+			origin,
+			bagChangesProfile: (bean.linkedProfileId ?? null) !== (current?.linkedProfileId ?? null)
+		});
+		if (gate && !gate.allowed) {
+			toast.info(gate.message ?? "Couldn't change the bag");
+			return;
+		}
+		if (gate?.endsRun) void endRunForPick();
+	}
 	library.setActiveBean(id);
 
-	const bean = library.beans.find((b) => b.id === id);
 	if (bean == null) return;
 	const profiles = getProfileStore();
 	const linkedId = bean.linkedProfileId ?? null;
@@ -132,6 +150,14 @@ export async function activateBean(id: string): Promise<void> {
  */
 export async function selectGrinder(id: string | null): Promise<void> {
 	const library = getBeanStore();
+	// On the recipe boot the core's gate decides first (§3.4); a grinder never touches the run.
+	if (id !== library.activeGrinderId) {
+		const gate = recipeBootGate({ target: PickTarget.Grinder, id: id ?? '', origin: { kind: 'picker' } });
+		if (gate && !gate.allowed) {
+			toast.info(gate.message ?? "Couldn't change the grinder");
+			return;
+		}
+	}
 	library.setActiveGrinder(id);
 	const bag = library.activeBean;
 	if (!bag) return;

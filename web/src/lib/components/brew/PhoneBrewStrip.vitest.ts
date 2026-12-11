@@ -1,6 +1,6 @@
 /**
  * The phone Brew dropdown (brew modes §2, owner revision): a search box
- * first, then Espresso profiles and Manual recipes (three recent each), then
+ * first, then Recipes and Profiles (three recent each), then
  * Bean and Grinder. Typing searches all four, grouped by type, top three
  * with "n more", matches highlighted, ✕ back to the sections. Locked rows
  * are disabled (§4).
@@ -80,14 +80,33 @@ describe('PhoneBrewStrip dropdown', () => {
 	const buttonNamed = (root: ParentNode, label: string) =>
 		[...root.querySelectorAll('button')].find((b) => b.textContent?.replace(/\s+/g, ' ').trim() === label);
 
-	it('shows the search, then profiles, recipes, bean and grinder', () => {
+	it('shows the search, then recipes, profiles, bean and grinder', () => {
 		const { target, handlers } = render();
 		expect(target.querySelector('.pdd-search input')?.getAttribute('aria-label')).toBe(
 			'Search profiles, recipes, beans and grinders'
 		);
-		expect(titles(target)).toEqual(['Espresso profiles', 'Manual recipes', 'Bean', 'Grinder']);
+		expect(titles(target)).toEqual(['Recipes', 'Profiles', 'Bean', 'Grinder']);
 		buttonNamed(target, 'All recipes')!.click();
 		expect(handlers.onAllRecipes).toHaveBeenCalled();
+	});
+
+	it('with no pinned or recent recipe, one "+ New recipe" line takes the rows\' place', () => {
+		const onNewRecipe = vi.fn();
+		const { target } = render({ recipes: [], recipesCollapsed: true, onNewRecipe });
+		const line = target.querySelector<HTMLButtonElement>('[data-testid="strip-new-recipe"]');
+		expect(line?.textContent?.trim()).toBe('New recipe');
+		line!.click();
+		flushSync();
+		expect(onNewRecipe).toHaveBeenCalled();
+		expect(target.querySelector('.pstrip-dd'), 'the dropdown closes').toBeNull();
+	});
+
+	it('shows no "+ New recipe" line with rows, or while the rows are locked', () => {
+		expect(render({ onNewRecipe: vi.fn() }).target.querySelector('[data-testid="strip-new-recipe"]')).toBeNull();
+		unmount(component!);
+		component = null;
+		const locked = render({ recipes: [], recipesCollapsed: true, onNewRecipe: vi.fn(), recipesLocked: 'Finish the current shot first' });
+		expect(locked.target.querySelector('[data-testid="strip-new-recipe"]')).toBeNull();
 	});
 
 	it('picks a recipe', () => {
@@ -103,7 +122,7 @@ describe('PhoneBrewStrip dropdown', () => {
 	it('searches every type, grouped, top three with n more, matches highlighted', () => {
 		const { target } = render();
 		type(target, 'dark');
-		expect(titles(target)).toEqual(['Espresso profiles · 4', 'Beans · 1']);
+		expect(titles(target)).toEqual(['Profiles · 4', 'Beans · 1']);
 		expect(names(target)).toEqual([
 			'A-Flow / default-dark',
 			'A-Flow / default-very-dark',
@@ -122,10 +141,10 @@ describe('PhoneBrewStrip dropdown', () => {
 	it('finds recipes by method, and ✕ goes back to the sections', () => {
 		const { target } = render();
 		type(target, 'pourover');
-		expect(titles(target)[0]).toBe('Manual recipes · 1');
+		expect(titles(target)[0]).toBe('Recipes · 1');
 		target.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')!.click();
 		flushSync();
-		expect(titles(target)).toEqual(['Espresso profiles', 'Manual recipes', 'Bean', 'Grinder']);
+		expect(titles(target)).toEqual(['Recipes', 'Profiles', 'Bean', 'Grinder']);
 		expect(target.querySelector<HTMLInputElement>('.pdd-search input')!.value).toBe('');
 	});
 

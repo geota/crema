@@ -613,7 +613,7 @@
 		void openEditor(resolve(`beans/roasters/${encodeURIComponent(id)}/edit`));
 	}
 	function setActive(id: string): void {
-		activateBean(id);
+		activateBean(id, { kind: 'beansSetActive' });
 	}
 	function toggleFavourite(id: string): void {
 		library.toggleFavourite(id);

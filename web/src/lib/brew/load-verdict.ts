@@ -7,12 +7,14 @@
  *    profile only", a library save's "Load now") goes ahead, or is refused
  *    with the pick lock's note while a shot or a guided brew runs, as Brew's
  *    picker is (#650). It reads what runs itself, so no caller can forget.
+ *    On the recipe boot the core's pick gate decides instead (`pick-gate.ts`).
  *  - {@link saveLoadPlan}: whether a save loads what it saved, by where it
  *    was saved and the same lock (#646, #611).
  *
  * A core call that fails refuses: nothing loads on a guess.
  */
 import {
+	PickTarget,
 	SaveOrigin,
 	type BrewPickLockInput,
 	type ProfileLoadVerdict,
@@ -22,8 +24,11 @@ import { profileLoadVerdictJson, saveLoadPlanJson } from '#lib/wasm/de1_wasm.js'
 import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
 import { getGuidedBrewStore } from './session.svelte.js';
 import { guidedBrewRunning } from './selection.svelte.js';
+import { bootedRecipeView } from '#lib/state/app-boot.svelte.js';
+import { runLive } from './recipe-run.svelte';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
+import { endRunForPick, recipeBootGate } from './pick-gate';
 
 export { SaveOrigin };
 
@@ -35,7 +40,8 @@ export function currentPickLockInput(): BrewPickLockInput {
 	const ui = getCremaUiState().current;
 	return {
 		shotRunning: ui.shotInProgress || ui.shotStarting,
-		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase)
+		// A guided brew on the old facade, or a recipe run on the core (armed doesn't lock, §3.4).
+		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase) || runLive(bootedRecipeView())
 	};
 }
 
@@ -63,6 +69,17 @@ export function saveLoadPlan(origin: SaveOrigin, lock: BrewPickLockInput): SaveL
  * note is shown. Whether it loaded.
  */
 export function loadProfile(id: string): boolean {
+	// On the recipe boot the core's gate decides, and a load ends an armed run (§3.4).
+	const gate = recipeBootGate({ target: PickTarget.LibraryLoad, id, origin: { kind: 'profilesLoad' } });
+	if (gate) {
+		if (!gate.allowed) {
+			toast.info(gate.message ?? "Couldn't load the profile");
+			return false;
+		}
+		if (gate.endsRun) void endRunForPick();
+		getProfileStore().setActive(id);
+		return true;
+	}
 	const verdict = profileLoadVerdict(currentPickLockInput());
 	if (!verdict.load) {
 		toast.info(verdict.message ?? "Couldn't load the profile");

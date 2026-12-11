@@ -1,0 +1,123 @@
+/**
+ * The recipe runner on the real local recipe app (R10): a built-in recipe is
+ * armed through `RecipeRun`, in the unified shape the store hands the core,
+ * and Start, Next, Back and End reach the core's run. The scale it reports is
+ * the seam's (#877, Option A: the cup scale).
+ */
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { flushSync } from 'svelte';
+import { ClockCounts, DeviceRole, PickTarget, RunActionKind, RunPhase, StepGroup } from '#lib/core/crema-core.js';
+import { recipeJournal } from '#lib/history-db/recipe-capture.js';
+import { Env, openTab } from '#lib/history-db/test-kit.js';
+import { freshStorage } from '#lib/history/idb-test-kit.js';
+import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
+import { drive, explicitTicks, journalFile } from '#lib/state/local-recipe-kit.js';
+import { armScales, handWeighRole } from './recipe-scale';
+import { runArmedOrLive, runClockAt, runLive, stepClockAt } from './recipe-run.svelte';
+
+const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
+vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('#lib/history-db/start.js')>()),
+	bootHistoryDb,
+	stagedBootActive: () => false
+}));
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+test('the scale seam is the cup scale today (#877, Option A)', () => {
+	expect(handWeighRole()).toBe(DeviceRole.CupScale);
+	expect(armScales(true)).toEqual([DeviceRole.CupScale]);
+	expect(armScales(false)).toEqual([]);
+});
+
+test('a built-in arms, starts, steps, goes back and ends on the real local recipe app', async () => {
+	journalFile();
+	const disk = memoryDisk();
+	const env = new Env({ engine: (ctx) => disk.engine(ctx), onKill: (ctx) => disk.kill(ctx), recipeJournal: () => recipeJournal.read() });
+	const file = freshFile();
+	await drive(disk.plant(file));
+	const expectFile = { role: 'authority' as const, file, generation: 0 };
+	const target = { pool: 'db' as const, generation: 0, file, role: 'authority' as const, create: false, journal: 'truncate' as const };
+	const tab = openTab(env, { stage: 2, expect: expectFile, target });
+	await drive(tab.client.read('writeSeq'));
+	Object.defineProperty(navigator, 'locks', { configurable: true, value: env.locks.forCtx(tab.ctx) });
+	freshStorage({ stage2: async () => ({ client: tab.client, details: memoryDetails(), storage: localStorage }) });
+	bootHistoryDb.mockResolvedValue({ client: tab.client, choice: { stage: 2, target, expect: expectFile } });
+
+	const { createBootedApp, appBoot, bootedRecipeView } = await import('#lib/state/app-boot.svelte.js');
+	const apps = await import('#lib/state/app.svelte.js');
+	// The switch is off in the build; this drives the recipe boot it gates.
+	const app = await drive(
+		createBootedApp(null, { enabled: true, history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
+	);
+	explicitTicks(app);
+	expect(appBoot.kind).toBe('recipes');
+	expect(app.localRecipesEnabled).toBe(true);
+
+	const { RecipeRun } = await import('./recipe-run.svelte');
+	const arm = vi.spyOn(app, 'armLocalRecipe');
+	let run!: InstanceType<typeof RecipeRun>;
+	const stop = $effect.root(() => {
+		run = new RecipeRun({ app: () => app, weighScaleConnected: () => true });
+	});
+	try {
+		expect(await drive(run.arm('builtin:kasuya-4-6', false))).toBe(true);
+		flushSync();
+		expect(arm.mock.calls[0][1]).toMatchObject({ cup: { scales: [DeviceRole.CupScale] }, startOnPour: false });
+		expect(JSON.parse(arm.mock.calls[0][0])).toMatchObject({ v: 1, id: 'builtin:kasuya-4-6' });
+		expect(run.phase).toBe(RunPhase.Armed);
+		expect(runArmedOrLive(run.view)).toBe(true);
+		expect(runLive(bootedRecipeView())).toBe(false); // armed doesn't lock the picker (§3.4)
+		const { currentPickLockInput } = await import('./load-verdict');
+		expect(currentPickLockInput().guidedBrewRunning).toBe(false);
+		// The core's gate (§3.4): armed locks nothing, and a library load would end the run.
+		const { recipeBootGate, recipeBootPickLock } = await import('./pick-gate');
+		expect(recipeBootPickLock()).toBeNull();
+		expect(recipeBootGate({ target: PickTarget.LibraryLoad, id: 'p', origin: { kind: 'profilesLoad' } })).toMatchObject({ allowed: true, endsRun: true });
+
+		await drive(run.act(RunActionKind.Start));
+		expect(run.phase).toBe(RunPhase.Running);
+		expect(run.live).toBe(true);
+		expect(runLive(bootedRecipeView())).toBe(true);
+		expect(run.view?.holds.reloadWaits).toBe(true);
+		expect(currentPickLockInput().guidedBrewRunning, 'a running recipe locks the picker').toBe(true);
+		expect(recipeBootPickLock()).toMatchObject({ recipesLocked: true, note: 'Finish the current brew first' });
+		const first = run.current!;
+		expect(first.group).toBe(StepGroup.Hand);
+
+		await drive(run.act(RunActionKind.Next));
+		const second = run.current!;
+		expect(second.id).not.toBe(first.id);
+		await drive(run.act(RunActionKind.Back));
+		expect(run.current?.id).toBe(first.id);
+
+		// A skipped step says so on the Done card, never a time. (Skipping the
+		// first step now would keep its held result: Back reopened a done step.)
+		await drive(run.act(RunActionKind.Next));
+		expect(run.current?.id).toBe(second.id);
+		await drive(run.act(RunActionKind.Skip));
+		for (let i = 0; i < 20 && run.live; i++) await drive(run.act(RunActionKind.Next));
+		// Done re-arms the next cup; the last cup's card shows on it.
+		expect(run.phase).toBe(RunPhase.Armed);
+		expect(run.done?.lines[1]).toBe(`${second.label} skipped`);
+		expect(run.live).toBe(false);
+		expect(currentPickLockInput().guidedBrewRunning).toBe(false);
+		expect(app.localRecipeStopped).toBe(false);
+	} finally {
+		stop();
+		app.dispose?.();
+	}
+});
+
+test('the run clock and the step clock move together, even on a view newer than the ticker', () => {
+	const run = { elapsedMs: 1_600, atMs: 10_000, running: true };
+	const step = { remainingMs: 38_400, atMs: 10_000, running: true, counts: ClockCounts.Down };
+	// A stale now (before the anchor) holds both at the view's values.
+	expect(runClockAt(run, 8_000)).toBe(1_600);
+	expect(stepClockAt(step, 8_000)).toBe(38_400);
+	expect(runClockAt(run, 11_000) - 1_600).toBe(38_400 - stepClockAt(step, 11_000));
+	expect(stepClockAt({ ...step, counts: ClockCounts.Up, remainingMs: 2_000 }, 11_000)).toBe(3_000);
+	expect(stepClockAt(step, 60_000)).toBe(0);
+	expect(runClockAt({ ...run, running: false }, 60_000)).toBe(1_600);
+});
