@@ -404,6 +404,39 @@ fn typed_dose_then_new_capture() {
     );
 }
 
+/// #1019: a dose typed over the weigh, so the shot runs typed and leaves
+/// the reading unclaimed; mid-shot the user weighs the next dose, the same
+/// to the tenth. It is the next cup's, held: the kept shot spends this
+/// cup's reading with the cup, and the next shot runs on the weigh, not the
+/// profile's dose.
+#[test]
+fn a_mid_shot_weigh_matching_an_unclaimed_reading_is_held_1019() {
+    let mut core = with_dose_scale(&ratio("house", 18.0, 2.0));
+    weigh(&mut core, 19.0, 100);
+    core.set_cup_value(CupField::Dose, Some(19.0), ms(2_000), wall(2_000));
+    core.on_notification(Source::De1State, &[4, 5], 3_000);
+    // The pan is emptied, then the next dose goes on it.
+    weigh(&mut core, 0.0, 4_000);
+    weigh(&mut core, 19.0, 6_000);
+    assert_eq!(core.dose_follow().status, DoseFollowStatus::Held);
+    assert_eq!(core.cup().held_reading.map(|h| h.g), Some(19.0));
+    let out = core.on_notification(Source::De1State, &[2, 0], 15_000);
+    assert_eq!(
+        provenance(&core).source,
+        DoseSource::Typed,
+        "this shot's own"
+    );
+    assert_eq!(follow_doses(&out), vec![19.0]);
+    assert_eq!(
+        core.cup().dose_reading.map(|r| (r.g, r.spent)),
+        Some((19.0, false)),
+        "the held weigh, unspent"
+    );
+    assert_eq!(core.effective_target_weight(), Some(38.0));
+    shot(&mut core, 16_000, 28_000);
+    assert_eq!(provenance(&core).source, DoseSource::Scale);
+}
+
 #[test]
 fn capture_window_expires_to_typed() {
     let mut core = with_dose_scale(&grams("a", 36.0));

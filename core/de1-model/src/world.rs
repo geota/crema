@@ -1204,8 +1204,9 @@ impl World {
     }
 
     /// The dose scale held still at `g`: a capture, once per episode, in the
-    /// dose range, and not within a tenth of the last unused one; held while
-    /// the core's shot is open.
+    /// dose range, and not within a tenth of the last unused one (while a
+    /// shot is open, of the held one: this cup's reading is spent with it,
+    /// #1019); held while the core's shot is open.
     fn oracle_dose_steady(&mut self, g: f32) {
         if !(5.0..=30.0).contains(&g) {
             self.dose_episode = false;
@@ -1215,18 +1216,20 @@ impl World {
             return;
         }
         self.dose_episode = true;
+        // Held while the shot is open by the oracle's own record (from its
+        // open to the completion); where the core's view of the shot differs
+        // at this moment, which dose a later shot takes can't be told.
+        let open = self.oracle_shot.is_some();
         let unused = self.dose_last.filter(|(_, seq)| {
-            self.weighed
-                .is_some_and(|w| w.seq == *seq && !w.spent && !w.claimed)
+            !open
+                && self
+                    .weighed
+                    .is_some_and(|w| w.seq == *seq && !w.spent && !w.claimed)
         });
         let last = self.weigh_held.map(|(g, _)| g).or(unused.map(|(g, _)| g));
         if last.is_some_and(|l| (l - g).abs() < 0.1) {
             return;
         }
-        // Held while the shot is open by the oracle's own record (from its
-        // open to the completion); where the core's view of the shot differs
-        // at this moment, which dose a later shot takes can't be told.
-        let open = self.oracle_shot.is_some();
         if open != self.core_shot_open {
             self.dose_uncertain = true;
         }
