@@ -219,7 +219,10 @@ class MainViewModel @JvmOverloads constructor(
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
         acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong()) },
         faults = faults,
-        afterOutputApplied = { library.afterCoreOutputApplied() },
+        afterOutputApplied = {
+            library.afterCoreOutputApplied()
+            recipeRun.afterCoreOutput()
+        },
     )
 
     /** Every DE1 write the lane hands the BLE manager (target, bytes, the
@@ -697,6 +700,68 @@ class MainViewModel @JvmOverloads constructor(
         historyRows = { library.historyRows() },
     )
 
+    /**
+     * The recipe runner on the stage-2 boot (R12): the core's run view, the
+     * actions, the readings and the holds. Its doc-JSON seam converts today's
+     * library rows with the core (`recipe_from_legacy`) until the unified
+     * store answers it.
+     */
+    internal val recipeRun: RecipeRunController = RecipeRunController(
+        scope = viewModelScope,
+        bridge = bridge,
+        lane = lane,
+        library = library,
+        uiFlow = _ui.state,
+        updateUi = { transform -> _ui.update(transform) },
+        recipeDocJson = { id ->
+            val s = _ui.value
+            coffee.crema.brew.RecipeLibraryRules.find(id, s.brewRecipes, s.builtinRecipes)?.let(::legacyRecipeDocJson)
+        },
+        scaleConnected = { role ->
+            when (role) {
+                coffee.crema.core.DeviceRole.CupScale -> _ui.value.scaleState == coffee.crema.ble.ScaleBleManager.State.READY
+                coffee.crema.core.DeviceRole.DoseScale -> _ui.value.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY
+                else -> false
+            }
+        },
+        // RunHolds.keep_alive replaces the guided brew's keep-alive on this
+        // boot (session-holder §7.8): the same leg, still charging only, with
+        // a timed wake lock.
+        keepAlive = { active, until ->
+            bgConnection.setBrewSessionActive(active)
+            bgConnection.setBrewSessionLockUntil(until)
+        },
+        cue = { guided.playBrewCue(it) },
+        notify = { notifyUser(it) },
+        log = { appendLog(it) },
+    ).also { run ->
+        lane.on<coffee.crema.core.Event.ScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.CupScale, e.content.weight, e.content.flow) }
+        lane.on<coffee.crema.core.Event.DoseScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.DoseScale, e.content.weight, null) }
+        // A cup change on an attributed run is checkpointed with the run.
+        lane.on<coffee.crema.core.Event.CupChanged> { run.checkpointSoon() }
+        lane.on<coffee.crema.core.Event.CupEnded> { run.checkpointSoon() }
+        library.afterRecipeRound = { run.refresh() }
+    }
+
+    /** Tests: the run's keep-alive leg and its wake-lock end. */
+    @androidx.annotation.VisibleForTesting
+    internal val brewKeepAliveForTest: Pair<Boolean, Long?> get() = bgConnection.brewSessionForTest
+
+    /** Arm the selected recipe on the runner (the big button's first press). */
+    fun recipeArm(recipeId: String) {
+        viewModelScope.launch { recipeRun.arm(recipeId) }
+    }
+
+    /** Take [kind] on the run, on [stepId] or the step it lands on. */
+    fun recipeAct(kind: coffee.crema.core.RunActionKind, stepId: String? = null) {
+        viewModelScope.launch { recipeRun.act(kind, stepId) }
+    }
+
+    /** "↺ Not part of this recipe" on the offered machine step. */
+    fun recipeDetach() {
+        viewModelScope.launch { recipeRun.detach() }
+    }
+
     /** The running session's weight curve + stage marks, for the live chart. */
     val liveBrewSeries: StateFlow<coffee.crema.core.BrewSeries> get() = guided.liveBrewSeries
 
@@ -750,6 +815,8 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Arm a session for [recipe]; [startOnPour] starts it at the first pour. */
     fun brewSessionArm(recipe: coffee.crema.core.BrewRecipe, startOnPour: Boolean) {
+        // The facade's runner never runs beside the recipe route.
+        if (_ui.value.recipeRun.onRecipes) return
         // A brew started anywhere selects its
         // recipe, so Brew shows it in Manual on either layout (brew-modes §2).
         if (_ui.value.activeRecipeId != recipe.id) pickRecipe(recipe.id)
@@ -1234,7 +1301,14 @@ class MainViewModel @JvmOverloads constructor(
         refusesOwnEdit = { refusesOwnEdit(it) },
         refreshStopTargets = { session.refreshStopTargetProjection() },
         presumeDead = { reason -> scale.presumeDead(reason) },
-        skipBrewStep = { guided.brewSessionSkip() },
+        // The scale's Next on the recipe boot is the runner's Next, and only
+        // where the step takes one (§3.11): never a skip of a machine step.
+        skipBrewStep = {
+            if (_ui.value.recipeRun.onRecipes) viewModelScope.launch {
+                val step = _ui.value.recipeRun.view?.activeStep()
+                if (step?.actions?.next == true) recipeRun.act(coffee.crema.core.RunActionKind.Next)
+            } else guided.brewSessionSkip()
+        },
         markAppSleepRequest = { presence.markAppSleepRequest() },
         onCupReading = { refreshWeightChip() },
         broadcastEvent = { proxy.broadcastEvent(it) },
@@ -2195,6 +2269,13 @@ class MainViewModel @JvmOverloads constructor(
         startupLoad.invokeOnCompletion {
             // A load that failed before the prefs still lets a hub serve.
             settings.ready.complete(Unit)
+        }
+        // The boot selector (R12): once startup has loaded (outside its store
+        // lock, which the route's cut takes), the recipe route opens on the
+        // stage-2 authority; otherwise the facade runs as before.
+        viewModelScope.launch {
+            startupLoad.join()
+            recipeRun.boot()
         }
         presence.startScreensaverClock(_ui.state)
         // Mirror the Visualizer controller's state into the UI snapshot.
@@ -4504,14 +4585,16 @@ class MainViewModel @JvmOverloads constructor(
     /**
      * The resume hook (session-holder deep dive §7.2): restore the core state
      * a session carries across launches, after the library and the prefs and
-     * before connect. For now that is this cup (#662), persisted until it
-     * ends, seeded after the library so the desired profile follows it; the
-     * recipes work points this at the core's session resume. The seed is
-     * queued on the core lane, ahead of anything the connect brings.
+     * before connect, through the core's `session_resume` (recipes-unified
+     * §3.14) with the session blob. The blob is this cup (#662), saved on each
+     * change until it ends; the desired profile follows it once the profiles
+     * load. A run on the recipe boot resumes from its history checkpoint when
+     * the route opens ([RecipeRunController.boot]), never from this blob. The
+     * resume is queued on the core lane, ahead of anything the connect brings.
      */
     private suspend fun resumeCoreState() {
         runCatching { cupStore.load() }
-            .onSuccess { session.loadCup(it) }
+            .onSuccess { blob -> if (blob != null) session.resumeSession(blob) else session.loadCup(null) }
             .onFailure { appendLog("This cup's seed failed: ${it.message}") }
     }
 
@@ -5235,7 +5318,8 @@ class MainViewModel @JvmOverloads constructor(
 
     override fun onCleared() {
         scalePairing.cancel()
-        library.closeRecipeTestRoute()
+        recipeRun.close()
+        library.closeRecipeRoute()
         // Quit path (sleep-on-quit): a swipe-away finishes the activity, which
         // ends the session (CremaApplication.endSession(Quit)) and clears this
         // VM ~400 ms before the OS kills the process, so this is the reliable

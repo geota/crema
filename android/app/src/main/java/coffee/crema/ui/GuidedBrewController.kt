@@ -745,7 +745,7 @@ internal class GuidedBrewController(
      * notification stream (kitchen volume), vibration uses the default
      * amplitude; devices without a vibrator (most tablets) get tone-only.
      */
-    private fun playBrewCue(kind: String) {
+    internal fun playBrewCue(kind: String) {
         val st = uiState()
         // Visual cue: always on (the step card flashes on this stamp).
         if (kind != "done") {

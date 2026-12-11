@@ -252,7 +252,10 @@ fun PhoneBrewScreen(
             }
 
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
-            if (manualRecipe != null) {
+            if (manualRecipe != null && ui.recipeRun.onRecipes) {
+                // The recipe runner on the stage-2 boot (R12).
+                coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, wide = false, modifier = Modifier.weight(1f))
+            } else if (manualRecipe != null) {
                 // Manual (§3): the current step, the steps and the scale's status.
                 PhoneManualBody(vm, ui, manualRecipe, guidedNow, scaleConnected, onNav, Modifier.weight(1f))
             } else if (running) {
@@ -304,7 +307,13 @@ fun PhoneBrewScreen(
 
             // ── Foot: mode cluster + Coffee/Stop ─────────────────────────────
             // Manual: Steam, Water and Flush go, and Start brew takes Coffee's place (§3).
-            if (manualRecipe != null) LiveReadouts(vm.live) { live ->
+            if (manualRecipe != null && ui.recipeRun.onRecipes) coffee.crema.ui.brewlog.RecipeRunnerControls(
+                vm = vm,
+                ui = ui,
+                recipe = manualRecipe,
+                modifier = Modifier.fillMaxWidth().messageAnchor(MessageAnchorSlot.Controls),
+                fill = true,
+            ) else if (manualRecipe != null) LiveReadouts(vm.live) { live ->
                 val setup by vm.guidedSetup.collectAsStateWithLifecycle()
                 coffee.crema.ui.brewlog.ManualControls(
                     vm = vm,
