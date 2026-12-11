@@ -39,7 +39,7 @@ export function bookoo(g: number): Uint8Array {
 /** One DE1 shot sample frame. */
 export const SAMPLE = new Uint8Array([0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00, 0x60, 0x40, 0x03, 0x96]);
 
-export const RECIPE = { v: 1, id: 'recipe:example', name: 'Example', createdAt: 1, updatedAt: 1, steps: [
+export const RECIPE_FIXTURE = { v: 1, id: 'recipe:example', name: 'Example', createdAt: 1, updatedAt: 1, steps: [
 	{ id: 's_setup001', kind: 'instruction', body: 'Prepare the cup' },
 	{ id: 's_shot0001', kind: 'shot', profile: { type: 'profile', id: 'profile:example', name: 'Example' }, doseG: 18, yieldTarget: { mode: 'grams', value: 36 } }
 ] };

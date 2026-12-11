@@ -11,7 +11,7 @@ import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite
 import { getHistoryStore } from '#lib/history/store.svelte.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
 import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
-import { RECIPE as recipe, SAMPLE, advance, bookoo, countRecipeBusy, drive, explicitTicks, journalFile } from './local-recipe-kit.js';
+import { RECIPE_FIXTURE as recipe, SAMPLE, advance, bookoo, countRecipeBusy, drive, explicitTicks, journalFile } from './local-recipe-kit.js';
 
 const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
 vi.mock('#lib/history-db/start.js', async (importOriginal) => ({

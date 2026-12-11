@@ -10,7 +10,7 @@ import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
 import { CupField, RunPhase } from '#lib/core/crema-core.js';
-import { RECIPE as recipe, advance, bookoo, countRecipeBusy, drive, explicitTicks, journalFile } from './local-recipe-kit.js';
+import { RECIPE_FIXTURE as recipe, advance, bookoo, countRecipeBusy, drive, explicitTicks, journalFile } from './local-recipe-kit.js';
 
 const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
 vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
