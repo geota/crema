@@ -51,6 +51,13 @@ import { BUILTIN_LAST_USED_KEY, OLD_POINTERS_KEY, RECIPES_KEY, loadRecipeLibrary
 
 /** The hidden built-in ids (unchanged by the unified library). */
 export const HIDDEN_KEY = 'crema.brewRecipes.hiddenBuiltins.v1';
+/**
+ * The migration notice still to show (recipes-unified §5.1, §5.2):
+ * `{ count }`, written once when the old store is migrated, removed when it
+ * is dismissed. One key, so one dismissal hides the Library's and the
+ * picker's copies.
+ */
+export const MIGRATION_NOTICE_KEY = 'crema.recipes.migrationNotice.v1';
 
 /** Mint a `recipe:<uuid-v7>` id via the core, with a boot fallback. */
 export function recipeId(): string {
@@ -195,6 +202,8 @@ function call<T>(fn: string, input: unknown): T {
 }
 
 const isRow = (v: unknown): v is RecipeRow => isJsonObject(v);
+const isNotice = (v: unknown): v is { count: number } =>
+	isJsonObject(v) && typeof v.count === 'number' && Number.isInteger(v.count) && v.count > 0;
 
 /** The user-facing name of a recipe store key, for its notices. */
 function whatOf(key: string): string {
@@ -227,6 +236,8 @@ export class RecipeStore {
 	private frozen = false;
 	/** The migration's notes, when this load migrated the old store. */
 	migrationNotes = $state<StoreLoadNotes | null>(null);
+	/** How many guided brews the migration notice names, until it is dismissed. */
+	migrationNotice = $state<number | null>(null);
 
 	/** Each row as today's screens read it, in stored order. */
 	private readonly views: LegacyRow[] = $derived.by(() => {
@@ -242,6 +253,8 @@ export class RecipeStore {
 		const hidden = readStore<string[]>(HIDDEN_KEY, { what: 'hidden recipes list', valid: Array.isArray });
 		this.hidden = hidden.kind === 'loaded' ? hidden.value : [];
 		this.load();
+		const notice = readStore<{ count: number }>(MIGRATION_NOTICE_KEY, { what: 'recipe notice', valid: isNotice });
+		this.migrationNotice = notice.kind === 'loaded' ? notice.value.count : null;
 		// Another tab's library is taken, not written back over (#333).
 		followOtherTabs(RECIPES_KEY, Array.isArray, (v) => {
 			this.rows = (v as unknown[]).filter(isRow);
@@ -252,6 +265,19 @@ export class RecipeStore {
 		followOtherTabs(HIDDEN_KEY, Array.isArray, (v) => {
 			this.hidden = v as string[];
 		});
+		followOtherTabs(MIGRATION_NOTICE_KEY, isNotice, (v) => {
+			this.migrationNotice = (v as { count: number }).count;
+		});
+	}
+
+	/** Hide the migration notice, everywhere it shows. */
+	dismissMigrationNotice(): void {
+		this.migrationNotice = null;
+		try {
+			localStorage.removeItem(MIGRATION_NOTICE_KEY);
+		} catch {
+			// Shown again next load: harmless.
+		}
 	}
 
 	/**
@@ -285,7 +311,12 @@ export class RecipeStore {
 		this.builtinLast = r.builtinLastUsedAt;
 		// Unreadable built-in times: kept aside, or refused (never written over).
 		if (r.builtinUnread) readStore(BUILTIN_LAST_USED_KEY, { what: whatOf(BUILTIN_LAST_USED_KEY), valid: isTimes });
-		if (r.migrated && r.notes.migrated > 0) this.migrationNotes = r.notes;
+		if (r.migrated && r.notes.migrated > 0) {
+			this.migrationNotes = r.notes;
+			// The guided brews a person sees: live and their own.
+			const count = this.rows.filter((row) => row.deletedAt == null && typeof row.id === 'string' && !wasmIsBuiltinRecipe(row.id)).length;
+			if (count > 0 && r.wrote) writeRaw(MIGRATION_NOTICE_KEY, JSON.stringify({ count }));
+		}
 		noteStoreHealth(RECIPES_KEY, 'ok');
 		if (!r.builtinUnread) noteStoreHealth(BUILTIN_LAST_USED_KEY, 'ok');
 	}
@@ -619,4 +650,9 @@ let store: RecipeStore | null = null;
 export function getRecipeStore(): RecipeStore {
 	store ??= new RecipeStore();
 	return store;
+}
+
+/** Tests: drop the shared store, so the next `getRecipeStore` loads afresh. */
+export function resetRecipeStoreForTest(): void {
+	store = null;
 }

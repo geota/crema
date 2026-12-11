@@ -32,7 +32,7 @@ export interface NavItem {
 
 export const NAV_ITEMS: readonly NavItem[] = [
 	{ id: 'brew', icon: 'coffee', label: 'Brew', href: resolve('/'), kbd: '1' },
-	{ id: 'profiles', icon: 'list-bullets', label: 'Profiles', href: resolve('/profiles'), kbd: '2' },
+	{ id: 'profiles', icon: 'list-bullets', label: 'Library', href: resolve('/profiles'), kbd: '2' },
 	{ id: 'beans', icon: 'coffee-bean', label: 'Beans', href: resolve('/beans'), kbd: '3' },
 	{ id: 'history', icon: 'chart-line', label: 'History', href: resolve('/history'), kbd: '4' },
 	{ id: 'scale', icon: 'scales', label: 'Devices', href: resolve('/scale'), kbd: '5' },

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Icon from '#lib/icons/Icon.svelte';
+	import RecipeMigrationNotice from '#lib/components/brew/RecipeMigrationNotice.svelte';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -166,9 +167,20 @@
 	 * the link (and a reload, and Back) lands on the same view.
 	 */
 	const recipesOnly = $derived(page.url.searchParams.get('filter') === 'recipes');
-	/** Leave the recipes-only view for the whole library, in place. */
-	function showWholeLibrary(): void {
-		void goto(resolve('/profiles'), { replaceState: true });
+	/** Profiles only (`?filter=profiles`), the Library's other section chip. */
+	const profilesOnly = $derived(page.url.searchParams.get('filter') === 'profiles');
+	/** The Library's section chips (recipes-unified §1.3): All · Recipes · Profiles. */
+	type LibrarySection = 'all' | 'recipes' | 'profiles';
+	const section = $derived<LibrarySection>(recipesOnly ? 'recipes' : profilesOnly ? 'profiles' : 'all');
+	const SECTIONS: readonly { id: LibrarySection; label: string }[] = [
+		{ id: 'all', label: 'All' },
+		{ id: 'recipes', label: 'Recipes' },
+		{ id: 'profiles', label: 'Profiles' }
+	];
+	/** Show one section, or both, in place (the URL keeps it for Back and a reload). */
+	function showSection(id: LibrarySection): void {
+		const base = resolve('/profiles');
+		void goto(id === 'all' ? base : `${base}?filter=${id}`, { replaceState: true });
 	}
 	/** Status chip counts — given the facet and the search (the core's). */
 	const statusCounts = $derived({
@@ -690,15 +702,15 @@
 </script>
 
 <svelte:head>
-	<title>Crema — Profiles</title>
+	<title>Crema — Library</title>
 </svelte:head>
 
 <div class="pp-page">
 	<!-- Header -->
 	<div class="pp-head">
 		<div class="pp-head-l">
-			<div class="t-eyebrow phone-bar-eyebrow" style="color:var(--fg-3)">Library</div>
-			<h1 class="t-page-title pp-title phone-bar-title">Profiles</h1>
+			<div class="t-eyebrow phone-bar-eyebrow" style="color:var(--fg-3)">Recipes and profiles</div>
+			<h1 class="t-page-title pp-title phone-bar-title">Library</h1>
 			<div class="pp-sub">
 				{#if store.loaded}
 					{profiles.length} saved · {pinnedCount} pinned to favorites
@@ -742,7 +754,7 @@
 				title="Import community v2 .json or legacy .tcl files, or a .jsonl bundle (one v2 profile per line)"
 			>
 				<UploadSimpleIcon aria-hidden="true" />
-				<span>{importing ? 'Importing…' : 'Import'}</span>
+				<span>{importing ? 'Importing…' : 'Import profile or recipe…'}</span>
 				<input
 					type="file"
 					accept=".tcl,.json,.jsonl"
@@ -787,112 +799,27 @@
 		</div>
 	{/if}
 
-	{#if recipesOnly}
-		<div class="pp-only" role="status">
-			<span>Showing recipes only</span>
-			<button type="button" class="pp-link" onclick={showWholeLibrary}>Show profiles too</button>
-		</div>
-		{#if phoneLayout.current}
-			<div class="pp-plist">
-				<PhoneSearch bind:value={q} label="Search recipes" placeholder="Search recipes" />
-			</div>
-		{/if}
-	{:else if phoneLayout.current}
-		<PhoneChipRow label="Filter profiles" chips={phoneChips} onselect={onFilterPill}>
-			{#snippet trailing()}
-				<PhoneSortPill
-					value={{ field: sort, direction: sortDir }}
-					options={SORT_OPTIONS.map((s) => ({ field: s.id, label: s.label }))}
-					onchange={onSortChange}
-				/>
-			{/snippet}
-		</PhoneChipRow>
-		<div class="pp-plist">
-			<PhoneSearch bind:value={q} label="Search profiles" placeholder="Search profiles" />
-			{#each filtered as p (p.id)}
-				<PhoneProfileCard
-					profile={p}
-					active={p.id === activeId}
-					onLoad={loadOnBrew}
-					onEdit={edit}
-					onTogglePin={togglePin}
-					onMenu={(id) => (menuFor = filtered.find((x) => x.id === id) ?? null)}
-				/>
-			{/each}
-			{#if store.loaded && filtered.length === 0}
-				<div class="pp-empty">
-					{q ? 'No profiles match your search.' : 'No profiles in this view.'}
-					{#if q}
-						<button class="pp-empty-link" onclick={() => (q = '')}>Clear search</button>
-					{/if}
-				</div>
-			{/if}
-		</div>
-	{:else}
-	<!-- Filter strip -->
-	<div class="pp-filters">
+	<div class="pp-sections" aria-label="Library sections">
 		<FilterPills
-			pills={filterPills}
-			onclick={onFilterPill}
+			pills={SECTIONS.map((c) => ({ ...c, selected: section === c.id }))}
+			onclick={(id) => showSection(id as LibrarySection)}
 		/>
-		<div class="pp-sort">
-			<SortPill
-				value={{ field: sort, direction: sortDir }}
-				options={SORT_OPTIONS.map((s) => ({ field: s.id, label: s.label }))}
-				onchange={onSortChange}
-			/>
+	</div>
+	{#if recipesOnly && phoneLayout.current}
+		<div class="pp-plist">
+			<PhoneSearch bind:value={q} label="Search recipes" placeholder="Search recipes" />
 		</div>
-	</div>
-
-	<!-- Grid -->
-	<div class="pp-grid">
-		{#each filtered as p (p.id)}
-			<ProfileCard
-				profile={p}
-				active={p.id === activeId}
-				hidden={showingHidden}
-				onLoad={loadOnBrew}
-				onDuplicate={duplicate}
-				onEdit={edit}
-				onTogglePin={togglePin}
-				onDelete={remove}
-				onExport={exportProfile}
-			/>
-		{/each}
-
-		<button
-			class="pp-card-new"
-			onclick={() => goto(resolve('profiles/new'))}
-		>
-			<div class="pp-card-new-glyph"><PlusIcon aria-hidden="true" /></div>
-			<div class="pp-card-new-label">New profile</div>
-			<div class="pp-card-new-sub">Start from a template or scratch</div>
-		</button>
-		{#if store.loaded && filtered.length === 0}
-			<div class="pp-empty">
-				No profiles match the current filters. 
-
-				{#if q}
-					<button class="pp-empty-link" onclick={() => q = ''}>Clear search</button>
-				{/if}
-			</div>
-		{/if}
-	</div>
 	{/if}
 
-	<!-- ── Brew recipes — guided plans, followed by hand (issue #10).
-	     A separate section, not rows in the machine grid: selecting a
-	     profile uploads it to the DE1; a recipe never touches the
-	     machine. Hidden while browsing the Hidden archive. -->
-	{#if recipesOnly || !showingHidden}
+	<!-- ── Recipes (recipes-unified §1.3, §5.1): the Library's first
+	     section. Hidden while browsing the profiles' Hidden archive, and
+	     under the Profiles chip. -->
+	{#if recipesOnly || (!profilesOnly && !showingHidden)}
 		<div class="pp-recipes" class:pp-recipes-only={recipesOnly} id="recipes">
 			<div class="pp-recipes-head">
 				<div>
-					<div class="t-eyebrow" style="color:var(--fg-3)">Guided brews</div>
-					<div class="pp-recipes-title">Brew recipes</div>
-					<div class="pp-sub">
-						Step plans you follow by hand — pick one under Manual recipes in Brew's picker.
-					</div>
+					<h2 class="pp-recipes-title">Recipes</h2>
+					<RecipeMigrationNotice />
 				</div>
 				<button class="pp-btn pp-btn-secondary" onclick={newRecipe}>
 					<PlusIcon aria-hidden="true" /> New recipe
@@ -1039,6 +966,92 @@
 			{/if}
 		</div>
 	{/if}
+
+	{#if recipesOnly}
+		<!-- Recipes only: the profiles are out of the way. -->
+	{:else if phoneLayout.current}
+		<PhoneChipRow label="Filter profiles" chips={phoneChips} onselect={onFilterPill}>
+			{#snippet trailing()}
+				<PhoneSortPill
+					value={{ field: sort, direction: sortDir }}
+					options={SORT_OPTIONS.map((s) => ({ field: s.id, label: s.label }))}
+					onchange={onSortChange}
+				/>
+			{/snippet}
+		</PhoneChipRow>
+		<div class="pp-plist">
+			<PhoneSearch bind:value={q} label="Search profiles" placeholder="Search profiles" />
+			{#each filtered as p (p.id)}
+				<PhoneProfileCard
+					profile={p}
+					active={p.id === activeId}
+					onLoad={loadOnBrew}
+					onEdit={edit}
+					onTogglePin={togglePin}
+					onMenu={(id) => (menuFor = filtered.find((x) => x.id === id) ?? null)}
+				/>
+			{/each}
+			{#if store.loaded && filtered.length === 0}
+				<div class="pp-empty">
+					{q ? 'No profiles match your search.' : 'No profiles in this view.'}
+					{#if q}
+						<button class="pp-empty-link" onclick={() => (q = '')}>Clear search</button>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	{:else}
+	<!-- Filter strip -->
+	<div class="pp-filters">
+		<FilterPills
+			pills={filterPills}
+			onclick={onFilterPill}
+		/>
+		<div class="pp-sort">
+			<SortPill
+				value={{ field: sort, direction: sortDir }}
+				options={SORT_OPTIONS.map((s) => ({ field: s.id, label: s.label }))}
+				onchange={onSortChange}
+			/>
+		</div>
+	</div>
+
+	<!-- Grid -->
+	<div class="pp-grid">
+		{#each filtered as p (p.id)}
+			<ProfileCard
+				profile={p}
+				active={p.id === activeId}
+				hidden={showingHidden}
+				onLoad={loadOnBrew}
+				onDuplicate={duplicate}
+				onEdit={edit}
+				onTogglePin={togglePin}
+				onDelete={remove}
+				onExport={exportProfile}
+			/>
+		{/each}
+
+		<button
+			class="pp-card-new"
+			onclick={() => goto(resolve('profiles/new'))}
+		>
+			<div class="pp-card-new-glyph"><PlusIcon aria-hidden="true" /></div>
+			<div class="pp-card-new-label">New profile</div>
+			<div class="pp-card-new-sub">Start from a template or scratch</div>
+		</button>
+		{#if store.loaded && filtered.length === 0}
+			<div class="pp-empty">
+				No profiles match the current filters. 
+
+				{#if q}
+					<button class="pp-empty-link" onclick={() => q = ''}>Clear search</button>
+				{/if}
+			</div>
+		{/if}
+	</div>
+	{/if}
+
 
 </div>
 
@@ -1304,15 +1317,8 @@
 		border-top: 1px solid rgba(var(--tint-rgb), 0.05);
 	}
 	/* Recipes only (`?filter=recipes`): the note that says so, and its way out. */
-	.pp-only {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 12px;
+	.pp-sections {
 		padding: 0 var(--page-pad-x) 12px;
-		color: var(--fg-muted);
-		font-family: var(--font-sans);
-		font-size: 13px;
 	}
 	.pp-recipes-only {
 		border-top: 0;
