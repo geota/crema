@@ -486,6 +486,22 @@ pub fn new_profile_id() -> String {
     de1_domain::new_profile_id()
 }
 
+/// A stored capture inbox session entry's capture against the current
+/// local cut. Needs no core: recovery delivers it before any resume.
+#[uniffi::export]
+pub fn recipe_entry_session_capture_json(
+    entry_json: String,
+    facts_json: String,
+) -> Result<String, CremaError> {
+    de1_app::recipe_entry_session_capture_json(&entry_json, &facts_json).map_err(crema_err)
+}
+
+/// A stored capture inbox unowned entry's ordinary `StoredShot` JSON.
+#[uniffi::export]
+pub fn recipe_entry_unowned_json(entry_json: String) -> Result<String, CremaError> {
+    de1_app::recipe_entry_unowned_json(&entry_json).map_err(crema_err)
+}
+
 /// Mint a fresh stored-shot id — a UUID v7 carrying the `shot:` prefix, the
 /// same minter the web wasm bridge uses. Exposed so Android stops producing
 /// zero-entropy `shot:<epoch-ms>` ids (two shots finishing in the same
@@ -4889,6 +4905,17 @@ impl RecipeShotHandoff {
 }
 #[uniffi::export]
 impl RecipeShotHandoff {
+    /// The handle a durable capture inbox entry delivers through.
+    #[uniffi::constructor]
+    pub fn from_entry_json(entry_json: String) -> Result<Arc<Self>, CremaError> {
+        de1_app::RecipeShotHandoff::from_entry_json(&entry_json)
+            .map(|inner| {
+                Arc::new(Self {
+                    inner: Mutex::new(inner),
+                })
+            })
+            .map_err(crema_err)
+    }
     pub fn snapshot_json(&self) -> Result<String, CremaError> {
         self.lock()?.snapshot_json().map_err(crema_err)
     }
@@ -5096,6 +5123,18 @@ impl CremaBridge {
                     })
                 })
             })
+    }
+    /// The sealed head as its durable inbox entry, without taking it.
+    pub fn recipe_head_entry_json(
+        &self,
+        capture_id: Option<u32>,
+        ctx: Option<String>,
+    ) -> Result<Option<String>, CremaError> {
+        self.local_recipe(|c| c.recipe_head_entry_json(capture_id, ctx.as_deref()))
+    }
+    /// Release the head once its entry is stored durably.
+    pub fn recipe_ack_entry_json(&self, entry_json: String) -> Result<(), CremaError> {
+        self.local_recipe(|c| c.recipe_ack_entry_json(&entry_json))
     }
     pub fn recipe_take_unowned_json(
         &self,
