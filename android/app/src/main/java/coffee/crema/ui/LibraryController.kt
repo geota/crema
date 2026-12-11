@@ -182,9 +182,11 @@ class LibraryController(
     private val liveMachine: () -> ShotMachine?,
     /** Push a just-recorded shot to every armed destination, one notice for the batch ([SharingController.autoUpload]). */
     private val autoUploadShot: (shot: ShotRow) -> Unit,
-    /** Merge restored brew recipes + their organisation into the VM-owned
-     *  recipe store (WIPE replaces); returns how many recipes were added. */
-    private val applyRestoredRecipes: (recipes: List<coffee.crema.core.BrewRecipe>, meta: JsonObject?, wipe: Boolean) -> Int = { _, _, _ -> 0 },
+    /** Erase all data, in memory: the VM-owned recipe library and its organisation. */
+    private val clearRecipes: () -> Unit = {},
+    /** Every stored recipe row with an id, verbatim (recipes-unified §7.2):
+     *  tombstones and rows this build keeps opaque included, never a built-in. */
+    private val recipeRows: () -> List<kotlinx.serialization.json.JsonElement> = { emptyList() },
     /** Apply a backup's custom brewing methods (merge by id / wipe); returns how many were added. */
     private val applyRestoredCustomMethods: (methods: List<coffee.crema.core.CustomBrewMethod>, wipe: Boolean) -> Int = { _, _ -> 0 },
     /** Read this device's own UI snapshot (library rows, active ids,
@@ -2413,8 +2415,8 @@ class LibraryController(
         // even with no custom profiles / beans / shots. Match web's
         // `settingsAreDefault` gate so the same app state gives the same answer on
         // both shells (issue 06 F2; web previously said "back up", Android "nothing").
-        // Brew recipes: the user's own + copies only — built-ins are bundled.
-        val userRecipes = s.brewRecipes.filterNot { r -> s.builtinRecipes.any { it.id == r.id } }
+        // Brew recipes: every stored row, verbatim — built-ins are bundled.
+        val userRecipes = recipeRows()
         // Every row the store holds (#310 A3b), each read whole one at a time by the walk.
         val shots = historyRows()
         val noData = customs.isEmpty() && s.beans.isEmpty() && s.roasters.isEmpty() && shots.isEmpty() &&
@@ -2630,7 +2632,8 @@ class LibraryController(
         val machineBusy: () -> Boolean,
         val totalLitres: () -> Double,
         val restoreRecipes: suspend (
-            recipes: List<coffee.crema.core.BrewRecipe>,
+            /** The rows the plan leaves, verbatim (either shape). */
+            recipes: List<kotlinx.serialization.json.JsonElement>,
             methods: List<coffee.crema.core.CustomBrewMethod>,
             defaults: Map<String, String>?,
             hidden: Set<String>?,
@@ -2719,7 +2722,6 @@ class LibraryController(
                 store,
                 coreHealth(coffee.crema.persist.Stores.health(java.io.File(app.filesDir, file))),
             )
-            val builtinRecipeIds = s.builtinRecipes.map { it.id }.toHashSet()
             // Every row, past the view's cap too: the plan must know them (#310 P3a).
             val shots = allShots()
             val deleted = visualizer.deletedShotIds() - shots.mapTo(HashSet()) { it.id }
@@ -2738,7 +2740,9 @@ class LibraryController(
                     ),
                     health("beans", LibraryStore.FILE_NAME),
                     health("profiles", CustomProfileStore.FILE_NAME),
-                    health("recipes", coffee.crema.brew.RecipeFileStore.FILE_NAME),
+                    health("recipes", coffee.crema.brew.RecipeLibraryStore.LIBRARY_FILE),
+                    health("customMethods", coffee.crema.brew.RecipeLibraryStore.METHODS_FILE),
+                    health("recipeMeta", coffee.crema.brew.RecipeLibraryStore.META_FILE),
                     health("settings", coffee.crema.settings.SettingsStore.FILE_NAME),
                     health("maintenance", coffee.crema.maintenance.MaintenanceStore.FILE_NAME),
                     health("profileMeta", PinnedProfileStore.FILE_NAME),
@@ -2754,7 +2758,8 @@ class LibraryController(
                 grinders = s.grinders.map { it.id },
                 activeGrinderId = s.activeGrinderId,
                 profiles = customProfilesJson.mapNotNull { profileIdOf(it, json) },
-                recipes = s.brewRecipes.map { it.id }.filterNot { it in builtinRecipeIds },
+                // Every stored row, tombstones and opaque rows included.
+                recipes = recipeRows().mapNotNull { recipeRowId(it) },
                 customMethods = s.customMethods.map { it.id },
                 shots = shots.map { coffee.crema.core.LocalShot(it.id, hasSamples = hasCurve(it), pinned = it.pinned) } +
                     deleted.map { coffee.crema.core.LocalShot(it, hasSamples = false, deleted = true) },
@@ -2788,10 +2793,9 @@ class LibraryController(
 
         override suspend fun applyRecipes(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
             val s = uiState()
-            val builtinIds = s.builtinRecipes.map { it.id }.toHashSet()
             val meta = plan.recipeMeta.takeIf { it.action == coffee.crema.core.PlanAction.Apply }
             return deps.restoreRecipes(
-                coffee.crema.restore.nextRows(s.brewRecipes.filterNot { it.id in builtinIds }, records.parsed.recipes, plan.recipes) { it.id },
+                coffee.crema.restore.nextRows(recipeRows(), records.parsed.recipeRows, plan.recipes) { recipeRowId(it).orEmpty() },
                 coffee.crema.restore.nextRows(s.customMethods, records.parsed.customMethods, plan.customMethods) { it.id },
                 meta?.defaults,
                 meta?.hiddenBuiltins?.toSet(),
@@ -3198,9 +3202,9 @@ class LibraryController(
         customProfilesJson = emptyList()
         pinnedIds = emptySet()
         hiddenIds = emptySet()
-        // Brew recipes + custom methods: an empty wipe-restore clears them.
+        // Brew recipes + custom methods: cleared; the disk half erases their files.
         applyRestoredCustomMethods(emptyList(), true)
-        applyRestoredRecipes(emptyList(), null, true)
+        clearRecipes()
         // Gone from every reader at once; the disk half erases the store ([eraseStoredData]).
         historyStore.forget(historyRows().map { it.id })
         editRows(

@@ -1,7 +1,7 @@
 package coffee.crema.persist
 
 import android.content.ContextWrapper
-import coffee.crema.brew.RecipeFileStore
+import coffee.crema.brew.RecipeLibraryStore
 import coffee.crema.history.HistoryStore
 import coffee.crema.history.StoredShot
 import coffee.crema.maintenance.MaintenanceStore
@@ -49,33 +49,34 @@ class StoreSaveOrderTest {
         saves.forEach { save -> launch(start = CoroutineStart.UNDISPATCHED) { save() } }
     }
 
-    private fun recipe(id: String) = coffee.crema.core.BrewRecipe(
-        id = id, name = id, method = "pourover", doseG = 15f, waterG = 250f, tempC = 96f,
-        steps = emptyList(), notes = null, favourite = false, createdAt = 1, updatedAt = 1,
-    )
+    private fun method(id: String) = coffee.crema.core.CustomBrewMethod(id = "custom:$id", label = id, createdAt = 1, updatedAt = 1)
 
+    /** The recipe library's own saves: each change queues its write, in call order. */
     @Test
-    fun `the last recipe save wins`() = runBlocking {
-        val store = RecipeFileStore(context, coreJson)
+    fun `the last brewing-method save wins`() = runBlocking {
         repeat(ROUNDS) { round ->
-            inARow(
-                { store.save(RecipeFileStore.Envelope(listOf(recipe("old-$round")))) },
-                { store.save(RecipeFileStore.Envelope(listOf(recipe("new-$round")))) },
-            )
-            assertEquals(listOf("new-$round"), store.load().recipes.map { it.id })
+            coroutineScope {
+                val store = RecipeLibraryStore(tmp.root, this)
+                store.setCustomMethods(listOf(method("old-$round")))
+                store.setCustomMethods(listOf(method("new-$round")))
+                store.awaitWrites()
+            }
+            val again = RecipeLibraryStore(tmp.root, this)
+            again.load()
+            assertEquals(listOf("custom:new-$round"), again.customMethods.map { it.id })
         }
     }
 
     @Test
-    fun `an erase after two recipe saves leaves nothing`() = runBlocking {
-        val store = RecipeFileStore(context, coreJson)
+    fun `an erase after two brewing-method saves leaves nothing`() = runBlocking {
         repeat(ROUNDS) {
-            inARow(
-                { store.save(RecipeFileStore.Envelope(listOf(recipe("a")))) },
-                { store.save(RecipeFileStore.Envelope(listOf(recipe("b")))) },
-                { store.erase() },
-            )
-            assertEquals(emptyList(), store.load().recipes)
+            coroutineScope {
+                val store = RecipeLibraryStore(tmp.root, this)
+                store.setCustomMethods(listOf(method("a")))
+                store.setCustomMethods(listOf(method("b")))
+                store.erase()
+            }
+            assertFalse(File(tmp.root, RecipeLibraryStore.METHODS_FILE).exists())
         }
     }
 

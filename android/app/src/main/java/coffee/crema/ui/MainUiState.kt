@@ -799,6 +799,7 @@ data class MainUiState(
     val hiddenBuiltinRecipes get() = brewLibrary.hiddenBuiltinRecipes
     val customMethods get() = brewLibrary.customMethods
     val saveMethodPrompt get() = brewLibrary.saveMethodPrompt
+    val recipeMigrationNotice get() = brewLibrary.migrationNotice
 }
 
 /** Local recipe selection, library and custom methods, owned by [GuidedBrewController]
@@ -813,7 +814,9 @@ data class BrewLibraryUi(
     val lastBrewLogMethod: String? = null,
     /** The guided-brew recipe library (tombstones filtered on read). */
     val brewRecipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
-    /** Per-method default recipe pointer (method → recipe id; may name a built-in). */
+    /** Each used method's default recipe (method → recipe id; may name a built-in),
+     *  most recently used first. Derived from the library's last-used times
+     *  (recipes-unified §8): nothing stores a pointer any more. */
     val lastRecipeByMethod: Map<String, String> = emptyMap(),
     /** The bundled, credited, read-only built-in recipes (core catalogue). */
     val builtinRecipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
@@ -823,6 +826,10 @@ data class BrewLibraryUi(
     val customMethods: List<coffee.crema.core.CustomBrewMethod> = emptyList(),
     /** The one-time "Save 'X' as a method?" offer after an "Other…" log. */
     val saveMethodPrompt: coffee.crema.ui.brewlog.SaveMethodPrompt? = null,
+    /** "Your N guided brews are recipes now" (recipes-unified §5.1, §5.2): N,
+     *  written once when the migration is, until dismissed
+     *  ([GuidedBrewController.dismissMigrationNotice] hides every copy). */
+    val migrationNotice: Int? = null,
 )
 
 /** The local display idle preferences, grouped to keep MainUiState below the JVM limit. */

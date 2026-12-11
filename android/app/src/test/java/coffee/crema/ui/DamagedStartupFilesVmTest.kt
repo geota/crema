@@ -36,7 +36,8 @@ class DamagedStartupFilesVmTest(private val file: String, private val damage: St
             "history-store.json", "history-sqlite.json", "history-sqlite/done.json",
             "history-rows-snapshot.jsonl.gz", "history-pending.jsonl",
             "pinnedProfiles.json", "hiddenProfiles.json", "customProfiles.json",
-            "brew-recipes.json", "maintenance.json", "visualizer.json", "decent.json", "drive.json",
+            "brew-recipes.json", "recipes.json", "recipe-meta.json", "brew-methods.json", "recipe-notice.json",
+            "maintenance.json", "visualizer.json", "decent.json", "drive.json",
             "stolenSerials.json", "sawModel.json", "relay-v4.json", "restore-pending.json",
             "relayPort", "last-shot.txt",
             // SQLite discards a -wal whose header doesn't check out: copied aside first (#578 follow-up).
