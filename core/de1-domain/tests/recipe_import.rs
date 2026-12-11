@@ -817,6 +817,52 @@ fn a_newer_crema_share_file_is_refused_whole() {
 }
 
 #[test]
+fn a_shared_import_leaves_the_source_file_and_its_drinker_home() {
+    let file = json!({"id":"example-workflow", "name":"Example workflow","profile":profile(),
+        "steamSettings":{},"hotWaterData":{},"rinseData":{},
+        "context":{"targetDoseWeight":17,"targetYield":34,"drinkerName":"Example Drinker","privateNote":"kept-at-home"}});
+    let preview =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    let result = recipe_import_apply(&preview, &choices()).unwrap();
+    let RecipeEntry::Doc(doc) = &result.recipes[0] else {
+        panic!("typed")
+    };
+    let raw = serde_json::to_value(doc.as_ref()).unwrap();
+    // Kept on this device, for re-import.
+    assert_eq!(raw["drinker"], "Example Drinker");
+    assert_eq!(
+        raw["importSource"]["context"]["privateNote"],
+        "kept-at-home"
+    );
+    let plan = de1_domain::recipe_export_plan(&raw, &result.profiles, &[], &[]).unwrap();
+    assert!(!plan.text.contains("Example Drinker"));
+    assert!(!plan.text.contains("kept-at-home"));
+    assert!(!plan.text.contains("importSource"));
+    let shared: Value = serde_json::from_str(&plan.text).unwrap();
+    assert_eq!(
+        shared["recipe"]["provenance"],
+        json!({"type": "imported", "format": "decaid"})
+    );
+}
+
+#[test]
+fn a_file_over_the_cap_is_refused_before_parsing() {
+    let big = format!(
+        "{{\"name\":\"{}\"}}",
+        "x".repeat(de1_domain::recipe_import::IMPORT_MAX_BYTES)
+    );
+    assert_eq!(
+        recipe_import_preview(big.as_bytes(), &ImportLibraryFacts::default()).unwrap_err(),
+        de1_domain::recipe_import::TOO_LARGE
+    );
+    let at_cap = vec![b' '; de1_domain::recipe_import::IMPORT_MAX_BYTES];
+    assert_ne!(
+        recipe_import_preview(&at_cap, &ImportLibraryFacts::default()).unwrap_err(),
+        de1_domain::recipe_import::TOO_LARGE
+    );
+}
+
+#[test]
 fn a_crema_share_file_with_two_custom_profiles_is_refused() {
     let doc = json!({"v": 1, "id": "recipe:two", "name": "Two shots", "steps": [
         {"id": "s_1", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"}},
