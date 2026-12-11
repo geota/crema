@@ -121,8 +121,16 @@ fun PhoneProfilesScreen(
     // The editor opens in place over a VM-held draft: a pushed `recipe-edit`
     // route here on the phone (see RecipeEditorScreen).
     val editRecipe: (BrewRecipe, Boolean) -> Unit = { r, isNew ->
-        vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES, r, isNew)
+        when {
+            // The recipe boot (R11): the step editor over the stored document.
+            ui.recipeRun.onRecipes && isNew -> vm.newRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES)
+            ui.recipeRun.onRecipes -> vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
+            else -> vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES, r, isNew)
+        }
         onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
+    }
+    val recipeImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.previewRecipeImport(uri)
     }
 
     Scaffold(
@@ -206,6 +214,15 @@ fun PhoneProfilesScreen(
                                     style = MaterialTheme.typography.titleLarge,
                                     modifier = Modifier.weight(1f),
                                 )
+                                if (ui.recipeRun.onRecipes) {
+                                    CremaButton(
+                                        onClick = { recipeImportLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
+                                        variant = CremaButtonVariant.Text,
+                                        icon = "upload-simple",
+                                        label = "Import",
+                                        modifier = Modifier.testTag("recipes-import"),
+                                    )
+                                }
                                 CremaButton(
                                     onClick = {
                                         editRecipe(newRecipeFor("pourover", System.currentTimeMillis()), true)
@@ -244,6 +261,15 @@ fun PhoneProfilesScreen(
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
                         )
+                    }
+                    // Recipes only the step editor can show (R11).
+                    if (ui.recipeRun.onRecipes) {
+                        items(ui.brewLibrary.docRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
+                            coffee.crema.ui.recipes.DocRecipeCard(r) {
+                                vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
+                                onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
+                            }
+                        }
                     }
                     if (hiddenRecipeCount > 0) {
                         item(key = "recipes-hidden-toggle") {
@@ -366,6 +392,7 @@ fun PhoneProfilesScreen(
             onDismiss = { confirmDelete = null },
         )
     }
+    coffee.crema.ui.recipes.RecipeImportSheet(vm)
 }
 
 // ── Profile card (proto .pp-card) ────────────────────────────────────────────

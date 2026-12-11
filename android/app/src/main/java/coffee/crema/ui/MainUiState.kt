@@ -833,7 +833,13 @@ data class BrewLibraryUi(
      *  written once when the migration is, until dismissed
      *  ([GuidedBrewController.dismissMigrationNotice] hides every copy). */
     val migrationNotice: Int? = null,
+    /** Stored recipes today's guided-brew screens can't show (a machine step,
+     *  a tea): the Library lists them, and they open in the recipe editor. */
+    val docRecipes: List<DocRecipe> = emptyList(),
 )
+
+/** A stored recipe by id and name only (a [BrewLibraryUi.docRecipes] row). */
+data class DocRecipe(val id: String, val name: String, val method: String?)
 
 /** The local display idle preferences, grouped to keep MainUiState below the JVM limit. */
 data class DisplayIdleUi(

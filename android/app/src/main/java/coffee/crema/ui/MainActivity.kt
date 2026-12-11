@@ -759,7 +759,9 @@ class MainActivity : ComponentActivity() {
                 // The guided-brew recipe editor (issue #10 Phase 2): the same
                 // hand-off — a pushed `recipe-edit` route on the phone, a side
                 // sheet on the owning tab (Scale or Profiles) on the tablet.
-                val recipeEditOwner = viewModel.recipeEdit.collectAsStateWithLifecycle().value?.owner
+                // The step editor (R11) rides the same route: one editor is open at a time.
+                val recipeDocEdit = viewModel.recipeDocEdit.collectAsStateWithLifecycle().value
+                val recipeEditOwner = viewModel.recipeEdit.collectAsStateWithLifecycle().value?.owner ?: recipeDocEdit?.owner
                 // The brewing-method dialog (issue #10 feedback) rides on top of
                 // either: a pushed `method-edit` route on the phone (over the
                 // form that opened it), a side sheet on the tablet.
@@ -920,7 +922,14 @@ class MainActivity : ComponentActivity() {
                             coffee.crema.ui.brewlog.LogBrewScreen(viewModel, onBack = back)
                         },
                         recipeEditContent = { back ->
-                            coffee.crema.ui.brewlog.RecipeEditorScreen(viewModel, onBack = back)
+                            // Fixed for the entry's life: closing the step editor must not
+                            // swap in the legacy one (and pop twice) as the route leaves.
+                            val doc = remember { viewModel.recipeDocEdit.value != null }
+                            if (doc) {
+                                coffee.crema.ui.recipes.RecipeDocEditorScreen(viewModel, onBack = back)
+                            } else {
+                                coffee.crema.ui.brewlog.RecipeEditorScreen(viewModel, onBack = back)
+                            }
                         },
                         methodEditContent = { back ->
                             coffee.crema.ui.brewlog.MethodEditScreen(viewModel, onBack = back)

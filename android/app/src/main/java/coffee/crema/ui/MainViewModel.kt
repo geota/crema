@@ -701,6 +701,153 @@ class MainViewModel @JvmOverloads constructor(
         historyRows = { library.historyRows() },
     )
 
+    init {
+        guided.recipeScaleConnected = { role ->
+            when (role) {
+                coffee.crema.core.DeviceRole.CupScale -> _ui.value.scaleState == coffee.crema.ble.ScaleBleManager.State.READY
+                coffee.crema.core.DeviceRole.DoseScale -> _ui.value.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY
+                else -> false
+            }
+        }
+    }
+
+    /** The recipe editor's open draft (recipes-unified §6, R11). */
+    val recipeDocEdit: kotlinx.coroutines.flow.StateFlow<coffee.crema.ui.recipes.RecipeDocDraft?> get() = guided.docEdits.state
+    val recipeDocEdits: coffee.crema.ui.recipes.RecipeDocEdits get() = guided.docEdits
+
+    /** Open recipe [id] in the recipe editor; false when it can't be read. */
+    fun openRecipeDoc(owner: String, id: String): Boolean = guided.docEdits.open(owner, id)
+
+    /** A new, blank recipe in the editor. */
+    fun newRecipeDoc(owner: String): Boolean = guided.docEdits.openNew(owner)
+
+    /** Save the editor's recipe and close it. */
+    fun saveRecipeDoc(): String? = guided.docEdits.save()
+
+    /**
+     * Share the editor's recipe as Crema's file (`<name>.crema-recipe.json`),
+     * with the custom profiles its shots use embedded.
+     */
+    fun shareRecipeDoc() {
+        val d = guided.docEdits.state.value ?: return
+        val profiles = d.view.steps.mapNotNull { (it.detail as? coffee.crema.core.StepDetail.Shot)?.content?.profileId }
+            .distinct()
+            .filterNot { library.isBuiltinProfile(it) }
+            .mapNotNull { library.profileJson(it) }
+        val plan = coffee.crema.ui.recipes.RecipeShare.exportPlan({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, d.doc.toString(), profiles)
+        if (plan == null || !shareFile(getApplication(), plan.fileName, "application/json", plan.text.toByteArray(), "Share recipe")) {
+            notifyUser("Couldn’t share that recipe.")
+        }
+    }
+
+    private val _recipeImport = kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.ui.recipes.RecipeImportPreview?>(null)
+
+    /** A recipe file read and waiting for the person's Import (recipes-unified §7.3). */
+    val recipeImport: kotlinx.coroutines.flow.StateFlow<coffee.crema.ui.recipes.RecipeImportPreview?> = _recipeImport
+
+    /** Read a recipe file (Crema's, a DSx2 favourite, a Decenza recipe) into a preview. */
+    fun previewRecipeImport(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }?.decodeToString() }.getOrNull()
+            }
+            if (text.isNullOrBlank()) { notifyUser("Couldn’t read that file."); return@launch }
+            val lib = _ui.value.brewLibrary
+            val names = lib.brewRecipes.map { it.name } + lib.docRecipes.map { it.name }
+            val ids = lib.brewRecipes.map { it.id } + lib.docRecipes.map { it.id }
+            coffee.crema.ui.recipes.RecipeShare.preview({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, text, names, ids, library.customProfiles())
+                .onSuccess { _recipeImport.value = it }
+                .onFailure { notifyUser("Couldn’t import that recipe — ${it.message}") }
+        }
+    }
+
+    fun cancelRecipeImport() {
+        _recipeImport.value = null
+    }
+
+    /** Import the previewed recipe: its new profiles, then the recipe; it shows in the Library. */
+    fun applyRecipeImport() {
+        val preview = _recipeImport.value ?: return
+        _recipeImport.value = null
+        if (preview.needsNewerCrema) { notifyUser("Needs a newer Crema."); return }
+        viewModelScope.launch {
+            val result = coffee.crema.ui.recipes.RecipeShare.apply(
+                { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, preview,
+                recipeId = coffee.crema.core.newRecipeId(),
+                newProfileId = coffee.crema.core.newProfileId(),
+                nowMs = System.currentTimeMillis(),
+            ).getOrElse { notifyUser("Couldn’t import that recipe — ${it.message}"); return@launch }
+            // Profiles first: a stored recipe never names a profile that isn't there yet.
+            result.profiles.forEach { library.adoptCustomProfile(it) }
+            // Import never loads (A32): the recipes are stored, nothing more.
+            val stored = result.recipes.mapNotNull { doc -> guided.docEdits.store(doc) }
+            notifyUser(
+                when {
+                    result.recipes.isEmpty() -> "Nothing to import in that file."
+                    stored.size < result.recipes.size -> "Some of that file couldn’t be saved."
+                    else -> "Imported “${preview.name}”."
+                },
+            )
+        }
+    }
+
+    private val _saveAs = kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.ui.recipes.SaveAsSheet?>(null)
+
+    /** The open Includes sheet of a Save as recipe (recipes-unified §6.1). */
+    val saveAsRecipe: kotlinx.coroutines.flow.StateFlow<coffee.crema.ui.recipes.SaveAsSheet?> = _saveAs
+
+    /**
+     * Save shot [id] as a recipe: its run's recipe when it was part of a run,
+     * else the hand brew or the shot itself. Opens the Includes sheet.
+     */
+    fun startSaveAsRecipe(owner: String, id: String) {
+        viewModelScope.launch {
+            val shot = library.loadShotOrNull(id) ?: run { notifyUser("Couldn’t read that shot just now."); return@launch }
+            val runId = (shot.run as? kotlinx.serialization.json.JsonObject)?.get("runId")
+                ?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+            val source = when {
+                runId != null -> {
+                    val run = library.runJson(runId)?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) }.getOrNull() }
+                        as? kotlinx.serialization.json.JsonObject
+                        ?: run { notifyUser("Couldn’t read that run just now."); return@launch }
+                    coffee.crema.ui.recipes.SaveAsSource.Run(run)
+                }
+                shot.brewMethod != null -> coffee.crema.ui.recipes.SaveAsSource.HandBrew(coffee.crema.visualizer.wireShotJson(shot, forBackup = true))
+                else -> coffee.crema.ui.recipes.SaveAsSource.Shot(coffee.crema.visualizer.wireShotJson(shot, forBackup = true))
+            }
+            coffee.crema.ui.recipes.RecipeSaveAs.plan({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, source)
+                .onSuccess { plan -> _saveAs.value = coffee.crema.ui.recipes.SaveAsSheet(owner, plan) }
+                .onFailure { notifyUser(it.message ?: "Couldn’t save that as a recipe.") }
+        }
+    }
+
+    fun cancelSaveAsRecipe() {
+        _saveAs.value = null
+    }
+
+    /** Build the recipe from the ticked rows and open it, unsaved, in the editor. */
+    fun confirmSaveAsRecipe(ticked: List<Boolean>): Boolean {
+        val sheet = _saveAs.value ?: return false
+        _saveAs.value = null
+        val doc = coffee.crema.ui.recipes.RecipeSaveAs.build(
+            { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, sheet.plan, ticked, coffee.crema.core.newRecipeId(), System.currentTimeMillis(),
+        ).getOrElse { notifyUser(it.message ?: "Couldn’t save that as a recipe."); return false }
+        return guided.docEdits.openUnsaved(sheet.owner, doc)
+    }
+
+    /** Edit recipe [id] in the recipe editor; a built-in opens as its editable copy. */
+    fun editRecipeDoc(owner: String, id: String) {
+        val target = if (guided.isBuiltinRecipe(id)) duplicateBrewRecipe(id)?.id ?: return else id
+        if (!guided.docEdits.open(owner, target)) notifyUser("That recipe can’t be opened here.")
+    }
+
+    /** A built-in's editable copy (credited), opened in its place. */
+    fun duplicateRecipeDoc(id: String) {
+        val owner = guided.docEdits.state.value?.owner ?: coffee.crema.ui.recipes.RecipeDocOwner.PROFILES
+        val copy = duplicateBrewRecipe(id) ?: return
+        guided.docEdits.open(owner, copy.id)
+    }
+
     /**
      * The recipe runner on the stage-2 boot (R12): the core's run view, the
      * actions, the readings and the holds. Recipes arm from the unified

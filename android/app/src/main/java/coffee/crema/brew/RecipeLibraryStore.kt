@@ -500,6 +500,32 @@ class RecipeLibraryStore(
     }
 
     /**
+     * Create-or-replace a USER recipe from the editor's document (the unified
+     * shape, as the core wrote it) and persist. Refused: not an object with
+     * an id, a built-in's id, or a stored row this build keeps opaque or
+     * can't read (never written over, §2.9).
+     */
+    fun putDoc(docJson: String): Boolean {
+        val row = runCatching { CoreJson.parseToJsonElement(docJson) }.getOrNull() as? JsonObject ?: return false
+        val id = idOf(row) ?: return false
+        if (isBuiltin(id)) return false
+        val idx = indexOf(id)
+        if (idx >= 0 && lib.views.getOrNull(idx)?.opaque != false) return false
+        setRows(if (idx >= 0) lib.rows.toMutableList().also { it[idx] = row } else lib.rows + row)
+        persistLibrary()
+        return true
+    }
+
+    /**
+     * The stored recipes today's screens can't show as a `BrewRecipe` (a
+     * machine step, a tea): live and readable, newest first. The Library
+     * lists them, so the editor's recipes are never out of reach.
+     */
+    fun docOnly(): List<LegacyRow> =
+        lib.views.filter { it.recipe == null && !it.opaque && it.deletedAt == null && it.id != null }
+            .sortedByDescending { it.updatedAt ?: 0 }
+
+    /**
      * An editable copy of [id] (the core's `duplicate_recipe`: fresh id,
      * "<name> (copy)", credit "Adapted from …"), persisted.
      */

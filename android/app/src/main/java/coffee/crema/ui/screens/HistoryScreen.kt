@@ -187,6 +187,9 @@ fun HistoryScreen(
     // Web history: per-profile filter pills ahead of the range chips.
     var profileFilter by rememberListOptString("history/profile")
     var pinnedOnly by rememberListBool("history/pinned", false)
+    // All · Shots · Recipes (recipes-unified §4.6).
+    var chipName by rememberListString("history/chip", coffee.crema.core.HistoryChip.ALL.name)
+    val chip = coffee.crema.ui.historyChipOf(chipName)
     // Bean filter — scope the log to one bag (bean-workflow-unify §B).
     var beanFilter by rememberListOptString("history/bean")
     // Brew Log method filter (issue #10) — rendered only once a second
@@ -246,7 +249,7 @@ fun HistoryScreen(
     val nowBucket = coffee.crema.ui.rememberMinuteBucket()
     // The list, its stats and its facets: from the history index, a page at a
     // time, or from the in-memory rows while it can't answer (#310 A2).
-    val filters = coffee.crema.history.HistoryFilters(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly, sort, sortDesc, nowBucket)
+    val filters = coffee.crema.history.HistoryFilters(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly, sort, sortDesc, nowBucket, chip)
     val history = coffee.crema.ui.rememberHistoryList(vm, ui, filters, dayEdges = null)
     val shots = history.list
     // A shot held open though the list doesn't show it, until a filter
@@ -264,7 +267,7 @@ fun HistoryScreen(
         }
     }
     // A filter change lets the held shot go; the first run is no change.
-    val filterKey = listOf(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly)
+    val filterKey = listOf(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly, chip)
     var heldForFilters by remember { mutableStateOf(filterKey) }
     LaunchedEffect(filterKey) {
         if (filterKey != heldForFilters) {
@@ -480,6 +483,7 @@ fun HistoryScreen(
                     )
                 }
             } else {
+                coffee.crema.ui.HistoryChips(chip, { chipName = it.name }, Modifier.padding(bottom = 6.dp))
                 StatsStrip(history.stats, ui.weightUnit, compact = shortWindow)
                 // Profile pills (left) + bean / method / range / sort controls
                 // (right). The Brew Log's method dropdown made the control
@@ -748,6 +752,7 @@ fun HistoryScreen(
                                 }
                             },
                             onStartFromShot = { vm.startFromShot(selected.id) },
+                            onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, selected.id) }.takeIf { ui.recipeRun.onRecipes },
                             onLoadOnBrew = { vm.loadProfileOnBrew(selected.profileName) },
                             onExport = { exportScope.launch { vm.shotFile(selected.id)?.let { (name, text) -> launchSave(name, text) } } },
                             hasCapture = selectedHasCapture,
@@ -825,6 +830,9 @@ fun HistoryScreen(
     }
 
     LogBrewSheet(vm, owner = BrewLogOwner.HISTORY)
+    // Save as recipe (R11): the Includes sheet, then the step editor over History.
+    coffee.crema.ui.recipes.SaveAsRecipeSheet(vm)
+    coffee.crema.ui.recipes.RecipeDocEditorSheet(vm, owner = coffee.crema.ui.recipes.RecipeDocOwner.HISTORY)
 }
 
 // Aggregate stats strip — 6 tiles matching the prototype (.hist2-stats,
@@ -1157,6 +1165,8 @@ private fun ShotDetail(
     onPersonChange: (field: String, name: String?) -> Unit = { _, _ -> },
     /** Prefill Brew from this shot: profile + grind + yield target. */
     onStartFromShot: (() -> Unit)? = null,
+    /** Save as recipe (recipes-unified §6.1): the Includes sheet; null without the recipe boot. */
+    onSaveAsRecipe: (() -> Unit)? = null,
     /** Brew rows (issue #10): re-open the Log-brew form seeded from this
      *  brew, dated now — the Brew Log's "Start from this shot" sibling. */
     onLogAgain: (() -> Unit)? = null,
@@ -1337,6 +1347,7 @@ private fun ShotDetail(
                         // "Log again" is the dial-in loop's sibling, and logged
                         // brews never touch Visualizer.
                         onLogAgain?.let { add(OverflowItem("arrow-counter-clockwise", "Log again", it)) }
+                        onSaveAsRecipe?.let { add(OverflowItem("book-open", "Save as recipe…", it)) }
                         add(OverflowItem("download-simple", "Download shot", onExport))
                         onPinnedChange?.let { add(OverflowItem(if (shot.pinned) "push-pin-fill" else "push-pin", if (shot.pinned) "Unpin" else "Pin", { it(!shot.pinned) })) }
                         discardItem?.let(::add)
@@ -1346,6 +1357,7 @@ private fun ShotDetail(
                     // The full dial-in leads; the profile-only reload stays for
                     // users who want just the recipe (web SplitButton parity).
                     onStartFromShot?.let { add(OverflowItem("coffee", "Start from this shot", it)) }
+                    onSaveAsRecipe?.let { add(OverflowItem("book-open", "Save as recipe…", it)) }
                     add(OverflowItem("arrow-counter-clockwise", "Load profile only", onLoadOnBrew))
                     add(OverflowItem("download-simple", "Download shot", onExport))
                     // #645: the shot's raw BLE bytes, as web offers; greyed out without one.
