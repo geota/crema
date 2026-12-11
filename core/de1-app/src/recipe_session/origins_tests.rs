@@ -262,12 +262,13 @@ fn start_on_a_headless_machine_starts_the_steps_flow() {
         vec![requested_state(MachineState::Espresso)],
         "the DE1 holds the step's profile: no upload first"
     );
-    let (id, qc) = core
+    // The step's layered body (`shot_prepare`): its values are in it.
+    let (id, yield_g) = core
         .profile_sync
         .desired_profile()
-        .map(|(p, qc)| (p.id.clone(), *qc))
+        .map(|(p, _)| (p.id.clone(), p.yield_out))
         .unwrap();
-    assert_eq!((id.as_str(), qc.yield_g), ("profile:latte", Some(45.0)));
+    assert_eq!((id.as_str(), yield_g), ("profile:latte", 45.0));
 
     // A pour, relayed from a remote: the same rule.
     let mut core = synced(&profile("profile:daily"));
@@ -292,8 +293,9 @@ fn start_on_a_headless_machine_starts_the_steps_flow() {
     );
 }
 
-/// Start is refused, sending nothing, on a group-head machine, before the
-/// start mode is known, for a step a flow wouldn't count for, while the
+/// Start is the app's own button (#808): it goes on a group-head machine
+/// and before the start mode is known, as Coffee does. It is refused,
+/// sending nothing, for a step a flow wouldn't count for, while the
 /// machine is busy, and on a mirror. The hand and runner inputs never take
 /// it.
 #[test]
@@ -304,14 +306,16 @@ fn a_start_that_cant_go_sends_nothing() {
         assert!(!core.shot_starting(), "{step}: {r:?}");
         r.unwrap_err()
     };
-    for (ghc, message) in [
-        (Some(3), "Press it on the group head"),
-        (None, "The machine's start mode isn't known yet"),
-    ] {
+    for ghc in [Some(3), None] {
         let mut core = synced(&profile("profile:daily"));
         core.set_ghc_info_for_test(ghc);
         arm_local(&mut core, json!([water(), shot()]), &latte);
-        assert_eq!(refused(&mut core, "s_water001"), message);
+        let out = start(&mut core, "s_water001", &ActionOrigin::LocalTap, 2_000).unwrap();
+        assert_eq!(
+            flow_requests(&out),
+            vec![requested_state(MachineState::HotWater)],
+            "ghc {ghc:?}"
+        );
     }
     let mut core = synced(&profile("profile:daily"));
     arm_local(&mut core, json!([water(), shot()]), &latte);

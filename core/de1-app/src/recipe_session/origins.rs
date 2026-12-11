@@ -15,18 +15,21 @@
 //!   handlers, or [`ActionOrigin::Relayed`] with a [`RelayToken`] that only
 //!   the core mints, in its relay decoder (§7.1, M6). There is no headless
 //!   origin.
-//! - **Start** ([`RunActionKind::StartMachine`]) on a machine step starts
-//!   its flow on a machine that takes app starts (a headless DE1): espresso
+//! - **Start** ([`RunActionKind::StartMachine`]) on a machine step is the
+//!   app's own button for its flow, the same as Coffee (#808): espresso
 //!   through today's start sequence (`shot_start.rs`) with the step's
 //!   frozen profile, hot water or steam as the app's own buttons request
-//!   them. The run checks the step is the one a flow would count for now
-//!   ([`RecipeRun::start_flow`]); the flow then counts for it as any press
-//!   does. On a group-head machine, or before `GhcInfo` is read, Start is
-//!   refused and nothing is sent: the card shows the group-head prompt
-//!   (§3.7). Steam is never chained: each Start is one tap.
+//!   them, under every start policy (`GroupHeadOnly` and `Unknown`
+//!   included, as the Coffee button and a scale-button start send). The
+//!   run checks the step is the one a flow would count for now
+//!   ([`RecipeRun::start_flow`]): nothing is sent while a flow runs, the
+//!   run is paused or parked, the step is stale, or on a mirror. The flow
+//!   then counts for it as any press does. Steam is never chained: each
+//!   Start is one tap. This departs from §3.7, which refuses Start on a
+//!   group-head machine; the spec follows #808.
 use super::*;
 use crate::MachineState;
-use de1_domain::{CremaProfile, HeadlessSource, StartPolicy};
+use de1_domain::{CremaProfile, HeadlessSource};
 
 /// Who asked for a run action (§3.8). A headless source has no variant: it
 /// arms through [`CremaCore::recipe_arm_headless`] and can't act.
@@ -162,9 +165,8 @@ impl CremaCore {
         }
     }
 
-    /// Start the named machine step's flow (M4). Both origins start only
-    /// where an app start works: a relayed Start is allowed where today's
-    /// remote policy allows one, a headless machine (§3.8).
+    /// Start the named machine step's flow (M4), as the app's own button
+    /// for it does under every start policy (#808).
     fn recipe_start_machine(
         &mut self,
         action: &RunAction,
@@ -186,13 +188,6 @@ impl CremaCore {
             .as_ref()
             .ok_or("No local recipe run")?;
         let kind = run.start_flow(action)?;
-        match self.start_policy() {
-            StartPolicy::AppStart => {}
-            StartPolicy::GroupHeadOnly => return Err("Press it on the group head".into()),
-            StartPolicy::Unknown => {
-                return Err("The machine's start mode isn't known yet".into());
-            }
-        }
         let now = self.clock.max(ms_to_duration(at.mono_ms));
         self.clock = now;
         match kind {
