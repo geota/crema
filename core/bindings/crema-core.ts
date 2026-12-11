@@ -2961,15 +2961,11 @@ export type Event =
 	| { type: "ScheduleSlept", content?: undefined }
 	/**
 	 * The idle-sleep timer ("Sleep after") sent Sleep — see
-	 * [`de1_domain::idle_sleep`]. `attempt` is 1 for the episode's send, 2
-	 * for the one retry of a send the machine never confirmed. The shells
-	 * log it; the Sleep report that follows raises the screensaver like any
-	 * sleep the user didn't ask for.
+	 * [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
+	 * retried. The shells log it; the Sleep report that follows raises the
+	 * screensaver like any sleep the user didn't ask for.
 	 */
-	| { type: "IdleSleepRequested", content: {
-	/** Which send of this idle episode. */
-	attempt: number;
-}}
+	| { type: "IdleSleepRequested", content?: undefined }
 	/**
 	 * The idle-sleep timer has expired but can't send Sleep yet; it retries
 	 * on every tick. Edge-triggered: once per reason, not once per tick.
@@ -2980,11 +2976,6 @@ export type Event =
 	/** The machine state at the time, when known. */
 	state?: MachineState;
 }}
-	/**
-	 * The machine never reported the timer's Sleep (sent twice); the
-	 * countdown re-armed in full rather than re-sending every tick.
-	 */
-	| { type: "IdleSleepUnconfirmed", content?: undefined }
 	/** An espresso shot began. */
 	| { type: "ShotStarted", content?: undefined }
 	/** The shot moved to a new phase. */
@@ -4762,12 +4753,17 @@ export interface DecentMachine {
  * key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
  */
 export interface DeletedShot {
-	/** When the shot completed, Unix ms, down to the whole second. */
+	/**
+	 * When the shot completed, Unix ms: exact on an entry with a `shotId`,
+	 * down to the whole second on an older one.
+	 */
 	completedAt: number;
 	/** Its bag's name, trimmed and lowercased; empty for a shot with no bag. */
 	beanName: string;
 	/** When it was deleted, Unix ms. */
 	deletedAt: number;
+	/** The deleted shot's id (#1013); absent on entries written before. */
+	shotId?: string;
 }
 
 /**
@@ -4784,6 +4780,8 @@ export interface DeletingShot {
 	completedAt: number;
 	/** Its bag's name, as stored; `None` for a shot with no bag. */
 	beanName?: string;
+	/** Its id, so a Merge restore knows this very shot (#1013). */
+	shotId?: string;
 }
 
 /**
@@ -4896,6 +4894,8 @@ export enum DeviceKind {
 	Scale = "Scale",
 	/** A grinder (`de1-grinder`). */
 	Grinder = "Grinder",
+	/** A milk thermometer (`de1-thermometer`). */
+	Thermometer = "Thermometer",
 }
 
 /** A scan match: the kind and the model id its driver is built from. */
@@ -5002,6 +5002,14 @@ export interface DialInShot {
 	stopOnWeight?: boolean;
 	/** Whether auto-tare was armed. */
 	autoTare?: boolean;
+}
+
+/** The words for leaving a dirty editor, independent of the gate or shell. */
+export interface DiscardChangesText {
+	title: string;
+	body: string;
+	confirmLabel: string;
+	cancelLabel: string;
 }
 
 /**
@@ -6756,6 +6764,75 @@ export interface HubProfileInput {
 	hubProfileId?: string;
 }
 
+/** Idle display decision. Required brew, recipe and flash holds are separate. */
+export interface IdleDisplayDecision {
+	/**
+	 * True from the saver deadline on. The shell still applies its existing
+	 * saver activity/busy guards.
+	 */
+	saverDue: boolean;
+	/**
+	 * Passed to `holds_screen`; the visible app holds only while this is true
+	 * or a required hold applies. The OS alone blanks the display.
+	 */
+	idleHoldsScreen: boolean;
+	/**
+	 * Delay to the end of a timed hold, while it is ahead. The end of
+	 * [`KeepAwakeMode::UntilSaver`] is the saver showing, which the shell
+	 * reports through `saver_showing`, not a delay.
+	 */
+	holdEndsInMs?: number;
+}
+
+/**
+ * "Keep screen awake" (X41, amended 2026-12-09): how long the visible app
+ * holds the screen on after the last activity. Crema never turns the screen
+ * off; once the hold ends, the device's own timeout does.
+ */
+export enum KeepAwakeMode {
+	/**
+	 * Hold until the screensaver shows, then release. With no saver set
+	 * (Never), nothing to wait for: no hold.
+	 */
+	UntilSaver = "untilSaver",
+	/**
+	 * Hold for [`KeepScreenAwake::minutes`] after the last activity. With a
+	 * saver set, the hold lasts at least until the saver shows.
+	 */
+	Minutes = "minutes",
+	/** Hold while the app is visible. */
+	Always = "always",
+	/** No hold: the device setting decides. */
+	Device = "device",
+}
+
+/**
+ * The stored "Keep screen awake" choice. `minutes` is kept whatever the
+ * mode, so a custom duration survives switching away and back.
+ */
+export interface KeepScreenAwake {
+	mode: KeepAwakeMode;
+	/** Minutes for [`KeepAwakeMode::Minutes`]; zero reads as one. */
+	minutes: number;
+}
+
+/**
+ * Display-only idle choices. Both the saver and the hold count from the same
+ * activity. The shell supplies elapsed monotonic time, not a wall-clock
+ * timestamp.
+ */
+export interface IdleDisplayInput {
+	idleMs: number;
+	/** Zero means the saver never starts on the idle clock. */
+	screensaverAfterMin: number;
+	keepAwake: KeepScreenAwake;
+	/**
+	 * The saver is on screen now, whatever showed it (its idle deadline or
+	 * the machine going to sleep).
+	 */
+	saverShowing: boolean;
+}
+
 /** Which imported shots land. */
 export interface ImportedShotPlan {
 	/** Indexes into `incoming`, in order. */
@@ -6996,6 +7073,17 @@ export interface LocalState {
 	 * prefix of the steps must end where a clean run does.
 	 */
 	addedBeans: string[];
+	/**
+	 * The device's deleted-shots ledger (#723, #956): Merge leaves out a
+	 * backup shot it proves was deleted ([`ShotPlan::deleted_left_out`]).
+	 */
+	deletedShots: DeletedShot[];
+	/**
+	 * The ledger couldn't be read (#1013): `deleted_shots` may be missing
+	 * deletes, so a Merge that carries shots is refused rather than bring
+	 * them back. Replace still runs.
+	 */
+	deletedShotsUnavailable: boolean;
 }
 
 /**
@@ -7310,6 +7398,20 @@ export interface PhotoPlan {
 	remove: string[];
 }
 
+/** The actual state that refuses a pick, not a lock supplied by a shell. */
+export enum PickLockReason {
+	Shot = "shot",
+	Steam = "steam",
+	Water = "water",
+	Flush = "flush",
+	Brew = "brew",
+}
+
+export interface PickLock {
+	reason: PickLockReason;
+	note: string;
+}
+
 /** One row of a picker, as [`rank_for_picker`] reads it. */
 export interface PickerItem {
 	id: string;
@@ -7349,6 +7451,12 @@ export enum PlanCode {
 	 * own (#697). A warning, never a refusal.
 	 */
 	FlowCalibrationKept = "flowCalibrationKept",
+	/**
+	 * The device's deleted-shots ledger couldn't be read (#1013): a Merge
+	 * with shots could bring deleted ones back, so it's refused. Replace
+	 * still runs.
+	 */
+	DeletedShotsUnavailable = "deletedShotsUnavailable",
 }
 
 /** One refusal or warning. */
@@ -8683,6 +8791,13 @@ export interface ShotPlan {
 	/** Rows the backup has that were deleted here: skipped, and offered back. */
 	deletedHere: string[];
 	/**
+	 * Rows the backup has, not here, that the deleted-shots ledger proves
+	 * were deleted (#956): by id, or for an older entry without one, by exact
+	 * time and bag. Merge leaves them out and the report counts them, in
+	 * Beans import's words. Never offered back; Replace restores them.
+	 */
+	deletedLeftOut: string[];
+	/**
 	 * Rows here as tombstones that come back as the backup's row: on Replace,
 	 * and on Merge with "bring back". Their tombstones are cancelled.
 	 */
@@ -9429,8 +9544,8 @@ export interface ScreenHoldInput {
 	runHoldsScreen: boolean;
 	/** A firmware flash is running. */
 	firmwareFlashing: boolean;
-	/** The screensaver is showing. */
-	saverVisible: boolean;
+	/** The idle display policy holds the screen, independently of the saver. */
+	idleHoldsScreen: boolean;
 }
 
 /** One row that matched, with its relevance score and what it matched on. */
@@ -9590,15 +9705,15 @@ export interface ShotBagMoveInput {
 	remote: boolean;
 	/**
 	 * The row is a replay ([`StoredShot::replay`](crate::StoredShot::replay)):
-	 * it never debits.
+	 * it never debits, so its move changes no bag.
 	 */
 	replay: boolean;
 	/**
 	 * The row's mirror-copy mark
 	 * ([`StoredShot::mirror_copy`](crate::StoredShot::mirror_copy)): a
 	 * remote's copy of the hub's shot, recorded elsewhere and never debited
-	 * here. It credits only what its `bag_debit` says it took (0 when
-	 * `None`), and the new bag isn't debited. `None` (absent) = `false`;
+	 * here. Its move changes no bag, whatever its `bag_debit` says (PR #1014
+	 * review 7). `None` (absent) = `false`;
 	 * optional so the generated shell types decode JSON without it
 	 * (closing check, PLAN 63).
 	 */
@@ -10555,6 +10670,44 @@ export interface TemplateCtx {
 	currentProfile: ShotProfile;
 }
 
+/** What a thermometer has said about itself. */
+export interface ThermometerInfo {
+	/** The model id ([`THERMOMETERS`]). */
+	model: string;
+	/** What the Devices page calls it ("Decent Temp", "MEATER"). */
+	name: string;
+	/** Battery, percent, once the thermometer has reported it (MEATER only). */
+	battery_pct?: number;
+}
+
+/** One temperature reading, in range. */
+export interface ThermometerReading {
+	/**
+	 * When it arrived (the core's clock, ms). The core alone decides
+	 * whether a reading is still fresh (milk-probes spec §3.1 (c)).
+	 */
+	at_ms: number;
+	/** The probe's temperature, °C, within [`MIN_VALID_C`]..=[`MAX_VALID_C`]. */
+	celsius: number;
+}
+
+/** The GATT UUIDs a shell needs for a connected thermometer. */
+export interface ThermometerUuids {
+	/** The thermometer's service. */
+	service: string;
+	/**
+	 * Subscribe to this one; its notifications go to
+	 * [`ThermometerDriver::on_notify`].
+	 */
+	notify: string;
+	/**
+	 * Read this once on connect and subscribe to it; both go to
+	 * [`ThermometerDriver::on_battery`]. `None` when the model has no
+	 * battery characteristic.
+	 */
+	battery?: string;
+}
+
 /** Where the time to ready stands. */
 export enum TtrStatus {
 	/** Not heating after a wake (or a firmware flash, or a read-only core). */
@@ -11195,6 +11348,11 @@ export type ConfirmAction =
 	| { type: "resetMachineSettings", content?: undefined }
 	/** Start with an empty history after the stored one couldn't open. */
 	| { type: "startEmptyHistory", content?: undefined }
+	/**
+	 * Put Crema's own settings back to their defaults; the library and
+	 * history stay.
+	 */
+	| { type: "resetPreferences", content?: undefined }
 	| { type: "deleteBag", content?: undefined }
 	| { type: "deleteRoaster", content?: undefined }
 	| { type: "deleteShot", content?: undefined }
@@ -11885,6 +12043,16 @@ export enum MmrRegister {
 	 * `BengleMmr.scheduleControl` (`bengle_mmr.dart:95-102`).
 	 */
 	ScheduleControl = "ScheduleControl",
+	/**
+	 * The milk-probe steam stop target, °C × 10, `0..=850`; `0` disables
+	 * the stop (Bengle models only). With the wired probe in, the firmware
+	 * ends steam itself when the milk reaches it. de1app
+	 * `set_target_milk_temp` (`de1_comms.tcl:1573-1585`, `8038A8`), decaid
+	 * `BengleSteamMmr.targetMilkTemp` (`bengle_mmr.dart:171-181`, readScale
+	 * 0.1, writeScale 10, min 0, max 850). Encode and decode with
+	 * [`target_milk_temp_raw`] and [`target_milk_temp_from_raw`].
+	 */
+	TargetMilkTemp = "TargetMilkTemp",
 }
 
 /** Why a run stopped before the end of its work, with the rows it applied kept. */
@@ -12718,6 +12886,20 @@ export enum Texture {
 	Silky = "silky",
 	Smooth = "smooth",
 	Foamy = "foamy",
+}
+
+/**
+ * Why a thermometer link counts as dead. The shell drops the link and
+ * reconnects; the core disarms the probe stop and the steam timer stays
+ * the backstop (milk-probes spec §3.4).
+ */
+export enum ThermometerLinkDeadReason {
+	/** Nothing well-formed arrived within 5 s of [`ThermometerDriver::start`]. */
+	NoFirstReading = "NoFirstReading",
+	/** Nothing well-formed for 5 s. */
+	Silent = "Silent",
+	/** [`MALFORMED_LIMIT`] malformed notifications in a row. */
+	Malformed = "Malformed",
 }
 
 /**

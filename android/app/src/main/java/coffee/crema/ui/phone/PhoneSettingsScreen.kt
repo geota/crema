@@ -194,6 +194,7 @@ fun PhoneSettingsScreen(
                             vm, ui.themeMode, ui.keepScreenOnBrew,
                             density, { density = it },
                             screensaverAfterMin = ui.screensaverAfterMin,
+                            keepScreenAwake = ui.keepScreenAwake,
                             wakeMachineWithSaver = ui.wakeMachineWithSaver,
                             tempUnit = ui.tempUnit,
                             weightUnit = ui.weightUnit,
@@ -222,6 +223,7 @@ fun PhoneSettingsScreen(
     }
 
     // ── Section list ─────────────────────────────────────────────────────────
+    coffee.crema.ui.components.RefreshNotificationsOnResume(vm)
     Scaffold(
         topBar = { CremaPhoneTopBar(title = "Settings") },
         containerColor = MaterialTheme.colorScheme.background,
@@ -288,7 +290,11 @@ fun PhoneSettingsScreen(
                     val sub = when (id) {
                         "machine" -> if (connected) listOfNotNull("DE1", "connected", firmwareLabel(ui.de1MachineInfo, ui.de1Firmware).takeIf { it != "—" }?.let { "FW $it" }).joinToString(" · ") else "Not connected"
                         "peripherals" -> if (scaleConnected) (ui.scaleName ?: "Scale connected") else "Scale, grinder"
-                        "notifications" -> if (ui.notifications.allowed && ui.notifications.master) "Background wake updates" else "Off"
+                        "notifications" -> when {
+                            !ui.notifications.kindsEnabled -> "Off"
+                            ui.notifications.backgroundWakeShown -> "Background wake updates"
+                            else -> "Background wake updates off"
+                        }
                         "brew" -> "Targets, shot behaviour"
                         "water" -> "Tank, cycles, reminders"
                         "display" -> "Theme, density, units"
@@ -829,6 +835,7 @@ private fun DisplaySection(
     keepScreenOnBrew: Boolean,
     density: String, onDensity: (String) -> Unit,
     screensaverAfterMin: Int,
+    keepScreenAwake: coffee.crema.core.KeepScreenAwake,
     wakeMachineWithSaver: Boolean,
     tempUnit: String,
     weightUnit: String,
@@ -855,11 +862,10 @@ private fun DisplaySection(
         }
     }
     SettingsGroup("Screensaver") {
-        CremaSettingsRow("Screensaver", SCREENSAVER_HINT, dot = true, dotOn = screensaverAfterMin > 0, onDot = { vm.setScreensaverAfterMin(if (screensaverAfterMin > 0) 0 else 30) }) {
-            CremaStepper(value = screensaverAfterMin.toDouble(), unit = "min", step = 5.0, min = 0.0, max = 120.0, fmt = { if (it <= 0.0) "Off" else fmt("%.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { vm.setScreensaverAfterMin(it.toInt()) })
-        }
+        DisplayIdleRows(screensaverAfterMin, vm::setScreensaverAfterMin, keepScreenAwake, vm::setKeepScreenAwake, CremaStepperStyle.BareCompact)
+        coffee.crema.ui.components.SaverSettingsRows(vm.saver, CremaStepperStyle.BareCompact)
         CremaSettingsRow("Wake machine with screensaver", WAKE_WITH_SAVER_HINT) { CremaSwitch(wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
-        CremaSettingsRow("Keep screen on during a shot", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(keepScreenOnBrew, vm::setKeepScreenOnBrew) }
+        CremaSettingsRow("Keep screen on during brewing", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(keepScreenOnBrew, vm::setKeepScreenOnBrew) }
     }
     SettingsGroup("Guided brew cues") {
         val ui by vm.ui.collectAsStateWithLifecycle()

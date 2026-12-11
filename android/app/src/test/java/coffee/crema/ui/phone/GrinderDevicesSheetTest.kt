@@ -6,14 +6,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Column
+import coffee.crema.core.MachineState
+import coffee.crema.core.ScaleRole
+import coffee.crema.ui.ScalePairing
+import coffee.crema.ui.components.ScalePairingDialog
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.FollowStatus
 import coffee.crema.core.GrindScale
 import coffee.crema.core.Grinder
@@ -79,12 +90,13 @@ class GrinderDevicesSheetTest {
         CremaTheme {
             if (wide) {
                 DevicesPanelWide(
-                    ui = ui, connected = false, scaleConnected = false, onConnect = {}, onForgetDe1 = {}, onForgetScale = {},
+                    ui = ui, connected = false, scaleConnected = false, onConnect = {}, onForgetDe1 = {}, onForgetScale = {}, onForgetDoseScale = {},
                     onMirrorFrom = { _, _ -> }, onStopMirroring = {}, onConnectDirectly = {}, onPairAgain = {}, onAllowLocalNetwork = {}, grinder = hooks,
                 )
             } else {
                 DevicesPanel(
-                    ui = ui, connected = false, scaleConnected = false, onConnect = {}, onForgetDe1 = {}, onForgetScale = {},
+                    ui = ui, connected = false, scaleConnected = ui.scaleState == ScaleBleManager.State.READY,
+                    onConnect = { calls += it }, onForgetDe1 = {}, onForgetScale = {}, onForgetDoseScale = { calls += "forget-dose" },
                     onMirrorFrom = { _, _ -> }, onStopMirroring = {}, onConnectDirectly = {}, onPairAgain = {}, onAllowLocalNetwork = {}, grinder = hooks,
                 )
             }
@@ -100,13 +112,13 @@ class GrinderDevicesSheetTest {
     }
 
     @Test
-    fun `switch off, no grinder row on the phone or the tablet`() {
+    fun `configured grinder remains discoverable without rail switch`() {
         show(state(false, motto, status = GrinderLinkStatus.LIVE, grind = "2.4"), wide = false)
         for (wide in listOf(false, true)) {
             wideNow = wide
             compose.waitForIdle()
-            compose.onNodeWithText("Motto 80").assertDoesNotExist()
-            compose.onNodeWithText("Connected · Grind 2.4").assertDoesNotExist()
+            compose.onNodeWithText("Motto 80").assertExists()
+            compose.onNodeWithText("Connected · Grind 2.4").assertExists()
         }
     }
 
@@ -147,9 +159,51 @@ class GrinderDevicesSheetTest {
     @Test
     fun `not connected, the row connects`() {
         show(state(true, motto), wide = false)
-        compose.onAllNodesWithText("Not connected").assertCountEquals(2) // the DE1's and the grinder's
+        compose.onAllNodesWithText("Not connected").assertCountEquals(4) // the DE1, both scales and grinder
         compose.onNodeWithText("Connect").performClick()
         assertEquals(listOf("connect"), calls)
+    }
+
+    @Test
+    fun `phone devices exposes both scale roles and pairing invokes the chosen role`() {
+        show(MainUiState(), wide = false)
+        compose.onNodeWithText("Brew scale").assertExists()
+        compose.onNodeWithText("Dose scale").assertExists()
+        val pairs = compose.onAllNodesWithText("Pair").assertCountEquals(3)
+        pairs[1].performClick()
+        pairs[2].performClick()
+        assertEquals(listOf("scale", "dose-scale"), calls)
+    }
+
+    @Test
+    fun `phone devices offers exact reconnect and cancelling an in-flight connection`() {
+        val state = MainUiState(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "BOOKOO_SC")
+        show(state.copy(doseScale = state.doseScale.copy(link = ScaleBleManager.State.CONNECTING)), wide = false)
+        compose.onNodeWithText("BOOKOO_SC · …EE01").assertExists()
+        compose.onNodeWithText("Connecting…").assertExists()
+        compose.onNodeWithText("Reconnect").assertExists()
+        compose.onNodeWithText("Choose another").assertExists()
+        compose.onNodeWithText("Use as dose scale").assertDoesNotExist()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(listOf("dose-scale"), calls)
+    }
+
+    @Test
+    fun `remote displays assigned hub roles and never exposes local assignment actions`() {
+        val hub = coffee.crema.settings.DoseScaleSnapshot(connected = false, name = "Hub dose", shortId = "…1234")
+        val brew = coffee.crema.settings.DoseScaleSnapshot(connected = true, name = "Hub brew", shortId = "…5678")
+        val ui = MainUiState(proxyRole = "secondary", rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "Local brew",
+            mirror = coffee.crema.settings.MirroredSettings(snapshot = coffee.crema.ui.RemoteFixture.S.copy(brewScale = brew, doseScale = hub), doseScale = hub))
+        show(ui, wide = false)
+        for (wide in listOf(false, true)) {
+            wideNow = wide
+            compose.waitForIdle()
+            compose.onNodeWithText("Hub brew · …5678").assertExists()
+            compose.onNodeWithText("Hub dose · …1234").assertExists()
+            compose.onNodeWithText("Local brew", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("Choose another").assertDoesNotExist()
+            compose.onNodeWithText("Forget").assertDoesNotExist()
+        }
     }
 
     @Test
@@ -176,5 +230,64 @@ class GrinderDevicesSheetTest {
         compose.waitForIdle()
         compose.onNodeWithText("GRINDER").performClick()
         assertEquals(listOf("grinder"), taps)
+    }
+    @Test
+    fun `open devices layers disappear at machine start and do not reopen on idle`() {
+        var ui by mutableStateOf(MainUiState(machineStateName = MachineState.Idle))
+        compose.setContent {
+            val devicesSheet = rememberDevicesSheetOpen(ui)
+            var open by devicesSheet
+            val latest by rememberUpdatedState(devicesSheet)
+            // Model a retained rail callback, including the tablet's retained NavHost destinations.
+            val onOpen = remember { { latest.value = true } }
+            Column {
+                Button(onClick = onOpen) { Text("Open devices") }
+                if (open) Text("Devices overlay")
+                if (ui.machineStateName == MachineState.Espresso) Text("Stop")
+            }
+        }
+        compose.onNodeWithText("Open devices").performClick()
+        compose.onNodeWithText("Devices overlay").assertExists()
+        // Waiting for the shot also dismisses the old layer; the group head
+        // can then enter Espresso even though the UI was already busy.
+        compose.runOnIdle { ui = ui.copy(shotStarting = true) }
+        compose.onNodeWithText("Devices overlay").assertDoesNotExist()
+        compose.onNodeWithText("Open devices").performClick()
+        compose.onNodeWithText("Devices overlay").assertExists()
+        compose.runOnIdle { ui = ui.copy(machineStateName = MachineState.Espresso, shotStarting = false) }
+        compose.onNodeWithText("Devices overlay").assertDoesNotExist()
+        compose.onNodeWithText("Stop").assertExists()
+        // Reconnect operations remain reachable on intentional reopen.
+        compose.onNodeWithText("Open devices").performClick()
+        compose.onNodeWithText("Devices overlay").assertExists()
+        compose.runOnIdle { ui = ui.copy(machineStateName = MachineState.Idle) }
+        compose.onNodeWithText("Devices overlay").assertDoesNotExist()
+        compose.onNodeWithText("Open devices").performClick()
+        compose.onNodeWithText("Devices overlay").assertExists()
+    }
+    @Test
+    fun `same model chooser shows the occupied identity and one selection closes it`() {
+        var picker by mutableStateOf<ScalePairing.State?>(ScalePairing.State(
+            role = ScaleRole.Dose,
+            session = 1,
+            scanning = false,
+            candidates = listOf(
+                ScalePairing.Candidate("AA:BB:CC:DD:EE:01", "BOOKOO_SC", false, "Assigned to Brew scale"),
+                ScalePairing.Candidate("AA:BB:CC:DD:EE:02", "BOOKOO_SC"),
+            ),
+        ))
+        compose.setContent {
+            CremaTheme {
+                picker?.let { state ->
+                    ScalePairingDialog(state, onChoose = { address -> calls += address; picker = null }, onRetry = {}, onCancel = { picker = null })
+                }
+            }
+        }
+        compose.onNodeWithText("Pair dose scale").assertExists()
+        compose.onNodeWithText("Assigned to Brew scale").assertExists()
+        compose.onNodeWithText("BOOKOO_SC · …EE01").assertIsNotEnabled()
+        compose.onNodeWithText("BOOKOO_SC · …EE02").performClick()
+        assertEquals(listOf("AA:BB:CC:DD:EE:02"), calls)
+        compose.onNodeWithText("Pair dose scale").assertDoesNotExist()
     }
 }

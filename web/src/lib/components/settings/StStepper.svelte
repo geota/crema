@@ -103,6 +103,8 @@
 		decimals: () => decimals,
 		incPrecision: 4
 	});
+	const editLabel = $derived(label ?? 'value');
+	const editUnit = $derived(stepper.unit.trim());
 </script>
 
 <div class={`st-stepper st-stepper-${size}`}>
@@ -138,6 +140,7 @@
 					bind:this={stepper.inputEl}
 					class="st-stepper-input"
 					type="number"
+					aria-label={editUnit ? `${editLabel} (${editUnit})` : editLabel}
 					bind:value={stepper.draft}
 					onblur={stepper.commit}
 					onkeydown={stepper.onKey}
@@ -147,7 +150,7 @@
 					type="button"
 					class="st-stepper-num"
 					onclick={stepper.beginEdit}
-					aria-label={`Edit ${label ?? 'value'}`}
+					aria-label={`Edit ${editLabel}: ${stepper.display}${editUnit ? ` ${editUnit}` : ''}`}
 				>{stepper.display}</button>
 				<span class="st-stepper-unit">{stepper.unit}</span>
 			{/if}

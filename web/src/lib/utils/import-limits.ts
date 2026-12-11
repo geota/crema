@@ -26,7 +26,7 @@ export interface ImportLimits {
 	maxEntryBytes: number;
 	/** Total inflated bytes across the accepted entries of one zip. */
 	maxTotalBytes: number;
-	/** Most entries one zip may inflate. */
+	/** Most entries one zip may inflate (the directory may list twice as many). */
 	maxEntries: number;
 }
 
@@ -134,8 +134,14 @@ class ZipBudget {
 export function listZipEntries(bytes: Uint8Array, limits: ImportLimits = IMPORT_LIMITS): string[] {
 	assertImportSize(bytes.length, 'The archive', limits);
 	const names: string[] = [];
+	// As on Android, count every directory entry, even ones the plan won't
+	// inflate. Retain at most twice the planned-entry budget.
+	const maxDirectoryEntries = limits.maxEntries * 2;
 	unzipSync(bytes, {
 		filter: (info) => {
+			if (names.length >= maxDirectoryEntries) {
+				throw new ImportTooLargeError(`The archive has more than ${maxDirectoryEntries} files to import.`);
+			}
 			names.push(info.name);
 			return false;
 		}

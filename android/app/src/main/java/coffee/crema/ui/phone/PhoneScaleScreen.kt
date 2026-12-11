@@ -26,6 +26,7 @@ import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.activeProfile
 import coffee.crema.ui.effectiveBrew
+import coffee.crema.ui.isConnectingScale
 import coffee.crema.ui.components.*
 import coffee.crema.ui.phone.components.*
 import coffee.crema.ui.screens.ScaleCapabilityRows
@@ -61,6 +62,7 @@ fun PhoneScaleScreen(
     val ui by vm.ui.collectAsStateWithLifecycle()
 
     val connected = ui.scaleState == ScaleBleManager.State.READY
+    val busy = ui.scaleState.isConnectingScale() || ui.scaleReconnecting
     val caps = if (connected) ui.scaleCapabilities else null
     val activeProfile = ui.activeProfile()
     // Dose target = the next cup's dose as the core resolves it (#639, #662).
@@ -75,7 +77,7 @@ fun PhoneScaleScreen(
             CremaPhoneTopBar(
                 title = "Devices",
                 actions = buildList {
-                    if (!connected) add(BarAction("arrows-clockwise") { onConnect("scale") })
+                    if (!connected && !busy) add(BarAction("arrows-clockwise") { onConnect("scale") })
                     add(BarAction("gear-six") { onNav("settings") })
                 },
             )
@@ -111,19 +113,7 @@ fun PhoneScaleScreen(
         ) {
             Spacer(Modifier.height(2.dp))
 
-            // ── Header (readout-focused, no pairing buttons) ────────────────
-            Column {
-                Text(
-                    if (connected) (ui.scaleName ?: "Scale") else "No scale connected",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    if (connected) scaleMeta(ui)
-                    else "Pair a scale to weigh your dose and stop shots by weight.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            ScaleRoleRow(ui, coffee.crema.core.ScaleRole.Cup, onConnect, vm::forgetScale, { vm.retryReconnectNow(false) })
 
             // ── Weight hero ─────────────────────────────────────────────────
             val heroColor =
@@ -156,32 +146,22 @@ fun PhoneScaleScreen(
                     )
                 }
             } else {
-                DisconnectedBody(onConnect = { onConnect("scale") })
+                CremaEmptyState(icon = "gear-six", message = "No settings yet", description = "Connect a scale to see its settings.")
             }
 
             // The dose scale beside the grinder (#665).
-            if (ui.showsSwapRoles()) {
-                CremaButton(onClick = vm::swapScaleRoles, variant = CremaButtonVariant.Outlined, icon = "arrows-left-right", label = "Swap roles")
-            }
             LiveReadouts(vm.live) { live ->
                 coffee.crema.ui.components.DoseScaleCard(
                     ui = ui,
                     liveDoseG = live.doseScaleWeightG,
-                    onAdd = vm::connectDoseScale,
+                    onAdd = { onConnect("dose-scale") },
                     onTare = vm::tareDoseScale,
                     onFill = vm::setDoseScaleFillBrew,
                     onDisconnect = vm::disconnectDoseScale,
+                    onForget = vm::forgetDoseScale,
+                    onChooseAnother = { onConnect("choose-dose-scale") },
                     buttonsRows = { DoseScaleButtonsRows(vm, ui, phone = true) },
                 )
-                if (ui.doseScale.askRole) {
-                    coffee.crema.ui.components.DoseRoleSheet(
-                        ui = ui,
-                        liveCupG = live.scaleWeightG,
-                        liveDoseG = live.doseScaleWeightG,
-                        onConfirm = vm::confirmDoseRole,
-                        onNotNow = vm::disconnectDoseScale,
-                    )
-                }
             }
 
             Spacer(Modifier.height(24.dp))
@@ -329,41 +309,5 @@ private fun ConnectedBody(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-    }
-}
-
-// ── Disconnected: connect CTA + settings empty state ────────────────────────
-@Composable
-private fun DisconnectedBody(onConnect: () -> Unit) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-    ) {
-        Button(
-            onClick = onConnect,
-            shape = MaterialTheme.shapes.extraLarge,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { PhIcon("bluetooth", sizeDp = 20); Spacer(Modifier.width(8.dp)); Text("Connect scale") }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Acaia, Bookoo, Decent, Felicita and more pair automatically.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-    }
-
-    Eyebrow("Scale settings")
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        CremaEmptyState(
-            icon = "gear-six",
-            message = "No settings yet",
-            description = "Connect a scale to adjust its settings — they'll appear here automatically, based on what the scale supports.",
-            modifier = Modifier.fillMaxWidth().padding(28.dp),
-        )
     }
 }

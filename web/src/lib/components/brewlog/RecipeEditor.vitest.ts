@@ -118,7 +118,13 @@ describe('the recipe editor asks before dropping a draft', () => {
 			editStep(root);
 			close(root);
 			await tick();
-			expect(getActiveDialog()?.options.message).toBe('Discard unsaved changes?');
+			expect(getActiveDialog()?.options).toMatchObject({
+				title: 'Discard unsaved changes?',
+				message: 'Your edits haven’t been saved.',
+				confirmLabel: 'Discard',
+				cancelLabel: 'Keep editing',
+				danger: false
+			});
 			expect(onClose).not.toHaveBeenCalled();
 
 			answer(false);
@@ -142,7 +148,13 @@ describe('the recipe editor asks before dropping a draft', () => {
 		expect(changed, 'the method, name, numbers, steps and notes').toBeGreaterThanOrEqual(10);
 		button(root, 'Cancel').click();
 		await tick();
-		expect(getActiveDialog()?.options.message).toBe('Discard unsaved changes?');
+		expect(getActiveDialog()?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Keep editing',
+			danger: false
+		});
 		answer(true);
 		await tick();
 		expect(onSave).not.toHaveBeenCalled();
@@ -183,7 +195,13 @@ describe('the recipe editor asks before dropping a draft', () => {
 		const away = { ...clean, cancel: vi.fn() };
 		for (const h of nav.hooks) h(away);
 		expect(away.cancel).toHaveBeenCalled();
-		expect(getActiveDialog()?.options.message).toBe('Discard unsaved changes?');
+		expect(getActiveDialog()?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Keep editing',
+			danger: false
+		});
 		answer(true);
 		await tick();
 		await tick();

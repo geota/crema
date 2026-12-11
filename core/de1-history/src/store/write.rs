@@ -29,7 +29,8 @@ use crate::query::Live;
 
 /// A row to write: its `row_json` (the P3 `ShotRow`, the truth), and on
 /// Android its heavy parts.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RowIn {
     /// The row, as a JSON object with an `id`.
     pub row_json: String,
@@ -55,7 +56,8 @@ impl RowIn {
 }
 
 /// A row's heavy parts (`shot_heavy`, Android). Truth after the flip.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Heavy {
     /// The profile, as JSON.
     pub profile_json: Option<String>,
@@ -89,6 +91,8 @@ pub enum Write {
     Upsert(Vec<RowIn>),
     /// Backup run records merge before their shot rows.
     MergeRuns(Vec<String>),
+    /// An indivisible local recipe capture, close and session checkpoint.
+    RecipeCapture(Box<super::RecipeCaptureCommit>),
     /// [`Store::delete`].
     Delete(Vec<String>),
     /// [`Store::set_live`].
@@ -336,15 +340,31 @@ pub(crate) fn upsert_in(
     faults: &Faults,
     rows: &[RowIn],
 ) -> std::result::Result<Outcome, Fail> {
+    let active = super::recipe_capture::active_projection(tx)?;
+    upsert_with_active(tx, st, faults, rows, active.as_ref())
+}
+
+/// Recipe capture can supply its already validated post-transition set for
+/// exact detaches. Ordinary writes always use the durable current set above.
+pub(super) fn upsert_with_active(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    faults: &Faults,
+    rows: &[RowIn],
+    active: Option<&de1_domain::OpenRunProjection>,
+) -> std::result::Result<Outcome, Fail> {
     let mut out = Outcome::default();
     for (i, row) in rows.iter().enumerate() {
         let mut value: Value = serde_json::from_str(&row.row_json)
             .map_err(|e| StoreError::Refused(format!("row {i}: not JSON: {e}")))?;
-        let row_json = if super::run::guard_shot_ref(tx, &mut value)? {
+        let row_json = if super::run::guard_shot_ref(tx, &mut value)?
+            || super::recipe_capture::clear_local_detach(tx, &mut value)?
+        {
             std::borrow::Cow::Owned(value.to_string())
         } else {
             std::borrow::Cow::Borrowed(row.row_json.as_str())
         };
+        super::recipe_capture::guard_active_row(active, &value)?;
         let id = row_id(&value)
             .ok_or_else(|| StoreError::Refused(format!("row {i}: no id")))?
             .to_owned();
@@ -463,6 +483,7 @@ pub(crate) fn delete_in(
     ids: &[String],
     walking: bool,
 ) -> std::result::Result<Outcome, Fail> {
+    super::recipe_capture::guard_active_delete(tx, ids)?;
     let mut out = Outcome::default();
     for id in ids {
         let found: Option<(i64, String, bool)> = tx
@@ -578,12 +599,14 @@ fn write_in(
     faults: &Faults,
     write: &Write,
     walking: bool,
+    rpc: (&str, u64, i64),
 ) -> std::result::Result<Outcome, Fail> {
     match write {
         Write::Upsert(rows) => upsert_in(tx, st, faults, rows),
         Write::MergeRuns(records) => {
             super::run::merge_runs_in(tx, st, faults, records).map(|(_, out)| out)
         }
+        Write::RecipeCapture(c) => super::recipe_capture::capture_in(tx, st, faults, c, rpc),
         Write::Delete(ids) => delete_in(tx, st, faults, ids, walking),
         Write::SetLive(live) => Ok(Outcome {
             kinds: set_live_in(tx, st, live)?,
@@ -711,7 +734,7 @@ impl Store {
             // forever (REVIEW-439 note 7).
             tx.execute_batch("SAVEPOINT apply_body")?;
             let (seq_before, dirty_before) = (st.seq, st.dirty);
-            let result = match write_in(tx, st, f, write, walking) {
+            let result = match write_in(tx, st, f, write, walking, (tab, seq, at_ms)) {
                 Ok(out) => {
                     tx.execute_batch("RELEASE apply_body")?;
                     Ok(out)

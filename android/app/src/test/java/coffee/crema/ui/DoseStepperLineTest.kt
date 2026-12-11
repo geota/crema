@@ -51,9 +51,9 @@ class DoseStepperLineTest {
     }
 
     @Test
-    fun `the cup scale gone with the dose scale here offers it as the cup scale`() {
+    fun `the brew scale gone warns without moving the dose scale`() {
         assertEquals(
-            DoseStepperLine("Weighed", "no cup scale: shot stops on time and volume", DoseStepperAction.UseAsCupScale("Use Skale II as cup scale")),
+            DoseStepperLine("Weighed", "no brew scale: shot stops on time and volume"),
             line(DoseFollowStatus.Captured, doseG = 18.1f, at = 1L, cup = false),
         )
         // The dose scale gone too: just the dose scale's own line.

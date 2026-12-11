@@ -2,6 +2,7 @@ package coffee.crema.history
 
 import coffee.crema.core.HistoryChangeSet
 import coffee.crema.core.HistoryHeavy
+import coffee.crema.core.HistoryRole
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.restore.NextShots
 import kotlinx.coroutines.Dispatchers
@@ -113,31 +114,45 @@ internal class SqliteHistorySource private constructor(
 
     // ── Export (S6) ──────────────────────────────────────────────────────────
 
-    override fun exportRuns(): List<String> = lock.withLock {
-        val rows = ArrayList<String>()
-        var afterId = ""
-        while (true) {
-            val page = db.now { it.runsAfter(afterId, BATCH.toUInt()) }
-            rows += page
-            if (page.size < BATCH) break
-            afterId = Json.parseToJsonElement(page.last()).jsonObject.getValue("id").jsonPrimitive.content
-        }
-        rows
-    }
+    private val portable = db.now { it.info().role == HistoryRole.AUTHORITY }
 
     override fun openWalk(): ShotWalk {
-        val begun = lock.withLock {
-            db.now { it.exportBegin() }.also { walks++ }
+        val (token, rowCount) = lock.withLock {
+            db.now { db ->
+                if (portable) {
+                    val cut = db.portableExportBegin()
+                    cut.token to cut.count.toInt()
+                } else {
+                    // The stage-1 index has no capture checkpoint and retains its old walk.
+                    val walk = db.exportBegin()
+                    walk.token to walk.count.toInt()
+                }
+            }.also { walks++ }
         }
         return object : ShotWalk {
             private var closed = false
 
-            override val count: Int = begun.count.toInt()
+            override val count: Int = rowCount
+
+            override fun exportRuns(): List<String> = lock.withLock {
+                val rows = ArrayList<String>()
+                var afterId = ""
+                while (true) {
+                    val page = db.now {
+                        if (portable) it.portableExportRunsAfter(token, afterId, BATCH.toUInt())
+                        else it.runsAfter(afterId, BATCH.toUInt())
+                    }
+                    rows += page
+                    if (page.size < BATCH) break
+                    afterId = Json.parseToJsonElement(page.last()).jsonObject.getValue("id").jsonPrimitive.content
+                }
+                rows
+            }
 
             override fun next(n: Int): List<WalkRow> =
-                db.now { it.exportNext(begun.token, n.toUInt()) }.map { WalkRow(it.id, decode(it.rowJson)) }
+                db.now { it.exportNext(token, n.toUInt()) }.map { WalkRow(it.id, decode(it.rowJson)) }
 
-            override fun rewind() = db.now { it.exportRewind(begun.token) }
+            override fun rewind() = db.now { it.exportRewind(token) }
 
             override fun full(row: ShotRow): StoredShot = details.full(row)
 
@@ -146,7 +161,7 @@ internal class SqliteHistorySource private constructor(
                 closed = true
                 try {
                     // Gone already when the store reopened: its holds are released all the same.
-                    runCatching { db.now { it.exportEnd(begun.token) } }
+                    runCatching { db.now { it.exportEnd(token) } }
                 } finally {
                     lock.withLock { walks-- }
                 }
@@ -208,7 +223,11 @@ internal class SqliteHistorySource private constructor(
         change
     }
 
-    override fun writeMark(): String? = db.now { "${db.path}#${it.info().generation}#${it.writeSeq()}" }
+    override fun writeMark(): String = db.now {
+        // Invalidate pre-X42 auto-backup marks once; all run/checkpoint writes advance writeSeq.
+        val version = if (portable) "portable-v1#" else ""
+        "$version${db.path}#${it.info().generation}#${it.writeSeq()}"
+    }
 
     // ── Restore (M3) ─────────────────────────────────────────────────────────
 

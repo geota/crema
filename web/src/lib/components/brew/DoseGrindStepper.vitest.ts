@@ -180,8 +180,8 @@ describe('the Dose side with a dose scale (#666)', () => {
 		flushSync();
 		return { target, onDoseAction };
 	}
-	const view = (follow: DoseFollowView | null, cupGone = false) =>
-		doseStepperView({ follow, doseName: 'Skale II', unit: 'g', ratio: '1:2.0', cupGone });
+	const view = (follow: DoseFollowView | null) =>
+		doseStepperView({ follow, doseName: 'Skale II', unit: 'g', ratio: '1:2.0' });
 	const number = (t: HTMLElement) => t.querySelector('.qcs-num-btn')!;
 
 	it("no dose scale: today's card", () => {
@@ -211,13 +211,12 @@ describe('the Dose side with a dose scale (#666)', () => {
 		});
 	}
 
-	it('the action goes to the page: Resume, the offer, use as cup scale', () => {
-		for (const [follow, cupGone, kind] of [
-			[{ status: DoseFollowStatus.Paused }, false, 'resume'],
-			[{ status: DoseFollowStatus.Off, cupOfferG: 18.3 }, false, 'offer'],
-			[{ status: DoseFollowStatus.Captured, doseG: 18 }, true, 'use-as-cup']
+	it('the action goes to the page: Resume and the offer', () => {
+		for (const [follow, kind] of [
+			[{ status: DoseFollowStatus.Paused }, 'resume'],
+			[{ status: DoseFollowStatus.Off, cupOfferG: 18.3 }, 'offer']
 		] as const) {
-			const { target, onDoseAction } = renderDose(view(follow as DoseFollowView, cupGone));
+			const { target, onDoseAction } = renderDose(view(follow as DoseFollowView));
 			target.querySelector<HTMLButtonElement>('[data-testid="dose-follow-line"] button')!.click();
 			expect(onDoseAction).toHaveBeenCalledWith(kind);
 		}

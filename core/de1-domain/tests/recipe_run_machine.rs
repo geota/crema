@@ -1944,3 +1944,67 @@ fn a_redo_after_a_lost_redo_shot_ends_with_nothing_recorded() {
     assert_eq!(part(&c.record, "s_shot0001").status, PartStatus::NotRun);
     assert_eq!(shot_id(&c.record, "s_shot0001"), None);
 }
+
+#[test]
+fn stale_same_step_claim_cannot_consume_a_new_physical_start() {
+    let mut run = armed(flat_white());
+    let (first, _) = run.flow_started_claim(MachineSession::Shot, now(1_000));
+    // A real second start after the first link/capture was lost may claim
+    // the same step, but is not the same physical flow.
+    let (second, _) = run.flow_started_claim(MachineSession::Shot, now(2_000));
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(first.run_ref(), second.run_ref());
+    assert_ne!(first, second);
+    assert_eq!(second.started_ms(), now(2_000).wall_ms);
+    let wrong_start = ended_at(MachineSession::Shot, "shot:wrong-start", 1_000);
+    assert!(
+        run.flow_ended_claimed(&second, &wrong_start, now(3_000))
+            .is_empty()
+    );
+    run.flow_lost_claimed(&first, MachineSession::Shot);
+    let evs = run.flow_ended_claimed(
+        &first,
+        &ended_at(MachineSession::Shot, "shot:old", 1_000),
+        now(3_000),
+    );
+    assert!(evs.is_empty());
+    let evs = run.flow_ended_claimed(
+        &second,
+        &ended_at(MachineSession::Shot, "shot:actual", 2_000),
+        now(32_000),
+    );
+    assert_eq!(
+        counted(&evs),
+        vec![("shot:actual".to_owned(), second.run_ref().clone())]
+    );
+}
+
+#[test]
+fn duplicate_completed_row_does_not_steal_the_next_live_claim() {
+    let mut run = armed(doc(
+        json!([shot("s_shot0001"), shot("s_shot0002")]),
+        Value::Null,
+    ));
+    flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:first"),
+        1_000,
+        30_000,
+    );
+    let (second, _) = run.flow_started_claim(MachineSession::Shot, now(32_000));
+    let second = second.unwrap();
+    // Even an otherwise matching start stamp cannot authorize a row id
+    // that the other step already owns.
+    let duplicate = ended_at(MachineSession::Shot, "shot:first", 32_000);
+    assert!(
+        run.flow_ended_claimed(&second, &duplicate, now(33_000))
+            .is_empty()
+    );
+    // A duplicate must not clear the current claim: losing this real flow
+    // still marks its step Unconfirmed.
+    run.flow_lost_claimed(&second, MachineSession::Shot);
+    assert_eq!(
+        statuses(&run, 34_000),
+        vec![StepStatus::Done, StepStatus::Unconfirmed]
+    );
+}

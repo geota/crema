@@ -1,8 +1,8 @@
 <script lang="ts">
 	/**
 	 * `RailDevices` — the DE1 and scale link buttons at the foot of the rail,
-	 * wired to the shared `CremaApp`. With a dose scale remembered or coming
-	 * up, the scale's button reads Cup and a Dose button sits under it (#666). A third, the grinder's, sits under the
+	 * wired to the shared `CremaApp`. Brew and Dose each have an independent
+	 * role menu, even when unassigned. The grinder sits under the
 	 * scale when "Show in Devices and the rail" is on and one of the user's
 	 * grinders connects over Bluetooth (`#lib/grinder/devices-entry`).
 	 */
@@ -15,7 +15,7 @@
 	} from '#lib/grinder/devices-entry.svelte.js';
 	import { getGrinderLinkStore } from '#lib/grinder/connected-link.svelte.js';
 	import RailDeviceButton from './RailDeviceButton.svelte';
-	import { railShowsDoseScale } from './rail-status';
+	import ScaleRoleControls from './scale/ScaleRoleControls.svelte';
 	import { getScaleButtonFeedback } from '#lib/scale/button-feedback.svelte.js';
 
 	/** Bumped on each scale-button press: the scale dot pulses. */
@@ -26,9 +26,7 @@
 	/** Live snapshot from the shared orchestrator, or null before it loads. */
 	const ui = $derived(app?.state.current ?? null);
 	const showGrinder = $derived(grinderInDevices());
-	/** A dose scale is remembered or coming up: the scale dot becomes Cup + Dose (#666). */
 	const dose = $derived(ui?.doseScale ?? NO_DOSE_SCALE);
-	const showDose = $derived(railShowsDoseScale(dose.remembered, dose.state));
 	const grinder = $derived(ui?.grinder ?? NO_GRINDER);
 	const grinderName = $derived(
 		showGrinder ? grinderDeviceName(grinder, getGrinderLinkStore().links, linkedGrinderRecords()) : null
@@ -65,24 +63,28 @@
 	linkState={ui?.scaleState ?? 'idle'}
 	deviceName={ui?.scaleName ?? null}
 	pulse={scalePulse}
-	dual={showDose}
+	dual
+	closeForFlow={app?.scaleAssignmentLocked}
 	disabled={!app}
 	onConnect={() => connect('scale')}
 	onRetry={() => app?.retryReconnect('scale')}
 	onDisconnect={() => void app?.disconnectScale()}
-/>
-{#if showDose}
-	<RailDeviceButton
-		device="dose-scale"
-		linkState={dose.state}
-		deviceName={dose.name}
-		dual
-		disabled={!app}
-		onConnect={() => void app?.connectDoseScale()}
-		onRetry={() => app?.retryReconnect('dose-scale')}
-		onDisconnect={() => void app?.disconnectDoseScale()}
-	/>
-{/if}
+>
+	{#snippet assignment()}<ScaleRoleControls {app} role="scale" />{/snippet}
+</RailDeviceButton>
+<RailDeviceButton
+	device="dose-scale"
+	linkState={dose.state}
+	deviceName={dose.name}
+	dual
+	closeForFlow={app?.scaleAssignmentLocked}
+	disabled={!app}
+	onConnect={() => void app?.connectDoseScale()}
+	onRetry={() => app?.retryReconnect('dose-scale')}
+	onDisconnect={() => void app?.disconnectDoseScale()}
+>
+	{#snippet assignment()}<ScaleRoleControls {app} role="dose-scale" />{/snippet}
+</RailDeviceButton>
 {#if showGrinder}
 	<RailDeviceButton
 		device="grinder"

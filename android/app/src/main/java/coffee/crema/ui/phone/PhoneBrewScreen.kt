@@ -142,7 +142,7 @@ fun PhoneBrewScreen(
     val manualRecipe = ui.manualRecipe()
 
     var quickOpen by remember { mutableStateOf(false) }
-    var devicesOpen by remember { mutableStateOf(false) }
+    var devicesOpen by rememberDevicesSheetOpen(ui)
     var menuOpen by remember { mutableStateOf(false) }
     var swapOpen by remember { mutableStateOf(false) }
 
@@ -361,6 +361,7 @@ fun PhoneBrewScreen(
             onConnect = onConnect,
             onForgetDe1 = vm::forgetDe1,
             onForgetScale = vm::forgetScale,
+            onForgetDoseScale = vm::forgetDoseScale,
             onMirrorFrom = { host, port -> vm.switchToSecondary(host, port); devicesOpen = false },
             onStopMirroring = { vm.switchToNormal(); devicesOpen = false },
             onConnectDirectly = { vm.connectDirectly(); devicesOpen = false },

@@ -61,7 +61,8 @@
 	import { setCremaAppContext, type CoreLoadState } from '#lib/shell/app-context.js';
 	import { createAppRuntime, type AppRuntime } from '#lib/effect/runtime.js';
 	import { createCremaServices, type CremaServices } from '#lib/effect/crema-services.js';
-	import { holdsScreen, setScreenWakeLock } from '#lib/shell/wake-lock.js';
+	import { DisplayIdleClock } from '#lib/shell/display-idle.js';
+	import { afterNavigate } from '$app/navigation';
 	import { setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
 	import FirmwareUpdateHost from '#lib/components/settings/FirmwareUpdateHost.svelte';
 	import { retryPendingDecentUploads } from '#lib/decent/upload.js';
@@ -80,6 +81,10 @@
 	/** Web Bluetooth is Chromium-only — Firefox / Safari / iOS lack it. */
 	const bluetoothSupported =
 		typeof navigator !== 'undefined' && 'bluetooth' in navigator;
+
+	const displayClock = new DisplayIdleClock();
+	let displayVisible = $state(false);
+	afterNavigate(() => displayClock.activity());
 
 	let app = $state<CremaApp | null>(null);
 	let runtime = $state<AppRuntime | null>(null);
@@ -246,8 +251,10 @@
 			drainNow();
 			retryDecent();
 		};
+		displayVisible = document.visibilityState === 'visible';
 		onVisibility = () => {
-			if (document.visibilityState !== 'visible') return;
+			displayVisible = document.visibilityState === 'visible';
+			if (!displayVisible) return;
 			drainNow();
 			// Back in view: a DE1 / scale whose auto-reconnect is sitting out a
 			// backoff or the 60 s lurk (timers Chrome throttles in a hidden tab)
@@ -256,7 +263,10 @@
 		};
 		// Restored from the back/forward cache: no visibilitychange fires.
 		onPageShow = (e) => {
-			if (e.persisted) app?.kickReconnect('foreground');
+			if (e.persisted) {
+				displayClock.activity();
+				app?.kickReconnect('foreground');
+			}
 		};
 		window.addEventListener('online', onOnline);
 		document.addEventListener('visibilitychange', onVisibility);
@@ -273,30 +283,25 @@
 		}
 	});
 
-	// "Keep screen on" (#615): the core's `holds_screen` decides, from the
-	// setting, what the machine runs, the guided brew, a firmware flash and the
-	// saver (web has none yet); the same rule Android uses. Lives here at the
-	// shell because the lock is app-wide, not page-scoped (the user may
-	// navigate mid-shot). Until recipes-unified's `run_holds().screen` lands,
-	// the run's part is the guided brew's `wantsWakeLock` (#636).
+	// Shared display policy: visible-only idle deadline plus the existing
+	// brew, recipe and firmware holds. The clock owns the deadline timer.
 	$effect(() => {
 		const a = app;
-		const runHoldsScreen = getGuidedBrewStore().wantsWakeLock;
-		if (a === null) {
-			setScreenWakeLock(false);
+		if (!a) {
+			displayClock.configure(null, null, false);
 			return;
 		}
+		const runHoldsScreen = getGuidedBrewStore().wantsWakeLock;
+		const prefs = getSettingsStore().current;
 		const snap = a.state.current;
-		setScreenWakeLock(
-			holdsScreen({
-				settingOn: getSettingsStore().current.keepScreenOnBrew,
-				shotRunning: snap.shotInProgress,
-				machineState: snap.machineStateName ?? undefined,
-				runHoldsScreen,
-				firmwareFlashing: a.firmware.running,
-				saverVisible: false
-			})
-		);
+		displayClock.configure({
+			settingOn: prefs.keepScreenOnBrew,
+			shotRunning: snap.shotInProgress,
+			machineState: snap.machineStateName ?? undefined,
+			runHoldsScreen,
+			firmwareFlashing: a.firmware.running,
+			idleHoldsScreen: false
+		}, prefs.keepScreenAwake, displayVisible);
 	});
 
 	// The empty-bag prompt (#620) waits while the machine runs a shot, steam,
@@ -335,6 +340,7 @@
 	// Tear the runtime's fibers + finalizers down when the shell unmounts
 	// (also fires on HMR), so a dev reload doesn't leak runtimes or listeners.
 	onDestroy(() => {
+		displayClock.dispose();
 		stopStorageNotices?.();
 		stopVisualizerNotices?.();
 		stopResetListener?.();
@@ -347,6 +353,15 @@
 		void runtime?.dispose();
 	});
 </script>
+
+<svelte:window
+	onpointerdown={() => displayClock.activity()}
+	onpointerup={() => displayClock.activity()}
+	onpointermove={(e) => { if (e.buttons !== 0) displayClock.activity(); }}
+	ontouchmove={() => displayClock.activity()}
+	onkeydown={() => displayClock.activity()}
+	onwheel={() => displayClock.activity()}
+/>
 
 <svelte:head>
 	<title>Crema</title>

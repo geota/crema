@@ -66,7 +66,6 @@
 		exportStoredShotAsV2Json,
 		shotFilename,
 		isBrewLog,
-		isManualLog,
 		methodOf,
 		recentNames,
 		COFFEE_FILTER_PREFIX,
@@ -77,8 +76,11 @@
 		filterScopeKey,
 		type SelectionPin
 	} from '#lib/history/index.js';
-	import type { AnyShot, ManualBrewPatch, ShotRow as Row, StoredShot } from '#lib/history/index.js';
-	import { saveManualBrewEdit, saveShotDose } from '#lib/history/dose-edit.js';
+	import type { AnyShot, ShotRow as Row, StoredShot } from '#lib/history/index.js';
+	import { saveShotDraft, type ShotEditDraft, type ShotSaveOutcome } from '#lib/history/shot-edits.js';
+	import { historyPageScroller } from '#lib/history/page-scroll.js';
+	import { confirmDiscardChanges } from '#lib/beans/unsaved-guard.js';
+	import { DetailHold } from '#lib/history/detail-hold.svelte.js';
 	import { ShotRow, ShotDetail, CompareOverlay } from '#lib/components/history/index.js';
 	import PhoneShotRow from '#lib/components/history/PhoneShotRow.svelte';
 	import VirtualShotList from '#lib/components/history/VirtualShotList.svelte';
@@ -115,8 +117,8 @@
 	import FilterPills from '#lib/components/shared/FilterPills.svelte';
 	import SortPill from '#lib/components/shared/SortPill.svelte';
 	import SplitButton from '#lib/components/shared/SplitButton.svelte';
-	import { getBeanStore, type Bean, type Roaster } from '#lib/bean/index.js';
-	import { moveShotBag } from '#lib/bean/move-shot-bag.js';
+	import { getBeanStore } from '#lib/bean/index.js';
+	import { promptBagEmpty } from '#lib/bean/bag-empty-prompt.js';
 	import { onMount, tick, untrack } from 'svelte';
 	import { appendSyncLog, readSyncConfig } from '#lib/visualizer/index.js';
 	import { uploadPending } from '#lib/history/store.svelte.js';
@@ -125,11 +127,12 @@
 	import { shotHistoryJsonl } from '#lib/history/crema-jsonl.js';
 	import type { HistoryQuery } from '#lib/history-db/window.svelte.js';
 	import { canDeleteRemote, canPushShots as canPushShotsNow } from '#lib/visualizer/sync-config.js';
-	import { markShotEdit, type ShotEdit } from '#lib/visualizer/pending-edits.js';
+	import { markShotEdits } from '#lib/visualizer/pending-edits.js';
 	import { readQueue } from '#lib/services/queue-store.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { describeUnsyncedStop } from '#lib/services/shot-sync.js';
 	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { deleteShotText, shotWhen } from '#lib/components/shared/confirm-copy.js';
 	import { recallView } from '#lib/state/view-memory.js';
 	import { persistView, useScrollMemory } from '#lib/state/use-view-memory.svelte.js';
 	import { historyDb } from '#lib/history-db/start.js';
@@ -462,13 +465,6 @@
 	 * a no-op for never-uploaded shots; success and failure both land in
 	 * the sync activity log.
 	 */
-	/**
-	 * Mark what an edit of an uploaded shot changed, before the row saves, so
-	 * the PATCH sends only that and a failed one is retried by the drain.
-	 */
-	function markForVisualizer(id: string, edit: ShotEdit): void {
-		if (store.get(id)?.visualizerId) markShotEdit(id, edit);
-	}
 	function syncEditToVisualizer(id: string): void {
 		if (!canPushShots) return;
 		const shot = store.get(id);
@@ -595,111 +591,39 @@
 	}
 
 	// ── The detail's edits ───────────────────────────────────────────────
-	// All by the id `ShotDetail` was rendered for, never `selected`: a field
-	// can commit while its screen is going, after `selected` has moved on (or
-	// gone) with a Back, a filter change or a rotation. A shot deleted under the
-	// screen (a background sync) is a tombstone by then: its edits are dropped.
-	const isLive = (id: string): boolean => liveShot(store.get(id)) !== undefined;
-	function saveNotes(id: string, notes: string): void {
-		if (!isLive(id)) return;
-		markForVisualizer(id, 'annotations');
-		store.setNotes(id, notes);
-		syncEditToVisualizer(id);
-		scheduleDecentReplaceAfterEdit(id);
-	}
-	function saveNextPlan(id: string, nextPlan: string): void {
-		if (!isLive(id)) return;
-		// Local-only workflow state — the exporter never sends it, so no
-		// Visualizer mirror.
-		store.setNextPlan(id, nextPlan);
-	}
-	function saveRating(id: string, rating: number): void {
-		if (!isLive(id)) return;
-		markForVisualizer(id, 'annotations');
-		store.setRating(id, rating);
-		syncEditToVisualizer(id);
-		scheduleDecentReplaceAfterEdit(id);
-	}
-	function savePrivacy(id: string, privacy: StoredShot['privacy']): void {
-		if (!isLive(id)) return;
-		markForVisualizer(id, 'annotations');
-		store.setPrivacy(id, privacy ?? null);
-		syncEditToVisualizer(id);
-	}
-	function saveGrinderModel(id: string, grinderModel: string | null): void {
-		if (!isLive(id)) return;
-		markForVisualizer(id, 'annotations');
-		store.setGrinderModel(id, grinderModel);
-		syncEditToVisualizer(id);
-		scheduleDecentReplaceAfterEdit(id);
-	}
-	function savePerson(id: string, field: 'barista' | 'drinker', name: string | null): void {
-		if (!isLive(id)) return;
-		// Visualizer has a barista field but no drinker; the Decent record
-		// carries both.
-		if (field === 'barista') markForVisualizer(id, 'barista');
-		store.setPerson(id, field, name);
-		if (field === 'barista') syncEditToVisualizer(id);
-		scheduleDecentReplaceAfterEdit(id);
-	}
-	function saveTags(id: string, tags: string[]): void {
-		if (!isLive(id)) return;
-		markForVisualizer(id, { tags: { before: store.get(id)?.tags ?? [], after: tags } });
-		store.setTags(id, tags);
-		syncEditToVisualizer(id);
-	}
-	function saveGrind(id: string, grinderSetting: string | null): void {
-		if (!isLive(id)) return;
-		markForVisualizer(id, 'annotations');
-		store.setGrindSetting(id, grinderSetting);
-		syncEditToVisualizer(id);
-		scheduleDecentReplaceAfterEdit(id);
-	}
+	// By the id `ShotDetail` was rendered for, never `selected`. A shot deleted
+	// under the screen (a background sync) is a tombstone by then: its Save is
+	// dropped.
 	/**
-	 * The shot's grinding speed (spec grinder-ble §4.2): the effective grind's
-	 * trailing speed follows it ("15 1200rpm" → "15 1100rpm", a pulled shot's
-	 * bean grind included), so Visualizer never gets a second one (REVIEW-554,
-	 * REVIEW-557 M1).
+	 * Shot detail's one Save (X43): every pending field at once, as one row
+	 * write, one bag settle, one set of Visualizer marks, one Visualizer sync
+	 * and one Decent re-send (`saveShotEdits`). A Save that changes nothing
+	 * writes and sends nothing. One over a field changed in another tab since
+	 * the draft began (`base`) writes nothing and says so (PR #1014 review 6).
 	 */
-	function saveGrindRpm(id: string, grindRpm: number | null): void {
-		if (!isLive(id)) return;
-		markForVisualizer(id, 'annotations');
-		store.setGrindRpm(id, grindRpm);
-		syncEditToVisualizer(id);
-		scheduleDecentReplaceAfterEdit(id);
-	}
-	function saveBean(id: string, bean: Bean | null, roaster: Roaster | null): void {
-		const shot = liveShot(store.get(id));
-		if (!shot) return;
-		moveShotBag(shot, bean?.id ?? null);
-		markForVisualizer(id, 'annotations');
-		store.setBeanFromLive(id, bean, roaster);
-		syncEditToVisualizer(id);
-		scheduleDecentReplaceAfterEdit(id);
-	}
-	function saveManualBrew(id: string, patch: ManualBrewPatch): void {
-		if (!saveManualBrewEdit(id, patch, { history: store, beans: beanLibrary }, () => {
-			markForVisualizer(id, 'annotations');
-		})) return;
-		if (patch.dose !== undefined) {
-			syncEditToVisualizer(id);
-			scheduleDecentReplaceAfterEdit(id);
-		}
+	function saveEdits(id: string, draft: ShotEditDraft, base: AnyShot): ShotSaveOutcome {
+		const outcome = saveShotDraft(
+			id,
+			draft,
+			base,
+			{ history: store, beans: beanLibrary },
+			{
+				mark: (marks) => {
+					if (store.get(id)?.visualizerId) markShotEdits(id, marks);
+				},
+				visualizer: () => syncEditToVisualizer(id),
+				decent: () => scheduleDecentReplaceAfterEdit(id),
+				bagEmptied: (beanId) => void promptBagEmpty(beanId)
+			}
+		);
+		if (outcome.kind === 'conflict' || outcome.kind === 'refused') toast.error(outcome.message);
 		// A new date can move the brew out of the range: its detail stays open
 		// until a filter changes, the same way a just-saved brew's does.
-		if (patch.completedAt !== undefined) {
+		if (outcome.kind === 'saved' && outcome.changed.has('facts') && draft.completedAt !== undefined) {
 			selectedId = id;
 			pin = { id, scope: filterScope };
 		}
-	}
-	/** Shot detail's dose edit: update eligible remote copies too (#899). */
-	function saveDose(id: string, doseG: number): void {
-		const shot = liveShot(store.get(id));
-		if (!shot || isManualLog(shot)) return;
-		markForVisualizer(id, 'annotations');
-		saveShotDose(id, doseG, { history: store, beans: beanLibrary });
-		syncEditToVisualizer(id);
-		scheduleDecentReplaceAfterEdit(id);
+		return outcome;
 	}
 	function deleteById(id: string, opts: { remote: boolean }): void {
 		const shot = liveShot(store.get(id));
@@ -717,12 +641,12 @@
 	 * and drains it now, so the uploaded copy is removed too.
 	 */
 	async function handleDelete(shot: AnyShot, opts: { remote: boolean }): Promise<void> {
-		const label = shot.profileName ?? (methodOf(shot) ? methodLabel(methodOf(shot), shot.brewMethodLabel) : 'this shot');
-		const pinNote = shot.pinned === true ? ' It is pinned.' : '';
-		const msg = opts.remote
-			? `Delete "${label}" from this device and Visualizer?${pinNote} This cannot be undone.`
-			: `Delete "${label}" from this device?${pinNote} This cannot be undone.`;
-		if (!(await confirmAction({ type: 'deleteShot' }, { message: msg, confirmLabel: 'Delete' }))) return;
+		const name = shot.profileName ?? (methodOf(shot) ? methodLabel(methodOf(shot), shot.brewMethodLabel) : 'Shot');
+		const text = deleteShotText(
+			{ name, when: shot.completedAt ? shotWhen(shot.completedAt) : null, pinned: shot.pinned === true },
+			opts.remote
+		);
+		if (!(await confirmAction({ type: 'deleteShot' }, text))) return;
 		const visualizerId = shot.visualizerId ?? null;
 		const wasSelected = selected?.id === shot.id;
 		const onDetailScreen = phoneDetail && phoneShot === shot.id;
@@ -883,7 +807,14 @@
 		container: () => (phoneLayout.current ? pageEl : listEl),
 		scrollToKey: (key) => (phoneDetail ? null : (shotList?.scrollTopForKey(key) ?? null))
 	});
-	useScrollMemory({ key: () => 'history/page', pixelOnly: true });
+	// The page's own place on a wide layout: `.hi-page` scrolls itself now (its
+	// header is sticky), not the window (PR #1014 review 15). On a phone the
+	// memory above has it.
+	useScrollMemory({
+		key: () => 'history/page',
+		pixelOnly: true,
+		container: () => historyPageScroller(phoneLayout.current, pageEl)
+	});
 
 	/**
 	 * The current minute, ticking by itself so a range and the day headings stay
@@ -1312,6 +1243,9 @@
 			scope: filterScope,
 			lookup: (id: string) => liveShot(store.get(id))
 		};
+		// A detail with unsaved edits keeps its shot (X43).
+		const held = phoneShot ? undefined : hold.held((id) => liveShot(store.get(id)));
+		if (held) return held;
 		const id = phoneShot ?? selectedId;
 		const list = indexList;
 		if (!list) return selectedShot(filtered, id, explicit);
@@ -1420,8 +1354,9 @@
 	 * out of the list (X6, #629): the list says so, with a Clear.
 	 */
 	const hiddenByFilters = $derived.by(() => {
-		const p = pin;
-		if (!p || p.scope !== filterScope || selected?.id !== p.id) return false;
+		// A held shot (unsaved edits, X43) stays in the detail like an opened one.
+		const p = hold.heldId ? { id: hold.heldId } : pin?.scope === filterScope ? pin : null;
+		if (!p || selected?.id !== p.id) return false;
 		if (indexList) return indexList.locate(p.id) === null;
 		return !filtered.some((r) => r.id === p.id);
 	});
@@ -1442,10 +1377,23 @@
 		pin = null;
 	}
 
+	/**
+	 * The open detail's unsaved edits (X43): their shot stays selected while
+	 * they wait, and a pick that would replace the detail asks first.
+	 */
+	const hold = new DetailHold(confirmDiscardChanges);
+	/** The open shot's detail: the phone bar's Save calls into its draft. */
+	let shotDetail = $state<ReturnType<typeof ShotDetail>>();
+	const afterDiscard = (go: () => void): Promise<boolean> => hold.afterDiscard(go);
+
 	/** Tap a row: select it and, at phone width, open its detail screen. */
 	function showShot(id: string): void {
-		select(id);
-		openShot(id);
+		const show = (): void => {
+			select(id);
+			openShot(id);
+		};
+		if (id === selected?.id) show();
+		else void afterDiscard(show);
 	}
 
 	// ── Compare state ────────────────────────────────────────────────────
@@ -1474,7 +1422,8 @@
 			selectMode = false;
 			selectedIds = [];
 		} else if (shots.length >= 2) {
-			selectMode = true;
+			// The picker takes the detail's place.
+			void afterDiscard(() => (selectMode = true));
 		}
 	}
 
@@ -1567,6 +1516,16 @@
 				title: shotStamp(selected.completedAt),
 				back: { label: 'Back to shot list', onBack: leaveShot },
 				actions: [
+					// The shot's one Save (X43), greyed until an edit differs; Discard
+					// is in the ⋮ sheet.
+					{
+						id: 'save',
+						label: 'Save shot edits',
+						text: 'Save',
+						primary: true,
+						disabled: !hold.saveable,
+						onclick: () => shotDetail?.saveEdits()
+					},
 					{
 						id: 'more',
 						label: 'More shot actions',
@@ -2165,28 +2124,19 @@
 				     whenever the selection moves. -->
 				{#key selected.id}
 					<ShotDetail
+						bind:this={shotDetail}
 						shot={selected}
 						onPinnedChange={(id, pinned) => store.setPinned(id, pinned)}
 						bind:phoneMenuOpen={shotMenuOpen}
-						onNotesChange={saveNotes}
-						onNextPlanChange={saveNextPlan}
-						onRatingChange={saveRating}
-						onPrivacyChange={savePrivacy}
-						onGrinderModelChange={saveGrinderModel}
-						onPersonChange={savePerson}
+						onSaveEdits={saveEdits}
 						{baristaSuggestions}
 						{drinkerSuggestions}
-						onTagsChange={saveTags}
-						onGrindChange={saveGrind}
-						onGrindRpmChange={saveGrindRpm}
-						onBeanChange={saveBean}
 						onDelete={deleteById}
 						canDeleteRemote={canDeleteRemote(connected, { hasRemoteId: !!selected.visualizerId, uploadPending: uploadPending(selected.id) }, syncConfig)}
 						uploadTargets={uploadTargetsFor(selected)}
 						onUpload={uploadShotTo}
 						onLogAgain={logAgainById}
-						onManualBrewEdit={saveManualBrew}
-						onShotDoseEdit={saveDose}
+						onUnsavedChange={(unsaved, id, saveable) => hold.report(unsaved, id, saveable)}
 					/>
 				{/key}
 			{:else if !phoneLayout.current}
@@ -2245,9 +2195,12 @@
 		prefill={logBrewPrefill}
 		onClose={() => (logBrewOpen = false)}
 		onSaved={(record) => {
-			selectedId = record.id;
-			pin = { id: record.id, scope: filterScope };
-			void revealWhenListed(record.id);
+			// Showing the new brew takes the open detail: its edits ask first.
+			void afterDiscard(() => {
+				selectedId = record.id;
+				pin = { id: record.id, scope: filterScope };
+				void revealWhenListed(record.id);
+			});
 		}}
 	/>
 {/if}
@@ -2293,6 +2246,11 @@
 		padding: var(--page-pad-top) var(--page-pad-x) 40px;
 		gap: 20px;
 		overflow-y: auto;
+		/* The page scrolls in itself, never the window: the shot detail's header
+		   (and its Save) sticks to the top of this scroller (X43). Brew's route
+		   CSS pins `.qcontain` to the viewport too; this holds without it. */
+		max-height: 100vh;
+		max-height: 100dvh;
 	}
 
 	/* Header */
@@ -2706,6 +2664,9 @@
 		}
 		.hi-split {
 			grid-template-columns: minmax(0, 1fr);
+			/* Stacked in a page held to the viewport, the split keeps its
+			   height rather than squeeze the list to nothing. */
+			flex: none;
 		}
 		/* Short enough to show the top of the detail, so that picking a row
 		   visibly opens it. */

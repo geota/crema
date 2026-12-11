@@ -256,6 +256,8 @@ pub enum MmrReg {
     ScheduleEntry,
     /// The Bengle wake-window table's control (0 clear, 1 enable).
     ScheduleControl,
+    /// The Bengle milk-probe steam stop target, °C × 10 (0 disables).
+    TargetMilkTemp,
 }
 
 impl From<MmrReg> for MmrRegister {
@@ -291,6 +293,7 @@ impl From<MmrReg> for MmrRegister {
             MmrReg::SetLocalTimeOfWeek => MmrRegister::SetLocalTimeOfWeek,
             MmrReg::ScheduleEntry => MmrRegister::ScheduleEntry,
             MmrReg::ScheduleControl => MmrRegister::ScheduleControl,
+            MmrReg::TargetMilkTemp => MmrRegister::TargetMilkTemp,
         }
     }
 }
@@ -953,6 +956,17 @@ pub fn edit_shot_dose_json(input_json: &str) -> Result<String, String> {
     de1_domain::edit_shot_dose_json(input_json)
 }
 
+/// Shot detail's dose line with its source (#666, X43): `{ dose, doseSource,
+/// doseWeighed, weightUnit }` in, `{ line }` out ("18.4 g · typed (weighed
+/// 18.1 g)", or null with no dose). See `de1_domain::dose_provenance_line`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = doseProvenanceLineJson)]
+pub fn dose_provenance_line_json(input_json: &str) -> Result<String, String> {
+    de1_domain::dose_provenance_line_json(input_json)
+}
+
 /// Brew's weight tile replayed over JSON (#666, the conformance suite). See
 /// `de1_domain::weight_chip_json`.
 ///
@@ -1082,6 +1096,24 @@ pub fn auto_backup_due_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = holdsScreenJson)]
 pub fn holds_screen_json(input_json: &str) -> Result<String, String> {
     de1_domain::holds_screen_json(input_json)
+}
+
+/// Display-only idle deadlines (#961): `IdleDisplayInput` JSON in,
+/// `IdleDisplayDecision` JSON out.
+///
+/// # Errors
+/// On malformed input.
+#[wasm_bindgen(js_name = idleDisplayJson)]
+pub fn idle_display_json(input_json: &str) -> Result<String, String> {
+    de1_domain::idle_display_json(input_json)
+}
+
+/// The timed "Keep screen awake" choices, minutes, ascending (X41). See
+/// `de1_domain::keep_awake_minute_choices`.
+#[wasm_bindgen(js_name = keepAwakeMinuteChoices)]
+#[must_use]
+pub fn keep_awake_minute_choices(saver_min: u32, chosen: Option<u32>) -> Vec<u32> {
+    de1_domain::keep_awake_minute_choices(saver_min, chosen)
 }
 
 /// A setting row's words (#782): a `SettingCopyInput` JSON in, a
@@ -2788,6 +2820,15 @@ pub fn filter_pills_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = backUpFirstLabelJson)]
 pub fn back_up_first_label_json(input_json: &str) -> Result<String, String> {
     de1_domain::back_up_first_label_json(input_json)
+}
+
+/// The dirty-editor discard dialog's shared words (#602): null JSON in, copy out.
+///
+/// # Errors
+/// On malformed input.
+#[wasm_bindgen(js_name = discardChangesTextJson)]
+pub fn discard_changes_text_json(input_json: &str) -> Result<String, String> {
+    de1_domain::discard_changes_text_json(input_json)
 }
 
 /// The Forget dialog's words (#618). See `de1_domain::forget_device_text`.
@@ -5438,14 +5479,23 @@ impl CremaBridge {
         json(self.state().core.on_mmr_write_result(data, ok))
     }
 
-    /// Run the schedule at local wall-clock `local_ms`, Unix `utc_ms`
-    /// (`Date.now()`, the same instant) and the core clock `now_ms` (the one
-    /// `on_tick` takes). See `CremaCore::schedule_tick`.
-    pub fn schedule_tick(&self, local_ms: f64, utc_ms: f64, now_ms: f64) -> String {
-        json(self.state().core.schedule_tick(
+    /// The shell's one periodic tick: the schedule at local wall-clock
+    /// `local_ms`, Unix `utc_ms` (`Date.now()`, the same instant) and the
+    /// core clock `now_ms` (the one `on_tick` takes), then the idle-sleep
+    /// timer at its own clock `idle_now_ms` (`Date.now()`, as `idle_sleep`
+    /// takes), always in that order. See `CremaCore::presence_tick`.
+    pub fn presence_tick(
+        &self,
+        local_ms: f64,
+        utc_ms: f64,
+        now_ms: f64,
+        idle_now_ms: f64,
+    ) -> String {
+        json(self.state().core.presence_tick(
             f64_to_ms(local_ms),
             f64_to_ms(utc_ms),
             std::time::Duration::from_millis(now_ms.max(0.0) as u64),
+            idle_now_ms.max(0.0) as u64,
         ))
     }
 
@@ -7260,6 +7310,7 @@ mod tests {
                     MmrRegister::SetLocalTimeOfWeek => MmrReg::SetLocalTimeOfWeek,
                     MmrRegister::ScheduleEntry => MmrReg::ScheduleEntry,
                     MmrRegister::ScheduleControl => MmrReg::ScheduleControl,
+                    MmrRegister::TargetMilkTemp => MmrReg::TargetMilkTemp,
                 };
                 (mirror, core_reg)
             })

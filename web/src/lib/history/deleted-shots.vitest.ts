@@ -10,7 +10,9 @@ import {
 	DELETED_SHOT_PREFIX,
 	deletedShots,
 	deletedShotsLine,
+	readDeletedShots,
 	recordDeletedShots,
+	resetDeletedShotsForTest,
 	restoreDeletedShots
 } from './deleted-shots';
 
@@ -38,7 +40,10 @@ function interleave(other: () => void, key: (k: string) => boolean, skip = 0): v
 	});
 }
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+	localStorage.clear();
+	resetDeletedShotsForTest();
+});
 afterEach(() => vi.restoreAllMocks());
 
 describe('the deleted-shots ledger', () => {
@@ -68,6 +73,46 @@ describe('the deleted-shots ledger', () => {
 		localStorage.setItem(DELETED_SHOTS_KEY, '{"not":"a list"}');
 		localStorage.setItem(`${DELETED_SHOT_PREFIX}1|x`, 'not json');
 		expect(deletedShots()).toEqual([]);
+	});
+
+	it('an entry with an id keeps its exact time and its own key: two shots in one second are two (#1013)', () => {
+		recordDeletedShots([{ completedAt: 1_700_000_000_100, beanName: 'Kenya', shotId: 'shot-a' }], 1);
+		recordDeletedShots([{ completedAt: 1_700_000_000_900, beanName: ' kenya ', shotId: 'shot-b' }], 2);
+		recordDeletedShots([{ completedAt: 1_700_000_000_500, beanName: 'Kenya' }], 3);
+		expect(deletedShots()).toEqual([
+			{ completedAt: 1_700_000_000_000, beanName: 'kenya', deletedAt: 3 },
+			{ completedAt: 1_700_000_000_900, beanName: 'kenya', deletedAt: 2, shotId: 'shot-b' },
+			{ completedAt: 1_700_000_000_100, beanName: 'kenya', deletedAt: 1, shotId: 'shot-a' }
+		]);
+		expect(entryKeys()).toEqual([
+			`${DELETED_SHOT_PREFIX}1700000000000|kenya`,
+			`${DELETED_SHOT_PREFIX}id:shot-a`,
+			`${DELETED_SHOT_PREFIX}id:shot-b`
+		]);
+	});
+
+	it.each([
+		['an entry that does not read', () => localStorage.setItem(`${DELETED_SHOT_PREFIX}1|x`, 'not json')],
+		['a legacy list of the wrong shape', () => localStorage.setItem(DELETED_SHOTS_KEY, '{"not":"a list"}')],
+		['a legacy list that is not JSON', () => localStorage.setItem(DELETED_SHOTS_KEY, '[{')]
+	])('%s is reported unavailable for the rest of this load (#1013)', (_, damage) => {
+		recordDeletedShots([{ completedAt: 1_700_000_000_100, shotId: 'shot-a' }], 1);
+		expect(readDeletedShots().unavailable).toBe(false);
+		damage();
+		expect(readDeletedShots().unavailable).toBe(true);
+		// The next delete prunes or sets aside what didn't read; the loss stays known.
+		recordDeletedShots([{ completedAt: 1_700_000_000_900, shotId: 'shot-b' }], 2);
+		expect(readDeletedShots()).toMatchObject({ unavailable: true });
+		resetDeletedShotsForTest();
+		expect(readDeletedShots().unavailable).toBe(false);
+	});
+
+	it('storage that throws on read is reported unavailable (#1013)', () => {
+		recordDeletedShots([{ completedAt: 1_700_000_000_100, shotId: 'shot-a' }], 1);
+		vi.spyOn(localStorage, 'key').mockImplementation(() => {
+			throw new DOMException('denied', 'SecurityError');
+		});
+		expect(readDeletedShots().unavailable).toBe(true);
 	});
 
 	it('two_tabs_delete_at_once: each tab deletes a different shot and both entries survive (#729)', () => {

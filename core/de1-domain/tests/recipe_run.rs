@@ -100,6 +100,64 @@ fn closed(evs: &[RunEvent]) -> Option<&de1_domain::RunClosed> {
     })
 }
 
+#[test]
+fn resumed_complete_brew_summary_uses_the_old_cups_resolved_dose_once() {
+    let recipe = doc(
+        json!([{"id": "s_wait0001", "kind": "wait", "durationS": 30}]),
+        json!({"method": "pourover", "doseG": 15, "water": {"mode": "ratio", "value": 15}}),
+    );
+    let mut run = armed(
+        recipe,
+        RunArm {
+            cup: ResolveCup {
+                dose_g: Some(18.0),
+                dose_from: CupDoseFrom::Typed,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    act(&mut run, RunActionKind::Start, 0);
+    let old_id = run.run_id().to_owned();
+    let (rearmed, mut events) = RecipeRun::resume(
+        run.snapshot(now(1_000)),
+        RunNow {
+            mono_ms: 0,
+            wall_ms: now(31_000).wall_ms,
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let closed = events
+        .iter_mut()
+        .find_map(|event| match event {
+            RunEvent::Closed(closed) => Some(closed),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(closed.record.status, RunStatus::Complete);
+    assert_ne!(rearmed.run_id(), old_id);
+    let row = closed
+        .recovered_brew_row(&de1_domain::ShotSelections::default())
+        .unwrap();
+    assert_eq!(row.metadata.dose, Some(18.0));
+    assert_eq!(row.metadata.water_g, Some(270.0));
+    assert_eq!(row.run.as_ref().unwrap().run_id, old_id);
+    assert_eq!(
+        closed.record.summary_shot_id.as_deref(),
+        Some(row.id.as_str())
+    );
+    assert!(
+        closed
+            .recovered_brew_row(&de1_domain::ShotSelections::default())
+            .is_none()
+    );
+    assert_eq!(
+        closed.record.summary_shot_id.as_deref(),
+        Some(row.id.as_str())
+    );
+}
+
 // ── This cup's targets ──
 
 #[test]

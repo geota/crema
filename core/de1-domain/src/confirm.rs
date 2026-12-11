@@ -6,8 +6,9 @@
 //! confirm shows as destructive, and how a typed word matches. Each shell has
 //! one confirm adapter that takes a [`ConfirmAction`] and reads its gate here,
 //! so no call site picks its own (#680). The words around the gate (title,
-//! body, button) stay per shell for now. The restore plan carries its level in
-//! [`RestorePlan::confirm`](crate::RestorePlan::confirm), from this table.
+//! body, button) are shared where copy has been agreed. The restore plan
+//! carries its level in [`RestorePlan::confirm`](crate::RestorePlan::confirm),
+//! from this table.
 
 use de1_protocol::CalTarget;
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,9 @@ pub enum ConfirmAction {
     ResetMachineSettings,
     /// Start with an empty history after the stored one couldn't open.
     StartEmptyHistory,
+    /// Put Crema's own settings back to their defaults; the library and
+    /// history stay.
+    ResetPreferences,
     DeleteBag,
     DeleteRoaster,
     DeleteShot,
@@ -148,9 +152,12 @@ pub fn confirm_gate(action: &ConfirmAction) -> ConfirmGate {
         A::EraseAll => ConfirmGate::typed(ERASE_ALL_TYPED_WORD, true, false),
         A::RestoreReplace => ConfirmGate::typed(REPLACE_TYPED_WORD, true, false),
         // Discarding edits loses nothing saved: a plain yes (owner, #602).
-        A::RestoreMerge | A::ForgetDevice | A::StartMaintenance | A::DiscardChanges => {
-            ConfirmGate::ask(false)
-        }
+        // Resetting preferences keeps every bag, profile and shot (X44).
+        A::RestoreMerge
+        | A::ForgetDevice
+        | A::StartMaintenance
+        | A::DiscardChanges
+        | A::ResetPreferences => ConfirmGate::ask(false),
         A::ResetMachineSettings
         | A::StartEmptyHistory
         | A::DeleteBag
@@ -199,6 +206,39 @@ pub fn confirm_gate(action: &ConfirmAction) -> ConfirmGate {
 pub fn confirm_gate_json(input_json: &str) -> Result<String, String> {
     let action: ConfirmAction = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
     serde_json::to_string(&confirm_gate(&action)).map_err(|e| e.to_string())
+}
+
+/// The words for leaving a dirty editor, independent of the gate or shell.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardChangesText {
+    pub title: String,
+    pub body: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
+/// The discard question every guarded editor shows (#602). The dismiss
+/// reads "Keep editing" so it can't be taken for the editor's own Cancel
+/// (X44).
+#[must_use]
+pub fn discard_changes_text() -> DiscardChangesText {
+    DiscardChangesText {
+        title: "Discard unsaved changes?".to_owned(),
+        body: "Your edits haven’t been saved.".to_owned(),
+        confirm_label: "Discard".to_owned(),
+        cancel_label: "Keep editing".to_owned(),
+    }
+}
+
+/// [`discard_changes_text`] over JSON: null in, the four labels out.
+///
+/// # Errors
+/// On malformed input.
+pub fn discard_changes_text_json(input_json: &str) -> Result<String, String> {
+    serde_json::from_str::<()>(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&discard_changes_text()).map_err(|e| e.to_string())
 }
 
 /// Which remembered device a Forget is for.
@@ -270,13 +310,14 @@ pub enum BackupDestination {
     File,
 }
 
-/// The "Back up first" button's label for `to` (#680): one source, so the
-/// label always says where the backup goes.
+/// The "Back up first" choice's label for `to` (#680, X44): one source, so
+/// the choice always says where the backup goes. It sits beside "Don't back
+/// up" under a "Back up first" heading in the confirm.
 #[must_use]
 pub fn back_up_first_label(to: BackupDestination) -> &'static str {
     match to {
-        BackupDestination::Drive => "Back up to Drive first",
-        BackupDestination::File => "Back up to a file first",
+        BackupDestination::Drive => "To Drive",
+        BackupDestination::File => "To a file",
     }
 }
 
@@ -298,11 +339,36 @@ mod tests {
     fn back_up_first_says_where_it_goes() {
         assert_eq!(
             back_up_first_label_json("\"drive\"").unwrap(),
-            "\"Back up to Drive first\""
+            "\"To Drive\""
         );
         assert_eq!(
             back_up_first_label_json("\"file\"").unwrap(),
-            "\"Back up to a file first\""
+            "\"To a file\""
+        );
+    }
+
+    /// Over an editor the dismiss can't read "Cancel": the editor has its
+    /// own Cancel just above the dialog (X44).
+    #[test]
+    fn discard_dismiss_reads_keep_editing() {
+        let text = discard_changes_text();
+        assert_eq!(text.cancel_label, "Keep editing");
+        assert_eq!(text.confirm_label, "Discard");
+        let json: serde_json::Value =
+            serde_json::from_str(&discard_changes_text_json("null").unwrap()).unwrap();
+        assert_eq!(json["cancelLabel"], "Keep editing");
+    }
+
+    /// Reset preferences keeps the library and history: a plain yes, not a
+    /// destructive one (X44).
+    #[test]
+    fn reset_preferences_asks_without_danger() {
+        let gate = confirm_gate(&ConfirmAction::ResetPreferences);
+        assert_eq!(gate.level, ConfirmLevel::Ask);
+        assert!(!gate.danger);
+        assert_eq!(
+            confirm_gate_json(r#"{"type":"resetPreferences"}"#).unwrap(),
+            r#"{"level":{"type":"ask"},"danger":false,"ignoreCase":false}"#
         );
     }
 

@@ -17,7 +17,7 @@ vi.mock('$app/navigation', () => ({
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import ProfileEditor from './ProfileEditor.svelte';
 import { getProfileStore } from '#lib/profiles/index.js';
-import { dismissConfirm, getActiveDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { dismissConfirm, getActiveDialog, resolveActive } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { changeEveryField } from '#lib/testing/edit-every-field.js';
 
 describe('ProfileEditor Brew temp', () => {
@@ -102,7 +102,13 @@ describe('ProfileEditor leave guard (FINAL S6)', () => {
 		const away = leave();
 		expect(away.cancel).toHaveBeenCalled();
 		const d = getActiveDialog();
-		expect(d?.options.message).toBe('Discard unsaved changes?');
+		expect(d?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Keep editing',
+			danger: false
+		});
 		d!.resolve(true);
 		dismissConfirm(d!.options);
 		await tick();
@@ -118,13 +124,58 @@ describe('ProfileEditor leave guard (FINAL S6)', () => {
 		expect(getActiveDialog()).toBeNull();
 	});
 
+	it('Discard changes asks first; Cancel keeps the draft, Discard restores it in place', async () => {
+		const target = await mountEditor();
+		const name = target.querySelector<HTMLInputElement>('input.pe-name')!;
+		const discard = [...target.querySelectorAll('button')].find(
+			(b) => b.textContent?.trim() === 'Discard changes'
+		)!;
+		const original = name.value;
+		name.value = 'Edited profile';
+		name.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		expect(discard.disabled).toBe(false);
+
+		discard.click();
+		await tick();
+		expect(getActiveDialog()?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Keep editing',
+			danger: false
+		});
+		resolveActive(false);
+		await tick();
+		expect(name.value).toBe('Edited profile');
+		expect(discard.disabled).toBe(false);
+		expect(nav.goto).not.toHaveBeenCalled();
+
+		discard.click();
+		await tick();
+		expect(getActiveDialog()).not.toBeNull();
+		resolveActive(true);
+		await tick();
+		await tick();
+		expect(name.value).toBe(original);
+		expect(discard.disabled).toBe(true);
+		expect(nav.goto).not.toHaveBeenCalled();
+		expect(leave().cancel, 'nothing to lose after discard').not.toHaveBeenCalled();
+	});
+
 	it("the editor's own Back asks once, not twice", async () => {
 		const target = await mountEditor();
 		edit(target);
 		(target.querySelector('button.pe-back') as HTMLButtonElement).click();
 		await tick();
 		const d = getActiveDialog();
-		expect(d?.options.message).toBe('Leave the editor? Unsaved changes will be lost.');
+		expect(d?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Keep editing',
+			danger: false
+		});
 		d!.resolve(true);
 		dismissConfirm(d!.options);
 		await tick();
@@ -238,7 +289,7 @@ describe('ProfileEditor writes nothing before Save (#649)', () => {
 		document.body.innerHTML = '';
 	});
 
-	it('every field changed, then Back and Leave: the stores are unchanged', async () => {
+	it('every field changed, then Back and Discard: the stores are unchanged', async () => {
 		const store = getProfileStore();
 		await store.ensureLoaded();
 		const { blankProfile } = await import('#lib/profiles/index.js');
@@ -266,7 +317,13 @@ describe('ProfileEditor writes nothing before Save (#649)', () => {
 		(target.querySelector('button.pe-back') as HTMLButtonElement).click();
 		await tick();
 		const d = getActiveDialog();
-		expect(d?.options.message).toBe('Leave the editor? Unsaved changes will be lost.');
+		expect(d?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Keep editing',
+			danger: false
+		});
 		d!.resolve(true);
 		dismissConfirm(d!.options);
 		await tick();

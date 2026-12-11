@@ -676,7 +676,8 @@
 		const moveCount = plan.beanIds.length;
 
 		if (!await confirmDialog({
-			message: `Move ${moveCount} bag(s) from "${dupe.name}" to "${canonical.name}" and tag "${dupe.name}" as a duplicate of "${canonical.name}"?`,
+			title: 'Merge roasters?',
+			message: `Move ${moveCount} bag(s) from \u201c${dupe.name}\u201d to \u201c${canonical.name}\u201d and tag \u201c${dupe.name}\u201d as a duplicate of \u201c${canonical.name}\u201d?`,
 			confirmLabel: 'Merge'
 		})) return;
 

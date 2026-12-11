@@ -67,6 +67,14 @@ class RemoteDoseFollowTest {
         assertEquals(listOf("tareDoseScale" to ""), fixture.handled.filter { it.first == "tareDoseScale" })
     }
 
+    @Test
+    fun `disconnected remembered scales remain in the hub summary without full addresses`() {
+        val ui = MainUiState(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "Scale one",
+            doseScale = DoseScaleUi(rememberedAddress = "AA:BB:CC:DD:EE:02", rememberedName = "Scale two"))
+        assertEquals(DoseScaleSnapshot(false, "Scale one", "…EE01"), brewScaleSnapshot(ui))
+        assertEquals(DoseScaleSnapshot(false, "Scale two", "…EE02"), doseScaleSnapshot(ui))
+    }
+
     /** The hub's roster lists only the DE1 and the cup scale, so a remote
      *  never attaches the dose scale as its own cup scale. */
     @Test

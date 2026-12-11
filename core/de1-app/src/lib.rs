@@ -54,6 +54,7 @@ mod maintenance_run;
 mod packet_sync;
 #[cfg(test)]
 mod packet_sync_tests;
+mod power;
 mod profile_sync;
 mod recipe_session;
 #[cfg(test)]
@@ -118,12 +119,17 @@ pub use flow_cal_writes::{
 };
 pub use ghc_read::{GHC_READ_FIRST_RETRY, GHC_READ_MAX_GAP};
 pub use grinder::{RECENT_GRINDS, device_scan_filters, grinder_shown_name, identify_device};
-pub use headless::HeadlessOutcome;
+pub use headless::{HeadlessAnswer, HeadlessOutcome};
 pub use machine_requests::{
     MAX_HOLD, MachineRequestDrop, MachineRequestRefusal, PROFILE_DOWNLOAD_GUARD,
 };
+pub use power::{PowerEnd, PowerStatus};
 pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
+};
+pub use recipe_session::{
+    PickLock, PickLockReason, RecipeCapturedShot, RecipeHandChange, RecipeHandInput,
+    RecipeSessionChange,
 };
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
@@ -136,7 +142,7 @@ use stop_control::{FlowStop, NO_LEGS, StopLegs};
 
 use capture::{CaptureRecorder, slice_to_jsonl};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
 use de1_domain::connect_sweep::MAX_TANK_TEMP_C;
@@ -605,6 +611,15 @@ struct UserSession {
     /// completion / cancel. Deliberately NOT reset with DE1 session
     /// state: a pourover survives a DE1 reconnect.
     recipe_run: Option<de1_domain::RecipeRun>,
+    /// Unified attribution is explicitly selected by the future gated arm
+    /// path, never by the legacy facade or a portable import. Still unbound.
+    recipe_attribution: bool,
+    /// The dose reading owned by the recipe's current cup, not a newer
+    /// weigh held for the next cup.
+    recipe_reading_seq: Option<u64>,
+    /// Hand-brew selection for this particular cup: refresh while armed,
+    /// freeze once the run starts, then refresh only after its close.
+    recipe_brew_selections: Option<ShotSelections>,
     /// The steam / hot-water targets and the hot-water dose the user set —
     /// the source of every packet write and of the hot-water weight stop.
     /// Kept apart from `steam_hotwater_settings`, which the machine echo
@@ -670,6 +685,9 @@ struct UserSession {
     /// in ([`set_shot_selections`](CremaCore::set_shot_selections)). User state,
     /// so it survives a [`reset`](CremaCore::reset).
     shot_selections: ShotSelections,
+    /// Distinguishes a deliberate empty selection from an unseeded fresh
+    /// core restoring a local recipe checkpoint.
+    shot_selections_seeded: bool,
     /// The start switches, independent of a pending start.
     start_settings: shot_start::StartSettings,
 }
@@ -678,6 +696,9 @@ impl Default for UserSession {
     fn default() -> Self {
         Self {
             recipe_run: None,
+            recipe_attribution: false,
+            recipe_reading_seq: None,
+            recipe_brew_selections: None,
             steam_hotwater_targets: None,
             auto_tare: true,
             stop_on_weight: true,
@@ -690,6 +711,7 @@ impl Default for UserSession {
             shell_qc: CupChanges::default(),
             cup_reading_at: None,
             shot_selections: ShotSelections::default(),
+            shot_selections_seeded: false,
             start_settings: shot_start::StartSettings::default(),
         }
     }
@@ -1115,6 +1137,13 @@ pub struct CremaCore {
     /// [`take_stored_shot`](Self::take_stored_shot) — set when
     /// `Event::ShotCompleted` is emitted.
     pending_shot: Option<CompletedShot>,
+    /// A physical shot start claimed by the unified runner (not a row ID).
+    recipe_shot_claim: Option<de1_domain::FlowClaim>,
+    /// Finalized recipe captures own their telemetry, identity and
+    /// transition together until taken, ordered with rowless owner releases.
+    pending_recipe_handoffs: VecDeque<recipe_session::PendingRecipeHandoff>,
+    #[cfg(test)]
+    recipe_shot_mint: fn() -> String,
     /// Rolling BLE-capture buffer + identity-keeper. Fed at the top of
     /// [`on_notification`](Self::on_notification) (gated on
     /// [`CaptureRecorder::is_suppressed`] so replays don't re-record
@@ -1282,11 +1311,16 @@ pub struct CremaCore {
     schedule: de1_domain::wake_schedule::MachineSchedule,
     /// What of the schedule has fired; survives [`reset`](Self::reset).
     schedule_runner: de1_domain::wake_schedule::ScheduleRunner,
-    /// A due wake waiting for the link or the machine's state, until this
-    /// local time.
-    schedule_pending_wake_until: Option<i64>,
-    /// A due sleep waiting for an idle machine, until this local time.
-    schedule_pending_sleep_until: Option<i64>,
+    /// The one wake / sleep Crema still asks of the machine, from any
+    /// source, until the machine shows it (see [`crate::power`]). Survives
+    /// [`reset`](Self::reset) (the link it bound to is let go first).
+    power_intent: Option<crate::power::PowerIntent>,
+    /// The last intent's id ([`crate::power`]).
+    power_seq: u32,
+    /// The last wake or sleep command on its way (see [`crate::power`]).
+    power_flight: Option<crate::power::PowerFlight>,
+    /// How the last few intents ended, oldest first ([`crate::power`]).
+    power_ends: std::collections::VecDeque<(u32, crate::power::PowerEnd)>,
     /// The last schedule tick found a Bengle inside its scheduled wake
     /// window: idle sleep holds off (X18, #678).
     schedule_hold: bool,
@@ -1647,6 +1681,10 @@ impl CremaCore {
             pending_grind_ended_at: None,
             shot_stop_reason: None,
             pending_shot: None,
+            recipe_shot_claim: None,
+            pending_recipe_handoffs: VecDeque::new(),
+            #[cfg(test)]
+            recipe_shot_mint: de1_domain::new_shot_id,
             capture: CaptureRecorder::default(),
             weight_unit_pref: WeightUnit::default(),
             auto_off_scale_on_sleep: false,
@@ -1683,8 +1721,10 @@ impl CremaCore {
             idle_sleep: de1_domain::idle_sleep::IdleSleepPolicy::new(),
             schedule: de1_domain::wake_schedule::MachineSchedule::default(),
             schedule_runner: de1_domain::wake_schedule::ScheduleRunner::default(),
-            schedule_pending_wake_until: None,
-            schedule_pending_sleep_until: None,
+            power_intent: None,
+            power_seq: 0,
+            power_flight: None,
+            power_ends: std::collections::VecDeque::new(),
             schedule_hold: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
@@ -2322,38 +2362,65 @@ impl CremaCore {
         if let Some(out) = self.refuse_run_now(state) {
             return out;
         }
-        // The idle-sleep timer: an app Sleep (power button, sleep-on-quit) is
-        // adopted as the idle episode's send so the timer never doubles it;
-        // any other request is the user doing something.
-        if state == MachineState::Sleep {
-            self.idle_sleep.note_app_sleep();
+        // A Sleep (power button, sleep-on-quit) or a wake of a sleeping
+        // machine is the user's power intent, which the idle-sleep timer
+        // waits on, so it never doubles it, and which this request carries
+        // (held behind the upload guard, it dies with the intent); any other
+        // request is the user doing something, which no pending sleep
+        // outlives.
+        let asleep = self
+            .last_state
+            .is_some_and(|i| matches!(i.state, MachineState::Sleep | MachineState::GoingToSleep));
+        let power = if state == MachineState::Sleep {
+            self.ask_user_power(crate::power::PowerAction::Sleep)
         } else {
             self.idle_sleep.note_activity();
+            if asleep {
+                self.ask_user_power(crate::power::PowerAction::Wake)
+            } else {
+                self.power_attended();
+                None
+            }
+        };
+        let mut out = CoreOutput::default();
+        let issued = self.issue_user_request(state, power, &mut out);
+        if let Some(id) = power {
+            self.power_request_issued(id, issued);
         }
+        out
+    }
+
+    /// [`request_machine_state`](Self::request_machine_state) past its
+    /// gates, carrying power intent `power`: whether it went out
+    /// (`Some(true)`), is held (`Some(false)`) or was refused (`None`).
+    fn issue_user_request(
+        &mut self,
+        state: MachineState,
+        power: Option<u32>,
+        out: &mut CoreOutput,
+    ) -> Option<bool> {
         let current = self.last_state.map(|info| info.state);
         if state == MachineState::Espresso && current == Some(MachineState::Espresso) {
-            return CoreOutput::default();
+            return None;
         }
-        let mut out = CoreOutput::default();
         // A user's request — Stop above all — cancels a pending shot start,
         // so a Stop during the sync or the pre-flush never ends in Espresso.
-        self.cancel_start(&mut out);
-        self.supersede_held_maintenance(&mut out);
-        if self.begin_cold_maintenance(state, &mut out) {
+        self.cancel_start(out);
+        self.supersede_held_maintenance(out);
+        if self.begin_cold_maintenance(state, out) {
             // The cold workaround supersedes a request still waiting out the
             // guard.
             self.drop_held_request();
-            return out;
+            return Some(true);
         }
         // A Stop with a flow running is the session's: owed until the machine
         // winds down.
         if state == MachineState::Idle && self.session.is_some() && !self.read_only {
             self.drop_held_request();
-            self.user_stop(self.clock, &mut out);
-            return out;
+            self.user_stop(self.clock, out);
+            return Some(true);
         }
-        self.issue_state_request(state, Initiator::User, &mut out);
-        out
+        self.issue_state_request(state, Initiator::User, power, out)
     }
 
     /// Build a [`CoreOutput`] whose command reads one DE1 memory-mapped
@@ -4059,6 +4126,8 @@ impl CremaCore {
     /// never reaches it. Kept across a [`reset`](Self::reset).
     pub fn set_shot_selections(&mut self, selections: ShotSelections) {
         self.user_session.shot_selections = selections;
+        self.user_session.shot_selections_seeded = true;
+        self.refresh_armed_recipe_brew_selections();
     }
 
     /// [`set_shot_selections`](Self::set_shot_selections) over JSON.
@@ -4077,6 +4146,11 @@ impl CremaCore {
     /// disposition, so an aborted shot's undo can still record it. One-shot:
     /// a second call returns `None`, as does a shot with no telemetry.
     pub fn take_stored_shot(&mut self, ctx: ShotCaptureContext) -> Option<StoredShot> {
+        // An attributed capture belongs to the coordinated history commit,
+        // never to the old row-only path.
+        if !self.pending_recipe_handoffs.is_empty() {
+            return None;
+        }
         let ended_at = self.pending_grind_ended_at.take();
         let flow_cal_ctx = ctx.clone();
         let shot = de1_domain::assemble_stored_shot(self.pending_shot.take()?, ctx)?;
@@ -4204,6 +4278,9 @@ impl CremaCore {
         self.update_maintenance(now, &mut out);
         // A request waiting out the profile-download guard goes out.
         self.drive_held_request(&mut out);
+        // A power intent the fence now admits (a guard or an older command
+        // waited out).
+        self.admit_power(None, None, &mut out);
         // The shot start's deadlines and the post-steam purge.
         self.drive_shot_start(now, &mut out);
         // A scale button's pending LCD-off.
@@ -4348,7 +4425,9 @@ impl CremaCore {
             let now = self.clock;
             self.finalize_shot_completed(settle, now, &mut out);
         }
+        self.recipe_shot_lost(self.clock);
         let pending_shot = self.pending_shot.take();
+        let pending_recipe_handoffs = std::mem::take(&mut self.pending_recipe_handoffs);
         // No session survives a reset, so no stop is owed.
         out.commands.push(Command::CancelStop);
         self.stop_scale_timer_for_link_loss(&mut out);
@@ -4431,14 +4510,13 @@ impl CremaCore {
         let mut idle_sleep = std::mem::take(&mut self.idle_sleep);
         idle_sleep.link(false);
         // The schedule is user configuration; what fired stays fired, and a
-        // wake or sleep waiting for the link waits on across the drop. A Bengle gets its windows again on the
-        // next link.
+        // wake or sleep waiting for the link waits on across the drop. A
+        // Bengle gets its windows again on the next link.
         let schedule = std::mem::take(&mut self.schedule);
         let schedule_runner = std::mem::take(&mut self.schedule_runner);
-        let schedule_pending = (
-            self.schedule_pending_wake_until,
-            self.schedule_pending_sleep_until,
-        );
+        let power_intent = self.power_intent;
+        let power_seq = self.power_seq;
+        let power_ends = std::mem::take(&mut self.power_ends);
         // Upload numbers stay unique across a reconnect (see the field).
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
@@ -4449,16 +4527,16 @@ impl CremaCore {
         *self = CremaCore::new();
         self.user_session = user_session;
         self.pending_shot = pending_shot;
+        self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
         self.scale_buttons = scale_buttons;
         self.idle_sleep = idle_sleep;
         self.schedule = schedule;
         self.schedule_runner = schedule_runner;
-        (
-            self.schedule_pending_wake_until,
-            self.schedule_pending_sleep_until,
-        ) = schedule_pending;
+        self.power_intent = power_intent;
+        self.power_seq = power_seq;
+        self.power_ends = power_ends;
         self.firmware_flash = firmware_flash;
         self.read_only = read_only;
         self.scale = scale;
@@ -4612,12 +4690,22 @@ impl CremaCore {
                 self.stop_on_return(info, now, out);
             }
         }
-        if self.last_state != Some(info) {
+        let changed = self.last_state != Some(info);
+        let power_prev = (!first_on_link)
+            .then_some(self.last_state)
+            .flatten()
+            .map(|s| s.state);
+        // The idle-sleep timer forgets the state on a link drop: the first
+        // report on each link reaches it, even one repeating the state from
+        // before the drop, or an expired timer would wait on StateUnknown
+        // (and an unattended wake on its report) for good.
+        if changed || first_on_link {
+            self.idle_sleep.machine_state(info.state, info.substate);
+        }
+        if changed {
             let prev_info = self.last_state;
             let prev_state = prev_info.map(|s| s.state);
             self.last_state = Some(info);
-            self.idle_sleep.machine_state(info.state, info.substate);
-            self.schedule_on_machine_state(prev_state, info.state);
             self.descale.on_state(prev_info, info, now);
             self.advance_maintenance(info, now, out);
             out.events.push(Event::MachineStateChanged {
@@ -4776,6 +4864,11 @@ impl CremaCore {
             self.map_steam_event(event, out);
         }
         self.enforce_owed_stop(now, out);
+        // The power intent: settled by this report, then admitted if it can
+        // go now (after everything above has had its say on the state).
+        if changed || first_on_link {
+            self.power_on_report(power_prev, info.state, out);
+        }
     }
 
     /// Decode and process a `ShotSample` telemetry notification.
@@ -7133,11 +7226,14 @@ impl CremaCore {
         // The shot is recorded, its disposition decided on its own beverage
         // type: what was set while it ran applies now.
         self.release_held_activation();
-        // This cup (#659): a kept shot on the cup's profile ends it, after
-        // its ShotCompleted, so the next shot runs the level below.
-        self.cup_shot_completed(disposition, now, out);
+        // End the old cup only at its owning recipe's close, or on the
+        // original per-kept-shot path. This precedes the next physical start.
+        if !self.recipe_shot_finalized(disposition, now, out) {
+            self.cup_shot_completed(disposition, now, out);
+        }
         // A weigh held during the shot applies now (#664).
         self.dose_shot_completed(now, out);
+        self.seal_recipe_handoff(now);
         // Brew's weight tile: the cup's result, until it comes off.
         self.weight_chip.shot_ended(duration_to_ms(now));
     }
@@ -7341,6 +7437,7 @@ impl CremaCore {
                 // A flow first seen mid-pour has something in the cup already:
                 // no tare, here or at first flow (#317).
                 self.shot_began_unseen = self.began_unseen();
+                self.recipe_shot_started(now);
                 self.auto_tare_pending = self.user_session.auto_tare && !self.shot_began_unseen;
                 self.pre_flow_unwatched = false;
                 // With auto-tare off the user's own zero stands, unless the

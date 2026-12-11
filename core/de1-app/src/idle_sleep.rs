@@ -6,11 +6,14 @@
 //!
 //! - **by the shells**, through [`CremaCore::idle_sleep`]: the user's
 //!   timeout, user activity (touch, keys, navigation, foreground return,
-//!   mirror relay), the link state and a periodic tick;
+//!   mirror relay) and the link state, and the periodic tick through
+//!   [`CremaCore::presence_tick`], after the schedule;
 //! - **by the core itself**: every machine-state report, the firmware build
-//!   and model reads, every state the app requests (a Sleep is adopted as the
-//!   episode's send, anything else counts as activity), every profile upload,
-//!   and the link dropping. Shots, uploads, guided brews and maintenance
+//!   and model reads, every state the app requests (anything but a Sleep
+//!   counts as activity), every profile upload, and the link dropping. The
+//!   timer's Sleep is a power intent ([`crate::power`]) like any other: sent
+//!   once through the one fence, never retried, and while any intent stands
+//!   the countdown is pinned. Shots, uploads, guided brews and maintenance
 //!   cycles pin the countdown (see [`CremaCore::idle_sleep_busy`]).
 //!
 //! Only an authoritative core runs it: a read-only mirror (a secondary)
@@ -21,9 +24,8 @@ use de1_domain::RunPhase;
 use de1_domain::idle_sleep::{
     BENGLE_MAX_SLEEP_TIMEOUT_MIN, IdleActivity, IdleSleepAction, IdleSleepInput,
 };
-use de1_protocol::{MachineState, MmrRegister, is_bengle_model};
+use de1_protocol::{MmrRegister, is_bengle_model};
 
-use crate::machine_requests::Initiator;
 use crate::{CoreOutput, CremaCore, Event, mmr_write_command};
 
 impl CremaCore {
@@ -31,10 +33,10 @@ impl CremaCore {
     /// clock per shell, used for every idle-sleep input — Android
     /// `elapsedRealtime`, web `Date.now()`). Returns:
     ///
-    /// - on `Tick`: the Sleep write plus [`Event::IdleSleepRequested`] when
-    ///   the timer fires, [`Event::IdleSleepBlocked`] once when it is expired
-    ///   but blocked, [`Event::IdleSleepUnconfirmed`] when a send was never
-    ///   confirmed;
+    /// - on `Tick`: when the timer fires, its Sleep as a power intent
+    ///   ([`crate::power`]), written with [`Event::IdleSleepRequested`] once
+    ///   the fence admits it; [`Event::IdleSleepBlocked`] once when it is
+    ///   expired but blocked;
     /// - on `Activity`: a throttled `UserPresent = 1` poke when the machine
     ///   is idle on a ready link (presence follows real activity, never a
     ///   timer);
@@ -64,6 +66,7 @@ impl CremaCore {
                         | IdleActivity::Foreground
                 ) {
                     self.idle_sleep.note_attended();
+                    self.power_attended();
                 }
                 // No presence poke into a DE1 a firmware flash holds (its
                 // transfer, erase hold or reboot window): the activity still
@@ -97,8 +100,16 @@ impl CremaCore {
                 if !self.read_only {
                     // A Bengle's scheduled wake window pins the countdown like
                     // work does (X18), without holding the schedule's own
-                    // Sleep.
-                    let busy = self.idle_sleep_busy() || self.schedule_holds_idle_sleep();
+                    // Sleep; so does any state write the Sleep could race
+                    // (the fence every core-initiated write shares).
+                    // And a wake or sleep Crema asked for and the machine
+                    // hasn't shown yet: the timer never doubles a sleep or
+                    // undoes a wake (#1026 review 4, #1027 review 1).
+                    self.power_expire(None);
+                    let busy = self.idle_sleep_busy()
+                        || self.state_write_contended()
+                        || self.schedule_holds_idle_sleep()
+                        || self.power_intent().is_some();
                     let action = self.idle_sleep.tick(now_ms, busy);
                     self.apply_idle_sleep_action(action, &mut out);
                 }
@@ -132,9 +143,7 @@ impl CremaCore {
     /// holds the DE1 (transfer, erase hold, power-cycle wait).
     ///
     /// The flash pins the countdown like the others rather than merely
-    /// having its Sleep refused: a refused expiry would leave the policy
-    /// believing it had sent (then "unconfirmed", then a retry), while a pin
-    /// keeps restarting the countdown, so it starts over from the moment the
+    /// having its Sleep wait: a pin keeps restarting the countdown, so it starts over from the moment the
     /// lock releases — the flash's own Sleep (before flashing, after a cancel)
     /// is never doubled and nothing fires the instant the lock lets go.
     pub(crate) fn idle_sleep_busy(&self) -> bool {
@@ -183,20 +192,10 @@ impl CremaCore {
     fn apply_idle_sleep_action(&mut self, action: IdleSleepAction, out: &mut CoreOutput) {
         match action {
             IdleSleepAction::None => {}
-            IdleSleepAction::Sleep { attempt } => {
-                if let Some(locked) = self.refuse_if_firmware_locked("idle_sleep") {
-                    out.events.extend(locked.events);
-                    return;
-                }
-                if !self.request_state(MachineState::Sleep, Initiator::Core, out) {
-                    return;
-                }
-                out.events.push(Event::IdleSleepRequested { attempt });
-            }
+            IdleSleepAction::Sleep => self.idle_power_sleep(out),
             IdleSleepAction::Blocked { reason, state } => {
                 out.events.push(Event::IdleSleepBlocked { reason, state });
             }
-            IdleSleepAction::Unconfirmed => out.events.push(Event::IdleSleepUnconfirmed),
         }
     }
 }
@@ -281,10 +280,7 @@ mod tests {
         assert_eq!(sleep_writes(&tick(&mut core, T0 + 59 * MIN)), 0);
         let out = tick(&mut core, T0 + 60 * MIN);
         assert_eq!(sleep_writes(&out), 1);
-        assert!(
-            out.events
-                .contains(&Event::IdleSleepRequested { attempt: 1 })
-        );
+        assert!(out.events.contains(&Event::IdleSleepRequested));
         report(&mut core, MachineState::Sleep, 0);
         for m in 61..400 {
             assert_eq!(sleep_writes(&tick(&mut core, T0 + m * MIN)), 0);
@@ -332,6 +328,108 @@ mod tests {
         assert_eq!(sleep_writes(&tick(&mut core, at)), 0);
         assert_eq!(core.idle_sleep_due_ms(), None);
         assert_eq!(sleep_writes(&tick(&mut core, at + 600 * MIN)), 0);
+    }
+
+    /// The #952 review's case end to end: Sleep after Never (and a finite
+    /// value), a headless unattended wake, the link drops before the DE1
+    /// reports it woke, and the reconnect finds it Idle. The wake keeps its
+    /// cap, so the core's timer sleeps it and the window ends on that.
+    #[test]
+    fn a_link_drop_after_an_unattended_wake_keeps_the_sleep() {
+        let cap = de1_domain::idle_sleep::UNATTENDED_SLEEP_CAP_MIN;
+        for (minutes, sleeps_after) in [(0, cap), (30, 30)] {
+            let mut core = ready_core();
+            core.idle_sleep(IdleSleepInput::Configure { minutes }, T0);
+            report(&mut core, MachineState::Sleep, 0);
+            let at = T0 + 30 * MIN;
+            let (outcome, _) = core.headless_wake(std::time::Duration::from_millis(at), true);
+            assert_eq!(outcome, crate::HeadlessOutcome::Sent);
+            assert_eq!(sleep_writes(&tick(&mut core, at)), 0);
+            core.de1_link_lost();
+            core.idle_sleep(IdleSleepInput::Link { ready: false }, at);
+            let back = at + 5 * MIN;
+            for t in (at..back).step_by(30_000) {
+                assert_eq!(sleep_writes(&tick(&mut core, t)), 0);
+            }
+            core.idle_sleep(IdleSleepInput::Link { ready: true }, back);
+            report(&mut core, MachineState::Idle, 0);
+            assert_eq!(sleep_writes(&tick(&mut core, back)), 0);
+            let due = back + u64::from(sleeps_after) * MIN;
+            assert_eq!(core.idle_sleep_due_ms(), Some(due), "{minutes}");
+            assert_eq!(sleep_writes(&tick(&mut core, due - 1)), 0, "{minutes}");
+            assert_eq!(sleep_writes(&tick(&mut core, due)), 1, "{minutes}");
+        }
+    }
+
+    /// The #1010 review's case: a second drop after the reconnect, and the
+    /// next reconnect repeats the state from before that drop (Idle). The
+    /// timer still hears it, or the sleep would wait on StateUnknown for
+    /// good and the window would end with the DE1 awake.
+    #[test]
+    fn a_second_link_drop_after_an_unattended_wake_keeps_the_sleep() {
+        let cap = de1_domain::idle_sleep::UNATTENDED_SLEEP_CAP_MIN;
+        for (minutes, sleeps_after) in [(0, cap), (30, 30)] {
+            let mut core = ready_core();
+            core.idle_sleep(IdleSleepInput::Configure { minutes }, T0);
+            report(&mut core, MachineState::Sleep, 0);
+            let at = T0 + 30 * MIN;
+            let (outcome, _) = core.headless_wake(std::time::Duration::from_millis(at), true);
+            assert_eq!(outcome, crate::HeadlessOutcome::Sent);
+            assert_eq!(sleep_writes(&tick(&mut core, at)), 0);
+            let drop_and_return = |core: &mut CremaCore, down: u64, back: u64| {
+                core.de1_link_lost();
+                core.idle_sleep(IdleSleepInput::Link { ready: false }, down);
+                assert_eq!(sleep_writes(&tick(core, down)), 0);
+                core.idle_sleep(IdleSleepInput::Link { ready: true }, back);
+                report(core, MachineState::Idle, 0);
+                assert_eq!(sleep_writes(&tick(core, back)), 0);
+            };
+            let back = at + 5 * MIN;
+            drop_and_return(&mut core, at, back);
+            drop_and_return(&mut core, back + MIN, back + 3 * MIN);
+            // Each reconnect that finds it awake restarts the user's
+            // "Sleep after" (#954); the unattended cap stays 2 h from the
+            // wake seen taking (the first reconnect's report), however often
+            // the link comes back after it (#1026 review 5).
+            let due = if minutes == 0 {
+                back + u64::from(sleeps_after) * MIN
+            } else {
+                back + 3 * MIN + u64::from(sleeps_after) * MIN
+            };
+            assert_eq!(core.idle_sleep_due_ms(), Some(due), "{minutes}");
+            assert_eq!(sleep_writes(&tick(&mut core, due - 1)), 0, "{minutes}");
+            assert_eq!(sleep_writes(&tick(&mut core, due)), 1, "{minutes}");
+        }
+    }
+
+    /// A reconnect that finds the DE1 still asleep (the same report as
+    /// before the drop) ends the wake: someone waking it at the group head
+    /// a moment later keeps Never.
+    #[test]
+    fn a_reconnect_to_a_de1_still_asleep_ends_the_unattended_wake() {
+        let mut core = ready_core();
+        core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, T0);
+        report(&mut core, MachineState::Sleep, 0);
+        let at = T0 + 30 * MIN;
+        let (outcome, _) = core.headless_wake(std::time::Duration::from_millis(at), true);
+        assert_eq!(outcome, crate::HeadlessOutcome::Sent);
+        assert_eq!(sleep_writes(&tick(&mut core, at)), 0);
+        core.de1_link_lost();
+        core.idle_sleep(IdleSleepInput::Link { ready: false }, at);
+        let back = at + 3 * MIN;
+        // The wake's ask ran out during the 3-min outage: the reconnect
+        // doesn't send it again.
+        let _ = core.on_tick(back);
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, back);
+        let out = report(&mut core, MachineState::Sleep, 0);
+        assert!(out.state_requests().is_empty(), "no second wake");
+        assert_eq!(sleep_writes(&tick(&mut core, back)), 0);
+        report(&mut core, MachineState::Idle, 0);
+        assert_eq!(sleep_writes(&tick(&mut core, back + 30_000)), 0);
+        assert_eq!(core.idle_sleep_due_ms(), None);
+        for t in (back..back + 600 * MIN).step_by(30_000) {
+            assert_eq!(sleep_writes(&tick(&mut core, t)), 0);
+        }
     }
 
     /// Opening Crema during an unattended wake: "normal rules resume", so
@@ -448,10 +546,14 @@ mod tests {
         core.reset();
         assert_eq!(sleep_writes(&tick(&mut core, T0 + 60 * MIN)), 0);
         // …and the timer survives it: once the link is back and the machine
-        // reports Idle, the expired timer sends.
+        // reports Idle, it sleeps it after "Sleep after". Counted from the
+        // reconnect, not at once: the machine may have been slept and woken
+        // while the link was down (#954).
         core.idle_sleep(IdleSleepInput::Link { ready: true }, T0 + 61 * MIN);
         report(&mut core, MachineState::Idle, 0);
-        assert_eq!(sleep_writes(&tick(&mut core, T0 + 61 * MIN)), 1);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 61 * MIN)), 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 121 * MIN - 1)), 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 121 * MIN)), 1);
     }
 
     #[test]

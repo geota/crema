@@ -30,8 +30,6 @@ sealed interface DoseStepperAction {
     /** One scale: the cup scale's steady weight becomes the dose. */
     data class UseCupWeight(override val label: String) : DoseStepperAction
 
-    /** The cup scale is gone and the dose scale is here: make it the cup scale. */
-    data class UseAsCupScale(override val label: String) : DoseStepperAction
 }
 
 /**
@@ -55,8 +53,7 @@ fun doseStepperLine(
     // The cup scale gone, the dose scale here: the shot has no weight to stop on.
     if (doseHere && !cupScaleHere) {
         return DoseStepperLine(
-            badge(v.status), "no cup scale: shot stops on time and volume",
-            act(DoseStepperAction.UseAsCupScale("Use $doseName as cup scale")),
+            badge(v.status), "no brew scale: shot stops on time and volume",
         )
     }
     return when (v.status) {

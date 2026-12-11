@@ -363,11 +363,12 @@ fun YourMethodsSection(vm: MainViewModel, methods: List<CustomBrewMethod>, modif
         }
     }
     confirmDelete?.let { m ->
+        // Only while the question shows: the count its body names.
+        val recipes by vm.ui.collectAsStateWithLifecycle()
         CremaConfirmDialog(
-            title = "Delete “${m.label}”?",
-            body = "It leaves the method pickers. Past brews keep the name, and recipes that use it stay in your library and still run.",
+            title = "Delete brew method?",
+            body = coffee.crema.ui.deleteBrewMethodBody(m.label, recipes.brewRecipes.count { it.method == m.id && it.deletedAt == null }),
             confirmLabel = "Delete",
-            icon = "trash",
             action = ConfirmAction.DeleteBrewMethod,
             onConfirm = { vm.deleteCustomMethod(m.id); confirmDelete = null },
             onDismiss = { confirmDelete = null },

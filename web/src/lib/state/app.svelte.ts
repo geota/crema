@@ -28,6 +28,7 @@ import {
 } from '#lib/core/index.js';
 import {
 	FollowStatus,
+	ForgetKind,
 	MachineState,
 	MmrRegister,
 	ScaleRecovery,
@@ -98,6 +99,7 @@ import { cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { isAppStartedFlow } from './start-policy';
+import { forgetDeviceText } from '#lib/ble/device-copy.js';
 import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
@@ -166,7 +168,6 @@ import {
 	readLastDevices,
 	rememberDevice,
 	supportsLaunchReconnect,
-	swapRememberedScales,
 	type DeviceKind
 } from '#lib/ble/launch-reconnect.js';
 import { scaleRequiredNotice } from '#lib/ble/device-copy.js';
@@ -245,17 +246,6 @@ export class ProfileSyncFailedError extends Error {
  */
 export const DOSE_FILL_KEY = 'crema.ble.doseScaleFill.v1';
 
-/** How long a swap waits for each scale's GATT link to let go, ms (Android's bound). */
-const SWAP_RELEASE_MS = 2_000;
-
-/** Resolve once `device`'s GATT link is down, or after {@link SWAP_RELEASE_MS}. */
-async function released(device: BluetoothDevice | null): Promise<void> {
-	const deadline = Date.now() + SWAP_RELEASE_MS;
-	while (device?.gatt?.connected === true && Date.now() < deadline) {
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
-}
-
 /** Whether a link state means the device is wanted: up, or on its way (back) up. */
 function linkWanted(state: string): boolean {
 	return (
@@ -317,7 +307,8 @@ const SCALE_LOW_BATTERY_PCT = 25;
 
 /** The question a user Disconnect asks while the machine pours (#320). */
 export const DISCONNECT_WHILE_POURING = {
-	message: "The machine is pouring. Disconnect, and Crema's stops won't run?",
+	title: 'Disconnect while pouring?',
+	message: "The machine is pouring. If you disconnect, Crema\u2019s stops won\u2019t run.",
 	confirmLabel: 'Disconnect'
 } as const;
 
@@ -383,6 +374,7 @@ export class CremaApp {
 	readonly #launch = new LaunchReconnect();
 	/** The scale a firmware flash dropped, to bring back when it ends. */
 	#scaleBeforeFlash: BluetoothDevice | null = null;
+	#scaleFlashTeardown: Promise<void> = Promise.resolve();
 	/** Scale Bluetooth stands down while a DE1 firmware flash runs (Decenza 270b89df). */
 	readonly #scaleFlashPause = new ScaleFlashPause({
 		scaleWanted: () => {
@@ -400,21 +392,18 @@ export class CremaApp {
 			this.scale.heldForFirmwareFlash = true;
 			const live = this.scale.bluetoothDevice();
 			if (live === null) return;
-			this.#scaleBeforeFlash = live;
+			this.#scaleBeforeFlash = this.#isRememberedScale('scale', live.id) ? live : null;
 			// Not a user disconnect: the scale stays remembered for the next launch.
 			this.clearScaleHeartbeat();
 			this.#clearScaleReadout();
-			void this.scale.disconnect().catch((e: unknown) => {
+			this.#scaleFlashTeardown = this.scale.disconnect().catch((e: unknown) => {
 				this.state.log(`Scale: disconnect for the firmware update failed: ${describeError(e)}`);
 			});
 		},
 		bringBack: () => {
 			const device = this.#scaleBeforeFlash;
 			this.#scaleBeforeFlash = null;
-			const reconnect =
-				device !== null
-					? this.scale.connectKnown(device)
-					: this.reconnectLastOnLaunch(currentBluetooth(), 'scale');
+			const reconnect = this.#scaleFlashTeardown.then(() => this.#resumeScaleAfterFlash('scale', device));
 			void reconnect.catch((e: unknown) => {
 				this.state.log(`Scale: reconnect after the firmware update failed: ${describeError(e)}`);
 			});
@@ -423,6 +412,7 @@ export class CremaApp {
 	});
 	/** The dose scale a firmware flash dropped, to bring back when it ends. */
 	#doseScaleBeforeFlash: BluetoothDevice | null = null;
+	#doseScaleFlashTeardown: Promise<void> = Promise.resolve();
 	/** The dose scale stands down during a DE1 firmware flash too (as Android's). */
 	readonly #doseScaleFlashPause = new ScaleFlashPause(
 		{
@@ -433,20 +423,17 @@ export class CremaApp {
 				this.doseScale.heldForFirmwareFlash = true;
 				const live = this.doseScale.bluetoothDevice();
 				if (live === null) return;
-				this.#doseScaleBeforeFlash = live;
+				this.#doseScaleBeforeFlash = this.#isRememberedScale('dose-scale', live.id) ? live : null;
 				// Not a user disconnect: the dose scale stays remembered.
 				this.#clearDoseScaleHeartbeat();
-				void this.doseScale.disconnect().catch((e: unknown) => {
+				this.#doseScaleFlashTeardown = this.doseScale.disconnect().catch((e: unknown) => {
 					this.state.log(`Dose scale: disconnect for the firmware update failed: ${describeError(e)}`);
 				});
 			},
 			bringBack: () => {
 				const device = this.#doseScaleBeforeFlash;
 				this.#doseScaleBeforeFlash = null;
-				const reconnect =
-					device !== null
-						? this.doseScale.connectKnown(device)
-						: this.reconnectLastOnLaunch(currentBluetooth(), 'dose-scale');
+				const reconnect = this.#doseScaleFlashTeardown.then(() => this.#resumeScaleAfterFlash('dose-scale', device));
 				void reconnect.catch((e: unknown) => {
 					this.state.log(`Dose scale: reconnect after the firmware update failed: ${describeError(e)}`);
 				});
@@ -572,12 +559,20 @@ export class CremaApp {
 	/** The dose scale's keep-alive clock (its own cadence), or `null`. */
 	#doseScaleHeartbeatId: ReturnType<typeof setInterval> | null = null;
 
-	/**
-	 * Bumped by each Swap roles and by each user Connect / Disconnect of
-	 * either scale: a swap whose number moved while it waited for the links
-	 * to let go doesn't reconnect (the user took over; #882's review).
-	 */
-	#swapGen = 0;
+	/** A single explicit scale operation across both roles. Auto reconnect stays independent. */
+	scalePairing = $state<{ role: 'scale' | 'dose-scale'; stage: 'choosing' | 'connecting' | 'forgetting' } | null>(null);
+	scaleAssignmentsVersion = $state(0);
+	#selectionBaseline: { role: 'scale' | 'dose-scale'; id: string | null } | null = null;
+
+	get scaleAssignmentLocked(): boolean {
+		const ui = this.state.current;
+		return ui.shotStarting || isAppStartedFlow(ui.machineStateName) ||
+			ui.shotPhase === 'Preinfusion' || ui.shotPhase === 'Pouring';
+	}
+
+	#selectionStarted = () => {
+		if (this.scalePairing) this.scalePairing = { ...this.scalePairing, stage: 'connecting' };
+	};
 
 	/** The DE1 connect sweep + USB-charger minute check (`connect-sweep.ts`). */
 	private readonly sweep: ConnectSweepRunner;
@@ -710,9 +705,9 @@ export class CremaApp {
 		this.idleSleep = new IdleSleepRunner({
 			core,
 			apply: (out) => this.applyCoreOutput(out),
-			minutes: () => getSettingsStore().current.idleSleepMin,
-			// The scheduled wake / sleep: only while this tab is open.
-			onTick: () => void this.scheduleTick()
+			// Its tick runs the scheduled wake / sleep too: only while this
+			// tab is open.
+			minutes: () => getSettingsStore().current.idleSleepMin
 		});
 		this.de1 = new De1Manager(core, {
 			onCoreOutput: (output) => this.applyCoreOutput(output),
@@ -854,7 +849,11 @@ export class CremaApp {
 			role: 'cup',
 			// One scale, one role: never the dose scale's device.
 			otherRoleDeviceId: () =>
-				this.doseScale.identity()?.id ?? readLastDevices()['dose-scale']?.id ?? null,
+				this.doseScale.identity()?.id ?? null,
+			rememberedOtherRoleDeviceId: () => readLastDevices()['dose-scale']?.id ?? null,
+			canSelect: (expectedId) => this.#canSelectScale('scale', expectedId),
+			canReconnectKnown: (id) => this.#isRememberedScale('scale', id),
+			onSelected: this.#selectionStarted,
 			onRefused: (message) => toast.error(message)
 		});
 		this.doseScale = new ScaleManager(core, {
@@ -886,7 +885,11 @@ export class CremaApp {
 			role: 'dose',
 			// One scale, one role: never the cup scale's device.
 			otherRoleDeviceId: () =>
-				this.scale.identity()?.id ?? readLastDevices().scale?.id ?? null,
+				this.scale.identity()?.id ?? null,
+			rememberedOtherRoleDeviceId: () => readLastDevices().scale?.id ?? null,
+			canSelect: (expectedId) => this.#canSelectScale('dose-scale', expectedId),
+			canReconnectKnown: (id) => this.#isRememberedScale('dose-scale', id),
+			onSelected: this.#selectionStarted,
 			onRefused: (message) => toast.error(message)
 		});
 		// "Fill Brew's dose" is device-local: the core learns it at each launch.
@@ -1847,15 +1850,9 @@ export class CremaApp {
 						? this.doseScale.identity()
 						: this.grinder.identity();
 		if (id === null) return;
-		const last = readLastDevices();
 		rememberDevice(kind, id);
-		if (kind === 'dose-scale') {
-			// A new scale beside a remembered cup scale: ask which one weighs
-			// the dose (the role sheet; as Android's a2).
-			const isNew = last['dose-scale']?.id !== id.id;
-			const askRole = isNew && last.scale !== null;
-			this.#patchDoseScale(askRole ? { remembered: true, askRole } : { remembered: true });
-		}
+		if (kind === 'scale' || kind === 'dose-scale') this.scaleAssignmentsVersion++;
+		if (kind === 'dose-scale') this.#patchDoseScale({ remembered: true });
 	}
 
 	/**
@@ -1874,6 +1871,7 @@ export class CremaApp {
 			isIdle: (kind) => {
 				if (only !== undefined && kind !== only) return false;
 				if (this.#userTookOver[kind]) return false;
+				if (this.scalePairing && (kind === 'scale' || kind === 'dose-scale')) return false;
 				// A firmware flash holds scale and grinder connects: they reconnect when it ends.
 				if (kind === 'scale' && this.#scaleFlashPause.holdConnect()) return false;
 				if (kind === 'dose-scale' && this.#doseScaleFlashPause.holdConnect()) return false;
@@ -1941,25 +1939,32 @@ export class CremaApp {
 		this.state.log(revoked ? 'DE1 forgotten and its Bluetooth permission revoked' : 'DE1 forgotten');
 	}
 
-	/** Forget the scale — see {@link forgetDe1}. */
-	async forgetScale(): Promise<void> {
-		const live = this.scale.bluetoothDevice();
-		await this.disconnectScale();
-		const revoked = await forgetDevice('scale', live, currentBluetooth());
-		this.state.log(
-			revoked ? 'Scale forgotten and its Bluetooth permission revoked' : 'Scale forgotten'
-		);
-	}
+	/** Forget only the chosen role, and only while idle. */
+	async forgetScale(): Promise<void> { await this.#forgetScaleRole('scale'); }
+	async forgetDoseScale(): Promise<void> { await this.#forgetScaleRole('dose-scale'); }
 
-	/** Forget the dose scale — see {@link forgetDe1}. */
-	async forgetDoseScale(): Promise<void> {
-		const live = this.doseScale.bluetoothDevice();
-		await this.disconnectDoseScale();
-		const revoked = await forgetDevice('dose-scale', live, currentBluetooth());
-		this.#patchDoseScale({ remembered: false });
-		this.state.log(
-			revoked ? 'Dose scale forgotten and its Bluetooth permission revoked' : 'Dose scale forgotten'
-		);
+	async #forgetScaleRole(role: 'scale' | 'dose-scale'): Promise<void> {
+		if (this.scalePairing || this.scaleAssignmentLocked) return;
+		const rememberedId = readLastDevices()[role]?.id;
+		const text = forgetDeviceText(ForgetKind.Scale);
+		const ok = await confirmAction({ type: 'forgetDevice' }, {
+			title: text.title,
+			message: `${text.body} Where the browser allows, this site's Bluetooth permission for it is removed too.`,
+			confirmLabel: text.confirmLabel
+		});
+		if (!ok || this.scalePairing || this.scaleAssignmentLocked || readLastDevices()[role]?.id !== rememberedId) return;
+		this.scalePairing = { role, stage: 'forgetting' };
+		try {
+			const manager = role === 'scale' ? this.scale : this.doseScale;
+			const live = manager.bluetoothDevice();
+			await this.#disconnectScaleRole(role);
+			await forgetDevice(role, live, currentBluetooth());
+			this.scaleAssignmentsVersion++;
+			if (role === 'dose-scale') this.#patchDoseScale({ remembered: false });
+			this.state.log(`${role === 'scale' ? 'Brew' : 'Dose'} scale forgotten`);
+		} finally {
+			this.scalePairing = null;
+		}
 	}
 
 	/** "Retry now" on a reconnecting device. */
@@ -2110,60 +2115,84 @@ export class CremaApp {
 
 	// ---- Scale actions ----------------------------------------------------
 
-	/** Connect a Bookoo scale — call from a button handler. */
-	async connectScale(): Promise<void> {
-		this.#swapGen++;
-		if (refuseConnect()) return;
-		// Held while a firmware flash runs; the last scale reconnects after it.
-		if (this.#scaleFlashPause.holdConnect()) return;
-		this.#launch.cancel('scale');
-		this.#userTookOver.scale = true;
-		await this.scale.connect();
+	/** Pair an empty role or reconnect the exact remembered device. */
+	async connectScale(): Promise<void> { await this.#connectScaleRole('scale', false); }
+	async connectDoseScale(): Promise<void> { await this.#connectScaleRole('dose-scale', false); }
+	/** Deliberately replace the remembered assignment; chooser cancellation preserves it. */
+	async chooseAnotherScale(role: 'scale' | 'dose-scale'): Promise<void> {
+		await this.#connectScaleRole(role, true);
 	}
 
-	/**
-	 * Disconnect the scale and clear every scale-derived field. A user action:
-	 * no reconnect this session; the next launch reconnects it (X11).
-	 */
+	/** Revalidate the request after the asynchronous browser chooser or identity lookup. */
+	#canSelectScale(role: 'scale' | 'dose-scale', expectedId?: string): boolean {
+		if (this.scalePairing?.role !== role || this.#selectionBaseline?.role !== role) return false;
+		if (expectedId === undefined) {
+			return !this.scaleAssignmentLocked && (readLastDevices()[role]?.id ?? null) === this.#selectionBaseline.id;
+		}
+		return this.#isRememberedScale(role, expectedId);
+	}
+
+	#isRememberedScale(role: 'scale' | 'dose-scale', expectedId: string): boolean {
+		const last = readLastDevices();
+		const otherRole = role === 'scale' ? 'dose-scale' : 'scale';
+		const otherManager = role === 'scale' ? this.doseScale : this.scale;
+		return last[role]?.id === expectedId && last[otherRole]?.id !== expectedId &&
+			otherManager.identity()?.id !== expectedId;
+	}
+
+	async #connectScaleRole(role: 'scale' | 'dose-scale', replace: boolean): Promise<void> {
+		const state = role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
+		const previous = readLastDevices()[role];
+		const remembered = replace ? null : previous;
+		if (this.scalePairing || (!remembered && this.scaleAssignmentLocked) || linkWanted(state)) return;
+		if (refuseConnect()) return;
+		if ((role === 'scale' ? this.#scaleFlashPause : this.#doseScaleFlashPause).holdConnect()) return;
+		this.#launch.cancel(role);
+		this.#userTookOver[role] = true;
+		const manager = role === 'scale' ? this.scale : this.doseScale;
+		this.#selectionBaseline = { role, id: previous?.id ?? null };
+		this.scalePairing = { role, stage: 'choosing' };
+		try {
+			const bluetooth = currentBluetooth();
+			if (remembered && supportsLaunchReconnect(bluetooth)) {
+				this.scalePairing = { role, stage: 'connecting' };
+				const known = await bluetooth!.getDevices().then(
+					(devices) => devices.find((d) => d.id === remembered.id), () => undefined
+				);
+				if (!this.#canSelectScale(role, remembered.id)) return;
+				const currentState = role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
+				if (linkWanted(currentState)) return;
+				if (known) {
+					await manager.connectKnown(known);
+					return;
+				}
+				this.scalePairing = { role, stage: 'choosing' };
+			}
+			await manager.connect(remembered?.id);
+		} finally {
+			this.#selectionBaseline = null;
+			this.scalePairing = null;
+		}
+	}
+
+	/** User disconnect retains the assignment and affects this role only. */
 	async disconnectScale(): Promise<void> {
-		this.#swapGen++;
-		this.#launch.cancel('scale');
-		this.#userTookOver.scale = true;
-		// Tear down the scale-heartbeat clock before the GATT teardown,
-		// so an in-flight `scaleHeartbeat` write doesn't race against the
-		// disconnect.
-		this.clearScaleHeartbeat();
-		await this.scale.disconnect();
-		this.#clearScaleReadout();
+		if (!this.scalePairing) await this.#disconnectScaleRole('scale');
 	}
-
-	// ---- Dose scale actions (#666) -----------------------------------------
-
-	/**
-	 * Connect a dose scale — call from a button handler (its own chooser: a
-	 * first dose scale is a second chooser tap). The cup scale's device is
-	 * refused ("Already your cup scale").
-	 */
-	async connectDoseScale(): Promise<void> {
-		this.#swapGen++;
-		if (refuseConnect()) return;
-		if (this.#doseScaleFlashPause.holdConnect()) return;
-		this.#launch.cancel('dose-scale');
-		this.#userTookOver['dose-scale'] = true;
-		await this.doseScale.connect();
-	}
-
-	/**
-	 * Disconnect the dose scale. A user action for this kind only: it stays
-	 * remembered, nothing reconnects it this session, and the next launch
-	 * reconnects it (X11, as the cup scale).
-	 */
 	async disconnectDoseScale(): Promise<void> {
-		this.#swapGen++;
-		this.#launch.cancel('dose-scale');
-		this.#userTookOver['dose-scale'] = true;
-		this.#clearDoseScaleHeartbeat();
-		await this.doseScale.disconnect();
+		if (!this.scalePairing) await this.#disconnectScaleRole('dose-scale');
+	}
+	async #disconnectScaleRole(role: 'scale' | 'dose-scale'): Promise<void> {
+		this.#launch.cancel(role);
+		this.#userTookOver[role] = true;
+		if (role === 'scale') {
+			this.clearScaleHeartbeat();
+			await this.scale.disconnect();
+			this.#clearScaleReadout();
+		} else {
+			this.#clearDoseScaleHeartbeat();
+			await this.doseScale.disconnect();
+		}
 	}
 
 	/** Tare the dose scale through the core (`tare_dose_scale`). */
@@ -2206,63 +2235,13 @@ export class CremaApp {
 		this.applyCoreOutput(await this.core.setDoseFillEnabled(on));
 	}
 
-	/**
-	 * The role sheet's answer: `doseIsNew` when the new scale weighs the dose
-	 * (as connected), else the old cup scale does and the roles swap.
-	 */
-	async confirmDoseRole(doseIsNew: boolean): Promise<void> {
-		this.#patchDoseScale({ askRole: false });
-		if (!doseIsNew) await this.swapScaleRoles();
-	}
-
-	/** The role sheet's "Not now": the new scale disconnects and nothing is remembered. */
-	async dismissDoseRole(): Promise<void> {
-		this.#patchDoseScale({ askRole: false });
-		await this.forgetDoseScale();
-	}
-
-	/**
-	 * Swap the cup and dose scales' roles (#666): the core refuses it while a
-	 * shot runs or starts. Both links drop and both GATT links let go first
-	 * (#879's review: else one role's connect raced the other's teardown);
-	 * then both connect in their new roles. The remembered devices trade
-	 * places at once, as the core's slots did. A user Connect or Disconnect
-	 * of either scale during the wait cancels the reconnect.
-	 */
-	async swapScaleRoles(): Promise<void> {
-		if (!this.core.swapScaleRoles()) {
-			toast.info('Finish the shot first');
-			return;
-		}
-		const gen = ++this.#swapGen;
-		const cupLive = this.scale.bluetoothDevice();
-		const doseLive = this.doseScale.bluetoothDevice();
-		this.#launch.cancel('scale');
-		this.#launch.cancel('dose-scale');
-		this.clearScaleHeartbeat();
-		this.#clearDoseScaleHeartbeat();
-		swapRememberedScales();
-		this.#patchDoseScale({ remembered: readLastDevices()['dose-scale'] !== null });
-		await Promise.all([this.scale.disconnect(), this.doseScale.disconnect()]);
-		this.#clearScaleReadout();
-		await Promise.all([released(cupLive), released(doseLive)]);
-		if (gen !== this.#swapGen) {
-			this.state.log('Scales: roles swapped — reconnect cancelled');
-			return;
-		}
-		// The swap is the user's: the in-session holds go, so both may connect.
-		this.#userTookOver.scale = false;
-		this.#userTookOver['dose-scale'] = false;
-		this.state.log('Scales: roles swapped — reconnecting both');
-		const bluetooth = currentBluetooth();
-		await Promise.all([
-			doseLive !== null
-				? this.scale.connectKnown(doseLive)
-				: this.reconnectLastOnLaunch(bluetooth, 'scale'),
-			cupLive !== null
-				? this.doseScale.connectKnown(cupLive)
-				: this.reconnectLastOnLaunch(bluetooth, 'dose-scale')
-		]);
+	/** Resume only the exact remembered role, rechecking after flash teardown. */
+	async #resumeScaleAfterFlash(role: 'scale' | 'dose-scale', device: BluetoothDevice | null): Promise<void> {
+		const state = role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
+		const manager = role === 'scale' ? this.scale : this.doseScale;
+		if (this.scalePairing || this.#userTookOver[role] || manager.heldForFirmwareFlash || linkWanted(state)) return;
+		if (device && this.#isRememberedScale(role, device.id)) await manager.connectKnown(device);
+		else await this.reconnectLastOnLaunch(currentBluetooth(), role);
 	}
 
 	#patchDoseScale(patch: Partial<DoseScaleView>): void {
@@ -2633,14 +2612,6 @@ export class CremaApp {
 	async applyMachineSchedule(schedule: MachineSchedule | null): Promise<void> {
 		const off: MachineSchedule = { enabled: false, wakes: [], sleeps: [] };
 		this.applyCoreOutput(await this.core.setMachineSchedule(schedule ?? off, localNowMs()));
-	}
-
-	/** One schedule check: the idle-sleep tick and a tab turning visible run it. */
-	async scheduleTick(): Promise<void> {
-		// Local and UTC of one instant: `performance.now()` pauses while the
-		// laptop sleeps, so it can't tell a DST jump from a long nap.
-		const now = new Date();
-		this.applyCoreOutput(await this.core.scheduleTick(localNowMs(now), now.getTime(), performance.now()));
 	}
 
 	/**

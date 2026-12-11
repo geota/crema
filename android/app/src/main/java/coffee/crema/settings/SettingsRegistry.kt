@@ -183,6 +183,7 @@ enum class Setting(
     /** The models whose first unmapped press offered "Set up"; no setter. */
     SCALE_BUTTONS_NUDGED(C, LOC, AP, "scaleButtonsNudged", NONE, null, false, emptyList()),
     SCREENSAVER_AFTER(C, LOC, AP, "screensaverAfterMin", NONE, null, false, listOf("$VM.setScreensaverAfterMin(Int)")),
+    KEEP_SCREEN_AWAKE(C, LOC, AP, "keepScreenAwake", NONE, null, false, listOf("$VM.setKeepScreenAwake(KeepScreenAwake)")),
     WAKE_MACHINE_WITH_SAVER(C, LOC, AP, "wakeMachineWithSaver", NONE, null, false, listOf("$VM.setWakeMachineWithSaver(Boolean)")),
     SLEEP_ON_QUIT(C, LOC, AP, "sleepOnQuit", NONE, null, false, listOf("$VM.setSleepOnQuit(Boolean)")),
     /** Legacy, read only to migrate into [IDLE_SLEEP]; no setter. */
@@ -210,7 +211,7 @@ enum class Setting(
     SCALE_NAME(C, LOC, AP, "scaleName", NONE, null, false, emptyList(), uiField = "rememberedScaleName"),
     /** The dose scale beside the grinder (#665): its remembered device, and
      *  whether its steady weight fills Brew's dose. */
-    DOSE_SCALE_ADDRESS(C, LOC, AP, "doseScaleAddress", NONE, null, false, listOf("$VM.connectDoseScale()", "$VM.disconnectDoseScale()", "$VM.swapScaleRoles()"), uiField = "doseScale"),
+    DOSE_SCALE_ADDRESS(C, LOC, AP, "doseScaleAddress", NONE, null, false, listOf("$VM.connectDoseScale()", "$VM.disconnectDoseScale()", "$VM.forgetDoseScale()"), uiField = "doseScale"),
     DOSE_SCALE_NAME(C, LOC, AP, "doseScaleName", NONE, null, false, emptyList(), uiField = "doseScale"),
     DOSE_SCALE_FILL_BREW(C, LOC, AP, "doseScaleFillBrew", NONE, null, false, listOf("$VM.setDoseScaleFillBrew(Boolean)"), uiField = "doseScale"),
     GRINDER_ADDRESS(C, LOC, AP, "grinderAddress", NONE, null, false, listOf("GrinderController.forget()"), uiField = "rememberedGrinderAddress"),
@@ -375,9 +376,9 @@ val SNAPSHOT_META: Set<String> = setOf(
     "timeToReady",
     // The hub's connected grinder (grinder-ble §6.2): a readout, never adopted.
     "grinder",
-    // The hub's dose follow and dose scale (#667): readouts of its core's
-    // capture, never adopted.
-    "doseFollow", "doseScale",
+    // The hub's dose follow (#667) and scale role identities are device
+    // readouts, never adopted as settings.
+    "doseFollow", "doseScale", "brewScale",
     // The hub's learned weight estimate (#747): a readout of its model,
     // not a setting, never adopted.
     "retention",

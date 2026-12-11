@@ -11,6 +11,7 @@ import coffee.crema.brew.RecipeFileStore
 import coffee.crema.core.Bean
 import coffee.crema.core.BrewRecipe
 import coffee.crema.core.CustomBrewMethod
+import coffee.crema.core.DeletedShot
 import coffee.crema.core.LocalState
 import coffee.crema.core.MaintenanceState
 import coffee.crema.core.PlanAction
@@ -19,6 +20,7 @@ import coffee.crema.core.Roaster
 import coffee.crema.core.StorePlan
 import coffee.crema.core.Verdict
 import coffee.crema.core.VisualizerSyncPrefs
+import coffee.crema.history.DeletedShotStore
 import coffee.crema.history.HistoryStore
 import coffee.crema.history.StoredShot
 import coffee.crema.maintenance.MaintenanceStore
@@ -41,6 +43,7 @@ import coffee.crema.visualizer.VisualizerState
 import coffee.crema.visualizer.VisualizerStore
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -338,6 +341,11 @@ class RestoreMatrixTest(private val name: String) {
             }
             if (tombstones.isNotEmpty() || prefs != null) {
                 assertTrue(VisualizerStore(app, json).save(VisualizerState(prefs = prefs ?: DEFAULT_VISUALIZER_SYNC_PREFS, shotTombstones = tombstones)))
+            }
+            // The deleted-shots ledger (#723, #956), as a delete here leaves it.
+            (local["deletedShots"] as? JsonArray)?.let { entries ->
+                val ledger = json.decodeFromJsonElement(ListSerializer(DeletedShot.serializer()), entries)
+                assertTrue(DeletedShotStore(app).save { ledger })
             }
 
             val profiles = local.ids("profiles").map {

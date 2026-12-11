@@ -10,7 +10,7 @@
  * {@link FLOW_CALIBRATION_QUARANTINE_KEY} before the store is cleared.
  */
 import type { SawModelLoad } from '#lib/core/crema-core.js';
-import { followOtherTabs, isJsonObject, noteStoreHealth, storeHealth, writeRaw } from '#lib/utils/storage.js';
+import { followOtherTabs, isJsonObject, noteStoreHealth, quarantineStored, storeHealth, writeRaw } from '#lib/utils/storage.js';
 
 /** localStorage key for the persisted ledger blob. */
 export const FLOW_CALIBRATION_KEY = 'crema.flow-calibration.v1';
@@ -97,22 +97,12 @@ export async function seedFlowCalibration(
 	seeded = false;
 	followOtherTabsLedger(core);
 	const outcome = await core.loadFlowCalibrationJson(blob);
-	seeded = true;
 	seededRecoveries = core.panicRecoveries?.() ?? 0;
 	if (outcome.type === 'Corrupt') {
 		noteStoreHealth(FLOW_CALIBRATION_KEY, 'damaged');
-		try {
-			localStorage.setItem(FLOW_CALIBRATION_QUARANTINE_KEY, outcome.content.raw);
-			localStorage.setItem(FLOW_CALIBRATION_QUARANTINE_AT_KEY, now().toISOString());
-			localStorage.removeItem(FLOW_CALIBRATION_KEY);
-			console.warn(
-				`[flow-cal] Corrupt ${FLOW_CALIBRATION_KEY}: ${outcome.content.error} — quarantined at ` +
-					`${FLOW_CALIBRATION_QUARANTINE_KEY}, the ledger starts fresh`
-			);
-		} catch {
-			// Never delete the original when no copy was made.
-			console.warn(`[flow-cal] Corrupt ${FLOW_CALIBRATION_KEY}: quarantine write failed`);
-		}
+		seeded = quarantineStored(FLOW_CALIBRATION_KEY, outcome.content.raw, outcome.content.error, undefined, now());
+	} else {
+		seeded = true;
 	}
 	return outcome;
 }

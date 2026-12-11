@@ -12,13 +12,15 @@ pub enum DeviceKind {
     Scale,
     /// A grinder (`de1-grinder`).
     Grinder,
+    /// A milk thermometer (`de1-thermometer`).
+    Thermometer,
 }
 
 /// One device model a scan can recognise: the advertised-name prefixes it is
 /// found by and the GATT services a shell must be allowed to open on it.
 ///
 /// A driver crate publishes a slice of these; the app core joins every kind's
-/// rows into one scan (scales first, then grinders).
+/// rows into one scan (scales first, then grinders, then thermometers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegistryRow {
     /// Which kind of device this row finds.

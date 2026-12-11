@@ -210,6 +210,31 @@ pub struct FlowEnd {
     pub started_ms: u64,
 }
 
+/// Opaque identity for a physical start claim, separate from the eventual
+/// history row id. A later flow of the same kind (even on the same step)
+/// has a different claim. App lifecycle code uses it to settle only the
+/// actual start whose completion it captured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowClaim {
+    run_ref: RunRef,
+    claim_no: u64,
+    started_ms: u64,
+}
+
+impl FlowClaim {
+    #[must_use]
+    pub fn run_ref(&self) -> &RunRef {
+        &self.run_ref
+    }
+
+    /// The actual wall-clock start, 0 when it was unknown. Later clock
+    /// synchronization cannot replace this fact with an invented start.
+    #[must_use]
+    pub fn started_ms(&self) -> u64 {
+        self.started_ms
+    }
+}
+
 /// What the core knows at resume (§3.14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ResumeFacts {
@@ -217,17 +242,253 @@ pub struct ResumeFacts {
     pub de1_slept: bool,
 }
 
+/// Identity of the actual local history authority. The epoch is renewed
+/// after rebuild or erase even if the numeric generation is reused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureAuthority {
+    pub generation: u32,
+    pub epoch: String,
+}
+
+/// Local session identity and revision of its durable capture. Ordinary
+/// preferences must match this stamp before recovering the checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureRevision {
+    pub authority: CaptureAuthority,
+    pub lineage: String,
+    pub revision: u64,
+}
+
+/// Device-local compact cup and run checkpoint, never a portable record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureCheckpoint {
+    pub stamp: CaptureRevision,
+    pub open_run: Option<OpenRunProjection>,
+    pub session_json: String,
+}
+
+/// Device-local projection of the active run's positive shot owners.
+/// This is not a closed record or a portable history type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRunProjection {
+    pub run_id: String,
+    pub shots: Vec<OwnedShot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedShot {
+    pub id: String,
+    pub link: RunRef,
+}
+
+/// An exact prior positive owner removed without a replacement capture.
+/// A lost redo preserves the older linked history; an explicit detach
+/// patches only that row's attribution. Neither deletes the row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum OwnerRelease {
+    Unconfirmed {
+        owner: OwnedShot,
+    },
+    Detach {
+        owner: OwnedShot,
+        recipe_name: String,
+    },
+}
+
+impl OwnerRelease {
+    #[must_use]
+    pub fn owner(&self) -> &OwnedShot {
+        match self {
+            Self::Unconfirmed { owner } | Self::Detach { owner, .. } => owner,
+        }
+    }
+}
+
 /// A closed run: what the core records (§4.3, wired with the history writes
 /// in the app core).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunClosed {
     pub record: RunRecord,
+    /// The resolved brew before Complete rearms the next cup.
+    pub resolved_brew: Option<crate::ResolvedBrew>,
     /// The weight series and stage marks across the hand steps.
     pub series: BrewSeries,
     /// Session time, pauses excluded.
     pub duration_ms: u64,
     /// The last net weight on the cup scale.
     pub final_weight_g: Option<f32>,
+}
+
+/// The actual local bag at the ordered live capture boundary. For a mixed
+/// run's final shot this is AFTER that component shot's own effect plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrewDebitBag {
+    pub bean_id: String,
+    pub weight: crate::BagWeight,
+}
+
+/// An immutable once-debit plan bound to the new actual summary ID. The
+/// history receipt fingerprints this plan; it does not itself edit bags.
+/// Shell journal/ack integration must apply it once, after the history write.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrewDebitPlan {
+    pub row_id: String,
+    pub bag: Option<BrewDebitBag>,
+    pub debit: crate::ShotDebit,
+}
+
+impl BrewDebitPlan {
+    fn for_row(row: &crate::StoredShot, bag: Option<&BrewDebitBag>) -> Option<Self> {
+        let bean_id = row.bean.as_ref().and_then(|bean| bean.bean_id.as_deref());
+        if bag.is_some_and(|b| {
+            Some(b.bean_id.as_str()) != bean_id
+                || b.bean_id.trim().is_empty()
+                || !b.weight.remaining.is_finite()
+                || b.weight.remaining < 0.0
+                || !b.weight.bag_size.is_finite()
+                || b.weight.bag_size < 0.0
+        }) {
+            return None;
+        }
+        Some(Self {
+            row_id: row.id.clone(),
+            bag: bag.cloned(),
+            debit: crate::shot_debit(&crate::ShotDebitInput {
+                has_bag: bean_id.is_some(),
+                bag: bag.map(|b| b.weight),
+                dose_g: row.metadata.dose,
+                debit: true,
+            }),
+        })
+    }
+
+    /// The actual row, exact bag identity/weight and existing debit arithmetic
+    /// must agree. A replay cannot substitute a different plan or row ID.
+    #[must_use]
+    pub fn matches(&self, row: &crate::StoredShot) -> bool {
+        Self::for_row(row, self.bag.as_ref()).as_ref() == Some(self)
+            && row.bag_debit == self.debit.bag_debit
+    }
+}
+
+/// The one actual row, allocated at live closure but not writable until the
+/// caller supplies its ordered bag facts. A failed match leaves it intact;
+/// successful completion consumes it. Never created by resume or import.
+#[derive(Debug)]
+pub struct LiveBrewSummaryDraft {
+    row: Option<crate::StoredShot>,
+}
+
+impl LiveBrewSummaryDraft {
+    /// Frozen bag identity, if selected, for ordering a closing component.
+    #[must_use]
+    pub fn bean_id(&self) -> Option<&str> {
+        self.row.as_ref()?.bean.as_ref()?.bean_id.as_deref()
+    }
+
+    /// Finish this capture once, without applying the bag change here.
+    ///
+    /// # Errors
+    /// The draft was already consumed or the bag doesn't match the frozen row.
+    pub fn finish(
+        &mut self,
+        bag: Option<&BrewDebitBag>,
+    ) -> Result<(crate::StoredShot, BrewDebitPlan), String> {
+        let row = self.row.as_ref().ok_or("Hand-brew summary already taken")?;
+        let plan = BrewDebitPlan::for_row(row, bag).ok_or("Hand-brew debit bag changed")?;
+        let mut row = self.row.take().ok_or("Hand-brew summary already taken")?;
+        row.bag_debit = plan.debit.bag_debit;
+        Ok((row, plan))
+    }
+}
+
+impl RunClosed {
+    /// Build the actual hand-brew row once after local resume closes the
+    /// run. Recovery carries stage marks but no samples and never debits a
+    /// bag again. The caller freezes the selected bag and grinder at arm.
+    #[must_use]
+    pub fn recovered_brew_row(
+        &mut self,
+        selections: &crate::ShotSelections,
+    ) -> Option<crate::StoredShot> {
+        if !self.series.samples.is_empty() {
+            return None;
+        }
+        let mut row = self.brew_summary_row(selections)?;
+        row.bag_debit = crate::shot_debit(&crate::ShotDebitInput {
+            has_bag: row.bean.as_ref().and_then(|b| b.bean_id.as_ref()).is_some(),
+            ..Default::default()
+        })
+        .bag_debit;
+        self.record.matches_recovered_brew_row(&row).then_some(row)
+    }
+
+    /// Freeze a live summary at the actual closure, before the next run can
+    /// replace the plan or samples. The bag change stays a separate ordered
+    /// effect of this exact row, not a replay of a recovered RunClosed.
+    #[must_use]
+    pub fn live_brew_draft(
+        &mut self,
+        selections: &crate::ShotSelections,
+    ) -> Option<LiveBrewSummaryDraft> {
+        let row = self.brew_summary_row(selections)?;
+        self.record.summary_brew_live = true;
+        Some(LiveBrewSummaryDraft { row: Some(row) })
+    }
+
+    fn brew_summary_row(
+        &mut self,
+        selections: &crate::ShotSelections,
+    ) -> Option<crate::StoredShot> {
+        if self.record.summary_shot_id.is_some() {
+            return None;
+        }
+        let brew = self.resolved_brew.as_ref()?;
+        self.record.resolved_brew = Some(brew.clone());
+        self.record.summary_shot_id = Some(crate::new_shot_id());
+        let mut row = self
+            .record
+            .hand_brew_row_base(std::time::Duration::from_millis(self.duration_ms))?;
+        let weight = self
+            .final_weight_g
+            .filter(|g| g.is_finite() && *g > 0.0)
+            .unwrap_or(brew.water_g);
+        if crate::is_espresso_method(row.brew_method.as_deref()) {
+            row.metadata.yield_out = Some(weight);
+        } else {
+            row.metadata.water_g = Some(weight);
+        }
+        let nonblank = |s: &Option<String>| {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        row.grinder_id = nonblank(&selections.grinder_id);
+        row.grinder_model = nonblank(&selections.grinder_name);
+        row.metadata.grinder_setting = nonblank(&selections.grind);
+        row.bean = selections.bean.clone().map(|bean| crate::ShotBean {
+            grinder_setting: None,
+            grinder: None,
+            ..bean
+        });
+        // Only hand-step stage marks belong to a hand-brew summary. Indices
+        // remain actual recipe indices, never renumbered around machine steps.
+        let mut series = self.series.clone();
+        series
+            .stage_marks
+            .retain(|mark| self.record.is_hand_brew_stage(mark.step_index));
+        row.brew_series = Some(series);
+        Some(row)
+    }
 }
 
 /// Something the run did.
@@ -319,6 +580,10 @@ struct RunningFlow {
     /// Its start already moved the run there. Steam's doesn't: a purge under
     /// 5 s must change nothing.
     applied: bool,
+    #[serde(default)]
+    claim_no: u64,
+    #[serde(default)]
+    started_ms: u64,
 }
 
 /// "↺ Not part of this recipe", while it lasts.
@@ -428,6 +693,10 @@ pub struct RecipeRun {
     done: Option<DoneCard>,
     done_fades_mono: Option<u64>,
     flow: Option<RunningFlow>,
+    /// Each physical start has a fresh identity, even if the same step is
+    /// retried. It is never a history id.
+    #[serde(default)]
+    next_flow_claim: u64,
     /// Shots discarded behind an Undo: kept after all
     /// ([`RecipeRun::shot_kept`]), one is matched again.
     discarded: Vec<FlowEnd>,
@@ -481,6 +750,7 @@ impl RecipeRun {
             done: None,
             done_fades_mono: None,
             flow: None,
+            next_flow_claim: 0,
             discarded: Vec::new(),
             detach: None,
         }
@@ -526,6 +796,41 @@ impl RecipeRun {
     #[must_use]
     pub fn doc(&self) -> &RecipeDoc {
         &self.doc
+    }
+
+    /// Exact current positive shot owners. A result held across Back or
+    /// Redo still owns its row until the new result replaces it. Once the
+    /// run closes its record, not the active projection, owns those rows.
+    #[must_use]
+    pub fn open_projection(&self) -> Option<OpenRunProjection> {
+        if !matches!(
+            self.phase,
+            RunPhase::Armed | RunPhase::Running | RunPhase::Paused
+        ) {
+            return None;
+        }
+        let shots = self
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, step)| {
+                if self.flow_kind(i) == Some(MachineSession::Shot)
+                    && (matches!(step.status, StepStatus::Done | StepStatus::Redone)
+                        || step.held.is_some())
+                {
+                    Some(OwnedShot {
+                        id: step.flow_id.clone()?,
+                        link: self.run_ref(i),
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        Some(OpenRunProjection {
+            run_id: self.run_id.clone(),
+            shots,
+        })
     }
 
     /// The current step's index, once the run has started.
@@ -1275,12 +1580,27 @@ impl RecipeRun {
         kind: MachineSession,
         now: RunNow,
     ) -> (Option<RunRef>, Vec<RunEvent>) {
+        let (claim, events) = self.flow_started_claim(kind, now);
+        (claim.map(|c| c.run_ref), events)
+    }
+
+    /// The same actual start, with its generation-tagged claim. Retain this
+    /// identity beside the app's capture until that physical flow completes.
+    pub fn flow_started_claim(
+        &mut self,
+        kind: MachineSession,
+        now: RunNow,
+    ) -> (Option<FlowClaim>, Vec<RunEvent>) {
         let now = self.local(now);
         // One still running had its end missed: as if the link was lost.
         self.lose_flow();
         let Some(j) = self.match_flow(kind) else {
             return (None, Vec::new());
         };
+        let Some(claim_no) = self.next_flow_claim.checked_add(1) else {
+            return (None, Vec::new());
+        };
+        self.next_flow_claim = claim_no;
         let applied = kind != MachineSession::Steam;
         let events = if applied {
             self.take_step(j, now)
@@ -1291,8 +1611,53 @@ impl RecipeRun {
             kind,
             step: j,
             applied,
+            claim_no,
+            started_ms: now.wall_ms,
         });
-        (Some(self.run_ref(j)), events)
+        (
+            Some(FlowClaim {
+                run_ref: self.run_ref(j),
+                claim_no,
+                started_ms: now.wall_ms,
+            }),
+            events,
+        )
+    }
+
+    fn owns_claim(&self, claim: &FlowClaim, kind: MachineSession) -> bool {
+        self.flow.as_ref().is_some_and(|f| {
+            f.kind == kind
+                && f.claim_no == claim.claim_no
+                && f.started_ms == claim.started_ms
+                && self.run_ref(f.step) == claim.run_ref
+        })
+    }
+
+    /// Finish only the physical start this caller retained. A stale end
+    /// cannot consume a newer claim, even on a retry of the same step.
+    /// The row's actual id is still supplied at completion.
+    pub fn flow_ended_claimed(
+        &mut self,
+        claim: &FlowClaim,
+        flow: &FlowEnd,
+        now: RunNow,
+    ) -> Vec<RunEvent> {
+        if flow.id.is_empty()
+            || flow.started_ms != claim.started_ms
+            || !self.owns_claim(claim, flow.kind)
+        {
+            return Vec::new();
+        }
+        self.flow_ended(flow, now)
+    }
+
+    /// A claimed physical flow has no readable completion/capture.
+    /// Clear exactly that start and mark its step Unconfirmed; never
+    /// fabricate a successful row for a missing capture.
+    pub fn flow_lost_claimed(&mut self, claim: &FlowClaim, kind: MachineSession) {
+        if self.owns_claim(claim, kind) {
+            self.lose_flow();
+        }
     }
 
     /// Moves the run to step `j` for its flow: an armed run starts, a paused
@@ -1353,13 +1718,13 @@ impl RecipeRun {
     /// A discarded shot leaves its step to do.
     pub fn flow_ended(&mut self, flow: &FlowEnd, now: RunNow) -> Vec<RunEvent> {
         let now = self.local(now);
+        if self.holds_flow(&flow.id) {
+            return Vec::new();
+        }
         let claimed = match &self.flow {
             Some(f) if f.kind == flow.kind => self.flow.take(),
             _ => None,
         };
-        if self.holds_flow(&flow.id) {
-            return Vec::new();
-        }
         let applied = claimed.as_ref().is_some_and(|f| f.applied);
         let j = match claimed {
             Some(f) => f.step,
@@ -1552,6 +1917,29 @@ impl RecipeRun {
         now: RunNow,
         facts: ResumeFacts,
     ) -> Result<(Self, Vec<RunEvent>), String> {
+        Self::resume_inner(snapshot, now, facts, None)
+    }
+
+    /// Restore a local attributed run against the durable positive owner
+    /// projection *before* losing an interrupted flow or ticking a timeout.
+    ///
+    /// # Errors
+    /// Invalid snapshot or a projection different from the local receipt.
+    pub fn resume_checked(
+        snapshot: Value,
+        now: RunNow,
+        facts: ResumeFacts,
+        expected: Option<&OpenRunProjection>,
+    ) -> Result<(Self, Vec<RunEvent>), String> {
+        Self::resume_inner(snapshot, now, facts, Some(expected))
+    }
+
+    fn resume_inner(
+        snapshot: Value,
+        now: RunNow,
+        facts: ResumeFacts,
+        expected: Option<Option<&OpenRunProjection>>,
+    ) -> Result<(Self, Vec<RunEvent>), String> {
         let snap: Snapshot = serde_json::from_value(snapshot).map_err(|e| e.to_string())?;
         if snap.v != SNAPSHOT_V {
             return Err(format!("snapshot v{}", snap.v));
@@ -1566,6 +1954,9 @@ impl RecipeRun {
             && run.flow.as_ref().is_none_or(|f| f.step < n);
         if !fits {
             return Err("snapshot steps don't fit the recipe".to_owned());
+        }
+        if expected.is_some_and(|expected| run.open_projection().as_ref() != expected) {
+            return Err("Snapshot ownership does not match the local receipt".into());
         }
         let gap = now.wall_ms.saturating_sub(snap.saved_wall_ms);
         let local = snap.saved_mono_ms.saturating_add(gap);
@@ -1625,6 +2016,7 @@ impl RecipeRun {
         }
         let closed = RunClosed {
             record: self.record_of(now, status.clone(), reason),
+            resolved_brew: self.resolved.brew.clone(),
             series: BrewSeries {
                 samples: std::mem::take(&mut self.samples),
                 stage_marks: std::mem::take(&mut self.stage_marks),
@@ -1812,6 +2204,9 @@ impl RecipeRun {
             status,
             end_reason: Some(reason.to_owned()),
             parts,
+            summary_shot_id: None,
+            resolved_brew: None,
+            summary_brew_live: false,
             measured: Vec::new(),
             mirror: false,
             updated_at: wall(now),

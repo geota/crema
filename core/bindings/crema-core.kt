@@ -2782,13 +2782,6 @@ data class EventScheduleDueInner (
 	val action: ScheduleAction
 )
 
-/// Generated type representing the anonymous struct variant `IdleSleepRequested` of the `Event` Rust enum
-@Serializable
-data class EventIdleSleepRequestedInner (
-	/// Which send of this idle episode.
-	val attempt: UByte
-)
-
 /// Generated type representing the anonymous struct variant `IdleSleepBlocked` of the `Event` Rust enum
 @Serializable
 data class EventIdleSleepBlockedInner (
@@ -3711,23 +3704,17 @@ sealed class Event {
 	@SerialName("ScheduleSlept")
 	object ScheduleSlept: Event()
 	/// The idle-sleep timer ("Sleep after") sent Sleep — see
-	/// [`de1_domain::idle_sleep`]. `attempt` is 1 for the episode's send, 2
-	/// for the one retry of a send the machine never confirmed. The shells
-	/// log it; the Sleep report that follows raises the screensaver like any
-	/// sleep the user didn't ask for.
+	/// [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
+	/// retried. The shells log it; the Sleep report that follows raises the
+	/// screensaver like any sleep the user didn't ask for.
 	@Serializable
 	@SerialName("IdleSleepRequested")
-	data class IdleSleepRequested(val content: EventIdleSleepRequestedInner): Event()
+	object IdleSleepRequested: Event()
 	/// The idle-sleep timer has expired but can't send Sleep yet; it retries
 	/// on every tick. Edge-triggered: once per reason, not once per tick.
 	@Serializable
 	@SerialName("IdleSleepBlocked")
 	data class IdleSleepBlocked(val content: EventIdleSleepBlockedInner): Event()
-	/// The machine never reported the timer's Sleep (sent twice); the
-	/// countdown re-armed in full rather than re-sending every tick.
-	@Serializable
-	@SerialName("IdleSleepUnconfirmed")
-	object IdleSleepUnconfirmed: Event()
 	/// An espresso shot began.
 	@Serializable
 	@SerialName("ShotStarted")
@@ -4916,12 +4903,15 @@ data class DecentMachine (
 /// key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
 @Serializable
 data class DeletedShot (
-	/// When the shot completed, Unix ms, down to the whole second.
+	/// When the shot completed, Unix ms: exact on an entry with a `shotId`,
+	/// down to the whole second on an older one.
 	val completedAt: Long,
 	/// Its bag's name, trimmed and lowercased; empty for a shot with no bag.
 	val beanName: String,
 	/// When it was deleted, Unix ms.
-	val deletedAt: Long
+	val deletedAt: Long,
+	/// The deleted shot's id (#1013); absent on entries written before.
+	val shotId: String? = null
 )
 
 /// The deleted-shots line (#944, `kind` removed): the ledger's entries, as
@@ -4937,7 +4927,9 @@ data class DeletingShot (
 	/// When it completed, Unix ms.
 	val completedAt: Long,
 	/// Its bag's name, as stored; `None` for a shot with no bag.
-	val beanName: String? = null
+	val beanName: String? = null,
+	/// Its id, so a Merge restore knows this very shot (#1013).
+	val shotId: String? = null
 )
 
 /// "↺ Not part of this recipe" (§3.9): for a minute after a machine step is
@@ -5036,6 +5028,9 @@ enum class DeviceKind(val string: String) {
 	/// A grinder (`de1-grinder`).
 	@SerialName("Grinder")
 	Grinder("Grinder"),
+	/// A milk thermometer (`de1-thermometer`).
+	@SerialName("Thermometer")
+	Thermometer("Thermometer"),
 }
 
 /// A scan match: the kind and the model id its driver is built from.
@@ -5134,6 +5129,15 @@ data class DialInShot (
 	val stopOnWeight: Boolean? = null,
 	/// Whether auto-tare was armed.
 	val autoTare: Boolean? = null
+)
+
+/// The words for leaving a dirty editor, independent of the gate or shell.
+@Serializable
+data class DiscardChangesText (
+	val title: String,
+	val body: String,
+	val confirmLabel: String,
+	val cancelLabel: String
 )
 
 /// The Done card (§3.12): what the cup was, shown on the next cup's armed
@@ -7076,6 +7080,65 @@ data class HubProfileInput (
 	val hubProfileId: String? = null
 )
 
+/// Idle display decision. Required brew, recipe and flash holds are separate.
+@Serializable
+data class IdleDisplayDecision (
+	/// True from the saver deadline on. The shell still applies its existing
+	/// saver activity/busy guards.
+	val saverDue: Boolean,
+	/// Passed to `holds_screen`; the visible app holds only while this is true
+	/// or a required hold applies. The OS alone blanks the display.
+	val idleHoldsScreen: Boolean,
+	/// Delay to the end of a timed hold, while it is ahead. The end of
+	/// [`KeepAwakeMode::UntilSaver`] is the saver showing, which the shell
+	/// reports through `saver_showing`, not a delay.
+	val holdEndsInMs: Long? = null
+)
+
+/// "Keep screen awake" (X41, amended 2026-12-09): how long the visible app
+/// holds the screen on after the last activity. Crema never turns the screen
+/// off; once the hold ends, the device's own timeout does.
+@Serializable
+enum class KeepAwakeMode(val string: String) {
+	/// Hold until the screensaver shows, then release. With no saver set
+	/// (Never), nothing to wait for: no hold.
+	@SerialName("untilSaver")
+	UntilSaver("untilSaver"),
+	/// Hold for [`KeepScreenAwake::minutes`] after the last activity. With a
+	/// saver set, the hold lasts at least until the saver shows.
+	@SerialName("minutes")
+	Minutes("minutes"),
+	/// Hold while the app is visible.
+	@SerialName("always")
+	Always("always"),
+	/// No hold: the device setting decides.
+	@SerialName("device")
+	Device("device"),
+}
+
+/// The stored "Keep screen awake" choice. `minutes` is kept whatever the
+/// mode, so a custom duration survives switching away and back.
+@Serializable
+data class KeepScreenAwake (
+	val mode: KeepAwakeMode,
+	/// Minutes for [`KeepAwakeMode::Minutes`]; zero reads as one.
+	val minutes: UInt
+)
+
+/// Display-only idle choices. Both the saver and the hold count from the same
+/// activity. The shell supplies elapsed monotonic time, not a wall-clock
+/// timestamp.
+@Serializable
+data class IdleDisplayInput (
+	val idleMs: Long,
+	/// Zero means the saver never starts on the idle clock.
+	val screensaverAfterMin: UInt,
+	val keepAwake: KeepScreenAwake,
+	/// The saver is on screen now, whatever showed it (its idle deadline or
+	/// the machine going to sleep).
+	val saverShowing: Boolean
+)
+
 /// Which imported shots land.
 @Serializable
 data class ImportedShotPlan (
@@ -7302,7 +7365,14 @@ data class LocalState (
 	/// Beans an earlier, interrupted run of this restore added, from its
 	/// marker. They don't count as here for `zero_debit`: a re-run after any
 	/// prefix of the steps must end where a clean run does.
-	val addedBeans: List<String>
+	val addedBeans: List<String>,
+	/// The device's deleted-shots ledger (#723, #956): Merge leaves out a
+	/// backup shot it proves was deleted ([`ShotPlan::deleted_left_out`]).
+	val deletedShots: List<DeletedShot>,
+	/// The ledger couldn't be read (#1013): `deleted_shots` may be missing
+	/// deletes, so a Merge that carries shots is refused rather than bring
+	/// them back. Replace still runs.
+	val deletedShotsUnavailable: Boolean
 )
 
 /// A derived maintenance readout — counters, percentages, and due/ok
@@ -7600,6 +7670,27 @@ data class PhotoPlan (
 	val remove: List<String>
 )
 
+/// The actual state that refuses a pick, not a lock supplied by a shell.
+@Serializable
+enum class PickLockReason(val string: String) {
+	@SerialName("shot")
+	Shot("shot"),
+	@SerialName("steam")
+	Steam("steam"),
+	@SerialName("water")
+	Water("water"),
+	@SerialName("flush")
+	Flush("flush"),
+	@SerialName("brew")
+	Brew("brew"),
+}
+
+@Serializable
+data class PickLock (
+	val reason: PickLockReason,
+	val note: String
+)
+
 /// One row of a picker, as [`rank_for_picker`] reads it.
 @Serializable
 data class PickerItem (
@@ -7658,6 +7749,11 @@ enum class PlanCode(val string: String) {
 	/// own (#697). A warning, never a refusal.
 	@SerialName("flowCalibrationKept")
 	FlowCalibrationKept("flowCalibrationKept"),
+	/// The device's deleted-shots ledger couldn't be read (#1013): a Merge
+	/// with shots could bring deleted ones back, so it's refused. Replace
+	/// still runs.
+	@SerialName("deletedShotsUnavailable")
+	DeletedShotsUnavailable("deletedShotsUnavailable"),
 }
 
 /// One refusal or warning.
@@ -9065,6 +9161,11 @@ data class ShotPlan (
 	val zeroDebit: List<String>,
 	/// Rows the backup has that were deleted here: skipped, and offered back.
 	val deletedHere: List<String>,
+	/// Rows the backup has, not here, that the deleted-shots ledger proves
+	/// were deleted (#956): by id, or for an older entry without one, by exact
+	/// time and bag. Merge leaves them out and the report counts them, in
+	/// Beans import's words. Never offered back; Replace restores them.
+	val deletedLeftOut: List<String>,
 	/// Rows here as tombstones that come back as the backup's row: on Replace,
 	/// and on Merge with "bring back". Their tombstones are cancelled.
 	val revive: List<String>,
@@ -9789,8 +9890,8 @@ data class ScreenHoldInput (
 	val runHoldsScreen: Boolean,
 	/// A firmware flash is running.
 	val firmwareFlashing: Boolean,
-	/// The screensaver is showing.
-	val saverVisible: Boolean
+	/// The idle display policy holds the screen, independently of the saver.
+	val idleHoldsScreen: Boolean
 )
 
 /// One row that matched, with its relevance score and what it matched on.
@@ -9933,13 +10034,13 @@ data class ShotBagMoveInput (
 	/// 51) that is [`Self::mirror_copy`]. Drop once no shell sends it.
 	val remote: Boolean,
 	/// The row is a replay ([`StoredShot::replay`](crate::StoredShot::replay)):
-	/// it never debits.
+	/// it never debits, so its move changes no bag.
 	val replay: Boolean,
 	/// The row's mirror-copy mark
 	/// ([`StoredShot::mirror_copy`](crate::StoredShot::mirror_copy)): a
 	/// remote's copy of the hub's shot, recorded elsewhere and never debited
-	/// here. It credits only what its `bag_debit` says it took (0 when
-	/// `None`), and the new bag isn't debited. `None` (absent) = `false`;
+	/// here. Its move changes no bag, whatever its `bag_debit` says (PR #1014
+	/// review 7). `None` (absent) = `false`;
 	/// optional so the generated shell types decode JSON without it
 	/// (closing check, PLAN 63).
 	val mirrorCopy: Boolean? = null,
@@ -10824,6 +10925,41 @@ data class TemplateCtx (
 	val currentProfile: ShotProfile
 )
 
+/// What a thermometer has said about itself.
+@Serializable
+data class ThermometerInfo (
+	/// The model id ([`THERMOMETERS`]).
+	val model: String,
+	/// What the Devices page calls it ("Decent Temp", "MEATER").
+	val name: String,
+	/// Battery, percent, once the thermometer has reported it (MEATER only).
+	val battery_pct: UByte? = null
+)
+
+/// One temperature reading, in range.
+@Serializable
+data class ThermometerReading (
+	/// When it arrived (the core's clock, ms). The core alone decides
+	/// whether a reading is still fresh (milk-probes spec §3.1 (c)).
+	val at_ms: Long,
+	/// The probe's temperature, °C, within [`MIN_VALID_C`]..=[`MAX_VALID_C`].
+	val celsius: Float
+)
+
+/// The GATT UUIDs a shell needs for a connected thermometer.
+@Serializable
+data class ThermometerUuids (
+	/// The thermometer's service.
+	val service: String,
+	/// Subscribe to this one; its notifications go to
+	/// [`ThermometerDriver::on_notify`].
+	val notify: String,
+	/// Read this once on connect and subscribe to it; both go to
+	/// [`ThermometerDriver::on_battery`]. `None` when the model has no
+	/// battery characteristic.
+	val battery: String? = null
+)
+
 /// Where the time to ready stands.
 @Serializable
 enum class TtrStatus(val string: String) {
@@ -11587,6 +11723,11 @@ sealed class ConfirmAction {
 	@Serializable
 	@SerialName("startEmptyHistory")
 	object StartEmptyHistory: ConfirmAction()
+	/// Put Crema's own settings back to their defaults; the library and
+	/// history stay.
+	@Serializable
+	@SerialName("resetPreferences")
+	object ResetPreferences: ConfirmAction()
 	@Serializable
 	@SerialName("deleteBag")
 	object DeleteBag: ConfirmAction()
@@ -12584,6 +12725,15 @@ enum class MmrRegister(val string: String) {
 	/// `BengleMmr.scheduleControl` (`bengle_mmr.dart:95-102`).
 	@SerialName("ScheduleControl")
 	ScheduleControl("ScheduleControl"),
+	/// The milk-probe steam stop target, °C × 10, `0..=850`; `0` disables
+	/// the stop (Bengle models only). With the wired probe in, the firmware
+	/// ends steam itself when the milk reaches it. de1app
+	/// `set_target_milk_temp` (`de1_comms.tcl:1573-1585`, `8038A8`), decaid
+	/// `BengleSteamMmr.targetMilkTemp` (`bengle_mmr.dart:171-181`, readScale
+	/// 0.1, writeScale 10, min 0, max 850). Encode and decode with
+	/// [`target_milk_temp_raw`] and [`target_milk_temp_from_raw`].
+	@SerialName("TargetMilkTemp")
+	TargetMilkTemp("TargetMilkTemp"),
 }
 
 /// Why a run stopped before the end of its work, with the rows it applied kept.
@@ -13931,6 +14081,22 @@ enum class Texture(val string: String) {
 	Smooth("smooth"),
 	@SerialName("foamy")
 	Foamy("foamy"),
+}
+
+/// Why a thermometer link counts as dead. The shell drops the link and
+/// reconnects; the core disarms the probe stop and the steam timer stays
+/// the backstop (milk-probes spec §3.4).
+@Serializable
+enum class ThermometerLinkDeadReason(val string: String) {
+	/// Nothing well-formed arrived within 5 s of [`ThermometerDriver::start`].
+	@SerialName("NoFirstReading")
+	NoFirstReading("NoFirstReading"),
+	/// Nothing well-formed for 5 s.
+	@SerialName("Silent")
+	Silent("Silent"),
+	/// [`MALFORMED_LIMIT`] malformed notifications in a row.
+	@SerialName("Malformed")
+	Malformed("Malformed"),
 }
 
 /// How a step moves to its target value. Serializes as lowercase

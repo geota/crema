@@ -4,8 +4,8 @@
 
 use de1_history::store::{
     AbsentStep, Applied, Duplicate, ExportWalk, FileInfo, FlipInit, FtsCheck, FtsStatus, Health,
-    Heavy, IndexWrite, JournalMode, Maintained, Recovery, RidId, Role, RowIn, StoreError, Write,
-    Written,
+    Heavy, IndexWrite, JournalMode, Maintained, PortableExportWalk, Recovery, RidId, Role, RowIn,
+    StoreError, Write, Written,
 };
 use de1_history::{ChangeSet, Live};
 use serde::{Deserialize, Serialize};
@@ -288,6 +288,23 @@ pub struct WalkJson {
 impl From<ExportWalk> for WalkJson {
     fn from(w: ExportWalk) -> WalkJson {
         WalkJson {
+            token: w.token.to_string(),
+            count: w.count,
+        }
+    }
+}
+
+/// A portable shot and run export cut (X42). Keep the token as text.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortableWalkJson {
+    pub token: String,
+    pub count: u32,
+}
+
+impl From<PortableExportWalk> for PortableWalkJson {
+    fn from(w: PortableExportWalk) -> Self {
+        Self {
             token: w.token.to_string(),
             count: w.count,
         }

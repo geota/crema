@@ -117,7 +117,8 @@ class ConnectionController(
     private val onDeviceRemembered: (CompanionDevice, String) -> Unit = { _, _ -> },
     /** The dose scale's device (#665): the cup scale's scan passes over it,
      *  so one scale never holds both roles. */
-    private val doseScaleAddress: () -> String? = { null },
+    private val doseScaleAddresses: () -> List<String?> = { emptyList() },
+    private val isRemote: () -> Boolean = { false },
 ) {
 
     /** The connection slice of the UI snapshot — the VM mirrors this into
@@ -161,8 +162,7 @@ class ConnectionController(
         }
 
         override fun standDown() {
-            bleScanner.cancel(SCAN_LABEL_SCALE)
-            scaleScanSinceMs = null
+            cancelScaleScan()
             scale.heldForFirmwareFlash = true
             val s = scale.state.value
             if (s == ScaleBleManager.State.IDLE || s == ScaleBleManager.State.DISCONNECTED) {
@@ -175,7 +175,7 @@ class ConnectionController(
         }
 
         override fun bringBack() {
-            if (_state.value.rememberedScaleAddress != null) directOrScanScale() else connectScale()
+            if (_state.value.rememberedScaleAddress != null) directOrScanScale() else if (isRemote()) connectScale()
         }
 
         override fun log(line: String) = appendLog(line)
@@ -199,6 +199,7 @@ class ConnectionController(
      *  scan-age rule; cleared when the want resolves or is cancelled. */
     @Volatile private var de1ScanSinceMs: Long? = null
     @Volatile private var scaleScanSinceMs: Long? = null
+    private var scaleScanGeneration = 0L
 
     /** Screen unlocked (USER_PRESENT) while the app is visible: reconnect now.
      *  onStart covers most returns; this catches unlocking onto a visible app. */
@@ -323,23 +324,7 @@ class ConnectionController(
                     // Decenza acaiascale.cpp:264-277).
                     updateScaleHeartbeat(state == ScaleBleManager.State.READY)
                     // Connecting auto-remembers the scale → its Auto-connect turns ON.
-                    if (state == ScaleBleManager.State.READY) {
-                        scale.connectedAddress?.let { addr ->
-                            scale.autoReconnectEnabled = true
-                            val name = scale.connectedName
-                            if (_state.value.rememberedScaleAddress != addr ||
-                                _state.value.rememberedScaleName != name
-                            ) {
-                                val newDevice = _state.value.rememberedScaleAddress != addr
-                                _state.update { it.copy(
-                                    rememberedScaleAddress = addr,
-                                    rememberedScaleName = name,
-                                ) }
-                                persistPrefs()
-                                if (newDevice) onDeviceRemembered(CompanionDevice.SCALE, addr)
-                            }
-                        }
-                    }
+                    if (state == ScaleBleManager.State.READY && !isRemote()) rememberReadyScale()
                     // A scale connect/disconnect changes the roster this primary
                     // advertises to its mirrors (issue 04) — re-push so a secondary
                     // that attached BEFORE the scale was connected attaches it now,
@@ -357,7 +342,7 @@ class ConnectionController(
         runCatching { app.unregisterReceiver(bluetoothReceiver) }
         runCatching { app.unregisterReceiver(userPresentReceiver) }
         bleScanner.cancel(SCAN_LABEL_DE1)
-        bleScanner.cancel(SCAN_LABEL_SCALE)
+        cancelScaleScan()
         ble.disconnect()
         scale.disconnect()
         // …and their scopes: no detached child outlives the VM (P3-3).
@@ -416,8 +401,15 @@ class ConnectionController(
 
     /** Scan for and connect to a scale. Independent of the DE1. Held while
      *  a firmware flash runs ([ScaleFlashPause]). */
-    fun connectScale() {
-        if (scaleFlashPause.holdConnect()) return
+    fun connectScale() = scanForScale(null)
+
+    private fun isDoseScale(address: String): Boolean = doseScaleAddresses().any { it?.equals(address, ignoreCase = true) == true }
+
+    private fun scanForScale(onlyAddress: String?) {
+        val remote = isRemote()
+        if (scaleFlashPause.holdConnect() || (onlyAddress == null && !remote)) return
+        cancelScaleScan()
+        val generation = scaleScanGeneration
         scale.markScanning()
         // AND6: scan for EVERY supported scale's advertised-name prefix (the
         // core-owned registry), not a hardcoded Bookoo rule — the web shell does
@@ -431,25 +423,70 @@ class ConnectionController(
         bleScanner.scanFor(
             SCAN_LABEL_SCALE,
             { name -> prefixes.any { name.startsWith(it, ignoreCase = true) } },
-            skip = { addr -> doseScaleAddress()?.equals(addr, ignoreCase = true) == true },
-        ) { device, name -> scale.connect(device, name) }
+            skip = { addr ->
+                !remote && (isDoseScale(addr) || !onlyAddress.equals(addr, ignoreCase = true))
+            },
+        ) { device, name ->
+            scope.launch {
+                if (generation != scaleScanGeneration || remote != isRemote() || scale.state.value != ScaleBleManager.State.SCANNING || scaleFlashPause.paused) return@launch
+                if (!remote && (!onlyAddress.equals(device.address, ignoreCase = true) ||
+                        !_state.value.rememberedScaleAddress.equals(device.address, ignoreCase = true))) {
+                    disconnectScale()
+                    return@launch
+                }
+                if (!remote && isDoseScale(device.address)) {
+                    disconnectScale()
+                    appendLog("Scale is already assigned to the dose role")
+                    return@launch
+                }
+                cancelScaleScan()
+                scale.connect(device, name)
+            }
+        }
+    }
+
+    /** Persist only a confirmed, connected local device. */
+    fun rememberReadyScale() {
+        if (isRemote() || scale.state.value != ScaleBleManager.State.READY) return
+        val addr = scale.connectedAddress ?: return
+        val name = scale.connectedName
+        scale.autoReconnectEnabled = true
+        if (_state.value.rememberedScaleAddress != addr || _state.value.rememberedScaleName != name) {
+            val newDevice = _state.value.rememberedScaleAddress != addr
+            _state.update { it.copy(rememberedScaleAddress = addr, rememberedScaleName = name) }
+            persistPrefs()
+            if (newDevice) onDeviceRemembered(CompanionDevice.SCALE, addr)
+        }
+    }
+
+    /** A user explicitly picked an advertisement, rather than letting a scan
+     * choose. Recheck the destination and other slot before taking the link. */
+    internal fun connectSelectedScale(match: BleTransport.ScanMatch): Boolean {
+        if (scaleFlashPause.paused || isRemote() || !scale.canPair() || isDoseScale(match.device.address)) return false
+        scale.autoReconnectEnabled = false
+        cancelScaleScan()
+        scale.connect(match.device, match.name)
+        return true
+    }
+
+    /** Drop the scanner want and invalidate a match already queued on Main. */
+    private fun cancelScaleScan() {
+        ++scaleScanGeneration
+        bleScanner.cancel(SCAN_LABEL_SCALE)
+        scaleScanSinceMs = null
     }
 
     fun disconnectScale() {
-        bleScanner.cancel(SCAN_LABEL_SCALE)
+        cancelScaleScan()
         scale.disconnect()
         _state.update { it.copy(scale = ScaleBleManager.State.DISCONNECTED) }
         onScaleSessionClosed()
     }
 
-    /** Swap roles (#665): the remembered cup scale becomes [address] /
-     *  [name] (the old dose scale). The caller asked the core's
-     *  `swap_scale_roles` first, which refuses mid-shot, and dropped both
-     *  links ([disconnectScale]); [connectRememberedScale] brings it up. */
-    fun takeOverScale(address: String?, name: String?) {
+    /** Seed a remembered assignment without opening the link. */
+    internal fun seedRememberedScale(address: String?, name: String?) {
         _state.update { it.copy(rememberedScaleAddress = address, rememberedScaleName = name) }
         scale.autoReconnectEnabled = address != null
-        persistPrefs()
     }
 
     /** Connect the remembered cup scale now, if there is one. */
@@ -510,7 +547,7 @@ class ConnectionController(
             if (scaleAddress != null && scale.state.value == ScaleBleManager.State.IDLE) {
                 timeline?.begin(ScaleBleManager.TIMELINE_DEVICE, ReconnectTrigger.LAUNCH)
                 timeline?.mark(ScaleBleManager.TIMELINE_DEVICE, ReconnectPhase.SCAN)
-                connectScale()
+                directOrScanScale()
             }
         }
     }
@@ -663,20 +700,23 @@ class ConnectionController(
     private fun directOrScanScale() {
         if (scaleFlashPause.holdConnect()) return
         val st = _state.value
+        // A remote follows its hub roster, not identities it saved while local.
+        if (isRemote()) { scanForScale(null); return }
+        val address = st.rememberedScaleAddress ?: return
         runCatching {
             val name = st.rememberedScaleName
-            val direct = if (st.rememberedScaleAddress != null && name != null) {
-                transport.resolveByAddress(st.rememberedScaleAddress, name)
+            val direct = if (name != null && !isDoseScale(address)) {
+                transport.resolveByAddress(address, name)
             } else {
                 null
             }
-            if (direct != null && name != null) {
-                bleScanner.cancel(SCAN_LABEL_SCALE)
-                scaleScanSinceMs = null
+            if (direct != null && name != null && address.equals(direct.address, ignoreCase = true) && !isDoseScale(direct.address)) {
+                cancelScaleScan()
                 scale.connect(direct, name)
             } else {
                 timeline?.mark(ScaleBleManager.TIMELINE_DEVICE, ReconnectPhase.SCAN)
-                connectScale()
+                // Local reconnects may only recover their remembered device.
+                scanForScale(address)
             }
         }
     }

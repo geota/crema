@@ -112,6 +112,7 @@ class StoreSaveOrderTest {
     @Test
     fun `the last SAW save wins`() = runBlocking {
         val store = SawModelStore(tmp.root)
+        store.seed({ """{"type":"Absent"}""" }, {})
         repeat(ROUNDS) { round ->
             inARow({ store.save("old-$round") }, { store.save("new-$round") })
             assertEquals("new-$round", store.load())

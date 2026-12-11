@@ -1,0 +1,311 @@
+{
+  "fn": "idle_display",
+  "cases": [
+    {
+      "name": "until saver holds before the saver",
+      "input": {
+        "idleMs": 59999,
+        "screensaverAfterMin": 1,
+        "keepAwake": {
+          "mode": "untilSaver",
+          "minutes": 30
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": true,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "until saver holds while a busy guard keeps the saver away",
+      "input": {
+        "idleMs": 60000,
+        "screensaverAfterMin": 1,
+        "keepAwake": {
+          "mode": "untilSaver",
+          "minutes": 30
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": true,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "until saver releases once the saver shows",
+      "input": {
+        "idleMs": 60000,
+        "screensaverAfterMin": 1,
+        "keepAwake": {
+          "mode": "untilSaver",
+          "minutes": 30
+        },
+        "saverShowing": true
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": false,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "until saver releases when machine sleep shows the saver early",
+      "input": {
+        "idleMs": 1000,
+        "screensaverAfterMin": 1,
+        "keepAwake": {
+          "mode": "untilSaver",
+          "minutes": 30
+        },
+        "saverShowing": true
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": false,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "until saver with no saver holds nothing",
+      "input": {
+        "idleMs": 0,
+        "screensaverAfterMin": 0,
+        "keepAwake": {
+          "mode": "untilSaver",
+          "minutes": 30
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": false,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "minutes shorter than the saver hold to the saver",
+      "input": {
+        "idleMs": 1000,
+        "screensaverAfterMin": 2,
+        "keepAwake": {
+          "mode": "minutes",
+          "minutes": 1
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": true,
+        "holdEndsInMs": 119000
+      }
+    },
+    {
+      "name": "minutes shorter than the saver end when it shows",
+      "input": {
+        "idleMs": 120000,
+        "screensaverAfterMin": 2,
+        "keepAwake": {
+          "mode": "minutes",
+          "minutes": 1
+        },
+        "saverShowing": true
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": false,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "minutes longer than the saver hold under it",
+      "input": {
+        "idleMs": 120000,
+        "screensaverAfterMin": 2,
+        "keepAwake": {
+          "mode": "minutes",
+          "minutes": 3
+        },
+        "saverShowing": true
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": true,
+        "holdEndsInMs": 60000
+      }
+    },
+    {
+      "name": "minutes longer than the saver then release",
+      "input": {
+        "idleMs": 180000,
+        "screensaverAfterMin": 2,
+        "keepAwake": {
+          "mode": "minutes",
+          "minutes": 3
+        },
+        "saverShowing": true
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": false,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "minutes past their end still hold until the saver shows",
+      "input": {
+        "idleMs": 180000,
+        "screensaverAfterMin": 2,
+        "keepAwake": {
+          "mode": "minutes",
+          "minutes": 3
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": true,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "minutes with no saver",
+      "input": {
+        "idleMs": 1000,
+        "screensaverAfterMin": 0,
+        "keepAwake": {
+          "mode": "minutes",
+          "minutes": 7
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": true,
+        "holdEndsInMs": 419000
+      }
+    },
+    {
+      "name": "minutes with no saver expire",
+      "input": {
+        "idleMs": 420000,
+        "screensaverAfterMin": 0,
+        "keepAwake": {
+          "mode": "minutes",
+          "minutes": 7
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": false,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "zero minutes read as one",
+      "input": {
+        "idleMs": 0,
+        "screensaverAfterMin": 0,
+        "keepAwake": {
+          "mode": "minutes",
+          "minutes": 0
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": true,
+        "holdEndsInMs": 60000
+      }
+    },
+    {
+      "name": "large minutes do not overflow",
+      "input": {
+        "idleMs": 0,
+        "screensaverAfterMin": 0,
+        "keepAwake": {
+          "mode": "minutes",
+          "minutes": 2147483647
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": true,
+        "holdEndsInMs": 128849018820000
+      }
+    },
+    {
+      "name": "always holds and the saver still starts",
+      "input": {
+        "idleMs": 60000,
+        "screensaverAfterMin": 1,
+        "keepAwake": {
+          "mode": "always",
+          "minutes": 30
+        },
+        "saverShowing": true
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": true,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "always with no saver",
+      "input": {
+        "idleMs": 540000,
+        "screensaverAfterMin": 0,
+        "keepAwake": {
+          "mode": "always",
+          "minutes": 30
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": true,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "device holds nothing and the saver still starts",
+      "input": {
+        "idleMs": 60000,
+        "screensaverAfterMin": 1,
+        "keepAwake": {
+          "mode": "device",
+          "minutes": 30
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": true,
+        "idleHoldsScreen": false,
+        "holdEndsInMs": null
+      }
+    },
+    {
+      "name": "device before the saver",
+      "input": {
+        "idleMs": 0,
+        "screensaverAfterMin": 1,
+        "keepAwake": {
+          "mode": "device",
+          "minutes": 30
+        },
+        "saverShowing": false
+      },
+      "expected": {
+        "saverDue": false,
+        "idleHoldsScreen": false,
+        "holdEndsInMs": null
+      }
+    }
+  ]
+}

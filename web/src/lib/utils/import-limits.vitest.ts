@@ -4,6 +4,7 @@ import {
 	IMPORT_LIMITS,
 	ImportTooLargeError,
 	assertImportSize,
+	listZipEntries,
 	readImportText,
 	unzipImport,
 	unzipImportSync,
@@ -52,6 +53,17 @@ describe('import limits', () => {
 		expect(() => unzipImportSync(many, () => true, small)).toThrow(/more than 3 files/);
 		const heavy = zipSync({ a: new Uint8Array(1000), b: new Uint8Array(1000), c: new Uint8Array(1000) });
 		await expect(unzipImport(heavy, () => true, small)).rejects.toThrow(/unpacks to more than/);
+	});
+
+	it('lists at most twice the planned-entry cap, counting unselected entries too', () => {
+		const entries = Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [
+			`unused/${i}.txt`, new Uint8Array()
+		]));
+		expect(listZipEntries(zipSync(entries))).toHaveLength(20_000);
+		entries['unused/extra.txt'] = new Uint8Array();
+		const oversized = zipSync(entries);
+		expect(() => listZipEntries(oversized)).toThrow(ImportTooLargeError);
+		expect(() => listZipEntries(oversized)).toThrow('The archive has more than 20000 files to import.');
 	});
 
 	it('never inflates past a declared size that understates the content', () => {

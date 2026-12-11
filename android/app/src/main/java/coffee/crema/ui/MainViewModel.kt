@@ -1,5 +1,8 @@
 package coffee.crema.ui
 
+import coffee.crema.beans.grinderNamed
+import coffee.crema.history.editedDose
+import coffee.crema.history.isManualLog
 import android.app.Application
 import android.content.Intent
 import android.os.SystemClock
@@ -17,6 +20,7 @@ import coffee.crema.core.WaterSessionKind
 import coffee.crema.core.MmrReg
 import coffee.crema.core.MmrRegister
 import coffee.crema.core.Bean
+import coffee.crema.core.ScaleRole
 import coffee.crema.drive.DriveAuthorizers
 import coffee.crema.drive.DriveStore
 import coffee.crema.drive.DriveSync
@@ -108,9 +112,6 @@ import coffee.crema.decent.DecentSync
 import coffee.crema.decent.UniffiDecentCore
 import coffee.crema.decent.decentShotRecordJson
 
-/** The question a user Disconnect asks while the machine pours (#320; web's
- *  `DISCONNECT_WHILE_POURING`). */
-const val DISCONNECT_WHILE_POURING = "The machine is pouring. Disconnect, and Crema's stops won't run?"
 
 /**
  * Owns the [CremaBridge] and the [De1BleManager], parses the JSON `CoreOutput`
@@ -137,6 +138,9 @@ class MainViewModel @JvmOverloads constructor(
     /** First of all: the process can outlive a ViewModel, and this one starts
      *  from defaults, so no store may take a save until it has loaded here. */
     private val saveSession = SafeFile.startSession()
+
+    /** Local display photos and appearance; not part of the machine settings wire. */
+    internal val saver by lazy { coffee.crema.saver.SaverController(app, viewModelScope, ::notifyUser) }
 
     /**
      * UI-only startup work waiting for the first [setAppForeground]`(true)`:
@@ -193,6 +197,7 @@ class MainViewModel @JvmOverloads constructor(
         json = json,
         log = { appendLog(it) },
         writeDe1 = { target, bytes, urgent, ackUploadId, beforeWrite ->
+            de1WritesForTest?.invoke(target, bytes, urgent)
             ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite)
         },
         writeScale = { bytes -> scale.writeCommand(bytes) },
@@ -203,6 +208,12 @@ class MainViewModel @JvmOverloads constructor(
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
         faults = faults,
     )
+
+    /** Every DE1 write the lane hands the BLE manager (target, bytes, the
+     *  urgent Stop lane), for tests, on the lane's thread. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var de1WritesForTest: ((coffee.crema.core.WriteTarget, ByteArray, Boolean) -> Unit)? = null
 
     private val _ui = UiStore(MainUiState())
 
@@ -354,6 +365,9 @@ class MainViewModel @JvmOverloads constructor(
     /** The readouts as they arrive, for tests: [live] goes quiet behind the saver. */
     @androidx.annotation.VisibleForTesting
     internal val liveStore: StateFlow<LiveTelemetry> = _live
+
+    /** Saver reads only the tank channel; the hidden Brew tree stays quiet. */
+    internal val saverTankDepth = _live.map { it.waterLevelMm }.distinctUntilChanged()
 
     /** The state the screens show ([effective]). */
     private fun effectiveState(): MainUiState = _ui.value.effective()
@@ -836,7 +850,10 @@ class MainViewModel @JvmOverloads constructor(
         appendLog = { appendLog(it) },
         connect = { connect() },
         disconnect = { disconnect() },
-        disconnectDevices = { ble.disconnect(); scale.disconnect(); grinder.disconnect() },
+        disconnectDevices = {
+            cancelPendingScalePairing()
+            ble.disconnect(); connection.disconnectScale(); grinder.disconnect()
+        },
         connectScale = { connectScale() },
         scaleAttachWanted = {
             scale.state.value.let { it != ScaleBleManager.State.READY && it != ScaleBleManager.State.SCANNING }
@@ -870,6 +887,7 @@ class MainViewModel @JvmOverloads constructor(
         isRelayedDevice = { address -> !grinderController.isGrinderAddress(address) },
         firmwareHoldsLink = { runCatching { bridge.firmwareLocksWrites() }.getOrDefault(false) },
         onRoleStarting = { role, refind ->
+            cancelPendingScalePairing()
             coffee.crema.MachineNotices.revokeIfRoleChanged(app, role)
             remoteConfig.onRoleStarting(role, refind)
             // A remote holds no dose link (#665): dropped before the remote's
@@ -1022,7 +1040,8 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Hand the keep-alive its current wake-lock end: on a link or machine
      *  state change, and as Crema goes to the background (the sleep time
-     *  moves with use, which needs the screen). */
+     *  moves with use, which needs the screen), and after a wake's first
+     *  idle-sleep tick. */
     private fun pushKeepAliveLock() {
         val due = runCatching { bridge.idleSleepDueMs()?.toLong() }.getOrNull()
         bgConnection.setKeepAliveLockUntil(keepAliveLock.until(due))
@@ -1043,6 +1062,7 @@ class MainViewModel @JvmOverloads constructor(
         uiState = { _ui.value },
         appendLog = { appendLog(it) },
         setFlashActive = { active ->
+            if (active) cancelPendingScalePairing()
             bgConnection.setFirmwareFlashActive(active)
             // Scale Bluetooth stands down for the flash (Decenza 270b89df).
             connection.setFirmwareFlashActive(active)
@@ -1114,22 +1134,67 @@ class MainViewModel @JvmOverloads constructor(
         doseScale = doseScale,
         bleScanner = bleScanner,
         transport = proxy.transport,
-        cupAddress = { scale.connectedAddress ?: connection.state.value.rememberedScaleAddress },
+        cupAddresses = { listOf(scale.connectedAddress, connection.state.value.rememberedScaleAddress) },
         heartbeatIntervalMs = { doseScaleHeartbeatMs },
         sendHeartbeat = { lane.deliver(bridge.doseScaleHeartbeat()) },
         appendLog = { appendLog(it) },
         persistPrefs = { persistPrefs() },
-        onReady = { newDevice ->
-            // A new scale beside a cup scale: ask which one weighs the dose.
-            if (newDevice && connection.state.value.rememberedScaleAddress != null) {
-                _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = true)) }
-            }
-        },
     )
 
-    /** A swap's reconnect, waiting for both links' release; a Disconnect
-     *  or Forget meanwhile cancels it (lead review of #882). */
-    private val swapReconnect = SwapReconnect(viewModelScope)
+    private fun roleManager(role: ScaleRole) = if (role == ScaleRole.Cup) scale else doseScale
+
+    private fun otherScaleAddresses(role: ScaleRole): List<String?> = if (role == ScaleRole.Cup) {
+        listOf(doseScale.connectedAddress, doseConnection.state.value.rememberedAddress)
+    } else {
+        listOf(scale.connectedAddress, connection.state.value.rememberedScaleAddress)
+    }
+
+    private fun scaleChoiceAvailable(role: ScaleRole, address: String): Boolean {
+        val manager = roleManager(role)
+        return scalePairingAllowed() && (manager.canPair() || manager.state.value == ScaleBleManager.State.READY) &&
+            !manager.connectedAddress.equals(address, ignoreCase = true) &&
+            otherScaleAddresses(role).none { it?.equals(address, ignoreCase = true) == true }
+    }
+
+    internal val scalePairing = ScalePairing(
+        scope = viewModelScope,
+        transport = proxy.transport,
+        available = ::scaleChoiceAvailable,
+        unavailableReason = { role, address ->
+            when {
+                otherScaleAddresses(role).any { it?.equals(address, ignoreCase = true) == true } ->
+                    if (role == ScaleRole.Cup) "Assigned to Dose scale" else "Assigned to Brew scale"
+                roleManager(role).connectedAddress.equals(address, ignoreCase = true) -> "Already connected to this role"
+                else -> null
+            }
+        },
+        prepare = ::prepareScaleChoice,
+        connect = ::connectScaleChoice,
+        notifyUnavailable = { notifyUser("That scale is no longer available. Try again.") },
+    )
+
+    private suspend fun prepareScaleChoice(role: ScaleRole): Boolean {
+        val manager = roleManager(role)
+        if (manager.state.value == ScaleBleManager.State.READY) {
+            // Replacing this role leaves its remembered device untouched until
+            // the explicit replacement reaches READY.
+            when (role) {
+                ScaleRole.Cup -> connection.disconnectScale()
+                ScaleRole.Dose -> doseConnection.disconnect(forget = false)
+            }
+        }
+        return manager.awaitRelease()
+    }
+
+    private fun connectScaleChoice(role: ScaleRole, match: coffee.crema.ble.BleTransport.ScanMatch): Boolean {
+        if (!scaleChoiceAvailable(role, match.device.address) || !roleManager(role).canPair()) return false
+        return when (role) {
+            ScaleRole.Cup -> connection.connectSelectedScale(match)
+            ScaleRole.Dose -> doseConnection.connectSelected(match)
+        }
+    }
+
+    private fun cancelPendingScalePairing() = scalePairing.cancel()
 
     /** The scale session's UI, settings and verbs ([ScaleController]). */
     private val scaleController: ScaleController = ScaleController(
@@ -1325,7 +1390,8 @@ class MainViewModel @JvmOverloads constructor(
         timeline = coffee.crema.diag.ReconnectTimelines.recorder,
         companion = companion,
         presenceEvents = coffee.crema.ble.companion.CompanionPresence.events,
-        doseScaleAddress = { doseScale.connectedAddress ?: doseConnection.state.value.rememberedAddress },
+        doseScaleAddresses = { listOf(doseScale.connectedAddress, doseConnection.state.value.rememberedAddress) },
+        isRemote = { proxy.state.value.role == "secondary" },
     )
 
     /**
@@ -1353,6 +1419,9 @@ class MainViewModel @JvmOverloads constructor(
         disconnect = { disconnect() },
         setBackgroundStartAllowed = { bgConnection.setBackgroundStartAllowed(it) },
         appInForeground = startMode == coffee.crema.SessionMode.Activity,
+        onIdleSleepTick = {
+            if (keepAliveLock.onIdleSleepTick()) pushKeepAliveLock()
+        },
         scheduleJson = {
             json.encodeToString(
                 coffee.crema.core.MachineSchedule.serializer(),
@@ -1840,10 +1909,23 @@ class MainViewModel @JvmOverloads constructor(
         // its state slice into the UI snapshot.
         connection.start()
         doseConnection.start()
+        // A shot (including a machine-side start) supersedes an open pairing
+        // dialog or a selection still waiting for the previous link's BLE release.
+        // Cancel the pending attachment; do not change either remembered assignment.
+        viewModelScope.launch {
+            _ui.state.map { it.scaleAssignmentIdle() }.distinctUntilChanged().collect { idle ->
+                if (!idle) {
+                    cancelPendingScalePairing()
+                    _ui.update { ui ->
+                        if (ui.forgetConfirm == coffee.crema.core.ForgetKind.Scale) ui.copy(forgetConfirm = null) else ui
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             doseConnection.state.collect { ds ->
                 _ui.update {
-                    it.copy(doseScale = it.doseScale.copy(link = ds.link, rememberedAddress = ds.rememberedAddress, rememberedName = ds.rememberedName))
+                    it.copy(doseScale = it.doseScale.copy(link = ds.link, reconnecting = ds.reconnecting, rememberedAddress = ds.rememberedAddress, rememberedName = ds.rememberedName))
                 }
             }
         }
@@ -1890,7 +1972,7 @@ class MainViewModel @JvmOverloads constructor(
         // …and its dose follow (#667) when the hub's core says it moved, at
         // most twice a second: a live dose weight doesn't re-send the snapshot.
         viewModelScope.launch {
-            ui.map { it.doseFollow.takeIf { _ -> it.mirror == null } }
+            ui.map { (it.doseFollow to doseScaleSnapshot(it)).takeIf { _ -> it.mirror == null } }
                 .distinctUntilChanged()
                 .conflate()
                 .collect {
@@ -1898,10 +1980,15 @@ class MainViewModel @JvmOverloads constructor(
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
         }
+        viewModelScope.launch {
+            _ui.state.map { brewScaleSnapshot(it).takeIf { _ -> it.mirror == null } }
+                .distinctUntilChanged().collect { if (_ui.value.mirror == null) proxy.pushConfig() }
+        }
         grinderController.start()
         viewModelScope.launch {
             var scaleWasReady = false
             connection.state.collect { cs ->
+                if (!cs.bluetoothOn) cancelPendingScalePairing()
                 // The `scaleConnected` webhook (#661), on the way into READY.
                 val scaleReady = cs.scale == ScaleBleManager.State.READY
                 if (scaleReady && !scaleWasReady) {
@@ -1983,6 +2070,12 @@ class MainViewModel @JvmOverloads constructor(
             // After an erase another ViewModel still runs, never beside it
             // (review-947 follow-up 1).
             coffee.crema.persist.StoreLock.mutex.withLock {
+                // Even if this device never opens Display or a screensaver,
+                // remove abandoned source input and reconcile exact owned grants.
+                // This is local-only; no provider listing or image decode.
+                if (!coffee.crema.saver.SaverFolder(app).cleanupAtLoad()) {
+                    notifyUser("Couldn't clear temporary screensaver photos; cleanup will be retried")
+                }
                 library.loadLibrary()
                 loadPrefs()
                 // Grinder records and bag grinds (#488): once the library and the
@@ -2046,7 +2139,7 @@ class MainViewModel @JvmOverloads constructor(
             // A load that failed before the prefs still lets a hub serve.
             settings.ready.complete(Unit)
         }
-        presence.startScreensaverClock()
+        presence.startScreensaverClock(_ui.state)
         // Mirror the Visualizer controller's state into the UI snapshot.
         viewModelScope.launch {
             visualizer.state.collect { vs ->
@@ -2114,7 +2207,7 @@ class MainViewModel @JvmOverloads constructor(
             st.storedBrewSelection(),
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Profile, profileId),
         )
-        _ui.update { it.copy(activeRecipeId = stored.activeRecipeId) }
+        _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
         persistPrefs()
     }
 
@@ -2134,7 +2227,7 @@ class MainViewModel @JvmOverloads constructor(
             st.storedBrewSelection(),
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Recipe, id),
         )
-        _ui.update { it.copy(activeRecipeId = stored.activeRecipeId) }
+        _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
         // The guided engine brews the setup's recipe; recents follow the pick.
         guided.selectGuidedRecipe(recipe)
         guided.setDefaultBrewRecipe(recipe)
@@ -2409,6 +2502,8 @@ class MainViewModel @JvmOverloads constructor(
         val stage: java.io.File? = null,
         /** Which pick it is, in the order picks start: a newer pick wins (#413). */
         val pick: Int = 0,
+        /** Shots in the backup deleted here, from the plan without bringing them back: the checkbox's count. */
+        var deletedHere: Int = 0,
     )
 
     /** Picks started so far, Main thread only (#413). */
@@ -2611,14 +2706,16 @@ class MainViewModel @JvmOverloads constructor(
 
     private fun showReport(pending: PendingRestore, lead: String? = null, backingUp: Boolean = false) {
         pendingRestore = pending
+        if (!pending.revive) pending.deletedHere = pending.plan.shots.deletedHere.size
         val (title, message) = coffee.crema.restore.confirmText(pending.plan)
         _ui.update {
             it.copy(
                 restoreReport = RestoreReportUi(
                     title = title,
-                    message = listOfNotNull(lead, message).joinToString(" "),
+                    message = listOfNotNull(lead, message, "Screensaver photos and folders are not part of backups; choose them again on another device.").joinToString(" "),
                     confirm = pending.plan.confirm,
-                    offerBringBack = pending.plan.shots.deletedHere.isNotEmpty() && !pending.revive,
+                    bringBack = pending.deletedHere,
+                    reviving = pending.revive,
                     offerBackUpFirst = pending.kind == coffee.crema.restore.RestoreKind.REPLACE,
                     backingUp = backingUp,
                 ),
@@ -2655,24 +2752,36 @@ class MainViewModel @JvmOverloads constructor(
      * its Replace disarmed, until it's done, then says how it went, so no one
      * types ERASE thinking they have a backup they don't.
      */
-    fun restoreBackUpFirst(toDrive: Boolean = drive.state.value.connected) {
+    fun restoreBackUpFirst(toDrive: Boolean = drive.state.value.connected) = backUpThen(toDrive, replace = false)
+
+    /**
+     * The report's "Back up, then replace" (X44): Back up first chosen inside
+     * the one dialog, the word typed. The backup runs as [restoreBackUpFirst]'s
+     * does; only a backup that was saved goes on to the Replace. One that
+     * wasn't comes back to the report, saying so, and replaces nothing.
+     */
+    fun restoreBackUpThenReplace(toDrive: Boolean = drive.state.value.connected) = backUpThen(toDrive, replace = true)
+
+    private fun backUpThen(toDrive: Boolean, replace: Boolean) {
         val pending = pendingRestore ?: return
         if (_ui.value.restoreReport?.backingUp != false) return
         _ui.update { it.copy(restoreReport = it.restoreReport?.copy(backingUp = true)) }
         viewModelScope.launch {
-            val line = try {
+            val (saved, line) = try {
                 backUpBeforeRestore(toDrive) { pendingRestore === pending && _ui.value.restoreReport != null }
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (e: Exception) {
                 appendLog("Back up first failed: ${e.message}")
-                "The backup failed, so nothing was saved."
+                false to "The backup failed, so nothing was saved."
             } finally {
                 restoreSaveReply = null
                 _ui.update { it.copy(restoreSave = null) }
             }
             // Only the report still open says it; one dismissed or replaced has had its notices.
-            if (pendingRestore === pending && _ui.value.restoreReport != null) showReport(pending, lead = line)
+            if (pendingRestore !== pending || _ui.value.restoreReport == null) return@launch
+            showReport(pending, lead = line)
+            if (replace && saved) confirmRestore()
         }
     }
 
@@ -2694,15 +2803,15 @@ class MainViewModel @JvmOverloads constructor(
      * dismissed while the file backup builds ([reportOpen] false) opens no
      * save picker afterwards: nothing is waiting for it (#680).
      */
-    private suspend fun backUpBeforeRestore(toDrive: Boolean, reportOpen: () -> Boolean): String {
+    private suspend fun backUpBeforeRestore(toDrive: Boolean, reportOpen: () -> Boolean): Pair<Boolean, String> {
         if (toDrive) {
-            return if (drive.backupNowAwait() != null) "Backed up to Google Drive."
-            else "The Drive backup didn't finish, so nothing was saved there."
+            return if (drive.backupNowAwait() != null) true to "Backed up to Google Drive."
+            else false to "The Drive backup didn't finish, so nothing was saved there."
         }
-        val zip = library.buildBackupZip(BackupKind.FILE) ?: return "No backup was made, so nothing was saved."
+        val zip = library.buildBackupZip(BackupKind.FILE) ?: return false to "No backup was made, so nothing was saved."
         if (!reportOpen()) {
             coffee.crema.ui.releaseBackupFile(zip.file)
-            return "No backup was made, so nothing was saved."
+            return false to "No backup was made, so nothing was saved."
         }
         restoreSavePickerFailed = false
         val reply = kotlinx.coroutines.CompletableDeferred<Uri?>().also { restoreSaveReply = it }
@@ -2714,29 +2823,34 @@ class MainViewModel @JvmOverloads constructor(
         }
         if (uri == null) {
             coffee.crema.ui.releaseBackupFile(zip.file)
-            if (restoreSavePickerFailed) return "The save picker couldn't open, so nothing was saved."
-            return "The backup wasn't saved: the save picker was closed."
+            if (restoreSavePickerFailed) return false to "The save picker couldn't open, so nothing was saved."
+            return false to "The backup wasn't saved: the save picker was closed."
         }
-        if (!library.saveBackupFile(uri, zip.file)) return "The backup couldn't be written, so nothing was saved."
-        return "Backed up to a file."
+        if (!library.saveBackupFile(uri, zip.file)) return false to "The backup couldn't be written, so nothing was saved."
+        return true to "Backed up to a file."
     }
 
-    /** The report's "Bring them back too": show what that would do first. */
+    /** The report's "Also bring back N shots" checkbox, ticked: its numbers follow first. */
     fun restoreBringBack() {
         bringBack()
     }
 
+    /** The checkbox, unticked: back to the plan that leaves them deleted. */
+    fun restoreKeepDeleted() {
+        bringBack(revive = false)
+    }
+
     /** [restoreBringBack]'s re-plan, as a job: internal for tests. */
-    internal fun bringBack(): kotlinx.coroutines.Job? {
+    internal fun bringBack(revive: Boolean = true): kotlinx.coroutines.Job? {
         val pending = pendingRestore ?: return null
         return viewModelScope.launch {
             beforeRestorePlan?.invoke()
-            val plan = restoreEngine.plan(pending.prepared, pending.kind, reviveDeleted = true)
+            val plan = restoreEngine.plan(pending.prepared, pending.kind, reviveDeleted = revive)
             // Its report may have gone while that planned (#425): replaced by a
             // newer pick's, dismissed (its stage released), or confirmed. Only
             // the report still open shows the new numbers.
             if (pendingRestore !== pending || _ui.value.restoreReport == null) return@launch
-            pending.revive = true
+            pending.revive = revive
             pending.plan = plan
             showReport(pending)
         }
@@ -3035,6 +3149,116 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Re-attribute a logged shot to another bean, or none (issue #16). */
     fun setShotBean(id: String, beanId: String?) = library.setShotBean(id, beanId)
+
+
+    // ── Shot detail's pending edits (X43, amended 2026-12-10) ───────────
+    /** The open detail's draft: every field edit waits here until Save. */
+    val shotEdits = ShotEditSession { id -> library.findShot(id) }
+
+    /** What the history edits did, for the tests. */
+    internal val shotEditCounts get() = library.shotEditCounts
+
+    /** Change [id]'s draft; dropped for an older generation ([ShotEditSession.generation]). */
+    fun editShot(id: String, gen: Int = shotEdits.generation, change: (coffee.crema.history.ShotEditDraft) -> coffee.crema.history.ShotEditDraft) =
+        shotEdits.edit(id, gen, change)
+
+    /** A new bag (or none) for [row], with the snapshot Save will take. */
+    fun editShotBean(row: coffee.crema.history.ShotRow, beanId: String?, gen: Int = shotEdits.generation) {
+        val s = ui.value
+        val bean = beanId?.let { b -> s.beans.firstOrNull { it.id == b } }
+        val roasterName = bean?.roasterId?.let { rid -> s.roasters.firstOrNull { it.id == rid }?.name }
+        val snapshot = bean?.let { shotBeanSnapshot(it, roasterName) }
+        shotEdits.edit(row.id, gen) { it.copy(bean = coffee.crema.history.Edit(snapshot)) }
+    }
+
+    /** The grinder [row] names; its id follows the name (setShotGrinder's rule). */
+    fun editShotGrinder(row: coffee.crema.history.ShotRow, name: String?, gen: Int = shotEdits.generation) {
+        val typed = name?.let { coffee.crema.core.cleanGrinderName(it) }?.takeIf { it.isNotEmpty() }
+        val grinderId = ui.value.grinders.grinderNamed(typed)?.id
+        shotEdits.edit(row.id, gen) { it.copy(grinder = coffee.crema.history.Edit(coffee.crema.history.GrinderEdit(typed, grinderId))) }
+    }
+
+    /** [shown]'s grind stepped to [grind] on [scale]; a speed typed in it becomes the shot's (setShotGrind's rule). */
+    fun editShotGrind(shown: coffee.crema.history.ShotRow, grind: Double?, scale: coffee.crema.core.GrindScale, gen: Int = shotEdits.generation) {
+        val text = grind?.let { coffee.crema.beans.grindText(it, scale) }
+        shotEdits.edit(shown.id, gen) { d ->
+            d.copy(grind = coffee.crema.history.GrindEdit(text, grindEditSpeed(text, shown.grindRpm), d.grind?.clearBeanGrind == true))
+        }
+    }
+
+    /** [shown]'s speed set to [rpm] (null clears); the grind's trailing speed follows (setShotGrindRpm's rule). */
+    fun editShotRpm(shown: coffee.crema.history.ShotRow, rpm: Int?, gen: Int = shotEdits.generation) {
+        val value = rpm?.takeIf { it > 0 }
+        val edit = rpmEditGrind(shown, value)
+        shotEdits.edit(shown.id, gen) { d ->
+            d.copy(grind = coffee.crema.history.GrindEdit(edit.grinderSetting, value, edit.clearBeanGrind || d.grind?.clearBeanGrind == true))
+        }
+    }
+
+    /** [row]'s dose: a machine shot's through the core's edit (typed), a logged brew's as given. */
+    fun editShotDose(row: coffee.crema.history.ShotRow, doseG: Float, gen: Int = shotEdits.generation) {
+        val edit = if (row.isManualLog) {
+            coffee.crema.history.EditedDose(doseG, row.doseSource)
+        } else {
+            runCatching { row.editedDose(doseG) }.onFailure { appendLog("Dose edit failed: ${it.message}") }.getOrNull() ?: return
+        }
+        shotEdits.edit(row.id, gen) { it.copy(dose = edit) }
+    }
+
+    /** [row]'s tags as the field now shows them; Save applies the net change. */
+    fun editShotTags(row: coffee.crema.history.ShotRow, tags: List<String>, gen: Int = shotEdits.generation) {
+        val stored = library.findShot(row.id) ?: row
+        // From the tags as the field showed them (review 10).
+        val shown = shotEdits.shown(stored).tags
+        shotEdits.edit(row.id, gen) { d -> d.withTags(shown, tags) }
+    }
+
+    /** The tag being typed in [row]'s tags field, before Done (review 8): Save adds it, and it counts as unsaved. */
+    fun editShotTagsTyped(row: coffee.crema.history.ShotRow, typed: String, gen: Int = shotEdits.generation) =
+        shotEdits.edit(row.id, gen) { it.copy(tagsTyped = typed) }
+
+    /** The date field holds a refused date ([refused]) or a good one again (review 11). */
+    fun editShotDateRefused(row: coffee.crema.history.ShotRow, refused: Boolean, gen: Int = shotEdits.generation) =
+        shotEdits.edit(row.id, gen) { it.copy(dateRefused = refused) }
+
+    /** Saves run here, one at a time and in order, never on Main (review 14). */
+    private val shotSaveLane = Dispatchers.Default.limitedParallelism(1)
+
+    /**
+     * Save [id]'s pending edits: one write, one bag re-settle, one sync
+     * ([LibraryController.saveShotEdits]), off the main thread. The draft
+     * goes when saved or when it changes nothing; a refused Save keeps it;
+     * a Save over a field changed elsewhere since the draft began writes
+     * nothing, says so, and keeps the draft so a second Save writes it
+     * (review 6).
+     */
+    fun saveShotEdits(id: String): kotlinx.coroutines.Job = viewModelScope.launch { saveShotEditsNow(id) }
+
+    /** [saveShotEdits], awaited. */
+    internal suspend fun saveShotEditsNow(id: String): coffee.crema.history.ShotSaveResult {
+        val draft = shotEdits.draftFor(id) ?: return coffee.crema.history.ShotSaveResult.Unchanged
+        if (shotEdits.saving) return coffee.crema.history.ShotSaveResult.Refused
+        shotEdits.saving = true
+        val result = try {
+            withContext(shotSaveLane) { library.saveShotEdits(id, draft) }
+        } finally {
+            shotEdits.saving = false
+        }
+        when (result) {
+            coffee.crema.history.ShotSaveResult.Saved, coffee.crema.history.ShotSaveResult.Unchanged ->
+                shotEdits.saved(draft, library.findShot(id))
+            coffee.crema.history.ShotSaveResult.Refused ->
+                if (draft.dateRefused) notifyUser("Fix the date before saving")
+            is coffee.crema.history.ShotSaveResult.Conflict -> {
+                shotEdits.rebase(result.row)
+                notifyUser(coffee.crema.history.shotConflictMessage(result.fields))
+            }
+        }
+        return result
+    }
+
+    /** Drop every pending edit. */
+    fun discardShotEdits() = shotEdits.discard()
 
     // ── Brew Log (issue #10) ─────────────────────────────────────────
     /** Record a manual brew / guided-session result; debits the bag. */
@@ -3413,7 +3637,7 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    /** The answer to [requestDisconnect]'s question, [DISCONNECT_WHILE_POURING]. */
+    /** The answer to [requestDisconnect]'s question, [coffee.crema.ui.DISCONNECT_WHILE_POURING_TEXT]. */
     fun answerDisconnect(disconnect: Boolean) {
         _ui.update { it.copy(disconnectConfirm = false) }
         val forgetting = forgetAfterDisconnect
@@ -3762,14 +3986,37 @@ class MainViewModel @JvmOverloads constructor(
     /** "Forget" the remembered DE1: asks first (#618), on both shells. */
     fun forgetDe1() = _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.De1) }
 
-    /** "Forget" the remembered scale: asks first (#618). */
-    fun forgetScale() = _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.Scale) }
+    /**
+     * Which scale the shared Forget question is asking about, and the address
+     * that role remembered when it was asked: a Yes forgets only that
+     * assignment, never a replacement paired meanwhile.
+     */
+    private data class ScaleForget(val role: ScaleRole, val address: String?)
+    private var scaleForget: ScaleForget? = null
+
+    private fun rememberedScaleAddress(role: ScaleRole): String? = when (role) {
+        ScaleRole.Cup -> connection.state.value.rememberedScaleAddress
+        ScaleRole.Dose -> doseConnection.state.value.rememberedAddress
+    }
+
+    private fun scalePairingInProgress() = scalePairing.state.value != null || scalePairing.pending
+
+    /** "Forget" either remembered scale: asks first (#618). */
+    fun forgetScale() = requestScaleForget(ScaleRole.Cup)
+
+    fun forgetDoseScale() = requestScaleForget(ScaleRole.Dose)
+
+    private fun requestScaleForget(role: ScaleRole) {
+        if (!scaleAssignmentAllowed() || scalePairingInProgress()) return
+        scaleForget = ScaleForget(role, rememberedScaleAddress(role))
+        _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.Scale) }
+    }
 
     /**
      * The answer to Forget's question (#618). Yes: no more reconnects (after
      * a dropout or on launch), the "nearby" association goes, and the device
      * disconnects, a deliberate disconnect, not a dropout. A DE1 that is
-     * pouring asks [DISCONNECT_WHILE_POURING] first, and is forgotten only
+     * pouring asks [coffee.crema.ui.DISCONNECT_WHILE_POURING_TEXT] first, and is forgotten only
      * when that is confirmed too.
      */
     fun answerForget(forget: Boolean) {
@@ -3778,8 +4025,22 @@ class MainViewModel @JvmOverloads constructor(
         if (!forget) return
         when (kind) {
             coffee.crema.core.ForgetKind.Scale -> {
-                setScaleAutoConnect(false)
-                connection.disconnectScale()
+                val asked = scaleForget ?: return
+                scaleForget = null
+                // Dropped if a pairing started, or the role's assignment changed,
+                // while the question was open.
+                if (!scaleAssignmentAllowed() || scalePairingInProgress()) return
+                if (rememberedScaleAddress(asked.role) != asked.address) return
+                when (asked.role) {
+                    ScaleRole.Cup -> {
+                        setScaleAutoConnect(false)
+                        disconnectScale()
+                    }
+                    ScaleRole.Dose -> {
+                        scalePairing.cancelRole(ScaleRole.Dose)
+                        doseConnection.disconnect(forget = true)
+                    }
+                }
             }
             coffee.crema.core.ForgetKind.De1 -> {
                 if (runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(false)) {
@@ -3811,7 +4072,6 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Per-device "Auto-connect" toggle for the scale (the scale-side twin). */
     private fun setScaleAutoConnect(on: Boolean) {
-        if (!on) swapReconnect.cancel()
         if (!on) connection.state.value.rememberedScaleAddress?.let { if (companion.isAssociated(it)) companion.remove(it) }
         connection.setScaleAutoConnect(on)
         if (!on) refreshCompanion()
@@ -4305,6 +4565,10 @@ class MainViewModel @JvmOverloads constructor(
      *  (MainActivity's root interceptor, Initial pass, never consumes). */
     fun noteUserInteraction() = presence.noteUserInteraction()
 
+    fun noteDisplayActivity() = presence.noteDisplayActivity()
+
+    val displayLastActivity get() = presence.displayLastActivity
+
     /** Foreground/background transitions from [MainActivity]'s
      *  onStart/onStop. Returning counts as user presence: the saver's idle
      *  clock is bumped (so it doesn't fire seconds after a long absence) and
@@ -4432,6 +4696,8 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Set the screensaver idle timeout, minutes (0 = never). Persisted. */
     fun setScreensaverAfterMin(minutes: Int) = settings.setScreensaverAfterMin(minutes)
+
+    fun setKeepScreenAwake(choice: coffee.crema.core.KeepScreenAwake) = settings.setKeepScreenAwake(choice)
 
     /** Toggle the coupled machine wake on saver dismiss. Persisted. */
     fun setWakeMachineWithSaver(on: Boolean) = settings.setWakeMachineWithSaver(on)
@@ -4563,6 +4829,7 @@ class MainViewModel @JvmOverloads constructor(
      * after their tokens are gone from disk.
      */
     fun eraseAll(): Job {
+        saver.beginErase()
         coffee.crema.MachineNotices.clearShotDone(getApplication())
         // Reset the maintenance counters too (a fresh-install state).
         val freshMaintenance = maintenance.erase()
@@ -4624,19 +4891,58 @@ class MainViewModel @JvmOverloads constructor(
         drive.eraseAll()
         // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
         proxy.eraseRelayData()
+        val saverStayed = saver.eraseLocked()
         return kotlinx.coroutines.withContext(Dispatchers.IO) {
             bleRecorder.eraseCaptures()
-            historyStayed + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)
+            historyStayed + saverStayed + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)
         }
     }
 
     /** Scan for and connect to a scale — delegate of
      *  [ConnectionController.connectScale]. Independent of the DE1. */
-    fun connectScale() = connection.connectScale()
+    fun connectScale() {
+        if (proxy.modeChanging) return
+        if (_ui.value.proxyRole == "secondary") connection.connectScale()
+        else reconnectOrPairScale(ScaleRole.Cup)
+    }
+
+    private fun scaleAssignmentAllowed(): Boolean = devicesHydrated && _ui.value.scaleAssignmentIdle() &&
+        _ui.value.proxyRole != "secondary" && !firmwareHolds() && !proxy.modeChanging &&
+        !runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(true)
+
+    private fun scalePairingAllowed(): Boolean = scaleAssignmentAllowed() &&
+        _ui.value.proxyRole != "secondary" && _ui.value.bluetoothOn && !firmwareHolds() && !proxy.modeChanging
+
+    /** User pairing: a bounded shared scan, then an explicit role/device choice.
+     * The remote's scale attach is still roster-driven, not local discovery. */
+    fun pairScale(role: ScaleRole) {
+        if (proxy.modeChanging) return
+        if (_ui.value.proxyRole == "secondary") {
+            if (role == ScaleRole.Cup) connectScale()
+            return
+        }
+        if (scalePairing.state.value != null || scalePairing.pending) return
+        val manager = if (role == ScaleRole.Cup) scale else doseScale
+        if (!scalePairingAllowed() || (!manager.canPair() && manager.state.value != ScaleBleManager.State.READY)) {
+            notifyUser("Scale pairing is not available right now. Cancel any connection in progress and try again.")
+            return
+        }
+        scalePairing.begin(role, manager.supportedScaleNamePrefixes())
+    }
+
+    internal fun rescanScales(session: Long) {
+        val state = scalePairing.state.value?.takeIf { it.session == session } ?: return
+        scalePairing.cancel()
+        pairScale(state.role)
+    }
+
+    internal fun cancelScalePairing(session: Long) {
+        if (scalePairing.state.value?.session == session) scalePairing.cancel()
+    }
 
     /** Disconnect the scale — delegate of [ConnectionController.disconnectScale]. */
     fun disconnectScale() {
-        swapReconnect.cancel()
+        scalePairing.cancelRole(ScaleRole.Cup)
         connection.disconnectScale()
     }
 
@@ -4725,12 +5031,11 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /** The Dose stepper's action (#665): pause or resume following, the
-     *  one-scale offer, or the dose scale as the cup scale (a swap). */
+     *  or the one-scale offer. */
     fun onDoseStepperAction(action: DoseStepperAction) = when (action) {
         DoseStepperAction.Pause -> setDoseFollowPaused(true)
         DoseStepperAction.Resume -> setDoseFollowPaused(false)
         is DoseStepperAction.UseCupWeight -> useCupWeightAsDose()
-        is DoseStepperAction.UseAsCupScale -> swapScaleRoles()
     }
 
     /** Brew's one-scale "Use 18.3 g as dose" (#665): the cup scale's steady
@@ -4744,23 +5049,26 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Connect a dose scale beside the cup scale (#665): a scan that passes
      *  over the cup scale. */
-    fun connectDoseScale() = doseConnection.connect()
-
-    /** Disconnect the dose scale and forget it (Devices' "Disconnect dose scale"). */
-    fun disconnectDoseScale() {
-        swapReconnect.cancel()
-        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false, caps = null, battery = null, model = null, lastPress = null)) }
-        doseConnection.disconnect(forget = true)
+    fun connectDoseScale() {
+        if (_ui.value.proxyRole == "secondary" || proxy.modeChanging || scalePairing.pending) return
+        if (doseConnection.state.value.rememberedAddress != null) doseConnection.connectRemembered()
+        else pairScale(ScaleRole.Dose)
     }
 
-    /**
-     * The role sheet's answer (#665): [doseIsNew] when the new scale weighs
-     * the dose (as connected), else the old cup scale does and the roles
-     * swap. "Not now" is [disconnectDoseScale].
-     */
-    fun confirmDoseRole(doseIsNew: Boolean) {
-        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false)) }
-        if (!doseIsNew) swapScaleRoles()
+    fun reconnectOrPairScale(role: ScaleRole) {
+        if (proxy.modeChanging || scalePairing.pending) return
+        if (role == ScaleRole.Dose) { connectDoseScale(); return }
+        if (_ui.value.proxyRole == "secondary") connectScale()
+        else if (connection.state.value.rememberedScaleAddress != null) connection.connectRememberedScale()
+        else pairScale(role)
+    }
+
+    /** Disconnect without changing the remembered dose assignment. */
+    fun disconnectDoseScale() {
+        if (_ui.value.proxyRole == "secondary") return
+        scalePairing.cancelRole(ScaleRole.Dose)
+        _ui.update { it.copy(doseScale = it.doseScale.copy(caps = null, battery = null, model = null, lastPress = null)) }
+        doseConnection.disconnect(forget = false)
     }
 
     /** "Fill Brew's dose" on the Dose card: off, the dose scale only shows a weight. */
@@ -4768,40 +5076,6 @@ class MainViewModel @JvmOverloads constructor(
         _ui.update { it.copy(doseScale = it.doseScale.copy(fillBrew = on)) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(on) }
         persistPrefs()
-    }
-
-    /**
-     * Swap the cup and dose scales' roles (#665): refused by the core while a
-     * shot runs or starts. The remembered devices trade places and both
-     * connect again in their new roles.
-     */
-    fun swapScaleRoles() {
-        // A remote holds no scale links: the hub's are the hub's to swap.
-        if (_ui.value.proxyRole == "secondary") return
-        if (!bridge.swapScaleRoles()) {
-            notifyUser("Finish the shot first")
-            return
-        }
-        val cup = connection.state.value.let { it.rememberedScaleAddress to it.rememberedScaleName }
-        val dose = doseConnection.state.value.let { it.rememberedAddress to it.rememberedName }
-        // Both links drop first, and both transports let their device go
-        // (review-751: else the other role's connect races the teardown and
-        // retries once); then the remembered devices trade places and both
-        // connect.
-        connection.disconnectScale()
-        doseConnection.disconnect(forget = false)
-        connection.takeOverScale(dose.first, dose.second)
-        doseConnection.takeOver(cup.first, cup.second)
-        swapReconnect.start(
-            release = {
-                scale.awaitRelease()
-                doseScale.awaitRelease()
-            },
-            connect = {
-                connection.connectRememberedScale()
-                doseConnection.connectRemembered()
-            },
-        )
     }
 
     /** Beep the connected scale (locate / test tone). */
@@ -4853,6 +5127,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     override fun onCleared() {
+        scalePairing.cancel()
         // Quit path (sleep-on-quit): a swipe-away finishes the activity, which
         // ends the session (CremaApplication.endSession(Quit)) and clears this
         // VM ~400 ms before the OS kills the process, so this is the reliable

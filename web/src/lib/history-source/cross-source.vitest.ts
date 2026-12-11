@@ -8,6 +8,7 @@
  * the P3 store lists its rows (#466), so the lines match whatever order the
  * rows went into `history.db`.
  */
+import { strFromU8, unzipSync } from 'fflate';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { realSamples, realShot } from '#lib/testing/real-shots.js';
@@ -62,7 +63,7 @@ describe.runIf(historyWasmBuilt)('backups from both sources (#310 R1w)', () => {
 		const sqlJsonl = (await buildBackupJsonl('test'))!;
 		const sqlFile = await fileBytes();
 		// Both through the walk: one walk a backup, rewound for its second pass.
-		expect(port.calls.get('exportBegin')).toBe(2);
+		expect(port.calls.get('portableExportBegin')).toBe(2);
 
 		expect(sqlJsonl.jsonl).toBe(p3Jsonl.jsonl);
 		expect(sqlJsonl.contents).toEqual(p3Jsonl.contents);
@@ -71,5 +72,14 @@ describe.runIf(historyWasmBuilt)('backups from both sources (#310 R1w)', () => {
 		const lines = p3Jsonl.jsonl.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { kind: string });
 		expect(lines.filter((l) => l.kind === 'shot')).toHaveLength(shots.filter((s) => s.deletedAt == null).length);
 		expect(p3Jsonl.contents.noCurves).toBeGreaterThan(0);
+
+		// Portable raw run records are carried without re-encoding their bodies.
+		const raw = '{ "id": "run:complete", "updatedAt": 20, "status": "complete", "future": [null, 1] }';
+		await source.mergeRuns([raw]);
+		const jsonl = (await buildBackupJsonl('test'))!.jsonl;
+		const streamed = strFromU8(unzipSync(await fileBytes())['backup.jsonl']);
+		expect(streamed).toBe(jsonl);
+		const runLines = jsonl.split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((line) => line.kind === 'run');
+		expect(runLines).toEqual([{ kind: 'run', rowJson: raw }]);
 	}, 60_000);
 });

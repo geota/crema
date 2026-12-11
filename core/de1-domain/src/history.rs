@@ -605,6 +605,10 @@ pub struct StoredShot {
     /// completion — snapshot-wins, like `profile_name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_name: Option<String>,
+    /// The explicitly chosen icon at the time this run closed. Unknown icon
+    /// shapes pass through; absent icons use the frozen recipe defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_icon: Option<serde_json::Value>,
     /// The recipe run this row was part of (recipes-unified §4.1): stamped by
     /// the core when the row is written, and never rewritten. `None` outside
     /// a run and on every row from before runs. Omitted when `None`, so
@@ -709,9 +713,15 @@ impl StoredShot {
     /// [`new_shot_id`]. Profile, stop reason, and metadata start empty —
     /// attach them with the `with_*` setters.
     pub fn new(completed_at: u64, record: ShotRecord) -> StoredShot {
+        Self::with_capture_id(completed_at, record, new_shot_id())
+    }
+
+    // Construct a row under its already allocated identity, without minting
+    // a provisional second id that is immediately overwritten.
+    pub(crate) fn with_capture_id(completed_at: u64, record: ShotRecord, id: String) -> Self {
         StoredShot {
             format_version: STORED_SHOT_FORMAT_VERSION,
-            id: new_shot_id(),
+            id,
             completed_at,
             profile_name: None,
             profile_id: None,
@@ -743,6 +753,7 @@ impl StoredShot {
             brew_method: None,
             brew_method_label: None,
             recipe_name: None,
+            recipe_icon: None,
             run: None,
             run_only: false,
             brew_series: None,

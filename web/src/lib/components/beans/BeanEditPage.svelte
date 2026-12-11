@@ -77,9 +77,8 @@
 	import { useVisualizerConnection } from '#lib/visualizer/useVisualizerConnection.svelte.js';
 	import TagInput from '#lib/components/profiles/TagInput.svelte';
 	import RoastSlider from './RoastSlider.svelte';
-	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
-	import { DISCARD_CHANGES, guardUnsavedChanges, sameRecord } from '#lib/beans/unsaved-guard.js';
+	import { confirmDiscardChanges, guardUnsavedChanges, sameRecord } from '#lib/beans/unsaved-guard.js';
 
 	let {
 		bean,
@@ -598,7 +597,7 @@
 
 	/** Cancel: drop the draft (asking first when there is one) and leave. */
 	async function discard(): Promise<void> {
-		if (dirty && !(await confirmAction({ type: 'discardChanges' }, DISCARD_CHANGES))) return;
+		if (dirty && !(await confirmDiscardChanges())) return;
 		guard.release();
 		back();
 	}

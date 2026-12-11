@@ -12,7 +12,8 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import { getProfileStore, importProfileFiles } from '#lib/profiles/index.js';
-import { bagsPreferring, profileDeleteMessage } from '#lib/profiles/delete-confirm.js';
+import { bagsPreferring } from '#lib/profiles/delete-confirm.js';
+import { deleteProfileText } from '#lib/components/shared/confirm-copy.js';
 import { blankBean, getBeanStore } from '#lib/bean/index.js';
 import { dismissConfirm, getActiveDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
@@ -70,26 +71,28 @@ describe('the profile delete confirm (REVIEW-FINAL-2 N3)', () => {
 		);
 		card!.querySelector<HTMLButtonElement>('button[title="Delete this custom profile"]')!.click();
 		await tick();
-		return getActiveDialog()?.options.message;
+		const message = getActiveDialog()?.options.message;
+		return typeof message === 'string' ? message : undefined;
 	}
 
 	it('says how many bags prefer it and that their preference will be cleared', async () => {
 		const id = seed(2);
 		expect(bagsPreferring(getBeanStore().allBeans, id), 'live bags only').toBe(2);
 		expect(await askToDelete()).toBe(
-			'Delete "My 7g"? 2 beans prefer this profile; their preference will be cleared. This cannot be undone.'
+			'“My 7g” will be removed. 2 bags prefer it; their links will be cleared. This can’t be undone.'
 		);
 	});
 
 	it('says nothing about bags when none prefers it', async () => {
 		seed(0);
-		expect(await askToDelete()).toBe('Delete "My 7g"? This cannot be undone.');
+		expect(await askToDelete()).toBe('“My 7g” will be removed. This can’t be undone.');
 	});
 
 	it('one bag reads in the singular', () => {
-		expect(profileDeleteMessage('Lever', 1)).toBe(
-			'Delete "Lever"? 1 bean prefers this profile; its preference will be cleared. This cannot be undone.'
-		);
+		expect(deleteProfileText('Lever', 1)).toMatchObject({
+			title: 'Delete profile?',
+			message: '“Lever” will be removed. 1 bag prefers it; that link will be cleared. This can’t be undone.'
+		});
 	});
 });
 

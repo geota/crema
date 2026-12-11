@@ -61,7 +61,7 @@ function kitConfig(): KitConfig {
 		//
 		// `frame-ancestors` is deliberately NOT here: it is ignored inside a
 		// <meta> CSP and must be a real response header, so it lives in
-		// static/_headers (served by Cloudflare Pages) instead.
+		// static/_headers (served by Cloudflare Workers Static Assets) instead.
 		csp: {
 			mode: 'hash',
 			directives: CSP_DIRECTIVES
@@ -210,7 +210,7 @@ export default defineConfig(({ command }) => ({
 			? {
 				// HTTPS only when the mkcert pair exists; otherwise plain HTTP.
 				// The `serve` command is `pnpm dev` (vs `build`); production
-				// deploys to adapter-static + Cloudflare Pages, which handles
+				// deploys to adapter-static + Cloudflare Workers Static Assets, which handles
 				// HTTPS independently.
 				https: devHttpsCert()
 			}

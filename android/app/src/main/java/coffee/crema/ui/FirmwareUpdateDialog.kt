@@ -109,7 +109,12 @@ fun FirmwareUpdateHost(
             ) {
                 Eyebrow("Firmware · alpha", color = MaterialTheme.colorScheme.primary)
                 Text(
-                    if (ui.step == FlowStep.Flash && ui.status != null) phaseLabel(ui.status!!.phase) else "Update DE1 firmware",
+                    when {
+                        ui.step == FlowStep.Flash && ui.status != null -> phaseLabel(ui.status!!.phase)
+                        // The confirm step asks, as every confirm does (X44).
+                        ui.step == FlowStep.Confirm -> "Update the DE1 firmware?"
+                        else -> "Update DE1 firmware"
+                    },
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
@@ -278,7 +283,7 @@ private fun ColumnScope.ConfirmStep(ui: FirmwareFlowUi, flow: FirmwareUpdateCont
         value = typed,
         onValueChange = { typed = it },
         singleLine = true,
-        label = { Text("Type “${gate.level.typedWord()}” to start") },
+        label = { Text("Type ${gate.level.typedWord()} to start${if (gate.ignoreCase) " (any case)" else ""}") },
         modifier = Modifier.fillMaxWidth(),
     )
     Footer(
@@ -290,7 +295,9 @@ private fun ColumnScope.ConfirmStep(ui: FirmwareFlowUi, flow: FirmwareUpdateCont
             CremaButton(
                 onClick = { flow.start() },
                 enabled = typedMatches(gate, typed) && ui.blockers.isEmpty(),
-                label = "Update firmware",
+                // Red only when the core says the flash is dangerous (X44).
+                danger = gate.danger,
+                label = "Start update",
             )
         },
     )

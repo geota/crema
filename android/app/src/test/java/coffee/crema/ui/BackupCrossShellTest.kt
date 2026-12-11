@@ -95,8 +95,10 @@ class BackupCrossShellTest {
         val state = MainUiState(
             beans = rowViewOf(listOf(bean)),
             roasters = rowViewOf(listOf(roaster)),
-            customMethods = listOf(method),
-            lastRecipeByMethod = mapOf("pourover" to recipe.id),
+            brewLibrary = BrewLibraryUi(
+                customMethods = listOf(method),
+                lastRecipeByMethod = mapOf("pourover" to recipe.id),
+            ),
             maintenance = defaultMaintenanceState(1_790_000_000_000),
         )
         return BackupSnapshot(

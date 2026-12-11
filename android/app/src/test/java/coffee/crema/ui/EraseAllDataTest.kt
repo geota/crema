@@ -41,6 +41,28 @@ class EraseAllDataTest {
     ) + coffee.crema.history.HistoryStore.NEXT_FILES // A newer build's (#310 P0).
 
     @Test
+    fun appStartupClearsAbandonedSaverInputsWithoutOpeningDisplay() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val tree = android.net.Uri.parse("content://test.documents/tree/abandoned")
+        app.contentResolver.takePersistableUriPermission(tree, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val receipt = File(app.noBackupFilesDir, "saver/folder.json").apply {
+            parentFile!!.mkdirs()
+            writeText(kotlinx.serialization.json.Json.encodeToString(coffee.crema.saver.SaverGrantReceipt(ownedRead = setOf(tree.toString()))))
+        }
+        val stale = listOf("folder-input", "picker-input").map { dir ->
+            File(app.cacheDir, "saver/$dir/photo-stale.input").apply { parentFile!!.mkdirs(); writeText(old) }
+        }
+        val store = ViewModelStore()
+        try {
+            val vm = VmHarness.build(store)
+            VmHarness.awaitStartupLoaded(vm)
+            assertTrue(stale.none { it.exists() })
+            assertTrue(!receipt.exists())
+            assertTrue(app.contentResolver.persistedUriPermissions.none { it.uri == tree })
+        } finally { VmHarness.end(store) }
+    }
+
+    @Test
     fun eraseLeavesNoCopyOfTheOldData() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val store = ViewModelStore()
@@ -71,6 +93,22 @@ class EraseAllDataTest {
         val captures = File(app.getExternalFilesDir(null), "captures").apply { mkdirs() }
         File(captures, "session-20261001-120000.jsonl").writeText(old)
 
+        // D1/D7: saver copies, local configuration and the read-only grant
+        // are erased; the original document is not an app-owned copy.
+        val tree = android.net.Uri.parse("content://test.documents/tree/synthetic")
+        app.contentResolver.takePersistableUriPermission(tree, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val savedSource = File(app.noBackupFilesDir, "saver/folder.json").apply {
+            parentFile!!.mkdirs()
+            writeText(kotlinx.serialization.json.Json.encodeToString(coffee.crema.saver.SaverGrantReceipt(tree.toString(), setOf(tree.toString()))))
+        }
+        val savedAppearance = File(app.noBackupFilesDir, "saver/appearance.json").apply { writeText(old) }
+        val copy = File(app.noBackupFilesDir, "saver/copied/device/00000000-0000-4000-8000-000000000000.webp").apply { parentFile!!.mkdirs(); writeText(old) }
+        val cache = File(app.cacheDir, "saver/folder/test.webp").apply { parentFile!!.mkdirs(); writeText(old) }
+        val stageFiles = listOf("folder-input", "picker-input").map { source ->
+            File(app.cacheDir, "saver/$source/photo-stale.input").apply { parentFile!!.mkdirs(); writeText(old) }
+        }
+        val original = File(app.getExternalFilesDir(null), "synthetic-original.png").apply { writeText(old) }
+
         vm.eraseAll()
         val done = MainViewModel.ERASED
         val deadline = System.currentTimeMillis() + 20_000
@@ -87,6 +125,9 @@ class EraseAllDataTest {
             .filter { it.endsWith(".bak") || it.endsWith(".tmp") || ".corrupt-" in it }
         assertEquals(emptyList(), copies, "store copies left behind")
         assertTrue(captures.listFiles().isNullOrEmpty(), "BLE captures left behind")
+        assertTrue((listOf(savedSource, savedAppearance, copy, cache) + stageFiles).none { it.exists() }, "saver data left behind")
+        assertTrue(app.contentResolver.persistedUriPermissions.none { it.uri == tree }, "saver tree grant left behind")
+        assertEquals(old, original.readText(), "source original must not be erased")
         assertEquals(emptyList(), dbFiles.filter { it.exists() }.map { it.name }, "shots.db left behind")
         assertTrue(!File(files, "relay-lost").exists(), "relay-lost/ left behind")
         assertTrue(VmHarness.rows(vm).isEmpty())

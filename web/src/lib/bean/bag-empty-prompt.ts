@@ -75,8 +75,8 @@ function sync(): void {
 	const options: ConfirmOptions =
 		head.step === 'archive'
 			? {
-					title: 'Bag empty',
-					message: `That was the last of ${head.name}. Archive this bag?`,
+					title: 'Archive this bag?',
+					message: `That was the last of ${head.name}.`,
 					confirmLabel: 'Archive',
 					cancelLabel: 'Keep',
 					armMs: armMs()

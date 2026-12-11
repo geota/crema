@@ -57,7 +57,8 @@
 	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { getBeanStore } from '#lib/bean/index.js';
-	import { bagsPreferring, profileDeleteMessage } from '#lib/profiles/delete-confirm.js';
+	import { bagsPreferring } from '#lib/profiles/delete-confirm.js';
+	import { deleteBrewMethodText, deleteProfileText, deleteRecipeText } from '#lib/components/shared/confirm-copy.js';
 	import CustomMethodDialog from '#lib/components/brewlog/CustomMethodDialog.svelte';
 	import type { CustomBrewMethod } from '#lib/core/crema-core.js';
 	import {
@@ -351,8 +352,8 @@
 			return;
 		}
 		// Deleting clears every bag's preference for it (REVIEW-FINAL-2 N3): say how many.
-		const message = profileDeleteMessage(profile.name, bagsPreferring(getBeanStore().allBeans, id));
-		if (await confirmAction({ type: 'deleteProfile' }, { message, confirmLabel: 'Delete' })) {
+		const text = deleteProfileText(profile.name, bagsPreferring(getBeanStore().allBeans, id));
+		if (await confirmAction({ type: 'deleteProfile' }, text)) {
 			store.delete(id);
 		}
 	}
@@ -627,14 +628,7 @@
 	 */
 	async function removeMethod(m: CustomBrewMethod): Promise<void> {
 		const n = recipeStore.all.filter((r) => r.method === m.id).length;
-		const recipesNote =
-			n === 0 ? '' : ` Your ${n === 1 ? 'recipe' : `${n} recipes`} for it stay${n === 1 ? 's' : ''} and still run${n === 1 ? 's' : ''}.`;
-		if (
-			await confirmAction({ type: 'deleteBrewMethod' }, {
-				message: `Delete the "${m.label}" method? Past brews keep the name.${recipesNote}`,
-				confirmLabel: 'Delete',
-			})
-		) {
+		if (await confirmAction({ type: 'deleteBrewMethod' }, deleteBrewMethodText(m.label, n))) {
 			customMethods.remove(m.id);
 		}
 	}
@@ -655,12 +649,7 @@
 	}
 
 	async function removeRecipe(r: BrewRecipe): Promise<void> {
-		if (
-			await confirmAction({ type: 'deleteRecipe' }, {
-				message: `Delete the "${r.name}" recipe?`,
-				confirmLabel: 'Delete',
-			})
-		) {
+		if (await confirmAction({ type: 'deleteRecipe' }, deleteRecipeText(r.name))) {
 			recipeStore.remove(r.id);
 		}
 	}

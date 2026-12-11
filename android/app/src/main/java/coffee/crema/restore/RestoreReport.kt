@@ -33,7 +33,7 @@ private fun counts(vararg parts: Pair<Int, String>): String? {
 }
 
 private val STORE_NAMES = mapOf(
-    "shots" to "shot history", "beans" to "bean library", "profiles" to "custom profiles",
+    "shots" to "shot history", "beans" to "bag library", "profiles" to "custom profiles",
     "recipes" to "brew recipes", "settings" to "settings", "maintenance" to "maintenance log",
     "profileMeta" to "profile pins", "flowCalibration" to "flow calibration",
 )
@@ -51,6 +51,8 @@ fun refusalMessage(plan: RestorePlan): String {
         PlanCode.StoreUnavailable, PlanCode.StoreLoading ->
             "Couldn't read your ${STORE_NAMES[first.store] ?: "data"} just now, so nothing was changed."
         PlanCode.MachineBusy -> "Finish the shot or firmware update first. Nothing was changed."
+        PlanCode.DeletedShotsUnavailable ->
+            "Couldn't read the list of shots deleted on this device, so Merge could bring them back. Nothing was changed. Replace still works."
         PlanCode.BadLines, PlanCode.HeaderDamaged, PlanCode.CountMismatch -> {
             val bad = plan.note(PlanCode.BadLines)?.count?.toInt() ?: 0
             val lines = if (bad > 0) " (${plural(bad, "line")} can't be read)" else ""
@@ -58,7 +60,7 @@ fun refusalMessage(plan: RestorePlan): String {
         }
         PlanCode.OverCapacity -> "This backup has ${first.count ?: 0u} shots; Crema keeps 300 for now. Nothing was changed."
         PlanCode.EmptyBackup ->
-            "This backup has no shots, beans or profiles, so Replace would empty this device. Nothing was changed. Use Merge, or Erase all data first."
+            "This backup has no shots, bags or profiles, so Replace would empty this device. Nothing was changed. Use Merge, or Erase all data first."
         else -> "This backup can't be restored. Nothing was changed."
     }
 }
@@ -90,13 +92,13 @@ private fun sourceLine(plan: RestorePlan): String {
 fun confirmText(plan: RestorePlan): Pair<String, String> {
     if (plan.mode == RestoreMode.Replace) {
         val gone = counts(
-            plan.shots.remove.size to "shot", bags(plan).remove.toInt() to "bean",
+            plan.shots.remove.size to "shot", bags(plan).remove.toInt() to "bag",
             plan.profiles.remove.size to "profile", plan.recipes.remove.size to "recipe",
         )
         val pinned = if (plan.shots.pinnedRemoved > 0u) " (${plan.shots.pinnedRemoved} pinned)" else ""
         val set = counts(
             plan.shots.add.size + plan.shots.overwrite.size + plan.shots.revive.size to "shot",
-            (bags(plan).add + bags(plan).overwrite).toInt() to "bean",
+            (bags(plan).add + bags(plan).overwrite).toInt() to "bag",
             plan.profiles.add.size + plan.profiles.overwrite.size to "profile",
         )
         return "Replace everything on this device?" to listOfNotNull(
@@ -104,14 +106,14 @@ fun confirmText(plan: RestorePlan): Pair<String, String> {
             gone?.let { "Deletes $it$pinned that aren't in this backup." },
             set?.let { "Sets up $it." },
             *warningLines(plan).toTypedArray(),
-            "This can't be undone. Type ERASE to confirm.",
+            "This can't be undone.",
         ).joinToString(" ")
     }
     val adds = counts(
-        plan.shots.add.size + plan.shots.revive.size to "shot", bags(plan).add.toInt() to "bean",
+        plan.shots.add.size + plan.shots.revive.size to "shot", bags(plan).add.toInt() to "bag",
         roasters(plan).add.toInt() to "roaster", plan.profiles.add.size to "profile", plan.recipes.add.size to "recipe",
     )
-    val keeps = counts(plan.shots.keep.toInt() to "shot", bags(plan).keep.toInt() to "bean")
+    val keeps = counts(plan.shots.keep.toInt() to "shot", bags(plan).keep.toInt() to "bag")
     val deleted = plan.shots.deletedHere.size
     return "Restore from ${sourceLine(plan)}?" to listOfNotNull(
         adds?.let { "Adds $it." } ?: "Adds nothing new.",
@@ -120,11 +122,19 @@ fun confirmText(plan: RestorePlan): Pair<String, String> {
         keeps?.let { "Keeps $it and your settings as they are, even where the backup's copy is newer." },
         *warningLines(plan).toTypedArray(),
         if (deleted > 0) "${plural(deleted, "shot")} in this backup ${if (deleted == 1) "was" else "were"} deleted here and stay${if (deleted == 1) "s" else ""} deleted." else null,
+        deletedLeftOutLine(plan),
     ).joinToString(" ")
 }
 
+/**
+ * Shots the deleted-shots ledger kept out of a Merge (#956), in Beans import's
+ * words ("2 deleted shots left out"), as web's, or null when there are none.
+ */
+private fun deletedLeftOutLine(plan: RestorePlan): String? =
+    plan.shots.deletedLeftOut.size.takeIf { it > 0 }?.let { "${plural(it, "deleted shot")} left out." }
+
 private val STEP_NAMES = mapOf(
-    RestoreStep.PHOTOS to "bean photos", RestoreStep.RECIPES to "recipes", RestoreStep.BEANS to "beans",
+    RestoreStep.PHOTOS to "bag photos", RestoreStep.RECIPES to "recipes", RestoreStep.BEANS to "bags",
     RestoreStep.PROFILES to "profiles", RestoreStep.SHOTS to "shots", RestoreStep.SETTINGS to "settings",
 )
 
@@ -171,7 +181,7 @@ fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
         val p = outcome.plan
         val added = counts(
             p.shots.add.size + p.shots.revive.size + p.shots.overwrite.size to "shot",
-            (bags(p).add + bags(p).overwrite).toInt() to "bean",
+            (bags(p).add + bags(p).overwrite).toInt() to "bag",
             p.profiles.add.size + p.profiles.overwrite.size to "profile",
             p.recipes.add.size + p.recipes.overwrite.size to "recipe",
         )
@@ -180,6 +190,7 @@ fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
             p.shots.keep.toInt().takeIf { p.mode == RestoreMode.Merge && it > 0 }
                 ?.let { "${plural(it, "shot")} already here ${if (it == 1) "was" else "were"} kept." },
             p.shots.fill.size.takeIf { it > 0 }?.let { "Filled in ${plural(it, "curve")}." },
+            deletedLeftOutLine(p),
             p.shots.notAdded.toInt().takeIf { it > 0 }?.let { left ->
                 val added = p.shots.add.size
                 if (added == 0) "History is full at 300 shots, so no shots were added. None of yours were removed."

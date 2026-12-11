@@ -25,6 +25,7 @@ mod fts;
 mod index;
 mod late;
 mod read;
+mod recipe_capture;
 mod rewrite;
 mod run;
 mod write;
@@ -38,12 +39,16 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, Transactio
 
 pub use backup::{FlipInit, Recovery};
 pub use error::{Result, StoreError};
-pub use export::{ExportWalk, RidId};
+pub use export::{ExportWalk, PortableExportWalk, RidId};
 pub use faults::Faults;
 pub use fts::{FtsCheck, FtsStatus, Maintained};
 pub use index::{ABSENT_BATCH_ROWS, AbsentError, AbsentStep, IndexState, IndexWrite};
 pub use late::{HeavyOut, LateImport, LateImported, LateRows};
 pub use read::{CoffeeFacet, Destination, Facets, Page, RidRow, RowOut, SyncPage, SyncRow};
+pub use recipe_capture::{
+    CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenRunProjection, OwnedShot,
+    OwnerRelease, RecipeCaptureCommit, RecipeCaptureDelivery, RecipeCaptureJournalItem,
+};
 pub use write::{Applied, Duplicate, Heavy, RowIn, Write, Written};
 
 use crate::change::ChangeSet;

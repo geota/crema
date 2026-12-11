@@ -1,6 +1,8 @@
 package coffee.crema.headless
 
 import coffee.crema.core.HeadlessOutcome
+import coffee.crema.core.PowerEnd
+import coffee.crema.core.PowerStatus
 
 /** Why a headless window starts (session-holder deep dive §7.3). */
 sealed interface WindowReason {
@@ -57,7 +59,8 @@ data class WindowView(
     val windowId: Int,
     val title: String,
     val text: String,
-    /** Sleep now, Keep awake and Open: while waking or awake. */
+    /** Sleep now, Keep awake and Open: once awake. While waking the core
+     *  takes neither action yet (the wake's report is still due). */
     val actions: Boolean,
 )
 
@@ -76,6 +79,10 @@ sealed interface WindowNotice {
     /** The ceiling passed with the DE1 still awake. */
     data object StillAwake : WindowNotice
 }
+
+/** One ask's answer: what it did, and the core power intent it became (null
+ *  when none stands for it: answered at once, or refused). */
+data class Ask(val outcome: HeadlessOutcome, val intent: UInt?)
 
 /** What the window needs from the session and the platform. */
 interface WindowPort {
@@ -98,12 +105,31 @@ interface WindowPort {
     /** Turn the headless leg off. */
     fun stopLeg()
 
-    /** The core's one-way wake (`headless_wake`). */
-    fun wake(unattended: Boolean): HeadlessOutcome
+    /** Ask the core for a wake (`headless_wake`): its one power intent until
+     *  monotonic [untilMs] (null: the core's minute), which the core sends
+     *  itself once its fence admits it. */
+    fun wake(unattended: Boolean, untilMs: Long?): Ask
 
-    /** The core's one-way sleep (`headless_sleep`); bound notification
-     * actions must still match the live authority before that call. */
-    fun sleep(receipt: coffee.crema.ShotSleepReceipt? = null): HeadlessOutcome
+    /** Ask the core for a guarded sleep (`ask_headless_sleep`) until
+     *  [untilMs], writing nothing: it goes out only through [admitSleep]. */
+    fun sleep(untilMs: Long?): Ask
+
+    /** A notification's [receipt] still matches the live authority, on a
+     *  READY link to its machine: checked at each admission, never at the
+     *  ask, so a Sleep now tapped while disconnected waits for the link
+     *  (#1027b review 1). */
+    fun authorized(receipt: coffee.crema.ShotSleepReceipt): Boolean
+
+    /** Admit guarded sleep [intent] now (`admit_headless_sleep`) under
+     *  [token]: never a new ask. Its prepared command is accepted again at
+     *  transport entry, with [receipt] rechecked there. */
+    fun admitSleep(intent: UInt, token: String, receipt: coffee.crema.ShotSleepReceipt?): HeadlessOutcome
+
+    /** What became of [intent] (`power_status`). */
+    fun status(intent: UInt): PowerStatus
+
+    /** Withdraw [intent] (`cancel_power`): nothing of it goes out after. */
+    fun cancel(intent: UInt)
 
     /** When the core's idle timer will sleep the DE1, on [now]'s clock. */
     fun sleepDueMs(): Long?
@@ -133,23 +159,44 @@ interface WindowPort {
  * The headless window (session-holder deep dive §7.3, #821): Crema woke with
  * no screen to wake or sleep the DE1, and nobody is watching.
  *
- * Starting (the service confirms the foreground) → Connecting (a READY link
- * to the remembered DE1) → Waking (the core's one-way wake went out) → Awake
- * (until the DE1 reports Sleep) → ended; a sleep window goes Connecting →
- * Sleeping instead. Every deadline is an absolute [WindowPort.now], checked on
- * every input and by [check]; nothing waits out a whole period.
+ * Starting (the service confirms the foreground) → Connecting (waiting for
+ * the core to send the ask) → Waking (the wake went out) → Awake (until the
+ * DE1 reports Sleep) → ended; a sleep window goes Connecting → Sleeping
+ * instead. Every deadline is an absolute [WindowPort.now], checked on every
+ * input and by [check]; nothing waits out a whole period.
  *
- * - **One wake.** [wakeSent] latches for the window: no second wake after a
- *   refusal, a failed write or a link drop. An awake DE1 gets no wake and no
- *   sleep duty: the window ends.
+ * - **The core holds the ask** (#1027 review): each Wake or Sleep (the
+ *   window's own, a widget tap, a notification action, Keep awake) goes to
+ *   the core at once, link or no link, as its one power intent, superseding
+ *   whatever stood there (a scheduled wake, the opposite tap). The core
+ *   sends it when its fence admits it, within the window's deadline, and
+ *   says what became of it ([WindowPort.status]); the window only renders
+ *   that. It holds and retries nothing itself: a sleep it asked is guarded,
+ *   so the window admits it on each input (a notification's only while its
+ *   receipt is authorized, checked there and not at the ask), but never
+ *   asks anew, so a sleep the core dropped (Crema opened, the link it was
+ *   asked on gone, something newer) stays dropped. Each ask has its own
+ *   intent, and the window's end withdraws only its own.
+ * - **One wake.** The core writes one wake per link; [wakeSent] marks that
+ *   it went out. An awake DE1 gets no wake and no sleep duty: the window
+ *   ends. A link drop while waking waits for the reconnect (up to
+ *   [CONNECT_TIMEOUT_MS] from the wake) and its report (a full
+ *   [WAKING_TIMEOUT_MS] after that reconnect): the wake may have taken, and
+ *   the core keeps its unattended cap across the drop, so the window must
+ *   stay to see the core sleep it.
  * - **The core sleeps it** (X36): its idle timer, with the 2 h cap for an
  *   unattended wake on Never. The window ends on the Sleep report; at the
  *   core's due time plus [CEILING_SLACK_MS] it posts "still awake" and ends.
- * - **Ending** is one latched step: the backstop is cancelled, then the
- *   session ends if the window built it and nobody opened Crema since,
- *   else only the headless leg drops.
+ * - **Ending** is one latched step: the ask withdrawn, the backstop
+ *   cancelled, then the session ends if the window built it and nobody
+ *   opened Crema since, else only the headless leg drops.
  * - **Opening Crema** detaches the window: it keeps its leg until the DE1
  *   sleeps or the ceiling passes, then drops it, never ending the session.
+ * - **An outer bound**: [WINDOW_MAX_MS] from the start ends any window,
+ *   whatever its phase (posting "still awake" for an awake DE1, never
+ *   writing Sleep), so a countdown pinned for hours can't hold the service
+ *   and its wake lock for good. No ask stands past it, and it is checked
+ *   before anything is admitted.
  *
  * Main thread only.
  */
@@ -165,6 +212,7 @@ class HeadlessWindow(private val port: WindowPort) {
     var windowId: Int = 0
         private set
 
+    /** The last ask: what the window is for. */
     private var reason: WindowReason = WindowReason.WidgetWake
     private var builtSession = false
 
@@ -172,9 +220,24 @@ class HeadlessWindow(private val port: WindowPort) {
     var detached = false
         private set
 
-    /** The window's one wake went out (or the schedule's, for a scheduled wake). */
+    /** A wake of this window went out (or the schedule's, for a scheduled wake). */
     var wakeSent = false
         private set
+
+    /** The DE1 was awake on this window: a sleep that doesn't happen leaves
+     *  the window Awake. */
+    private var wasAwake = false
+
+    /** The window's ask standing in the core; null with none (answered,
+     *  ended, or a scheduled wake's, which is the core schedule's). */
+    private var intent: UInt? = null
+
+    /** What [WindowPort.status] last said of [intent]. */
+    private var intentSent = false
+
+    /** The guarded sleep's token. */
+    private var token = ""
+    private var tokens = 0
 
     private var preflightOk = false
     private var linkReady = false
@@ -185,10 +248,16 @@ class HeadlessWindow(private val port: WindowPort) {
     /** The current phase's deadline. */
     private var deadline = 0L
 
+    /** Waking: when the wake went out (or the schedule's was seen). */
+    private var wakingSince = 0L
+
     /** Awake: the core's sleep time plus the slack, the last one known. */
     private var ceiling = 0L
 
     private var startedWallMs = 0L
+
+    /** [WINDOW_MAX_MS] after the start, monotonic: the window ends then. */
+    private var windowEnd = 0L
 
     /** What [update] last showed and armed. */
     private var shownView: WindowView? = null
@@ -208,24 +277,33 @@ class HeadlessWindow(private val port: WindowPort) {
     /**
      * Start a window for [reason]. [builtSession]: this start built the
      * session, so the window may end it. [appInFront]: Crema is open, so
-     * there is no window, only the gated one-way call. A start while a
-     * window runs is absorbed: a sleep becomes "Sleep now", a wake is
-     * already under way.
+     * there is no window, only the core's ask. A start while a window runs is
+     * an ask to it (see [ask]).
      */
     fun start(reason: WindowReason, builtSession: Boolean, appInFront: Boolean) {
         if (live) {
-            if (reason.sleep && !this.reason.sleep) {
-                sleepNow(windowId, (reason as? WindowReason.NotificationAction)?.receipt)
-            } else {
-                port.log("Headless window: already running (${this.reason})")
-            }
+            ask(reason)
             return
         }
         if (appInFront) {
             when {
                 reason is WindowReason.ScheduledWake -> Unit // the core schedule wakes in process
-                reason.sleep -> port.log("Headless sleep, Crema open: ${port.sleep((reason as? WindowReason.NotificationAction)?.receipt)}")
-                else -> port.log("Headless wake, Crema open: ${port.wake(unattended = false)}")
+                reason.sleep -> {
+                    // Asked and admitted once, by its authority now: Crema
+                    // open, the link is normally ready. Nobody admits it
+                    // later, so one not out now is withdrawn.
+                    val receipt = (reason as? WindowReason.NotificationAction)?.receipt
+                    val asked = port.sleep(null)
+                    val id = asked.intent
+                    val outcome = if (id != null && (receipt == null || port.authorized(receipt))) {
+                        port.admitSleep(id, receipt?.token ?: "open-${++tokens}", receipt)
+                    } else {
+                        asked.outcome
+                    }
+                    if (id != null && outcome != HeadlessOutcome.SENT && outcome != HeadlessOutcome.ALREADY_THERE) port.cancel(id)
+                    port.log("Headless sleep, Crema open: $outcome")
+                }
+                else -> port.log("Headless wake, Crema open: ${port.wake(unattended = false, untilMs = null).outcome}")
             }
             return
         }
@@ -234,6 +312,9 @@ class HeadlessWindow(private val port: WindowPort) {
         windowId = nextWindowId++
         detached = false
         wakeSent = false
+        wasAwake = false
+        intent = null
+        intentSent = false
         preflightOk = false
         linkReady = false
         machineAsleep = null
@@ -242,6 +323,7 @@ class HeadlessWindow(private val port: WindowPort) {
         shownUntil = Long.MIN_VALUE / 2
         startedWallMs = port.wallNow()
         phase = Phase.Starting
+        windowEnd = port.now() + WINDOW_MAX_MS
         deadline = port.now() + FOREGROUND_TIMEOUT_MS
         port.log("Headless window $windowId started: $reason")
         when (val pre = port.preflight()) {
@@ -252,13 +334,19 @@ class HeadlessWindow(private val port: WindowPort) {
             Preflight.Ok -> preflightOk = true
             Preflight.Wait -> Unit
         }
-        when (port.startLeg()) {
-            LegStart.Running -> {
-                port.log("Headless window $windowId: service already in the foreground")
-                connect()
-            }
-            LegStart.Pending -> update()
-            LegStart.Refused -> fail("Android didn't let Crema start in the background.")
+        val leg = port.startLeg()
+        if (leg == LegStart.Refused) {
+            fail("Android didn't let Crema start in the background.")
+            return
+        }
+        // The ask goes to the core now, whatever the link (#1027 review 4):
+        // nothing older can go out after it.
+        if (!forward(reason)) return
+        if (leg == LegStart.Running) {
+            port.log("Headless window $windowId: service already in the foreground")
+            connect()
+        } else {
+            update()
         }
     }
 
@@ -275,7 +363,25 @@ class HeadlessWindow(private val port: WindowPort) {
 
     /** The DE1 link is READY, or not. */
     fun onLink(ready: Boolean) {
+        val changed = ready != linkReady
         linkReady = ready
+        if (phase == Phase.Waking && changed) {
+            // A drop right after the wake: the DE1 may be awake from it, so
+            // give the reconnect a first connect's time from the wake, then a
+            // full minute for its report. Only a reconnect inside that wait
+            // gets the minute, so a flapping link ends by the wait plus one
+            // minute.
+            val now = port.now()
+            deadline = if (ready) {
+                if (now < wakingSince + CONNECT_TIMEOUT_MS) {
+                    now + WAKING_TIMEOUT_MS
+                } else {
+                    minOf(deadline, now + WAKING_TIMEOUT_MS)
+                }
+            } else {
+                maxOf(deadline, wakingSince + CONNECT_TIMEOUT_MS)
+            }
+        }
         drive()
     }
 
@@ -283,8 +389,21 @@ class HeadlessWindow(private val port: WindowPort) {
     fun onMachineState(asleep: Boolean) {
         machineAsleep = asleep
         when (phase) {
+            // A Sleep asked while the wake was in flight goes out from Awake
+            // (drive): this report answered the wake.
             Phase.Waking -> if (!asleep) awake()
-            Phase.Awake, Phase.Sleeping -> if (asleep) {
+            Phase.Sleeping -> if (asleep) {
+                if (reason.sleep) {
+                    port.log("Headless window $windowId: the DE1 is asleep")
+                    end()
+                    return
+                }
+                // A Wake asked while the sleep was in flight: the core sends
+                // it now that the DE1 reported (drive sees it go out).
+                phase = Phase.Connecting
+                deadline = port.now() + WAKING_TIMEOUT_MS
+            }
+            Phase.Awake -> if (asleep) {
                 port.log("Headless window $windowId: the DE1 is asleep")
                 end()
                 return
@@ -313,30 +432,210 @@ class HeadlessWindow(private val port: WindowPort) {
         if (!live || detached) return
         detached = true
         port.log("Headless window $windowId: Crema opened, the window detaches")
+        // A wake not out yet is attended now: asked again as such (the same
+        // intent), so it doesn't get the unattended cap (X36).
+        if (phase != Phase.Starting && !sync()) return
+        if (intent != null && !reason.sleep && !intentSent && !forward(reason)) return
         drive()
     }
 
     /** "Sleep now" from window [id]'s notification. */
     fun sleepNow(id: Int, receipt: coffee.crema.ShotSleepReceipt? = null) {
         if (!live || id != windowId) return
-        if (phase != Phase.Waking && phase != Phase.Awake) return
-        when (val outcome = port.sleep(receipt)) {
-            HeadlessOutcome.SENT -> enter(Phase.Sleeping, SLEEP_CONFIRM_MS)
-            HeadlessOutcome.ALREADY_THERE -> {
-                end()
-                return
-            }
-            HeadlessOutcome.BUSY -> port.notice(WindowNotice.Busy)
-            else -> port.log("Headless window $windowId: Sleep now refused ($outcome)")
-        }
+        ask(receipt?.let { WindowReason.NotificationAction(it) } ?: WindowReason.WidgetSleep)
+    }
+
+    /** "Keep awake" from window [id]'s notification: a newer ask, the user's
+     *  Wake, superseding a Sleep now still waiting (#1027 review 2), and use
+     *  for the core's idle timer. */
+    fun keepAwake(id: Int) {
+        if (!live || id != windowId || phase != Phase.Awake) return
+        if (!forward(WindowReason.WidgetWake, user = true)) return
+        port.keepAwake()
         drive()
     }
 
-    /** "Keep awake" from window [id]'s notification. */
-    fun keepAwake(id: Int) {
-        if (!live || id != windowId || phase != Phase.Awake) return
-        port.keepAwake()
+    /**
+     * A Wake or Sleep asked while the window runs (a widget tap, a
+     * notification action, Sleep now): the window is now for it, and the core
+     * holds it as its newest intent (see the class docs). A second scheduled
+     * alarm is not an ask.
+     */
+    private fun ask(next: WindowReason) {
+        if (phase == null) return
+        if (next is WindowReason.ScheduledWake) {
+            port.log("Headless window $windowId: already running ($reason)")
+            return
+        }
+        if (!forward(next)) return
         drive()
+    }
+
+    /**
+     * Hand [next] to the core as its newest power intent, standing until the
+     * window's deadline for it (never past the outer bound), and render the
+     * answer. [user]: the user's own Wake (Keep awake), never unattended.
+     * Returns false once it ended the window.
+     */
+    private fun forward(next: WindowReason, user: Boolean = false): Boolean {
+        reason = next
+        if (next is WindowReason.ScheduledWake) {
+            intent = null
+            return true
+        }
+        val now = port.now()
+        val timeout = if (next.sleep) SLEEP_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS
+        // A fresh wait for the new ask, before anything is written.
+        if (phase == Phase.Connecting) deadline = now + timeout
+        val until = minOf(windowEnd, now + FOREGROUND_TIMEOUT_MS + timeout)
+        val answer = if (next.sleep) {
+            val receipt = (next as? WindowReason.NotificationAction)?.receipt
+            token = receipt?.token ?: "window-$windowId-${++tokens}"
+            port.sleep(until)
+        } else {
+            port.wake(unattended = !detached && !user, untilMs = until)
+        }
+        intent = answer.intent
+        intentSent = false
+        port.log("Headless window $windowId: asked $next (${answer.outcome})")
+        return render(answer.outcome)
+    }
+
+    /** The core's answer to an ask or an admission. Returns false once it
+     *  ended the window. */
+    private fun render(outcome: HeadlessOutcome): Boolean = when (outcome) {
+        HeadlessOutcome.SENT -> {
+            sent()
+            true
+        }
+        HeadlessOutcome.ALREADY_THERE -> {
+            intent = null
+            answered(sent = false)
+        }
+        // Waiting in the core, which sends it (a wake) or takes it on the
+        // next admission (a sleep).
+        HeadlessOutcome.NOT_READY -> true
+        HeadlessOutcome.GONE -> sync()
+        HeadlessOutcome.BUSY -> if (reason.sleep) {
+            port.notice(WindowNotice.Busy)
+            notDone("the DE1 is busy")
+        } else {
+            fail(refusal(outcome))
+            false
+        }
+        else -> if ((wasAwake || wakeSent) && reason.sleep) {
+            notDone("Sleep refused ($outcome)")
+        } else {
+            fail(refusal(outcome))
+            false
+        }
+    }
+
+    /** What became of the window's ask, from the core. Returns false once it
+     *  ended the window. */
+    private fun sync(): Boolean {
+        val id = intent ?: return true
+        return when (val status = port.status(id)) {
+            PowerStatus.Waiting -> {
+                intentSent = false
+                true
+            }
+            PowerStatus.Sent -> {
+                sent()
+                true
+            }
+            is PowerStatus.Ended -> {
+                intent = null
+                when (val end = status.end) {
+                    is PowerEnd.Answered -> answered(end.sent)
+                    else -> dropped(end)
+                }
+            }
+            PowerStatus.Unknown -> {
+                intent = null
+                dropped(null)
+            }
+        }
+    }
+
+    /** The ask's command went out (the window moves on once the service is
+     *  in the foreground). */
+    private fun sent() {
+        intentSent = true
+        if (!reason.sleep) wakeSent = true
+        when (phase) {
+            Phase.Starting, null -> Unit
+            Phase.Connecting, Phase.Awake, Phase.Waking, Phase.Sleeping -> if (reason.sleep) {
+                if (phase != Phase.Sleeping) {
+                    port.log("Headless window $windowId: sleep written")
+                    phase = Phase.Sleeping
+                    deadline = port.now() + SLEEP_CONFIRM_MS
+                }
+            } else if (phase == Phase.Connecting || phase == Phase.Sleeping) {
+                port.log("Headless window $windowId: wake written")
+                phase = Phase.Waking
+                wakingSince = port.now()
+                deadline = wakingSince + WAKING_TIMEOUT_MS
+            }
+        }
+    }
+
+    /** The DE1 shows the ask ([sent]: by its command). Returns false once it
+     *  ended the window. */
+    private fun answered(sent: Boolean): Boolean {
+        if (reason.sleep) {
+            port.log("Headless window $windowId: the DE1 is asleep")
+            end()
+            return false
+        }
+        if (sent) wakeSent = true
+        if (wakeSent || wasAwake) {
+            if (phase != Phase.Awake && phase != Phase.Starting) awake()
+            return true
+        }
+        // Someone else woke it: their session's rules sleep it, not ours.
+        port.log("Headless window $windowId: the DE1 is already awake, nothing to do")
+        end()
+        return false
+    }
+
+    /** The core dropped the ask ([why]; null: not known). Returns false once
+     *  it ended the window. */
+    private fun dropped(why: PowerEnd?): Boolean {
+        // Its deadline is the window's own: the deadlines end it.
+        if (why == PowerEnd.Expired) return true
+        port.log("Headless window $windowId: the core dropped $reason (${why ?: "unknown"})")
+        if (wasAwake || wakeSent) return notDone("dropped")
+        // A sleep that went out may have landed: no failure to report.
+        if (why == PowerEnd.LinkLost && !detached && !intentSent) {
+            val text = "The DE1 disconnected."
+            port.notice(if (reason.sleep) WindowNotice.CouldNotSleep(text) else WindowNotice.CouldNotWake(text))
+        }
+        end()
+        return false
+    }
+
+    /** An ask that won't happen ([why]): with the window's wake out, it
+     *  carries on as the wake window, Awake if the DE1 woke, else waiting for
+     *  the wake's answer, to see the core sleep it; else it ends. Returns
+     *  false once it ended the window. */
+    private fun notDone(why: String): Boolean {
+        intent?.let { port.cancel(it) }
+        intent = null
+        if (!wasAwake && !wakeSent) {
+            port.log("Headless window $windowId: $why")
+            end()
+            return false
+        }
+        port.log("Headless window $windowId: $why, the wake window carries on")
+        reason = WindowReason.WidgetWake
+        if (wasAwake) {
+            phase = Phase.Awake
+        } else if (phase != Phase.Waking && phase != Phase.Starting) {
+            phase = Phase.Waking
+            deadline = maxOf(deadline, port.now() + WAKING_TIMEOUT_MS)
+        }
+        return true
     }
 
     /** The backstop alarm for window [id] fired. */
@@ -349,7 +648,7 @@ class HeadlessWindow(private val port: WindowPort) {
     fun check() = drive()
 
     /** The next deadline that ends something, for the backstop and the wake lock. */
-    private fun nextDeadline(): Long = if (phase == Phase.Awake) ceiling else deadline
+    private fun nextDeadline(): Long = minOf(windowEnd, if (phase == Phase.Awake) ceiling else deadline)
 
     private fun connect() {
         val timeout = if (reason.sleep) SLEEP_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS
@@ -359,11 +658,13 @@ class HeadlessWindow(private val port: WindowPort) {
     private fun enter(next: Phase, timeout: Long) {
         phase = next
         deadline = port.now() + timeout
+        if (next == Phase.Waking) wakingSince = port.now()
         drive()
     }
 
     private fun awake() {
         phase = Phase.Awake
+        wasAwake = true
         ceiling = port.now() + UNATTENDED_FALLBACK_MS
         port.log("Headless window $windowId: the DE1 is awake")
     }
@@ -371,6 +672,11 @@ class HeadlessWindow(private val port: WindowPort) {
     /** Act on what is known now, then check the deadlines. */
     private fun drive() {
         val current = phase ?: return
+        // The outer bound first: nothing is admitted past it (#1027 review 9).
+        if (port.now() >= windowEnd) {
+            checkDeadlines()
+            return
+        }
         if ((!preflightOk || (notificationReceipt != null && current == Phase.Connecting)) && current != Phase.Starting) {
             when (val pre = port.preflight()) {
                 is Preflight.Fail -> {
@@ -381,77 +687,35 @@ class HeadlessWindow(private val port: WindowPort) {
                 Preflight.Wait -> Unit
             }
         }
-        // Waking too: a reconnect mid-wake comes back here, and only the
-        // latch keeps it from waking twice.
-        if ((current == Phase.Connecting || current == Phase.Waking) && preflightOk && linkReady) {
-            if (!act()) return
+        if (current != Phase.Starting) {
+            if (!sync()) return
+            // The window's guarded sleep goes out only through its
+            // admission, a notification's only while its receipt holds.
+            val id = intent
+            val receipt = notificationReceipt
+            if (id != null && reason.sleep && !intentSent && preflightOk && (receipt == null || port.authorized(receipt))) {
+                if (!render(port.admitSleep(id, token, receipt))) return
+            }
+        }
+        // The core schedule wakes it. Once the DE1 has reported a state the
+        // wake is due now; without one shortly, it was missed or the DE1 was
+        // already awake.
+        if (reason is WindowReason.ScheduledWake && phase == Phase.Connecting && linkReady && machineAsleep != null && !wakeSent) {
+            deadline = minOf(deadline, port.now() + WAKING_TIMEOUT_MS)
         }
         if (!checkDeadlines()) return
         update()
     }
 
-    /** The one machine write of a connected window, guarded by [wakeSent].
-     *  Returns false once it ended. */
-    private fun act(): Boolean {
-        val scheduled = reason is WindowReason.ScheduledWake
-        when {
-            reason.sleep -> when (val outcome = port.sleep(notificationReceipt)) {
-                HeadlessOutcome.SENT -> {
-                    port.log("Headless window $windowId: sleep written")
-                    phase = Phase.Sleeping
-                    deadline = port.now() + SLEEP_CONFIRM_MS
-                }
-                HeadlessOutcome.NOT_READY -> Unit
-                HeadlessOutcome.ALREADY_THERE -> {
-                    port.log("Headless window $windowId: the DE1 is already asleep")
-                    end()
-                    return false
-                }
-                HeadlessOutcome.BUSY -> {
-                    port.notice(WindowNotice.Busy)
-                    end()
-                    return false
-                }
-                else -> {
-                    failSleep(refusal(outcome))
-                    return false
-                }
-            }
-            scheduled -> {
-                // The core schedule wakes it. Once the DE1 has reported a state
-                // the wake is due now; without one shortly, it was missed or the
-                // DE1 was already awake.
-                if (machineAsleep != null && !wakeSent) {
-                    deadline = minOf(deadline, port.now() + WAKING_TIMEOUT_MS)
-                }
-            }
-            wakeSent -> Unit // the latch: never a second wake
-            else -> when (val outcome = port.wake(unattended = !detached)) {
-                HeadlessOutcome.SENT -> {
-                    port.log("Headless window $windowId: wake written")
-                    wakeSent = true
-                    phase = Phase.Waking
-                    deadline = port.now() + WAKING_TIMEOUT_MS
-                }
-                HeadlessOutcome.NOT_READY -> Unit
-                HeadlessOutcome.ALREADY_THERE -> {
-                    // Someone else woke it: their session's rules sleep it, not ours.
-                    port.log("Headless window $windowId: the DE1 is already awake, nothing to do")
-                    end()
-                    return false
-                }
-                else -> {
-                    fail(refusal(outcome))
-                    return false
-                }
-            }
-        }
-        return true
-    }
-
     /** Returns false once a deadline ended the window. */
     private fun checkDeadlines(): Boolean {
         val now = port.now()
+        if (phase != null && now >= windowEnd) {
+            port.log("Headless window $windowId: the outer bound passed")
+            if (!detached && machineAsleep == false) port.notice(WindowNotice.StillAwake)
+            end()
+            return false
+        }
         when (phase) {
             Phase.Starting -> if (now >= deadline) {
                 fail("Android didn't let Crema start in the background.")
@@ -467,7 +731,8 @@ class HeadlessWindow(private val port: WindowPort) {
                 return false
             }
             Phase.Waking -> if (now >= deadline) {
-                if (!detached) port.notice(WindowNotice.CouldNotWake("The DE1 didn't wake."))
+                // With a Sleep asked since, a wake that never landed is what was asked.
+                if (!detached && !reason.sleep) port.notice(WindowNotice.CouldNotWake("The DE1 didn't wake."))
                 end()
                 return false
             }
@@ -522,7 +787,7 @@ class HeadlessWindow(private val port: WindowPort) {
                 }
             }
         }
-        return WindowView(windowId, title, text, actions = current == Phase.Waking || current == Phase.Awake)
+        return WindowView(windowId, title, text, actions = current == Phase.Awake)
     }
 
     private fun refusal(outcome: HeadlessOutcome): String = when (outcome) {
@@ -538,16 +803,12 @@ class HeadlessWindow(private val port: WindowPort) {
         end()
     }
 
-    private fun failSleep(why: String) {
-        port.log("Headless window $windowId: $why")
-        port.notice(WindowNotice.CouldNotSleep(why))
-        end()
-    }
-
-    /** The one end: backstop off, then the session (if ours and unopened)
-     *  or just the leg. */
+    /** The one end: the ask withdrawn, backstop off, then the session (if
+     *  ours and unopened) or just the leg. */
     private fun end() {
         if (phase == null) return
+        intent?.let { port.cancel(it) }
+        intent = null
         val ownSession = builtSession && !detached
         phase = null
         port.log("Headless window $windowId ended")
@@ -583,6 +844,11 @@ class HeadlessWindow(private val port: WindowPort) {
         /** How far a deadline may move before the backstop and the wake
          *  lock are re-armed. */
         const val REARM_SLACK_MS = 60_000L
+
+        /** The outer bound from a window's start (#968): past any connect,
+         *  wake and 2 h cap with slack, so only a countdown pinned for hours
+         *  (use at the group head, an error state) reaches it. */
+        const val WINDOW_MAX_MS = 4 * 60 * 60_000L
 
         /** Process-wide, so a stale action from an earlier window never matches. */
         private var nextWindowId = 1

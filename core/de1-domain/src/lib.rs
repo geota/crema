@@ -349,10 +349,11 @@ pub use cold_maintenance::{
     maintenance_request_allowed, maintenance_request_allowed_by_name, needs_cold_workaround,
 };
 pub use confirm::{
-    BackupDestination, ConfirmAction, ConfirmGate, ConfirmLevel, ERASE_ALL_TYPED_WORD,
-    FIRMWARE_UPDATE_TYPED_WORD, ForgetDeviceInput, ForgetDeviceText, ForgetKind,
-    REPLACE_TYPED_WORD, back_up_first_label, back_up_first_label_json, confirm_gate,
-    confirm_gate_json, forget_device_text, forget_device_text_json,
+    BackupDestination, ConfirmAction, ConfirmGate, ConfirmLevel, DiscardChangesText,
+    ERASE_ALL_TYPED_WORD, FIRMWARE_UPDATE_TYPED_WORD, ForgetDeviceInput, ForgetDeviceText,
+    ForgetKind, REPLACE_TYPED_WORD, back_up_first_label, back_up_first_label_json, confirm_gate,
+    confirm_gate_json, discard_changes_text, discard_changes_text_json, forget_device_text,
+    forget_device_text_json,
 };
 pub use connect_sweep::{
     ConnectSweepSettings, USB_CHARGER_CHECK_INTERVAL_MS, UsbChargingMode, usb_charger_decision,
@@ -557,9 +558,10 @@ pub use recipe_rules::{
     step_end_json,
 };
 pub use recipe_run::{
-    ARMED_SCREEN_HOLD_MS, DETACH_WINDOW_MS, DONE_FADE_MS, FlowEnd, RUN_TIMEOUT_MS, RecipeRun,
-    ResumeFacts, RunAction, RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading,
-    SCREEN_LONG_STEP_S, end_reason,
+    ARMED_SCREEN_HOLD_MS, BrewDebitBag, BrewDebitPlan, CaptureAuthority, CaptureCheckpoint,
+    CaptureRevision, DETACH_WINDOW_MS, DONE_FADE_MS, FlowClaim, FlowEnd, LiveBrewSummaryDraft,
+    OpenRunProjection, OwnedShot, OwnerRelease, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction,
+    RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
 };
 pub use recipe_store::{
     LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,
@@ -603,7 +605,11 @@ pub use scale_buttons::{
     button_actions_for_json, button_pill_ms, default_button_action, offered_on_dose,
     resolve_button_action,
 };
-pub use screen_hold::{ScreenHoldInput, holds_screen, holds_screen_json};
+pub use screen_hold::{
+    IdleDisplayDecision, IdleDisplayInput, KeepAwakeMode, KeepScreenAwake, ScreenHoldInput,
+    holds_screen, holds_screen_json, idle_display, idle_display_json, keep_awake_effective_minutes,
+    keep_awake_minute_choices,
+};
 pub use session::SessionTimer;
 pub use setting_copy::{SettingCopy, SettingCopyInput, setting_copy, setting_copy_json};
 pub use settings_import::{ImportedDe1AppSettings, import_settings_tdb};
@@ -619,7 +625,10 @@ pub use shot_capture::{
     AsRunShot, CompletedShot, DoseProvenance, LockedCapture, ShotCaptureContext, ShotSelections,
     assemble_stored_shot, parse_shot_capture_context, parse_shot_selections,
 };
-pub use shot_dose::{EditedShotDose, edit_shot_dose, edit_shot_dose_json};
+pub use shot_dose::{
+    DoseProvenanceInput, DoseProvenanceLine, EditedShotDose, dose_provenance_line,
+    dose_provenance_line_json, dose_provenance_source, edit_shot_dose, edit_shot_dose_json,
+};
 pub use shot_effects::{
     BagWeight, ShotBagMove, ShotBagMoveInput, ShotDebit, ShotDebitInput, ShotEffects,
     ShotEffectsInput, shot_bag_move, shot_bag_move_json, shot_debit, shot_debit_json, shot_effects,

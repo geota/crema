@@ -18,7 +18,7 @@ import {
 } from './idle-sleep';
 
 const SLEEP: CoreOutput = {
-	events: [{ type: 'IdleSleepRequested', content: { attempt: 1 } }],
+	events: [{ type: 'IdleSleepRequested' }],
 	commands: []
 };
 
@@ -29,21 +29,30 @@ function harness(minutes = 60) {
 	const applied: CoreOutput[] = [];
 	let now = 1_000_000;
 	let current = minutes;
+	const ticks: number[][] = [];
 	const core = {
 		idleSleep: vi.fn(async (input: IdleSleepInput, nowMs: number) => {
 			fed.push([input, nowMs]);
-			return input.type === 'Tick' ? SLEEP : { events: [], commands: [] };
+			return { events: [], commands: [] };
+		}),
+		// The core's one presence tick: recorded as the idle sleep's Tick.
+		presenceTick: vi.fn(async (localMs: number, utcMs: number, coreMs: number, idleNowMs: number) => {
+			ticks.push([localMs, utcMs, coreMs, idleNowMs]);
+			fed.push([{ type: 'Tick' }, idleNowMs]);
+			return SLEEP;
 		})
 	};
 	const runner = new IdleSleepRunner({
 		core,
 		apply: (out) => applied.push(out),
 		now: () => now,
-		minutes: () => current
+		minutes: () => current,
+		scheduleClock: () => ({ localMs: now + 3_600_000, utcMs: now, coreMs: now / 2 })
 	});
 	return {
 		runner,
 		fed,
+		ticks,
 		applied,
 		inputs: () => fed.map(([i]) => i),
 		advance: (ms: number) => (now += ms),
@@ -93,6 +102,17 @@ describe('IdleSleepRunner', () => {
 			{ type: 'Configure', content: { minutes: 15 } },
 			{ type: 'Tick' }
 		]);
+	});
+
+	it('ticks through the core\'s one presence tick, schedule clocks included', async () => {
+		const h = harness();
+		const at = h.now();
+		h.runner.tick();
+		await flush();
+		// The schedule and the idle sleep in one call, in the core's order
+		// (#1026 review 7): no separate schedule tick to race.
+		expect(h.ticks).toEqual([[at + 3_600_000, at, at / 2, at]]);
+		expect(h.inputs().filter((i) => i.type === 'Tick')).toHaveLength(1);
 	});
 
 	it('stamps every input with the wall clock', async () => {

@@ -53,10 +53,9 @@
 	import PeNumber from './PeNumber.svelte';
 	import { formatWeight, getSettingsStore } from '#lib/settings/index.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
-	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { currentPickLockInput, SaveOrigin, saveLoadPlan, showSaved } from '#lib/brew/load-verdict.js';
-	import { guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
+	import { confirmDiscardChanges, guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import { usePhoneBar } from '#lib/shell/phone-bar.svelte.js';
 	import PhoneOverflowSheet, { type OverflowItem } from '#lib/shell/PhoneOverflowSheet.svelte';
@@ -375,10 +374,7 @@
 
 	/** Discard edits — revert the draft to its loaded baseline. */
 	async function discard(): Promise<void> {
-		if (dirty && !await confirmAction({ type: 'discardChanges' }, {
-			message: 'Discard all changes to this profile?',
-			confirmLabel: 'Discard'
-		})) return;
+		if (dirty && !await confirmDiscardChanges()) return;
 
 		const base = baseline ?? blankProfile();
 		draft = { ...base, segments: base.segments.map((s) => ({ ...s })) };
@@ -402,10 +398,7 @@
 
 	/** Back to wherever the user came from (Brew or Profiles per `returnPath`). */
 	async function back(): Promise<void> {
-		if (dirty && !await confirmAction({ type: 'discardChanges' }, {
-			message: 'Leave the editor? Unsaved changes will be lost.',
-			confirmLabel: 'Leave'
-		})) return;
+		if (dirty && !await confirmDiscardChanges()) return;
 
 		guard.release();
 		void goto(returnPath);

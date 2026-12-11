@@ -2,6 +2,8 @@ package coffee.crema.ui
 
 import coffee.crema.settings.AppPrefs
 import coffee.crema.settings.SettingsStore
+import coffee.crema.settings.defaultKeepScreenAwake
+import coffee.crema.settings.defaultScreensaverAfterMin
 import coffee.crema.settings.hotWaterDose
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -21,7 +23,8 @@ internal class SettingsController(
     private val uiState: () -> MainUiState,
     private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
     /** True on tablet-class displays (≥600dp smallest width) — the form-factor
-     *  default for [MainUiState.keepConnectedScreenOff] (tablet on / phone off). */
+     *  default for [MainUiState.keepConnectedScreenOff] (tablet on / phone off),
+     *  the screensaver and "Keep screen awake" (X41). */
     val isTablet: Boolean,
     /** The remembered addresses live on the connection controller. */
     private val connectionState: () -> ConnectionController.State,
@@ -75,8 +78,11 @@ internal class SettingsController(
             grindAutoSave = p.grindAutoSave,
             idleSleepMin = p.idleSleepMin ?: DEFAULT_IDLE_SLEEP_MIN,
             machineSchedule = p.machineSchedule,
-            screensaverAfterMin = p.screensaverAfterMin,
-            wakeMachineWithSaver = p.wakeMachineWithSaver,
+            displayIdle = DisplayIdleUi(
+                screensaverAfterMin = (p.screensaverAfterMin ?: defaultScreensaverAfterMin(isTablet)).coerceAtLeast(0),
+                keepScreenAwake = p.keepScreenAwake ?: defaultKeepScreenAwake(isTablet),
+                wakeMachineWithSaver = p.wakeMachineWithSaver,
+            ),
             sleepOnQuit = p.sleepOnQuit,
             // Resolve the nullable pref against the form-factor default (#65).
             keepConnectedScreenOff = p.keepConnectedScreenOff ?: isTablet,
@@ -87,7 +93,6 @@ internal class SettingsController(
             autoUpdateCheck = p.autoUpdateCheck,
             lastUpdateCheckAtMs = p.lastUpdateCheckAtMs,
             lastSeenLatestVersion = p.lastSeenLatestVersion,
-            lastBrewLogMethod = p.lastBrewLogMethod,
             grinderModel = p.grinderModel,
             baristaName = p.baristaName,
             showDebugPanel = p.showDebugPanel,
@@ -118,7 +123,10 @@ internal class SettingsController(
             profileCleared = p.profileCleared && p.activeProfileId == null,
             // The recipe Manual reopens on (brew-modes §2): the core's
             // brew_selection falls back to the profile while it isn't live.
-            activeRecipeId = p.activeRecipeId,
+            brewLibrary = it.brewLibrary.copy(
+                activeRecipeId = p.activeRecipeId,
+                lastBrewLogMethod = p.lastBrewLogMethod,
+            ),
             proxyRole = p.proxyRole,
             proxyPrimaryHost = p.proxyPrimaryHost,
             proxyPrimaryPort = p.proxyPrimaryPort,
@@ -229,6 +237,7 @@ internal class SettingsController(
         idleSleepMin = uiState().idleSleepMin,
         machineSchedule = uiState().machineSchedule,
         screensaverAfterMin = uiState().screensaverAfterMin,
+        keepScreenAwake = uiState().keepScreenAwake,
         wakeMachineWithSaver = uiState().wakeMachineWithSaver,
         sleepOnQuit = uiState().sleepOnQuit,
         keepConnectedScreenOff = uiState().keepConnectedScreenOff,
@@ -470,13 +479,21 @@ internal class SettingsController(
 
     /** Set the screensaver idle timeout, minutes (0 = never). Persisted. */
     fun setScreensaverAfterMin(minutes: Int) {
-        updateUi { it.copy(screensaverAfterMin = minutes.coerceIn(0, 120)) }
+        updateUi { it.copy(displayIdle = it.displayIdle.copy(screensaverAfterMin = minutes.coerceAtLeast(0))) }
+        persistPrefs()
+    }
+
+    /** "Keep screen awake": a device-local display hold; never changes the
+     *  DE1 sleep timer. Zero minutes read as one. */
+    fun setKeepScreenAwake(choice: coffee.crema.core.KeepScreenAwake) {
+        val clean = choice.copy(minutes = choice.minutes.coerceIn(1u, Int.MAX_VALUE.toUInt()))
+        updateUi { it.copy(displayIdle = it.displayIdle.copy(keepScreenAwake = clean)) }
         persistPrefs()
     }
 
     /** Toggle the coupled machine wake on saver dismiss. Persisted. */
     fun setWakeMachineWithSaver(on: Boolean) {
-        updateUi { it.copy(wakeMachineWithSaver = on) }
+        updateUi { it.copy(displayIdle = it.displayIdle.copy(wakeMachineWithSaver = on)) }
         persistPrefs()
     }
 

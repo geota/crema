@@ -10,7 +10,13 @@ import coffee.crema.core.IdleActivity
 import coffee.crema.core.MachineState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** How long after a DE1 connects the one-time "nearby" setup waits — long
@@ -60,16 +66,28 @@ internal class PresenceController(
     appInForeground: Boolean = true,
     /** The user's wake / sleep schedule as the core's `MachineSchedule` JSON. */
     private val scheduleJson: () -> String = { """{"enabled":false}""" },
+    /** The keep-alive may need the fresh deadline on the first tick after a wake. */
+    private val onIdleSleepTick: () -> Unit = {},
 ) {
     /** The idle-sleep timer's feed (see [IdleSleepRunner]): every input goes to
      *  the core with `elapsedRealtime`, and the output (the Sleep write, a
-     *  throttled UserPresent poke on activity, events) routes like any other. */
+     *  throttled UserPresent poke on activity, events) routes like any other.
+     *  Its tick is the core's one presence tick: the schedule (local and UTC
+     *  time of the same instant, whose difference the core watches for DST),
+     *  then the idle sleep, in the core's order (#1026 review 7). */
     private val idleSleep by lazy {
         IdleSleepRunner(
             scope = scope,
             clock = { SystemClock.elapsedRealtime() },
             feed = { input, now ->
                 lane.route("Idle sleep") { bridge.idleSleep(idleSleepInputJson(input), now.toULong()) }
+            },
+            onTick = { now ->
+                lane.route("Presence tick") {
+                    val utc = System.currentTimeMillis()
+                    bridge.presenceTick(ScheduleClock.localNowMs(utc), utc, now.toULong(), now.toULong())
+                }
+                onIdleSleepTick()
             },
         )
     }
@@ -83,8 +101,8 @@ internal class PresenceController(
     /** Monotonic ms of the last user interaction (the screensaver's idle
      *  clock) — bumped by the activity's root touch interceptor and by machine
      *  transitions into active modes. */
-    @Volatile
-    private var lastInteractionAtMs: Long = SystemClock.elapsedRealtime()
+    private val lastInteractionAtMs = MutableStateFlow(SystemClock.elapsedRealtime())
+    val displayLastActivity = lastInteractionAtMs.asStateFlow()
 
     /** Whether the activity is started (visible). */
     @Volatile
@@ -110,12 +128,9 @@ internal class PresenceController(
     private var nearbyPausedAddress: String? = null
 
     init {
-        lane.on<Event.IdleSleepRequested> { event ->
+        lane.on<Event.IdleSleepRequested> {
             lastIdleSleepAtMs = SystemClock.elapsedRealtime()
-            appendLog(
-                "Idle for ${uiState().idleSleepMin} min — putting the DE1 to sleep" +
-                    if (event.content.attempt > 1u) " (retry)" else "",
-            )
+            appendLog("Idle for ${uiState().idleSleepMin} min — putting the DE1 to sleep")
         }
         lane.on<Event.IdleSleepBlocked> { event ->
             appendLog(
@@ -123,7 +138,6 @@ internal class PresenceController(
                     (event.content.state?.let { " (${it.string})" } ?: ""),
             )
         }
-        lane.on<Event.IdleSleepUnconfirmed> { appendLog("Idle sleep: the DE1 never reported Sleep — timer re-armed") }
         lane.on<Event.ScheduleDue> { event ->
             appendLog(if (event.content.action == coffee.crema.core.ScheduleAction.Wake) "Schedule — wake time" else "Schedule — sleep time")
         }
@@ -151,16 +165,6 @@ internal class PresenceController(
         lane.route("Schedule") { bridge.setMachineSchedule(schedule, ScheduleClock.localNowMs()) }
     }
 
-    /** One schedule check: local and UTC time of the same instant (their
-     *  difference is the zone offset, which the core watches for DST), and
-     *  the core clock. */
-    fun scheduleTick() {
-        lane.route("Schedule") {
-            val utc = System.currentTimeMillis()
-            bridge.scheduleTick(ScheduleClock.localNowMs(utc), utc, SystemClock.elapsedRealtime().toULong())
-        }
-    }
-
     // ── The idle-sleep timer ─────────────────────────────────────────────────
 
     /** The DE1 link came up or went. */
@@ -173,13 +177,21 @@ internal class PresenceController(
     fun idleActivity(activity: IdleActivity) = idleSleep.activity(activity)
 
     /** A screen / route change — activity for the idle-sleep timer. */
-    fun noteNavigation() = idleSleep.activity(IdleActivity.Navigation)
+    fun noteNavigation() {
+        noteDisplayActivity()
+        idleSleep.activity(IdleActivity.Navigation)
+    }
+
+    /** Display-only activity, distinct from the DE1 sleep clock. */
+    fun noteDisplayActivity() {
+        lastInteractionAtMs.value = SystemClock.elapsedRealtime()
+    }
 
     /** Bump the saver's idle clock and tell the idle-sleep timer (throttled to
      *  one a second, see [IdleSleepRunner.activity]). Called on every touch
      *  (MainActivity's root interceptor, Initial pass, never consumes). */
     fun noteUserInteraction() {
-        lastInteractionAtMs = SystemClock.elapsedRealtime()
+        noteDisplayActivity()
         idleSleep.activity(IdleActivity.Touch)
     }
 
@@ -187,10 +199,10 @@ internal class PresenceController(
      *  (so it doesn't fire seconds after a long absence) and the idle-sleep
      *  timer restarts. */
     fun noteForegroundReturn() {
-        lastInteractionAtMs = SystemClock.elapsedRealtime()
+        noteDisplayActivity()
         idleSleep.activity(IdleActivity.Foreground)
         // A foreground return is when a throttled tick catches up.
-        scheduleTick()
+        idleSleep.tick()
     }
 
     // ── Sleep & screensaver ───────────────────────────────────────────────────
@@ -229,11 +241,11 @@ internal class PresenceController(
             updateUi { it.copy(saverVisible = true) }
         } else if (!asleep && wasAsleep && uiState().saverVisible && !scheduledWake()) {
             updateUi { it.copy(saverVisible = false) }
-            lastInteractionAtMs = SystemClock.elapsedRealtime()
+            noteDisplayActivity()
         }
         // The saver's idle clock only — the core's idle-sleep timer sees
         // every machine state itself.
-        if (mode || state == MachineState.Espresso) lastInteractionAtMs = SystemClock.elapsedRealtime()
+        if (mode || state == MachineState.Espresso) noteDisplayActivity()
     }
 
     /** The machine just woke on the schedule, not by someone's hand. */
@@ -258,31 +270,32 @@ internal class PresenceController(
         return fresh
     }
 
-    /** The idle checker: every 30 s, show the saver once idle passes the
-     *  threshold — never during a shot / steam / cleaning / an upload
-     *  (de1app + Decenza's operation guards; a blocked trigger simply
-     *  re-arms). Screen only: machine sleep is the idle-sleep timer's, which
-     *  starts ticking here too. */
-    fun startScreensaverClock() {
+    /** Start the display-only saver on its idle deadline, never while the
+     *  existing operation guards block it (de1app + Decenza). The independent
+     *  machine sleep and schedule clocks retain their own cadences. */
+    fun startScreensaverClock(ui: StateFlow<MainUiState>) {
+        // The schedule and the idle sleep, one tick while Crema runs.
         idleSleep.start()
-        // The schedule: on the idle tick's cadence while Crema runs.
         scope.launch {
-            while (true) {
-                delay(IDLE_SLEEP_TICK_MS)
-                scheduleTick()
-            }
-        }
-        scope.launch {
-            while (true) {
-                delay(30_000)
-                val s = uiState()
-                val afterMin = s.screensaverAfterMin
-                if (afterMin <= 0 || s.saverVisible) continue
-                val idleMs = SystemClock.elapsedRealtime() - lastInteractionAtMs
-                if (idleMs < afterMin * 60_000L) continue
-                if (machineBusyForSaver(s)) continue
-                showSaver()
-            }
+            val prefs = ui.map { it.screensaverAfterMin to it.saverVisible }
+                .distinctUntilChanged()
+            combine(lastInteractionAtMs, prefs) { last, settings -> last to settings }
+                .collectLatest { (last, settings) ->
+                    val (afterMin, visible) = settings
+                    if (visible) return@collectLatest
+                    followIdleScreensaver(
+                        last, afterMin, SystemClock::elapsedRealtime,
+                        busy = { machineBusyForSaver(uiState()) },
+                        show = {
+                            // A fresh touch or preference change may already
+                            // have landed before the flow cancels this job.
+                            val s = uiState()
+                            if (lastInteractionAtMs.value == last &&
+                                (s.screensaverAfterMin to s.saverVisible) == settings
+                            ) showSaver()
+                        },
+                    )
+                }
         }
     }
 

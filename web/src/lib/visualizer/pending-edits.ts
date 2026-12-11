@@ -140,6 +140,42 @@ export function markShotEdit(id: string, edit: ShotEdit): void {
 	put(id, { ...current, tags, nextAttemptAt: undefined, attempts: undefined });
 }
 
+/**
+ * Record everything one shot detail Save changed on a shot already on
+ * Visualizer, in one write (X43): the annotations, the barista, and the tags
+ * as stored before and as saved (the net change, through the core's
+ * `mark_tag_edit`, so a website tag edit is never undone). Call it before the
+ * row is saved, as {@link markShotEdit}.
+ */
+export function markShotEdits(
+	id: string,
+	edit: {
+		readonly annotations?: boolean;
+		readonly barista?: boolean;
+		readonly tags?: { readonly before: readonly string[]; readonly after: readonly string[] } | null;
+	}
+): void {
+	if (!edit.annotations && !edit.barista && !edit.tags) return;
+	const current = pendingEdit(id) ?? {};
+	const tags = edit.tags
+		? (JSON.parse(
+				wasmMarkTagEdit(
+					JSON.stringify(current.tags ?? {}),
+					JSON.stringify(edit.tags.before),
+					JSON.stringify(edit.tags.after)
+				)
+			) as TagMarks)
+		: current.tags;
+	put(id, {
+		...current,
+		...(edit.annotations ? { annotations: true } : {}),
+		...(edit.barista ? { barista: true } : {}),
+		...(tags !== undefined ? { tags } : {}),
+		nextAttemptAt: undefined,
+		attempts: undefined
+	});
+}
+
 /** Replace `id`'s pending edit with `next` (dropped once it owes nothing). */
 export function settlePendingEdit(id: string, next: PendingEdit | undefined): void {
 	put(id, next);

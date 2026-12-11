@@ -103,7 +103,6 @@
 	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
 	import { WeightChipShows } from '#lib/core/crema-core.js';
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
-	import { hasRememberedDevice } from '#lib/ble/launch-reconnect.js';
 	import {
 		getBeanStore,
 		roasterMarkTone,
@@ -2230,31 +2229,19 @@
 	const chipWeightM = $derived(
 		chip.scale === 'dose' ? convertWeight(chip.doseG, prefs.weightUnit) : weightM
 	);
-	/**
-	 * "Use ‹name› as cup scale": the cup scale is remembered but down, the dose
-	 * scale is up, and no shot runs.
-	 */
-	const cupGone = $derived(
-		!scaleConnected &&
-			doseScale.state === 'ready' &&
-			!running &&
-			(void ui.scaleState, hasRememberedDevice('scale'))
-	);
 	/** The Dose stepper's dose-scale extras (badge, line, action). */
 	const doseInfo = $derived(
 		doseStepperView({
 			follow: doseScale.follow,
 			doseName,
 			unit: prefs.weightUnit,
-			ratio,
-			cupGone
+			ratio
 		})
 	);
 	function onDoseAction(kind: DoseAction): void {
 		if (!app) return;
 		if (kind === 'pause' || kind === 'resume') void app.setDoseFollowPaused(kind === 'pause');
 		else if (kind === 'offer') void app.useCupWeightAsDose();
-		else void app.swapScaleRoles();
 	}
 	/** Tapping the weight tile tares the scale it shows. */
 	function tapChip(): void {

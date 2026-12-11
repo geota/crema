@@ -505,12 +505,15 @@ class ScaleBleManager(
 
     /**
      * Wait for the last [disconnect]'s transport release, up to [timeoutMs]:
-     * the device is free for another manager to connect (Swap roles, #665,
-     * so the other role's connect doesn't race this teardown and retry).
+     * the previous explicitly chosen device has been released before the next
+     * connection attempt begins.
      */
-    suspend fun awaitRelease(timeoutMs: Long = RELEASE_WAIT_MS) {
-        withTimeoutOrNull(timeoutMs) { release?.join() }
-    }
+    suspend fun awaitRelease(timeoutMs: Long = RELEASE_WAIT_MS): Boolean =
+        withTimeoutOrNull(timeoutMs) {
+            val job = release
+            job?.join()
+            job?.isCancelled != true
+        } == true
 
     /**
      * End this manager for good — from `ConnectionController.close()` on VM

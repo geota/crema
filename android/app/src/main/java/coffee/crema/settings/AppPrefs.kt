@@ -26,6 +26,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonObject
 import java.io.File
@@ -220,8 +222,13 @@ data class AppPrefs(
     // ── Screensaver (platform extras — deliberately NOT in CommonSettings; the
     // backup design keeps screensaver per-shell) ───────────────────────────────
     /** Idle minutes before the screensaver shows; 0 = never. Display only — the
-     *  machine's sleep is [idleSleepMin]'s. */
-    val screensaverAfterMin: Int = 30,
+     *  machine's sleep is [idleSleepMin]'s. Null = never set: the form-factor
+     *  default ([defaultScreensaverAfterMin]). */
+    val screensaverAfterMin: Int? = null,
+    /** "Keep screen awake" (X41, amended 2026-12-09). Null = never set, or an
+     *  old or unreadable value: the form-factor default
+     *  ([defaultKeepScreenAwake]). */
+    val keepScreenAwake: coffee.crema.core.KeepScreenAwake? = null,
     /** LEGACY, read only to migrate into [idleSleepMin]: the old "Sleep machine
      *  with screensaver" coupling, the only app-side idle sleep before the
      *  idle timer. No longer shown or acted on. */
@@ -400,8 +407,21 @@ internal fun resolveIdleSleep(
 ): AppPrefs = when {
     stored == null -> AppPrefs(idleSleepMin = defaultMin())
     stored.idleSleepMin != null -> stored
-    else -> stored.copy(idleSleepMin = fromSaver(stored.screensaverAfterMin, stored.sleepMachineWithSaver))
+    // The old saver default was 30 for everyone.
+    else -> stored.copy(idleSleepMin = fromSaver(stored.screensaverAfterMin ?: 30, stored.sleepMachineWithSaver))
 }
+
+/** X41 defaults (owner, 2026-12-09): a tablet shows its saver after 30 min,
+ *  a phone has none. */
+fun defaultScreensaverAfterMin(isTablet: Boolean): Int = if (isTablet) 30 else 0
+
+/** X41 defaults (owner, 2026-12-09): a tablet holds the screen until its saver
+ *  starts; a phone leaves it to the device setting. 30 min is the time offered
+ *  on switching to a duration. */
+fun defaultKeepScreenAwake(isTablet: Boolean): coffee.crema.core.KeepScreenAwake = coffee.crema.core.KeepScreenAwake(
+    mode = if (isTablet) coffee.crema.core.KeepAwakeMode.UntilSaver else coffee.crema.core.KeepAwakeMode.Device,
+    minutes = 30u,
+)
 
 /** A companion association that exists but has no platform id (API 31–32). */
 const val COMPANION_ID_UNKNOWN = -1
@@ -586,7 +606,9 @@ internal fun resolveHotWater(prefs: AppPrefs, fileExisted: Boolean, marker: Stor
 private data class PersistedPrefs(
     val common: CommonSettings,
     // ── Platform extras (per-device / Android-only; never cross-shell) ────────
-    val screensaverAfterMin: Int = 30,
+    val screensaverAfterMin: Int? = null,
+    /** "Keep screen awake" (X41); null = the form-factor default. */
+    val keepScreenAwake: coffee.crema.core.KeepScreenAwake? = null,
     val sleepMachineWithSaver: Boolean = true,
     val wakeMachineWithSaver: Boolean = true,
     val sleepOnQuit: Boolean = true,
@@ -630,6 +652,7 @@ private data class PersistedPrefs(
 private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
     common = toCommonSettings(),
     screensaverAfterMin = screensaverAfterMin,
+    keepScreenAwake = keepScreenAwake,
     sleepMachineWithSaver = sleepMachineWithSaver,
     wakeMachineWithSaver = wakeMachineWithSaver,
     sleepOnQuit = sleepOnQuit,
@@ -669,6 +692,7 @@ private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
 
 private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSettings(common).copy(
     screensaverAfterMin = screensaverAfterMin,
+    keepScreenAwake = keepScreenAwake,
     sleepMachineWithSaver = sleepMachineWithSaver,
     wakeMachineWithSaver = wakeMachineWithSaver,
     sleepOnQuit = sleepOnQuit,
@@ -823,6 +847,8 @@ data class ConfigSnapshot(
     val doseFollow: coffee.crema.core.DoseFollowView? = null,
     /** The hub's dose scale (#667): its link and name; null = none. */
     val doseScale: DoseScaleSnapshot? = null,
+    /** Display-only hub Brew scale identity and connection, independent of a remote's attachment. */
+    val brewScale: DoseScaleSnapshot? = null,
     /** The hub's machine schedule (#678): a paired remote shows it read-only,
      *  "Set on ‹hub›", and never arms one of its own. Absent from a hub before
      *  #678, and then unknown on the remote, never "Off". */
@@ -879,6 +905,8 @@ data class GrinderUpdate(
 data class DoseScaleSnapshot(
     val connected: Boolean = false,
     val name: String? = null,
+    /** Suffix only; never a full Bluetooth address. */
+    val shortId: String? = null,
 )
 
 /**
@@ -897,7 +925,17 @@ data class DoseFollowUpdate(
 /** Decode `prefs.json`'s text: the nested shape, or a pre-unification FLAT
  *  [AppPrefs] (decoded directly; the next save rewrites it nested). */
 internal fun decodePrefs(json: Json, text: String): AppPrefs {
-    val obj = json.parseToJsonElement(text).jsonObject
+    val raw = json.parseToJsonElement(text).jsonObject
+    // An old, unknown or wrong-typed display choice must not make otherwise
+    // valid prefs unreadable: it reads as unset (the form-factor default).
+    val keepAwake = raw["keepScreenAwake"]?.let { runCatching { json.decodeFromJsonElement(coffee.crema.core.KeepScreenAwake.serializer(), it) }.getOrNull() }
+        ?.takeIf { it.minutes in 1u..Int.MAX_VALUE.toUInt() }
+    val saver = (raw["screensaverAfterMin"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it >= 0 }
+    val obj = JsonObject(
+        raw - "screenOffAfterMin" +
+            ("keepScreenAwake" to (keepAwake?.let { json.encodeToJsonElement(coffee.crema.core.KeepScreenAwake.serializer(), it) } ?: JsonNull)) +
+            ("screensaverAfterMin" to (saver?.let(::JsonPrimitive) ?: JsonNull)),
+    )
     val common = obj["common"] ?: return decodeFlatPrefs(json, obj)
     // The core's sanitize first, so one wrong-typed or out-of-range field
     // can't make the whole file unreadable.

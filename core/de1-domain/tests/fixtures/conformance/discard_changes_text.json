@@ -1,0 +1,15 @@
+{
+  "fn": "discard_changes_text",
+  "cases": [
+    {
+      "name": "all guarded editors",
+      "input": null,
+      "expected": {
+        "title": "Discard unsaved changes?",
+        "body": "Your edits haven’t been saved.",
+        "confirmLabel": "Discard",
+        "cancelLabel": "Keep editing"
+      }
+    }
+  ]
+}

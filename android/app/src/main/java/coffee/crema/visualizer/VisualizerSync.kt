@@ -1521,6 +1521,9 @@ class VisualizerSync(
     /** Whether shot [id] has an edit not yet sent to Visualizer: Free up space keeps it (#310 P6a, REVIEW-440 N1). */
     fun hasPendingEdit(id: String): Boolean = pendingEdits.containsKey(id)
 
+    /** Shot [id]'s unsent edit marks, for the tests. */
+    internal fun pendingEditFor(id: String): PendingEdit? = pendingEdits[id]
+
     /** Every Visualizer request's pacer; its bucket is stored in [VisualizerState.paceBucket]. */
     private val pacer = Pacer(
         json = json,

@@ -15,7 +15,7 @@ import { resolve } from 'node:path';
 import { zipSync } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeLocks } from '#lib/testing/fake-locks.js';
-import type { RestorePlan, StorePlan, VisualizerSyncPrefs } from '#lib/core/crema-core.js';
+import type { DeletedShot, RestorePlan, StorePlan, VisualizerSyncPrefs } from '#lib/core/crema-core.js';
 import type { Bean, Roaster } from '#lib/bean/model.js';
 import { sampleCountOf, type AnyShot, type StoredShot } from '#lib/history/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
@@ -39,7 +39,7 @@ async function boot() {
 	vi.resetModules();
 	const wasm = await import('#lib/wasm/de1_wasm.js');
 	wasm.initSync({ module: WASM });
-	const [engine, backup, bean, model, images, history, series, profiles, recipes, methods, settings, maintenance, viz, queue, marks, marker, restoreBoot, tabs, historyStore, historyDb] =
+	const [engine, backup, bean, model, images, history, series, profiles, recipes, methods, settings, maintenance, viz, queue, marks, marker, restoreBoot, tabs, historyStore, historyDb, ledger] =
 		await Promise.all([
 			import('./engine'),
 			import('#lib/backup/index.js'),
@@ -60,7 +60,8 @@ async function boot() {
 			import('./boot'),
 			import('./tab-safety'),
 			import('#lib/history/store.svelte.js'),
-			import('#lib/history/history-db.js')
+			import('#lib/history/history-db.js'),
+			import('#lib/history/deleted-shots.js')
 		]);
 	historyStore.setHistoryStoreDefaultsForTest({ backend: BACKEND === 'legacy' ? 'legacy' : 'auto', locks: null });
 	// What the app's start-up does before anything reads settings.
@@ -99,6 +100,7 @@ async function boot() {
 		marker,
 		restoreBoot,
 		tabs,
+		ledger,
 		beans: bean.getBeanStore,
 		history: history.getHistoryStore,
 		profiles: profiles.getProfileStore,
@@ -266,6 +268,8 @@ interface LocalSpec {
 	visualizerPrefs?: Partial<VisualizerSyncPrefs>;
 	totalLitres?: number;
 	activeBeanId?: string;
+	/** The deleted-shots ledger's entries (#723, #956). */
+	deletedShots?: DeletedShot[];
 }
 
 /** The web store a matrix health entry names, by the key it reads. */
@@ -293,7 +297,8 @@ async function writeLocal(spec: LocalSpec): Promise<void> {
 		'common',
 		'visualizerPrefs',
 		'totalLitres',
-		'activeBeanId'
+		'activeBeanId',
+		'deletedShots'
 	]);
 	for (const key of Object.keys(spec)) if (!known.has(key)) throw new Error(`a local field this test can't build: ${key}`);
 	for (const key of Object.keys(spec.common ?? {})) if (key !== 'themeMode') throw new Error(`a common field this test can't build: ${key}`);
@@ -310,7 +315,10 @@ async function writeLocal(spec: LocalSpec): Promise<void> {
 					profiles: spec.profiles,
 					recipes: spec.recipes,
 					customMethods: spec.customMethods,
-					shots: shots.map((s) => ({ id: s.id, samples: s.hasSamples, completedAt: s.completedAt ?? 2, pinned: s.pinned }))
+					// A second of its own each, as Android seeds them: a shot deleted here
+					// goes on the deleted-shots ledger by its second and bag (#956), and
+					// must not share a key with a backup row of another id.
+					shots: shots.map((s, i) => ({ id: s.id, samples: s.hasSamples, completedAt: s.completedAt ?? 1_700_000_100_000 + i * 1_000, pinned: s.pinned }))
 				},
 				'here'
 			),
@@ -351,6 +359,9 @@ async function writeLocal(spec: LocalSpec): Promise<void> {
 		history.delete(id, { deleteRemote: true });
 		app.queue.enqueueEntry({ entity: 'shot', id, op: 'delete', visualizerId: `viz-${id}` });
 	}
+
+	// The ledger as a delete here keeps it: one localStorage entry per key.
+	if (spec.deletedShots) expect(app.ledger.restoreDeletedShots(spec.deletedShots)).toBe(true);
 
 	const settings = app.settings();
 	if (spec.common?.themeMode) settings.set('theme', spec.common.themeMode as never);

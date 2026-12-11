@@ -22,5 +22,11 @@ typeshare = { package = "typeshare-annotation", version = "1.0.5" }
 [dev-dependencies]
 serde_json = "1"
 
+# Exercise actual notification captures against the local SQLite authority.
+# Never link the store into the sans-IO app's production dependency graph.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+de1-history = { path = "../de1-history", features = ["store", "faults"] }
+tempfile = "3"
+
 [lints]
 workspace = true

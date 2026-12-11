@@ -6,8 +6,8 @@
 # the advisory `audit` job and a nightly one that runs ONLY the relay `fuzz` job,
 # the long `model` runs and the history benchmarks and browser gate
 # (every other job is guarded against scheduled runs). It does NOT
-# deploy, and neither does a push to `main`: the web deploys to Cloudflare
-# Pages only from release.yml on a `v*.*.*` tag. See DEPLOY.md.
+# deploy, and neither does a push to `main`: the web deploys to Cloudflare Workers Static Assets
+# only from release.yml on a `v*.*.*` tag or explicit main web hotfix. See DEPLOY.md.
 #
 # The main jobs (`rust`, `web` and `android`) run in parallel for shorter
 # wall-clock time. The required checks (`rust`, `web`, `deny`) run on every
@@ -149,6 +149,8 @@ jobs:
             common
             echo 'web:'
             echo "  - 'web/**'"
+            echo "  - 'deploy/**'"
+            echo "  - '.github/workflows/release.yml'"
             echo "  - '.nvmrc'"
             echo "  - 'scripts/**'"
             # Fixtures vitest reads from the Android tests.
@@ -290,7 +292,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-deny@0.22.1
           fallback: none # unknown version: fail, don't binstall
@@ -521,6 +523,9 @@ jobs:
           # The Motto 80 grinder driver: its own cargo-fuzz project.
           - crate: de1-grinder
             targets: fuzz_motto_notifications fuzz_motto_round_trip
+          # The Decent Temp and MEATER thermometer drivers: their own cargo-fuzz project.
+          - crate: de1-thermometer
+            targets: fuzz_thermometer_notifications
           # Foreign recipe imports: the same parser as the preview/apply bridges.
           - crate: de1-domain
             targets: fuzz_recipe_import
@@ -637,7 +642,7 @@ jobs:
 
       # Prebuilt wasm-pack binary — saves ~3 min over `cargo install`.
       - name: Install wasm-pack
-        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: wasm-pack@0.15.1
           fallback: none # unknown version: fail, don't binstall
@@ -680,6 +685,14 @@ jobs:
         working-directory: web
         run: pnpm build
 
+      - name: Validate assets-only deployment
+        working-directory: deploy
+        env:
+          CF_SEND_TELEMETRY: "false"
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check
+
       # The service worker of the build above (#172), in Chromium and WebKit:
       # the shell starts offline, every wasm file is precached, Google Fonts
       # are runtime-cached, and a new deploy is offered, never auto-applied.
@@ -720,7 +733,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install wasm-pack
-        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: wasm-pack@0.15.1
           fallback: none # unknown version: fail, don't binstall
@@ -926,7 +939,7 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - name: Install wasm-bindgen-cli
-        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
           fallback: none # unknown version: fail, don't binstall
@@ -997,7 +1010,7 @@ jobs:
           save-if: false
 
       - name: Install wasm-pack
-        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: wasm-pack@0.15.1
           fallback: none # unknown version: fail, don't binstall
@@ -1278,7 +1291,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-audit@0.23.0
           fallback: none # unknown version: fail, don't binstall

@@ -15,8 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 
 /**
- * Swap roles (#665, review-751): the other role connects a device only once
- * this role's transport let it go. [ScaleBleManager.awaitRelease] waits for
+ * Replacing a selected role waits for the previous transport to let it go. [ScaleBleManager.awaitRelease] waits for
  * the last disconnect's transport release, and gives up after its bound.
  */
 class ScaleReleaseTest {
@@ -61,7 +60,7 @@ class ScaleReleaseTest {
         m.connect(Handle("AA:AA"), "BOOKOO_SC 1111")
         m.disconnect()
         Thread { Thread.sleep(200); t.release.complete(Unit) }.start()
-        withTimeout(5_000) { m.awaitRelease() }
+        assertTrue(withTimeout(5_000) { m.awaitRelease() })
         assertTrue(t.released, "released before awaitRelease returned")
         m.close()
     }
@@ -73,13 +72,13 @@ class ScaleReleaseTest {
         m.connect(Handle("AA:AA"), "BOOKOO_SC 1111")
         m.disconnect()
         val start = System.nanoTime()
-        m.awaitRelease(timeoutMs = 300)
+        assertTrue(!m.awaitRelease(timeoutMs = 300))
         assertTrue(!t.released && (System.nanoTime() - start) / 1_000_000 < 3_000, "bounded, never stuck on a hung release")
         m.close()
     }
 
     @Test
     fun `nothing to wait for without a disconnect`() = runBlocking {
-        withTimeout(1_000) { scale(SlowRelease()).awaitRelease() }
+        assertTrue(withTimeout(1_000) { scale(SlowRelease()).awaitRelease() })
     }
 }

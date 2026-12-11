@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import coffee.crema.core.BrewSeries
 import coffee.crema.core.HistoryHeavy
+import coffee.crema.core.HistoryRecovery
 import coffee.crema.core.HistoryRole
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.core.LocalHealth
@@ -31,6 +32,7 @@ import coffee.crema.settings.toCommonSettings
 import coffee.crema.ui.BackupSnapshot
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.StreamedBackup
+import coffee.crema.ui.backupBundleJsonl
 import coffee.crema.ui.backupEnvelope
 import coffee.crema.ui.backupMark
 import coffee.crema.ui.backupTempFile
@@ -263,6 +265,98 @@ class HistorySourceTest {
     }
 
     @Test
+    fun `portable authority backup keeps the active run's shots and leaves out only its open record`() = runBlocking<Unit> {
+        val details = FileDetails(File(root, "series"), json)
+        val file = File(root, "portable.db")
+        val options = HistoryDbBridge.options(HistoryRole.AUTHORITY)
+        val initial = HistoryDbBridge.createRecovery(file, options, HistoryRecovery(emptyList(), ""))
+        bridges += initial
+        fun link(runId: String) = json.parseToJsonElement("""{"runId":"$runId","stepId":"s_example","stepNo":1,"stepCount":1}""")
+        fun linked(prefix: String, runId: String) = shots(1, prefix).single().copy(run = link(runId), recipeName = "Example drink")
+        val active = linked("active", "run:active")
+        val superseded = linked("superseded", "run:active")
+        val complete = linked("complete", "run:complete")
+        val partial = linked("partial", "run:partial")
+        val orphan = linked("orphan", "run:missing")
+        val legacy = shots(1, "legacy").single().copy(recipeName = "Old recipe")
+        val ordinary = shots(1, "ordinary").single()
+        val all = listOf(active, superseded, complete, partial, orphan, legacy, ordinary)
+        fill(initial, details, all)
+        // Raw future run records are passed through without a typed decode; exceed a page.
+        val completeRaw = """{ "id":"run:complete", "updatedAt":20, "status":"complete", "future":[null,1] }"""
+        val partialRaw = """{ "id":"run:partial", "updatedAt":30, "status":"partial", "future":{"keep":true} }"""
+        val opaque = List(SqliteHistorySource.BATCH + 1) { i ->
+            """{ "id":"run:opaque-${i.toString().padStart(3, '0')}", "updatedAt":10, "status":{"future":true} }"""
+        }
+        val runs = listOf(completeRaw, partialRaw) + opaque
+        val staleActiveRaw = """{ "id":"run:active", "updatedAt":1, "status":{"future":true} }"""
+        initial.now { it.mergeRuns(runs + staleActiveRaw) }
+        initial.closeAll()
+        // The capture RPC isn't exposed to Android yet. Seed the genuine device-local
+        // checkpoint in a synthetic authority; native tests cover its atomic writer.
+        val authority = """{"generation":0,"epoch":"fixture"}"""
+        val receipt = """{"checkpoint":{"stamp":{"authority":$authority,"lineage":"fixture","revision":1},"openRun":{"runId":"run:active","shots":[{"id":"${active.id}","link":${link("run:active")}}]},"sessionJson":"{}"},"fingerprint":[${List(32) { 0 }.joinToString(",")}]}"""
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("INSERT INTO meta(key,value) VALUES (?,?)", arrayOf("recipe_capture_authority", authority))
+            db.execSQL("INSERT INTO meta(key,value) VALUES (?,?)", arrayOf("recipe_capture_checkpoint", receipt))
+        }
+        val db = HistoryDbBridge.open(file, options).also { bridges += it }
+        val source = SqliteHistorySource.open(db, json, details)
+        val snap = sqliteSnapshot(source)
+        val before = source.writeMark()
+        // X42 (amended 2026-12-09): every shot, the in-progress run's linked ones too.
+        val expectedIds = all.map { it.id }.toSet()
+        val whole = backupBundleJsonl(snap, json, 1_790_000_000_000, "test", "R1a")
+        val wholeParsed = parseBackupBytes(whole.jsonl.toByteArray(), json, 1_790_000_000_000)
+        assertEquals(expectedIds, wholeParsed.shots.map { it.id }.toSet())
+        assertEquals(runs.toSet(), wholeParsed.runs.toSet())
+        val closingRaw = """{ "id":"run:active", "updatedAt":40, "status":"complete", "future":[42] }"""
+        val editedRaw = completeRaw.replace("20", "50")
+        fun closeFixture() {
+            // Simulate closure after the cut. This fixture alone edits the checkpoint;
+            // the raw runs are written through the normal core merge, moving writeSeq.
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+                it.execSQL("DELETE FROM meta WHERE key = 'recipe_capture_checkpoint'")
+            }
+            db.now { it.mergeRuns(listOf(closingRaw, editedRaw)) }
+        }
+        source.openWalk().use { cut ->
+            assertEquals(expectedIds.size, cut.count)
+            assertTrue(cut.next(1).single().id in expectedIds)
+            // Close just after the backup's cut opens, before either its run
+            // pages or its shot pages. The serializer must use this new token
+            // for both sections, not the live run table or the other open walk.
+            val closingSource = object : HistorySource by source {
+                override fun openWalk(): ShotWalk = source.openWalk().also { closeFixture() }
+            }
+            val built = build(sqliteSnapshot(closingSource), batch = 1)
+            val first = parseBackupBytes(linesOf(built.file).joinToString("\n", postfix = "\n").toByteArray(), json, 1_790_000_000_000)
+            assertEquals(expectedIds, first.shots.map { it.id }.toSet())
+            assertEquals(expectedIds, built.shotIds.toSet(), "free-up-space sees every backed-up row")
+            assertEquals(backupMark(before, backupEnvelope(snap, json).toString(), emptyList()), built.mark)
+            assertTrue(built.omitted.isEmpty(), "nothing is left out")
+            assertTrue(first.runs.none { it.contains("run:active") }, "the open run record waits for the next backup")
+            assertEquals(runs.toSet(), first.runs.toSet(), "raw closed run records frozen across all pages")
+            assertEquals(runs.toSet(), cut.exportRuns().toSet(), "run pages use this token, not the live table")
+            cut.rewind()
+            assertEquals(expectedIds, generateSequence { cut.next(2).takeIf { it.isNotEmpty() } }.flatten().map { it.id }.toSet())
+            for (shot in first.shots) {
+                val original = all.single { it.id == shot.id }
+                assertEquals(original.run, shot.run, "no stripped links: ${shot.id}")
+                assertEquals(original.samples.size, shot.samples.size)
+                assertEquals(original.samples.map { it.elapsedMs }, shot.samples.map { it.elapsedMs })
+            }
+        }
+        assertEquals(all.map { it.id }.toSet(), source.allRows().map { it.id }.toSet(), "local rows remain intact")
+        assertTrue(before != source.writeMark(), "closure invalidates the quick auto-backup mark")
+        val next = build(snap)
+        val after = parseBackupBytes(linesOf(next.file).joinToString("\n", postfix = "\n").toByteArray(), json, 1_790_000_000_000)
+        assertEquals(all.map { it.id }.toSet(), after.shots.map { it.id }.toSet())
+        assertEquals((runs - completeRaw + editedRaw + closingRaw).toSet(), after.runs.toSet())
+        assertEquals(emptyList(), db.releaseHolds())
+    }
+
+    @Test
     fun `a delete during the walk is held, written whole, then released rows first`() = runBlocking<Unit> {
         val details = FileDetails(File(root, "series"), json)
         val db = bridge("walk.db")
@@ -368,7 +462,7 @@ class HistorySourceTest {
         assertEquals(first, source.writeMark())
         val snap = sqliteSnapshot(source)
         val built = build(snap)
-        assertEquals(backupMark(first, backupEnvelope(snap, json, withShots = false), emptyList()), built.mark, "read before the walk")
+        assertEquals(backupMark(first, backupEnvelope(snap, json).toString(), emptyList()), built.mark, "read before the walk")
         source.delete(listOf("m00001"))
         assertTrue(first != source.writeMark())
     }
@@ -408,6 +502,8 @@ class HistorySourceTest {
             visualizerPrefs = DEFAULT_VISUALIZER_SYNC_PREFS,
             totalLitres = 0.0,
             addedBeans = emptyList(),
+            deletedShots = emptyList(),
+            deletedShotsUnavailable = false,
         )
 
         override fun machineBusy() = false

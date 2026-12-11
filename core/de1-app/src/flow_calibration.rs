@@ -435,7 +435,23 @@ impl CremaCore {
     /// [`take_stored_shot`](CremaCore::take_stored_shot) returns no output:
     /// the change event and any write go out with the next one.
     pub(crate) fn flow_cal_shot_stored(&mut self, shot: &StoredShot, ctx: &ShotCaptureContext) {
-        let Some((serial, mut row)) = self.flow_cal.pending.take() else {
+        let draft = self.take_flow_cal_shot_draft();
+        self.flow_cal_shot_stored_with_draft(shot, ctx, draft);
+    }
+
+    /// Move the completed draft beside its attributed capture. A later
+    /// physical completion must not attach its calibration to an older row.
+    pub(crate) fn take_flow_cal_shot_draft(&mut self) -> Option<(u32, LedgerRow)> {
+        self.flow_cal.pending.take()
+    }
+
+    pub(crate) fn flow_cal_shot_stored_with_draft(
+        &mut self,
+        shot: &StoredShot,
+        ctx: &ShotCaptureContext,
+        draft: Option<(u32, LedgerRow)>,
+    ) {
+        let Some((serial, mut row)) = draft else {
             return;
         };
         if ctx.replay {

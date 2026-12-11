@@ -196,11 +196,11 @@ internal fun streamBackupZip(
 ): StreamedBackup {
     try {
         val source = snap.history
-        val envelope = backupEnvelope(snap, json, withShots = false)
+        val envelope = backupEnvelope(snap, json)
         // Before the walk begins: a write during it moves the store past this mark.
-        val mark = source.writeMark()?.let { backupMark(it, envelope, photos) }
+        val mark = source.writeMark()?.let { backupMark(it, envelope.toString(), photos) }
         return source.openWalk().use { shots ->
-            walk(shots, envelope, mark, json, createdAtMs, appVersion, deviceLabel, photos, out, limits, batch, stop, onProgress, shotJson)
+            walk(shots, withBackupRuns(envelope, shots.exportRuns()), mark, json, createdAtMs, appVersion, deviceLabel, photos, out, limits, batch, stop, onProgress, shotJson)
         }
     } catch (t: Throwable) {
         releaseBackupFile(out)
@@ -351,7 +351,7 @@ private const val WALK_MOVED = "The shots changed while they were being backed u
 /**
  * Auto-backup's quick "changed?" mark (SQLite SPEC §9, #310 R1a): the
  * store's write mark with a hash of everything else a backup holds, the
- * envelope without its shots and each photo's id, size and time. The same
+ * envelope without its history and each photo's id, size and time. The same
  * mark means no history write and nothing else changed, so the walk and its
  * hash can be skipped. Whatever it can't see only builds a backup that the
  * content hash then finds unchanged.
@@ -370,10 +370,7 @@ internal fun backupMark(writeMark: String, envelope: String, photos: List<Pair<S
  * tried twice more; then the backup stops and says so, as it never reports
  * success for a backup that isn't complete (SPEC §7, #408 S5).
  */
-internal fun readWhole(snap: BackupSnapshot, shot: ShotRow): StoredShot = readWhole(snap.full, shot)
-
-/** [shot] whole through [full], as [readWhole]. */
-private fun readWhole(full: (ShotRow) -> StoredShot, shot: ShotRow): StoredShot {
+internal fun readWhole(full: (ShotRow) -> StoredShot, shot: ShotRow): StoredShot {
     var last: coffee.crema.history.HistoryReadException? = null
     repeat(BACKUP_READ_TRIES) {
         try {

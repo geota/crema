@@ -17,7 +17,7 @@ describe('the confirm adapter', () => {
 	afterEach(() => resolveActive(false));
 
 	it('a plain question drops a gate smuggled in through a variable', () => {
-		const smuggled = { message: 'm', confirmLabel: 'Go', danger: true, requireTyped: 'ERASE' };
+		const smuggled = { title: 't', message: 'm', confirmLabel: 'Go', danger: true, requireTyped: 'ERASE' };
 		void confirmDialog(smuggled as ConfirmOptions);
 		const shown = getActiveDialog()!.options;
 		expect(shown.danger).toBeUndefined();
@@ -26,13 +26,13 @@ describe('the confirm adapter', () => {
 	});
 
 	it('Erase all reaches the dialog with the core’s word and danger', () => {
-		void confirmAction({ type: 'eraseAll' }, { message: 'm', confirmLabel: 'Reset app' });
+		void confirmAction({ type: 'eraseAll' }, { title: 't', message: 'm', confirmLabel: 'Erase everything' });
 		const shown = getActiveDialog()!.options;
-		expect(shown).toMatchObject({ danger: true, requireTyped: 'ERASE', typedIgnoreCase: false, confirmLabel: 'Reset app' });
+		expect(shown).toMatchObject({ danger: true, requireTyped: 'ERASE', typedIgnoreCase: false, confirmLabel: 'Erase everything' });
 	});
 
 	it('a delete is a destructive yes with nothing to type', () => {
-		void confirmAction({ type: 'deleteBag' }, { message: 'm', confirmLabel: 'Delete' });
+		void confirmAction({ type: 'deleteBag' }, { title: 't', message: 'm', confirmLabel: 'Delete' });
 		const shown = getActiveDialog()!.options;
 		expect(shown.danger).toBe(true);
 		expect(shown.requireTyped).toBeUndefined();

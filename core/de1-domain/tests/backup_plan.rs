@@ -1326,6 +1326,208 @@ fn a_merge_with_shots_deleted_here_asks_and_bringing_them_back_does_not() {
     assert_eq!(replace.confirm, erase());
 }
 
+/// #956: Merge never brings back a shot deleted here whose row is gone; the
+/// deleted-shots ledger proves which (#1013): by the shot's id, or for an
+/// older entry without one, by its exact time and bag.
+#[test]
+fn a_merge_leaves_out_a_shot_on_the_deleted_shots_ledger() {
+    let bytes = backup_shots(&[("shot:web-1", 1_700_000_000_250, Some("  Example Bag "))]);
+    let by_id = entry(Some("shot:web-1"), 1_700_000_000_250, "example bag");
+    // An entry from before ids were kept, whose time is the shot's exact ms.
+    let older = entry(None, 1_700_000_000_250, "example bag");
+
+    for e in [&by_id, &older] {
+        for revive in [false, true] {
+            let plan = plan_of(
+                &bytes,
+                &ledger(std::slice::from_ref(e), json!({})),
+                RestoreMode::Merge,
+                revive,
+            );
+            assert_eq!(
+                plan.shots.deleted_left_out,
+                ["shot:web-1"],
+                "{e} revive {revive}"
+            );
+            assert!(plan.shots.add.is_empty() && plan.shots.revive.is_empty());
+            assert!(plan.shots.deleted_here.is_empty());
+            assert_eq!(plan.verdict, Verdict::Ok);
+            assert_eq!(plan.confirm, ConfirmLevel::None);
+        }
+        // Replace makes the device the backup: the shot comes back.
+        let replace = plan_of(
+            &bytes,
+            &ledger(std::slice::from_ref(e), json!({})),
+            RestoreMode::Replace,
+            false,
+        );
+        assert_eq!(replace.shots.add, ["shot:web-1"]);
+        assert!(replace.shots.deleted_left_out.is_empty());
+    }
+
+    // An older entry's coarse key (the second), another bag, or another id is
+    // another shot.
+    for e in [
+        entry(None, 1_700_000_000_000, "example bag"),
+        entry(None, 1_700_000_000_250, "other bag"),
+        entry(Some("shot:web-9"), 1_700_000_000_250, "example bag"),
+    ] {
+        let plan = plan_of(
+            &bytes,
+            &ledger(std::slice::from_ref(&e), json!({})),
+            RestoreMode::Merge,
+            false,
+        );
+        assert_eq!(plan.shots.add, ["shot:web-1"], "{e}");
+        assert!(plan.shots.deleted_left_out.is_empty());
+    }
+
+    // A live row with the id is kept, and a tombstone is offered back as
+    // before: the ledger only speaks for a shot with no row here.
+    let live = ledger(
+        std::slice::from_ref(&by_id),
+        json!({ "shots": [{ "id": "shot:web-1", "hasSamples": true }] }),
+    );
+    let plan = plan_of(&bytes, &live, RestoreMode::Merge, false);
+    assert_eq!(plan.shots.keep, 1);
+    assert!(plan.shots.deleted_left_out.is_empty());
+    let tombstone = ledger(
+        &[by_id],
+        json!({ "shots": [{ "id": "shot:web-1", "hasSamples": true, "deleted": true }] }),
+    );
+    let plan = plan_of(&bytes, &tombstone, RestoreMode::Merge, false);
+    assert_eq!(plan.shots.deleted_here, ["shot:web-1"]);
+    assert!(plan.shots.deleted_left_out.is_empty());
+}
+
+/// #1013: shot B, never deleted, in the same second as deleted shot A, on the
+/// same bag, or both bagless, or one bagless and one on a blank name. The
+/// ledger's entry for A (with its id, or as an older version wrote it, cut to
+/// the second) never leaves B out, with or without bring-back.
+#[test]
+fn a_merge_never_leaves_out_a_shot_in_the_same_second_as_a_deleted_one() {
+    let a_at = 1_700_000_000_100_u64;
+    let b_at = 1_700_000_000_900_u64;
+    for (a_bag, b_bag) in [
+        (Some("Example Bag"), Some(" example bag ")),
+        (None, None),
+        (None, Some("   ")),
+        (Some(""), None),
+    ] {
+        let a_name = a_bag.unwrap_or("").trim().to_lowercase();
+        let entries = [
+            entry(Some("shot:a"), a_at as i64, &a_name),
+            // As an older version wrote A's entry: the second, no id.
+            entry(None, 1_700_000_000_000, &a_name),
+        ];
+        let case = format!("{a_bag:?} {b_bag:?}");
+        for revive in [false, true] {
+            // Only B in the backup: it comes in.
+            let only_b = backup_shots(&[("shot:b", b_at, b_bag)]);
+            let plan = plan_of(
+                &only_b,
+                &ledger(&entries, json!({})),
+                RestoreMode::Merge,
+                revive,
+            );
+            assert_eq!(plan.shots.add, ["shot:b"], "{case} revive {revive}");
+            assert!(plan.shots.deleted_left_out.is_empty(), "{case}");
+
+            // Both: A stays out, B comes in.
+            let both = backup_shots(&[("shot:a", a_at, a_bag), ("shot:b", b_at, b_bag)]);
+            let plan = plan_of(
+                &both,
+                &ledger(&entries, json!({})),
+                RestoreMode::Merge,
+                revive,
+            );
+            assert_eq!(plan.shots.add, ["shot:b"], "{case} revive {revive}");
+            assert_eq!(
+                plan.shots.deleted_left_out,
+                ["shot:a"],
+                "{case} revive {revive}"
+            );
+            assert!(plan.shots.revive.is_empty());
+        }
+    }
+}
+
+/// #1013: a ledger that couldn't be read can't prove anything, so a Merge of
+/// shots is refused instead of bringing deleted ones back. Replace still
+/// runs, and a Merge with no shots isn't held up.
+#[test]
+fn a_merge_of_shots_is_refused_when_the_ledger_couldnt_be_read() {
+    let bytes = backup_shots(&[("shot:web-1", 1_700_000_000_250, Some("Example Bag"))]);
+    let unread = ledger(&[], json!({ "deletedShotsUnavailable": true }));
+    for revive in [false, true] {
+        let plan = plan_of(&bytes, &unread, RestoreMode::Merge, revive);
+        assert_eq!(plan.verdict, Verdict::Refused);
+        assert_eq!(plan.refusals[0].code, PlanCode::DeletedShotsUnavailable);
+    }
+    let replace = plan_of(&bytes, &unread, RestoreMode::Replace, false);
+    assert!(
+        replace
+            .refusals
+            .iter()
+            .all(|n| n.code != PlanCode::DeletedShotsUnavailable),
+        "{:?}",
+        replace.refusals
+    );
+    assert_eq!(replace.shots.add, ["shot:web-1"]);
+
+    let no_shots = backup_shots(&[]);
+    let plan = plan_of(&no_shots, &unread, RestoreMode::Merge, false);
+    assert!(
+        plan.refusals
+            .iter()
+            .all(|n| n.code != PlanCode::DeletedShotsUnavailable)
+    );
+}
+
+/// The web fixture with its one shot line replaced by `shots`: `(id, completed
+/// ms, bag name)`, `None` for a bagless shot.
+fn backup_shots(shots: &[(&str, u64, Option<&str>)]) -> Vec<u8> {
+    let lines = lines_of(WEB);
+    let template = lines.iter().find(|l| l["kind"] == "shot").unwrap().clone();
+    let mut out: Vec<Value> = Vec::new();
+    for line in lines {
+        if line["kind"] == "shot" {
+            for &(id, at, bag) in shots {
+                let mut shot = template.clone();
+                shot["id"] = json!(id);
+                shot["completedAt"] = json!(at);
+                match bag {
+                    Some(name) => shot["bean"]["name"] = json!(name),
+                    None => shot["bean"] = Value::Null,
+                }
+                out.push(shot);
+            }
+        } else {
+            out.push(line);
+        }
+    }
+    out[0]["shotCount"] = json!(shots.len());
+    to_bytes(&out)
+}
+
+/// One deleted-shots ledger entry; `id` `None` is one written before ids.
+fn entry(id: Option<&str>, completed_at: i64, bean_name: &str) -> Value {
+    let mut e = json!({ "completedAt": completed_at, "beanName": bean_name, "deletedAt": 1_700_000_500_000_i64 });
+    if let Some(id) = id {
+        e["shotId"] = json!(id);
+    }
+    e
+}
+
+/// A web device holding `entries` on its ledger, plus `extra` fields.
+fn ledger(entries: &[Value], extra: Value) -> LocalState {
+    let mut local = json!({ "shell": "web", "deletedShots": entries });
+    for (k, v) in extra.as_object().unwrap() {
+        local[k] = v.clone();
+    }
+    serde_json::from_value(local).unwrap()
+}
+
 #[test]
 fn a_refused_merge_asks_nothing() {
     let plan = plan_of(
@@ -1546,11 +1748,13 @@ fn the_deleted_shots_ledger_rides_a_backup() {
             completed_at: 1_700_000_123_000,
             bean_name: "sample bag".into(),
             deleted_at: 30,
+            shot_id: None,
         },
         DeletedShot {
             completed_at: 1_700_000_999_000,
             bean_name: "other bag".into(),
             deleted_at: 5,
+            shot_id: None,
         },
     ];
     let merged = record_deleted_shots(&RecordDeletedInput {

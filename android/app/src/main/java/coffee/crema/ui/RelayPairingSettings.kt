@@ -109,8 +109,8 @@ internal fun RelayPairingRows(ui: MainUiState, actions: RelayPairingActions, sta
 
     forgetRemote?.let { d ->
         CremaConfirmDialog(
-            title = forgetRemoteTitle(d.name),
-            body = FORGET_REMOTE_BODY,
+            title = FORGET_REMOTE_TITLE,
+            body = forgetRemoteBody(d.name),
             confirmLabel = "Forget",
             action = ConfirmAction.ForgetRelayRemote,
             onConfirm = { forgetRemote = null; actions.forgetRemote(d.id) },
@@ -119,8 +119,8 @@ internal fun RelayPairingRows(ui: MainUiState, actions: RelayPairingActions, sta
     }
     forgetHub?.let { h ->
         CremaConfirmDialog(
-            title = forgetHubTitle(h.name),
-            body = FORGET_HUB_BODY,
+            title = FORGET_HUB_TITLE,
+            body = forgetHubBody(h.name),
             confirmLabel = "Forget",
             action = ConfirmAction.ForgetRelayHub,
             onConfirm = { forgetHub = null; actions.forgetHub(h.id) },

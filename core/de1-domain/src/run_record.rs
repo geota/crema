@@ -521,6 +521,13 @@ pub struct RunRecord {
     pub end_reason: Option<String>,
     /// One per step, in step order.
     pub parts: Vec<RunPart>,
+    /// Whole-run summary row, not a positive per-step machine shot owner.
+    pub summary_shot_id: Option<String>,
+    /// The actual resolved hand-brew dose and water plan for a captured summary.
+    pub resolved_brew: Option<crate::ResolvedBrew>,
+    /// Only an actual live close can carry an ordered debit effect.
+    /// Absent on older records and checked recovery rows.
+    pub summary_brew_live: bool,
     /// Readings about the whole cup (§4.4).
     pub measured: Vec<MeasurementEntry>,
     /// A remote's copy of a run on the hub.
@@ -532,6 +539,261 @@ pub struct RunRecord {
 }
 
 impl RunRecord {
+    /// Build a new light summary under its already allocated identity. This
+    /// first contract covers recipes with no shot or hand-brew step at all;
+    /// an empty positive owner set alone cannot establish that fact.
+    #[must_use]
+    pub fn run_only_row(&self, duration: std::time::Duration) -> Option<crate::StoredShot> {
+        let RecipeEntry::Doc(doc) = &self.recipe else {
+            return None;
+        };
+        if self.summary_brew_live
+            || self.resolved_brew.is_some()
+            || doc.brew.is_some()
+            || doc.steps.len() != self.parts.len()
+            || doc.steps.iter().zip(&self.parts).any(|(step, part)| {
+                matches!(
+                    step.kind,
+                    crate::StepKind::Shot(_) | crate::StepKind::Unknown(_)
+                ) || !matches!(part, RunPart::Known(p) if p.step_id == step.id
+                        && !matches!(p.detail, PartDetail::Shot { .. }))
+            })
+        {
+            return None;
+        }
+        let mut row = self.summary_row_at(duration, doc, 0)?;
+        row.run_only = true;
+        Some(row)
+    }
+
+    /// The whole-run hand-brew envelope is separate from machine owners.
+    /// Mixed closures keep every actual part and its original locator.
+    pub(crate) fn hand_brew_row_base(
+        &self,
+        duration: std::time::Duration,
+    ) -> Option<crate::StoredShot> {
+        let RecipeEntry::Doc(doc) = &self.recipe else {
+            return None;
+        };
+        let brew = self.resolved_brew.as_ref()?;
+        let computed = crate::resolve_steps(
+            doc,
+            &crate::ResolveCup {
+                dose_g: Some(brew.dose_g),
+                dose_from: brew.dose_from,
+                ..Default::default()
+            },
+        )
+        .brew?;
+        if &computed != brew
+            || !brew.dose_g.is_finite()
+            || brew.dose_g <= 0.0
+            || !brew.water_g.is_finite()
+            || brew.water_g <= 0.0
+            || brew.temp_c.is_some_and(|t| !t.is_finite())
+            || doc.steps.len() != self.parts.len()
+            || doc.steps.iter().zip(&self.parts).any(|(step, part)| {
+                let RunPart::Known(p) = part else {
+                    return true;
+                };
+                p.step_id != step.id
+                    || !match (&step.kind, &p.detail) {
+                        (crate::StepKind::Manual(_), PartDetail::Manual { .. })
+                        | (crate::StepKind::Shot(_), PartDetail::Shot { .. })
+                        | (crate::StepKind::Steam(_), PartDetail::Steam { .. })
+                        | (crate::StepKind::Water(_), PartDetail::Water { .. }) => true,
+                        // The runner preserves unknown steps as Manual facts,
+                        // but only informational hand steps can be followed.
+                        (
+                            crate::StepKind::Unknown(_),
+                            PartDetail::Manual {
+                                target: None,
+                                reached_g: None,
+                                took_s,
+                                ..
+                            },
+                        ) => {
+                            step.group() == crate::StepGroup::Hand
+                                || (took_s.is_none()
+                                    && matches!(p.status, PartStatus::Skipped | PartStatus::NotRun))
+                        }
+                        _ => false,
+                    }
+            })
+        {
+            return None;
+        }
+        // Prefer the first step that actually concerns the coffee bed.
+        // An explicitly retained brew with no pour still uses a real hand step.
+        let step = doc
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(&step.kind,
+            crate::StepKind::Manual(m) if matches!(m.kind, crate::ManualKind::Bloom
+                | crate::ManualKind::Pour | crate::ManualKind::Press | crate::ManualKind::Drawdown))
+            })
+            .or_else(|| {
+                doc.steps
+                    .iter()
+                    .position(|step| step.group() == crate::StepGroup::Hand)
+            })?;
+        let mut row = self.summary_row_at(duration, doc, step)?;
+        row.brew_method = Some(crate::normalize_brew_method(&brew.method)?);
+        row.metadata.dose = Some(brew.dose_g);
+        row.brew_temp_target = brew.temp_c;
+        Some(row)
+    }
+
+    /// The recovered hand-brew row is a guided log, not a machine capture
+    /// or a debit replay. Validate the durable payload against the exact
+    /// whole-run envelope and frozen resolved dose. Weight and marks came
+    /// from the runner; there cannot be a restored sample stream.
+    #[must_use]
+    pub fn matches_recovered_brew_row(&self, row: &crate::StoredShot) -> bool {
+        !self.summary_brew_live && self.matches_brew_row(row, None)
+    }
+
+    /// Exact live summary row and once-debit plan, with actual hand samples.
+    #[must_use]
+    pub fn matches_live_brew_row(
+        &self,
+        row: &crate::StoredShot,
+        plan: &crate::BrewDebitPlan,
+    ) -> bool {
+        self.summary_brew_live && self.matches_brew_row(row, Some(plan))
+    }
+
+    /// The runner records even a skipped unknown machine/device step as
+    /// Manual. Its group, not that fallback detail alone, decides whether a
+    /// mark belongs in a hand-brew summary.
+    pub(crate) fn is_hand_brew_stage(&self, index: u64) -> bool {
+        let RecipeEntry::Doc(doc) = &self.recipe else {
+            return false;
+        };
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        doc.steps.get(index).is_some_and(|step| {
+            step.group() == crate::StepGroup::Hand
+                && matches!(self.parts.get(index), Some(RunPart::Known(part))
+                    if part.step_id == step.id && matches!(part.detail, PartDetail::Manual { .. }))
+        })
+    }
+
+    fn matches_brew_row(
+        &self,
+        row: &crate::StoredShot,
+        plan: Option<&crate::BrewDebitPlan>,
+    ) -> bool {
+        let Some(mut expected) = self.hand_brew_row_base(row.record.duration) else {
+            return false;
+        };
+        let Some(series) = &row.brew_series else {
+            return false;
+        };
+        if (plan.is_none() && !series.samples.is_empty())
+            || series.samples.len() > crate::brew_session::MAX_BREW_SAMPLES
+            || series.samples.iter().any(|sample| {
+                !sample.weight_g.is_finite()
+                    || sample.flow_g_s.is_some_and(|f| !f.is_finite())
+                    || u128::from(sample.elapsed_ms) > row.record.duration.as_millis()
+            })
+            || series
+                .samples
+                .windows(2)
+                .any(|samples| samples[0].elapsed_ms >= samples[1].elapsed_ms)
+            || series.stage_marks.iter().any(|mark| {
+                !self.is_hand_brew_stage(mark.step_index)
+                    || u128::from(mark.elapsed_ms) > row.record.duration.as_millis()
+                    || mark.target_water_g.is_some_and(|g| !g.is_finite())
+            })
+        {
+            return false;
+        }
+        let espresso = crate::is_espresso_method(expected.brew_method.as_deref());
+        let weight = if espresso {
+            row.metadata.yield_out
+        } else {
+            row.metadata.water_g
+        };
+        let Some(weight) = weight.filter(|g| g.is_finite() && *g > 0.0) else {
+            return false;
+        };
+        if espresso {
+            expected.metadata.yield_out = Some(weight);
+        } else {
+            expected.metadata.water_g = Some(weight);
+        }
+        if row
+            .bean
+            .as_ref()
+            .is_some_and(|b| b.grinder.is_some() || b.grinder_setting.is_some())
+        {
+            return false;
+        }
+        expected.bean = row.bean.clone();
+        expected.grinder_id = row.grinder_id.clone();
+        expected.grinder_model = row.grinder_model.clone();
+        expected.metadata.grinder_setting = row.metadata.grinder_setting.clone();
+        expected.brew_series = Some(series.clone());
+        expected.bag_debit = if let Some(plan) = plan {
+            if !plan.matches(row) {
+                return false;
+            }
+            plan.debit.bag_debit
+        } else {
+            crate::shot_debit(&crate::ShotDebitInput {
+                has_bag: row.bean.as_ref().and_then(|b| b.bean_id.as_ref()).is_some(),
+                ..Default::default()
+            })
+            .bag_debit
+        };
+        row == &expected
+    }
+
+    fn summary_row_at(
+        &self,
+        duration: std::time::Duration,
+        doc: &crate::RecipeDoc,
+        index: usize,
+    ) -> Option<crate::StoredShot> {
+        let id = self
+            .summary_shot_id
+            .as_ref()
+            .filter(|id| !id.trim().is_empty())?;
+        if self.mirror || !matches!(self.status, RunStatus::Complete | RunStatus::Partial) {
+            return None;
+        }
+        let step = doc.steps.get(index)?;
+        if step.id.trim().is_empty() || doc.steps.iter().filter(|s| s.id == step.id).count() != 1 {
+            return None;
+        }
+        let mut row = crate::StoredShot::with_capture_id(
+            u64::try_from(self.ended_at?).ok()?,
+            crate::ShotRecord {
+                duration,
+                samples: vec![],
+            },
+            id.clone(),
+        );
+        row.recipe_name = Some(self.recipe_name.clone());
+        row.recipe_icon = match &doc.icon {
+            Some(icon) => Some(serde_json::to_value(icon).ok()?),
+            None => None,
+        };
+        row.metadata.drinker = self.drinker.clone();
+        // A whole-cup summary uses a real step only as a locator; its
+        // reverse link is on the record, never on a fabricated shot part.
+        row.run = Some(RunRef {
+            run_id: self.id.clone(),
+            step_id: step.id.clone(),
+            step_no: u32::try_from(index + 1).ok()?,
+            step_count: u32::try_from(doc.steps.len()).ok()?,
+        });
+        Some(row)
+    }
+
     const KEYS: &[&str] = &[
         "id",
         "recipeId",
@@ -543,6 +805,9 @@ impl RunRecord {
         "status",
         "endReason",
         "parts",
+        "summaryShotId",
+        "resolvedBrew",
+        "summaryBrewLive",
         "measured",
         "mirror",
         "updatedAt",
@@ -581,6 +846,9 @@ impl RunRecord {
             status: RunStatus::from_wire(o.req_str("status")?),
             end_reason: o.opt_str("endReason")?,
             parts,
+            summary_shot_id: o.opt_str("summaryShotId")?,
+            resolved_brew: o.opt_parse("resolvedBrew")?,
+            summary_brew_live: o.opt_parse("summaryBrewLive")?.unwrap_or(false),
             measured: measured_list(&mut o)?,
             mirror,
             updated_at: o.opt_i64("updatedAt")?.unwrap_or(0),
@@ -602,6 +870,15 @@ impl Serialize for RunRecord {
         m.serialize_entry("status", &self.status)?;
         m.serialize_entry("endReason", &self.end_reason)?;
         m.serialize_entry("parts", &self.parts)?;
+        if let Some(id) = &self.summary_shot_id {
+            m.serialize_entry("summaryShotId", id)?;
+        }
+        if let Some(brew) = &self.resolved_brew {
+            m.serialize_entry("resolvedBrew", brew)?;
+        }
+        if self.summary_brew_live {
+            m.serialize_entry("summaryBrewLive", &true)?;
+        }
         m.serialize_entry("measured", &self.measured)?;
         m.serialize_entry("mirror", &self.mirror)?;
         m.serialize_entry("updatedAt", &self.updated_at)?;

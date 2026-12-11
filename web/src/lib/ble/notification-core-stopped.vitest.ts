@@ -72,6 +72,7 @@ async function scaleSink(core: ReturnType<typeof failingCore>, lines: string[]):
 		setSink: (s: Sink) => (sink = s),
 		setReconnectTimeline: () => undefined,
 		onDisconnected: () => undefined,
+		onStateChanged: () => undefined,
 		onReconnectAttempt: () => undefined,
 		onReconnected: () => undefined,
 		onAdvertisement: () => undefined,

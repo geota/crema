@@ -97,6 +97,24 @@ describe.runIf(historyWasmBuilt)('HistoryDbClient.once (#310 R1w)', () => {
 		a.thaw();
 	});
 
+	it('portable run pages are once-only and a lost owner refuses the cut rather than switching to live runs', async () => {
+		const { env, a, b } = await setup();
+		const raw = '{ "id": "run:example", "updatedAt": 20, "future": [null] }';
+		await drive(a.client.write({ kind: 'mergeRuns', records: [raw] }));
+		const walk = await drive(b.client.once<{ token: string; count: number }>('portableExportBegin'));
+		expect(walk).toMatchObject({ count: 6 });
+		expect(walk).not.toHaveProperty('omittedActive');
+		env.bus.route = (m, _from, to) => ((m as { t?: string }).t === 'reply' && to === b.ctx ? 7_000 : undefined);
+		const args = { token: walk.token, afterId: '', limit: 2 };
+		expect(await drive(b.client.once('portableExportRunsAfter', args))).toEqual([raw]);
+		expect(sent(env, b.ctx, 'portableExportRunsAfter')).toBe(1);
+		const page = b.client.once('portableExportRunsAfter', args);
+		a.close();
+		env.bus.route = () => undefined;
+		await expect(drive(page)).rejects.toMatchObject({ code: 'ownerChanged' });
+		expect(sent(env, b.ctx, 'portableExportRunsAfter')).toBe(2);
+	});
+
 	it('is stage 2’s, and needs an owner that answers', async () => {
 		const { b } = await setup(0);
 		await drive(b.client.stop());

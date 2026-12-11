@@ -57,9 +57,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import android.os.SystemClock
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +97,7 @@ import coffee.crema.ui.phone.PhoneRoasterEditScreen
 import coffee.crema.ui.phone.PhoneScaleScreen
 import coffee.crema.ui.phone.PhoneSettingsScreen
 import coffee.crema.ui.phone.TabletDevicesSheet
+import coffee.crema.ui.phone.rememberDevicesSheetOpen
 import coffee.crema.ui.phone.grinderDeviceHooks
 import coffee.crema.ui.screens.BeanEditScreen
 import coffee.crema.ui.screens.BeansScreen
@@ -154,6 +162,11 @@ class MainActivity : ComponentActivity() {
         // Behind the crash-recovery screen nothing touches the session: the
         // gate replays this once it opens ([passGate]).
         if (gatePassed) enterForeground()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (gatePassed) viewModel.noteDisplayActivity()
     }
 
     override fun onStop() {
@@ -398,8 +411,13 @@ class MainActivity : ComponentActivity() {
                             if (machineConnected) viewModel.requestDisconnect()
                             else withBlePermission(viewModel::connect)
                         "scale" ->
-                            if (scaleConnected) viewModel.disconnectScale()
-                            else withBlePermission(viewModel::connectScale)
+                            if (scaleConnected || ui.scaleState.isConnectingScale() || ui.scaleReconnecting) viewModel.disconnectScale()
+                            else withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Cup) }
+                        "dose-scale" ->
+                            if (ui.doseScale.link == ScaleBleManager.State.READY || ui.doseScale.link.isConnectingScale() || ui.doseScale.reconnecting) viewModel.disconnectDoseScale()
+                            else withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Dose) }
+                        "choose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Cup) }
+                        "choose-dose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Dose) }
                     }
                 }
                 // App surface — establishes the espresso background AND a real
@@ -577,16 +595,25 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                // "Keep screen on" (#615): the core's holds_screen decides from
-                // the setting, what the machine runs, the guided brew, a running
-                // firmware flash (the user must see the power-cycle prompt) and
-                // the saver (a wall-tablet clock must not go dark underneath).
-                val firmwareFlashing = viewModel.firmware.ui.collectAsStateWithLifecycle().value.running
-                val screenHold = ui.screenHoldInput(firmwareFlashing)
-                val keepOn = remember(screenHold) { holdsScreen(screenHold) }
-                LaunchedEffect(keepOn) {
-                    if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                // Display holds are visible-window only (#961). A timed "Keep
+                // screen awake" runs from activity, not saver entry or telemetry.
+                LaunchedEffect(viewModel) {
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                        fun applyHold(keepOn: Boolean) {
+                            if (((window.attributes.flags and flag) != 0) == keepOn) return
+                            if (keepOn) window.addFlags(flag) else window.clearFlags(flag)
+                        }
+                        try {
+                            combine(viewModel.ui, viewModel.firmware.ui) { s, firmware ->
+                                s.screenHoldInput(firmware.running) to IdleHoldPrefs(s.screensaverAfterMin, s.keepScreenAwake, s.saverVisible)
+                            }.distinctUntilChanged().collectLatest { (input, prefs) ->
+                                followIdleScreenHold(viewModel.displayLastActivity, prefs, input, SystemClock::elapsedRealtime, ::applyHold)
+                            }
+                        } finally {
+                            applyHold(false)
+                        }
+                    }
                 }
                 // The firmware-update flow, app-wide: leaving Settings never
                 // hides a running flash or its power-cycle step (web parity,
@@ -603,16 +630,16 @@ class MainActivity : ComponentActivity() {
                 // A user Disconnect while the machine pours asks first (#320).
                 if (ui.disconnectConfirm) {
                     CremaConfirmDialog(
-                        title = "Disconnect?",
-                        body = DISCONNECT_WHILE_POURING,
-                        confirmLabel = "Disconnect",
+                        title = DISCONNECT_WHILE_POURING_TEXT.title,
+                        body = DISCONNECT_WHILE_POURING_TEXT.body,
+                        confirmLabel = DISCONNECT_WHILE_POURING_TEXT.confirmLabel,
                         action = ConfirmAction.DisconnectWhilePouring,
                         onConfirm = { viewModel.answerDisconnect(true) },
                         onDismiss = { viewModel.answerDisconnect(false) },
                     )
                 }
                 // Forget asks first (#618), in the core's words on both shells.
-                ui.forgetConfirm?.let { kind ->
+                ui.forgetConfirm?.takeIf { it != coffee.crema.core.ForgetKind.Scale || ui.scaleAssignmentIdle() }?.let { kind ->
                     val text = remember(kind) { forgetDeviceText(kind) }
                     CremaConfirmDialog(
                         title = text.title,
@@ -631,7 +658,7 @@ class MainActivity : ComponentActivity() {
                             viewModel = viewModel,
                             onConnect = { withBlePermission(viewModel::connect) },
                             onDisconnect = viewModel::requestDisconnect,
-                            onConnectScale = { withBlePermission(viewModel::connectScale) },
+                            onConnectScale = { withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Cup) } },
                             onDisconnectScale = viewModel::disconnectScale,
                             onTareScale = viewModel::tareScale,
                             onSetScaleVolume = viewModel::setScaleVolume,
@@ -655,7 +682,7 @@ class MainActivity : ComponentActivity() {
                         // Screensaver + idle-sleep activity: observe EVERY touch
                         // on the Initial pass (before children), never consuming —
                         // the docs/41 C2 "bump on interaction" design. Cheap: one
-                        // volatile write per pointer event; the idle-sleep feed is
+                        // timestamp update per pointer event; the idle-sleep feed is
                         // throttled to one a second.
                         .pointerInput(Unit) {
                             awaitPointerEventScope {
@@ -910,8 +937,11 @@ class MainActivity : ComponentActivity() {
                 // Tablet: tapping a rail connection pip opens the shared Devices
                 // sheet (scale + DE1 status, connect/disconnect, auto-connect)
                 // instead of connecting directly — its buttons run onRailConnect (#2).
-                var showDevices by remember { mutableStateOf(false) }
-                val openDevices: (String) -> Unit = { showDevices = true }
+                val devicesSheet = rememberDevicesSheetOpen(ui)
+                var showDevices by devicesSheet
+                // NavHost may retain its destination lambdas across the activity transition.
+                val latestDevicesSheet by rememberUpdatedState(devicesSheet)
+                val openDevices: (String) -> Unit = { latestDevicesSheet.value = true }
                 // The remote status chip opens Settings ▸ Advanced, home of Multi-device.
                 AppNavHost(
                     topBar = { navTo ->
@@ -936,7 +966,7 @@ class MainActivity : ComponentActivity() {
                         HistoryScreen(viewModel, onNav = navTo, onConnect = openDevices)
                     },
                     scaleContent = { navTo ->
-                        ScaleScreen(viewModel, onNav = navTo, onConnect = openDevices)
+                        ScaleScreen(viewModel, onNav = navTo, onConnect = openDevices, onScaleAction = onRailConnect)
                     },
                     settingsContent = { navTo ->
                         SettingsScreen(
@@ -968,6 +998,7 @@ class MainActivity : ComponentActivity() {
                         onConnect = onRailConnect,
                         onForgetDe1 = viewModel::forgetDe1,
                         onForgetScale = viewModel::forgetScale,
+                        onForgetDoseScale = viewModel::forgetDoseScale,
                         onMirrorFrom = { host, port -> viewModel.switchToSecondary(host, port); showDevices = false },
                         onStopMirroring = { viewModel.switchToNormal(); showDevices = false },
                         onConnectDirectly = { viewModel.connectDirectly(); showDevices = false },
@@ -992,6 +1023,15 @@ class MainActivity : ComponentActivity() {
                     onAction = viewModel::onScaleButtonPillAction,
                     onDismiss = viewModel::dismissScaleButtonPill,
                 )
+                val scalePicker by viewModel.scalePairing.state.collectAsStateWithLifecycle()
+                scalePicker?.takeIf { ui.scaleAssignmentIdle() }?.let { picker ->
+                    coffee.crema.ui.components.ScalePairingDialog(
+                        state = picker,
+                        onChoose = { address -> viewModel.scalePairing.choose(picker.session, address) },
+                        onRetry = { viewModel.rescanScales(picker.session) },
+                        onCancel = { viewModel.cancelScalePairing(picker.session) },
+                    )
+                }
                 // Hub: a remote asks to pair (relay v4) — type the code it shows.
                 // Modal over any screen; dismiss = Cancel.
                 ui.pendingPairing?.let { prompt ->
@@ -1027,12 +1067,12 @@ class MainActivity : ComponentActivity() {
                 // screen AND the machine (SaverOverlay's doc has the design).
                 if (ui.saverVisible) {
                     SaverOverlay(
-                        lastShotAtMs = ui.lastShot?.completedAtMs,
+                        controller = viewModel.saver,
+                        ui = ui,
+                        tankDepth = viewModel.saverTankDepth,
+                        lastActivity = viewModel.displayLastActivity,
+                        window = window,
                         onWake = viewModel::dismissSaver,
-                        // #671: "ready about 7:42" while the DE1 heats after a wake.
-                        readyAtWallMs = ui.timeToReadyAtWallMs.takeIf {
-                            coffee.crema.ui.timeToReadyCopy(ui.timeToReady)?.hasEta == true
-                        },
                     )
                 }
                 }

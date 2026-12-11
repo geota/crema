@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -118,36 +120,52 @@ fun BackupReminderBanner(
 /** How far back Free up space reaches: shots dated before this many months ago. */
 internal val FREE_UP_CHOICES = listOf(6 to "6 months", 12 to "1 year", 24 to "2 years", 36 to "3 years", 60 to "5 years")
 
+/** The age labels must fit whole, even in a narrow confirmation dialog. */
+@Composable
+internal fun FreeUpAgeChoices(months: Int, onChange: (Int) -> Unit) {
+    FlowRow(
+        modifier = Modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FREE_UP_CHOICES.forEach { (age, label) ->
+            FilterChip(
+                selected = months == age,
+                onClick = { onChange(age) },
+                label = { Text(label) },
+            )
+        }
+    }
+}
+
 /** The start of the day [months] before [today]: Free up space deletes unpinned shots dated before it. */
 internal fun freeUpCutoff(months: Int, today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Long =
     today.minusMonths(months.toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
 
-/** The preview's words for [plan] (null: still counting, or the history isn't fully read). */
-internal fun freeUpBody(plan: FreeUpPlan?, counting: Boolean, beforeMs: Long, backup: FreeUpBackup = FreeUpBackup.FILE): String {
+/**
+ * The preview's words for [plan] (null: still counting, or the history isn't
+ * fully read), in the shared words (X44). A shot still waiting to reach
+ * Visualizer is kept, and Android says so.
+ */
+internal fun freeUpBody(plan: FreeUpPlan?, counting: Boolean, beforeMs: Long): String {
     val date = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(beforeMs))
     if (plan == null) {
         return if (counting) "Counting the shots from before $date…"
         else "Free up space waits until your shot history is fully read, so a pinned shot it hasn't read yet can't be deleted."
     }
-    val pinned = when (plan.pinnedKept) {
-        0 -> ""
-        1 -> " 1 pinned shot from then is kept."
-        else -> " ${plan.pinnedKept} pinned shots from then are kept."
-    }
     val unsent = when (plan.syncKept) {
         0 -> ""
-        1 -> " 1 shot still waiting to reach Visualizer is kept."
-        else -> " ${plan.syncKept} shots still waiting to reach Visualizer are kept."
+        1 -> " 1 shot still waiting to reach Visualizer stays."
+        else -> " ${plan.syncKept} shots still waiting to reach Visualizer stay."
     }
-    if (plan.ids.isEmpty()) return "No unpinned shots from before $date to delete.$pinned$unsent"
-    val n = plan.ids.size
-    val first = when (backup) {
-        FreeUpBackup.NONE -> "Without a backup, they can come back only from Visualizer or an older backup. This can't be undone."
-        else -> "It backs up first, then deletes only the shots the backup holds whole, with their curves; any it doesn't stay. " +
-            "If the backup doesn't finish or isn't saved, nothing is deleted."
+    if (plan.ids.isEmpty()) {
+        val pinned = when (plan.pinnedKept) {
+            0 -> ""
+            1 -> " 1 pinned shot from then stays."
+            else -> " ${plan.pinnedKept} pinned shots from then stay."
+        }
+        return "No unpinned shots from before $date to delete.$pinned$unsent"
     }
-    return "Deletes $n shot${if (n == 1) "" else "s"} from before $date from this device, about ${StorageSpace.format(plan.bytes)}, " +
-        "with ${if (n == 1) "its curve" else "their curves"}.$pinned$unsent Bag weights don't change, and copies on Visualizer stay there. $first"
+    return coffee.crema.ui.freeUpQuestion(plan.ids.size, date, StorageSpace.format(plan.bytes), plan.pinnedKept) + unsent
 }
 
 /**
@@ -178,8 +196,8 @@ fun FreeUpSpaceDialog(
     val busy = ui.backupProgress.isNotEmpty() || ui.drive.busy || ui.freeUpRunning
     val n = plan?.ids?.size ?: 0
     CremaConfirmDialog(
-        title = "Free up space",
-        body = freeUpBody(plan, counting, beforeMs, backup) +
+        title = "Free up space?",
+        body = freeUpBody(plan, counting, beforeMs) +
             if (busy) " A backup is running: Free up space waits for it." else "",
         confirmLabel = when {
             n == 0 -> "Delete"
@@ -187,7 +205,6 @@ fun FreeUpSpaceDialog(
             else -> "Back up, then delete $n"
         },
         action = ConfirmAction.FreeUpSpace,
-        icon = "trash",
         armed = !counting && !busy && plan != null && n > 0,
         onConfirm = {
             plan?.let { vm.freeUpSpace(it, backup) }
@@ -197,18 +214,15 @@ fun FreeUpSpaceDialog(
         extra = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Shots older than", style = MaterialTheme.typography.labelMedium)
-                CremaSegmentedButton(
-                    options = FREE_UP_CHOICES.map { (m, label) -> SegOption(m.toString(), label) },
-                    value = months.toString(),
-                    onChange = { months = it.toInt() },
-                    fillWidth = true,
-                )
+                FreeUpAgeChoices(months, onChange = { months = it })
                 Text("Back up first", style = MaterialTheme.typography.labelMedium)
                 CremaSegmentedButton(
                     options = buildList {
-                        add(SegOption(FreeUpBackup.FILE.name, "To a file"))
-                        if (ui.drive.connected) add(SegOption(FreeUpBackup.DRIVE.name, "To Google Drive"))
-                        add(SegOption(FreeUpBackup.NONE.name, "Don't back up"))
+                        add(SegOption(FreeUpBackup.FILE.name, coffee.crema.restore.backUpFirstLabel(coffee.crema.core.BackupDestination.File)))
+                        if (ui.drive.connected) {
+                            add(SegOption(FreeUpBackup.DRIVE.name, coffee.crema.restore.backUpFirstLabel(coffee.crema.core.BackupDestination.Drive)))
+                        }
+                        add(SegOption(FreeUpBackup.NONE.name, "Don’t back up"))
                     },
                     value = backup.name,
                     onChange = { backup = FreeUpBackup.valueOf(it) },

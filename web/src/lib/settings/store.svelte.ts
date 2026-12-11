@@ -43,10 +43,12 @@ import type {
 	CommonSettings,
 	HotWaterDose,
 	HotWaterMode,
+	KeepScreenAwake,
 	MachineSchedule,
 	SettingsReset,
 	StoredHotWater
 } from '#lib/core/crema-core.js';
+import { KeepAwakeMode } from '#lib/core/crema-core.js';
 
 /** localStorage key for the bundle of app preferences ({@link Settings}). */
 const SETTINGS_KEY = 'crema.settings.v1';
@@ -116,8 +118,11 @@ export interface Settings {
 	theme: ThemePref;
 	/** Card padding / stepper sizing. App preference (no live surface yet). */
 	density: Density;
-	/** Show the calm pour animation after a long idle. App preference. */
+	/** Legacy saver flag, kept until the web saver ships. */
 	screensaver: boolean;
+	/** "Keep screen awake" (X41, amended 2026-12-09). Device-local. Web has
+	 *  no saver yet, so only `minutes`, `always` and `device` are offered. */
+	keepScreenAwake: KeepScreenAwake;
 	/** Weight display unit. */
 	weightUnit: WeightUnit;
 	/** Temperature display unit. */
@@ -422,11 +427,16 @@ export interface Settings {
 	showDebugPanel: boolean;
 }
 
+/** Web's "Keep screen awake" default: no saver to wait for, so the device
+ *  setting decides; 30 min is the duration offered on switching to a time. */
+const WEB_KEEP_AWAKE_DEFAULT: KeepScreenAwake = Object.freeze({ mode: KeepAwakeMode.Device, minutes: 30 });
+
 /** The web-only settings' defaults — every field that isn't in the core's
  *  `CommonSettings` (see `PLATFORM_KEYS`). */
 const PLATFORM_DEFAULTS = {
 	density: 'comfortable',
 	screensaver: true,
+	keepScreenAwake: WEB_KEEP_AWAKE_DEFAULT,
 	lineFrequencyHz: 0
 } as const satisfies Pick<Settings, (typeof PLATFORM_KEYS)[number]>;
 
@@ -544,6 +554,7 @@ const CHART_FLAG_TO_KEY: ReadonlyArray<readonly [keyof Settings, string]> = [
 const PLATFORM_KEYS = [
 	'density',
 	'screensaver',
+	'keepScreenAwake',
 	'lineFrequencyHz'
 ] as const satisfies ReadonlyArray<keyof Settings>;
 
@@ -616,6 +627,26 @@ export function settingsToCommon(s: Settings): CommonSettings {
 	};
 }
 
+/** The "Keep screen awake" choices web offers: no saver here, so no
+ *  "Until the screensaver starts". */
+const WEB_KEEP_AWAKE_MODES: readonly string[] = [KeepAwakeMode.Minutes, KeepAwakeMode.Always, KeepAwakeMode.Device];
+
+/** A stored "Keep screen awake" choice, or the web default (No, use device
+ *  setting) for anything unknown or old. Minutes are bounded by the Android
+ *  preference's integer range. */
+export function keepScreenAwakeOf(value: unknown): KeepScreenAwake {
+	if (!isJsonObject(value) || typeof value.mode !== 'string' || !WEB_KEEP_AWAKE_MODES.includes(value.mode)) {
+		return { ...WEB_KEEP_AWAKE_DEFAULT };
+	}
+	const minutes = value.minutes;
+	return {
+		mode: value.mode as KeepAwakeMode,
+		minutes: typeof minutes === 'number' && Number.isInteger(minutes) && minutes >= 1 && minutes <= 2147483647
+			? minutes
+			: WEB_KEEP_AWAKE_DEFAULT.minutes
+	};
+}
+
 /** A flat `Settings` (a pre-unification file or backup line) with its
  *  `CommonSettings` half read through the core's sanitize. */
 export function sanitizeFlat(flat: Settings): Settings {
@@ -657,6 +688,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 	const on = new Set(c.chartChannels);
 	return {
 		...s,
+		keepScreenAwake: keepScreenAwakeOf(s.keepScreenAwake),
 		theme: c.themeMode === 'light' || c.themeMode === 'system' ? c.themeMode : 'dark',
 		maxShotDurationS: c.maxShotDurationS,
 		autoTareOnShotStart: c.autoTare,
@@ -987,7 +1019,7 @@ export class SettingsStore {
 	 * `data-theme` on `<html>` so the switch is immediate and end-to-end.
 	 */
 	set<K extends keyof Settings>(key: K, value: Settings[K]): void {
-		this.current = { ...this.current, [key]: value };
+		this.current = { ...this.current, [key]: key === 'keepScreenAwake' ? keepScreenAwakeOf(value) : value };
 		if (key === 'theme') applyTheme(this.current.theme);
 		this.persist();
 	}
@@ -1000,7 +1032,8 @@ export class SettingsStore {
 	replaceAll(next: Settings): boolean {
 		// A backup with no hot-water mode goes through the core's rule — its
 		// own fields, never this device's marker.
-		this.current = next.qcHotWaterMode == null ? withHotWaterDose(next, hotWaterDoseOf(next)) : next;
+		const normalized = { ...next, keepScreenAwake: keepScreenAwakeOf(next.keepScreenAwake) };
+		this.current = normalized.qcHotWaterMode == null ? withHotWaterDose(normalized, hotWaterDoseOf(normalized)) : normalized;
 		applyTheme(this.current.theme);
 		const stored = this.persist();
 		this.onReplaced?.();

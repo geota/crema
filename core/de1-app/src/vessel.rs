@@ -118,8 +118,9 @@ struct OpenMeasure {
     baseline_g: f32,
     /// The last value it read.
     step_g: f32,
-    /// The most it read: a shot's `Beverage` commits it, as coffee in a
-    /// cup only grows (a cup lifted before the idle reads low after).
+    /// The most it read, excluding unsupported upward steps: a shot's
+    /// `Beverage` commits it, as coffee in a cup only grows (a cup lifted
+    /// before the idle reads low after).
     peak_g: f32,
     /// When it opened.
     opened_at: Duration,
@@ -351,7 +352,7 @@ impl VesselSlot {
         out: &mut Vec<crate::Event>,
     ) {
         let steady = self.steady(now);
-        let peak = self.peak_before(now);
+        let peak = self.filtered_peak_before(now);
         let Some(a) = self.active.as_mut() else {
             return;
         };
@@ -654,7 +655,7 @@ impl VesselSlot {
         let open = self.open.take()?;
         let contents = open.contents?;
         let grams = if contents == Contents::Beverage {
-            open.step_g.max(open.peak_g)
+            open.peak_g
         } else {
             open.step_g
         };
@@ -740,9 +741,23 @@ impl VesselSlot {
                 opened_at: now,
             });
         }
+        let filtered_net = if self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.contents == Some(Contents::Beverage))
+        {
+            self.steady(now)
+                .map(|(_, _, mean)| mean)
+                .or_else(|| self.filtered_readings().next_back().map(|(_, g)| g))
+                .and_then(|g| self.net(g))
+        } else {
+            None
+        };
         if let Some(open) = self.open.as_mut() {
             open.step_g = net - open.baseline_g;
-            open.peak_g = open.peak_g.max(open.step_g);
+            if let Some(n) = filtered_net {
+                open.peak_g = open.peak_g.max(n - open.baseline_g);
+            }
         }
         let view = self.view(net);
         let changed = self.last_view.as_ref().is_none_or(|v| {
@@ -772,8 +787,7 @@ impl VesselSlot {
     }
 
     /// The most the scale read, raw, over the last [`STEADY_SPAN`] before
-    /// `now` and since the last tare or placement: what stood on it before a
-    /// lift, a reading part-way through the lift not counted.
+    /// `now` and since the last tare or placement: what a tare zeroed.
     fn peak_before(&self, now: Duration) -> Option<f32> {
         let from = now.saturating_sub(STEADY_SPAN).max(self.floor);
         self.recent
@@ -783,17 +797,46 @@ impl VesselSlot {
             .reduce(f32::max)
     }
 
+    /// Readings for the vessel's peak and return reference. A rise larger
+    /// than its matching tolerance needs a second reading to support it:
+    /// a knock must not become a permanent peak, but a last small drip
+    /// before lifting the cup still counts. Never bridge a tare or placement.
+    fn filtered_readings(&self) -> impl DoubleEndedIterator<Item = (Duration, f32)> + '_ {
+        let tolerance = self
+            .active
+            .as_ref()
+            .map_or(STEADY_BAND_G, |a| a.tolerance_g);
+        self.recent
+            .iter()
+            .zip(self.recent.iter().skip(1))
+            .filter(move |&(&(before, _), _)| before >= self.floor)
+            .map(move |(&(_, prev), &(at, raw))| {
+                (at, if raw > prev + tolerance { prev } else { raw })
+            })
+    }
+
+    /// As `peak_before`, but for lift/return and ledger measurements rather
+    /// than the raw weight a tare zeroed.
+    fn filtered_peak_before(&self, now: Duration) -> Option<f32> {
+        let from = now.saturating_sub(STEADY_SPAN).max(self.floor);
+        self.filtered_readings()
+            .filter(|(at, _)| *at >= from && *at < now)
+            .map(|(_, g)| g)
+            .reduce(f32::max)
+    }
+
     /// The vessel just went off the scale at `now`: the open measure keeps
     /// the most it read over the last [`STEADY_SPAN`] before this reading
     /// (since the last tare or placement), so a reading taken part-way
     /// through the lift doesn't count. What's added to a vessel only grows
     /// while it stands there: a shot's drip, a pour.
     fn hold_lifted_measure(&mut self, now: Duration) {
-        let peak_net = self.peak_before(now).and_then(|g| self.net(g));
+        let peak_net = self.filtered_peak_before(now).and_then(|g| self.net(g));
         if let Some(open) = self.open.as_mut()
             && let Some(n) = peak_net
         {
             open.step_g = open.step_g.max(n - open.baseline_g);
+            open.peak_g = open.peak_g.max(n - open.baseline_g);
         }
     }
 

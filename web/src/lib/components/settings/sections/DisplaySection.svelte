@@ -11,7 +11,8 @@
 	 * stays the default) and persists, so a reload paints the chosen theme. The
 	 * units feed the rest of the app's value formatting; density is a persisted
 	 * app preference. There is no Screensaver row until the web saver ships
-	 * (#616); its stored key is kept.
+	 * (#616); its stored key is kept. "Keep screen awake" holds the wake lock
+	 * through the shell's display clock (`#lib/shell/display-idle.js`).
 	 */
 	import {
 		brewCueHapticsOn,
@@ -20,6 +21,8 @@
 		type ThemePref
 	} from '#lib/settings/index.js';
 	import { wakeLockSupported } from '#lib/shell/wake-lock.js';
+	import { KeepAwakeMode } from '#lib/core/crema-core.js';
+	import { keepAwakeMinuteChoices } from '#lib/wasm/de1_wasm.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import StSectionHead from '../StSectionHead.svelte';
 	import StGroup from '../StGroup.svelte';
@@ -27,10 +30,49 @@
 	import StToggle from '../StToggle.svelte';
 	import StSegment from '../StSegment.svelte';
 	import StSelect from '../StSelect.svelte';
+	import StStepper from '../StStepper.svelte';
 
 	const settings = getSettingsStore();
 	const prefs = $derived(settings.current);
 	const appCtx = getCremaAppContext();
+
+	/** "Keep screen awake" (X41, amended 2026-12-09). Web has no saver yet
+	 *  (#841), so no "Until the screensaver starts". The core's presets are
+	 *  shortcuts; the stepper sets any other time. */
+	const keepAwake = $derived(prefs.keepScreenAwake);
+	const keepAwakeValue = $derived(
+		keepAwake.mode === KeepAwakeMode.Minutes ? `min:${keepAwake.minutes}` : keepAwake.mode
+	);
+	/** The presets, plus a custom time while it is the one chosen. */
+	const keepAwakeMinutes = $derived(
+		Array.from(keepAwakeMinuteChoices(0, keepAwake.mode === KeepAwakeMode.Minutes ? keepAwake.minutes : undefined))
+	);
+	const keepAwakeOptions = $derived([
+		...keepAwakeMinutes.map((m) => ({ value: `min:${m}`, label: `For ${m} min` })),
+		{ value: KeepAwakeMode.Always, label: 'Always' },
+		{ value: KeepAwakeMode.Device, label: 'No, use device setting' }
+	]);
+	/** What happens once Crema lets go: the browser's wake lock only holds
+	 *  while this tab is visible, then the device's own timeout decides. */
+	const keepAwakeHint = $derived(
+		!wakeLockSupported
+			? 'Not supported by this browser \u2014 needs the Screen Wake Lock API.'
+			: keepAwake.mode === KeepAwakeMode.Minutes
+				? `Crema keeps the screen on for ${keepAwake.minutes} min after you last use it, while this tab is open. Then your device's own screen timeout takes over.`
+				: keepAwake.mode === KeepAwakeMode.Always
+					? 'Crema keeps the screen on while this tab is open.'
+					: `Crema doesn't keep the screen on. Your device's own screen timeout decides.`
+	);
+
+	function setKeepAwake(value: string): void {
+		const minutes = value.startsWith('min:') ? Number(value.slice(4)) : null;
+		settings.set(
+			'keepScreenAwake',
+			minutes !== null
+				? { mode: KeepAwakeMode.Minutes, minutes }
+				: { mode: value as KeepAwakeMode, minutes: keepAwake.minutes }
+		);
+	}
 
 	/**
 	 * Apply the new weight-unit pref end-to-end:
@@ -98,7 +140,7 @@
 	     label as Android. Disabled with a note on browsers without the API
 	     (pre-16.4 Safari, insecure contexts). -->
 	<StRow
-		title="Keep screen on during a shot"
+		title="Keep screen on during brewing"
 		sub={wakeLockSupported
 			? 'Holds the display awake while a shot, steam, hot water or a flush runs.'
 			: 'Not supported by this browser \u2014 needs the Screen Wake Lock API.'}
@@ -108,8 +150,33 @@
 				on={prefs.keepScreenOnBrew}
 				onChange={(v) => settings.set('keepScreenOnBrew', v)}
 				disabled={!wakeLockSupported}
-				label="Keep screen on during a shot"
+				label="Keep screen on during brewing"
 			/>
+		{/snippet}
+	</StRow>
+	<!-- "Keep screen awake" (X41, amended): Crema only holds the screen on,
+	     never turns it off. Device-local; brewing, recipe and firmware holds
+	     apply whatever this says. -->
+	<StRow title="Keep screen awake" sub={keepAwakeHint}>
+		{#snippet control()}
+			<div class="idle-off-control">
+				<StSelect
+					value={keepAwakeValue}
+					options={keepAwakeOptions}
+					disabled={!wakeLockSupported}
+					onChange={setKeepAwake}
+				/>
+				{#if wakeLockSupported && keepAwake.mode === KeepAwakeMode.Minutes}
+					<StStepper
+						value={keepAwake.minutes}
+						label="Minutes"
+						unit=" min"
+						min={1}
+						max={2147483647}
+						onCommit={(v) => settings.set('keepScreenAwake', { mode: KeepAwakeMode.Minutes, minutes: Math.round(v) })}
+					/>
+				{/if}
+			</div>
 		{/snippet}
 	</StRow>
 	<!-- Guided-brew cues (issue #10) — Brew's Manual mode signals step
@@ -209,3 +276,12 @@
 		{/snippet}
 	</StRow>
 </StGroup>
+
+<style>
+	.idle-off-control {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		gap: 8px;
+	}
+</style>

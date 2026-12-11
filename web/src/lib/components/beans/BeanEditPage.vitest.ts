@@ -164,7 +164,13 @@ describe('the bag editor keeps a draft', () => {
 		button(root, 'Cancel').click();
 		await tick();
 		const dialog = getActiveDialog();
-		expect(dialog?.options.message).toBe('Discard unsaved changes?');
+		expect(dialog?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Keep editing',
+			danger: false
+		});
 		answer(true);
 		await tick();
 		expect(library.getBean('bean:a')).toEqual(before);
@@ -189,7 +195,13 @@ describe('the bag editor keeps a draft', () => {
 		for (const h of nav.hooks) h(away);
 		expect(away.cancel).toHaveBeenCalled();
 		const dialog = getActiveDialog();
-		expect(dialog?.options.message).toBe('Discard unsaved changes?');
+		expect(dialog?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Keep editing',
+			danger: false
+		});
 		answer(true);
 		await tick();
 		await tick();
@@ -490,7 +502,13 @@ describe('the Active toggle is part of the draft (#624)', () => {
 
 		button(root, 'Cancel').click();
 		await tick();
-		expect(getActiveDialog()?.options.message, 'the toggle counts as a change').toBe('Discard unsaved changes?');
+		expect(getActiveDialog()?.options, 'the toggle counts as a change').toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Keep editing',
+			danger: false
+		});
 		answer(true);
 		await tick();
 		expect(stores()).toBe(before);
@@ -554,7 +572,13 @@ describe('the Active toggle is part of the draft (#624)', () => {
 		expect(stores(), 'nothing written while editing').toBe(before);
 		button(root, 'Cancel').click();
 		await tick();
-		expect(getActiveDialog()?.options.message).toBe('Discard unsaved changes?');
+		expect(getActiveDialog()?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Keep editing',
+			danger: false
+		});
 		answer(true);
 		await tick();
 		await tick();
@@ -570,7 +594,13 @@ describe('the roaster editor writes nothing before Save', () => {
 		expect(changeEveryField(root)).toBeGreaterThanOrEqual(3);
 		button(root, 'Cancel').click();
 		await tick();
-		expect(getActiveDialog()?.options.message).toBe('Discard unsaved changes?');
+		expect(getActiveDialog()?.options).toMatchObject({
+			title: 'Discard unsaved changes?',
+			message: 'Your edits haven’t been saved.',
+			confirmLabel: 'Discard',
+			cancelLabel: 'Keep editing',
+			danger: false
+		});
 		answer(true);
 		await tick();
 		expect(JSON.stringify({ roasters: library.allRoasters, storage: { ...localStorage } })).toBe(before);

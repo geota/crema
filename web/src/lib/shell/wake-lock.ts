@@ -5,9 +5,7 @@
  * same rule Android maps to `FLAG_KEEP_SCREEN_ON`); this module only holds
  * the platform lock. One module-level sentinel; {@link setScreenWakeLock} is
  * idempotent and safe to call from a reactive effect on every snapshot
- * change. The platform auto-releases the lock when the tab hides, so a
- * `visibilitychange` listener re-acquires it if it is still wanted when the
- * tab returns.
+ * change. The layout recomputes its visible-only policy on visibility changes.
  *
  * Feature-detected: on browsers without the API (or in insecure contexts,
  * where `navigator.wakeLock` is absent) everything is a silent no-op — the
@@ -23,11 +21,24 @@ export const wakeLockSupported =
 let sentinel: WakeLockSentinel | null = null;
 /** The desired state — drives visibility re-acquire. */
 let wantActive = false;
+let acquiring = false;
+/** A new request to hold arrived while an older one was still pending. */
+let reacquirePending = false;
+
+function visible(): boolean {
+	return typeof document !== 'undefined' && document.visibilityState === 'visible';
+}
+
+function releaseHeld(): void {
+	const held = sentinel;
+	sentinel = null;
+	if (held !== null) void held.release().catch(() => {});
+}
 
 /**
  * The core's answer (`de1_domain::holds_screen`): the setting holds the
  * screen while a shot, steam, hot water or a flush runs; a live guided step,
- * a firmware flash and the saver hold it whatever the setting. A failed core
+ * a firmware flash and the idle display policy hold it independently. A failed core
  * call (the wasm not loaded yet) holds nothing.
  */
 export function holdsScreen(input: ScreenHoldInput): boolean {
@@ -39,30 +50,43 @@ export function holdsScreen(input: ScreenHoldInput): boolean {
 }
 
 async function acquire(): Promise<void> {
-	if (!wakeLockSupported || sentinel !== null) return;
+	if (!wakeLockSupported || acquiring || sentinel !== null || !wantActive || !visible()) return;
+	acquiring = true;
+	reacquirePending = false;
 	try {
-		sentinel = await navigator.wakeLock.request('screen');
-		// The UA can release at any time (tab hidden, battery saver) — clear
-		// our handle so the next acquire() isn't a stale no-op.
-		sentinel.addEventListener('release', () => {
-			sentinel = null;
+		const granted = await navigator.wakeLock.request('screen');
+		// The idle deadline can expire, or the tab can hide, while permission
+		// is pending. Never keep a late grant unless the policy still wants it.
+		if (!wantActive || !visible()) {
+			void granted.release().catch(() => {});
+			return;
+		}
+		if (granted.released) return;
+		sentinel = granted;
+		granted.addEventListener('release', () => {
+			if (sentinel === granted) sentinel = null;
 		});
 	} catch {
-		// NotAllowedError (battery saver, permissions policy) — degrade to
-		// no lock; the shot proceeds, the screen may dim. Not worth a toast.
-		sentinel = null;
+		// Battery saver / permission policy: degrade to the OS timeout.
+	} finally {
+		acquiring = false;
+		// A hide/show or policy off/on may have coalesced into this older
+		// request. Its rejection or released grant must not swallow the new
+		// foreground hold. Consume that transition once; an ordinary refusal
+		// must never cause a self-sustaining permission retry loop.
+		const retry = reacquirePending;
+		reacquirePending = false;
+		if (retry && sentinel === null && wantActive && visible()) void acquire();
 	}
 }
 
-/** Hold the screen (`true`) or let it sleep, as {@link holdsScreen} answers. */
+/** Hold the visible screen or let the OS sleep it. */
 export function setScreenWakeLock(active: boolean): void {
-	wantActive = active;
-	if (wantActive) {
-		void acquire();
-	} else if (sentinel !== null) {
-		void sentinel.release();
-		sentinel = null;
-	}
+	const next = active && visible();
+	if (next && !wantActive && acquiring) reacquirePending = true;
+	wantActive = next;
+	if (wantActive) void acquire();
+	else releaseHeld();
 }
 
 /** Ask before leaving the page while a firmware flash runs. */
@@ -86,13 +110,4 @@ export function setFirmwareUnloadGuard(active: boolean): void {
 	unloadGuard = active;
 	if (active) window.addEventListener('beforeunload', onBeforeUnload);
 	else window.removeEventListener('beforeunload', onBeforeUnload);
-}
-
-// Re-acquire when the tab becomes visible while the lock is wanted (the UA
-// released it on hide). The `typeof document` guard keeps adapter-static's
-// build-time evaluation off the DOM.
-if (typeof document !== 'undefined') {
-	document.addEventListener('visibilitychange', () => {
-		if (document.visibilityState === 'visible' && wantActive) void acquire();
-	});
 }

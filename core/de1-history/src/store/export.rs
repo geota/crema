@@ -23,7 +23,7 @@
 //! `created_seq`, so it is never in the wipe, and nothing depends on what one
 //! connection wrote. No `TEMP` table.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::OptionalExtension;
 
@@ -41,6 +41,8 @@ pub(crate) struct Walks {
     issued: u64,
     /// Open walks, by token: the last place returned.
     active: BTreeMap<u64, i64>,
+    /// Those walks are portable recipe-consistent exports.
+    portable: BTreeSet<u64>,
 }
 
 /// A per-open token base from the clock: 46 bits of it, shifted 16, so the
@@ -80,6 +82,7 @@ impl Walks {
             base,
             issued: 0,
             active: BTreeMap::new(),
+            portable: BTreeSet::new(),
         }
     }
 
@@ -91,6 +94,7 @@ impl Walks {
     /// Forgets every walk: the connection that held their sets is gone.
     pub(crate) fn clear(&mut self) {
         self.active.clear();
+        self.portable.clear();
     }
 }
 
@@ -100,6 +104,16 @@ pub struct ExportWalk {
     /// Names the walk in every later call.
     pub token: u64,
     /// The rows the walk will return: the backup header's count.
+    pub count: u32,
+}
+
+/// A portable export cut (X42): every live shot row, and the run records
+/// but the open one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortableExportWalk {
+    /// Names both the shot and run walks at this cut.
+    pub token: u64,
+    /// The rows the shot walk will return.
     pub count: u32,
 }
 
@@ -121,6 +135,39 @@ const WALK_SET: &str = "CREATE TEMP TABLE IF NOT EXISTS walk_set (
   PRIMARY KEY (token, pos)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS temp.walk_set_rid ON walk_set(rid)";
+
+// X42: the shot membership and the closed records are cut in the same read
+// transaction. Preserve a row's exact cut bytes on its first edit while this
+// walk is open (copy-on-write, no full shot copy).
+// Legacy walks still use current rows. No permanent schema or portable
+// open record; heavy parts/series retain their existing hold semantics.
+// Explicitly skip already saved rows: the outer UPSERT's conflict policy
+// can override INSERT OR IGNORE within an SQLite trigger.
+const PORTABLE_SET: &str = "CREATE TEMP TABLE IF NOT EXISTS portable_token (
+  token INTEGER PRIMARY KEY
+) WITHOUT ROWID;
+CREATE TEMP TABLE IF NOT EXISTS portable_run (
+  token INTEGER NOT NULL,
+  id TEXT NOT NULL,
+  row_json TEXT NOT NULL,
+  PRIMARY KEY(token, id)
+) WITHOUT ROWID;
+CREATE TEMP TABLE IF NOT EXISTS portable_row (
+  token INTEGER NOT NULL,
+  rid INTEGER NOT NULL,
+  row_json TEXT NOT NULL,
+  PRIMARY KEY(token, rid)
+) WITHOUT ROWID;
+CREATE TEMP TRIGGER IF NOT EXISTS portable_row_before_update
+BEFORE UPDATE OF row_json ON main.shot
+WHEN OLD.row_json IS NOT NEW.row_json
+BEGIN
+  INSERT INTO portable_row(token,rid,row_json)
+  SELECT w.token, OLD.rid, OLD.row_json FROM walk_set w JOIN portable_token p ON p.token=w.token
+  WHERE w.rid=OLD.rid AND NOT EXISTS (
+      SELECT 1 FROM portable_row saved WHERE saved.token=w.token AND saved.rid=w.rid
+  );
+END;";
 
 impl Store {
     /// Begins an export walk over the live rows (SPEC §9).
@@ -153,9 +200,90 @@ impl Store {
         })
     }
 
+    /// Begins a portable backup cut (X42, amended 2026-12-09): every live
+    /// shot row, those linked to the in-progress run included, and every run
+    /// record but the open one. A link to a run the cut doesn't hold is kept
+    /// verbatim; shots merge by id, so a later backup that brings the closed
+    /// run de-duplicates them. The run table and shot membership are read in
+    /// the same transaction. Local recovery copies use the full authority.
+    /// Consumers must use [Self::portable_export_runs_after] with this same
+    /// token.
+    ///
+    /// # Errors
+    /// Not an authority, invalid local checkpoint, or a SQLite error.
+    pub fn portable_export_begin(&mut self) -> Result<PortableExportWalk> {
+        self.usable()?;
+        if self.info.role != super::Role::Authority {
+            return Err(StoreError::Refused(
+                "Portable recipe export requires history authority".into(),
+            ));
+        }
+        self.walks.issued += 1;
+        let token = self.walks.base + self.walks.issued;
+        let token_i =
+            i64::try_from(token).map_err(|_| StoreError::Refused("token range".into()))?;
+        let run = || -> std::result::Result<usize, super::error::Fail> {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(WALK_SET)?;
+            tx.execute_batch(PORTABLE_SET)?;
+            let active = super::recipe_capture::active_projection(&tx)?.map(|o| o.run_id);
+            tx.execute("INSERT INTO portable_token(token) VALUES (?1)", [token_i])?;
+            // Only the open run record is left out: it arrives in the first
+            // backup after it closes. Its linked shots are ordinary rows.
+            tx.execute("INSERT INTO portable_run(token,id,row_json) SELECT ?1,id,row_json FROM run WHERE id IS NOT ?2", (token_i, active.as_deref()))?;
+            let n = tx.execute(
+                "INSERT INTO walk_set(token,pos,rid)
+                SELECT ?1, ROW_NUMBER() OVER (ORDER BY completed_at DESC,id DESC), rid FROM shot
+                WHERE deleted_at IS NULL AND hold_delete=0",
+                [token_i],
+            )?;
+            tx.commit()?;
+            Ok(n)
+        };
+        let n = run().map_err(|e| match e {
+            super::error::Fail::Store(e) => e,
+            super::error::Fail::Sql(e, source) => error_of(&e, source),
+        })?;
+        self.walks.active.insert(token, 0);
+        self.walks.portable.insert(token);
+        Ok(PortableExportWalk {
+            token,
+            count: u32::try_from(n).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// The raw closed/opaque records from the same portable cut as the shot
+    /// walk. Page by id, as [Self::runs_after], but never queries live runs
+    /// that closed or were edited later than this cut.
+    ///
+    /// # Errors
+    /// Unknown/nonportable walk token or a store read error.
+    pub fn portable_export_runs_after(
+        &self,
+        token: u64,
+        after_id: &str,
+        limit: u32,
+    ) -> Result<Vec<String>> {
+        self.usable()?;
+        if !self.walks.portable.contains(&token) {
+            return Err(StoreError::UnknownWalk(token));
+        }
+        let token_i = i64::try_from(token).map_err(|_| StoreError::UnknownWalk(token))?;
+        self.conn
+            .prepare_cached(
+                "SELECT row_json FROM portable_run WHERE token=?1 AND id>?2 ORDER BY id LIMIT ?3",
+            )
+            .and_then(|mut q| {
+                q.query_map((token_i, after_id, limit.clamp(1, 500)), |r| r.get(0))?
+                    .collect()
+            })
+            .map_err(|e| error_of(&e, Source::Session))
+    }
+
     /// The walk's next `n` rows, newest first as the walk began, with their
-    /// current `row_json`: an edit since the walk began is in the line, and a
-    /// row tombstoned since is written with its tombstone. Empty at the end.
+    /// current `row_json` on legacy walks, and the exact cut `row_json` on
+    /// portable walks. A legacy edit/tombstone since the walk began is in
+    /// the line; a portable walk retains the prior bytes. Empty at the end.
     ///
     /// # Errors
     /// [`StoreError::UnknownWalk`] for a token this connection didn't begin
@@ -166,12 +294,17 @@ impl Store {
             return Err(StoreError::UnknownWalk(token));
         };
         let token_i = i64::try_from(token).map_err(|_| StoreError::UnknownWalk(token))?;
+        let sql = if self.walks.portable.contains(&token) {
+            "SELECT w.pos,s.id,COALESCE(p.row_json,s.row_json) FROM temp.walk_set w JOIN shot s ON s.rid=w.rid
+                LEFT JOIN temp.portable_row p ON p.token=w.token AND p.rid=w.rid
+                WHERE w.token=?1 AND w.pos>?2 ORDER BY w.pos LIMIT ?3"
+        } else {
+            "SELECT w.pos, s.id, s.row_json FROM temp.walk_set w JOIN shot s ON s.rid = w.rid
+                WHERE w.token = ?1 AND w.pos > ?2 ORDER BY w.pos LIMIT ?3"
+        };
         let rows: Vec<(i64, RowOut)> = self
             .conn
-            .prepare_cached(
-                "SELECT w.pos, s.id, s.row_json FROM temp.walk_set w JOIN shot s ON s.rid = w.rid \
-                 WHERE w.token = ?1 AND w.pos > ?2 ORDER BY w.pos LIMIT ?3",
-            )
+            .prepare_cached(sql)
             .and_then(|mut st| {
                 st.query_map((token_i, after, i64::from(n)), |r| {
                     Ok((
@@ -192,7 +325,8 @@ impl Store {
     }
 
     /// Starts the walk's set again from its first row: the same rows in the
-    /// same order, each read as it is now. The holds stay.
+    /// same order, each read as it is now (legacy) or at the cut (portable).
+    /// The holds stay.
     ///
     /// # Errors
     /// [`StoreError::UnknownWalk`] for a token that isn't open.
@@ -214,14 +348,32 @@ impl Store {
     /// [`StoreError::UnknownWalk`] for a token that isn't open.
     pub fn export_end(&mut self, token: u64) -> Result<()> {
         self.usable()?;
-        if self.walks.active.remove(&token).is_none() {
+        if !self.walks.active.contains_key(&token) {
             return Err(StoreError::UnknownWalk(token));
         }
         let token_i = i64::try_from(token).map_err(|_| StoreError::UnknownWalk(token))?;
-        self.conn
-            .execute("DELETE FROM temp.walk_set WHERE token = ?1", [token_i])
-            .map(|_| ())
-            .map_err(|e| error_of(&e, Source::Session))
+        if self.walks.portable.contains(&token) {
+            let run = || -> rusqlite::Result<()> {
+                let tx = self.conn.unchecked_transaction()?;
+                tx.execute("DELETE FROM temp.walk_set WHERE token=?1", [token_i])?;
+                tx.execute("DELETE FROM temp.portable_row WHERE token=?1", [token_i])?;
+                tx.execute("DELETE FROM temp.portable_run WHERE token=?1", [token_i])?;
+                tx.execute("DELETE FROM temp.portable_token WHERE token=?1", [token_i])?;
+                if self.walks.portable.len() == 1 {
+                    tx.execute_batch("DROP TRIGGER IF EXISTS temp.portable_row_before_update")?;
+                }
+                tx.commit()
+            };
+            run().map_err(|e| error_of(&e, Source::Session))?;
+        } else {
+            self.conn
+                .execute("DELETE FROM temp.walk_set WHERE token=?1", [token_i])
+                .map_err(|e| error_of(&e, Source::Session))?;
+        }
+        // A failed TEMP cleanup must leave the walk open and retryable.
+        self.walks.active.remove(&token);
+        self.walks.portable.remove(&token);
+        Ok(())
     }
 
     /// The ids of rows held by a delete during a walk that no open walk still

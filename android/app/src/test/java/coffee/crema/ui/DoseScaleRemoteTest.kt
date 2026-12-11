@@ -66,7 +66,7 @@ class DoseScaleRemoteTest {
         assertEquals(ADDRESS, vm.ui.value.doseScale.rememberedAddress, "still remembered, for when the role ends")
 
         vm.connectDoseScale()
-        vm.swapScaleRoles()
+        vm.forgetDoseScale()
         VmHarness.idle()
         assertEquals(ScaleBleManager.State.IDLE, dose.state.value, "the verbs do nothing on a remote")
 

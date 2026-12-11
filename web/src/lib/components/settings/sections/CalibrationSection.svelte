@@ -1,5 +1,4 @@
 <script lang="ts">
-	import WarningOctagonIcon from 'phosphor-svelte/lib/WarningOctagonIcon';
 	/**
 	 * Calibration section — read + write of the DE1's sensor calibration.
 	 *
@@ -37,7 +36,14 @@
 	import { getMachineReadout, type CremaApp } from '#lib/state/index.js';
 	import { CalTarget, MmrRegister } from '#lib/core/index.js';
 	import { CALIBRATION_BANDS, CalibrationRefusedError, calibrationRowText } from '#lib/calibration/refusal.js';
-	import { gateFor, typedMatches as gateTypedMatches, typedWord } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { gateFor, typedMatches as gateTypedMatches } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import ConfirmPanel from '#lib/components/shared/ConfirmPanel.svelte';
+	import {
+		calibrateText,
+		resetCalibrationText,
+		resetFlowDefaultText,
+		setFlowDefaultText
+	} from '#lib/components/shared/confirm-copy.js';
 	import { INITIAL_SNAPSHOT } from '#lib/state/index.js';
 
 	const machine = getMachineReadout();
@@ -191,7 +197,6 @@
 				)
 			: null
 	);
-	const expectedTyped = $derived((calGate && typedWord(calGate)) ?? '');
 	const typedMatches = $derived(calGate != null && gateTypedMatches(calGate, typed));
 
 	function openApply(target: CalTarget): void {
@@ -238,18 +243,6 @@
 			refusal = e instanceof CalibrationRefusedError ? e.message : null;
 		} finally {
 			applying = false;
-		}
-	}
-
-	/** Escape closes the modal when one is open. */
-	function onKeydown(e: KeyboardEvent): void {
-		if (e.key === 'Escape' && editing != null) {
-			e.preventDefault();
-			closeModal();
-		}
-		if (e.key === 'Escape' && flowEditing) {
-			e.preventDefault();
-			closeFlowModal();
 		}
 	}
 
@@ -375,7 +368,6 @@
 	);
 	/** The machine default's gate, from the core's table (#602): "flow", in any case. */
 	const flowGate = $derived(gateFor({ type: flowEditing === 'reset' ? 'resetFlowDefault' : 'setFlowDefault' }));
-	const flowExpectedTyped = $derived(typedWord(flowGate) ?? '');
 	const flowTypedMatches = $derived(gateTypedMatches(flowGate, flowTyped));
 
 	function openFlowApply(): void {
@@ -425,7 +417,6 @@
 	}
 </script>
 
-<svelte:window onkeydown={onKeydown} />
 
 <StSectionHead
 	eyebrow="Diagnostics"
@@ -598,272 +589,92 @@
 {#if editing != null}
 	{@const target = editing.target}
 	{@const mode = editing.mode}
+	{@const text = mode === 'apply' ? calibrateText(nameOf(target)) : resetCalibrationText(nameOf(target))}
 	<!--
-		Inline modal — scrim + centred panel. Click the scrim or press Escape
-		to close. Apply mode collects Reported / Measured; Reset mode shows
-		no fields. Both gates require typing the sensor name to commit, so a
-		stray tap can't warp the user's shots until they next reset.
+		The sensor calibration confirm (X44), on the shared panel. Apply
+		collects Reported / Measured; Reset shows no fields. Both need the
+		sensor's name typed, so a stray tap can't warp the user's shots.
 	-->
-	<div
-		class="cal-modal-scrim"
-		role="presentation"
-		onclick={closeModal}
-		onkeydown={(e) => {
-			if (e.key === 'Enter' || e.key === ' ') closeModal();
-		}}
+	<ConfirmPanel
+		title={text.title}
+		message={text.message}
+		confirmLabel={applying ? (mode === 'apply' ? 'Applying…' : 'Resetting…') : text.confirmLabel}
+		danger={calGate?.danger ?? false}
+		gate={calGate}
+		bind:typedValue={typed}
+		confirmDisabled={applying || !connected}
+		cancelDisabled={applying}
+		onConfirm={() => void confirmAction()}
+		onCancel={closeModal}
 	>
-		<div
-			class="cal-modal"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="cal-modal-title"
-			tabindex="-1"
-			onclick={(e) => e.stopPropagation()}
-			onkeydown={(e) => e.stopPropagation()}
-		>
-			<div class="cal-modal-head">
-				<div class="t-eyebrow">
-					{mode === 'apply' ? 'Apply calibration' : 'Reset calibration'}
+		{#if mode === 'apply'}
+			<label class="cal-field">
+				<span class="cal-field-label">Reported</span>
+				<span class="cal-field-sub">The value the DE1 reported.</span>
+				<div class="cal-field-input">
+					<input
+						type="number"
+						step="any"
+						min={boundsFor(target).min}
+						max={boundsFor(target).max}
+						bind:value={editReported}
+						disabled={applying}
+					/>
+					<span class="cal-field-unit">{unitFor(target)}</span>
 				</div>
-				<h2 id="cal-modal-title">{nameOf(target)} sensor</h2>
-			</div>
+			</label>
 
-			<div class="cal-modal-warn" role="alert">
-				<WarningOctagonIcon aria-hidden="true" />
-				<span>
-					{#if mode === 'apply'}
-						Calibration changes how the DE1 interprets {nameOf(target)}
-						readings on every shot. Verify both values come from a trusted
-						external instrument before proceeding.
-					{:else}
-						This discards your current {nameOf(target)} calibration and
-						restores the factory baseline. The DE1 will use the as-shipped
-						offsets immediately.
-					{/if}
-				</span>
-			</div>
+			<label class="cal-field">
+				<span class="cal-field-label">Measured</span>
+				<span class="cal-field-sub">The value an external instrument measured.</span>
+				<div class="cal-field-input">
+					<input
+						type="number"
+						step="any"
+						min={boundsFor(target).min}
+						max={boundsFor(target).max}
+						bind:value={editMeasured}
+						disabled={applying}
+					/>
+					<span class="cal-field-unit">{unitFor(target)}</span>
+				</div>
+			</label>
 
-			<div class="cal-modal-body">
-				{#if mode === 'apply'}
-					<label class="cal-field">
-						<span class="cal-field-label">Reported</span>
-						<span class="cal-field-sub">The value the DE1 reported.</span>
-						<div class="cal-field-input">
-							<input
-								type="number"
-								step="any"
-								min={boundsFor(target).min}
-								max={boundsFor(target).max}
-								bind:value={editReported}
-								disabled={applying}
-							/>
-							<span class="cal-field-unit">{unitFor(target)}</span>
-						</div>
-					</label>
-
-					<label class="cal-field">
-						<span class="cal-field-label">Measured</span>
-						<span class="cal-field-sub">The value an external instrument measured.</span>
-						<div class="cal-field-input">
-							<input
-								type="number"
-								step="any"
-								min={boundsFor(target).min}
-								max={boundsFor(target).max}
-								bind:value={editMeasured}
-								disabled={applying}
-							/>
-							<span class="cal-field-unit">{unitFor(target)}</span>
-						</div>
-					</label>
-
-					<p class="cal-modal-caption">{applyCaption(target)}</p>
-				{/if}
-
-				<label class="cal-field">
-					<span class="cal-field-label">
-						Type <code>{expectedTyped}</code> to confirm
-					</span>
-					<span class="cal-field-sub">
-						This prevents a stray tap from committing the change.
-					</span>
-					<div class="cal-field-input">
-						<input
-							type="text"
-							autocomplete="off"
-							autocorrect="off"
-							autocapitalize="off"
-							spellcheck="false"
-							bind:value={typed}
-							disabled={applying}
-							onkeydown={(e) => {
-								if (e.key === 'Enter' && typedMatches) {
-									e.preventDefault();
-									void confirmAction();
-								}
-							}}
-							placeholder={expectedTyped}
-							aria-label="Type sensor name to confirm"
-						/>
-					</div>
-				</label>
-
-				{#if refusal}
-					<p class="cal-modal-refusal" role="alert">{refusal}</p>
-				{/if}
-			</div>
-
-			<div class="cal-modal-actions">
-				<button
-					type="button"
-					class="st-btn st-btn-secondary"
-					onclick={closeModal}
-					disabled={applying}
-				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					class={['st-btn', calGate?.danger ? 'st-btn-danger' : 'st-btn-primary']}
-					onclick={confirmAction}
-					disabled={applying || !connected || !typedMatches}
-				>
-					{#if applying}
-						{mode === 'apply' ? 'Applying…' : 'Resetting…'}
-					{:else if mode === 'apply'}
-						Apply calibration
-					{:else}
-						Reset to factory
-					{/if}
-				</button>
-			</div>
-		</div>
-	</div>
+			<p class="cd-note">{applyCaption(target)}</p>
+		{/if}
+		{#if refusal}
+			<p class="cal-modal-refusal" role="alert">{refusal}</p>
+		{/if}
+	</ConfirmPanel>
 {/if}
 
 {#if flowEditing != null}
+	{@const text = flowEditing === 'apply' ? setFlowDefaultText(flowTargetValue.toFixed(2)) : resetFlowDefaultText()}
 	<!--
-		Flow-calibration confirm modal — same scrim + panel shape as the
-		sensor-calibration modal above. Asks the user to type `flow` before
-		committing. The wire write is `set_calibration_flow_multiplier`
-		(MMR `0x80383C`, scaled `int(1000 × m)`); the core also clamps
-		0.35 up to the firmware's cap as a defence-in-depth.
+		The machine default's confirm (X44), on the shared panel: "flow" typed,
+		in any case. The wire write is `set_calibration_flow_multiplier` (MMR
+		`0x80383C`, scaled `int(1000 × m)`); the core also clamps 0.35 up to
+		the firmware's cap as a defence-in-depth.
 	-->
-	<div
-		class="cal-modal-scrim"
-		role="presentation"
-		onclick={closeFlowModal}
-		onkeydown={(e) => {
-			if (e.key === 'Enter' || e.key === ' ') closeFlowModal();
-		}}
+	<ConfirmPanel
+		title={text.title}
+		message={text.message}
+		confirmLabel={flowApplying ? (flowEditing === 'apply' ? 'Applying…' : 'Resetting…') : text.confirmLabel}
+		danger={flowGate.danger}
+		gate={flowGate}
+		bind:typedValue={flowTyped}
+		confirmDisabled={flowApplying || !connected}
+		cancelDisabled={flowApplying}
+		onConfirm={() => void confirmFlowAction()}
+		onCancel={closeFlowModal}
 	>
-		<div
-			class="cal-modal"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="cal-flow-modal-title"
-			tabindex="-1"
-			onclick={(e) => e.stopPropagation()}
-			onkeydown={(e) => e.stopPropagation()}
-		>
-			<div class="cal-modal-head">
-				<div class="t-eyebrow">
-					{flowEditing === 'apply' ? 'Apply calibration' : 'Reset calibration'}
-				</div>
-				<h2 id="cal-flow-modal-title">machine default</h2>
-			</div>
-
-			{#if flowOwnValue}
-				<p class="cal-flow-own" data-testid="flow-cal-own-value">
-					{getProfileStore().get(flowOwnValue.profileId)?.name ?? 'The active profile'} uses its own value
-					({flowTimes(flowOwnValue.value)}). This applies to profiles without one.
-				</p>
-			{/if}
-
-			<div class="cal-modal-warn" role="alert">
-				<WarningOctagonIcon aria-hidden="true" />
-				<span>
-					{#if flowEditing === 'apply'}
-						This changes how the DE1 estimates the water it pours on
-						every shot that uses the machine default. Verify the new
-						value against an external scale before proceeding.
-					{:else}
-						This sets the machine default back to ×1.00, the
-						no-correction value. Any prior calibration is
-						overwritten.
-					{/if}
-				</span>
-			</div>
-
-			<div class="cal-modal-body">
-				<div class="cal-flow-rows">
-					<div class="cal-flow-row">
-						<span class="cal-flow-row-label">Currently set</span>
-						<span class="cal-flow-row-value">{flowCurrentLabel}</span>
-					</div>
-					<div class="cal-flow-row">
-						<span class="cal-flow-row-label">Setting to</span>
-						<span class="cal-flow-row-value cal-flow-row-value-chosen">
-							{flowTargetValue.toFixed(3)}
-						</span>
-					</div>
-				</div>
-
-				<label class="cal-field">
-					<span class="cal-field-label">
-						Type <code>{flowExpectedTyped}</code> to confirm
-					</span>
-					<span class="cal-field-sub">
-						This prevents a stray tap from committing the change.
-					</span>
-					<div class="cal-field-input">
-						<input
-							type="text"
-							autocomplete="off"
-							autocorrect="off"
-							autocapitalize="off"
-							spellcheck="false"
-							bind:value={flowTyped}
-							disabled={flowApplying}
-							onkeydown={(e) => {
-								if (e.key === 'Enter' && flowTypedMatches) {
-									e.preventDefault();
-									void confirmFlowAction();
-								}
-							}}
-							placeholder={flowExpectedTyped}
-							aria-label="Type flow to confirm"
-						/>
-					</div>
-				</label>
-			</div>
-
-			<div class="cal-modal-actions">
-				<button
-					type="button"
-					class="st-btn st-btn-secondary"
-					onclick={closeFlowModal}
-					disabled={flowApplying}
-				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					class={['st-btn', flowGate.danger ? 'st-btn-danger' : 'st-btn-primary']}
-					onclick={confirmFlowAction}
-					disabled={flowApplying || !connected || !flowTypedMatches}
-				>
-					{#if flowApplying}
-						{flowEditing === 'apply' ? 'Applying…' : 'Resetting…'}
-					{:else if flowEditing === 'apply'}
-						Apply calibration
-					{:else}
-						Reset to default
-					{/if}
-				</button>
-			</div>
-		</div>
-	</div>
+		{#if flowOwnValue}
+			<p class="cd-note" data-testid="flow-cal-own-value">
+				{getProfileStore().get(flowOwnValue.profileId)?.name ?? 'The active profile'} uses its own value
+				({flowTimes(flowOwnValue.value)}). This applies to profiles without one.
+			</p>
+		{/if}
+	</ConfirmPanel>
 {/if}
 
 <style>
@@ -935,74 +746,6 @@
 	}
 	/* ---- Modal ---------------------------------------------------------- */
 
-	.cal-flow-own {
-		margin: 0;
-		font-size: 13px;
-		color: var(--fg-2);
-	}
-	.cal-modal-scrim {
-		position: fixed;
-		inset: 0;
-		background: rgba(0, 0, 0, 0.55);
-		backdrop-filter: blur(4px);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		z-index: 1000;
-		padding: 24px;
-	}
-	.cal-modal {
-		background: var(--bg-surface);
-		color: var(--fg-1);
-		border: 1px solid rgba(var(--tint-rgb), 0.12);
-		border-radius: 12px;
-		box-shadow:
-			0 24px 48px rgba(0, 0, 0, 0.35),
-			0 4px 12px rgba(0, 0, 0, 0.2);
-		max-width: 440px;
-		width: 100%;
-		padding: 24px;
-		display: flex;
-		flex-direction: column;
-		gap: 20px;
-		outline: none;
-	}
-	.cal-modal-head h2 {
-		margin: 4px 0 0 0;
-		font-size: 18px;
-		font-weight: 600;
-		text-transform: capitalize;
-	}
-	.cal-modal-warn {
-		display: flex;
-		align-items: flex-start;
-		gap: 10px;
-		padding: 12px 14px;
-		border-radius: 8px;
-		font-size: 13px;
-		line-height: 1.4;
-		background: rgba(var(--warning-rgb), 0.12);
-		border: 1px solid rgba(var(--warning-rgb), 0.35);
-		color: var(--warning);
-	}
-	.cal-modal-warn :global(svg) {
-		flex-shrink: 0;
-		font-size: 18px;
-		margin-top: 1px;
-	}
-	.cal-field-label code {
-		font-family: var(--font-mono);
-		font-size: 13px;
-		font-weight: 700;
-		padding: 1px 6px;
-		background: rgba(var(--tint-rgb), 0.1);
-		border-radius: 4px;
-	}
-	.cal-modal-body {
-		display: flex;
-		flex-direction: column;
-		gap: 16px;
-	}
 	.cal-field {
 		display: flex;
 		flex-direction: column;
@@ -1048,47 +791,5 @@
 		line-height: 1.4;
 		color: var(--warning);
 	}
-	.cal-modal-caption {
-		margin: 0;
-		font-size: 12px;
-		line-height: 1.4;
-		color: rgba(var(--tint-rgb), 0.65);
-	}
-	.cal-modal-actions {
-		display: flex;
-		gap: 8px;
-		justify-content: flex-end;
-	}
 
-	/* ---- Flow modal "current vs setting-to" block ----------------------- */
-
-	.cal-flow-rows {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		padding: 12px 14px;
-		background: rgba(var(--tint-rgb), 0.04);
-		border: 1px solid rgba(var(--tint-rgb), 0.1);
-		border-radius: 8px;
-	}
-	.cal-flow-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 16px;
-	}
-	.cal-flow-row-label {
-		font-size: 12px;
-		color: rgba(var(--tint-rgb), 0.65);
-	}
-	.cal-flow-row-value {
-		font-family: var(--font-mono);
-		font-size: 14px;
-		font-variant-numeric: tabular-nums;
-		color: var(--fg-1);
-	}
-	.cal-flow-row-value-chosen {
-		font-weight: 700;
-		font-size: 16px;
-	}
 </style>
