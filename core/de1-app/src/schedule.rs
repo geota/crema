@@ -47,7 +47,7 @@ use de1_domain::wake_schedule::{
 use de1_protocol::{MachineState, MmrRegister, is_bengle_model};
 
 use crate::power::{PowerAction, PowerDeadline, PowerSource};
-use crate::{CoreOutput, CremaCore, Event, mmr_write_command};
+use crate::{CoreOutput, CremaCore, Event, HeadlessAnswer, HeadlessOutcome, mmr_write_command};
 
 /// How often the Bengle's clock is re-sent (de1app `machine_clock_resync`,
 /// `de1plus/de1_comms.tcl:1476-1484`: every 30 minutes).
@@ -252,6 +252,84 @@ impl CremaCore {
         self.maybe_push_bengle_schedule(local_ms, &mut out);
         self.maybe_resync_bengle_clock(local_ms, &mut out);
         out
+    }
+
+    /// The schedule's alarm (B1-4, session-holder deep dive §7.4): a shell
+    /// that armed an alarm for wake occurrence `occurrence_ms` (local ms,
+    /// [`schedule_next_due`](de1_domain::schedule_next_due)) at UTC
+    /// `due_utc_ms` hands it over when it fires, at local `local_ms`, UTC
+    /// `utc_ms` and core clock `now`, in a session it may just have started
+    /// for it. The occurrence becomes the same power intent a tick firing it
+    /// asks ([`PowerSource::Schedule`], the grace as its deadline), through
+    /// the same fence, so it waits for the link and the machine's first
+    /// report and goes out as the tick's would: SchedIdle to a machine
+    /// asleep, unattended (X36).
+    ///
+    /// Only once per occurrence (the runner's latch): if the tick fired it
+    /// already, or the alarm came twice, the schedule's wake standing for it
+    /// (or a later one) is the answer, and with none standing nothing is
+    /// asked ([`HeadlessOutcome::Gone`](crate::HeadlessOutcome::Gone)). Gone
+    /// too when the schedule no longer has it or it is no longer due
+    /// ([`MachineSchedule::alarm_due`](de1_domain::wake_schedule::MachineSchedule::alarm_due)).
+    /// Nothing on a read-only mirror.
+    pub fn schedule_alarm(
+        &mut self,
+        occurrence_ms: i64,
+        due_utc_ms: i64,
+        local_ms: i64,
+        utc_ms: i64,
+        now: Duration,
+    ) -> HeadlessAnswer {
+        self.clock = self.clock.max(now);
+        let mut out = CoreOutput::default();
+        if self.read_only {
+            return HeadlessAnswer {
+                outcome: HeadlessOutcome::ReadOnly,
+                intent: None,
+                out,
+            };
+        }
+        let standing = self.power_intent().filter(|i| {
+            i.action == PowerAction::Wake
+                && matches!(i.source, PowerSource::Schedule { occurrence_ms: o } if o >= occurrence_ms)
+        });
+        let id = match standing {
+            Some(intent) => intent.id,
+            None => {
+                let asked = if self
+                    .schedule
+                    .alarm_due(occurrence_ms, due_utc_ms, local_ms, utc_ms)
+                    && self.schedule_runner.latch_wake(occurrence_ms)
+                {
+                    self.ask_power(
+                        PowerAction::Wake,
+                        PowerSource::Schedule { occurrence_ms },
+                        PowerDeadline::Local(local_ms + SCHEDULE_GRACE_MS),
+                        false,
+                    )
+                } else {
+                    None
+                };
+                let Some(id) = asked else {
+                    return HeadlessAnswer {
+                        outcome: HeadlessOutcome::Gone,
+                        intent: None,
+                        out,
+                    };
+                };
+                out.events.push(Event::ScheduleDue {
+                    action: ScheduleAction::Wake,
+                });
+                id
+            }
+        };
+        let outcome = self.admit_power(Some(local_ms), None, &mut out).outcome();
+        let intent = self.power_intent().filter(|i| i.id == id).map(|i| i.id);
+        HeadlessAnswer {
+            outcome,
+            intent,
+            out,
+        }
     }
 
     /// The shells' one periodic tick: the schedule at local `local_ms`, UTC
@@ -1453,5 +1531,272 @@ mod tests {
             t += 3;
         }
         assert_eq!(sent, 3);
+    }
+
+    // ── The alarm's hand-over (B1-4) ─────────────────────────────────────
+
+    /// The alarm at local `local` for the 07:00 occurrence on MONDAY,
+    /// resolved to `due` (UTC = local here), with the core's clock in step.
+    fn alarm_at(
+        core: &mut CremaCore,
+        occurrence: i64,
+        due: i64,
+        local: i64,
+    ) -> crate::HeadlessAnswer {
+        let since = u64::try_from(local - MONDAY).unwrap();
+        core.schedule_alarm(occurrence, due, local, local, Duration::from_millis(since))
+    }
+
+    /// A process the alarm started: its prefs load rebases the runner past
+    /// the occurrence, so the tick never fires it, but the alarm hands it
+    /// over once, as the schedule's own wake (SchedIdle, unattended).
+    #[test]
+    fn the_alarm_hands_its_occurrence_over_once_after_a_cold_start() {
+        let due = MONDAY + 7 * H;
+        let mut core = linked(0);
+        core.de1_firmware_build = Some(1293);
+        core.set_machine_schedule(wake_only(), due + 3_000);
+        assert!(
+            state_writes(&tick_at(&mut core, due + 4_000)).is_empty(),
+            "rebased"
+        );
+        let answer = alarm_at(&mut core, due, due, due + 5_000);
+        assert_eq!(answer.outcome, crate::HeadlessOutcome::Sent);
+        assert_eq!(
+            state_writes(&answer.out),
+            vec![vec![MachineState::SchedIdle as u8]]
+        );
+        assert!(answer.out.events.contains(&Event::ScheduleWoke));
+        assert!(answer.out.events.contains(&Event::ScheduleDue {
+            action: ScheduleAction::Wake
+        }));
+        let id = answer.intent.expect("stands until the machine reports");
+        // The same alarm again (or the tick) is the same intent: no write.
+        let again = alarm_at(&mut core, due, due, due + 6_000);
+        assert_eq!(again.intent, Some(id));
+        assert!(state_writes(&again.out).is_empty());
+        assert!(state_writes(&tick_at(&mut core, due + 7_000)).is_empty());
+        // Answered: the occurrence is latched, nothing is asked again.
+        state_at(&mut core, 2, due + 8_000);
+        assert!(matches!(
+            core.power_status(id),
+            crate::PowerStatus::Ended(crate::PowerEnd::Answered { sent: true })
+        ));
+        state_at(&mut core, 0, due + 9_000);
+        let late = alarm_at(&mut core, due, due, due + 10_000);
+        assert_eq!(late.outcome, crate::HeadlessOutcome::Gone);
+        assert_eq!(late.intent, None);
+        assert!(state_writes(&late.out).is_empty());
+        assert!(state_writes(&tick_at(&mut core, due + 11_000)).is_empty());
+    }
+
+    /// The tick fired the occurrence first: the alarm adopts its intent
+    /// and writes nothing more; once it ended, the alarm asks nothing.
+    #[test]
+    fn the_tick_and_the_alarm_never_wake_twice() {
+        let due = MONDAY + 7 * H;
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), MONDAY);
+        let ticked = tick_at(&mut core, due + 1_000);
+        assert_eq!(state_writes(&ticked).len(), 1);
+        let answer = alarm_at(&mut core, due, due, due + 2_000);
+        assert!(state_writes(&answer.out).is_empty());
+        assert!(answer.intent.is_some(), "the tick's intent, adopted");
+        state_at(&mut core, 2, due + 3_000);
+        state_at(&mut core, 0, due + 60_000);
+        let answer = alarm_at(&mut core, due, due, due + 61_000);
+        assert_eq!(answer.outcome, crate::HeadlessOutcome::Gone);
+        assert!(state_writes(&answer.out).is_empty());
+    }
+
+    /// Asked with no link, the alarm's wake waits in the core and goes out
+    /// on the first tick after the machine's report, within the grace only.
+    #[test]
+    fn the_alarm_waits_for_the_link_within_the_grace() {
+        let due = MONDAY + 7 * H;
+        for (report, wakes) in [
+            (due + 60_000, true),
+            (due + SCHEDULE_GRACE_MS + 60_000, false),
+        ] {
+            let mut core = CremaCore::new();
+            core.set_machine_schedule(wake_only(), due + 1_000);
+            let answer = alarm_at(&mut core, due, due, due + 2_000);
+            assert_eq!(answer.outcome, crate::HeadlessOutcome::NotReady);
+            assert!(answer.intent.is_some());
+            core.idle_sleep(IdleSleepInput::Link { ready: true }, 0);
+            state_at(&mut core, 0, report);
+            let out = tick_at(&mut core, report + 1_000);
+            assert_eq!(
+                state_writes(&out).len(),
+                usize::from(wakes),
+                "report at {report}"
+            );
+        }
+    }
+
+    /// What the alarm refuses, asking and latching nothing: a wake the
+    /// schedule no longer has, a schedule turned off, an alarm early or
+    /// past its grace, a sleep time due since, a mirror.
+    #[test]
+    fn the_alarm_refuses_what_is_not_due() {
+        let due = MONDAY + 7 * H;
+        let refused = |edit: &dyn Fn(&mut CremaCore) -> (i64, i64, i64)| {
+            let mut core = linked(0);
+            core.set_machine_schedule(wake_only(), MONDAY);
+            let (occurrence, at, local) = edit(&mut core);
+            let answer = alarm_at(&mut core, occurrence, at, local);
+            assert!(state_writes(&answer.out).is_empty());
+            assert!(answer.intent.is_none());
+            answer.outcome
+        };
+        let gone = crate::HeadlessOutcome::Gone;
+        // Moved to 07:05 since the alarm was armed.
+        assert_eq!(
+            refused(&|core| {
+                let mut s = wake_only();
+                s.wakes[0].minute = 5;
+                core.set_machine_schedule(s, MONDAY);
+                (due, due, due + 1_000)
+            }),
+            gone
+        );
+        // Turned off.
+        assert_eq!(
+            refused(&|core| {
+                let mut s = wake_only();
+                s.enabled = false;
+                core.set_machine_schedule(s, MONDAY);
+                (due, due, due + 1_000)
+            }),
+            gone
+        );
+        // Not a wake time at all (07:01).
+        assert_eq!(refused(&|_| (due + M, due + M, due + M + 1_000)), gone);
+        // Early, and past the grace.
+        assert_eq!(refused(&|_| (due, due, due - 1)), gone);
+        assert_eq!(refused(&|_| (due, due, due + SCHEDULE_GRACE_MS + 1)), gone);
+        // A sleep time at 07:05 has come since.
+        assert_eq!(
+            refused(&|core| {
+                let mut s = wake_only();
+                s.sleeps.push(SleepTime {
+                    hour: 7,
+                    minute: 5,
+                    days: vec![],
+                    enabled: true,
+                });
+                core.set_machine_schedule(s, MONDAY);
+                (due, due, due + 6 * M)
+            }),
+            gone
+        );
+        // A mirror.
+        assert_eq!(
+            refused(&|core| {
+                core.set_read_only(true);
+                (due, due, due + 1_000)
+            }),
+            crate::HeadlessOutcome::ReadOnly
+        );
+        // A refusal latched nothing: the same occurrence, on time, wakes.
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), due + 1_000);
+        assert!(alarm_at(&mut core, due, due, due - 1).intent.is_none());
+        assert_eq!(
+            state_writes(&alarm_at(&mut core, due, due, due + 2_000).out).len(),
+            1
+        );
+    }
+
+    /// A sleep in the same minute as the wake: the wake, as the tick does.
+    #[test]
+    fn the_alarm_wins_a_tie_with_a_sleep_time() {
+        let due = MONDAY + 7 * H;
+        let mut core = linked(0);
+        let mut s = wake_only();
+        s.sleeps.push(SleepTime {
+            hour: 7,
+            minute: 0,
+            days: vec![],
+            enabled: true,
+        });
+        core.set_machine_schedule(s, due + 1_000);
+        assert_eq!(
+            state_writes(&alarm_at(&mut core, due, due, due + 2_000).out).len(),
+            1
+        );
+    }
+
+    /// Spring forward: 02:30 doesn't exist, so the shell armed the alarm for
+    /// the gap's end, 03:00 local. It is 30 min past the occurrence on the
+    /// local clock but on time, so it wakes.
+    #[test]
+    fn the_alarm_for_a_time_the_clock_skipped_wakes_at_the_gap_end() {
+        let occurrence = MONDAY + 2 * H + 30 * M;
+        let gap_end_utc = MONDAY + 2 * H; // local 03:00, the offset 1 h larger
+        let mut core = linked(0);
+        let mut s = wake_only();
+        s.wakes[0].hour = 2;
+        s.wakes[0].minute = 30;
+        core.set_machine_schedule(s, MONDAY + 3 * H);
+        let answer = core.schedule_alarm(
+            occurrence,
+            gap_end_utc,
+            MONDAY + 3 * H,
+            gap_end_utc,
+            secs(1),
+        );
+        assert_eq!(state_writes(&answer.out).len(), 1);
+    }
+
+    /// The latch survives a new link (a core reset) and the start's rebase.
+    #[test]
+    fn the_latch_survives_a_new_link() {
+        let due = MONDAY + 7 * H;
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), due + 1_000);
+        assert_eq!(
+            state_writes(&alarm_at(&mut core, due, due, due + 2_000).out).len(),
+            1
+        );
+        state_at(&mut core, 2, due + 3_000);
+        core.reset();
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 4_000);
+        state_at(&mut core, 0, due + 5_000);
+        let answer = alarm_at(&mut core, due, due, due + 6_000);
+        assert_eq!(answer.outcome, crate::HeadlessOutcome::Gone);
+        assert!(state_writes(&answer.out).is_empty());
+    }
+
+    /// #1029 (1026-9): fall back repeats 01:00-02:00. The 01:30 wake fired
+    /// in the first pass; an edit inside the repeated hour rebases the
+    /// runner to the second 01:10, and the second 01:30 still doesn't wake
+    /// the machine again.
+    #[test]
+    fn an_edit_inside_a_repeated_hour_never_fires_an_occurrence_twice() {
+        let at = MONDAY + H + 30 * M;
+        let mut s = wake_only();
+        s.wakes[0].hour = 1;
+        s.wakes[0].minute = 30;
+        let mut core = linked(0);
+        core.set_machine_schedule(s.clone(), MONDAY);
+        let utc = MONDAY; // UTC = local in the first pass
+        assert_eq!(
+            state_writes(&core.schedule_tick(at, utc + H + 30 * M, secs(1))).len(),
+            1
+        );
+        state_at(&mut core, 2, at + 1_000);
+        state_at(&mut core, 0, at + 2_000);
+        // Second pass: local is an hour behind UTC now. An unrelated edit at
+        // the second 01:10.
+        s.sleeps.push(SleepTime {
+            hour: 23,
+            minute: 0,
+            days: vec![],
+            enabled: true,
+        });
+        core.set_machine_schedule(s, MONDAY + H + 10 * M);
+        let out = core.schedule_tick(at, utc + 2 * H + 30 * M, secs(3_600));
+        assert!(state_writes(&out).is_empty(), "the second 01:30");
     }
 }

@@ -315,6 +315,46 @@ impl MachineSchedule {
     }
 }
 
+impl MachineSchedule {
+    /// Whether the alarm for wake occurrence `occurrence_ms` (local ms, from
+    /// [`schedule_next_due`]) may still wake the machine at local `local_ms`,
+    /// UTC `utc_ms` (B1-4). `due_utc_ms` is the instant the shell resolved
+    /// the occurrence to in its zone, where it armed the alarm: the end of
+    /// the gap for a time a spring-forward skips, the first of the two for a
+    /// time a fall-back repeats. It must:
+    ///
+    /// - still be an enabled wake of this schedule (an edit since the alarm
+    ///   was armed may have removed it);
+    /// - be at most [`SCHEDULE_GRACE_MS`] past its instant, as the tick's
+    ///   grace, and on the local clock at most that plus a DST jump past the
+    ///   occurrence (so a shell can't hand over a day-old time);
+    /// - not be followed by a sleep time due since, which the tick would
+    ///   have fired instead (a wake and a sleep in the same minute: the
+    ///   wake, as the tick does).
+    #[must_use]
+    pub fn alarm_due(
+        &self,
+        occurrence_ms: i64,
+        due_utc_ms: i64,
+        local_ms: i64,
+        utc_ms: i64,
+    ) -> bool {
+        let within = |from: i64, to: i64, max: i64| {
+            to.checked_sub(from).is_some_and(|d| (0..=max).contains(&d))
+        };
+        let later_sleep = self
+            .sleeps
+            .iter()
+            .filter(|s| s.enabled)
+            .filter_map(|s| last_occurrence(s.hour, s.minute, &s.days, local_ms))
+            .any(|s| s > occurrence_ms);
+        self.occurs_at(ScheduleAction::Wake, occurrence_ms)
+            && within(due_utc_ms, utc_ms, SCHEDULE_GRACE_MS)
+            && within(occurrence_ms, local_ms, SCHEDULE_GRACE_MS + MAX_JUMP_MS)
+            && !later_sleep
+    }
+}
+
 /// The latest occurrence of `hour:minute` on one of `days` at or before
 /// `local_ms`, within the last week.
 fn last_occurrence(hour: u8, minute: u8, days: &[u8], local_ms: i64) -> Option<i64> {
@@ -415,6 +455,17 @@ pub struct ScheduleRunner {
     fired_wake: Option<i64>,
     /// The latest sleep occurrence fired, local ms.
     fired_sleep: Option<i64>,
+    /// The occurrence latch (B1-4): the latest wake occurrence that fired,
+    /// by the tick or by the alarm ([`latch_wake`](Self::latch_wake)), local
+    /// ms. Unlike `fired_wake`, an edit's or a start's
+    /// [`rebase`](Self::rebase) never moves it, so the alarm a process was
+    /// started for can still hand its occurrence over after the start
+    /// rebased past it, and an occurrence that fired never fires again: not
+    /// from the other trigger, and not in a clock that went back (a DST
+    /// rollback with an edit inside the repeated hour, #1029 1026-9).
+    latched_wake: Option<i64>,
+    /// The same latch for sleeps.
+    latched_sleep: Option<i64>,
     /// The last tick's offset of the local clock from UTC, ms: an offset that
     /// grows (a spring-forward, a zone change) widens the grace by the jump,
     /// so a time inside the skipped hour still fires. A clock that merely
@@ -432,6 +483,18 @@ impl ScheduleRunner {
     pub fn rebase(&mut self, local_ms: i64) {
         self.fired_wake = Some(local_ms);
         self.fired_sleep = Some(local_ms);
+    }
+
+    /// Latch wake occurrence `occurrence` (local ms) for the alarm, as a
+    /// tick firing it would: false, latching nothing, if it or a later wake
+    /// already fired.
+    pub fn latch_wake(&mut self, occurrence: i64) -> bool {
+        if self.latched_wake.is_some_and(|l| occurrence <= l) {
+            return false;
+        }
+        self.latched_wake = Some(occurrence);
+        self.fired_wake = self.fired_wake.max(Some(occurrence));
+        true
     }
 
     /// The occurrence (local ms) that `due`, just returned by
@@ -456,8 +519,10 @@ impl ScheduleRunner {
             return None;
         }
         let grace = SCHEDULE_GRACE_MS + jump;
-        let due = |occ: Option<i64>, fired: Option<i64>| {
-            occ.filter(|t| local_ms - t <= grace && fired.is_none_or(|f| *t > f))
+        // Past the watermark and the latch (see `latched_wake`).
+        let due = |occ: Option<i64>, fired: Option<i64>, latched: Option<i64>| {
+            let floor = fired.max(latched);
+            occ.filter(|t| local_ms - t <= grace && floor.is_none_or(|f| *t > f))
         };
         let wake = schedule
             .wakes
@@ -467,6 +532,7 @@ impl ScheduleRunner {
                 due(
                     last_occurrence(w.hour, w.minute, &w.days, local_ms),
                     self.fired_wake,
+                    self.latched_wake,
                 )
             })
             .max();
@@ -478,14 +544,17 @@ impl ScheduleRunner {
                 due(
                     last_occurrence(s.hour, s.minute, &s.days, local_ms),
                     self.fired_sleep,
+                    self.latched_sleep,
                 )
             })
             .max();
         if let Some(s) = clock_sleep {
             self.fired_sleep = Some(s);
+            self.latched_sleep = Some(s);
         }
         if let Some(occ) = wake {
             self.fired_wake = Some(occ);
+            self.latched_wake = Some(occ);
             if clock_sleep.is_none_or(|s| occ >= s) {
                 return Some(Due::Wake);
             }

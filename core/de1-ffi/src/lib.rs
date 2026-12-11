@@ -5837,6 +5837,33 @@ impl CremaBridge {
         }
     }
 
+    /// The schedule's alarm hands wake occurrence `occurrence_ms` (local
+    /// ms, from `schedule_next_due_json`), armed for UTC `due_utc_ms`, to
+    /// the core at local `local_ms`, UTC `utc_ms` and core clock `now_ms`:
+    /// the schedule's own power intent, once per occurrence. See
+    /// `CremaCore::schedule_alarm`.
+    pub fn schedule_alarm(
+        &self,
+        occurrence_ms: i64,
+        due_utc_ms: i64,
+        local_ms: i64,
+        utc_ms: i64,
+        now_ms: u64,
+    ) -> HeadlessResult {
+        let answer = self.core().schedule_alarm(
+            occurrence_ms,
+            due_utc_ms,
+            local_ms,
+            utc_ms,
+            std::time::Duration::from_millis(now_ms),
+        );
+        HeadlessResult {
+            outcome: answer.outcome.into(),
+            intent: answer.intent,
+            output: self.emit(answer.out),
+        }
+    }
+
     /// What became of power intent `intent`. See `CremaCore::power_status`.
     pub fn power_status(&self, intent: u32) -> PowerStatus {
         self.core().power_status(intent).into()
