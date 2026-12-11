@@ -30,7 +30,13 @@ pub const CREMA_RECIPE_VERSION: u32 = 1;
 pub const NEEDS_NEWER_CREMA: &str = "Needs a newer Crema";
 
 /// Top-level keys that are this device's own, left out of the file.
-const LOCAL_KEYS: &[&str] = &["lastUsedAt", "deletedAt", "pinRank"];
+/// `drinker` ("For") is often a person's name: it stays home.
+const LOCAL_KEYS: &[&str] = &["lastUsedAt", "deletedAt", "pinRank", "drinker"];
+
+/// Provenance kinds that still mean something on another device: a
+/// template slug and an import format. The rest name this device's runs,
+/// shots and recipes (or come from a newer Crema), so they are dropped.
+const SHARED_PROVENANCE: &[&str] = &["template", "imported"];
 
 /// The longest file-name stem.
 const STEM_MAX: usize = 60;
@@ -86,6 +92,17 @@ pub fn recipe_export_plan(
     let mut recipe = doc.as_object().ok_or("A recipe is an object")?.clone();
     for k in LOCAL_KEYS {
         recipe.remove(*k);
+    }
+    let shared = |p: &Value| {
+        p.get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| SHARED_PROVENANCE.contains(&t))
+    };
+    if recipe
+        .get("provenance")
+        .is_some_and(|p| !p.is_null() && !shared(p))
+    {
+        recipe.insert("provenance".into(), Value::Null);
     }
     let steps = recipe
         .get("steps")
@@ -198,6 +215,46 @@ mod tests {
         );
         assert_eq!(r["future"], json!({"kept": true}));
         assert_eq!(file["refs"], json!({"grinders": [], "containers": []}));
+    }
+
+    #[test]
+    fn the_drinker_and_local_provenance_stay_home() {
+        for (kind, key) in [
+            ("fromShot", "shotId"),
+            ("fromRun", "runId"),
+            ("duplicate", "id"),
+            ("newer", "x"),
+        ] {
+            let doc = json!({"v": 1, "id": "recipe:a", "name": "Cup", "drinker": "Example Person",
+                "credit": "Example Author", "sourceUrl": "https://example.com/cup",
+                "provenance": {"type": kind, key: "shot:0001"}, "steps": []});
+            let plan = recipe_export_plan(&doc, &[], &[], &[]).unwrap();
+            assert!(!plan.text.contains("Example Person"), "{kind}");
+            assert!(!plan.text.contains("shot:0001"), "{kind}");
+            let file: Value = serde_json::from_str(&plan.text).unwrap();
+            let r = &file["recipe"];
+            assert!(
+                r.get("drinker").is_none() && r["provenance"].is_null(),
+                "{kind}"
+            );
+            assert_eq!(r["credit"], "Example Author");
+            assert_eq!(r["sourceUrl"], "https://example.com/cup");
+        }
+    }
+
+    #[test]
+    fn a_template_or_import_provenance_travels() {
+        for p in [
+            json!({"type": "template", "slug": "flat-white"}),
+            json!({"type": "imported", "format": "decenza"}),
+        ] {
+            let doc =
+                json!({"v": 1, "id": "recipe:a", "name": "Cup", "provenance": p, "steps": []});
+            let file: Value =
+                serde_json::from_str(&recipe_export_plan(&doc, &[], &[], &[]).unwrap().text)
+                    .unwrap();
+            assert_eq!(file["recipe"]["provenance"], p);
+        }
     }
 
     #[test]

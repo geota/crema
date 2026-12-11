@@ -416,10 +416,20 @@ fn parse_source(original: &str) -> Result<Draft, String> {
 ///
 /// # Errors
 /// The file is malformed, unsupported or does not describe a complete recipe.
+/// The largest file a recipe import reads: one recipe, its profiles and
+/// refs fit in far less. It comes from outside, so it is capped before parsing.
+pub const IMPORT_MAX_BYTES: usize = 1024 * 1024;
+
+/// What the import says of a file over [`IMPORT_MAX_BYTES`].
+pub const TOO_LARGE: &str = "This file is too large to be a recipe";
+
 pub fn recipe_import_preview(
     bytes: &[u8],
     library: &ImportLibraryFacts,
 ) -> Result<ImportPreview, String> {
+    if bytes.len() > IMPORT_MAX_BYTES {
+        return Err(TOO_LARGE.to_owned());
+    }
     let original = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let draft = parse_source(original)?;
     let name = unique_name(&draft.name, &library.recipe_names);

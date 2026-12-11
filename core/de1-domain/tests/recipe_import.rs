@@ -817,6 +817,23 @@ fn a_newer_crema_share_file_is_refused_whole() {
 }
 
 #[test]
+fn a_file_over_the_cap_is_refused_before_parsing() {
+    let big = format!(
+        "{{\"name\":\"{}\"}}",
+        "x".repeat(de1_domain::recipe_import::IMPORT_MAX_BYTES)
+    );
+    assert_eq!(
+        recipe_import_preview(big.as_bytes(), &ImportLibraryFacts::default()).unwrap_err(),
+        de1_domain::recipe_import::TOO_LARGE
+    );
+    let at_cap = vec![b' '; de1_domain::recipe_import::IMPORT_MAX_BYTES];
+    assert_ne!(
+        recipe_import_preview(&at_cap, &ImportLibraryFacts::default()).unwrap_err(),
+        de1_domain::recipe_import::TOO_LARGE
+    );
+}
+
+#[test]
 fn a_crema_share_file_with_two_custom_profiles_is_refused() {
     let doc = json!({"v": 1, "id": "recipe:two", "name": "Two shots", "steps": [
         {"id": "s_1", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"}},
