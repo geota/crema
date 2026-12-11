@@ -1,7 +1,6 @@
 import { beforeEach, expect, test, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
 import { CremaBridge, NotificationSource } from '#lib/wasm/de1_wasm.js';
-import { HistoryDb, initSync } from '../../../.wasm-test/history/de1_history_wasm.js';
+import { historyWasm, type WasmDb } from '#lib/history-source/sqlite-kit.js';
 import { blankBean } from '#lib/bean/model.js';
 import { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import { RECIPE_CAPTURE_LOCK, isUnownedItem, type CaptureCommit, type CaptureItem, type LocalFacts, type UnownedItem } from '#lib/history-db/recipe-capture.js';
@@ -9,7 +8,13 @@ import type { OnceName } from '#lib/history-db/protocol.js';
 import { FakeLocks } from '#lib/history-db/test-kit.js';
 import { RecipeCaptureCoordinator, type KeptCapture } from './recipe-capture.js';
 
-initSync({ module: readFileSync('.wasm-test/history/de1_history_wasm_bg.wasm') });
+// The history test bundle (`pnpm wasm:history:test`), loaded at run time
+// so type-checking never needs it built.
+type Db = WasmDb & {
+	apply(json: string): Promise<string>;
+	get(json: string): string;
+	upsert(json: string): Promise<unknown>;
+};
 beforeEach(() => {
 	localStorage.clear();
 	Object.defineProperty(navigator, 'locks', { configurable: true, value: new FakeLocks().forCtx('recipe-test') });
@@ -18,9 +23,10 @@ let id = 0;
 const names: OnceName[] = [];
 
 async function fixture() {
+	const { HistoryDb } = await historyWasm();
 	const file = `web-recipe-${++id}.db`;
-	const open = () => HistoryDb.open(JSON.stringify({ place: 'memory', file, role: 'authority', journal: 'exclusiveWal' }));
-	let db = await HistoryDb.createRecovery(JSON.stringify({ place: 'memory', file, generation: 0, journal: 'exclusiveWal', recovery: { migrationSource: [], lateBaseline: '{}' } }));
+	const open = async () => await HistoryDb.open(JSON.stringify({ place: 'memory', file, role: 'authority', journal: 'exclusiveWal' }));
+	let db = await HistoryDb.createRecovery(JSON.stringify({ place: 'memory', file, generation: 0, journal: 'exclusiveWal', recovery: { migrationSource: [], lateBaseline: '{}' } })) as Db;
 	let item: CaptureItem | null = null;
 	const journal = {
 		read: async () => item ? structuredClone(item) : null,
@@ -58,10 +64,10 @@ async function fixture() {
 		async replaceAuthority() {
 			db.close(); db.free();
 			// Reuse the generation: only the fresh epoch distinguishes the authority.
-			db = await HistoryDb.createRecovery(JSON.stringify({ place: 'memory', file: `web-recipe-${++id}.db`, generation: 0, journal: 'exclusiveWal', recovery: { migrationSource: [], lateBaseline: '{}' } }));
+			db = await HistoryDb.createRecovery(JSON.stringify({ place: 'memory', file: `web-recipe-${++id}.db`, generation: 0, journal: 'exclusiveWal', recovery: { migrationSource: [], lateBaseline: '{}' } })) as Db;
 		},
 		async reopen() {
-			db.close(); db.free(); db = await open();
+			db.close(); db.free(); db = await open() as Db;
 			coordinator.dispose(); core.free(); core = new CremaBridge(); library = new BeanLibraryStore();
 			coordinator = new RecipeCaptureCoordinator(core, history, library, journal);
 		},

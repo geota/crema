@@ -133,8 +133,10 @@ const r1w = {
 			await lease.recover();
 			core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 1000);
 			core.on_notification(NotificationSource.De1ShotSample, new Uint8Array([0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00, 0x60, 0x40, 0x03, 0x96]), 1250);
-			core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 2000);
-			await lease.drain({ completedAt: 102_000 }, 18, () => {});
+			const out = core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 2000);
+			// The completion's own native identity names its head.
+			const done = (JSON.parse(out) as { events: { type: string; content?: { recipe_capture?: number | null } }[] }).events.find((e) => e.type === 'ShotCompleted');
+			await lease.drain({ ctx: { completedAt: 102_000 }, capture: done?.content?.recipe_capture ?? null }, 18, () => {});
 		});
 	},
 	recipePaused: () => recipePaused,
