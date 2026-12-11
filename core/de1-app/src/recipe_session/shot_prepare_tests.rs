@@ -367,6 +367,8 @@ fn a_run_whose_shot_is_its_row_closes_on_it_and_a_lost_shot_only_holds_the_close
             // Whether the lost shot has a row only the history knows: the
             // run is deactivated all the same, and only its close waits.
             assert!(core.recipe_close_waits());
+            let saved = core.take_recipe_session_change().expect("its checkpoint");
+            assert!(saved.session_only, "close-pending is saved, nothing closed");
             assert!(core.pending_recipe_handoffs.is_empty());
             let out = core.on_tick(5_000);
             assert!(stored(&out).is_empty());
@@ -422,6 +424,8 @@ fn a_run_with_no_row_to_close_on_stays() {
         false,
     );
     assert_eq!(phase(&core), RunPhase::Armed);
+    let saved = core.take_recipe_session_change().expect("its checkpoint");
+    assert!(saved.session_only, "close-pending is saved, nothing closed");
     assert!(core.pending_recipe_handoffs.is_empty());
     assert_eq!(
         desired(&core),

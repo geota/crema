@@ -381,8 +381,6 @@ impl CremaCore {
     ) -> StartShotResult {
         self.invalidate_prepared_state();
         self.clock = self.clock.max(now);
-        // A runner Start binds itself once this start is accepted.
-        self.recipe_shot_binding = None;
         // Every check reads the profile this shot runs: a prepared recipe
         // step's layered body, its targets included (`shot_prepare`).
         let profile = &self.next_shot_profile(profile);
@@ -395,6 +393,10 @@ impl CremaCore {
                 output: self.gate_read_only(out),
             };
         }
+        // Accepted: this start replaces any earlier one, and its binding.
+        // A refused start (AlreadyStarting) leaves the pending one bound.
+        // A runner Start binds itself after this returns.
+        self.recipe_shot_binding = None;
         // This cup's changes go over the start's Quick Controls (#659).
         let merged = self.cup_qc_over(Some(profile), qc);
         if self.stops_on_weight(profile, &merged) && !self.scale_link().is_fresh() {

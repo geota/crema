@@ -1405,6 +1405,10 @@ impl CremaCore {
                 .map(|r| r.seq);
         }
         self.user_session.recipe_run = Some(candidate);
+        if !session_only {
+            // Closed: a close that was waiting has been made.
+            self.user_session.recipe_close_pending = None;
+        }
         self.refresh_armed_recipe_brew_selections();
         let mut output = CoreOutput::default();
         if events
@@ -1500,6 +1504,14 @@ impl CremaCore {
             return Err("Not an attributed local session checkpoint".into());
         }
         let saved = snapshot.run.take().ok_or("Missing local recipe run")?;
+        // A deactivated run comes back as it was: its close waits for the
+        // user, so no timeout closes it at resume.
+        let close_pending = snapshot.recipe_close_pending.as_deref().is_some_and(|id| {
+            saved
+                .pointer("/run/runId")
+                .and_then(serde_json::Value::as_str)
+                == Some(id)
+        });
         let facts = ResumeFacts {
             de1_slept: self.last_state.is_some_and(|s| {
                 matches!(
@@ -1507,6 +1519,7 @@ impl CremaCore {
                     de1_protocol::MachineState::Sleep | de1_protocol::MachineState::GoingToSleep
                 )
             }),
+            close_pending,
         };
         let (run, mut events) =
             RecipeRun::resume_checked(saved, at, facts, checkpoint.open_run.as_ref())?;
@@ -1677,6 +1690,7 @@ impl CremaCore {
                     de1_protocol::MachineState::Sleep | de1_protocol::MachineState::GoingToSleep
                 )
             }),
+            close_pending: false,
         };
         self.seed_session_cup(snapshot.cup);
         self.note_wall_clock(now, now_wall_ms);
