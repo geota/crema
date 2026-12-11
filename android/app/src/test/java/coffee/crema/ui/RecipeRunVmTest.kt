@@ -317,7 +317,8 @@ class RecipeRunVmTest {
         // Start isn't a hand input on a machine step (the core refuses those
         // there): it goes to the core's own start, as the Coffee button.
         assertTrue(act(vm, RunActionKind.Start), "the machine's start took it")
-        assertTrue(vm.live.value.eventLog.any { "weight stop is off for this shot" in it }, "the core's shot start ran")
+        // The start's log line lands from the core lane: wait for it.
+        VmHarness.idleUntil("the core's shot start ran") { vm.live.value.eventLog.any { "weight stop is off for this shot" in it } }
         assertFalse(run(vm).stopped)
         assertTrue(VmHarness.library(vm).recipeInputSettled)
 
