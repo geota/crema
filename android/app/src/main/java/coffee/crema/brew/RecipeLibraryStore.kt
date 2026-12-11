@@ -279,10 +279,16 @@ class RecipeLibraryStore(
         val migrated = fresh is SafeLoad.Absent && out.writeNew
         val meta = loadStore(metaFile, META_WHAT, decode = ::decodeMeta)
         val stored = (meta as? SafeLoad.Loaded)?.value
-        // A migration replaces the built-in times. The hidden built-ins are
-        // the stored ones once there are any (a change made after a migration
-        // that couldn't write), else the old envelope's.
-        val times = if (migrated) out.builtinLastUsedAt else stored?.builtinLastUsedAt.orEmpty()
+        // A migration brings the old pointers' built-in times; any stored
+        // since (a migration run again after recipes.json was set aside or
+        // lost) win. The hidden built-ins are the stored ones once there are
+        // any (a change made after a migration that couldn't write), else
+        // the old envelope's.
+        val times = if (migrated) {
+            out.builtinLastUsedAt + stored?.builtinLastUsedAt.orEmpty()
+        } else {
+            stored?.builtinLastUsedAt.orEmpty()
+        }
         val hiddenIds = stored?.hiddenBuiltins ?: oldStore?.hiddenBuiltins.orEmpty()
         fun ready(wrote: Boolean) = Read.Ready(out.library, times, hiddenIds, out.migrated, out.droppedIds, migrated, wrote)
 

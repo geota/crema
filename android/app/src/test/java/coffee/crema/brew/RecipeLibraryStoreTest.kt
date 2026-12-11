@@ -380,6 +380,24 @@ class RecipeLibraryStoreTest {
         }
     }
 
+    @Test
+    fun `a migration run again after the library was set aside keeps the built-in times stored since`() {
+        seedOld()
+        // recipes.json set aside (or lost with its backups) long after the
+        // first migration: recipe-meta.json holds the times used since.
+        file(META_FILE).writeText(
+            """{"builtinLastUsedAt":{"$V60_1_CUP":1790000009000,"builtin:aeropress-official":1790000008000},"hiddenBuiltins":[]}""",
+        )
+        withStore { s ->
+            assertTrue(s.load().migrated)
+            assertEquals(1790000009000, s.builtinLastUsedAt[V60_1_CUP], "the stored time, not the old pointer's")
+            assertEquals(1790000008000, s.builtinLastUsedAt["builtin:aeropress-official"])
+        }
+        val times = meta()["builtinLastUsedAt"]!!.jsonObject
+        assertEquals(1790000009000, times[V60_1_CUP]!!.jsonPrimitive.long)
+        assertEquals(1790000008000, times["builtin:aeropress-official"]!!.jsonPrimitive.long)
+    }
+
     // ── Rows today's screens can't show ──────────────────────────────
 
     @Test
