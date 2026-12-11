@@ -3,6 +3,7 @@
  * for an empty store, and a row a loader can't coerce survives the next save.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BrewRecipe } from '#lib/core/crema-core.js';
 
 import { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import { CustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
@@ -31,6 +32,11 @@ import {
 import { p3RowsOf } from '#lib/history/p3-rows.js';
 
 const KEY = 'crema.test.v1';
+
+/** A guided brew with invented values. */
+function recipeFor(id: string): BrewRecipe {
+	return { id, name: 'Sample brew', method: 'pourover', doseG: 15, waterG: 250, steps: [], favourite: false, createdAt: 1, updatedAt: 1 } as BrewRecipe;
+}
 const WHAT = 'test log';
 
 /** Make reading `key` throw, as a storage failure does. */
@@ -315,6 +321,21 @@ const STORES: readonly {
 		what: 'recipe defaults',
 		raw: '{}',
 		loadAndSave: () => writeJson('crema.brewRecipes.lastUsed.v1', { after: 'load' })
+	},
+	{
+		key: 'crema.recipes.v1',
+		what: 'brew recipes',
+		raw: '[]',
+		loadAndSave: () => new RecipeStore().upsert(recipeFor('recipe:after-load'))
+	},
+	{
+		key: 'crema.recipes.builtinLastUsed.v1',
+		what: 'recipe defaults',
+		raw: '{}',
+		loadAndSave: () => {
+			const store = new RecipeStore();
+			store.touch(store.get('builtin:kasuya-4-6')!);
+		}
 	},
 	{
 		key: 'crema.brewRecipes.hiddenBuiltins.v1',

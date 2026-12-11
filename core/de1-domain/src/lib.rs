@@ -139,6 +139,7 @@ pub mod recipe;
 pub mod recipe_call;
 pub mod recipe_edit;
 pub mod recipe_import;
+pub mod recipe_legacy;
 
 pub mod recipe_rules;
 pub mod recipe_run;
