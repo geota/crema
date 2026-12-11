@@ -119,10 +119,11 @@ pub use flow_cal_writes::{
 };
 pub use ghc_read::{GHC_READ_FIRST_RETRY, GHC_READ_MAX_GAP};
 pub use grinder::{RECENT_GRINDS, device_scan_filters, grinder_shown_name, identify_device};
-pub use headless::HeadlessOutcome;
+pub use headless::{HeadlessAnswer, HeadlessOutcome};
 pub use machine_requests::{
     MAX_HOLD, MachineRequestDrop, MachineRequestRefusal, PROFILE_DOWNLOAD_GUARD,
 };
+pub use power::{PowerEnd, PowerStatus};
 pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
@@ -1314,6 +1315,12 @@ pub struct CremaCore {
     /// source, until the machine shows it (see [`crate::power`]). Survives
     /// [`reset`](Self::reset) (the link it bound to is let go first).
     power_intent: Option<crate::power::PowerIntent>,
+    /// The last intent's id ([`crate::power`]).
+    power_seq: u32,
+    /// The last wake or sleep command on its way (see [`crate::power`]).
+    power_flight: Option<crate::power::PowerFlight>,
+    /// How the last few intents ended, oldest first ([`crate::power`]).
+    power_ends: std::collections::VecDeque<(u32, crate::power::PowerEnd)>,
     /// The last schedule tick found a Bengle inside its scheduled wake
     /// window: idle sleep holds off (X18, #678).
     schedule_hold: bool,
@@ -1715,6 +1722,9 @@ impl CremaCore {
             schedule: de1_domain::wake_schedule::MachineSchedule::default(),
             schedule_runner: de1_domain::wake_schedule::ScheduleRunner::default(),
             power_intent: None,
+            power_seq: 0,
+            power_flight: None,
+            power_ends: std::collections::VecDeque::new(),
             schedule_hold: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
@@ -2354,45 +2364,63 @@ impl CremaCore {
         }
         // A Sleep (power button, sleep-on-quit) or a wake of a sleeping
         // machine is the user's power intent, which the idle-sleep timer
-        // waits on, so it never doubles it; any other request is the user
-        // doing something, which no pending sleep outlives.
+        // waits on, so it never doubles it, and which this request carries
+        // (held behind the upload guard, it dies with the intent); any other
+        // request is the user doing something, which no pending sleep
+        // outlives.
         let asleep = self
             .last_state
             .is_some_and(|i| matches!(i.state, MachineState::Sleep | MachineState::GoingToSleep));
-        if state == MachineState::Sleep {
-            self.note_power_sent(crate::power::PowerAction::Sleep);
+        let power = if state == MachineState::Sleep {
+            self.ask_user_power(crate::power::PowerAction::Sleep)
         } else {
             self.idle_sleep.note_activity();
             if asleep {
-                self.note_power_sent(crate::power::PowerAction::Wake);
+                self.ask_user_power(crate::power::PowerAction::Wake)
             } else {
                 self.power_attended();
+                None
             }
+        };
+        let mut out = CoreOutput::default();
+        let issued = self.issue_user_request(state, power, &mut out);
+        if let Some(id) = power {
+            self.power_request_issued(id, issued);
         }
+        out
+    }
+
+    /// [`request_machine_state`](Self::request_machine_state) past its
+    /// gates, carrying power intent `power`: whether it went out
+    /// (`Some(true)`), is held (`Some(false)`) or was refused (`None`).
+    fn issue_user_request(
+        &mut self,
+        state: MachineState,
+        power: Option<u32>,
+        out: &mut CoreOutput,
+    ) -> Option<bool> {
         let current = self.last_state.map(|info| info.state);
         if state == MachineState::Espresso && current == Some(MachineState::Espresso) {
-            return CoreOutput::default();
+            return None;
         }
-        let mut out = CoreOutput::default();
         // A user's request — Stop above all — cancels a pending shot start,
         // so a Stop during the sync or the pre-flush never ends in Espresso.
-        self.cancel_start(&mut out);
-        self.supersede_held_maintenance(&mut out);
-        if self.begin_cold_maintenance(state, &mut out) {
+        self.cancel_start(out);
+        self.supersede_held_maintenance(out);
+        if self.begin_cold_maintenance(state, out) {
             // The cold workaround supersedes a request still waiting out the
             // guard.
             self.drop_held_request();
-            return out;
+            return Some(true);
         }
         // A Stop with a flow running is the session's: owed until the machine
         // winds down.
         if state == MachineState::Idle && self.session.is_some() && !self.read_only {
             self.drop_held_request();
-            self.user_stop(self.clock, &mut out);
-            return out;
+            self.user_stop(self.clock, out);
+            return Some(true);
         }
-        self.issue_state_request(state, Initiator::User, &mut out);
-        out
+        self.issue_state_request(state, Initiator::User, power, out)
     }
 
     /// Build a [`CoreOutput`] whose command reads one DE1 memory-mapped
@@ -4250,6 +4278,9 @@ impl CremaCore {
         self.update_maintenance(now, &mut out);
         // A request waiting out the profile-download guard goes out.
         self.drive_held_request(&mut out);
+        // A power intent the fence now admits (a guard or an older command
+        // waited out).
+        self.admit_power(None, None, &mut out);
         // The shot start's deadlines and the post-steam purge.
         self.drive_shot_start(now, &mut out);
         // A scale button's pending LCD-off.
@@ -4484,6 +4515,8 @@ impl CremaCore {
         let schedule = std::mem::take(&mut self.schedule);
         let schedule_runner = std::mem::take(&mut self.schedule_runner);
         let power_intent = self.power_intent;
+        let power_seq = self.power_seq;
+        let power_ends = std::mem::take(&mut self.power_ends);
         // Upload numbers stay unique across a reconnect (see the field).
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
@@ -4502,6 +4535,8 @@ impl CremaCore {
         self.schedule = schedule;
         self.schedule_runner = schedule_runner;
         self.power_intent = power_intent;
+        self.power_seq = power_seq;
+        self.power_ends = power_ends;
         self.firmware_flash = firmware_flash;
         self.read_only = read_only;
         self.scale = scale;

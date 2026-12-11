@@ -46,14 +46,14 @@
 //! instead; retrying on the tick sleeps the machine as soon as the block
 //! clears rather than a full period later, with the same guards.
 //!
-//! Once Sleep is sent the policy waits for the machine to report
-//! Sleep / GoingToSleep and then stays quiet until the machine wakes. It never
-//! re-sends after a sleep that landed, and never sends while the link is
-//! down (the Decenza `fed2ed0b` / `5c3efc90` lesson: one Sleep per idle
-//! episode). A Sleep the machine never confirms gets one retry after
-//! [`IDLE_SLEEP_CONFIRM_MS`], only if the machine is still resting with no
-//! work in progress (the same check as the first send); after that the
-//! countdown re-arms in full.
+//! Firing restarts the countdown (decaid `_onSleepTimeout` →
+//! `_resetSleepTimer`): the Sleep goes out once, as the core's power intent,
+//! which owns it from there (`de1_app::power`: one fence, never resent), and
+//! while that intent stands the orchestrator pins the countdown. A Sleep that
+//! lands ends the episode: the policy stays quiet until the machine wakes.
+//! One that doesn't leaves a full countdown behind, never a retry, and
+//! nothing is sent while the link is down (the Decenza `fed2ed0b` /
+//! `5c3efc90` lesson: one Sleep per idle episode).
 //!
 //! ## A wake nobody is watching
 //!
@@ -96,14 +96,6 @@ pub const LEGACY_SAVER_DEFAULT_MIN: u32 = 30;
 /// late tick (a throttled background tab, a dozing phone) fires on arrival
 /// rather than losing the elapsed time.
 pub const IDLE_SLEEP_TICK_MS: u64 = 30_000;
-
-/// How long to wait for the machine to report Sleep after the policy sent
-/// it before allowing the one retry, ms.
-pub const IDLE_SLEEP_CONFIRM_MS: u64 = 60_000;
-
-/// Sleep sends per idle episode before giving up and re-arming the
-/// countdown: the first one plus one bounded retry.
-pub const IDLE_SLEEP_MAX_ATTEMPTS: u8 = 2;
 
 /// Minimum spacing between `UserPresent` pokes, ms (de1app writes it at most
 /// once per 30 s on page loads; reaprime throttles to 5 s).
@@ -194,12 +186,8 @@ pub enum IdleSleepBlock {
 pub enum IdleSleepAction {
     /// Nothing to do.
     None,
-    /// Send Sleep now. `attempt` is 1 for the first send of an idle episode,
-    /// 2 for the one retry of an unconfirmed send.
-    Sleep {
-        /// Which send of this episode this is.
-        attempt: u8,
-    },
+    /// Send Sleep now (once: the countdown restarted as it fired).
+    Sleep,
     /// The timer has expired but Sleep can't be sent yet; retried on every
     /// tick. Reported once per reason change.
     Blocked {
@@ -208,9 +196,6 @@ pub enum IdleSleepAction {
         /// The machine state when blocked, when known.
         state: Option<MachineState>,
     },
-    /// Sleep was sent [`IDLE_SLEEP_MAX_ATTEMPTS`] times and the machine
-    /// never reported it; the countdown re-armed in full.
-    Unconfirmed,
 }
 
 /// Snap any minute count to the nearest of [`IDLE_SLEEP_CHOICES_MIN`]. `0`
@@ -252,8 +237,6 @@ pub fn idle_sleep_minutes_from_saver(saver_min: i32, sleep_with_saver: bool) -> 
 enum Phase {
     /// Counting down from the last activity.
     Counting,
-    /// Sleep was sent at `at_ms`; waiting for the machine to report it.
-    Requested { at_ms: u64, attempts: u8 },
     /// The machine reported Sleep / GoingToSleep (whoever caused it).
     Asleep,
 }
@@ -391,9 +374,6 @@ impl IdleSleepPolicy {
         self.last_use_ms = Some(now_ms);
         self.activity_pending = false;
         self.reported_block = None;
-        if matches!(self.phase, Phase::Requested { .. }) {
-            self.phase = Phase::Counting;
-        }
         let idle = self
             .state
             .is_some_and(|(s, _)| matches!(s, MachineState::Idle | MachineState::SchedIdle));
@@ -472,7 +452,7 @@ impl IdleSleepPolicy {
 
     /// When the countdown runs out, on the shell's idle-sleep clock, as of
     /// the last tick or activity: `None` with the timer off or unconfigured,
-    /// or once a Sleep went out or the machine is asleep. Work that pins the
+    /// or with the machine asleep. Work that pins the
     /// countdown moves it on at every tick.
     #[must_use]
     pub fn sleep_due_ms(&self) -> Option<u64> {
@@ -533,10 +513,9 @@ impl IdleSleepPolicy {
     }
 
     /// The link became ready, or went away. Going down forgets the machine
-    /// state (stale until the next report) and turns an unconfirmed send
-    /// back into a countdown, so a Sleep is never queued across a
-    /// disconnect: an expired timer re-sends only once the link is back and
-    /// the machine reports a sleepable state. An unattended wake still
+    /// state (stale until the next report), so a Sleep is never queued
+    /// across a disconnect: an expired timer sends only once the link is
+    /// back and the machine reports a sleepable state. An unattended wake still
     /// waiting for its report keeps waiting, its take window restarting on
     /// the reconnect: the report the drop cut off arrives then (asleep, the
     /// wake is over; awake, it took).
@@ -555,9 +534,6 @@ impl IdleSleepPolicy {
                 since_ms: None,
                 dropped: true,
             };
-        }
-        if matches!(self.phase, Phase::Requested { .. }) {
-            self.phase = Phase::Counting;
         }
     }
 
@@ -603,33 +579,8 @@ impl IdleSleepPolicy {
         let Some(due) = self.due_ms() else {
             return IdleSleepAction::None;
         };
-        match self.phase {
-            Phase::Asleep => return IdleSleepAction::None,
-            Phase::Requested { at_ms, attempts } => {
-                if now_ms.saturating_sub(at_ms) < IDLE_SLEEP_CONFIRM_MS {
-                    return IdleSleepAction::None;
-                }
-                if attempts >= IDLE_SLEEP_MAX_ATTEMPTS {
-                    self.phase = Phase::Counting;
-                    self.last_activity_ms = Some(now_ms);
-                    self.last_use_ms = Some(now_ms);
-                    return IdleSleepAction::Unconfirmed;
-                }
-                // The retry checks for work as the first send did: a lost
-                // Sleep followed by descale, clean or air purge gets none.
-                let working = busy || self.state.is_some_and(|(s, _)| active(s));
-                if !working && self.blocker().is_none() {
-                    self.phase = Phase::Requested {
-                        at_ms: now_ms,
-                        attempts: attempts + 1,
-                    };
-                    return IdleSleepAction::Sleep {
-                        attempt: attempts + 1,
-                    };
-                }
-                self.phase = Phase::Counting;
-            }
-            Phase::Counting => {}
+        if self.phase == Phase::Asleep {
+            return IdleSleepAction::None;
         }
         if now_ms < due {
             return IdleSleepAction::None;
@@ -648,12 +599,12 @@ impl IdleSleepPolicy {
                 state: self.state.map(|(s, _)| s),
             };
         }
+        // Fired: the countdown starts over (the cap's too), so a Sleep
+        // that doesn't land is never retried, only counted down again.
         self.reported_block = None;
-        self.phase = Phase::Requested {
-            at_ms: now_ms,
-            attempts: 1,
-        };
-        IdleSleepAction::Sleep { attempt: 1 }
+        self.last_activity_ms = Some(now_ms);
+        self.last_use_ms = Some(now_ms);
+        IdleSleepAction::Sleep
     }
 
     /// Why Sleep can't be sent right now, if anything.
@@ -661,8 +612,8 @@ impl IdleSleepPolicy {
         if !self.link_ready {
             return Some(IdleSleepBlock::LinkDown);
         }
-        // An active state never gets here — it pins the countdown, and a
-        // retry checks for it first — so a known state is a sleepable one.
+        // An active state never gets here — it pins the countdown — so a
+        // known state is a sleepable one.
         let Some((state, substate)) = self.state else {
             return Some(IdleSleepBlock::StateUnknown);
         };
@@ -711,10 +662,7 @@ mod tests {
     fn expiry_sends_exactly_one_sleep() {
         let mut p = ready();
         assert_eq!(p.tick(T0 + 59 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
         // The machine confirms; nothing more, however long it stays asleep.
         p.machine_state(MachineState::GoingToSleep, SubState::Ready);
         p.machine_state(MachineState::Sleep, SubState::Ready);
@@ -741,7 +689,7 @@ mod tests {
         assert_eq!(p.sleep_due_ms(), Some(T0 + cap));
         assert_eq!(
             run(&mut p, T0, T0 + cap),
-            vec![(T0 + cap, IdleSleepAction::Sleep { attempt: 1 })]
+            vec![(T0 + cap, IdleSleepAction::Sleep)]
         );
     }
 
@@ -876,7 +824,7 @@ mod tests {
         assert_eq!(p.sleep_due_ms(), Some(back + cap));
         assert_eq!(
             run(&mut p, back, back + cap),
-            vec![(back + cap, IdleSleepAction::Sleep { attempt: 1 })]
+            vec![(back + cap, IdleSleepAction::Sleep)]
         );
     }
 
@@ -920,7 +868,7 @@ mod tests {
         assert_eq!(p.sleep_due_ms(), Some(back + 30 * MIN));
         assert_eq!(
             run(&mut p, back, back + 30 * MIN),
-            vec![(back + 30 * MIN, IdleSleepAction::Sleep { attempt: 1 })]
+            vec![(back + 30 * MIN, IdleSleepAction::Sleep)]
         );
         // Turned to Never mid-wake, it is still unattended: the cap.
         let mut p = ready();
@@ -1009,7 +957,7 @@ mod tests {
         assert_eq!(p.sleep_due_ms(), Some(T0 + cap));
         assert_eq!(
             run(&mut p, T0, T0 + cap),
-            vec![(T0 + cap, IdleSleepAction::Sleep { attempt: 1 })]
+            vec![(T0 + cap, IdleSleepAction::Sleep)]
         );
         // Without a wake of Crema's, an unconfigured timer stays inert.
         let mut p = IdleSleepPolicy::new();
@@ -1027,15 +975,16 @@ mod tests {
         assert_eq!(p.sleep_due_ms(), Some(T0 + 60 * MIN));
     }
 
+    /// Firing restarts the countdown (decaid `_resetSleepTimer`): the next
+    /// Sleep is a full period on, never at once.
     #[test]
-    fn nothing_is_due_once_a_sleep_went_out() {
+    fn firing_restarts_the_countdown() {
         let mut p = ready();
         assert_eq!(p.sleep_due_ms(), Some(T0 + 60 * MIN));
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
-        assert_eq!(p.sleep_due_ms(), None);
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
+        assert_eq!(p.sleep_due_ms(), Some(T0 + 120 * MIN));
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        assert_eq!(p.sleep_due_ms(), None, "asleep: nothing due");
     }
 
     #[test]
@@ -1044,10 +993,7 @@ mod tests {
         p.activity(T0 + 50 * MIN);
         assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::None);
         assert_eq!(p.tick(T0 + 109 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 110 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 110 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1056,10 +1002,7 @@ mod tests {
         p.note_activity();
         assert_eq!(p.tick(T0 + 30 * MIN, false), IdleSleepAction::None);
         assert_eq!(p.tick(T0 + 89 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 90 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 90 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1083,7 +1026,7 @@ mod tests {
         p.machine_state(MachineState::Idle, SubState::Ready);
         assert_eq!(
             p.tick(T0 + 70 * MIN + 30_000, false),
-            IdleSleepAction::Sleep { attempt: 1 }
+            IdleSleepAction::Sleep
         );
     }
 
@@ -1092,10 +1035,7 @@ mod tests {
         let mut p = ready();
         p.set_machine_info(Some(1357), Some(1));
         p.machine_state(MachineState::Refill, SubState::RefillStopped);
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1122,10 +1062,7 @@ mod tests {
     #[test]
     fn a_confirmed_sleep_is_never_resent() {
         let mut p = ready();
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
         p.machine_state(MachineState::Sleep, SubState::Ready);
         // A link drop and reconnect to the sleeping machine: still quiet.
         p.link(false);
@@ -1134,25 +1071,15 @@ mod tests {
         assert!(run(&mut p, T0 + 61 * MIN, T0 + 300 * MIN).is_empty());
     }
 
+    /// #1027b review 6: a Sleep the machine never shows gets no retry of
+    /// the timer's own, only a full new countdown (the core's intent owns
+    /// the one send).
     #[test]
-    fn an_unconfirmed_sleep_gets_one_retry_then_rearms() {
+    fn an_unconfirmed_sleep_is_never_retried() {
         let mut p = ready();
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
-        assert_eq!(p.tick(T0 + 60 * MIN + 30_000, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 61 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 2 }
-        );
-        assert_eq!(p.tick(T0 + 62 * MIN, false), IdleSleepAction::Unconfirmed);
-        // A full new countdown, not a send every tick.
-        assert!(run(&mut p, T0 + 62 * MIN + 30_000, T0 + 121 * MIN + 30_000).is_empty());
-        assert_eq!(
-            p.tick(T0 + 122 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
+        assert!(run(&mut p, T0 + 60 * MIN + 30_000, T0 + 120 * MIN - 30_000).is_empty());
+        assert_eq!(p.tick(T0 + 120 * MIN, false), IdleSleepAction::Sleep);
     }
 
     /// The timer's Sleep is lost, then the machine starts work: no retry
@@ -1167,7 +1094,7 @@ mod tests {
             MachineState::AirPurge,
         ] {
             let mut p = ready();
-            assert_eq!(p.tick(due, false), IdleSleepAction::Sleep { attempt: 1 });
+            assert_eq!(p.tick(due, false), IdleSleepAction::Sleep);
             p.machine_state(work, SubState::Ready);
             assert!(
                 run(&mut p, due + 30_000, due + 10 * MIN).is_empty(),
@@ -1176,14 +1103,10 @@ mod tests {
         }
         // Work the orchestrator holds (a shot, an upload) the same.
         let mut p = ready();
-        assert_eq!(p.tick(due, false), IdleSleepAction::Sleep { attempt: 1 });
-        assert_eq!(
-            p.tick(due + IDLE_SLEEP_CONFIRM_MS, true),
-            IdleSleepAction::None,
-            "busy: no retry"
-        );
+        assert_eq!(p.tick(due, false), IdleSleepAction::Sleep);
+        let restart = due + MIN;
+        assert_eq!(p.tick(restart, true), IdleSleepAction::None, "busy");
         // Back to resting, the countdown runs again in full.
-        let restart = due + IDLE_SLEEP_CONFIRM_MS;
         assert!(run(&mut p, restart + 30_000, restart + 59 * MIN).is_empty());
     }
 
@@ -1215,10 +1138,7 @@ mod tests {
         // "Sleep after" from the reconnect, never a Sleep at once.
         p.machine_state(MachineState::Idle, SubState::Ready);
         assert!(run(&mut p, T0 + 201 * MIN, T0 + 260 * MIN).is_empty());
-        assert_eq!(
-            p.tick(T0 + 261 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 261 * MIN, false), IdleSleepAction::Sleep);
     }
 
     /// #954 item 1: the link drops mid-countdown; while it is down the DE1
@@ -1243,10 +1163,7 @@ mod tests {
                 "{minutes} min"
             );
             assert_eq!(p.sleep_due_ms(), Some(back + full));
-            assert_eq!(
-                p.tick(back + full, false),
-                IdleSleepAction::Sleep { attempt: 1 }
-            );
+            assert_eq!(p.tick(back + full, false), IdleSleepAction::Sleep);
         }
     }
 
@@ -1277,10 +1194,7 @@ mod tests {
             );
         }
         assert_eq!(p.sleep_due_ms(), Some(T0 + cap));
-        assert_eq!(
-            p.tick(T0 + cap, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + cap, false), IdleSleepAction::Sleep);
     }
 
     /// The same with a finite "Sleep after" on an unattended wake: each
@@ -1301,7 +1215,7 @@ mod tests {
                 p.link(true);
                 p.machine_state(MachineState::Idle, SubState::Ready);
             }
-            if p.tick(t, false) == (IdleSleepAction::Sleep { attempt: 1 }) {
+            if p.tick(t, false) == (IdleSleepAction::Sleep) {
                 slept = Some(t);
                 break;
             }
@@ -1322,18 +1236,19 @@ mod tests {
     #[test]
     fn a_send_lost_to_a_disconnect_is_not_queued() {
         let mut p = ready();
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
         p.link(false);
+        // Nothing retried, nothing queued: a full countdown, then blocked
+        // while the link is down.
+        assert!(run(&mut p, T0 + 60 * MIN + 30_000, T0 + 120 * MIN - 30_000).is_empty());
         assert!(matches!(
-            p.tick(T0 + 62 * MIN, false),
+            p.tick(T0 + 120 * MIN, false),
             IdleSleepAction::Blocked {
                 reason: IdleSleepBlock::LinkDown,
                 ..
             }
         ));
+        assert!(run(&mut p, T0 + 120 * MIN + 30_000, T0 + 300 * MIN).is_empty());
     }
 
     #[test]
@@ -1361,7 +1276,7 @@ mod tests {
             assert_eq!(p.tick(T0 + 360 * MIN, false), IdleSleepAction::None);
             assert_eq!(
                 p.tick(T0 + 361 * MIN, false),
-                IdleSleepAction::Sleep { attempt: 1 },
+                IdleSleepAction::Sleep,
                 "{state:?}"
             );
         }
@@ -1377,10 +1292,7 @@ mod tests {
             t += IDLE_SLEEP_TICK_MS;
         }
         assert_eq!(p.tick(T0 + 359 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 360 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 360 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1396,7 +1308,7 @@ mod tests {
         );
         assert_eq!(
             p.tick(T0 + 1015 * MIN + 30_000, false),
-            IdleSleepAction::Sleep { attempt: 1 }
+            IdleSleepAction::Sleep
         );
     }
 
@@ -1411,19 +1323,13 @@ mod tests {
     #[test]
     fn an_external_wake_restarts_the_timer() {
         let mut p = ready();
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
         p.machine_state(MachineState::Sleep, SubState::Ready);
         // GHC tap at +200 min.
         p.machine_state(MachineState::Idle, SubState::Heating);
         assert_eq!(p.tick(T0 + 200 * MIN, false), IdleSleepAction::None);
         assert_eq!(p.tick(T0 + 259 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 260 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 260 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1434,10 +1340,7 @@ mod tests {
         p.link(true);
         p.machine_state(MachineState::Idle, SubState::Ready);
         assert_eq!(p.tick(T0 + 100 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 160 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 160 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1451,10 +1354,7 @@ mod tests {
     fn a_backwards_clock_does_not_stall_the_countdown() {
         let mut p = ready();
         assert_eq!(p.tick(T0 - 100 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 - 40 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 - 40 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]

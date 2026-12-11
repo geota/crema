@@ -18,7 +18,7 @@ import {
 } from './idle-sleep';
 
 const SLEEP: CoreOutput = {
-	events: [{ type: 'IdleSleepRequested', content: { attempt: 1 } }],
+	events: [{ type: 'IdleSleepRequested' }],
 	commands: []
 };
 

@@ -239,10 +239,11 @@ impl CremaCore {
                 ScheduleAction::Wake => PowerAction::Wake,
                 ScheduleAction::Sleep => PowerAction::Sleep,
             };
-            self.ask_power(
+            let _ = self.ask_power(
                 action,
                 PowerSource::Schedule { occurrence_ms },
                 PowerDeadline::Local(local_ms + SCHEDULE_GRACE_MS),
+                false,
             );
         }
         self.admit_power(Some(local_ms), None, &mut out);
@@ -845,7 +846,7 @@ mod tests {
 
     /// One minute of ticks from `from` to `to` (local), through the shells'
     /// one entry ([`CremaCore::presence_tick`]): the Sleeps sent and the
-    /// blocked or unconfirmed events.
+    /// blocked events.
     fn run_idle(core: &mut CremaCore, from: i64, to: i64) -> (Vec<i64>, usize) {
         let mut sleeps = Vec::new();
         let mut blocked = 0;
@@ -855,12 +856,7 @@ mod tests {
             blocked += out
                 .events
                 .iter()
-                .filter(|e| {
-                    matches!(
-                        e,
-                        Event::IdleSleepBlocked { .. } | Event::IdleSleepUnconfirmed
-                    )
-                })
+                .filter(|e| matches!(e, Event::IdleSleepBlocked { .. }))
                 .count();
             if state_writes(&out).iter().any(|w| w.first() == Some(&0)) {
                 sleeps.push(t);
@@ -1333,6 +1329,34 @@ mod tests {
         let out = tick_at(&mut core, MONDAY + 7 * H + 3 * M);
         assert_eq!(state_writes(&out).len(), 1);
         assert!(out.events.contains(&Event::ScheduleWoke));
+    }
+
+    /// #968: a widget Sleep while the 07:00 wake waits out a DE1 that is
+    /// dropping cancels that wake: the user's last ask wins. The window
+    /// asks before the reconnect's first report (`NotReady`), and the wake
+    /// doesn't go out after it. A read-only mirror's call changes nothing.
+    #[test]
+    fn a_headless_sleep_drops_a_scheduled_wake_still_waiting() {
+        for (read_only, wakes) in [(false, false), (true, true)] {
+            let mut core = linked(0);
+            core.set_machine_schedule(wake_only(), MONDAY);
+            core.idle_sleep(IdleSleepInput::Link { ready: false }, 0);
+            assert!(state_writes(&tick_at(&mut core, MONDAY + 7 * H)).is_empty());
+            core.read_only = read_only;
+            let (outcome, out) = core.headless_sleep(secs(7 * 3600 + 60));
+            assert!(state_writes(&out).is_empty());
+            assert_ne!(outcome, crate::HeadlessOutcome::Sent);
+            core.read_only = false;
+            core.reset();
+            core.idle_sleep(IdleSleepInput::Link { ready: true }, 0);
+            state_at(&mut core, 0, MONDAY + 7 * H + 2 * M);
+            let out = tick_at(&mut core, MONDAY + 7 * H + 3 * M);
+            assert_eq!(
+                out.events.contains(&Event::ScheduleWoke),
+                wakes,
+                "read_only={read_only}"
+            );
+        }
     }
 
     /// S4: a Bengle keeps its firmware window; its sleep times still run.

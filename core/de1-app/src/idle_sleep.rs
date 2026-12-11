@@ -9,9 +9,11 @@
 //!   mirror relay) and the link state, and the periodic tick through
 //!   [`CremaCore::presence_tick`], after the schedule;
 //! - **by the core itself**: every machine-state report, the firmware build
-//!   and model reads, every state the app requests (a Sleep is adopted as the
-//!   episode's send, anything else counts as activity), every profile upload,
-//!   and the link dropping. Shots, uploads, guided brews and maintenance
+//!   and model reads, every state the app requests (anything but a Sleep
+//!   counts as activity), every profile upload, and the link dropping. The
+//!   timer's Sleep is a power intent ([`crate::power`]) like any other: sent
+//!   once through the one fence, never retried, and while any intent stands
+//!   the countdown is pinned. Shots, uploads, guided brews and maintenance
 //!   cycles pin the countdown (see [`CremaCore::idle_sleep_busy`]).
 //!
 //! Only an authoritative core runs it: a read-only mirror (a secondary)
@@ -22,9 +24,8 @@ use de1_domain::RunPhase;
 use de1_domain::idle_sleep::{
     BENGLE_MAX_SLEEP_TIMEOUT_MIN, IdleActivity, IdleSleepAction, IdleSleepInput,
 };
-use de1_protocol::{MachineState, MmrRegister, is_bengle_model};
+use de1_protocol::{MmrRegister, is_bengle_model};
 
-use crate::machine_requests::Initiator;
 use crate::{CoreOutput, CremaCore, Event, mmr_write_command};
 
 impl CremaCore {
@@ -32,10 +33,10 @@ impl CremaCore {
     /// clock per shell, used for every idle-sleep input — Android
     /// `elapsedRealtime`, web `Date.now()`). Returns:
     ///
-    /// - on `Tick`: the Sleep write plus [`Event::IdleSleepRequested`] when
-    ///   the timer fires, [`Event::IdleSleepBlocked`] once when it is expired
-    ///   but blocked, [`Event::IdleSleepUnconfirmed`] when a send was never
-    ///   confirmed;
+    /// - on `Tick`: when the timer fires, its Sleep as a power intent
+    ///   ([`crate::power`]), written with [`Event::IdleSleepRequested`] once
+    ///   the fence admits it; [`Event::IdleSleepBlocked`] once when it is
+    ///   expired but blocked;
     /// - on `Activity`: a throttled `UserPresent = 1` poke when the machine
     ///   is idle on a ready link (presence follows real activity, never a
     ///   timer);
@@ -142,9 +143,7 @@ impl CremaCore {
     /// holds the DE1 (transfer, erase hold, power-cycle wait).
     ///
     /// The flash pins the countdown like the others rather than merely
-    /// having its Sleep refused: a refused expiry would leave the policy
-    /// believing it had sent (then "unconfirmed", then a retry), while a pin
-    /// keeps restarting the countdown, so it starts over from the moment the
+    /// having its Sleep wait: a pin keeps restarting the countdown, so it starts over from the moment the
     /// lock releases — the flash's own Sleep (before flashing, after a cancel)
     /// is never doubled and nothing fires the instant the lock lets go.
     pub(crate) fn idle_sleep_busy(&self) -> bool {
@@ -193,20 +192,10 @@ impl CremaCore {
     fn apply_idle_sleep_action(&mut self, action: IdleSleepAction, out: &mut CoreOutput) {
         match action {
             IdleSleepAction::None => {}
-            IdleSleepAction::Sleep { attempt } => {
-                if let Some(locked) = self.refuse_if_firmware_locked("idle_sleep") {
-                    out.events.extend(locked.events);
-                    return;
-                }
-                if !self.request_state(MachineState::Sleep, Initiator::Core, out) {
-                    return;
-                }
-                out.events.push(Event::IdleSleepRequested { attempt });
-            }
+            IdleSleepAction::Sleep => self.idle_power_sleep(out),
             IdleSleepAction::Blocked { reason, state } => {
                 out.events.push(Event::IdleSleepBlocked { reason, state });
             }
-            IdleSleepAction::Unconfirmed => out.events.push(Event::IdleSleepUnconfirmed),
         }
     }
 }
@@ -291,10 +280,7 @@ mod tests {
         assert_eq!(sleep_writes(&tick(&mut core, T0 + 59 * MIN)), 0);
         let out = tick(&mut core, T0 + 60 * MIN);
         assert_eq!(sleep_writes(&out), 1);
-        assert!(
-            out.events
-                .contains(&Event::IdleSleepRequested { attempt: 1 })
-        );
+        assert!(out.events.contains(&Event::IdleSleepRequested));
         report(&mut core, MachineState::Sleep, 0);
         for m in 61..400 {
             assert_eq!(sleep_writes(&tick(&mut core, T0 + m * MIN)), 0);
