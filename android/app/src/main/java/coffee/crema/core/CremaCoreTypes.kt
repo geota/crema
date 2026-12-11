@@ -12956,9 +12956,9 @@ data class PickVerdictRefusedInner (
 /// Generated type representing the anonymous struct variant `Allowed` of the `PickVerdict` Rust enum
 @Serializable
 data class PickVerdictAllowedInner (
-	val run_effect: RunEffect,
+	val runEffect: RunEffect,
 	/// The shell offers Undo (the run ended).
-	val offer_undo: Boolean
+	val offerUndo: Boolean
 )
 
 /// The gate's answer.

@@ -12230,9 +12230,9 @@ export type PickVerdict =
 	message: string;
 }}
 	| { kind: "allowed", content: {
-	run_effect: RunEffect;
+	runEffect: RunEffect;
 	/** The shell offers Undo (the run ended). */
-	offer_undo: boolean;
+	offerUndo: boolean;
 }};
 
 /** Which picker draws the section. */

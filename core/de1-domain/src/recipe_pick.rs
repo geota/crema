@@ -141,8 +141,11 @@ pub enum PickVerdict {
         message: String,
     },
     Allowed {
+        // A variant's fields aren't renamed by the enum's `rename_all`.
+        #[serde(rename = "runEffect")]
         run_effect: RunEffect,
         /// The shell offers Undo (the run ended).
+        #[serde(rename = "offerUndo")]
         offer_undo: bool,
     },
 }
@@ -452,6 +455,19 @@ mod tests {
             facts(P::Armed, [S::Pending, S::NotRun, S::Pending])
                 .map(|f| (f.first_step_started, f.pending_bean_profile)),
             Some((true, false))
+        );
+    }
+
+    #[test]
+    fn a_verdict_is_camel_case_on_the_wire() {
+        let json = serde_json::to_value(pick_verdict(
+            &req(PickTarget::Recipe),
+            &run(true, true, false),
+        ))
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "allowed", "content": {"runEffect": {"kind": "ended", "content": {"partial": true}}, "offerUndo": true}})
         );
     }
 
