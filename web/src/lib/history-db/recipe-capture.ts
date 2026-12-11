@@ -98,6 +98,79 @@ export const recipeJournal = {
 };
 
 /**
+ * One completion taken from the native FIFO, stored before the core lets it
+ * go (`recipe_ack_entry_json`). `core` is the core's exact entry; the rest
+ * is what the shell froze at its completion: the event facts and the
+ * fallback dose. Delivery journals it under its own id and removes it once
+ * that journal item is durable.
+ */
+export interface RecipeInboxEntry { id: string; seq: number; core: string; fallbackDoseG: number | null; content: Record<string, unknown> | null }
+/** Past this many undelivered completions intake stops: a capture outage. */
+export const RECIPE_INBOX_CAPACITY = 64;
+export const RECIPE_INBOX_NAME = 'crema-recipe-inbox.v1.json';
+/** The inbox file: absent reads as `null`. A write replaces it whole. */
+export interface InboxFile { read(): Promise<string | null>; write(text: string): Promise<void> }
+export type RecipeInbox = ReturnType<typeof createRecipeInbox>;
+
+/** Every call reads the file: another coordinator may have delivered. */
+export function createRecipeInbox(file: InboxFile) {
+	const entries = async (): Promise<RecipeInboxEntry[]> => {
+		const text = await file.read();
+		if (text === null || text === '') return [];
+		const list = JSON.parse(text) as RecipeInboxEntry[];
+		if (!Array.isArray(list) || !list.every((e) => e && typeof e.id === 'string' && Number.isSafeInteger(e.seq) && typeof e.core === 'string' &&
+			(e.fallbackDoseG === null || typeof e.fallbackDoseG === 'number'))) throw new Error('Invalid local recipe inbox');
+		return list;
+	};
+	return {
+		entries,
+		/** Store the core's entry unless the newest one already is it (a
+		 * lost acknowledgement retried), and return the stored entry. */
+		async append(core: string, fallbackDoseG: number | null, content: Record<string, unknown> | null): Promise<RecipeInboxEntry> {
+			const list = await entries();
+			const last = list.at(-1);
+			if (last && last.core === core) return last;
+			if (list.length >= RECIPE_INBOX_CAPACITY) throw new Error('Local recipe inbox is full');
+			const entry = { id: crypto.randomUUID(), seq: (last?.seq ?? 0) + 1, core, fallbackDoseG, content };
+			await file.write(JSON.stringify([...list, entry]));
+			return entry;
+		},
+		async remove(id: string): Promise<void> {
+			const list = await entries();
+			if (list.some((e) => e.id === id)) await file.write(JSON.stringify(list.filter((e) => e.id !== id)));
+		}
+	};
+}
+
+/** The OPFS inbox, replaced whole by a writable stream's close. */
+export const recipeInbox = createRecipeInbox({
+	async read() {
+		const root = await navigator.storage.getDirectory();
+		try { return await (await (await root.getFileHandle(RECIPE_INBOX_NAME)).getFile()).text(); }
+		catch (e) {
+			if ((e as DOMException)?.name === 'NotFoundError') return null;
+			throw e;
+		}
+	},
+	async write(text) {
+		const root = await navigator.storage.getDirectory();
+		const writer = await (await root.getFileHandle(RECIPE_INBOX_NAME, { create: true })).createWritable();
+		try {
+			await writer.write(text);
+			await writer.close();
+		} catch (e) {
+			await writer.abort().catch(() => {});
+			throw e;
+		}
+	}
+});
+
+/** The inbox id a journal item was cut from (its tab's suffix). */
+export function journalSourceId(item: RecipeJournalItem): string {
+	return item.tab.slice(item.tab.indexOf(':') + 1);
+}
+
+/**
  * Ordinary app pages hold shared admission before constructing any core input,
  * library or history writers, until the page dies. This keeps synchronous
  * library mutators out of another tab's exclusive capture without converting

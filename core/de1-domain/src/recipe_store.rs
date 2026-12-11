@@ -723,6 +723,18 @@ mod tests {
     }
 
     #[test]
+    fn integer_reads_whole_floats_in_the_exact_range_only() {
+        assert_eq!(integer(&json!(2)), Some(2));
+        assert_eq!(integer(&json!(2.0)), Some(2));
+        assert_eq!(integer(&json!(-3.0)), Some(-3));
+        assert_eq!(integer(&json!(8.9e15)), Some(8_900_000_000_000_000));
+        assert_eq!(integer(&json!(9.0e15)), None);
+        assert_eq!(integer(&json!(1.0e300)), None);
+        assert_eq!(integer(&json!(2.5)), None);
+        assert_eq!(integer(&json!("2")), None);
+    }
+
+    #[test]
     fn a_guided_brew_migrates_with_every_number() {
         let out = load(
             json!({"oldRecipes": [old_v60()], "pointers": {"pourover": "recipe:a"}, "now": 1000}),
@@ -985,6 +997,124 @@ mod tests {
         let empty = load(json!({}));
         assert_eq!(empty["library"], json!([]));
         assert_eq!(empty["writeNew"], false);
+    }
+
+    /// Every field `BrewRecipe` can't hold makes the projection refuse, so a
+    /// shell that still writes `BrewRecipe` can never be handed a recipe it
+    /// would save back without that field.
+    #[test]
+    fn the_projection_refuses_what_brew_recipe_cannot_hold() {
+        let doc = migrate_recipe(&old_v60(), MigrateCtx::default()).unwrap();
+        let base = serde_json::to_value(RecipeEntry::Doc(Box::new(doc))).unwrap();
+        let project = |v: &Value| match RecipeDoc::from_value(v.clone()) {
+            Ok(d) => legacy_brew_recipe(&d),
+            Err(e) => panic!("not a recipe ({e:?}): {v}"),
+        };
+        assert!(project(&base).is_some());
+        let step0 = "/steps/0";
+        type Change = Box<dyn Fn(&mut Value)>;
+        let cases: Vec<(&str, Change)> = vec![
+            (
+                "brew extra",
+                Box::new(|v| v["brew"]["grindNote"] = json!("fine")),
+            ),
+            (
+                "water extra",
+                Box::new(|v| v["brew"]["water"]["unit"] = json!("oz")),
+            ),
+            ("doc extra", Box::new(|v| v["colour"] = json!("teal"))),
+            (
+                "usually",
+                Box::new(|v| v["usually"] = json!({"grinderId": "grinder:a"})),
+            ),
+            (
+                "grinder settings",
+                Box::new(|v| {
+                    v["grinderSettings"] = json!([{"grinderModel": "m", "settings": {"a": 1}}])
+                }),
+            ),
+            ("icon", Box::new(|v| v["icon"] = json!("cup"))),
+            (
+                "drinker",
+                Box::new(|v| v["drinker"] = json!("Sample Person")),
+            ),
+            (
+                "provenance",
+                Box::new(|v| v["provenance"] = json!({"type": "template", "slug": "x"})),
+            ),
+            (
+                "step prep",
+                Box::new(move |v| v.pointer_mut(step0).unwrap()["prep"] = json!("Rinse")),
+            ),
+            (
+                "step extra",
+                Box::new(move |v| v.pointer_mut(step0).unwrap()["colour"] = json!("teal")),
+            ),
+            (
+                "step body",
+                Box::new(move |v| v.pointer_mut(step0).unwrap()["body"] = json!("Slowly")),
+            ),
+            (
+                "step vessel",
+                Box::new(move |v| v.pointer_mut(step0).unwrap()["vesselId"] = json!("vessel:a")),
+            ),
+            (
+                "target not a running total",
+                Box::new(move |v| v.pointer_mut(step0).unwrap()["target"]["mode"] = json!("add")),
+            ),
+            (
+                "target on another scale",
+                Box::new(move |v| {
+                    v.pointer_mut(step0).unwrap()["target"]["on"] = json!("doseScale")
+                }),
+            ),
+            (
+                "target extra",
+                Box::new(move |v| v.pointer_mut(step0).unwrap()["target"]["tolerance"] = json!(2)),
+            ),
+            (
+                "not water",
+                Box::new(move |v| v.pointer_mut(step0).unwrap()["contents"] = json!("milk")),
+            ),
+        ];
+        // A water volume per gram is read only on import: set it on the doc.
+        let mut doc = migrate_recipe(&old_v60(), MigrateCtx::default()).unwrap();
+        doc.brew.as_mut().unwrap().water.ratio_ml_per_g = Some(16.0);
+        assert!(
+            legacy_brew_recipe(&doc).is_none(),
+            "projected despite a water ratio"
+        );
+        // So are pour settings.
+        let mut doc = migrate_recipe(&old_v60(), MigrateCtx::default()).unwrap();
+        let StepKind::Manual(m) = &mut doc.steps[0].kind else {
+            panic!("a hand step")
+        };
+        m.pour_settings = Some(crate::recipe::PourSettings {
+            volume_ml: None,
+            temp_c: Some(90.0),
+            pattern: None,
+            flow_ml_per_sec: None,
+            agitate_before: None,
+            agitate_after: None,
+            bypass: None,
+            extra: Map::new(),
+        });
+        assert!(
+            legacy_brew_recipe(&doc).is_none(),
+            "projected despite pour settings"
+        );
+        // And a repeated step id (a decode repairs one, so set it here).
+        let mut doc = migrate_recipe(&old_v60(), MigrateCtx::default()).unwrap();
+        doc.steps[1].id = doc.steps[0].id.clone();
+        assert!(
+            legacy_brew_recipe(&doc).is_none(),
+            "projected despite duplicate ids"
+        );
+        for (what, change) in cases {
+            let mut v = base.clone();
+            change(&mut v);
+            assert!(project(&v).is_none(), "projected despite {what}: {v}");
+        }
     }
 
     #[test]

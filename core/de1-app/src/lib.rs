@@ -71,6 +71,7 @@ mod scale_slot;
 #[cfg(test)]
 mod scale_trust_tests;
 mod schedule;
+pub use schedule::ScheduleTicket;
 pub mod shot_start;
 #[cfg(test)]
 mod start_policy_tests;
@@ -128,8 +129,9 @@ pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
 pub use recipe_session::{
-    ActionOrigin, HeadlessArm, PickLock, PickLockReason, RecipeCapturedShot, RecipeHandChange,
-    RecipeHandInput, RecipeSessionChange, RecipeShotHandoff, RelayToken,
+    ActionOrigin, CAPTURE_ENTRY_VERSION, HeadlessArm, PickLock, PickLockReason, RecipeCaptureEntry,
+    RecipeCapturedShot, RecipeHandChange, RecipeHandInput, RecipeSessionChange, RecipeShotHandoff,
+    RelayToken, recipe_entry_session_capture_json, recipe_entry_unowned_json,
 };
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
@@ -599,6 +601,15 @@ pub struct SteamHotWaterTargets {
 // Keeping stop settings together with this session protects the reconnect
 // guard (#15 / #56): the profile's stop targets and the user's switches
 // must agree even when the next shot starts at the group head.
+/// Who takes a recordable completion: the ordinary one-shot slot, or the
+/// shell's local capture route, whose one consumer takes each from the
+/// native FIFO with its own identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureOwner {
+    Ordinary,
+    Local,
+}
+
 /// User-owned state, independent of the DE1 link. Keep it together across
 /// reset rather than remembering a new field in the reset carry list.
 /// Link-bearing components that need a loss transition remain separate.
@@ -1169,10 +1180,10 @@ pub struct CremaCore {
     /// `Event::ShotCompleted.recipe_capture`. Carried across a reset with
     /// the handoffs it names, so a pending identity is never reissued.
     recipe_capture_seq: u32,
-    /// The shell's local capture route owns completions
-    /// ([`recipe_set_local_capture`](Self::recipe_set_local_capture)).
+    /// Who takes recordable completions. Attribution is only ever set
+    /// with the owner Local, and retiring the route clears both.
     /// Carried across a reset, as the route outlives a reconnect.
-    recipe_local_capture: bool,
+    capture_owner: CaptureOwner,
     #[cfg(test)]
     recipe_shot_mint: fn() -> String,
     /// Rolling BLE-capture buffer + identity-keeper. Fed at the top of
@@ -1352,6 +1363,12 @@ pub struct CremaCore {
     power_flight: Option<crate::power::PowerFlight>,
     /// How the last few intents ended, oldest first ([`crate::power`]).
     power_ends: std::collections::VecDeque<(u32, crate::power::PowerEnd)>,
+    /// What else an intent needs to go out ([`crate::power`], B1-4).
+    /// Survives [`reset`](Self::reset).
+    power_auth: crate::power::PowerAuthority,
+    /// The DE1 this link is to, upper case
+    /// ([`set_de1_link_id`](Self::set_de1_link_id)). A reset forgets it.
+    de1_link_id: Option<String>,
     /// The last schedule tick found a Bengle inside its scheduled wake
     /// window: idle sleep holds off (X18, #678).
     schedule_hold: bool,
@@ -1716,7 +1733,7 @@ impl CremaCore {
             recipe_water_claim: None,
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,
-            recipe_local_capture: false,
+            capture_owner: CaptureOwner::Ordinary,
             #[cfg(test)]
             recipe_shot_mint: de1_domain::new_shot_id,
             capture: CaptureRecorder::default(),
@@ -1759,6 +1776,8 @@ impl CremaCore {
             power_seq: 0,
             power_flight: None,
             power_ends: std::collections::VecDeque::new(),
+            power_auth: crate::power::PowerAuthority::default(),
+            de1_link_id: None,
             schedule_hold: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
@@ -4466,7 +4485,7 @@ impl CremaCore {
         let pending_shot = self.pending_shot.take();
         let pending_recipe_handoffs = std::mem::take(&mut self.pending_recipe_handoffs);
         let recipe_capture_seq = self.recipe_capture_seq;
-        let recipe_local_capture = self.recipe_local_capture;
+        let capture_owner = self.capture_owner;
         // No session survives a reset, so no stop is owed.
         out.commands.push(Command::CancelStop);
         self.stop_scale_timer_for_link_loss(&mut out);
@@ -4556,6 +4575,7 @@ impl CremaCore {
         let power_intent = self.power_intent;
         let power_seq = self.power_seq;
         let power_ends = std::mem::take(&mut self.power_ends);
+        let power_auth = std::mem::take(&mut self.power_auth);
         // Upload numbers stay unique across a reconnect (see the field).
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
@@ -4568,7 +4588,7 @@ impl CremaCore {
         self.pending_shot = pending_shot;
         self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.recipe_capture_seq = recipe_capture_seq;
-        self.recipe_local_capture = recipe_local_capture;
+        self.capture_owner = capture_owner;
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
         self.scale_buttons = scale_buttons;
@@ -4578,6 +4598,7 @@ impl CremaCore {
         self.power_intent = power_intent;
         self.power_seq = power_seq;
         self.power_ends = power_ends;
+        self.power_auth = power_auth;
         self.firmware_flash = firmware_flash;
         self.read_only = read_only;
         self.scale = scale;

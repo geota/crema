@@ -1898,6 +1898,11 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Schedule — waking the DE1') };
 		case 'ScheduleSlept':
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Schedule — putting the DE1 to sleep') };
+		// Android's alarm and transport admission (B1-4): the web keeps the
+		// cap in the running core and writes what the core admits at once.
+		case 'UnattendedWake':
+		case 'PowerAdmission':
+			return snapshot;
 		case 'IdleSleepRequested':
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Idle — putting the DE1 to sleep') };
 		case 'IdleSleepBlocked':

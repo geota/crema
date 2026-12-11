@@ -358,6 +358,30 @@ impl From<de1_app::HeadlessOutcome> for HeadlessOutcome {
     }
 }
 
+/// The schedule's alarm as the shell armed it (B1-4): see
+/// `de1_app::ScheduleTicket`.
+#[derive(uniffi::Record)]
+pub struct ScheduleTicket {
+    /// The wake occurrence, local ms.
+    pub occurrence_ms: i64,
+    /// Its instant in the shell's zone, UTC ms.
+    pub due_utc_ms: i64,
+    /// The schedule revision it was armed under.
+    pub revision: u64,
+    /// The DE1 it was armed for (its Bluetooth address).
+    pub machine: String,
+}
+
+/// The schedule's occurrence latch, local ms (B1-4): see
+/// `CremaCore::schedule_latch`.
+#[derive(uniffi::Record)]
+pub struct ScheduleLatch {
+    /// The latest wake occurrence fired.
+    pub wake: Option<i64>,
+    /// The latest sleep occurrence fired.
+    pub sleep: Option<i64>,
+}
+
 /// A headless wake's or sleep's result ([`CremaBridge::headless_wake`],
 /// [`CremaBridge::ask_headless_sleep`]).
 #[derive(uniffi::Record)]
@@ -460,6 +484,22 @@ impl From<MachineRequest> for MachineState {
 #[uniffi::export]
 pub fn new_profile_id() -> String {
     de1_domain::new_profile_id()
+}
+
+/// A stored capture inbox session entry's capture against the current
+/// local cut. Needs no core: recovery delivers it before any resume.
+#[uniffi::export]
+pub fn recipe_entry_session_capture_json(
+    entry_json: String,
+    facts_json: String,
+) -> Result<String, CremaError> {
+    de1_app::recipe_entry_session_capture_json(&entry_json, &facts_json).map_err(crema_err)
+}
+
+/// A stored capture inbox unowned entry's ordinary `StoredShot` JSON.
+#[uniffi::export]
+pub fn recipe_entry_unowned_json(entry_json: String) -> Result<String, CremaError> {
+    de1_app::recipe_entry_unowned_json(&entry_json).map_err(crema_err)
 }
 
 /// Mint a fresh stored-shot id — a UUID v7 carrying the `shot:` prefix, the
@@ -2472,6 +2512,15 @@ pub fn filter_pills_json(input_json: String) -> Result<String, CremaError> {
 #[uniffi::export]
 pub fn firmware_wake_window_plan_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::firmware_wake_window_plan_json(&input_json).map_err(crema_err)
+}
+
+/// Next local wake occurrence, strictly after the query time.
+///
+/// # Errors
+/// On malformed query JSON.
+#[uniffi::export]
+pub fn schedule_next_due_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::schedule_next_due_json(&input_json).map_err(crema_err)
 }
 
 /// A calibration refusal's sentence (#631). See `de1_domain::calibration_refusal_message`.
@@ -4856,6 +4905,17 @@ impl RecipeShotHandoff {
 }
 #[uniffi::export]
 impl RecipeShotHandoff {
+    /// The handle a durable capture inbox entry delivers through.
+    #[uniffi::constructor]
+    pub fn from_entry_json(entry_json: String) -> Result<Arc<Self>, CremaError> {
+        de1_app::RecipeShotHandoff::from_entry_json(&entry_json)
+            .map(|inner| {
+                Arc::new(Self {
+                    inner: Mutex::new(inner),
+                })
+            })
+            .map_err(crema_err)
+    }
     pub fn snapshot_json(&self) -> Result<String, CremaError> {
         self.lock()?.snapshot_json().map_err(crema_err)
     }
@@ -5064,6 +5124,18 @@ impl CremaBridge {
                 })
             })
     }
+    /// The sealed head as its durable inbox entry, without taking it.
+    pub fn recipe_head_entry_json(
+        &self,
+        capture_id: Option<u32>,
+        ctx: Option<String>,
+    ) -> Result<Option<String>, CremaError> {
+        self.local_recipe(|c| c.recipe_head_entry_json(capture_id, ctx.as_deref()))
+    }
+    /// Release the head once its entry is stored durably.
+    pub fn recipe_ack_entry_json(&self, entry_json: String) -> Result<(), CremaError> {
+        self.local_recipe(|c| c.recipe_ack_entry_json(&entry_json))
+    }
     pub fn recipe_take_unowned_json(
         &self,
         capture_id: u32,
@@ -5073,6 +5145,11 @@ impl CremaBridge {
     }
     /// The local capture route takes ownership of every recordable
     /// completion: each is queued with its own native identity.
+    /// Retire the local route (attribution with it); the count of queued
+    /// completions it never took in, now dropped.
+    pub fn recipe_retire_route(&self) -> Result<u32, CremaError> {
+        self.local_recipe(|c| Ok(c.recipe_retire_route()))
+    }
     pub fn recipe_set_local_capture(&self, enabled: bool) -> Result<(), CremaError> {
         self.local_recipe(|c| {
             c.recipe_set_local_capture(enabled);
@@ -5965,6 +6042,73 @@ impl CremaBridge {
             intent: answer.intent,
             output: self.emit(answer.out),
         }
+    }
+
+    /// The schedule's alarm hands its `ticket` to the core at local
+    /// `local_ms`, UTC `utc_ms` and core clock `now_ms`: the schedule's own
+    /// power intent, if the ticket still holds and something is due. See
+    /// `CremaCore::schedule_alarm`.
+    pub fn schedule_alarm(
+        &self,
+        ticket: ScheduleTicket,
+        local_ms: i64,
+        utc_ms: i64,
+        now_ms: u64,
+    ) -> HeadlessResult {
+        let ticket = de1_app::ScheduleTicket {
+            occurrence_ms: ticket.occurrence_ms,
+            due_utc_ms: ticket.due_utc_ms,
+            revision: ticket.revision,
+            machine: ticket.machine,
+        };
+        let answer = self.core().schedule_alarm(
+            &ticket,
+            local_ms,
+            utc_ms,
+            std::time::Duration::from_millis(now_ms),
+        );
+        HeadlessResult {
+            outcome: answer.outcome.into(),
+            intent: answer.intent,
+            output: self.emit(answer.out),
+        }
+    }
+
+    /// The occurrence latch to keep across a restart. See
+    /// `CremaCore::schedule_latch`.
+    pub fn schedule_latch(&self) -> ScheduleLatch {
+        let (wake, sleep) = self.core().schedule_latch();
+        ScheduleLatch { wake, sleep }
+    }
+
+    /// Restore a kept latch. See `CremaCore::restore_schedule_latch`.
+    pub fn restore_schedule_latch(&self, latch: ScheduleLatch) {
+        self.core().restore_schedule_latch(latch.wake, latch.sleep);
+    }
+
+    /// The schedule revision the shell committed. See
+    /// `CremaCore::set_schedule_revision`.
+    pub fn set_schedule_revision(&self, revision: u64) {
+        self.core().set_schedule_revision(revision);
+    }
+
+    /// The DE1 this link is to (its Bluetooth address). See
+    /// `CremaCore::set_de1_link_id`.
+    pub fn set_de1_link_id(&self, id: String) {
+        self.core().set_de1_link_id(&id);
+    }
+
+    /// Admit every power write at transport entry. See
+    /// `CremaCore::set_power_transport_admission`.
+    pub fn set_power_transport_admission(&self, on: bool) {
+        self.core().set_power_transport_admission(on);
+    }
+
+    /// The final admission of a power write at transport entry. See
+    /// `CremaCore::accept_power`.
+    pub fn accept_power(&self, token: String, now_ms: u64) -> bool {
+        self.core()
+            .accept_power(&token, std::time::Duration::from_millis(now_ms))
     }
 
     /// What became of power intent `intent`. See `CremaCore::power_status`.

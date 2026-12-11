@@ -3,6 +3,8 @@ package coffee.crema.history
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.RecipeShotHandoff
 import coffee.crema.core.ShotCaptureContext
+import coffee.crema.core.recipeEntrySessionCaptureJson
+import coffee.crema.core.recipeEntryUnownedJson
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -39,14 +41,19 @@ internal data class RecipeOrdinaryShot(val storedShotJson: String, val context: 
  * session JSON) and prepared item on any failure. Never reconstruct a row,
  * prepare the same handle twice, or advance while an acknowledgement is uncertain.
  */
-internal class RecipeCaptureFifo(private val core: CremaBridge, private val json: Json) : AutoCloseable {
-    private sealed class Pending(val atMs: Long) {
+internal class RecipeCaptureFifo(
+    private val core: CremaBridge,
+    private val json: Json,
+    private val inbox: RecipeCaptureInbox,
+) : AutoCloseable {
+    private sealed class Pending(val entry: RecipeCaptureInbox.Entry, val atMs: Long) {
         var item: RecipeCaptureJournal.Item? = null
         var frozen: String? = null
 
-        class Shot(val handle: RecipeShotHandoff, val context: RecipePhysicalContext) : Pending(context.shot.completedAt)
-        class Session(raw: String, atMs: Long) : Pending(atMs) { init { frozen = raw } }
-        class Unowned(val shot: RecipeOrdinaryShot) : Pending(shot.context.shot.completedAt)
+        class Shot(entry: RecipeCaptureInbox.Entry, val handle: RecipeShotHandoff, val context: RecipePhysicalContext) :
+            Pending(entry, context.shot.completedAt)
+        class Session(entry: RecipeCaptureInbox.Entry, atMs: Long) : Pending(entry, atMs)
+        class Unowned(entry: RecipeCaptureInbox.Entry, val shot: RecipeOrdinaryShot) : Pending(entry, shot.context.shot.completedAt)
     }
 
     private data class Undo(val handle: RecipeShotHandoff, val proof: JsonObject)
@@ -59,7 +66,8 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
     private var closed = false
 
     /** Undo is only possible with the original, durable ground acknowledgement and live handle. */
-    val inputSettled get() = !closed && pending == null && keeping == null && !takeFailed && core.recipePendingKind() == null
+    val inputSettled get() = !closed && pending == null && keeping == null && !takeFailed &&
+        core.recipePendingKind() == null && inbox.size() == 0
     val canKeepDiscard get() = undo != null && inputSettled
     val keepPending get() = keeping != null
 
@@ -89,16 +97,38 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
     }
 
     /**
-     * Commit the oldest sealed native head first. [contextFor] consumes the
-     * caller's context kept for that exact native completion identity
-     * (`ShotCompleted.recipe_capture`), never the next queued one, so the
-     * order completion outputs were delivered in cannot matter. It is called
-     * only when the head is physical and no retained handle exists; a head
-     * whose completion has not been delivered yet stops the drain until it is.
-     * An unowned head (a claimless completion, queued natively with its own
-     * identity like every recordable completion under local capture) is
-     * retained like a capture: [unownedFor] freezes its row and debit once,
-     * and the journal delivers both in this cut before any later head.
+     * Intake: store every sealed native head in the inbox, oldest first, and
+     * only then let the core release it. Needs no cut and never waits on
+     * delivery. A physical head is stored with the context kept for its own
+     * completion identity (`ShotCompleted.recipe_capture`), whatever order
+     * outputs arrived in; a head whose completion hasn't been delivered yet
+     * stops intake until it is. Returns how many heads were stored.
+     */
+    fun intake(contextFor: (UInt) -> RecipePhysicalContext?, consumed: (UInt) -> Unit): Int {
+        check(!closed) { "Recipe FIFO is closed" }
+        var stored = 0
+        while (true) {
+            val kind = core.recipePendingKind() ?: break
+            val capture = if (kind == "session") null else checkNotNull(core.recipePendingCapture()) { "Recipe head has no completion identity" }
+            val context = capture?.let { contextFor(it) ?: return stored } // its completion is still on its way
+            context?.let { check(it.shot.replay != true && it.shot.mirrorCopy != true) { "Not a local physical capture" } }
+            if (kind == "unowned") checkNotNull(context?.event) { "Unowned completion has no event facts" }
+            val ctx = context?.let { json.encodeToString(ShotCaptureContext.serializer(), it.shot) }
+            val entry = checkNotNull(core.recipeHeadEntryJson(capture, ctx)) { "Recipe head changed" }
+            inbox.append(entry, context?.fallbackDoseG, context?.event)
+            core.recipeAckEntryJson(entry)
+            capture?.let(consumed)
+            stored++
+        }
+        return stored
+    }
+
+    /**
+     * Deliver the oldest inbox entries in order, each through one journal
+     * item prepared under this cut. An entry leaves the inbox once its
+     * journal item is durable; a recovered item removes the entry it names
+     * (a kill between the two). The same retained item is retried after a
+     * failure, never prepared twice.
      */
     fun drain(
         cut: RecipeCaptureCut,
@@ -106,68 +136,64 @@ internal class RecipeCaptureFifo(private val core: CremaBridge, private val json
         atMs: Long,
         acknowledged: (RecipeCaptureCut.Receipt) -> Unit = {},
         unownedFor: (RecipeOrdinaryShot, RecipeCaptureCut) -> JsonObject = { _, _ -> error("No unowned delivery") },
-        contextFor: (UInt) -> RecipePhysicalContext?,
     ): List<RecipeCaptureCut.Receipt> {
         check(!closed && !takeFailed && keeping == null) { "Recipe FIFO is closed or blocked after an uncertain native take/keep" }
         val done = mutableListOf<RecipeCaptureCut.Receipt>()
         if (recovered != null) {
+            inbox.remove(recovered.item.sourceId)
             val liveHead = pending != null
             acknowledge(recovered)
             if (liveHead) acknowledged(recovered)
             done += recovered
         }
         while (true) {
-            val head = (pending ?: when (core.recipePendingKind()) {
-                null -> break
-                "shot" -> {
-                    val capture = checkNotNull(core.recipePendingCapture()) { "Recipe shot head has no completion identity" }
-                    val context = contextFor(capture) ?: break // its completion is still on its way
-                    // The context has now been consumed by its own completion.
-                    // Refuse to move on even if pre-take validation fails.
-                    val handle = take {
-                        check(context.shot.replay != true && context.shot.mirrorCopy != true) { "Not a local physical capture" }
-                        val raw = json.encodeToString(ShotCaptureContext.serializer(), context.shot)
-                        checkNotNull(core.recipeTakeShotJson(capture, raw)) { "Recipe shot head changed" }
+            val head = pending ?: run {
+                val entry = inbox.head() ?: return done
+                take {
+                    when (entry.kind) {
+                        "shot" -> {
+                            val ctx = json.decodeFromString(ShotCaptureContext.serializer(),
+                                Json.parseToJsonElement(entry.core).jsonObject.getValue("ctx").toString())
+                            Pending.Shot(entry, RecipeShotHandoff.fromEntryJson(entry.core),
+                                RecipePhysicalContext(ctx, entry.fallbackDoseG, entry.event))
+                        }
+                        "unowned" -> {
+                            val ctx = json.decodeFromString(ShotCaptureContext.serializer(),
+                                Json.parseToJsonElement(entry.core).jsonObject.getValue("ctx").toString())
+                            val context = RecipePhysicalContext(ctx, entry.fallbackDoseG, entry.event)
+                            Pending.Unowned(entry, RecipeOrdinaryShot(recipeEntryUnownedJson(entry.core), context))
+                        }
+                        "session" -> Pending.Session(entry, atMs)
+                        else -> error("Unknown recipe inbox entry")
                     }
-                    Pending.Shot(handle, context)
                 }
-                "unowned" -> {
-                    val capture = checkNotNull(core.recipePendingCapture()) { "Unowned recipe head has no completion identity" }
-                    val context = contextFor(capture) ?: break
-                    val shot = take {
-                        check(context.shot.replay != true && context.shot.mirrorCopy != true) { "Not a local physical capture" }
-                        checkNotNull(context.event) { "Unowned completion has no event facts" }
-                        val raw = json.encodeToString(ShotCaptureContext.serializer(), context.shot)
-                        checkNotNull(core.recipeTakeUnownedJson(capture, raw)) { "Unowned recipe head changed" }
-                    }
-                    Pending.Unowned(RecipeOrdinaryShot(shot, context))
-                }
-                "session" -> {
-                    val facts = cut.facts()
-                    val raw = take { core.recipeTakeSessionJson(facts.toString()).also { check(it != "null") { "Recipe session head changed" } } }
-                    Pending.Session(raw, atMs)
-                }
-                else -> error("Unknown native recipe FIFO head")
-            }).also { pending = it }
+            }.also { pending = it }
 
             // Keep the raw prepared capture even if constructing or writing
             // its journal item fails. A physical preparation consumes its
             // opaque handle's one prepare operation but not its Undo proof.
-            val item = head.item ?: if (head is Pending.Unowned) {
-                val raw = head.frozen ?: unownedFor(head.shot, cut).toString().also { head.frozen = it }
-                cut.prepareUnowned(Json.parseToJsonElement(raw).jsonObject, head.atMs).also { head.item = it }
-            } else {
-                val raw = head.frozen ?: (head as Pending.Shot).handle.prepareCaptureJson(
-                    cut.facts(head.context.fallbackDoseG).toString(),
-                ).also { head.frozen = it }
-                cut.prepare(Json.parseToJsonElement(raw).jsonObject, head.atMs).also { head.item = it }
-            }
-            val receipt = cut.commit(item)
+            val item = head.item ?: when (head) {
+                is Pending.Unowned -> {
+                    val raw = head.frozen ?: unownedFor(head.shot, cut).toString().also { head.frozen = it }
+                    cut.prepareUnowned(Json.parseToJsonElement(raw).jsonObject, head.atMs, head.entry.id)
+                }
+                is Pending.Shot -> {
+                    val raw = head.frozen ?: head.handle.prepareCaptureJson(
+                        cut.facts(head.context.fallbackDoseG).toString(),
+                    ).also { head.frozen = it }
+                    cut.prepare(Json.parseToJsonElement(raw).jsonObject, head.atMs, head.entry.id)
+                }
+                is Pending.Session -> {
+                    val raw = head.frozen ?: recipeEntrySessionCaptureJson(head.entry.core, cut.facts().toString())
+                        .also { check(it != "null") { "Recipe session entry has no capture" }; head.frozen = it }
+                    cut.prepare(Json.parseToJsonElement(raw).jsonObject, head.atMs, head.entry.id)
+                }
+            }.also { head.item = it }
+            val receipt = cut.commit(item) { inbox.remove(head.entry.id) }
             acknowledge(receipt)
             acknowledged(receipt)
             done += receipt
         }
-        return done
     }
 
     /** The future UI owner uses the original proof, not a stored row or current bag lookup. */

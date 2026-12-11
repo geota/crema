@@ -1,6 +1,6 @@
 /**
  * Brew's Manual mode on the wide dashboard (brew modes §2–§4): the Profile
- * picker lists Espresso profiles then Manual recipes; picking a recipe turns
+ * picker lists Recipes then Profiles; picking a recipe turns
  * Brew into the guided brew, picking a profile turns it back; the rows lock
  * while a shot or a brew runs.
  */
@@ -72,7 +72,7 @@ describe('Brew in Manual mode (wide)', () => {
 		return root.querySelector<HTMLElement>('.hpick')!;
 	}
 	const section = (root: ParentNode, id: 'profiles' | 'recipes') =>
-		[...root.querySelectorAll<HTMLElement>('.hpick-section')][id === 'profiles' ? 0 : 1];
+		[...root.querySelectorAll<HTMLElement>('.hpick-section')][id === 'recipes' ? 0 : 1];
 	const rowNamed = (root: ParentNode, name: string) =>
 		buttons(root).find((b) => b.querySelector('.hpick-primary')?.textContent === name);
 
@@ -97,14 +97,14 @@ describe('Brew in Manual mode (wide)', () => {
 		expect(button(foot, 'Coffee')).toBeUndefined();
 	});
 
-	it('lists Espresso profiles then Manual recipes, and a profile pick goes back to Espresso', async () => {
+	it('lists Recipes then Profiles, and a profile pick goes back to Espresso', async () => {
 		getBrewSelectionStore().pickRecipe(RECIPE);
 		const root = await render();
 		const picker = openPicker(root);
 		expect(root.querySelector('[role="tab"]'), 'no tabs').toBeNull();
 		expect([...picker.querySelectorAll('.hpick-section-head')].map((h) => h.textContent)).toEqual([
-			'Espresso profiles',
-			'Manual recipes'
+			'Recipes',
+			'Profiles'
 		]);
 		expect(text(section(picker, 'recipes'), '.hpick-item.is-active .hpick-primary')).toBe(getRecipeStore().get(RECIPE)!.name);
 		expect(section(picker, 'profiles').querySelector('.hpick-item.is-active'), 'no profile is the selection').toBeNull();
@@ -119,7 +119,7 @@ describe('Brew in Manual mode (wide)', () => {
 		expect(button(root, 'Quick Controls')).toBeDefined();
 	});
 
-	it('picks a recipe from the Manual recipes section, and the search filters both', async () => {
+	it('picks a recipe from the Recipes section, and the search filters both', async () => {
 		getBrewSelectionStore().pickProfile(getProfileStore().all[0].id);
 		const root = await render();
 		const picker = openPicker(root);

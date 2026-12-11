@@ -32,6 +32,7 @@
 </script>
 
 <script lang="ts">
+	import RecipeMigrationNotice from './RecipeMigrationNotice.svelte';
 	/**
 	 * `PhoneBrewStrip` — the one tappable profile + bean strip on the phone Brew
 	 * screen, and the swap dropdown anchored under it (Android `ProfileStrip` +
@@ -39,7 +40,7 @@
 	 * its library. Presentational; `BrewDashboard` owns the data and handlers.
 	 *
 	 * Brew modes (§2, owner revision): a search box first, then Espresso
-	 * profiles (three: loaded, then pinned, then recent) and Manual recipes
+	 * recipes, then profiles (three: loaded, then pinned, then recent)
 	 * (three recent), each with "All … →", then
 	 * Bean and Grinder. Typing searches all four, grouped by type: the top
 	 * three of each with "n more →", the matches highlighted; ✕ goes back to
@@ -115,7 +116,7 @@
 		activeGrinderId?: string | null;
 		onSelectGrinder?: (id: string | null) => void;
 		onManageGrinders?: () => void;
-		/** Manual recipes: the three recent ones. */
+		/** Recipes: the three recent ones. */
 		recipes?: readonly StripRecipeRow[];
 		/** Everything the search looks through. */
 		allProfiles?: readonly StripProfileRow[];
@@ -141,8 +142,8 @@
 	const results = $derived.by(() => {
 		if (q === '') return [];
 		return [
-			{ id: 'profiles', label: 'Espresso profiles', noun: 'profile', rows: allProfiles.filter((p) => matches(p.name)) },
-			{ id: 'recipes', label: 'Manual recipes', noun: 'recipe', rows: allRecipes.filter((r) => matches(r.name, r.search)) },
+			{ id: 'recipes', label: 'Recipes', noun: 'recipe', rows: allRecipes.filter((r) => matches(r.name, r.search)) },
+			{ id: 'profiles', label: 'Profiles', noun: 'profile', rows: allProfiles.filter((p) => matches(p.name)) },
 			{ id: 'beans', label: 'Beans', noun: 'bean', rows: allBeans.filter((b) => matches(b.name)) },
 			{
 				id: 'grinders',
@@ -374,26 +375,28 @@
 					</p>
 				{/if}
 			{:else}
+			<!-- Recipes first, then Profiles (recipes-unified §5.2). -->
+			{#if onSelectRecipe}
+				<div class="pdd-head">
+					<h2 class="pdd-title">Recipes</h2>
+					<button type="button" class="pdd-link" onclick={() => { open = false; onAllRecipes?.(); }}>
+						All recipes <ArrowRightIcon aria-hidden="true" />
+					</button>
+				</div>
+				<RecipeMigrationNotice />
+				{#if recipesLocked}<p class="pdd-locked">{recipesLocked}</p>{/if}
+				{#each recipes as r (r.id)}{@render recipeRow(r)}{/each}
+				<div class="pdd-rule" aria-hidden="true"></div>
+			{/if}
+
 			<div class="pdd-head">
-				<h2 class="pdd-title">Espresso profiles</h2>
+				<h2 class="pdd-title">Profiles</h2>
 				<button type="button" class="pdd-link" onclick={() => pick(onAllProfiles, '')}>
 					All profiles <ArrowRightIcon aria-hidden="true" />
 				</button>
 			</div>
 			{#if profilesLocked}<p class="pdd-locked">{profilesLocked}</p>{/if}
 			{#each profiles as p (p.id)}{@render profileRow(p)}{/each}
-
-			{#if onSelectRecipe}
-				<div class="pdd-rule" aria-hidden="true"></div>
-				<div class="pdd-head">
-					<h2 class="pdd-title">Manual recipes</h2>
-					<button type="button" class="pdd-link" onclick={() => { open = false; onAllRecipes?.(); }}>
-						All recipes <ArrowRightIcon aria-hidden="true" />
-					</button>
-				</div>
-				{#if recipesLocked}<p class="pdd-locked">{recipesLocked}</p>{/if}
-				{#each recipes as r (r.id)}{@render recipeRow(r)}{/each}
-			{/if}
 
 			<div class="pdd-rule" aria-hidden="true"></div>
 

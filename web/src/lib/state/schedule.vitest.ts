@@ -75,9 +75,13 @@ describe('scheduled wake through the core', () => {
 		await core.idleSleep({ type: 'Configure', content: { minutes: 15 } }, 0);
 		await core.idleSleep({ type: 'Link', content: { ready: true } }, 0);
 		await core.onNotification('De1State', new Uint8Array([0, 0]), 10);
-		await core.setMachineSchedule({ ...schedule, wakes: [{ hour: 7, minute: 0, days: [], enabled: true }] }, MONDAY);
+		// Tuesday: the shared core fired Monday's 07:00 in the first test, and
+		// an occurrence that fired never fires again, a new link included
+		// (the occurrence latch, B1-4).
+		const day = MONDAY + 24 * H;
+		await core.setMachineSchedule({ ...schedule, wakes: [{ hour: 7, minute: 0, days: [], enabled: true }] }, day);
 		// Minutes from 07:00; the idle clock runs from midnight.
-		const at = (min: number) => MONDAY + 7 * H + min * 60_000;
+		const at = (min: number) => day + 7 * H + min * 60_000;
 		const clock = (min: number) => 7 * H + min * 60_000;
 		/** The one tick at `min` (schedule, then idle sleep); its state writes. */
 		const tick = async (min: number) =>
