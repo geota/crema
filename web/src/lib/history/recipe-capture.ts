@@ -81,6 +81,9 @@ export interface RecipeCaptureLease {
 	recover(): Promise<CaptureMarker | null>;
 	retry(): Promise<void>;
 	resume(at: At, fallbackDoseG: number | null): Promise<void>;
+	/** Boot recovery on any page: deliver the journal and the inbox a
+	 * killed recipe page left, with no core input and no run restored. */
+	deliverBacklog(): Promise<number>;
 	input<T>(fallbackDoseG: number | null, perform: (facts: LocalFacts) => PreparedInput<T> | Promise<PreparedInput<T>>): Promise<T>;
 	drain(completion: RecipeCompletion | readonly RecipeCompletion[] | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void>;
 	keepDiscard(undo: DiscardUndo, at: At, fallbackDoseG: number | null): Promise<{ capture: CaptureCommit | null; ordinaryRowJson: string | null; output: unknown }>;
@@ -230,6 +233,7 @@ export class RecipeCaptureCoordinator {
 				recover: () => run(() => this.#recover()),
 				retry: () => run(() => this.#retry()),
 				resume: (...args) => run(() => this.#resume(...args)),
+				deliverBacklog: () => run(() => this.#deliverBacklog()),
 				input: (...args) => run(() => this.#input(...args)),
 				drain: (...args) => run(() => this.#drain(...args)),
 				keepDiscard: (...args) => run(() => this.#keepDiscard(...args))
@@ -422,6 +426,16 @@ export class RecipeCaptureCoordinator {
 			this.#halted = true;
 			throw e;
 		}
+	}
+
+	/** Every completion a killed recipe page left, in delivery order, on the
+	 * durable checkpoint (#1040 review 2). Nothing is restored into the core
+	 * and no Undo survives: its handle is freed once the discard is durable. */
+	async #deliverBacklog(): Promise<number> {
+		if (this.core.recipe_pending_kind()) throw new Error('Pending local recipe handoff');
+		await this.#recover();
+		this.#known = (await this.history.once<CaptureCheckpoint | null>('recipeCaptureCheckpoint'))?.stamp ?? null;
+		return this.#deliverInbox((capture) => { capture.undo?.free(); });
 	}
 
 	/** Actual arm/checkpoint/hand/detach binding inputs, not a parallel runner. */
