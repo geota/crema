@@ -1137,6 +1137,9 @@ pub struct CremaCore {
     pending_shot: Option<CompletedShot>,
     /// A physical shot start claimed by the unified runner (not a row ID).
     recipe_shot_claim: Option<de1_domain::FlowClaim>,
+    /// A physical hot-water start claimed by the unified runner, the same
+    /// claim a shot takes, finished at its `WaterSessionCompleted`.
+    recipe_water_claim: Option<de1_domain::FlowClaim>,
     /// Finalized recipe captures own their telemetry, identity and
     /// transition together until taken, ordered with rowless owner releases.
     pending_recipe_handoffs: VecDeque<recipe_session::PendingRecipeHandoff>,
@@ -1683,6 +1686,7 @@ impl CremaCore {
             shot_stop_reason: None,
             pending_shot: None,
             recipe_shot_claim: None,
+            recipe_water_claim: None,
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,
             recipe_local_capture: false,
@@ -4397,6 +4401,7 @@ impl CremaCore {
             self.finalize_shot_completed(settle, now, &mut out);
         }
         self.recipe_shot_lost(self.clock);
+        self.recipe_water_lost();
         let pending_shot = self.pending_shot.take();
         let pending_recipe_handoffs = std::mem::take(&mut self.pending_recipe_handoffs);
         let recipe_capture_seq = self.recipe_capture_seq;
@@ -7663,6 +7668,9 @@ impl CremaCore {
                 // operational scale; never time mode). Never the machine
                 // echo, which can carry the 250 ml backstop (review #25).
                 if kind == de1_domain::WaterSessionKind::HotWater {
+                    // The run claims the Water step this pour counts for
+                    // (§3.9), as a shot start claims its Shot step.
+                    self.recipe_water_started(now);
                     if !self.user_session.auto_tare {
                         self.take_users_zero(false);
                     }
@@ -7688,6 +7696,9 @@ impl CremaCore {
                     kind: record.kind,
                     duration: duration_to_u32_ms(record.duration),
                 });
+                if record.kind == de1_domain::WaterSessionKind::HotWater {
+                    self.recipe_water_completed(record.duration, now, out);
+                }
                 if record.kind == de1_domain::WaterSessionKind::Flush {
                     self.start_on_flush_completed(out);
                 }

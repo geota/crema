@@ -955,8 +955,11 @@ mod lead_at_two_hz {
 /// `recipe_overlay` (recipes-unified §3.6, M1): a recipe's pending Water step
 /// writes its amount and temperature, and the user's come back after it.
 mod recipe_overlay {
-    use de1_domain::{FlowEnd, MachineSession, RecipeDoc, RecipeRun, RunArm, RunNow};
+    use de1_domain::{
+        FlowEnd, MachineSession, RecipeDoc, RecipeRun, RunArm, RunEvent, RunNow, StepStatus,
+    };
     use serde_json::{Value, json};
+    use std::time::Duration;
 
     use super::*;
 
@@ -987,7 +990,9 @@ mod recipe_overlay {
                "doseG": 18, "yieldTarget": {"mode": "grams", "value": 36}})
     }
 
+    /// Arm `steps` as the attributed run, the one whose flows count.
     fn arm(core: &mut CremaCore, steps: Value) {
+        core.user_session.recipe_attribution = true;
         core.user_session.recipe_run = Some(RecipeRun::arm(
             doc(steps),
             RunArm::default(),
@@ -1000,8 +1005,8 @@ mod recipe_overlay {
         core.user_session.recipe_run.as_mut().expect("a run")
     }
 
-    /// The run counts a machine flow from start to end, as the matching
-    /// does (§3.9), with what the cup scale weighed.
+    /// A shot counted from start to end, with what the cup scale weighed:
+    /// the run's own flow claim, standing in for a real shot's telemetry.
     fn counted(core: &mut CremaCore, kind: MachineSession, weighed_g: Option<f32>, at: u64) {
         let (claim, _) = run(core).flow_started(kind, now(at));
         assert!(claim.is_some(), "{kind:?} counts for a step");
@@ -1015,6 +1020,11 @@ mod recipe_overlay {
             started_ms: now(at).wall_ms,
         };
         let _ = run(core).flow_ended(&end, now(at + 1_000));
+    }
+
+    fn statuses(core: &CremaCore) -> Vec<StepStatus> {
+        let run = core.user_session.recipe_run.as_ref().expect("a run");
+        run.view(now(0)).steps.iter().map(|s| s.status).collect()
     }
 
     fn hot_water(p: &ShotSettings) -> (f32, f32) {
@@ -1061,10 +1071,10 @@ mod recipe_overlay {
                 .iter()
                 .any(|e| matches!(e, Event::ShotSettingsForeignChange { .. }))
         );
-        // The pour: nothing is written while it flows, the step is done
-        // when it ends, and the user's packet goes back at Idle.
+        // The press and pour, through the DE1's own states: nothing is
+        // written while it flows; its completion counts it for the step,
+        // and the user's packet goes back at Idle.
         let _ = state(&mut core, 6, 5, 2_000);
-        counted(&mut core, MachineSession::Water, Some(198.0), 2_000);
         assert!(packets(&core.on_tick(2_500)).is_empty(), "held in HotWater");
         let out = state(&mut core, 2, 0, 3_000);
         assert_eq!(
@@ -1074,6 +1084,19 @@ mod recipe_overlay {
         assert_eq!(projected(&out), vec![(150.0, 80.0)]);
         assert_eq!(ml(&core), 150.0);
         assert!(packets(&core.on_tick(4_000)).is_empty(), "written once");
+        assert_eq!(statuses(&core), [StepStatus::Done, StepStatus::Current]);
+        // The step's transition is queued for the shell as a checkpoint.
+        let change = core.take_recipe_session_change().expect("a checkpoint");
+        assert!(change.session_only && change.summary_row.is_none());
+        assert!(change.events.iter().any(|e| matches!(e,
+            RunEvent::FlowCounted { run_ref, .. } if run_ref.step_id == "s_water001")));
+        // A second press pours the user's own dose and counts for nothing.
+        let _ = state(&mut core, 6, 5, 5_000);
+        assert_eq!(ml(&core), 150.0);
+        let out = state(&mut core, 2, 0, 6_000);
+        assert!(packets(&out).is_empty());
+        assert!(core.pending_recipe_handoffs.is_empty());
+        assert_eq!(statuses(&core), [StepStatus::Done, StepStatus::Current]);
     }
 
     /// The spec's projection test: the overlay's values reach the packet and
@@ -1242,13 +1265,155 @@ mod recipe_overlay {
         arm(&mut core, json!([water("s_water001", 200.0, None)]));
         assert_eq!(hot_water(&packets(&core.on_tick(1_000))[0]), (200.0, 80.0));
         let _ = state(&mut core, 6, 5, 2_000);
-        counted(&mut core, MachineSession::Water, Some(199.0), 2_000);
+        let _ = state(&mut core, 2, 0, 3_000);
         let run_id = run(&mut core).run_id().to_owned();
         assert_ne!(run_id, "run:1", "a new run for the next cup");
-        let _ = state(&mut core, 2, 0, 3_000);
+        // The pour closed the run: a recipe with no shot steps records its
+        // run-only row with the closed run.
+        let change = core.take_recipe_session_change().expect("the close");
+        assert_eq!(change.run_id, "run:1");
+        assert!(!change.session_only);
+        let row = change.summary_row.expect("the run-only row");
+        assert!(row.run_only);
+        assert!(
+            change
+                .events
+                .iter()
+                .any(|e| matches!(e, RunEvent::Closed(_)))
+        );
         assert_eq!(
             hot_water(&core.desired_shot_settings().unwrap()),
             (200.0, 80.0)
         );
+    }
+
+    /// An Americano: the pour after a kept shot closes the run with no row
+    /// of its own (the shot owns the group). With the shot skipped, no row
+    /// owns it, and the close isn't guessed: the step is left Unconfirmed
+    /// for Mark done, which takes the group evidence.
+    #[test]
+    fn a_closing_pour_records_the_close_or_leaves_it_to_mark_done() {
+        let americano = || {
+            json!([shot(), {"id": "s_water001", "kind": "water",
+                            "amount": {"mode": "timesShot", "value": 3}}])
+        };
+        let mut core = connected(volume(150.0));
+        arm(&mut core, americano());
+        counted(&mut core, MachineSession::Shot, Some(40.0), 1_000);
+        let _ = state(&mut core, 6, 5, 40_000);
+        let _ = state(&mut core, 2, 0, 50_000);
+        let change = core.take_recipe_session_change().expect("the close");
+        assert!(!change.session_only && change.summary_row.is_none());
+        assert!(
+            change
+                .events
+                .iter()
+                .any(|e| matches!(e, RunEvent::Closed(_)))
+        );
+
+        let mut core = connected(volume(150.0));
+        arm(&mut core, americano());
+        let run = run(&mut core);
+        for (action, step) in [
+            (de1_domain::RunActionKind::Start, None),
+            (de1_domain::RunActionKind::Skip, Some("s_shot0001")),
+        ] {
+            let _ = run.action(
+                &de1_domain::RunAction {
+                    run_id: "run:1".into(),
+                    step_id: step.map(str::to_owned),
+                    action,
+                },
+                now(1_000),
+            );
+        }
+        let _ = state(&mut core, 6, 5, 40_000);
+        let _ = state(&mut core, 2, 0, 50_000);
+        assert!(core.pending_recipe_handoffs.is_empty());
+        assert_eq!(
+            statuses(&core),
+            [StepStatus::Skipped, StepStatus::Unconfirmed]
+        );
+    }
+
+    /// A reset mid-pour loses the claim: the step is Unconfirmed, still the
+    /// one a press counts for, so the overlay is back after the reconnect.
+    #[test]
+    fn a_reset_mid_pour_leaves_the_step_unconfirmed() {
+        let mut core = connected(volume(150.0));
+        arm(&mut core, json!([water("s_water001", 200.0, None), shot()]));
+        let _ = core.on_tick(1_000);
+        let _ = state(&mut core, 6, 5, 2_000);
+        let _ = core.reset();
+        assert_eq!(statuses(&core)[0], StepStatus::Unconfirmed);
+        core.link.settled = true;
+        // The rest of that pour, first seen mid-flow, claims nothing.
+        let _ = state(&mut core, 6, 5, 2_500);
+        let out = state(&mut core, 2, 0, 3_000);
+        assert_eq!(
+            packets(&out).iter().map(hot_water).collect::<Vec<_>>(),
+            vec![(200.0, 80.0)]
+        );
+        assert!(core.pending_recipe_handoffs.is_empty());
+        assert_eq!(statuses(&core)[0], StepStatus::Unconfirmed);
+        // The next pour settles it.
+        let _ = state(&mut core, 6, 5, 4_000);
+        let _ = state(&mut core, 2, 0, 5_000);
+        assert_eq!(statuses(&core), [StepStatus::Done, StepStatus::Current]);
+    }
+
+    /// A press that starts the armed run takes the cup's dose reading as the
+    /// run's, as a shot that starts it does; a press once it runs, or one
+    /// that counts for nothing, doesn't.
+    #[test]
+    fn a_press_that_starts_the_run_takes_the_cups_reading() {
+        let long_black = || json!([water("s_water001", 200.0, None), shot()]);
+        let mut core = connected(volume(150.0));
+        arm(&mut core, long_black());
+        let _ = core.set_cup_dose_reading(18.0, Duration::from_millis(500), WALL0 + 500);
+        let seq = core.user_session.cup.dose_reading.map(|r| r.seq);
+        assert!(seq.is_some());
+        let _ = state(&mut core, 6, 5, 1_000);
+        assert_eq!(core.user_session.recipe_reading_seq, seq);
+
+        let mut core = connected(volume(150.0));
+        arm(&mut core, long_black());
+        let _ = run(&mut core).action(
+            &de1_domain::RunAction {
+                run_id: "run:1".into(),
+                step_id: None,
+                action: de1_domain::RunActionKind::Start,
+            },
+            now(500),
+        );
+        let _ = core.set_cup_dose_reading(18.0, Duration::from_millis(600), WALL0 + 600);
+        let _ = state(&mut core, 6, 5, 1_000);
+        assert_eq!(
+            core.user_session.recipe_reading_seq, None,
+            "already running"
+        );
+
+        // An Americano's water press before its shot counts for nothing.
+        let mut core = connected(volume(150.0));
+        arm(&mut core, json!([shot(), water("s_water001", 100.0, None)]));
+        let _ = core.set_cup_dose_reading(18.0, Duration::from_millis(500), WALL0 + 500);
+        let _ = state(&mut core, 6, 5, 1_000);
+        assert_eq!(core.user_session.recipe_reading_seq, None);
+        assert_eq!(run(&mut core).phase(), de1_domain::RunPhase::Armed);
+    }
+
+    /// The legacy guided-brew facade counts no flows, so it has no overlay.
+    #[test]
+    fn an_unattributed_run_has_no_overlay() {
+        let mut core = connected(volume(150.0));
+        arm(&mut core, json!([water("s_water001", 200.0, Some(85.0))]));
+        core.user_session.recipe_attribution = false;
+        assert!(packets(&core.on_tick(1_000)).is_empty());
+        assert_eq!(ml(&core), 150.0);
+        // Nor does a pour count for its step.
+        let _ = state(&mut core, 6, 5, 2_000);
+        let _ = state(&mut core, 2, 0, 3_000);
+        assert!(core.pending_recipe_handoffs.is_empty());
+        assert_eq!(run(&mut core).phase(), de1_domain::RunPhase::Armed);
     }
 }

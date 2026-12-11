@@ -39,8 +39,11 @@
 //!   and temperature stand in for the user's hot-water dose and temperature
 //!   ([`CremaCore::recipe_overlay`]), so the packet, the projection and the
 //!   weight stop all follow the step. Nothing is stored: the user's targets
-//!   are untouched, and once the step is no longer pending the next drive
-//!   writes the user's packet back, after the pour like any other write.
+//!   are untouched. The pour's `WaterSessionCompleted` counts it for the
+//!   step ([`crate::recipe_session`]'s water flow), so the step is no longer
+//!   pending and the drive at the end of that notification, at the first
+//!   non-flow state, writes the user's packet back. A second press pours
+//!   the user's dose.
 
 use std::time::Duration;
 
@@ -189,10 +192,15 @@ impl CremaCore {
         serde_json::to_string(&self.hot_water_target()).unwrap_or_else(|_| "null".to_owned())
     }
 
-    /// `recipe_overlay` (recipes-unified §3.6): the recipe's pending Water
-    /// step, whose values stand in for the user's in the packet until the
-    /// step is no longer pending (see the module docs).
+    /// `recipe_overlay` (recipes-unified §3.6): the attributed run's
+    /// pending Water step, whose values stand in for the user's in the
+    /// packet until a pour counted for it (or Skip, End, parking) moves the
+    /// run on (see the module docs). A run that doesn't count flows (the
+    /// legacy guided-brew facade) has none.
     fn recipe_overlay(&self) -> Option<PendingWater> {
+        if !self.user_session.recipe_attribution {
+            return None;
+        }
         self.user_session.recipe_run.as_ref()?.pending_water()
     }
 
