@@ -3,6 +3,8 @@
 
 mod sources;
 
+pub(crate) use sources::crema_profile_id;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -18,6 +20,9 @@ pub(crate) const UNRESOLVED_PROFILE_ID: &str = "import:unresolved-profile";
 struct ProfileRef {
     name: String,
     embedded: Option<CremaProfile>,
+    /// The Shot steps that use it name this id (a Crema share file); `None`
+    /// = every Shot step (the outside formats have one profile).
+    source_id: Option<String>,
 }
 
 /// A normalized reference and the source values that depend on it.
@@ -76,6 +81,10 @@ struct Draft {
     containers: Vec<Reference>,
     requires: Vec<String>,
     unknown_parts: Vec<String>,
+    /// Grinder settings by model, carried as they are (a Crema share file).
+    grinder_settings: Vec<Value>,
+    /// Other top-level recipe fields, carried as they are (a Crema share file).
+    extra: serde_json::Map<String, Value>,
 }
 
 impl Draft {
@@ -95,6 +104,8 @@ impl Draft {
             containers: Vec::new(),
             requires: Vec::new(),
             unknown_parts: Vec::new(),
+            grinder_settings: Vec::new(),
+            extra: serde_json::Map::new(),
         }
     }
     fn require(&mut self, tag: &str) {
@@ -381,7 +392,10 @@ fn parse_source(original: &str) -> Result<Draft, String> {
     let source = original.trim_start_matches('\u{feff}').trim();
     if source.starts_with('{') {
         let v: Value = serde_json::from_str(source).map_err(|e| e.to_string())?;
-        if v.get("profileTitle").is_some() && v.get("id").is_some() {
+        if v.get("format").and_then(Value::as_str) == Some(crate::recipe_share::CREMA_RECIPE_FORMAT)
+        {
+            sources::crema(&v)
+        } else if v.get("profileTitle").is_some() && v.get("id").is_some() {
             sources::decenza(&v)
         } else if v.get("profile").is_some() && v.get("steamSettings").is_some() {
             sources::decaid(&v)
@@ -402,10 +416,20 @@ fn parse_source(original: &str) -> Result<Draft, String> {
 ///
 /// # Errors
 /// The file is malformed, unsupported or does not describe a complete recipe.
+/// The largest file a recipe import reads: one recipe, its profiles and
+/// refs fit in far less. It comes from outside, so it is capped before parsing.
+pub const IMPORT_MAX_BYTES: usize = 1024 * 1024;
+
+/// What the import says of a file over [`IMPORT_MAX_BYTES`].
+pub const TOO_LARGE: &str = "This file is too large to be a recipe";
+
 pub fn recipe_import_preview(
     bytes: &[u8],
     library: &ImportLibraryFacts,
 ) -> Result<ImportPreview, String> {
+    if bytes.len() > IMPORT_MAX_BYTES {
+        return Err(TOO_LARGE.to_owned());
+    }
     let original = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let draft = parse_source(original)?;
     let name = unique_name(&draft.name, &library.recipe_names);
@@ -515,9 +539,27 @@ pub fn recipe_import_apply(
             (UNRESOLVED_PROFILE_ID.into(), p.name.clone())
         };
         for step in &mut steps {
-            if step["kind"] == "shot" {
-                step["profile"]["id"] = json!(profile_id);
-                step["profile"]["name"] = json!(profile_name);
+            if step["kind"] != "shot" {
+                continue;
+            }
+            let choice = &mut step["profile"];
+            match &p.source_id {
+                None => {
+                    choice["id"] = json!(profile_id);
+                    choice["name"] = json!(profile_name);
+                }
+                Some(source) if choice["type"] == "beanProfile" => {
+                    if choice["fallbackId"] == source.as_str() {
+                        choice["fallbackId"] = json!(profile_id);
+                        choice["fallbackName"] = json!(profile_name);
+                    }
+                }
+                Some(source) => {
+                    if choice["id"] == source.as_str() {
+                        choice["id"] = json!(profile_id);
+                        choice["name"] = json!(profile_name);
+                    }
+                }
             }
         }
     }
@@ -527,7 +569,7 @@ pub fn recipe_import_apply(
     {
         usually["coffee"] = json!({"coffeeKey":id, "name":c.name, "roaster":c.roaster});
     }
-    let mut grinder_settings = Vec::new();
+    let mut grinder_settings = d.grinder_settings.clone();
     let grinder_id = selected("grinder", &matches, choices)?;
     if let Some(id) = grinder_id
         && let (Some(g), Some(r)) = (library.grinders.iter().find(|g| g.id == id), &d.grinder)
@@ -545,11 +587,15 @@ pub fn recipe_import_apply(
             step["vesselId"] = json!(id);
         }
     }
-    let raw = json!({"v":1,"id":choices.recipe_id,"name":unique_name(&d.name,&library.recipe_names),
+    let fixed = json!({"v":1,"id":choices.recipe_id,"name":unique_name(&d.name,&library.recipe_names),
         "steps":steps,"brew":d.brew,"usually":usually,"grinderSettings":grinder_settings,
         "requires":d.requires,"notes":d.notes,"drinker":d.drinker,"createdAt":choices.now_ms,"updatedAt":choices.now_ms,
         "provenance":{"type":"imported","format":d.format},"importSource":d.source});
-    let recipe = RecipeEntry::from_value(raw);
+    let mut raw = d.extra.clone();
+    if let Value::Object(fixed) = fixed {
+        raw.extend(fixed);
+    }
+    let recipe = RecipeEntry::from_value(Value::Object(raw));
     if d.requires.is_empty()
         && !matches!(&recipe, RecipeEntry::Doc(doc) if doc.steps.iter().all(|s| !matches!(s.kind, crate::recipe::StepKind::Unknown(_))))
     {
