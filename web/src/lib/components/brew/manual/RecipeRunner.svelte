@@ -8,13 +8,17 @@
 	 * - Left column: the run clock, then the steps (glyph, label, the core's
 	 *   key numbers, status), the current one highlighted.
 	 * - Tiles: Weight / Flow against the step's target, then the current step:
-	 *   its prep and body lines, its clock and progress, and the actions the
-	 *   core allows on it (Next, Skip, Back, Redo, Mark done).
+	 *   its prep and body lines, its clock (the time left on a countdown) and
+	 *   progress, and the actions the core allows on it. Its label and numbers
+	 *   are its highlighted row, so the card doesn't repeat them.
+	 * - The big clock is the run's elapsed time; the card's is the step's.
+	 * - No chart area: the page takes its content's height until this path
+	 *   has a live series to draw.
 	 * - The last cup's Done card, on the next cup's armed view, until it fades.
 	 *
 	 * The foot (Start / Pause / End) stays in `BrewDashboard`.
 	 */
-	import { RunActionKind, RunPhase, StepStatus } from '#lib/core/crema-core.js';
+	import { ClockCounts, RunActionKind, RunPhase, StepStatus } from '#lib/core/crema-core.js';
 	import type { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 	import ExtractionTimer from '../ExtractionTimer.svelte';
@@ -61,11 +65,18 @@
 		}
 	});
 
-	/** "m:ss" for a clock, ms. */
+	/** "m:ss" for a clock counting up, ms: whole seconds passed. */
 	function clock(ms: number): string {
-		const s = Math.floor(ms / 1000);
+		return mss(Math.floor(ms / 1000));
+	}
+	/** "m:ss" for a countdown, ms: whole seconds left, so it reads 0:40 at the start and 0:00 at the end. */
+	function countdown(ms: number): string {
+		return mss(Math.ceil(ms / 1000));
+	}
+	function mss(s: number): string {
 		return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 	}
+	const stepCountsDown = $derived(view?.stepClock?.counts === ClockCounts.Down);
 
 	const STATUS_LABEL: Partial<Record<StepStatus, string>> = {
 		[StepStatus.Done]: 'Done',
@@ -135,13 +146,14 @@
 						{#if d.resetLine}<p class="rr-note">{d.resetLine}</p>{/if}
 						{#if d.grindLine}<p class="rr-note">{d.grindLine}</p>{/if}
 					{:else if current && run.live}
-						<div class="t-eyebrow">Step {current.number}</div>
-						<div class="rr-card-label">{current.label}</div>
+						<!-- The step's label and numbers are its highlighted row; the card adds its clock, progress and actions. -->
 						{#if current.prep}<p class="rr-note">{current.prep}</p>{/if}
-						{#if current.primary}<div class="rr-card-num">{current.primary}</div>{/if}
-						{#if current.secondary}<p class="rr-note">{current.secondary}</p>{/if}
 						{#if current.body}<p class="rr-body">{current.body}</p>{/if}
-						{#if run.stepClockMs != null}<div class="rr-clock">{clock(run.stepClockMs)}</div>{/if}
+						{#if run.stepClockMs != null}
+							<div class="rr-clock">
+								{#if stepCountsDown}{countdown(run.stepClockMs)} <span class="rr-clock-unit">left</span>{:else}{clock(run.stepClockMs)}{/if}
+							</div>
+						{/if}
 						{#if current.progress != null}
 							<div class="rr-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(current.progress * 100)}>
 								<span style="width:{Math.min(100, Math.max(0, current.progress * 100))}%"></span>
@@ -178,11 +190,11 @@
 			grid-column: 1 / -1;
 		}
 	}
-	@media (min-width: 821px) {
-		.mb {
-			flex: 1 1 0;
-			grid-template-rows: minmax(0, 1fr);
-		}
+	/* The weight tile's target stays on one line. */
+	.rr :global(.crema-readout-target) {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.rr-card {
 		flex: 1;
@@ -194,19 +206,15 @@
 		background: rgba(var(--tint-rgb), 0.04);
 		font-family: var(--font-sans);
 	}
-	.rr-card-label {
-		font-size: 18px;
-		color: var(--fg-1);
-	}
-	.rr-card-num {
-		font-family: var(--font-mono);
-		font-size: 22px;
-		color: var(--fg-1);
-	}
 	.rr-clock {
 		font-family: var(--font-mono);
 		font-size: 28px;
 		color: var(--fg-1);
+	}
+	.rr-clock-unit {
+		font-family: var(--font-sans);
+		font-size: 13px;
+		color: var(--fg-muted);
 	}
 	.rr-note,
 	.rr-body {

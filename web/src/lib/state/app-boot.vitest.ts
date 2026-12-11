@@ -6,8 +6,12 @@ import { appBoot, chooseAppBoot, createBootedApp, resetAppBootForTest, type Boot
 const RECIPES = { name: 'recipes' } as unknown as CremaApp;
 const FACADE = { name: 'facade' } as unknown as CremaApp;
 
-function deps(history: HistoryBootChoice | null): BootDeps & { recipes: ReturnType<typeof vi.fn>; facade: ReturnType<typeof vi.fn> } {
+function deps(
+	history: HistoryBootChoice | null,
+	enabled = true
+): BootDeps & { recipes: ReturnType<typeof vi.fn>; facade: ReturnType<typeof vi.fn> } {
 	return {
+		enabled,
 		history: async () => history,
 		recipes: vi.fn(async () => RECIPES),
 		facade: vi.fn(async () => FACADE)
@@ -35,6 +39,20 @@ describe('the boot selector', () => {
 		expect(await createBootedApp(null, d)).toBe(FACADE);
 		expect(d.recipes).not.toHaveBeenCalled();
 		expect(appBoot.kind).toBe('facade');
+		expect(appBoot.held).toBe(false);
+	});
+
+	it('with the switch off, never boots the recipe app, even on stage 2', async () => {
+		const d = deps(stage2, false);
+		expect(await createBootedApp(null, d)).toBe(FACADE);
+		expect(d.recipes).not.toHaveBeenCalled();
+		expect(appBoot).toEqual({ kind: 'facade', held: true });
+		expect(chooseAppBoot(stage2, false)).toBe('facade');
+	});
+
+	it('the build ships with the switch off', async () => {
+		const { RECIPE_BOOT_ENABLED } = await import('./app-boot.svelte.js');
+		expect(RECIPE_BOOT_ENABLED).toBe(false);
 	});
 
 	it('a recipe boot that fails is the boot failing, never a facade around it', async () => {
@@ -46,6 +64,7 @@ describe('the boot selector', () => {
 	});
 
 	it('reads an unavailable stage 2 as the facade even with a client', () => {
-		expect(chooseAppBoot({ client: {}, choice: { stage: 2, unavailable: 'x' } })).toBe('facade');
+		expect(chooseAppBoot({ client: {}, choice: { stage: 2, unavailable: 'x' } }, true)).toBe('facade');
+		expect(chooseAppBoot(stage2, true)).toBe('recipes');
 	});
 });

@@ -10,6 +10,12 @@
  *   `createCremaApp` exactly as before: guided brews run on the old facade,
  *   and the recipe runner isn't offered. No new migration is started here.
  *
+ * The recipe boot is behind a build-time switch, off by default
+ * (`VITE_RECIPE_BOOT=1` turns it on): the page's ordinary library-writer
+ * admission (`+layout.ts`) and the bean store's writes don't yet go through
+ * the recipe app's lease, so it can't start in a real tab. While it's off,
+ * every tab boots the facade, and no history line is shown.
+ *
  * Once `recipes` is chosen, a failure to boot it is the boot's failure: a
  * local recipe capture may be waiting to be recovered, and the old facade
  * must not write history around it.
@@ -26,14 +32,20 @@ export interface HistoryBootChoice {
 	readonly choice: { readonly stage: number; readonly unavailable?: string };
 }
 
-/** The choice, from the history boot alone. */
-export function chooseAppBoot(history: HistoryBootChoice | null): AppBootKind {
-	if (!history || history.client == null) return 'facade';
+/** The build's switch for the recipe boot: off unless `VITE_RECIPE_BOOT=1`. */
+export const RECIPE_BOOT_ENABLED: boolean = import.meta.env.VITE_RECIPE_BOOT === '1';
+
+/** The choice, from the switch and the history boot. */
+export function chooseAppBoot(history: HistoryBootChoice | null, enabled: boolean = RECIPE_BOOT_ENABLED): AppBootKind {
+	if (!enabled || !history || history.client == null) return 'facade';
 	return history.choice.stage === 2 && !history.choice.unavailable ? 'recipes' : 'facade';
 }
 
-/** The boot this tab chose, for the screens: null until it has. */
-export const appBoot = $state<{ kind: AppBootKind | null }>({ kind: null });
+/**
+ * The boot this tab chose, for the screens: null until it has. `held` when
+ * the switch, not the history, chose the facade (no history line then).
+ */
+export const appBoot = $state<{ kind: AppBootKind | null; held: boolean }>({ kind: null, held: false });
 let booted = $state.raw<CremaApp | null>(null);
 
 /**
@@ -49,6 +61,8 @@ export interface BootDeps {
 	history: () => Promise<HistoryBootChoice | null>;
 	recipes: (runtime: AppRuntime | null) => Promise<CremaApp>;
 	facade: (runtime: AppRuntime | null) => Promise<CremaApp>;
+	/** The switch; the build's when absent. */
+	enabled?: boolean;
 }
 
 async function defaultDeps(): Promise<BootDeps> {
@@ -59,9 +73,11 @@ async function defaultDeps(): Promise<BootDeps> {
 /** Boot the app this tab's history allows. */
 export async function createBootedApp(runtime: AppRuntime | null, deps?: BootDeps): Promise<CremaApp> {
 	const d = deps ?? (await defaultDeps());
-	const kind = chooseAppBoot(await d.history());
+	const enabled = d.enabled ?? RECIPE_BOOT_ENABLED;
+	const kind = chooseAppBoot(await d.history(), enabled);
 	const app = await (kind === 'recipes' ? d.recipes(runtime) : d.facade(runtime));
 	appBoot.kind = kind;
+	appBoot.held = !enabled;
 	booted = app;
 	return app;
 }
@@ -69,5 +85,6 @@ export async function createBootedApp(runtime: AppRuntime | null, deps?: BootDep
 /** Tests: forget the boot. */
 export function resetAppBootForTest(): void {
 	appBoot.kind = null;
+	appBoot.held = false;
 	booted = null;
 }

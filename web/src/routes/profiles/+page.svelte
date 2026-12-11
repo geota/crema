@@ -820,7 +820,7 @@
 			<div class="pp-recipes-head">
 				<div>
 					<h2 class="pp-recipes-title">Recipes</h2>
-					{#if appBoot.kind === 'facade'}
+					{#if appBoot.kind === 'facade' && !appBoot.held}
 						<!-- The old facade boot (R10): no recipe runner without the history upgrade. -->
 						<p class="pp-sub" data-testid="recipes-need-history">
 							Recipes need the history upgrade to run; until then your guided brews run as before. See the history notice.

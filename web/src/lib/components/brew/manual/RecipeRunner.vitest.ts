@@ -1,7 +1,7 @@
 /** The runner draws the core's view: steps, the current step's actions, and the Done card until it fades. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { RunActionKind, RunPhase, StepGroup, StepStatus, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, RunActionKind, RunPhase, StepGroup, StepStatus, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
 import type { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import RecipeRunner from './RecipeRunner.svelte';
 
@@ -65,6 +65,18 @@ afterEach(() => {
 const buttons = (t: HTMLElement) => [...t.querySelectorAll<HTMLButtonElement>('.rr-actions button')];
 
 describe('RecipeRunner', () => {
+	it('a countdown reads the whole seconds left', () => {
+		const { run } = fakeRun(
+			{
+				current: 's1',
+				steps: [step('s1', 1, StepStatus.Current, { primary: 'to 45 g · 0:40' })],
+				stepClock: { remainingMs: 39_400, atMs: 0, running: true, counts: ClockCounts.Down }
+			},
+			{ stepClockMs: 39_400 }
+		);
+		expect(render(run).querySelector('.rr-clock')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('0:40 left');
+	});
+
 	it('lists the steps, marks the current one, and offers only the actions the core allows', () => {
 		const { run, act } = fakeRun({
 			current: 's2',
@@ -78,6 +90,9 @@ describe('RecipeRunner', () => {
 		expect(t.querySelector('.ms-step .ms-badge')?.textContent).toBe('Done');
 		expect(t.querySelector('.rr-card')?.textContent).toContain('Pour slowly');
 		expect(t.querySelector('.rr-clock')?.textContent).toBe('0:30');
+		// The card doesn't repeat the row's label and numbers.
+		expect(t.querySelector('.rr-card')?.textContent).not.toContain('Step s2');
+		expect(t.querySelector('.rr-card')?.textContent).not.toContain('60 g');
 		expect(buttons(t).map((b) => b.textContent)).toEqual(['Pause', 'Back', 'Skip', 'Next']);
 		buttons(t).find((b) => b.textContent === 'Next')!.click();
 		expect(act).toHaveBeenCalledWith(RunActionKind.Next);

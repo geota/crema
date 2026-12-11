@@ -80,6 +80,11 @@ describe('the Profiles page recipes filter', () => {
 			appBoot.kind = 'recipes';
 			flushSync();
 			expect(target.querySelector('[data-testid="recipes-need-history"]')).toBeNull();
+			// The switch, not the history, chose the facade: no line.
+			appBoot.kind = 'facade';
+			appBoot.held = true;
+			flushSync();
+			expect(target.querySelector('[data-testid="recipes-need-history"]')).toBeNull();
 		} finally {
 			resetAppBootForTest();
 		}

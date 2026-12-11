@@ -8,7 +8,7 @@
  * core entry, Back, Redo and Mark done to the runner's, everything else as a
  * hand input.
  */
-import { RunActionKind, RunPhase, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, RunActionKind, RunPhase, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { armScales } from './recipe-scale';
@@ -33,6 +33,26 @@ export function runLive(view: RecipeRunView | null | undefined): boolean {
 /** Whether a run is armed or live (an armed run doesn't lock the picker, §3.4). */
 export function runArmedOrLive(view: RecipeRunView | null | undefined): boolean {
 	return view != null && view.runId != null && [RunPhase.Armed, RunPhase.Running, RunPhase.Paused].includes(view.phase);
+}
+
+/**
+ * How far a clock has moved since its anchor. Never negative: a view newer
+ * than the ticker's `now` reads as just taken, so the run clock and the step
+ * clock move together (one stale `now` once froze one and not the other).
+ */
+function moved(running: boolean, atMs: number, now: number): number {
+	return running ? Math.max(0, now - atMs) : 0;
+}
+
+/** A run clock, ms, at `now`. */
+export function runClockAt(c: RecipeRunView['clock'], now: number): number {
+	return c.elapsedMs + moved(c.running, c.atMs, now);
+}
+
+/** A step clock, ms, at `now`: remaining when it counts down, else elapsed. */
+export function stepClockAt(c: NonNullable<RecipeRunView['stepClock']>, now: number): number {
+	const m = moved(c.running, c.atMs, now);
+	return c.counts === ClockCounts.Down ? Math.max(0, c.remainingMs - m) : c.remainingMs + m;
 }
 
 export interface RecipeRunInputs {
@@ -86,15 +106,12 @@ export class RecipeRun {
 	/** The run's elapsed time, ms. */
 	get elapsedMs(): number {
 		const c = this.view?.clock;
-		if (!c) return 0;
-		return Math.max(0, c.elapsedMs + (c.running ? this.now - c.atMs : 0));
+		return c ? runClockAt(c, this.now) : 0;
 	}
 	/** The current step's clock, ms: remaining when it counts down, else elapsed. */
 	get stepClockMs(): number | null {
 		const c = this.view?.stepClock;
-		if (!c) return null;
-		const moved = c.running ? this.now - c.atMs : 0;
-		return Math.max(0, c.counts === 'down' ? c.remainingMs - moved : c.remainingMs + moved);
+		return c ? stepClockAt(c, this.now) : null;
 	}
 	/** The last cup's card, until it fades. */
 	get done() {
