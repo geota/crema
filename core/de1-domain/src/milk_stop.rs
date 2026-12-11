@@ -8,7 +8,8 @@
 //! - whether steam flows ([`MilkStop::set_flowing`], from
 //!   [`steam_is_flowing`](crate::steam_is_flowing));
 //! - every probe reading ([`MilkStop::on_reading`]), from the Bengle wired
-//!   probe or a BLE thermometer;
+//!   probe or a BLE thermometer, as a validated [`MilkReading`] tagged with
+//!   the [`ProbeBinding`] it came from, at its arrival time on the core clock;
 //! - a lost probe ([`MilkStop::on_probe_lost`]), a newly selected probe
 //!   ([`MilkStop::on_probe_attached`]) and a target change
 //!   ([`MilkStop::set_target`]).
@@ -49,11 +50,30 @@
 //! never stops steam, arms a hot probe or disarms the stop. The price is one
 //! reading interval of lateness, which the learned lead (`crate::milk_lead`)
 //! absorbs like any other lag.
+//!
+//! # The session guards its own facts
+//!
+//! - **Bounds.** A [`MilkReading`] is within −10..=110 °C and a
+//!   [`MilkTarget`] is reachable inside that range, so nothing else enters
+//!   the logic; [`probe_backstop_s`] always returns a finite timer within its
+//!   floor and bound.
+//! - **Latches.** "Read cold milk" (the hot-probe check) and "the probe was
+//!   lost" are recorded once and never recomputed from a later target or
+//!   path. A loss disarms for the rest of the session whatever the path.
+//! - **One binding.** The session listens to one [`ProbeBinding`] (source
+//!   and connection generation) and ignores readings from any other; times
+//!   strictly increase within it. Once the stop fires, the binding, lead and
+//!   target it fired with are frozen for the record.
+//! - **Evidence before learning.** [`MilkStop::lead_sample_s`] teaches the
+//!   lead only from an app stop the machine honoured, with the lead actually
+//!   applied after the cap, and from finish readings that agree.
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+use crate::milk_lead::MAX_IMPLIED_LEAD_S;
 
 /// Steam must have flowed this long before a probe stop can fire. pyDE1
 /// `SKIP_INITIAL_SECONDS = 4` (`config.py:244`, at `eea3ff1`). Counted on the
@@ -118,6 +138,25 @@ pub const BENGLE_WIRED_LEAD: Duration = Duration::ZERO;
 /// the heap without bound.
 pub const MAX_MILK_READINGS: usize = 36_000;
 
+/// The lowest reading the logic accepts, °C (spec §3.1: readings outside
+/// −10..110 °C are dropped). The same range as the BLE drivers'
+/// `de1_thermometer::MIN_VALID_C`; it also holds for the Bengle wired probe,
+/// whose raw U16 can decode to 655.35 °C.
+pub const MIN_VALID_C: f32 = -10.0;
+
+/// The highest reading the logic accepts, °C (spec §3.1).
+pub const MAX_VALID_C: f32 = 110.0;
+
+/// Neighbouring finish readings further apart than this don't agree, so the
+/// session teaches the lead nothing: the same 3 °C the drop check uses
+/// (Crema's own).
+pub const FINISH_AGREE_C: f32 = DROP_DISARM_C;
+
+/// The shortest timer the backstop ever writes, seconds: the DE1 steam
+/// timeout is whole seconds and 0 means "no timeout" (255 s, de1app
+/// `binary.tcl`), so the backstop never returns 0 (Crema's own).
+pub const BACKSTOP_FLOOR_S: f32 = 1.0;
+
 /// The timer backstop's stretch over the milk-weight estimate when a probe
 /// stop is armed (P3).
 pub const BACKSTOP_FACTOR: f32 = 1.3;
@@ -134,6 +173,56 @@ pub enum ProbeSource {
     DecentTemp,
     /// A MEATER BLE thermometer.
     Meater,
+}
+
+/// One probe connection: its source and the caller's connection generation,
+/// bumped on every reconnect, so late readings from an old link can't count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeBinding {
+    /// The probe.
+    pub source: ProbeSource,
+    /// The caller's connection generation.
+    pub generation: u32,
+}
+
+/// A probe reading the logic may use: finite and within
+/// [`MIN_VALID_C`]..=[`MAX_VALID_C`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MilkReading(f32);
+
+impl MilkReading {
+    /// `None` for a value the logic must never see.
+    #[must_use]
+    pub fn new(celsius: f32) -> Option<Self> {
+        (celsius.is_finite() && (MIN_VALID_C..=MAX_VALID_C).contains(&celsius))
+            .then_some(Self(celsius))
+    }
+
+    /// The reading, °C.
+    #[must_use]
+    pub fn celsius(self) -> f32 {
+        self.0
+    }
+}
+
+/// A milk target the stop can reach: above 0 (decaid's `stopAtTemperature <= 0`
+/// means off, `steam_sequencer.dart:64`) and at most [`MAX_VALID_C`], the
+/// highest reading that can confirm it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MilkTarget(f32);
+
+impl MilkTarget {
+    /// `None` for a target no reading could reach.
+    #[must_use]
+    pub fn new(celsius: f32) -> Option<Self> {
+        (celsius.is_finite() && celsius > 0.0 && celsius <= MAX_VALID_C).then_some(Self(celsius))
+    }
+
+    /// The target, °C.
+    #[must_use]
+    pub fn celsius(self) -> f32 {
+        self.0
+    }
 }
 
 /// Who stops steam on temperature this session (spec §3.2's table).
@@ -154,11 +243,12 @@ pub enum MilkStopPath {
 /// What the caller knows when steam starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MilkStopConfig {
-    /// The milk target, °C. `None`, zero, negative or not finite: no stop.
-    pub target_c: Option<f32>,
-    /// The selected probe (decaid's rule: the Bengle wired probe when
-    /// present, else the connected BLE thermometer, `steam_sequencer.dart:139-152`).
-    pub source: Option<ProbeSource>,
+    /// The milk target. `None`: no stop.
+    pub target: Option<MilkTarget>,
+    /// The selected probe connection (decaid's rule: the Bengle wired probe
+    /// when present, else the connected BLE thermometer,
+    /// `steam_sequencer.dart:139-152`).
+    pub probe: Option<ProbeBinding>,
     /// The Bengle's `TargetMilkTemp`, read back before steam started, equals
     /// the target (spec §3.3; decaid `bengle.dart:83-89`).
     pub firmware_confirmed: bool,
@@ -175,23 +265,19 @@ pub struct MilkStopConfig {
 /// target above 0, the probe attached), plus Crema's read-back (spec §3.3).
 #[must_use]
 pub fn choose_path(cfg: &MilkStopConfig) -> MilkStopPath {
-    let Some(source) = cfg.source else {
+    let Some(probe) = cfg.probe else {
         return MilkStopPath::Off;
     };
-    if valid_target(cfg.target_c).is_none() {
+    if cfg.target.is_none() {
         return MilkStopPath::Off;
     }
-    if source == ProbeSource::BengleWired && cfg.firmware_confirmed {
+    if probe.source == ProbeSource::BengleWired && cfg.firmware_confirmed {
         MilkStopPath::Firmware
     } else if cfg.app_stop_verified {
         MilkStopPath::App
     } else {
         MilkStopPath::ObserveOnly
     }
-}
-
-fn valid_target(target: Option<f32>) -> Option<f32> {
-    target.filter(|t| t.is_finite() && *t > 0.0)
 }
 
 /// Why an unfinished probe stop isn't armed. The card shows one line for each
@@ -249,10 +335,20 @@ pub enum MilkStopState {
 
 /// How the steam session ended, as the caller saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopOutcome {
+    /// Who ended it.
+    pub end: SteamEnd,
+    /// The stop supervisor saw the machine honour Crema's Idle request (it
+    /// left steam after the request, without a user Stop).
+    pub stop_acknowledged: bool,
+}
+
+/// Who ended the steam session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SteamEnd {
     /// The user's Stop.
     User,
-    /// The machine left steam by itself. `before_backstop` is whether the
+    /// The machine left steam (by itself, or honouring Crema's request). `before_backstop` is whether the
     /// flowing time was short of the timer the DE1 held.
     Machine {
         /// The flowing time ended before the steam timer ran out.
@@ -338,6 +434,12 @@ struct Fired {
     at_ms: u64,
     /// The fitted rate when it fired, °C/s.
     rate: Option<f32>,
+    /// The probe, lead and target it fired with, frozen for the record.
+    probe: ProbeBinding,
+    lead: Duration,
+    target: MilkTarget,
+    /// The lead actually applied after the 3 °C cap, seconds.
+    effective_lead_s: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -358,8 +460,9 @@ pub struct MilkStop {
     levels: Option<Levels>,
     fit: VecDeque<Reading>,
     intervals: VecDeque<u64>,
-    /// The lowest level two readings held below (for the hot-probe check).
-    min_held_lo: Option<f32>,
+    /// Latched once two readings agreed below `target − 5 °C` (the hot-probe
+    /// check); never recomputed from a later target.
+    read_cold: bool,
     /// The highest level two readings held while steam flowed, once armed
     /// against a hot probe (for the drop check).
     peak_held_hi: Option<f32>,
@@ -367,10 +470,8 @@ pub struct MilkStop {
     over_since_ms: Option<u64>,
     terminal: Option<Terminal>,
     readings: Vec<Reading>,
-    /// The newest reading's time, kept across a probe change, so readings
-    /// stay in order for the record.
-    newest_ms: Option<u64>,
     dropped: u32,
+    foreign: u32,
 }
 
 impl MilkStop {
@@ -387,13 +488,13 @@ impl MilkStop {
             levels: None,
             fit: VecDeque::with_capacity(FIT_SAMPLES + 1),
             intervals: VecDeque::with_capacity(INTERVAL_WINDOW + 1),
-            min_held_lo: None,
+            read_cold: false,
             peak_held_hi: None,
             over_since_ms: None,
             terminal: None,
             readings: Vec::new(),
-            newest_ms: None,
             dropped: 0,
+            foreign: 0,
         }
     }
 
@@ -406,7 +507,7 @@ impl MilkStop {
     /// The target, °C, when it is valid.
     #[must_use]
     pub fn target_c(&self) -> Option<f32> {
-        valid_target(self.cfg.target_c)
+        self.cfg.target.map(MilkTarget::celsius)
     }
 
     /// The newest reading, °C.
@@ -421,11 +522,18 @@ impl MilkStop {
         fit_rate(&self.fit)
     }
 
-    /// Readings dropped as unusable (not finite, or out of order), for
+    /// Readings dropped because their time didn't move forward, for
     /// diagnostics.
     #[must_use]
     pub fn dropped_readings(&self) -> u32 {
         self.dropped
+    }
+
+    /// Readings ignored because they came from another probe binding, for
+    /// diagnostics.
+    #[must_use]
+    pub fn foreign_readings(&self) -> u32 {
+        self.foreign
     }
 
     /// Steam's flowing time so far, ms (decision 42's count).
@@ -453,19 +561,27 @@ impl MilkStop {
         }
     }
 
-    /// A probe reading. Returns the stop, the one time it fires.
-    pub fn on_reading(&mut self, celsius: f32, at_ms: u64) -> Option<MilkStopFire> {
-        if !celsius.is_finite() || self.cfg.source.is_none() {
+    /// A probe reading from `probe`, at its arrival time on the core clock.
+    /// Returns the stop, the one time it fires. A reading from any other
+    /// binding is ignored, and so is one whose time doesn't move forward: two
+    /// deliveries at the same instant are not two readings.
+    pub fn on_reading(
+        &mut self,
+        probe: ProbeBinding,
+        reading: MilkReading,
+        at_ms: u64,
+    ) -> Option<MilkStopFire> {
+        if self.cfg.probe != Some(probe) {
+            self.foreign = self.foreign.saturating_add(1);
+            return None;
+        }
+        let prev = self.last;
+        if prev.is_some_and(|p| at_ms <= p.at_ms) {
             self.dropped = self.dropped.saturating_add(1);
             return None;
         }
         let stale_ms = self.stale_ms();
-        if self.newest_ms.is_some_and(|n| at_ms < n) {
-            self.dropped = self.dropped.saturating_add(1);
-            return None;
-        }
-        self.newest_ms = Some(at_ms);
-        let prev = self.last;
+        let celsius = reading.celsius();
         if let Some(p) = prev {
             push_bounded(&mut self.intervals, at_ms - p.at_ms, INTERVAL_WINDOW);
         }
@@ -493,25 +609,32 @@ impl MilkStop {
 
     /// The probe's link was lost, or its driver said it is dead. The probe
     /// stop disarms for the rest of the session and the timer stops (P4;
-    /// decaid and despresso don't stop on a loss either).
+    /// decaid and despresso don't stop on a loss either). Latched whatever
+    /// the path or target, so no later target or probe re-arms it.
     pub fn on_probe_lost(&mut self, now_ms: u64) {
         self.disarm(MilkDisarmReason::ProbeLost, now_ms);
     }
 
-    /// The selected probe changed mid-session (one appeared, or the Bengle
-    /// wired probe was plugged in and now wins the selection). Its readings
-    /// start afresh, and it can't take the firmware path: the firmware target
-    /// was confirmed for the probe present before steam (spec §3.2's second
-    /// row). A probe stop that already disarmed stays disarmed (P4).
-    pub fn on_probe_attached(&mut self, source: ProbeSource, lead: Duration) {
-        self.cfg.source = Some(source);
+    /// The selected probe connection changed mid-session (one appeared, the
+    /// Bengle wired probe now wins the selection, or a link reconnected with a
+    /// new generation). The session binds to it: its readings start afresh,
+    /// including the cold-milk evidence, and it can't take the firmware path,
+    /// whose target was confirmed for the probe present before steam (spec
+    /// §3.2's second row). A disarmed stop stays disarmed (P4). After the
+    /// stop fired nothing changes: the record keeps the probe that fired.
+    pub fn on_probe_attached(&mut self, probe: ProbeBinding, lead: Duration) {
+        if matches!(self.terminal, Some(Terminal::Fired(_))) {
+            return;
+        }
+        self.cfg.probe = Some(probe);
         self.cfg.lead = lead;
         self.cfg.firmware_confirmed = false;
         self.last = None;
         self.levels = None;
         self.fit.clear();
         self.intervals.clear();
-        self.min_held_lo = None;
+        self.readings.clear();
+        self.read_cold = false;
         self.peak_held_hi = None;
         self.over_since_ms = None;
         self.path = choose_path(&self.cfg);
@@ -520,11 +643,11 @@ impl MilkStop {
     /// The target changed mid-session. The app path enforces it from now;
     /// the firmware still holds the old one until the next Idle, so the
     /// session leaves the firmware path (spec §3.3).
-    pub fn set_target(&mut self, target_c: Option<f32>) {
+    pub fn set_target(&mut self, target: Option<MilkTarget>) {
         if matches!(self.terminal, Some(Terminal::Fired(_))) {
             return;
         }
-        self.cfg.target_c = target_c;
+        self.cfg.target = target;
         self.cfg.firmware_confirmed = false;
         self.over_since_ms = None;
         self.path = choose_path(&self.cfg);
@@ -533,13 +656,13 @@ impl MilkStop {
     /// Where the probe stop stands at `now_ms`.
     #[must_use]
     pub fn state(&self, now_ms: u64) -> MilkStopState {
-        if self.path == MilkStopPath::Off {
-            return MilkStopState::Off;
-        }
         match self.terminal {
             Some(Terminal::Fired(f)) => return MilkStopState::Fired(f.kind),
             Some(Terminal::Disarmed(d)) => return MilkStopState::Disarmed(d.reason),
             None => {}
+        }
+        if self.path == MilkStopPath::Off {
+            return MilkStopState::Off;
         }
         let wait = if self.flowing_since_ms.is_none() {
             MilkStopWait::NotFlowing
@@ -550,7 +673,7 @@ impl MilkStop {
             MilkStopWait::Stale
         } else if self.levels.is_none() {
             MilkStopWait::NoReading
-        } else if !self.seen_low() {
+        } else if !self.read_cold {
             MilkStopWait::ProbeHot
         } else if self.flowed_ms(now_ms) < ms(SETTLE_FLOW) {
             MilkStopWait::Settling
@@ -562,16 +685,19 @@ impl MilkStop {
 
     /// The probe part of the steam record, once the session has ended. Call
     /// it [`PEAK_WINDOW`] after steam stopped so the carryover peak is in.
-    /// `None` when no probe was selected.
+    /// `None` when no probe was selected. After a fire it names the probe,
+    /// lead and target that fired.
     #[must_use]
-    pub fn record(&self, end: SteamEnd) -> Option<MilkProbeRecord> {
-        let source = self.cfg.source?;
+    pub fn record(&self, outcome: StopOutcome) -> Option<MilkProbeRecord> {
+        let fired = self.fired();
+        let source = fired.map(|f| f.probe).or(self.cfg.probe)?.source;
+        let target_c = fired.map(|f| f.target.celsius()).or(self.target_c());
+        let lead = fired.map_or(self.cfg.lead, |f| f.lead);
         let reading_at_stop_c = self.reading_at_stop().map(|(c, _)| c);
-        let stop = match (self.terminal, end) {
-            (Some(Terminal::Fired(f)), _) if f.kind == MilkStopFire::Probe => MilkStopCause::Probe,
-            (Some(Terminal::Fired(f)), _) if f.kind == MilkStopFire::ProbeBackup => {
-                MilkStopCause::ProbeBackup
-            }
+        let ours = fired.filter(|_| outcome.stop_acknowledged && outcome.end != SteamEnd::User);
+        let stop = match (ours, outcome.end) {
+            (Some(f), _) if f.kind == MilkStopFire::Probe => MilkStopCause::Probe,
+            (Some(f), _) if f.kind == MilkStopFire::ProbeBackup => MilkStopCause::ProbeBackup,
             (_, SteamEnd::User) => MilkStopCause::User,
             (
                 _,
@@ -586,7 +712,7 @@ impl MilkStop {
                 },
             ) => {
                 let near = reading_at_stop_c
-                    .zip(self.target_c())
+                    .zip(target_c)
                     .is_some_and(|(c, t)| (c - t).abs() <= FIRMWARE_INFER_C);
                 if self.path == MilkStopPath::Firmware && near {
                     MilkStopCause::Firmware
@@ -600,8 +726,8 @@ impl MilkStop {
             battery_pct: None,
             firmware_version: None,
             path: self.path,
-            target_c: self.target_c(),
-            lead_s: self.cfg.lead.as_secs_f32(),
+            target_c,
+            lead_s: lead.as_secs_f32(),
             stop,
             reading_at_stop_c,
             peak_after_stop_c: self.peak_after_stop(),
@@ -613,16 +739,26 @@ impl MilkStop {
     }
 
     /// What this session says the device's lead should have been, seconds,
-    /// for `crate::milk_lead` (P5): the lead used plus the overshoot at the
-    /// stop over the rate. `None` unless Crema's app-path stop ended the
-    /// steam within [`MAX_STOP_RESPONSE`] with readings on both sides of the
-    /// stop and a rate of at least [`MIN_LEARN_RATE_C_PER_S`].
+    /// for `crate::milk_lead` (P5): the lead actually applied (after the 3 °C
+    /// cap) plus the overshoot at the stop over the rate.
+    ///
+    /// One evidence gate, `None` unless all of it holds:
+    /// - Crema's app-path stop fired and the machine honoured it: the stop
+    ///   was acknowledged and the machine, not the user, ended the steam;
+    /// - flow ended within [`MAX_STOP_RESPONSE`] of the request, at a rate of
+    ///   at least [`MIN_LEARN_RATE_C_PER_S`];
+    /// - the finish readings agree: two readings either side of the stop,
+    ///   consecutive and fresh, each within [`FINISH_AGREE_C`] of the next;
+    /// - the sample is plausible, `0..=`[`MAX_IMPLIED_LEAD_S`]
+    ///   (`crate::milk_lead`); outside it the session teaches nothing.
     #[must_use]
-    pub fn lead_sample_s(&self) -> Option<f32> {
-        let Some(Terminal::Fired(f)) = self.terminal else {
-            return None;
-        };
-        if f.kind != MilkStopFire::Probe || self.path != MilkStopPath::App {
+    pub fn lead_sample_s(&self, outcome: StopOutcome) -> Option<f32> {
+        let f = self.fired()?;
+        if f.kind != MilkStopFire::Probe
+            || self.path != MilkStopPath::App
+            || !outcome.stop_acknowledged
+            || outcome.end == SteamEnd::User
+        {
             return None;
         }
         let end = self
@@ -632,13 +768,30 @@ impl MilkStop {
             return None;
         }
         let rate = f.rate.filter(|r| *r >= MIN_LEARN_RATE_C_PER_S)?;
-        let (at_stop, bracketed) = self.reading_at_stop()?;
-        if !bracketed {
-            return None;
+        let finish = self.agreed_finish(end)?;
+        let sample = f.effective_lead_s + (finish - f.target.celsius()) / rate;
+        (sample.is_finite() && (0.0..=MAX_IMPLIED_LEAD_S).contains(&sample)).then_some(sample)
+    }
+
+    fn fired(&self) -> Option<Fired> {
+        match self.terminal {
+            Some(Terminal::Fired(f)) => Some(f),
+            _ => None,
         }
-        let target = self.target_c()?;
-        let sample = self.cfg.lead.as_secs_f32() + (at_stop - target) / rate;
-        sample.is_finite().then_some(sample)
+    }
+
+    /// The finish for learning: the reading interpolated at `end`, only when
+    /// the two readings before it and the two after are consecutive, each
+    /// within [`FIT_GAP`] and [`FINISH_AGREE_C`] of the next. One bad reading
+    /// (the jug moved, the probe lifted) can't teach the lead.
+    fn agreed_finish(&self, end: u64) -> Option<f32> {
+        let split = self.readings.partition_point(|r| r.at_ms <= end);
+        let first = split.checked_sub(2)?;
+        let four = self.readings.get(first..first + 4)?;
+        let agree = four.windows(2).all(|w| {
+            w[1].at_ms - w[0].at_ms <= ms(FIT_GAP) && (w[1].c - w[0].c).abs() <= FINISH_AGREE_C
+        });
+        agree.then(|| interpolate(four[1], four[2], end))
     }
 
     fn stale_ms(&self) -> u64 {
@@ -646,17 +799,18 @@ impl MilkStop {
         ms(STALE_FLOOR).max(median.saturating_mul(STALE_INTERVALS))
     }
 
-    fn seen_low(&self) -> bool {
-        self.min_held_lo
-            .zip(self.target_c())
-            .is_some_and(|(lo, t)| lo < t - HOT_PROBE_MARGIN_C)
-    }
-
     /// Keeps the hot-probe low, the drop peak and the backup run up to date.
     fn track(&mut self, r: Reading) {
         if let Some(l) = self.levels {
-            self.min_held_lo = Some(self.min_held_lo.map_or(l.held_lo, |m| m.min(l.held_lo)));
-            if self.flowing_since_ms.is_some() && self.seen_low() {
+            // Latched: once two readings agreed on cold milk, a later target
+            // can't take the evidence back.
+            if self
+                .target_c()
+                .is_some_and(|t| l.held_lo < t - HOT_PROBE_MARGIN_C)
+            {
+                self.read_cold = true;
+            }
+            if self.flowing_since_ms.is_some() && self.read_cold {
                 self.peak_held_hi = Some(self.peak_held_hi.map_or(l.held_hi, |p| p.max(l.held_hi)));
             }
         }
@@ -687,7 +841,10 @@ impl MilkStop {
         if self.state(now_ms) != MilkStopState::Armed {
             return None;
         }
-        let target = self.target_c()?;
+        let target_t = self.cfg.target?;
+        let probe = self.cfg.probe?;
+        let target = target_t.celsius();
+        let projection = self.projection_c();
         let kind = match self.path {
             MilkStopPath::App | MilkStopPath::ObserveOnly => {
                 // pyDE1 stops at `now ≥ t_target − STOP_LAG`
@@ -695,7 +852,7 @@ impl MilkStop {
                 // that is `latest + rate × lead ≥ target` (spec §3.2). With
                 // under two readings in the fit, or no rise, it is decaid's
                 // plain `latest ≥ target` (`steam_sequencer.dart:169`).
-                if levels.held_hi + self.projection_c() < target {
+                if levels.held_hi + projection < target {
                     return None;
                 }
                 if self.path == MilkStopPath::App {
@@ -719,10 +876,15 @@ impl MilkStop {
             }
             MilkStopPath::Off => return None,
         };
+        let rate = self.rate_c_per_s();
         self.terminal = Some(Terminal::Fired(Fired {
             kind,
             at_ms: now_ms,
-            rate: self.rate_c_per_s(),
+            rate,
+            probe,
+            lead: self.cfg.lead,
+            target: target_t,
+            effective_lead_s: rate.filter(|r| *r > 0.0).map_or(0.0, |r| projection / r),
         }));
         Some(kind)
     }
@@ -735,7 +897,7 @@ impl MilkStop {
     }
 
     fn disarm(&mut self, reason: MilkDisarmReason, now_ms: u64) {
-        if self.path == MilkStopPath::Off || self.terminal.is_some() {
+        if self.terminal.is_some() {
             return;
         }
         #[expect(
@@ -758,16 +920,10 @@ impl MilkStop {
         let before = split.checked_sub(1).and_then(|i| self.readings.get(i));
         let after = self.readings.get(split);
         match (before, after) {
-            (Some(a), Some(b)) if b.at_ms.saturating_sub(a.at_ms) <= gap => {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "ms within a 2.1 s gap are exact in f32"
-                )]
-                let frac = end.saturating_sub(a.at_ms) as f32
-                    / b.at_ms.saturating_sub(a.at_ms).max(1) as f32;
-                Some((a.c + (b.c - a.c) * frac, true))
+            (Some(a), Some(b)) if b.at_ms - a.at_ms <= gap => {
+                Some((interpolate(*a, *b, end), true))
             }
-            (Some(a), _) if end.saturating_sub(a.at_ms) <= gap => Some((a.c, false)),
+            (Some(a), _) if end - a.at_ms <= gap => Some((a.c, false)),
             _ => None,
         }
     }
@@ -795,17 +951,37 @@ pub const MAX_STOP_RESPONSE: Duration = Duration::from_secs(5);
 pub const MIN_LEARN_RATE_C_PER_S: f32 = 0.5;
 
 /// The timer backstop written while idle when a probe stop is armed (P3):
-/// the milk-weight estimate × 1.3, at least the estimate + 10 s, at most
-/// `bound_s`. Without an estimate it is the user's own steam time, as
-/// de1app and despresso keep it (spec §3.4). Crema never removes the timer.
+/// the milk-weight estimate × 1.3, at least the estimate + 10 s. Without an
+/// estimate it is the user's own steam time, as de1app and despresso keep it
+/// (spec §3.4). Crema never removes the timer.
+///
+/// Always finite and within [`BACKSTOP_FLOOR_S`]..=`bound_s`, on both
+/// branches: a user time of 0 (the DE1's "no timeout", sent as 255 s), a
+/// negative or a non-finite one becomes the bound, and a bound that isn't a
+/// finite number of seconds at or over the floor becomes the floor.
 #[must_use]
 pub fn probe_backstop_s(estimate_s: Option<f32>, user_s: f32, bound_s: f32) -> f32 {
-    match estimate_s.filter(|e| e.is_finite() && *e > 0.0) {
-        Some(e) => (e * BACKSTOP_FACTOR)
-            .max(e + BACKSTOP_MIN_EXTRA_S)
-            .min(bound_s),
-        None => user_s,
-    }
+    let bound = if bound_s.is_finite() && bound_s >= BACKSTOP_FLOOR_S {
+        bound_s
+    } else {
+        BACKSTOP_FLOOR_S
+    };
+    let wanted = match estimate_s.filter(|e| e.is_finite() && *e > 0.0) {
+        Some(e) => (e * BACKSTOP_FACTOR).max(e + BACKSTOP_MIN_EXTRA_S),
+        None if user_s.is_finite() && user_s > 0.0 => user_s,
+        None => bound,
+    };
+    wanted.clamp(BACKSTOP_FLOOR_S, bound)
+}
+
+/// The reading at `at` on the straight line from `a` to `b`.
+fn interpolate(a: Reading, b: Reading, at: u64) -> f32 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "ms between two readings of one session are exact in f32"
+    )]
+    let frac = at.saturating_sub(a.at_ms) as f32 / b.at_ms.saturating_sub(a.at_ms).max(1) as f32;
+    a.c + (b.c - a.c) * frac
 }
 
 fn ms(d: Duration) -> u64 {

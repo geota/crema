@@ -12,9 +12,11 @@
 //! same kind of quantity (a lag in seconds, from overshoot over rate) —
 //! `crate::saw_learning` ports it in full. This keeps only its gates and its
 //! batch medians, per device:
-//! - a sample above [`MAX_IMPLIED_LEAD_S`] is implausible and dropped
-//!   (Decenza `kMaxImpliedLag`-style gate, `settings_calibration.cpp:452-455`,
-//!   4 s);
+//! - a sample outside `0..=`[`MAX_IMPLIED_LEAD_S`] is implausible and
+//!   dropped, never clamped (Decenza's implied-lag gate,
+//!   `settings_calibration.cpp:452-455`, 4 s; a negative lead has no
+//!   physical meaning, so it is evidence of a bad session, not of a short
+//!   lead);
 //! - samples gather in batches of [`BATCH_SIZE`]; a batch whose samples
 //!   spread more than [`BATCH_MAX_DEVIATION_S`] from its median is dropped,
 //!   else its median is committed (`settings_calibration.cpp:23`, `:25`,
@@ -59,7 +61,7 @@ pub const MAX_DEVICES: usize = 16;
 /// What one session's sample did.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LeadUpdate {
-    /// Not finite, or above [`MAX_IMPLIED_LEAD_S`]: ignored.
+    /// Not finite, negative, or above [`MAX_IMPLIED_LEAD_S`]: ignored.
     Rejected,
     /// Kept; the batch now holds this many.
     Pending(usize),
@@ -101,10 +103,9 @@ impl MilkLeadModel {
     }
 
     /// Teach `device` one session's implied lead, seconds
-    /// ([`MilkStop::lead_sample_s`](crate::MilkStop::lead_sample_s)). A
-    /// negative sample (it stopped early even with no lead) counts as 0.
+    /// ([`MilkStop::lead_sample_s`](crate::MilkStop::lead_sample_s)).
     pub fn add_sample(&mut self, device: &str, implied_lead_s: f32) -> LeadUpdate {
-        if !implied_lead_s.is_finite() || implied_lead_s > MAX_IMPLIED_LEAD_S {
+        if !(0.0..=MAX_IMPLIED_LEAD_S).contains(&implied_lead_s) {
             return LeadUpdate::Rejected;
         }
         self.clock = self.clock.saturating_add(1);
@@ -121,7 +122,7 @@ impl MilkLeadModel {
         }
         let d = self.devices.entry(device.to_owned()).or_default();
         d.taught = clock;
-        d.pending.push(implied_lead_s.max(0.0));
+        d.pending.push(implied_lead_s);
         if d.pending.len() < BATCH_SIZE {
             return LeadUpdate::Pending(d.pending.len());
         }
@@ -208,15 +209,18 @@ mod tests {
     }
 
     #[test]
-    fn implausible_samples_are_rejected_and_negative_ones_count_as_zero() {
+    fn implausible_samples_are_rejected_not_clamped() {
         let mut m = MilkLeadModel::default();
         assert_eq!(m.add_sample("a", f32::NAN), LeadUpdate::Rejected);
         assert_eq!(m.add_sample("a", f32::INFINITY), LeadUpdate::Rejected);
         assert_eq!(m.add_sample("a", 4.01), LeadUpdate::Rejected);
         for _ in 0..3 {
-            m.add_sample("a", -2.0);
+            assert_eq!(m.add_sample("a", -2.0), LeadUpdate::Rejected);
         }
-        assert_eq!(m.lead("a", BLE), Duration::ZERO);
+        // Nothing learned: the default stands.
+        assert!((secs(m.lead("a", BLE)) - 1.0).abs() < 1e-6);
+        assert_eq!(m.add_sample("a", 0.0), LeadUpdate::Pending(1));
+        assert_eq!(m.add_sample("a", 4.0), LeadUpdate::Pending(2));
     }
 
     #[test]

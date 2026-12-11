@@ -497,9 +497,9 @@ pub use maintenance::{
 };
 pub use milk_lead::{LeadUpdate, MilkLeadModel};
 pub use milk_stop::{
-    BENGLE_WIRED_LEAD, MilkDisarm, MilkDisarmReason, MilkProbeRecord, MilkStop, MilkStopCause,
-    MilkStopConfig, MilkStopFire, MilkStopPath, MilkStopState, MilkStopWait, ProbeSource, SteamEnd,
-    choose_path, probe_backstop_s,
+    BENGLE_WIRED_LEAD, MilkDisarm, MilkDisarmReason, MilkProbeRecord, MilkReading, MilkStop,
+    MilkStopCause, MilkStopConfig, MilkStopFire, MilkStopPath, MilkStopState, MilkStopWait,
+    MilkTarget, ProbeBinding, ProbeSource, SteamEnd, StopOutcome, choose_path, probe_backstop_s,
 };
 pub use mode_targets::{
     ModeTargetInputs, ModeTargets, READY_TOLERANCE_C, group_at_temperature, resolve_mode_targets,
