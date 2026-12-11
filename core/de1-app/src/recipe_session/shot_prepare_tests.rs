@@ -134,12 +134,37 @@ fn ack(core: &mut CremaCore, out: &CoreOutput, at_ms: u64) -> Vec<Event> {
     last
 }
 
+/// The desired profile's id, and the values it runs that differ from the
+/// saved profile of that id (every test profile is `profile(id)`): the
+/// recipe step's layer and anything over it, as uploaded.
+/// The yield the stop targets resolve to, g.
+fn stop_g(core: &CremaCore) -> f32 {
+    let (p, qc) = core.target_source().expect("a target source");
+    de1_domain::resolved_yield_g(p, qc, None)
+}
+
 fn desired(core: &CremaCore) -> (String, CupChanges) {
     let (p, qc) = core
         .profile_sync
         .desired_profile()
         .expect("a desired profile");
-    (p.id.clone(), *qc)
+    let saved = profile(&p.id);
+    let e = de1_domain::effective_crema_profile(p, qc);
+    let differs = |a: f32, b: f32| (a != b).then_some(a);
+    let changes = CupChanges {
+        dose: differs(e.dose, saved.dose),
+        yield_g: differs(e.yield_out, saved.yield_out),
+        ratio: None,
+        brew_temp: differs(
+            de1_domain::brew_temp_anchor(&e),
+            de1_domain::brew_temp_anchor(&saved),
+        ),
+        preinf: differs(
+            de1_domain::preinfusion_seconds(&e),
+            de1_domain::preinfusion_seconds(&saved),
+        ),
+    };
+    (p.id.clone(), changes)
 }
 
 /// The step's values as the core applies them to `p`.
@@ -205,7 +230,7 @@ fn a_shot_step_becomes_the_desired_profile_with_its_values() {
         ("profile:latte".into(), step_qc(&latte, 45.0))
     );
     // The stop target is the step's yield.
-    assert_eq!(core.target_source().unwrap().1.yield_g, Some(45.0));
+    assert_eq!(stop_g(&core), 45.0);
     // The upload waits out the settle, then goes once, with the step's
     // values in it.
     assert!(out.events.iter().any(|e| matches!(e, Event::WakeAt { .. })));
@@ -304,8 +329,11 @@ fn another_profile_ends_the_run_and_takes_the_steps_values_off() {
     assert_eq!(desired(&core).0, "profile:daily");
 }
 
+/// A pick of another profile closes a run whose shot is its row at once.
+/// A lost shot (Codex #1039 (8)) leaves a close only the history can
+/// prove: the run is deactivated all the same, and only its close waits.
 #[test]
-fn a_run_whose_shot_is_its_row_closes_on_it_and_a_lost_shot_is_left_to_the_user() {
+fn a_run_whose_shot_is_its_row_closes_on_it_and_a_lost_shot_only_holds_the_close() {
     let daily = profile("profile:daily");
     let latte = profile("profile:latte");
     for lost in [false, true] {
@@ -337,21 +365,29 @@ fn a_run_whose_shot_is_its_row_closes_on_it_and_a_lost_shot_is_left_to_the_user(
         );
         if lost {
             // Whether the lost shot has a row only the history knows: the
-            // run stays for the user to end, and is not prepared again.
-            assert_eq!(phase(&core), RunPhase::Running);
+            // run is deactivated all the same, and only its close waits.
+            assert!(core.recipe_close_waits());
             assert!(core.pending_recipe_handoffs.is_empty());
             let out = core.on_tick(5_000);
             assert!(stored(&out).is_empty());
             assert_eq!(desired(&core).0, "profile:daily");
-            assert_eq!(phase(&core), RunPhase::Running);
-            // Back on the step's profile, its values apply again.
+            // No later shot counts for it, and the step's profile is never
+            // prepared again: back on it, it is the saved one.
+            assert!(
+                core.recipe_flow_claim(MachineSession::Shot, Duration::from_millis(5_500))
+                    .is_none()
+            );
             let _ = core.set_desired_profile_settling(
                 Some(&latte),
                 &CupChanges::default(),
                 Duration::from_millis(6_000),
                 false,
             );
-            assert_eq!(desired(&core).1, step_qc(&latte, 45.0));
+            let _ = core.on_tick(7_000);
+            assert_eq!(
+                desired(&core),
+                ("profile:latte".into(), CupChanges::default())
+            );
         } else {
             assert_eq!(phase(&core), RunPhase::Ended);
             let change = core.take_recipe_session_change().expect("the close");
@@ -680,7 +716,8 @@ fn a_mirror_prepares_nothing() {
 }
 
 /// M10: a resumed run prepares nothing, so it uploads nothing with nobody
-/// there; the shell's own re-send then carries the step's values.
+/// there, the shell's automatic send of the same profile included (Codex
+/// #1039 (3)); the user's start uploads the step's values.
 #[test]
 fn a_resume_uploads_nothing() {
     let daily = profile("profile:daily");
@@ -726,18 +763,28 @@ fn a_resume_uploads_nothing() {
             assert!(uploads(&out) == 0 && stored(&out).is_empty(), "at {t}");
         }
         assert_eq!(phase(&core), RunPhase::Armed);
-        if !shell_first {
-            // The shell's own send of its stored profile carries the step's
-            // values: one upload, the shell's.
-            let out = core.set_desired_profile_settling(
-                Some(&latte),
-                &CupChanges::default(),
-                Duration::from_millis(64_000),
-                false,
-            );
-            assert_eq!(uploads(&out), 1);
-            assert_eq!(desired(&core).1, step_qc(&latte, 45.0));
+        // The shell's automatic send of its stored profile at startup or a
+        // reconnect is the same fingerprint: still nothing uploads.
+        let out = core.set_desired_profile_settling(
+            Some(&latte),
+            &CupChanges::default(),
+            Duration::from_millis(64_000),
+            false,
+        );
+        assert_eq!(desired(&core).1, step_qc(&latte, 45.0));
+        for t in [64_000, 65_000, 66_000] {
+            let out = core.on_tick(t);
+            assert_eq!(uploads(&out), 0, "shell_first {shell_first}, at {t}");
         }
+        assert_eq!(uploads(&out), 0, "shell_first {shell_first}");
+        // A start is the user there: it uploads the step's values first.
+        let out = core.start_shot(
+            &latte,
+            &CupChanges::default(),
+            Duration::from_millis(67_000),
+        );
+        assert_eq!(uploads(&out.output), 1, "shell_first {shell_first}");
+        assert_eq!(desired(&core).1, step_qc(&latte, 45.0));
     }
     // A resume whose stored profile is another ends the run when the shell
     // sends it, as Decenza deactivates a restored recipe whose profile is
@@ -788,7 +835,7 @@ fn a_resume_after_the_shells_send_restores_the_steps_values_for_the_next_start()
         .recipe_resume_local(&saved, &stamp, now(60_000))
         .unwrap();
     assert_eq!(desired(&core).1, step_qc(&latte, 45.0));
-    assert_eq!(core.target_source().unwrap().1.yield_g, Some(45.0));
+    assert_eq!(stop_g(&core), 45.0);
     for t in [61_000, 62_000, 70_000] {
         let out = core.on_tick(t);
         assert!(uploads(&out) == 0 && stored(&out).is_empty(), "at {t}");
@@ -804,6 +851,364 @@ fn a_resume_after_the_shells_send_restores_the_steps_values_for_the_next_start()
     assert_eq!(uploads(&started.output), 1);
     assert_eq!(desired(&core).1, step_qc(&latte, 45.0));
     assert_eq!(phase(&core), RunPhase::Armed);
+}
+
+/// A shot through the real telemetry: a start, one sample, the stop.
+fn real_shot(core: &mut CremaCore, at: u64) -> CoreOutput {
+    const SAMPLE: [u8; 19] = [
+        0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00,
+        0x60, 0x40, 0x03, 0x96,
+    ];
+    let _ = core.on_notification(Source::De1State, &[4, 5], at);
+    let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, at + 250);
+    core.on_notification(Source::De1State, &[2, 0], at + 12_000)
+}
+
+/// The layered body step `step` of a run prepares: `p` with the step's
+/// values.
+fn layered(p: &CremaProfile, yield_g: f32) -> CremaProfile {
+    de1_domain::effective_crema_profile(p, &step_qc(p, yield_g))
+}
+
+fn run_id(core: &CremaCore) -> String {
+    core.user_session
+        .recipe_run
+        .as_ref()
+        .unwrap()
+        .run_id()
+        .to_owned()
+}
+
+/// Codex #1039 (1): a two-profile recipe completed with a one-off on its
+/// second shot re-arms on the first step's profile. The cup's own refresh
+/// is no pick, so the new run stays armed, and the only capture is the
+/// completed shot's, closing the old run.
+#[test]
+fn a_completed_two_profile_recipe_re_arms_and_its_capture_goes_first() {
+    let daily = profile("profile:daily");
+    let a = profile("profile:a");
+    let b = profile("profile:b");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([
+            shot("s_shot0001", "profile:a", 45.0),
+            shot("s_shot0002", "profile:b", 50.0)
+        ]),
+        &[("s_shot0001", &a), ("s_shot0002", &b)],
+    );
+    let _ = core.on_tick(1_000);
+    let first_run = run_id(&core);
+    let _ = real_shot(&mut core, 2_000);
+    let _ = core.take_recipe_captured_shot(Default::default());
+    while core.take_recipe_session_change().is_some() {}
+    let _ = core.on_tick(15_000);
+    assert_eq!(desired(&core).0, "profile:b");
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(48.0),
+        Duration::from_millis(16_000),
+        WALL0 + 16_000,
+    );
+    assert_eq!(stop_g(&core), 48.0);
+    let _ = real_shot(&mut core, 20_000);
+    let _ = core.on_tick(33_000);
+    let _ = core.on_tick(34_000);
+    // The run closed with the shot and re-armed, on profile A's step.
+    assert_ne!(run_id(&core), first_run);
+    assert_eq!(phase(&core), RunPhase::Armed);
+    assert_eq!(desired(&core), ("profile:a".into(), step_qc(&a, 45.0)));
+    let capture = core
+        .take_recipe_captured_shot(Default::default())
+        .expect("the shot's capture");
+    assert_eq!(capture.shot.run.as_ref().unwrap().run_id, first_run);
+    while let Some(change) = core.take_recipe_session_change() {
+        assert!(
+            change
+                .events
+                .iter()
+                .all(|e| !matches!(e, RunEvent::Closed(_))),
+            "nothing else closes a run"
+        );
+    }
+}
+
+/// Codex #1039 (2): the frozen body is pinned. The shell re-sending the
+/// step's profile id with an edited body (a library edit) never replaces
+/// it, and uploads nothing.
+#[test]
+fn an_edited_body_with_the_steps_profile_id_never_replaces_the_frozen_one() {
+    let daily = profile("profile:daily");
+    let latte = profile("profile:latte");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([shot("s_shot0001", "profile:latte", 45.0)]),
+        &[("s_shot0001", &latte)],
+    );
+    let _ = core.on_tick(1_000);
+    let out = core.on_tick(2_000);
+    let _ = ack(&mut core, &out, 2_100);
+    let fingerprint = core.profile_sync.desired_fingerprint().unwrap().to_owned();
+    let mut edited = latte.clone();
+    edited.brew_temp += 4.0;
+    edited.yield_out = 30.0;
+    for pick in [true, false] {
+        let out = core.set_desired_profile_as(
+            Some(&edited),
+            &CupChanges::default(),
+            Duration::from_millis(3_000),
+            false,
+            pick,
+        );
+        assert_eq!(uploads(&out), 0, "pick {pick}");
+        let (body, _) = core.profile_sync.desired_profile().unwrap();
+        assert_eq!(*body, layered(&latte, 45.0), "pick {pick}");
+        assert_eq!(
+            core.profile_sync.desired_fingerprint(),
+            Some(fingerprint.as_str())
+        );
+    }
+    assert_eq!(phase(&core), RunPhase::Armed);
+}
+
+/// Codex #1039 (4): a resume after the step's shot is done keeps the
+/// layer through the snapshot's owner record, and a pick of another
+/// profile still ends the rest of the run.
+#[test]
+fn a_resume_after_the_shot_keeps_its_layer_and_a_pick_still_ends_the_run() {
+    let daily = profile("profile:daily");
+    let latte = profile("profile:latte");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([shot("s_shot0001", "profile:latte", 45.0), water()]),
+        &[("s_shot0001", &latte)],
+    );
+    let _ = core.on_tick(1_000);
+    counted(&mut core, 2_000);
+    let _ = core.on_tick(4_000);
+    let checkpoint = core.recipe_local_checkpoint(now(4_500)).unwrap();
+    let stamp = de1_domain::CaptureRevision {
+        authority: authority(),
+        lineage: "local-test".into(),
+        revision: 1,
+    };
+    let saved = de1_domain::CaptureCheckpoint {
+        stamp: stamp.clone(),
+        open_run: checkpoint.open_run,
+        session_json: checkpoint.session_json,
+    };
+    let mut core = CremaCore::new_app_start(1);
+    let _ = core.on_notification(Source::De1State, &[2, 0], 0);
+    let _ = core.connect_sweep(&ConnectSweepSettings::default(), 10);
+    let _ = core
+        .recipe_resume_local(&saved, &stamp, now(60_000))
+        .unwrap();
+    let out = core.set_desired_profile_settling(
+        Some(&latte),
+        &CupChanges::default(),
+        Duration::from_millis(61_000),
+        false,
+    );
+    assert_eq!(uploads(&out), 0);
+    assert_eq!(
+        desired(&core),
+        ("profile:latte".into(), step_qc(&latte, 45.0))
+    );
+    assert_eq!(stop_g(&core), 45.0);
+    // A real change lifts the resume's quiet: it uploads after its settle.
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(42.0),
+        Duration::from_millis(61_500),
+        WALL0 + 61_500,
+    );
+    assert_eq!(uploads(&core.on_tick(62_500)), 1);
+    let _ = core.set_desired_profile_settling(
+        Some(&daily),
+        &CupChanges::default(),
+        Duration::from_millis(63_000),
+        false,
+    );
+    assert_eq!(phase(&core), RunPhase::Ended);
+}
+
+/// A snapshot written before the next Shot step was prepared holds the
+/// last step's record. The resume holds the pending step instead, so it
+/// prepares nothing and uploads nothing.
+#[test]
+fn a_resume_holds_the_pending_step_over_a_snapshots_older_record() {
+    let daily = profile("profile:daily");
+    let a = profile("profile:a");
+    let b = profile("profile:b");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([
+            shot("s_shot0001", "profile:a", 45.0),
+            shot("s_shot0002", "profile:b", 50.0)
+        ]),
+        &[("s_shot0001", &a), ("s_shot0002", &b)],
+    );
+    let _ = core.on_tick(1_000);
+    counted(&mut core, 2_000);
+    let checkpoint = core.recipe_local_checkpoint(now(2_500)).unwrap();
+    let stamp = de1_domain::CaptureRevision {
+        authority: authority(),
+        lineage: "local-test".into(),
+        revision: 1,
+    };
+    let saved = de1_domain::CaptureCheckpoint {
+        stamp: stamp.clone(),
+        open_run: checkpoint.open_run,
+        session_json: checkpoint.session_json,
+    };
+    let mut core = CremaCore::new_app_start(1);
+    let _ = core.on_notification(Source::De1State, &[2, 0], 0);
+    let _ = core.connect_sweep(&ConnectSweepSettings::default(), 10);
+    let _ = core
+        .recipe_resume_local(&saved, &stamp, now(60_000))
+        .unwrap();
+    let out = core.set_desired_profile_settling(
+        Some(&b),
+        &CupChanges::default(),
+        Duration::from_millis(61_000),
+        false,
+    );
+    assert_eq!(uploads(&out), 0);
+    for t in [62_000, 63_000, 64_000] {
+        let out = core.on_tick(t);
+        assert!(uploads(&out) == 0 && stored(&out).is_empty(), "at {t}");
+    }
+    assert_eq!(desired(&core), ("profile:b".into(), step_qc(&b, 50.0)));
+}
+
+/// Codex #1039 (5): arming a recipe with no Shot step takes the last
+/// recipe's layer off through its record, so a plain shot after it runs
+/// the saved profile.
+#[test]
+fn arming_a_recipe_with_no_shot_takes_the_last_ones_values_off() {
+    let daily = profile("profile:daily");
+    let latte = profile("profile:latte");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([shot("s_shot0001", "profile:latte", 50.0)]),
+        &[("s_shot0001", &latte)],
+    );
+    let _ = core.on_tick(1_000);
+    assert_eq!(stop_g(&core), 50.0);
+    arm(&mut core, json!([water()]), &[]);
+    let _ = core.on_tick(2_000);
+    assert_eq!(
+        desired(&core),
+        ("profile:latte".into(), CupChanges::default())
+    );
+    assert_eq!(stop_g(&core), 36.0);
+    assert!(core.user_session.recipe_prepared.is_none());
+}
+
+/// Codex #1039 (6): a one-off is normalised against the step's value, the
+/// layer below it: the saved profile's own 36 g over the step's 45 g
+/// stays, and the resolved cup shows it.
+#[test]
+fn a_one_off_back_to_the_saved_value_stays_over_the_step() {
+    let daily = profile("profile:daily");
+    let latte = profile("profile:latte");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([shot("s_shot0001", "profile:latte", 45.0)]),
+        &[("s_shot0001", &latte)],
+    );
+    let _ = core.on_tick(1_000);
+    assert_eq!(
+        core.resolved_cup(&BrewDefaults::default()).yield_g.value,
+        45.0
+    );
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(latte.yield_out),
+        Duration::from_millis(2_000),
+        WALL0 + 2_000,
+    );
+    assert_eq!(core.user_session.cup.changes.yield_g, Some(36.0));
+    assert_eq!(stop_g(&core), 36.0);
+    assert_eq!(
+        core.resolved_cup(&BrewDefaults::default()).yield_g.value,
+        36.0
+    );
+    // The step's own value is no one-off.
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(45.0),
+        Duration::from_millis(3_000),
+        WALL0 + 3_000,
+    );
+    assert_eq!(core.user_session.cup.changes.yield_g, None);
+}
+
+/// Codex #1039 (7): a one-off on the first shot is that step's. The next
+/// Shot step on the same profile ends it and runs its own value.
+#[test]
+fn a_one_off_on_one_shot_step_is_not_the_next_ones() {
+    let daily = profile("profile:daily");
+    let a = profile("profile:a");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([
+            shot("s_shot0001", "profile:a", 36.0),
+            shot("s_shot0002", "profile:a", 50.0)
+        ]),
+        &[("s_shot0001", &a), ("s_shot0002", &a)],
+    );
+    let _ = core.on_tick(1_000);
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(40.0),
+        Duration::from_millis(1_500),
+        WALL0 + 1_500,
+    );
+    assert_eq!(stop_g(&core), 40.0);
+    counted(&mut core, 2_000);
+    let out = core.on_tick(4_000);
+    assert!(
+        out.events
+            .iter()
+            .any(|e| matches!(e, Event::CupEnded { .. }))
+    );
+    assert!(out.events.iter().any(|e| matches!(e, Event::CupChanged)));
+    assert!(core.user_session.cup.changes.is_empty());
+    assert_eq!(stop_g(&core), 50.0);
+    assert_eq!(desired(&core), ("profile:a".into(), step_qc(&a, 50.0)));
+}
+
+/// Codex #1039 (9): the target is one value. A ratio from the shell's
+/// Quick Controls over the step's grams replaces it whole.
+#[test]
+fn a_ratio_over_the_steps_grams_replaces_it() {
+    let daily = profile("profile:daily");
+    let latte = profile("profile:latte");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([shot("s_shot0001", "profile:latte", 45.0)]),
+        &[("s_shot0001", &latte)],
+    );
+    let _ = core.on_tick(1_000);
+    let _ = core.set_desired_profile_settling(
+        Some(&latte),
+        &CupChanges {
+            ratio: Some(2.5),
+            ..CupChanges::default()
+        },
+        Duration::from_millis(2_000),
+        false,
+    );
+    // 20 g dose (the step's) × 2.5.
+    assert_eq!(stop_g(&core), 50.0);
 }
 
 /// The close a foreign profile makes is one the history store accepts:

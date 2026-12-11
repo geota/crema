@@ -685,6 +685,28 @@ impl CremaCore {
         }
     }
 
+    /// A recipe moved on to another Shot step: this cup's one-offs were the
+    /// last step's and end (settings-layering §2.14), even on the same
+    /// profile. No refresh: the prepare adopts the new step next.
+    pub(crate) fn cup_recipe_step_changed(&mut self, out: &mut CoreOutput) {
+        let before = persisted(&self.user_session.cup);
+        if let Some(ended) = self
+            .user_session
+            .cup
+            .apply(&de1_domain::CupEvent::RecipeStepChanged)
+        {
+            self.cup_ended_at = Some(self.clock);
+            out.events.push(Event::CupEnded {
+                reason: ended.reason,
+                ended: ended.ended,
+            });
+        }
+        if persisted(&self.user_session.cup) != before {
+            self.cup_normalized_away = None;
+            out.events.push(Event::CupChanged);
+        }
+    }
+
     /// The Quick Controls the desired `profile` runs with: this cup's
     /// changes over the shell's, while the cup applies to it. The yield
     /// and ratio move as one (one target at a time). A maintenance profile
@@ -703,16 +725,6 @@ impl CremaCore {
         let shell = *shell;
         let Some(profile) = profile.filter(|p| !is_maintenance(p)) else {
             return shell;
-        };
-        // A prepared recipe Shot step's values sit under the shell's Quick
-        // Controls and this cup's changes (settings-layering §2.1).
-        let recipe = self.recipe_shot_changes(profile).unwrap_or_default();
-        let shell = CupChanges {
-            dose: shell.dose.or(recipe.dose),
-            yield_g: shell.yield_g.or(recipe.yield_g),
-            ratio: shell.ratio.or(recipe.ratio),
-            brew_temp: shell.brew_temp.or(recipe.brew_temp),
-            preinf: shell.preinf.or(recipe.preinf),
         };
         let changes = if self.user_session.cup.applies_to(Some(profile.id.as_str())) {
             self.user_session.cup.changes

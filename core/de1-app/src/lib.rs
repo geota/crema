@@ -626,6 +626,9 @@ struct UserSession {
     /// The Shot step the core prepared on the DE1 (§3.6): its profile is the
     /// desired one, with the step's values, until the run ends.
     recipe_prepared: Option<recipe_session::PreparedShot>,
+    /// A pick of another profile asked to end the run, once its flows are
+    /// over (`shot_prepare`).
+    recipe_end_requested: bool,
     /// A run whose last step, a pour, completed but whose close needs what
     /// only the shell knows: its overlay is off and no pour counts for it,
     /// until Mark done closes it (`water_flow`).
@@ -711,6 +714,7 @@ impl Default for UserSession {
             recipe_brew_selections: None,
             recipe_shot_profiles: std::collections::BTreeMap::new(),
             recipe_prepared: None,
+            recipe_end_requested: false,
             recipe_close_pending: None,
             steam_hotwater_targets: None,
             auto_tare: true,

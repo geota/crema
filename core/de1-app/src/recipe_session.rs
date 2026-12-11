@@ -335,6 +335,9 @@ struct SessionSnapshot {
     /// The run's frozen Shot-step profiles (§3.5).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     recipe_shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
+    /// The recipe step layer's owner record (`shot_prepare`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipe_prepared: Option<shot_prepare::PreparedShot>,
 }
 
 fn replaced_shots(
@@ -417,6 +420,10 @@ impl CremaCore {
         kind: MachineSession,
         now: Duration,
     ) -> Option<de1_domain::FlowClaim> {
+        if self.recipe_close_waits() {
+            // A deactivated run whose close waits counts no flow.
+            return None;
+        }
         let at = self.recipe_now(now);
         let run = self.user_session.recipe_run.as_mut()?;
         let was_armed = run.phase() == RunPhase::Armed;
@@ -1008,6 +1015,7 @@ impl CremaCore {
             recipe_reading_seq: self.user_session.recipe_reading_seq,
             recipe_brew_selections: self.user_session.recipe_brew_selections.clone(),
             recipe_shot_profiles: self.user_session.recipe_shot_profiles.clone(),
+            recipe_prepared: self.recipe_prepared_record(),
         };
         serde_json::to_string(&snapshot).unwrap_or_else(|_| "null".to_owned())
     }
@@ -1087,8 +1095,11 @@ impl CremaCore {
             .map(|_| self.user_session.shot_selections.clone());
         self.user_session.recipe_run =
             Some(RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now)));
+        // The last run's step layer comes off through its record first, a
+        // recipe with no Shot step included.
+        self.recipe_unprepare();
+        self.user_session.recipe_end_requested = false;
         self.user_session.recipe_shot_profiles = shot_profiles;
-        self.user_session.recipe_prepared = None;
         self.recipe_local_checkpoint(self.recipe_now(now))
     }
 
@@ -1520,7 +1531,7 @@ impl CremaCore {
         self.user_session.recipe_shot_profiles = snapshot.recipe_shot_profiles;
         // M10: a resume prepares nothing, so it uploads nothing with nobody
         // there; the step stays as it was prepared before (§3.14).
-        self.recipe_resumed_prepared();
+        self.recipe_resumed_prepared(snapshot.recipe_prepared);
         self.refresh_armed_recipe_brew_selections();
         Ok((!already_closed).then(|| RecipeSessionChange {
             run_id,
@@ -1568,6 +1579,7 @@ impl CremaCore {
                 recipe_reading_seq: None,
                 recipe_brew_selections: None,
                 recipe_shot_profiles: BTreeMap::new(),
+                recipe_prepared: None,
             }
         };
         let now = ms_to_duration(now_mono_ms);
