@@ -828,6 +828,43 @@ fn a_start_on_pour_run_after_done_waits_for_the_cup_to_come_off() {
     assert!(evs.contains(&RunEvent::Started), "{evs:?}");
 }
 
+/// #940 F5, Q1: holds end at Done. Only an arm the person makes starts the
+/// armed screen hold; Done's automatic re-arm for the next cup holds
+/// nothing, across a snapshot and resume too.
+#[test]
+fn only_a_persons_arm_holds_the_screen_and_dones_re_arm_does_not() {
+    let mut run = armed(
+        v60(),
+        RunArm {
+            start_on_pour: true,
+            ..RunArm::default()
+        },
+    );
+    assert_eq!(
+        run.holds().screen_until_ms,
+        Some(now(0).wall_ms + ARMED_SCREEN_HOLD_MS)
+    );
+    act(&mut run, RunActionKind::Start, 1_000);
+    act(&mut run, RunActionKind::Skip, 2_000);
+    act(&mut run, RunActionKind::Skip, 3_000);
+    let evs = act(&mut run, RunActionKind::Next, 4_000);
+    assert!(closed(&evs).is_some());
+    assert_eq!(run.phase(), RunPhase::Armed);
+    assert_eq!(run.holds(), de1_domain::RunHolds::default());
+    let (resumed, _) =
+        RecipeRun::resume(run.snapshot(now(5_000)), now(6_000), Default::default()).unwrap();
+    assert_eq!(resumed.phase(), RunPhase::Armed);
+    assert_eq!(resumed.holds(), de1_domain::RunHolds::default());
+    // The person's next arm (End, then Arm) holds the screen again.
+    act(&mut run, RunActionKind::Start, 7_000);
+    act(&mut run, RunActionKind::End, 8_000);
+    run.arm_again(now(9_000));
+    assert_eq!(
+        run.holds().screen_until_ms,
+        Some(now(9_000).wall_ms + ARMED_SCREEN_HOLD_MS)
+    );
+}
+
 #[test]
 fn an_ended_start_on_pour_run_armed_again_waits_for_the_cup_too() {
     let mut run = armed(

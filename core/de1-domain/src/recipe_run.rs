@@ -749,6 +749,24 @@ fn no_steps() -> ResolvedRecipe {
     }
 }
 
+/// Who armed a run (Q1, #940 F5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ArmedBy {
+    /// A pick, a tap on "Arm", or arming again after End or parking.
+    #[default]
+    Person,
+    /// Done's automatic re-arm for the next cup (§3.12).
+    Done,
+}
+
+impl ArmedBy {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if
+    fn is_person(&self) -> bool {
+        *self == Self::Person
+    }
+}
+
 /// A recipe's run: armed, in progress, done (and re-armed), ended or parked.
 ///
 /// Every monotonic time it keeps is on its own clock: the caller's plus
@@ -773,6 +791,10 @@ pub struct RecipeRun {
     phase: RunPhase,
     end_reason: Option<String>,
     armed_at: RunNow,
+    /// Who armed this run: Q1's armed screen hold follows only a person's
+    /// arm. A snapshot from before this field was a person's arm.
+    #[serde(default, skip_serializing_if = "ArmedBy::is_person")]
+    armed_by: ArmedBy,
     started: Option<RunNow>,
     paused_since: Option<u64>,
     paused_accum: u64,
@@ -823,6 +845,10 @@ impl RecipeRun {
     /// are resolved now and frozen for the run (§3.5).
     #[must_use]
     pub fn arm(doc: RecipeDoc, arm: RunArm, run_id: String, now: RunNow) -> Self {
+        Self::armed_by(doc, arm, run_id, now, ArmedBy::Person)
+    }
+
+    fn armed_by(doc: RecipeDoc, arm: RunArm, run_id: String, now: RunNow, by: ArmedBy) -> Self {
         let resolved = resolve_steps(&doc, &arm.cup);
         let labels = step_views(&doc, &resolved, &[], &arm.units)
             .into_iter()
@@ -841,6 +867,7 @@ impl RecipeRun {
             phase: RunPhase::Armed,
             end_reason: None,
             armed_at: now,
+            armed_by: by,
             started: None,
             paused_since: None,
             paused_accum: 0,
@@ -1089,6 +1116,11 @@ impl RecipeRun {
 
     /// A machine flow is running for step `i`: its start claimed it, steam
     /// included, so Skip, Back, Redo and Mark done wait for its end.
+    ///
+    /// A steam claim whose end is missed (not yet applied, so it may be a
+    /// purge) keeps that wait until the next flow start, a lost link, the
+    /// DE1 sleeping while armed, End, or the 20-minute timeout (§3.10, #940).
+    /// End stays offered throughout, so the run is never stuck.
     fn flowing_on(&self, i: usize) -> bool {
         self.flow.as_ref().is_some_and(|f| f.step == i)
     }
@@ -1898,6 +1930,10 @@ impl RecipeRun {
         s.weighed_g = flow.weighed_g;
         s.held = None;
         self.last_progress_mono = now.mono_ms;
+        // A counted flow is no Undo target any more, even once its hold
+        // ends (Detach, a Redo, a lost link): the discard's Undo must not
+        // count it a second time (#940).
+        self.discarded.retain(|f| f.id != flow.id);
         if shot {
             let id = self.step_id(j);
             if let Some(g) = flow.weighed_g {
@@ -2167,7 +2203,7 @@ impl RecipeRun {
         let weights = std::mem::take(&mut self.weights);
         let detach = self.detach.take();
         let shift = self.shift;
-        *self = Self::arm(self.doc.clone(), arm, new_run_id(), now);
+        *self = Self::armed_by(self.doc.clone(), arm, new_run_id(), now, ArmedBy::Done);
         self.shift = shift;
         self.carry_weights(weights);
         self.done = Some(card);
@@ -2368,9 +2404,13 @@ impl RecipeRun {
                 StepKind::Manual(m) => m.duration_s.is_some_and(|s| s >= SCREEN_LONG_STEP_S),
                 _ => false,
             };
-        let screen_until_ms =
-            (self.phase == RunPhase::Armed && self.arm.start_on_pour && self.doc.brew.is_some())
-                .then(|| self.armed_at.wall_ms + ARMED_SCREEN_HOLD_MS);
+        // Q1: holds end at Done, so only a person's arm starts the armed
+        // hold; Done's re-arm for the next cup holds nothing (#940 F5).
+        let screen_until_ms = (self.phase == RunPhase::Armed
+            && self.armed_by == ArmedBy::Person
+            && self.arm.start_on_pour
+            && self.doc.brew.is_some())
+        .then(|| self.armed_at.wall_ms + ARMED_SCREEN_HOLD_MS);
         RunHolds {
             de1_awake: live && self.needs_de1,
             saver: live,
