@@ -31,9 +31,9 @@ export interface UnownedDelivery { rowJson: string | null; debit: UnownedDebit |
 export interface UnownedItem { tab: string; seq: number; atMs: number; unowned: UnownedDelivery }
 /** The journal holds one envelope of either kind. */
 export type RecipeJournalItem = CaptureItem | UnownedItem;
-export const RECIPE_UNOWNED_TAB = 'unowned:';
+export const UNOWNED_JOURNAL_TAB = 'unowned:';
 export function isUnownedItem(item: RecipeJournalItem): item is UnownedItem {
-	return item.tab.startsWith(RECIPE_UNOWNED_TAB) && 'unowned' in item;
+	return item.tab.startsWith(UNOWNED_JOURNAL_TAB) && 'unowned' in item;
 }
 export type Delivery = { state: 'ready' | 'committed' } | { state: 'blocked'; reason: string };
 export type LibraryEffects = { state: 'noChange' | 'alreadyApplied' } |

@@ -4,7 +4,7 @@ import type { CoreOutput, DeviceRole, RecipeFacts, RecipeRunView, RunAction, Run
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
-	recipeJournal, RECIPE_CAPTURE_LOCK, RECIPE_UNOWNED_TAB, enterLocalRecipeWriter, isUnownedItem, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission, withOrdinaryRecipeWriter,
+	recipeJournal, RECIPE_CAPTURE_LOCK, UNOWNED_JOURNAL_TAB, enterLocalRecipeWriter, isUnownedItem, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission, withOrdinaryRecipeWriter,
 	type CaptureAuthority, type CaptureCheckpoint, type CaptureCommit, type CaptureGroupEvidence, type CaptureMarker, type CaptureRevision, type Delivery,
 	type LibraryEffects, type LocalFacts, type BagUpdate, type RecipeJournalItem, type UnownedDelivery, type UnownedItem
 } from '#lib/history-db/recipe-capture.js';
@@ -299,7 +299,7 @@ export class RecipeCaptureCoordinator {
 	/** An unowned shot's frozen row and debit, in their own envelope. */
 	async #commitUnowned(unowned: UnownedDelivery): Promise<Acknowledged> {
 		if (this.#staged) throw new Error('Local recipe capture unresolved');
-		const item: UnownedItem = { tab: `${RECIPE_UNOWNED_TAB}${crypto.randomUUID()}`, seq: 1, atMs: Date.now(), unowned };
+		const item: UnownedItem = { tab: `${UNOWNED_JOURNAL_TAB}${crypto.randomUUID()}`, seq: 1, atMs: Date.now(), unowned };
 		this.#staged = { item, durable: false };
 		await this.journal.save(item);
 		this.#staged.durable = true;
