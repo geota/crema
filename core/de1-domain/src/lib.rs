@@ -141,6 +141,8 @@ pub mod recipe_edit;
 pub mod recipe_import;
 pub mod recipe_lists;
 pub mod recipe_pick;
+pub mod recipe_save;
+pub mod recipe_share;
 
 pub mod recipe_rules;
 pub mod recipe_run;
@@ -582,6 +584,14 @@ pub use recipe_run::{
     FlowClaim, FlowEnd, LiveBrewSummaryDraft, OpenRunProjection, OwnedShot, OwnerRelease,
     PendingShot, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction, RunActionKind,
     RunArm, RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
+};
+pub use recipe_save::{
+    CapturedSession, RECENT_SESSIONS, SavePlan, SavePlanRow, SaveSource, TICK_WINDOW_MS,
+    recipe_from_plan, recipe_from_plan_json, save_as_recipe_plan, save_as_recipe_plan_json,
+};
+pub use recipe_share::{
+    CREMA_RECIPE_FORMAT, CREMA_RECIPE_VERSION, ExportPlan, NEEDS_NEWER_CREMA, recipe_export_plan,
+    recipe_export_plan_json,
 };
 pub use recipe_store::{
     LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,

@@ -1,0 +1,72 @@
+{
+	"cases": [
+		{
+			"expected": {
+				"fileName": "Example drink 1.crema-recipe.json",
+				"label": "Crema format",
+				"text": "{\n  \"format\": \"crema.recipe\",\n  \"profiles\": [],\n  \"recipe\": {\n    \"future\": {\n      \"kept\": 1\n    },\n    \"id\": \"recipe:shared\",\n    \"name\": \"Example: drink/1\",\n    \"steps\": [\n      {\n        \"id\": \"s_1\",\n        \"kind\": \"shot\",\n        \"profile\": {\n          \"id\": \"builtin-x\",\n          \"name\": \"Built-in example\",\n          \"type\": \"profile\"\n        }\n      },\n      {\n        \"amount\": {\n          \"mode\": \"grams\",\n          \"value\": 100\n        },\n        \"id\": \"s_2\",\n        \"kind\": \"water\",\n        \"vesselId\": \"v-home\"\n      }\n    ],\n    \"usually\": {\n      \"grinderId\": \"g-home\"\n    },\n    \"v\": 1\n  },\n  \"refs\": {\n    \"containers\": [\n      {\n        \"emptyWeightG\": 210.0,\n        \"id\": \"v-home\",\n        \"name\": \"Example cup\"\n      }\n    ],\n    \"grinders\": [\n      {\n        \"id\": \"g-home\",\n        \"name\": \"Example grinder\",\n        \"presetId\": \"example-model\"\n      }\n    ]\n  },\n  \"version\": 1\n}"
+			},
+			"input": {
+				"containers": [
+					{
+						"emptyWeightG": 210,
+						"id": "v-home",
+						"name": "Example cup"
+					},
+					{
+						"emptyWeightG": 100,
+						"id": "v-other",
+						"name": "Other cup"
+					}
+				],
+				"doc": {
+					"future": {
+						"kept": 1
+					},
+					"id": "recipe:shared",
+					"lastUsedAt": 9,
+					"name": "Example: drink/1",
+					"pinRank": 3,
+					"steps": [
+						{
+							"id": "s_1",
+							"kind": "shot",
+							"profile": {
+								"id": "builtin-x",
+								"name": "Built-in example",
+								"type": "profile"
+							}
+						},
+						{
+							"amount": {
+								"mode": "grams",
+								"value": 100
+							},
+							"id": "s_2",
+							"kind": "water",
+							"vesselId": "v-home"
+						}
+					],
+					"usually": {
+						"grinderId": "g-home"
+					},
+					"v": 1
+				},
+				"grinders": [
+					{
+						"id": "g-home",
+						"name": "Example grinder",
+						"presetId": "example-model"
+					},
+					{
+						"id": "g-other",
+						"name": "Other",
+						"presetId": null
+					}
+				]
+			},
+			"name": "Local fields stay home; only the grinder and vessel it uses are named; a built-in profile goes by id"
+		}
+	],
+	"fn": "recipe_export_plan"
+}
