@@ -486,14 +486,13 @@ impl ScheduleRunner {
     }
 
     /// Latch wake occurrence `occurrence` (local ms) for the alarm, as a
-    /// tick firing it would: false, latching nothing, if it or a later wake
-    /// already fired.
+    /// tick firing it would (the tick won't fire it after): false, latching
+    /// nothing, if it or a later wake already fired.
     pub fn latch_wake(&mut self, occurrence: i64) -> bool {
         if self.latched_wake.is_some_and(|l| occurrence <= l) {
             return false;
         }
         self.latched_wake = Some(occurrence);
-        self.fired_wake = self.fired_wake.max(Some(occurrence));
         true
     }
 

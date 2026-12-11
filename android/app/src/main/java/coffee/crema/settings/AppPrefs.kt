@@ -1002,6 +1002,9 @@ class SettingsStore(private val context: Context, private val json: Json) {
                     runCatching { json.encodeToString(StoredHotWater.serializer(), prefs.storedHotWater()) }
                         .onSuccess { saveItem(markerFile, it) }
                 }
+                // The scheduled wake's alarm follows the prefs as committed
+                // (an edit, a pairing, a role change), in save order.
+                if (saved) coffee.crema.headless.WakeAlarms.arm(context, coffee.crema.headless.WakeAlarms.Plan.of(prefs))
                 saved
             }
         }
@@ -1022,6 +1025,7 @@ class SettingsStore(private val context: Context, private val json: Json) {
             saveLock.withLock {
                 eraseStore(file)
                 eraseStore(markerFile)
+                coffee.crema.headless.WakeAlarms.arm(context, null)
             }
         }
     }

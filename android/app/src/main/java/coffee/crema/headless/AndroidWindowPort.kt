@@ -40,6 +40,12 @@ internal class AndroidWindowPort(
         bridge.headlessWake(now().toULong(), unattended, untilMs?.toULong()).also { deliver(it.output, null) }
     }
 
+    override fun scheduleWake(occurrenceLocalMs: Long, dueUtcMs: Long): Ask = ask("Scheduled wake") {
+        val utc = wallNow()
+        bridge.scheduleAlarm(occurrenceLocalMs, dueUtcMs, coffee.crema.ui.ScheduleClock.localNowMs(utc), utc, now().toULong())
+            .also { deliver(it.output, null) }
+    }
+
     override fun sleep(untilMs: Long?): Ask = ask("Headless sleep") {
         bridge.askHeadlessSleep(now().toULong(), untilMs?.toULong()).also { deliver(it.output, null) }
     }

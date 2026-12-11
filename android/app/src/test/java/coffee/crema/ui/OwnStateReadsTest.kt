@@ -42,6 +42,9 @@ class OwnStateReadsTest {
             // The schedule this core runs is this device's own: a remote's core
             // is read-only and never acts on it (the hub's runs the machine).
             "presence" to setOf("machineSchedule"),
+            // Turn off schedule (B1-swipe) edits this device's own schedule,
+            // the one its alarm armed; a remote never arms one.
+            "onWindowAction" to setOf("machineSchedule"),
         ),
         "FirmwareController.kt" to mapOf(
             // The holder's own machine reads.

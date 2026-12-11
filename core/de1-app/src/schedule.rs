@@ -1670,6 +1670,8 @@ mod tests {
             }),
             gone
         );
+        // A day-old occurrence with a fresh instant: the local clock bound.
+        assert_eq!(refused(&|_| (due - 24 * H, due, due + 1_000)), gone);
         // Not a wake time at all (07:01).
         assert_eq!(refused(&|_| (due + M, due + M, due + M + 1_000)), gone);
         // Early, and past the grace.
@@ -1706,6 +1708,43 @@ mod tests {
             state_writes(&alarm_at(&mut core, due, due, due + 2_000).out).len(),
             1
         );
+    }
+
+    /// The grace's edge: on the dot of it still wakes.
+    #[test]
+    fn the_alarm_wakes_up_to_the_end_of_its_grace() {
+        let due = MONDAY + 7 * H;
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), due + 1_000);
+        let last = due + SCHEDULE_GRACE_MS;
+        assert_eq!(
+            state_writes(&alarm_at(&mut core, due, due, last).out).len(),
+            1
+        );
+    }
+
+    /// The tick in a running session fired a later wake for the same
+    /// instant (two times a spring-forward skips, both at the gap's end):
+    /// the alarm for the earlier one is that wake, not a second.
+    #[test]
+    fn the_alarm_adopts_the_schedules_wake_for_a_later_occurrence() {
+        let mut s = wake_only();
+        s.wakes[0].hour = 2;
+        s.wakes[0].minute = 15;
+        let mut later = s.wakes[0].clone();
+        later.minute = 45;
+        s.wakes.push(later);
+        let mut core = linked(0);
+        core.set_machine_schedule(s, MONDAY);
+        let gap_end = MONDAY + 3 * H;
+        let utc = gap_end - H;
+        // The tick before the jump, then at 03:00 with the offset an hour on.
+        let _ = core.schedule_tick(MONDAY + 2 * H - 30_000, utc - 30_000, secs(1));
+        let ticked = core.schedule_tick(gap_end, utc, secs(2));
+        assert_eq!(state_writes(&ticked).len(), 1);
+        let answer = core.schedule_alarm(MONDAY + 2 * H + 15 * M, utc, gap_end, utc, secs(3));
+        assert!(state_writes(&answer.out).is_empty());
+        assert!(answer.intent.is_some(), "the tick's 02:45 wake");
     }
 
     /// A sleep in the same minute as the wake: the wake, as the tick does.
@@ -1794,6 +1833,40 @@ mod tests {
             minute: 0,
             days: vec![],
             enabled: true,
+        });
+        core.set_machine_schedule(s, MONDAY + H + 10 * M);
+        let out = core.schedule_tick(at, utc + 2 * H + 30 * M, secs(3_600));
+        assert!(state_writes(&out).is_empty(), "the second 01:30");
+    }
+
+    /// The same for a sleep time: the second 01:30 doesn't sleep a machine
+    /// someone woke in the repeated hour.
+    #[test]
+    fn an_edit_inside_a_repeated_hour_never_fires_a_sleep_twice() {
+        let at = MONDAY + H + 30 * M;
+        let mut s = wake_only();
+        s.wakes.clear();
+        s.sleeps.push(SleepTime {
+            hour: 1,
+            minute: 30,
+            days: vec![],
+            enabled: true,
+        });
+        let mut core = linked(2);
+        core.set_machine_schedule(s.clone(), MONDAY);
+        let utc = MONDAY;
+        assert_eq!(
+            state_writes(&core.schedule_tick(at, utc + H + 30 * M, secs(1))).len(),
+            1
+        );
+        state_at(&mut core, 0, at + 1_000);
+        state_at(&mut core, 2, at + 2_000);
+        s.wakes.push(WakeTime {
+            hour: 23,
+            minute: 0,
+            days: vec![],
+            enabled: true,
+            keep_awake_min: None,
         });
         core.set_machine_schedule(s, MONDAY + H + 10 * M);
         let out = core.schedule_tick(at, utc + 2 * H + 30 * M, secs(3_600));

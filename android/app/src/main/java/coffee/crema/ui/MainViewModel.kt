@@ -1521,7 +1521,15 @@ class MainViewModel @JvmOverloads constructor(
                 pushKeepAliveLock()
             }
         }
-        lane.on<Event.ScheduleWoke> { onMain { window.onScheduleWoke() } }
+        // The scheduled wake's alarm (B1-4): it arms for a DE1 last seen as
+        // a classic one, and the next wake once one came due in process.
+        lane.on<Event.MmrValue> { event ->
+            val address = ble.connectedAddress
+            if (event.content.register == MmrRegister.MachineModel && address != null) {
+                viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.noteModel(app, address, event.content.value) }
+            }
+        }
+        lane.on<Event.ScheduleDue> { viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.rearm(app) } }
         lane.on<Event.TimeToReady> { event ->
             val minutes = event.content.view.secs?.toLong()?.takeIf { it > 0 }?.let { ((it + 59) / 60).toInt() }
             onMain { window.onTimeToReady(minutes) }
@@ -4475,6 +4483,8 @@ class MainViewModel @JvmOverloads constructor(
         connection.hydrateRemembered(p.de1Address, p.scaleAddress, p.scaleName)
         // A headless window waits for this to know whether a DE1 is paired.
         devicesHydrated = true
+        // A launch re-arms the scheduled wake (after a force stop, B1-4).
+        viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.rearm(getApplication()) }
         coffee.crema.MachineNotices.revokeIfMachineChanged(getApplication(), noticeMachine())
         window.check()
         // The dose scale (#665): "Fill Brew's dose" to the core, then its link.
@@ -4530,8 +4540,10 @@ class MainViewModel @JvmOverloads constructor(
     /**
      * The scheduled wake / sleep (Settings → Machine sleep). Persisted and
      * handed to the core, which runs it while Crema is open, or kept connected
-     * in the background while plugged in (a Bengle also keeps the wake times
-     * in its firmware, so it wakes with Crema closed).
+     * in the background while plugged in; with exact alarms, a classic DE1's
+     * wake also starts a headless window with Crema closed (the save re-arms
+     * it, B1-4). A Bengle also keeps the wake times in its firmware, so it
+     * wakes with Crema closed.
      * A wake never changes the selected profile.
      */
     fun setMachineSchedule(schedule: coffee.crema.core.MachineSchedule) {
@@ -4641,6 +4653,11 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.headless.WindowActionReceiver.ACTION_SLEEP_NOW -> window.sleepNow(windowId)
             coffee.crema.headless.WindowActionReceiver.ACTION_KEEP_AWAKE -> window.keepAwake(windowId)
             coffee.crema.headless.WindowActionReceiver.ACTION_BACKSTOP -> window.onBackstop(windowId)
+            // B1-swipe: the schedule's switch, off; the DE1 is left as it is.
+            coffee.crema.headless.WindowActionReceiver.ACTION_TURN_OFF_SCHEDULE ->
+                if (window.scheduledWindow && windowId == window.windowId) {
+                    _ui.value.machineSchedule?.takeIf { it.enabled }?.let { setMachineSchedule(it.copy(enabled = false)) }
+                }
         }
     }
 

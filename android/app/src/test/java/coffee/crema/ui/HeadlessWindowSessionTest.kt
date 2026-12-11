@@ -204,6 +204,34 @@ class HeadlessWindowSessionTest {
         assertEquals(1, quitFires)
     }
 
+    /** B1-4: the scheduled wake's alarm starts a window for its occurrence
+     *  inside the receiver's call (its background-start exemption), and the
+     *  window offers Turn off schedule. With no DE1 paired it ends as any
+     *  window does. */
+    @Test
+    fun theScheduledAlarmStartsAWindowForItsOccurrence() {
+        lateinit var vm: MainViewModel
+        VmHarness.holdingStartupLoad {
+            vm = VmHarness.buildWith {
+                coffee.crema.headless.WakeAlarmReceiver().onReceive(
+                    app,
+                    Intent(app, coffee.crema.headless.WakeAlarmReceiver::class.java)
+                        .setAction(coffee.crema.headless.WakeAlarms.ACTION_WAKE)
+                        .putExtra(coffee.crema.headless.WakeAlarms.EXTRA_OCCURRENCE, 1L)
+                        .putExtra(coffee.crema.headless.WakeAlarms.EXTRA_DUE, 1L),
+                )
+                assertNotNull(app.liveSession())
+            }
+            VmHarness.idle()
+            QuitSleep.install { quitFires++; null }
+            assertTrue(vm.windowForTest.scheduledWindow)
+            assertEquals(De1ConnectionService::class.java.name, shadowOf(app).nextStartedService?.component?.className)
+        }
+        runService()
+        awaitWindowEnded(vm)
+        assertEquals(listOf("Crema couldn't wake your DE1: No DE1 is paired with Crema."), notices())
+    }
+
     @Test
     fun withCremaOpenThereIsNoWindow() {
         val vm = VmHarness.buildWith { app.session(SessionMode.Activity) }

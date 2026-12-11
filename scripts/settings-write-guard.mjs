@@ -19,7 +19,10 @@
 // which are the global settings). A file over its count fails and prints the
 // lines: route the change through the next-shot overrides, or move it to
 // Settings. A file under its count fails too, until the list is lowered in
-// the same change (`--write`), so it only goes down.
+// the same change (`--write`), so it only goes down except for explicitly
+// approved global-setting controls. #823: the notification's Turn off
+// schedule action intentionally disables the persisted master setting;
+// MainViewModel's third accounted write is that control, not a shot override.
 //
 //   node scripts/settings-write-guard.mjs            check against the list
 //   node scripts/settings-write-guard.mjs --write    write the current counts
