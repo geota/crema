@@ -37,7 +37,9 @@ import coffee.crema.core.ClockCounts
 import coffee.crema.core.DoneCard
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
+import coffee.crema.core.RunClock
 import coffee.crema.core.RunPhase
+import coffee.crema.core.StepClock
 import coffee.crema.core.StepGroup
 import coffee.crema.core.StepStatus
 import coffee.crema.core.StepView
@@ -59,8 +61,12 @@ import coffee.crema.ui.theme.JetBrainsMono
  *
  * - The steps: label, the core's key number, status; the current one
  *   highlighted.
- * - The current step: prep and body, its clock and progress, the actions the
- *   core allows (with Pause / Resume), and the detach offer on a machine step.
+ * - The current step: prep and body, its time left (or its target when it
+ *   has no time) and progress, the actions the core allows (with Pause /
+ *   Resume), and the detach offer on a machine step. Its label and numbers
+ *   are its highlighted row, so the card doesn't repeat them.
+ * - The big clock is the run's elapsed time; the steps list is as tall as its
+ *   steps.
  * - The last cup's Done card until it fades.
  * - The foot: one big button, arm → start → end.
  */
@@ -80,17 +86,36 @@ internal fun rememberRunNow(run: RecipeRunUi): Long {
     return now
 }
 
-/** The run's clock, ms, anchored on the wall clock. */
-internal fun runElapsedMs(view: RecipeRunView?, now: Long): Long {
-    val c = view?.clock ?: return 0
-    return (c.elapsedMs + if (c.running) now - c.atMs else 0).coerceAtLeast(0)
+/**
+ * How far a clock has moved since its anchor. Never negative: a view newer
+ * than the ticker's [now] reads as just taken, so the run clock and the step
+ * clock move together (web's `runClockAt` / `stepClockAt`).
+ */
+private fun moved(running: Boolean, atMs: Long, now: Long): Long = if (running) (now - atMs).coerceAtLeast(0) else 0
+
+/** A run clock, ms, at [now]. */
+internal fun runClockAt(c: RunClock, now: Long): Long = c.elapsedMs + moved(c.running, c.atMs, now)
+
+/** A step clock, ms, at [now]: remaining when it counts down, else elapsed. */
+internal fun stepClockAt(c: StepClock, now: Long): Long {
+    val m = moved(c.running, c.atMs, now)
+    return if (c.counts == ClockCounts.Down) (c.remainingMs - m).coerceAtLeast(0) else c.remainingMs + m
 }
 
-/** The current step's clock, ms: remaining when it counts down, else elapsed. */
-internal fun stepClockMs(view: RecipeRunView?, now: Long): Long? {
-    val c = view?.stepClock ?: return null
-    val moved = if (c.running) now - c.atMs else 0
-    return (if (c.counts == ClockCounts.Down) c.remainingMs - moved else c.remainingMs + moved).coerceAtLeast(0)
+/** The run's clock, ms, anchored on the wall clock. */
+internal fun runElapsedMs(view: RecipeRunView?, now: Long): Long = view?.clock?.let { runClockAt(it, now) } ?: 0
+
+/**
+ * The step card's figure: the time left on a step that counts down, in whole
+ * seconds rounded up ("0:40 left" at its start, "0:00 left" at its end), else
+ * the step's target. Never a second elapsed clock: the big clock is the run's.
+ */
+internal fun stepFigure(clock: StepClock?, target: String?, now: Long): String? {
+    if (clock != null && clock.counts == ClockCounts.Down) {
+        val ms = stepClockAt(clock, now)
+        return "${formatClock((ms + 999) / 1000 * 1000)} left"
+    }
+    return target
 }
 
 /** The last cup's card, until it fades. */
@@ -140,7 +165,9 @@ internal fun RecipeRunnerBody(vm: MainViewModel, ui: MainUiState, wide: Boolean,
         Row(modifier.testTag("recipe-runner"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.width(248.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 RunClockCard(run, now)
-                RunStepsCard(run, Modifier.weight(1f).fillMaxWidth(), scroll = true)
+                // As tall as its steps, scrolling only past the page: nothing
+                // stretches to the page height.
+                RunStepsCard(run, Modifier.weight(1f, fill = false).fillMaxWidth(), scroll = true)
             }
             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 RunStepCard(vm, run, now, Modifier.fillMaxWidth())
@@ -232,18 +259,14 @@ private fun RunStepCard(vm: MainViewModel, run: RecipeRunUi, now: Long, modifier
                     listOfNotNull(done.resetLine, done.grindLine).forEach { Note(it) }
                 }
                 current != null && run.live -> {
-                    Eyebrow("Step ${current.number}", color = MaterialTheme.colorScheme.primary)
-                    Text(current.label, style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 24.sp))
+                    // The step's label and numbers are its highlighted row;
+                    // the card adds its text, time left, progress and actions.
                     current.prep?.let { Note(it) }
-                    current.primary?.let {
-                        Text(it, style = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium, fontSize = 18.sp, fontFeatureSettings = "tnum"))
-                    }
-                    current.secondary?.let { Note(it) }
                     current.body?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     current.refusalNote?.let { Note(it) }
-                    stepClockMs(view, now)?.let {
+                    stepFigure(view?.stepClock, current.primary, now)?.let {
                         Text(
-                            formatClock(it),
+                            it,
                             style = TextStyle(fontFamily = JetBrainsMono, fontSize = 28.sp, fontFeatureSettings = "tnum"),
                             modifier = Modifier.testTag("recipe-step-clock"),
                         )

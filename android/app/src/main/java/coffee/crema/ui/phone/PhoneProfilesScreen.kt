@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
@@ -151,34 +152,14 @@ fun PhoneProfilesScreen(
             // or tag) are independent axes (#124), with the core's chips and
             // faceted counts (#623).
             val statusIds = view.statusChips.map { it.id }.toSet()
-            // All · Recipes · Profiles (§5.1); on the Recipes section the
-            // profile filters have nothing to filter.
+            // All · Recipes · Profiles (§5.1). The profile filters (status,
+            // roast, sort) sit in the Profiles section, under its head, so
+            // the recipes aren't topped by filters that don't apply to them.
             coffee.crema.ui.brewlog.LibrarySectionChips(
                 section,
                 onNav,
                 Modifier.padding(start = CremaEdge, end = CremaEdge, bottom = 4.dp),
             )
-            if (!recipesOnly) {
-                CremaFilterChipRow(
-                    chips = (view.statusChips + view.facetChips).map { chip ->
-                        FilterChipSpec(chip.id, chip.label, chip.count.toInt(), icon = if (chip.id == "pinned") "star" else null)
-                    },
-                    isSelected = { id -> (view.statusChips + view.facetChips).any { it.id == id && it.selected } },
-                    onSelect = { id ->
-                        if (id in statusIds) filter = if (filter == id && id != "all") "all" else id
-                        else facet = if (facet == id) null else id
-                    },
-                    trailing = {
-                        CremaSortControl(
-                            keys = profileSortKeys.controlKeys(),
-                            selectedKey = sort,
-                            descending = sortDesc,
-                            onKeyChange = { sort = it },
-                            onToggleDirection = { sortDesc = !sortDesc },
-                        )
-                    },
-                )
-            }
             // Scroll position per facet + sort (issue #123), kept in ListMemory
             // across the profile / recipe editor routes and a host swap. Rows:
             // search, the profiles (or the empty note), then the recipes after
@@ -190,7 +171,7 @@ fun PhoneProfilesScreen(
             val notice = ui.recipeMigrationNotice
             val recipeLead = 1 + 2 + (if (notice != null) 1 else 0)
             val recipeRows = if (showRecipes) recipeLead - 1 + recipes.size + (if (hiddenRecipeCount > 0) 1 else 0) + (if (recipes.isEmpty()) 1 else 0) else 0
-            val profileLead = 1 + recipeRows + if (showRecipes && !recipesOnly) 1 else 0
+            val profileLead = 1 + recipeRows + (if (showRecipes && !recipesOnly) 1 else 0) + (if (!recipesOnly) 1 else 0)
             val listState = rememberListMemoryState(
                 profilesListKey(effectiveFilter, facet, sort, sortDesc, showHiddenRecipes) + "|" + section.id,
                 shownProfiles.size + recipes.size,
@@ -297,6 +278,30 @@ fun PhoneProfilesScreen(
                             "Profiles",
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.padding(top = 14.dp).testTag("library-profiles-head"),
+                        )
+                    }
+                }
+                if (!recipesOnly) {
+                    item(key = "profile-filters") {
+                        CremaFilterChipRow(
+                            modifier = Modifier.bleedPastListEdge().testTag("library-profile-filters"),
+                            chips = (view.statusChips + view.facetChips).map { chip ->
+                                FilterChipSpec(chip.id, chip.label, chip.count.toInt(), icon = if (chip.id == "pinned") "star" else null)
+                            },
+                            isSelected = { id -> (view.statusChips + view.facetChips).any { it.id == id && it.selected } },
+                            onSelect = { id ->
+                                if (id in statusIds) filter = if (filter == id && id != "all") "all" else id
+                                else facet = if (facet == id) null else id
+                            },
+                            trailing = {
+                                CremaSortControl(
+                                    keys = profileSortKeys.controlKeys(),
+                                    selectedKey = sort,
+                                    descending = sortDesc,
+                                    onKeyChange = { sort = it },
+                                    onToggleDirection = { sortDesc = !sortDesc },
+                                )
+                            },
                         )
                     }
                 }
@@ -570,3 +575,12 @@ private fun androidx.compose.ui.graphics.Color.compositeOverSurface(
         blue = blue * alpha + surface.blue * (1 - alpha),
         alpha = 1f,
     )
+
+/** Full width inside the list's [CremaEdge] padding: the chip row scrolls
+ * edge to edge and pads itself, as it did above the list. */
+private fun Modifier.bleedPastListEdge(): Modifier = layout { measurable, constraints ->
+    val extra = (CremaEdge * 2).roundToPx()
+    val wide = constraints.maxWidth + extra
+    val placeable = measurable.measure(constraints.copy(minWidth = wide, maxWidth = wide))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra / 2, 0) }
+}

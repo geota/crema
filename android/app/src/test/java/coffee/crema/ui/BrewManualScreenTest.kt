@@ -282,14 +282,21 @@ class BrewManualScreenTest {
         compose.onNodeWithText("Search recipes").assertExists()
         compose.onNodeWithText(profile.name).assertDoesNotExist()
         compose.onNodeWithText(recipe.name).performScrollTo().assertExists()
+        compose.onNodeWithTag("library-profile-filters").assertDoesNotExist()
         compose.onNodeWithTag("library-section-all").performClick()
         compose.onNodeWithTag("library-section-profiles").performClick()
         assertEquals(listOf(NavRestore.PROFILES_ALL, NavRestore.PROFILES_ONLY), routes)
 
-        // The whole library: the recipes first, then the profiles under their head.
+        // The whole library: the recipes first, then the profiles under their
+        // head, with their filters (roast, status, sort) below it, never
+        // above the recipes.
         filter = "all"
         compose.waitForIdle()
         compose.onNodeWithTag("library-list").performScrollToNode(hasTestTag("library-profiles-head"))
+        compose.onNodeWithTag("library-list").performScrollToNode(hasTestTag("library-profile-filters"))
+        val head = compose.onNodeWithTag("library-profiles-head").fetchSemanticsNode().boundsInRoot
+        val chips = compose.onNodeWithTag("library-profile-filters").fetchSemanticsNode().boundsInRoot
+        assertTrue(chips.top >= head.bottom, "the filters sit under the Profiles head: $head, $chips")
         compose.onNodeWithTag("library-list").performScrollToNode(hasText(profile.name))
         compose.onNodeWithText(profile.name).assertExists()
 
@@ -298,6 +305,7 @@ class BrewManualScreenTest {
         compose.waitForIdle()
         compose.onNodeWithText(recipe.name).assertDoesNotExist()
         compose.onNodeWithText(profile.name).assertExists()
+        compose.onNodeWithTag("library-profile-filters").assertExists()
     }
 
     @Test
