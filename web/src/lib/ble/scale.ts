@@ -615,7 +615,7 @@ export class ScaleManager {
 		// Reset the core's scale slice so a vanished scale leaves no stale
 		// weight + a reconnect starts clean (the same gap AND4 closed for
 		// Android's ScaleBleManager). Best-effort — never blocks the teardown.
-		await this.#clearSlot();
+		await this.#clearSlot().catch(() => undefined);
 		this.setState('disconnected');
 		this.callbacks.onStatus(`${this.#slot.name} disconnected`);
 	}

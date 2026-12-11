@@ -34,18 +34,10 @@ export const prerender = false;
 // unstyled fallback page. The failure is passed to the layout through `data`,
 // which renders the "Failed to load the core" screen instead (review 03 P3-7).
 import { loadCore } from '#lib/core/index.js';
+import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
 import { describeError } from '#lib/utils/error.js';
+import { migrateLegacyBasicAuth } from '#lib/visualizer/migrate-basic-auth.js';
 import type { LayoutLoad } from './$types';
-
-let coreError: string | null = null;
-try {
-	await loadCore();
-} catch (err) {
-	coreError = describeError(err);
-	console.error('[Crema] The wasm core failed to load:', err);
-}
-
-export const load: LayoutLoad = () => ({ coreError });
 
 // ─── One-shot Visualizer Basic-auth → OAuth migration ──────────────────
 //
@@ -54,5 +46,23 @@ export const load: LayoutLoad = () => ({ coreError });
 // strip those fields out of `localStorage` on every boot (idempotent
 // no-op once clean). The Settings UI then shows the "Sign in with
 // Visualizer" button as if it's first-run — the intended re-auth nudge.
-import { migrateLegacyBasicAuth } from '#lib/visualizer/index.js';
+// Credential cleanup is independent of the library/history writer admission
+// and wasm startup; neither failure may leave the obsolete credentials behind.
 migrateLegacyBasicAuth();
+
+let coreError: string | null = null;
+let releaseRecipeWriter: (() => void) | undefined;
+try {
+	// Admission covers all ordinary local inputs and synchronous library
+	// writes before any route or the orchestrator is constructed.
+	releaseRecipeWriter = await holdOrdinaryRecipeWriter();
+	await loadCore();
+} catch (err) {
+	releaseRecipeWriter?.();
+	coreError = describeError(err);
+	console.error('[Crema] The wasm core failed to load:', err);
+}
+
+export const load: LayoutLoad = () => ({ coreError });
+
+import.meta.hot?.dispose(() => releaseRecipeWriter?.());

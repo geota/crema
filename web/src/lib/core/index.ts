@@ -329,6 +329,8 @@ export type NotificationSource =
  * mirror the bridge surface; `reset` is passed through.
  */
 export interface CremaCore {
+	/** Exact ordered capture surface on this same guarded bridge. No second core. */
+	readonly recipeCore?: import('#lib/history/recipe-capture.js').RecipeCore;
 	/**
 	 * Feed a raw GATT notification — `source` identifies the characteristic,
 	 * `data` is the payload, `nowMs` is a `performance.now()` timestamp.
@@ -1110,11 +1112,18 @@ export interface CremaCore {
 		localMs: number
 	): Promise<CoreOutput>;
 	/**
-	 * Run the schedule (`CremaCore::schedule_tick`): the local wall clock and
-	 * `Date.now()` of the same instant (only their difference, the zone
-	 * offset, widens the grace), and the core clock.
+	 * The one periodic tick (`CremaCore::presence_tick`): the schedule at the
+	 * local wall clock and `Date.now()` of the same instant (only their
+	 * difference, the zone offset, widens the grace) and the core clock, then
+	 * the idle-sleep timer at its own clock `idleNowMs` (the one
+	 * {@link idleSleep} takes), always in that order.
 	 */
-	scheduleTick(localMs: number, utcMs: number, nowMs: number): Promise<CoreOutput>;
+	presenceTick(
+		localMs: number,
+		utcMs: number,
+		nowMs: number,
+		idleNowMs: number
+	): Promise<CoreOutput>;
 	/**
 	 * Report one DE1 MMR write's delivery (`CremaCore::on_mmr_write_result`):
 	 * a Bengle's wake-schedule push lands once all its writes did.
@@ -1362,6 +1371,7 @@ async function createCore(): Promise<CremaCore> {
 	// number from the outside.
 	let lastNotificationAtMs: number | null = null;
 	return {
+		recipeCore: bridge,
 		async onNotification(source, data, nowMs) {
 			lastNotificationAtMs = nowMs;
 			return parseOutput(bridge.on_notification(toWasmSource(source), data, nowMs));
@@ -1920,8 +1930,8 @@ async function createCore(): Promise<CremaCore> {
 		async setMachineSchedule(schedule, localMs) {
 			return parseOutput(bridge.set_machine_schedule(JSON.stringify(schedule), localMs));
 		},
-		async scheduleTick(localMs, utcMs, nowMs) {
-			return parseOutput(bridge.schedule_tick(localMs, utcMs, nowMs));
+		async presenceTick(localMs, utcMs, nowMs, idleNowMs) {
+			return parseOutput(bridge.presence_tick(localMs, utcMs, nowMs, idleNowMs));
 		},
 		async onMmrWriteResult(data, ok) {
 			return parseOutput(bridge.on_mmr_write_result(data, ok));

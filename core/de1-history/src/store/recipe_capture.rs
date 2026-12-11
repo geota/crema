@@ -1075,9 +1075,9 @@ fn validate_owners(
         // evidence again in the commit transaction, never trust a shell flag.
         if matched.is_empty()
             && c.released_shots.is_empty()
-            && (!previous
+            && (previous
                 .and_then(|r| r.checkpoint.open_run.as_ref())
-                .is_some_and(|open| open.run_id == c.run_id)
+                .is_none_or(|open| open.run_id != c.run_id)
                 || !group_has_rows(tx, &c.run_id)?)
         {
             return Err(refused("Shot-less close needs a separate row contract"));

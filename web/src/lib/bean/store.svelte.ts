@@ -78,6 +78,7 @@ import {
 } from './model';
 import { getBeanImageStore } from './image-storage';
 import { planRoasterDelete } from './roaster-delete';
+import { assertOrdinaryLibraryWriter, type CaptureMarker, type LibraryFacts, type BagUpdate, type UnownedDebit } from '#lib/history-db/recipe-capture.js';
 
 // ── localStorage keys (versioned envelope) ─────────────────────────────
 
@@ -151,6 +152,8 @@ function dedupById<T extends { id: string }>(rows: T[]): T[] {
 }
 
 interface LibraryEnvelope {
+	/** Local-only receipt marker: never copied into a portable backup. */
+	recipeEffect?: CaptureMarker;
 	schemaVersion: number;
 	beans: Bean[];
 	roasters: Roaster[];
@@ -219,7 +222,7 @@ function libraryOf(env: LibraryEnvelope): LibraryEnvelope {
 	const roasters = dedupById(coerced(env.roasters, coerceRoaster));
 	const grinders = dedupById(coerced(Array.isArray(env.grinders) ? env.grinders : [], coerceGrinder));
 	keepSkippedRows(LIBRARY_KEY, skipped, LIBRARY_WHAT);
-	return { schemaVersion: LIBRARY_SCHEMA, beans, roasters, grinders };
+	return { schemaVersion: LIBRARY_SCHEMA, beans, roasters, grinders, recipeEffect: env.recipeEffect };
 }
 
 // ── BeanLibraryStore ───────────────────────────────────────────────────
@@ -378,6 +381,76 @@ export class BeanLibraryStore {
 
 	// ── Persistence ──────────────────────────────────────────────────
 
+	/** Reload the envelope under exclusive capture or checked shared admission. */
+	recipeCaptureFacts(): LibraryFacts {
+		const { env, read } = readLibrary();
+		if ((read !== 'loaded' && read !== 'absent') || storeHealth(LIBRARY_KEY) === 'damaged') {
+			throw new Error('Cannot read the local recipe library');
+		}
+		this.envelope = env;
+		return {
+			marker: env.recipeEffect ?? null,
+			bags: this.beans.map((b) => ({ beanId: b.id, weight: bagWeight(b) }))
+		};
+	}
+
+	/** One checked storage replacement, not per-bag updates or a separate marker key. */
+	saveRecipeCaptureEffects(expected: LibraryFacts, marker: CaptureMarker, updates: BagUpdate[]): void {
+		const facts = this.recipeCaptureFacts();
+		if (JSON.stringify(facts) !== JSON.stringify(expected)) throw new Error('Local recipe library changed');
+		const next = new Map<string, number>();
+		for (const update of updates) {
+			const bean = this.getBean(update.beanId);
+			if (!bean || next.has(bean.id) || Math.fround(bean.remaining) !== Math.fround(update.before.remaining) ||
+				Math.fround(bean.bagSize) !== Math.fround(update.before.bagSize) || !Number.isFinite(update.remaining)) {
+				throw new Error('Local recipe bag changed');
+			}
+			next.set(bean.id, update.remaining);
+		}
+		const now = Date.now();
+		const envelope = { ...this.envelope, recipeEffect: marker, beans: this.envelope.beans.map((b) =>
+			next.has(b.id) ? { ...b, remaining: next.get(b.id)!, updatedAt: now } : b) };
+		if (!writeJsonChecked(LIBRARY_KEY, envelope)) throw new Error('Local recipe library save failed');
+		this.envelope = envelope;
+	}
+
+	/**
+	 * An unowned shot's bag change by the core's rule (`shot_debit`), from
+	 * the library as stored now, without writing it: the local recipe
+	 * journal freezes it, then delivers it ({@link applyUnownedDebit}).
+	 */
+	unownedDebitPlan(beanId: string, doseG: number | null, debit: boolean): { plan: ShotDebit; debit: UnownedDebit | null } {
+		this.recipeCaptureFacts();
+		const bean = this.getBean(beanId);
+		const plan = JSON.parse(wasmShotDebitJson(JSON.stringify({
+			hasBag: true,
+			bag: bean ? bagWeight(bean) : undefined,
+			doseG: doseG ?? undefined,
+			debit
+		} satisfies ShotDebitInput))) as ShotDebit;
+		return { plan, debit: bean && plan.remaining != null ? { beanId: bean.id, before: bean.remaining, remaining: plan.remaining } : null };
+	}
+
+	/**
+	 * Deliver an unowned shot's frozen bag update, idempotently: while its
+	 * journal is pending no other writer moves the bag, so it is still at
+	 * `before` (apply) or already at `remaining` (landed before a lost reply
+	 * or a reload). Anything else fails closed. The recipe marker is
+	 * unchanged: this is not a native recipe effect.
+	 */
+	applyUnownedDebit(debit: UnownedDebit): void {
+		this.recipeCaptureFacts();
+		const bean = this.getBean(debit.beanId);
+		if (!bean || !Number.isFinite(debit.remaining) || debit.remaining < 0) throw new Error('Unowned debit names a missing bag');
+		if (Math.fround(bean.remaining) === Math.fround(debit.remaining)) return;
+		if (Math.fround(bean.remaining) !== Math.fround(debit.before)) throw new Error('Unowned debit bag weight changed');
+		const now = Date.now();
+		const envelope = { ...this.envelope, beans: this.envelope.beans.map((b) =>
+			b.id === bean.id ? { ...b, remaining: debit.remaining, updatedAt: now } : b) };
+		if (!writeJsonChecked(LIBRARY_KEY, envelope)) throw new Error('Local recipe library save failed');
+		this.envelope = envelope;
+	}
+
 	private persist(): void {
 		writeJson(LIBRARY_KEY, this.envelope);
 	}
@@ -391,7 +464,8 @@ export class BeanLibraryStore {
 	/** Wipe the entire library (beans + roasters + active pointer) — for a
 	 *  "replace from backup" restore, which writes the bundle fresh after. */
 	clearAll(): void {
-		this.envelope = emptyLibrary();
+		assertOrdinaryLibraryWriter();
+		this.envelope = { ...emptyLibrary(), recipeEffect: this.envelope.recipeEffect };
 		this.activeId = null;
 		this.activeGrinderPtr = null;
 		this.persist();
@@ -411,6 +485,7 @@ export class BeanLibraryStore {
 		grinders: Grinder[] = this.allGrinders,
 		clearActiveGrinder = false
 	): boolean {
+		assertOrdinaryLibraryWriter();
 		this.envelope = { ...this.envelope, beans, roasters, grinders };
 		let stored = writeJsonChecked(LIBRARY_KEY, this.envelope);
 		if (clearActive && this.activeId !== null) {
@@ -428,6 +503,7 @@ export class BeanLibraryStore {
 
 	/** Insert a new bean (must have a unique id; replaces if id collides). */
 	upsertBean(bean: Bean): void {
+		assertOrdinaryLibraryWriter();
 		const now = Date.now();
 		const next = { ...bean, updatedAt: now };
 		const idx = this.envelope.beans.findIndex((b) => b.id === bean.id);
@@ -445,6 +521,7 @@ export class BeanLibraryStore {
 
 	/** Patch one or more fields on a bean. No-op if the id is unknown. */
 	updateBean(id: string, patch: Partial<Bean>): void {
+		assertOrdinaryLibraryWriter();
 		const idx = this.envelope.beans.findIndex((b) => b.id === id);
 		if (idx < 0) return;
 		const updated: Bean = {
@@ -483,6 +560,7 @@ export class BeanLibraryStore {
 	 * which a module-scope store can't do under Option 3.
 	 */
 	deleteBean(id: string): void {
+		assertOrdinaryLibraryWriter();
 		const doomed = this.envelope.beans.filter((b) => b.id === id && b.deletedAt == null);
 		if (doomed.length === 0) return;
 		const now = Date.now();
@@ -519,6 +597,7 @@ export class BeanLibraryStore {
 	 * `updatedAt` included. A row deleted meanwhile stays deleted: `false`.
 	 */
 	saveEditedBean(bean: Bean): boolean {
+		assertOrdinaryLibraryWriter();
 		const idx = this.envelope.beans.findIndex((b) => b.id === bean.id);
 		if (idx < 0) return false;
 		this.envelope = {
@@ -531,6 +610,7 @@ export class BeanLibraryStore {
 
 	/** Toggle the favourite flag. */
 	toggleFavourite(id: string): void {
+		assertOrdinaryLibraryWriter();
 		const bean = this.getBean(id);
 		if (!bean) return;
 		this.updateBean(id, { favourite: !bean.favourite });
@@ -538,6 +618,7 @@ export class BeanLibraryStore {
 
 	/** Stamp `archivedAt` to the current time, or clear it (unarchive). */
 	toggleArchived(id: string): void {
+		assertOrdinaryLibraryWriter();
 		const bean = this.getBean(id);
 		if (!bean) return;
 		this.updateBean(id, { archivedAt: bean.archivedAt == null ? Date.now() : null });
@@ -555,6 +636,7 @@ export class BeanLibraryStore {
 	 * first.
 	 */
 	bulkAdd(beans: Bean[], roasters: Roaster[]): void {
+		assertOrdinaryLibraryWriter();
 		if (beans.length === 0 && roasters.length === 0) return;
 		const incomingBeanIds = new Set(beans.map((b) => b.id));
 		const incomingRoasterIds = new Set(roasters.map((r) => r.id));
@@ -583,6 +665,7 @@ export class BeanLibraryStore {
 	 * cue to prompt switch / archive / rate.
 	 */
 	shotDebit(beanId: string | null, doseG: number | null, debit: boolean): ShotDebit {
+		assertOrdinaryLibraryWriter();
 		const bean = beanId ? this.getBean(beanId) : null;
 		const out = JSON.parse(
 			wasmShotDebitJson(
@@ -600,6 +683,7 @@ export class BeanLibraryStore {
 
 	/** {@link shotDebit} for a debit: what one debit took from bag `beanId`. */
 	debitBean(beanId: string, doseG: number): BagDebit {
+		assertOrdinaryLibraryWriter();
 		const out = this.shotDebit(beanId, doseG, true);
 		return { taken: out.bagDebit ?? 0, emptied: out.emptied };
 	}
@@ -619,6 +703,7 @@ export class BeanLibraryStore {
 		replay: boolean;
 		mirrorCopy: boolean;
 	}): ShotBagMove {
+		assertOrdinaryLibraryWriter();
 		const from = input.fromBagId ? this.getBean(input.fromBagId) : null;
 		const to = input.toBagId ? this.getBean(input.toBagId) : null;
 		const plan = JSON.parse(
@@ -728,6 +813,7 @@ export class BeanLibraryStore {
 		oldDoseG: number | null,
 		newDoseG: number | null
 	): number | null {
+		assertOrdinaryLibraryWriter();
 		// A tombstone is not a bag: it never gets grams back (review 4).
 		const bean = this.getBean(beanId);
 		if (!bean) return null;
@@ -747,6 +833,7 @@ export class BeanLibraryStore {
 	// ── Roaster CRUD ─────────────────────────────────────────────────
 
 	upsertRoaster(roaster: Roaster): void {
+		assertOrdinaryLibraryWriter();
 		const next = { ...roaster, updatedAt: Date.now() };
 		const idx = this.envelope.roasters.findIndex((r) => r.id === roaster.id);
 		const roasters =
@@ -762,6 +849,7 @@ export class BeanLibraryStore {
 	}
 
 	updateRoaster(id: string, patch: Partial<Roaster>): void {
+		assertOrdinaryLibraryWriter();
 		const idx = this.envelope.roasters.findIndex((r) => r.id === id);
 		if (idx < 0) return;
 		const updated: Roaster = {
@@ -783,6 +871,7 @@ export class BeanLibraryStore {
 
 	/** {@link saveEditedBean} for a roaster editor's Save. */
 	saveEditedRoaster(roaster: Roaster): boolean {
+		assertOrdinaryLibraryWriter();
 		const idx = this.envelope.roasters.findIndex((r) => r.id === roaster.id);
 		if (idx < 0) return false;
 		this.envelope = {
@@ -812,6 +901,7 @@ export class BeanLibraryStore {
 	 * {@link deleteBean}.
 	 */
 	deleteRoaster(id: string, opts: { localOnly: boolean }): RoasterDeletePlan | null {
+		assertOrdinaryLibraryWriter();
 		const plan = planRoasterDelete(
 			this.envelope.roasters,
 			this.envelope.beans,
@@ -841,6 +931,7 @@ export class BeanLibraryStore {
 	 * nothing deleted).
 	 */
 	deleteRoasterAndBeans(id: string, opts: { localOnly: boolean }): RoasterDeletePlan | null {
+		assertOrdinaryLibraryWriter();
 		// The core plans it (`plan_roaster_delete`): the bags it removes, their
 		// Visualizer ids, the active-bag pointer afterwards, cleared when one of
 		// them was active and never moved to another bag (REVIEW-CORE M3), and
@@ -892,6 +983,7 @@ export class BeanLibraryStore {
 	 * to create a roaster" inline flow and by the Beanconqueror importer.
 	 */
 	ensureRoaster(name: string): Roaster | null {
+		assertOrdinaryLibraryWriter();
 		const trimmed = name.trim();
 		if (!trimmed) return null;
 		const existing = this.findRoasterByName(trimmed);
@@ -906,6 +998,7 @@ export class BeanLibraryStore {
 	 * profile-deletion cascade (wired via `ProfileStore.onDeleted` at boot).
 	 */
 	clearLinksTo(profileId: string): void {
+		assertOrdinaryLibraryWriter();
 		for (const b of this.envelope.beans) {
 			if (b.linkedProfileId === profileId) {
 				this.updateBean(b.id, { linkedProfileId: null });
@@ -917,6 +1010,7 @@ export class BeanLibraryStore {
 
 	/** Set the active bean (or `null` to clear). Drives the brew picker. */
 	setActiveBean(id: string | null): void {
+		assertOrdinaryLibraryWriter();
 		this.activeId = id;
 		this.persistActive();
 	}
@@ -931,6 +1025,7 @@ export class BeanLibraryStore {
 		name: string,
 		opts: { roasterName?: string; roastedOn?: string | null; bagSize?: number } = {}
 	): { bean: Bean; previousActiveId: string | null } {
+		assertOrdinaryLibraryWriter();
 		const bean = blankBean();
 		bean.name = name.trim() || 'New bean';
 		if (opts.roasterName) {
@@ -968,6 +1063,7 @@ export class BeanLibraryStore {
 	 * both are blank.
 	 */
 	addGrinder(name: string, catalogueId = ''): Grinder | null {
+		assertOrdinaryLibraryWriter();
 		const add = coreAddGrinder(this.allGrinders, name, catalogueId);
 		if (!add) return null;
 		if (add.kind !== 'existing') this.putGrinders([add.grinder]);
@@ -990,6 +1086,7 @@ export class BeanLibraryStore {
 	 * becomes the active one, as an add does.
 	 */
 	addAnotherGrinder(name: string, catalogueId = ''): Grinder | null {
+		assertOrdinaryLibraryWriter();
 		const add = coreAddAnotherGrinder(this.allGrinders, name, catalogueId);
 		if (!add) return null;
 		if (add.kind !== 'existing') this.putGrinders([add.grinder]);
@@ -999,6 +1096,7 @@ export class BeanLibraryStore {
 
 	/** A Devices edit's Save (rename, scale, preset): merged onto the row as stored now. */
 	saveGrinderEdit(base: Grinder, edited: Grinder): Grinder | null {
+		assertOrdinaryLibraryWriter();
 		const current = this.getGrinder(base.id);
 		if (!current) return null;
 		const merged = mergeGrinderEdit(base, edited, current);
@@ -1012,6 +1110,7 @@ export class BeanLibraryStore {
 	 * clears the pointer (review F5): Brew shows "No grinder".
 	 */
 	archiveGrinder(id: string): void {
+		assertOrdinaryLibraryWriter();
 		const g = this.getGrinder(id);
 		if (!g) return;
 		const out = coreArchiveGrinder(g, this.activeGrinderPtr);
@@ -1025,6 +1124,7 @@ export class BeanLibraryStore {
 
 	/** An archived grinder back on Devices, same id. */
 	restoreGrinder(id: string): Grinder | null {
+		assertOrdinaryLibraryWriter();
 		const g = this.getGrinder(id);
 		if (!g) return null;
 		const out = coreRestoreGrinder(g);
@@ -1039,6 +1139,7 @@ export class BeanLibraryStore {
 	 * the default scale.
 	 */
 	takeGrinderChoice(choice: GrinderChoice): Grinder | null {
+		assertOrdinaryLibraryWriter();
 		if (choice.kind === 'owned') return this.getGrinder(choice.id);
 		const g =
 			choice.kind === 'archived'
@@ -1061,6 +1162,7 @@ export class BeanLibraryStore {
 	 * `null` = the pointer stays. Nothing here changes the pointer.
 	 */
 	saveStagedGrinders(staged: readonly Grinder[], bag: Bean): string | null {
+		assertOrdinaryLibraryWriter();
 		if (staged.length === 0) return null;
 		const out = stagedGrindersOnSave(this.allGrinders, staged, bag, this.activeGrinderPtr);
 		this.putGrinders(out.grinders);
@@ -1069,6 +1171,7 @@ export class BeanLibraryStore {
 
 	/** Point Brew at a grinder (`null` = no grinder). */
 	setActiveGrinder(id: string | null): void {
+		assertOrdinaryLibraryWriter();
 		if (this.activeGrinderPtr === id) return;
 		this.activeGrinderPtr = id;
 		this.persistActiveGrinder();
@@ -1080,6 +1183,7 @@ export class BeanLibraryStore {
 	 * starred); the star never changes. Stored only when the value changed.
 	 */
 	saveBagGrind(beanId: string, grinder: Grinder | null, grind: string): GrindSave | null {
+		assertOrdinaryLibraryWriter();
 		const bean = this.getBean(beanId);
 		if (!bean) return null;
 		const out = coreSaveBagGrind(bean, grinder, grind);
@@ -1089,11 +1193,13 @@ export class BeanLibraryStore {
 
 	/** Store a bag the core produced (a grind save), its `updatedAt` as the core set it. */
 	storeBagFromCore(bean: Bean): void {
+		assertOrdinaryLibraryWriter();
 		this.replaceBean(bean);
 	}
 
 	/** The Visualizer sync is POSTing bag `id` for the first time (see {@link deleteBean}). */
 	beginFirstUpload(id: string): void {
+		assertOrdinaryLibraryWriter();
 		this.firstUploads.add(id);
 		const now = Date.now();
 		writeFirstUploads({ ...readFirstUploads(now), [id]: now });
@@ -1105,6 +1211,7 @@ export class BeanLibraryStore {
 	 * `updatedAt`: not a local edit. A row bound already is left alone.
 	 */
 	bindFirstUpload(id: string, visualizerId: string): void {
+		assertOrdinaryLibraryWriter();
 		const row = this.envelope.beans.find((b) => b.id === id);
 		if (!row || row.visualizerId) return;
 		this.replaceBean({ ...row, visualizerId });
@@ -1112,6 +1219,7 @@ export class BeanLibraryStore {
 
 	/** The first upload of bag `id` ended, landed or not. */
 	endFirstUpload(id: string): void {
+		assertOrdinaryLibraryWriter();
 		this.firstUploads.delete(id);
 		const { [id]: _ended, ...rest } = readFirstUploads(Date.now());
 		writeFirstUploads(rest);
@@ -1119,6 +1227,7 @@ export class BeanLibraryStore {
 
 	/** Records for grinder names an import carried that no grinder has yet. */
 	addGrindersForNames(names: readonly string[]): Grinder[] {
+		assertOrdinaryLibraryWriter();
 		const fresh = grindersForNames(this.allGrinders, names);
 		this.putGrinders(fresh);
 		return fresh;
@@ -1130,6 +1239,7 @@ export class BeanLibraryStore {
 	 * built the rows.
 	 */
 	putImportedGrinders(rows: readonly Grinder[]): void {
+		assertOrdinaryLibraryWriter();
 		this.putGrinders(rows.map((g) => ({ ...g, name: cleanGrinderName(g.name) })));
 	}
 
@@ -1148,6 +1258,7 @@ export class BeanLibraryStore {
 	 * anything changed.
 	 */
 	migrateGrinders(grinderModel: string, settingsReadable = true, settingsQuarantined = false): boolean {
+		assertOrdinaryLibraryWriter();
 		if (!this.canMigrate || !settingsReadable) return false;
 		let m;
 		try {
@@ -1192,6 +1303,7 @@ export class BeanLibraryStore {
 	 * here would make the next sync push every pulled bag straight back.
 	 */
 	replaceBean(bean: Bean): void {
+		assertOrdinaryLibraryWriter();
 		const idx = this.envelope.beans.findIndex((b) => b.id === bean.id);
 		const beans =
 			idx >= 0
@@ -1203,6 +1315,7 @@ export class BeanLibraryStore {
 
 	/** The roaster counterpart of {@link replaceBean}: stored as given, `updatedAt` untouched. */
 	replaceRoaster(roaster: Roaster): void {
+		assertOrdinaryLibraryWriter();
 		const idx = this.envelope.roasters.findIndex((r) => r.id === roaster.id);
 		const roasters =
 			idx >= 0
@@ -1228,6 +1341,17 @@ export function getBeanLibraryStore(): BeanLibraryStore {
 		// After the library has loaded (#488): the stored rows are in memory.
 		runGrinderMigration(store);
 	}
+	return store;
+}
+
+/**
+ * The local recipe boot's library before recovery: the same singleton, but
+ * its first construction skips the load migration, a library write that
+ * needs admission no writer holds yet. The caller runs
+ * {@link runGrinderMigration} under checked admission once recovery is done.
+ */
+export function getBeanLibraryStoreForRecovery(): BeanLibraryStore {
+	store ??= new BeanLibraryStore();
 	return store;
 }
 

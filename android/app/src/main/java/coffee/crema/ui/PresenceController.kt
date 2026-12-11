@@ -7,11 +7,9 @@ import coffee.crema.ble.companion.CompanionCoordinator
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
 import coffee.crema.core.IdleActivity
-import coffee.crema.core.IdleSleepInput
 import coffee.crema.core.MachineState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,14 +71,23 @@ internal class PresenceController(
 ) {
     /** The idle-sleep timer's feed (see [IdleSleepRunner]): every input goes to
      *  the core with `elapsedRealtime`, and the output (the Sleep write, a
-     *  throttled UserPresent poke on activity, events) routes like any other. */
+     *  throttled UserPresent poke on activity, events) routes like any other.
+     *  Its tick is the core's one presence tick: the schedule (local and UTC
+     *  time of the same instant, whose difference the core watches for DST),
+     *  then the idle sleep, in the core's order (#1026 review 7). */
     private val idleSleep by lazy {
         IdleSleepRunner(
             scope = scope,
             clock = { SystemClock.elapsedRealtime() },
             feed = { input, now ->
                 lane.route("Idle sleep") { bridge.idleSleep(idleSleepInputJson(input), now.toULong()) }
-                if (input == IdleSleepInput.Tick) onIdleSleepTick()
+            },
+            onTick = { now ->
+                lane.route("Presence tick") {
+                    val utc = System.currentTimeMillis()
+                    bridge.presenceTick(ScheduleClock.localNowMs(utc), utc, now.toULong(), now.toULong())
+                }
+                onIdleSleepTick()
             },
         )
     }
@@ -121,12 +128,9 @@ internal class PresenceController(
     private var nearbyPausedAddress: String? = null
 
     init {
-        lane.on<Event.IdleSleepRequested> { event ->
+        lane.on<Event.IdleSleepRequested> {
             lastIdleSleepAtMs = SystemClock.elapsedRealtime()
-            appendLog(
-                "Idle for ${uiState().idleSleepMin} min — putting the DE1 to sleep" +
-                    if (event.content.attempt > 1u) " (retry)" else "",
-            )
+            appendLog("Idle for ${uiState().idleSleepMin} min — putting the DE1 to sleep")
         }
         lane.on<Event.IdleSleepBlocked> { event ->
             appendLog(
@@ -134,7 +138,6 @@ internal class PresenceController(
                     (event.content.state?.let { " (${it.string})" } ?: ""),
             )
         }
-        lane.on<Event.IdleSleepUnconfirmed> { appendLog("Idle sleep: the DE1 never reported Sleep — timer re-armed") }
         lane.on<Event.ScheduleDue> { event ->
             appendLog(if (event.content.action == coffee.crema.core.ScheduleAction.Wake) "Schedule — wake time" else "Schedule — sleep time")
         }
@@ -160,16 +163,6 @@ internal class PresenceController(
     fun pushSchedule() {
         val schedule = scheduleJson()
         lane.route("Schedule") { bridge.setMachineSchedule(schedule, ScheduleClock.localNowMs()) }
-    }
-
-    /** One schedule check: local and UTC time of the same instant (their
-     *  difference is the zone offset, which the core watches for DST), and
-     *  the core clock. */
-    fun scheduleTick() {
-        lane.route("Schedule") {
-            val utc = System.currentTimeMillis()
-            bridge.scheduleTick(ScheduleClock.localNowMs(utc), utc, SystemClock.elapsedRealtime().toULong())
-        }
     }
 
     // ── The idle-sleep timer ─────────────────────────────────────────────────
@@ -209,7 +202,7 @@ internal class PresenceController(
         noteDisplayActivity()
         idleSleep.activity(IdleActivity.Foreground)
         // A foreground return is when a throttled tick catches up.
-        scheduleTick()
+        idleSleep.tick()
     }
 
     // ── Sleep & screensaver ───────────────────────────────────────────────────
@@ -281,14 +274,8 @@ internal class PresenceController(
      *  existing operation guards block it (de1app + Decenza). The independent
      *  machine sleep and schedule clocks retain their own cadences. */
     fun startScreensaverClock(ui: StateFlow<MainUiState>) {
+        // The schedule and the idle sleep, one tick while Crema runs.
         idleSleep.start()
-        // The schedule: on the idle tick's cadence while Crema runs.
-        scope.launch {
-            while (true) {
-                delay(IDLE_SLEEP_TICK_MS)
-                scheduleTick()
-            }
-        }
         scope.launch {
             val prefs = ui.map { it.screensaverAfterMin to it.saverVisible }
                 .distinctUntilChanged()

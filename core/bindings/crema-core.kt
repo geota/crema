@@ -2782,13 +2782,6 @@ data class EventScheduleDueInner (
 	val action: ScheduleAction
 )
 
-/// Generated type representing the anonymous struct variant `IdleSleepRequested` of the `Event` Rust enum
-@Serializable
-data class EventIdleSleepRequestedInner (
-	/// Which send of this idle episode.
-	val attempt: UByte
-)
-
 /// Generated type representing the anonymous struct variant `IdleSleepBlocked` of the `Event` Rust enum
 @Serializable
 data class EventIdleSleepBlockedInner (
@@ -3718,23 +3711,17 @@ sealed class Event {
 	@SerialName("ScheduleSlept")
 	object ScheduleSlept: Event()
 	/// The idle-sleep timer ("Sleep after") sent Sleep — see
-	/// [`de1_domain::idle_sleep`]. `attempt` is 1 for the episode's send, 2
-	/// for the one retry of a send the machine never confirmed. The shells
-	/// log it; the Sleep report that follows raises the screensaver like any
-	/// sleep the user didn't ask for.
+	/// [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
+	/// retried. The shells log it; the Sleep report that follows raises the
+	/// screensaver like any sleep the user didn't ask for.
 	@Serializable
 	@SerialName("IdleSleepRequested")
-	data class IdleSleepRequested(val content: EventIdleSleepRequestedInner): Event()
+	object IdleSleepRequested: Event()
 	/// The idle-sleep timer has expired but can't send Sleep yet; it retries
 	/// on every tick. Edge-triggered: once per reason, not once per tick.
 	@Serializable
 	@SerialName("IdleSleepBlocked")
 	data class IdleSleepBlocked(val content: EventIdleSleepBlockedInner): Event()
-	/// The machine never reported the timer's Sleep (sent twice); the
-	/// countdown re-armed in full rather than re-sending every tick.
-	@Serializable
-	@SerialName("IdleSleepUnconfirmed")
-	object IdleSleepUnconfirmed: Event()
 	/// An espresso shot began.
 	@Serializable
 	@SerialName("ShotStarted")
@@ -13909,6 +13896,12 @@ enum class StopReason(val string: String) {
 	/// `stop_by_scale_button`; the shells show it on the live Last shot card.
 	@SerialName("ScaleButton")
 	ScaleButton("ScaleButton"),
+	/// The milk probe reached the steam target (`crate::milk_stop`,
+	/// milk-probes spec §3.2). A steam stop, never an espresso one: it ends
+	/// the open `Steam` session with an Idle request, as every app stop does
+	/// (decision 41).
+	@SerialName("MilkTemperature")
+	MilkTemperature("MilkTemperature"),
 }
 
 /// Generated type representing the anonymous struct variant `RateLimited` of the `SyncFailure` Rust enum

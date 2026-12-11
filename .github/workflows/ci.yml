@@ -133,7 +133,8 @@ jobs:
             echo "  - 'web/**'"
             echo "  - '.nvmrc'"
             echo "  - 'scripts/history-wasm-*'"
-            crates de1-history-wasm
+            # The recipe capture page loads the core too.
+            { crates de1-wasm; crates de1-history-wasm; } | sort -u
             echo "  - 'core/Cargo.toml'"
             echo "  - 'core/Cargo.lock'"
             common
@@ -1040,6 +1041,20 @@ jobs:
           path: web/src/lib/history-db/wasm/
           retention-days: 3
 
+      # The core the recipe capture fault page drives (tests/browser/r1w).
+      - name: pnpm wasm (the core, for the browser tests)
+        if: needs.changes.result != 'success' || needs.changes.outputs.history-browser == 'true'
+        working-directory: web
+        run: pnpm run wasm
+
+      - name: Upload the core wasm
+        if: needs.changes.result != 'success' || needs.changes.outputs.history-browser == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-wasm
+          path: web/src/lib/wasm/
+          retention-days: 3
+
   # ─────────────────────────────────────────────────────────────────────
   # The SQLite history's web gate (#310 PLAN W0): the history-wasm-build job's build
   # in a dedicated Worker on real OPFS (sahpool), in Playwright's Chromium
@@ -1099,6 +1114,12 @@ jobs:
         with:
           name: history-wasm
           path: web/src/lib/history-db/wasm/
+
+      - name: Download the core wasm
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: core-wasm
+          path: web/src/lib/wasm/
 
       # Cached browsers and system packages (#766).
       - name: Install Playwright's Chromium and WebKit
