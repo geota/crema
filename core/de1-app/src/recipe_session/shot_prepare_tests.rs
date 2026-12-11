@@ -756,6 +756,56 @@ fn a_resume_uploads_nothing() {
     assert_eq!(phase(&core), RunPhase::Ended);
 }
 
+/// M10 and the resume order: the shell sends its profile, then the run
+/// resumes. The step's values go back on the desired profile as state (the
+/// stop target follows) with nothing uploaded; the user's start uploads
+/// them before the shot.
+#[test]
+fn a_resume_after_the_shells_send_restores_the_steps_values_for_the_next_start() {
+    let latte = profile("profile:latte");
+    let mut core = synced(&profile("profile:daily"));
+    arm(
+        &mut core,
+        json!([shot("s_shot0001", "profile:latte", 45.0)]),
+        &[("s_shot0001", &latte)],
+    );
+    let _ = core.on_tick(1_000);
+    let checkpoint = core.recipe_local_checkpoint(now(1_500)).unwrap();
+    let stamp = de1_domain::CaptureRevision {
+        authority: authority(),
+        lineage: "local-test".into(),
+        revision: 1,
+    };
+    let saved = de1_domain::CaptureCheckpoint {
+        stamp: stamp.clone(),
+        open_run: checkpoint.open_run,
+        session_json: checkpoint.session_json,
+    };
+
+    let mut core = synced(&latte);
+    assert_eq!(desired(&core).1, CupChanges::default());
+    let _ = core
+        .recipe_resume_local(&saved, &stamp, now(60_000))
+        .unwrap();
+    assert_eq!(desired(&core).1, step_qc(&latte, 45.0));
+    assert_eq!(core.target_source().unwrap().1.yield_g, Some(45.0));
+    for t in [61_000, 62_000, 70_000] {
+        let out = core.on_tick(t);
+        assert!(uploads(&out) == 0 && stored(&out).is_empty(), "at {t}");
+    }
+    assert!(!core.profile_sync_upload_owed());
+    // The user starts a shot: the step's values upload before it.
+    let started = core.start_shot(
+        &latte,
+        &CupChanges::default(),
+        Duration::from_millis(71_000),
+    );
+    assert!(started.accepted);
+    assert_eq!(uploads(&started.output), 1);
+    assert_eq!(desired(&core).1, step_qc(&latte, 45.0));
+    assert_eq!(phase(&core), RunPhase::Armed);
+}
+
 /// The close a foreign profile makes is one the history store accepts:
 /// for a run with nothing made, and for a hand brew with a Shot step, whose
 /// row its frozen selections recover.

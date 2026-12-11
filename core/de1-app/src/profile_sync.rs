@@ -113,6 +113,18 @@ struct Desired {
     fingerprint: String,
 }
 
+impl Desired {
+    fn new(profile: &CremaProfile, qc: &CupChanges) -> Self {
+        let qc = de1_domain::normalize_cup_changes(profile, qc);
+        Self {
+            fingerprint: de1_domain::effective_profile_fingerprint(profile, &qc)
+                .unwrap_or_default(),
+            profile: profile.clone(),
+            qc,
+        }
+    }
+}
+
 /// Which sync upload an upload is: carried on the core's in-flight upload so
 /// its completion or failure is attributed to the generation that sent it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +151,10 @@ pub(crate) struct ProfileSync {
     rejected: Option<String>,
     /// A changed desired profile uploads no sooner than this.
     settle_at: Option<Duration>,
+    /// The desired profile was restored with nobody there (a resume putting
+    /// a recipe step's values back): not uploaded until the next desired
+    /// change or re-send, which a start makes too (M10).
+    restored: bool,
 }
 
 /// How long a changed desired profile rests before it uploads: de1app's 0.5 s
@@ -180,12 +196,28 @@ impl ProfileSync {
         let changed = self.desired.as_ref().map(|d| &d.fingerprint)
             != desired.as_ref().map(|d| &d.fingerprint);
         self.desired = desired;
+        self.restored = false;
         if changed {
             self.attempt = 0;
             self.retry_at = None;
             self.rejected = None;
             self.settle_at = Some(now + DESIRED_SETTLE);
         }
+    }
+
+    /// The desired profile's values changed with nobody there: it holds
+    /// them for the stop targets and the next start, and uploads nothing
+    /// until [`set_desired`](Self::set_desired) is next called.
+    fn restore_desired(&mut self, desired: Desired) {
+        if self.desired.as_ref().map(|d| &d.fingerprint) == Some(&desired.fingerprint) {
+            return;
+        }
+        self.desired = Some(desired);
+        self.restored = true;
+        self.attempt = 0;
+        self.retry_at = None;
+        self.rejected = None;
+        self.settle_at = None;
     }
 
     /// Upload without waiting for the settle: a shot start.
@@ -236,6 +268,7 @@ impl ProfileSync {
         let due = link.settled
             && link.state_seen
             && ready
+            && !self.restored
             && self.in_flight.is_none()
             && self.last_pushed.as_ref() != Some(&desired.fingerprint)
             && self.rejected.as_ref() != Some(&desired.fingerprint)
@@ -254,6 +287,7 @@ impl ProfileSync {
         };
         self.in_flight.is_some()
             || (link.settled
+                && !self.restored
                 && self.attempt == 0
                 && self.retry_at.is_none()
                 && self.last_pushed.as_ref() != Some(&desired.fingerprint)
@@ -427,14 +461,7 @@ impl CremaCore {
         profile: Option<&CremaProfile>,
         qc: &CupChanges,
     ) {
-        let desired = profile.map(|p| {
-            let qc = de1_domain::normalize_cup_changes(p, qc);
-            Desired {
-                fingerprint: de1_domain::effective_profile_fingerprint(p, &qc).unwrap_or_default(),
-                profile: p.clone(),
-                qc,
-            }
-        });
+        let desired = profile.map(|p| Desired::new(p, qc));
         let new_id = desired.as_ref().map(|d| d.profile.id.clone());
         let old_id = self
             .profile_sync
@@ -462,6 +489,17 @@ impl CremaCore {
             self.user_session.weight_target_disabled = false;
         }
         self.profile_sync.set_desired(desired, self.clock);
+        self.refresh_auto_stop_targets();
+    }
+
+    /// The desired profile with `qc` as its values, uploading nothing until
+    /// the next desired change (a resume, M10): the stop targets follow.
+    pub(crate) fn restore_desired_profile(&mut self, qc: &CupChanges) {
+        let Some((profile, _)) = self.profile_sync.desired_profile() else {
+            return;
+        };
+        let desired = Desired::new(&profile.clone(), qc);
+        self.profile_sync.restore_desired(desired);
         self.refresh_auto_stop_targets();
     }
 

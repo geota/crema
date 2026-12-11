@@ -20,7 +20,9 @@
 //! - **Nothing is prepared twice.** A step is prepared once, when it
 //!   becomes pending, and not at all when the desired profile already has
 //!   its fingerprint. A resume prepares nothing (M10): the step stays as
-//!   prepared before the restart, so a headless wake uploads nothing.
+//!   prepared before the restart, and its values go back on a desired
+//!   profile that is its own as state alone, so a headless wake uploads
+//!   nothing and the next start runs them.
 //!
 //! [`end_reason::PROFILE_CHANGED`]: de1_domain::recipe_run::end_reason::PROFILE_CHANGED
 use super::*;
@@ -92,13 +94,22 @@ impl CremaCore {
             .then(|| prepared.step.cup_changes(profile))
     }
 
-    /// A resume: the pending step counts as prepared, and nothing is
-    /// uploaded for it (M10).
+    /// A resume: the pending step counts as prepared, and its values are
+    /// put back on a desired profile that is its own, as state alone: the
+    /// stop targets follow at once, and the upload waits for the next
+    /// desired change or start (M10). Nothing is re-adopted or uploaded.
     pub(crate) fn recipe_resumed_prepared(&mut self) {
         self.user_session.recipe_prepared = self
             .recipe_pending_shot()
             .filter(|(_, profile)| profile.is_some())
             .map(|(prepared, _)| prepared);
+        let Some(profile) = self.profile_sync.desired_profile().map(|(p, _)| p.clone()) else {
+            return;
+        };
+        if self.recipe_shot_changes(&profile).is_some() {
+            let qc = self.cup_qc(Some(&profile));
+            self.restore_desired_profile(&qc);
+        }
     }
 
     /// Prepare the pending Shot step, or end the run when the DE1 was given
