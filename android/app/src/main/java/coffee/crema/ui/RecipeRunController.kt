@@ -1,7 +1,6 @@
 package coffee.crema.ui
 
 import android.os.SystemClock
-import coffee.crema.core.BrewRecipe
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.DeviceRole
 import coffee.crema.core.MachineState
@@ -97,19 +96,6 @@ private val MACHINE_FLOWS = setOf(
 )
 
 /**
- * The unified doc of today's [BrewRecipe] (the doc-JSON seam's stand-in
- * until the unified store lands): converted by the core's
- * `recipe_from_legacy`, as a built-in is. Null when the core can't read it.
- */
-internal fun legacyRecipeDocJson(recipe: BrewRecipe): String? = runCatching {
-    val input = buildJsonObject {
-        put("recipe", coreJson.encodeToJsonElement(BrewRecipe.serializer(), recipe))
-        put("nextPinRank", 0)
-    }
-    coffee.crema.core.recipeCall("recipe_from_legacy", input.toString())
-}.getOrNull()
-
-/**
  * The recipe runner's controller (recipes-unified §3.2–§3.14, R12; web's
  * `RecipeRun`): the core's [RecipeRunView] for the stage-2 boot, and the
  * actions a person takes. Every number and every line is the core's; this
@@ -118,8 +104,8 @@ internal fun legacyRecipeDocJson(recipe: BrewRecipe): String? = runCatching {
  *
  * - **Routing.** Back, Redo and Mark done go to the runner's entry; Start
  *   on a machine step to `recipe_action` (`startMachine`, the Coffee
- *   button's path, #808); Detach to the detach entry; every other action is
- *   a hand input. All through the route's one cut
+ *   button's path, #808), and so do Skip, End, Pause and Resume there;
+ *   Detach to the detach entry; every other action is a hand input. All through the route's one cut
  *   ([LibraryController.recipeHandInput] and friends), so each checkpoint is
  *   durable before the next input.
  * - **Inputs that would be refused are not sent:** a refusal of a hand
@@ -127,7 +113,8 @@ internal fun legacyRecipeDocJson(recipe: BrewRecipe): String? = runCatching {
  *   restart. Start's refusal is only a message (it changes no checkpoint).
  * - **Readings and ticks** ([onReading], [pump]): the weigh scale's readings
  *   ([RecipeScale]) while a hand step is armed on a pour or running, at most
- *   every [FEED_INTERVAL_MS]; a tick when the core asks (`nextWakeMs`).
+ *   every [FEED_INTERVAL_MS]; a tick when the core asks (`nextWakeMs`), on
+ *   any step, so a run left on a machine step times out too.
  * - **Holds** ([refresh]): the screen hold and its timed end, and the
  *   keep-alive leg with its bounded wake lock (session-holder §7.8). The
  *   saver, the firmware flash and the pick lock read the view in
@@ -142,8 +129,7 @@ internal class RecipeRunController(
     private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
     /**
      * The doc-JSON seam: the unified recipe doc for a recipe id, or null
-     * when it can't run here. Today [legacyRecipeDocJson] over the current
-     * library; the unified store answers it once it lands.
+     * when it can't run here ([coffee.crema.brew.RecipeLibraryStore.docJson]).
      */
     @Volatile var recipeDocJson: (String) -> String?,
     /** Whether a scale role is connected now (for [RecipeScale.armScales]). */
@@ -292,9 +278,27 @@ internal class RecipeRunController(
                 put("recipe", kotlinx.serialization.json.Json.parseToJsonElement(doc))
                 put("arm", arm)
                 putJsonObject("validation") {}
+                put("shotProfiles", shotProfiles(doc))
             }.toString()
         }, wall)
         true
+    }
+
+    /**
+     * Each Shot step's profile, frozen at arm (§3.5): the body its Start
+     * runs, by step id. A step whose profile isn't in the library has none,
+     * and its Start is refused.
+     */
+    private fun shotProfiles(doc: String): JsonObject = buildJsonObject {
+        val steps = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(doc).jsonObject["steps"] as? JsonArray }.getOrNull()
+        steps?.forEach { step ->
+            val o = step as? JsonObject ?: return@forEach
+            if ((o["kind"] as? JsonPrimitive)?.content != "shot") return@forEach
+            val stepId = (o["id"] as? JsonPrimitive)?.content ?: return@forEach
+            val profileId = ((o["profile"] as? JsonObject)?.get("id") as? JsonPrimitive)?.content ?: return@forEach
+            val body = library.profileJson(profileId) ?: return@forEach
+            put(stepId, kotlinx.serialization.json.Json.parseToJsonElement(body))
+        }
     }
 
     /** The arm's plan: the scales the seam reports, the units, start on the first pour. */
@@ -339,7 +343,15 @@ internal class RecipeRunController(
                 return@userOp true
             }
             if (s.machineBusyForRecipe()) return@userOp refuse("Finish what the DE1 is doing first")
-            if (target?.group != StepGroup.Hand || !handAllowed(v, target, kind)) return@userOp refuse("Not on this step")
+            if (target == null || !handAllowed(v, target, kind)) return@userOp refuse("Not on this step")
+            // Skip, End, Pause and Resume on a machine step are the runner's
+            // (`recipe_action`); on a hand step, every one is a hand input.
+            if (target.group == StepGroup.Machine && kind in MACHINE_STEP_ACTIONS && runLive(v)) {
+                val step = target.id.takeIf { kind in STEP_ACTIONS }
+                applyResult(library.recipeMachineStepAction(runId, step, kind.string, mono(), wallClock()))
+                return@userOp true
+            }
+            if (target.group != StepGroup.Hand) return@userOp refuse("Not on this step")
             val action = buildJsonObject {
                 put("runId", runId)
                 if (kind in STEP_ACTIONS) put("stepId", target.id)
@@ -485,10 +497,11 @@ internal class RecipeRunController(
         val s = uiFlow.value
         val view = s.recipeRun.view ?: return true
         val step = view.activeStep() ?: return false
-        // Only a hand step takes these, and never while a machine flow runs.
-        if (step.group != StepGroup.Hand || s.machineBusyForRecipe() || !ready() || !library.recipeInputSettled) return false
+        // Never while a machine flow runs. A tick reaches any step (the
+        // run's timeout); only a hand step takes readings.
+        if (s.machineBusyForRecipe() || !ready() || !library.recipeInputSettled) return false
         val mono = mono()
-        val reading = pendingReading.getAndSet(null)
+        val reading = pendingReading.getAndSet(null)?.takeIf { step.group == StepGroup.Hand }
         val input = when {
             reading != null && wantsReading(view, reading) -> buildJsonObject {
                 put("kind", "reading")
@@ -543,6 +556,9 @@ internal class RecipeRunController(
     internal companion object {
         /** The runner's own entry (`recipe_live_runner_action`). */
         val RUNNER_ACTIONS = setOf(RunActionKind.Back, RunActionKind.Redo, RunActionKind.MarkDone)
+
+        /** The runner's actions on a machine step that's running or paused. */
+        val MACHINE_STEP_ACTIONS = setOf(RunActionKind.Skip, RunActionKind.End, RunActionKind.Pause, RunActionKind.Resume)
 
         /** The actions that name a step; the run's (Start, Pause, Resume, End) don't. */
         val STEP_ACTIONS = setOf(RunActionKind.Next, RunActionKind.Skip, RunActionKind.Back, RunActionKind.Redo, RunActionKind.MarkDone)

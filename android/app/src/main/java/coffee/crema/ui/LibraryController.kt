@@ -571,6 +571,27 @@ class LibraryController(
         })
 
     /**
+     * Skip, End, Pause or Resume on a machine step (`recipe_action`, rule E
+     * of #839): the runner's, with its contract. The cut's linked-group
+     * evidence goes with it, so a close can be proven.
+     */
+    internal suspend fun recipeMachineStepAction(runId: String, stepId: String?, action: String, monoMs: Long, atMs: Long): JsonObject {
+        check(action in setOf("skip", "end", "pause", "resume"))
+        return recipeTransition("machine:$runId:${stepId.orEmpty()}:$action", atMs, { it["capture"] as? JsonObject }, request = { cut ->
+            buildJsonObject {
+                put("facts", cut.facts())
+                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+                put("action", buildJsonObject {
+                    put("runId", runId)
+                    stepId?.let { put("stepId", it) }
+                    put("action", action)
+                })
+                put("groupEvidence", cut.groupEvidence())
+            }.toString()
+        }, apply = { _, input -> bridge.recipeActionJson(input) })
+    }
+
+    /**
      * Start the named machine step on the DE1 (`recipe_action` with
      * `startMachine`, §3.7, #808): the core's own start path for that flow,
      * as the Coffee button. The returned output carries its commands; the

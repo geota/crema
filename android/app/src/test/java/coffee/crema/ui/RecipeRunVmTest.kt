@@ -50,6 +50,7 @@ class RecipeRunVmTest {
     @Before fun open() = SafeFile.openAllForTest()
 
     @After fun close() {
+        AppBoot.enabledForTest = null
         VmHarness.end(viewModels)
         reopened?.let(VmHarness::end)
     }
@@ -81,6 +82,7 @@ class RecipeRunVmTest {
     // ── The boot selector ────────────────────────────────────────────────
 
     @Test fun `the stage-2 authority boots the recipe runner and opens the route`() {
+        AppBoot.enabledForTest = true
         val vm = session(boot = null)
         assertEquals(AppBootKind.Recipes, run(vm).boot)
         assertTrue(VmHarness.library(vm).recipeRouteReadyNow)
@@ -88,7 +90,14 @@ class RecipeRunVmTest {
         assertNull(run(vm).view, "no run until one is armed")
     }
 
+    @Test fun `with the build switch off, the stage-2 authority still boots the facade`() {
+        val vm = session(boot = null)
+        assertEquals(AppBootKind.Facade, run(vm).boot)
+        assertFalse(VmHarness.library(vm).recipeRouteReadyNow)
+    }
+
     @Test fun `without the stage-2 authority the facade boots and the route stays closed`() {
+        AppBoot.enabledForTest = true
         HistoryStore.stage2Enabled = false
         val vm = session(boot = null)
         assertEquals(AppBootKind.Facade, run(vm).boot)
@@ -100,10 +109,13 @@ class RecipeRunVmTest {
     }
 
     @Test fun `the selector keeps a remote or a replay on the facade`() {
-        assertEquals(AppBootKind.Recipes, AppBoot.choose(supportsRuns = true, remote = false, replay = false))
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = false, remote = false, replay = false))
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = true, replay = false))
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = false, replay = true))
+        assertEquals(AppBootKind.Recipes, AppBoot.choose(supportsRuns = true, remote = false, replay = false, enabled = true))
+        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = false, remote = false, replay = false, enabled = true))
+        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = true, replay = false, enabled = true))
+        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = false, replay = true, enabled = true))
+        // Off by default, and off: the facade.
+        assertEquals(false, coffee.crema.BuildConfig.RECIPE_BOOT)
+        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = false, replay = false, enabled = false))
     }
 
     @Test fun `a failed recipe boot stops the runner and never falls back to the facade`() {
@@ -252,12 +264,35 @@ class RecipeRunVmTest {
         .jsonObject.getValue("content").jsonObject["recipe_capture"]
         ?.takeUnless { it == JsonNull }?.jsonPrimitive?.content?.toUInt()
 
+    @Test fun `Pause, Resume and End on a machine step are the runner's`() {
+        val vm = session()
+        val doc = """{"v":1,"id":"recipe:example-wait-shot","name":"Example","steps":[""" +
+            """{"id":"s_wait0000","kind":"wait","durationS":30,"advance":"manual"},$shotStep],"createdAt":1,"updatedAt":1}"""
+        vm.recipeRun.recipeDocJson = { id -> doc.takeIf { id == "recipe:example-wait-shot" } }
+        assertTrue(arm(vm, "recipe:example-wait-shot"))
+        assertTrue(act(vm, RunActionKind.Start), "started on the wait")
+        assertTrue(act(vm, RunActionKind.Next), "on to the shot")
+        assertEquals(StepGroup.Machine, run(vm).view?.activeStep()?.group)
+        // #839 rule E: these go to the runner, not to the hand input (which
+        // would refuse them and stop the route).
+        assertTrue(act(vm, RunActionKind.Pause), "paused on a machine step")
+        assertEquals(RunPhase.Paused, run(vm).view?.phase)
+        assertTrue(act(vm, RunActionKind.Resume), "resumed on a machine step")
+        assertEquals(RunPhase.Running, run(vm).view?.phase)
+        assertTrue(act(vm, RunActionKind.End), "ended on a machine step")
+        assertFalse(run(vm).stopped)
+        assertTrue(run(vm).view?.runId == null || run(vm).view?.phase == RunPhase.Ended, "the run ended")
+    }
+
     @Test fun `Start on a machine step goes to the machine, and its flow can be taken out of the recipe`() {
         val vm = session()
         val core = VmHarness.bridge(vm)
         val t0 = SystemClock.elapsedRealtime().toULong()
         core.setWallClock(t0, System.currentTimeMillis().toULong())
-        vm.recipeRun.recipeDocJson = { id -> shotDoc.takeIf { id == "recipe:example-shot" } }
+        // The steps run a profile the library holds: its body is frozen at arm.
+        val held = VmHarness.ownState(vm).profiles.first().id
+        assertNotNull(VmHarness.library(vm).profileJson(held))
+        vm.recipeRun.recipeDocJson = { id -> shotDoc.replace("profile:example", held).takeIf { id == "recipe:example-shot" } }
         assertTrue(arm(vm, "recipe:example-shot"))
         val view = assertNotNull(run(vm).view)
         assertTrue(view.steps.all { it.group == StepGroup.Machine })

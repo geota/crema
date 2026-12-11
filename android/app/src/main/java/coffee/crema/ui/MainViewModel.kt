@@ -703,9 +703,8 @@ class MainViewModel @JvmOverloads constructor(
 
     /**
      * The recipe runner on the stage-2 boot (R12): the core's run view, the
-     * actions, the readings and the holds. Its doc-JSON seam converts today's
-     * library rows with the core (`recipe_from_legacy`) until the unified
-     * store answers it.
+     * actions, the readings and the holds. Recipes arm from the unified
+     * store ([coffee.crema.brew.RecipeLibraryStore.docJson]).
      */
     internal val recipeRun: RecipeRunController = RecipeRunController(
         scope = viewModelScope,
@@ -714,10 +713,9 @@ class MainViewModel @JvmOverloads constructor(
         library = library,
         uiFlow = _ui.state,
         updateUi = { transform -> _ui.update(transform) },
-        recipeDocJson = { id ->
-            val s = _ui.value
-            coffee.crema.brew.RecipeLibraryRules.find(id, s.brewRecipes, s.builtinRecipes)?.let(::legacyRecipeDocJson)
-        },
+        // The unified store's row as the core runs it (a built-in converted
+        // by the core); null for a row this build can't read.
+        recipeDocJson = { id -> guided.recipeDocJson(id) },
         scaleConnected = { role ->
             when (role) {
                 coffee.crema.core.DeviceRole.CupScale -> _ui.value.scaleState == coffee.crema.ble.ScaleBleManager.State.READY
