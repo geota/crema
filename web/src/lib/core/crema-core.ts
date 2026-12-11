@@ -4157,6 +4157,19 @@ export type Event =
 	 */
 	| { type: "FlowCalibrationChanged", content?: undefined }
 	/**
+	 * The core prepared a recipe's Shot step (`recipes-unified.md` §3.6):
+	 * the step's profile is now the desired one. The shell writes `stored`
+	 * to its selection store verbatim: it stays the one writer of the
+	 * profile key, and the core decides the value.
+	 */
+	| { type: "StoreSelection", content: {
+	/**
+	 * The profile key (the step's profile) and the recipe key (the
+	 * run's recipe).
+	 */
+	stored: StoredBrewSelection;
+}}
+	/**
 	 * A profile-sync upload landed: the DE1 now holds the effective profile
 	 * with this fingerprint (the shell's desired one, unless it changed
 	 * meanwhile — the newer one follows). A shot start waits for its own.
@@ -8604,6 +8617,13 @@ export interface RunHolds {
 	reloadWaits: boolean;
 }
 
+/** A headless caller. */
+export enum HeadlessSource {
+	Mqtt = "mqtt",
+	HomeAssistant = "homeAssistant",
+	Widget = "widget",
+}
+
 /**
  * A run as both shells and the relay draw it (§3.2). The runner
  * (`recipe_run`) fills it; before a run it is the armed view of the recipe,
@@ -8634,6 +8654,11 @@ export interface RecipeRunView {
 	 * under the threshold. Start stays available. `None` otherwise.
 	 */
 	startNote?: string;
+	/**
+	 * What armed this run when it wasn't a tap here (§3.8): the card says
+	 * "Armed by Home Assistant · Undo". `None` for a local arm.
+	 */
+	armedBy?: HeadlessSource;
 }
 
 /** A recipe's estimated run time ([`BrewRecipe::estimated_duration`]). */
@@ -9240,6 +9265,13 @@ export enum RunActionKind {
 	 * run, which may be the one that just closed.
 	 */
 	Detach = "detach",
+	/**
+	 * Start the named machine step on the DE1 (§3.7): espresso for a Shot
+	 * step, hot water for a Water step, steam for a Steam step. Only the
+	 * core's `recipe_action` sends it, on a machine that takes app starts;
+	 * the run itself changes when the machine reports the flow.
+	 */
+	StartMachine = "startMachine",
 }
 
 /**
@@ -11827,13 +11859,6 @@ export type GrinderWriteError =
 	| { type: "Unspecified", content?: undefined }
 	/** Any other code, as sent (at most 80 bytes). */
 	| { type: "Other", content: string };
-
-/** A headless caller. */
-export enum HeadlessSource {
-	Mqtt = "mqtt",
-	HomeAssistant = "homeAssistant",
-	Widget = "widget",
-}
 
 /**
  * What the shell saw the user do. Every kind restarts the countdown the
