@@ -128,12 +128,9 @@ internal class PresenceController(
     private var nearbyPausedAddress: String? = null
 
     init {
-        lane.on<Event.IdleSleepRequested> { event ->
+        lane.on<Event.IdleSleepRequested> {
             lastIdleSleepAtMs = SystemClock.elapsedRealtime()
-            appendLog(
-                "Idle for ${uiState().idleSleepMin} min — putting the DE1 to sleep" +
-                    if (event.content.attempt > 1u) " (retry)" else "",
-            )
+            appendLog("Idle for ${uiState().idleSleepMin} min — putting the DE1 to sleep")
         }
         lane.on<Event.IdleSleepBlocked> { event ->
             appendLog(
@@ -141,7 +138,6 @@ internal class PresenceController(
                     (event.content.state?.let { " (${it.string})" } ?: ""),
             )
         }
-        lane.on<Event.IdleSleepUnconfirmed> { appendLog("Idle sleep: the DE1 never reported Sleep — timer re-armed") }
         lane.on<Event.ScheduleDue> { event ->
             appendLog(if (event.content.action == coffee.crema.core.ScheduleAction.Wake) "Schedule — wake time" else "Schedule — sleep time")
         }

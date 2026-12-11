@@ -110,14 +110,19 @@ interface WindowPort {
      *  itself once its fence admits it. */
     fun wake(unattended: Boolean, untilMs: Long?): Ask
 
-    /** Ask the core for a guarded sleep (`prepare_headless_sleep`) under
-     *  [token] until [untilMs]: sent only through this call or [admitSleep],
-     *  and accepted again at transport entry. A notification's [receipt]
-     *  must still match the live authority, here and at transport entry. */
-    fun sleep(receipt: coffee.crema.ShotSleepReceipt?, token: String, untilMs: Long?): Ask
+    /** Ask the core for a guarded sleep (`ask_headless_sleep`) until
+     *  [untilMs], writing nothing: it goes out only through [admitSleep]. */
+    fun sleep(untilMs: Long?): Ask
 
-    /** Admit guarded sleep [intent] now (`admit_headless_sleep`): never a
-     *  new ask. */
+    /** A notification's [receipt] still matches the live authority, on a
+     *  READY link to its machine: checked at each admission, never at the
+     *  ask, so a Sleep now tapped while disconnected waits for the link
+     *  (#1027b review 1). */
+    fun authorized(receipt: coffee.crema.ShotSleepReceipt): Boolean
+
+    /** Admit guarded sleep [intent] now (`admit_headless_sleep`) under
+     *  [token]: never a new ask. Its prepared command is accepted again at
+     *  transport entry, with [receipt] rechecked there. */
     fun admitSleep(intent: UInt, token: String, receipt: coffee.crema.ShotSleepReceipt?): HeadlessOutcome
 
     /** What became of [intent] (`power_status`). */
@@ -167,10 +172,11 @@ interface WindowPort {
  *   sends it when its fence admits it, within the window's deadline, and
  *   says what became of it ([WindowPort.status]); the window only renders
  *   that. It holds and retries nothing itself: a sleep it asked is guarded,
- *   so the window admits it again on each input, but never asks anew, so a
- *   sleep the core dropped (Crema opened, the link it was asked on gone,
- *   something newer) stays dropped. The window's end withdraws what it
- *   asked.
+ *   so the window admits it on each input (a notification's only while its
+ *   receipt is authorized, checked there and not at the ask), but never
+ *   asks anew, so a sleep the core dropped (Crema opened, the link it was
+ *   asked on gone, something newer) stays dropped. Each ask has its own
+ *   intent, and the window's end withdraws only its own.
  * - **One wake.** The core writes one wake per link; [wakeSent] marks that
  *   it went out. An awake DE1 gets no wake and no sleep duty: the window
  *   ends. A link drop while waking waits for the reconnect (up to
@@ -283,8 +289,19 @@ class HeadlessWindow(private val port: WindowPort) {
             when {
                 reason is WindowReason.ScheduledWake -> Unit // the core schedule wakes in process
                 reason.sleep -> {
+                    // Asked and admitted once, by its authority now: Crema
+                    // open, the link is normally ready. Nobody admits it
+                    // later, so one not out now is withdrawn.
                     val receipt = (reason as? WindowReason.NotificationAction)?.receipt
-                    port.log("Headless sleep, Crema open: ${port.sleep(receipt, receipt?.token ?: "open-${++tokens}", null).outcome}")
+                    val asked = port.sleep(null)
+                    val id = asked.intent
+                    val outcome = if (id != null && (receipt == null || port.authorized(receipt))) {
+                        port.admitSleep(id, receipt?.token ?: "open-${++tokens}", receipt)
+                    } else {
+                        asked.outcome
+                    }
+                    if (id != null && outcome != HeadlessOutcome.SENT && outcome != HeadlessOutcome.ALREADY_THERE) port.cancel(id)
+                    port.log("Headless sleep, Crema open: $outcome")
                 }
                 else -> port.log("Headless wake, Crema open: ${port.wake(unattended = false, untilMs = null).outcome}")
             }
@@ -474,7 +491,7 @@ class HeadlessWindow(private val port: WindowPort) {
         val answer = if (next.sleep) {
             val receipt = (next as? WindowReason.NotificationAction)?.receipt
             token = receipt?.token ?: "window-$windowId-${++tokens}"
-            port.sleep(receipt, token, until)
+            port.sleep(until)
         } else {
             port.wake(unattended = !detached && !user, untilMs = until)
         }
@@ -672,10 +689,12 @@ class HeadlessWindow(private val port: WindowPort) {
         }
         if (current != Phase.Starting) {
             if (!sync()) return
-            // The window's guarded sleep goes out only through its admission.
+            // The window's guarded sleep goes out only through its
+            // admission, a notification's only while its receipt holds.
             val id = intent
-            if (id != null && reason.sleep && !intentSent && preflightOk) {
-                if (!render(port.admitSleep(id, token, notificationReceipt))) return
+            val receipt = notificationReceipt
+            if (id != null && reason.sleep && !intentSent && preflightOk && (receipt == null || port.authorized(receipt))) {
+                if (!render(port.admitSleep(id, token, receipt))) return
             }
         }
         // The core schedule wakes it. Once the DE1 has reported a state the

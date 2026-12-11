@@ -846,7 +846,7 @@ mod tests {
 
     /// One minute of ticks from `from` to `to` (local), through the shells'
     /// one entry ([`CremaCore::presence_tick`]): the Sleeps sent and the
-    /// blocked or unconfirmed events.
+    /// blocked events.
     fn run_idle(core: &mut CremaCore, from: i64, to: i64) -> (Vec<i64>, usize) {
         let mut sleeps = Vec::new();
         let mut blocked = 0;
@@ -856,12 +856,7 @@ mod tests {
             blocked += out
                 .events
                 .iter()
-                .filter(|e| {
-                    matches!(
-                        e,
-                        Event::IdleSleepBlocked { .. } | Event::IdleSleepUnconfirmed
-                    )
-                })
+                .filter(|e| matches!(e, Event::IdleSleepBlocked { .. }))
                 .count();
             if state_writes(&out).iter().any(|w| w.first() == Some(&0)) {
                 sleeps.push(t);

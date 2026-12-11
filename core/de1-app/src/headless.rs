@@ -8,18 +8,18 @@
 //!   gets no write at all, so an unattended wake can never stop a shot,
 //!   steam or a maintenance cycle the way the power button's Idle (Stop's
 //!   wire form) would.
-//! - [`CremaCore::headless_sleep`] writes Sleep only to a machine that is
-//!   Idle or SchedIdle with nothing in progress: no shot starting, no shot
-//!   session, nothing pouring, no maintenance cycle and no refill Sleep
-//!   would latch behind.
+//! - [`CremaCore::headless_sleep`] writes Sleep only to a resting machine
+//!   (Idle, SchedIdle, or a Refill the firmware sleeps from directly) with
+//!   nothing in progress: no shot starting, no shot session, nothing
+//!   pouring, no maintenance cycle and no refill Sleep would latch behind.
 //!
 //! Each call is an ask: it becomes the core's one power intent
 //! ([`crate::power`]), superseding whatever stood (a scheduled wake, an
 //! earlier tap the other way), and goes out at once if the fence admits it.
 //! Otherwise it waits, within [`POWER_ASK_TTL`], for the link to be ready
-//! and its first state report, for the report after an earlier write (two
-//! triggers inside that round trip write once; the last one's direction
-//! wins), for a profile upload and its guard, and the core sends it itself
+//! and its first state report, for an earlier write the other way to show
+//! its effect (two triggers inside that round trip write once; the last
+//! one's direction wins), for a profile upload and its guard, and the core sends it itself
 //! on the report or tick that admits it ([`HeadlessOutcome::NotReady`] and
 //! [`HeadlessOutcome::Busy`] say why it waits). It refuses while a firmware
 //! flash holds the DE1, and never acts on a read-only mirror. They write as
@@ -117,14 +117,43 @@ impl CremaCore {
         } else {
             PowerSource::User
         };
-        self.headless_ask(now, PowerAction::Wake, source, None, until)
+        self.headless_ask(now, PowerAction::Wake, source, false, None, until)
     }
 
     /// Put an idle DE1 to sleep, one way, at the core's `now`: see the
     /// module docs. Unguarded: the core sends it itself once admitted.
     pub fn headless_sleep(&mut self, now: Duration) -> (HeadlessOutcome, CoreOutput) {
-        self.headless_ask(now, PowerAction::Sleep, PowerSource::User, None, None)
-            .pair()
+        self.headless_ask(
+            now,
+            PowerAction::Sleep,
+            PowerSource::User,
+            false,
+            None,
+            None,
+        )
+        .pair()
+    }
+
+    /// Ask a guarded one-way sleep standing until the core's `until`
+    /// (default [`POWER_ASK_TTL`] from `now`), writing nothing: it goes out
+    /// only through its asker's
+    /// [`admit_headless_sleep`](Self::admit_headless_sleep), so a shell that
+    /// must authorize it (a notification's receipt, #1027b review 1) asks
+    /// at once and authorizes at each admission. Answered at once if the
+    /// machine already sleeps.
+    pub fn ask_headless_sleep_until(
+        &mut self,
+        now: Duration,
+        until: Option<Duration>,
+    ) -> HeadlessAnswer {
+        self.headless_ask(
+            now,
+            PowerAction::Sleep,
+            PowerSource::User,
+            true,
+            None,
+            until,
+        )
     }
 
     /// Prepare a guarded one-way sleep through the same intent and fence:
@@ -153,6 +182,7 @@ impl CremaCore {
             now,
             PowerAction::Sleep,
             PowerSource::User,
+            true,
             Some(&token),
             until,
         )
@@ -194,28 +224,30 @@ impl CremaCore {
         (outcome, out)
     }
 
-    /// Final admission for the already-prepared command, not a second write.
-    /// A state transition, new request, newer intent or lost link
-    /// invalidates the token.
+    /// Final admission for the already-prepared command, not a second write:
+    /// the preparation is consumed, and the fence runs again for the intent
+    /// it was prepared for, deadline included. A state transition, new
+    /// request, the intent ending or a lost link invalidates the token.
     pub fn accept_headless_sleep(&mut self, token: &str, now: Duration) -> bool {
         self.clock = self.clock.max(now);
         self.accept_power_prepared(token)
     }
 
-    /// One ask: record the intent (superseding any), then the fence. A
-    /// token makes it guarded.
+    /// One ask: record the intent (superseding any), then the fence.
+    /// `prepare`: a guarded sleep's token, to admit it now.
     fn headless_ask(
         &mut self,
         now: Duration,
         action: PowerAction,
         source: PowerSource,
+        guarded: bool,
         prepare: Option<&str>,
         until: Option<Duration>,
     ) -> HeadlessAnswer {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
         let deadline = PowerDeadline::Core(until.unwrap_or(self.clock + POWER_ASK_TTL));
-        let Some(id) = self.ask_power(action, source, deadline, prepare.is_some()) else {
+        let Some(id) = self.ask_power(action, source, deadline, guarded) else {
             return HeadlessAnswer {
                 outcome: HeadlessOutcome::ReadOnly,
                 intent: None,
@@ -236,6 +268,13 @@ impl CremaCore {
     /// from. `None` with nothing due. See
     /// [`IdleSleepPolicy::sleep_due_ms`](de1_domain::idle_sleep::IdleSleepPolicy::sleep_due_ms).
     pub fn idle_sleep_due_ms(&self) -> Option<u64> {
+        // A sleep on its way: nothing is due.
+        if self
+            .power_intent()
+            .is_some_and(|i| i.action == PowerAction::Sleep)
+        {
+            return None;
+        }
         self.idle_sleep.sleep_due_ms()
     }
 }

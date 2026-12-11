@@ -2961,15 +2961,11 @@ export type Event =
 	| { type: "ScheduleSlept", content?: undefined }
 	/**
 	 * The idle-sleep timer ("Sleep after") sent Sleep — see
-	 * [`de1_domain::idle_sleep`]. `attempt` is 1 for the episode's send, 2
-	 * for the one retry of a send the machine never confirmed. The shells
-	 * log it; the Sleep report that follows raises the screensaver like any
-	 * sleep the user didn't ask for.
+	 * [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
+	 * retried. The shells log it; the Sleep report that follows raises the
+	 * screensaver like any sleep the user didn't ask for.
 	 */
-	| { type: "IdleSleepRequested", content: {
-	/** Which send of this idle episode. */
-	attempt: number;
-}}
+	| { type: "IdleSleepRequested", content?: undefined }
 	/**
 	 * The idle-sleep timer has expired but can't send Sleep yet; it retries
 	 * on every tick. Edge-triggered: once per reason, not once per tick.
@@ -2980,11 +2976,6 @@ export type Event =
 	/** The machine state at the time, when known. */
 	state?: MachineState;
 }}
-	/**
-	 * The machine never reported the timer's Sleep (sent twice); the
-	 * countdown re-armed in full rather than re-sending every tick.
-	 */
-	| { type: "IdleSleepUnconfirmed", content?: undefined }
 	/** An espresso shot began. */
 	| { type: "ShotStarted", content?: undefined }
 	/** The shot moved to a new phase. */

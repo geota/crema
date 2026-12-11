@@ -359,7 +359,7 @@ impl From<de1_app::HeadlessOutcome> for HeadlessOutcome {
 }
 
 /// A headless wake's or sleep's result ([`CremaBridge::headless_wake`],
-/// [`CremaBridge::headless_sleep`]).
+/// [`CremaBridge::ask_headless_sleep`]).
 #[derive(uniffi::Record)]
 pub struct HeadlessResult {
     /// What it did.
@@ -5847,21 +5847,14 @@ impl CremaBridge {
     }
 
     /// A headless sleep (widget, window, notification), guarded: an ask the
-    /// core holds until `until_ms` (default 60 s); a write only to an idle
-    /// DE1 with nothing in progress, prepared under `token`. The shell must
-    /// accept this exact preparation at transport entry
-    /// ([`accept_headless_sleep`](Self::accept_headless_sleep)). Not admitted
-    /// now, it goes out only through
-    /// [`admit_headless_sleep`](Self::admit_headless_sleep). See
-    /// `CremaCore::prepare_headless_sleep_until`.
-    pub fn prepare_headless_sleep(
-        &self,
-        token: String,
-        now_ms: u64,
-        until_ms: Option<u64>,
-    ) -> HeadlessResult {
-        let answer = self.core().prepare_headless_sleep_until(
-            token,
+    /// core holds until `until_ms` (default 60 s), writing nothing now. It
+    /// goes out only through
+    /// [`admit_headless_sleep`](Self::admit_headless_sleep), where the shell
+    /// authorizes it, as a command prepared for the shell to accept at
+    /// transport entry ([`accept_headless_sleep`](Self::accept_headless_sleep)).
+    /// See `CremaCore::ask_headless_sleep_until`.
+    pub fn ask_headless_sleep(&self, now_ms: u64, until_ms: Option<u64>) -> HeadlessResult {
+        let answer = self.core().ask_headless_sleep_until(
             std::time::Duration::from_millis(now_ms),
             until_ms.map(std::time::Duration::from_millis),
         );

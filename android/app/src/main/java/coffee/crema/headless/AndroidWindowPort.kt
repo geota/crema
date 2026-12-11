@@ -40,25 +40,15 @@ internal class AndroidWindowPort(
         bridge.headlessWake(now().toULong(), unattended, untilMs?.toULong()).also { deliver(it.output, null) }
     }
 
-    override fun sleep(receipt: coffee.crema.ShotSleepReceipt?, token: String, untilMs: Long?): Ask {
-        if (receipt != null && !notificationAuthorized(receipt)) {
-            appendLog("Sleep now: the notice is no longer authorized")
-            return Ask(HeadlessOutcome.READ_ONLY, null)
-        }
-        return ask("Headless sleep") {
-            bridge.prepareHeadlessSleep(token, now().toULong(), untilMs?.toULong()).also { deliverGuarded(it.output, token, receipt) }
-        }
+    override fun sleep(untilMs: Long?): Ask = ask("Headless sleep") {
+        bridge.askHeadlessSleep(now().toULong(), untilMs?.toULong()).also { deliver(it.output, null) }
     }
 
-    override fun admitSleep(intent: UInt, token: String, receipt: coffee.crema.ShotSleepReceipt?): HeadlessOutcome {
-        if (receipt != null && !notificationAuthorized(receipt)) {
-            appendLog("Sleep now: the notice is no longer authorized")
-            return HeadlessOutcome.READ_ONLY
-        }
-        return ask("Headless sleep") {
-            bridge.admitHeadlessSleep(intent, token, now().toULong()).also { deliverGuarded(it.output, token, receipt) }
-        }.outcome
-    }
+    override fun authorized(receipt: coffee.crema.ShotSleepReceipt) = notificationAuthorized(receipt)
+
+    override fun admitSleep(intent: UInt, token: String, receipt: coffee.crema.ShotSleepReceipt?): HeadlessOutcome = ask("Headless sleep") {
+        bridge.admitHeadlessSleep(intent, token, now().toULong()).also { deliverGuarded(it.output, token, receipt) }
+    }.outcome
 
     /** A prepared Sleep goes out only if the core accepts it again at the
      *  BLE transport entry (and a notification's receipt still holds): a

@@ -81,10 +81,9 @@ class HeadlessWindowTest {
          *  FIRMWARE_UPDATE refuses; BUSY and NOT_READY wait. */
         var fence: HeadlessOutcome? = null
 
-        private class Intent(val id: UInt, val sleep: Boolean, var guarded: Boolean) {
+        private class Intent(val id: UInt, val sleep: Boolean, val guarded: Boolean) {
             var sent = false
             var sentOnLink = false
-            var awaitReport = false
             var bound = false
         }
 
@@ -95,12 +94,19 @@ class HeadlessWindowTest {
         /** A write waits for its report. */
         private var inFlight = false
 
+        /** The last command on its way, until the DE1 shows it: true a
+         *  sleep, false a wake. An intent the other way waits it out. */
+        private var flight: Boolean? = null
+
+        /** The receipt still holds (the live authority's part of
+         *  [authorized]; the link's part is [linkReady]). */
+        var receiptValid = true
+
         /** The asks: a wake's `unattended`. */
         val wakes = mutableListOf<Boolean>()
 
         /** The sleep asks. */
         var sleeps = 0
-        val sleepReceipts = mutableListOf<coffee.crema.ShotSleepReceipt?>()
         val admitReceipts = mutableListOf<coffee.crema.ShotSleepReceipt?>()
         val untils = mutableListOf<Long?>()
 
@@ -114,12 +120,15 @@ class HeadlessWindowTest {
             return ask(sleep = false)
         }
 
-        override fun sleep(receipt: coffee.crema.ShotSleepReceipt?, token: String, untilMs: Long?): Ask {
-            sleepReceipts += receipt
+        override fun sleep(untilMs: Long?): Ask {
             sleeps++
             untils += untilMs
             return ask(sleep = true)
         }
+
+        /** As the session's: READY to the receipt's machine, and the
+         *  receipt still the live one. */
+        override fun authorized(receipt: coffee.crema.ShotSleepReceipt) = receiptValid && linkReady
 
         override fun admitSleep(intent: UInt, token: String, receipt: coffee.crema.ShotSleepReceipt?): HeadlessOutcome {
             admitReceipts += receipt
@@ -149,37 +158,41 @@ class HeadlessWindowTest {
             intent = null
         }
 
+        /** Every ask its own id; the same way inherits what went out. */
         private fun ask(sleep: Boolean): Ask {
             val prev = intent
-            if (prev != null && prev.sleep == sleep) {
-                prev.guarded = sleep
-            } else {
-                if (prev != null) end(PowerEnd.Superseded)
-                intent = Intent(++seq, sleep, guarded = sleep).apply {
-                    awaitReport = inFlight || prev?.sent == true
-                    bound = linkReady && asleep != null
+            if (prev != null) end(PowerEnd.Superseded)
+            intent = Intent(++seq, sleep, guarded = sleep).apply {
+                bound = linkReady
+                if (prev != null && prev.sleep == sleep) {
+                    sent = prev.sent
+                    sentOnLink = prev.sentOnLink
+                    bound = prev.bound || bound
                 }
             }
-            val outcome = admit(prepared = sleep)
+            val outcome = admit(prepared = false)
             return Ask(outcome, intent?.id)
         }
+
+        private fun behind(i: Intent) = flight != null && flight != i.sleep
 
         private fun admit(prepared: Boolean): HeadlessOutcome {
             val i = intent ?: return HeadlessOutcome.GONE
             val state = asleep
             if (!linkReady || state == null) return HeadlessOutcome.NOT_READY
             if (fence == HeadlessOutcome.FIRMWARE_UPDATE) return HeadlessOutcome.FIRMWARE_UPDATE
-            if (!i.awaitReport && state == i.sleep) {
+            if (!behind(i) && state == i.sleep) {
                 end(PowerEnd.Answered(i.sent))
                 return HeadlessOutcome.ALREADY_THERE
             }
-            if (i.awaitReport || i.sentOnLink || inFlight) return HeadlessOutcome.NOT_READY
+            if (behind(i) || i.sentOnLink || inFlight) return HeadlessOutcome.NOT_READY
             fence?.let { return it }
             if (i.guarded && !prepared) return HeadlessOutcome.NOT_READY
             i.sent = true
             i.sentOnLink = true
             i.bound = true
             inFlight = true
+            flight = i.sleep
             writes += if (i.sleep) "sleep" else "wake"
             return HeadlessOutcome.SENT
         }
@@ -189,13 +202,14 @@ class HeadlessWindowTest {
             val prev = asleep
             asleep = nowAsleep
             inFlight = false
+            val landed = flight == nowAsleep
+            if (landed) flight = null
             intent?.let { i ->
-                val awaited = i.awaitReport
-                i.awaitReport = false
                 i.bound = true
+                if (behind(i)) return@let
                 when {
                     nowAsleep == i.sleep -> end(PowerEnd.Answered(i.sent))
-                    !awaited && !i.sleep && prev == false && nowAsleep -> end(PowerEnd.Overruled)
+                    !landed && !i.sleep && prev == false && nowAsleep -> end(PowerEnd.Overruled)
                 }
             }
             admit(prepared = false)
@@ -208,12 +222,12 @@ class HeadlessWindowTest {
             if (ready) return
             asleep = null
             inFlight = false
+            flight = null
             val i = intent ?: return
             if (!i.bound) return
             if (i.sentOnLink && !i.sleep) {
                 i.sentOnLink = false
                 i.bound = false
-                i.awaitReport = false
             } else {
                 end(PowerEnd.LinkLost)
             }
@@ -259,8 +273,11 @@ class HeadlessWindowTest {
 
     @Test fun notificationSleepForwardsItsReceiptWhenCremaIsOpen() {
         val binding = receipt()
+        port.link(true)
+        port.report(false)
         window.start(WindowReason.NotificationAction(binding), builtSession = false, appInFront = true)
-        assertEquals(binding, port.sleepReceipts.single())
+        assertEquals(binding, port.admitReceipts.single())
+        assertEquals(listOf("sleep"), port.writes)
         assertFalse(window.live)
     }
 
@@ -275,15 +292,45 @@ class HeadlessWindowTest {
         assertEquals(1, port.cancels.size, "the window's end withdraws its ask")
     }
 
+    /** #1027b review 1: a Sleep now tapped while the DE1 is disconnected
+     *  is asked at once and waits for READY (its authorization is checked
+     *  at admission, never at the ask), instead of failing on the spot. */
     @Test fun notificationSleepForwardsItsReceiptAfterConnectionWait() {
         val binding = receipt()
         window.start(WindowReason.NotificationAction(binding), builtSession = true, appInFront = false)
-        assertEquals(binding, port.sleepReceipts.single(), "asked at once")
+        assertEquals(1, port.sleeps, "asked at once")
+        assertTrue(port.admitReceipts.isEmpty(), "not admitted before its machine is READY")
+        assertEquals(HeadlessWindow.Phase.Connecting, window.phase, "waiting, not failed")
+        assertTrue(port.notices.isEmpty())
         assertTrue(port.writes.isEmpty())
         link(true)
         report(asleep = false)
         assertEquals(listOf("sleep"), port.writes)
         assertTrue(port.admitReceipts.isNotEmpty() && port.admitReceipts.all { it == binding }, "admitted with its receipt")
+    }
+
+    /** A receipt that no longer holds is never admitted, link or not. */
+    @Test fun aNotificationSleepWhoseReceiptLapsedIsNeverAdmitted() {
+        val binding = receipt()
+        window.start(WindowReason.NotificationAction(binding), builtSession = true, appInFront = false)
+        port.receiptValid = false
+        link(true)
+        report(asleep = false)
+        port.clock += HeadlessWindow.SLEEP_CONNECT_TIMEOUT_MS
+        window.check()
+        assertTrue(port.admitReceipts.isEmpty())
+        assertTrue(port.writes.isEmpty())
+        assertFalse(window.live)
+        // The same with Crema open.
+        val open = FakePort().apply {
+            link(true)
+            report(false)
+            receiptValid = false
+        }
+        HeadlessWindow(open).start(WindowReason.NotificationAction(binding), builtSession = false, appInFront = true)
+        assertTrue(open.admitReceipts.isEmpty())
+        assertTrue(open.writes.isEmpty())
+        assertNull(open.intentId, "nothing left standing that nobody admits")
     }
 
     @Test
