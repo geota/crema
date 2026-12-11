@@ -44,16 +44,45 @@ describe('the Profiles page recipes filter', () => {
 		expect(target.querySelectorAll('.pp-recipe-card').length).toBeGreaterThan(0);
 		expect(target.querySelector('.pp-grid'), 'no profile grid').toBeNull();
 		expect(target.querySelector('.pp-filters'), 'no profile filters').toBeNull();
-		expect(target.textContent).toContain('Showing recipes only');
-		const back = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Show profiles too');
-		expect(back, 'a way back to the whole library').toBeDefined();
+		const chips = [...target.querySelectorAll('[aria-label="Library sections"] button')];
+		expect(chips.map((b) => b.textContent?.trim())).toEqual(['All', 'Recipes', 'Profiles']);
+		expect(chips.find((b) => b.classList.contains('is-active') || b.getAttribute('aria-pressed') === 'true')?.textContent?.trim()).toBe('Recipes');
+	});
+
+	it('?filter=profiles shows the profiles and leaves the recipes out', async () => {
+		const target = await open('http://localhost/profiles?filter=profiles');
+		expect(target.querySelector('.pp-grid')).not.toBeNull();
+		expect(target.querySelector('#recipes')).toBeNull();
+	});
+
+	it('the page is the Library, Recipes first', async () => {
+		const target = await open('http://localhost/profiles');
+		expect(target.querySelector('h1')?.textContent?.trim()).toBe('Library');
+		const recipes = target.querySelector('#recipes')!;
+		const grid = target.querySelector('.pp-grid')!;
+		expect(recipes.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(target.textContent).not.toContain('Guided brews');
+		expect(target.textContent).not.toContain('Manual recipes');
 	});
 
 	it('without the filter the profiles and the recipes both show', async () => {
 		const target = await open('http://localhost/profiles');
 		expect(target.querySelector('.pp-grid')).not.toBeNull();
 		expect(target.querySelector('#recipes')).not.toBeNull();
-		expect(target.textContent).not.toContain('Showing recipes only');
+	});
+
+	it('on the old facade boot, one quiet line says recipes need the history upgrade', async () => {
+		const { appBoot, resetAppBootForTest } = await import('#lib/state/app-boot.svelte.js');
+		appBoot.kind = 'facade';
+		try {
+			const target = await open('http://localhost/profiles');
+			expect(target.querySelector('[data-testid="recipes-need-history"]')?.textContent).toContain('history upgrade');
+			appBoot.kind = 'recipes';
+			flushSync();
+			expect(target.querySelector('[data-testid="recipes-need-history"]')).toBeNull();
+		} finally {
+			resetAppBootForTest();
+		}
 	});
 
 	it('an unknown filter is the whole library', async () => {

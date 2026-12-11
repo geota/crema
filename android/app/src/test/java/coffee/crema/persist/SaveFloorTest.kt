@@ -3,7 +3,7 @@ package coffee.crema.persist
 import android.content.ContextWrapper
 import coffee.crema.beans.BeanLibrary
 import coffee.crema.beans.LibraryStore
-import coffee.crema.brew.RecipeFileStore
+import coffee.crema.brew.RecipeLibraryStore
 import coffee.crema.decent.StolenSerialsCache
 import coffee.crema.decent.StolenSerialsFileStore
 import coffee.crema.history.HistoryStore
@@ -16,6 +16,7 @@ import coffee.crema.profiles.PinnedProfileStore
 import coffee.crema.settings.AppPrefs
 import coffee.crema.settings.SettingsStore
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -43,6 +44,9 @@ class SaveFloorTest {
         }
     }
     private fun file(name: String) = File(tmp.root, name)
+    private val sampleRecipe = coffee.crema.core.BrewRecipe(
+        id = "recipe:sample", name = "Sample", method = "pourover", doseG = 15f, waterG = 250f, createdAt = 1, updatedAt = 1,
+    )
     private val keep = """["what is on disk"]"""
 
     @Before fun reset() {
@@ -68,7 +72,28 @@ class SaveFloorTest {
             Triple("customProfiles.json", "custom profiles") { CustomProfileStore(context, json).save(emptyList()) },
             Triple("pinnedProfiles.json", "pinned profiles list") { PinnedProfileStore(context, json).save(setOf("a")) },
             Triple("hiddenProfiles.json", "hidden profiles list") { HiddenProfileStore(context, json).save(setOf("a")) },
-            Triple("brew-recipes.json", "brew recipes") { RecipeFileStore(context, json).save(RecipeFileStore.Envelope()) },
+            // The recipe library's changes queue their own writes: awaited here.
+            Triple("recipes.json", "recipes") {
+                coroutineScope {
+                    val store = RecipeLibraryStore(tmp.root, this)
+                    store.upsert(sampleRecipe)
+                    store.awaitWrites()
+                }
+            },
+            Triple("recipe-meta.json", "recipe defaults") {
+                coroutineScope {
+                    val store = RecipeLibraryStore(tmp.root, this)
+                    store.hide(store.builtins.first().id)
+                    store.awaitWrites()
+                }
+            },
+            Triple("brew-methods.json", "brewing methods") {
+                coroutineScope {
+                    val store = RecipeLibraryStore(tmp.root, this)
+                    store.setCustomMethods(emptyList())
+                    store.awaitWrites()
+                }
+            },
             Triple("maintenance.json", "maintenance log") { MaintenanceStore(context, json).save(defaultMaintenanceState(0L)) },
             Triple("stolenSerials.json", "stolen serials list") { StolenSerialsFileStore(context).write(StolenSerialsCache(0, "")) },
         )

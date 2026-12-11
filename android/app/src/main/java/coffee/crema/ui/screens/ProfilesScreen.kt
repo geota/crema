@@ -112,10 +112,11 @@ fun ProfilesScreen(
     vm: MainViewModel,
     onNav: (String) -> Unit,
     onConnect: (String) -> Unit,
-    /** The nav argument: `recipes` shows the recipes only (Brew's recipe library link). */
+    /** The nav argument: the section (`recipes`, `profiles`; else All). */
     filter: String? = null,
 ) {
-    val recipesOnly = coffee.crema.ui.NavRestore.recipesOnly(filter)
+    val section = coffee.crema.ui.brewlog.LibrarySection.of(filter)
+    val recipesOnly = !section.showsProfiles
     val ui by vm.ui.collectAsStateWithLifecycle()
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
@@ -198,15 +199,14 @@ fun ProfilesScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Eyebrow("Library")
                     Text(
-                        "Profiles",
+                        "Library",
                         style = MaterialTheme.typography.headlineLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                     )
                     Text(
-                        "${ui.profiles.size} saved · $pinned pinned to favorites",
+                        "${ui.profiles.size} profiles · $pinned pinned to favorites",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -215,7 +215,11 @@ fun ProfilesScreen(
                 CremaSearchPill(
                     query = query,
                     onQueryChange = { query = it },
-                    placeholder = "Search profiles…",
+                    placeholder = when (section) {
+                        coffee.crema.ui.brewlog.LibrarySection.Recipes -> "Search recipes…"
+                        coffee.crema.ui.brewlog.LibrarySection.Profiles -> "Search profiles…"
+                        else -> "Search the library…"
+                    },
                     modifier = if (narrowBar) Modifier.weight(1f) else Modifier.width(240.dp),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -233,14 +237,14 @@ fun ProfilesScreen(
                     CremaButton(onClick = { vm.startNewProfile(coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") }, icon = "plus", label = "New profile")
                 }
             }
-            // Recipes only: the note that says so, and its way out; the
+            // All · Recipes · Profiles (§5.1); on the Recipes section the
             // profile filters have nothing to filter.
-            if (recipesOnly) {
-                RecipesOnlyNote(
-                    onShowAll = { onNav(coffee.crema.ui.NavRestore.PROFILES_ALL) },
-                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
-                )
-            } else {
+            coffee.crema.ui.brewlog.LibrarySectionChips(
+                section,
+                onNav,
+                Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+            )
+            if (!recipesOnly) {
                 // Filter chips (left) + sort selector (right) on one polished row.
                 Row(
                     Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
@@ -279,14 +283,19 @@ fun ProfilesScreen(
             }
             // Scroll position per facet + sort (issue #123), kept in ListMemory
             // across the profile editor route and a host swap.
+            // Recipes first (§5.1), then the profiles under their own head.
             val shownProfiles = if (recipesOnly) emptyList() else sorted
+            val showRecipes = section.showsRecipes && (recipesOnly || effectiveFilter != "hidden")
+            val notice = ui.recipeMigrationNotice
+            val recipeLead = 2 + (if (notice != null) 1 else 0)
+            val recipeRows = if (showRecipes) recipeLead + recipes.size + (if (hiddenRecipeCount > 0) 1 else 0) + (if (recipes.isEmpty()) 1 else 0) else 0
+            val profileLead = recipeRows + if (showRecipes && shownProfiles.isNotEmpty()) 1 else 0
             val gridState = rememberGridMemoryState(
-                profilesListKey(effectiveFilter, facet, sort, sortDesc, showHiddenRecipes) + if (recipesOnly) "|recipes" else "",
+                profilesListKey(effectiveFilter, facet, sort, sortDesc, showHiddenRecipes) + "|" + section.id,
                 shownProfiles.size + recipes.size,
             ) { k ->
-                shownProfiles.indexOfFirst { it.id == k }.takeIf { it >= 0 }
-                    ?: recipes.indexOfFirst { it.id == k }.takeIf { it >= 0 && (recipesOnly || effectiveFilter != "hidden") }
-                        ?.plus(shownProfiles.size + 2)
+                recipes.indexOfFirst { it.id == k }.takeIf { it >= 0 && showRecipes }?.plus(recipeLead)
+                    ?: shownProfiles.indexOfFirst { it.id == k }.takeIf { it >= 0 }?.plus(profileLead)
             }
             LazyVerticalGrid(
                 state = gridState,
@@ -298,50 +307,19 @@ fun ProfilesScreen(
                 verticalArrangement = Arrangement.spacedBy(CremaCardSpec.gridGap),
                 contentPadding = CremaCardSpec.gridContentPadding,
             ) {
-                items(shownProfiles, key = { it.id }) { profile ->
-                    ProfileCard(
-                        profile = profile,
-                        isActive = profile.id == ui.activeProfileId,
-                        weightUnit = ui.weightUnit,
-                        tempUnit = ui.tempUnit,
-                        onLoad = { vm.loadProfile(profile.id) },
-                        onTogglePin = { vm.togglePinProfile(profile.id) },
-                        onEdit = {
-                            // Custom → edit in place. Built-in → "edit a copy"
-                            // (duplicateProfile mints a fresh id, so no list-key
-                            // collision with the original built-in).
-                            if (profile.source == "custom") vm.startEditProfile(profile.id, coffee.crema.core.SaveOrigin.Library) else vm.duplicateProfile(profile.id, coffee.crema.core.SaveOrigin.Library)
-                            onNav("profile-edit")
-                        },
-                        onDuplicate = { vm.duplicateProfile(profile.id, coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") },
-                        onExport = { saveProfile(profile.id) },
-                        onDelete = { vm.deleteProfile(profile.id) },
-                        linkedBags = ui.beans.preferringProfileCount(profile.id),
-                        isHidden = profile.id in ui.hiddenProfileIds,
-                        onArchive = { vm.archiveBuiltinProfile(profile.id) },
-                        onUnarchive = { vm.unarchiveBuiltinProfile(profile.id) },
-                    )
-                }
-                // ── Brew recipes section (hidden while browsing the archive).
-                if (recipesOnly || effectiveFilter != "hidden") {
+                // ── Recipes (hidden while browsing the profile archive).
+                if (showRecipes) {
                     item(key = "recipes-head", span = { GridItemSpan(maxLineSpan) }) {
                         Row(
-                            Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 2.dp),
+                            Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
                             verticalAlignment = Alignment.Bottom,
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Eyebrow("Guided brews")
-                                Text(
-                                    "Brew recipes",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    "Step plans you follow by hand — pick one under Manual recipes in Brew's picker.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            Text(
+                                "Recipes",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
                             CremaButton(
                                 onClick = {
                                     editRecipe(newRecipeFor("pourover", System.currentTimeMillis()), true)
@@ -349,6 +327,15 @@ fun ProfilesScreen(
                                 variant = CremaButtonVariant.Outlined,
                                 icon = "plus",
                                 label = "New recipe",
+                            )
+                        }
+                    }
+                    if (notice != null) {
+                        item(key = "recipes-notice", span = { GridItemSpan(maxLineSpan) }) {
+                            coffee.crema.ui.brewlog.RecipeMigrationNotice(
+                                notice,
+                                onDismiss = vm::dismissRecipeMigrationNotice,
+                                recipeBoot = ui.recipeRun.onRecipes,
                             )
                         }
                     }
@@ -397,32 +384,46 @@ fun ProfilesScreen(
                         }
                     }
                 }
+                // ── Profiles, under their own head after the recipes.
+                if (showRecipes && shownProfiles.isNotEmpty()) {
+                    item(key = "profiles-head", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            "Profiles",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(top = 18.dp, bottom = 2.dp).testTag("library-profiles-head"),
+                        )
+                    }
+                }
+                items(shownProfiles, key = { it.id }) { profile ->
+                    ProfileCard(
+                        profile = profile,
+                        isActive = profile.id == ui.activeProfileId,
+                        weightUnit = ui.weightUnit,
+                        tempUnit = ui.tempUnit,
+                        onLoad = { vm.loadProfile(profile.id) },
+                        onTogglePin = { vm.togglePinProfile(profile.id) },
+                        onEdit = {
+                            // Custom → edit in place. Built-in → "edit a copy"
+                            // (duplicateProfile mints a fresh id, so no list-key
+                            // collision with the original built-in).
+                            if (profile.source == "custom") vm.startEditProfile(profile.id, coffee.crema.core.SaveOrigin.Library) else vm.duplicateProfile(profile.id, coffee.crema.core.SaveOrigin.Library)
+                            onNav("profile-edit")
+                        },
+                        onDuplicate = { vm.duplicateProfile(profile.id, coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") },
+                        onExport = { saveProfile(profile.id) },
+                        onDelete = { vm.deleteProfile(profile.id) },
+                        linkedBags = ui.beans.preferringProfileCount(profile.id),
+                        isHidden = profile.id in ui.hiddenProfileIds,
+                        onArchive = { vm.archiveBuiltinProfile(profile.id) },
+                        onUnarchive = { vm.unarchiveBuiltinProfile(profile.id) },
+                    )
+                }
             }
         }
     }
 
     coffee.crema.ui.brewlog.RecipeEditorSheet(vm, owner = coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES)
-}
-
-/**
- * "Showing recipes only · Show profiles too": Profiles opened on its recipes
- * (`profiles?filter=recipes`, Brew's "All recipes →"), with the way back to
- * the whole library. Both shells' Profiles screens.
- */
-@Composable
-internal fun RecipesOnlyNote(onShowAll: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier.fillMaxWidth().testTag("profiles-recipes-only"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            "Showing recipes only",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        CremaButton(onClick = onShowAll, variant = CremaButtonVariant.Text, label = "Show profiles too")
-    }
 }
 
 @Composable

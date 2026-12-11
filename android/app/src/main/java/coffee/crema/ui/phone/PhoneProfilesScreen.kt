@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
@@ -59,10 +60,11 @@ fun PhoneProfilesScreen(
     vm: MainViewModel,
     onNav: (String) -> Unit,
     onConnect: (String) -> Unit,
-    /** The nav argument: `recipes` shows the recipes only (Brew's "All recipes →"). */
+    /** The nav argument: the section (`recipes`, `profiles`; else All). */
     filter: String? = null,
 ) {
-    val recipesOnly = coffee.crema.ui.NavRestore.recipesOnly(filter)
+    val section = coffee.crema.ui.brewlog.LibrarySection.of(filter)
+    val recipesOnly = !section.showsProfiles
     val ui by vm.ui.collectAsStateWithLifecycle()
     // Search, both facet axes (#124: status all / pinned / hidden, and roast)
     // and sort live in the hoisted ListMemory (issue #123), shared by both
@@ -126,7 +128,7 @@ fun PhoneProfilesScreen(
     Scaffold(
         topBar = {
             CremaPhoneTopBar(
-                title = "Profiles",
+                title = "Library",
                 actions = listOf(
                     BarAction("upload-simple") { importLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
                     BarAction("download-simple") {
@@ -150,51 +152,36 @@ fun PhoneProfilesScreen(
             // or tag) are independent axes (#124), with the core's chips and
             // faceted counts (#623).
             val statusIds = view.statusChips.map { it.id }.toSet()
-            // Recipes only: the note that says so, and its way out; the
-            // profile filters have nothing to filter.
-            if (recipesOnly) {
-                coffee.crema.ui.screens.RecipesOnlyNote(
-                    onShowAll = { onNav(coffee.crema.ui.NavRestore.PROFILES_ALL) },
-                    modifier = Modifier.padding(horizontal = CremaEdge),
-                )
-            } else {
-                CremaFilterChipRow(
-                    chips = (view.statusChips + view.facetChips).map { chip ->
-                        FilterChipSpec(chip.id, chip.label, chip.count.toInt(), icon = if (chip.id == "pinned") "star" else null)
-                    },
-                    isSelected = { id -> (view.statusChips + view.facetChips).any { it.id == id && it.selected } },
-                    onSelect = { id ->
-                        if (id in statusIds) filter = if (filter == id && id != "all") "all" else id
-                        else facet = if (facet == id) null else id
-                    },
-                    trailing = {
-                        CremaSortControl(
-                            keys = profileSortKeys.controlKeys(),
-                            selectedKey = sort,
-                            descending = sortDesc,
-                            onKeyChange = { sort = it },
-                            onToggleDirection = { sortDesc = !sortDesc },
-                        )
-                    },
-                )
-            }
+            // All · Recipes · Profiles (§5.1). The profile filters (status,
+            // roast, sort) sit in the Profiles section, under its head, so
+            // the recipes aren't topped by filters that don't apply to them.
+            coffee.crema.ui.brewlog.LibrarySectionChips(
+                section,
+                onNav,
+                Modifier.padding(start = CremaEdge, end = CremaEdge, bottom = 4.dp),
+            )
             // Scroll position per facet + sort (issue #123), kept in ListMemory
             // across the profile / recipe editor routes and a host swap. Rows:
             // search, the profiles (or the empty note), then the recipes after
             // their header + "Your methods".
+            // Rows: search, the recipes after their head (and the notice) and
+            // "Your methods", then the profiles under theirs (§5.1).
             val shownProfiles = if (recipesOnly) emptyList() else sorted
-            val showRecipes = recipesOnly || effectiveFilter != "hidden"
-            val recipeLead = 1 + (if (recipesOnly) 0 else maxOf(sorted.size, 1)) + 2
+            val showRecipes = section.showsRecipes && (recipesOnly || effectiveFilter != "hidden")
+            val notice = ui.recipeMigrationNotice
+            val recipeLead = 1 + 2 + (if (notice != null) 1 else 0)
+            val recipeRows = if (showRecipes) recipeLead - 1 + recipes.size + (if (hiddenRecipeCount > 0) 1 else 0) + (if (recipes.isEmpty()) 1 else 0) else 0
+            val profileLead = 1 + recipeRows + (if (showRecipes && !recipesOnly) 1 else 0) + (if (!recipesOnly) 1 else 0)
             val listState = rememberListMemoryState(
-                profilesListKey(effectiveFilter, facet, sort, sortDesc, showHiddenRecipes) + if (recipesOnly) "|recipes" else "",
+                profilesListKey(effectiveFilter, facet, sort, sortDesc, showHiddenRecipes) + "|" + section.id,
                 shownProfiles.size + recipes.size,
             ) { k ->
-                shownProfiles.indexOfFirst { it.id == k }.takeIf { it >= 0 }?.plus(1)
-                    ?: recipes.indexOfFirst { it.id == k }.takeIf { it >= 0 && showRecipes }?.plus(recipeLead)
+                recipes.indexOfFirst { it.id == k }.takeIf { it >= 0 && showRecipes }?.plus(recipeLead)
+                    ?: shownProfiles.indexOfFirst { it.id == k }.takeIf { it >= 0 }?.plus(profileLead)
             }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().testTag("library-list"),
                 contentPadding = PaddingValues(start = CremaEdge, end = CremaEdge, top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -202,42 +189,20 @@ fun PhoneProfilesScreen(
                     CremaPhoneSearch(
                         query = query,
                         onQueryChange = { query = it },
-                        placeholder = if (recipesOnly) "Search recipes" else "Search profiles",
-                    )
-                }
-                items(shownProfiles, key = { it.id }) { profile ->
-                    PhoneProfileCard(
-                        profile = profile,
-                        isLoaded = profile.id == ui.activeProfileId,
-                        weightUnit = ui.weightUnit,
-                        tempUnit = ui.tempUnit,
-                        onLoad = { vm.loadProfile(profile.id) },
-                        onEdit = {
-                            if (profile.source == "custom") vm.startEditProfile(profile.id, coffee.crema.core.SaveOrigin.Library) else vm.duplicateProfile(profile.id, coffee.crema.core.SaveOrigin.Library)
-                            onNav("profile-edit")
+                        placeholder = when (section) {
+                            coffee.crema.ui.brewlog.LibrarySection.Recipes -> "Search recipes"
+                            coffee.crema.ui.brewlog.LibrarySection.Profiles -> "Search profiles"
+                            else -> "Search the library"
                         },
-                        onMenu = { menuFor = profile },
-                        onTogglePin = { vm.togglePinProfile(profile.id) },
                     )
                 }
-                if (!recipesOnly && sorted.isEmpty()) {
-                    item {
-                        Text(
-                            if (query.isBlank()) "No profiles in this view." else "No profiles match your search.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 24.dp),
-                        )
-                    }
-                }
-                // ── Brew recipes section (hidden while browsing the archive).
+                // ── Recipes (hidden while browsing the profile archive).
                 if (showRecipes) {
                     item(key = "recipes-head") {
-                        Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Eyebrow("Guided brews")
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    "Brew recipes",
+                                    "Recipes",
                                     style = MaterialTheme.typography.titleLarge,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -250,10 +215,14 @@ fun PhoneProfilesScreen(
                                     label = "New recipe",
                                 )
                             }
-                            Text(
-                                "Step plans you follow by hand — pick one under Manual recipes in Brew's picker.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        }
+                    }
+                    if (notice != null) {
+                        item(key = "recipes-notice") {
+                            coffee.crema.ui.brewlog.RecipeMigrationNotice(
+                                notice,
+                                onDismiss = vm::dismissRecipeMigrationNotice,
+                                recipeBoot = ui.recipeRun.onRecipes,
                             )
                         }
                     }
@@ -300,6 +269,65 @@ fun PhoneProfilesScreen(
                                 modifier = Modifier.padding(vertical = 10.dp),
                             )
                         }
+                    }
+                }
+                // ── Profiles, under their own head after the recipes.
+                if (showRecipes && !recipesOnly) {
+                    item(key = "profiles-head") {
+                        Text(
+                            "Profiles",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(top = 14.dp).testTag("library-profiles-head"),
+                        )
+                    }
+                }
+                if (!recipesOnly) {
+                    item(key = "profile-filters") {
+                        CremaFilterChipRow(
+                            modifier = Modifier.bleedPastListEdge().testTag("library-profile-filters"),
+                            chips = (view.statusChips + view.facetChips).map { chip ->
+                                FilterChipSpec(chip.id, chip.label, chip.count.toInt(), icon = if (chip.id == "pinned") "star" else null)
+                            },
+                            isSelected = { id -> (view.statusChips + view.facetChips).any { it.id == id && it.selected } },
+                            onSelect = { id ->
+                                if (id in statusIds) filter = if (filter == id && id != "all") "all" else id
+                                else facet = if (facet == id) null else id
+                            },
+                            trailing = {
+                                CremaSortControl(
+                                    keys = profileSortKeys.controlKeys(),
+                                    selectedKey = sort,
+                                    descending = sortDesc,
+                                    onKeyChange = { sort = it },
+                                    onToggleDirection = { sortDesc = !sortDesc },
+                                )
+                            },
+                        )
+                    }
+                }
+                items(shownProfiles, key = { it.id }) { profile ->
+                    PhoneProfileCard(
+                        profile = profile,
+                        isLoaded = profile.id == ui.activeProfileId,
+                        weightUnit = ui.weightUnit,
+                        tempUnit = ui.tempUnit,
+                        onLoad = { vm.loadProfile(profile.id) },
+                        onEdit = {
+                            if (profile.source == "custom") vm.startEditProfile(profile.id, coffee.crema.core.SaveOrigin.Library) else vm.duplicateProfile(profile.id, coffee.crema.core.SaveOrigin.Library)
+                            onNav("profile-edit")
+                        },
+                        onMenu = { menuFor = profile },
+                        onTogglePin = { vm.togglePinProfile(profile.id) },
+                    )
+                }
+                if (!recipesOnly && sorted.isEmpty()) {
+                    item {
+                        Text(
+                            if (query.isBlank()) "No profiles in this view." else "No profiles match your search.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 24.dp),
+                        )
                     }
                 }
             }
@@ -547,3 +575,12 @@ private fun androidx.compose.ui.graphics.Color.compositeOverSurface(
         blue = blue * alpha + surface.blue * (1 - alpha),
         alpha = 1f,
     )
+
+/** Full width inside the list's [CremaEdge] padding: the chip row scrolls
+ * edge to edge and pads itself, as it did above the list. */
+private fun Modifier.bleedPastListEdge(): Modifier = layout { measurable, constraints ->
+    val extra = (CremaEdge * 2).roundToPx()
+    val wide = constraints.maxWidth + extra
+    val placeable = measurable.measure(constraints.copy(minWidth = wide, maxWidth = wide))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra / 2, 0) }
+}

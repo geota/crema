@@ -212,13 +212,21 @@ fun PhoneBrewScreen(
                         // Brew's picker: the one place a profile pick leaves Manual (§2).
                         onSelectProfile = { vm.pickProfile(it); swapOpen = false },
                         onSelectBean = { vm.setActiveBean(it); swapOpen = false },
-                        onAllProfiles = { swapOpen = false; onNav(coffee.crema.ui.NavRestore.PROFILES_ALL) },
+                        onAllProfiles = { swapOpen = false; onNav(coffee.crema.ui.NavRestore.PROFILES_ONLY) },
                         onAllBeans = { swapOpen = false; onNav("beans") },
                         onSelectGrinder = { vm.setActiveGrinder(it); swapOpen = false },
                         onManageGrinders = { swapOpen = false; vm.openDevicesTab("grinder"); onNav("scale") },
                         followControls = { coffee.crema.ui.components.GrinderFollowControls(vm, ui) },
                         lastGrinds = { id -> vm.lastGrindsForBag(id) },
                         onDismiss = { swapOpen = false },
+                        recipeNotice = {
+                            coffee.crema.ui.brewlog.RecipeMigrationNotice(
+                                ui.recipeMigrationNotice,
+                                onDismiss = vm::dismissRecipeMigrationNotice,
+                                recipeBoot = ui.recipeRun.onRecipes,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        },
                     )
                 }
             }
@@ -252,7 +260,10 @@ fun PhoneBrewScreen(
             }
 
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
-            if (manualRecipe != null) {
+            if (manualRecipe != null && ui.recipeRun.onRecipes) {
+                // The recipe runner on the stage-2 boot (R12).
+                coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, wide = false, modifier = Modifier.weight(1f))
+            } else if (manualRecipe != null) {
                 // Manual (§3): the current step, the steps and the scale's status.
                 PhoneManualBody(vm, ui, manualRecipe, guidedNow, scaleConnected, onNav, Modifier.weight(1f))
             } else if (running) {
@@ -304,7 +315,13 @@ fun PhoneBrewScreen(
 
             // ── Foot: mode cluster + Coffee/Stop ─────────────────────────────
             // Manual: Steam, Water and Flush go, and Start brew takes Coffee's place (§3).
-            if (manualRecipe != null) LiveReadouts(vm.live) { live ->
+            if (manualRecipe != null && ui.recipeRun.onRecipes) coffee.crema.ui.brewlog.RecipeRunnerControls(
+                vm = vm,
+                ui = ui,
+                recipe = manualRecipe,
+                modifier = Modifier.fillMaxWidth().messageAnchor(MessageAnchorSlot.Controls),
+                fill = true,
+            ) else if (manualRecipe != null) LiveReadouts(vm.live) { live ->
                 val setup by vm.guidedSetup.collectAsStateWithLifecycle()
                 coffee.crema.ui.brewlog.ManualControls(
                     vm = vm,
@@ -580,6 +597,8 @@ private fun SwapDropdown(
     pickLock: coffee.crema.core.BrewPickLock? = null,
     onPickRecipe: (String) -> Unit = {},
     onAllRecipes: () -> Unit = {},
+    /** The migration notice at the top of the Recipes section (§5.2). */
+    recipeNotice: @Composable () -> Unit = {},
 ) {
     val ddWidth = coffee.crema.ui.windowContentDpSize().width - CremaEdge * 2
     var query by remember { mutableStateOf("") }
@@ -620,12 +639,14 @@ private fun SwapDropdown(
                         DdBeanRow(b, ui, active = b.id == ui.activeBeanId, query = q) { onSelectBean(b.id) }
                     }
                     if (q.isEmpty()) {
-                        DdSectionHead("Espresso profiles", "All profiles →", onAllProfiles)
-                        visibleProfiles.take(DD_RECENT).forEach { profileRow(it) }
-                        DdDivider()
-                        DdSectionHead("Manual recipes", "All recipes →", onAllRecipes)
+                        // Recipes, then Profiles (recipes-unified §5.2).
+                        DdSectionHead("Recipes", "All recipes →", onAllRecipes)
+                        recipeNotice()
                         recipes.take(DD_RECENT).forEach { recipeRow(it) }
-                        if (recipes.isEmpty()) DdEmpty("No recipes yet — add one in Profiles.")
+                        if (recipes.isEmpty()) DdEmpty("No recipes yet — add one in the Library.")
+                        DdDivider()
+                        DdSectionHead("Profiles", "All profiles →", onAllProfiles)
+                        visibleProfiles.take(DD_RECENT).forEach { profileRow(it) }
                         DdDivider()
                         DdSectionHead("Bean", "All beans →", onAllBeans)
                         liveBeans.take(DD_RECENT).forEach { beanRow(it) }
@@ -663,8 +684,8 @@ private fun SwapDropdown(
                             }
                         }
                         listOfNotNull(
-                            group("Espresso profiles", "profile", "profiles", profiles, onAllProfiles, profileRow),
-                            group("Manual recipes", "recipe", "recipes", matchedRecipes, onAllRecipes, recipeRow),
+                            group("Recipes", "recipe", "recipes", matchedRecipes, onAllRecipes, recipeRow),
+                            group("Profiles", "profile", "profiles", profiles, onAllProfiles, profileRow),
                             group("Beans", "bean", "beans", beans, onAllBeans, beanRow),
                             group("Grinders", "grinder", "grinders", grinders, onManageGrinders) { row ->
                                 coffee.crema.ui.components.GrinderPickerRow(row, active = row.grinder.id == activeGrinder?.id, onClick = { if (grinderGate.editable) onSelectGrinder(row.grinder.id) })
