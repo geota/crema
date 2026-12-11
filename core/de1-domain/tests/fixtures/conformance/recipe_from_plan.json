@@ -1,0 +1,266 @@
+{
+	"cases": [
+		{
+			"expected": {
+				"brew": null,
+				"createdAt": 1700000300000,
+				"credit": null,
+				"deletedAt": null,
+				"drinker": null,
+				"grinderSettings": [],
+				"icon": null,
+				"id": "recipe:01936b2e-0000-7000-8000-000000000001",
+				"lastUsedAt": null,
+				"name": "",
+				"notes": null,
+				"pinRank": null,
+				"provenance": null,
+				"requires": [],
+				"sourceUrl": null,
+				"steps": [
+					{
+						"doseG": 18.0,
+						"group": "machine",
+						"id": "s_8g8ea0px",
+						"kind": "shot",
+						"label": null,
+						"preinfS": null,
+						"prep": null,
+						"profile": {
+							"id": "p-1",
+							"name": "Example profile",
+							"type": "profile"
+						},
+						"requires": [],
+						"tempOffsetC": null,
+						"yieldTarget": {
+							"mode": "grams",
+							"value": 36.0
+						}
+					},
+					{
+						"amount": {
+							"mode": "grams",
+							"value": 120.0
+						},
+						"group": "machine",
+						"id": "s_t9q9f9ze",
+						"kind": "water",
+						"label": null,
+						"prep": null,
+						"requires": [],
+						"tempC": null,
+						"vesselId": null
+					}
+				],
+				"updatedAt": 1700000300000,
+				"usually": {
+					"coffee": null,
+					"grinderId": null
+				},
+				"v": 1
+			},
+			"input": {
+				"id": "recipe:01936b2e-0000-7000-8000-000000000001",
+				"now": 1700000300000,
+				"plan": {
+					"base": {},
+					"name": "",
+					"rows": [
+						{
+							"defaultTicked": false,
+							"offsetS": -60,
+							"step": {
+								"amount": {
+									"mode": "grams",
+									"value": 100.0
+								},
+								"kind": "water",
+								"tempC": null
+							}
+						},
+						{
+							"defaultTicked": true,
+							"step": {
+								"doseG": 18.0,
+								"kind": "shot",
+								"profile": {
+									"id": "p-1",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"yieldTarget": {
+									"mode": "grams",
+									"value": 36.0
+								}
+							}
+						},
+						{
+							"defaultTicked": true,
+							"offsetS": 179,
+							"step": {
+								"amount": {
+									"mode": "grams",
+									"value": 120.0
+								},
+								"kind": "water",
+								"tempC": null
+							}
+						},
+						{
+							"defaultTicked": false,
+							"offsetS": 181,
+							"step": {
+								"amount": {
+									"mode": "grams",
+									"value": 140.0
+								},
+								"kind": "water",
+								"tempC": null
+							}
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"name": "Americano"
+						},
+						"type": "text"
+					}
+				},
+				"ticked": [
+					false,
+					true,
+					true,
+					false
+				]
+			},
+			"name": "A shot with the ticked water only: an Americano"
+		},
+		{
+			"expected": {
+				"brew": {
+					"doseG": 15.0,
+					"method": "v60",
+					"tempC": null,
+					"water": {
+						"mode": "ratio",
+						"value": 16.0
+					}
+				},
+				"createdAt": 1700000300000,
+				"credit": null,
+				"deletedAt": null,
+				"drinker": null,
+				"grinderSettings": [],
+				"icon": null,
+				"id": "recipe:01936b2e-0000-7000-8000-000000000001",
+				"lastUsedAt": null,
+				"name": "Morning cup",
+				"notes": "Example note",
+				"pinRank": null,
+				"provenance": null,
+				"requires": [],
+				"sourceUrl": null,
+				"steps": [
+					{
+						"advance": "auto",
+						"body": null,
+						"contents": null,
+						"durationS": null,
+						"group": "hand",
+						"id": "s_8g8ea0px",
+						"kind": "pour",
+						"label": null,
+						"prep": null,
+						"requires": [],
+						"target": {
+							"g": 240.0,
+							"mode": "total",
+							"on": "cupScale"
+						},
+						"vesselId": null
+					}
+				],
+				"updatedAt": 1700000300000,
+				"usually": {
+					"coffee": null,
+					"grinderId": null
+				},
+				"v": 1
+			},
+			"input": {
+				"id": "recipe:01936b2e-0000-7000-8000-000000000001",
+				"now": 1700000300000,
+				"plan": {
+					"base": {
+						"notes": "Example note",
+						"v": 1
+					},
+					"brew": {
+						"doseG": 15.0,
+						"method": "v60",
+						"water": {
+							"mode": "ratio",
+							"value": 16.0
+						}
+					},
+					"name": "Morning cup",
+					"rows": [
+						{
+							"defaultTicked": true,
+							"step": {
+								"advance": "auto",
+								"body": null,
+								"contents": null,
+								"durationS": null,
+								"group": "hand",
+								"kind": "bloom",
+								"label": null,
+								"prep": null,
+								"requires": [],
+								"target": {
+									"g": 45.0,
+									"mode": "total",
+									"on": "cupScale"
+								},
+								"vesselId": null
+							}
+						},
+						{
+							"defaultTicked": true,
+							"step": {
+								"advance": "auto",
+								"body": null,
+								"contents": null,
+								"durationS": null,
+								"group": "hand",
+								"kind": "pour",
+								"label": null,
+								"prep": null,
+								"requires": [],
+								"target": {
+									"g": 240.0,
+									"mode": "total",
+									"on": "cupScale"
+								},
+								"vesselId": null
+							}
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"method": "v60"
+						},
+						"type": "method"
+					}
+				},
+				"ticked": [
+					false,
+					true
+				]
+			},
+			"name": "A run with its first step unticked"
+		}
+	],
+	"fn": "recipe_from_plan"
+}

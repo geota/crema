@@ -662,3 +662,188 @@ fn import_never_overwrites_an_existing_recipe_or_uses_a_builtin_id() {
     c.recipe_id = "builtin:espresso".into();
     assert!(recipe_import_apply(&p, &c).is_err());
 }
+
+fn custom(id: &str) -> de1_domain::crema_profile::CremaProfile {
+    let mut p = de1_domain::crema_profile::from_wire(
+        &de1_domain::profile_import::import_v2_json(&profile().to_string()).unwrap(),
+    );
+    p.id = id.into();
+    p.source = de1_domain::crema_profile::ProfileSource::Custom;
+    p
+}
+
+/// A recipe as a Crema share file names a custom and a built-in profile, a
+/// grinder and a vessel, and carries a field this build doesn't know.
+fn shared() -> String {
+    let doc = json!({"v": 1, "id": "recipe:shared", "name": "Example drink", "pinRank": 3,
+    "lastUsedAt": 9, "notes": "Example note", "future": {"kept": 1},
+    "usually": {"grinderId": "g-home", "coffee": {"coffeeKey": "k", "name": "Example coffee", "roaster": "Example roaster"}},
+    "grinderSettings": [{"grinderModel": "example-model", "settings": {"rpm": 900}}],
+    "steps": [
+        {"id": "s_1", "kind": "shot", "profile": {"type": "profile", "id": "p-home", "name": "Example profile"}, "doseG": 18.0},
+        {"id": "s_2", "kind": "shot", "profile": {"type": "profile", "id": "builtin-x", "name": "Built-in example"}},
+        {"id": "s_3", "kind": "water", "amount": {"mode": "grams", "value": 100.0}, "vesselId": "v-home"}
+    ]});
+    let plan = de1_domain::recipe_export_plan(
+        &doc,
+        &[custom("p-home"), {
+            let mut b = custom("builtin-x");
+            b.source = de1_domain::crema_profile::ProfileSource::Builtin;
+            b
+        }],
+        &[ImportGrinder {
+            id: "g-home".into(),
+            name: "Example grinder".into(),
+            preset_id: Some("example-model".into()),
+        }],
+        &[ImportContainer {
+            id: "v-home".into(),
+            name: "Example cup".into(),
+            empty_weight_g: 210.0,
+        }],
+    )
+    .unwrap();
+    assert_eq!(plan.file_name, "Example drink.crema-recipe.json");
+    plan.text
+}
+
+#[test]
+fn a_crema_share_file_round_trips_into_another_library() {
+    let text = shared();
+    let file: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        file["profiles"].as_array().unwrap().len(),
+        1,
+        "built-ins go by id"
+    );
+    let library = ImportLibraryFacts {
+        recipe_names: vec!["Example drink".into()],
+        grinders: vec![ImportGrinder {
+            id: "g-away".into(),
+            name: "Other name".into(),
+            preset_id: Some("example-model".into()),
+        }],
+        containers: vec![ImportContainer {
+            id: "v-away".into(),
+            name: "Example cup".into(),
+            empty_weight_g: 210.0,
+        }],
+        coffees: vec![ImportCoffee {
+            coffee_key: "k-away".into(),
+            name: "Example coffee".into(),
+            roaster: Some("Example roaster".into()),
+            bag_ids: vec![],
+        }],
+        ..Default::default()
+    };
+    let preview = recipe_import_preview(text.as_bytes(), &library).unwrap();
+    assert_eq!(preview.format, "crema");
+    assert_eq!(preview.name, "Example drink (2)");
+    assert!(!preview.needs_newer_crema);
+    let suggested = |k: &str| {
+        preview
+            .matches
+            .iter()
+            .find(|m| m.key == k)
+            .and_then(|m| m.suggested_id.clone())
+    };
+    assert_eq!(suggested("grinder").as_deref(), Some("g-away"));
+    assert_eq!(suggested("container:2").as_deref(), Some("v-away"));
+    assert_eq!(suggested("coffee").as_deref(), Some("k-away"));
+    let result = recipe_import_apply(&preview, &choices()).unwrap();
+    assert_eq!(
+        result.profiles.len(),
+        1,
+        "the custom profile comes along as a new copy"
+    );
+    let new_profile = &result.profiles[0].id;
+    let RecipeEntry::Doc(doc) = &result.recipes[0] else {
+        panic!("typed")
+    };
+    let raw = serde_json::to_value(doc.as_ref()).unwrap();
+    assert_eq!(raw["steps"][0]["profile"]["id"], json!(new_profile));
+    assert_eq!(
+        raw["steps"][1]["profile"]["id"], "builtin-x",
+        "a built-in keeps its id"
+    );
+    assert_eq!(raw["steps"][2]["vesselId"], "v-away");
+    assert_eq!(raw["usually"]["grinderId"], "g-away");
+    assert_eq!(raw["usually"]["coffee"]["coffeeKey"], "k-away");
+    assert_eq!(raw["grinderSettings"][0]["grinderModel"], "example-model");
+    assert_eq!(raw["notes"], "Example note");
+    assert_eq!(raw["future"], json!({"kept": 1}));
+    assert!(raw.get("pinRank").is_none_or(Value::is_null));
+    assert_eq!(raw["provenance"]["format"], "crema");
+}
+
+#[test]
+fn a_crema_share_file_matches_its_profile_already_here() {
+    let library = ImportLibraryFacts {
+        profiles: vec![custom("p-local")],
+        ..Default::default()
+    };
+    let preview = recipe_import_preview(shared().as_bytes(), &library).unwrap();
+    let mut c = choices();
+    c.new_profile_id = None;
+    let result = recipe_import_apply(&preview, &c).unwrap();
+    assert!(result.profiles.is_empty());
+    let RecipeEntry::Doc(doc) = &result.recipes[0] else {
+        panic!("typed")
+    };
+    let raw = serde_json::to_value(doc.as_ref()).unwrap();
+    assert_eq!(raw["steps"][0]["profile"]["id"], "p-local");
+    assert!(
+        raw["steps"][2].get("vesselId").is_none_or(Value::is_null),
+        "an unmatched vessel is dropped"
+    );
+}
+
+#[test]
+fn a_newer_crema_share_file_is_refused_whole() {
+    let mut file: Value = serde_json::from_str(&shared()).unwrap();
+    file["version"] = json!(2);
+    let err = recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default())
+        .unwrap_err();
+    assert_eq!(err, de1_domain::NEEDS_NEWER_CREMA);
+    let mut file: Value = serde_json::from_str(&shared()).unwrap();
+    file["recipe"]["v"] = json!(2);
+    let err = recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default())
+        .unwrap_err();
+    assert_eq!(err, de1_domain::NEEDS_NEWER_CREMA);
+    file["version"] = json!("1");
+    assert!(
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).is_err()
+    );
+}
+
+#[test]
+fn a_crema_share_file_with_two_custom_profiles_is_refused() {
+    let doc = json!({"v": 1, "id": "recipe:two", "name": "Two shots", "steps": [
+        {"id": "s_1", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"}},
+        {"id": "s_2", "kind": "shot", "profile": {"type": "beanProfile", "fallbackId": "p-b", "fallbackName": "B"}}
+    ]});
+    let plan =
+        de1_domain::recipe_export_plan(&doc, &[custom("p-a"), custom("p-b")], &[], &[]).unwrap();
+    assert!(recipe_import_preview(plan.text.as_bytes(), &ImportLibraryFacts::default()).is_err());
+}
+
+#[test]
+fn a_crema_bean_profile_fallback_is_relinked() {
+    let doc = json!({"v": 1, "id": "recipe:bean", "name": "Bean shot", "steps": [
+        {"id": "s_1", "kind": "shot", "profile": {"type": "beanProfile", "fallbackId": "p-a", "fallbackName": "A"}}
+    ]});
+    let plan = de1_domain::recipe_export_plan(&doc, &[custom("p-a")], &[], &[]).unwrap();
+    let preview =
+        recipe_import_preview(plan.text.as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    let result = recipe_import_apply(&preview, &choices()).unwrap();
+    let RecipeEntry::Doc(doc) = &result.recipes[0] else {
+        panic!("typed")
+    };
+    let raw = serde_json::to_value(doc.as_ref()).unwrap();
+    assert_eq!(raw["steps"][0]["profile"]["type"], "beanProfile");
+    assert_eq!(
+        raw["steps"][0]["profile"]["fallbackId"],
+        json!(result.profiles[0].id)
+    );
+    assert!(raw["steps"][0]["profile"].get("id").is_none());
+}

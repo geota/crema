@@ -18,6 +18,8 @@
 use crate::recipe_edit::{recipe_dirty_json, recipe_edit_json, recipe_editor_view_json};
 use crate::recipe_import::{recipe_import_apply_json, recipe_import_preview_json};
 use crate::recipe_lists::{recipe_library_view_json, recipe_menu_json, recipe_picker_view_json};
+use crate::recipe_save::{recipe_from_plan_json, save_as_recipe_plan_json};
+use crate::recipe_share::recipe_export_plan_json;
 
 use crate::recipe_rules::{resolve_steps_json, step_end_json};
 use crate::recipe_store::recipe_store_load_json;
@@ -49,6 +51,9 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_library_view",
     "recipe_picker_view",
     "recipe_menu",
+    "save_as_recipe_plan",
+    "recipe_from_plan",
+    "recipe_export_plan",
 ];
 
 /// Call the recipe function `fn_name` with a JSON input; its JSON output.
@@ -77,6 +82,9 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_library_view" => recipe_library_view_json(input_json),
         "recipe_picker_view" => recipe_picker_view_json(input_json),
         "recipe_menu" => recipe_menu_json(input_json),
+        "save_as_recipe_plan" => save_as_recipe_plan_json(input_json),
+        "recipe_from_plan" => recipe_from_plan_json(input_json),
+        "recipe_export_plan" => recipe_export_plan_json(input_json),
         _ => Err(format!("recipe_call: no function `{fn_name}`")),
     }
 }
