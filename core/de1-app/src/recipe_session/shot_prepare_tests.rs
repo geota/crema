@@ -1211,6 +1211,178 @@ fn a_ratio_over_the_steps_grams_replaces_it() {
     assert_eq!(stop_g(&core), 50.0);
 }
 
+/// A local checkpoint of `core` now, as a resume reads it.
+fn saved(
+    core: &CremaCore,
+    at: u64,
+) -> (de1_domain::CaptureCheckpoint, de1_domain::CaptureRevision) {
+    let checkpoint = core.recipe_local_checkpoint(now(at)).unwrap();
+    let stamp = de1_domain::CaptureRevision {
+        authority: authority(),
+        lineage: "local-test".into(),
+        revision: 1,
+    };
+    (
+        de1_domain::CaptureCheckpoint {
+            stamp: stamp.clone(),
+            open_run: checkpoint.open_run,
+            session_json: checkpoint.session_json,
+        },
+        stamp,
+    )
+}
+
+/// A new process, connected.
+fn fresh() -> CremaCore {
+    let mut core = CremaCore::new_app_start(1);
+    let _ = core.on_notification(Source::De1State, &[2, 0], 0);
+    let _ = core.connect_sweep(&ConnectSweepSettings::default(), 10);
+    core
+}
+
+/// Codex #1039b (1), rule A: the next step's layered body is adopted even
+/// when its fingerprint matches what is desired (a one-off on shot 1 that
+/// equals shot 2's value). A later change goes over shot 2's body, so its
+/// yield stays.
+#[test]
+fn a_matching_fingerprint_still_adopts_the_next_steps_body() {
+    let daily = profile("profile:daily");
+    let a = profile("profile:a");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([
+            shot("s_shot0001", "profile:a", 36.0),
+            shot("s_shot0002", "profile:a", 50.0)
+        ]),
+        &[("s_shot0001", &a), ("s_shot0002", &a)],
+    );
+    let _ = core.on_tick(1_000);
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(50.0),
+        Duration::from_millis(1_500),
+        WALL0 + 1_500,
+    );
+    let before = core.profile_sync.desired_fingerprint().unwrap().to_owned();
+    counted(&mut core, 2_000);
+    let _ = core.on_tick(4_000);
+    assert_eq!(
+        core.profile_sync.desired_fingerprint(),
+        Some(before.as_str())
+    );
+    assert_eq!(
+        core.profile_sync.desired_profile().unwrap().0.yield_out,
+        50.0
+    );
+    // A temperature one-off now goes over shot 2's body.
+    let _ = core.set_cup_value(
+        de1_domain::CupField::BrewTemp,
+        Some(de1_domain::brew_temp_anchor(&a) + 4.0),
+        Duration::from_millis(5_000),
+        WALL0 + 5_000,
+    );
+    assert_eq!(stop_g(&core), 50.0);
+}
+
+/// A step on the profile already desired, with other values, still
+/// uploads: the same id is not the same body.
+#[test]
+fn a_step_on_the_desired_profile_with_its_own_values_uploads() {
+    let latte = profile("profile:latte");
+    let mut core = synced(&latte);
+    arm(
+        &mut core,
+        json!([shot("s_shot0001", "profile:latte", 45.0)]),
+        &[("s_shot0001", &latte)],
+    );
+    let out = core.on_tick(1_000);
+    assert_eq!(stored(&out).len(), 1);
+    let out = core.on_tick(2_000);
+    assert_eq!(uploads(&out), 1);
+    assert_eq!(
+        desired(&core),
+        ("profile:latte".into(), step_qc(&latte, 45.0))
+    );
+}
+
+/// Codex #1039b (2), rule D: a resume reconciles the desired profile with
+/// the prepared step. Another profile desired at resume is a pick of it,
+/// whichever comes first, and the run ends.
+#[test]
+fn a_resume_onto_another_profile_ends_the_run_in_either_order() {
+    let daily = profile("profile:daily");
+    let latte = profile("profile:latte");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([shot("s_shot0001", "profile:latte", 45.0), water()]),
+        &[("s_shot0001", &latte)],
+    );
+    let _ = core.on_tick(1_000);
+    let (checkpoint, stamp) = saved(&core, 1_500);
+    for shell_first in [true, false] {
+        let mut core = fresh();
+        let send = |core: &mut CremaCore, at: u64| {
+            let _ = core.set_desired_profile_settling(
+                Some(&daily),
+                &CupChanges::default(),
+                Duration::from_millis(at),
+                false,
+            );
+        };
+        if shell_first {
+            send(&mut core, 20);
+        }
+        let _ = core
+            .recipe_resume_local(&checkpoint, &stamp, now(60_000))
+            .unwrap();
+        if !shell_first {
+            send(&mut core, 60_500);
+        }
+        let _ = core.on_tick(61_000);
+        assert_eq!(phase(&core), RunPhase::Ended, "shell first {shell_first}");
+        assert_eq!(
+            desired(&core),
+            ("profile:daily".into(), CupChanges::default())
+        );
+    }
+}
+
+/// Codex #1039b (3), rule B: the start checks read the shot's effective
+/// profile. A recipe's 45 g on a profile with no weight target warns with
+/// no scale, and Require Scale refuses it.
+#[test]
+fn a_recipes_weight_target_is_what_the_start_checks() {
+    let daily = profile("profile:daily");
+    let mut latte = profile("profile:latte");
+    latte.yield_out = 0.0;
+    for require in [false, true] {
+        let mut core = synced(&daily);
+        core.set_start_settings(false, require, false);
+        arm(
+            &mut core,
+            json!([shot("s_shot0001", "profile:latte", 45.0)]),
+            &[("s_shot0001", &latte)],
+        );
+        let started = core.start_shot(&latte, &CupChanges::default(), Duration::from_millis(1_000));
+        if require {
+            assert!(!started.accepted);
+            assert_eq!(started.refusal, Some(crate::StartRefusal::ScaleRequired));
+        } else {
+            assert!(started.accepted);
+            assert!(
+                started
+                    .output
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, Event::StartNotice { .. })),
+                "the missing-scale warning"
+            );
+        }
+    }
+}
+
 /// The close a foreign profile makes is one the history store accepts:
 /// for a run with nothing made, and for a hand brew with a Shot step, whose
 /// row its frozen selections recover.

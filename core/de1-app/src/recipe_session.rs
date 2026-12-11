@@ -417,6 +417,9 @@ struct SessionSnapshot {
     /// The recipe step layer's owner record (`shot_prepare`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recipe_prepared: Option<shot_prepare::PreparedShot>,
+    /// The run deactivated with its close waiting for End or Mark done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipe_close_pending: Option<String>,
 }
 
 fn replaced_shots(
@@ -589,6 +592,7 @@ impl CremaCore {
         let Some(claim) = self.recipe_shot_claim.take() else {
             let owns_cup = self.user_session.recipe_attribution
                 && !self.read_only
+                && !self.recipe_close_waits()
                 && self.user_session.recipe_run.as_ref().is_some_and(|r| {
                     matches!(
                         r.phase(),
@@ -1121,11 +1125,12 @@ impl CremaCore {
             None if self.shot_started.is_some() || self.post_shot_settle.is_some() => {
                 (PickLockReason::Shot, "Finish the current shot first")
             }
-            None if self.user_session.recipe_run.as_ref().is_some_and(|run| {
-                run.current_index()
-                    .and_then(|i| run.doc().steps.get(i))
-                    .is_some_and(|step| step.group() == StepGroup::Hand)
-            }) =>
+            None if !self.recipe_close_waits()
+                && self.user_session.recipe_run.as_ref().is_some_and(|run| {
+                    run.current_index()
+                        .and_then(|i| run.doc().steps.get(i))
+                        .is_some_and(|step| step.group() == StepGroup::Hand)
+                }) =>
             {
                 (PickLockReason::Brew, "Finish the current brew first")
             }
@@ -1140,19 +1145,32 @@ impl CremaCore {
     /// The runner's view, without a shell-side clock or step state machine.
     #[must_use]
     pub fn recipe_run_view(&self) -> Option<RecipeRunView> {
-        self.user_session
-            .recipe_run
-            .as_ref()
-            .map(|r| RecipeRunView {
+        self.user_session.recipe_run.as_ref().map(|r| {
+            let view = RecipeRunView {
                 armed_by: self.recipe_armed_by(r.run_id()),
                 ..r.view(self.recipe_now(self.clock))
-            })
+            };
+            if !self.recipe_close_waits() {
+                return view;
+            }
+            // Deactivated, only its close waiting for End or Mark done: it
+            // holds nothing and is no longer in progress.
+            RecipeRunView {
+                phase: RunPhase::Ended,
+                holds: RunHolds::default(),
+                next_wake_ms: None,
+                ..view
+            }
+        })
     }
 
     /// What the recipe currently holds. The compatibility facade still has
     /// its legacy idle-sleep policy until unified attribution is wired.
     #[must_use]
     pub fn run_holds(&self) -> RunHolds {
+        if self.recipe_close_waits() {
+            return RunHolds::default();
+        }
         self.user_session
             .recipe_run
             .as_ref()
@@ -1182,6 +1200,7 @@ impl CremaCore {
             recipe_shot_profiles: self.user_session.recipe_shot_profiles.clone(),
             recipe_armed_by: self.user_session.recipe_armed_by.clone(),
             recipe_prepared: self.recipe_prepared_record(),
+            recipe_close_pending: self.user_session.recipe_close_pending.clone(),
         };
         serde_json::to_string(&snapshot).unwrap_or_else(|_| "null".to_owned())
     }
@@ -1330,6 +1349,30 @@ impl CremaCore {
             at,
             bag,
             true,
+            group_evidence.map(|g| g.has_linked_rows),
+        )
+    }
+
+    /// Skip or End on a machine step (Shot, Water, Steam): the runner's,
+    /// with the runner's contract (a close needs the group's evidence).
+    pub(crate) fn recipe_live_machine_step_action(
+        &mut self,
+        action: RunAction,
+        at: RunNow,
+        bag: Option<&BrewDebitBag>,
+        group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
+    ) -> Result<RecipeHandChange, String> {
+        if !matches!(action.action, RunActionKind::Skip | RunActionKind::End) {
+            return Err("Not a machine step's Skip or End".into());
+        }
+        if group_evidence.is_some_and(|g| g.run_id != action.run_id) {
+            return Err("Linked group evidence addresses another run".into());
+        }
+        self.recipe_live_input(
+            RecipeHandInput::Action(action),
+            at,
+            bag,
+            false,
             group_evidence.map(|g| g.has_linked_rows),
         )
     }
@@ -1724,6 +1767,7 @@ impl CremaCore {
         self.user_session.recipe_run = Some(run);
         self.user_session.recipe_shot_profiles = snapshot.recipe_shot_profiles;
         self.user_session.recipe_armed_by = snapshot.recipe_armed_by;
+        self.user_session.recipe_close_pending = snapshot.recipe_close_pending;
         // M10: a resume prepares nothing, so it uploads nothing with nobody
         // there; the step stays as it was prepared before (§3.14).
         self.recipe_resumed_prepared(snapshot.recipe_prepared);
@@ -1776,6 +1820,7 @@ impl CremaCore {
                 recipe_shot_profiles: BTreeMap::new(),
                 recipe_armed_by: None,
                 recipe_prepared: None,
+                recipe_close_pending: None,
             }
         };
         let now = ms_to_duration(now_mono_ms);

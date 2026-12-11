@@ -1170,6 +1170,12 @@ pub struct CremaCore {
     pending_shot: Option<CompletedShot>,
     /// A physical shot start claimed by the unified runner (not a row ID).
     recipe_shot_claim: Option<de1_domain::FlowClaim>,
+    /// A runner shot Start not yet sent to the DE1 (waiting on its upload or
+    /// flush), bound to the run and step it was admitted for and checked
+    /// again before it goes (`origins`).
+    recipe_shot_binding: Option<de1_domain::RunAction>,
+    /// The same for a runner pour Start held behind the guard.
+    recipe_pour_binding: Option<de1_domain::RunAction>,
     /// A physical hot-water start claimed by the unified runner, the same
     /// claim a shot takes, finished at its `WaterSessionCompleted`.
     recipe_water_claim: Option<de1_domain::FlowClaim>,
@@ -1730,6 +1736,8 @@ impl CremaCore {
             shot_stop_reason: None,
             pending_shot: None,
             recipe_shot_claim: None,
+            recipe_shot_binding: None,
+            recipe_pour_binding: None,
             recipe_water_claim: None,
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,

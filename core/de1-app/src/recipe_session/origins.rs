@@ -18,15 +18,25 @@
 //! - **Start** ([`RunActionKind::StartMachine`]) on a machine step is the
 //!   app's own button for its flow, the same as Coffee (#808): espresso
 //!   through today's start sequence (`shot_start.rs`) with the step's
-//!   frozen profile, hot water or steam as the app's own buttons request
-//!   them, under every start policy (`GroupHeadOnly` and `Unknown`
-//!   included, as the Coffee button and a scale-button start send). The
-//!   run checks the step is the one a flow would count for now
-//!   ([`RecipeRun::start_flow`]): nothing is sent while a flow runs, the
-//!   run is paused or parked, the step is stale, or on a mirror. The flow
-//!   then counts for it as any press does. Steam is never chained: each
-//!   Start is one tap. This departs from §3.7, which refuses Start on a
-//!   group-head machine; the spec follows #808.
+//!   frozen profile and values (its layered body, never another profile),
+//!   hot water as the app's own button requests it, under every start
+//!   policy (`GroupHeadOnly` and `Unknown` included, as the Coffee button
+//!   and a scale-button start send). This departs from §3.7, which refuses
+//!   Start on a group-head machine; the spec follows #808.
+//!   - The run checks the step is the one a flow would count for now
+//!     ([`RecipeRun::start_flow`]): nothing is sent while a flow runs, the
+//!     run is paused, parked or deactivated (its close waiting), the step
+//!     is stale, or on a mirror. The flow then counts for it as any press
+//!     does.
+//!   - **Bound to its run and step.** A Start that doesn't go at once (a
+//!     shot waiting on its upload or flush, a pour held behind the guard)
+//!     is checked again before it is sent, and dropped if the run or step
+//!     was replaced or the run deactivated meanwhile.
+//!   - **Steam is refused** until its completion reaches the run (R13,
+//!     R14): a Start would leave the card on Steam.
+//! - **Skip and End on a machine step** are the runner's, with its contract
+//!   (a close needs the group's evidence); on a hand step they stay the
+//!   hand input's.
 use super::*;
 use crate::MachineState;
 use de1_domain::{CremaProfile, HeadlessSource};
@@ -150,6 +160,11 @@ impl CremaCore {
             RunActionKind::Back | RunActionKind::Redo | RunActionKind::MarkDone => {
                 self.recipe_live_runner_action(action, at, bag, group_evidence)
             }
+            // On a machine step, Skip and End are the runner's: the hand
+            // input takes only hand steps.
+            RunActionKind::Skip | RunActionKind::End if self.recipe_on_machine_step() => {
+                self.recipe_live_machine_step_action(action, at, bag, group_evidence)
+            }
             RunActionKind::Start
             | RunActionKind::Pause
             | RunActionKind::Resume
@@ -176,6 +191,9 @@ impl CremaCore {
         if self.read_only || !self.user_session.recipe_attribution {
             return Err("Start needs the local recipe run".into());
         }
+        if self.recipe_close_waits() {
+            return Err("This recipe has ended · End it to record it".into());
+        }
         if let Some(lock) = self
             .pick_lock()
             .filter(|lock| lock.reason != PickLockReason::Brew)
@@ -192,28 +210,70 @@ impl CremaCore {
         self.clock = now;
         match kind {
             MachineSession::Shot => {
-                // The step's frozen profile, which the core prepared (§3.6);
-                // a step with none runs what the DE1 is to hold.
+                // The step's frozen profile with its values, which the core
+                // prepares (§3.6). Never another profile: a step whose body
+                // wasn't frozen at arm doesn't start.
                 let profile = action
                     .step_id
-                    .as_ref()
-                    .and_then(|id| self.user_session.recipe_shot_profiles.get(id))
-                    .or_else(|| self.profile_sync.desired_profile().map(|(p, _)| p))
-                    .cloned()
-                    .ok_or("Choose a profile for this shot first")?;
+                    .as_deref()
+                    .and_then(|id| self.recipe_step_profile(id))
+                    .ok_or("This shot's profile wasn't saved with the recipe · Arm it again")?;
                 let qc = self.user_session.shell_qc;
                 let started = self.start_shot(&profile, &qc, now);
-                if started.accepted {
-                    Ok(started.output)
-                } else {
-                    Err(started
+                if !started.accepted {
+                    return Err(started
                         .message
-                        .unwrap_or_else(|| "The shot didn't start".to_owned()))
+                        .unwrap_or_else(|| "The shot didn't start".to_owned()));
                 }
+                // Checked again before Espresso is asked for; cleared then,
+                // at the start's end, or by the next start.
+                self.recipe_shot_binding = Some(action.clone());
+                Ok(started.output)
             }
-            MachineSession::Water => Ok(self.request_machine_state(MachineState::HotWater)),
-            MachineSession::Steam => Ok(self.request_machine_state(MachineState::Steam)),
+            MachineSession::Water => {
+                let out = self.request_machine_state(MachineState::HotWater);
+                if self.request_held() {
+                    self.recipe_pour_binding = Some(action.clone());
+                }
+                Ok(out)
+            }
+            // A steam's end doesn't reach the run until R13/R14 wire it:
+            // a Start would leave the card on Steam.
+            MachineSession::Steam => Err("Start the steam on the machine for now".into()),
         }
+    }
+
+    /// The current step is a machine step (Shot, Water, Steam).
+    fn recipe_on_machine_step(&self) -> bool {
+        self.user_session.recipe_run.as_ref().is_some_and(|run| {
+            // An armed run has nothing to skip or end (the run refuses).
+            matches!(run.phase(), RunPhase::Running | RunPhase::Paused)
+                .then(|| run.current_index())
+                .flatten()
+                .and_then(|i| run.doc().steps.get(i))
+                .is_some_and(|s| s.group() != de1_domain::StepGroup::Hand)
+        })
+    }
+
+    /// A runner Start `binding` of a `kind` flow still addresses the run and
+    /// step it was admitted for, and the run still counts flows. True when
+    /// none is bound.
+    pub(crate) fn recipe_start_binding_holds(
+        &self,
+        binding: Option<&RunAction>,
+        kind: MachineSession,
+    ) -> bool {
+        let Some(action) = binding else {
+            return true;
+        };
+        !self.read_only
+            && self.user_session.recipe_attribution
+            && !self.recipe_close_waits()
+            && self
+                .user_session
+                .recipe_run
+                .as_ref()
+                .is_some_and(|run| run.start_flow(action) == Ok(kind))
     }
 }
 
