@@ -320,6 +320,66 @@ class RecipeLibraryStoreTest {
         misbehaving(reloading) { o -> JsonObject(o + ("writeNew" to JsonPrimitive(true))) },
     )
 
+    @Test
+    fun `nothing is written when the library to write would lose a row with no id`() {
+        val env = Json.parseToJsonElement(fixture.readText()).jsonObject
+        val noId = JsonObject(Json.parseToJsonElement(OLD_SHAPE).jsonObject - "id")
+        val recipes = JsonArray(env["recipes"]!!.jsonArray + noId)
+        file(OLD).writeText(JsonObject(env + ("recipes" to recipes)).toString())
+        val oldBytes = file(OLD).readBytes()
+        val r = withStore(
+            misbehaving(migrating) { o ->
+                JsonObject(o + ("library" to JsonArray(o["library"]!!.jsonArray.filter { it.jsonObject["id"] != null })))
+            },
+        ) { s -> s.load() }
+        assertTrue(r.frozen)
+        assertFalse(file(LIBRARY_FILE).exists())
+        assertContentEquals(oldBytes, file(OLD).readBytes())
+    }
+
+    @Test
+    fun `a library that reads back wrong is put back, and the old store is read again next time`() {
+        val oldBytes = seedOld()
+        SafeFile.beforeRename = { if (it.name.startsWith(LIBRARY_FILE)) it.writeText("[]") }
+        withStore { s ->
+            val r = s.load()
+            assertTrue(r.migrated && !r.wrote, "a write that read back wrong isn't a write")
+            assertEquals(3, s.all.size, "in memory")
+        }
+        assertFalse(file(LIBRARY_FILE).exists(), "put back as it was: absent")
+        SafeFile.resetForTest()
+        val again = withStore { s -> s.load().also { assertEquals(3, s.all.size) } }
+        assertTrue(again.migrated && again.wrote)
+        assertContentEquals(oldBytes, file(OLD).readBytes())
+    }
+
+    @Test
+    fun `a library that needs a rewrite keeps its built-in times and hidden built-ins`() {
+        // recipes.json with an old-shape row (as a restore can leave it), and
+        // the built-in times and hidden built-ins a person set.
+        file(LIBRARY_FILE).writeText("[$OLD_SHAPE]")
+        file(META_FILE).writeText("""{"builtinLastUsedAt":{"$V60_1_CUP":1790000009000},"hiddenBuiltins":["$MOKA"]}""")
+        withStore { s ->
+            val r = s.load()
+            assertTrue(r.wrote && !r.migrated, "the row is rewritten in place, not migrated")
+            assertEquals(1790000009000, s.builtinLastUsedAt[V60_1_CUP])
+            assertTrue(s.isHidden(MOKA))
+        }
+        assertEquals(1790000009000, meta()["builtinLastUsedAt"]!!.jsonObject[V60_1_CUP]!!.jsonPrimitive.long)
+        assertNotNull(row("recipe:restored")["v"])
+    }
+
+    @Test
+    fun `a migration run again keeps the hidden built-ins changed since, over the old store's`() {
+        seedOld()
+        // A migration whose library couldn't be written, then Moka shown again.
+        file(META_FILE).writeText("""{"builtinLastUsedAt":{},"hiddenBuiltins":[]}""")
+        withStore { s ->
+            assertTrue(s.load().migrated)
+            assertFalse(s.isHidden(MOKA), "the stored choice, not the old store's")
+        }
+    }
+
     // ── Rows today's screens can't show ──────────────────────────────
 
     @Test
