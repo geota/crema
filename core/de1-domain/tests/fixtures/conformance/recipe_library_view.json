@@ -1,0 +1,328 @@
+{
+	"fn": "recipe_library_view",
+	"cases": [
+		{
+			"name": "Pinned, then last made, then never made; opaque last; hidden built-ins and tombstones out",
+			"input": {
+				"records": [
+					{
+						"v": 1,
+						"id": "recipe:never",
+						"name": "Never made",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						]
+					},
+					{
+						"v": 1,
+						"id": "recipe:recent",
+						"name": "Recent",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "aeropress",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						],
+						"lastUsedAt": 20
+					},
+					{
+						"v": 1,
+						"id": "recipe:pinned",
+						"name": "Pinned",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						],
+						"pinRank": 0
+					},
+					{
+						"v": 1,
+						"id": "builtin:kasuya-4-6",
+						"name": "Hidden built-in",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						]
+					},
+					{
+						"v": 99,
+						"id": "recipe:newer",
+						"name": "From a newer Crema"
+					},
+					{
+						"id": "recipe:gone",
+						"name": "Gone",
+						"deletedAt": 5
+					}
+				],
+				"hidden": [
+					"builtin:kasuya-4-6"
+				],
+				"query": {
+					"text": "",
+					"method": null,
+					"showBuiltins": true,
+					"showHidden": false
+				}
+			},
+			"expected": {
+				"ids": [
+					"recipe:pinned",
+					"recipe:recent",
+					"recipe:never",
+					"recipe:newer"
+				],
+				"methodChips": [
+					{
+						"id": "pourover",
+						"count": 2,
+						"selected": false
+					},
+					{
+						"id": "aeropress",
+						"count": 1,
+						"selected": false
+					}
+				],
+				"builtinChip": {
+					"id": "builtin",
+					"count": 0,
+					"selected": true
+				},
+				"hiddenCount": 1
+			}
+		},
+		{
+			"name": "A method chip narrows the list; Show hidden brings the built-in back, ordered by name among the never made",
+			"input": {
+				"records": [
+					{
+						"v": 1,
+						"id": "recipe:never",
+						"name": "Never made",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						]
+					},
+					{
+						"v": 1,
+						"id": "recipe:recent",
+						"name": "Recent",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "aeropress",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						],
+						"lastUsedAt": 20
+					},
+					{
+						"v": 1,
+						"id": "recipe:pinned",
+						"name": "Pinned",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						],
+						"pinRank": 0
+					},
+					{
+						"v": 1,
+						"id": "builtin:kasuya-4-6",
+						"name": "Hidden built-in",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						]
+					},
+					{
+						"v": 99,
+						"id": "recipe:newer",
+						"name": "From a newer Crema"
+					},
+					{
+						"id": "recipe:gone",
+						"name": "Gone",
+						"deletedAt": 5
+					}
+				],
+				"hidden": [
+					"builtin:kasuya-4-6"
+				],
+				"query": {
+					"text": "",
+					"method": "pourover",
+					"showBuiltins": true,
+					"showHidden": true
+				}
+			},
+			"expected": {
+				"ids": [
+					"recipe:pinned",
+					"builtin:kasuya-4-6",
+					"recipe:never"
+				],
+				"methodChips": [
+					{
+						"id": "pourover",
+						"count": 3,
+						"selected": true
+					},
+					{
+						"id": "aeropress",
+						"count": 1,
+						"selected": false
+					}
+				],
+				"builtinChip": {
+					"id": "builtin",
+					"count": 1,
+					"selected": true
+				},
+				"hiddenCount": 1
+			}
+		}
+	]
+}

@@ -1,0 +1,133 @@
+{
+	"fn": "recipe_menu",
+	"cases": [
+		{
+			"name": "Hand brews are not on the hub menu",
+			"input": {
+				"records": [
+					{
+						"v": 1,
+						"id": "recipe:never",
+						"name": "Never made",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						]
+					},
+					{
+						"v": 1,
+						"id": "recipe:recent",
+						"name": "Recent",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "aeropress",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						],
+						"lastUsedAt": 20
+					},
+					{
+						"v": 1,
+						"id": "recipe:pinned",
+						"name": "Pinned",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						],
+						"pinRank": 0
+					},
+					{
+						"v": 1,
+						"id": "builtin:kasuya-4-6",
+						"name": "Hidden built-in",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						]
+					},
+					{
+						"v": 99,
+						"id": "recipe:newer",
+						"name": "From a newer Crema"
+					},
+					{
+						"id": "recipe:gone",
+						"name": "Gone",
+						"deletedAt": 5
+					}
+				]
+			},
+			"expected": []
+		}
+	]
+}
