@@ -130,9 +130,10 @@ pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
 pub use recipe_session::{
-    ActionOrigin, CAPTURE_ENTRY_VERSION, HeadlessArm, PickLock, PickLockReason, RecipeCaptureEntry,
-    RecipeCapturedShot, RecipeHandChange, RecipeHandInput, RecipeSessionChange, RecipeShotHandoff,
-    RelayToken, recipe_entry_session_capture_json, recipe_entry_unowned_json,
+    ActionOrigin, CAPTURE_ENTRY_VERSION, GROUP_EVIDENCE_REQUIRED, HeadlessArm, PickLock,
+    PickLockReason, RecipeCaptureEntry, RecipeCapturedShot, RecipeHandChange, RecipeHandInput,
+    RecipeSessionChange, RecipeShotHandoff, RelayToken, recipe_entry_session_capture_json,
+    recipe_entry_unowned_json,
 };
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};

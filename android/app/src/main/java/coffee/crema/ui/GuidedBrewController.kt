@@ -78,7 +78,48 @@ internal class GuidedBrewController(
      */
     val liveBrewSeries: StateFlow<coffee.crema.core.BrewSeries> = _liveBrewSeries.asStateFlow()
 
-    private val recipeStore = coffee.crema.brew.RecipeFileStore(app, json)
+    /**
+     * The recipe library (recipes-unified §8, R12): the unified store, read
+     * and written through the core. Today's screens read its `BrewRecipe`
+     * projections from [MainUiState.brewLibrary]; the runner reads
+     * [RecipeLibraryStore.docJson] ([recipeDocJson]).
+     */
+    internal val recipes = coffee.crema.brew.RecipeLibraryStore(app.filesDir, scope)
+
+    /**
+     * The recipe editor on the core's `RecipeEditorView` (recipes-unified §6,
+     * R11): any recipe, as its document. Saves go to [recipes] whole.
+     */
+    val docEdits = coffee.crema.ui.recipes.RecipeDocEdits(
+        core = { f: String, j: String -> coffee.crema.core.recipeCall(f, j) },
+        facts = ::recipeFacts,
+        units = { coffee.crema.core.ViewUnits(weight = uiState().weightUnit, temp = uiState().tempUnit) },
+        docOf = { id -> recipes.docJson(id) },
+        putDoc = { json -> recipes.putDoc(json).also { ok -> if (ok) syncLibrary() else notify(DOC_NOT_SAVED) } },
+        remove = { id -> recipes.remove(id).also { ok -> if (ok) syncLibrary() } },
+        newId = { coffee.crema.core.newRecipeId() },
+        clock = System::currentTimeMillis,
+    )
+
+    /** What the editor checks a recipe against: the library's ids and the scales connected now. */
+    private fun recipeFacts(): coffee.crema.core.RecipeFacts {
+        val s = uiState()
+        return coffee.crema.core.RecipeFacts(
+            library = coffee.crema.core.RecipeLibraryFacts(
+                profileIds = s.profiles.map { it.id },
+                openCoffeeKeys = emptyList(),
+                grinderIds = s.grinders.filter { it.deletedAt == null }.map { it.id },
+                grinderModels = s.grinders.filter { it.deletedAt == null }.mapNotNull { it.presetId },
+            ),
+            device = coffee.crema.core.RecipeDeviceFacts(
+                scales = RecipeScale.armScales(recipeScaleConnected),
+                steamCalibrated = false,
+            ),
+        )
+    }
+
+    /** Whether a scale role is connected now; the VM sets it. */
+    internal var recipeScaleConnected: (coffee.crema.core.DeviceRole) -> Boolean = { false }
     private var brewTickJob: kotlinx.coroutines.Job? = null
 
     /** Test seam: the 250 ms session tick is running. */
@@ -156,25 +197,53 @@ internal class GuidedBrewController(
         }
     }
 
-    /** Read the recipe library from disk into the UI state. */
+    /**
+     * Read the recipe library from disk into the UI state: the unified store,
+     * migrating the old guided-brew store once (the core's legacy cleanup of
+     * untouched "… classic" starters included).
+     */
     suspend fun loadRecipes() {
-        val loaded = recipeStore.load()
-        // One-time clean-up: untouched legacy "… classic" starters go,
-        // their default pointers move to the method's built-in.
-        val migrated = coffee.crema.brew.RecipeLibraryRules.migrate(loaded)
-        if (migrated != null) recipeStore.save(migrated)
-        val env = migrated ?: loaded
-        coffee.crema.brew.CustomMethods.all = env.customMethods
+        val loaded = recipes.load()
+        if (loaded.migrated) {
+            log("Recipes: ${loaded.migratedCount} guided brews migrated to the unified library" + if (loaded.wrote) "" else " (written at the next change)")
+        }
+        if (loaded.frozen) log("Recipes: the library couldn't be read; nothing is saved over it this session")
+        syncLibrary()
+        resolveGuidedSetup()
+    }
+
+    /**
+     * Mirror the store into the UI state: the rows today's screens can show
+     * whole (tombstones included), each used method's default as the old
+     * per-method pointers read, the hidden built-ins, the custom methods and
+     * the migration notice.
+     */
+    private fun syncLibrary() {
+        coffee.crema.brew.CustomMethods.all = recipes.customMethods
         updateUi {
             it.copy(brewLibrary = it.brewLibrary.copy(
-                brewRecipes = env.recipes,
-                lastRecipeByMethod = env.lastUsedByMethod,
-                hiddenBuiltinRecipes = env.hiddenBuiltins,
-                builtinRecipes = coffee.crema.brew.BUILTIN_BREW_RECIPES,
-                customMethods = env.customMethods,
+                brewRecipes = recipes.shown,
+                lastRecipeByMethod = recipes.defaultsByMethod(),
+                hiddenBuiltinRecipes = recipes.hiddenBuiltinIds,
+                builtinRecipes = recipes.builtins,
+                customMethods = recipes.customMethods,
+                migrationNotice = recipes.migrationNotice,
+                docRecipes = recipes.docOnly().map { DocRecipe(it.id.orEmpty(), it.name.orEmpty(), it.method) },
             ))
         }
-        resolveGuidedSetup()
+    }
+
+    /**
+     * A recipe as the core runs it (the unified shape, JSON): the stored row,
+     * or a built-in converted by the core. Null for an unknown or deleted id,
+     * or a row this build keeps opaque (it never runs).
+     */
+    fun recipeDocJson(id: String): String? = recipes.docJson(id)
+
+    /** Hide the migration notice ("Your guided brews are recipes now") everywhere it shows. */
+    fun dismissMigrationNotice() {
+        recipes.dismissMigrationNotice()
+        syncLibrary()
     }
 
     /** Seed the recipe library from disk and keep the custom-method label
@@ -301,14 +370,14 @@ internal class GuidedBrewController(
 
     // ── Recipe library ───────────────────────────────────────────────
 
-    /** Create-or-replace a recipe (bumps `updatedAt`) and persist. */
+    /**
+     * Create-or-replace a recipe (bumps `updatedAt`) and persist. A row that
+     * holds more than `BrewRecipe` can is never written over (the core
+     * refuses): the save is dropped and said so.
+     */
     fun upsertBrewRecipe(recipe: coffee.crema.core.BrewRecipe) {
-        val next = recipe.copy(updatedAt = System.currentTimeMillis())
-        updateUi { st ->
-            val list = st.brewRecipes.filter { it.id != recipe.id } + next
-            st.copy(brewLibrary = st.brewLibrary.copy(brewRecipes = list))
-        }
-        persistRecipes()
+        if (recipes.upsert(recipe) == null && !isBuiltinRecipe(recipe.id)) notify(NOT_SAVED)
+        syncLibrary()
     }
 
     /**
@@ -317,44 +386,25 @@ internal class GuidedBrewController(
      * from …" — and persist it. The Profiles Duplicate / "Duplicate to edit"
      * door. Returns the copy so the caller can open the editor.
      */
-    fun duplicateBrewRecipe(id: String): coffee.crema.core.BrewRecipe? {
-        val st = uiState()
-        val base = coffee.crema.brew.RecipeLibraryRules.find(id, st.brewRecipes, st.builtinRecipes) ?: return null
-        val copy = runCatching {
-            coffee.crema.brew.RecipeLibraryRules.duplicate(base, coffee.crema.core.newRecipeId(), System.currentTimeMillis())
-        }.getOrNull() ?: return null
-        updateUi { it.copy(brewLibrary = it.brewLibrary.copy(brewRecipes = it.brewRecipes + copy)) }
-        persistRecipes()
-        return copy
-    }
+    fun duplicateBrewRecipe(id: String): coffee.crema.core.BrewRecipe? =
+        recipes.duplicate(id).also { syncLibrary() }
 
     /** Whether [id] is a built-in (read-only) recipe. */
-    fun isBuiltinRecipe(id: String): Boolean =
-        coffee.crema.brew.RecipeLibraryRules.isBuiltin(id, uiState().builtinRecipes)
+    fun isBuiltinRecipe(id: String): Boolean = recipes.isBuiltin(id)
 
-    /** Tombstone a user recipe and drop any default pointer at it. Built-ins can't be deleted. */
+    /**
+     * Tombstone a user recipe (an opaque one too); a method it was the
+     * default of falls back to its next most recent. Built-ins can't be deleted.
+     */
     fun deleteBrewRecipe(id: String) {
-        if (isBuiltinRecipe(id)) return
-        val now = System.currentTimeMillis()
-        updateUi { st ->
-            st.copy(brewLibrary = st.brewLibrary.copy(
-                brewRecipes = st.brewRecipes.map { if (it.id == id) it.copy(deletedAt = now) else it },
-                lastRecipeByMethod = st.lastRecipeByMethod.filterValues { it != id },
-            ))
-        }
-        persistRecipes()
+        if (!recipes.remove(id)) return
+        syncLibrary()
         resolveGuidedSetup()
     }
 
     /** Hide (true) or restore (false) a built-in recipe in the library + picker. */
     fun setBuiltinRecipeHidden(id: String, hidden: Boolean) {
-        if (!isBuiltinRecipe(id)) return
-        updateUi {
-            it.copy(brewLibrary = it.brewLibrary.copy(
-                hiddenBuiltinRecipes = if (hidden) it.hiddenBuiltinRecipes + id else it.hiddenBuiltinRecipes - id,
-            ))
-        }
-        persistRecipes()
+        if (recipes.setHidden(id, hidden)) syncLibrary()
     }
 
     /** Make [recipe] what the Scale screen opens for its method. */
@@ -446,16 +496,20 @@ internal class GuidedBrewController(
         } else {
             edited.copy(updatedAt = now)
         }
-        upsertBrewRecipe(saved)
-        if (coffee.crema.brew.RecipeLibraryRules.becomesDefaultOnSave(saved.method, uiState().lastRecipeByMethod)) {
-            rememberRecipeUsed(saved)
+        // A method's first saved recipe becomes its default (the store's
+        // rule). Refused (a row holding more than the editor shows), the
+        // editor stays open with what was typed.
+        val stored = recipes.saveEdit(saved) ?: run {
+            notify(NOT_SAVED)
+            return null
         }
+        syncLibrary()
         if (d.owner == coffee.crema.ui.brewlog.RecipeEditOwner.BREW) {
-            _guidedSetup.update { it.copy(method = saved.method, recipe = saved, methodChosen = true) }
+            _guidedSetup.update { it.copy(method = stored.method, recipe = stored, methodChosen = true) }
         }
         _recipeEdit.value = null
         resolveGuidedSetup()
-        return saved
+        return stored
     }
 
     // ── Your own brewing methods (issue #10 feedback) ────────────────
@@ -559,11 +613,11 @@ internal class GuidedBrewController(
         resolveGuidedSetup()
     }
 
-    /** Keep the registry + UI state in step and persist (the recipe store's envelope). */
+    /** Keep the registry + UI state in step and persist (`brew-methods.json`). */
     private fun setCustomMethods(list: List<coffee.crema.core.CustomBrewMethod>) {
+        recipes.setCustomMethods(list)
         coffee.crema.brew.CustomMethods.all = list
         updateUi { it.copy(brewLibrary = it.brewLibrary.copy(customMethods = list)) }
-        persistRecipes()
     }
 
     /**
@@ -640,102 +694,38 @@ internal class GuidedBrewController(
      * recipe). A built-in only moves the pointer — it's bundled, never stored.
      */
     private fun rememberRecipeUsed(recipe: coffee.crema.core.BrewRecipe) {
-        val builtin = isBuiltinRecipe(recipe.id)
-        updateUi { st ->
-            val list = if (builtin || st.brewRecipes.any { it.id == recipe.id }) st.brewRecipes
-            else st.brewRecipes + recipe
-            st.copy(brewLibrary = st.brewLibrary.copy(
-                brewRecipes = list,
-                lastRecipeByMethod = st.lastRecipeByMethod + (recipe.method to recipe.id),
-            ))
-        }
-        persistRecipes()
+        recipes.touch(recipe)
+        syncLibrary()
     }
 
-    /**
-     * Apply a backup's recipes: adopt user recipes by id (MERGE keeps what's
-     * here; WIPE replaces the library), skipping any built-in id, then the
-     * `recipeMeta` pointers + hidden built-ins. Returns the recipes added.
-     */
-    fun applyRestoredRecipes(
-        recipes: List<coffee.crema.core.BrewRecipe>,
-        meta: kotlinx.serialization.json.JsonObject?,
-        wipe: Boolean,
-    ): Int {
-        val st = uiState()
-        val builtinIds = st.builtinRecipes.map { it.id }.toHashSet()
-        val base = if (wipe) emptyList() else st.brewRecipes
-        val have = base.map { it.id }.toHashSet()
-        val added = recipes.filter { it.id !in builtinIds && it.id !in have }
-        val defaults = (meta?.get("defaults") as? kotlinx.serialization.json.JsonObject)
-            ?.mapNotNull { (k, v) -> (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { k to it } }
-            ?.toMap().orEmpty()
-        val hidden = (meta?.get("hiddenBuiltins") as? kotlinx.serialization.json.JsonArray)
-            ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-            ?.filter { it in builtinIds }?.toSet().orEmpty()
-        updateUi {
-            it.copy(brewLibrary = it.brewLibrary.copy(
-                brewRecipes = base + added,
-                // MERGE: this device's pointers win; the bundle fills the gaps.
-                lastRecipeByMethod = if (wipe) defaults else defaults + it.lastRecipeByMethod,
-                hiddenBuiltinRecipes = if (wipe) hidden else it.hiddenBuiltinRecipes + hidden,
-            ))
-        }
-        persistRecipes()
+    /** Erase all data, in memory: the library, its organisation and the notice. The disk half is [eraseStoredData]. */
+    fun clearRecipes() {
+        recipes.clear()
+        syncLibrary()
         resolveGuidedSetup()
-        return added.size
     }
 
     /**
-     * A restore's methods and recipes (restore-safety step 4): the lists the
-     * plan leaves, and its defaults and hidden built-ins when it applies them.
-     * One file holds them all, so one awaited write. Whether it landed.
+     * A restore's methods and recipes (restore-safety step 4, recipes-unified
+     * §7.2): the rows the plan leaves (either shape: an old-shape row from an
+     * older backup is migrated in place), and when the plan applies them, its
+     * defaults (as last-used times) and hidden built-ins. Awaited writes;
+     * whether all landed.
      */
     suspend fun restoreRecipes(
-        recipes: List<coffee.crema.core.BrewRecipe>,
+        rows: List<kotlinx.serialization.json.JsonElement>,
         methods: List<coffee.crema.core.CustomBrewMethod>,
         defaults: Map<String, String>?,
         hidden: Set<String>?,
     ): Boolean {
-        coffee.crema.brew.CustomMethods.all = methods
-        updateUi { st ->
-            val builtinIds = st.builtinRecipes.map { it.id }.toHashSet()
-            st.copy(brewLibrary = st.brewLibrary.copy(
-                brewRecipes = recipes,
-                customMethods = methods,
-                lastRecipeByMethod = defaults ?: st.lastRecipeByMethod,
-                hiddenBuiltinRecipes = hidden?.filter { it in builtinIds }?.toSet() ?: st.hiddenBuiltinRecipes,
-            ))
-        }
-        val st = uiState()
-        val saved = recipeStore.save(
-            coffee.crema.brew.RecipeFileStore.Envelope(
-                st.brewRecipes.filterNot { r -> st.builtinRecipes.any { it.id == r.id } },
-                st.lastRecipeByMethod,
-                st.hiddenBuiltinRecipes,
-                st.customMethods,
-            ),
-        )
+        val saved = recipes.restore(rows, methods, defaults, hidden)
+        syncLibrary()
         resolveGuidedSetup()
         return saved
     }
 
-    /** Erase All Data: the recipe store (recipes, pointers, hidden built-ins, custom methods). */
-    suspend fun eraseStoredData() = recipeStore.erase()
-
-    private fun persistRecipes() {
-        val st = uiState()
-        scope.launch {
-            recipeStore.save(
-                coffee.crema.brew.RecipeFileStore.Envelope(
-                    st.brewRecipes.filterNot { r -> st.builtinRecipes.any { it.id == r.id } },
-                    st.lastRecipeByMethod,
-                    st.hiddenBuiltinRecipes,
-                    st.customMethods,
-                ),
-            )
-        }
-    }
+    /** Erase All Data: the recipe store's files, the old store's included. */
+    suspend fun eraseStoredData() = recipes.erase()
 
     // ── Cues ─────────────────────────────────────────────────────────
 
@@ -745,7 +735,7 @@ internal class GuidedBrewController(
      * notification stream (kitchen volume), vibration uses the default
      * amplitude; devices without a vibrator (most tablets) get tone-only.
      */
-    private fun playBrewCue(kind: String) {
+    internal fun playBrewCue(kind: String) {
         val st = uiState()
         // Visual cue: always on (the step card flashes on this stamp).
         if (kind != "done") {
@@ -892,5 +882,11 @@ internal class GuidedBrewController(
             brewSessionClearSummary()
         }
         return true
+    }
+
+    private companion object {
+        /** A save the core refused: the row holds more than this editor shows. */
+        const val NOT_SAVED = "That recipe has parts this screen can't show, so it wasn't changed."
+        const val DOC_NOT_SAVED = "That recipe couldn't be saved."
     }
 }

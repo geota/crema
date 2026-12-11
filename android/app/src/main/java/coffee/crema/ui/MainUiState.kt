@@ -440,6 +440,9 @@ data class MainUiState(
     // ── Brew Log (issue #10) ─────────────────────────────────────────────
     /** The live guided-brew session, when one is armed/running. */
     val guidedBrew: GuidedBrewUi = GuidedBrewUi(),
+    /** The recipe runner on the stage-2 boot (R12): the boot chosen and the
+     *  core's run view. The facade boot keeps [guidedBrew]. */
+    val recipeRun: RecipeRunUi = RecipeRunUi(),
     /** The local recipe and custom-method library (#880). */
     val brewLibrary: BrewLibraryUi = BrewLibraryUi(),
     /**
@@ -799,6 +802,7 @@ data class MainUiState(
     val hiddenBuiltinRecipes get() = brewLibrary.hiddenBuiltinRecipes
     val customMethods get() = brewLibrary.customMethods
     val saveMethodPrompt get() = brewLibrary.saveMethodPrompt
+    val recipeMigrationNotice get() = brewLibrary.migrationNotice
 }
 
 /** Local recipe selection, library and custom methods, owned by [GuidedBrewController]
@@ -813,7 +817,9 @@ data class BrewLibraryUi(
     val lastBrewLogMethod: String? = null,
     /** The guided-brew recipe library (tombstones filtered on read). */
     val brewRecipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
-    /** Per-method default recipe pointer (method → recipe id; may name a built-in). */
+    /** Each used method's default recipe (method → recipe id; may name a built-in),
+     *  most recently used first. Derived from the library's last-used times
+     *  (recipes-unified §8): nothing stores a pointer any more. */
     val lastRecipeByMethod: Map<String, String> = emptyMap(),
     /** The bundled, credited, read-only built-in recipes (core catalogue). */
     val builtinRecipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
@@ -823,7 +829,17 @@ data class BrewLibraryUi(
     val customMethods: List<coffee.crema.core.CustomBrewMethod> = emptyList(),
     /** The one-time "Save 'X' as a method?" offer after an "Other…" log. */
     val saveMethodPrompt: coffee.crema.ui.brewlog.SaveMethodPrompt? = null,
+    /** "Your N guided brews are recipes now" (recipes-unified §5.1, §5.2): N,
+     *  written once when the migration is, until dismissed
+     *  ([GuidedBrewController.dismissMigrationNotice] hides every copy). */
+    val migrationNotice: Int? = null,
+    /** Stored recipes today's guided-brew screens can't show (a machine step,
+     *  a tea): the Library lists them, and they open in the recipe editor. */
+    val docRecipes: List<DocRecipe> = emptyList(),
 )
+
+/** A stored recipe by id and name only (a [BrewLibraryUi.docRecipes] row). */
+data class DocRecipe(val id: String, val name: String, val method: String?)
 
 /** The local display idle preferences, grouped to keep MainUiState below the JVM limit. */
 data class DisplayIdleUi(

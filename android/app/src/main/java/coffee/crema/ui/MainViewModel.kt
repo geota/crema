@@ -219,7 +219,10 @@ class MainViewModel @JvmOverloads constructor(
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
         acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong()) },
         faults = faults,
-        afterOutputApplied = { library.afterCoreOutputApplied() },
+        afterOutputApplied = {
+            library.afterCoreOutputApplied()
+            recipeRun.afterCoreOutput()
+        },
     )
 
     /** Every DE1 write the lane hands the BLE manager (target, bytes, the
@@ -627,7 +630,8 @@ class MainViewModel @JvmOverloads constructor(
         visualizer = visualizer,
         liveMachine = { sharing.liveMachine() },
         autoUploadShot = { shot -> sharing.autoUpload(shot) },
-        applyRestoredRecipes = { recipes, meta, wipe -> guided.applyRestoredRecipes(recipes, meta, wipe) },
+        clearRecipes = { guided.clearRecipes() },
+        recipeRows = { guided.recipes.backupRows() },
         applyRestoredCustomMethods = { methods, wipe -> guided.applyRestoredCustomMethods(methods, wipe) },
         uiState = { _ui.value },
         uiStore = _ui,
@@ -697,6 +701,218 @@ class MainViewModel @JvmOverloads constructor(
         historyRows = { library.historyRows() },
     )
 
+    init {
+        guided.recipeScaleConnected = { role ->
+            when (role) {
+                coffee.crema.core.DeviceRole.CupScale -> _ui.value.scaleState == coffee.crema.ble.ScaleBleManager.State.READY
+                coffee.crema.core.DeviceRole.DoseScale -> _ui.value.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY
+                else -> false
+            }
+        }
+    }
+
+    /** The recipe editor's open draft (recipes-unified §6, R11). */
+    val recipeDocEdit: kotlinx.coroutines.flow.StateFlow<coffee.crema.ui.recipes.RecipeDocDraft?> get() = guided.docEdits.state
+    val recipeDocEdits: coffee.crema.ui.recipes.RecipeDocEdits get() = guided.docEdits
+
+    /** Open recipe [id] in the recipe editor; false when it can't be read. */
+    fun openRecipeDoc(owner: String, id: String): Boolean = guided.docEdits.open(owner, id)
+
+    /** A new, blank recipe in the editor. */
+    fun newRecipeDoc(owner: String): Boolean = guided.docEdits.openNew(owner)
+
+    /** Save the editor's recipe and close it. */
+    fun saveRecipeDoc(): String? = guided.docEdits.save()
+
+    /**
+     * Share the editor's recipe as Crema's file (`<name>.crema-recipe.json`),
+     * with the custom profiles its shots use embedded.
+     */
+    fun shareRecipeDoc() {
+        val d = guided.docEdits.state.value ?: return
+        val profiles = d.view.steps.mapNotNull { (it.detail as? coffee.crema.core.StepDetail.Shot)?.content?.profileId }
+            .distinct()
+            .filterNot { library.isBuiltinProfile(it) }
+            .mapNotNull { library.profileJson(it) }
+        val plan = coffee.crema.ui.recipes.RecipeShare.exportPlan({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, d.doc.toString(), profiles)
+        if (plan == null || !shareFile(getApplication(), plan.fileName, "application/json", plan.text.toByteArray(), "Share recipe")) {
+            notifyUser("Couldn’t share that recipe.")
+        }
+    }
+
+    private val _recipeImport = kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.ui.recipes.RecipeImportPreview?>(null)
+
+    /** A recipe file read and waiting for the person's Import (recipes-unified §7.3). */
+    val recipeImport: kotlinx.coroutines.flow.StateFlow<coffee.crema.ui.recipes.RecipeImportPreview?> = _recipeImport
+
+    /** Read a recipe file (Crema's, a DSx2 favourite, a Decenza recipe) into a preview. */
+    fun previewRecipeImport(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }?.decodeToString() }.getOrNull()
+            }
+            if (text.isNullOrBlank()) { notifyUser("Couldn’t read that file."); return@launch }
+            val lib = _ui.value.brewLibrary
+            val names = lib.brewRecipes.map { it.name } + lib.docRecipes.map { it.name }
+            val ids = lib.brewRecipes.map { it.id } + lib.docRecipes.map { it.id }
+            coffee.crema.ui.recipes.RecipeShare.preview({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, text, names, ids, library.customProfiles())
+                .onSuccess { _recipeImport.value = it }
+                .onFailure { notifyUser("Couldn’t import that recipe — ${it.message}") }
+        }
+    }
+
+    fun cancelRecipeImport() {
+        _recipeImport.value = null
+    }
+
+    /** Import the previewed recipe: its new profiles, then the recipe; it shows in the Library. */
+    fun applyRecipeImport() {
+        val preview = _recipeImport.value ?: return
+        _recipeImport.value = null
+        if (preview.needsNewerCrema) { notifyUser("Needs a newer Crema."); return }
+        viewModelScope.launch {
+            val result = coffee.crema.ui.recipes.RecipeShare.apply(
+                { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, preview,
+                recipeId = coffee.crema.core.newRecipeId(),
+                newProfileId = coffee.crema.core.newProfileId(),
+                nowMs = System.currentTimeMillis(),
+            ).getOrElse { notifyUser("Couldn’t import that recipe — ${it.message}"); return@launch }
+            // Profiles first: a stored recipe never names a profile that isn't there yet.
+            result.profiles.forEach { library.adoptCustomProfile(it) }
+            // Import never loads (A32): the recipes are stored, nothing more.
+            val stored = result.recipes.mapNotNull { doc -> guided.docEdits.store(doc) }
+            notifyUser(
+                when {
+                    result.recipes.isEmpty() -> "Nothing to import in that file."
+                    stored.size < result.recipes.size -> "Some of that file couldn’t be saved."
+                    else -> "Imported “${preview.name}”."
+                },
+            )
+        }
+    }
+
+    private val _saveAs = kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.ui.recipes.SaveAsSheet?>(null)
+
+    /** The open Includes sheet of a Save as recipe (recipes-unified §6.1). */
+    val saveAsRecipe: kotlinx.coroutines.flow.StateFlow<coffee.crema.ui.recipes.SaveAsSheet?> = _saveAs
+
+    /**
+     * Save shot [id] as a recipe: its run's recipe when it was part of a run,
+     * else the hand brew or the shot itself. Opens the Includes sheet, or with
+     * one part only (a lone shot) the editor straight away, then [onOpened].
+     */
+    fun startSaveAsRecipe(owner: String, id: String, onOpened: () -> Unit = {}) {
+        viewModelScope.launch {
+            val shot = library.loadShotOrNull(id) ?: run { notifyUser("Couldn’t read that shot just now."); return@launch }
+            val runId = (shot.run as? kotlinx.serialization.json.JsonObject)?.get("runId")
+                ?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+            val source = when {
+                runId != null -> {
+                    val run = library.runJson(runId)?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) }.getOrNull() }
+                        as? kotlinx.serialization.json.JsonObject
+                        ?: run { notifyUser("Couldn’t read that run just now."); return@launch }
+                    coffee.crema.ui.recipes.SaveAsSource.Run(run)
+                }
+                shot.brewMethod != null -> coffee.crema.ui.recipes.SaveAsSource.HandBrew(coffee.crema.visualizer.wireShotJson(shot, forBackup = true))
+                else -> coffee.crema.ui.recipes.SaveAsSource.Shot(coffee.crema.visualizer.wireShotJson(shot, forBackup = true))
+            }
+            coffee.crema.ui.recipes.RecipeSaveAs.plan({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, source)
+                .onSuccess { plan ->
+                    _saveAs.value = coffee.crema.ui.recipes.SaveAsSheet(owner, plan)
+                    // One part only (a shot's Shot step): nothing to choose, straight to the editor.
+                    if (plan.rows.size <= 1 && confirmSaveAsRecipe(plan.rows.map { true })) onOpened()
+                }
+                .onFailure { notifyUser(it.message ?: "Couldn’t save that as a recipe.") }
+        }
+    }
+
+    fun cancelSaveAsRecipe() {
+        _saveAs.value = null
+    }
+
+    /** Build the recipe from the ticked rows and open it, unsaved, in the editor. */
+    fun confirmSaveAsRecipe(ticked: List<Boolean>): Boolean {
+        val sheet = _saveAs.value ?: return false
+        _saveAs.value = null
+        val doc = coffee.crema.ui.recipes.RecipeSaveAs.build(
+            { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, sheet.plan, ticked, coffee.crema.core.newRecipeId(), System.currentTimeMillis(),
+        ).getOrElse { notifyUser(it.message ?: "Couldn’t save that as a recipe."); return false }
+        return guided.docEdits.openUnsaved(sheet.owner, doc)
+    }
+
+    /** Edit recipe [id] in the recipe editor; a built-in opens as its editable copy. */
+    fun editRecipeDoc(owner: String, id: String) {
+        val target = if (guided.isBuiltinRecipe(id)) duplicateBrewRecipe(id)?.id ?: return else id
+        if (!guided.docEdits.open(owner, target)) notifyUser("That recipe can’t be opened here.")
+    }
+
+    /** A built-in's editable copy (credited), opened in its place. */
+    fun duplicateRecipeDoc(id: String) {
+        val owner = guided.docEdits.state.value?.owner ?: coffee.crema.ui.recipes.RecipeDocOwner.PROFILES
+        val copy = duplicateBrewRecipe(id) ?: return
+        guided.docEdits.open(owner, copy.id)
+    }
+
+    /**
+     * The recipe runner on the stage-2 boot (R12): the core's run view, the
+     * actions, the readings and the holds. Recipes arm from the unified
+     * store ([coffee.crema.brew.RecipeLibraryStore.docJson]).
+     */
+    internal val recipeRun: RecipeRunController = RecipeRunController(
+        scope = viewModelScope,
+        bridge = bridge,
+        lane = lane,
+        library = library,
+        uiFlow = _ui.state,
+        updateUi = { transform -> _ui.update(transform) },
+        // The unified store's row as the core runs it (a built-in converted
+        // by the core); null for a row this build can't read.
+        recipeDocJson = { id -> guided.recipeDocJson(id) },
+        scaleConnected = { role ->
+            when (role) {
+                coffee.crema.core.DeviceRole.CupScale -> _ui.value.scaleState == coffee.crema.ble.ScaleBleManager.State.READY
+                coffee.crema.core.DeviceRole.DoseScale -> _ui.value.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY
+                else -> false
+            }
+        },
+        // RunHolds.keep_alive replaces the guided brew's keep-alive on this
+        // boot (session-holder §7.8): the same leg, still charging only, with
+        // a timed wake lock.
+        keepAlive = { active, until ->
+            bgConnection.setBrewSessionActive(active)
+            bgConnection.setBrewSessionLockUntil(until)
+        },
+        cue = { guided.playBrewCue(it) },
+        notify = { notifyUser(it) },
+        log = { appendLog(it) },
+    ).also { run ->
+        lane.on<coffee.crema.core.Event.ScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.CupScale, e.content.weight, e.content.flow) }
+        lane.on<coffee.crema.core.Event.DoseScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.DoseScale, e.content.weight, null) }
+        // A cup change on an attributed run is checkpointed with the run.
+        lane.on<coffee.crema.core.Event.CupChanged> { run.checkpointSoon() }
+        lane.on<coffee.crema.core.Event.CupEnded> { run.checkpointSoon() }
+        library.afterRecipeRound = { run.refresh() }
+    }
+
+    /** Tests: the run's keep-alive leg and its wake-lock end. */
+    @androidx.annotation.VisibleForTesting
+    internal val brewKeepAliveForTest: Pair<Boolean, Long?> get() = bgConnection.brewSessionForTest
+
+    /** Arm the selected recipe on the runner (the big button's first press). */
+    fun recipeArm(recipeId: String) {
+        viewModelScope.launch { recipeRun.arm(recipeId) }
+    }
+
+    /** Take [kind] on the run, on [stepId] or the step it lands on. */
+    fun recipeAct(kind: coffee.crema.core.RunActionKind, stepId: String? = null) {
+        viewModelScope.launch { recipeRun.act(kind, stepId) }
+    }
+
+    /** "↺ Not part of this recipe" on the offered machine step. */
+    fun recipeDetach() {
+        viewModelScope.launch { recipeRun.detach() }
+    }
+
     /** The running session's weight curve + stage marks, for the live chart. */
     val liveBrewSeries: StateFlow<coffee.crema.core.BrewSeries> get() = guided.liveBrewSeries
 
@@ -750,6 +966,8 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Arm a session for [recipe]; [startOnPour] starts it at the first pour. */
     fun brewSessionArm(recipe: coffee.crema.core.BrewRecipe, startOnPour: Boolean) {
+        // The facade's runner never runs beside the recipe route.
+        if (_ui.value.recipeRun.onRecipes) return
         // A brew started anywhere selects its
         // recipe, so Brew shows it in Manual on either layout (brew-modes §2).
         if (_ui.value.activeRecipeId != recipe.id) pickRecipe(recipe.id)
@@ -777,6 +995,10 @@ class MainViewModel @JvmOverloads constructor(
     fun setBuiltinRecipeHidden(id: String, hidden: Boolean) = guided.setBuiltinRecipeHidden(id, hidden)
     fun setDefaultBrewRecipe(recipe: coffee.crema.core.BrewRecipe) = guided.setDefaultBrewRecipe(recipe)
     fun defaultBrewRecipeFor(method: String): coffee.crema.core.BrewRecipe? = guided.defaultBrewRecipeFor(method)
+    /** A recipe as the core runs it (unified JSON), or null (unknown, deleted, or opaque). */
+    fun recipeDocJson(id: String): String? = guided.recipeDocJson(id)
+    /** Hide the recipe migration notice everywhere it shows. */
+    fun dismissRecipeMigrationNotice() = guided.dismissMigrationNotice()
 
     // Setup selections + the recipe editor.
     fun selectGuidedRecipe(recipe: coffee.crema.core.BrewRecipe) = guided.selectGuidedRecipe(recipe)
@@ -1234,7 +1456,14 @@ class MainViewModel @JvmOverloads constructor(
         refusesOwnEdit = { refusesOwnEdit(it) },
         refreshStopTargets = { session.refreshStopTargetProjection() },
         presumeDead = { reason -> scale.presumeDead(reason) },
-        skipBrewStep = { guided.brewSessionSkip() },
+        // The scale's Next on the recipe boot is the runner's Next, and only
+        // where the step takes one (§3.11): never a skip of a machine step.
+        skipBrewStep = {
+            if (_ui.value.recipeRun.onRecipes) viewModelScope.launch {
+                val step = _ui.value.recipeRun.view?.activeStep()
+                if (step?.actions?.next == true) recipeRun.act(coffee.crema.core.RunActionKind.Next)
+            } else guided.brewSessionSkip()
+        },
         markAppSleepRequest = { presence.markAppSleepRequest() },
         onCupReading = { refreshWeightChip() },
         broadcastEvent = { proxy.broadcastEvent(it) },
@@ -1818,7 +2047,7 @@ class MainViewModel @JvmOverloads constructor(
                     library.loadProfileMeta()
                     library.loadCustomProfiles()
                 }
-                RecipeFileStore.FILE_NAME -> guided.loadRecipes()
+                RecipeFileStore.FILE_NAME, in coffee.crema.brew.RecipeLibraryStore.FILES -> guided.loadRecipes()
                 MaintenanceStore.FILE_NAME -> maintenance.load()
                 VisualizerStore.FILE_NAME -> visualizer.load()
                 DecentStore.FILE_NAME -> decent.load()
@@ -2195,6 +2424,13 @@ class MainViewModel @JvmOverloads constructor(
         startupLoad.invokeOnCompletion {
             // A load that failed before the prefs still lets a hub serve.
             settings.ready.complete(Unit)
+        }
+        // The boot selector (R12): once startup has loaded (outside its store
+        // lock, which the route's cut takes), the recipe route opens on the
+        // stage-2 authority; otherwise the facade runs as before.
+        viewModelScope.launch {
+            startupLoad.join()
+            recipeRun.boot()
         }
         presence.startScreensaverClock(_ui.state)
         // Mirror the Visualizer controller's state into the UI snapshot.
@@ -4504,14 +4740,16 @@ class MainViewModel @JvmOverloads constructor(
     /**
      * The resume hook (session-holder deep dive §7.2): restore the core state
      * a session carries across launches, after the library and the prefs and
-     * before connect. For now that is this cup (#662), persisted until it
-     * ends, seeded after the library so the desired profile follows it; the
-     * recipes work points this at the core's session resume. The seed is
-     * queued on the core lane, ahead of anything the connect brings.
+     * before connect, through the core's `session_resume` (recipes-unified
+     * §3.14) with the session blob. The blob is this cup (#662), saved on each
+     * change until it ends; the desired profile follows it once the profiles
+     * load. A run on the recipe boot resumes from its history checkpoint when
+     * the route opens ([RecipeRunController.boot]), never from this blob. The
+     * resume is queued on the core lane, ahead of anything the connect brings.
      */
     private suspend fun resumeCoreState() {
         runCatching { cupStore.load() }
-            .onSuccess { session.loadCup(it) }
+            .onSuccess { blob -> if (blob != null) session.resumeSession(blob) else session.loadCup(null) }
             .onFailure { appendLog("This cup's seed failed: ${it.message}") }
     }
 
@@ -5235,7 +5473,8 @@ class MainViewModel @JvmOverloads constructor(
 
     override fun onCleared() {
         scalePairing.cancel()
-        library.closeRecipeTestRoute()
+        recipeRun.close()
+        library.closeRecipeRoute()
         // Quit path (sleep-on-quit): a swipe-away finishes the activity, which
         // ends the session (CremaApplication.endSession(Quit)) and clears this
         // VM ~400 ms before the OS kills the process, so this is the reliable
@@ -5320,6 +5559,8 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.beans.LibraryStore.FILE_NAME,
             coffee.crema.profiles.CustomProfileStore.FILE_NAME,
             coffee.crema.brew.RecipeFileStore.FILE_NAME,
+            coffee.crema.brew.RecipeLibraryStore.LIBRARY_FILE,
+            coffee.crema.brew.RecipeLibraryStore.METHODS_FILE,
             coffee.crema.settings.SettingsStore.FILE_NAME,
             coffee.crema.profiles.PinnedProfileStore.FILE_NAME,
             coffee.crema.profiles.HiddenProfileStore.FILE_NAME,

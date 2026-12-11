@@ -130,6 +130,9 @@ fun PhoneHistoryScreen(
     var searchOpen by rememberListBool("history/searchOpen", false)
     var profileFilter by rememberListOptString("history/profile")
     var pinnedOnly by rememberListBool("history/pinned", false)
+    // All · Shots · Recipes (recipes-unified §4.6).
+    var chipName by rememberListString("history/chip", coffee.crema.core.HistoryChip.ALL.name)
+    val chip = coffee.crema.ui.historyChipOf(chipName)
     // Bean filter — scope the log to one bag (bean-workflow-unify §B).
     var beanFilter by rememberListOptString("history/bean")
     var range by rememberListString("history/range", "all")
@@ -215,7 +218,7 @@ fun PhoneHistoryScreen(
     }
     // The list, its stats, facets and day groups: from the history index, a
     // page at a time, or from the in-memory rows while it can't answer (#310 A2).
-    val filters = coffee.crema.history.HistoryFilters(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly, sort, sortDesc, nowBucket)
+    val filters = coffee.crema.history.HistoryFilters(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly, sort, sortDesc, nowBucket, chip)
     val dayEdges = if (sort == "date") coffee.crema.history.DayGroups.edges(startOfDay) else null
     val history = coffee.crema.ui.rememberHistoryList(vm, ui, filters, dayEdges)
     val filtered = history.list
@@ -227,6 +230,10 @@ fun PhoneHistoryScreen(
     }
 
     val phoneLeaveGuard = coffee.crema.ui.components.LocalLeaveGuard.current
+    // Save as recipe's Includes sheet; the recipe then opens in the pushed editor
+    // (with one part only, the VM opens it without the sheet).
+    val openRecipeEditor = { onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE) }
+    coffee.crema.ui.recipes.SaveAsRecipeSheet(vm, onOpened = openRecipeEditor)
     if (detail != null) {
         BackHandler { detailId = null }
         PhoneShotDetail(
@@ -251,6 +258,7 @@ fun PhoneHistoryScreen(
             hasCapture = detailHasCapture,
             onDownloadCapture = { exportScope.launch { vm.shotCaptureFile(detail.id)?.let { (name, text) -> launchSave(name, text) } } },
             onLogAgain = { openLogBrew(detail) },
+            onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, detail.id, openRecipeEditor) }.takeIf { ui.recipeRun.onRecipes },
         )
         return
     }
@@ -335,6 +343,7 @@ fun PhoneHistoryScreen(
             if (sel.selecting) {
                 PhoneSelectHint(Modifier.fillMaxWidth().padding(horizontal = CremaEdge, vertical = 6.dp))
             } else {
+                coffee.crema.ui.HistoryChips(chip, { chipName = it.name }, Modifier.padding(horizontal = CremaEdge, vertical = 4.dp))
                 PhoneStatsStrip(history.stats, ui.weightUnit)
             }
 
@@ -346,11 +355,12 @@ fun PhoneHistoryScreen(
                 // The six most used, the selected one, then "More…" (X10, #643).
                 val profileSplit = coffee.crema.history.profilePills(byProfile, profileFilter)
                 val pinnedCount = history.facets.pinned
+                val allCount = coffee.crema.ui.rememberChipTotal(vm, chip, ui.history.size, ui.history.version)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     CremaFilterChipRow(
                         modifier = Modifier.weight(1f),
                         chips = buildList {
-                            add(FilterChipSpec("all", "All", ui.history.size))
+                            add(FilterChipSpec("all", "All", allCount))
                             // Pinned shots, once there are any (or while the filter is on).
                             if (pinnedCount > 0 || pinnedOnly) add(FilterChipSpec("pinned", "Pinned", pinnedCount))
                             profileSplit.pills.forEach { (name, count) -> add(FilterChipSpec("p:$name", name, count)) }
@@ -818,6 +828,8 @@ private fun PhoneShotDetail(
     onDownloadCapture: () -> Unit = {},
     /** Brew rows (issue #10): re-open the Log-brew form seeded from this brew. */
     onLogAgain: (() -> Unit)? = null,
+    /** Save as recipe (recipes-unified §6.1): the Includes sheet; null without the recipe boot. */
+    onSaveAsRecipe: (() -> Unit)? = null,
 ) {
     val tel = CremaTheme.telemetry
     // Brew Log rows (issue #10).
@@ -1315,6 +1327,7 @@ private fun PhoneShotDetail(
                     // Brew rows (issue #10): the machine + Visualizer actions
                     // don't apply — logged brews are local-only.
                     add(SheetItem("download-simple", "Download brew", sub = "Community v2 (.shot.json)") { onExport() })
+                    onSaveAsRecipe?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its method, dose, water and pours") { it() }) }
                     add(pinSheetItem(shot) { vm.setShotPinned(shot.id, it) })
                     add(SheetItem(divider = true))
                     add(discardItem)
@@ -1322,6 +1335,7 @@ private fun PhoneShotDetail(
                     return@buildList
                 }
                 add(SheetItem("arrow-counter-clockwise", "Load profile only", sub = "Just this shot’s recipe, nothing else") { onLoadOnBrew() })
+                onSaveAsRecipe?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its profile, dose and yield") { it() }) }
                 add(SheetItem("download-simple", "Download shot", sub = "Community v2 (.shot.json)") { onExport() })
                 // #645: the shot's raw BLE bytes, as web offers; greyed out without one.
                 add(

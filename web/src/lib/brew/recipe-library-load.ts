@@ -9,10 +9,8 @@
  * built-in, an entry in `builtinLastUsedAt`). This module is the shell's
  * half: it reads the raw keys, hands them over, and writes what comes back.
  *
- * **Nothing is written yet.** {@link RECIPE_STORE_V2} stays off until R10's
- * screens read the new shape: main must never write the new shape while the
- * web still runs `BrewRecipe` (§8, Arch 3). With it off, {@link loadRecipeLibrary}
- * is only called with `persist: false` (a dry run) or from tests.
+ * {@link RECIPE_STORE_V2} is on from R10, with the screens that read the
+ * new shape (§8, Arch 3): `RecipeStore` loads through here.
  *
  * The rules, so no recipe is ever lost:
  * - **The old keys are never written or removed.** They stay, read-only, for
@@ -47,11 +45,8 @@ export const OLD_RECIPES_KEY = 'crema.brewRecipes.v1';
 /** The old per-method default pointers: method → recipe id. */
 export const OLD_POINTERS_KEY = 'crema.brewRecipes.lastUsed.v1';
 
-/**
- * Whether the web reads and writes the unified store. Off until R10's
- * screens read it (§8: the store migration ships with the UI).
- */
-export const RECIPE_STORE_V2 = false;
+/** Whether the web reads and writes the unified store (on from R10, §8). */
+export const RECIPE_STORE_V2 = true;
 
 /** What `recipe_store_load` answers (core `StoreLoadOutput`). */
 interface StoreLoadOutput {
@@ -83,6 +78,8 @@ export type LibraryLoad =
 			readonly migrated: boolean;
 			/** Whether this load wrote the new key. */
 			readonly wrote: boolean;
+			/** The stored built-in times couldn't be read (they read as none). */
+			readonly builtinUnread: boolean;
 	  }
 	| {
 			readonly kind: 'refused';
@@ -229,18 +226,20 @@ export function loadRecipeLibrary(opts: LoadOptions): LibraryLoad {
 	if (out == null) return { kind: 'refused', reason: 'core' };
 	const migrated = fresh.kind === 'absent' && out.writeNew;
 
-	// A migration replaces the built-in times; otherwise they are the stored ones.
-	const builtinLastUsedAt = migrated ? out.builtinLastUsedAt : storedBuiltinTimes();
-	if (builtinLastUsedAt == null) {
-		return { kind: 'refused', reason: 'damaged', key: BUILTIN_LAST_USED_KEY };
-	}
+	// A migration replaces the built-in times; otherwise they are the stored
+	// ones. Unreadable, they only order the defaults: the library still loads,
+	// and the caller keeps the key aside or refuses it.
+	const stored = migrated ? null : storedBuiltinTimes();
+	const builtinUnread = !migrated && stored == null;
+	const builtinLastUsedAt = migrated ? out.builtinLastUsedAt : (stored ?? {});
 	const ready = (wrote: boolean): LibraryLoad => ({
 		kind: 'ready',
 		library: out.library,
 		builtinLastUsedAt,
 		notes: out.notes,
 		migrated,
-		wrote
+		wrote,
+		builtinUnread
 	});
 
 	if (!out.writeNew || !opts.persist) return ready(false);

@@ -72,6 +72,9 @@ class BackgroundConnectionController(
     /** The charging keep-alive's wake-lock end (monotonic ms); null: none. */
     private var keepAliveLockUntil: Long? = null
 
+    /** A recipe run's wake-lock end (monotonic ms) while its leg holds; null: none. */
+    private var brewLockUntil: Long? = null
+
     /** The window's answer when the service reaches the foreground, or can't. */
     var onServiceForeground: (Boolean) -> Unit = {}
     private var foreground = foreground
@@ -138,6 +141,22 @@ class BackgroundConnectionController(
      */
     fun setBrewSessionActive(value: Boolean) {
         if (brewSessionActive != value) { brewSessionActive = value; reconcile() }
+    }
+
+    /**
+     * A recipe run's wake lock (session-holder deep dive §7.8): while its leg
+     * ([setBrewSessionActive], `RunHolds.keep_alive`) holds, timed to [until]
+     * (monotonic ms) like the headless window's, so a run the core times out
+     * can't hold the CPU; null: none. Applied in place.
+     */
+    /** Tests: the run's leg and its wake-lock end. */
+    @androidx.annotation.VisibleForTesting
+    internal val brewSessionForTest: Pair<Boolean, Long?> get() = brewSessionActive to brewLockUntil
+
+    fun setBrewSessionLockUntil(until: Long?) {
+        if (brewLockUntil == until) return
+        brewLockUntil = until
+        if (running) pushMode()
     }
 
     /**
@@ -260,6 +279,7 @@ class BackgroundConnectionController(
             else -> listOfNotNull(
                 windowLockUntil.takeIf { headlessActive },
                 keepAliveLockUntil.takeIf { chargingLegs },
+                brewLockUntil.takeIf { brewSessionActive && plugged },
             ).maxOrNull()?.let(WakeHold::Until) ?: WakeHold.None
         }
         return ServiceMode(firmware = firmwareFlashActive, window = window, wakeLock = lock)

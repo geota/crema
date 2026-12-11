@@ -42,6 +42,24 @@ class ShotFilterTest {
         assertEquals(3, filterAndSortShots(shots, "", "all", null, "date", true, 0L).size)
     }
 
+    @Test
+    fun `the History chips split shots, hand brews and recipe rows as the index does`() {
+        val run = kotlinx.serialization.json.buildJsonObject { put("runId", kotlinx.serialization.json.JsonPrimitive("run:1")) }
+        val shots = listOf(
+            shot("plain"),
+            shot("in-run").copy(run = run),
+            shot("log").copy(brewMethod = "pourover"),
+            shot("guided").copy(brewMethod = "pourover", recipeName = "Morning V60"),
+            shot("run-only").copy(run = run, runOnly = true),
+            shot("blank-ref").copy(run = kotlinx.serialization.json.buildJsonObject { put("runId", kotlinx.serialization.json.JsonPrimitive(" ")) }),
+        )
+        fun ids(chip: coffee.crema.core.HistoryChip) =
+            filterAndSortShots(shots.rows(), "", "all", null, "date", true, 0L, chip = chip).map { it.id }.sorted()
+        assertEquals(shots.map { it.id }.sorted(), ids(coffee.crema.core.HistoryChip.ALL))
+        assertEquals(listOf("blank-ref", "in-run", "plain"), ids(coffee.crema.core.HistoryChip.SHOTS))
+        assertEquals(listOf("guided", "in-run", "run-only"), ids(coffee.crema.core.HistoryChip.RECIPES))
+    }
+
     private val noLive = coffee.crema.core.HistoryLive(beans = emptyList(), methods = emptyList())
     private fun hits(rows: List<StoredShot>, q: String, live: coffee.crema.core.HistoryLive = noLive) =
         historySearch(rows.rows(), q, live)

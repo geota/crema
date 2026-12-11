@@ -39,6 +39,8 @@ fun <T : ShotMeta> filterAndSortShots(
     coffeeOf: (ShotMeta) -> String? = { shotCoffee(it) { null }?.key },
     /** Only pinned shots (#311). */
     pinnedOnly: Boolean = false,
+    /** The History chip (recipes-unified §4.6), as the index applies it ([inHistoryChip]). */
+    chip: coffee.crema.core.HistoryChip = coffee.crema.core.HistoryChip.ALL,
     /**
      * Tags every listed shot carries (AND), through its effective tags
      * ([effectiveTags]): its own, else its live bag's ([liveTags]). #310
@@ -77,7 +79,8 @@ fun <T : ShotMeta> filterAndSortShots(
         }
         val matchesMethod = methodFilter == null || (s.methodOf ?: "espresso") == methodFilter
         val matchesTags = tagsAll.isEmpty() || effectiveTags(s, liveTags).let { tags -> tagsAll.all { it in tags } }
-        matchesSearch && matchesRange && matchesProfile && matchesBean && matchesMethod && matchesTags && (!pinnedOnly || s.pinned)
+        matchesSearch && matchesRange && matchesProfile && matchesBean && matchesMethod && matchesTags && (!pinnedOnly || s.pinned) &&
+            inHistoryChip(s, chip)
     }
     // SPEC §6's total order: the key, then the time, then the id, all the
     // sort's way, so ties come newest first under a descending sort and oldest
@@ -276,5 +279,21 @@ fun liveCoffeeLookup(
             val canonical = roaster?.canonicalRoasterId?.let { roastersById[it] } ?: roaster
             bean.name to canonical?.name
         }
+    }
+}
+
+/**
+ * Whether [s] is under [chip], as the index decides it (core `de1-history`'s
+ * derive and `sql.rs`): Shots are DE1 shot rows (no brew method, not a
+ * run-only row), in a run or not; Recipes are rows with a run id or a
+ * legacy recipe name, old guided brews included.
+ */
+fun inHistoryChip(s: ShotMeta, chip: coffee.crema.core.HistoryChip): Boolean = when (chip) {
+    coffee.crema.core.HistoryChip.ALL -> true
+    coffee.crema.core.HistoryChip.SHOTS -> s.brewMethod == null && !s.runOnly
+    coffee.crema.core.HistoryChip.RECIPES -> {
+        val runId = ((s.run as? kotlinx.serialization.json.JsonObject)?.get("runId") as? kotlinx.serialization.json.JsonPrimitive)
+            ?.takeIf { it.isString }?.content
+        !runId.isNullOrBlank() || !s.recipeName.isNullOrBlank()
     }
 }

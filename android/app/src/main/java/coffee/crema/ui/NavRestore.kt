@@ -37,10 +37,12 @@ object NavRestore {
     )
 
     /**
-     * The Profiles destination, with its optional `filter` argument (brew
-     * modes polish): `profiles` is the whole library, as the tab restores it;
-     * `profiles?filter=recipes` is the recipes only (Brew's "All recipes →");
-     * `profiles?filter=all` the whole library afresh (Brew's "All profiles →").
+     * The Library destination (route `profiles`), with its optional `filter`
+     * argument, the section (recipes-unified §1.3, §5.1): `profiles` is the
+     * whole library, as the tab restores it; `profiles?filter=recipes` the
+     * Recipes section (Brew's "All recipes →"); `profiles?filter=profiles`
+     * the Profiles section (Brew's "All profiles →"); `profiles?filter=all`
+     * the whole library afresh.
      */
     const val PROFILES_PATTERN = "profiles?filter={filter}"
 
@@ -53,11 +55,27 @@ object NavRestore {
     /** Profiles on its whole library, never a recipes-only view left there. */
     const val PROFILES_ALL = "profiles?filter=all"
 
+    /** The Library on its Profiles section. */
+    const val PROFILES_ONLY = "profiles?filter=profiles"
+
     /** The filter value that shows the recipes only. */
     const val FILTER_RECIPES = "recipes"
 
-    /** Profiles' [filter] argument asks for the recipes only. */
+    /** The filter value that shows the profiles only. */
+    const val FILTER_PROFILES = "profiles"
+
+    /** The Library's [filter] argument asks for the recipes only. */
     fun recipesOnly(filter: String?): Boolean = filter == FILTER_RECIPES
+
+    /** The Library's [filter] argument asks for the profiles only. */
+    fun profilesOnly(filter: String?): Boolean = filter == FILTER_PROFILES
+
+    /** The route that opens the Library on [section] (`all`, `recipes`, `profiles`). */
+    fun librarySectionRoute(section: String): String = when (section) {
+        FILTER_RECIPES -> PROFILES_RECIPES
+        FILTER_PROFILES -> PROFILES_ONLY
+        else -> PROFILES_ALL
+    }
 
     /** [route] without its arguments: `profiles?filter=recipes` is `profiles`. */
     fun baseRoute(route: String): String = route.substringBefore('?')
@@ -76,7 +94,11 @@ object NavRestore {
      */
     fun reportedRoute(pattern: String, filter: String?): String =
         if (pattern == PROFILES_PATTERN) {
-            if (filter == FILTER_RECIPES) PROFILES_RECIPES else "profiles"
+            when (filter) {
+                FILTER_RECIPES -> PROFILES_RECIPES
+                FILTER_PROFILES -> PROFILES_ONLY
+                else -> "profiles"
+            }
         } else {
             pattern
         }

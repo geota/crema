@@ -119,6 +119,7 @@ fun rememberHistoryList(vm: MainViewModel, ui: MainUiState, filters: HistoryFilt
             vm.historyRows(), q, settled.range, settled.profile, settled.sort, settled.sortDesc, settled.nowMs, settled.bean, settled.method,
             coffeeOf = { shotCoffee(it, liveCoffee)?.key },
             pinnedOnly = settled.pinnedOnly,
+            chip = settled.chip,
             tagsAll = settled.tags,
             liveTags = liveTags,
             live = live,
@@ -126,8 +127,11 @@ fun rememberHistoryList(vm: MainViewModel, ui: MainUiState, filters: HistoryFilt
     }
     val list = remember(rows) { MemoryShotList(rows) }
     val stats by produceState<BrewHistoryStats?>(null, rows) { value = memoryStats(rows) }
-    val facets by produceState(HistoryFacetView.EMPTY, ui.history.version, liveCoffee, liveTags, settled.bean) {
-        value = withContext(Dispatchers.Default) { HistoryFacetView.fromRows(vm.historyRows(), liveCoffee, liveTags, settled.bean) }
+    val facets by produceState(HistoryFacetView.EMPTY, ui.history.version, liveCoffee, liveTags, settled.bean, settled.chip) {
+        // Over the rows the chip keeps, as the index's facets are.
+        value = withContext(Dispatchers.Default) {
+            HistoryFacetView.fromRows(vm.historyRows().filter { coffee.crema.history.inHistoryChip(it, settled.chip) }, liveCoffee, liveTags, settled.bean)
+        }
     }
     val groups = remember(rows, dayEdges) { dayEdges?.let { DayGroups.counts(rows, it) } }
     return HistoryListState(list, stats, facets, groups, fromIndex = false)
