@@ -14,6 +14,7 @@ crate-type = ["cdylib", "lib"]
 de1-app = { path = "../de1-app" }
 de1-domain = { path = "../de1-domain" }
 de1-protocol = { path = "../de1-protocol" }
+serde.workspace = true
 serde_json = { workspace = true }
 uniffi = { version = "0.33.0", features = ["cli"] }
 # Relay v4 (spec §3.5): the secure channel, OS entropy for its seeds (the

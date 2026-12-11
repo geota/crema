@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use de1_domain::{RunRecord, RunRef, RunStatus};
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -18,71 +18,14 @@ use super::{Store, TxState};
 
 const CHECKPOINT_KEY: &str = "recipe_capture_checkpoint";
 const AUTHORITY_KEY: &str = "recipe_capture_authority";
+const GROUND_KEY: &str = "recipe_capture_ground";
 const DETACH_KEY_PREFIX: &str = "recipe_capture_detach:";
 
-pub use de1_domain::{
-    CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenRunProjection, OwnedShot,
-    OwnerRelease,
+use crate::capture::{
+    CaptureAuthority, CaptureCheckpoint, OpenRunProjection, OwnedShot, OwnerRelease,
+    RecipeCaptureBagUpdate, RecipeCaptureCommit, RecipeCaptureDelivery, RecipeCaptureEffectMarker,
+    RecipeCaptureGroupEvidence, RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
 };
-
-/// One immutable capture of a newly kept shot (including Undo), a run close,
-/// or both, including a light whole-run row for a recipe with no shots.
-/// Existing rows and closed runs are never replaced.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RecipeCaptureCommit {
-    /// Exact predecessor, or None for the first capture in this authority.
-    pub expected: Option<CaptureRevision>,
-    pub checkpoint: CaptureCheckpoint,
-    /// The run affected by this capture, not necessarily the newly rearmed run.
-    pub run_id: String,
-    pub rows: Vec<RowIn>,
-    /// New closed record as originally encoded by the core, including extras.
-    pub closed_run_json: Option<String>,
-    /// Exact former positive owners superseded by a newly captured row at
-    /// the same step. Their old rows and links stay intact; only the active
-    /// or closing part's positive owner changes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub replaced_shots: Vec<OwnedShot>,
-    /// Exact active owner release, separately ordered from new captures:
-    /// an interrupted redo leaves the older row linked; a detach unlinks it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub released_shots: Vec<OwnerRelease>,
-    /// The actual live hand-brew debit plan, fingerprinted with its row.
-    /// No plan on recovered/ordinary rows (no bag effect replay).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub brew_debit: Option<de1_domain::BrewDebitPlan>,
-    /// A discrete session checkpoint without a capture or ownership change.
-    /// It may replace an actually unused group, not merely an empty set
-    /// of positive owners. The store verifies the prior group in the same
-    /// transaction before advancing the receipt.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub session_only: bool,
-}
-
-/// The one immutable outstanding local capture in the shell's durable
-/// journal. Persist this exact envelope before calling `Store::apply`;
-/// the original RPC identity is part of the delivery, never regenerated
-/// after an uncertain result. Not portable history, not a general outbox.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RecipeCaptureJournalItem {
-    pub tab: String,
-    pub seq: u64,
-    pub at_ms: i64,
-    pub capture: RecipeCaptureCommit,
-}
-
-/// Delivery state of the original persisted journal item, read from one
-/// consistent SQLite cut. Only Committed is a receipt for effects. Ready
-/// allows the exact retry, not a new capture or a library mutation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
-pub enum RecipeCaptureDelivery {
-    Ready,
-    Committed,
-    Blocked { reason: String },
-}
 
 /// The RPC that actually landed the immutable payload. A later payload-only
 /// replay is still idempotent, but cannot claim to be its original delivery.
@@ -107,6 +50,72 @@ struct Receipt {
     /// original delivery identity can never acknowledge a shell journal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rpc: Option<CaptureRpcIdentity>,
+    /// A newer capture must wait for the acknowledged library marker of
+    /// this physical abort, even when its debit did not change a bag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ground_id: Option<String>,
+}
+
+/// Compact, local proof for an actual aborted pull still eligible for
+/// attributed Undo. Its full telemetry stays in the one pending journal,
+/// not in this map or the history table before Undo is actually kept.
+#[derive(Debug, Serialize, Deserialize)]
+struct GroundProof {
+    run_id: String,
+    marker: RecipeCaptureEffectMarker,
+    row_hash: [u8; 32],
+    acknowledged: bool,
+}
+
+type GroundProofs = BTreeMap<String, GroundProof>;
+
+fn read_ground(conn: &rusqlite::Connection) -> std::result::Result<GroundProofs, Fail> {
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key=?1", [GROUND_KEY], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    raw.map(|raw| {
+        serde_json::from_str(&raw).map_err(|_| refused("Unreadable aborted-ground proof"))
+    })
+    .transpose()
+    .map(Option::unwrap_or_default)
+}
+
+fn write_ground(tx: &Transaction<'_>, proofs: &GroundProofs) -> std::result::Result<(), Fail> {
+    if proofs.is_empty() {
+        tx.execute("DELETE FROM meta WHERE key=?1", [GROUND_KEY])?;
+    } else {
+        let raw =
+            serde_json::to_string(proofs).map_err(|_| refused("Invalid aborted-ground proof"))?;
+        tx.execute("INSERT INTO meta (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (GROUND_KEY, raw))?;
+    }
+    Ok(())
+}
+
+fn ground_acknowledged(receipt: Option<&Receipt>, proofs: &GroundProofs) -> bool {
+    receipt.is_none_or(|receipt| {
+        receipt.ground_id.as_ref().is_none_or(|id| {
+            proofs.get(id).is_some_and(|proof| {
+                proof.acknowledged
+                    && proof.marker.stamp == receipt.checkpoint.stamp
+                    && proof.marker.fingerprint == receipt.fingerprint
+            })
+        })
+    })
+}
+
+// Bind the actual retained row, excluding only the link/name attached on
+// Undo. Keep unknown raw fields in the hash as well as all telemetry/debit.
+fn ground_row_hash(raw: &str) -> std::result::Result<[u8; 32], Fail> {
+    let mut row: Value = serde_json::from_str(raw).map_err(|_| refused("Invalid aborted row"))?;
+    let row = row
+        .as_object_mut()
+        .ok_or_else(|| refused("Invalid aborted row"))?;
+    row.remove("run");
+    row.remove("recipeName");
+    let bytes = serde_json::to_vec(row).map_err(|_| refused("Invalid aborted row"))?;
+    Ok(Sha256::digest(bytes).into())
 }
 
 fn refused(why: impl Into<String>) -> Fail {
@@ -117,8 +126,8 @@ fn refused(why: impl Into<String>) -> Fail {
 /// number happens to be reused. No local checkpoint or receipt survives.
 pub(super) fn invalidate_authority(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
-        "DELETE FROM meta WHERE key IN (?1, ?2)",
-        (AUTHORITY_KEY, CHECKPOINT_KEY),
+        "DELETE FROM meta WHERE key IN (?1, ?2, ?3)",
+        (AUTHORITY_KEY, CHECKPOINT_KEY, GROUND_KEY),
     )?;
     Ok(())
 }
@@ -275,8 +284,8 @@ pub(super) fn guard_active_run(
 }
 
 fn fingerprint(c: &RecipeCaptureCommit) -> std::result::Result<[u8; 32], Fail> {
-    let bytes = serde_json::to_vec(c).map_err(|_| refused("Invalid capture payload"))?;
-    Ok(Sha256::digest(bytes).into())
+    c.fingerprint()
+        .map_err(|_| refused("Invalid capture payload"))
 }
 
 fn validate_stamp(
@@ -287,6 +296,15 @@ fn validate_stamp(
     let actual = previous.map(|r| &r.checkpoint.stamp);
     if c.expected.as_ref() != actual || stamp.lineage.trim().is_empty() {
         return Err(refused("Capture checkpoint changed"));
+    }
+    if let Some(marker) = &c.expected_library_effect
+        && (marker.stamp.authority != stamp.authority
+            || (marker.stamp.lineage == stamp.lineage && marker.stamp.revision >= stamp.revision)
+            || (c.component_debit.is_none()
+                && c.brew_debit.is_none()
+                && c.aborted_ground.is_none()))
+    {
+        return Err(refused("Invalid library effect predecessor"));
     }
     // Empty current ownership need not mean an empty active history group:
     // a lost redo may have left superseded linked rows. Do not replace this
@@ -336,7 +354,7 @@ fn validate_stamp(
 
 /// Use the canonical raw link parser, including held or tombstoned rows:
 /// empty current positive ownership is not proof of an unused group.
-fn group_has_rows(tx: &Transaction<'_>, id: &str) -> std::result::Result<bool, Fail> {
+fn group_has_rows(tx: &Connection, id: &str) -> std::result::Result<bool, Fail> {
     group_has(tx, id, |_| true)
 }
 
@@ -350,7 +368,7 @@ fn group_has_summary(tx: &Transaction<'_>, id: &str) -> std::result::Result<bool
 }
 
 fn group_has(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     id: &str,
     matches: impl Fn(&Value) -> bool,
 ) -> std::result::Result<bool, Fail> {
@@ -379,6 +397,9 @@ fn validate_session_only(
     if !c.rows.is_empty()
         || c.closed_run_json.is_some()
         || c.brew_debit.is_some()
+        || c.component_debit.is_some()
+        || (c.expected_library_effect.is_some() && c.aborted_ground.is_none())
+        || c.prior_abort.is_some()
         || !c.replaced_shots.is_empty()
         || !c.released_shots.is_empty()
     {
@@ -695,7 +716,10 @@ fn validate_summary(
             || !old.shots.is_empty()
             || c.brew_debit.is_some()
             || group_has_rows(tx, &c.run_id)?
-            || record.run_only_row(actual.record.duration).as_ref() != Some(&actual)
+            || record
+                .run_only_row_for_empty_group(actual.record.duration)
+                .as_ref()
+                != Some(&actual)
         {
             return Err(refused("Run-only row does not match an empty closed group"));
         }
@@ -741,8 +765,246 @@ fn validate_summary(
     }))
 }
 
+/// A planned physical component is exactly one new actual machine row,
+/// independent of any summary. A same-bag live summary must use its
+/// exact post-component facts, not just a row with a nonnegative stamp.
+fn validate_component_debit(
+    c: &RecipeCaptureCommit,
+    summary: Option<&OwnedShot>,
+) -> std::result::Result<(), Fail> {
+    let Some(plan) = &c.component_debit else {
+        return Ok(());
+    };
+    let mut rows = c.rows.iter().filter(|r| {
+        serde_json::from_str::<Value>(&r.row_json)
+            .ok()
+            .is_none_or(|v| {
+                summary.is_none_or(|summary| crate::derive::row_id(&v) != Some(summary.id.as_str()))
+            })
+    });
+    let row = rows
+        .next()
+        .ok_or_else(|| refused("Missing planned component row"))?;
+    if rows.next().is_some() || row.pulled {
+        return Err(refused("Invalid planned component rows"));
+    }
+    let actual = de1_domain::StoredShot::from_json(&row.row_json)
+        .map_err(|_| refused("Unreadable component row"))?;
+    if !plan.matches(&actual) {
+        return Err(refused("Component debit does not match its actual row"));
+    }
+    if let Some(summary_plan) = &c.brew_debit
+        && let Some(bean_id) = actual
+            .bean
+            .as_ref()
+            .and_then(|bean| bean.bean_id.as_deref())
+    {
+        let summary_row = c
+            .rows
+            .iter()
+            .find_map(|row| {
+                let shot = de1_domain::StoredShot::from_json(&row.row_json).ok()?;
+                (shot.id == summary_plan.row_id).then_some(shot)
+            })
+            .ok_or_else(|| refused("Missing planned summary"))?;
+        if summary_row
+            .bean
+            .as_ref()
+            .and_then(|bean| bean.bean_id.as_deref())
+            == Some(bean_id)
+            && summary_plan.bag != plan.post_bag()
+        {
+            return Err(refused(
+                "Summary debit does not follow component bag balance",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Add a new physical-abort proof as part of its rowless capture, or
+/// consume the exact acknowledged proof of a row kept later by Undo.
+fn validate_ground(
+    tx: &Transaction<'_>,
+    c: &RecipeCaptureCommit,
+    previous: Option<&Receipt>,
+    summary: Option<&OwnedShot>,
+    hash: [u8; 32],
+    proofs: &mut GroundProofs,
+) -> std::result::Result<Option<String>, Fail> {
+    if let Some(ground) = &c.aborted_ground {
+        let row = de1_domain::StoredShot::from_json(&ground.shot_json)
+            .map_err(|_| refused("Unreadable actual abort"))?;
+        let old = previous.and_then(|r| r.checkpoint.open_run.as_ref());
+        let next = c.checkpoint.open_run.as_ref();
+        let raw: Value =
+            serde_json::from_str(&ground.shot_json).map_err(|_| refused("Invalid actual abort"))?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM shot WHERE id=?1)",
+            [&row.id],
+            |r| r.get(0),
+        )?;
+        if !c.session_only
+            || c.prior_abort.is_some()
+            || old.is_none()
+            || old != next
+            || crate::derive::row_id(&raw) != Some(row.id.as_str())
+            || row.id.trim().is_empty()
+            || !ground.plan.matches_aborted(&row)
+            || row.deleted_at.is_some()
+            || exists
+            || proofs.contains_key(&row.id)
+        {
+            return Err(refused(
+                "Invalid or duplicate rowless aborted-ground effect",
+            ));
+        }
+        proofs.insert(
+            row.id.clone(),
+            GroundProof {
+                run_id: c.run_id.clone(),
+                marker: RecipeCaptureEffectMarker {
+                    stamp: c.checkpoint.stamp.clone(),
+                    fingerprint: hash,
+                },
+                row_hash: ground_row_hash(&ground.shot_json)?,
+                acknowledged: false,
+            },
+        );
+        return Ok(Some(row.id));
+    }
+    let mut consumed = false;
+    let mut components = 0;
+    for row in &c.rows {
+        let raw: Value =
+            serde_json::from_str(&row.row_json).map_err(|_| refused("Invalid capture row"))?;
+        let id = crate::derive::row_id(&raw).ok_or_else(|| refused("Missing capture row id"))?;
+        if summary.is_some_and(|summary| summary.id == id) {
+            continue;
+        }
+        components += 1;
+        let Some(proof) = proofs.get(id) else {
+            continue;
+        };
+        if consumed
+            || c.component_debit.is_some()
+            || c.prior_abort.as_ref() != Some(&proof.marker)
+            || !proof.acknowledged
+            || proof.run_id != c.run_id
+            || proof.marker.stamp.authority != c.checkpoint.stamp.authority
+            || proof.row_hash != ground_row_hash(&row.row_json)?
+            || row.heavy.is_some()
+        {
+            return Err(refused(
+                "Undo does not match acknowledged original aborted-ground effect",
+            ));
+        }
+        proofs.remove(id);
+        consumed = true;
+    }
+    if c.prior_abort.is_some() != consumed || (consumed && components != 1) {
+        return Err(refused("Missing exact prior-abort proof"));
+    }
+    // Undo can remain ordinary after the group closes. No proof from a
+    // closed or superseded group may authorize a new attributed row.
+    let active = c
+        .checkpoint
+        .open_run
+        .as_ref()
+        .map(|open| open.run_id.as_str());
+    proofs.retain(|_, proof| Some(proof.run_id.as_str()) == active);
+    Ok(None)
+}
+
+// Fold component and summary in actual capture order against the caller's
+// current library. Output is one CAS per changed bag, never intermediate
+// writes. A missing component plan cannot be treated as already debited;
+// discarded/Undo's prior effect needs its separate durable proof first.
+fn library_effect_updates(
+    c: &RecipeCaptureCommit,
+    bags: &[de1_domain::BrewDebitBag],
+) -> std::result::Result<Vec<RecipeCaptureBagUpdate>, String> {
+    let mut rows: Vec<_> = c
+        .rows
+        .iter()
+        .map(|row| {
+            de1_domain::StoredShot::from_json(&row.row_json)
+                .map_err(|_| "Invalid captured row".to_owned())
+        })
+        .collect::<std::result::Result<_, _>>()?;
+    if rows.iter().any(|row| {
+        !row.run_only
+            && row.brew_method.is_none()
+            && c.prior_abort.is_none()
+            && c.component_debit
+                .as_ref()
+                .is_none_or(|plan| plan.row_id != row.id)
+    }) {
+        return Err("Missing exact component debit or prior-abort effect proof".into());
+    }
+    if let Some(ground) = &c.aborted_ground {
+        rows.push(
+            de1_domain::StoredShot::from_json(&ground.shot_json)
+                .map_err(|_| "Invalid actual abort".to_owned())?,
+        );
+    }
+    let mut working = BTreeMap::new();
+    for bag in bags {
+        if working.insert(bag.bean_id.as_str(), bag.weight).is_some() {
+            return Err("Duplicate local bag identity".into());
+        }
+    }
+    let mut updates = BTreeMap::<String, RecipeCaptureBagUpdate>::new();
+    let plans = c
+        .component_debit
+        .as_ref()
+        .or_else(|| c.aborted_ground.as_ref().map(|g| &g.plan))
+        .map(|p| (&p.row_id, p.bag.as_ref(), &p.debit))
+        .into_iter()
+        .chain(
+            c.brew_debit
+                .as_ref()
+                .map(|p| (&p.row_id, p.bag.as_ref(), &p.debit)),
+        );
+    for (row_id, bag, debit) in plans {
+        let row = rows
+            .iter()
+            .find(|row| row.id == *row_id)
+            .ok_or("Missing exact effect row")?;
+        let Some(bean_id) = row.bean.as_ref().and_then(|bean| bean.bean_id.as_deref()) else {
+            continue;
+        };
+        let current = working.get(bean_id).copied();
+        if current != bag.map(|b| b.weight) {
+            return Err("Local bag balance changed before capture effects".into());
+        }
+        if let Some(remaining) = debit.remaining {
+            let before = current.ok_or("Missing local debit bag")?;
+            let update = updates
+                .entry(bean_id.to_owned())
+                .or_insert(RecipeCaptureBagUpdate {
+                    bean_id: bean_id.to_owned(),
+                    before,
+                    remaining,
+                    emptied: false,
+                });
+            update.remaining = remaining;
+            update.emptied |= debit.emptied;
+            working.insert(
+                bean_id,
+                de1_domain::BagWeight {
+                    remaining,
+                    ..before
+                },
+            );
+        }
+    }
+    Ok(updates.into_values().collect())
+}
+
 fn validate_owners(
     tx: &Transaction<'_>,
+    previous: Option<&Receipt>,
     c: &RecipeCaptureCommit,
     closed: Option<&Value>,
     incoming: &BTreeMap<String, RunRef>,
@@ -807,10 +1069,17 @@ fn validate_owners(
             }
             check_owner(tx, incoming, &summary.id, &summary.link)?;
         }
-        // A validated closing Unconfirmed release proves at least one
-        // actual linked row already represents this group. Do not mint a
-        // second placeholder row just because no positive owner survives.
-        if matched.is_empty() && c.released_shots.is_empty() {
+        // A validated closing Unconfirmed release or an exact prior active
+        // group's canonical linked row represents this run. An empty positive
+        // projection alone does not mean it needs a new summary. Check raw
+        // evidence again in the commit transaction, never trust a shell flag.
+        if matched.is_empty()
+            && c.released_shots.is_empty()
+            && (previous
+                .and_then(|r| r.checkpoint.open_run.as_ref())
+                .is_none_or(|open| open.run_id != c.run_id)
+                || !group_has_rows(tx, &c.run_id)?)
+        {
             return Err(refused("Shot-less close needs a separate row contract"));
         }
     }
@@ -851,6 +1120,12 @@ pub(super) fn capture_in(
         };
     }
     validate_stamp(c, previous.as_ref())?;
+    let mut ground = read_ground(tx)?;
+    if !ground_acknowledged(previous.as_ref(), &ground) {
+        return Err(refused(
+            "Previous physical abort awaits durable library acknowledgement",
+        ));
+    }
     if c.session_only {
         validate_session_only(tx, previous.as_ref(), c)?;
     } else if c.closed_run_json.is_none()
@@ -897,6 +1172,15 @@ pub(super) fn capture_in(
         return Err(refused("A rearmed run cannot already own shots"));
     }
     let summary = validate_summary(tx, previous.as_ref(), c, closed.as_ref())?;
+    validate_component_debit(c, summary.as_ref())?;
+    let ground_id = validate_ground(
+        tx,
+        c,
+        previous.as_ref(),
+        summary.as_ref(),
+        fingerprint,
+        &mut ground,
+    )?;
     let incoming = new_links(tx, c, summary.as_ref())?;
     let patches = if c.released_shots.is_empty() || closed.is_some() {
         preserve_previous_owners(tx, previous.as_ref(), c, closed.as_ref(), &incoming)?;
@@ -904,7 +1188,14 @@ pub(super) fn capture_in(
     } else {
         active_release_rows(tx, previous.as_ref(), c)?
     };
-    validate_owners(tx, c, closed.as_ref(), &incoming, summary.as_ref())?;
+    validate_owners(
+        tx,
+        previous.as_ref(),
+        c,
+        closed.as_ref(),
+        &incoming,
+        summary.as_ref(),
+    )?;
     if let Some(raw) = &c.closed_run_json {
         super::run::insert_capture_run_in(tx, st, faults, raw)?;
     }
@@ -928,7 +1219,14 @@ pub(super) fn capture_in(
     for (id, link) in &incoming {
         check_owner(tx, &BTreeMap::new(), id, link)?;
     }
-    validate_owners(tx, c, closed.as_ref(), &BTreeMap::new(), summary.as_ref())?;
+    validate_owners(
+        tx,
+        previous.as_ref(),
+        c,
+        closed.as_ref(),
+        &BTreeMap::new(),
+        summary.as_ref(),
+    )?;
     if !out.duplicates.is_empty() {
         return Err(refused("Capture row was not inserted"));
     }
@@ -944,6 +1242,7 @@ pub(super) fn capture_in(
             )?;
         }
     }
+    write_ground(tx, &ground)?;
     faults.hit("recipe_capture.checkpoint")?;
     let receipt = serde_json::to_string(&Receipt {
         checkpoint: c.checkpoint.clone(),
@@ -953,6 +1252,7 @@ pub(super) fn capture_in(
             seq: rpc.1,
             at_ms: rpc.2,
         }),
+        ground_id,
     })
     .map_err(|_| refused("Invalid capture receipt"))?;
     tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (CHECKPOINT_KEY, receipt))?;
@@ -961,6 +1261,48 @@ pub(super) fn capture_in(
 }
 
 impl Store {
+    /// The actual shell capture API is unavailable until both reader and
+    /// writer compatibility floors protect the active portable group.
+    ///
+    /// # Errors
+    /// Not a compatible writable authority.
+    pub fn require_recipe_capture_compatibility(&self) -> Result<()> {
+        if self.info.role != super::Role::Authority
+            || !self.writable
+            || self.info.schema_v < 3
+            || self.info.min_reader_v < 3
+            || self.info.min_writer_v < 3
+        {
+            return Err(StoreError::Refused(
+                "Recipe capture requires schema 3 local history authority".into(),
+            ));
+        }
+        self.usable()
+    }
+
+    /// Deliver the exact journal envelope through the ordinary ordered RPC.
+    /// Do not rewrite its identity or infer acknowledgement from this result.
+    ///
+    /// # Errors
+    /// Invalid identity, incompatible authority or store write failure.
+    pub fn apply_recipe_capture_journal(
+        &mut self,
+        item: &RecipeCaptureJournalItem,
+    ) -> Result<super::Applied> {
+        self.require_recipe_capture_compatibility()?;
+        if !item.valid_identity() {
+            return Err(StoreError::Refused(
+                "Invalid recipe capture delivery identity".into(),
+            ));
+        }
+        self.apply(
+            &item.tab,
+            item.seq,
+            item.at_ms,
+            &super::Write::RecipeCapture(Box::new(item.capture.clone())),
+        )
+    }
+
     /// Obtain the authority epoch before constructing a pending commit.
     /// Lazily initialized, and renewed when the authority is rebuilt. An
     /// erased/recreated file has no epoch, even if its generation is reused.
@@ -976,7 +1318,7 @@ impl Store {
             let authority = CaptureAuthority { generation: generation(tx)?, epoch: uuid::Uuid::now_v7().to_string() };
             let raw = serde_json::to_string(&authority).map_err(|_| refused("Invalid authority epoch"))?;
             tx.execute("INSERT INTO meta (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (AUTHORITY_KEY, raw))?;
-            tx.execute("DELETE FROM meta WHERE key = ?1", [CHECKPOINT_KEY])?;
+            tx.execute("DELETE FROM meta WHERE key IN (?1,?2)", (CHECKPOINT_KEY, GROUND_KEY))?;
             st.next();
             Ok(authority)
         }).map(|(authority, _)| authority)
@@ -1000,11 +1342,7 @@ impl Store {
         let blocked = |reason: &str| Blocked {
             reason: reason.into(),
         };
-        if self.info.role != super::Role::Authority
-            || item.tab.trim().is_empty()
-            || item.seq == 0
-            || i64::try_from(item.seq).is_err()
-        {
+        if self.info.role != super::Role::Authority || !item.valid_identity() {
             return Ok(blocked("Invalid local capture delivery"));
         }
         self.read(|conn, _, _| {
@@ -1023,6 +1361,11 @@ impl Store {
                 } else {
                     Committed
                 });
+            }
+            if !ground_acknowledged(receipt.as_ref(), &read_ground(conn)?) {
+                return Ok(blocked(
+                    "Previous physical abort awaits durable library acknowledgement",
+                ));
             }
             if let Err(err) = validate_stamp(c, receipt.as_ref()) {
                 return match err {
@@ -1051,6 +1394,119 @@ impl Store {
         })
     }
 
+    /// Derive the local bean-library CAS only after the exact immutable
+    /// capture receipt landed. A marker saved atomically with bag changes
+    /// makes an uncertain library-save acknowledgement idempotent. Call
+    /// under the local library write gate; never apply a Ready/Blocked item,
+    /// and never release the gate before durable library acknowledgement.
+    ///
+    /// # Errors
+    /// Store/read failure or unreadable receipt metadata.
+    pub fn recipe_capture_library_effects(
+        &mut self,
+        item: &RecipeCaptureJournalItem,
+        marker: Option<&RecipeCaptureEffectMarker>,
+        bags: &[de1_domain::BrewDebitBag],
+    ) -> Result<RecipeCaptureLibraryEffects> {
+        use RecipeCaptureLibraryEffects::{AlreadyApplied, Apply, Blocked, NoChange};
+        let blocked = |reason: &str| Blocked {
+            reason: reason.into(),
+        };
+        if self.info.role != super::Role::Authority || !item.valid_identity() {
+            return Ok(blocked(
+                "Recipe effects require the exact local capture delivery",
+            ));
+        }
+        self.read(|conn, _, _| {
+            let c = &item.capture;
+            let hash = fingerprint(c)?;
+            if !read_receipt(conn)?.is_some_and(|r| {
+                r.checkpoint.stamp == c.checkpoint.stamp
+                    && r.fingerprint == hash
+                    && r.rpc.as_ref().is_some_and(|rpc| rpc.matches(item))
+            }) {
+                return Ok(blocked("No exact committed capture receipt"));
+            }
+            let next = RecipeCaptureEffectMarker {
+                stamp: c.checkpoint.stamp.clone(),
+                fingerprint: hash,
+            };
+            if marker == Some(&next) {
+                return Ok(AlreadyApplied);
+            }
+            if (c.component_debit.is_some() || c.brew_debit.is_some() || c.aborted_ground.is_some())
+                && marker != c.expected_library_effect.as_ref()
+            {
+                return Ok(blocked("Local library effect marker changed"));
+            }
+            match library_effect_updates(c, bags) {
+                Ok(updates) if updates.is_empty() && c.aborted_ground.is_none() => Ok(NoChange),
+                Ok(updates) => Ok(Apply {
+                    marker: next,
+                    updates,
+                }),
+                Err(reason) => Ok(Blocked { reason }),
+            }
+        })
+    }
+
+    /// Acknowledge an actual abort only after the shell atomically saved
+    /// the exact library marker and any bag updates, even for zero debit.
+    /// Keep its immutable journal until this write succeeds. An uncertain
+    /// postcommit result retries the same original envelope safely.
+    ///
+    /// # Errors
+    /// Mismatched receipt, marker or local proof; store write failure.
+    pub fn acknowledge_aborted_ground(
+        &mut self,
+        item: &RecipeCaptureJournalItem,
+        marker: &RecipeCaptureEffectMarker,
+    ) -> Result<()> {
+        if self.info.role != super::Role::Authority || !item.valid_identity() {
+            return Err(StoreError::Refused(
+                "Invalid local abort acknowledgement".into(),
+            ));
+        }
+        self.write(
+            "recipe_ground.commit",
+            "recipe_ground.committed",
+            |tx, st, _| {
+                let c = &item.capture;
+                let hash = fingerprint(c)?;
+                let receipt = read_receipt(tx)?
+                    .filter(|r| {
+                        r.checkpoint.stamp == c.checkpoint.stamp
+                            && r.fingerprint == hash
+                            && r.rpc.as_ref().is_some_and(|rpc| rpc.matches(item))
+                    })
+                    .ok_or_else(|| refused("No exact committed abort receipt"))?;
+                let id = receipt
+                    .ground_id
+                    .ok_or_else(|| refused("No physical-abort effect in this receipt"))?;
+                let mut proofs = read_ground(tx)?;
+                let proof = proofs
+                    .get_mut(&id)
+                    .ok_or_else(|| refused("Missing aborted-ground proof"))?;
+                if &proof.marker != marker
+                    || marker.stamp != c.checkpoint.stamp
+                    || marker.fingerprint != hash
+                    || c.aborted_ground
+                        .as_ref()
+                        .is_none_or(|g| g.plan.row_id != id)
+                {
+                    return Err(refused("Mismatched aborted-ground marker"));
+                }
+                if !proof.acknowledged {
+                    proof.acknowledged = true;
+                    write_ground(tx, &proofs)?;
+                    st.next();
+                }
+                Ok(())
+            },
+        )
+        .map(|((), _)| ())
+    }
+
     /// Confirm the *exact* latest committed payload before retiring a
     /// pending journal item or advancing session prefs. RPC AlreadyApplied
     /// also covers rejected writes whose seq was consumed, so is not proof.
@@ -1063,6 +1519,32 @@ impl Store {
             let fingerprint = fingerprint(c)?;
             Ok(read_receipt(conn)?.is_some_and(|r| {
                 r.checkpoint.stamp == c.checkpoint.stamp && r.fingerprint == fingerprint
+            }))
+        })
+    }
+
+    /// Read canonical raw group evidence and its exact durable stamp in one
+    /// transaction. The caller must hold its exclusive local input/history
+    /// gate until the resulting capture is delivered.
+    ///
+    /// # Errors
+    /// Incompatible authority or unreadable receipt/group.
+    pub fn recipe_capture_group_evidence(&mut self) -> Result<Option<RecipeCaptureGroupEvidence>> {
+        self.require_recipe_capture_compatibility()?;
+        self.read(|conn, _, _| {
+            let Some(receipt) = read_receipt(conn)? else {
+                return Ok(None);
+            };
+            let Some(open) = receipt.checkpoint.open_run else {
+                return Ok(None);
+            };
+            if read_authority(conn)?.as_ref() != Some(&receipt.checkpoint.stamp.authority) {
+                return Err(refused("Capture authority changed"));
+            }
+            Ok(Some(RecipeCaptureGroupEvidence {
+                stamp: receipt.checkpoint.stamp,
+                has_linked_rows: group_has_rows(conn, &open.run_id)?,
+                run_id: open.run_id,
             }))
         })
     }

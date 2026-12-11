@@ -12,19 +12,33 @@ import coffee.crema.core.duplicateBeanJson
 import coffee.crema.core.duplicateRoasterJson
 import coffee.crema.core.roasterTombstoneJson
 import coffee.crema.core.setBeanFrozenJson
+import coffee.crema.history.RecipeCaptureJournal
+import coffee.crema.history.readRecipePrimary
+import coffee.crema.persist.SaveFloor
 import coffee.crema.persist.eraseStore
 import coffee.crema.persist.inSaveOrder
 import coffee.crema.persist.SafeLoad
 import coffee.crema.persist.SafeFile
+import coffee.crema.persist.Stores
 import coffee.crema.persist.loadStore
 import coffee.crema.persist.saveStore
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.float
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /*
  * The bean library — persistence + factories.
@@ -54,32 +68,193 @@ data class BeanLibrary(
 /** File-backed JSON persistence for [BeanLibrary] (`filesDir/beanLibrary.json`). */
 class LibraryStore(private val context: Context, private val json: Json) {
     private val file get() = File(context.filesDir, FILE_NAME)
+    private val journalFile get() = File(context.filesDir, RecipeCaptureJournal.FILE_NAME)
 
-    /** Load the library, or an empty one if absent. An unreadable file is kept
-     *  aside and reported (see [loadStore]). Saves stay refused until [openSaves]. */
-    suspend fun load(): BeanLibrary = withContext(Dispatchers.IO) {
-        when (val outcome = loadStore(file, WHAT, open = false) { json.decodeFromString(BeanLibrary.serializer(), it) }) {
+    private fun decode(raw: String): BeanLibrary = json.decodeFromJsonElement(
+        BeanLibrary.serializer(), JsonObject(Json.parseToJsonElement(raw).jsonObject - MARKER),
+    )
+
+    /** This token belongs to the snapshot, not the later save coroutine. */
+    internal data class Snapshot(val library: BeanLibrary, val marker: JsonObject?, val epoch: Long, val pending: Boolean = false)
+    private val epoch get() = epochs.computeIfAbsent(file.absolutePath) { AtomicLong() }
+
+    /** Load ordinary data normally; a pending capture is always primary-only. */
+    suspend fun load(): BeanLibrary = loadSnapshot().library
+
+    internal suspend fun loadSnapshot(): Snapshot = inSaveOrder(file) {
+        // An unreadable receipt is not an absent one: fence writers.
+        if (runCatching { coffee.crema.history.recipeJournalPending(journalFile) }.getOrDefault(true)) {
+            val cut = strictCut(epoch.get(), epoch.get())
+            Stores.record(file, WHAT, SafeLoad.Loaded(cut.library))
+            return@inSaveOrder cut.snapshot().copy(pending = true)
+        }
+        when (val outcome = loadStore(file, WHAT, open = false) { raw ->
+            val obj = Json.parseToJsonElement(raw).jsonObject
+            Snapshot(decode(raw), obj[MARKER]?.takeUnless { it == JsonNull }?.jsonObject, epoch.get())
+        }) {
             is SafeLoad.Loaded -> outcome.value
-            SafeLoad.Absent, is SafeLoad.Corrupt, is SafeLoad.Unavailable -> BeanLibrary()
+            SafeLoad.Absent, is SafeLoad.Corrupt, is SafeLoad.Unavailable -> Snapshot(BeanLibrary(), null, epoch.get())
         }
     }
 
     /** The library is in the UI state: a save can't carry defaults now. */
     fun openSaves() = SafeFile.openSaves(file)
 
-    /** Persist the library atomically (best-effort; a failure is logged). */
-    /** Whether it landed. */
-    suspend fun save(library: BeanLibrary): Boolean =
-        saveStore(file, WHAT) { json.encodeToString(BeanLibrary.serializer(), library) }
+    /** Persist an ordinary snapshot. The staged recipe path uses the same save queue.
+     * Check *inside* it: a snapshot built earlier must not undo a capture's balances
+     * or marker. Normal writes remain refused after staged capture until activation
+     * implements the UI/library writer gate and marker-preserving edits. */
+    suspend fun save(library: BeanLibrary): Boolean = saveStore(file, WHAT) {
+        check(!coffee.crema.history.recipeJournalPending(journalFile)) { "Recipe capture is pending" }
+        val primary = readRecipePrimary(file)?.let { Json.parseToJsonElement(it).jsonObject }
+        check(primary?.get(MARKER).let { it == null || it == JsonNull }) { "Recipe library writer gate is not active" }
+        json.encodeToString(BeanLibrary.serializer(), library)
+    }
+
+    /** Ordinary UI saves carry their captured marker AND cut epoch. The
+     * current marker is never fetched for a previously built snapshot. */
+    internal suspend fun save(snapshot: Snapshot): Boolean = saveStore(file, WHAT, keepBackup = snapshot.marker == null) {
+        check(epoch.get() == snapshot.epoch) { "A newer recipe library cut owns this file" }
+        check(!coffee.crema.history.recipeJournalPending(journalFile)) { "Recipe capture is pending" }
+        val raw = readRecipePrimary(file)
+        val primary = raw?.let { Json.parseToJsonElement(it).jsonObject }
+        val actual = primary?.get(MARKER)?.takeUnless { it == JsonNull }?.jsonObject
+        check(actual == snapshot.marker) { "Recipe library marker changed" }
+        check(snapshot.marker == null || raw != null) { "Recipe library primary is missing" }
+        encodeLocal(snapshot.library, actual)
+    }
+
+    private fun encodeLocal(library: BeanLibrary, marker: JsonObject?): String {
+        val raw = json.encodeToJsonElement(BeanLibrary.serializer(), library).jsonObject
+        return if (marker == null) raw.toString() else JsonObject(raw + (MARKER to marker)).toString()
+    }
 
     /** Delete the store file and every copy of it (Erase all data; final review 05 N-1). */
-    suspend fun erase() {
-        inSaveOrder(file) { eraseStore(file) }
+    suspend fun erase(): List<String> = inSaveOrder(file) {
+        epoch.incrementAndGet()
+        listOfNotNull(
+            journalFile.name.takeUnless { eraseStore(journalFile) },
+            file.name.takeUnless { eraseStore(file) },
+        )
+    }
+
+    private fun strictCut(beforeEpoch: Long, cutEpoch: Long): RecipeCut {
+        val raw = readRecipePrimary(file)
+        // An absent primary with older copies is not evidence of an empty library.
+        check(raw != null || (readRecipePrimary(SafeFile.backupOf(file)) == null &&
+            readRecipePrimary(File(file.parentFile, "${file.name}.tmp")) == null &&
+            SafeFile.keptAside(file).isEmpty())) { "Recipe library primary is missing" }
+        val stored = raw?.let { Json.parseToJsonElement(it).jsonObject }
+        val marker = stored?.get(MARKER)?.takeUnless { it == JsonNull }?.jsonObject
+        return RecipeCut(raw?.let(::decode) ?: BeanLibrary(), marker, beforeEpoch, cutEpoch)
+    }
+
+    /** Capture and ordinary file writers are mutually exclusive. This is not yet
+     * the UI writer gate: no production code may write through this cut until
+     * it also holds that gate and the history authority gate. */
+    internal suspend fun <T> withRecipeCut(block: (RecipeCut, RecipeCaptureJournal) -> T): T {
+        check(SaveFloor.admit(file, WHAT)) { "Bean library has not loaded" }
+        return withContext(NonCancellable) {
+            inSaveOrder(file) {
+                val before = epoch.getAndIncrement()
+                block(strictCut(before, before + 1), RecipeCaptureJournal(journalFile))
+            }
+        }
+    }
+
+    /** Local-only receipt field is not part of [BeanLibrary], so neither portable
+     * export nor import/restore can carry it. Persist all changes in one rename. */
+    internal inner class RecipeCut internal constructor(
+        library: BeanLibrary, marker: JsonObject?, private val beforeEpoch: Long, private val cutEpoch: Long,
+    ) {
+        var library = library
+            private set
+        var marker = marker
+            private set
+
+        fun snapshot() = Snapshot(library, marker, cutEpoch)
+
+        /** Admit the original UI state before any rebase or physical write.
+         * Only a validated owner may retry with the epoch taken by this cut.
+         * A refused CAS cannot acquire a new epoch for its stale bytes. */
+        fun flushBeforeCapture(snapshot: Snapshot, admitted: (Snapshot) -> Unit) {
+            check(!coffee.crema.history.recipeJournalPending(journalFile)) { "Recover the recipe receipt before flushing UI" }
+            check(!snapshot.pending && snapshot.epoch == beforeEpoch && snapshot.marker == marker) { "UI library cut changed" }
+            admitted(snapshot.copy(epoch = cutEpoch))
+            if (snapshot.library == library) return
+            SafeFile.write(file, encodeLocal(snapshot.library, marker), keepBackup = marker == null)
+            library = snapshot.library
+        }
+
+        private fun weight(bean: Bean) = buildJsonObject {
+            put("remaining", bean.remaining ?: 0f)
+            put("bagSize", bean.bagSize ?: 0f)
+        }
+
+        fun bags() = JsonArray(library.beans.filter { it.deletedAt == null }.map { bean ->
+            buildJsonObject {
+                put("beanId", bean.id)
+                put("weight", weight(bean))
+            }
+        })
+
+        /** An unowned shot's exact debit: `beanId`, `before` (the bag's
+         * remaining grams when it was frozen) and `remaining`. */
+        fun checkUnownedDebit(debit: JsonObject) {
+            val id = debit.getValue("beanId").jsonPrimitive.content
+            val before = debit.getValue("before").jsonPrimitive.float
+            val remaining = debit.getValue("remaining").jsonPrimitive.float
+            check(remaining.isFinite() && remaining >= 0f && before.isFinite()) { "Invalid unowned bag update" }
+            val bean = library.beans.singleOrNull { it.id == id && it.deletedAt == null }
+            check(bean != null && (bean.remaining ?: 0f) == before) { "Unowned debit does not match its bag" }
+        }
+
+        /** Idempotent under the fenced journal: no other writer can move the
+         * bag while the item is pending, so it is either still at `before`
+         * (apply) or already at `remaining` (landed before a lost reply or a
+         * kill). Anything else fails closed. The marker is unchanged: this is
+         * not a native recipe effect. */
+        fun applyUnownedDebit(debit: JsonObject, atMs: Long) {
+            val id = debit.getValue("beanId").jsonPrimitive.content
+            val before = debit.getValue("before").jsonPrimitive.float
+            val remaining = debit.getValue("remaining").jsonPrimitive.float
+            val bean = checkNotNull(library.beans.singleOrNull { it.id == id && it.deletedAt == null }) { "Unowned debit names a missing bag" }
+            val now = bean.remaining ?: 0f
+            if (now == remaining && bean.remaining != null) return
+            check(now == before) { "Unowned debit bag weight changed" }
+            val next = library.copy(beans = library.beans.map { if (it.id == id) it.copy(remaining = remaining, updatedAt = atMs) else it })
+            SafeFile.write(file, encodeLocal(next, marker), keepBackup = marker == null)
+            library = next
+        }
+
+        fun apply(plan: JsonObject, atMs: Long) {
+            val nextMarker = plan.getValue("marker").jsonObject
+            val updates = plan.getValue("updates").jsonArray.map { it.jsonObject }
+            val byId = updates.associateBy { it.getValue("beanId").jsonPrimitive.content }
+            check(byId.size == updates.size) { "Duplicate recipe bag effect" }
+            val seen = mutableSetOf<String>()
+            val next = library.copy(beans = library.beans.map { bean ->
+                val update = byId[bean.id] ?: return@map bean
+                check(bean.deletedAt == null && seen.add(bean.id)) { "Missing or duplicate recipe bag" }
+                val before = update.getValue("before").jsonObject
+                check(before.getValue("remaining").jsonPrimitive.float == (bean.remaining ?: 0f) &&
+                    before.getValue("bagSize").jsonPrimitive.float == (bean.bagSize ?: 0f)) { "Recipe bag weight changed" }
+                val remaining = update.getValue("remaining").jsonPrimitive.float
+                check(remaining.isFinite() && remaining >= 0f) { "Invalid recipe bag update" }
+                bean.copy(remaining = remaining, updatedAt = atMs)
+            })
+            check(seen == byId.keys) { "Recipe effect names a missing bag" }
+            SafeFile.write(file, encodeLocal(next, nextMarker), keepBackup = false)
+            library = next
+            marker = nextMarker
+        }
     }
 
     internal companion object {
         const val FILE_NAME = "beanLibrary.json"
         const val WHAT = "bean library"
+        private const val MARKER = "recipeCaptureMarker"
+        private val epochs = ConcurrentHashMap<String, AtomicLong>()
     }
 }
 

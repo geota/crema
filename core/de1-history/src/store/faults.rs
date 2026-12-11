@@ -60,6 +60,8 @@ pub const POINTS: &[&str] = &[
     "recipe_capture.checkpoint",
     "recipe_authority.commit",
     "recipe_authority.committed",
+    "recipe_ground.commit",
+    "recipe_ground.committed",
     "run.commit",
     "run.committed",
     "runs.commit",

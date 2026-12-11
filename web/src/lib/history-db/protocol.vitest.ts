@@ -58,9 +58,9 @@ describe('a newer client and an older-build owner', () => {
 		expect(old.got.filter((r) => r.op === 'write')).toEqual([]);
 	});
 
-	test('a client refuses an owner of another protocol version, whatever it answers', async () => {
+	test.each([3, PROTOCOL_VERSION + 1])('a client refuses an owner of protocol version %d, whatever it answers', async (v) => {
 		const env = new Env();
-		foreignOwner(env, { v: PROTOCOL_VERSION + 1, stage: 1 });
+		foreignOwner(env, { v, stage: 1 });
 		void env.locks.forCtx('old-tab').request('crema-history-db', {}, () => new Promise(() => {}));
 		await settle();
 		const b = openTab(env, STAGE1);

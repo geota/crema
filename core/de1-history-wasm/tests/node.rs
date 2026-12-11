@@ -441,6 +441,76 @@ async fn portable_shots_and_runs_share_one_text_token() {
     );
     db.close().expect("closes");
 }
+#[test]
+async fn recipe_capture_wire_checks_original_receipt_after_reopen() {
+    let index = open(index_file("node-recipe-index.db", true))
+        .await
+        .unwrap();
+    assert_eq!(
+        code(&wait(index.recipe_capture_authority()).await.unwrap_err()),
+        "refused"
+    );
+    assert_eq!(
+        code(&sync(index.recipe_capture_group_evidence()).unwrap_err()),
+        "refused"
+    );
+    index.close().unwrap();
+    let db = HistoryDb::recovered(&json!({"place":"memory","file":"node-recipe.db","generation":2,"journal":"exclusiveWal","recovery":{"migrationSource":[],"lateBaseline":"{}"}}).to_string()).await.unwrap();
+    let info = sync(db.info()).unwrap();
+    assert_eq!(info["schemaV"], 3);
+    assert_eq!(info["minReaderV"], 3);
+    assert_eq!(info["minWriterV"], 3);
+    let authority = wait(db.recipe_capture_authority()).await.unwrap();
+    assert!(sync(db.recipe_capture_checkpoint()).unwrap().is_null());
+    assert!(sync(db.recipe_capture_group_evidence()).unwrap().is_null());
+    let checkpoint = json!({"stamp":{"authority":authority,"lineage":"local-example","revision":1},"openRun":{"runId":"run:example","shots":[]},"sessionJson":"{\"v\":1,\"cup\":{},\"run\":{\"id\":\"run:example\"}}"});
+    let item = json!({"tab":"example-tab","seq":1,"atMs":1000,"capture":{"expected":null,"checkpoint":checkpoint,"run_id":"run:example","rows":[],"closed_run_json":null,"session_only":true}});
+    let mut bad = item.clone();
+    bad["extra"] = json!(true);
+    assert_eq!(
+        code(
+            &wait(db.recipe_capture_apply(&bad.to_string()))
+                .await
+                .unwrap_err()
+        ),
+        "badJson"
+    );
+    assert_eq!(
+        sync(db.recipe_capture_delivery(&item.to_string())).unwrap()["state"],
+        "ready"
+    );
+    wait(db.recipe_capture_apply(&item.to_string()))
+        .await
+        .unwrap();
+    assert_eq!(
+        sync(db.recipe_capture_delivery(&item.to_string())).unwrap()["state"],
+        "committed"
+    );
+    db.close().unwrap();
+    let db = open(json!({"place":"memory","file":"node-recipe.db","role":"authority","journal":"exclusiveWal"})).await.unwrap();
+    assert_eq!(sync(db.recipe_capture_checkpoint()).unwrap(), checkpoint);
+    assert_eq!(
+        sync(db.recipe_capture_group_evidence()).unwrap(),
+        json!({"stamp":checkpoint["stamp"],"runId":"run:example","hasLinkedRows":false})
+    );
+    assert_eq!(
+        sync(db.recipe_capture_delivery(&item.to_string())).unwrap()["state"],
+        "committed"
+    );
+    let effect = |item: &Value| {
+        sync(db.recipe_capture_effects(&json!({"item":item,"marker":null,"bags":[]}).to_string()))
+            .unwrap()
+    };
+    assert_eq!(effect(&item)["state"], "noChange");
+    let mut changed = item.clone();
+    changed["atMs"] = json!(1001);
+    assert_eq!(
+        sync(db.recipe_capture_delivery(&changed.to_string())).unwrap()["state"],
+        "blocked"
+    );
+    assert_eq!(effect(&changed)["state"], "blocked");
+    db.close().unwrap();
+}
 
 #[test]
 async fn bad_json_is_badjson() {

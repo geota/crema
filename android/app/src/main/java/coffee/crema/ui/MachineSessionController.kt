@@ -88,7 +88,7 @@ internal class MachineSessionController(
     /** The DE1 link's connection priority: HIGH for the shot window. */
     private val setLinkPriority: suspend (Boolean) -> Unit,
     /** The library records a completed shot ([LibraryController.captureCompletedShot]). */
-    private val captureCompletedShot: (Long, Float?, Float?, Float?, Long, String, ShotDisposition, Float?) -> Unit,
+    private val captureCompletedShot: (Long, Float?, Float?, Float?, Long, String, ShotDisposition, Float?, UInt, UInt?) -> Unit,
     /** Keep a completed shot's replayable capture ([LibraryController.saveShotCapture], #645). */
     private val saveShotCapture: (id: String, jsonl: String, atStart: coffee.crema.core.ShotStartContext?, toMs: Long) -> Unit = { _, _, _, _ -> },
     /** Show the core's hot-water target (a hub tells its remotes). */
@@ -569,6 +569,9 @@ internal class MachineSessionController(
                 // event stream → record.
                 c.disposition ?: ShotDisposition.Record,
                 c.peak_weight, // peakWeightG
+                c.sample_count,
+                // The native identity of the recipe handoff it queued, if any.
+                c.recipe_capture,
             )
             // The shot's replayable capture (#645): the core's slice for its
             // span, kept beside the row once the row's save has run.

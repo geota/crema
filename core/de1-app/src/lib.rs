@@ -129,7 +129,7 @@ pub use profile_sync::{
 };
 pub use recipe_session::{
     PickLock, PickLockReason, RecipeCapturedShot, RecipeHandChange, RecipeHandInput,
-    RecipeSessionChange,
+    RecipeSessionChange, RecipeShotHandoff,
 };
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
@@ -1142,6 +1142,14 @@ pub struct CremaCore {
     /// Finalized recipe captures own their telemetry, identity and
     /// transition together until taken, ordered with rowless owner releases.
     pending_recipe_handoffs: VecDeque<recipe_session::PendingRecipeHandoff>,
+    /// The last native completion identity handed out on
+    /// `Event::ShotCompleted.recipe_capture`. Carried across a reset with
+    /// the handoffs it names, so a pending identity is never reissued.
+    recipe_capture_seq: u32,
+    /// The shell's local capture route owns completions
+    /// ([`recipe_set_local_capture`](Self::recipe_set_local_capture)).
+    /// Carried across a reset, as the route outlives a reconnect.
+    recipe_local_capture: bool,
     #[cfg(test)]
     recipe_shot_mint: fn() -> String,
     /// Rolling BLE-capture buffer + identity-keeper. Fed at the top of
@@ -1683,6 +1691,8 @@ impl CremaCore {
             pending_shot: None,
             recipe_shot_claim: None,
             pending_recipe_handoffs: VecDeque::new(),
+            recipe_capture_seq: 0,
+            recipe_local_capture: false,
             #[cfg(test)]
             recipe_shot_mint: de1_domain::new_shot_id,
             capture: CaptureRecorder::default(),
@@ -4428,6 +4438,8 @@ impl CremaCore {
         self.recipe_shot_lost(self.clock);
         let pending_shot = self.pending_shot.take();
         let pending_recipe_handoffs = std::mem::take(&mut self.pending_recipe_handoffs);
+        let recipe_capture_seq = self.recipe_capture_seq;
+        let recipe_local_capture = self.recipe_local_capture;
         // No session survives a reset, so no stop is owed.
         out.commands.push(Command::CancelStop);
         self.stop_scale_timer_for_link_loss(&mut out);
@@ -4528,6 +4540,8 @@ impl CremaCore {
         self.user_session = user_session;
         self.pending_shot = pending_shot;
         self.pending_recipe_handoffs = pending_recipe_handoffs;
+        self.recipe_capture_seq = recipe_capture_seq;
+        self.recipe_local_capture = recipe_local_capture;
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
         self.scale_buttons = scale_buttons;
@@ -7150,6 +7164,7 @@ impl CremaCore {
         // each re-implemented the aborted thresholds + cleaning-profile lookup).
         let disposition = shot_disposition(duration_ms, final_weight, stop_target_g, beverage_type);
         self.vessel_shot_completed(out);
+        let completed_event = out.events.len();
         out.events.push(Event::ShotCompleted {
             duration: duration_ms,
             sample_count,
@@ -7160,6 +7175,7 @@ impl CremaCore {
             estimated_weight,
             disposition,
             ended_without_triggering_stop,
+            recipe_capture: None,
         });
         // Flow calibration (#673): the multiplier the shot ran with, and its
         // ledger row, measured now the cup has settled. An aborted pull the
@@ -7228,12 +7244,24 @@ impl CremaCore {
         self.release_held_activation();
         // End the old cup only at its owning recipe's close, or on the
         // original per-kept-shot path. This precedes the next physical start.
+        let capture_before = self.recipe_capture_seq;
         if !self.recipe_shot_finalized(disposition, now, out) {
             self.cup_shot_completed(disposition, now, out);
         }
         // A weigh held during the shot applies now (#664).
         self.dose_shot_completed(now, out);
         self.seal_recipe_handoff(now);
+        // Under local capture every recordable completion queues in order
+        // with its own identity, claimless ones too: none waits in the
+        // one-shot ordinary slot, where a later completion would replace it.
+        let recipe_capture = self.recipe_completion_capture(capture_before, disposition);
+        if let Some(Event::ShotCompleted {
+            recipe_capture: slot,
+            ..
+        }) = out.events.get_mut(completed_event)
+        {
+            *slot = recipe_capture;
+        }
         // Brew's weight tile: the cup's result, until it comes off.
         self.weight_chip.shot_ended(duration_to_ms(now));
     }

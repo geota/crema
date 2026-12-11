@@ -1,7 +1,6 @@
-//! The store's first upgrade (recipes-unified §4.2): schema 1 to 2 on files a
-//! v1 build wrote, one per shell. Nothing stored is lost or rewritten, the
-//! upgrade runs once, and an older build can still read the file but not
-//! write it.
+//! The store's upgrades (recipes-unified §4.2) on files a v1 build wrote,
+//! one per shell. Nothing stored is lost or rewritten. Schema 3 raises
+//! both reader and writer floors for the X42 portable export cut.
 //!
 //! `fixtures/v1/*.db` were written by the v1 store (origin/main at 0b42f281)
 //! from the first 60 rows of each shell's cross-shell fixture, with 20 heavy
@@ -23,7 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::{dir, file, int, raw_conn, stored_rows};
-use de1_history::schema::{MIN_WRITER_V, SCHEMA_V};
+use de1_history::schema::{MIN_READER_V, MIN_WRITER_V, SCHEMA_V};
 use de1_history::store::{JournalMode, OpenOptions, Role, Store, StoreError};
 use de1_history::{Chip, HistoryQuery};
 
@@ -164,7 +163,7 @@ fn kept(path: &Path) -> Kept {
         meta: c
             .prepare(
                 "SELECT key, value FROM meta WHERE key NOT IN \
-                 ('schema_v', 'min_writer_v', 'open', 'quick_check_ms', 'derive_v', 'write_seq') ORDER BY key",
+                 ('schema_v', 'min_reader_v', 'min_writer_v', 'open', 'quick_check_ms', 'derive_v', 'write_seq') ORDER BY key",
             )
             .unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -205,7 +204,7 @@ fn a_v1_file_from_each_shell_upgrades_and_keeps_everything_stored() {
         let info = store.info().clone();
         assert_eq!(
             (info.schema_v, info.min_reader_v, info.min_writer_v),
-            (SCHEMA_V, 1, MIN_WRITER_V),
+            (SCHEMA_V, MIN_READER_V, MIN_WRITER_V),
             "{} {:?}",
             f.name,
             f.journal
@@ -282,6 +281,39 @@ fn int_raw(path: &Path, sql: &str) -> i64 {
 }
 
 #[test]
+fn v2_to_v3_raises_both_floors_without_rewriting_a_run_or_raw_rows() {
+    let d = dir();
+    let f = &FIXTURES[0];
+    let path = copy_fixture(&d, f);
+    let c = raw_conn(&path);
+    c.execute_batch(de1_history::schema::V2).unwrap();
+    c.execute_batch("UPDATE meta SET value = '2' WHERE key IN ('schema_v', 'min_writer_v')")
+        .unwrap();
+    let run = r#"{"id":"run:example","recipeId":"recipe:example","startedAt":1,"endedAt":20,"updatedAt":20,"status":"complete","recipe":{"v":99},"parts":[],"future":{"keep":true}}"#;
+    c.execute("INSERT INTO run (id, recipe_id, started_at, status, updated_at, row_json) VALUES ('run:example', 'recipe:example', 1, 'complete', 20, ?1)", [run]).unwrap();
+    drop(c);
+    let before = kept(&path);
+    let schema = schema_sql(&path);
+    assert_eq!(
+        int_raw(&path, "SELECT value FROM meta WHERE key = 'min_reader_v'"),
+        1
+    );
+    let mut db = open(&path, f).unwrap();
+    assert_eq!(
+        (
+            db.info().schema_v,
+            db.info().min_reader_v,
+            db.info().min_writer_v
+        ),
+        (3, 3, 3)
+    );
+    assert_eq!(db.get_run("run:example").unwrap().as_deref(), Some(run));
+    db.close().unwrap();
+    assert_eq!(kept(&path), before);
+    assert_eq!(schema_sql(&path), schema);
+}
+
+#[test]
 fn the_upgrade_runs_once() {
     for f in &FIXTURES {
         let d = dir();
@@ -305,7 +337,7 @@ fn the_upgrade_runs_once() {
 }
 
 #[test]
-fn a_new_file_is_v2_through_the_same_steps() {
+fn a_new_file_is_v3_through_the_same_steps() {
     let d = dir();
     let path = file(&d, "history.db");
     let store = Store::open(&path, OpenOptions::new(Role::Authority).create(0)).expect("opens");
