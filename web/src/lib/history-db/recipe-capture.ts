@@ -109,8 +109,17 @@ export async function holdOrdinaryRecipeWriter(): Promise<() => void> {
 	requireLocalRecipeWriterAdmission();
 	if (typeof navigator === 'undefined' || !navigator.locks || !navigator.storage?.getDirectory) return enterOrdinaryWriter();
 	return new Promise((resolve, reject) => {
-		void withOrdinaryRecipeWriter(readRecipeJournal, () => new Promise<void>((release) => resolve(release))).catch(reject);
+		void withOrdinaryRecipeWriter(admissionJournal, () => new Promise<void>((release) => resolve(release))).catch(reject);
 	});
+}
+
+/** A storage whose OPFS root cannot be opened at all (WebKit's private
+ * browsing and automation contexts) holds no journal, and no local capture
+ * can run on it: the page is admitted as an ordinary writer. */
+async function admissionJournal(): Promise<RecipeJournalItem | null> {
+	try { await navigator.storage.getDirectory(); }
+	catch { return null; }
+	return readRecipeJournal();
 }
 
 // Both boot modes opt into fail-closed admission. In particular, constructing

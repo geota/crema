@@ -92,3 +92,15 @@ test('ordinary page admission holds a shared lifetime lock and refuses a pending
 	const again = await holdOrdinaryRecipeWriter();
 	again();
 });
+
+test('a storage without a usable OPFS root admits an ordinary page', async () => {
+	Object.defineProperty(navigator, 'storage', { configurable: true, value: {
+		getDirectory: async () => { throw new DOMException('The operation failed for an unknown transient reason (e.g. out of memory).', 'UnknownError'); }
+	} });
+	const locks = new FakeLocks();
+	Object.defineProperty(navigator, 'locks', { configurable: true, value: locks.forCtx('ordinary') });
+	const release = await holdOrdinaryRecipeWriter();
+	expect(() => assertOrdinaryLibraryWriter()).not.toThrow();
+	await expect(locks.forCtx('recipe').request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => lock)).resolves.toBeNull();
+	release();
+});
