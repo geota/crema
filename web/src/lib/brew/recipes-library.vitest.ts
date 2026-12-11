@@ -160,3 +160,50 @@ describe('backup and restore', () => {
 		expect(set).not.toHaveBeenCalled();
 	});
 });
+
+describe('rules a mutation run found untested', () => {
+	it('an unreadable old store is never hidden behind a new library or new built-in times', () => {
+		localStorage.setItem(OLD_KEY, JSON.stringify([oldRecipe('recipe:a')]));
+		const real = localStorage.getItem.bind(localStorage);
+		vi.spyOn(localStorage, 'getItem').mockImplementation((k: string) => {
+			if (k === OLD_KEY) throw new DOMException('read failed', 'UnknownError');
+			return real(k);
+		});
+		const store = new RecipeStore();
+		store.upsert(oldRecipe('recipe:b'));
+		store.touch(store.get('builtin:kasuya-4-6')!);
+		vi.restoreAllMocks();
+		expect(localStorage.getItem(RECIPES_KEY)).toBeNull();
+		expect(localStorage.getItem(BUILTIN_LAST_USED_KEY)).toBeNull();
+		expect(new RecipeStore().get('recipe:a')?.name).toBe('Sample brew');
+	});
+
+	it('a stored row with no id, which no restore plan can name, survives a restore', () => {
+		const noId = { v: 99, name: 'No id yet' };
+		localStorage.setItem(RECIPES_KEY, JSON.stringify([noId]));
+		expect(new RecipeStore().restore([oldRecipe('recipe:a')], null)).toBe(true);
+		expect(stored()).toContainEqual(noId);
+	});
+
+	it('the notice waits for the migration to be written', () => {
+		localStorage.setItem(OLD_KEY, JSON.stringify([oldRecipe('recipe:a')]));
+		const real = localStorage.setItem.bind(localStorage);
+		vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+			if (k === RECIPES_KEY) throw new DOMException('full', 'QuotaExceededError');
+			real(k, v);
+		});
+		expect(new RecipeStore().migrationNotice).toBeNull();
+		expect(localStorage.getItem('crema.recipes.migrationNotice.v1')).toBeNull();
+	});
+
+	it('the most recently run built-in is the default', () => {
+		const store = new RecipeStore();
+		vi.useFakeTimers({ now: 10, toFake: ['Date'] });
+		store.touch(store.get('builtin:kasuya-4-6')!);
+		vi.setSystemTime(20);
+		store.touch(store.get('builtin:hoffmann-ultimate-v60')!);
+		vi.useRealTimers();
+		expect(store.defaultFor('pourover')?.id).toBe('builtin:hoffmann-ultimate-v60');
+		expect(new RecipeStore().defaultFor('pourover')?.id).toBe('builtin:hoffmann-ultimate-v60');
+	});
+});
