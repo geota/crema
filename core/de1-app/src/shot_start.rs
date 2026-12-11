@@ -381,6 +381,11 @@ impl CremaCore {
     ) -> StartShotResult {
         self.invalidate_prepared_state();
         self.clock = self.clock.max(now);
+        // A runner Start binds itself once this start is accepted.
+        self.recipe_shot_binding = None;
+        // Every check reads the profile this shot runs: a prepared recipe
+        // step's layered body, its targets included (`shot_prepare`).
+        let profile = &self.next_shot_profile(profile);
         let mut out = CoreOutput::default();
         if let Some(refusal) = self.start_refusal(profile, qc) {
             return StartShotResult {
@@ -538,6 +543,9 @@ impl CremaCore {
 
     /// The DE1 holds the start's profile: the pre-flush, or Espresso.
     fn start_after_sync(&mut self, out: &mut CoreOutput) {
+        if !self.recipe_start_still_bound(out) {
+            return;
+        }
         // The pre-flush is the core's own flow: only on a machine known to
         // take the app's start. A group-head machine would light Flush and
         // need two presses (#808), and neither de1app nor Decenza has a
@@ -559,6 +567,11 @@ impl CremaCore {
     }
 
     fn request_start_espresso(&mut self, out: &mut CoreOutput) {
+        if !self.recipe_start_still_bound(out) {
+            return;
+        }
+        // Dispatched: the start is the machine's now.
+        self.recipe_shot_binding = None;
         self.set_start_phase(
             Phase::Requested {
                 since: self.clock,
@@ -585,6 +598,7 @@ impl CremaCore {
 
     /// End the pending start with `end`.
     fn end_start(&mut self, end: StartEnd, out: &mut CoreOutput) {
+        self.recipe_shot_binding = None;
         if self.starter.start.take().is_some() {
             let message = end.message();
             out.events.push(Event::ShotStartEnded { end, message });
@@ -662,6 +676,20 @@ impl CremaCore {
         if let Some(message) = de1_domain::start_hint(state, policy) {
             out.events.push(Event::StartHint { state, message });
         }
+    }
+
+    /// A runner Start bound to its run and step (`origins`) that no longer
+    /// holds (the run or the step was replaced, or the run deactivated)
+    /// is cancelled before anything is sent: false then.
+    fn recipe_start_still_bound(&mut self, out: &mut CoreOutput) -> bool {
+        if self.recipe_start_binding_holds(
+            self.recipe_shot_binding.as_ref(),
+            de1_domain::MachineSession::Shot,
+        ) {
+            return true;
+        }
+        self.cancel_start(out);
+        false
     }
 
     /// A start is running, at any stage.

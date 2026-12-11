@@ -84,7 +84,7 @@ impl CremaCore {
 
     /// Step `step_id`'s layered body: its frozen profile with the step's
     /// values applied. `None` for a step with no frozen profile.
-    fn recipe_step_profile(&self, step_id: &str) -> Option<CremaProfile> {
+    pub(super) fn recipe_step_profile(&self, step_id: &str) -> Option<CremaProfile> {
         let run = self.user_session.recipe_run.as_ref()?;
         let StepKind::Shot(step) = &run.doc().steps.iter().find(|s| s.id == step_id)?.kind else {
             return None;
@@ -105,6 +105,20 @@ impl CremaCore {
             .filter(|p| p.profile_id == profile.id)
             .and_then(|p| self.recipe_step_profile(&p.step_id))
             .unwrap_or_else(|| profile.clone())
+    }
+
+    /// The effective profile the next shot on `profile` runs: the prepared
+    /// step's layered body when `profile` is its profile, else `profile`.
+    /// Every start check reads it (the missing-scale warning, Require
+    /// Scale), as the start's adopt does.
+    /// The pending Shot step counts first: a start before the tick that
+    /// prepares it runs its body all the same.
+    pub(crate) fn next_shot_profile(&self, profile: &CremaProfile) -> CremaProfile {
+        self.recipe_selected_run()
+            .and_then(RecipeRun::pending_shot)
+            .and_then(|pending| self.recipe_step_profile(&pending.step_id))
+            .filter(|body| body.id == profile.id)
+            .unwrap_or_else(|| self.recipe_pinned(profile))
     }
 
     /// A pick of `profile`: another profile than the prepared step's ends
@@ -145,6 +159,14 @@ impl CremaCore {
         self.user_session.recipe_prepared = record;
         self.user_session.recipe_end_requested = false;
         let desired = self.profile_sync.desired_profile().map(|(p, _)| p.clone());
+        if let (Some(desired), Some(prepared)) = (&desired, &self.user_session.recipe_prepared)
+            && desired.id != prepared.profile_id
+        {
+            // The shell's send came first, with another profile: that is a
+            // pick of it, which ends the run (its flows allowing).
+            self.user_session.recipe_end_requested = true;
+            return;
+        }
         let body = match desired {
             // The shell's send came first: put the layer back on it.
             Some(desired) => self.recipe_pinned(&desired),
@@ -212,13 +234,16 @@ impl CremaCore {
             .profile_sync
             .desired_profile()
             .map(|(p, _)| p.id.clone());
-        if held.as_deref() == Some(body.id.as_str())
-            && self.profile_sync.desired_fingerprint() == Some(fingerprint.as_str())
-        {
+        let same = held.as_deref() == Some(body.id.as_str())
+            && self.profile_sync.desired_fingerprint() == Some(fingerprint.as_str());
+        // The step's layered body is always adopted: it is what this cup's
+        // changes go over from now on. The fingerprint only says whether
+        // anything is to upload.
+        self.adopt_desired_profile(Some(&body), &qc);
+        if same {
             // Already what the DE1 is to hold: nothing to upload (M10).
             return;
         }
-        self.adopt_desired_profile(Some(&body), &qc);
         out.events.push(Event::StoreSelection {
             stored: StoredBrewSelection {
                 active_profile_id: Some(body.id.clone()),
