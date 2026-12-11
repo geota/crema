@@ -13,37 +13,44 @@
  *   shared storage helpers), soft-deleted with tombstones so a future sync
  *   can reconcile.
  *
- * The per-method default is a pointer (`lastUsed`, kept under its original
- * key): the method's default recipe, moved by running one on Brew or by
- * Profiles' "Make default". Unset, a method falls back to its default
- * built-in (`default_builtin_recipe_id`); methods without one (espresso,
- * drip, free text) have no default.
+ * User recipes live in the unified library (`crema.recipes.v1`, see
+ * {@link RecipeStore}). A method's default is its most recently used recipe,
+ * moved by running one on Brew or by Profiles' "Make default". Unused, a
+ * method falls back to its default built-in (`default_builtin_recipe_id`);
+ * methods without one (espresso, drip, free text) have no default.
  */
 
 import type {
 	BrewRecipe,
 	BrewStep,
-	RecipeLibraryMigration,
-	RecipeTimeEstimate
+	RecipeTimeEstimate,
+	StoreLoadNotes
 } from '#lib/core/crema-core.js';
 import { BrewStepKind, StepAdvance } from '#lib/core/crema-core.js';
-import { followOtherTabs, isJsonObject, readStore, writeJsonChecked } from '#lib/utils/storage.js';
+import {
+	followOtherTabs,
+	isJsonObject,
+	noteStoreHealth,
+	readStore,
+	writeJsonChecked,
+	writeRaw
+} from '#lib/utils/storage.js';
 import {
 	blankRecipeJson,
 	builtinBrewRecipesJson,
 	defaultBuiltinRecipeId,
 	duplicateRecipeJson,
 	isBuiltinRecipe as wasmIsBuiltinRecipe,
-	migrateRecipeLibraryJson,
+	recipeCall,
 	recipeEstimatedDurationJson,
 	recipePlannedPourTotalGJson
 } from '#lib/wasm/de1_wasm.js';
 import { getCustomMethodStore, isCustomMethodId } from './custom-methods.svelte';
 import { methodLabel } from './methods';
+import { BUILTIN_LAST_USED_KEY, OLD_POINTERS_KEY, RECIPES_KEY, loadRecipeLibrary } from './recipe-library-load';
 
-const RECIPES_KEY = 'crema.brewRecipes.v1';
-const LAST_USED_KEY = 'crema.brewRecipes.lastUsed.v1';
-const HIDDEN_KEY = 'crema.brewRecipes.hiddenBuiltins.v1';
+/** The hidden built-in ids (unchanged by the unified library). */
+export const HIDDEN_KEY = 'crema.brewRecipes.hiddenBuiltins.v1';
 
 /** Mint a `recipe:<uuid-v7>` id via the core, with a boot fallback. */
 export function recipeId(): string {
@@ -166,32 +173,81 @@ export interface RecipeBackupMeta {
 	hiddenBuiltins: string[];
 }
 
+/** A stored library row: opaque JSON, the core's to read (§2.1). */
+export type RecipeRow = Record<string, unknown> & { id?: unknown };
+
+/** One stored row as today's screens read it (core `recipe_legacy_views`). */
+interface LegacyRow {
+	id: string | null;
+	name: string | null;
+	method: string | null;
+	/** The row as a `BrewRecipe`; `null` when it can't be shown whole. */
+	recipe: BrewRecipe | null;
+	pinRank: number | null;
+	lastUsedAt: number | null;
+	updatedAt: number | null;
+	deletedAt: number | null;
+	opaque: boolean;
+}
+
+function call<T>(fn: string, input: unknown): T {
+	return JSON.parse(recipeCall(fn, JSON.stringify(input))) as T;
+}
+
+const isRow = (v: unknown): v is RecipeRow => isJsonObject(v);
+
+/** The user-facing name of a recipe store key, for its notices. */
+function whatOf(key: string): string {
+	return key === OLD_POINTERS_KEY || key === BUILTIN_LAST_USED_KEY ? 'recipe defaults' : 'brew recipes';
+}
+const isTimes = (v: unknown): v is Record<string, number> => isJsonObject(v);
+
 /**
  * The recipe library — a Svelte 5 `$state` class; obtain the singleton
  * with {@link getRecipeStore}.
+ *
+ * It stores the unified library (`crema.recipes.v1`, recipes-unified §8):
+ * opaque rows only the core reads, loaded through `recipe_store_load`
+ * ({@link loadRecipeLibrary}), which migrates the old guided-brew store once
+ * and leaves it in place, read-only. Today's screens still read
+ * `BrewRecipe`s: each row is projected for them by the core, and a row they
+ * can't show whole (an opaque row, a recipe from a newer Crema) is kept and
+ * never offered to them, so it can't be saved back without its fields.
+ *
+ * A method's default is its most recently used recipe (`lastUsedAt`, or
+ * `builtinLastUsedAt` for a built-in), else its default built-in.
  */
 export class RecipeStore {
-	private recipes = $state<BrewRecipe[]>([]);
-	private lastUsed = $state<Record<string, string>>({});
+	private rows = $state.raw<RecipeRow[]>([]);
+	private builtinLast = $state<Record<string, number>>({});
 	private hidden = $state<string[]>([]);
+	/** Whether this load wrote the new store, or still has to (a failed write). */
+	private committed = true;
+	/** A store that couldn't be read: nothing is written over it this session. */
+	private frozen = false;
+	/** The migration's notes, when this load migrated the old store. */
+	migrationNotes = $state<StoreLoadNotes | null>(null);
+
+	/** Each row as today's screens read it, in stored order. */
+	private readonly views: LegacyRow[] = $derived.by(() => {
+		if (this.rows.length === 0) return [];
+		try {
+			return call<LegacyRow[]>('recipe_legacy_views', { rows: this.rows });
+		} catch {
+			return [];
+		}
+	});
 
 	constructor() {
-		const recipes = readStore<BrewRecipe[]>(RECIPES_KEY, { what: 'brew recipes', valid: Array.isArray });
-		const lastUsed = readStore<Record<string, string>>(LAST_USED_KEY, {
-			what: 'recipe defaults',
-			valid: isJsonObject
-		});
 		const hidden = readStore<string[]>(HIDDEN_KEY, { what: 'hidden recipes list', valid: Array.isArray });
-		this.recipes = recipes.kind === 'loaded' ? recipes.value : [];
-		this.lastUsed = lastUsed.kind === 'loaded' ? lastUsed.value : {};
 		this.hidden = hidden.kind === 'loaded' ? hidden.value : [];
-		this.migrate();
-		// Another tab's recipes are taken, not written back over (#333).
+		this.load();
+		// Another tab's library is taken, not written back over (#333).
 		followOtherTabs(RECIPES_KEY, Array.isArray, (v) => {
-			this.recipes = v as BrewRecipe[];
+			this.rows = (v as unknown[]).filter(isRow);
 		});
-		followOtherTabs(LAST_USED_KEY, isJsonObject, (v) => {
-			this.lastUsed = v as Record<string, string>;
+		followOtherTabs(BUILTIN_LAST_USED_KEY, isTimes, (v) => {
+			this.builtinLast = v as Record<string, number>;
 		});
 		followOtherTabs(HIDDEN_KEY, Array.isArray, (v) => {
 			this.hidden = v as string[];
@@ -199,34 +255,56 @@ export class RecipeStore {
 	}
 
 	/**
-	 * One-time cleanup (core `migrate_recipe_library`): drop the untouched
-	 * generic "… classic" starters the Brew Log auto-saved before the
-	 * built-in catalogue, and any stored built-in, repointing a default at
-	 * the method's built-in. Edited starters are user data and stay.
+	 * Read the library (§8). A damaged key is kept aside first, the way
+	 * every store's is, and the load runs again over what is left. A key
+	 * storage won't read is refused (saving disabled), and so is the
+	 * library: writing it would hide the rows that couldn't be read. A
+	 * migration that couldn't write keeps the library in memory and writes
+	 * it whole, built-in times first, at the next change.
 	 */
-	private migrate(): void {
-		if (this.recipes.length === 0) return;
-		let out: RecipeLibraryMigration;
-		try {
-			out = JSON.parse(
-				migrateRecipeLibraryJson(
-					JSON.stringify({ recipes: this.recipes, defaultByMethod: this.lastUsed })
-				)
-			) as RecipeLibraryMigration;
-		} catch {
-			return; // A malformed store stays as-is rather than being lost.
+	private load(): void {
+		const now = Date.now();
+		let r = loadRecipeLibrary({ now, persist: true });
+		for (let i = 0; i < 3 && r.kind === 'refused' && r.reason === 'damaged' && r.key; i++) {
+			// Kept aside under `<key>.corrupt` with a notice, then read again.
+			readStore(r.key, { what: whatOf(r.key), valid: () => false });
+			r = loadRecipeLibrary({ now, persist: true });
 		}
-		if (out.droppedIds.length === 0) return;
-		this.recipes = out.recipes;
-		this.lastUsed = out.defaultByMethod;
-		this.persist();
-		writeJsonChecked(LAST_USED_KEY, this.lastUsed);
+		if (r.kind === 'refused') {
+			if (r.key) readStore(r.key, { what: whatOf(r.key) });
+			const dry = r.reason === 'write-failed' ? loadRecipeLibrary({ now, persist: false }) : r;
+			if (dry.kind !== 'ready') {
+				this.frozen = true;
+				noteStoreHealth(RECIPES_KEY, 'unavailable');
+				return;
+			}
+			r = dry;
+			this.committed = !dry.migrated;
+		}
+		this.rows = r.library.filter(isRow);
+		this.builtinLast = r.builtinLastUsedAt;
+		// Unreadable built-in times: kept aside, or refused (never written over).
+		if (r.builtinUnread) readStore(BUILTIN_LAST_USED_KEY, { what: whatOf(BUILTIN_LAST_USED_KEY), valid: isTimes });
+		if (r.migrated && r.notes.migrated > 0) this.migrationNotes = r.notes;
+		noteStoreHealth(RECIPES_KEY, 'ok');
+		if (!r.builtinUnread) noteStoreHealth(BUILTIN_LAST_USED_KEY, 'ok');
 	}
 
-	/** Live (non-tombstoned) USER recipes, favourites first, then most recent. */
+	/** The stored rows, tombstones and rows this build can't read included. */
+	get libraryRows(): readonly RecipeRow[] {
+		return this.rows;
+	}
+
+	/** Built-in id → when it was last used on this device. */
+	get builtinLastUsedAt(): Readonly<Record<string, number>> {
+		return this.builtinLast;
+	}
+
+	/** Live (non-tombstoned) USER recipes today's screens can show, favourites first, then most recent. */
 	get all(): BrewRecipe[] {
-		return this.recipes
-			.filter((r) => r.deletedAt == null)
+		return this.views
+			.filter((v) => v.deletedAt == null && v.recipe != null)
+			.map((v) => v.recipe as BrewRecipe)
 			.sort(
 				(a, b) =>
 					Number(b.favourite ?? false) - Number(a.favourite ?? false) ||
@@ -271,22 +349,29 @@ export class RecipeStore {
 		return list;
 	}
 
-	/** A live user recipe or a built-in, by id. */
+	/** A live user recipe today's screens can show, or a built-in, by id. */
 	get(id: string): BrewRecipe | undefined {
-		return (
-			this.recipes.find((r) => r.id === id && r.deletedAt == null) ??
-			builtinRecipes().find((r) => r.id === id)
-		);
+		const v = this.views.find((x) => x.id === id && x.deletedAt == null);
+		return v?.recipe ?? builtinRecipes().find((r) => r.id === id);
 	}
 
 	/**
-	 * The default recipe for `method`: the user's chosen
-	 * default when it still resolves, else the method's default built-in,
-	 * else nothing (espresso, drip, free text have no built-in).
+	 * The default recipe for `method`: its most recently used recipe (one of
+	 * the user's, or a built-in), else the method's default built-in, else
+	 * nothing (espresso, drip, free text have no built-in).
 	 */
 	defaultFor(method: string): BrewRecipe | undefined {
-		const id = this.lastUsed[method];
-		const chosen = id ? this.get(id) : undefined;
+		let best: { id: string; at: number } | null = null;
+		for (const v of this.views) {
+			if (v.recipe == null || v.deletedAt != null || v.method !== method || v.lastUsedAt == null) continue;
+			if (!best || v.lastUsedAt > best.at) best = { id: v.recipe.id, at: v.lastUsedAt };
+		}
+		for (const r of builtinRecipes()) {
+			const at = this.builtinLast[r.id];
+			if (r.method !== method || at == null) continue;
+			if (!best || at > best.at) best = { id: r.id, at };
+		}
+		const chosen = best ? this.get(best.id) : undefined;
 		if (chosen) return chosen;
 		const builtin = defaultBuiltinRecipeId(method);
 		return builtin ? this.get(builtin) : undefined;
@@ -297,15 +382,33 @@ export class RecipeStore {
 		return this.defaultFor(recipe.method)?.id === recipe.id;
 	}
 
+	/** The rank a recipe newly marked favourite takes: after the last pin. */
+	private nextPinRank(): number {
+		return this.views.reduce((m, v) => (v.pinRank != null && v.pinRank >= m ? v.pinRank + 1 : m), 0);
+	}
+
+	private indexOf(id: string): number {
+		return this.views.findIndex((v) => v.id === id);
+	}
+
 	/** Create-or-replace a USER recipe by id; bumps `updatedAt` and persists. */
 	upsert(recipe: BrewRecipe): void {
 		if (isBuiltinRecipe(recipe.id)) return; // Built-ins are bundled, never stored.
-		const next = { ...recipe, updatedAt: Date.now() };
-		const idx = this.recipes.findIndex((r) => r.id === recipe.id);
-		this.recipes =
-			idx >= 0
-				? this.recipes.map((r, i) => (i === idx ? next : r))
-				: [next, ...this.recipes];
+		const idx = this.indexOf(recipe.id);
+		const base = idx >= 0 ? this.rows[idx] : undefined;
+		let row: RecipeRow;
+		try {
+			row = call<RecipeRow>('recipe_from_legacy', {
+				recipe: { ...recipe, updatedAt: Date.now() },
+				base,
+				nextPinRank: this.nextPinRank()
+			});
+		} catch (e) {
+			// A recipe the old editor couldn't show whole is never written over.
+			console.warn('[recipes] not saved:', e);
+			return;
+		}
+		this.rows = idx >= 0 ? this.rows.map((r, i) => (i === idx ? row : r)) : [row, ...this.rows];
 		this.persist();
 	}
 
@@ -324,22 +427,23 @@ export class RecipeStore {
 		return this.get(copy.id) ?? copy;
 	}
 
+	/** Set top-level times on the row `id` (core `recipe_row_set`). */
+	private setRow(id: string, set: { lastUsedAt?: number; deletedAt?: number }): boolean {
+		const idx = this.indexOf(id);
+		if (idx < 0) return false;
+		try {
+			const row = call<RecipeRow>('recipe_row_set', { row: this.rows[idx], ...set });
+			this.rows = this.rows.map((r, i) => (i === idx ? row : r));
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	/** Soft-delete (tombstone) a user recipe and persist. Built-ins can't be deleted. */
 	remove(id: string): void {
 		if (isBuiltinRecipe(id)) return;
-		this.recipes = this.recipes.map((r) =>
-			r.id === id ? { ...r, deletedAt: Date.now() } : r
-		);
-		// Drop any default pointer at the tombstone so the method falls back
-		// to its built-in default (or no recipe).
-		const cleaned = Object.fromEntries(
-			Object.entries(this.lastUsed).filter(([, rid]) => rid !== id)
-		);
-		if (Object.keys(cleaned).length !== Object.keys(this.lastUsed).length) {
-			this.lastUsed = cleaned;
-			writeJsonChecked(LAST_USED_KEY, this.lastUsed);
-		}
-		this.persist();
+		if (this.setRow(id, { deletedAt: Date.now() })) this.persist();
 	}
 
 	/** Hide a built-in from the library and pickers (reversible). */
@@ -356,9 +460,17 @@ export class RecipeStore {
 		writeJsonChecked(HIDDEN_KEY, this.hidden);
 	}
 
+	/** Whether any recipe of `method` (the user's or a built-in) has been used. */
+	private methodUsed(method: string): boolean {
+		return (
+			this.views.some((v) => v.method === method && v.lastUsedAt != null && v.deletedAt == null) ||
+			builtinRecipes().some((r) => r.method === method && this.builtinLast[r.id] != null)
+		);
+	}
+
 	/**
 	 * Save a recipe from the editor. It becomes its method's default only
-	 * when the method has neither a chosen default nor a built-in one (so
+	 * when the method has neither a used recipe nor a built-in one (so
 	 * saving a copy of a built-in never silently moves the default off the
 	 * built-in); changing an existing default is the Profiles "Make
 	 * default" door's job. A built-in handed in is saved as a copy instead
@@ -371,85 +483,135 @@ export class RecipeStore {
 					duplicateRecipeJson(JSON.stringify(recipe), recipeId(), Date.now())
 				) as BrewRecipe)
 			: recipe;
+		const firstOfMethod = !this.methodUsed(toSave.method) && !defaultBuiltinRecipeId(toSave.method);
 		this.upsert(toSave);
-		if (!this.lastUsed[toSave.method] && !defaultBuiltinRecipeId(toSave.method)) {
-			this.touch(toSave);
-		}
+		if (firstOfMethod) this.touch(toSave);
 		return this.get(toSave.id) ?? toSave;
 	}
 
 	/**
-	 * Remember `recipe` as the method's default — run from Brew's Manual mode,
-	 * or "Make default" in Profiles. A user recipe not yet stored is
-	 * persisted; a built-in only moves the pointer.
+	 * Remember `recipe` as just used — run from Brew's Manual mode, or "Make
+	 * default" in Profiles — so it becomes its method's default. A user
+	 * recipe not yet stored is persisted; a built-in is remembered on this
+	 * device only (`builtinLastUsedAt`, never backed up).
 	 */
 	touch(recipe: BrewRecipe): void {
-		if (!isBuiltinRecipe(recipe.id) && !this.recipes.some((r) => r.id === recipe.id)) {
-			this.upsert(recipe);
+		const now = Date.now();
+		if (isBuiltinRecipe(recipe.id)) {
+			this.builtinLast = { ...this.builtinLast, [recipe.id]: now };
+			this.persistBuiltinTimes();
+			return;
 		}
-		this.lastUsed = { ...this.lastUsed, [recipe.method]: recipe.id };
-		writeJsonChecked(LAST_USED_KEY, this.lastUsed);
+		if (this.indexOf(recipe.id) < 0) this.upsert(recipe);
+		if (this.setRow(recipe.id, { lastUsedAt: now })) this.persist();
 	}
 
 	// ── Backup ───────────────────────────────────────────────────
 
-	/** Every stored user recipe (tombstones included) — never a built-in. */
-	backupRecipes(): BrewRecipe[] {
-		return this.recipes.filter((r) => !isBuiltinRecipe(r.id));
-	}
-
-	/** The `recipeMeta` line: default pointers + hidden built-ins. */
-	backupMeta(): RecipeBackupMeta {
-		return { defaults: { ...this.lastUsed }, hiddenBuiltins: [...this.hidden] };
+	/** Every stored row (tombstones and opaque rows included) — never a built-in. */
+	backupRecipes(): RecipeRow[] {
+		return this.rows;
 	}
 
 	/**
-	 * Apply a backup's recipes + `recipeMeta`. `wipe` replaces the library;
-	 * a merge adds recipes whose id isn't known and unions the hidden set
-	 * (existing default pointers win). Returns how many recipes were added.
+	 * The `recipeMeta` line: hidden built-ins, and each method's default
+	 * when one was used, so a build from before the unified library still
+	 * restores it.
 	 */
-	applyBackup(
-		recipes: BrewRecipe[],
-		meta: Partial<RecipeBackupMeta> | null,
-		wipe: boolean
-	): number {
-		const base = wipe ? [] : this.recipes;
+	backupMeta(): RecipeBackupMeta {
+		const defaults: Record<string, string> = {};
+		const methods = new Set<string>();
+		for (const v of this.views) if (v.method) methods.add(v.method);
+		for (const r of builtinRecipes()) methods.add(r.method);
+		for (const m of methods) {
+			if (!this.methodUsed(m)) continue;
+			const d = this.defaultFor(m);
+			if (d) defaults[m] = d.id;
+		}
+		return { defaults, hiddenBuiltins: [...this.hidden] };
+	}
+
+	/**
+	 * Apply a backup's rows and `recipeMeta`. `wipe` replaces the library; a
+	 * merge adds rows whose id isn't known and unions the hidden set
+	 * (existing defaults win). Returns how many rows were added.
+	 */
+	applyBackup(recipes: readonly unknown[], meta: Partial<RecipeBackupMeta> | null, wipe: boolean): number {
+		const base = wipe ? [] : this.ownRecipes;
 		const known = new Set(base.map((r) => r.id));
-		const added = recipes.filter((r) => r.id && !known.has(r.id) && !isBuiltinRecipe(r.id));
-		this.recipes = [...added, ...base];
-		const defaults = meta?.defaults ?? {};
-		this.lastUsed = wipe ? { ...defaults } : { ...defaults, ...this.lastUsed };
+		const added = recipes
+			.filter(isRow)
+			.filter((r) => typeof r.id === 'string' && !known.has(r.id) && !isBuiltinRecipe(r.id));
 		const hidden = (meta?.hiddenBuiltins ?? []).filter((id) => isBuiltinRecipe(id));
-		this.hidden = wipe ? hidden : [...new Set([...this.hidden, ...hidden])];
-		this.persist();
-		writeJsonChecked(LAST_USED_KEY, this.lastUsed);
-		writeJsonChecked(HIDDEN_KEY, this.hidden);
+		const defaults = wipe ? { ...(meta?.defaults ?? {}) } : {};
+		if (wipe) this.builtinLast = {};
+		this.restore([...added, ...base], {
+			defaults,
+			hidden: wipe ? hidden : [...new Set([...this.hidden, ...hidden])]
+		});
 		return added.length;
 	}
 
-	/** The user's own recipes, as stored: a restore plans against these. */
-	get ownRecipes(): readonly BrewRecipe[] {
-		return this.recipes;
+	/** The user's own rows with an id: a restore plans against these. */
+	get ownRecipes(): readonly (RecipeRow & { id: string })[] {
+		return this.rows.filter((r): r is RecipeRow & { id: string } => typeof r.id === 'string');
 	}
 
 	/**
-	 * The recipes a restore leaves, and its defaults and hidden built-ins when
-	 * the plan applies them. Memory first, then the writes. Whether all landed.
+	 * The rows a restore leaves (either shape: an old-shape row from an older
+	 * backup is migrated by the next load), and its defaults and hidden
+	 * built-ins when the plan applies them. Memory first, then the writes.
+	 * Whether all landed.
 	 */
-	restore(recipes: BrewRecipe[], meta: { defaults: Record<string, string>; hidden: string[] } | null): boolean {
-		this.recipes = recipes;
-		let ok = writeJsonChecked(RECIPES_KEY, this.recipes);
+	restore(
+		recipes: readonly unknown[],
+		meta: { defaults: Record<string, string>; hidden: string[] } | null
+	): boolean {
+		// Rows without an id this store can't name (opaque, no id) stay.
+		const unnamed = this.rows.filter((r) => typeof r.id !== 'string');
+		let ok = writeRaw(RECIPES_KEY, JSON.stringify([...recipes.filter(isRow), ...unnamed]));
+		if (ok) {
+			// Migrate any old-shape row in place, verified, as a load does.
+			const r = loadRecipeLibrary({ now: Date.now(), persist: true });
+			if (r.kind === 'ready') this.rows = r.library.filter(isRow);
+			else ok = false;
+		}
 		if (meta) {
-			this.lastUsed = { ...meta.defaults };
+			this.applyDefaults(meta.defaults);
 			this.hidden = meta.hidden.filter((id) => isBuiltinRecipe(id));
-			ok = writeJsonChecked(LAST_USED_KEY, this.lastUsed) && ok;
 			ok = writeJsonChecked(HIDDEN_KEY, this.hidden) && ok;
+			ok = this.persist() && this.persistBuiltinTimes() && ok;
 		}
 		return ok;
 	}
 
-	private persist(): void {
-		writeJsonChecked(RECIPES_KEY, this.recipes);
+	/** A backup's per-method pointers, as last-used times (most recent first in method order). */
+	private applyDefaults(defaults: Record<string, string>): void {
+		const now = Date.now();
+		let rank = 0;
+		for (const id of Object.values(defaults)) {
+			const at = now - rank++;
+			if (isBuiltinRecipe(id)) this.builtinLast = { ...this.builtinLast, [id]: at };
+			else this.setRow(id, { lastUsedAt: at });
+		}
+	}
+
+	/** Write the built-in times; whether they landed. */
+	private persistBuiltinTimes(): boolean {
+		if (this.frozen) return false;
+		return writeRaw(BUILTIN_LAST_USED_KEY, JSON.stringify(this.builtinLast));
+	}
+
+	/**
+	 * Write the library whole. After a migration that couldn't write, the
+	 * built-in times go first: the library is the commit point (§8).
+	 */
+	private persist(): boolean {
+		if (this.frozen) return false;
+		if (!this.committed && !this.persistBuiltinTimes()) return false;
+		const ok = writeRaw(RECIPES_KEY, JSON.stringify(this.rows));
+		if (ok) this.committed = true;
+		return ok;
 	}
 }
 
