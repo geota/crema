@@ -49,6 +49,7 @@
 	 */
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
+	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
 	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
 	import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRightIcon';
 	import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwiseIcon';
@@ -88,6 +89,8 @@
 		activeRecipeId = null,
 		onSelectRecipe,
 		onAllRecipes,
+		recipesCollapsed = false,
+		onNewRecipe,
 		profilesLocked = null,
 		recipesLocked = null
 	}: {
@@ -126,6 +129,12 @@
 		activeRecipeId?: string | null;
 		onSelectRecipe?: (id: string) => void;
 		onAllRecipes?: () => void;
+		/**
+		 * No pinned or recent recipe (the core's picker view, §5.2): one
+		 * "+ New recipe" line takes the rows' place.
+		 */
+		recipesCollapsed?: boolean;
+		onNewRecipe?: () => void;
 		/** The lock note for the profile / recipe rows (§4), or null. */
 		profilesLocked?: string | null;
 		recipesLocked?: string | null;
@@ -386,6 +395,11 @@
 				<RecipeMigrationNotice />
 				{#if recipesLocked}<p class="pdd-locked">{recipesLocked}</p>{/if}
 				{#each recipes as r (r.id)}{@render recipeRow(r)}{/each}
+				{#if recipesCollapsed && onNewRecipe && !recipesLocked}
+					<button type="button" class="pdd-new" data-testid="strip-new-recipe" onclick={() => { open = false; onNewRecipe(); }}>
+						<PlusIcon aria-hidden="true" /> New recipe
+					</button>
+				{/if}
 				<div class="pdd-rule" aria-hidden="true"></div>
 			{/if}
 
@@ -736,6 +750,22 @@
 	.pdd-more:focus-visible {
 		outline: none;
 		box-shadow: var(--shadow-focus);
+	}
+	.pdd-new {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		width: 100%;
+		min-height: 44px;
+		padding: 0 10px;
+		border: 0;
+		border-radius: 8px;
+		background: transparent;
+		color: var(--fg-accent);
+		font-family: var(--font-sans);
+		font-size: 14px;
+		text-align: left;
+		cursor: pointer;
 	}
 	.pdd-empty {
 		margin: 0;

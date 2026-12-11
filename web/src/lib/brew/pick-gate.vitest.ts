@@ -124,3 +124,54 @@ describe('on the recipe boot', () => {
 		expect(profiles.activeId).toBe(before);
 	});
 });
+
+describe('bag and grinder picks on the recipe boot', () => {
+	async function beans() {
+		const { getBeanStore } = await import('#lib/bean/store.svelte.js');
+		const { blankBean } = await import('#lib/bean/model.js');
+		const { activateBean, selectGrinder } = await import('#lib/bean/activate.js');
+		const library = getBeanStore();
+		library.upsertBean({ ...blankBean('bean-a'), name: 'Sample A', linkedProfileId: before });
+		library.upsertBean({ ...blankBean('bean-b'), name: 'Sample B', linkedProfileId: other });
+		library.setActiveBean('bean-a');
+		return { library, activateBean, selectGrinder };
+	}
+
+	it('a refused bag pick changes nothing and says what to finish', async () => {
+		const { library, activateBean } = await beans();
+		const { pickVerdict } = await bootRecipes(refused(PickRefusal.Shot, 'Finish the current shot first'));
+		await activateBean('bean-b', { kind: 'beansSetActive' });
+		expect(library.activeBeanId).toBe('bean-a');
+		expect(getToasts().map((t) => t.message)).toContain('Finish the current shot first');
+		expect(pickVerdict.mock.calls[0][0]).toEqual({
+			target: PickTarget.Bag,
+			id: 'bean-b',
+			origin: { kind: 'beansSetActive' },
+			bagChangesProfile: true
+		});
+	});
+
+	it('an allowed bag pick goes ahead, ending the run when the gate says so', async () => {
+		const { library, activateBean } = await beans();
+		const { localRecipeHandAction } = await bootRecipes(allowed(true));
+		await activateBean('bean-b');
+		expect(library.activeBeanId).toBe('bean-b');
+		expect(localRecipeHandAction).toHaveBeenCalledWith({ runId: 'run:1', action: RunActionKind.End });
+	});
+
+	it('re-picking the bag in use asks nothing', async () => {
+		const { activateBean } = await beans();
+		const { pickVerdict } = await bootRecipes(refused(PickRefusal.Shot, 'Finish the current shot first'));
+		await activateBean('bean-a');
+		expect(pickVerdict).not.toHaveBeenCalled();
+	});
+
+	it('a refused grinder pick changes nothing', async () => {
+		const { library, selectGrinder } = await beans();
+		const before = library.activeGrinderId;
+		const { pickVerdict } = await bootRecipes(refused(PickRefusal.Brew, 'Finish the current brew first'));
+		await selectGrinder('grinder:new');
+		expect(library.activeGrinderId).toBe(before);
+		expect(pickVerdict.mock.calls[0][0]).toMatchObject({ target: PickTarget.Grinder, id: 'grinder:new' });
+	});
+});

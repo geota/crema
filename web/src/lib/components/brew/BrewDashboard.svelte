@@ -1956,14 +1956,16 @@
 				};
 			});
 	});
+	/** The core's phone picker (§5.2): pinned, then recent; collapsed with neither. */
+	const stripPicker = $derived(recipeStore.pickerView(PickerLayout.Phone));
 	/**
 	 * The dropdown's Recipes: the selected one, then the core's phone picker
-	 * rows (pinned, then recent, §5.2), three in all. With none pinned or
-	 * recent, the first three of the library, as before.
+	 * rows, three in all. Collapsed, only the selected one (the "+ New recipe"
+	 * line follows); with no answer from the core, the library's first three.
 	 */
 	const stripRecipes = $derived.by<StripRecipeRow[]>(() => {
-		const picked = new Set(recipeStore.pickerView(PickerLayout.Phone)?.ids ?? []);
-		if (picked.size === 0) return allStripRecipes.slice(0, 3);
+		if (!stripPicker) return allStripRecipes.slice(0, 3);
+		const picked = new Set(stripPicker.ids);
 		const sel = selection.recipe?.id;
 		return allStripRecipes.filter((r) => r.id === sel || picked.has(r.id)).slice(0, 3);
 	});
@@ -2580,6 +2582,8 @@
 					if (!pickLock?.recipesLocked) selection.pickRecipe(id);
 				}}
 				onAllRecipes={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
+				recipesCollapsed={stripPicker?.collapsed ?? false}
+				onNewRecipe={() => openRecipeEditor(newRecipeFor(run.recipe?.method ?? 'pourover'), true)}
 				profilesLocked={pickLock ? pickLock.note : null}
 				recipesLocked={pickLock?.recipesLocked ? pickLock.note : null}
 				activeProfileId={profileStore.activeId}

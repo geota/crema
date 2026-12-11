@@ -457,7 +457,7 @@
 	function saveActive(id: string): void {
 		if (activeDraft === wasActive) return;
 		const activeNow = library.activeBeanId === id;
-		if (activeDraft && !activeNow) void activateBean(id);
+		if (activeDraft && !activeNow) void activateBean(id, { kind: 'beansSetActive' });
 		else if (!activeDraft && activeNow) library.setActiveBean(null);
 	}
 

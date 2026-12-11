@@ -90,6 +90,25 @@ describe('PhoneBrewStrip dropdown', () => {
 		expect(handlers.onAllRecipes).toHaveBeenCalled();
 	});
 
+	it('with no pinned or recent recipe, one "+ New recipe" line takes the rows\' place', () => {
+		const onNewRecipe = vi.fn();
+		const { target } = render({ recipes: [], recipesCollapsed: true, onNewRecipe });
+		const line = target.querySelector<HTMLButtonElement>('[data-testid="strip-new-recipe"]');
+		expect(line?.textContent?.trim()).toBe('New recipe');
+		line!.click();
+		flushSync();
+		expect(onNewRecipe).toHaveBeenCalled();
+		expect(target.querySelector('.pstrip-dd'), 'the dropdown closes').toBeNull();
+	});
+
+	it('shows no "+ New recipe" line with rows, or while the rows are locked', () => {
+		expect(render({ onNewRecipe: vi.fn() }).target.querySelector('[data-testid="strip-new-recipe"]')).toBeNull();
+		unmount(component!);
+		component = null;
+		const locked = render({ recipes: [], recipesCollapsed: true, onNewRecipe: vi.fn(), recipesLocked: 'Finish the current shot first' });
+		expect(locked.target.querySelector('[data-testid="strip-new-recipe"]')).toBeNull();
+	});
+
 	it('picks a recipe', () => {
 		const { target, handlers } = render();
 		[...target.querySelectorAll<HTMLButtonElement>('.pdd-row')]
