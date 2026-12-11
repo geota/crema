@@ -12,8 +12,10 @@
 //!   leaves a capture alone; above it (a cup not tared) is ignored and the
 //!   view says so, for the "Tare with the cup on" hint.
 //! - **Capture.** Once per steady episode, and a capture that differs from
-//!   the last unused one by under [`DOSE_CHANGE_G`] is ignored. A capture
-//!   becomes this cup's dose reading ([`CremaCore::set_cup_dose_reading`]):
+//!   the last unused one by under [`DOSE_CHANGE_G`] is ignored; during a
+//!   shot only a held one counts, as the cup spends its reading (#1019). A
+//!   capture becomes this cup's dose reading
+//!   ([`CremaCore::set_cup_dose_reading`]):
 //!   the newer of it and a typed dose wins, by the cup's sequence, never the
 //!   wall clock. [`Event::FollowDose`] tells the shell to redraw.
 //! - **Lock.** At `ShotEvent::Started`, from Crema or the group head, the
@@ -859,12 +861,14 @@ impl CremaCore {
             return;
         }
         // Under a tenth from the last unused capture (or the held one): noise.
-        let last = self
-            .user_session
-            .cup
-            .held_reading
-            .map(|h| h.g)
-            .or(f.capture.filter(|c| !self.capture_used(c)).map(|c| c.g));
+        // While a shot runs a weigh is the next cup's, so only the held one
+        // counts: this cup's reading, claimed or not, is spent with the cup
+        // when the shot is kept (#1019).
+        let running = self.shot_running_for_dose();
+        let last = self.user_session.cup.held_reading.map(|h| h.g).or(f
+            .capture
+            .filter(|c| !running && !self.capture_used(c))
+            .map(|c| c.g));
         if last.is_some_and(|l| (l - g).abs() < DOSE_CHANGE_G) {
             self.dose_follow.episode_captured = true;
             return;
