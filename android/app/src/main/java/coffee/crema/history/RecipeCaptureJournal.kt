@@ -99,6 +99,16 @@ private fun readRecipeJournalPrimary(file: File): String? = readRecipeReceipt(fi
 internal fun recipeJournalPending(file: File): Boolean = readRecipeJournalPrimary(file) != null || readRecipeStaged(file) != null
 
 /**
+ * The one writer fence (#1040 review 2): a local recipe capture is pending
+ * while its journal holds an item or its inbox holds a completion. Ordinary
+ * writers wait for both; an unreadable one counts as pending.
+ */
+internal fun recipeCapturePending(filesDir: File): Boolean = runCatching {
+    recipeJournalPending(File(filesDir, RecipeCaptureJournal.FILE_NAME)) ||
+        RecipeCaptureInbox.pending(File(filesDir, RecipeCaptureInbox.DIR_NAME))
+}.getOrDefault(true)
+
+/**
  * The renamed primary is the delivered item. A prepared item is first written
  * and synced in full to its staged copy, so a failed rename — after the
  * native head was destructively taken — still leaves it durable: [read]
@@ -202,8 +212,12 @@ internal class RecipeCaptureCut(
     /** A durable acknowledgement, including exact proof to retain with an abort handle. */
     data class Receipt(val item: RecipeCaptureJournal.Item, val abortProof: JsonObject?)
 
-    /** Recovery always uses the original stored RPC identity and the current durable library cut. */
-    fun recover(): Receipt? = journal.read()?.let(::finish)
+    /** Recovery always uses the original stored RPC identity and the current
+     * durable library cut, and the same steps as [commit]: [onDurable] (the
+     * inbox entry the item was cut from goes) before any effect lands or the
+     * journal retires (#1040 review 1). */
+    fun recover(onDurable: (RecipeCaptureJournal.Item) -> Unit = {}): Receipt? =
+        journal.read()?.also(onDurable)?.let(::finish)
 
     fun flushBeforeCapture(snapshot: LibraryStore.Snapshot, admitted: (LibraryStore.Snapshot) -> Unit) =
         library.flushBeforeCapture(snapshot, admitted)

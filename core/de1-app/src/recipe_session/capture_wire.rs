@@ -392,12 +392,25 @@ impl CremaCore {
         match self.pending_recipe_handoffs.front()? {
             PendingRecipeHandoff::Shot(p) if !p.session_json.is_empty() => Some("shot".into()),
             PendingRecipeHandoff::Unowned(_) => Some("unowned".into()),
-            PendingRecipeHandoff::Session(c) if !c.session_json.is_empty() => {
+            PendingRecipeHandoff::Session(c, _) if !c.session_json.is_empty() => {
                 Some("session".into())
             }
             _ => None,
         }
     }
+    /// The native identity of the FIFO's head, sealed or not: an inbox
+    /// entry with this id is stored but not yet released by the core, so
+    /// the shell never delivers it until its acknowledgement lands (#1040
+    /// review 6).
+    pub fn recipe_pending_head_id(&self) -> Option<String> {
+        if !self.recipe_local_capture_active() {
+            return None;
+        }
+        self.pending_recipe_handoffs
+            .front()
+            .map(|p| p.id().to_owned())
+    }
+
     /// The completion identity of a sealed physical head (shot or unowned):
     /// the shell supplies only the context it kept for that exact
     /// `ShotCompleted.recipe_capture`, whatever order outputs arrived in.
@@ -498,21 +511,6 @@ impl CremaCore {
         }
         let ctx: Option<ShotCaptureContext> = ctx.map(parse).transpose()?;
         self.recipe_head_entry(capture_id, ctx.as_ref())
-            .map(|entry| encode(&entry))
-            .transpose()
-    }
-    /// The current session as a checkpoint entry, for the shell to store
-    /// behind an unowned completion: that shot carries no session, so its
-    /// cup change is checkpointed by this entry in the same inbox order.
-    /// `None` without an attributed run or while a head is still queued.
-    ///
-    /// # Errors
-    /// Not a local capture, or an invalid time.
-    pub fn recipe_checkpoint_entry_json(&self, at: &str) -> Result<Option<String>, String> {
-        if !self.recipe_local_capture_active() {
-            return Err("Not a local capture".into());
-        }
-        self.recipe_checkpoint_entry(parse(at)?)
             .map(|entry| encode(&entry))
             .transpose()
     }

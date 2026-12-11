@@ -4637,6 +4637,16 @@ impl CremaBridge {
             s.core.recipe_pending_kind()
         }
     }
+    /// The native identity of the FIFO's head: an inbox entry with it is
+    /// stored but not yet released, so it is never delivered.
+    pub fn recipe_pending_head_id(&self) -> Option<String> {
+        let s = self.state();
+        if s.stashed.is_some() {
+            None
+        } else {
+            s.core.recipe_pending_head_id()
+        }
+    }
     pub fn recipe_run_view_json(&self) -> Result<String, String> {
         self.state().core.recipe_run_view_json()
     }
@@ -4685,15 +4695,6 @@ impl CremaBridge {
             .state()
             .local_recipe_core()?
             .recipe_head_entry_json(capture_id, ctx.as_deref())?
-            .unwrap_or_else(|| "null".into()))
-    }
-    /// The current session as a checkpoint entry (`null` when none is
-    /// available), stored behind an unowned completion.
-    pub fn recipe_checkpoint_entry_json(&self, at_json: &str) -> Result<String, String> {
-        Ok(self
-            .state()
-            .local_recipe_core()?
-            .recipe_checkpoint_entry_json(at_json)?
             .unwrap_or_else(|| "null".into()))
     }
     /// Release the head once its entry is stored durably.

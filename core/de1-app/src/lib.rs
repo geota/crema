@@ -7291,7 +7291,7 @@ impl CremaCore {
         // Under local capture every recordable completion queues in order
         // with its own identity, claimless ones too: none waits in the
         // one-shot ordinary slot, where a later completion would replace it.
-        let recipe_capture = self.recipe_completion_capture(capture_before, disposition);
+        let recipe_capture = self.recipe_completion_capture(capture_before, disposition, now);
         if let Some(Event::ShotCompleted {
             recipe_capture: slot,
             ..

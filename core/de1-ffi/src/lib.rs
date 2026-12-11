@@ -5091,6 +5091,15 @@ impl CremaBridge {
             self.core().recipe_pending_kind()
         }
     }
+    /// The native identity of the FIFO's head: an inbox entry with it is
+    /// stored but not yet released, so it is never delivered.
+    pub fn recipe_pending_head_id(&self) -> Option<String> {
+        if self.read_only.load(Ordering::Relaxed) {
+            None
+        } else {
+            self.core().recipe_pending_head_id()
+        }
+    }
     pub fn recipe_run_view_json(&self) -> Result<String, CremaError> {
         self.core().recipe_run_view_json().map_err(crema_err)
     }

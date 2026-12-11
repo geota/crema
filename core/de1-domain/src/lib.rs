@@ -473,7 +473,8 @@ pub use hot_water::{
     sanitize_hot_water_dose,
 };
 pub use ids::{
-    new_container_id, new_custom_method_id, new_profile_id, new_recipe_id, new_run_id, new_shot_id,
+    new_container_id, new_custom_method_id, new_handoff_id, new_profile_id, new_recipe_id,
+    new_run_id, new_shot_id,
 };
 pub use library_edit::{
     RemainingEdit, edited_remaining, edited_remaining_json, merge_bean_edit, merge_bean_edit_json,

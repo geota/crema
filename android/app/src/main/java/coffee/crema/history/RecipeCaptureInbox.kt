@@ -18,7 +18,6 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
-import java.util.UUID
 
 /**
  * The durable completion inbox: every completion the native recipe FIFO
@@ -28,8 +27,11 @@ import java.util.UUID
  *
  * Lifecycle of one entry:
  * 1. Intake writes it in full and syncs it, then renames it into place; only
- *    then is the native head acknowledged. An entry already stored as the
- *    newest (a lost acknowledgement) is acknowledged again, not stored twice.
+ *    then is the native head acknowledged. An entry is keyed by the head's
+ *    native identity (the core entry's `id`), so storing a head the inbox
+ *    already holds (a lost acknowledgement) is a no-op: it is acknowledged
+ *    again, never stored twice. Delivery never takes an entry whose head the
+ *    core still holds.
  * 2. Delivery takes the oldest entry, prepares its journal item under the
  *    cut, and removes the entry once that item is durable: the journal item
  *    names this entry's id, so recovery removes an entry whose journal item
@@ -45,6 +47,10 @@ internal class RecipeCaptureInbox(private val dir: File) {
         /** The core's own entry JSON, exactly as `recipeHeadEntryJson` gave it. */
         val core: String = envelope.getValue("entry").jsonPrimitive.content
         private val coreJson = Json.parseToJsonElement(core).jsonObject
+
+        init {
+            check(coreJson.getValue("id").jsonPrimitive.content == id) { "Recipe inbox entry is filed under another id" }
+        }
         val kind: String = coreJson.getValue("kind").jsonPrimitive.content
         val captureId: UInt? = (coreJson["captureId"] as? JsonPrimitive)?.longOrNull?.toUInt()
         val fallbackDoseG: Float? = (envelope["fallbackDoseG"] as? JsonPrimitive)?.floatOrNull
@@ -60,13 +66,14 @@ internal class RecipeCaptureInbox(private val dir: File) {
             )
         }
 
-        /** Whether this entry stores exactly `coreEntry` (key order aside). */
-        fun stores(coreEntry: String) = coreJson == Json.parseToJsonElement(coreEntry)
     }
 
     init {
         check(dir.isDirectory || dir.mkdirs()) { "Couldn't create the recipe capture inbox" }
     }
+
+    /** [CAPACITY]; tests lower it to fill the inbox. */
+    @Volatile internal var capacity = CAPACITY
 
     private fun fileOf(seq: Long, id: String) = File(dir, "%020d-%s.json".format(seq, id))
     private fun staged(file: File) = File(dir, "${file.name}.tmp")
@@ -98,17 +105,19 @@ internal class RecipeCaptureInbox(private val dir: File) {
     fun size(): Int = entries().size
 
     /**
-     * Store one completion durably; returns its entry. The newest entry
-     * already holding `coreEntry` (an acknowledgement that didn't land) is
-     * returned as is. Refuses past [CAPACITY]: that is a capture outage the
-     * caller surfaces, with the completion still in the core.
+     * Store one completion durably under its native identity; returns its
+     * entry. An entry already filed under that id (an acknowledgement that
+     * didn't land) is returned as is: intake is idempotent. Refuses past
+     * [CAPACITY]: that is a capture outage the caller surfaces, with the
+     * completion still in the core.
      */
     @Synchronized
     fun append(coreEntry: String, fallbackDoseG: Float?, event: RecipeCompletionFacts?): Entry {
         val stored = entries()
-        stored.lastOrNull()?.takeIf { it.stores(coreEntry) }?.let { return it }
-        check(stored.size < CAPACITY) { "Recipe capture inbox is full" }
-        val id = UUID.randomUUID().toString()
+        val id = Json.parseToJsonElement(coreEntry).jsonObject.getValue("id").jsonPrimitive.content
+        check(id.isNotBlank() && '/' !in id) { "Recipe head has no native identity" }
+        stored.firstOrNull { it.id == id }?.let { return it }
+        check(stored.size < capacity) { "Recipe capture inbox is full" }
         val seq = (stored.lastOrNull()?.seq ?: 0) + 1
         val raw = buildJsonObject {
             put("entry", coreEntry)
@@ -150,6 +159,13 @@ internal class RecipeCaptureInbox(private val dir: File) {
 
     companion object {
         const val DIR_NAME = "recipe-inbox"
+
+        /** Whether [dir] holds any stored entry: an unlistable one counts. */
+        fun pending(dir: File): Boolean {
+            if (!dir.exists()) return false
+            val files = dir.listFiles() ?: return true
+            return files.any { it.name.endsWith(".json") }
+        }
         /** Completions that may wait for delivery; past this, intake refuses. */
         const val CAPACITY = 64
     }

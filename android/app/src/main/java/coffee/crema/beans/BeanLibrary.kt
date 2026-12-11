@@ -82,8 +82,9 @@ class LibraryStore(private val context: Context, private val json: Json) {
     suspend fun load(): BeanLibrary = loadSnapshot().library
 
     internal suspend fun loadSnapshot(): Snapshot = inSaveOrder(file) {
-        // An unreadable receipt is not an absent one: fence writers.
-        if (runCatching { coffee.crema.history.recipeJournalPending(journalFile) }.getOrDefault(true)) {
+        // A pending capture (its journal or inbox; unreadable counts) fences
+        // writers until it is delivered (#1040 review 2).
+        if (coffee.crema.history.recipeCapturePending(context.filesDir)) {
             val cut = strictCut(epoch.get(), epoch.get())
             Stores.record(file, WHAT, SafeLoad.Loaded(cut.library))
             return@inSaveOrder cut.snapshot().copy(pending = true)
@@ -105,7 +106,7 @@ class LibraryStore(private val context: Context, private val json: Json) {
      * or marker. Normal writes remain refused after staged capture until activation
      * implements the UI/library writer gate and marker-preserving edits. */
     suspend fun save(library: BeanLibrary): Boolean = saveStore(file, WHAT) {
-        check(!coffee.crema.history.recipeJournalPending(journalFile)) { "Recipe capture is pending" }
+        check(!coffee.crema.history.recipeCapturePending(context.filesDir)) { "Recipe capture is pending" }
         val primary = readRecipePrimary(file)?.let { Json.parseToJsonElement(it).jsonObject }
         check(primary?.get(MARKER).let { it == null || it == JsonNull }) { "Recipe library writer gate is not active" }
         json.encodeToString(BeanLibrary.serializer(), library)
@@ -115,7 +116,7 @@ class LibraryStore(private val context: Context, private val json: Json) {
      * current marker is never fetched for a previously built snapshot. */
     internal suspend fun save(snapshot: Snapshot): Boolean = saveStore(file, WHAT, keepBackup = snapshot.marker == null) {
         check(epoch.get() == snapshot.epoch) { "A newer recipe library cut owns this file" }
-        check(!coffee.crema.history.recipeJournalPending(journalFile)) { "Recipe capture is pending" }
+        check(!coffee.crema.history.recipeCapturePending(context.filesDir)) { "Recipe capture is pending" }
         val raw = readRecipePrimary(file)
         val primary = raw?.let { Json.parseToJsonElement(it).jsonObject }
         val actual = primary?.get(MARKER)?.takeUnless { it == JsonNull }?.jsonObject
@@ -129,9 +130,9 @@ class LibraryStore(private val context: Context, private val json: Json) {
         return if (marker == null) raw.toString() else JsonObject(raw + (MARKER to marker)).toString()
     }
 
-    /** A local recipe capture is pending in the journal; an unreadable one counts (#1033 D). */
+    /** A local recipe capture is pending in its journal or inbox; unreadable counts (#1033 D). */
     internal fun recipeCapturePending(): Boolean =
-        runCatching { coffee.crema.history.recipeJournalPending(journalFile) }.getOrDefault(true)
+        coffee.crema.history.recipeCapturePending(context.filesDir)
 
     /** Delete the store file and every copy of it (Erase all data; final review 05 N-1). */
     suspend fun erase(): List<String> = inSaveOrder(file) {

@@ -16,7 +16,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -180,6 +182,109 @@ class RecipeCaptureJournalTest {
         }
     }
 
+    /** Arm a two-shot run on [core] and complete its first shot. */
+    private suspend fun armAndPull(db: HistoryDbBridge, core: CremaBridge) {
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
+        core.setWallClock(0uL, 100_000uL)
+        core.setShotSelections("""{"bean":{"beanId":"bean:example","name":"Example bag"}}""")
+        cut(db) { c ->
+            val arm = core.recipeArmLocalJson("""{"facts":${c.facts(18f)},"at":{"monoMs":0,"wallMs":100000},
+                "recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
+                {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}},
+                {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}""")
+            c.commit(c.prepare(obj(arm), 100_000))
+        }
+        core.setCupDoseReading(18f, 1uL, 100_001uL)
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 1_000uL)
+        core.onNotification(NotificationSource.DE1_SHOT_SAMPLE,
+            byteArrayOf(0x12, 0x34, 0x90.toByte(), 0, 0x28, 0, 0x5c, 0x80.toByte(), 0, 0x58, 0, 0x5a, 0, 0x5d, 0, 0x60, 0x40, 0x03, 0x96.toByte()), 1_250uL)
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 2_000uL)
+    }
+
+    private fun physical(@Suppress("UNUSED_PARAMETER") capture: UInt) = RecipePhysicalContext(ShotCaptureContext(completedAt = 102_000), 18f)
+
+    /** #1040 review 6: an entry stored before its acknowledgement failed is
+     * keyed by the head's native id, so intake stores it once, and delivery
+     * waits until the core has let the head go: never two deliveries. */
+    @Test
+    fun `an entry whose acknowledgement failed is stored once and delivered once`() = runBlocking<Unit> {
+        seed()
+        val db = HistoryDbBridge.createRecovery(File(app.filesDir, "ack.db"),
+            HistoryDbBridge.options(HistoryRole.AUTHORITY), HistoryRecovery(emptyList(), "{}"))
+        val core = CremaBridge()
+        val inbox = RecipeCaptureInbox(File(app.filesDir, "ack-inbox"))
+        val fifo = RecipeCaptureFifo(core, coreJson, inbox)
+        try {
+            armAndPull(db, core)
+            val capture = assertNotNull(core.recipePendingCapture())
+            val ctx = coreJson.encodeToString(ShotCaptureContext.serializer(), physical(capture).shot)
+            // Stored durably, then the acknowledgement was lost.
+            val entry = assertNotNull(core.recipeHeadEntryJson(capture, ctx))
+            val stored = inbox.append(entry, 18f, null)
+            assertEquals(stored.id, core.recipePendingHeadId())
+            assertTrue(cut(db) { c -> fifo.drain(c, c.recover { inbox.remove(it.sourceId) }, 102_000) }.isEmpty(),
+                "the core still holds its head: not delivered")
+            assertEquals(40f, lib.load().beans.single().remaining)
+            // The next intake acknowledges it again; storing it is a no-op.
+            assertEquals(1, fifo.intake(::physical) {})
+            assertNull(core.recipePendingKind())
+            assertEquals(listOf(stored.id), inbox.entries().map { it.id })
+            assertEquals(1, cut(db) { c -> fifo.drain(c, c.recover { inbox.remove(it.sourceId) }, 102_000) }.size)
+            assertEquals(22f, lib.load().beans.single().remaining)
+            assertEquals(0, inbox.size())
+        } finally {
+            fifo.close()
+            core.close()
+            db.closeAll()
+        }
+    }
+
+    /** #1040 review 1: recovery takes the same steps as delivery. The inbox
+     * entry a durable journal item was cut from goes before that item's
+     * effects land, so a kill between the two can never deliver it again. */
+    @Test
+    fun `recovery removes the inbox entry before its item's effects land`() = runBlocking<Unit> {
+        seed()
+        val db = HistoryDbBridge.createRecovery(File(app.filesDir, "recover.db"),
+            HistoryDbBridge.options(HistoryRole.AUTHORITY), HistoryRecovery(emptyList(), "{}"))
+        val core = CremaBridge()
+        val inbox = RecipeCaptureInbox(File(app.filesDir, "recover-inbox"))
+        val fifo = RecipeCaptureFifo(core, coreJson, inbox)
+        try {
+            armAndPull(db, core)
+            assertEquals(1, fifo.intake(::physical) {})
+            val entryFile = assertNotNull(File(app.filesDir, "recover-inbox").listFiles()).single()
+            val entryRaw = entryFile.readText()
+            // The library write fails after the journal item is durable.
+            SafeFile.beforeRename = { if (it.name == "${LibraryStore.FILE_NAME}.tmp") throw IOException("test library failure") }
+            assertFails { cut(db) { c -> fifo.drain(c, c.recover { inbox.remove(it.sourceId) }, 102_000) } }
+            SafeFile.beforeRename = {}
+            assertTrue(journalFile.exists())
+            // A kill before the entry's removal: it survives beside its item.
+            entryFile.writeText(entryRaw)
+            assertEquals(1, inbox.size())
+            var seen = 0
+            val receipts = cut(db) { c ->
+                fifo.drain(c, c.recover { item ->
+                    seen++
+                    assertTrue(journalFile.exists(), "nothing of the item has landed or retired yet")
+                    val bag = obj(libraryFile.readText()).getValue("beans").jsonArray.single().jsonObject
+                    assertEquals(40f, bag.getValue("remaining").jsonPrimitive.content.toFloat(), "no debit yet")
+                    inbox.remove(item.sourceId)
+                }, 102_000)
+            }
+            assertEquals(1, seen)
+            assertEquals(1, receipts.size, "the recovered item only")
+            assertEquals(0, inbox.size())
+            assertEquals(22f, lib.load().beans.single().remaining, "one debit")
+        } finally {
+            SafeFile.beforeRename = {}
+            fifo.close()
+            core.close()
+            db.closeAll()
+        }
+    }
+
     @Test
     fun `FIFO retains the taken handle and exact envelope across uncertain writes`() = runBlocking<Unit> {
         seed()
@@ -189,21 +294,7 @@ class RecipeCaptureJournalTest {
         val inbox = RecipeCaptureInbox(File(app.filesDir, "fifo-inbox"))
         val fifo = RecipeCaptureFifo(core, coreJson, inbox)
         try {
-            core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
-            core.setWallClock(0uL, 100_000uL)
-            core.setShotSelections("""{"bean":{"beanId":"bean:example","name":"Example bag"}}""")
-            cut(db) { c ->
-                val arm = core.recipeArmLocalJson("""{"facts":${c.facts(18f)},"at":{"monoMs":0,"wallMs":100000},
-                    "recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
-                    {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}},
-                    {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}""")
-                c.commit(c.prepare(obj(arm), 100_000))
-            }
-            core.setCupDoseReading(18f, 1uL, 100_001uL)
-            core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 1_000uL)
-            core.onNotification(NotificationSource.DE1_SHOT_SAMPLE,
-                byteArrayOf(0x12, 0x34, 0x90.toByte(), 0, 0x28, 0, 0x5c, 0x80.toByte(), 0, 0x58, 0, 0x5a, 0, 0x5d, 0, 0x60, 0x40, 0x03, 0x96.toByte()), 1_250uL)
-            core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 2_000uL)
+            armAndPull(db, core)
             var consumed = 0
             // Intake stores the head, then the core lets it go: once.
             assertEquals(1, fifo.intake({
@@ -212,7 +303,7 @@ class RecipeCaptureJournalTest {
             }, {}))
             assertNull(core.recipePendingKind(), "stored in the inbox, then released")
             assertEquals(1, inbox.size())
-            suspend fun drain() = cut(db) { c -> fifo.drain(c, c.recover(), 102_000) }
+            suspend fun drain() = cut(db) { c -> fifo.drain(c, c.recover { inbox.remove(it.sourceId) }, 102_000) }
             var firstRaw: String? = null
             SafeFile.beforeRename = {
                 if (it.name == "${journalFile.name}.tmp") {

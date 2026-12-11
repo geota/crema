@@ -101,8 +101,10 @@ export const recipeJournal = {
  * One completion taken from the native FIFO, stored before the core lets it
  * go (`recipe_ack_entry_json`). `core` is the core's exact entry; the rest
  * is what the shell froze at its completion: the event facts and the
- * fallback dose. Delivery journals it under its own id and removes it once
- * that journal item is durable.
+ * fallback dose. `id` is the head's native identity (the core entry's own
+ * `id`), so storing a head the inbox already holds is a no-op. Delivery
+ * journals it under that id and removes it once that journal item is
+ * durable; it never takes an entry whose head the core still holds.
  */
 export interface RecipeInboxEntry { id: string; seq: number; core: string; fallbackDoseG: number | null; content: Record<string, unknown> | null }
 /** Past this many undelivered completions intake stops: a capture outage. */
@@ -112,8 +114,9 @@ export const RECIPE_INBOX_NAME = 'crema-recipe-inbox.v1.json';
 export interface InboxFile { read(): Promise<string | null>; write(text: string): Promise<void> }
 export type RecipeInbox = ReturnType<typeof createRecipeInbox>;
 
-/** Every call reads the file: another coordinator may have delivered. */
-export function createRecipeInbox(file: InboxFile) {
+/** Every call reads the file: another coordinator may have delivered.
+ * `capacity` is [RECIPE_INBOX_CAPACITY]; tests lower it to fill the inbox. */
+export function createRecipeInbox(file: InboxFile, capacity = RECIPE_INBOX_CAPACITY) {
 	const entries = async (): Promise<RecipeInboxEntry[]> => {
 		const text = await file.read();
 		if (text === null || text === '') return [];
@@ -124,14 +127,17 @@ export function createRecipeInbox(file: InboxFile) {
 	};
 	return {
 		entries,
-		/** Store the core's entry unless the newest one already is it (a
-		 * lost acknowledgement retried), and return the stored entry. */
+		/** Store the core's entry under its native identity, and return the
+		 * stored entry. One already filed under that id (an acknowledgement
+		 * that didn't land) is returned as is: intake is idempotent. */
 		async append(core: string, fallbackDoseG: number | null, content: Record<string, unknown> | null): Promise<RecipeInboxEntry> {
+			const { id } = JSON.parse(core) as { id?: unknown };
+			if (typeof id !== 'string' || !id) throw new Error('Recipe head has no native identity');
 			const list = await entries();
-			const last = list.at(-1);
-			if (last && last.core === core) return last;
-			if (list.length >= RECIPE_INBOX_CAPACITY) throw new Error('Local recipe inbox is full');
-			const entry = { id: crypto.randomUUID(), seq: (last?.seq ?? 0) + 1, core, fallbackDoseG, content };
+			const stored = list.find((e) => e.id === id);
+			if (stored) return stored;
+			if (list.length >= capacity) throw new Error('Local recipe inbox is full');
+			const entry = { id, seq: (list.at(-1)?.seq ?? 0) + 1, core, fallbackDoseG, content };
 			await file.write(JSON.stringify([...list, entry]));
 			return entry;
 		},
@@ -182,24 +188,28 @@ export async function holdOrdinaryRecipeWriter(): Promise<() => void> {
 	requireLocalRecipeWriterAdmission();
 	if (typeof navigator === 'undefined' || !navigator.locks || !navigator.storage?.getDirectory) return enterOrdinaryWriter();
 	return new Promise((resolve, reject) => {
-		void withOrdinaryRecipeWriter(admissionJournal, () => new Promise<void>((release) => resolve(release))).catch(reject);
+		void withOrdinaryRecipeWriter(recipeCapturePending, () => new Promise<void>((release) => resolve(release))).catch(reject);
 	});
 }
 
-/** Whether a local recipe capture is pending in this origin's journal: an
- * unreadable journal counts as pending. Backup and Replace wait for it (#1033 D). */
-export async function recipeCapturePending(): Promise<boolean> {
-	try { return (await admissionJournal()) !== null; }
+/**
+ * The one writer fence (#1040 review 2): a local capture is pending while
+ * its journal holds an item or its inbox holds a completion. Every ordinary
+ * writer waits for both; an unreadable one counts as pending.
+ */
+export async function recipeBacklog(journal: () => Promise<RecipeJournalItem | null>, inbox: () => Promise<readonly unknown[]>): Promise<boolean> {
+	try { return (await journal()) !== null || (await inbox()).length > 0; }
 	catch { return true; }
 }
 
-/** A storage whose OPFS root cannot be opened at all (WebKit's private
- * browsing and automation contexts) holds no journal, and no local capture
- * can run on it: the page is admitted as an ordinary writer. */
-async function admissionJournal(): Promise<RecipeJournalItem | null> {
+/** [recipeBacklog] over this origin's journal and inbox. Backup and Replace
+ * wait for it too (#1033 D). A storage whose OPFS root cannot be opened at
+ * all (WebKit's private browsing and automation contexts) holds neither, and
+ * no local capture can run on it: the page is admitted as an ordinary writer. */
+export async function recipeCapturePending(): Promise<boolean> {
 	try { await navigator.storage.getDirectory(); }
-	catch { return null; }
-	return readRecipeJournal();
+	catch { return false; }
+	return recipeBacklog(readRecipeJournal, recipeInbox.entries);
 }
 
 // Both boot modes opt into fail-closed admission. In particular, constructing
@@ -215,13 +225,14 @@ function enterOrdinaryWriter(): () => void {
 }
 
 /** A short ordinary side effect uses the same checked shared admission as a
- * normal page, never the exclusive recipe lease. No legacy fallback here. */
-export async function withOrdinaryRecipeWriter<T>(readJournal: () => Promise<RecipeJournalItem | null>, work: () => T | Promise<T>): Promise<T> {
+ * normal page, never the exclusive recipe lease. No legacy fallback here.
+ * `pending` is the one fence, [recipeBacklog]. */
+export async function withOrdinaryRecipeWriter<T>(pending: () => Promise<boolean>, work: () => T | Promise<T>): Promise<T> {
 	requireLocalRecipeWriterAdmission();
 	if (!navigator.locks) throw new Error('Local recipe writer requires Web Locks');
 	return navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
 		if (!lock) throw new Error('Another tab is completing a local recipe. Reload when it is ready.');
-		if (await readJournal()) throw new Error('A local recipe capture must be recovered before starting another writer.');
+		if (await pending()) throw new Error('A local recipe capture must be recovered before starting another writer.');
 		const leave = enterOrdinaryWriter();
 		try { return await work(); }
 		finally { leave(); }
