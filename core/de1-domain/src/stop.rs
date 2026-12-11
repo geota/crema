@@ -426,6 +426,11 @@ pub enum StopReason {
     /// manual stop (no `stop_reason`, which older builds parse) with
     /// `stop_by_scale_button`; the shells show it on the live Last shot card.
     ScaleButton,
+    /// The milk probe reached the steam target (`crate::milk_stop`,
+    /// milk-probes spec §3.2). A steam stop, never an espresso one: it ends
+    /// the open `Steam` session with an Idle request, as every app stop does
+    /// (decision 41).
+    MilkTemperature,
 }
 
 /// Why a session owes a stop.
