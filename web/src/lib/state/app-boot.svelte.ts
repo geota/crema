@@ -17,6 +17,7 @@
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import type { RecipeRunView } from '#lib/core/crema-core.js';
 import type { CremaApp } from './app.svelte.js';
+import { takeOrdinaryAdmission } from './boot-admission.js';
 
 export type AppBootKind = 'recipes' | 'facade';
 
@@ -53,7 +54,13 @@ export interface BootDeps {
 
 async function defaultDeps(): Promise<BootDeps> {
 	const [{ bootHistoryDb }, app] = await Promise.all([import('#lib/history-db/start.js'), import('./app.svelte.js')]);
-	return { history: () => bootHistoryDb(), recipes: app.createLocalRecipeApp, facade: app.createCremaApp };
+	// The facade writes as an ordinary page: its admission was taken at load
+	// unless the layout predicted the recipe boot, and is taken late then.
+	const facade = async (runtime: AppRuntime | null) => {
+		await takeOrdinaryAdmission();
+		return app.createCremaApp(runtime);
+	};
+	return { history: () => bootHistoryDb(), recipes: app.createLocalRecipeApp, facade };
 }
 
 /** Boot the app this tab's history allows. */
