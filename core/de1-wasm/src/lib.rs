@@ -4640,6 +4640,11 @@ impl CremaBridge {
     pub fn recipe_run_view_json(&self) -> Result<String, String> {
         self.state().core.recipe_run_view_json()
     }
+    /// The pick gate (recipes-unified §3.4): a `PickRequest` JSON in, a
+    /// `PickVerdict` JSON out, from the core's own lock and run.
+    pub fn pick_json(&self, request: &str) -> Result<String, String> {
+        self.state().core.pick_json(request)
+    }
     pub fn recipe_arm_local_json(&self, request: &str) -> Result<String, String> {
         self.state()
             .local_recipe_core()?

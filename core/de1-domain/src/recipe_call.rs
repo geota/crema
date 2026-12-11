@@ -17,6 +17,7 @@
 
 use crate::recipe_edit::{recipe_dirty_json, recipe_edit_json, recipe_editor_view_json};
 use crate::recipe_import::{recipe_import_apply_json, recipe_import_preview_json};
+use crate::recipe_lists::{recipe_library_view_json, recipe_menu_json, recipe_picker_view_json};
 
 use crate::recipe_legacy::{
     recipe_from_legacy_json, recipe_legacy_views_json, recipe_row_set_json,
@@ -51,6 +52,9 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "resolve_steps",
     "step_end",
     "legacy_run_view",
+    "recipe_library_view",
+    "recipe_picker_view",
+    "recipe_menu",
 ];
 
 /// Call the recipe function `fn_name` with a JSON input; its JSON output.
@@ -79,6 +83,9 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "resolve_steps" => resolve_steps_json(input_json),
         "step_end" => step_end_json(input_json),
         "legacy_run_view" => crate::legacy_run_view_json(input_json),
+        "recipe_library_view" => recipe_library_view_json(input_json),
+        "recipe_picker_view" => recipe_picker_view_json(input_json),
+        "recipe_menu" => recipe_menu_json(input_json),
         _ => Err(format!("recipe_call: no function `{fn_name}`")),
     }
 }

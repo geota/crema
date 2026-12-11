@@ -56,6 +56,7 @@ mod packet_sync;
 mod packet_sync_tests;
 mod power;
 mod profile_sync;
+mod recipe_pick;
 mod recipe_session;
 #[cfg(test)]
 mod request_gate_tests;

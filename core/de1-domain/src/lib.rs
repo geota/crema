@@ -140,6 +140,8 @@ pub mod recipe_call;
 pub mod recipe_edit;
 pub mod recipe_import;
 pub mod recipe_legacy;
+pub mod recipe_lists;
+pub mod recipe_pick;
 
 pub mod recipe_rules;
 pub mod recipe_run;
@@ -559,6 +561,15 @@ pub use recipe_import::{
     ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts, ImportMatch,
     ImportPreview, ImportResult, ImportWrite, import_profile_fingerprint, recipe_import_apply,
     recipe_import_apply_json, recipe_import_preview, recipe_import_preview_json,
+};
+pub use recipe_lists::{
+    PHONE_PICKER_ROWS, PickerLayout, PickerRole, RECIPE_MENU_MAX, RecipeChip, RecipeLibraryQuery,
+    RecipeLibraryView, RecipePickerView, recipe_library_view, recipe_library_view_json,
+    recipe_menu, recipe_menu_json, recipe_picker_view, recipe_picker_view_json,
+};
+pub use recipe_pick::{
+    HeadlessSource, PickFacts, PickOrigin, PickRefusal, PickRequest, PickRunFacts, PickTarget,
+    PickVerdict, RunEffect, pick_verdict,
 };
 pub use recipe_rules::{
     CupDoseFrom, EndRule, MachineSession, RECIPE_MAX_SHOTS, RECIPE_MAX_WATER_STEP_G,

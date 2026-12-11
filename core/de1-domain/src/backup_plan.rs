@@ -1313,6 +1313,10 @@ pub struct LocalState {
     /// deletes, so a Merge that carries shots is refused rather than bring
     /// them back. Replace still runs.
     pub deleted_shots_unavailable: bool,
+    /// An unfinished local recipe run owns shots here (#1033 D): Replace
+    /// would wipe them under it, so it's refused until the run ends. Merge
+    /// deletes nothing and still runs.
+    pub recipe_run_open: bool,
 }
 
 impl LocalState {
@@ -1409,6 +1413,9 @@ pub enum PlanCode {
     /// with shots could bring deleted ones back, so it's refused. Replace
     /// still runs.
     DeletedShotsUnavailable,
+    /// A local recipe run is still open (#1033 D): Replace is refused until
+    /// it ends. Merge still runs.
+    RecipeRunOpen,
 }
 
 /// One refusal or warning.
@@ -1849,6 +1856,9 @@ pub fn plan_restore(
     }
     if local.machine_busy {
         refusals.push(PlanNote::new(PlanCode::MachineBusy));
+    }
+    if replace && local.recipe_run_open {
+        refusals.push(PlanNote::new(PlanCode::RecipeRunOpen));
     }
     if !replace && local.deleted_shots_unavailable && !m.shots.is_empty() {
         refusals.push(PlanNote::new(PlanCode::DeletedShotsUnavailable));
