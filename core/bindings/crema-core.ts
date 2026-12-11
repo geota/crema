@@ -7115,6 +7115,12 @@ export interface LocalState {
 	 * them back. Replace still runs.
 	 */
 	deletedShotsUnavailable: boolean;
+	/**
+	 * An unfinished local recipe run owns shots here (#1033 D): Replace
+	 * would wipe them under it, so it's refused until the run ends. Merge
+	 * deletes nothing and still runs.
+	 */
+	recipeRunOpen: boolean;
 }
 
 /**
@@ -7488,6 +7494,11 @@ export enum PlanCode {
 	 * still runs.
 	 */
 	DeletedShotsUnavailable = "deletedShotsUnavailable",
+	/**
+	 * A local recipe run is still open (#1033 D): Replace is refused until
+	 * it ends. Merge still runs.
+	 */
+	RecipeRunOpen = "recipeRunOpen",
 }
 
 /** One refusal or warning. */

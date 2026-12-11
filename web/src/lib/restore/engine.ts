@@ -441,7 +441,10 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 		// Merge leaves out a backup shot deleted here whose row is gone (#956),
 		// and is refused while the ledger can't be read (#1013).
 		deletedShots: ledger.entries,
-		deletedShotsUnavailable: ledger.unavailable
+		deletedShotsUnavailable: ledger.unavailable,
+		// Replace is refused while a local recipe run is open (#1033 D): its
+		// shots are owned by the run, and the wipe would be refused half-way.
+		recipeRunOpen: (await history.recipeCheckpoint?.())?.openRun != null
 	} as unknown as LocalState;
 }
 

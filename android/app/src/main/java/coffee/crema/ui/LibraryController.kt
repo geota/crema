@@ -2404,6 +2404,24 @@ class LibraryController(
     /** Snapshot the backup inputs, or null + a notice when there's nothing to
      *  back up. Custom profiles only — built-ins ship with the app, so backing
      *  them up would only create duplicates. Cheap; runs on the caller. */
+    /**
+     * A backup's snapshot at one acknowledged capture boundary (#1033 D):
+     * under the store lock a recipe cut holds to its end, with no capture
+     * pending and the UI library not held behind a failed cut, the bags are
+     * read and the history walk is opened, so both come from the same side
+     * of every local capture. Null + a notice while a capture is pending.
+     */
+    private suspend fun atCaptureBoundary(snapshot: () -> BackupSnapshot?): BackupSnapshot? =
+        coffee.crema.persist.StoreLock.mutex.withLock {
+            if (library.recipeCapturePending() || uiStore.recipeLibraryBlocked) {
+                notify("A recipe shot is still being saved. Back up once it's done.")
+                return@withLock null
+            }
+            val snap = snapshot() ?: return@withLock null
+            withContext(Dispatchers.IO) { snap.openWalk() }
+            snap
+        }
+
     private fun backupSnapshot(quiet: Boolean = false, hasRuns: Boolean): BackupSnapshot? {
         val customs = customProfilesJson
         val s = uiState()
@@ -2528,13 +2546,17 @@ class LibraryController(
         // A build that finished as its caller was cancelled never reaches anyone
         // who'd release it: release it here, so the sweep can take it (#391 review).
         var built: BackupZip? = null
+        var taken: BackupSnapshot? = null
         return try {
             val hasRuns = historyStore.hasRunRecords()
-            snapshotThenBuild({ backupSnapshot(hasRuns = hasRuns) }, Dispatchers.Default) { snap -> streamBackupNow(snap, kind, cancel).also { built = it } }
+            taken = atCaptureBoundary { backupSnapshot(hasRuns = hasRuns) } ?: return null
+            val snap = taken
+            snapshotThenBuild({ snap }, Dispatchers.Default) { streamBackupNow(it, kind, cancel).also { built = it } }
         } catch (c: kotlinx.coroutines.CancellationException) {
             built?.release()
             throw c
         } finally {
+            taken?.releaseWalk()
             updateUi { it.copy(backupProgress = it.backupProgress - kind) }
         }
     }
@@ -2771,6 +2793,8 @@ class LibraryController(
                 addedBeans = emptyList(),
                 deletedShots = deletedShots,
                 deletedShotsUnavailable = deletedShotsUnavailable,
+                // Replace is refused while a local recipe run is open (#1033 D).
+                recipeRunOpen = historyStore.openRecipeRunShots() != null,
             )
         }
 
@@ -3218,6 +3242,9 @@ class LibraryController(
      * N-1), plus the bag photos and the last-shot diagnostic (review 05 P2-1).
      */
     suspend fun eraseStoredData(): List<String> {
+        // Every completion the recipe route stored ([eraseAll] closed it):
+        // none outlives the data it would land in (#1033 D).
+        withContext(Dispatchers.IO) { recipeInbox.clear() }
         val libraryStayed = library.erase()
         if (libraryStayed.isEmpty()) uiStore.resetLibraryStamp(library.loadSnapshot())
         val historyStayed = historyStore.erase()

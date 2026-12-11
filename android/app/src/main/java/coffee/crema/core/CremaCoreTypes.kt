@@ -7409,7 +7409,11 @@ data class LocalState (
 	/// The ledger couldn't be read (#1013): `deleted_shots` may be missing
 	/// deletes, so a Merge that carries shots is refused rather than bring
 	/// them back. Replace still runs.
-	val deletedShotsUnavailable: Boolean
+	val deletedShotsUnavailable: Boolean,
+	/// An unfinished local recipe run owns shots here (#1033 D): Replace
+	/// would wipe them under it, so it's refused until the run ends. Merge
+	/// deletes nothing and still runs.
+	val recipeRunOpen: Boolean
 )
 
 /// A derived maintenance readout — counters, percentages, and due/ok
@@ -7791,6 +7795,10 @@ enum class PlanCode(val string: String) {
 	/// still runs.
 	@SerialName("deletedShotsUnavailable")
 	DeletedShotsUnavailable("deletedShotsUnavailable"),
+	/// A local recipe run is still open (#1033 D): Replace is refused until
+	/// it ends. Merge still runs.
+	@SerialName("recipeRunOpen")
+	RecipeRunOpen("recipeRunOpen"),
 }
 
 /// One refusal or warning.

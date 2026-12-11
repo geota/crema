@@ -22,11 +22,14 @@ import { getHistoryStore } from '#lib/history/store.svelte.js';
 import type { StoredShot } from '#lib/history/model.js';
 import { summarize } from '#lib/history/summary.js';
 import { buildBackupJsonl, restoreBackup, type RestoreSummary } from '#lib/backup/index.js';
-import { setHistorySource } from './source';
+import { getHistorySource, setHistorySource } from './source';
+import { PlanCode } from '#lib/core/crema-core.js';
+import { RECIPE_JOURNAL_NAME } from '#lib/history-db/recipe-capture.js';
 import { SqliteSource } from './sqlite';
 import { idbDetails } from './details';
 import { directPort, freshFile, historyWasmBuilt, makeTruth, openTruth, rowsOf } from './sqlite-kit';
 import { sqliteOfP3 } from './cross-kit';
+import { SAMPLE } from '#lib/state/local-recipe-kit.js';
 
 const FIXTURES = resolve(process.cwd(), '../core/de1-domain/tests/fixtures/backup');
 const fixture = (name: string): string => readFileSync(resolve(FIXTURES, name), 'utf8');
@@ -219,6 +222,82 @@ describe.runIf(historyWasmBuilt)('cross-shell backup restore on history.db (F11a
 		expect(getRecipeStore().get('recipe:android-copy')?.name).toBe('Android V60');
 		expect(getSettingsStore().current.tempUnit).toBe('F');
 		expect(getSettingsStore().current.maxShotDurationS).toBe(90);
+	});
+
+	it('backs up a natively captured row whole and restores its curve (#1033 W1)', async () => {
+		const { port } = await emptySqlite();
+		// A real local capture: the core's own unowned row, curve inline.
+		const { CremaBridge, NotificationSource, recipeEntryUnownedJson } = await import('#lib/wasm/de1_wasm.js');
+		const core = new CremaBridge();
+		let rowJson: string;
+		try {
+			core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+			core.recipe_set_local_capture(true);
+			core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 1000);
+			core.on_notification(NotificationSource.De1ShotSample, SAMPLE, 1250);
+			const out = JSON.parse(core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 13_000)) as { events: { type: string; content?: { recipe_capture?: number } }[] };
+			const capture = out.events.find((e) => e.type === 'ShotCompleted')?.content?.recipe_capture;
+			rowJson = recipeEntryUnownedJson(core.recipe_head_entry_json(capture, JSON.stringify({ completedAt: 1_790_000_000_000 })));
+		} finally { core.free(); }
+		const native = JSON.parse(rowJson) as StoredShot;
+		expect(native.record.samples).toHaveLength(1);
+		await port.write({ kind: 'upsert', rows: [{ rowJson }] });
+		const jsonl = (await buildBackupJsonl('test'))!.jsonl;
+		const line = jsonl.split('\n').find((l) => l.includes(native.id))!;
+		const exported = JSON.parse(line) as { shot?: StoredShot } & Partial<StoredShot>;
+		const shot = (exported.shot ?? exported) as StoredShot;
+		expect(shot.record.samples.map((x) => [x.elapsed, x.sample.frameNumber])).toEqual(native.record.samples.map((x) => [x.elapsed, x.sample.frameNumber]));
+		expect(shot.profile == null).toBe(native.profile == null);
+
+		// Replace from that backup on a fresh history: the curve comes back.
+		freshStorage();
+		resetAll();
+		const fresh = await emptySqlite();
+		counts(await restoreBackup(jsonl, 'wipe'));
+		const row = (await rowsOf(fresh.port)).get(native.id) as StoredShot | undefined;
+		const restored = (await fresh.details.get([native.id])).get(native.id);
+		expect(row).toBeTruthy();
+		expect(Math.max(row!.record.samples.length, restored?.samples.length ?? 0)).toBe(1);
+	});
+
+	it('takes a backup only at a capture boundary (#1033 D)', async () => {
+		await emptySqlite();
+		seed();
+		const source = getHistorySource();
+		// A capture lands between the bags' snapshot and the walk: refused.
+		let stamp = 0;
+		const moving = vi.spyOn(source, 'recipeCheckpoint').mockImplementation(async () => ({ stamp: { lineage: 'l', revision: ++stamp }, openRun: null, sessionJson: '{}' }) as never);
+		await expect(buildBackupJsonl('test')).rejects.toThrow('A recipe shot is still being saved');
+		moving.mockRestore();
+		// A capture pending in the journal: refused.
+		const storage = Object.getOwnPropertyDescriptor(navigator, 'storage');
+		const journal = { getFile: async () => new Blob(['{"tab":"recipe:x","seq":1,"atMs":1,"capture":{"checkpoint":{"stamp":{}}}}']) };
+		Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: async () => ({
+			getFileHandle: async (name: string) => {
+				if (name === RECIPE_JOURNAL_NAME) return journal;
+				throw new DOMException('none', 'NotFoundError');
+			}
+		}) } });
+		try {
+			await expect(buildBackupJsonl('test')).rejects.toThrow('A recipe shot is still being saved');
+		} finally {
+			if (storage) Object.defineProperty(navigator, 'storage', storage);
+			else delete (navigator as { storage?: unknown }).storage;
+		}
+		// At a boundary: taken.
+		expect((await buildBackupJsonl('test'))?.jsonl).toBeTruthy();
+	});
+
+	it('refuses Replace while a local recipe run is open, before any write (#1033 D)', async () => {
+		await emptySqlite();
+		seed();
+		const jsonl = (await buildBackupJsonl('test'))!.jsonl;
+		vi.spyOn(getHistorySource(), 'recipeCheckpoint').mockResolvedValue({ stamp: {}, openRun: { runId: 'run:x', shots: [] }, sessionJson: '{}' } as never);
+		const replace = await restoreBackup(jsonl, 'wipe');
+		expect(replace.outcome.kind).toBe('refused');
+		expect((replace.outcome as { plan: { refusals: { code: string }[] } }).plan.refusals.map((n) => n.code)).toContain(PlanCode.RecipeRunOpen);
+		const merge = await restoreBackup(jsonl, 'merge');
+		expect(merge.outcome.kind).toBe('done');
 	});
 
 	it('restores its own web backup fixture', async () => {
