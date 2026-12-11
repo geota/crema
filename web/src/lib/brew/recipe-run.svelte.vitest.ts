@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
-import { ClockCounts, DeviceRole, RunActionKind, RunPhase, StepGroup } from '#lib/core/crema-core.js';
+import { ClockCounts, DeviceRole, PickTarget, RunActionKind, RunPhase, StepGroup } from '#lib/core/crema-core.js';
 import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
@@ -71,6 +71,10 @@ test('a built-in arms, starts, steps, goes back and ends on the real local recip
 		expect(runLive(bootedRecipeView())).toBe(false); // armed doesn't lock the picker (§3.4)
 		const { currentPickLockInput } = await import('./load-verdict');
 		expect(currentPickLockInput().guidedBrewRunning).toBe(false);
+		// The core's gate (§3.4): armed locks nothing, and a library load would end the run.
+		const { recipeBootGate, recipeBootPickLock } = await import('./pick-gate');
+		expect(recipeBootPickLock()).toBeNull();
+		expect(recipeBootGate({ target: PickTarget.LibraryLoad, id: 'p', origin: { kind: 'profilesLoad' } })).toMatchObject({ allowed: true, endsRun: true });
 
 		await drive(run.act(RunActionKind.Start));
 		expect(run.phase).toBe(RunPhase.Running);
@@ -78,6 +82,7 @@ test('a built-in arms, starts, steps, goes back and ends on the real local recip
 		expect(runLive(bootedRecipeView())).toBe(true);
 		expect(run.view?.holds.reloadWaits).toBe(true);
 		expect(currentPickLockInput().guidedBrewRunning, 'a running recipe locks the picker').toBe(true);
+		expect(recipeBootPickLock()).toMatchObject({ recipesLocked: true, note: 'Finish the current brew first' });
 		const first = run.current!;
 		expect(first.group).toBe(StepGroup.Hand);
 
