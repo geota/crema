@@ -4712,6 +4712,11 @@ impl CremaBridge {
             .unwrap_or_else(|| "null".into()))
     }
     /// The local capture route takes ownership of every recordable completion.
+    /// Retire the local route (attribution with it); the count of queued
+    /// completions it never took in, now dropped.
+    pub fn recipe_retire_route(&self) -> Result<u32, String> {
+        Ok(self.state().local_recipe_core()?.recipe_retire_route())
+    }
     pub fn recipe_set_local_capture(&self, enabled: bool) -> Result<(), String> {
         self.state()
             .local_recipe_core()?

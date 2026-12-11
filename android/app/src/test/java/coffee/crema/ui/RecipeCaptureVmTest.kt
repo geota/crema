@@ -933,6 +933,25 @@ class RecipeCaptureVmTest {
         assertEquals(setOf("s_shot0000", "s_shot0001"), VmHarness.rows(vm).map { stepOf(it) }.toSet())
     }
 
+    @Test fun `closing the route stores what it saw and retires its attribution`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        assertTrue(core.recipeAttributedActive())
+        // A completion the route saw but had not yet delivered.
+        val seen = pull(vm, 1_000uL, 12_000uL, frame = 3)
+        VmHarness.library(vm).captureCompletedShot(12_000L, 0f, null, null, now = 113_000L, shotId = "shot:caller-id",
+            disposition = ShotDisposition.Record, sampleCount = 1u, recipeCapture = assertNotNull(captureOf(seen)))
+        controller.closeRecipeTestRoute()
+        assertFalse(core.recipeAttributedActive())
+        assertNull(core.recipePendingKind())
+        assertTrue(controller.recipeInboxKindsForTest.isNotEmpty(), "the seen completion waits in the inbox for the next route")
+        // Later completions take the ordinary path, not a queue nobody drains.
+        val later = pull(vm, 20_000uL, 12_000uL, frame = 4)
+        assertNull(captureOf(later))
+        assertNull(core.recipePendingKind())
+    }
+
     @Test fun `the drain consumer runs with the route and stops when it closes`() {
         val vm = setup()
         val controller = VmHarness.library(vm)

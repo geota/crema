@@ -24,7 +24,7 @@ use typeshare::typeshare;
 
 use de1_domain::session::ActiveMode;
 
-use crate::{CoreOutput, CremaCore, Event, duration_to_ms, ms_to_duration};
+use crate::{CaptureOwner, CoreOutput, CremaCore, Event, duration_to_ms, ms_to_duration};
 
 /// The refusal of a terminal recipe transition that needs the exact durable
 /// linked-group evidence of its cut; the shell fetches it and retries.
@@ -670,6 +670,13 @@ impl CremaCore {
         self.recipe_capture_seq
     }
 
+    /// Attribution belongs to the local route: set together, so a retired
+    /// route never leaves an attributed core behind.
+    fn attribute_locally(&mut self) {
+        self.capture_owner = CaptureOwner::Local;
+        self.user_session.recipe_attribution = true;
+    }
+
     /// The identity `ShotCompleted` carries: the attributed shot this
     /// completion just queued, else, under local capture, the claimless
     /// recordable shot it queues as unowned, whatever the FIFO holds. The
@@ -1193,7 +1200,7 @@ impl CremaCore {
         let now = self.clock.max(ms_to_duration(at.mono_ms));
         self.note_wall_clock(now, at.wall_ms);
         self.clock = now;
-        self.user_session.recipe_attribution = true;
+        self.attribute_locally();
         self.user_session.recipe_reading_seq = None;
         self.user_session.recipe_brew_selections = doc
             .brew
@@ -1637,7 +1644,7 @@ impl CremaCore {
         let now = ms_to_duration(at.mono_ms);
         self.note_wall_clock(now, at.wall_ms);
         self.clock = self.clock.max(now);
-        self.user_session.recipe_attribution = true;
+        self.attribute_locally();
         self.user_session.recipe_reading_seq = snapshot.recipe_reading_seq;
         self.user_session.recipe_brew_selections = snapshot.recipe_brew_selections;
         self.user_session.recipe_run = Some(run);
@@ -1974,7 +1981,7 @@ mod tests {
             "run:example".into(),
             core.recipe_now(Duration::ZERO),
         ));
-        core.user_session.recipe_attribution = true;
+        core.attribute_locally();
         core.user_session.cup.changes.yield_g = Some(40.0);
         core.set_cup_dose_reading(18.0, Duration::from_millis(1), 100_001);
         core
@@ -5135,6 +5142,39 @@ mod tests {
         );
     }
 
+    /// Retiring the route after an attributed arm leaves an ordinary core:
+    /// no attribution, no attributed run, nothing queued, and the next
+    /// completion goes to the ordinary take (#1033 C).
+    #[test]
+    fn a_retired_route_leaves_no_attribution_or_queued_completion() {
+        let mut core = attributed_core(2);
+        assert!(core.recipe_local_capture_active() && core.recipe_attributed_active());
+        core.recipe_shot_mint = || "shot:example-a".into();
+        assert!(completion_capture(&kept_shot(&mut core, 1_000)).is_some());
+        assert_eq!(
+            core.recipe_retire_route(),
+            1,
+            "an unseen head is dropped and counted"
+        );
+        assert!(!core.recipe_local_capture_active());
+        assert!(!core.recipe_attributed_active());
+        assert!(core.user_session.recipe_run.is_none());
+        assert_eq!(core.recipe_pending_kind(), None);
+        let done = kept_shot(&mut core, 20_000);
+        assert_eq!(completion_capture(&done), None);
+        let plain = core
+            .take_stored_shot(ShotCaptureContext {
+                id: Some("shot:plain".into()),
+                ..ShotCaptureContext::default()
+            })
+            .expect("the ordinary take has the completion");
+        assert_eq!(plain.id, "shot:plain");
+        // Ordinary input stays ordinary across a reset.
+        core.reset();
+        assert!(!core.recipe_local_capture_active());
+        assert_eq!(core.recipe_retire_route(), 0);
+    }
+
     /// Without the local route, a completion stays on the ordinary take.
     #[test]
     fn without_local_capture_a_completion_stays_on_the_ordinary_take() {
@@ -5321,8 +5361,7 @@ mod tests {
     fn physical_shot_start_and_end_commands_keep_the_existing_path() {
         let mut unified = attributed_core(1);
         let mut legacy = attributed_core(1);
-        legacy.user_session.recipe_attribution = false;
-        legacy.user_session.recipe_run = None;
+        legacy.recipe_retire_route();
         let a = start_shot(&mut unified, 1_000, true);
         let b = start_shot(&mut legacy, 1_000, true);
         assert_eq!(a.commands, b.commands);
@@ -5341,9 +5380,8 @@ mod tests {
         for mirror in [true, false] {
             let mut core = attributed_core(1);
             core.set_read_only(mirror);
-            core.user_session.recipe_attribution = mirror;
             if !mirror {
-                core.user_session.recipe_run = None;
+                core.recipe_retire_route();
             }
             let _ = kept_shot(&mut core, 1_000);
             assert!(
