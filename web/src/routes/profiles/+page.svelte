@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Icon from '#lib/icons/Icon.svelte';
 	import RecipeMigrationNotice from '#lib/components/brew/RecipeMigrationNotice.svelte';
+	import { appBoot } from '#lib/state/app-boot.svelte.js';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -819,6 +820,12 @@
 			<div class="pp-recipes-head">
 				<div>
 					<h2 class="pp-recipes-title">Recipes</h2>
+					{#if appBoot.kind === 'facade'}
+						<!-- The old facade boot (R10): no recipe runner without the history upgrade. -->
+						<p class="pp-sub" data-testid="recipes-need-history">
+							Recipes need the history upgrade to run; until then your guided brews run as before. See the history notice.
+						</p>
+					{/if}
 					<RecipeMigrationNotice />
 				</div>
 				<button class="pp-btn pp-btn-secondary" onclick={newRecipe}>

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Icon from '#lib/icons/Icon.svelte';
 	import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+	import { appBoot } from '#lib/state/app-boot.svelte.js';
 
 	/**
 	 * The one-time notice after the guided brews move into the unified
@@ -32,6 +33,10 @@
 				<li>The Profiles page is now the Library, with your recipes first.</li>
 				<li>"Manual recipes" in Brew's picker is now the Recipes section, at the top.</li>
 				<li>Every recipe, its numbers and its default come with it; nothing was removed.</li>
+				{#if appBoot.kind === 'recipes'}
+					<li>An armed brew no longer locks the picker; a running one still does.</li>
+					<li>Done records the brew and arms the next cup.</li>
+				{/if}
 			</ul>
 		{/if}
 	</div>

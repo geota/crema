@@ -71,6 +71,20 @@ describe('the Profiles page recipes filter', () => {
 		expect(target.querySelector('#recipes')).not.toBeNull();
 	});
 
+	it('on the old facade boot, one quiet line says recipes need the history upgrade', async () => {
+		const { appBoot, resetAppBootForTest } = await import('#lib/state/app-boot.svelte.js');
+		appBoot.kind = 'facade';
+		try {
+			const target = await open('http://localhost/profiles');
+			expect(target.querySelector('[data-testid="recipes-need-history"]')?.textContent).toContain('history upgrade');
+			appBoot.kind = 'recipes';
+			flushSync();
+			expect(target.querySelector('[data-testid="recipes-need-history"]')).toBeNull();
+		} finally {
+			resetAppBootForTest();
+		}
+	});
+
 	it('an unknown filter is the whole library', async () => {
 		const target = await open('http://localhost/profiles?filter=nonsense');
 		expect(target.querySelector('.pp-grid')).not.toBeNull();

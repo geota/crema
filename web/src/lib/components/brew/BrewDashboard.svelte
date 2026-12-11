@@ -146,6 +146,10 @@
 	import BrewHeader, { type RecipeHeader } from './BrewHeader.svelte';
 	import { type PickerItem } from './HeaderPicker.svelte';
 	import ManualBrew from './manual/ManualBrew.svelte';
+	import RecipeRunner from './manual/RecipeRunner.svelte';
+	import { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { describeError } from '#lib/utils/error.js';
+	import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import LogBrewDialog from '#lib/components/brewlog/LogBrewDialog.svelte';
@@ -1461,8 +1465,14 @@
 		connected: () => scaleConnected,
 		weightG: () => ui.scaleWeight
 	});
+	/**
+	 * The recipe runner on the core (R10), on the stage-2 boot; the old
+	 * facade boot keeps `run`. `onRecipes` picks which one Manual draws.
+	 */
+	const recipeRun = new RecipeRun({ app: () => app, weighScaleConnected: () => scaleConnected });
+	const onRecipes = $derived(recipeRun.enabled);
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
-	const manual = $derived(selection.manual || !run.idle);
+	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
 	/** The picker lock: a shot locks the profile rows, a guided brew every row. */
 	const pickLock = $derived(brewPickLock(lockInput));
 
@@ -1548,6 +1558,17 @@
 	/** Manual's big button: Start brew, Start now (armed), Finish, Save brew…. */
 	let logOpen = $state(false);
 	const manualButton = $derived.by(() => {
+		if (onRecipes) {
+			switch (recipeRun.phase) {
+				case RunPhase.Armed:
+					return recipeRun.view?.runId ? 'Start now' : 'Start brew';
+				case RunPhase.Running:
+				case RunPhase.Paused:
+					return 'End';
+				default:
+					return 'Start brew';
+			}
+		}
 		switch (run.phase) {
 			case 'armed':
 				return 'Start now';
@@ -1562,6 +1583,14 @@
 	});
 
 	async function manualAction(): Promise<void> {
+		if (onRecipes) {
+			try {
+				await recipeAction();
+			} catch (e) {
+				toast.error(`The recipe couldn't go on: ${describeError(e)}`);
+			}
+			return;
+		}
 		switch (run.phase) {
 			case 'armed':
 				await run.beginNow();
@@ -1576,6 +1605,21 @@
 			default:
 				if (!(await run.start())) toast.info('App is still loading — try again in a moment.');
 		}
+	}
+
+	/** Manual's big button on the recipe runner: Start brew (arm), Start now, End. */
+	async function recipeAction(): Promise<void> {
+		const live = recipeRun.view?.runId != null;
+		if (live && recipeRun.phase === RunPhase.Armed) return recipeRun.act(RunActionKind.Start);
+		// End, as today's Finish: no confirm; the steps done are kept (Partial).
+		if (recipeRun.live) return recipeRun.act(RunActionKind.End);
+		const r = selection.recipe;
+		if (!r) return;
+		if (!(await recipeRun.arm(r.id))) {
+			toast.info("This recipe can't run here.");
+			return;
+		}
+		recipeStore.touch(r);
 	}
 
 	// ── BrewHeader wiring (presentational; reuses the profile + bean stores) ──
@@ -2436,11 +2480,15 @@
 	<!-- Manual's Coffee: Start brew, then Start now / Finish / Save brew…. -->
 	<button
 		class="crema-bigbtn"
-		class:running={run.phase === 'running' || run.phase === 'paused'}
-		disabled={run.idle && !selection.recipe}
+		class:running={onRecipes ? recipeRun.live : run.phase === 'running' || run.phase === 'paused'}
+		disabled={onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.recipe) : run.idle && !selection.recipe}
 		onclick={() => void manualAction()}
 	>
-		{#if run.phase === 'armed'}<PlayIcon weight="fill" aria-hidden="true" />
+		{#if onRecipes}
+			{#if recipeRun.live}<StopIcon weight="fill" aria-hidden="true" />
+			{:else if recipeRun.view?.runId && recipeRun.phase === RunPhase.Armed}<PlayIcon weight="fill" aria-hidden="true" />
+			{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
+		{:else if run.phase === 'armed'}<PlayIcon weight="fill" aria-hidden="true" />
 		{:else if run.phase === 'running' || run.phase === 'paused'}<StopIcon weight="fill" aria-hidden="true" />
 		{:else if run.phase === 'done'}<CheckIcon weight="bold" aria-hidden="true" />
 		{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
@@ -2531,7 +2579,11 @@
 			{@render cupChip()}
 			{#if manual}
 				<div class="pbrew-body">
-					<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
+					{#if onRecipes}
+						<RecipeRunner run={recipeRun} connected={scaleConnected} weightG={ui.scaleWeight} flowGs={ui.scaleFlow} onTare={tapTareManual} />
+					{:else}
+						<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
+					{/if}
 				</div>
 			{:else}
 			{#if modeBanner && !ui.shotInProgress}
@@ -2747,6 +2799,16 @@
 
 			{#if manual}
 				<!-- Manual (brew modes §3): the guided brew in the dashboard's frame. -->
+				{#if onRecipes}
+				<RecipeRunner
+					run={recipeRun}
+					connected={scaleConnected}
+					weightG={ui.scaleWeight}
+					flowGs={ui.scaleFlow}
+					onTare={tapTareManual}
+					tareFlash={tarePulse}
+				/>
+				{:else}
 				<ManualBrew
 					{run}
 					connected={scaleConnected}
@@ -2755,6 +2817,7 @@
 					onTare={tapTareManual}
 					tareFlash={tarePulse}
 				/>
+				{/if}
 			{:else}
 			<!-- Main grid: timer + targets | readouts + chart -->
 			<div class="crema-dash-main">

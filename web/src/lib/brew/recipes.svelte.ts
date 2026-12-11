@@ -380,6 +380,26 @@ export class RecipeStore {
 		return list;
 	}
 
+	/**
+	 * A recipe as the core runs it (the unified shape, JSON), by id: the
+	 * stored row, or a built-in in the new shape. Null for an unknown id or a
+	 * row this build can't read (it never runs, §2.9).
+	 */
+	docJson(id: string): string | null {
+		const v = this.views.find((x) => x.id === id && x.deletedAt == null);
+		if (v) {
+			const row = this.rows.find((r) => r.id === id);
+			return v.opaque || !row ? null : JSON.stringify(row);
+		}
+		const builtin = builtinRecipes().find((r) => r.id === id);
+		if (!builtin) return null;
+		try {
+			return JSON.stringify(call<RecipeRow>('recipe_from_legacy', { recipe: builtin, nextPinRank: 0 }));
+		} catch {
+			return null;
+		}
+	}
+
 	/** A live user recipe today's screens can show, or a built-in, by id. */
 	get(id: string): BrewRecipe | undefined {
 		const v = this.views.find((x) => x.id === id && x.deletedAt == null);
