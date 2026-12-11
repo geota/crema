@@ -77,6 +77,9 @@ class HeadlessWindowSessionTest {
                 assertTrue(app.startWindow(reason))
                 assertNotNull(app.liveSession())
             }
+            // The DE1 link: each write is checked at its entry, as the BLE
+            // manager does (the core's power admission).
+            vm.de1TransportForTest = { guard -> guard?.invoke() ?: true }
             VmHarness.idle()
             QuitSleep.install { quitFires++; null }
             beforeHydration(vm)
@@ -202,6 +205,69 @@ class HeadlessWindowSessionTest {
         assertTrue(shadowOf(service).isStoppedBySelf)
         assertNull(app.liveSession(), "a swipe after opening is a quit")
         assertEquals(1, quitFires)
+    }
+
+    /** B1-4: the scheduled wake's alarm starts a window for its occurrence
+     *  inside the receiver's call (its background-start exemption), and the
+     *  window offers Turn off schedule. With no DE1 paired it ends as any
+     *  window does. */
+    @Test
+    fun theScheduledAlarmStartsAWindowForItsOccurrence() {
+        val vm = startWindow(WindowReason.ScheduledWake(coffee.crema.core.ScheduleTicket(1L, 1L, 1uL, "02:00:00:00:00:01")))
+        assertTrue(vm.windowForTest.scheduledWindow)
+        assertEquals(De1ConnectionService::class.java.name, shadowOf(app).nextStartedService?.component?.className)
+        runService()
+        awaitWindowEnded(vm)
+        assertEquals(listOf("Crema couldn't wake your DE1: No DE1 is paired with Crema."), notices())
+    }
+
+    /** B1-4 review 8: Turn off schedule from the scheduled window's
+     *  notification, while the session's prefs are still loading: the
+     *  committed prefs get the switch off at once, and the session's own
+     *  schedule once its load lands. */
+    @Test
+    fun turnOffScheduleWorksBeforeThePrefsLoad() {
+        val schedule = coffee.crema.core.MachineSchedule(
+            enabled = true,
+            wakes = listOf(coffee.crema.core.WakeTime(hour = 7u, minute = 0u, enabled = true)),
+        )
+        coffee.crema.persist.SafeFile.openAllForTest()
+        kotlinx.coroutines.runBlocking {
+            assertTrue(
+                coffee.crema.settings.SettingsStore(app, coreJson)
+                    .save(coffee.crema.settings.AppPrefs(de1Address = "02:00:00:00:00:01", machineSchedule = schedule)),
+            )
+        }
+        val ticket = coffee.crema.core.ScheduleTicket(1L, 1L, 1uL, "02:00:00:00:00:01")
+        val committed = {
+            coffee.crema.settings.decodePrefs(coreJson, java.io.File(app.filesDir, "prefs.json").readText()).machineSchedule?.enabled
+        }
+        val vm = startWindow(WindowReason.ScheduledWake(ticket)) { vm ->
+            assertFalse(vm.settingsLoadedForTest, "the load is held")
+            vm.onWindowAction(coffee.crema.headless.WindowActionReceiver.ACTION_TURN_OFF_SCHEDULE, vm.windowForTest.windowId)
+            VmHarness.idleUntil("the committed switch off") { committed() == false }
+            assertFalse(vm.settingsLoadedForTest)
+        }
+        VmHarness.awaitStartupLoaded(vm)
+        VmHarness.idleUntil("the session's schedule off") { vm.ui.value.machineSchedule?.enabled == false }
+        assertEquals(false, committed())
+    }
+
+    /** B1-4 review 13: an alarm that isn't the one armed now (or that the
+     *  committed prefs no longer arm) starts nothing. */
+    @Test
+    fun aStaleScheduledAlarmStartsNothing() {
+        coffee.crema.headless.WakeAlarmReceiver().onReceive(
+            app,
+            Intent(app, coffee.crema.headless.WakeAlarmReceiver::class.java)
+                .setAction(coffee.crema.headless.WakeAlarms.ACTION_WAKE)
+                .putExtra(coffee.crema.headless.WakeAlarms.EXTRA_OCCURRENCE, 1L)
+                .putExtra(coffee.crema.headless.WakeAlarms.EXTRA_DUE, 1L)
+                .putExtra(coffee.crema.headless.WakeAlarms.EXTRA_REVISION, 1L)
+                .putExtra(coffee.crema.headless.WakeAlarms.EXTRA_MACHINE, "02:00:00:00:00:01"),
+        )
+        assertNull(app.liveSession())
+        assertNull(shadowOf(app).nextStartedService)
     }
 
     @Test
