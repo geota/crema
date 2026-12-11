@@ -179,7 +179,7 @@ private fun HandFields(detail: StepDetail.Hand, ro: Boolean, field: (StepField) 
     }
     Text("Ends", style = MaterialTheme.typography.labelMedium)
     CremaSegmentedButton(
-        options = listOf(SegOption(StepAdvance.Auto.string, "On its own"), SegOption(StepAdvance.Manual.string, "On a tap")),
+        options = listOf(SegOption(StepAdvance.Auto.string, "Auto"), SegOption(StepAdvance.Manual.string, "On a tap")),
         value = h.advance.string,
         onChange = { a -> field(StepField.Advance(StepFieldAdvanceInner(StepAdvance.entries.first { it.string == a }))) },
         compact = true,

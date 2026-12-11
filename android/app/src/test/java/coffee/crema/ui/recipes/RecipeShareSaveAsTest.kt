@@ -33,6 +33,9 @@ class RecipeShareSaveAsTest {
         val step = doc["steps"]!!.jsonArray.single().jsonObject
         assertEquals("shot", step["kind"]!!.jsonPrimitive.content)
         assertEquals("p-1", step["profile"]!!.jsonObject["id"]!!.jsonPrimitive.content)
+        // The editor opens what the plan built.
+        val edits = editsOver()
+        assertTrue(edits.openUnsaved(RecipeDocOwner.HISTORY, doc.toString()), "the built recipe opens in the editor")
         // One tick per row, or the core says no.
         assertTrue(RecipeSaveAs.build(core, plan, emptyList(), newRecipeId(), 5).isFailure)
     }
@@ -49,7 +52,30 @@ class RecipeShareSaveAsTest {
         val plan = RecipeSaveAs.plan(core, SaveAsSource.HandBrew(brew)).getOrThrow()
         assertEquals(listOf("Pour", "Wait", "Pour"), plan.rows.map { it.label })
         assertTrue(plan.rows.all { it.defaultTicked })
+
+        // Its brew's water (a YieldTarget, tagged `mode` by the core) reads and edits.
+        val doc = RecipeSaveAs.build(core, plan, plan.rows.map { it.defaultTicked }, newRecipeId(), 5).getOrThrow()
+        val edits = editsOver()
+        assertTrue(edits.openUnsaved(RecipeDocOwner.HISTORY, doc))
+        assertEquals(coffee.crema.core.YieldTarget.Grams(250f), edits.state.value!!.view.brew!!.water)
+        assertTrue(
+            edits.apply(
+                coffee.crema.core.RecipeEditOp.SetBrew(
+                    coffee.crema.core.RecipeEditOpSetBrewInner(
+                        coffee.crema.core.BrewChange.Water(coffee.crema.core.BrewChangeWaterInner(coffee.crema.core.YieldTarget.Ratio(16f))),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(coffee.crema.core.YieldTarget.Ratio(16f), edits.state.value!!.view.brew!!.water)
     }
+
+    private fun editsOver() = RecipeDocEdits(
+        core = core,
+        facts = { coffee.crema.core.RecipeFacts() },
+        units = { coffee.crema.core.ViewUnits(weight = "g", temp = "C") },
+        docOf = { null }, putDoc = { true }, remove = { true }, newId = { newRecipeId() }, clock = { 1L },
+    )
 
     @Test
     fun `row offsets read as minutes before or after`() {

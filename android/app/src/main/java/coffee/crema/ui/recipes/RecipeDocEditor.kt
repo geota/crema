@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -137,7 +138,10 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
             val methods = brewMethodPickerPresets()
             CremaFilterDropdown(
                 icon = "coffee",
-                keys = methods.map { SortKey(it.id, it.label) }.ifEmpty { listOf(SortKey(brew.method, methodLabel(brew.method))) },
+                // A method the presets don't name (an import's "v60") stays selectable as itself.
+                keys = methods.map { SortKey(it.id, it.label) }.let { keys ->
+                    if (keys.any { it.id == brew.method }) keys else listOf(SortKey(brew.method, methodLabel(brew.method))) + keys
+                },
                 selectedKey = brew.method,
                 onKeyChange = { edits.apply(setBrew(BrewChange.Method(BrewChangeMethodInner(it)))) },
             )
@@ -330,9 +334,9 @@ private fun AddStepGroups(view: RecipeEditorView, onAdd: (StepKindName) -> Unit)
 }
 
 /**
- * A text field over a core value the core trims (a name, a note): it shows
- * what was typed, so a trailing space survives until the next letter, and
- * takes the core's value when that changes for another reason (an undo).
+ * A text field over a core value the core trims (a name, a note). While it
+ * has focus it shows what was typed (a trailing space survives, and a fast
+ * typist never races the core's answer); unfocused, it follows the core.
  */
 @Composable
 internal fun CoreTextField(
@@ -345,7 +349,8 @@ internal fun CoreTextField(
     minLines: Int = 1,
 ) {
     var text by remember { mutableStateOf(value) }
-    LaunchedEffect(value) { if (value != text.trim()) text = value }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(value, focused) { if (!focused && value != text.trim()) text = value }
     CremaTextField(
         value = text,
         onValueChange = { text = it; onValueChange(it) },
@@ -353,7 +358,7 @@ internal fun CoreTextField(
         placeholder = placeholder,
         singleLine = singleLine,
         minLines = minLines,
-        modifier = modifier,
+        modifier = modifier.onFocusChanged { focused = it.hasFocus },
     )
 }
 

@@ -30,6 +30,13 @@ import kotlinx.serialization.json.put
  * leaving with changes asks once (the hosts' confirm-leave).
  */
 
+/**
+ * Typed core values go through the VM's [coffee.crema.ui.coreJson]: it reads
+ * `YieldTarget` tagged `mode`, as the core writes it, which the generated
+ * types alone can't. Raw documents stay [CoreJson] elements.
+ */
+private val TypedJson get() = coffee.crema.ui.coreJson
+
 /** Where the editor was opened from: its host draws it, the others don't. */
 object RecipeDocOwner {
     const val PROFILES = "profiles"
@@ -106,16 +113,16 @@ class RecipeDocEdits(
         val out = runCatching {
             val input = buildJsonObject {
                 put("doc", d.doc)
-                put("op", CoreJson.encodeToJsonElement(RecipeEditOp.serializer(), op))
-                put("facts", CoreJson.encodeToJsonElement(RecipeFacts.serializer(), facts()))
-                put("units", CoreJson.encodeToJsonElement(ViewUnits.serializer(), units()))
+                put("op", TypedJson.encodeToJsonElement(RecipeEditOp.serializer(), op))
+                put("facts", TypedJson.encodeToJsonElement(RecipeFacts.serializer(), facts()))
+                put("units", TypedJson.encodeToJsonElement(ViewUnits.serializer(), units()))
             }
             CoreJson.parseToJsonElement(core("recipe_edit", input.toString())).jsonObject
         }.getOrNull() ?: return false
         val doc = out["doc"] ?: return false
-        val view = out["view"]?.let { runCatching { CoreJson.decodeFromJsonElement(RecipeEditorView.serializer(), it) }.getOrNull() } ?: return false
-        val refused = out["refused"]?.takeIf { it !is JsonNull }?.let { runCatching { CoreJson.decodeFromJsonElement(EditRefusal.serializer(), it) }.getOrNull() }
-        val undo = out["undo"]?.takeIf { it !is JsonNull }?.let { runCatching { CoreJson.decodeFromJsonElement(RecipeEditOp.serializer(), it) }.getOrNull() }
+        val view = out["view"]?.let { runCatching { TypedJson.decodeFromJsonElement(RecipeEditorView.serializer(), it) }.getOrNull() } ?: return false
+        val refused = out["refused"]?.takeIf { it !is JsonNull }?.let { runCatching { TypedJson.decodeFromJsonElement(EditRefusal.serializer(), it) }.getOrNull() }
+        val undo = out["undo"]?.takeIf { it !is JsonNull }?.let { runCatching { TypedJson.decodeFromJsonElement(RecipeEditOp.serializer(), it) }.getOrNull() }
         _state.update { cur ->
             cur?.copy(
                 doc = doc,
@@ -178,10 +185,10 @@ class RecipeDocEdits(
     private fun view(doc: JsonElement): RecipeEditorView? = runCatching {
         val input = buildJsonObject {
             put("doc", doc)
-            put("facts", CoreJson.encodeToJsonElement(RecipeFacts.serializer(), facts()))
-            put("units", CoreJson.encodeToJsonElement(ViewUnits.serializer(), units()))
+            put("facts", TypedJson.encodeToJsonElement(RecipeFacts.serializer(), facts()))
+            put("units", TypedJson.encodeToJsonElement(ViewUnits.serializer(), units()))
         }
-        CoreJson.decodeFromString(RecipeEditorView.serializer(), core("recipe_editor_view", input.toString()))
+        TypedJson.decodeFromString(RecipeEditorView.serializer(), core("recipe_editor_view", input.toString()))
     }.getOrNull()
 
     /** A recipe not stored yet is dirty once it holds something; a stored one, by the core's rule. */
