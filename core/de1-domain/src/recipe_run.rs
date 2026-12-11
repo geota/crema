@@ -1089,6 +1089,11 @@ impl RecipeRun {
 
     /// A machine flow is running for step `i`: its start claimed it, steam
     /// included, so Skip, Back, Redo and Mark done wait for its end.
+    ///
+    /// A steam claim whose end is missed (not yet applied, so it may be a
+    /// purge) keeps that wait until the next flow start, a lost link, the
+    /// DE1 sleeping while armed, End, or the 20-minute timeout (§3.10, #940).
+    /// End stays offered throughout, so the run is never stuck.
     fn flowing_on(&self, i: usize) -> bool {
         self.flow.as_ref().is_some_and(|f| f.step == i)
     }
@@ -1898,6 +1903,10 @@ impl RecipeRun {
         s.weighed_g = flow.weighed_g;
         s.held = None;
         self.last_progress_mono = now.mono_ms;
+        // A counted flow is no Undo target any more, even once its hold
+        // ends (Detach, a Redo, a lost link): the discard's Undo must not
+        // count it a second time (#940).
+        self.discarded.retain(|f| f.id != flow.id);
         if shot {
             let id = self.step_id(j);
             if let Some(g) = flow.weighed_g {

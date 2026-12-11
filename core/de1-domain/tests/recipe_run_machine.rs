@@ -2008,3 +2008,47 @@ fn duplicate_completed_row_does_not_steal_the_next_live_claim() {
         vec![StepStatus::Done, StepStatus::Unconfirmed]
     );
 }
+
+/// #940 (R4b follow-up d): a discarded shot whose record later counted is
+/// no Undo target once that hold ends. "Not part of this recipe" took it
+/// out, so the discard's Undo must not put it back on a step.
+#[test]
+fn a_discard_counted_since_is_no_undo_target_after_its_hold_ends() {
+    let mut run = armed(doc(
+        json!([shot("s_shot0001"), shot("s_shot0002"), tap("s_tap00001")]),
+        Value::Null,
+    ));
+    let discard = FlowEnd {
+        kept: false,
+        ..ended(MachineSession::Shot, "shot:b")
+    };
+    flow(&mut run, &discard, 0, 30_000);
+    let evs = run.flow_ended(&ended_at(MachineSession::Shot, "shot:b", 0), now(40_000));
+    assert_eq!(counted(&evs)[0].1.step_id, "s_shot0001");
+    let evs = act_on(&mut run, RunActionKind::Detach, Some("s_shot0001"), 45_000);
+    assert!(matches!(evs[0], RunEvent::Detached { closed: false, .. }));
+    assert!(run.shot_kept("shot:b", now(50_000)).is_empty());
+    let evs = act(&mut run, RunActionKind::End, 60_000);
+    let c = closed(&evs).unwrap();
+    assert_eq!(shot_id(&c.record, "s_shot0001"), None);
+    assert_eq!(shot_id(&c.record, "s_shot0002"), None);
+}
+
+/// #940 (R4b follow-up c, §3.10): a steam claim whose end never comes
+/// holds its step until End or the 20-minute timeout, and never longer.
+#[test]
+fn a_steam_whose_end_is_missed_times_out_and_end_stays_offered() {
+    let mut run = armed(flat_white());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    run.flow_started(MachineSession::Steam, now(40_000));
+    let evs = act_on(&mut run, RunActionKind::Skip, Some("s_milk0001"), 41_000);
+    assert_eq!(refused(&evs), Some("The machine is running this step"));
+    // End is never refused.
+    let evs = act(&mut run.clone(), RunActionKind::End, 42_000);
+    assert!(closed(&evs).is_some(), "{evs:?}");
+    // The timeout counts from the shot: the unapplied steam isn't progress.
+    assert!(closed(&run.tick(now(30_000 + RUN_TIMEOUT_MS - 1))).is_none());
+    let evs = run.tick(now(30_000 + RUN_TIMEOUT_MS));
+    let c = closed(&evs).expect("timed out");
+    assert_eq!(part(&c.record, "s_milk0001").status, PartStatus::NotRun);
+}
