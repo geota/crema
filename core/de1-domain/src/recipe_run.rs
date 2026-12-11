@@ -132,6 +132,17 @@ pub struct RunArm {
     pub sensor_lag_ms: u64,
 }
 
+/// A pending Water step's values for the DE1 ([`RecipeRun::pending_water`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingWater {
+    pub step_id: String,
+    /// Grams for this cup ([`ResolvedStep::water_g`](crate::ResolvedStep));
+    /// `None` when × the shot has no shot to follow.
+    pub water_g: Option<f32>,
+    /// `None` = the machine's.
+    pub temp_c: Option<f32>,
+}
+
 /// What a run action asks.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -941,6 +952,24 @@ impl RecipeRun {
         Some(OpenRunProjection {
             run_id: self.run_id.clone(),
             shots,
+        })
+    }
+
+    /// The Water step a hot-water flow would count for now (§3.9), with
+    /// what it pours for this cup: the values the core's `recipe_overlay`
+    /// puts on the DE1 for that step (§3.6). `None` once no Water step is
+    /// pending: done, skipped, ended, parked, or a Shot or Steam step comes
+    /// first.
+    #[must_use]
+    pub fn pending_water(&self) -> Option<PendingWater> {
+        let i = self.match_flow(MachineSession::Water)?;
+        let StepKind::Water(step) = &self.doc.steps[i].kind else {
+            return None;
+        };
+        Some(PendingWater {
+            step_id: self.step_id(i),
+            water_g: self.resolved.steps[i].water_g,
+            temp_c: step.temp_c,
         })
     }
 

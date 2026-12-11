@@ -33,11 +33,20 @@
 //! - **Telling the shells.** Whenever the resolved hot-water target changes,
 //!   [`Event::HotWaterTarget`] carries it; a shell re-reads
 //!   [`CremaCore::hot_water_target_json`] after its own input changes.
+//! - **A recipe's Water step** (recipes-unified §3.6, M1). While the armed or
+//!   running recipe has a Water step pending — the step a hot-water press
+//!   would count for ([`de1_domain::RecipeRun::pending_water`]) — its grams
+//!   and temperature stand in for the user's hot-water dose and temperature
+//!   ([`CremaCore::recipe_overlay`]), so the packet, the projection and the
+//!   weight stop all follow the step. Nothing is stored: the user's targets
+//!   are untouched, and once the step is no longer pending the next drive
+//!   writes the user's packet back, after the pour like any other write.
 
 use std::time::Duration;
 
 use de1_domain::{
-    HOT_WATER_FIRMWARE, HotWaterContext, HotWaterTarget, resolve_hot_water, sanitize_hot_water_dose,
+    HOT_WATER_FIRMWARE, HotWaterContext, HotWaterDose, HotWaterMode, HotWaterTarget, PendingWater,
+    resolve_hot_water, sanitize_hot_water_dose,
 };
 use de1_protocol::{MachineState, ShotSettings};
 
@@ -64,6 +73,11 @@ pub(crate) struct LinkSession {
     /// When the last drop happened, for an outage's length. A teardown has no
     /// outage to measure: no session survives it.
     pub(crate) lost_at: Option<Duration>,
+}
+
+/// A finite value above 0: a recipe value the packet may carry.
+fn positive(v: Option<f32>) -> Option<f32> {
+    v.filter(|x| x.is_finite() && *x > 0.0)
 }
 
 /// The states a packet write waits out: water is flowing.
@@ -150,13 +164,14 @@ impl CremaCore {
         self.scale_link().is_fresh()
     }
 
-    /// The resolved hot-water target: the dose over the next shot's target
-    /// yield and whether a scale is operational. `None` until a dose is set.
+    /// The resolved hot-water target: the dose (a pending recipe Water
+    /// step's, else the user's) over the next shot's target yield and
+    /// whether a scale is operational. `None` until a dose is set.
     #[must_use]
     pub fn hot_water_target(&self) -> Option<HotWaterTarget> {
         let targets = self.user_session.steam_hotwater_targets.as_ref()?;
         Some(resolve_hot_water(
-            &targets.hot_water,
+            &self.overlaid_dose(targets.hot_water),
             &HotWaterContext {
                 target_yield_g: self.desired_target_yield(),
                 scale_operational: self.scale_operational(),
@@ -174,6 +189,29 @@ impl CremaCore {
         serde_json::to_string(&self.hot_water_target()).unwrap_or_else(|_| "null".to_owned())
     }
 
+    /// `recipe_overlay` (recipes-unified §3.6): the recipe's pending Water
+    /// step, whose values stand in for the user's in the packet until the
+    /// step is no longer pending (see the module docs).
+    fn recipe_overlay(&self) -> Option<PendingWater> {
+        self.user_session.recipe_run.as_ref()?.pending_water()
+    }
+
+    /// The user's hot-water dose, or a pending Water step's grams poured as
+    /// a volume (1 g = 1 ml): the DE1 stops at the volume, or the core at
+    /// the weight with a scale, as for the user's own volume dose (Decenza
+    /// pushes a recipe's water amount as its live volume the same way). A
+    /// step with no amount (× the shot with no shot) keeps the user's.
+    fn overlaid_dose(&self, user: HotWaterDose) -> HotWaterDose {
+        match self.recipe_overlay().and_then(|o| positive(o.water_g)) {
+            Some(g) => HotWaterDose {
+                mode: HotWaterMode::Volume,
+                volume_ml: g,
+                ..user
+            },
+            None => user,
+        }
+    }
+
     /// The machine is busy for a packet write: water is flowing, or its
     /// state is not known yet.
     fn packet_busy(&self) -> bool {
@@ -181,15 +219,21 @@ impl CremaCore {
     }
 
     /// The packet Crema wants on the machine, before the eco and
-    /// maintenance steam overrides, or `None` with no targets.
+    /// maintenance steam overrides, or `None` with no targets. A pending
+    /// recipe Water step's temperature and amount stand in for the user's
+    /// ([`recipe_overlay`](Self::recipe_overlay)).
     fn shot_settings_intent(&self) -> Option<(ShotSettings, HotWaterTarget)> {
         let targets = self.user_session.steam_hotwater_targets.as_ref()?;
         let hot_water = self.hot_water_target()?;
         let baseline = self.steam_hotwater_settings.clone().unwrap_or_default();
+        let hot_water_temp_c = self
+            .recipe_overlay()
+            .and_then(|o| positive(o.temp_c))
+            .unwrap_or(targets.hot_water_temp_c);
         let packet = Self::clamp_shot_settings(ShotSettings {
             steam_temp_c: targets.steam_temp_c,
             steam_timeout_s: targets.steam_timeout_s,
-            hot_water_temp_c: targets.hot_water_temp_c,
+            hot_water_temp_c,
             hot_water_volume_ml: hot_water.wire_volume_ml,
             hot_water_timeout_s: hot_water.wire_timeout_s,
             group_temp_c: self.profile_group_temp_c().unwrap_or(baseline.group_temp_c),
