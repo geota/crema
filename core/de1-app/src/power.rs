@@ -348,7 +348,7 @@ impl CremaCore {
     /// behind the upload guard (it goes out, or is dropped, with the
     /// release), or was refused (`None`: it ends).
     pub(crate) fn power_request_issued(&mut self, id: u32, sent: Option<bool>) {
-        if !self.power_intent.is_some_and(|i| i.id == id) {
+        if self.power_intent.is_none_or(|i| i.id != id) {
             return;
         }
         match sent {
