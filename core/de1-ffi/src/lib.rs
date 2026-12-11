@@ -5088,6 +5088,14 @@ impl CremaBridge {
     pub fn recipe_runner_action_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_runner_action_json(&request)))
     }
+    /// A run action from this app's UI, Start included (§3.7).
+    pub fn recipe_action_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_action_json(&request)))
+    }
+    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
+    pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_arm_headless_json(&request))
+    }
     pub fn recipe_detach_local_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_detach_local_json(&request))
     }

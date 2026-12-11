@@ -178,6 +178,11 @@ pub enum RunActionKind {
     /// done out of the run, within [`DETACH_WINDOW_MS`]. Names the offer's
     /// run, which may be the one that just closed.
     Detach,
+    /// Start the named machine step on the DE1 (§3.7): espresso for a Shot
+    /// step, hot water for a Water step, steam for a Steam step. Only the
+    /// core's `recipe_action` sends it, on a machine that takes app starts;
+    /// the run itself changes when the machine reports the flow.
+    StartMachine,
 }
 
 /// A run action (§3.10): a compare-and-set on the run and, for a step
@@ -1158,6 +1163,13 @@ impl RecipeRun {
         if action.action == RunActionKind::Detach {
             return self.detach(action, now);
         }
+        if action.action == RunActionKind::StartMachine {
+            // A Start goes to the machine (`start_flow`); its flow moves
+            // the run, as any press does.
+            return vec![RunEvent::Refused {
+                message: "Start it on the machine".to_owned(),
+            }];
+        }
         match self.check(action) {
             Ok(()) => {}
             Err(message) => return vec![RunEvent::Refused { message }],
@@ -1186,8 +1198,37 @@ impl RecipeRun {
             RunActionKind::Redo => self.back(now, true),
             RunActionKind::MarkDone => self.advance(now, StepStatus::Done),
             RunActionKind::End => self.close(now, RunStatus::Partial, end_reason::ENDED),
-            RunActionKind::Detach => Vec::new(),
+            RunActionKind::Detach | RunActionKind::StartMachine => Vec::new(),
         }
+    }
+
+    /// The flow a Start on `action`'s step begins (§3.7): the step must be
+    /// the current one (the first, while armed), a machine step its flow
+    /// would count for (§3.9), with nothing flowing, in an armed or running
+    /// run. A compare-and-set like every
+    /// action: a stale Start is refused and starts nothing.
+    ///
+    /// # Errors
+    /// The message a refused Start shows.
+    pub fn start_flow(&self, action: &RunAction) -> Result<MachineSession, String> {
+        if action.action != RunActionKind::StartMachine {
+            return Err("Not a Start".to_owned());
+        }
+        self.check(action)?;
+        let i = self
+            .doc
+            .steps
+            .iter()
+            .position(|s| action.step_id.as_deref() == Some(s.id.as_str()))
+            .ok_or("That step is not in this recipe")?;
+        let kind = self
+            .flow_kind(i)
+            .ok_or("This step isn't one the machine runs")?;
+        // The step the card shows, and the one its flow would count for.
+        if i != self.cursor() || self.match_flow(kind) != Some(i) {
+            return Err("That has already moved on".to_owned());
+        }
+        Ok(kind)
     }
 
     fn unconfirmed(&self, i: usize) -> bool {
@@ -1322,6 +1363,15 @@ impl RecipeRun {
                 }
             }
             RunActionKind::Detach => Ok(()),
+            RunActionKind::StartMachine => match self.phase {
+                RunPhase::Armed | RunPhase::Running if self.flow.is_some() => {
+                    refuse("The machine is already running a step")
+                }
+                RunPhase::Armed | RunPhase::Running => Ok(()),
+                RunPhase::Paused => refuse("It's paused \u{b7} Resume first"),
+                RunPhase::Parked => refuse("The DE1 slept \u{b7} Arm the recipe again"),
+                _ => refuse("Nothing to start"),
+            },
         }
     }
 
@@ -2559,6 +2609,7 @@ impl RecipeRun {
             detach_offer: self.detach.as_ref().map(|d| d.offer.clone()),
             start_note: (self.phase == RunPhase::Armed && self.arm.start_on_pour && self.await_low)
                 .then(|| "Lift the cup or tare to start on the pour".to_owned()),
+            armed_by: None,
         }
     }
 

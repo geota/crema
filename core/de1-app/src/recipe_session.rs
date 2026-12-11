@@ -5,10 +5,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 mod capture_wire;
+mod origins;
 mod shot_prepare;
 mod water_flow;
 
 pub use capture_wire::RecipeShotHandoff;
+pub(crate) use origins::ArmedBy;
+pub use origins::{ActionOrigin, HeadlessArm, RelayToken};
 pub(crate) use shot_prepare::PreparedShot;
 
 use de1_domain::{
@@ -248,6 +251,9 @@ pub enum RecipeHandChange {
         change: Box<RecipeSessionChange>,
         output: CoreOutput,
     },
+    /// A Start sent to the machine (§3.7): the run changes when the
+    /// machine reports the flow.
+    Machine(CoreOutput),
 }
 
 /// A claimless physical completion (began unseen, no run, or a run that
@@ -335,6 +341,9 @@ struct SessionSnapshot {
     /// The run's frozen Shot-step profiles (§3.5).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     recipe_shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
+    /// The headless source that armed the run (§3.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipe_armed_by: Option<ArmedBy>,
 }
 
 fn replaced_shots(
@@ -974,7 +983,10 @@ impl CremaCore {
         self.user_session
             .recipe_run
             .as_ref()
-            .map(|r| r.view(self.recipe_now(self.clock)))
+            .map(|r| RecipeRunView {
+                armed_by: self.recipe_armed_by(r.run_id()),
+                ..r.view(self.recipe_now(self.clock))
+            })
     }
 
     /// What the recipe currently holds. The compatibility facade still has
@@ -1008,6 +1020,7 @@ impl CremaCore {
             recipe_reading_seq: self.user_session.recipe_reading_seq,
             recipe_brew_selections: self.user_session.recipe_brew_selections.clone(),
             recipe_shot_profiles: self.user_session.recipe_shot_profiles.clone(),
+            recipe_armed_by: self.user_session.recipe_armed_by.clone(),
         };
         serde_json::to_string(&snapshot).unwrap_or_else(|_| "null".to_owned())
     }
@@ -1046,11 +1059,26 @@ impl CremaCore {
     pub fn recipe_attributed_arm_with_profiles(
         &mut self,
         doc: RecipeDoc,
+        arm: RunArm,
+        shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
+        facts: &RecipeFacts,
+        authority: &CaptureAuthority,
+        at: RunNow,
+    ) -> Result<RecipeSessionChange, String> {
+        self.recipe_arm_from(doc, arm, shot_profiles, facts, authority, at, None)
+    }
+
+    /// The arm, local or headless (`source`, §3.8).
+    #[allow(clippy::too_many_arguments)]
+    fn recipe_arm_from(
+        &mut self,
+        doc: RecipeDoc,
         mut arm: RunArm,
         shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
         facts: &RecipeFacts,
         authority: &CaptureAuthority,
         at: RunNow,
+        source: Option<de1_domain::HeadlessSource>,
     ) -> Result<RecipeSessionChange, String> {
         shot_prepare::check_shot_profiles(&doc, &shot_profiles)?;
         if self.read_only
@@ -1089,6 +1117,7 @@ impl CremaCore {
             Some(RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now)));
         self.user_session.recipe_shot_profiles = shot_profiles;
         self.user_session.recipe_prepared = None;
+        self.note_armed_by(source);
         self.recipe_local_checkpoint(self.recipe_now(now))
     }
 
@@ -1518,6 +1547,7 @@ impl CremaCore {
         self.user_session.recipe_brew_selections = snapshot.recipe_brew_selections;
         self.user_session.recipe_run = Some(run);
         self.user_session.recipe_shot_profiles = snapshot.recipe_shot_profiles;
+        self.user_session.recipe_armed_by = snapshot.recipe_armed_by;
         // M10: a resume prepares nothing, so it uploads nothing with nobody
         // there; the step stays as it was prepared before (§3.14).
         self.recipe_resumed_prepared();
@@ -1568,6 +1598,7 @@ impl CremaCore {
                 recipe_reading_seq: None,
                 recipe_brew_selections: None,
                 recipe_shot_profiles: BTreeMap::new(),
+                recipe_armed_by: None,
             }
         };
         let now = ms_to_duration(now_mono_ms);

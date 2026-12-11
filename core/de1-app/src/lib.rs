@@ -128,8 +128,8 @@ pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
 pub use recipe_session::{
-    PickLock, PickLockReason, RecipeCapturedShot, RecipeHandChange, RecipeHandInput,
-    RecipeSessionChange, RecipeShotHandoff,
+    ActionOrigin, HeadlessArm, PickLock, PickLockReason, RecipeCapturedShot, RecipeHandChange,
+    RecipeHandInput, RecipeSessionChange, RecipeShotHandoff, RelayToken,
 };
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
@@ -626,6 +626,8 @@ struct UserSession {
     /// The Shot step the core prepared on the DE1 (§3.6): its profile is the
     /// desired one, with the step's values, until the run ends.
     recipe_prepared: Option<recipe_session::PreparedShot>,
+    /// The headless source that armed the run, if one did (§3.8).
+    recipe_armed_by: Option<recipe_session::ArmedBy>,
     /// A run whose last step, a pour, completed but whose close needs what
     /// only the shell knows: its overlay is off and no pour counts for it,
     /// until Mark done closes it (`water_flow`).
@@ -711,6 +713,7 @@ impl Default for UserSession {
             recipe_brew_selections: None,
             recipe_shot_profiles: std::collections::BTreeMap::new(),
             recipe_prepared: None,
+            recipe_armed_by: None,
             recipe_close_pending: None,
             steam_hotwater_targets: None,
             auto_tare: true,

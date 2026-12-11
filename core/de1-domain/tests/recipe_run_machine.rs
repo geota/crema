@@ -497,6 +497,87 @@ fn a_new_shot_after_back_replaces_the_old_one_and_is_marked_redone() {
     assert_eq!(shot_id(&c.record, "s_shot0001").as_deref(), Some("shot:b"));
 }
 
+// ── Start from the runner (§3.7, M4) ──
+
+fn start(run: &RecipeRun, step: &str) -> Result<MachineSession, String> {
+    run.start_flow(&RunAction {
+        run_id: run.run_id().to_owned(),
+        step_id: Some(step.to_owned()),
+        action: RunActionKind::StartMachine,
+    })
+}
+
+/// A Start names the machine step a flow would count for now; anything
+/// else is refused and starts nothing. The run only moves on the flow.
+#[test]
+fn a_start_is_for_the_machine_step_a_flow_would_count_for() {
+    let mut run = armed(americano());
+    assert_eq!(start(&run, "s_shot0001"), Ok(MachineSession::Shot));
+    assert!(start(&run, "s_water001").is_err(), "the shot comes first");
+    assert!(
+        start(&run, "s_flush001").is_err(),
+        "a flush isn't a flow step"
+    );
+    assert!(start(&run, "s_nothere1").is_err());
+    let stale = RunAction {
+        run_id: "run:other".into(),
+        step_id: Some("s_shot0001".into()),
+        action: RunActionKind::StartMachine,
+    };
+    assert!(run.start_flow(&stale).is_err());
+    let not_start = RunAction {
+        action: RunActionKind::Next,
+        ..stale
+    };
+    assert!(run.start_flow(&not_start).is_err());
+    // The action itself never moves the run.
+    let evs = act_on(
+        &mut run,
+        RunActionKind::StartMachine,
+        Some("s_shot0001"),
+        500,
+    );
+    assert!(refused(&evs).is_some());
+    assert_eq!(run.phase(), RunPhase::Armed);
+    // With the shot running, nothing else starts; then the water.
+    let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(1_000));
+    assert_eq!(
+        start(&run, "s_shot0001").unwrap_err(),
+        "The machine is already running a step"
+    );
+    run.flow_lost_claimed(&claim.unwrap(), MachineSession::Shot);
+    flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:a"),
+        2_000,
+        30_000,
+    );
+    act_on(&mut run, RunActionKind::Skip, Some("s_flush001"), 40_000);
+    assert_eq!(start(&run, "s_water001"), Ok(MachineSession::Water));
+    assert!(start(&run, "s_shot0001").is_err(), "already done");
+    act(&mut run, RunActionKind::Pause, 41_000);
+    assert_eq!(
+        start(&run, "s_water001").unwrap_err(),
+        "It's paused \u{b7} Resume first"
+    );
+    // Only the step the card shows: steam that a press could count
+    // before the shot isn't started from the shot's card.
+    let run = armed(flat_white());
+    assert!(start(&run, "s_milk0001").is_err());
+    let run = armed(doc(
+        json!([steam("s_milk0001"), shot("s_shot0001")]),
+        Value::Null,
+    ));
+    assert_eq!(start(&run, "s_milk0001"), Ok(MachineSession::Steam));
+    // A parked run starts nothing.
+    let mut run = armed(flat_white());
+    let _ = run.de1_slept();
+    assert_eq!(
+        start(&run, "s_shot0001").unwrap_err(),
+        "The DE1 slept \u{b7} Arm the recipe again"
+    );
+}
+
 // ── LinkLost ──
 
 #[test]
