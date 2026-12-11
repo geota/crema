@@ -624,6 +624,10 @@ struct UserSession {
     /// The Shot step the core prepared on the DE1 (§3.6): its profile is the
     /// desired one, with the step's values, until the run ends.
     recipe_prepared: Option<recipe_session::PreparedShot>,
+    /// A run whose last step, a pour, completed but whose close needs what
+    /// only the shell knows: its overlay is off and no pour counts for it,
+    /// until Mark done closes it (`water_flow`).
+    recipe_close_pending: Option<String>,
     /// The steam / hot-water targets and the hot-water dose the user set —
     /// the source of every packet write and of the hot-water weight stop.
     /// Kept apart from `steam_hotwater_settings`, which the machine echo
@@ -705,6 +709,7 @@ impl Default for UserSession {
             recipe_brew_selections: None,
             recipe_shot_profiles: std::collections::BTreeMap::new(),
             recipe_prepared: None,
+            recipe_close_pending: None,
             steam_hotwater_targets: None,
             auto_tare: true,
             stop_on_weight: true,
@@ -4694,6 +4699,12 @@ impl CremaCore {
             let prev_info = self.last_state;
             let prev_state = prev_info.map(|s| s.state);
             self.last_state = Some(info);
+            // The DE1 going to sleep parks an armed recipe (§3.12).
+            let asleep =
+                |s: MachineState| matches!(s, MachineState::Sleep | MachineState::GoingToSleep);
+            if asleep(info.state) && !prev_state.is_some_and(asleep) {
+                self.recipe_de1_slept(now);
+            }
             self.schedule_on_machine_state(prev_state, info.state);
             self.descale.on_state(prev_info, info, now);
             self.advance_maintenance(info, now, out);

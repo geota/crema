@@ -199,17 +199,7 @@ impl CremaCore {
         let Some(run) = self.user_session.recipe_run.as_ref() else {
             return;
         };
-        let brew = run.doc().brew.is_some();
-        let owned = run
-            .open_projection()
-            .is_some_and(|open| !open.shots.is_empty());
-        if desired.id == prepared.profile_id
-            || !(if brew {
-                self.user_session.recipe_brew_selections.is_some()
-            } else {
-                owned || run.no_shot_ran()
-            })
-        {
+        if desired.id == prepared.profile_id {
             return;
         }
         let now = self.clock;
@@ -221,22 +211,10 @@ impl CremaCore {
         }) else {
             return;
         };
-        let summary_row = if brew {
-            self.user_session
-                .recipe_brew_selections
-                .as_ref()
-                .and_then(|selections| closed.recovered_brew_row(selections))
-        } else if owned {
-            None
-        } else {
-            closed.record.summary_shot_id = Some(de1_domain::new_shot_id());
-            closed
-                .record
-                .run_only_row_for_empty_group(Duration::from_millis(closed.duration_ms))
-        };
-        if (brew || !owned) && summary_row.is_none() {
+        // Only a close the core can prove; else the run stays for the shell.
+        let Some(summary_row) = self.recipe_core_close_row(run, closed) else {
             return;
-        }
+        };
         let closed_id = closed.record.id.clone();
         self.user_session.recipe_prepared = None;
         self.user_session.recipe_run = Some(candidate);
@@ -255,7 +233,7 @@ impl CremaCore {
                     open_run: None,
                     session_json: String::new(),
                     released_shots: Vec::new(),
-                    summary_row: summary_row.map(Box::new),
+                    summary_row,
                     brew_debit: None,
                     session_only: false,
                 },

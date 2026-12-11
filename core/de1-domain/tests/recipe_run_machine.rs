@@ -2012,13 +2012,78 @@ fn duplicate_completed_row_does_not_steal_the_next_live_claim() {
 // ── The Water step the overlay writes (§3.6, M1) ──
 
 fn pending(run: &RecipeRun) -> Option<(String, Option<f32>, Option<f32>)> {
-    run.pending_water().map(
+    run.pending_water(None).map(
         |PendingWater {
              step_id,
              water_g,
              temp_c,
          }| (step_id, water_g, temp_c),
     )
+}
+
+/// × the shot with a Shot step that leaves its yield to the profile: the
+/// shot as weighed, else the profile's target yield (§3.6).
+#[test]
+fn times_shot_falls_back_to_the_profiles_target_yield() {
+    let americano = || {
+        doc(
+            json!([
+                {"id": "s_shot0001", "kind": "shot",
+                 "profile": {"type": "profile", "id": "p", "name": "Adaptive"}},
+                water("s_water001", json!({"mode": "timesShot", "value": 3}))
+            ]),
+            Value::Null,
+        )
+    };
+    let mut run = armed(americano());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    assert_eq!(run.pending_water(None).unwrap().water_g, None);
+    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, Some(108.0));
+    assert_eq!(run.pending_water(Some(0.0)).unwrap().water_g, None);
+    assert_eq!(run.pending_water(Some(f32::NAN)).unwrap().water_g, None);
+    // As weighed, the cup scale's grams win.
+    let mut run = armed(americano());
+    let poured = FlowEnd {
+        weighed_g: Some(40.0),
+        ..ended(MachineSession::Shot, "shot:a")
+    };
+    flow(&mut run, &poured, 0, 30_000);
+    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, Some(120.0));
+    // A fixed amount, or × the shot with no shot before it, takes no yield.
+    let run = armed(doc(
+        json!([
+            water("s_water001", json!({"mode": "timesShot", "value": 3})),
+            {"id": "s_shot0001", "kind": "shot",
+             "profile": {"type": "profile", "id": "p", "name": "Adaptive"}}
+        ]),
+        Value::Null,
+    ));
+    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, None);
+    let run = armed(doc(
+        json!([water("s_water001", json!({"mode": "grams", "value": 90}))]),
+        Value::Null,
+    ));
+    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, Some(90.0));
+}
+
+/// Whether a close can prove its group empty from the run alone.
+#[test]
+fn no_shot_ran_proves_an_empty_group() {
+    let mut run = armed(americano());
+    assert!(run.no_shot_ran());
+    let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(0));
+    assert!(!run.no_shot_ran(), "a shot is running");
+    run.flow_lost_claimed(&claim.unwrap(), MachineSession::Shot);
+    assert!(!run.no_shot_ran(), "a lost shot may have its row");
+    let mut run = armed(americano());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    assert!(!run.no_shot_ran());
+    // Skipped, never run; a pour running is no shot.
+    let mut run = armed(americano());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Skip, 1_000);
+    let _ = run.flow_started_claim(MachineSession::Water, now(2_000));
+    assert!(run.no_shot_ran());
 }
 
 #[test]

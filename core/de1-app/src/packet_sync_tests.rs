@@ -1287,12 +1287,14 @@ mod recipe_overlay {
         );
     }
 
-    /// An Americano: the pour after a kept shot closes the run with no row
-    /// of its own (the shot owns the group). With the shot skipped, no row
-    /// owns it, and the close isn't guessed: the step is left Unconfirmed
-    /// for Mark done, which takes the group evidence.
+    /// A closing pour always counts: after a kept shot the close has no row
+    /// of its own (the shot owns the group); with the shot skipped, no shot
+    /// ran, so the close carries the run-only row. A close only the shell
+    /// can prove (here a step this build doesn't know, with no run-only
+    /// row) waits for Mark done: the pour still counted, the overlay is off
+    /// and no later pour counts for the step.
     #[test]
-    fn a_closing_pour_records_the_close_or_leaves_it_to_mark_done() {
+    fn a_closing_pour_always_counts() {
         let americano = || {
             json!([shot(), {"id": "s_water001", "kind": "water",
                             "amount": {"mode": "timesShot", "value": 3}}])
@@ -1329,11 +1331,109 @@ mod recipe_overlay {
         }
         let _ = state(&mut core, 6, 5, 40_000);
         let _ = state(&mut core, 2, 0, 50_000);
-        assert!(core.pending_recipe_handoffs.is_empty());
+        let change = core.take_recipe_session_change().expect("the close");
+        assert!(!change.session_only);
+        assert!(change.summary_row.as_ref().is_some_and(|row| row.run_only));
+        let closed = change.events.iter().find_map(|e| match e {
+            RunEvent::Closed(closed) => Some(closed),
+            _ => None,
+        });
         assert_eq!(
-            statuses(&core),
-            [StepStatus::Skipped, StepStatus::Unconfirmed]
+            closed.unwrap().record.status,
+            de1_domain::RunStatus::Complete
         );
+
+        // A recipe with a step this build doesn't know has no run-only row.
+        let mut core = connected(volume(150.0));
+        arm(
+            &mut core,
+            json!([{"id": "s_future01", "kind": "futureMachine", "group": "machine"},
+                   water("s_water001", 200.0, Some(85.0))]),
+        );
+        assert_eq!(packets(&core.on_tick(1_000)).len(), 1);
+        let _ = state(&mut core, 6, 5, 40_000);
+        let out = state(&mut core, 2, 0, 50_000);
+        assert!(core.pending_recipe_handoffs.is_empty());
+        assert_ne!(statuses(&core)[1], StepStatus::Unconfirmed);
+        assert_eq!(
+            packets(&out).iter().map(hot_water).collect::<Vec<_>>(),
+            vec![(150.0, 80.0)],
+            "the overlay is off"
+        );
+        // A second press pours the user's own dose and counts for nothing.
+        let _ = state(&mut core, 6, 5, 60_000);
+        let _ = state(&mut core, 2, 0, 70_000);
+        assert!(core.pending_recipe_handoffs.is_empty());
+        assert!(core.recipe_water_claim.is_none());
+        assert_eq!(ml(&core), 150.0);
+    }
+
+    /// The no-scale Americano: × 3 the profile's target yield, never the
+    /// user's own dose.
+    #[test]
+    fn times_shot_with_no_weight_follows_the_profiles_target_yield() {
+        let mut core = connected(volume(150.0));
+        let profile = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
+        core.adopt_desired_profile(Some(&profile), &de1_domain::CupChanges::default());
+        assert_eq!(core.desired_target_yield(), Some(36.0));
+        arm(
+            &mut core,
+            json!([{"id": "s_shot0001", "kind": "shot",
+                    "profile": {"type": "profile", "id": "p", "name": "Adaptive"}},
+                   {"id": "s_water001", "kind": "water",
+                    "amount": {"mode": "timesShot", "value": 3}}]),
+        );
+        counted(&mut core, MachineSession::Shot, None, 1_000);
+        let out = core.on_tick(40_000);
+        assert_eq!(
+            packets(&out).iter().map(hot_water).collect::<Vec<_>>(),
+            vec![(108.0, 80.0)]
+        );
+        assert_eq!(ml(&core), 108.0);
+    }
+
+    /// The DE1 sleeping parks an armed recipe, through its state reports:
+    /// after the wake the user's hot water is back, and a pour counts for
+    /// nothing.
+    #[test]
+    fn the_de1_sleeping_parks_the_recipe() {
+        let mut core = connected(volume(150.0));
+        arm(
+            &mut core,
+            json!([water("s_water001", 100.0, Some(85.0)), shot()]),
+        );
+        assert_eq!(
+            packets(&core.on_tick(1_000))
+                .iter()
+                .map(hot_water)
+                .collect::<Vec<_>>(),
+            vec![(100.0, 85.0)]
+        );
+        // The user's packet goes back as it sleeps, and stays at the wake.
+        let out = state(&mut core, 0, 0, 2_000);
+        assert_eq!(
+            packets(&out).iter().map(hot_water).collect::<Vec<_>>(),
+            vec![(150.0, 80.0)]
+        );
+        let parked = core.take_recipe_session_change().expect("checkpointed");
+        assert!(parked.session_only);
+        assert!(parked.events.contains(&RunEvent::Parked));
+        assert!(packets(&state(&mut core, 2, 0, 3_000)).is_empty());
+        let _ = state(&mut core, 6, 5, 4_000);
+        let _ = state(&mut core, 2, 0, 5_000);
+        assert!(core.pending_recipe_handoffs.is_empty());
+        assert_eq!(statuses(&core), [StepStatus::Pending, StepStatus::Pending]);
+        assert_eq!(ml(&core), 150.0);
+        // Sleeping again changes nothing to checkpoint.
+        let _ = state(&mut core, 0, 0, 6_000);
+        assert!(core.pending_recipe_handoffs.is_empty());
+        // An unattributed run parks with no checkpoint of its own.
+        let mut core = connected(volume(150.0));
+        arm(&mut core, json!([water("s_water001", 100.0, None), shot()]));
+        core.user_session.recipe_attribution = false;
+        let _ = state(&mut core, 0, 0, 2_000);
+        assert!(core.pending_recipe_handoffs.is_empty());
+        assert_eq!(run(&mut core).phase(), de1_domain::RunPhase::Parked);
     }
 
     /// A reset mid-pour loses the claim: the step is Unconfirmed, still the
