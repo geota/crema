@@ -1353,8 +1353,9 @@ impl CremaCore {
         )
     }
 
-    /// Skip or End on a machine step (Shot, Water, Steam): the runner's,
-    /// with the runner's contract (a close needs the group's evidence).
+    /// Skip, End, Pause or Resume on a machine step (Shot, Water, Steam):
+    /// the runner's, with the runner's contract (a close needs the group's
+    /// evidence).
     pub(crate) fn recipe_live_machine_step_action(
         &mut self,
         action: RunAction,
@@ -1362,8 +1363,11 @@ impl CremaCore {
         bag: Option<&BrewDebitBag>,
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
     ) -> Result<RecipeHandChange, String> {
-        if !matches!(action.action, RunActionKind::Skip | RunActionKind::End) {
-            return Err("Not a machine step's Skip or End".into());
+        if !matches!(
+            action.action,
+            RunActionKind::Skip | RunActionKind::End | RunActionKind::Pause | RunActionKind::Resume
+        ) {
+            return Err("Not a machine step's Skip, End, Pause or Resume".into());
         }
         if group_evidence.is_some_and(|g| g.run_id != action.run_id) {
             return Err("Linked group evidence addresses another run".into());
@@ -1434,7 +1438,10 @@ impl CremaCore {
             RunPhase::Running | RunPhase::Paused => run.current_index(),
             _ => None,
         };
+        // A tick drives the run's clocks on any step: the timeout, the Done
+        // card's fade, the Detach offer's end. Only a hand step's timers move.
         if hand_only
+            && !matches!(input, RecipeHandInput::Tick)
             && !index
                 .and_then(|i| run.doc().steps.get(i))
                 .is_some_and(|s| s.group() == StepGroup::Hand)

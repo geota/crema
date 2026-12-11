@@ -631,6 +631,57 @@ fn end_on_a_hand_step_stays_the_hand_inputs() {
     act(&mut core, RunActionKind::End, 3_000).expect("End, no group evidence");
 }
 
+/// Rule E: Pause and Resume on a machine step are the runner's too.
+#[test]
+fn pause_and_resume_work_on_a_machine_step() {
+    let latte = profile("profile:latte");
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(&mut core, json!([shot(), water()]), &latte);
+    shot_done(&mut core, 2_000);
+    let act = |core: &mut CremaCore, action: RunActionKind, at: u64| {
+        let action = RunAction {
+            run_id: run_id(core),
+            step_id: None,
+            action,
+        };
+        core.recipe_action(action, &ActionOrigin::LocalTap, now(at), None, None)
+    };
+    let phase = |core: &CremaCore| core.user_session.recipe_run.as_ref().unwrap().phase();
+    act(&mut core, RunActionKind::Pause, 30_000).expect("Pause on the Water step");
+    assert_eq!(phase(&core), RunPhase::Paused);
+    act(&mut core, RunActionKind::Resume, 31_000).expect("Resume on the Water step");
+    assert_eq!(phase(&core), RunPhase::Running);
+}
+
+/// Rule E: a tick reaches a run waiting on a machine step, so the
+/// 20-minute timeout ends it there too; an early tick changes nothing.
+#[test]
+fn a_run_on_a_machine_step_times_out() {
+    let latte = profile("profile:latte");
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(&mut core, json!([shot(), water()]), &latte);
+    shot_done(&mut core, 2_000);
+    let run = run_id(&core);
+    let tick = |core: &mut CremaCore, at: u64| {
+        core.recipe_live_hand_input(super::RecipeHandInput::Tick, now(at), None)
+    };
+    tick(&mut core, 60_000).expect("an early tick");
+    assert_eq!(
+        core.user_session.recipe_run.as_ref().unwrap().phase(),
+        RunPhase::Running
+    );
+    let late = 27_000 + de1_domain::recipe_run::RUN_TIMEOUT_MS + 1;
+    let change = tick(&mut core, late).expect("the timeout's tick");
+    assert_eq!(run_id_of(&change), run);
+    assert!(
+        core.user_session
+            .recipe_run
+            .as_ref()
+            .is_none_or(|r| r.run_id() != run || r.phase() == RunPhase::Ended),
+        "the run timed out"
+    );
+}
+
 /// A runner Start's binding ends when its shot is sent: a later start of
 /// the app's own (the Coffee button) goes.
 #[test]
