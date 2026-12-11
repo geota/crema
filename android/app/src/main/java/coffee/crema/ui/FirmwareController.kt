@@ -93,7 +93,8 @@ internal class FirmwareController(
             coffee.crema.core.FlashShellConditions(
                 connected = state == De1BleManager.State.READY,
                 ready = state == De1BleManager.State.READY && setupDone,
-                guidedBrewActive = uiState().guidedBrew.live,
+                // A recipe run holds it (`RunHolds.flash_blocked`); the core blocks it too.
+                guidedBrewActive = uiState().runBlocksFlash(),
                 powerOk = firmwarePowerOk(app),
             )
         },

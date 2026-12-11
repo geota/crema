@@ -5796,6 +5796,29 @@ impl CremaBridge {
         self.emit(out)
     }
 
+    /// Resume the session blob at startup, before connect (recipes-unified
+    /// §3.14, session-holder §7.2): the cup, and a run that isn't
+    /// attributed, rebased on `now_wall_ms`. The old cup-only blob is
+    /// accepted too. It sends nothing to the machine. Returns a
+    /// `CoreOutput` JSON. See `CremaCore::session_resume`.
+    ///
+    /// # Errors
+    ///
+    /// A malformed or unsupported blob, or an attributed one (that run
+    /// recovers from the history checkpoint); nothing is changed.
+    pub fn session_resume(
+        &self,
+        json: String,
+        now_mono_ms: u64,
+        now_wall_ms: u64,
+    ) -> Result<String, CremaError> {
+        let out = self
+            .core()
+            .session_resume(&json, now_mono_ms, now_wall_ms)
+            .map_err(crema_err)?;
+        Ok(self.emit(out))
+    }
+
     /// The time to ready last emitted, as a JSON `TimeToReadyView`: what a
     /// hub puts in its config snapshot.
     pub fn time_to_ready_json(&self) -> String {

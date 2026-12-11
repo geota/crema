@@ -297,7 +297,12 @@ fun BrewScreen(
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp))
             // Manual's page (brew-modes §3), the guided-brew engine.
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
-            if (manualRecipe != null) ManualBody(
+            if (manualRecipe != null && ui.recipeRun.onRecipes) coffee.crema.ui.brewlog.RecipeRunnerBody(
+                vm = vm,
+                ui = ui,
+                wide = true,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            ) else if (manualRecipe != null) ManualBody(
                 vm = vm,
                 ui = ui,
                 recipe = manualRecipe,
@@ -566,6 +571,7 @@ fun BrewScreen(
                     // Manual (§3): Steam and Flush go, Hot water stays, and
                     // Coffee becomes Start brew (the session's controls while it runs).
                     manualControls = manualRecipe?.let { r ->
+                        if (ui.recipeRun.onRecipes) return@let { coffee.crema.ui.brewlog.RecipeRunnerControls(vm, ui, r) }
                         {
                             val setup by vm.guidedSetup.collectAsStateWithLifecycle()
                             coffee.crema.ui.brewlog.ManualControls(

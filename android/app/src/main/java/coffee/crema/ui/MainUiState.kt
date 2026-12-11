@@ -440,6 +440,9 @@ data class MainUiState(
     // ── Brew Log (issue #10) ─────────────────────────────────────────────
     /** The live guided-brew session, when one is armed/running. */
     val guidedBrew: GuidedBrewUi = GuidedBrewUi(),
+    /** The recipe runner on the stage-2 boot (R12): the boot chosen and the
+     *  core's run view. The facade boot keeps [guidedBrew]. */
+    val recipeRun: RecipeRunUi = RecipeRunUi(),
     /** The local recipe and custom-method library (#880). */
     val brewLibrary: BrewLibraryUi = BrewLibraryUi(),
     /**

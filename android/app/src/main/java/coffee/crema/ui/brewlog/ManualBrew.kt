@@ -353,7 +353,7 @@ internal fun ManualControls(
 
 /** Start brew: the Coffee button's shape and size, in the recipe's method glyph. */
 @Composable
-private fun StartBrewButton(icon: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+internal fun StartBrewButton(icon: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val bg = MaterialTheme.colorScheme.primary
     Surface(
         onClick = onClick,
@@ -375,7 +375,7 @@ private fun StartBrewButton(icon: String, enabled: Boolean, modifier: Modifier, 
 }
 
 @Composable
-private fun PillAction(icon: String, label: String, tag: String, onClick: () -> Unit) {
+internal fun PillAction(icon: String, label: String, tag: String, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
