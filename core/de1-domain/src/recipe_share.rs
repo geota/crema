@@ -31,7 +31,17 @@ pub const NEEDS_NEWER_CREMA: &str = "Needs a newer Crema";
 
 /// Top-level keys that are this device's own, left out of the file.
 /// `drinker` ("For") is often a person's name: it stays home.
-const LOCAL_KEYS: &[&str] = &["lastUsedAt", "deletedAt", "pinRank", "drinker"];
+/// `importSource` is the whole file this recipe was imported from, with
+/// whatever the source app put in it (a decaid `context.drinkerName`); it
+/// stays for re-import here, and the share carries attribution only through
+/// the recipe's own credit, source link and `provenance: imported`.
+const LOCAL_KEYS: &[&str] = &[
+    "lastUsedAt",
+    "deletedAt",
+    "pinRank",
+    "drinker",
+    "importSource",
+];
 
 /// Provenance kinds that still mean something on another device: a
 /// template slug and an import format. The rest name this device's runs,
@@ -226,6 +236,7 @@ mod tests {
             ("newer", "x"),
         ] {
             let doc = json!({"v": 1, "id": "recipe:a", "name": "Cup", "drinker": "Example Person",
+                "importSource": {"context": {"drinkerName": "Example Person"}},
                 "credit": "Example Author", "sourceUrl": "https://example.com/cup",
                 "provenance": {"type": kind, key: "shot:0001"}, "steps": []});
             let plan = recipe_export_plan(&doc, &[], &[], &[]).unwrap();
