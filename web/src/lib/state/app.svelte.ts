@@ -26,6 +26,7 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
+import type { PickRequest, PickVerdict } from '#lib/core/crema-core.js';
 import {
 	FollowStatus,
 	ForgetKind,
@@ -1221,6 +1222,19 @@ export class CremaApp {
 	get localRecipeView(): RecipeRunView | null {
 		void this.#recipeRev;
 		return this.localRecipe?.view ?? null;
+	}
+	/**
+	 * The pick gate (§3.4) on the core's own lock and run. Reactive to recipe
+	 * input; `null` when the core can't answer (callers refuse then).
+	 */
+	pickVerdict(request: PickRequest): PickVerdict | null {
+		void this.#recipeRev;
+		try {
+			const out = this.core.pick?.(JSON.stringify(request));
+			return out ? (JSON.parse(out) as PickVerdict) : null;
+		} catch {
+			return null;
+		}
 	}
 	/** Whether this app runs recipes on the core (the stage-2 boot), not the old facade. */
 	get localRecipesEnabled(): boolean { return this.localRecipe != null; }

@@ -101,7 +101,8 @@
 	} from '#lib/profiles/index.js';
 	import { formatRatio } from '#lib/utils/ratio.js';
 	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
-	import { WeightChipShows } from '#lib/core/crema-core.js';
+	import { PickerLayout, WeightChipShows } from '#lib/core/crema-core.js';
+	import { recipeBootPickLock } from '#lib/brew/pick-gate.js';
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
 	import {
 		getBeanStore,
@@ -1473,8 +1474,15 @@
 	const onRecipes = $derived(recipeRun.enabled);
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
-	/** The picker lock: a shot locks the profile rows, a guided brew every row. */
-	const pickLock = $derived(brewPickLock(lockInput));
+	/**
+	 * The picker lock. On the recipe boot, the core's gate: anything being
+	 * made locks every row (§3.4). On the facade, a shot locks the profile
+	 * rows, a guided brew every row.
+	 */
+	const pickLock = $derived.by(() => {
+		const gate = recipeBootPickLock();
+		return gate !== undefined ? gate : brewPickLock(lockInput);
+	});
 
 	/** A recipe amount: whole grams, or the ounces setting. */
 	function recipeWeight(g: number): string {
@@ -1504,12 +1512,12 @@
 		};
 	});
 
-	/** The picker's Manual rows: your recipes, then the built-ins you keep. */
+	/** The picker's Manual rows: your recipes and the built-ins you keep, in the library's order (core §5.1). */
 	const recipeItems = $derived.by<PickerItem[]>(() => {
 		const list: BrewRecipe[] = [...recipeStore.all, ...recipeStore.visibleBuiltins];
 		const sel = selection.recipe;
 		if (sel && !list.some((r) => r.id === sel.id)) list.push(sel);
-		return list.map((r) => {
+		return recipeStore.inLibraryOrder(list).map((r) => {
 			const method = methodLabel(r.method);
 			const est = recipeEstimateLabel(r);
 			return {
@@ -1927,16 +1935,15 @@
 	});
 	/** The dropdown's Profiles: the first three of that ranking (brew modes §2). */
 	const stripProfiles = $derived(allStripProfiles.slice(0, 3));
-	/** Every recipe as a dropdown row: the selected one, then the ones you have run, then favourites. */
+	/** Every recipe as a dropdown row: the selected one, then the library's order (core §5.1: pinned, then last made). */
 	const allStripRecipes = $derived.by<StripRecipeRow[]>(() => {
 		const list: BrewRecipe[] = [...recipeStore.all, ...recipeStore.visibleBuiltins];
 		const sel = selection.recipe;
 		if (sel && !list.some((r) => r.id === sel.id)) list.push(sel);
-		const rank = (r: BrewRecipe) =>
-			r.id === sel?.id ? 0 : recipeStore.isDefault(r) ? 1 : r.favourite ? 2 : 3;
-		return list
+		return recipeStore
+			.inLibraryOrder(list)
 			.map((r, i) => ({ r, i }))
-			.sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
+			.sort((a, b) => Number(b.r.id === sel?.id) - Number(a.r.id === sel?.id) || a.i - b.i)
 			.map(({ r }) => {
 				const method = methodLabel(r.method);
 				const temp = r.tempC != null ? (prefs.tempUnit === 'C' ? `${Math.round(r.tempC)} °C` : formatTemp(r.tempC, prefs.tempUnit)) : null;
@@ -1949,7 +1956,17 @@
 				};
 			});
 	});
-	const stripRecipes = $derived(allStripRecipes.slice(0, 3));
+	/**
+	 * The dropdown's Recipes: the selected one, then the core's phone picker
+	 * rows (pinned, then recent, §5.2), three in all. With none pinned or
+	 * recent, the first three of the library, as before.
+	 */
+	const stripRecipes = $derived.by<StripRecipeRow[]>(() => {
+		const picked = new Set(recipeStore.pickerView(PickerLayout.Phone)?.ids ?? []);
+		if (picked.size === 0) return allStripRecipes.slice(0, 3);
+		const sel = selection.recipe?.id;
+		return allStripRecipes.filter((r) => r.id === sel || picked.has(r.id)).slice(0, 3);
+	});
 	/** Every live bag as a dropdown row, ranked as the bean picker ranks them. */
 	const allStripBeans = $derived.by<StripBeanRow[]>(() =>
 		rankForPicker(beanLibrary.beans.filter((b) => b.archivedAt == null), beanLibrary.activeBeanId)

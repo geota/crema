@@ -57,6 +57,11 @@ export function bootedRecipeView(): RecipeRunView | null {
 	return booted?.localRecipeView ?? null;
 }
 
+/** The booted app on the recipe boot; `null` on the facade or before boot. */
+export function bootedRecipeApp(): CremaApp | null {
+	return appBoot.kind === 'recipes' ? booted : null;
+}
+
 export interface BootDeps {
 	history: () => Promise<HistoryBootChoice | null>;
 	recipes: (runtime: AppRuntime | null) => Promise<CremaApp>;

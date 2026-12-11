@@ -598,8 +598,8 @@
 	/**
 	 * The library — the user's recipes plus the credited built-ins (hidden
 	 * ones only when revealed), grouped by method in label order: within a
-	 * group the user's own first (favourites, then most recent), then the
-	 * built-ins in catalogue order. Honors the page search.
+	 * group the core's library order (§5.1: pinned in the user's order, then
+	 * by last made, then by name). Honors the page search.
 	 */
 	const recipeGroups = $derived.by(() => {
 		const query = q.trim().toLowerCase();
@@ -617,7 +617,7 @@
 					);
 		const groups = new Map<string, BrewRecipe[]>();
 
-		for (const r of list) groups.set(r.method, [...groups.get(r.method) ?? [], r]);
+		for (const r of recipeStore.inLibraryOrder(list)) groups.set(r.method, [...groups.get(r.method) ?? [], r]);
 
 		return [...groups.entries()].sort(([a], [b]) => methodLabel(a).localeCompare(methodLabel(b))).map(([method, recipes]) => ({ method, recipes }));
 	});
