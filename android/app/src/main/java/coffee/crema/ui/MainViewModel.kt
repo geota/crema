@@ -197,6 +197,7 @@ class MainViewModel @JvmOverloads constructor(
         json = json,
         log = { appendLog(it) },
         writeDe1 = { target, bytes, urgent, ackUploadId, beforeWrite ->
+            de1WritesForTest?.invoke(target, bytes, urgent)
             ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite)
         },
         writeScale = { bytes -> scale.writeCommand(bytes) },
@@ -207,6 +208,12 @@ class MainViewModel @JvmOverloads constructor(
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
         faults = faults,
     )
+
+    /** Every DE1 write the lane hands the BLE manager (target, bytes, the
+     *  urgent Stop lane), for tests, on the lane's thread. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var de1WritesForTest: ((coffee.crema.core.WriteTarget, ByteArray, Boolean) -> Unit)? = null
 
     private val _ui = UiStore(MainUiState())
 

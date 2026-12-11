@@ -239,10 +239,11 @@ impl CremaCore {
                 ScheduleAction::Wake => PowerAction::Wake,
                 ScheduleAction::Sleep => PowerAction::Sleep,
             };
-            self.ask_power(
+            let _ = self.ask_power(
                 action,
                 PowerSource::Schedule { occurrence_ms },
                 PowerDeadline::Local(local_ms + SCHEDULE_GRACE_MS),
+                false,
             );
         }
         self.admit_power(Some(local_ms), None, &mut out);

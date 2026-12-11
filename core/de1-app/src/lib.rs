@@ -119,10 +119,11 @@ pub use flow_cal_writes::{
 };
 pub use ghc_read::{GHC_READ_FIRST_RETRY, GHC_READ_MAX_GAP};
 pub use grinder::{RECENT_GRINDS, device_scan_filters, grinder_shown_name, identify_device};
-pub use headless::HeadlessOutcome;
+pub use headless::{HeadlessAnswer, HeadlessOutcome};
 pub use machine_requests::{
     MAX_HOLD, MachineRequestDrop, MachineRequestRefusal, PROFILE_DOWNLOAD_GUARD,
 };
+pub use power::{PowerEnd, PowerStatus};
 pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
@@ -1314,6 +1315,10 @@ pub struct CremaCore {
     /// source, until the machine shows it (see [`crate::power`]). Survives
     /// [`reset`](Self::reset) (the link it bound to is let go first).
     power_intent: Option<crate::power::PowerIntent>,
+    /// The last intent's id ([`crate::power`]).
+    power_seq: u32,
+    /// How the last few intents ended, oldest first ([`crate::power`]).
+    power_ends: std::collections::VecDeque<(u32, crate::power::PowerEnd)>,
     /// The last schedule tick found a Bengle inside its scheduled wake
     /// window: idle sleep holds off (X18, #678).
     schedule_hold: bool,
@@ -1715,6 +1720,8 @@ impl CremaCore {
             schedule: de1_domain::wake_schedule::MachineSchedule::default(),
             schedule_runner: de1_domain::wake_schedule::ScheduleRunner::default(),
             power_intent: None,
+            power_seq: 0,
+            power_ends: std::collections::VecDeque::new(),
             schedule_hold: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
@@ -4484,6 +4491,8 @@ impl CremaCore {
         let schedule = std::mem::take(&mut self.schedule);
         let schedule_runner = std::mem::take(&mut self.schedule_runner);
         let power_intent = self.power_intent;
+        let power_seq = self.power_seq;
+        let power_ends = std::mem::take(&mut self.power_ends);
         // Upload numbers stay unique across a reconnect (see the field).
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
@@ -4502,6 +4511,8 @@ impl CremaCore {
         self.schedule = schedule;
         self.schedule_runner = schedule_runner;
         self.power_intent = power_intent;
+        self.power_seq = power_seq;
+        self.power_ends = power_ends;
         self.firmware_flash = firmware_flash;
         self.read_only = read_only;
         self.scale = scale;

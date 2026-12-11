@@ -243,7 +243,7 @@ class BackgroundConnectionController(
             // unless a companion association or a window's exemption allows a
             // background start; in the target case the app is foreground on its
             // screensaver.
-            desired && !running && (foreground || backgroundStartAllowed || exemptStart) -> startService()
+            desired && !running && !answeringRefusal && (foreground || backgroundStartAllowed || exemptStart) -> startService()
             !desired && running -> stopService()
         }
         // A leg came or went on a running service: its wake lock may change.
@@ -276,20 +276,33 @@ class BackgroundConnectionController(
         service.update(next)
     }
 
+    /** Inside a refused start's answer: nothing starts the service again. */
+    private var answeringRefusal = false
+
     /**
      * The service's answer for a start, for every start (a window's or the
      * charging keep-alive's): a refused startForeground() means no service
-     * runs, so nothing is tracked as running (#968). Not restarted from here:
+     * runs, so nothing is tracked as running (#968). Not restarted from here,
+     * nor from anything the answer sets off (the window ending drops its leg,
+     * which reconciles): the refused instance finishes its teardown first, and
      * the next gate change or a return to the foreground tries again, so a
-     * refusal can't loop. Then the window hears it.
+     * refusal can't loop or race its own stop (#1027 review 8). Then the
+     * window hears it.
      */
     private fun onForegroundAnswer(ok: Boolean) {
-        if (!ok) {
-            running = false
-            service.wanted = false
-            shownMode = null
+        if (ok) {
+            onServiceForeground(ok)
+            return
         }
-        onServiceForeground(ok)
+        running = false
+        service.wanted = false
+        shownMode = null
+        answeringRefusal = true
+        try {
+            onServiceForeground(false)
+        } finally {
+            answeringRefusal = false
+        }
     }
 
     private fun startService() {

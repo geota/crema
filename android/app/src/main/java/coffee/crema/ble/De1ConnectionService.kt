@@ -70,8 +70,10 @@ class De1ConnectionService : Service() {
             // SecurityException, or ForegroundServiceStartNotAllowedException.
             Log.w(TAG, "startForeground refused", e)
             inForeground = false
+            // Stopped before the answer: nothing it sets off can start a new
+            // instance that this stop would then end (#1027 review 8).
+            stopSelf(startId)
             onForeground?.invoke(false)
-            stopSelf()
             return START_NOT_STICKY
         }
         inForeground = true

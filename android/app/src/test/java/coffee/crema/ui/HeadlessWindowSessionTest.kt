@@ -351,6 +351,85 @@ class HeadlessWindowSessionTest {
         assertEquals(0, quitFires, "HeadlessDone skips sleep-on-quit")
     }
 
+    /** A notification at the core's own clock (`elapsedRealtime`), as the
+     *  BLE manager stamps it. */
+    private fun notifyNow(vm: MainViewModel, source: coffee.crema.core.NotificationSource, bytes: ByteArray) {
+        val now = android.os.SystemClock.elapsedRealtime().toULong()
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(source, bytes, now))
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+    }
+
+    private fun stateNow(vm: MainViewModel, state: Int, substate: Int = 0) =
+        notifyNow(vm, coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), substate.toByte()))
+
+    /**
+     * Row 27's companion (#1027 review): the core's idle deadline ("Sleep
+     * after" 15 min) passes during a group-head shot in a window. Captured at
+     * the lane's DE1 write, on one clock: no Sleep and no Idle goes out while
+     * the DE1 pours (only the shot's own volume Stop, on its urgent lane;
+     * the test machine never honours it). After it, the timer sleeps the DE1
+     * as ever, and the capture sees that Sleep.
+     */
+    @Test
+    fun row27_noSleepOrIdleWriteWhileAGroupHeadShotOutlastsTheIdleDeadline() {
+        coffee.crema.persist.SafeFile.openAllForTest()
+        kotlinx.coroutines.runBlocking {
+            val prefs = coffee.crema.settings.SettingsStore(app, coreJson)
+            prefs.load()
+            assertTrue(prefs.save(coffee.crema.settings.AppPrefs(de1Address = "02:00:00:00:00:01", idleSleepMin = 15)))
+        }
+        val vm = startWindow()
+        runService()
+        VmHarness.awaitStartupLoaded(vm)
+        VmHarness.idleUntil("connecting") { vm.windowForTest.phase == HeadlessWindow.Phase.Connecting }
+        // Requested states, apart from the shot's own Stop (its urgent lane).
+        val states = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val stops = java.util.concurrent.atomic.AtomicInteger()
+        vm.de1WritesForTest = { target, bytes, urgent ->
+            if (target == coffee.crema.core.WriteTarget.De1RequestedState) {
+                if (urgent) stops.incrementAndGet() else states += bytes[0].toInt()
+            }
+        }
+
+        val now = android.os.SystemClock.elapsedRealtime().toULong()
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).idleSleep(idleSleepInputJson(linkInput(true)), now))
+        stateNow(vm, SLEEP)
+        vm.windowForTest.onLink(true)
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertEquals(listOf(IDLE), states.toList(), "the window's one wake")
+        stateNow(vm, IDLE)
+        assertEquals(HeadlessWindow.Phase.Awake, vm.windowForTest.phase)
+        states.clear()
+
+        // 14 min 40 s idle, then a minute's pour, a sample every 5 s, the
+        // clocks running: the 15 min deadline and idle ticks pass mid-shot.
+        VmHarness.advance(14 * 60_000L + 40_000L)
+        VmHarness.drainCoreLane(vm)
+        assertEquals(emptyList(), states.toList(), "nothing before the deadline")
+        stateNow(vm, ESPRESSO, POURING)
+        repeat(12) { i ->
+            VmHarness.advance(5_000)
+            notifyNow(vm, coffee.crema.core.NotificationSource.DE1_SHOT_SAMPLE, sampleIn(listOf(0, 2, 2, 3)[minOf(i, 3)]))
+        }
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertEquals(emptyList(), states.toList(), "no Sleep and no Idle during the shot")
+        assertTrue(stops.get() > 0, "the shot's own volume stop still goes out")
+        assertEquals(HeadlessWindow.Phase.Awake, vm.windowForTest.phase)
+
+        // The shot ends: the countdown runs from here, and sleeps it.
+        stateNow(vm, IDLE)
+        VmHarness.advance(14 * 60_000L)
+        VmHarness.drainCoreLane(vm)
+        assertEquals(emptyList(), states.toList(), "not before 15 min idle")
+        VmHarness.advance(2 * 60_000L)
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idleUntil("the idle timer's Sleep write") { states.isNotEmpty() }
+        assertEquals(listOf(SLEEP), states.toList(), "the idle timer's Sleep")
+    }
+
     private companion object {
         val DEFAULT_GO_FOREGROUND = De1ConnectionService.goForeground
         const val SLEEP = 0

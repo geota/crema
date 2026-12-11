@@ -6,6 +6,7 @@ import coffee.crema.WakeNotices
 import coffee.crema.ble.BackgroundConnectionController
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.HeadlessOutcome
+import coffee.crema.core.PowerStatus
 import java.util.Date
 
 /** The [HeadlessWindow]'s session and platform side, in the session that runs it. */
@@ -35,25 +36,45 @@ internal class AndroidWindowPort(
 
     override fun stopLeg() = leg.stopHeadlessLeg()
 
-    override fun wake(unattended: Boolean): HeadlessOutcome = call("Headless wake") {
-        bridge.headlessWake(now().toULong(), unattended).also { deliver(it.output, null) }.outcome
+    override fun wake(unattended: Boolean, untilMs: Long?): Ask = ask("Headless wake") {
+        bridge.headlessWake(now().toULong(), unattended, untilMs?.toULong()).also { deliver(it.output, null) }
     }
 
-    override fun sleep(receipt: coffee.crema.ShotSleepReceipt?): HeadlessOutcome = call("Headless sleep") {
-        if (receipt == null) {
-            bridge.headlessSleep(now().toULong()).also { deliver(it.output, null) }.outcome
-        } else if (!notificationAuthorized(receipt)) {
+    override fun sleep(receipt: coffee.crema.ShotSleepReceipt?, token: String, untilMs: Long?): Ask {
+        if (receipt != null && !notificationAuthorized(receipt)) {
             appendLog("Sleep now: the notice is no longer authorized")
-            HeadlessOutcome.READ_ONLY
-        } else {
-            val prepared = bridge.prepareHeadlessSleep(receipt.token, now().toULong())
-            // Same command, accepted only at the existing BLE transport entry.
-            // A newer request or state report can invalidate it while queued.
-            deliver(prepared.output) {
-                notificationAuthorized(receipt) && bridge.acceptHeadlessSleep(receipt.token, now().toULong())
-            }
-            prepared.outcome
+            return Ask(HeadlessOutcome.READ_ONLY, null)
         }
+        return ask("Headless sleep") {
+            bridge.prepareHeadlessSleep(token, now().toULong(), untilMs?.toULong()).also { deliverGuarded(it.output, token, receipt) }
+        }
+    }
+
+    override fun admitSleep(intent: UInt, token: String, receipt: coffee.crema.ShotSleepReceipt?): HeadlessOutcome {
+        if (receipt != null && !notificationAuthorized(receipt)) {
+            appendLog("Sleep now: the notice is no longer authorized")
+            return HeadlessOutcome.READ_ONLY
+        }
+        return ask("Headless sleep") {
+            bridge.admitHeadlessSleep(intent, token, now().toULong()).also { deliverGuarded(it.output, token, receipt) }
+        }.outcome
+    }
+
+    /** A prepared Sleep goes out only if the core accepts it again at the
+     *  BLE transport entry (and a notification's receipt still holds): a
+     *  newer ask or state report can invalidate it while queued. */
+    private fun deliverGuarded(output: String, token: String, receipt: coffee.crema.ShotSleepReceipt?) {
+        deliver(output) {
+            (receipt == null || notificationAuthorized(receipt)) && bridge.acceptHeadlessSleep(token, now().toULong())
+        }
+    }
+
+    /** A status the bridge couldn't give: still waiting (the window's
+     *  deadlines end it). */
+    override fun status(intent: UInt): PowerStatus = runCatching { bridge.powerStatus(intent) }.getOrDefault(PowerStatus.Waiting)
+
+    override fun cancel(intent: UInt) {
+        runCatching { bridge.cancelPower(intent) }.onFailure { appendLog("Cancel power intent failed: ${it.javaClass.simpleName}") }
     }
 
     override fun sleepDueMs(): Long? = runCatching { bridge.idleSleepDueMs()?.toLong() }.getOrNull()
@@ -81,10 +102,12 @@ internal class AndroidWindowPort(
         const val TAG = "HeadlessWindow"
     }
 
-    /** A bridge call that failed is "not ready": the window asks again on its
-     *  next input, until its deadline. */
-    private fun call(label: String, block: () -> HeadlessOutcome): HeadlessOutcome = runCatching(block).getOrElse {
+    /** A bridge call that failed is "not ready" with no intent: the window
+     *  ends on its deadline. */
+    private fun ask(label: String, block: () -> coffee.crema.core.HeadlessResult): Ask = runCatching {
+        block().let { Ask(it.outcome, it.intent) }
+    }.getOrElse {
         appendLog("$label failed: ${it.javaClass.simpleName}")
-        HeadlessOutcome.NOT_READY
+        Ask(HeadlessOutcome.NOT_READY, null)
     }
 }

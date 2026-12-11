@@ -40,10 +40,20 @@
 //! replaces the idle policy's own "app sleep" flag, whose stale retry slept
 //! a machine woken right after (#1026 review 4, #1027 review 1). A read-only
 //! mirror never touches the intent.
+//!
+//! Each intent has an id, and how it ended is kept for the last few
+//! ([`CremaCore::power_status`]): a headless window forwards each ask at once
+//! and renders what became of it, holding nothing of its own (#1027 review
+//! 2). A *guarded* intent (a headless sleep on a shell that admits it again
+//! at transport entry) never goes out unprompted: only through the asking
+//! shell's call with its token ([`CremaCore::admit_headless_sleep`]), so the
+//! queued command can't outlive the state it was admitted on (#1027 review
+//! 10).
 
 use std::time::Duration;
 
 use de1_protocol::MachineState;
+use serde::{Deserialize, Serialize};
 
 use crate::headless::HeadlessOutcome;
 use crate::machine_requests::Initiator;
@@ -59,6 +69,42 @@ pub(crate) const POWER_MAX_SENDS: u8 = 2;
 /// a reconnect or the end of an upload's guard, short enough that a sleep
 /// asked minutes ago never lands on a machine someone has gone back to.
 pub(crate) const POWER_ASK_TTL: Duration = Duration::from_secs(60);
+
+/// How many ended intents [`CremaCore::power_status`] remembers.
+const POWER_ENDS_KEPT: usize = 8;
+
+/// How an intent ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PowerEnd {
+    /// The machine showed it. `sent`: its command went out (else the
+    /// machine was already there, or got there by another hand).
+    Answered { sent: bool },
+    /// The machine went the other way by another hand.
+    Overruled,
+    /// A newer ask the other way replaced it, or a schedule edit removed it.
+    Superseded,
+    /// Its link dropped before its command could go out.
+    LinkLost,
+    /// Someone at Crema's screen (a sleep only).
+    Attended,
+    /// Its deadline passed.
+    Expired,
+    /// Its asker withdrew it.
+    Cancelled,
+}
+
+/// What became of an intent ([`CremaCore::power_status`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PowerStatus {
+    /// It stands, its command not out yet.
+    Waiting,
+    /// It stands, its command out, the machine's answer due.
+    Sent,
+    /// It ended.
+    Ended(PowerEnd),
+    /// Not known (never asked, or ended too long ago).
+    Unknown,
+}
 
 /// Wake or sleep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +139,12 @@ pub(crate) enum PowerDeadline {
 /// See the module docs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PowerIntent {
+    /// Its id, for [`CremaCore::power_status`]; the same direction asked
+    /// again keeps it.
+    pub(crate) id: u32,
     pub(crate) action: PowerAction,
+    /// Goes out only through a call with its token (see the module docs).
+    guarded: bool,
     pub(crate) source: PowerSource,
     deadline: PowerDeadline,
     /// The link generation it binds to; `None`: the next link.
@@ -126,7 +177,7 @@ impl Admit {
         match self {
             Self::Sent => HeadlessOutcome::Sent,
             Self::Answered => HeadlessOutcome::AlreadyThere,
-            Self::Gone => HeadlessOutcome::NotReady,
+            Self::Gone => HeadlessOutcome::Gone,
             Self::Wait(outcome) => outcome,
         }
     }
@@ -151,26 +202,64 @@ impl CremaCore {
         self.power_intent
     }
 
+    /// What became of intent `id`.
+    pub fn power_status(&self, id: u32) -> PowerStatus {
+        if let Some(intent) = self.power_intent.filter(|i| i.id == id) {
+            return if intent.sent_on.is_some() {
+                PowerStatus::Sent
+            } else {
+                PowerStatus::Waiting
+            };
+        }
+        self.power_ends
+            .iter()
+            .rev()
+            .find(|(ended, _)| *ended == id)
+            .map_or(PowerStatus::Unknown, |(_, end)| PowerStatus::Ended(*end))
+    }
+
+    /// The asker withdraws intent `id` (a headless window ending): nothing
+    /// of it goes out after. Another intent is left alone.
+    pub fn cancel_power(&mut self, id: u32) {
+        if !self.read_only && self.power_intent.is_some_and(|i| i.id == id) {
+            self.end_power(PowerEnd::Cancelled);
+        }
+    }
+
+    /// The intent standing ends, `why`.
+    fn end_power(&mut self, why: PowerEnd) {
+        if let Some(intent) = self.power_intent.take() {
+            if self.power_ends.len() == POWER_ENDS_KEPT {
+                self.power_ends.pop_front();
+            }
+            self.power_ends.push_back((intent.id, why));
+        }
+    }
+
     /// The ready link's generation, with the machine's state seen on it.
     fn ready_link(&self) -> Option<u32> {
         (self.link.state_seen && self.idle_sleep.link_ready()).then_some(self.link.generation)
     }
 
     /// Record a new intent, superseding whatever stood (see the module
-    /// docs). `false`, recording nothing, on a read-only mirror.
+    /// docs). `guarded`: see the module docs. Its id; `None`, recording
+    /// nothing, on a read-only mirror.
     pub(crate) fn ask_power(
         &mut self,
         action: PowerAction,
         source: PowerSource,
         deadline: PowerDeadline,
-    ) -> bool {
+        guarded: bool,
+    ) -> Option<u32> {
         if self.read_only {
-            return false;
+            return None;
         }
-        let prev = self.power_intent.take();
+        let prev = self.power_intent;
         let in_flight = self.link.headless_written || prev.is_some_and(|p| p.sent_on.is_some());
         let mut next = PowerIntent {
+            id: 0,
             action,
+            guarded,
             source,
             deadline,
             link: self.ready_link(),
@@ -179,21 +268,29 @@ impl CremaCore {
             sends: 0,
         };
         if let Some(p) = prev.filter(|p| p.action == action) {
-            // The same direction again: what already went out for it counts.
+            // The same direction again: the same intent, and what already
+            // went out for it counts.
+            next.id = p.id;
             next.link = p.link.or(next.link);
             next.await_report = p.await_report;
             next.sent_on = p.sent_on;
             next.sends = p.sends;
+        } else {
+            self.end_power(PowerEnd::Superseded);
+            self.power_seq = self.power_seq.wrapping_add(1);
+            next.id = self.power_seq;
         }
         self.power_intent = Some(next);
-        true
+        Some(next.id)
     }
 
     /// A user's wake or sleep that went out another way (the power button's
     /// request): it supersedes, and counts as sent on this link.
     pub(crate) fn note_power_sent(&mut self, action: PowerAction) {
         let deadline = PowerDeadline::Core(self.clock + POWER_ASK_TTL);
-        if self.ask_power(action, PowerSource::User, deadline)
+        if self
+            .ask_power(action, PowerSource::User, deadline, false)
+            .is_some()
             && let Some(link) = self.ready_link()
         {
             self.mark_power_sent(link);
@@ -248,7 +345,13 @@ impl CremaCore {
         if !(answered || overruled) {
             return false;
         }
-        self.power_intent = None;
+        self.end_power(if answered {
+            PowerEnd::Answered {
+                sent: intent.sent_on.is_some(),
+            }
+        } else {
+            PowerEnd::Overruled
+        });
         if answered && intent.action == PowerAction::Wake {
             // The wake is when the countdown starts over, whoever woke the
             // machine: a countdown that ran out on that tick must not sleep
@@ -360,6 +463,10 @@ impl CremaCore {
                 Admit::Wait(HeadlessOutcome::Busy)
             };
         }
+        if intent.guarded {
+            // Only through its asker's call, with the token.
+            return Admit::Wait(HeadlessOutcome::NotReady);
+        }
         if !self.request_state(target, Initiator::Core, out) {
             return Admit::Wait(HeadlessOutcome::Busy);
         }
@@ -374,10 +481,13 @@ impl CremaCore {
             return;
         }
         let clock = self.clock;
-        self.power_intent = self.power_intent.filter(|i| match i.deadline {
-            PowerDeadline::Core(until) => clock <= until,
-            PowerDeadline::Local(until) => local_ms.is_none_or(|local| local <= until),
+        let expired = self.power_intent.is_some_and(|i| match i.deadline {
+            PowerDeadline::Core(until) => clock > until,
+            PowerDeadline::Local(until) => local_ms.is_some_and(|local| local > until),
         });
+        if expired {
+            self.end_power(PowerEnd::Expired);
+        }
     }
 
     /// The intent's command went out on `link`.
@@ -448,17 +558,18 @@ impl CremaCore {
             return;
         }
         let link = self.link.generation;
-        self.power_intent = self.power_intent.and_then(|mut intent| {
-            if intent.link != Some(link) {
-                return Some(intent);
-            }
-            if intent.sent_on == Some(link) && intent.sends < POWER_MAX_SENDS {
-                intent.link = None;
-                intent.await_report = false;
-                return Some(intent);
-            }
-            None
-        });
+        let Some(intent) = self.power_intent.as_mut() else {
+            return;
+        };
+        if intent.link != Some(link) {
+            return;
+        }
+        if intent.sent_on == Some(link) && intent.sends < POWER_MAX_SENDS {
+            intent.link = None;
+            intent.await_report = false;
+        } else {
+            self.end_power(PowerEnd::LinkLost);
+        }
     }
 
     /// Someone is at Crema's screen: a pending sleep is dropped.
@@ -468,7 +579,7 @@ impl CremaCore {
                 .power_intent
                 .is_some_and(|i| i.action == PowerAction::Sleep)
         {
-            self.power_intent = None;
+            self.end_power(PowerEnd::Attended);
         }
     }
 
@@ -478,10 +589,13 @@ impl CremaCore {
         if self.read_only {
             return;
         }
-        self.power_intent = self.power_intent.filter(|i| match i.source {
-            PowerSource::Schedule { occurrence_ms } => keep(i.action, occurrence_ms),
-            _ => true,
+        let dropped = self.power_intent.is_some_and(|i| match i.source {
+            PowerSource::Schedule { occurrence_ms } => !keep(i.action, occurrence_ms),
+            _ => false,
         });
+        if dropped {
+            self.end_power(PowerEnd::Superseded);
+        }
     }
 }
 
@@ -495,8 +609,18 @@ mod tests {
     use de1_domain::{BrewDefaults, ConnectSweepSettings, CupChanges, blank_profile};
     use de1_protocol::{MachineState, requested_state};
 
+    use super::{PowerEnd, PowerStatus};
     use crate::headless::HeadlessOutcome;
     use crate::{CoreOutput, CremaCore, Source};
+
+    impl CremaCore {
+        /// A guarded headless sleep's intent id.
+        fn headless_sleep_id(&mut self, now: Duration) -> u32 {
+            self.prepare_headless_sleep_until("t".to_owned(), now, None)
+                .intent
+                .expect("it stands")
+        }
+    }
 
     const SLEEP: [u8; 2] = [0, 0];
     const GOING_TO_SLEEP: [u8; 2] = [1, 0];
@@ -778,6 +902,148 @@ mod tests {
         assert_eq!(sleeps(&out), 0, "nothing ahead of the admission");
         assert!(core.accept_headless_sleep("t1", secs(3)));
         assert_eq!(sleeps(&core.presence_tick(0, 0, secs(4), 4_000)), 0);
+    }
+
+    /// #1027 review 10: a guarded sleep waiting out a lock never goes out
+    /// on its own, so its command can't be queued unguarded; its asker's
+    /// admission sends it, prepared, and the status follows it to the end.
+    #[test]
+    fn a_guarded_sleep_goes_out_only_through_its_askers_admission() {
+        let mut core = linked(IDLE);
+        core.firmware_lock_override = true;
+        let ask = core.prepare_headless_sleep_until("w1".to_owned(), secs(2), None);
+        assert_eq!(ask.outcome, HeadlessOutcome::FirmwareUpdate);
+        let id = ask.intent.expect("it stands");
+        assert_eq!(core.power_status(id), PowerStatus::Waiting);
+        core.firmware_lock_override = false;
+        assert_eq!(
+            sleeps(&report(&mut core, [2, 1], 3_000)),
+            0,
+            "not on its own"
+        );
+        assert_eq!(sleeps(&core.presence_tick(0, 0, secs(4), 4_000)), 0);
+        let (outcome, out) = core.admit_headless_sleep(id, "w1", secs(5));
+        assert_eq!(outcome, HeadlessOutcome::Sent);
+        assert_eq!(sleeps(&out), 1);
+        assert!(core.accept_headless_sleep("w1", secs(5)));
+        assert_eq!(core.power_status(id), PowerStatus::Sent);
+        report(&mut core, SLEEP, 6_000);
+        assert_eq!(
+            core.power_status(id),
+            PowerStatus::Ended(PowerEnd::Answered { sent: true })
+        );
+        assert_eq!(
+            core.admit_headless_sleep(id, "w1", secs(7)).0,
+            HeadlessOutcome::AlreadyThere
+        );
+    }
+
+    /// An admission names its intent: an older ask's admission never sends
+    /// the newer one standing in its place.
+    #[test]
+    fn an_admission_sends_only_its_own_intent() {
+        let mut core = linked(IDLE);
+        core.firmware_lock_override = true;
+        let old = core.headless_sleep_id(secs(2));
+        let _ = core.headless_wake_until(secs(3), false, None);
+        let new = core.headless_sleep_id(secs(4));
+        assert_ne!(old, new);
+        core.firmware_lock_override = false;
+        let (outcome, out) = core.admit_headless_sleep(old, "t", secs(5));
+        assert_eq!(outcome, HeadlessOutcome::Gone);
+        assert!(out.commands.is_empty());
+        assert_eq!(
+            core.admit_headless_sleep(new, "t", secs(5)).0,
+            HeadlessOutcome::Sent
+        );
+    }
+
+    /// How each intent ended, for the window that asked it.
+    #[test]
+    fn every_way_an_intent_ends_is_told() {
+        // Superseded while its prepared command is queued: Keep awake on
+        // an idle machine is answered at once, and the queued Sleep is
+        // refused at transport entry.
+        let mut core = linked(IDLE);
+        let sleep = core.prepare_headless_sleep_until("w".to_owned(), secs(2), None);
+        assert_eq!(sleep.outcome, HeadlessOutcome::Sent);
+        let sleep = sleep.intent.expect("it stands until accepted");
+        let wake = core.headless_wake_until(secs(3), false, None);
+        assert_eq!(wake.outcome, HeadlessOutcome::AlreadyThere);
+        assert!(!core.accept_headless_sleep("w", secs(3)), "never written");
+        assert_eq!(
+            core.power_status(sleep),
+            PowerStatus::Ended(PowerEnd::Superseded)
+        );
+        assert_eq!(
+            core.admit_headless_sleep(sleep, "w", secs(3)).0,
+            HeadlessOutcome::Gone
+        );
+        // Lost with its link, unsent.
+        let mut core = uploading();
+        let id = core.headless_sleep_id(secs(2));
+        drop_and_return(&mut core, 3_000);
+        assert_eq!(
+            core.power_status(id),
+            PowerStatus::Ended(PowerEnd::LinkLost)
+        );
+        // Someone at the screen.
+        let mut core = uploading();
+        let id = core.headless_sleep_id(secs(2));
+        core.idle_sleep(
+            IdleSleepInput::Activity {
+                kind: IdleActivity::Touch,
+            },
+            2_500,
+        );
+        assert_eq!(
+            core.power_status(id),
+            PowerStatus::Ended(PowerEnd::Attended)
+        );
+        // Run out.
+        let mut core = uploading();
+        let id = core.headless_sleep_id(secs(2));
+        let _ = core.on_tick(2_000 + TTL_MS + 1);
+        let _ = core.idle_sleep(IdleSleepInput::Tick, 2_000 + TTL_MS + 1);
+        assert_eq!(core.power_status(id), PowerStatus::Ended(PowerEnd::Expired));
+        // Withdrawn; another's id leaves it alone; a mirror withdraws nothing.
+        let mut core = uploading();
+        let id = core.headless_sleep_id(secs(2));
+        assert_eq!(
+            core.headless_sleep_id(secs(2)),
+            id,
+            "the same direction: the same intent"
+        );
+        core.cancel_power(id + 1);
+        assert_eq!(core.power_status(id), PowerStatus::Waiting);
+        core.set_read_only(true);
+        core.cancel_power(id);
+        assert_eq!(core.power_status(id), PowerStatus::Waiting);
+        core.set_read_only(false);
+        core.cancel_power(id);
+        assert_eq!(
+            core.power_status(id),
+            PowerStatus::Ended(PowerEnd::Cancelled)
+        );
+        assert_eq!(core.power_status(id + 7), PowerStatus::Unknown);
+    }
+
+    /// A window's own deadline: a wake asked with the link down stands for
+    /// the window's connect time, not the default minute, and none after.
+    #[test]
+    fn an_ask_stands_until_its_askers_deadline() {
+        for (back_ms, wakes_expected) in [(5 * MIN, 1), (11 * MIN, 0)] {
+            let mut core = linked(SLEEP);
+            let _ = core.de1_link_lost();
+            core.idle_sleep(IdleSleepInput::Link { ready: false }, 2_000);
+            let until = Duration::from_millis(2_000 + 10 * MIN);
+            let ask = core.headless_wake_until(secs(2), true, Some(until));
+            assert_eq!(ask.outcome, HeadlessOutcome::NotReady);
+            let _ = core.on_tick(back_ms);
+            core.idle_sleep(IdleSleepInput::Link { ready: true }, back_ms);
+            let out = report(&mut core, SLEEP, back_ms);
+            assert_eq!(wakes(&out), wakes_expected, "back at {back_ms}");
+        }
     }
 
     /// A read-only mirror never touches the intent: its asks are refused,
