@@ -77,6 +77,18 @@ describe('RecipeRunner', () => {
 		expect(render(run).querySelector('.rr-clock')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('0:40 left');
 	});
 
+	it('a step with no time and no target shows no figure', () => {
+		const { run } = fakeRun(
+			{
+				current: 's1',
+				steps: [step('s1', 1, StepStatus.Current)],
+				stepClock: { remainingMs: 4_000, atMs: 0, running: true, counts: ClockCounts.Up }
+			},
+			{ stepClockMs: 4_000 }
+		);
+		expect(render(run).querySelector('.rr-clock')).toBeNull();
+	});
+
 	it('lists the steps, marks the current one, and offers only the actions the core allows', () => {
 		const { run, act } = fakeRun({
 			current: 's2',
@@ -89,10 +101,10 @@ describe('RecipeRunner', () => {
 		expect([...t.querySelectorAll('.ms-step')].map((li) => li.classList.contains('is-now'))).toEqual([false, true]);
 		expect(t.querySelector('.ms-step .ms-badge')?.textContent).toBe('Done');
 		expect(t.querySelector('.rr-card')?.textContent).toContain('Pour slowly');
-		expect(t.querySelector('.rr-clock')?.textContent).toBe('0:30');
-		// The card doesn't repeat the row's label and numbers.
+		// A step with no time shows its target, never an elapsed clock (as Android).
+		expect(t.querySelector('.rr-clock')?.textContent).toBe('60 g');
+		// The card doesn't repeat the row's label.
 		expect(t.querySelector('.rr-card')?.textContent).not.toContain('Step s2');
-		expect(t.querySelector('.rr-card')?.textContent).not.toContain('60 g');
 		expect(buttons(t).map((b) => b.textContent)).toEqual(['Pause', 'Back', 'Skip', 'Next']);
 		buttons(t).find((b) => b.textContent === 'Next')!.click();
 		expect(act).toHaveBeenCalledWith(RunActionKind.Next);

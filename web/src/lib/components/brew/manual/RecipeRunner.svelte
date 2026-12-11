@@ -65,10 +65,6 @@
 		}
 	});
 
-	/** "m:ss" for a clock counting up, ms: whole seconds passed. */
-	function clock(ms: number): string {
-		return mss(Math.floor(ms / 1000));
-	}
 	/** "m:ss" for a countdown, ms: whole seconds left, so it reads 0:40 at the start and 0:00 at the end. */
 	function countdown(ms: number): string {
 		return mss(Math.ceil(ms / 1000));
@@ -149,10 +145,12 @@
 						<!-- The step's label and numbers are its highlighted row; the card adds its clock, progress and actions. -->
 						{#if current.prep}<p class="rr-note">{current.prep}</p>{/if}
 						{#if current.body}<p class="rr-body">{current.body}</p>{/if}
-						{#if run.stepClockMs != null}
-							<div class="rr-clock">
-								{#if stepCountsDown}{countdown(run.stepClockMs)} <span class="rr-clock-unit">left</span>{:else}{clock(run.stepClockMs)}{/if}
-							</div>
+						<!-- The time left on a timed step, else the step's target: never a second
+						     elapsed clock, the big clock is the run's (Android's stepFigure). -->
+						{#if stepCountsDown && run.stepClockMs != null}
+							<div class="rr-clock">{countdown(run.stepClockMs)} <span class="rr-clock-unit">left</span></div>
+						{:else if current.primary}
+							<div class="rr-clock">{current.primary}</div>
 						{/if}
 						{#if current.progress != null}
 							<div class="rr-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(current.progress * 100)}>
