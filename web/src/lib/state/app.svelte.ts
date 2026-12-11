@@ -623,6 +623,7 @@ export class CremaApp {
 	#recipeInput = Promise.resolve();
 	#disposeEffects: (() => void) | null = null;
 	#recipeFailed = false;
+	#lastRecipeOutage: string | null = null;
 	#recipeOutputs = new WeakSet<CoreOutput>();
 	#lastRecipeSelections: string | null = null;
 
@@ -1060,9 +1061,12 @@ export class CremaApp {
 	/** Same-page FIFO for real notification/tick and explicit runner inputs.
 	 * A failure may leave a sealed core handoff or journal; never run later
 	 * input against it. The production ordinary boot does not use this lane. */
-	#queueRecipe<T>(work: () => Promise<T>): Promise<T> {
+	#queueRecipe<T>(work: () => Promise<T>, live = false): Promise<T> {
 		const next = this.#recipeInput.then(async () => {
 			if (this.#recipeFailed) throw new Error('Local recipe input stopped; reload to recover');
+			// Live input keeps feeding the core while delivery is blocked;
+			// an explicit recipe action waits for the reload that delivers.
+			if (!live && this.localRecipe?.blocked) throw new Error('Recipe capture is waiting to be saved; reload to recover');
 			try {
 				const result = await work();
 				this.#syncLocalRecipeTick();
@@ -1076,6 +1080,15 @@ export class CremaApp {
 		});
 		this.#recipeInput = next.then(() => {}, () => {});
 		return next;
+	}
+
+	/** A failed intake or delivery: the completions wait in the core or the
+	 * inbox and the live input goes on. Only an uncertain core mutation stops it. */
+	#recipeOutage(e: unknown): void {
+		if (this.localRecipe?.halted) throw e;
+		const message = describeError(e);
+		if (message !== this.#lastRecipeOutage) this.state.log(`Recipe capture outage: ${message}`);
+		this.#lastRecipeOutage = message;
 	}
 
 	#recipeNow(monoMs = performance.now(), wallMs = Date.now()): RunNow {
@@ -1127,9 +1140,9 @@ export class CremaApp {
 				if (json === this.#lastRecipeSelections) return;
 				this.#lastRecipeSelections = json;
 				void this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-					await lease.input(null, () => { raw.setShotSelections(JSON.parse(json)); return { capture: null, output: null }; });
-					if (this.localRecipe!.attributed) await this.localRecipe!.checkpoint(lease, now(), null);
-				})).catch(() => {});
+					await lease.feed(() => raw.setShotSelections(JSON.parse(json)));
+					if (this.localRecipe!.attributed && this.localRecipe!.settled) await this.localRecipe!.checkpoint(lease, now(), null);
+				}), true).catch(() => {});
 			}
 		});
 	}
@@ -1143,9 +1156,9 @@ export class CremaApp {
 			const recipe = this.localRecipe!;
 			const ordinary: OrdinaryCompletion[] = [];
 			const result = await recipe.exclusive(async (lease) => {
-				// Check/recover the journal and exact predecessor before the raw
-				// core sees this input; a resolved promise is still inside the lease.
-				const result = await lease.input(null, () => ({ capture: null, output: perform() }));
+				// The raw core sees every live input, even while a delivery is
+				// blocked: its completions queue there until a drain takes them in.
+				const result = await lease.feed(perform);
 				const output = outputOf(result);
 				const completions: OrderedCompletion[] = [];
 				this.applyCoreOutput(output, completions);
@@ -1154,14 +1167,14 @@ export class CremaApp {
 				let physical = false;
 				for (const completion of completions) {
 					const { event, context, active } = completion;
-					physical = await commitAttributedShotCompletion(event, context, recipe, lease, (out) => this.applyCoreOutput(out), active, (work) => this.#queueRecipe(work));
+					physical = await commitAttributedShotCompletion(event, context, recipe, lease, (out) => this.applyCoreOutput(out), active, (work) => this.#queueRecipe(work), (e) => this.#recipeOutage(e));
 					if (!physical) ordinary.push({ ...completion, prepared: prepareOrdinaryShot(context, active) });
 				}
 				// Rowless FIFO heads (e.g. a lost former owner) need no fake
 				// physical metadata. A shot without its completion fails closed.
-				await lease.drain(null, null, async ({ capture }) => { if (capture) await this.#adoptRecipe(capture); });
+				await lease.drain(null, null, async ({ capture }) => { if (capture) await this.#adoptRecipe(capture); }).catch((e) => this.#recipeOutage(e));
 				if (this.#recipeFailed) throw new Error('Local recipe engine stopped; reload');
-				if (recipe.attributed && (discrete || output.events.some((e) => e.type === 'ShotStarted') ||
+				if (recipe.settled && recipe.attributed && (discrete || output.events.some((e) => e.type === 'ShotStarted') ||
 					(!physical && output.events.some((e) => e.type === 'CupChanged' || e.type === 'CupEnded')))) {
 					await recipe.checkpoint(lease, at, null);
 				}
@@ -1169,7 +1182,7 @@ export class CremaApp {
 				// its actual smoothed scale reading or tick into the ordered hand ABI
 				// only when its view names a hand step, never a machine-flow action.
 				const reading = output.events.find((e) => e.type === 'ScaleReading');
-				if ((reading || tick) && this.#hasHandRecipeStep() && !this.state.current.shotInProgress &&
+				if ((reading || tick) && recipe.settled && this.#hasHandRecipeStep() && !this.state.current.shotInProgress &&
 					!isAppStartedFlow(this.state.current.machineStateName)) {
 					const input: RecipeHandInput = reading?.type === 'ScaleReading'
 						? { kind: 'reading', role: DeviceRole.CupScale, weightG: reading.content.weight, flowGS: reading.content.flow }
@@ -1199,7 +1212,7 @@ export class CremaApp {
 			}
 			if (outputOf(result).events.some((e) => e.type === 'ShotCompleted') && !this.state.current.shotInProgress) shotFinished();
 			return result;
-		});
+		}, true);
 	}
 
 	get localRecipeView(): RecipeRunView | null { return this.localRecipe?.view ?? null; }

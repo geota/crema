@@ -443,6 +443,22 @@ pub fn default_refill_point_mm() -> f32 {
     de1_domain::DEFAULT_REFILL_POINT_MM
 }
 
+/// A stored capture inbox session entry's capture against the current
+/// local cut. Needs no core: recovery delivers it before any resume.
+#[wasm_bindgen(js_name = recipeEntrySessionCaptureJson)]
+pub fn recipe_entry_session_capture_json(
+    entry_json: &str,
+    facts_json: &str,
+) -> Result<String, String> {
+    de1_app::recipe_entry_session_capture_json(entry_json, facts_json)
+}
+
+/// A stored capture inbox unowned entry's ordinary `StoredShot` JSON.
+#[wasm_bindgen(js_name = recipeEntryUnownedJson)]
+pub fn recipe_entry_unowned_json(entry_json: &str) -> Result<String, String> {
+    de1_app::recipe_entry_unowned_json(entry_json)
+}
+
 /// The idle minutes before steam eco mode lowers the steam heater, for the
 /// setting's text. See `de1_domain::steam_eco_delay_minutes`.
 #[wasm_bindgen(js_name = steamEcoDelayMinutes)]
@@ -4320,6 +4336,10 @@ pub struct RecipeShotHandoff {
 }
 #[wasm_bindgen]
 impl RecipeShotHandoff {
+    /// The handle a durable capture inbox entry delivers through.
+    pub fn from_entry_json(entry_json: &str) -> Result<RecipeShotHandoff, String> {
+        de1_app::RecipeShotHandoff::from_entry_json(entry_json).map(|inner| Self { inner })
+    }
     pub fn snapshot_json(&self) -> Result<String, String> {
         self.inner.snapshot_json()
     }
@@ -4644,6 +4664,34 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_take_shot_json(capture_id, ctx)?
             .map(|inner| RecipeShotHandoff { inner }))
+    }
+    /// The sealed head as its durable inbox entry (`null` while none
+    /// matches), without taking it.
+    pub fn recipe_head_entry_json(
+        &self,
+        capture_id: Option<u32>,
+        ctx: Option<String>,
+    ) -> Result<String, String> {
+        Ok(self
+            .state()
+            .local_recipe_core()?
+            .recipe_head_entry_json(capture_id, ctx.as_deref())?
+            .unwrap_or_else(|| "null".into()))
+    }
+    /// The current session as a checkpoint entry (`null` when none is
+    /// available), stored behind an unowned completion.
+    pub fn recipe_checkpoint_entry_json(&self, at_json: &str) -> Result<String, String> {
+        Ok(self
+            .state()
+            .local_recipe_core()?
+            .recipe_checkpoint_entry_json(at_json)?
+            .unwrap_or_else(|| "null".into()))
+    }
+    /// Release the head once its entry is stored durably.
+    pub fn recipe_ack_entry_json(&self, entry_json: &str) -> Result<(), String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_ack_entry_json(entry_json)
     }
     /// The unowned head of completion `capture_id`, as `StoredShot` JSON
     /// (`null` when it has no telemetry).
