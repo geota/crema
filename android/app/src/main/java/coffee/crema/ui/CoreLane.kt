@@ -55,6 +55,11 @@ internal class CoreLane(
     /** The core's output for one MMR write's delivery (a Bengle's
      *  wake-schedule push lands once all its writes did). */
     private val mmrWriteResult: ((ByteArray, Boolean) -> String)? = null,
+    /** The core's final admission of a power write at transport entry
+     *  (`accept_power`): an output naming a token ([Event.PowerAdmission])
+     *  sends its requested-state write only if this accepts it, just before
+     *  the write (B1-4 review 2). */
+    private val acceptPower: ((String) -> Boolean)? = null,
     /** Debug-build fault injection (DESIGN.md §7): whether to drop a Stop
      *  or a plain requested-state write. [NoFaults] in a shipped build. */
     private val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.NoFaults,
@@ -174,7 +179,11 @@ internal class CoreLane(
         // first-reading deadline then reports the link dead).
         val grinderWrites = output.commands.filterIsInstance<Command.WriteGrinder>()
         if (grinderWrites.isNotEmpty()) executeGrinderWrites(grinderWrites)
-        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write)
+        // A wake or sleep the core prepared for admission at transport entry:
+        // the requested-state write goes out only once it accepts it there.
+        val powerToken = output.events.firstNotNullOfOrNull { (it as? Event.PowerAdmission)?.content?.token }
+        val powerGuard: (() -> Boolean)? = powerToken?.let { token -> { acceptPower?.invoke(token) == true } }
+        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write, powerGuard)
     }
 
     /** `Command.WriteGrinder`s, in order on one coroutine. */
@@ -297,7 +306,12 @@ internal class CoreLane(
      * to a UUID and writes; a profile header / frame write also gets its
      * synthesized ack. This is the machine-control path (AND5).
      */
-    private fun executeDe1Writes(writes: List<Command.WriteCharacteristic>, uploadId: UInt? = null, beforeDe1Write: (() -> Boolean)? = null) {
+    private fun executeDe1Writes(
+        writes: List<Command.WriteCharacteristic>,
+        uploadId: UInt? = null,
+        beforeDe1Write: (() -> Boolean)? = null,
+        powerGuard: (() -> Boolean)? = null,
+    ) {
         val batch = writes
         // The profile writes of this output: a header write supersedes every
         // older upload's remaining writes (cohort review 2026-10-28, #2 N2).
@@ -313,7 +327,13 @@ internal class CoreLane(
                     return@executeInOrder
                 }
                 if (profile == null) {
-                    val delivered = deliverDe1Write(c, stopWrite = false, beforeDe1Write = beforeDe1Write)
+                    // The power write's own admission, with the caller's guard.
+                    val guard = if (powerGuard != null && c.content.target == WriteTarget.De1RequestedState) {
+                        { (beforeDe1Write?.invoke() ?: true) && powerGuard() }
+                    } else {
+                        beforeDe1Write
+                    }
+                    val delivered = deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard)
                     if (c.content.target == WriteTarget.De1MmrWrite) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         mmrWriteResult?.let { deliver(it(bytes, delivered)) }

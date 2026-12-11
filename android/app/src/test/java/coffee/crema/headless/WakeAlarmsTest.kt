@@ -5,7 +5,14 @@ import android.app.Application
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import coffee.crema.core.MachineSchedule
+import coffee.crema.core.ScheduleLatch
+import coffee.crema.core.ScheduleTicket
 import coffee.crema.core.WakeTime
+import coffee.crema.persist.SafeFile
+import coffee.crema.settings.AppPrefs
+import coffee.crema.settings.SettingsStore
+import coffee.crema.ui.coreJson
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -18,8 +25,10 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * The scheduled wake's alarm (B1-4; session-holder deep dive §7.4 and §7.6
@@ -60,6 +69,17 @@ class WakeAlarmsTest {
         WakeAlarms.wallNow = System::currentTimeMillis
         WakeAlarms.zone = ZoneId::systemDefault
         WakeAlarms.arm(app, null)
+        WakeAlarms.cancelBackstop(app)
+        SafeFile.resetForTest()
+    }
+
+    private val wakeAlarms get() = alarms.scheduledAlarms.filter { shadowOf(it.operation).savedIntent.action == WakeAlarms.ACTION_WAKE }
+    private val backstops get() = alarms.scheduledAlarms.filter { shadowOf(it.operation).savedIntent.action == WakeAlarms.ACTION_BACKSTOP }
+
+    /** The prefs as committed, with the schedule on, for this DE1. */
+    private fun commit(prefs: AppPrefs = AppPrefs(machineSchedule = schedule, de1Address = address)) {
+        SafeFile.openAllForTest()
+        runBlocking { SettingsStore(app, coreJson).save(prefs) }
     }
 
     @Test
@@ -74,7 +94,12 @@ class WakeAlarmsTest {
         assertEquals(sevenAm, intent.getLongExtra(WakeAlarms.EXTRA_DUE, 0))
         val local = LocalDateTime.parse("2026-12-07T07:00").toInstant(ZoneOffset.UTC).toEpochMilli()
         assertEquals(local, intent.getLongExtra(WakeAlarms.EXTRA_OCCURRENCE, 0))
-        assertEquals(WakeInstant(local, sevenAm), WakeAlarms.armed(app))
+        val revision = WakeAlarms.revision(app)
+        assertEquals(revision.toLong(), intent.getLongExtra(WakeAlarms.EXTRA_REVISION, -1))
+        assertEquals(address, intent.getStringExtra(WakeAlarms.EXTRA_MACHINE))
+        val ticket = ScheduleTicket(local, sevenAm, revision, address)
+        assertEquals(ticket, WakeAlarms.armed(app))
+        assertEquals(ticket, WakeAlarms.ticketOf(intent), "the alarm carries its own ticket")
     }
 
     /** Remotes never arm (B1-remote), nor a replay, a device with no DE1,
@@ -143,5 +168,127 @@ class WakeAlarmsTest {
         val eastern = LocalDateTime.parse("2026-12-07T07:00").toInstant(ZoneOffset.ofHours(-5)).toEpochMilli()
         // 07:00 Eastern is 04:00 Pacific, already past at 06:00 Pacific: tomorrow's.
         assertEquals(eastern + 86_400_000, alarms.nextScheduledAlarm?.triggerAtTime)
+    }
+
+    /** B1-4 review 13: every committed change to the schedule moves the
+     *  revision on, even one back to what it was; re-arming the same doesn't. */
+    @Test
+    fun the_revision_moves_on_with_every_schedule_change() {
+        WakeAlarms.arm(app, plan())
+        val first = WakeAlarms.revision(app)
+        WakeAlarms.arm(app, plan())
+        assertEquals(first, WakeAlarms.revision(app))
+        val later = schedule.copy(wakes = listOf(WakeTime(hour = 8u, minute = 0u, enabled = true)))
+        WakeAlarms.arm(app, plan(schedule = later))
+        val second = WakeAlarms.revision(app)
+        assertTrue(second > first)
+        WakeAlarms.arm(app, plan())
+        assertTrue(WakeAlarms.revision(app) > second, "back again is a new revision")
+        assertEquals(WakeAlarms.revision(app), WakeAlarms.armed(app)?.revision)
+    }
+
+    /** B1-4 review 13: only the alarm armed now, with the committed prefs
+     *  still arming it, is claimed; a stale one leaves the armed record. */
+    @Test
+    fun only_the_armed_alarm_is_claimed() {
+        commit()
+        val armed = assertNotNull(WakeAlarms.armed(app))
+        for (stale in listOf(
+            armed.copy(occurrenceMs = armed.occurrenceMs - 86_400_000),
+            armed.copy(revision = armed.revision - 1uL),
+            armed.copy(machine = "02:00:00:00:00:02"),
+        )) {
+            assertFalse(WakeAlarms.claim(app, stale), "$stale")
+            assertEquals(armed, WakeAlarms.armed(app), "a stale alarm leaves the armed one")
+        }
+        assertTrue(WakeAlarms.claim(app, armed))
+        assertNull(WakeAlarms.armed(app))
+        assertFalse(WakeAlarms.claim(app, armed), "claimed once")
+    }
+
+    /** An alarm armed before the committed prefs changed is not claimed. */
+    @Test
+    fun an_alarm_the_prefs_no_longer_arm_is_not_claimed() {
+        // The committed prefs moved to another DE1, while the record is
+        // still the old one's (the re-arm hadn't landed).
+        commit(AppPrefs(machineSchedule = schedule, de1Address = "02:00:00:00:00:02"))
+        WakeAlarms.arm(app, plan())
+        assertFalse(WakeAlarms.claim(app, assertNotNull(WakeAlarms.armed(app))))
+    }
+
+    /** B1-4 review 7: the committed schedule changed with the alarm's
+     *  re-arm not yet landed: the alarm's revision is stale. */
+    @Test
+    fun an_alarm_from_an_older_schedule_is_not_claimed() {
+        commit()
+        val armed = assertNotNull(WakeAlarms.armed(app))
+        // Another wake time lands in the file, its re-arm still on its way.
+        val prefsFile = java.io.File(app.filesDir, SettingsStore.FILE_NAME)
+        val original = prefsFile.readText()
+        val edited = original.replace("\"hour\":7", "\"hour\":9")
+        assertTrue(edited != original, original)
+        SafeFile.write(prefsFile, edited)
+        assertEquals(armed, WakeAlarms.armed(app))
+        assertFalse(WakeAlarms.claim(app, armed))
+    }
+
+    /** B1-4 review 8: Turn off schedule works on the prefs as committed,
+     *  before any session loaded them: the switch off, the alarm gone, the
+     *  revision moved on (an alarm on its way is refused). */
+    @Test
+    fun turn_off_schedule_works_before_the_prefs_load() {
+        commit()
+        val armed = assertNotNull(WakeAlarms.armed(app))
+        val before = runBlocking { SettingsStore(app, coreJson).load() }
+        SafeFile.resetForTest() // a new process: nothing loaded
+        assertTrue(runBlocking { SettingsStore(app, coreJson).turnOffSchedule() })
+        assertTrue(wakeAlarms.isEmpty())
+        assertNull(WakeAlarms.armed(app))
+        assertTrue(WakeAlarms.revision(app) > armed.revision)
+        assertFalse(WakeAlarms.claim(app, armed))
+        SafeFile.openAllForTest()
+        val stored = runBlocking { SettingsStore(app, coreJson).load() }
+        assertEquals(before.machineSchedule?.copy(enabled = false), stored.machineSchedule, "only the switch")
+        assertEquals(address, stored.de1Address)
+    }
+
+    /** B1-4 review 3: the occurrence latch outlives the process, never moving back. */
+    @Test
+    fun the_latch_is_kept() {
+        assertEquals(ScheduleLatch(null, null), WakeAlarms.latch(app))
+        WakeAlarms.saveLatch(app, ScheduleLatch(5L, null))
+        WakeAlarms.saveLatch(app, ScheduleLatch(null, 9L))
+        assertEquals(ScheduleLatch(5L, 9L), WakeAlarms.latch(app))
+    }
+
+    /** B1-4 review 4: an unattended wake arms the sleep backstop past its
+     *  cap; the user taking over or the machine seen asleep cancels it; the
+     *  system dropping it arms it again, at once if its time passed. */
+    @Test
+    fun the_sleep_backstop_follows_the_unattended_wake() {
+        WakeAlarms.noteUnattendedWake(app, 120)
+        val at = now + 120 * 60_000L + WakeAlarms.BACKSTOP_MARGIN_MS
+        val armed = backstops.single()
+        assertEquals(AlarmManager.RTC_WAKEUP, armed.type)
+        assertEquals(at, armed.triggerAtTime)
+        assertTrue(armed.isAllowWhileIdle)
+        assertEquals(at, WakeAlarms.backstopAt(app))
+        WakeAlarms.cancelBackstop(app)
+        assertTrue(backstops.isEmpty())
+        assertNull(WakeAlarms.backstopAt(app))
+
+        // Inexact without exact-alarm access: late beats never.
+        ShadowAlarmManager.setCanScheduleExactAlarms(false)
+        WakeAlarms.noteUnattendedWake(app, 120)
+        assertEquals(at, backstops.single().triggerAtTime)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+
+        // A reboot drops it; past its time it goes off at once.
+        alarms.scheduledAlarms.toList().forEach { a -> a.operation?.let { app.getSystemService(AlarmManager::class.java).cancel(it) } }
+        WakeAlarms.wallNow = { at + 60_000 }
+        WakeAlarms.rearmBackstop(app)
+        assertEquals(at + 60_000, backstops.single().triggerAtTime)
+        WakeAlarms.backstopFired(app)
+        assertNull(WakeAlarms.backstopAt(app))
     }
 }

@@ -44,7 +44,7 @@ class OwnStateReadsTest {
             "presence" to setOf("machineSchedule"),
             // Turn off schedule (B1-swipe) edits this device's own schedule,
             // the one its alarm armed; a remote never arms one.
-            "onWindowAction" to setOf("machineSchedule"),
+            "turnOffSchedule" to setOf("machineSchedule"),
         ),
         "FirmwareController.kt" to mapOf(
             // The holder's own machine reads.

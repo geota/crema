@@ -10,14 +10,23 @@ sealed interface WindowReason {
     val sleep: Boolean get() = false
 
     /**
-     * The schedule's alarm (B1-4) for wake occurrence [occurrenceLocalMs]
-     * (local wall-clock ms, the core's `schedule_next_due`), armed for UTC
-     * [dueUtcMs]. The window hands it to the core ([WindowPort.scheduleWake]),
-     * where it is the schedule's own power intent (SchedIdle, the
-     * occurrence's latch); the window never writes a wake for it (#821
-     * design check, Q3).
+     * The schedule's alarm (B1-4) with its [ticket]: the wake occurrence
+     * (local wall-clock ms, the core's `schedule_next_due`), its UTC instant,
+     * the schedule revision and the DE1 it was armed for. The window hands it
+     * to the core ([WindowPort.scheduleWake]), where it is the schedule's own
+     * power intent (SchedIdle, the occurrence's latch) if the ticket still
+     * holds; the window never writes a wake for it (#821 design check, Q3).
      */
-    data class ScheduledWake(val occurrenceLocalMs: Long, val dueUtcMs: Long) : WindowReason
+    data class ScheduledWake(val ticket: coffee.crema.core.ScheduleTicket) : WindowReason
+
+    /**
+     * The unattended wake's sleep backstop (B1-4 review 4): the cap ran out
+     * with no session left to keep it (Crema's process died). A sleep like
+     * the widget's, through the core's PowerIntent.
+     */
+    data object SleepBackstop : WindowReason {
+        override val sleep: Boolean get() = true
+    }
 
     /** The widget's Wake. */
     data object WidgetWake : WindowReason
@@ -115,13 +124,13 @@ interface WindowPort {
      *  itself once its fence admits it. */
     fun wake(unattended: Boolean, untilMs: Long?): Ask
 
-    /** Hand the schedule's alarm for wake occurrence [occurrenceLocalMs],
-     *  armed for UTC [dueUtcMs], to the core (`schedule_alarm`): the
+    /** Hand the schedule's alarm, its [ticket], to the core
+     *  (`schedule_alarm`): the
      *  schedule's own power intent, once per occurrence, standing for its
      *  grace. [HeadlessOutcome.GONE] with no intent: not due (fired
      *  already, by the tick or an earlier alarm, or no longer the
      *  schedule's). */
-    fun scheduleWake(occurrenceLocalMs: Long, dueUtcMs: Long): Ask
+    fun scheduleWake(ticket: coffee.crema.core.ScheduleTicket): Ask
 
     /** Ask the core for a guarded sleep (`ask_headless_sleep`) until
      *  [untilMs], writing nothing: it goes out only through [admitSleep]. */
@@ -312,7 +321,7 @@ class HeadlessWindow(private val port: WindowPort) {
             when {
                 // In process, the same latch as the tick (deep dive §7.4).
                 reason is WindowReason.ScheduledWake ->
-                    port.log("Scheduled wake, Crema open: ${port.scheduleWake(reason.occurrenceLocalMs, reason.dueUtcMs).outcome}")
+                    port.log("Scheduled wake, Crema open: ${port.scheduleWake(reason.ticket).outcome}")
                 reason.sleep -> {
                     // Asked and admitted once, by its authority now: Crema
                     // open, the link is normally ready. Nobody admits it
@@ -527,7 +536,7 @@ class HeadlessWindow(private val port: WindowPort) {
     private fun forwardSchedule(next: WindowReason.ScheduledWake): Boolean {
         if (!preflightOk) return true
         scheduleAsked = true
-        val answer = port.scheduleWake(next.occurrenceLocalMs, next.dueUtcMs)
+        val answer = port.scheduleWake(next.ticket)
         intent = answer.intent
         intentSent = false
         port.log("Headless window $windowId: asked $next (${answer.outcome})")

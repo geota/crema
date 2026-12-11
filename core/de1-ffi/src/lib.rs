@@ -358,6 +358,30 @@ impl From<de1_app::HeadlessOutcome> for HeadlessOutcome {
     }
 }
 
+/// The schedule's alarm as the shell armed it (B1-4): see
+/// `de1_app::ScheduleTicket`.
+#[derive(uniffi::Record)]
+pub struct ScheduleTicket {
+    /// The wake occurrence, local ms.
+    pub occurrence_ms: i64,
+    /// Its instant in the shell's zone, UTC ms.
+    pub due_utc_ms: i64,
+    /// The schedule revision it was armed under.
+    pub revision: u64,
+    /// The DE1 it was armed for (its Bluetooth address).
+    pub machine: String,
+}
+
+/// The schedule's occurrence latch, local ms (B1-4): see
+/// `CremaCore::schedule_latch`.
+#[derive(uniffi::Record)]
+pub struct ScheduleLatch {
+    /// The latest wake occurrence fired.
+    pub wake: Option<i64>,
+    /// The latest sleep occurrence fired.
+    pub sleep: Option<i64>,
+}
+
 /// A headless wake's or sleep's result ([`CremaBridge::headless_wake`],
 /// [`CremaBridge::ask_headless_sleep`]).
 #[derive(uniffi::Record)]
@@ -5837,22 +5861,25 @@ impl CremaBridge {
         }
     }
 
-    /// The schedule's alarm hands wake occurrence `occurrence_ms` (local
-    /// ms, from `schedule_next_due_json`), armed for UTC `due_utc_ms`, to
-    /// the core at local `local_ms`, UTC `utc_ms` and core clock `now_ms`:
-    /// the schedule's own power intent, once per occurrence. See
+    /// The schedule's alarm hands its `ticket` to the core at local
+    /// `local_ms`, UTC `utc_ms` and core clock `now_ms`: the schedule's own
+    /// power intent, if the ticket still holds and something is due. See
     /// `CremaCore::schedule_alarm`.
     pub fn schedule_alarm(
         &self,
-        occurrence_ms: i64,
-        due_utc_ms: i64,
+        ticket: ScheduleTicket,
         local_ms: i64,
         utc_ms: i64,
         now_ms: u64,
     ) -> HeadlessResult {
+        let ticket = de1_app::ScheduleTicket {
+            occurrence_ms: ticket.occurrence_ms,
+            due_utc_ms: ticket.due_utc_ms,
+            revision: ticket.revision,
+            machine: ticket.machine,
+        };
         let answer = self.core().schedule_alarm(
-            occurrence_ms,
-            due_utc_ms,
+            &ticket,
             local_ms,
             utc_ms,
             std::time::Duration::from_millis(now_ms),
@@ -5862,6 +5889,43 @@ impl CremaBridge {
             intent: answer.intent,
             output: self.emit(answer.out),
         }
+    }
+
+    /// The occurrence latch to keep across a restart. See
+    /// `CremaCore::schedule_latch`.
+    pub fn schedule_latch(&self) -> ScheduleLatch {
+        let (wake, sleep) = self.core().schedule_latch();
+        ScheduleLatch { wake, sleep }
+    }
+
+    /// Restore a kept latch. See `CremaCore::restore_schedule_latch`.
+    pub fn restore_schedule_latch(&self, latch: ScheduleLatch) {
+        self.core().restore_schedule_latch(latch.wake, latch.sleep);
+    }
+
+    /// The schedule revision the shell committed. See
+    /// `CremaCore::set_schedule_revision`.
+    pub fn set_schedule_revision(&self, revision: u64) {
+        self.core().set_schedule_revision(revision);
+    }
+
+    /// The DE1 this link is to (its Bluetooth address). See
+    /// `CremaCore::set_de1_link_id`.
+    pub fn set_de1_link_id(&self, id: String) {
+        self.core().set_de1_link_id(&id);
+    }
+
+    /// Admit every power write at transport entry. See
+    /// `CremaCore::set_power_transport_admission`.
+    pub fn set_power_transport_admission(&self, on: bool) {
+        self.core().set_power_transport_admission(on);
+    }
+
+    /// The final admission of a power write at transport entry. See
+    /// `CremaCore::accept_power`.
+    pub fn accept_power(&self, token: String, now_ms: u64) -> bool {
+        self.core()
+            .accept_power(&token, std::time::Duration::from_millis(now_ms))
     }
 
     /// What became of power intent `intent`. See `CremaCore::power_status`.

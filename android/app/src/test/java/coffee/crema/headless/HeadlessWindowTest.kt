@@ -132,7 +132,8 @@ class HeadlessWindowTest {
 
         /** The core's `schedule_alarm`: the schedule's standing wake for
          *  the occurrence, else a new wake ask once per occurrence. */
-        override fun scheduleWake(occurrenceLocalMs: Long, dueUtcMs: Long): Ask {
+        override fun scheduleWake(ticket: coffee.crema.core.ScheduleTicket): Ask {
+            val occurrenceLocalMs = ticket.occurrenceMs
             scheduleAsks += occurrenceLocalMs
             scheduleIntent?.takeIf { it.first == occurrenceLocalMs && intent?.id == it.second }?.let {
                 return Ask(admit(prepared = false), intent?.id)
@@ -277,6 +278,9 @@ class HeadlessWindowTest {
         token, "shot:01919999-0000-7000-8000-000000000001",
         coffee.crema.NoticeMachine("02:00:00:00:00:01", "normal"),
     )
+
+    /** A schedule alarm's ticket for occurrence [occurrence]. */
+    private fun ticket(occurrence: Long) = coffee.crema.core.ScheduleTicket(occurrence, occurrence, 1uL, "02:00:00:00:00:01")
 
     private fun startWake(reason: WindowReason = WindowReason.WidgetWake, built: Boolean = true) =
         window.start(reason, builtSession = built, appInFront = false)
@@ -852,7 +856,7 @@ class HeadlessWindowTest {
      *  ask (never a headless wake), which the core sends on the report. */
     @Test
     fun a_scheduled_wake_is_the_cores_schedule_ask() {
-        startWake(WindowReason.ScheduledWake(occurrenceLocalMs = 7L, dueUtcMs = 7L))
+        startWake(WindowReason.ScheduledWake(ticket(7L)))
         assertEquals(listOf(7L), port.scheduleAsks)
         link(true)
         report(asleep = true)
@@ -866,7 +870,7 @@ class HeadlessWindowTest {
 
     @Test
     fun a_scheduled_wake_the_core_never_sends_ends_quietly() {
-        startWake(WindowReason.ScheduledWake(occurrenceLocalMs = 0, dueUtcMs = 0))
+        startWake(WindowReason.ScheduledWake(ticket(0)))
         link(true)
         report(asleep = false) // already awake: the core sends nothing
         assertNull(window.phase)
@@ -879,7 +883,7 @@ class HeadlessWindowTest {
     @Test
     fun a_scheduled_wake_that_is_not_due_ends_the_window_quietly() {
         port.scheduleDue = false
-        startWake(WindowReason.ScheduledWake(occurrenceLocalMs = 7L, dueUtcMs = 7L))
+        startWake(WindowReason.ScheduledWake(ticket(7L)))
         assertNull(window.phase)
         assertTrue(port.notices.isEmpty())
         assertTrue("endSession" in port.calls)
@@ -891,7 +895,7 @@ class HeadlessWindowTest {
     @Test
     fun a_scheduled_wake_is_handed_over_once_the_preflight_passes() {
         port.preflight = Preflight.Wait
-        startWake(WindowReason.ScheduledWake(occurrenceLocalMs = 7L, dueUtcMs = 7L))
+        startWake(WindowReason.ScheduledWake(ticket(7L)))
         link(true)
         assertTrue(port.scheduleAsks.isEmpty())
         port.preflight = Preflight.Ok
@@ -907,7 +911,7 @@ class HeadlessWindowTest {
      *  the same latch as the tick's. */
     @Test
     fun a_scheduled_wake_with_crema_open_is_only_the_core_ask() {
-        window.start(WindowReason.ScheduledWake(occurrenceLocalMs = 7L, dueUtcMs = 7L), builtSession = false, appInFront = true)
+        window.start(WindowReason.ScheduledWake(ticket(7L)), builtSession = false, appInFront = true)
         assertNull(window.phase)
         assertEquals(listOf(7L), port.scheduleAsks)
         assertTrue(port.calls.isEmpty())
@@ -917,7 +921,7 @@ class HeadlessWindowTest {
      *  phase, until Crema is opened; a widget's never does. */
     @Test
     fun turn_off_schedule_is_offered_on_a_scheduled_window_only() {
-        startWake(WindowReason.ScheduledWake(occurrenceLocalMs = 7L, dueUtcMs = 7L))
+        startWake(WindowReason.ScheduledWake(ticket(7L)))
         link(true)
         assertEquals(true, port.view?.turnOffSchedule)
         assertTrue(window.scheduledWindow)
@@ -1159,8 +1163,8 @@ class HeadlessWindowTest {
      *  user's ask. */
     @Test
     fun a_sleep_on_a_scheduled_wake_window_before_the_wake() {
-        startWake(WindowReason.ScheduledWake(occurrenceLocalMs = 0L, dueUtcMs = 0L))
-        ask(WindowReason.ScheduledWake(occurrenceLocalMs = 0L, dueUtcMs = 0L))
+        startWake(WindowReason.ScheduledWake(ticket(0L)))
+        ask(WindowReason.ScheduledWake(ticket(0L)))
         assertEquals(listOf(0L), port.scheduleAsks)
         assertEquals(HeadlessWindow.Phase.Connecting, window.phase)
         ask(WindowReason.WidgetSleep)
@@ -1175,7 +1179,7 @@ class HeadlessWindowTest {
      *  ask, which the core sends whatever became of the schedule's. */
     @Test
     fun a_users_wake_on_a_scheduled_window_is_sent() {
-        startWake(WindowReason.ScheduledWake(occurrenceLocalMs = 0L, dueUtcMs = 0L))
+        startWake(WindowReason.ScheduledWake(ticket(0L)))
         ask(WindowReason.WidgetWake)
         link(true)
         report(asleep = true)
