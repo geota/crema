@@ -9,8 +9,9 @@ import android.util.Log
 import coffee.crema.SessionOwner
 
 /**
- * A headless window's notification actions (Sleep now, Keep awake) and its
- * backstop alarm (#821). Not exported: only Crema's own immutable pending
+ * A headless window's notification actions (Sleep now, Keep awake, and on
+ * a scheduled wake's window Turn off schedule, B1-swipe) and its backstop
+ * alarm (#821). Not exported: only Crema's own immutable pending
  * intents reach it. Each carries the window's id; one for a window that is
  * over does nothing, and nothing here ever builds a session: with no live
  * session there is no window to act on.
@@ -31,6 +32,7 @@ class WindowActionReceiver : BroadcastReceiver() {
         const val ACTION_SLEEP_NOW = "coffee.crema.headless.SLEEP_NOW"
         const val ACTION_KEEP_AWAKE = "coffee.crema.headless.KEEP_AWAKE"
         const val ACTION_BACKSTOP = "coffee.crema.headless.BACKSTOP"
+        const val ACTION_TURN_OFF_SCHEDULE = "coffee.crema.headless.TURN_OFF_SCHEDULE"
         const val EXTRA_WINDOW_ID = "coffee.crema.headless.WINDOW_ID"
         private const val TAG = "HeadlessWindow"
 
@@ -39,6 +41,7 @@ class WindowActionReceiver : BroadcastReceiver() {
         private fun requestCode(action: String) = when (action) {
             ACTION_SLEEP_NOW -> 0x5101
             ACTION_KEEP_AWAKE -> 0x5102
+            ACTION_TURN_OFF_SCHEDULE -> 0x5104
             else -> 0x5103
         }
 

@@ -886,6 +886,14 @@ impl RunRecord {
     }
 }
 
+/// Read back through the stored-run decoder, so a durable capture inbox
+/// entry holds exactly the record its history write would.
+impl<'de> Deserialize<'de> for RunRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::from_value(Value::deserialize(d)?).map_err(|e| serde::de::Error::custom(e.0))
+    }
+}
+
 impl Serialize for RunRecord {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let mut m = s.serialize_map(None)?;

@@ -170,6 +170,16 @@ class MainViewModel @JvmOverloads constructor(
     @get:androidx.annotation.VisibleForTesting
     internal val bridgeForTest: CremaBridge get() = bridge
 
+    init {
+        // Every wake or sleep the core admits is admitted again at the BLE
+        // transport entry, so a write queued behind another never outlives
+        // its intent (B1-4 review 2).
+        bridge.setPowerTransportAdmission(true)
+        // The schedule's occurrence latch kept from earlier runs: an
+        // occurrence that fired never fires again (B1-4 review 3).
+        runCatching { bridge.restoreScheduleLatch(coffee.crema.headless.WakeAlarms.latch(app)) }
+    }
+
     /** Test seam: the foreground flags the start mode set, presence's and the
      *  keep-alive's, as seen now. */
     @get:androidx.annotation.VisibleForTesting
@@ -198,7 +208,8 @@ class MainViewModel @JvmOverloads constructor(
         log = { appendLog(it) },
         writeDe1 = { target, bytes, urgent, ackUploadId, beforeWrite ->
             de1WritesForTest?.invoke(target, bytes, urgent)
-            ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite)
+            de1TransportForTest?.invoke(beforeWrite)
+                ?: ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite)
         },
         writeScale = { bytes -> scale.writeCommand(bytes) },
         writeGrinder = { bytes -> grinder.writeCommand(bytes) },
@@ -206,6 +217,7 @@ class MainViewModel @JvmOverloads constructor(
         readState = { ble.readState() },
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
+        acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong()) },
         faults = faults,
         afterOutputApplied = { library.afterCoreOutputApplied() },
     )
@@ -215,6 +227,13 @@ class MainViewModel @JvmOverloads constructor(
     @androidx.annotation.VisibleForTesting
     @Volatile
     internal var de1WritesForTest: ((coffee.crema.core.WriteTarget, ByteArray, Boolean) -> Unit)? = null
+
+    /** A DE1 link for tests: takes each write instead of the BLE manager,
+     *  running its transport-entry check as the manager does ([CoreLane]'s
+     *  power admission); returns whether it was written. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var de1TransportForTest: (((() -> Boolean)?) -> Boolean)? = null
 
     private val _ui = UiStore(MainUiState())
 
@@ -1362,6 +1381,9 @@ class MainViewModel @JvmOverloads constructor(
                 session.readMachineInfo()
                 session.sweepRunner.onReady()
             }
+            // The DE1 this link is to: a scheduled wake goes out only to the
+            // one its alarm was armed for (B1-4 review 1).
+            ble.connectedAddress?.let { bridge.setDe1LinkId(it) }
             presence.linkIdleSleep(true)
             // Re-assert the stop targets on every (re)connect. The core now
             // carries them across `reset()` itself, so this is belt-and-braces
@@ -1520,13 +1542,35 @@ class MainViewModel @JvmOverloads constructor(
         lane.on<Event.MachineStateChanged> { event ->
             val state = event.content.state
             val asleep = state == coffee.crema.core.MachineState.Sleep || state == coffee.crema.core.MachineState.GoingToSleep
+            // Seen asleep: an unattended wake's backstop has nothing to sleep.
+            if (asleep) viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.cancelBackstop(app) }
             onMain {
                 window.onMachineState(asleep)
                 keepAliveLock.onMachineState(asleep)
                 pushKeepAliveLock()
             }
         }
-        lane.on<Event.ScheduleWoke> { onMain { window.onScheduleWoke() } }
+        // The scheduled wake's alarm (B1-4): it arms for a DE1 last seen as
+        // a classic one, and the next wake once one came due in process.
+        lane.on<Event.MmrValue> { event ->
+            val address = ble.connectedAddress
+            if (event.content.register == MmrRegister.MachineModel && address != null) {
+                viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.noteModel(app, address, event.content.value) }
+            }
+        }
+        // An occurrence fired (by the tick or the alarm): its latch is kept
+        // now, on the lane, before the write this output carries goes out,
+        // so a new process never fires it again (B1-4 review 3).
+        lane.on<Event.ScheduleDue> {
+            runCatching { coffee.crema.headless.WakeAlarms.saveLatch(app, bridge.scheduleLatch()) }
+            viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.rearm(app) }
+        }
+        // A wake nobody watches went out: its cap's backstop outlives the
+        // process (B1-4 review 4).
+        lane.on<Event.UnattendedWake> { event ->
+            val cap = event.content.cap_min.toInt()
+            viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.noteUnattendedWake(app, cap) }
+        }
         lane.on<Event.TimeToReady> { event ->
             val minutes = event.content.view.secs?.toLong()?.takeIf { it > 0 }?.let { ((it + 59) / 60).toInt() }
             onMain { window.onTimeToReady(minutes) }
@@ -4492,6 +4536,8 @@ class MainViewModel @JvmOverloads constructor(
         connection.hydrateRemembered(p.de1Address, p.scaleAddress, p.scaleName)
         // A headless window waits for this to know whether a DE1 is paired.
         devicesHydrated = true
+        // A launch re-arms the scheduled wake (after a force stop, B1-4).
+        viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.rearm(getApplication()) }
         coffee.crema.MachineNotices.revokeIfMachineChanged(getApplication(), noticeMachine())
         window.check()
         // The dose scale (#665): "Fill Brew's dose" to the core, then its link.
@@ -4545,10 +4591,47 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /**
+     * Turn off schedule (B1-swipe), from the scheduled window's notification,
+     * which may come before this session loaded its prefs (B1-4 review 8):
+     * the committed prefs get the switch off at once (which moves the
+     * schedule revision on and cancels the alarm, so the core refuses the
+     * alarm's ticket), then, once the prefs are loaded, the session's own
+     * schedule too, if its load read them before that write.
+     */
+    private fun turnOffSchedule() {
+        viewModelScope.launch {
+            val loaded = settings.loaded
+            val off = settings.turnOffScheduleCommitted()
+            android.util.Log.i("WakeAlarms", "Turn off schedule: committed ${if (off) "off" else "not written"}, session prefs ${if (loaded) "loaded" else "not loaded yet"}")
+            settings.ready.await()
+            _ui.value.machineSchedule?.takeIf { it.enabled }?.let { setMachineSchedule(it.copy(enabled = false)) }
+        }
+    }
+
+    /** Whether this session's prefs load landed, for tests. */
+    @androidx.annotation.VisibleForTesting
+    internal val settingsLoadedForTest: Boolean get() = settings.loaded
+
+    /** The session's user is at Crema's screen (the backstop leaves the
+     *  machine to them). */
+    val attended: Boolean get() = presence.appInForeground
+
+    /** When this session's core will sleep the machine by itself, UTC ms
+     *  (its "Sleep after" or an unattended wake's cap), or null when it
+     *  won't or is due now: the sleep backstop's check (B1-4 review 4). */
+    fun unattendedSleepAtWallMs(): Long? {
+        val now = SystemClock.elapsedRealtime()
+        val due = runCatching { bridge.idleSleepDueMs()?.toLong() }.getOrNull() ?: return null
+        return (due - now).takeIf { it > 0 }?.let { System.currentTimeMillis() + it }
+    }
+
+    /**
      * The scheduled wake / sleep (Settings → Machine sleep). Persisted and
      * handed to the core, which runs it while Crema is open, or kept connected
-     * in the background while plugged in (a Bengle also keeps the wake times
-     * in its firmware, so it wakes with Crema closed).
+     * in the background while plugged in; with exact alarms, a classic DE1's
+     * wake also starts a headless window with Crema closed (the save re-arms
+     * it, B1-4). A Bengle also keeps the wake times in its firmware, so it
+     * wakes with Crema closed.
      * A wake never changes the selected profile.
      */
     fun setMachineSchedule(schedule: coffee.crema.core.MachineSchedule) {
@@ -4594,6 +4677,9 @@ class MainViewModel @JvmOverloads constructor(
      *  counting in the background for as long as the process lives. */
     fun setAppForeground(foreground: Boolean) {
         presence.appInForeground = foreground
+        // Someone opened Crema: an unattended wake is attended now, and the
+        // core's own "Sleep after" holds; no backstop (B1-4 review 4).
+        if (foreground) viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.cancelBackstop(getApplication()) }
         // A history store that wouldn't open is tried again on each return (#310 P3a).
         if (foreground && historyLoad.isCompleted && _ui.value.historyHealth == coffee.crema.history.HistoryHealth.UNAVAILABLE) {
             retryHistory()
@@ -4658,6 +4744,9 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.headless.WindowActionReceiver.ACTION_SLEEP_NOW -> window.sleepNow(windowId)
             coffee.crema.headless.WindowActionReceiver.ACTION_KEEP_AWAKE -> window.keepAwake(windowId)
             coffee.crema.headless.WindowActionReceiver.ACTION_BACKSTOP -> window.onBackstop(windowId)
+            // B1-swipe: the schedule's switch, off; the DE1 is left as it is.
+            coffee.crema.headless.WindowActionReceiver.ACTION_TURN_OFF_SCHEDULE ->
+                if (window.scheduledWindow && windowId == window.windowId) turnOffSchedule()
         }
     }
 

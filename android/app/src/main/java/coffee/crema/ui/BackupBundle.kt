@@ -67,8 +67,29 @@ internal class BackupSnapshot(
     /** The deleted-shots ledger (#944, X28): a restored or new device won't re-import these. */
     val deletedShots: List<coffee.crema.core.DeletedShot> = emptyList(),
 ) {
+    private val base: coffee.crema.history.HistorySource by lazy { source ?: coffee.crema.history.ShotsDbSource(shots, full) }
+    private var opened: Pair<String?, coffee.crema.history.ShotWalk>? = null
+
+    /** Open the history walk now, at the capture boundary the bags were read
+     *  at (#1033 D), its write mark first (a mark never newer than the rows):
+     *  the stream's first walk is this one. Blocking. */
+    fun openWalk() = synchronized(this) {
+        if (opened == null) opened = base.writeMark() to base.openWalk()
+    }
+
+    /** Close a walk [openWalk] opened that no stream took. */
+    fun releaseWalk() = synchronized(this) { opened.also { opened = null } }?.second?.close()
+
+    private fun takeOpened() = synchronized(this) { opened.also { opened = null } }
+
     /** The history the streamed backup reads ([streamBackupZip]). */
-    val history: coffee.crema.history.HistorySource get() = source ?: coffee.crema.history.ShotsDbSource(shots, full)
+    val history: coffee.crema.history.HistorySource get() {
+        val pre = synchronized(this) { opened } ?: return base
+        return object : coffee.crema.history.HistorySource by base {
+            override fun writeMark(): String? = pre.first
+            override fun openWalk(): coffee.crema.history.ShotWalk = takeOpened()?.second ?: base.openWalk()
+        }
+    }
 }
 
 /** The notice for a backup that wrote nothing. */

@@ -341,7 +341,8 @@ impl OwnerRelease {
 
 /// A closed run: what the core records (§4.3, wired with the history writes
 /// in the app core).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunClosed {
     pub record: RunRecord,
     /// The resolved brew before Complete rearms the next cup.
@@ -522,7 +523,8 @@ impl BrewDebitPlan {
 /// The one actual row, allocated at live closure but not writable until the
 /// caller supplies its ordered bag facts. A failed match leaves it intact;
 /// successful completion consumes it. Never created by resume or import.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LiveBrewSummaryDraft {
     row: Option<crate::StoredShot>,
 }
@@ -631,8 +633,16 @@ impl RunClosed {
     }
 }
 
-/// Something the run did.
-#[derive(Debug, Clone, PartialEq)]
+/// Something the run did. Serialized only inside a durable capture inbox
+/// entry, never as a portable format.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum RunEvent {
     /// The clock started (a Start tap, or the first pour).
     Started,

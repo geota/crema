@@ -10,12 +10,23 @@ sealed interface WindowReason {
     val sleep: Boolean get() = false
 
     /**
-     * The schedule's alarm. The core schedule wakes the DE1 (the occurrence's
-     * latch, SchedIdle); the window never writes a wake for it (#821 design
-     * check, Q3). [occurrenceLocalMs] is the occurrence it fired for, local
-     * wall-clock ms, for the core once PR 4 hands it over.
+     * The schedule's alarm (B1-4) with its [ticket]: the wake occurrence
+     * (local wall-clock ms, the core's `schedule_next_due`), its UTC instant,
+     * the schedule revision and the DE1 it was armed for. The window hands it
+     * to the core ([WindowPort.scheduleWake]), where it is the schedule's own
+     * power intent (SchedIdle, the occurrence's latch) if the ticket still
+     * holds; the window never writes a wake for it (#821 design check, Q3).
      */
-    data class ScheduledWake(val occurrenceLocalMs: Long) : WindowReason
+    data class ScheduledWake(val ticket: coffee.crema.core.ScheduleTicket) : WindowReason
+
+    /**
+     * The unattended wake's sleep backstop (B1-4 review 4): the cap ran out
+     * with no session left to keep it (Crema's process died). A sleep like
+     * the widget's, through the core's PowerIntent.
+     */
+    data object SleepBackstop : WindowReason {
+        override val sleep: Boolean get() = true
+    }
 
     /** The widget's Wake. */
     data object WidgetWake : WindowReason
@@ -62,6 +73,9 @@ data class WindowView(
     /** Sleep now, Keep awake and Open: once awake. While waking the core
      *  takes neither action yet (the wake's report is still due). */
     val actions: Boolean,
+    /** Turn off schedule (B1-swipe): a window the schedule's alarm started,
+     *  in every phase, until Crema is opened (its Settings has the switch). */
+    val turnOffSchedule: Boolean = false,
 )
 
 /** A window notice, posted only when Background wake updates is on (X37). */
@@ -109,6 +123,14 @@ interface WindowPort {
      *  monotonic [untilMs] (null: the core's minute), which the core sends
      *  itself once its fence admits it. */
     fun wake(unattended: Boolean, untilMs: Long?): Ask
+
+    /** Hand the schedule's alarm, its [ticket], to the core
+     *  (`schedule_alarm`): the
+     *  schedule's own power intent, once per occurrence, standing for its
+     *  grace. [HeadlessOutcome.GONE] with no intent: not due (fired
+     *  already, by the tick or an earlier alarm, or no longer the
+     *  schedule's). */
+    fun scheduleWake(ticket: coffee.crema.core.ScheduleTicket): Ask
 
     /** Ask the core for a guarded sleep (`ask_headless_sleep`) until
      *  [untilMs], writing nothing: it goes out only through [admitSleep]. */
@@ -220,7 +242,7 @@ class HeadlessWindow(private val port: WindowPort) {
     var detached = false
         private set
 
-    /** A wake of this window went out (or the schedule's, for a scheduled wake). */
+    /** A wake of this window went out. */
     var wakeSent = false
         private set
 
@@ -228,8 +250,14 @@ class HeadlessWindow(private val port: WindowPort) {
      *  the window Awake. */
     private var wasAwake = false
 
-    /** The window's ask standing in the core; null with none (answered,
-     *  ended, or a scheduled wake's, which is the core schedule's). */
+    /** The schedule's alarm started this window (Turn off schedule). */
+    private var scheduled = false
+
+    /** A scheduled wake's ask went to the core (it waits for the preflight). */
+    private var scheduleAsked = false
+
+    /** The window's ask standing in the core; null with none (answered or
+     *  ended). */
     private var intent: UInt? = null
 
     /** What [WindowPort.status] last said of [intent]. */
@@ -270,6 +298,10 @@ class HeadlessWindow(private val port: WindowPort) {
     val notificationReceipt: coffee.crema.ShotSleepReceipt?
         get() = (reason as? WindowReason.NotificationAction)?.receipt?.takeIf { live }
 
+    /** A window the schedule's alarm started is running: its Turn off
+     *  schedule action applies. */
+    val scheduledWindow: Boolean get() = live && scheduled
+
     /** A window is running and nobody has opened Crema during it: a swipe
      *  from recents is ignored (X38). */
     val unattended: Boolean get() = live && !detached
@@ -287,7 +319,9 @@ class HeadlessWindow(private val port: WindowPort) {
         }
         if (appInFront) {
             when {
-                reason is WindowReason.ScheduledWake -> Unit // the core schedule wakes in process
+                // In process, the same latch as the tick (deep dive §7.4).
+                reason is WindowReason.ScheduledWake ->
+                    port.log("Scheduled wake, Crema open: ${port.scheduleWake(reason.ticket).outcome}")
                 reason.sleep -> {
                     // Asked and admitted once, by its authority now: Crema
                     // open, the link is normally ready. Nobody admits it
@@ -309,6 +343,8 @@ class HeadlessWindow(private val port: WindowPort) {
         }
         this.reason = reason
         this.builtSession = builtSession
+        scheduled = reason is WindowReason.ScheduledWake
+        scheduleAsked = false
         windowId = nextWindowId++
         detached = false
         wakeSent = false
@@ -413,14 +449,6 @@ class HeadlessWindow(private val port: WindowPort) {
         drive()
     }
 
-    /** The core schedule woke the DE1. */
-    fun onScheduleWoke() {
-        if (reason !is WindowReason.ScheduledWake || wakeSent) return
-        if (phase != Phase.Connecting) return
-        wakeSent = true
-        enter(Phase.Waking, WAKING_TIMEOUT_MS)
-    }
-
     /** The core's time to ready, whole minutes, null when not heating. */
     fun onTimeToReady(minutes: Int?) {
         readyInMin = minutes
@@ -479,10 +507,7 @@ class HeadlessWindow(private val port: WindowPort) {
      */
     private fun forward(next: WindowReason, user: Boolean = false): Boolean {
         reason = next
-        if (next is WindowReason.ScheduledWake) {
-            intent = null
-            return true
-        }
+        if (next is WindowReason.ScheduledWake) return forwardSchedule(next)
         val now = port.now()
         val timeout = if (next.sleep) SLEEP_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS
         // A fresh wait for the new ask, before anything is written.
@@ -498,6 +523,28 @@ class HeadlessWindow(private val port: WindowPort) {
         intent = answer.intent
         intentSent = false
         port.log("Headless window $windowId: asked $next (${answer.outcome})")
+        return render(answer.outcome)
+    }
+
+    /**
+     * The schedule's alarm to the core, once the preflight passes: the core
+     * checks the occurrence against the schedule the prefs load hands it.
+     * Not due there (fired already, or edited since the alarm was armed):
+     * nothing for the window to do, so it ends quietly. Returns false once
+     * it ended the window.
+     */
+    private fun forwardSchedule(next: WindowReason.ScheduledWake): Boolean {
+        if (!preflightOk) return true
+        scheduleAsked = true
+        val answer = port.scheduleWake(next.ticket)
+        intent = answer.intent
+        intentSent = false
+        port.log("Headless window $windowId: asked $next (${answer.outcome})")
+        if (answer.intent == null && answer.outcome == HeadlessOutcome.GONE) {
+            port.log("Headless window $windowId: the scheduled wake isn't due")
+            end()
+            return false
+        }
         return render(answer.outcome)
     }
 
@@ -687,6 +734,11 @@ class HeadlessWindow(private val port: WindowPort) {
                 Preflight.Wait -> Unit
             }
         }
+        // A scheduled wake waits for the preflight to hand its alarm over.
+        val schedule = reason as? WindowReason.ScheduledWake
+        if (schedule != null && !scheduleAsked && preflightOk && current != Phase.Starting) {
+            if (!forwardSchedule(schedule)) return
+        }
         if (current != Phase.Starting) {
             if (!sync()) return
             // The window's guarded sleep goes out only through its
@@ -696,12 +748,6 @@ class HeadlessWindow(private val port: WindowPort) {
             if (id != null && reason.sleep && !intentSent && preflightOk && (receipt == null || port.authorized(receipt))) {
                 if (!render(port.admitSleep(id, token, receipt))) return
             }
-        }
-        // The core schedule wakes it. Once the DE1 has reported a state the
-        // wake is due now; without one shortly, it was missed or the DE1 was
-        // already awake.
-        if (reason is WindowReason.ScheduledWake && phase == Phase.Connecting && linkReady && machineAsleep != null && !wakeSent) {
-            deadline = minOf(deadline, port.now() + WAKING_TIMEOUT_MS)
         }
         if (!checkDeadlines()) return
         update()
@@ -787,7 +833,7 @@ class HeadlessWindow(private val port: WindowPort) {
                 }
             }
         }
-        return WindowView(windowId, title, text, actions = current == Phase.Awake)
+        return WindowView(windowId, title, text, actions = current == Phase.Awake, turnOffSchedule = scheduled && !detached)
     }
 
     private fun refusal(outcome: HeadlessOutcome): String = when (outcome) {

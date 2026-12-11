@@ -7,6 +7,8 @@ import coffee.crema.core.HotWaterMode
 import coffee.crema.core.StoredHotWater
 import coffee.crema.core.initialHotWaterDose
 import coffee.crema.persist.eraseStore
+import coffee.crema.persist.inSaveOrder
+import coffee.crema.persist.SafeFile
 import coffee.crema.persist.SafeLoad
 import coffee.crema.persist.loadStore
 import coffee.crema.persist.SaveFloor
@@ -1002,6 +1004,37 @@ class SettingsStore(private val context: Context, private val json: Json) {
                     runCatching { json.encodeToString(StoredHotWater.serializer(), prefs.storedHotWater()) }
                         .onSuccess { saveItem(markerFile, it) }
                 }
+                // The scheduled wake's alarm follows the prefs as committed
+                // (an edit, a pairing, a role change), in save order.
+                if (saved) coffee.crema.headless.WakeAlarms.arm(context, coffee.crema.headless.WakeAlarms.Plan.of(prefs))
+                saved
+            }
+        }
+    }
+
+    /**
+     * Turn off schedule (B1-swipe) in the prefs as committed, before this
+     * session loaded them too (B1-4 review 8): the committed file, read and
+     * written back with only the schedule's switch off, in save order, and
+     * the alarm re-armed from it (the revision moves on, so an alarm already
+     * on its way is refused). Not a snapshot of this session's state, so the
+     * load floor doesn't hold it back. True when the committed schedule is
+     * off now (or there is none).
+     */
+    suspend fun turnOffSchedule(): Boolean = withContext(NonCancellable + Dispatchers.IO) {
+        saveLock.withLock {
+            inSaveOrder(file) {
+                // Only the file as committed: one read from a backup is left
+                // to the load, which keeps the damaged one aside first.
+                val read = SafeFile.peek(file) { decodePrefs(json, it) }
+                val prefs = (read as? SafeLoad.Loaded)?.takeIf { it.recoveredFrom == null }?.value ?: return@inSaveOrder false
+                val schedule = prefs.machineSchedule
+                if (schedule == null || !schedule.enabled) return@inSaveOrder true
+                val off = prefs.copy(machineSchedule = schedule.copy(enabled = false))
+                val saved = runCatching { json.encodeToString(PersistedPrefs.serializer(), off.toPersisted()) }
+                    .map { saveItem(file, it) }
+                    .getOrDefault(false)
+                if (saved) coffee.crema.headless.WakeAlarms.arm(context, coffee.crema.headless.WakeAlarms.Plan.of(off))
                 saved
             }
         }
@@ -1022,6 +1055,7 @@ class SettingsStore(private val context: Context, private val json: Json) {
             saveLock.withLock {
                 eraseStore(file)
                 eraseStore(markerFile)
+                coffee.crema.headless.WakeAlarms.arm(context, null)
             }
         }
     }

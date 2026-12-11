@@ -73,6 +73,7 @@ import type {
 	VisualizerSyncPrefs
 } from '#lib/core/crema-core.js';
 import { archiveLayout, photoMember } from './layout';
+import { recipeCapturePending } from '#lib/history-db/recipe-capture.js';
 
 /** localStorage key for the user's custom profiles (a `CremaProfile[]`). Mirror
  *  of `profiles/store`'s `CUSTOM_KEY` — read directly so the bundle carries the
@@ -328,6 +329,10 @@ async function backupParts(): Promise<BackupParts | null> {
 	if (!(await history.seriesReady())) {
 		throw new Error('Shot data is still loading — try again in a moment.');
 	}
+	// One capture boundary (#1033 D): the bags and the shots come from the
+	// same side of every local recipe capture. None may be pending, and none
+	// may land between the bags' snapshot and the walk's.
+	const before = await captureMark(history);
 	const beanStore = getBeanStore();
 	const settings = getSettingsStore();
 	const customProfiles = storedCustomProfiles();
@@ -339,12 +344,22 @@ async function backupParts(): Promise<BackupParts | null> {
 	// the source reads them: a snapshot, or the walk (R1w).
 	const shots = await history.exportShots();
 	try {
+		if ((await captureMark(history)) !== before) throw new Error(CAPTURE_PENDING);
 		return await backupPartsAround(shots, customProfiles, beans, roasters, settings, await shots.runs?.());
 	} catch (e) {
 		// Nothing of a walk outlives the backup that began it.
 		await shots.close();
 		throw e;
 	}
+}
+
+const CAPTURE_PENDING = 'A recipe shot is still being saved — try again in a moment.';
+
+/** Where local recipe capture stands: its last acknowledged checkpoint.
+ * Throws while a capture is pending. */
+async function captureMark(history: ReturnType<typeof getHistorySource>): Promise<string> {
+	if (await recipeCapturePending()) throw new Error(CAPTURE_PENDING);
+	return JSON.stringify((await history.recipeCheckpoint?.())?.stamp ?? null);
 }
 
 /** The rest of {@link backupParts}, around the shots it took. */

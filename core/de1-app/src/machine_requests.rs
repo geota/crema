@@ -479,6 +479,15 @@ impl CremaCore {
         true
     }
 
+    /// The state prepared under `token`, if that is the preparation.
+    pub(crate) fn prepared_target(&self, token: &str) -> Option<MachineState> {
+        self.request_guard
+            .prepared
+            .as_ref()
+            .filter(|(_, key, _)| key == token)
+            .map(|(target, _, _)| *target)
+    }
+
     /// Consume only the matching preparation. The caller reruns its fence
     /// before accounting; this never builds another write.
     pub(crate) fn take_prepared_state(&mut self, state: MachineState, token: &str) -> bool {

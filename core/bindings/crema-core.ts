@@ -2960,6 +2960,28 @@ export type Event =
 	/** A scheduled sleep put the idle machine to sleep (a Sleep write). */
 	| { type: "ScheduleSlept", content?: undefined }
 	/**
+	 * A wake nobody watches went out (a schedule occurrence or a headless
+	 * window's unattended wake): it sleeps after `cap_min` minutes unused
+	 * when "Sleep after" is Never (X36). A shell that can lose its process
+	 * while the machine heats keeps that promise outside it (B1-4: an
+	 * alarm that starts a sleep window).
+	 */
+	| { type: "UnattendedWake", content: {
+	/** The cap, minutes ([`de1_domain::idle_sleep::UNATTENDED_SLEEP_CAP_MIN`]). */
+	cap_min: number;
+}}
+	/**
+	 * This output's requested-state write is a wake or sleep prepared for
+	 * admission at transport entry: it goes out only if
+	 * [`CremaCore::accept_power`](crate::CremaCore::accept_power)`(token)`
+	 * accepts it there, just before the write (only for a shell that turned
+	 * on [`CremaCore::set_power_transport_admission`](crate::CremaCore::set_power_transport_admission)).
+	 */
+	| { type: "PowerAdmission", content: {
+	/** The preparation's token. */
+	token: string;
+}}
+	/**
 	 * The idle-sleep timer ("Sleep after") sent Sleep — see
 	 * [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
 	 * retried. The shells log it; the Sleep report that follows raises the
@@ -7106,6 +7128,12 @@ export interface LocalState {
 	 * them back. Replace still runs.
 	 */
 	deletedShotsUnavailable: boolean;
+	/**
+	 * An unfinished local recipe run owns shots here (#1033 D): Replace
+	 * would wipe them under it, so it's refused until the run ends. Merge
+	 * deletes nothing and still runs.
+	 */
+	recipeRunOpen: boolean;
 }
 
 /**
@@ -7434,6 +7462,49 @@ export interface PickLock {
 	note: string;
 }
 
+/** What a pick changes. */
+export enum PickTarget {
+	Profile = "profile",
+	Bag = "bag",
+	Grinder = "grinder",
+	Recipe = "recipe",
+	/** The library's "Load" of a profile. */
+	LibraryLoad = "libraryLoad",
+}
+
+/**
+ * Where a pick came from. Required, with no default: a caller can't get a
+ * verdict without saying who asks.
+ */
+export type PickOrigin = 
+	| { kind: "picker", content?: undefined }
+	| { kind: "favourite", content?: undefined }
+	| { kind: "makeAgain", content?: undefined }
+	| { kind: "saveAsNew", content?: undefined }
+	| { kind: "beansSetActive", content?: undefined }
+	| { kind: "profilesLoad", content?: undefined }
+	/** A paired remote, by its relay token. */
+	| { kind: "relay", content: string }
+	| { kind: "headless", content: HeadlessSource };
+
+/**
+ * One pick. `target`, `id` and `origin` are required, and no other field is
+ * accepted but `bagChangesProfile`.
+ */
+export interface PickRequest {
+	target: PickTarget;
+	/** The picked profile, bag, grinder or recipe id. */
+	id: string;
+	origin: PickOrigin;
+	/**
+	 * For a bag pick: whether the new bag links a different profile than the
+	 * bag in use. The bean library is the shell's, so it says; unknown
+	 * (`None`) is read as "changes", so a run is never left on the wrong
+	 * profile.
+	 */
+	bagChangesProfile?: boolean;
+}
+
 /** One row of a picker, as [`rank_for_picker`] reads it. */
 export interface PickerItem {
 	id: string;
@@ -7479,6 +7550,11 @@ export enum PlanCode {
 	 * still runs.
 	 */
 	DeletedShotsUnavailable = "deletedShotsUnavailable",
+	/**
+	 * A local recipe run is still open (#1033 D): Replace is refused until
+	 * it ends. Merge still runs.
+	 */
+	RecipeRunOpen = "recipeRunOpen",
 }
 
 /** One refusal or warning. */
@@ -8076,6 +8152,15 @@ export interface RangeCapability {
 	max: number;
 }
 
+/** One chip. */
+export interface RecipeChip {
+	/** The method id, or `builtin`. */
+	id: string;
+	/** What tapping it would show, under the other selections. */
+	count: number;
+	selected: boolean;
+}
+
 /** What the core holds about the devices. */
 export interface RecipeDeviceFacts {
 	/** The scale roles with a scale assigned. */
@@ -8424,12 +8509,51 @@ export interface RecipeLibraryMigration {
 	droppedIds: string[];
 }
 
+/** The library's selections. Every field is required. */
+export interface RecipeLibraryQuery {
+	/** The search text; blank is no search. */
+	text: string;
+	/** A method chip's id, narrowing the list to that method's hand brews. */
+	method?: string;
+	/** The Built-in chip: list the built-ins. */
+	showBuiltins: boolean;
+	/** List hidden built-ins too ("Show hidden"). */
+	showHidden: boolean;
+}
+
+/** Library › Recipes as the shells draw it. */
+export interface RecipeLibraryView {
+	/** The rows to show, in order. */
+	ids: string[];
+	/**
+	 * One chip per method with recipes, in list order. The shells label
+	 * each method as they do elsewhere.
+	 */
+	methodChips: RecipeChip[];
+	/** The Built-in chip. */
+	builtinChip: RecipeChip;
+	/** Hidden built-ins ("Show hidden (n)"). */
+	hiddenCount: number;
+}
+
 /** Recipe organisation after the restore, when it changes. */
 export interface RecipeMetaPlan {
 	action: PlanAction;
 	/** Written in order, as [`RecipeMeta::defaults`]. */
 	defaults: Record<string, string>;
 	hiddenBuiltins: string[];
+}
+
+/** The picker's Recipes section. */
+export interface RecipePickerView {
+	/** The rows, in order: library ids, or the hub menu's on a paired remote. */
+	ids: string[];
+	/** "All recipes ›": the library holds more than the rows show. */
+	more: boolean;
+	/** No pinned or recent recipe: one "+ New recipe" line instead of rows. */
+	collapsed: boolean;
+	/** The rows are the hub's menu. */
+	fromHub: boolean;
 }
 
 /** A run's phase. */
@@ -8493,10 +8617,7 @@ export interface RunHolds {
 	reloadWaits: boolean;
 }
 
-/**
- * Where a headless arm came from (§3.8). A headless source arms, and only
- * arms: its entry point can't express a step or a start.
- */
+/** A headless caller. */
 export enum HeadlessSource {
 	Mqtt = "mqtt",
 	HomeAssistant = "homeAssistant",
@@ -12117,6 +12238,42 @@ export enum PartialReason {
 	HistoryFull = "HistoryFull",
 }
 
+/** Why a pick is refused: what is being made. */
+export enum PickRefusal {
+	Shot = "shot",
+	Steam = "steam",
+	Water = "water",
+	Flush = "flush",
+	/** The hand-step clock is running or paused. */
+	Brew = "brew",
+}
+
+/** The gate's answer. */
+export type PickVerdict = 
+	| { kind: "refused", content: {
+	reason: PickRefusal;
+	message: string;
+}}
+	| { kind: "allowed", content: {
+	runEffect: RunEffect;
+	/** The shell offers Undo (the run ended). */
+	offerUndo: boolean;
+}};
+
+/** Which picker draws the section. */
+export enum PickerLayout {
+	Phone = "phone",
+	Wide = "wide",
+}
+
+/** Whose recipes the picker lists. */
+export enum PickerRole {
+	/** This device's own library. */
+	Local = "local",
+	/** A remote paired to a hub: the hub's menu only (§3.15). */
+	PairedRemote = "pairedRemote",
+}
+
 /**
  * Why a profile upload failed.
  * 
@@ -12489,6 +12646,22 @@ export type RowOutcome =
 	transient: boolean;
 	poison_candidate: boolean;
 }};
+
+/** What an allowed pick does to the run. */
+export type RunEffect = 
+	/** Nothing: no run, or the pick leaves it as it is. */
+	| { kind: "none", content?: undefined }
+	/** The run ends, with Undo. `partial` when any step is done. */
+	| { kind: "ended", content: {
+	partial: boolean;
+}}
+	/** The armed run is armed again for the next cup. */
+	| { kind: "rearmed", content?: undefined }
+	/**
+	 * The armed run resolves again: a "bean's profile" Shot step follows
+	 * the new bag's link.
+	 */
+	| { kind: "resolved", content?: undefined };
 
 /** How a sync run ended. */
 export type RunOutcome = 
