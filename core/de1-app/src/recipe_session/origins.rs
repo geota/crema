@@ -34,9 +34,11 @@
 //!     was replaced or the run deactivated meanwhile.
 //!   - **Steam is refused** until its completion reaches the run (R13,
 //!     R14): a Start would leave the card on Steam.
-//! - **Skip and End on a machine step** are the runner's, with its contract
-//!   (a close needs the group's evidence); on a hand step they stay the
-//!   hand input's.
+//! - **Skip, End, Pause and Resume on a machine step** are the runner's,
+//!   with its contract (a close needs the group's evidence); on a hand step
+//!   they stay the hand input's. A tick reaches the run on any step, so the
+//!   20-minute timeout, the Done card's fade and the Detach offer's end
+//!   happen on machine steps too.
 use super::*;
 use crate::MachineState;
 use de1_domain::{CremaProfile, HeadlessSource};
@@ -160,9 +162,14 @@ impl CremaCore {
             RunActionKind::Back | RunActionKind::Redo | RunActionKind::MarkDone => {
                 self.recipe_live_runner_action(action, at, bag, group_evidence)
             }
-            // On a machine step, Skip and End are the runner's: the hand
-            // input takes only hand steps.
-            RunActionKind::Skip | RunActionKind::End if self.recipe_on_machine_step() => {
+            // On a machine step, Skip, End, Pause and Resume are the
+            // runner's: the hand input takes only hand steps.
+            RunActionKind::Skip
+            | RunActionKind::End
+            | RunActionKind::Pause
+            | RunActionKind::Resume
+                if self.recipe_on_machine_step() =>
+            {
                 self.recipe_live_machine_step_action(action, at, bag, group_evidence)
             }
             RunActionKind::Start
