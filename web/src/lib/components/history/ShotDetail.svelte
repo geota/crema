@@ -8,6 +8,7 @@
 	import Icon from '#lib/icons/Icon.svelte';
 	import StarRating from '#lib/components/common/StarRating.svelte';
 	import DropIcon from 'phosphor-svelte/lib/DropIcon';
+	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
 	import GaugeIcon from 'phosphor-svelte/lib/GaugeIcon';
 	import ArrowUUpLeftIcon from 'phosphor-svelte/lib/ArrowUUpLeftIcon';
 	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
@@ -129,6 +130,7 @@
 		uploadTargets = [],
 		onUpload = null,
 		onLogAgain = null,
+		onSaveAsRecipe = null,
 		onUnsavedChange = null,
 		onPinnedChange = null,
 		phoneMenuOpen = $bindable(false),
@@ -188,6 +190,12 @@
 		 * Only rendered for brew rows.
 		 */
 		onLogAgain?: ((id: string) => void) | null;
+		/**
+		 * Save as recipe (recipes-unified §6.1, R11): opens the Includes
+		 * sheet for this shot, hand brew or run. `null` = not offered (the
+		 * recipe boot is off).
+		 */
+		onSaveAsRecipe?: ((id: string) => void) | null;
 		/**
 		 * Pin or unpin the shot (#311): a pinned shot keeps its raw capture past
 		 * the limit and is exempt from cleanup.
@@ -1505,6 +1513,11 @@
 					<CoffeeIcon aria-hidden="true" /> Start from shot
 				</button>
 			{/if}
+			{#if onSaveAsRecipe}
+				<button type="button" class="pshot-btn" onclick={() => onSaveAsRecipe?.(shotId)} data-testid="save-as-recipe-btn">
+					Save as recipe…
+				</button>
+			{/if}
 			<button type="button" class="pshot-btn is-primary" onclick={downloadCommunity}>
 				<DownloadSimpleIcon aria-hidden="true" /> {isBrew ? 'Export brew' : 'Export shot'}
 			</button>
@@ -1643,6 +1656,18 @@
 					)
 				]}
 			/>
+			{/if}
+			{#if onSaveAsRecipe}
+				<button
+					type="button"
+					class="st-btn st-btn-secondary"
+					onclick={() => onSaveAsRecipe?.(shotId)}
+					title="Make a recipe from this: its targets, not what was poured"
+					data-testid="save-as-recipe-btn"
+				>
+					<PlusIcon aria-hidden="true" />
+					Save as recipe…
+				</button>
 			{/if}
 			{#if onPinnedChange}
 				<button

@@ -22,7 +22,7 @@ import { untrack } from 'svelte';
 import type { BrewHistoryStats } from '#lib/core/crema-core.js';
 import { methodLabel } from '#lib/brew/methods.js';
 import { ListVersions } from './list-versions.svelte';
-import { shotPasses, sortShots, type ListFilters, type SortDir, type SortField } from './list-filter';
+import { shotPasses, sortShots, type HistoryChip, type ListFilters, type SortDir, type SortField } from './list-filter';
 import { brewStatsOf, methodOf, type ShotRow } from './model';
 import { COFFEE_FILTER_PREFIX, historySearch, shotCoffee } from './search';
 import type { Live } from '#lib/history-db/protocol.js';
@@ -37,6 +37,8 @@ export interface ListInputs {
 	readonly cutoff: number | null;
 	readonly profile: string;
 	readonly pinnedOnly: boolean;
+	/** The History chip; absent = All. */
+	readonly chip?: HistoryChip;
 	readonly bean: string;
 	readonly method: string;
 	readonly tags: readonly string[];
@@ -214,6 +216,7 @@ export class HistoryListModel {
 			cutoff: f.cutoff,
 			profile: f.profile,
 			pinnedOnly: f.pinnedOnly,
+			chip: f.chip,
 			bean: f.bean,
 			method: f.method,
 			tags: f.tags

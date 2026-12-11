@@ -1,0 +1,801 @@
+<script lang="ts">
+	/**
+	 * The one recipe editor (recipes-unified §6.2, R11), on the recipe boot.
+	 * One column of settings rows drawn from the core's `RecipeEditorView`:
+	 * the hero, Hand brew (only with a hand brew), Steps, Usually with,
+	 * Details and the foot. Every change is one `recipe_edit` op on a draft;
+	 * nothing autosaves. Save writes the draft; every way out with changes
+	 * asks once (`recipe_dirty`). Remove needs no confirmation and offers
+	 * Undo (the op's `undo`). A built-in reads only: Duplicate to edit.
+	 */
+	import ArrowDownIcon from 'phosphor-svelte/lib/ArrowDownIcon';
+	import ArrowUpIcon from 'phosphor-svelte/lib/ArrowUpIcon';
+	import CaretLeftIcon from 'phosphor-svelte/lib/CaretLeftIcon';
+	import CaretRightIcon from 'phosphor-svelte/lib/CaretRightIcon';
+	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
+	import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
+	import type { RecipeEditOp, StepField, StepKindInfo, StepView } from '#lib/core/crema-core.js';
+	import { DeviceRole, StepKindName, YieldMode } from '#lib/core/crema-core.js';
+	import {
+		editRecipe,
+		editorView,
+		recipeDirty,
+		recipeExportPlan,
+		recipeFacts,
+		refusalText,
+		suggestionText,
+		type RecipeDocJson
+	} from '#lib/brew/recipe-doc.js';
+	import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+	import { brewMethodPresets, isEspressoMethod, methodLabel } from '#lib/brew/methods.js';
+	import { getBeanStore } from '#lib/bean/store.svelte.js';
+	import { getProfileStore } from '#lib/profiles/store.svelte.js';
+	import { coffeeKey } from '#lib/history/search.js';
+	import { confirmDiscardChanges, guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
+	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { deleteRecipeText } from '#lib/components/shared/confirm-copy.js';
+	import { toast } from '#lib/components/shared/toast.svelte.js';
+	import { downloadBlob } from '#lib/utils/download.js';
+	import StGroup from '#lib/components/settings/StGroup.svelte';
+	import StRow from '#lib/components/settings/StRow.svelte';
+	import StStepper from '#lib/components/settings/StStepper.svelte';
+	import StSegment from '#lib/components/settings/StSegment.svelte';
+	import StSelect from '#lib/components/settings/StSelect.svelte';
+	import StToggle from '#lib/components/settings/StToggle.svelte';
+	import RecipeStepSheet from './RecipeStepSheet.svelte';
+	import { stepIcon } from './step-glyph.js';
+
+	let {
+		doc,
+		isNew = false,
+		onSaved,
+		onClose
+	}: {
+		/** The recipe as stored (or as New recipe / Save as recipe made it). */
+		doc: RecipeDocJson;
+		/** Not stored yet: Save creates it, and there is nothing to delete. */
+		isNew?: boolean;
+		onSaved?: (doc: RecipeDocJson) => void;
+		onClose: () => void;
+	} = $props();
+
+	const recipes = getRecipeStore();
+	const beans = getBeanStore();
+	const profileStore = getProfileStore();
+
+	// svelte-ignore state_referenced_locally
+	let saved = $state.raw<RecipeDocJson>(doc);
+	// svelte-ignore state_referenced_locally
+	let draft = $state.raw<RecipeDocJson>(doc);
+	const facts = $derived(recipeFacts());
+	const view = $derived(editorView(draft, facts));
+	const dirty = $derived(isNew || recipeDirty(saved, draft));
+
+	/** The step whose sheet is open, by id. */
+	let openStep = $state<string | null>(null);
+	let adding = $state(false);
+	const openView = $derived(openStep ? view.steps.find((s) => s.id === openStep) : undefined);
+
+	const guard = guardUnsavedChanges(() => dirty);
+
+	const profiles = $derived(profileStore.all.map((p) => ({ id: p.id, name: p.name })));
+	const methods = $derived(brewMethodPresets().filter((m) => !isEspressoMethod(m.id)));
+	const roasterName = (id: string | null | undefined): string | undefined =>
+		id ? beans.allRoasters.find((r) => r.id === id)?.name : undefined;
+	const coffees = $derived.by(() => {
+		const out = new Map<string, { coffeeKey: string; name: string; roaster?: string }>();
+		for (const b of beans.beans.filter((b) => !b.archivedAt && !b.deletedAt)) {
+			const roaster = roasterName(b.roasterId);
+			const key = coffeeKey(b.name, roaster);
+			if (key && !out.has(key)) out.set(key, { coffeeKey: key, name: b.name, roaster });
+		}
+		return [...out.values()];
+	});
+
+	const suggested = $derived(suggestionText(view.suggestedName, (m) => methodLabel(m)));
+	const title = $derived(view.name || suggested);
+	const recipeIssues = $derived(view.issues.filter((i) => !i.stepId));
+
+	/** Apply one op to the draft; a refusal says why and changes nothing. */
+	function apply(op: RecipeEditOp): ReturnType<typeof editRecipe> | null {
+		try {
+			const res = editRecipe(draft, op, facts);
+			if (res.refused) {
+				toast.error(refusalText(res.refused));
+				return null;
+			}
+			draft = res.doc;
+			return res;
+		} catch (e) {
+			toast.error(e instanceof Error ? e.message : String(e));
+			return null;
+		}
+	}
+
+	const field = (id: string) => (f: StepField) => apply({ type: 'setStepField', content: { id, field: f } });
+
+	function remove(step: StepView): void {
+		const res = apply({ type: 'removeStep', content: { id: step.id } });
+		const undo = res?.undo;
+		if (undo) toast.action(`Removed ${step.label}`, 'Undo', () => apply(undo));
+	}
+
+	function move(step: StepView, by: number): void {
+		apply({ type: 'moveStep', content: { id: step.id, to: step.number - 1 + by } });
+	}
+
+	function addStep(k: StepKindInfo): void {
+		const active = profileStore.activeId ? profileStore.get(profileStore.activeId) : undefined;
+		const fallback = active ?? profileStore.all[0];
+		const res = apply({
+			type: 'addStep',
+			content: {
+				kind: k.kind,
+				method: k.suggestsHandBrew && !view.brew ? 'pourover' : undefined,
+				profile:
+					k.kind === StepKindName.Shot && fallback
+						? { id: fallback.id, name: fallback.name, beanProfile: false }
+						: undefined
+			}
+		});
+		adding = false;
+		if (res) openStep = res.view.steps.at(-1)?.id ?? null;
+	}
+
+	function save(): void {
+		if (view.blocksSave) return;
+		if (!recipes.putDoc(draft)) {
+			toast.error("Couldn't save the recipe");
+			return;
+		}
+		saved = draft;
+		guard.release();
+		toast.success(`Saved ${title}`);
+		onSaved?.(draft);
+		onClose();
+	}
+
+	let asking = false;
+	async function requestClose(): Promise<void> {
+		if (asking) return;
+		if (dirty && !view.readOnly) {
+			asking = true;
+			const discard = await confirmDiscardChanges();
+			asking = false;
+			if (!discard) return;
+		}
+		guard.release();
+		onClose();
+	}
+
+	function share(): void {
+		try {
+			const plan = recipeExportPlan(saved);
+			downloadBlob(plan.fileName, new Blob([plan.text], { type: 'application/json' }));
+		} catch (e) {
+			toast.error(`Couldn't share it: ${e instanceof Error ? e.message : String(e)}`);
+		}
+	}
+
+	async function remove_recipe(): Promise<void> {
+		if (!(await confirmAction({ type: 'deleteRecipe' }, deleteRecipeText(title)))) return;
+		recipes.remove(saved.id);
+		guard.release();
+		onClose();
+	}
+
+	function duplicate(): void {
+		const copy = recipes.duplicate(saved.id);
+		const copyDoc = copy ? recipes.doc(copy.id) : null;
+		if (!copyDoc) {
+			toast.error("Couldn't duplicate it");
+			return;
+		}
+		saved = copyDoc;
+		draft = copyDoc;
+	}
+
+	const nameText = (e: Event): string => (e.currentTarget as HTMLInputElement | HTMLTextAreaElement).value.trim();
+
+	function onKey(e: KeyboardEvent): void {
+		// A sheet on top takes its own Escape first.
+		if (e.key !== 'Escape' || e.defaultPrevented || openStep) return;
+		e.preventDefault();
+		if (adding) adding = false;
+		else void requestClose();
+	}
+
+	const machineLine = $derived(
+		view.needs.includes(DeviceRole.De1)
+			? 'You press each machine step on the DE1; Crema follows along.'
+			: 'Nothing: you pour by hand. It runs on the device you start it on, with its cup scale.'
+	);
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<div class="rde" role="dialog" aria-modal="true" aria-labelledby="rde-title" data-testid="recipe-doc-editor">
+	<header class="rde-bar">
+		<button class="rde-back" onclick={() => void requestClose()} aria-label="Back"><CaretLeftIcon aria-hidden="true" /> <span>Recipes</span></button>
+		<div class="rde-bar-title">
+			<div id="rde-title" class="rde-bar-name">{title}</div>
+			<div class="rde-bar-sub">{isNew ? 'New recipe' : view.readOnly ? 'Built-in · read only' : dirty ? 'Unsaved changes' : 'Saved'}</div>
+		</div>
+		{#if !view.readOnly}
+			<button class="rde-btn rde-cancel" onclick={() => void requestClose()}>Cancel</button>
+			<button class="rde-btn rde-primary" onclick={save} disabled={view.blocksSave || !dirty} data-testid="recipe-save">Save</button>
+		{/if}
+	</header>
+
+	<div class="rde-body">
+		<section class="rde-hero">
+			<span class="rde-hero-tile">
+				{#if view.steps[0]}
+					{@const Icon = stepIcon(view.brew ? StepKindName.Pour : view.steps[0].kind)}
+					<Icon aria-hidden="true" />
+				{/if}
+			</span>
+			<div class="rde-hero-main">
+				<h2 class="rde-hero-name" class:rde-suggested={!view.name}>{title}</h2>
+				{#if view.chain.length}
+					<div class="rde-chain">{view.chain.map((c) => c.text ?? '').filter(Boolean).join(' · ')}</div>
+				{/if}
+				<div class="rde-eyebrow">On your machine</div>
+				<div class="rde-machine">{machineLine}</div>
+			</div>
+		</section>
+
+		{#if view.readOnly}
+			<div class="rde-readonly">
+				A built-in recipe. Duplicate it to make it yours.
+				<button class="rde-btn rde-primary" onclick={duplicate}>Duplicate to edit</button>
+			</div>
+		{/if}
+
+		{#if recipeIssues.length}
+			<ul class="rde-issues">
+				{#each recipeIssues as issue (issue.code + issue.text)}
+					<li data-tier={issue.tier}>{issue.text}</li>
+				{/each}
+			</ul>
+		{/if}
+
+		<fieldset class="rde-fields" disabled={view.readOnly}>
+			{#if view.brew}
+				{@const b = view.brew}
+				<StGroup title="Hand brew" sub="One bed of coffee for every pour">
+					<StRow title="Method">
+						{#snippet control()}
+							<StSelect
+								value={b.method}
+								options={methods.some((m) => m.id === b.method) ? methods.map((m) => ({ value: m.id, label: m.label })) : [{ value: b.method, label: methodLabel(b.method) }, ...methods.map((m) => ({ value: m.id, label: m.label }))]}
+								onChange={(method) => apply({ type: 'setBrew', content: { change: { type: 'method', content: { method } } } })}
+							/>
+						{/snippet}
+					</StRow>
+					<StRow title="Coffee" sub="This recipe's. This cup's dose, weighed or typed, beats it.">
+						{#snippet control()}
+							<StStepper value={b.doseG} unit="g" step={0.5} decimals={1} min={1} max={100} label="Coffee" onCommit={(g) => apply({ type: 'setBrew', content: { change: { type: 'doseG', content: { g } } } })} />
+						{/snippet}
+					</StRow>
+					<StRow title="Water" sub={b.water.mode === 'ratio' ? `${Math.round(b.waterG)} g for this dose` : `1:${(b.waterG / b.doseG).toFixed(1)}`}>
+						{#snippet control()}
+							<div class="rde-pair">
+								<StSegment
+									value={b.water.mode}
+									options={[
+										{ value: YieldMode.Grams, label: 'g' },
+										{ value: YieldMode.Ratio, label: '1:x' }
+									]}
+									onChange={(mode) => apply({ type: 'setBrew', content: { change: { type: 'waterMode', content: { mode: mode as YieldMode } } } })}
+								/>
+								{#if b.water.mode === 'grams'}
+									<StStepper value={b.water.value} unit="g" step={5} min={10} max={2000} label="Water" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'grams', value } } } } })} />
+								{:else}
+									<StStepper value={b.water.value} unit="×" step={0.5} decimals={1} min={1} max={30} label="Ratio" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'ratio', value } } } } })} />
+								{/if}
+							</div>
+						{/snippet}
+					</StRow>
+					<StRow title="Temperature" sub="The kettle: for the record, Crema doesn't heat it">
+						{#snippet control()}
+							<StStepper value={b.tempC ?? 94} unit="°C" min={40} max={100} label="Temperature" onCommit={(c) => apply({ type: 'setBrew', content: { change: { type: 'tempC', content: { c } } } })} />
+						{/snippet}
+					</StRow>
+					<StRow title="Remove hand brew" sub="The steps stay; their weights stop following a dose">
+						{#snippet control()}
+							<button class="rde-link" onclick={() => apply({ type: 'removeHandBrew' })}>Remove</button>
+						{/snippet}
+					</StRow>
+				</StGroup>
+			{/if}
+
+			<StGroup title="Steps" sub="White numbers belong to this recipe; grey ones say where they come from">
+				<ol class="rde-steps">
+					{#each view.steps as step, i (step.id)}
+						{@const Icon = stepIcon(step.kind)}
+						<li class="rde-step" data-testid="recipe-step">
+							<button class="rde-step-main" onclick={() => (openStep = step.id)} aria-label={`Edit ${step.label}`}>
+								<span class="rde-tile" data-group={step.group}><Icon aria-hidden="true" /><span class="rde-n">{step.number}</span></span>
+								<span class="rde-step-text">
+									<span class="rde-step-label" class:rde-suggested={step.labelIsDefault}>{step.label}</span>
+									{#if step.primary}<span class="rde-step-primary">{step.primary}</span>{/if}
+									{#if step.secondary}<span class="rde-step-secondary">{step.secondary}</span>{/if}
+									{#if step.prep}<span class="rde-step-secondary">Before: {step.prep}</span>{/if}
+									{#each step.issues as issue (issue.code + issue.text)}
+										<span class="rde-step-issue" data-tier={issue.tier}>{issue.text}</span>
+									{/each}
+								</span>
+								<CaretRightIcon aria-hidden="true" />
+							</button>
+							<span class="rde-step-tools">
+								<button aria-label={`Move ${step.label} up`} disabled={i === 0} onclick={() => move(step, -1)}><ArrowUpIcon aria-hidden="true" /></button>
+								<button aria-label={`Move ${step.label} down`} disabled={i === view.steps.length - 1} onclick={() => move(step, 1)}><ArrowDownIcon aria-hidden="true" /></button>
+								<button aria-label={`Remove ${step.label}`} onclick={() => remove(step)} data-testid="recipe-step-remove"><TrashIcon aria-hidden="true" /></button>
+							</span>
+						</li>
+					{/each}
+				</ol>
+				<button class="rde-add" onclick={() => (adding = true)} disabled={!view.addStep.enabled} data-testid="recipe-add-step">
+					<PlusIcon aria-hidden="true" /> Add a step
+				</button>
+				{#if view.addStep.note}<p class="rde-note">{view.addStep.note}</p>{/if}
+			</StGroup>
+
+			<StGroup title="Usually with" sub="Loads when you pick this recipe if it can. Never required.">
+				<StRow title="Coffee">
+					{#snippet control()}
+						<StSelect
+							value={view.usually.coffeeKey ?? ''}
+							options={[
+								{ value: '', label: 'Any coffee' },
+								...(view.usually.coffeeKey && !coffees.some((c) => c.coffeeKey === view.usually.coffeeKey) ? [{ value: view.usually.coffeeKey, label: view.usually.coffeeName ?? 'A finished coffee' }] : []),
+								...coffees.map((c) => ({ value: c.coffeeKey, label: c.roaster ? `${c.name} · ${c.roaster}` : c.name }))
+							]}
+							onChange={(key) =>
+								apply({
+									type: 'setUsually',
+									content: { coffee: key ? (coffees.find((c) => c.coffeeKey === key) ?? undefined) : undefined, grinderId: view.usually.grinderId }
+								})}
+						/>
+					{/snippet}
+				</StRow>
+				<StRow title="Grinder">
+					{#snippet control()}
+						<StSelect
+							value={view.usually.grinderId ?? ''}
+							options={[{ value: '', label: 'Any grinder' }, ...beans.grinders.map((g) => ({ value: g.id, label: g.name }))]}
+							onChange={(id) =>
+								apply({
+									type: 'setUsually',
+									content: {
+										coffee: view.usually.coffeeKey ? { coffeeKey: view.usually.coffeeKey, name: view.usually.coffeeName ?? '', roaster: view.usually.roaster } : undefined,
+										grinderId: id || undefined
+									}
+								})}
+						/>
+					{/snippet}
+				</StRow>
+			</StGroup>
+
+			<StGroup title="Details">
+				<StRow title="Name">
+					{#snippet control()}
+						<input class="rde-in" value={view.name} placeholder={suggested} onchange={(e) => apply({ type: 'setName', content: { name: nameText(e) } })} data-testid="recipe-name" />
+					{/snippet}
+				</StRow>
+				<StRow title="For" sub="Who usually drinks it">
+					{#snippet control()}
+						<input class="rde-in" value={view.details.drinker ?? ''} placeholder="Anyone" onchange={(e) => apply({ type: 'setDetails', content: { drinker: nameText(e) || undefined, notes: view.details.notes } })} />
+					{/snippet}
+				</StRow>
+				<StRow title="Pinned" sub="Pinned recipes lead the picker">
+					{#snippet control()}
+						<StToggle on={view.details.pinRank != null} label="Pinned" onChange={(on) => apply({ type: 'setPinned', content: { rank: on ? recipes.nextPinRank() : undefined } })} />
+					{/snippet}
+				</StRow>
+				<StRow title="Notes">
+					{#snippet control()}
+						<textarea class="rde-in" rows="3" value={view.details.notes ?? ''} onchange={(e) => apply({ type: 'setDetails', content: { drinker: view.details.drinker, notes: nameText(e) || undefined } })}></textarea>
+					{/snippet}
+				</StRow>
+				{#if view.details.credit}
+					<StRow title="Credit" sub={view.details.sourceUrl ?? undefined}>
+						{#snippet control()}<span class="rde-ro">{view.details.credit}</span>{/snippet}
+					</StRow>
+				{/if}
+			</StGroup>
+		</fieldset>
+
+		<footer class="rde-foot">
+			{#if !isNew}
+				<button class="rde-btn" onclick={share} data-testid="recipe-share">Share… <span class="rde-sub">Crema format</span></button>
+			{/if}
+			{#if !isNew && !view.readOnly}
+				<button class="rde-btn rde-danger" onclick={() => void remove_recipe()}>Delete</button>
+			{/if}
+		</footer>
+	</div>
+</div>
+
+{#if adding}
+	<div class="rde-scrim" onclick={() => (adding = false)} onkeydown={(e) => e.key === 'Escape' && (adding = false)} role="button" tabindex="-1" aria-label="Close"></div>
+	<div class="rde-sheet" role="dialog" aria-modal="true" aria-label="Add a step" data-testid="recipe-add-sheet">
+		<h3>Add a step</h3>
+		<div class="rde-eyebrow">The machine</div>
+		<div class="rde-kinds">
+			{#each view.addStep.machine as k (k.kind)}
+				{@const Icon = stepIcon(k.kind)}
+				<button class="rde-kind" onclick={() => addStep(k)}><Icon aria-hidden="true" /> {k.defaultLabel}</button>
+			{/each}
+		</div>
+		<div class="rde-eyebrow">By hand</div>
+		<div class="rde-kinds">
+			{#each view.addStep.hand as k (k.kind)}
+				{@const Icon = stepIcon(k.kind)}
+				<button class="rde-kind" onclick={() => addStep(k)}><Icon aria-hidden="true" /> {k.defaultLabel}</button>
+			{/each}
+		</div>
+	</div>
+{/if}
+
+{#if openView}
+	<RecipeStepSheet
+		step={openView}
+		{profiles}
+		onField={field(openView.id)}
+		onLabel={(label) => openView && apply({ type: 'setStepLabel', content: { id: openView.id, label } })}
+		onClose={() => (openStep = null)}
+	/>
+{/if}
+
+<style>
+	.rde {
+		position: fixed;
+		inset: 0;
+		z-index: 73;
+		background: var(--bg-page);
+		display: flex;
+		flex-direction: column;
+	}
+	.rde-bar {
+		flex: none;
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 10px 16px;
+		border-bottom: 1px solid rgba(var(--tint-rgb), 0.1);
+	}
+	/* A phone keeps Back and Save: Back asks the same as Cancel. */
+	@media (max-width: 560px) {
+		.rde-back span,
+		.rde-cancel {
+			display: none;
+		}
+	}
+	.rde-back {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		background: transparent;
+		border: 0;
+		color: var(--fg-2);
+		cursor: pointer;
+		font: inherit;
+	}
+	.rde-bar-title {
+		flex: 1;
+		min-width: 0;
+		text-align: center;
+	}
+	.rde-bar-name {
+		font-family: var(--font-serif);
+		font-size: 18px;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.rde-bar-sub {
+		font-size: 11px;
+		color: var(--fg-3);
+	}
+	.rde-btn {
+		font: inherit;
+		font-size: 14px;
+		padding: 8px 16px;
+		border-radius: 999px;
+		border: 1px solid rgba(var(--tint-rgb), 0.18);
+		background: transparent;
+		color: var(--fg-1);
+		cursor: pointer;
+	}
+	.rde-btn:disabled {
+		opacity: 0.45;
+		cursor: default;
+	}
+	.rde-primary {
+		background: var(--copper-500);
+		border-color: var(--copper-500);
+		color: var(--fg-on-accent);
+	}
+	.rde-danger {
+		color: var(--danger);
+	}
+	.rde-sub {
+		color: var(--fg-3);
+		font-size: 12px;
+	}
+	.rde-body {
+		flex: 1;
+		overflow-y: auto;
+		padding: 16px 16px 96px;
+		width: 100%;
+		max-width: 720px;
+		margin: 0 auto;
+		box-sizing: border-box;
+		display: flex;
+		flex-direction: column;
+		gap: 18px;
+	}
+	.rde-hero {
+		display: flex;
+		gap: 16px;
+		padding: 18px;
+		border-radius: var(--radius-lg);
+		background: rgba(var(--tint-rgb), 0.04);
+		border: 1px solid rgba(var(--tint-rgb), 0.08);
+	}
+	.rde-hero-tile {
+		flex: none;
+		display: grid;
+		place-items: center;
+		width: 72px;
+		height: 72px;
+		border-radius: var(--radius-md, 14px);
+		background: rgba(var(--tint-rgb), 0.08);
+		font-size: 34px;
+	}
+	.rde-hero-main {
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+	.rde-hero-name {
+		margin: 0;
+		font-family: var(--font-serif);
+		font-weight: 500;
+		font-size: 26px;
+	}
+	.rde-suggested {
+		color: var(--fg-3);
+	}
+	.rde-chain {
+		font-family: var(--font-mono);
+		font-size: 12px;
+		color: var(--fg-2);
+	}
+	.rde-eyebrow {
+		margin-top: 8px;
+		font-size: 10px;
+		letter-spacing: 0.12em;
+		text-transform: uppercase;
+		color: var(--fg-3);
+	}
+	.rde-machine {
+		font-size: 13px;
+		color: var(--fg-2);
+	}
+	.rde-readonly {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 12px 14px;
+		border-radius: var(--radius-md, 12px);
+		background: rgba(var(--tint-rgb), 0.05);
+		font-size: 14px;
+	}
+	.rde-issues {
+		margin: 0;
+		padding: 0 0 0 18px;
+		font-size: 13px;
+		color: var(--warning);
+	}
+	.rde-issues [data-tier='blocksSave'],
+	.rde-step-issue[data-tier='blocksSave'] {
+		color: var(--danger);
+	}
+	.rde-issues [data-tier='info'],
+	.rde-step-issue[data-tier='info'] {
+		color: var(--fg-3);
+	}
+	.rde-fields {
+		border: 0;
+		margin: 0;
+		padding: 0;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 18px;
+	}
+	.rde-pair {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+	.rde-link {
+		background: transparent;
+		border: 0;
+		color: var(--danger);
+		cursor: pointer;
+		font: inherit;
+	}
+	.rde-steps {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.rde-step {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		border-bottom: 1px solid rgba(var(--tint-rgb), 0.08);
+	}
+	.rde-step-main {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 12px 6px;
+		background: transparent;
+		border: 0;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.rde-tile {
+		position: relative;
+		flex: none;
+		display: grid;
+		place-items: center;
+		width: 38px;
+		height: 38px;
+		border-radius: var(--radius-sm);
+		background: rgba(var(--tint-rgb), 0.08);
+		font-size: 19px;
+	}
+	.rde-tile[data-group='machine'] {
+		background: rgba(var(--copper-rgb), 0.16);
+	}
+	.rde-n {
+		position: absolute;
+		right: -4px;
+		bottom: -4px;
+		font-size: 10px;
+		min-width: 14px;
+		text-align: center;
+		border-radius: 7px;
+		background: var(--bg-page);
+		border: 1px solid rgba(var(--tint-rgb), 0.2);
+	}
+	.rde-step-text {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.rde-step-label {
+		font-weight: 600;
+	}
+	.rde-step-primary {
+		font-family: var(--font-mono);
+		font-size: 13px;
+	}
+	.rde-step-secondary {
+		font-size: 12px;
+		color: var(--fg-3);
+	}
+	.rde-step-issue {
+		font-size: 12px;
+		color: var(--warning);
+	}
+	.rde-step-tools {
+		display: flex;
+		gap: 2px;
+	}
+	.rde-step-tools button {
+		background: transparent;
+		border: 0;
+		color: var(--fg-3);
+		padding: 6px;
+		cursor: pointer;
+		border-radius: var(--radius-sm);
+	}
+	.rde-step-tools button:disabled {
+		opacity: 0.3;
+	}
+	.rde-add {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		margin: 10px 4px;
+		background: transparent;
+		border: 1px dashed rgba(var(--tint-rgb), 0.25);
+		border-radius: var(--radius-sm);
+		color: var(--fg-1);
+		padding: 8px 14px;
+		cursor: pointer;
+		font: inherit;
+	}
+	.rde-note {
+		margin: 0 4px;
+		font-size: 12px;
+		color: var(--fg-3);
+	}
+	.rde-in {
+		font: inherit;
+		color: var(--fg-1);
+		background: rgba(var(--tint-rgb), 0.05);
+		border: 1px solid rgba(var(--tint-rgb), 0.14);
+		border-radius: var(--radius-sm);
+		padding: 8px 10px;
+		width: min(320px, 100%);
+		box-sizing: border-box;
+	}
+	.rde-ro {
+		color: var(--fg-2);
+	}
+	.rde-foot {
+		display: flex;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+	.rde-scrim {
+		position: fixed;
+		inset: 0;
+		background: rgba(var(--scrim-rgb, 0, 0, 0), 0.55);
+		z-index: 76;
+	}
+	.rde-sheet {
+		position: fixed;
+		left: 50%;
+		bottom: 0;
+		transform: translateX(-50%);
+		width: min(560px, 100vw);
+		box-sizing: border-box;
+		padding: 16px 18px 24px;
+		background: var(--bg-page);
+		border: 1px solid rgba(var(--tint-rgb), 0.14);
+		border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+		z-index: 77;
+	}
+	.rde-sheet h3 {
+		margin: 0 0 4px;
+		font-size: 17px;
+	}
+	.rde-kinds {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		margin-top: 6px;
+	}
+	.rde-kind {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 8px 12px;
+		border-radius: var(--radius-sm);
+		border: 1px solid rgba(var(--tint-rgb), 0.16);
+		background: rgba(var(--tint-rgb), 0.04);
+		color: var(--fg-1);
+		font: inherit;
+		font-size: 14px;
+		cursor: pointer;
+	}
+</style>

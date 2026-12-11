@@ -48,6 +48,8 @@ export interface HistoryQuery {
 	method: string | null;
 	tagsAll: string[];
 	pinnedOnly: boolean;
+	/** The History chip (recipes-unified §4.6, Q5); absent = All. */
+	chip?: 'shots' | 'recipes';
 	sort: { key: SortKey; dir: 'asc' | 'desc' };
 }
 

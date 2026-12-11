@@ -1,0 +1,151 @@
+/**
+ * Save as recipe, New recipe and the recipe import (recipes-unified §5.3,
+ * §6.1, §7.3, R11) through the real core: what each sheet offers, and what
+ * it writes. Invented recipes and profiles only.
+ */
+
+import '#lib/testing/dom-stubs.js';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+
+vi.mock('$app/navigation', () => ({
+	goto: vi.fn(async () => {}),
+	afterNavigate: () => {},
+	beforeNavigate: () => {}
+}));
+
+import { initTestWasm } from '#lib/testing/test-init.js';
+import { resetStorageStateForTest } from '#lib/utils/storage.js';
+import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
+import { getRecipeStore, resetRecipeStoreForTest } from '#lib/brew/recipes.svelte.js';
+import { blankRecipeDoc, editRecipe, mintRecipeId, recipeExportPlan, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
+import { StepKindName } from '#lib/core/crema-core.js';
+import SaveAsRecipeSheet from './SaveAsRecipeSheet.svelte';
+import RecipeImportSheet from './RecipeImportSheet.svelte';
+import NewRecipeSheet from './NewRecipeSheet.svelte';
+
+beforeAll(async () => {
+	await initTestWasm();
+});
+
+let component: ReturnType<typeof mount> | null = null;
+const onClose = vi.fn<() => void>();
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- any sheet, its props checked by the tests' use
+function render(C: any, props: Record<string, unknown>): HTMLElement {
+	component = mount(C, { target: document.body, props: { onClose, ...props } });
+	flushSync();
+	return document.body;
+}
+
+beforeEach(() => {
+	localStorage.clear();
+	resetStorageStateForTest();
+	resetRecipeStoreForTest();
+	onClose.mockReset();
+});
+
+afterEach(() => {
+	if (component) unmount(component);
+	component = null;
+	for (const t of getToasts()) dismissToast(t.id);
+	document.body.innerHTML = '';
+});
+
+const END = 1_700_000_000_000;
+const shot = {
+	id: 'shot:1',
+	completedAt: END,
+	profileId: 'p-example',
+	profileName: 'Example profile',
+	metadata: { dose: 18 },
+	yieldTarget: 36
+};
+
+describe('Save as recipe', () => {
+	it('saves the ticked parts as a new recipe and never more', () => {
+		const onSaved = vi.fn<(d: RecipeDocJson) => void>();
+		const root = render(SaveAsRecipeSheet, { source: { kind: 'shot', shot }, from: 'the shot at 07:41', onSaved });
+		const rows = root.querySelectorAll('[data-testid="save-row"]');
+		expect(rows).toHaveLength(1);
+		expect(rows[0].querySelector<HTMLInputElement>('input')!.checked).toBe(true);
+		const name = root.querySelector<HTMLInputElement>('[data-testid="save-name"]')!;
+		expect(name.placeholder).toBe('Espresso');
+		root.querySelector<HTMLButtonElement>('[data-testid="save-recipe"]')!.click();
+		flushSync();
+		const doc = onSaved.mock.calls[0][0];
+		expect(getRecipeStore().doc(doc.id)?.steps).toHaveLength(1);
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+
+	it('unticking every part leaves nothing to save', () => {
+		const root = render(SaveAsRecipeSheet, { source: { kind: 'shot', shot }, from: 'the shot' });
+		const box = root.querySelector<HTMLInputElement>('[data-testid="save-row"] input')!;
+		box.click();
+		flushSync();
+		expect(root.querySelector<HTMLButtonElement>('[data-testid="save-recipe"]')!.disabled).toBe(true);
+	});
+
+	it("says why a row can't be saved", () => {
+		const root = render(SaveAsRecipeSheet, { source: { kind: 'shot', shot: { ...shot, profileId: null } }, from: 'the shot' });
+		expect(root.textContent).toContain('The shot has no profile');
+		expect(root.querySelector<HTMLButtonElement>('[data-testid="save-recipe"]')!.disabled).toBe(true);
+	});
+});
+
+describe('New recipe', () => {
+	it('By hand starts a hand brew for the method, with one pour', () => {
+		const onPick = vi.fn<(d: RecipeDocJson) => void>();
+		const root = render(NewRecipeSheet, { onPick });
+		const tile = [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'AeroPress')!;
+		tile.click();
+		const doc = onPick.mock.calls[0][0] as RecipeDocJson & { brew: { method: string }; steps: unknown[] };
+		expect(doc.brew.method).toBe('aeropress');
+		expect(doc.steps).toHaveLength(1);
+	});
+
+	it('marks the milk drinks for release 2 and keeps them shut', () => {
+		const root = render(NewRecipeSheet, { onPick: vi.fn() });
+		const flat = [...root.querySelectorAll('button')].find((b) => b.textContent?.includes('Flat white'))!;
+		expect(flat.disabled).toBe(true);
+		expect(flat.textContent).toContain('Release 2');
+	});
+});
+
+describe('Crema share and import', () => {
+	function shared(): { text: string; fileName: string; doc: RecipeDocJson } {
+		let doc = blankRecipeDoc(mintRecipeId(), 1);
+		doc = editRecipe(doc, { type: 'addStep', content: { kind: StepKindName.Bloom, method: 'v60' } }).doc;
+		doc = editRecipe(doc, { type: 'setName', content: { name: 'Example V60' } }).doc;
+		const plan = recipeExportPlan(doc);
+		return { text: plan.text, fileName: plan.fileName, doc };
+	}
+
+	it('the share file imports as a new recipe with a fresh id, without loading anything', () => {
+		const { text, fileName, doc } = shared();
+		expect(fileName).toBe('Example V60.crema-recipe.json');
+		const onImported = vi.fn<(d: RecipeDocJson) => void>();
+		const root = render(RecipeImportSheet, { text, fileName, onImported });
+		expect(root.textContent).toContain('Crema format');
+		root.querySelector<HTMLButtonElement>('[data-testid="import-apply"]')!.click();
+		flushSync();
+		const imported = onImported.mock.calls[0][0];
+		expect(imported.id).not.toBe(doc.id);
+		expect(getRecipeStore().doc(imported.id)?.name).toBe('Example V60');
+	});
+
+	it('a clash gets "(2)"', () => {
+		const { text, fileName, doc } = shared();
+		getRecipeStore().putDoc(doc);
+		const root = render(RecipeImportSheet, { text, fileName });
+		expect(root.textContent).toContain('Example V60 (2)');
+	});
+
+	it('a file from a newer Crema is refused whole', () => {
+		const file = JSON.parse(shared().text);
+		file.version = 2;
+		const root = render(RecipeImportSheet, { text: JSON.stringify(file), fileName: 'x.crema-recipe.json' });
+		expect(root.querySelector('[data-testid="import-error"]')?.textContent).toBe('Needs a newer Crema');
+		expect(root.querySelector<HTMLButtonElement>('[data-testid="import-apply"]')!.disabled).toBe(true);
+	});
+});

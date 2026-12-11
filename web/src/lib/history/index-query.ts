@@ -4,7 +4,7 @@
  */
 import { maySearch, type HistoryQuery, type SortKey } from '#lib/history-db/window.svelte.js';
 import type { Live } from '#lib/history-db/protocol.js';
-import type { SortDir, SortField } from './list-filter';
+import type { HistoryChip, SortDir, SortField } from './list-filter';
 import { COFFEE_FILTER_PREFIX } from './search';
 
 const KEYS: Record<SortField, SortKey> = {
@@ -30,6 +30,8 @@ export interface PageFilters {
 	/** `all` or a profile name. */
 	readonly profile: string;
 	readonly pinnedOnly: boolean;
+	/** The History chip; absent = All. */
+	readonly chip?: HistoryChip;
 	/** `all`, a bag id, or a coffee key behind {@link COFFEE_FILTER_PREFIX}. */
 	readonly bean: string;
 	/** `all` or a normalized method. */
@@ -53,6 +55,8 @@ export function historyQuery(f: PageFilters): HistoryQuery {
 		method: f.method === 'all' ? null : f.method,
 		tagsAll: [...f.tags],
 		pinnedOnly: f.pinnedOnly,
+		// Left out for All, as the core leaves it out of the query's hash.
+		...(f.chip && f.chip !== 'all' ? { chip: f.chip } : {}),
 		sort: { key: KEYS[f.sortField], dir: f.sortDir }
 	};
 }
