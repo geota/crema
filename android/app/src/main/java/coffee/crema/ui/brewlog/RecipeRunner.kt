@@ -57,7 +57,7 @@ import coffee.crema.ui.theme.JetBrainsMono
  * frame, for the stage-2 boot. It takes the guided panel's place; the facade
  * boot keeps `ManualBrew`. Every line and number is the core's.
  *
- * - The steps: glyph, label, the core's key number, status; the current one
+ * - The steps: label, the core's key number, status; the current one
  *   highlighted.
  * - The current step: prep and body, its clock and progress, the actions the
  *   core allows (with Pause / Resume), and the detach offer on a machine step.
@@ -199,7 +199,6 @@ private fun RunStepRow(s: StepView, current: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(s.glyph, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(20.dp))
         Column(Modifier.weight(1f)) {
             Text(s.label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
             s.primary?.let {
