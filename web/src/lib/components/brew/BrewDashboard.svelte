@@ -1881,7 +1881,7 @@
 			segments: pr.segments
 		}));
 	});
-	/** The dropdown's Espresso profiles: the first three of that ranking (brew modes §2). */
+	/** The dropdown's Profiles: the first three of that ranking (brew modes §2). */
 	const stripProfiles = $derived(allStripProfiles.slice(0, 3));
 	/** Every recipe as a dropdown row: the selected one, then the ones you have run, then favourites. */
 	const allStripRecipes = $derived.by<StripRecipeRow[]>(() => {
