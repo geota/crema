@@ -51,7 +51,7 @@ use crate::brew_session::{
 use crate::container::{DeviceRole, TargetMode};
 use crate::cup_lines::weight;
 use crate::ids::new_run_id;
-use crate::recipe::{RecipeDoc, RecipeEntry, StepGroup, StepKind};
+use crate::recipe::{RecipeDoc, RecipeEntry, StepGroup, StepKind, WaterAmountKind};
 use crate::recipe_rules::{
     EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule, resolve_steps,
 };
@@ -130,6 +130,17 @@ pub struct RunArm {
     pub start_on_pour: bool,
     /// The cup scale's settle lag, which leads weight-target cues.
     pub sensor_lag_ms: u64,
+}
+
+/// A pending Water step's values for the DE1 ([`RecipeRun::pending_water`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingWater {
+    pub step_id: String,
+    /// Grams for this cup ([`ResolvedStep::water_g`](crate::ResolvedStep));
+    /// `None` when × the shot has no shot to follow.
+    pub water_g: Option<f32>,
+    /// `None` = the machine's.
+    pub temp_c: Option<f32>,
 }
 
 /// What a run action asks.
@@ -952,6 +963,63 @@ impl RecipeRun {
             run_id: self.run_id.clone(),
             shots,
         })
+    }
+
+    /// The Water step a hot-water flow would count for now (§3.9), with
+    /// what it pours for this cup: the values the core's `recipe_overlay`
+    /// puts on the DE1 for that step (§3.6). `None` once no Water step is
+    /// pending: done, skipped, ended, parked, or a Shot or Steam step comes
+    /// first.
+    ///
+    /// × the shot follows the shot before it as the cup scale weighed it,
+    /// else its own target, else `profile_yield_g`, the target yield of the
+    /// profile it ran (§3.6, A23). Its grams are `None` only with no shot
+    /// before it, or no yield anywhere.
+    #[must_use]
+    pub fn pending_water(&self, profile_yield_g: Option<f32>) -> Option<PendingWater> {
+        let i = self.match_flow(MachineSession::Water)?;
+        let StepKind::Water(step) = &self.doc.steps[i].kind else {
+            return None;
+        };
+        let shot_before = self.doc.steps[..i]
+            .iter()
+            .any(|s| matches!(s.kind, StepKind::Shot(_)));
+        let water_g = match step.amount.amount {
+            WaterAmountKind::TimesShot(x) => self.resolved.steps[i].water_g.or_else(|| {
+                profile_yield_g
+                    .filter(|_| shot_before)
+                    .map(|out| (out * x).round())
+                    .filter(|g| g.is_finite() && *g > 0.0)
+            }),
+            _ => self.resolved.steps[i].water_g,
+        };
+        Some(PendingWater {
+            step_id: self.step_id(i),
+            water_g,
+            temp_c: step.temp_c,
+        })
+    }
+
+    /// No shot of this run can have a history row: no shot is running, and
+    /// no Shot step was ever done, Unconfirmed, held or redone. Only then is
+    /// its group known to be empty without reading the history.
+    #[must_use]
+    pub fn no_shot_ran(&self) -> bool {
+        self.flow
+            .as_ref()
+            .is_none_or(|f| f.kind != MachineSession::Shot)
+            && self.doc.steps.iter().zip(&self.steps).all(|(step, s)| {
+                !matches!(step.kind, StepKind::Shot(_))
+                    || (matches!(
+                        s.status,
+                        StepStatus::Pending
+                            | StepStatus::Current
+                            | StepStatus::Skipped
+                            | StepStatus::NotRun
+                    ) && s.flow_id.is_none()
+                        && s.held.is_none()
+                        && !s.redo)
+            })
     }
 
     /// The current step's index, once the run has started.

@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 mod capture_wire;
+mod water_flow;
 pub use capture_wire::{
     RecipeShotHandoff, recipe_entry_session_capture_json, recipe_entry_unowned_json,
 };
@@ -468,12 +469,21 @@ impl CremaCore {
         {
             return;
         }
+        self.recipe_shot_claim = self.recipe_flow_claim(MachineSession::Shot, now);
+    }
+
+    /// A physical start of a `kind` flow claims the step it counts for
+    /// (§3.9). A start that begins an armed run takes the cup's dose
+    /// reading as the run's. Shot and hot-water starts both come here.
+    pub(crate) fn recipe_flow_claim(
+        &mut self,
+        kind: MachineSession,
+        now: Duration,
+    ) -> Option<de1_domain::FlowClaim> {
         let at = self.recipe_now(now);
-        let Some(run) = self.user_session.recipe_run.as_mut() else {
-            return;
-        };
+        let run = self.user_session.recipe_run.as_mut()?;
         let was_armed = run.phase() == RunPhase::Armed;
-        let (claim, _) = run.flow_started_claim(MachineSession::Shot, at);
+        let (claim, _) = run.flow_started_claim(kind, at);
         if claim.is_some() && was_armed {
             self.user_session.recipe_reading_seq = self
                 .user_session
@@ -482,7 +492,7 @@ impl CremaCore {
                 .filter(|r| !r.spent)
                 .map(|r| r.seq);
         }
-        self.recipe_shot_claim = claim;
+        claim
     }
 
     pub(crate) fn recipe_shot_lost(&mut self, now: Duration) {
