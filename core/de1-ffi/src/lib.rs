@@ -502,6 +502,14 @@ pub fn recipe_entry_unowned_json(entry_json: String) -> Result<String, CremaErro
     de1_app::recipe_entry_unowned_json(&entry_json).map_err(crema_err)
 }
 
+/// The refusal a recipe input gets when its close needs the cut's linked
+/// group evidence (`de1_app::GROUP_EVIDENCE_REQUIRED`): the shell sends the
+/// same input again with it. From the core, so no shell copies the text.
+#[uniffi::export]
+pub fn recipe_group_evidence_required() -> String {
+    de1_app::GROUP_EVIDENCE_REQUIRED.to_owned()
+}
+
 /// Mint a fresh stored-shot id — a UUID v7 carrying the `shot:` prefix, the
 /// same minter the web wasm bridge uses. Exposed so Android stops producing
 /// zero-entropy `shot:<epoch-ms>` ids (two shots finishing in the same

@@ -284,6 +284,24 @@ class RecipeRunVmTest {
         assertTrue(run(vm).view?.runId == null || run(vm).view?.phase == RunPhase.Ended, "the run ended")
     }
 
+    @Test fun `a hand step that closes a recipe with a skipped shot sends the group's evidence`() {
+        val vm = session()
+        val wait = { id: String -> """{"id":"$id","kind":"wait","durationS":30,"advance":"manual"}""" }
+        val doc = """{"v":1,"id":"recipe:example-close","name":"Example","steps":[""" +
+            """${wait("s_wait0000")},$shotStep,${wait("s_wait0001")}],"createdAt":1,"updatedAt":1}"""
+        vm.recipeRun.recipeDocJson = { id -> doc.takeIf { id == "recipe:example-close" } }
+        assertTrue(arm(vm, "recipe:example-close"))
+        assertTrue(act(vm, RunActionKind.Start))
+        assertTrue(act(vm, RunActionKind.Next), "on to the shot")
+        assertTrue(act(vm, RunActionKind.Skip), "the shot skipped")
+        assertEquals(StepGroup.Hand, run(vm).view?.activeStep()?.group)
+        // The close needs the cut's linked-group evidence: the core refuses
+        // without it, and the same input goes again with it.
+        assertTrue(act(vm, RunActionKind.Next), "the last step closes the run")
+        assertFalse(run(vm).stopped, "a refusal for evidence doesn't stop the route")
+        assertTrue(run(vm).view?.runId == null || run(vm).view?.phase != RunPhase.Running, "the run closed")
+    }
+
     @Test fun `Start on a machine step goes to the machine, and its flow can be taken out of the recipe`() {
         val vm = session()
         val core = VmHarness.bridge(vm)

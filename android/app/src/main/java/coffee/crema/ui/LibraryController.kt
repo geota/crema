@@ -564,7 +564,7 @@ class LibraryController(
             try {
                 bridge.recipeHandInputJson(request)
             } catch (e: coffee.crema.core.CremaException) {
-                if (e.message?.contains(GROUP_EVIDENCE_REQUIRED) != true) throw e
+                if (e.message?.contains(coffee.crema.core.recipeGroupEvidenceRequired()) != true) throw e
                 val withEvidence = JsonObject(json.parseToJsonElement(request).jsonObject + ("groupEvidence" to cut.groupEvidence()))
                 bridge.recipeHandInputJson(withEvidence.toString())
             }
@@ -5977,7 +5977,3 @@ internal fun uniqueName(name: String, taken: MutableSet<String>): String {
     return candidate
 }
 
-/** The core's refusal of a run close that needs this cut's linked-group
- * evidence (`GROUP_EVIDENCE_REQUIRED` in `recipe_session.rs`): nothing
- * changed, so the same input goes again with the evidence. */
-private const val GROUP_EVIDENCE_REQUIRED = "Exact durable linked group evidence is required"
