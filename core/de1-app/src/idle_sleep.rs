@@ -6,7 +6,8 @@
 //!
 //! - **by the shells**, through [`CremaCore::idle_sleep`]: the user's
 //!   timeout, user activity (touch, keys, navigation, foreground return,
-//!   mirror relay), the link state and a periodic tick;
+//!   mirror relay) and the link state, and the periodic tick through
+//!   [`CremaCore::presence_tick`], after the schedule;
 //! - **by the core itself**: every machine-state report, the firmware build
 //!   and model reads, every state the app requests (a Sleep is adopted as the
 //!   episode's send, anything else counts as activity), every profile upload,
@@ -64,6 +65,7 @@ impl CremaCore {
                         | IdleActivity::Foreground
                 ) {
                     self.idle_sleep.note_attended();
+                    self.power_attended();
                 }
                 // No presence poke into a DE1 a firmware flash holds (its
                 // transfer, erase hold or reboot window): the activity still
@@ -97,8 +99,16 @@ impl CremaCore {
                 if !self.read_only {
                     // A Bengle's scheduled wake window pins the countdown like
                     // work does (X18), without holding the schedule's own
-                    // Sleep.
-                    let busy = self.idle_sleep_busy() || self.schedule_holds_idle_sleep();
+                    // Sleep; so does any state write the Sleep could race
+                    // (the fence every core-initiated write shares).
+                    // And a wake or sleep Crema asked for and the machine
+                    // hasn't shown yet: the timer never doubles a sleep or
+                    // undoes a wake (#1026 review 4, #1027 review 1).
+                    self.power_expire(None);
+                    let busy = self.idle_sleep_busy()
+                        || self.state_write_contended()
+                        || self.schedule_holds_idle_sleep()
+                        || self.power_intent().is_some();
                     let action = self.idle_sleep.tick(now_ms, busy);
                     self.apply_idle_sleep_action(action, &mut out);
                 }
@@ -391,8 +401,15 @@ mod tests {
             let back = at + 5 * MIN;
             drop_and_return(&mut core, at, back);
             drop_and_return(&mut core, back + MIN, back + 3 * MIN);
-            // Woken at the first reconnect's report: due from there.
-            let due = back + u64::from(sleeps_after) * MIN;
+            // Each reconnect that finds it awake restarts the user's
+            // "Sleep after" (#954); the unattended cap stays 2 h from the
+            // wake seen taking (the first reconnect's report), however often
+            // the link comes back after it (#1026 review 5).
+            let due = if minutes == 0 {
+                back + u64::from(sleeps_after) * MIN
+            } else {
+                back + 3 * MIN + u64::from(sleeps_after) * MIN
+            };
             assert_eq!(core.idle_sleep_due_ms(), Some(due), "{minutes}");
             assert_eq!(sleep_writes(&tick(&mut core, due - 1)), 0, "{minutes}");
             assert_eq!(sleep_writes(&tick(&mut core, due)), 1, "{minutes}");
@@ -414,8 +431,12 @@ mod tests {
         core.de1_link_lost();
         core.idle_sleep(IdleSleepInput::Link { ready: false }, at);
         let back = at + 3 * MIN;
+        // The wake's ask ran out during the 3-min outage: the reconnect
+        // doesn't send it again.
+        let _ = core.on_tick(back);
         core.idle_sleep(IdleSleepInput::Link { ready: true }, back);
-        report(&mut core, MachineState::Sleep, 0);
+        let out = report(&mut core, MachineState::Sleep, 0);
+        assert!(out.state_requests().is_empty(), "no second wake");
         assert_eq!(sleep_writes(&tick(&mut core, back)), 0);
         report(&mut core, MachineState::Idle, 0);
         assert_eq!(sleep_writes(&tick(&mut core, back + 30_000)), 0);
@@ -539,10 +560,14 @@ mod tests {
         core.reset();
         assert_eq!(sleep_writes(&tick(&mut core, T0 + 60 * MIN)), 0);
         // …and the timer survives it: once the link is back and the machine
-        // reports Idle, the expired timer sends.
+        // reports Idle, it sleeps it after "Sleep after". Counted from the
+        // reconnect, not at once: the machine may have been slept and woken
+        // while the link was down (#954).
         core.idle_sleep(IdleSleepInput::Link { ready: true }, T0 + 61 * MIN);
         report(&mut core, MachineState::Idle, 0);
-        assert_eq!(sleep_writes(&tick(&mut core, T0 + 61 * MIN)), 1);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 61 * MIN)), 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 121 * MIN - 1)), 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 121 * MIN)), 1);
     }
 
     #[test]

@@ -540,11 +540,14 @@ describe('FlashDriver with the real core', () => {
 		const runner = new IdleSleepRunner({
 			core: {
 				idleSleep: async (input, nowMs) =>
-					JSON.parse(bridge.idle_sleep(JSON.stringify(input), nowMs)) as CoreOutput
+					JSON.parse(bridge.idle_sleep(JSON.stringify(input), nowMs)) as CoreOutput,
+				presenceTick: async (localMs, utcMs, coreMs, idleNowMs) =>
+					JSON.parse(bridge.presence_tick(localMs, utcMs, coreMs, idleNowMs)) as CoreOutput
 			},
 			apply: (out) => applied.push(out),
 			now: () => now,
-			minutes: () => 15
+			minutes: () => 15,
+			scheduleClock: () => ({ localMs: now, utcMs: now, coreMs: now })
 		});
 		const sleeps = () =>
 			applied.flatMap((o) => o.commands).filter(
