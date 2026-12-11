@@ -47,6 +47,13 @@ pub fn new_shot_id() -> String {
     format!("shot:{}", Uuid::now_v7())
 }
 
+/// Mint the native identity of a rowless recipe handoff (a session change
+/// in the capture FIFO): the shell's durable inbox keys its entry by it.
+#[must_use]
+pub fn new_handoff_id() -> String {
+    format!("handoff:{}", Uuid::now_v7())
+}
+
 /// Mint a fresh brew-recipe ID — same UUID v7 scheme, `recipe:` prefix.
 /// Recipes are the guided-brew plans of the Brew Log (issue #10); their
 /// ids share the beans/shots lifecycle (shell-persisted, soft-deleted,

@@ -342,16 +342,22 @@ class LibraryController(
      * original UI snapshot survives a failed first flush as well as capture.
      * Pending recovery precedes that flush, and no UI library is published
      * until the durable cut has finished. */
-    private suspend fun <T> recipeCut(preflight: () -> Unit = {}, block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T): T = coffee.crema.persist.StoreLock.mutex.withLock {
+    private suspend fun <T> recipeCut(
+        preflight: () -> Unit = {},
+        route: Boolean = true,
+        block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T,
+    ): T = coffee.crema.persist.StoreLock.mutex.withLock {
         val owner = synchronized(recipeRouteLock) {
             val state = uiState()
-            check(recipeTestRoute && !recipeRouteClosing && !restoreRunning() && state.mirror == null && !state.replayPrimary)
+            check((!route || recipeTestRoute && !recipeRouteClosing) && !restoreRunning() && state.mirror == null && !state.replayPrimary)
             preflight()
             uiStore.beginRecipeCut()
         }
         withContext(NonCancellable) {
             try {
-                val (result, snapshot) = historyStore.withRecipeCaptureCut(library) { cut, recovered ->
+                // A recovered item's inbox entry goes before its effects land,
+                // as in delivery (#1040 review 1).
+                val (result, snapshot) = historyStore.withRecipeCaptureCut(library, { recipeInbox.remove(it.sourceId) }) { cut, recovered ->
                     if (recovered != null) owner.flushed = true
                     if (!owner.flushed) {
                         // The retained owner advances only after its ORIGINAL
@@ -540,6 +546,30 @@ class LibraryController(
         }
     }
 
+    /**
+     * Boot recovery, whatever the route (#1040 review 2): a capture a kill
+     * left in the journal or the inbox is delivered at startup, in delivery
+     * order, before the fenced library opens to ordinary writers. A failure
+     * leaves it fenced; the next start or the route tries again.
+     */
+    internal suspend fun recoverRecipeCapturesAtBoot() {
+        if (!coffee.crema.history.recipeCapturePending(app.filesDir)) return
+        awaitRows()
+        if (!historyStore.supportsRuns) return
+        try {
+            recipeCut(route = false) { cut, recovered ->
+                recipeFifo.drain(cut, recovered, System.currentTimeMillis(), recipePresentation::add, ::unownedDelivery)
+            }
+            val receipts = recipePresentation.toList()
+            recipePresentation.clear()
+            for (receipt in receipts) presentRecipeReceipt(receipt)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            appendLog("Recipe capture recovery at startup blocked: ${e.message}")
+        }
+    }
+
     @androidx.annotation.VisibleForTesting
     internal val recipeContextCountForTest get() = synchronized(recipeRouteLock) { recipeContexts.size }
 
@@ -571,9 +601,10 @@ class LibraryController(
     /** Intake: store every sealed native head in the inbox before the core
      * lets it go. No cut, and it runs even while delivery is blocked. A
      * failure (a full inbox, a storage error) is a capture outage: the
-     * heads stay in the core and the next signal tries again. */
-    private fun intakeRecipeHeads() {
-        try {
+     * heads stay in the core and the next round tries again. Returns how
+     * many heads it stored. */
+    private fun intakeRecipeHeads(): Int {
+        return try {
             recipeFifo.intake(
                 contextFor = { capture -> synchronized(recipeRouteLock) { recipeContexts[capture] } },
                 consumed = { capture -> synchronized(recipeRouteLock) { recipeContexts.remove(capture) } },
@@ -582,11 +613,15 @@ class LibraryController(
             throw e
         } catch (e: Exception) {
             appendLog("Recipe capture outage: ${e.message}")
+            0
         }
     }
 
     @androidx.annotation.VisibleForTesting
     internal val recipeInboxKindsForTest get() = recipeInbox.entries().map { it.kind }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun setRecipeInboxCapacityForTest(capacity: Int) { recipeInbox.capacity = capacity }
 
     private fun queueRecipeCompletion(capture: UInt, context: RecipePhysicalContext) {
         synchronized(recipeRouteLock) {
@@ -632,21 +667,32 @@ class LibraryController(
             } ?: break
             recipeRounds++
             try {
-                // Intake never waits on delivery: a blocked consumer still
-                // stores every completion that arrives.
-                withContext(kotlinx.coroutines.Dispatchers.IO) { intakeRecipeHeads() }
-                if (blocked && !retried) continue
-                drainRecipeCaptures(System.currentTimeMillis())
-                // Every receipt here, unowned ones included, is durable already.
-                val receipts = recipePresentation.toList()
-                recipePresentation.clear()
-                for (receipt in receipts) presentRecipeReceipt(receipt)
-                blocked = false
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                appendLog("Recipe capture blocked: ${e.message}")
-                blocked = true
+                // Until neither moves (#1040 review 3): intake, then delivery,
+                // again while a head still waits in the core. A full inbox
+                // stores nothing, delivery frees room, and the next intake
+                // takes the head that waited. Intake never waits on
+                // delivery: a blocked consumer still stores every completion.
+                var deliver = !blocked || retried
+                do {
+                    val taken = withContext(kotlinx.coroutines.Dispatchers.IO) { intakeRecipeHeads() }
+                    var delivered = 0
+                    if (deliver) {
+                        try {
+                            delivered = drainRecipeCaptures(System.currentTimeMillis()).size
+                            // Every receipt here, unowned ones included, is durable already.
+                            val receipts = recipePresentation.toList()
+                            recipePresentation.clear()
+                            for (receipt in receipts) presentRecipeReceipt(receipt)
+                            blocked = false
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            appendLog("Recipe capture blocked: ${e.message}")
+                            blocked = true
+                            deliver = false
+                        }
+                    }
+                } while ((taken > 0 || delivered > 0) && bridge.recipePendingKind() != null)
             } finally {
                 recipeRounds--
             }

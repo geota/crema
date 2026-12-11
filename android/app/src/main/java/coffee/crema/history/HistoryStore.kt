@@ -1353,6 +1353,7 @@ class HistoryStore(
      * Lock order: history writer, library save queue, authority source lock. */
     internal suspend fun <T> withRecipeCaptureCut(
         library: LibraryStore,
+        onRecovered: (RecipeCaptureJournal.Item) -> Unit = {},
         block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T,
     ): T = lockedOnIo {
         val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No writable recipe history authority" }
@@ -1362,7 +1363,7 @@ class HistoryStore(
             library.withRecipeCut { cut, journal ->
                 a.source.lock.withThreadLock {
                     val capture = RecipeCaptureCut(a.db, journal, cut, receipts::add, ordinaryIds::add)
-                    val recovered = capture.recover()
+                    val recovered = capture.recover(onRecovered)
                     block(capture, recovered)
                 }
             }
@@ -1417,7 +1418,7 @@ class HistoryStore(
     /** Only explicitly allowed annotation changes, never a reconstructed flat
      * row. Run the native patch under the same history/source writer cut. */
     internal suspend fun editNativeMetadata(id: String, transform: (ShotRow) -> ShotRow): ShotRow? = lockedOnIo {
-        check(!recipeJournalPending(File(context.filesDir, RecipeCaptureJournal.FILE_NAME))) { "Recipe capture is pending" }
+        check(!recipeCapturePending(context.filesDir)) { "Recipe capture is pending" }
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo null
         val changed = a.source.lock.withThreadLock {
             val actual = a.db.now { it.get(listOf(id)) }.firstOrNull() ?: return@withThreadLock false

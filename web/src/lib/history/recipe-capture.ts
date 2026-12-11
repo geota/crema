@@ -4,7 +4,7 @@ import type { CoreOutput, DeviceRole, RecipeFacts, RecipeRunView, RunAction, Run
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
-	recipeInbox, recipeJournal, journalSourceId, RECIPE_CAPTURE_LOCK, UNOWNED_JOURNAL_TAB, enterLocalRecipeWriter, isUnownedItem, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission, withOrdinaryRecipeWriter,
+	recipeBacklog, recipeInbox, recipeJournal, journalSourceId, RECIPE_CAPTURE_LOCK, UNOWNED_JOURNAL_TAB, enterLocalRecipeWriter, isUnownedItem, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission, withOrdinaryRecipeWriter,
 	type RecipeInbox, type RecipeInboxEntry,
 	type CaptureAuthority, type CaptureCheckpoint, type CaptureCommit, type CaptureGroupEvidence, type CaptureMarker, type CaptureRevision, type Delivery,
 	type LibraryEffects, type LocalFacts, type BagUpdate, type RecipeJournalItem, type UnownedDelivery, type UnownedItem
@@ -19,7 +19,7 @@ function sameRevision(a: CaptureRevision | null, b: CaptureRevision | null): boo
 }
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_run_view_json' |
 	'recipe_arm_local_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_head_entry_json' | 'recipe_ack_entry_json' |
-	'recipe_checkpoint_entry_json' | 'recipe_hand_input_json' | 'recipe_runner_action_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
+	'recipe_pending_head_id' | 'recipe_hand_input_json' | 'recipe_runner_action_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
 	'recipe_set_local_capture'>;
 /** The core's refusal of a terminal transition that needs group evidence
  * (`GROUP_EVIDENCE_REQUIRED` in recipe_session.rs). */
@@ -175,7 +175,7 @@ export class RecipeCaptureCoordinator {
 	 * envelope may have changed while waiting for the row or its projection. */
 	async ordinaryLibraryEffect(effect: () => void): Promise<void> {
 		if (this.#ordinaryPending) throw new Error('Ordinary recipe row is awaiting acknowledgement');
-		await withOrdinaryRecipeWriter(() => this.journal.read(), () => {
+		await withOrdinaryRecipeWriter(() => recipeBacklog(() => this.journal.read(), () => this.inbox.entries()), () => {
 			this.library.recipeCaptureFacts();
 			effect();
 		});
@@ -266,13 +266,18 @@ export class RecipeCaptureCoordinator {
 			if (this.#staged) throw new Error(this.#staged.durable ? 'Durable local recipe journal retired; reload' : 'Local recipe capture not yet durable');
 			return null;
 		}
-		if (this.#staged) {
-			if (JSON.stringify(item) !== JSON.stringify(this.#staged.item)) throw new Error('Local recipe journal changed; reload');
-			this.#staged.durable = true;
+		const own = this.#staged;
+		if (own) {
+			if (JSON.stringify(item) !== JSON.stringify(own.item)) throw new Error('Local recipe journal changed; reload');
+			own.durable = true;
 		}
 		// Its inbox entry goes before its journal does: never both absent.
 		await this.inbox.remove(journalSourceId(item));
-		return (await this.#deliver(item)).marker;
+		const { marker } = await this.#deliver(item);
+		// This coordinator's own capture moves the revision it knows, as a
+		// redelivery does; another coordinator's never does.
+		if (own && !isUnownedItem(item)) this.#known = item.capture.checkpoint.stamp;
+		return marker;
 	}
 
 	async #deliver(item: RecipeJournalItem): Promise<Acknowledged> {
@@ -449,54 +454,94 @@ export class RecipeCaptureCoordinator {
 	 * delivered and presented. A failed delivery blocks delivery (never
 	 * intake) until a retry or reload; a cut that never became durable is
 	 * dropped and cut again from its entry.
+	 *
+	 * Intake and delivery alternate until neither moves (#1040 review 3): a
+	 * full inbox (or any intake outage) doesn't keep delivery from freeing
+	 * room, and the head that waited is taken in on the next turn. The
+	 * outage is reported only once nothing more moves.
 	 */
 	async #drain(completions: RecipeCompletion | readonly RecipeCompletion[] | null, fallbackDoseG: number | null, committed: (capture: KeptCapture) => void | Promise<void>): Promise<void> {
 		for (const c of completions === null ? [] : Array.isArray(completions) ? completions : [completions as RecipeCompletion]) {
 			if (c.capture !== null && !this.#contexts.has(c.capture)) this.#contexts.set(c.capture, { ...c, fallbackDoseG: c.fallbackDoseG ?? fallbackDoseG });
 		}
 		if (this.#halted || this.#ordinaryPending) throw new Error('Pending local recipe handoff');
-		await this.#intake(fallbackDoseG);
-		if (this.#blocked) return;
-		try {
-			if (this.#retained) await this.#land(this.#retained, committed);
-			else {
-				await this.#recover();
-				if (this.#heldShot) throw new Error('Pending local recipe handoff');
+		for (;;) {
+			let outage: unknown = null;
+			let taken = 0;
+			try { taken = await this.#intake(fallbackDoseG); }
+			catch (e) {
+				if (this.#halted) throw e;
+				outage = e;
 			}
-			await this.#deliverInbox(committed);
-		} catch (e) {
-			if (!this.#halted) this.#blocked = true;
-			throw e;
+			if (this.#blocked) {
+				if (outage) throw outage;
+				return;
+			}
+			let delivered: number;
+			try {
+				if (this.#retained) await this.#land(this.#retained, committed);
+				else {
+					await this.#recover();
+					if (this.#heldShot) throw new Error('Pending local recipe handoff');
+				}
+				delivered = await this.#deliverInbox(committed);
+			} catch (e) {
+				if (!this.#halted) this.#blocked = true;
+				throw e;
+			}
+			// Another turn only while a head still waits in the core.
+			if ((taken || delivered) && this.core.recipe_pending_kind()) continue;
+			if (outage) throw outage;
+			return;
 		}
 	}
 
-	/** Store each sealed head, then let the core release it. A lost
-	 * acknowledgement stores nothing new: the inbox already holds it. */
-	async #intake(fallbackDoseG: number | null): Promise<void> {
+	/** Store each sealed head under its native identity, then let the core
+	 * release it; returns how many were stored. A lost acknowledgement
+	 * stores nothing new (the inbox already holds that id) and is retried
+	 * here. An unowned shot's checkpoint is the core's own head behind it,
+	 * taken in like any other (#1040 review 4). */
+	async #intake(fallbackDoseG: number | null): Promise<number> {
+		if (!this.core.recipe_pending_kind()) return 0;
+		await this.#requireKnownRevision();
+		let taken = 0;
 		while (this.core.recipe_pending_kind()) {
 			const head = this.core.recipe_pending_capture();
 			const completion = head == null ? undefined : this.#contexts.get(head);
 			if (head != null && !completion) throw new Error('Physical recipe handoff has no matching completion event');
 			const entry = this.core.recipe_head_entry_json(head ?? undefined, completion ? JSON.stringify(completion.ctx) : undefined);
-			if (entry === 'null') return; // not sealed yet
+			if (entry === 'null') break; // not sealed yet
 			await this.inbox.append(entry, completion ? completion.fallbackDoseG ?? null : fallbackDoseG, completion?.content ?? null);
 			this.core.recipe_ack_entry_json(entry);
-			if (head == null) continue;
-			this.#contexts.delete(head);
-			// An unowned shot carries no session: the cup change its
-			// completion made is checkpointed by the entry behind it.
-			if ((JSON.parse(entry) as { kind: string }).kind === 'unowned' && !this.core.recipe_pending_kind()) {
-				const at: At = { monoMs: Math.floor(performance.now()), wallMs: Date.now() };
-				const checkpoint = this.core.recipe_checkpoint_entry_json(JSON.stringify(at));
-				if (checkpoint !== 'null') await this.inbox.append(checkpoint, fallbackDoseG, null);
-			}
+			taken++;
+			if (head != null) this.#contexts.delete(head);
+		}
+		return taken;
+	}
+
+	/** A completion follows the revision this core knows (#1040 review 5):
+	 * when another coordinator has moved the durable checkpoint, this core
+	 * is stale, and its completion is refused before it is stored or
+	 * acknowledged. It halts: only a reload restores the core. */
+	async #requireKnownRevision(): Promise<void> {
+		const checkpoint = await this.history.once<CaptureCheckpoint | null>('recipeCaptureCheckpoint');
+		if (!sameRevision(checkpoint?.stamp ?? null, this.#known)) {
+			this.#halted = true;
+			throw new Error('Local recipe checkpoint changed; reload before taking a completion');
 		}
 	}
 
-	async #deliverInbox(committed: (capture: KeptCapture) => void | Promise<void>): Promise<void> {
+	/** Deliver the inbox in order; returns how many entries were delivered.
+	 * An entry whose head the core still holds (its acknowledgement failed)
+	 * waits for intake to acknowledge it again: never delivered twice. */
+	async #deliverInbox(committed: (capture: KeptCapture) => void | Promise<void>): Promise<number> {
+		let delivered = 0;
 		for (let [entry] = await this.inbox.entries(); entry; [entry] = await this.inbox.entries()) {
+			if (entry.id === this.core.recipe_pending_head_id()) break;
 			await this.#land(await this.#cut(entry), committed);
+			delivered++;
 		}
+		return delivered;
 	}
 
 	/** An entry cut against the current durable facts: what the take did. */

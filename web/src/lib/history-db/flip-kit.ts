@@ -229,10 +229,11 @@ export interface DoneRecordBox {
 }
 
 /** An env whose Workers flip and serve over `disk`, reading the fake IndexedDB's `crema-history`. */
-export function flipEnv(disk: FlipDisk, done: DoneRecordBox, o: { quota?: () => { quota: number; usage: number } | null; recipeJournal?: import('./owner.js').OwnerDeps['recipeJournal'] } = {}): Env {
+export function flipEnv(disk: FlipDisk, done: DoneRecordBox, o: { quota?: () => { quota: number; usage: number } | null; recipeJournal?: import('./owner.js').OwnerDeps['recipeJournal']; recipeInbox?: import('./owner.js').OwnerDeps['recipeInbox'] } = {}): Env {
 	const env: Env = new Env({
 		engine: (ctx) => disk.engine(ctx),
 		recipeJournal: o.recipeJournal,
+		recipeInbox: o.recipeInbox,
 		onKill: (ctx) => disk.kill(ctx),
 		indexSync: (ctx, d) => new IndexSync({ ...d, source: p3Source(), channel: env.bus.channel(P3_CHANNEL, ctx) }),
 		flip: () => ({

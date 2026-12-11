@@ -414,7 +414,10 @@ internal object VmHarness {
      *  overwrite a profile a test saves in that window, and before the load's
      *  own push of the desired profile. */
     fun awaitStartupLoaded(vm: MainViewModel) {
-        idleUntil("the startup load") { vm.startupLoad.isCompleted && vm.historyLoad.isCompleted && vm.ownStateLoads.all { it.isCompleted } }
+        idleUntil("the startup load") {
+            vm.startupLoad.isCompleted && vm.historyLoad.isCompleted && vm.ownStateLoads.all { it.isCompleted } &&
+                vm.recipeBootRecovery?.isCompleted != false
+        }
     }
 
     /** The VM's own state: what it persists (the screens see [MainViewModel.ui]). */

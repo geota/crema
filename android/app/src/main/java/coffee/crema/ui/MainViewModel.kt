@@ -1507,6 +1507,9 @@ class MainViewModel @JvmOverloads constructor(
     @androidx.annotation.VisibleForTesting
     internal lateinit var startupLoad: kotlinx.coroutines.Job
 
+    /** The startup delivery of a capture a kill left pending (#1040 review 2). */
+    @Volatile internal var recipeBootRecovery: kotlinx.coroutines.Job? = null
+
     /** The sync controllers' own-state loads, apart from [startupLoad]. */
     @androidx.annotation.VisibleForTesting
     internal lateinit var ownStateLoads: List<kotlinx.coroutines.Job>
@@ -2171,6 +2174,10 @@ class MainViewModel @JvmOverloads constructor(
                     _ui.update { it.copy(interruptedRestore = name) }
                     notifyUser("Your last restore from $name didn't finish. Run it again to complete it.")
                 }
+                // A local recipe capture a kill left in its journal or inbox is
+                // delivered now, whatever the route, once this load lets go of
+                // the store lock (#1040 review 2).
+                recipeBootRecovery = viewModelScope.launch { library.recoverRecipeCapturesAtBoot() }
                 // UI-only work: a headless session runs it at its first foreground.
                 afterFirstForeground {
                     // Uploads that failed last time retry now (F17).
