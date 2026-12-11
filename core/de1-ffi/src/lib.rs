@@ -276,15 +276,72 @@ pub enum HeadlessOutcome {
     Sent,
     /// Already awake (a wake) or asleep (a sleep): no write.
     AlreadyThere,
-    /// No ready link or no state reported on it yet: ask again on the next
-    /// state report.
+    /// Recorded, waiting: no ready link or state on it yet, an earlier
+    /// write's report due, or a profile upload's guard.
     NotReady,
     /// A firmware flash holds the DE1.
     FirmwareUpdate,
-    /// A sleep would interrupt something, or a shot session is open.
+    /// Recorded, waiting: a sleep would interrupt something, or a shot or a
+    /// state request is on its way.
     Busy,
     /// A read-only mirror never writes to the machine.
     ReadOnly,
+    /// The ask is no longer current: see [`CremaBridge::power_status`].
+    Gone,
+}
+
+/// How a power intent ended — mirrors [`de1_app::PowerEnd`].
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerEnd {
+    /// The machine showed it; `sent`: its command went out.
+    Answered { sent: bool },
+    /// The machine went the other way by another hand.
+    Overruled,
+    /// A newer ask the other way replaced it.
+    Superseded,
+    /// Its link dropped before the machine showed it (a sleep, or a wake
+    /// not sent).
+    LinkLost,
+    /// Someone at Crema's screen (a sleep only).
+    Attended,
+    /// Its deadline passed.
+    Expired,
+    /// Its asker withdrew it.
+    Cancelled,
+}
+
+/// What became of a power intent — mirrors [`de1_app::PowerStatus`].
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerStatus {
+    /// It stands, its command not out yet.
+    Waiting,
+    /// It stands, its command out.
+    Sent,
+    /// It ended.
+    Ended { end: PowerEnd },
+    /// Not known.
+    Unknown,
+}
+
+impl From<de1_app::PowerStatus> for PowerStatus {
+    fn from(status: de1_app::PowerStatus) -> Self {
+        match status {
+            de1_app::PowerStatus::Waiting => Self::Waiting,
+            de1_app::PowerStatus::Sent => Self::Sent,
+            de1_app::PowerStatus::Unknown => Self::Unknown,
+            de1_app::PowerStatus::Ended(end) => Self::Ended {
+                end: match end {
+                    de1_app::PowerEnd::Answered { sent } => PowerEnd::Answered { sent },
+                    de1_app::PowerEnd::Overruled => PowerEnd::Overruled,
+                    de1_app::PowerEnd::Superseded => PowerEnd::Superseded,
+                    de1_app::PowerEnd::LinkLost => PowerEnd::LinkLost,
+                    de1_app::PowerEnd::Attended => PowerEnd::Attended,
+                    de1_app::PowerEnd::Expired => PowerEnd::Expired,
+                    de1_app::PowerEnd::Cancelled => PowerEnd::Cancelled,
+                },
+            },
+        }
+    }
 }
 
 impl From<de1_app::HeadlessOutcome> for HeadlessOutcome {
@@ -296,16 +353,20 @@ impl From<de1_app::HeadlessOutcome> for HeadlessOutcome {
             de1_app::HeadlessOutcome::FirmwareUpdate => Self::FirmwareUpdate,
             de1_app::HeadlessOutcome::Busy => Self::Busy,
             de1_app::HeadlessOutcome::ReadOnly => Self::ReadOnly,
+            de1_app::HeadlessOutcome::Gone => Self::Gone,
         }
     }
 }
 
 /// A headless wake's or sleep's result ([`CremaBridge::headless_wake`],
-/// [`CremaBridge::headless_sleep`]).
+/// [`CremaBridge::ask_headless_sleep`]).
 #[derive(uniffi::Record)]
 pub struct HeadlessResult {
     /// What it did.
     pub outcome: HeadlessOutcome,
+    /// The intent it became, for [`CremaBridge::power_status`]; `None` when
+    /// nothing stands for it (answered at once, read-only).
+    pub intent: Option<u32>,
     /// The JSON-encoded [`CoreOutput`]: the one state write when `outcome`
     /// is `Sent`, else nothing.
     pub output: String,
@@ -5874,19 +5935,39 @@ impl CremaBridge {
         self.emit(out)
     }
 
-    /// The headless window's one-way wake at the shell's monotonic `now_ms`:
-    /// a write only to a DE1 that last reported Sleep or GoingToSleep on a
-    /// ready link. `unattended`: no Crema screen in front, so with "Sleep
-    /// after" set to Never this wake sleeps after the 2 h cap (X36). See
-    /// `CremaCore::headless_wake`.
-    pub fn headless_wake(&self, now_ms: u64, unattended: bool) -> HeadlessResult {
-        let (outcome, out) = self
-            .core()
-            .headless_wake(std::time::Duration::from_millis(now_ms), unattended);
+    /// The headless window's one-way wake at the shell's monotonic `now_ms`,
+    /// an ask the core holds until `until_ms` (default 60 s): a write only to
+    /// a DE1 that last reported Sleep or GoingToSleep on a ready link.
+    /// `unattended`: no Crema screen in front, so with "Sleep after" set to
+    /// Never this wake sleeps after the 2 h cap (X36). See
+    /// `CremaCore::headless_wake_until`.
+    pub fn headless_wake(
+        &self,
+        now_ms: u64,
+        unattended: bool,
+        until_ms: Option<u64>,
+    ) -> HeadlessResult {
+        let answer = self.core().headless_wake_until(
+            std::time::Duration::from_millis(now_ms),
+            unattended,
+            until_ms.map(std::time::Duration::from_millis),
+        );
         HeadlessResult {
-            outcome: outcome.into(),
-            output: self.emit(out),
+            outcome: answer.outcome.into(),
+            intent: answer.intent,
+            output: self.emit(answer.out),
         }
+    }
+
+    /// What became of power intent `intent`. See `CremaCore::power_status`.
+    pub fn power_status(&self, intent: u32) -> PowerStatus {
+        self.core().power_status(intent).into()
+    }
+
+    /// Withdraw power intent `intent` (a headless window ending). See
+    /// `CremaCore::cancel_power`.
+    pub fn cancel_power(&self, intent: u32) {
+        self.core().cancel_power(intent);
     }
 
     /// When the idle-sleep timer will next sleep the DE1, on the idle-sleep
@@ -5896,27 +5977,36 @@ impl CremaBridge {
         self.core().idle_sleep_due_ms()
     }
 
-    /// The widget's one-way sleep at the shell's monotonic `now_ms`: a write
-    /// only to an idle DE1 with nothing in progress. See
-    /// `CremaCore::headless_sleep`.
-    pub fn headless_sleep(&self, now_ms: u64) -> HeadlessResult {
-        let (outcome, out) = self
-            .core()
-            .headless_sleep(std::time::Duration::from_millis(now_ms));
+    /// A headless sleep (widget, window, notification), guarded: an ask the
+    /// core holds until `until_ms` (default 60 s), writing nothing now. It
+    /// goes out only through
+    /// [`admit_headless_sleep`](Self::admit_headless_sleep), where the shell
+    /// authorizes it, as a command prepared for the shell to accept at
+    /// transport entry ([`accept_headless_sleep`](Self::accept_headless_sleep)).
+    /// See `CremaCore::ask_headless_sleep_until`.
+    pub fn ask_headless_sleep(&self, now_ms: u64, until_ms: Option<u64>) -> HeadlessResult {
+        let answer = self.core().ask_headless_sleep_until(
+            std::time::Duration::from_millis(now_ms),
+            until_ms.map(std::time::Duration::from_millis),
+        );
         HeadlessResult {
-            outcome: outcome.into(),
-            output: self.emit(out),
+            outcome: answer.outcome.into(),
+            intent: answer.intent,
+            output: self.emit(answer.out),
         }
     }
 
-    /// Prepare the bound notification sleep; the shell must accept this exact
-    /// preparation at transport entry, before transmitting the prepared output.
-    pub fn prepare_headless_sleep(&self, token: String, now_ms: u64) -> HeadlessResult {
-        let (outcome, out) = self
-            .core()
-            .prepare_headless_sleep(token, std::time::Duration::from_millis(now_ms));
+    /// Admit guarded sleep `intent` now under `token`, never asking anew.
+    /// See `CremaCore::admit_headless_sleep`.
+    pub fn admit_headless_sleep(&self, intent: u32, token: String, now_ms: u64) -> HeadlessResult {
+        let (outcome, out) = self.core().admit_headless_sleep(
+            intent,
+            &token,
+            std::time::Duration::from_millis(now_ms),
+        );
         HeadlessResult {
             outcome: outcome.into(),
+            intent: Some(intent),
             output: self.emit(out),
         }
     }
@@ -5946,14 +6036,25 @@ impl CremaBridge {
         self.emit(out)
     }
 
-    /// Run the schedule at local wall-clock `local_ms`, Unix `utc_ms` (the
-    /// same instant) and the core clock `now_ms` (the one `on_tick` takes):
-    /// a due wake or sleep, the Bengle push and clock re-sync. See
-    /// `CremaCore::schedule_tick`.
-    pub fn schedule_tick(&self, local_ms: i64, utc_ms: i64, now_ms: u64) -> String {
-        let out =
-            self.core()
-                .schedule_tick(local_ms, utc_ms, std::time::Duration::from_millis(now_ms));
+    /// The shell's one periodic tick: the schedule at local wall-clock
+    /// `local_ms`, Unix `utc_ms` (the same instant) and the core clock
+    /// `now_ms` (the one `on_tick` takes) — a due wake or sleep, the Bengle
+    /// push and clock re-sync — then the idle-sleep timer at its own clock
+    /// `idle_now_ms` (`elapsedRealtime`, as `idle_sleep` takes), always in
+    /// that order. See `CremaCore::presence_tick`.
+    pub fn presence_tick(
+        &self,
+        local_ms: i64,
+        utc_ms: i64,
+        now_ms: u64,
+        idle_now_ms: u64,
+    ) -> String {
+        let out = self.core().presence_tick(
+            local_ms,
+            utc_ms,
+            std::time::Duration::from_millis(now_ms),
+            idle_now_ms,
+        );
         self.emit(out)
     }
 

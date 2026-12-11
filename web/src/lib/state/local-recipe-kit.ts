@@ -1,0 +1,95 @@
+/**
+ * Shared set-up for the local recipe app tests: a test-only OPFS journal,
+ * synthetic scale and shot frames, and one controlled clock. Every timer,
+ * `Date` and `performance.now()` is Vitest's fake (as in
+ * `history-source/once.vitest.ts`): time moves only when a test drives it,
+ * so a core input never carries a timestamp older than the core's clock.
+ */
+import { vi } from 'vitest';
+import type { FakeLocks } from '#lib/history-db/test-kit.js';
+import { RECIPE_CAPTURE_LOCK } from '#lib/history-db/recipe-capture.js';
+
+/** Test-only OPFS atomic replacement; it outlives a module reload. */
+export function journalFile(): void {
+	let text: string | null = null;
+	Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: async () => ({
+		async getFileHandle(_name: string, opts?: { create?: boolean }) {
+			if (text === null) {
+				if (!opts?.create) throw new DOMException('missing', 'NotFoundError');
+				text = '';
+			}
+			return { getFile: async () => ({ text: async () => text }), createWritable: async () => {
+				let staged = '';
+				return { write: async (value: string) => { staged = value; }, close: async () => { text = staged; }, abort: async () => {} };
+			} };
+		},
+		async removeEntry() { text = null; }
+	}) } });
+}
+
+/** The same synthetic Bookoo frame the core's scale unit tests use. */
+export function bookoo(g: number): Uint8Array {
+	const c = Math.round(g * 100);
+	const bytes = new Uint8Array(20);
+	bytes.set([3, 0x0b, 0, 0, 0, 0, 0x2b, (c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff]);
+	bytes[19] = bytes.slice(0, 19).reduce((a, b) => a ^ b, 0);
+	return bytes;
+}
+
+/** One DE1 shot sample frame. */
+export const SAMPLE = new Uint8Array([0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00, 0x60, 0x40, 0x03, 0x96]);
+
+export const RECIPE_FIXTURE = { v: 1, id: 'recipe:example', name: 'Example', createdAt: 1, updatedAt: 1, steps: [
+	{ id: 's_setup001', kind: 'instruction', body: 'Prepare the cup' },
+	{ id: 's_shot0001', kind: 'shot', profile: { type: 'profile', id: 'profile:example', name: 'Example' }, doseG: 18, yieldTarget: { mode: 'grams', value: 36 } }
+] };
+
+/**
+ * Settle `p` on the controlled clock: 0 ms steps first (the fake Worker and
+ * channel hops are zero-delay timers), then 1 ms steps for the few real
+ * waits. Fails rather than hangs when it never settles.
+ */
+export async function drive<T>(p: Promise<T>, ms = 30_000): Promise<T> {
+	let out: { v?: T; e?: unknown; done: boolean } = { done: false };
+	p.then((v) => (out = { v, done: true }), (e) => (out = { e, done: true }));
+	for (let i = 0; i < 50 && !out.done; i++) await vi.advanceTimersByTimeAsync(0);
+	for (let t = 0; t < ms && !out.done; t++) await vi.advanceTimersByTimeAsync(1);
+	if (!out.done) throw new Error('never settled');
+	if (out.e !== undefined) throw out.e;
+	return out.v as T;
+}
+
+/** Advance the one clock by `ms` and return the new `performance.now()`. */
+export async function advance(ms: number): Promise<number> {
+	await vi.advanceTimersByTimeAsync(ms);
+	return performance.now();
+}
+
+/**
+ * Count the history owner's refused ordinary writes (`recipeBusy`: its shared
+ * writer gate was unavailable because a recipe lease was held). Install
+ * before the tab opens; a deterministic test expects none.
+ */
+export function countRecipeBusy(locks: FakeLocks): { count: number } {
+	const counter = { count: 0 };
+	const forCtx = locks.forCtx.bind(locks);
+	locks.forCtx = (ctx) => {
+		const inner = forCtx(ctx);
+		return { ...inner, request: (name, options, callback) => inner.request(name, options, (lock) => {
+			if (lock === null && name === RECIPE_CAPTURE_LOCK && options.mode === 'shared' && ctx.includes('/w')) counter.count++;
+			return callback(lock);
+		}) };
+	};
+	return counter;
+}
+
+/**
+ * The page's 250 ms hand-step ticker, replaced by explicit
+ * `core.onTick(performance.now())` calls at chosen points: no tick holds
+ * the writer lease while a test's ordinary history write is in flight.
+ */
+export function explicitTicks(app: unknown): void {
+	const internals = app as { startBrewTick(): void; stopBrewTick(): void };
+	internals.stopBrewTick();
+	internals.startBrewTick = () => {};
+}

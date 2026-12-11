@@ -572,3 +572,57 @@ fn weighs_before_the_wall_clock_and_a_relaunch_keep_the_scale_source() {
         "the shot opened on the weigh"
     );
 }
+
+/// #1019, from the nightly's case by hand: a weigh, a dose typed over it, so
+/// the first shot runs typed and leaves the reading unclaimed; mid-shot the
+/// pan is emptied and the next dose, the same 19 g, goes on. It is held for
+/// the next shot, which the kept first shot's cup end leaves on the weigh:
+/// I28 judges it `scale`. The core used to drop it as noise against the
+/// running cup's reading, which that cup then spent, and the next shot ran
+/// on the profile's dose.
+#[test]
+fn a_mid_shot_weigh_matching_an_unclaimed_reading_is_the_next_shots_1019() {
+    use MachineState::*;
+    use Op::*;
+    let case = Case {
+        params: De1Params {
+            preinfusion: false,
+            ending: Ending::None,
+            idle_ignored: 0,
+            two_tap_steam: false,
+            unknown_pour: false,
+            heating_ms: 1000,
+        },
+        headspace_ml: 0.0,
+        lane_timeout_ms: 5000,
+        read_only: false,
+        pre_flush: false,
+        pace: None,
+        untared_cup_g: None,
+        tare_latency_ms: 200,
+        ghc_info: Some(0),
+        ledger: vec![],
+        ops: vec![
+            DoseScaleConnect,
+            DoseWeigh { grams: 19.0 },
+            Advance { ms: 2_000 },
+            SetDose(Some(19.0)),
+            Advance { ms: 1_000 },
+            GroupHead(Espresso),
+            Advance { ms: 3_000 },
+            DoseWeigh { grams: 0.0 },
+            Advance { ms: 2_000 },
+            DoseWeigh { grams: 19.0 },
+            Advance { ms: 20_000 },
+            UserStop,
+            Advance { ms: 15_000 },
+            GroupHead(Espresso),
+            Advance { ms: 20_000 },
+            UserStop,
+            Advance { ms: 15_000 },
+        ],
+    };
+    let world = run(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    assert_eq!(world.coverage.i28_judged, 2, "{:?}", world.coverage);
+}

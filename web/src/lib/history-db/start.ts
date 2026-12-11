@@ -69,6 +69,8 @@ export function reloadWhenIdle(canReload: () => boolean, reload: () => void = ()
 }
 
 export interface StartOptions {
+	/** Attributed recovery must not trigger a legacy-to-stage-2 flip. */
+	existingAuthorityOnly?: boolean;
 	/** May the page reload now? (the shell's PWA update gate). */
 	canReload?: () => boolean;
 }
@@ -143,7 +145,7 @@ export function bootHistoryDb(opts: StartOptions = {}): Promise<{ client: Histor
 			now: () => Date.now(),
 			build: __APP_VERSION__,
 			journal: HISTORY_JOURNAL,
-			allowFlip: true,
+			allowFlip: !opts.existingAuthorityOnly,
 			log: (line) => console.info(`history-stage: ${line}`)
 		});
 		// The truth couldn't be told this boot: no client, the store is unavailable (REVIEW-473).

@@ -17,5 +17,5 @@ export interface LockManagerLike {
 		options: { mode?: 'shared' | 'exclusive'; ifAvailable?: boolean; signal?: AbortSignal },
 		callback: (lock: unknown) => unknown
 	): Promise<unknown>;
-	query?(): Promise<{ held?: { name?: string }[] }>;
+	query?(): Promise<{ held?: { name?: string; mode?: 'shared' | 'exclusive' }[] }>;
 }

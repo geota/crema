@@ -549,7 +549,8 @@ impl CremaCore {
                 },
                 out,
             );
-            self.issue_state_request(MachineState::HotWaterRinse, Initiator::Start, out);
+            let _ =
+                self.issue_state_request(MachineState::HotWaterRinse, Initiator::Start, None, out);
         } else {
             self.request_start_espresso(out);
         }
@@ -564,7 +565,7 @@ impl CremaCore {
             },
             out,
         );
-        self.issue_state_request(MachineState::Espresso, Initiator::Start, out);
+        let _ = self.issue_state_request(MachineState::Espresso, Initiator::Start, None, out);
     }
 
     fn set_start_phase(&mut self, phase: Phase, out: &mut CoreOutput) {
@@ -917,7 +918,12 @@ impl CremaCore {
             let idle = self.last_state.map(|info| info.state) == Some(MachineState::Idle);
             // A policy that changed since the arm is the request gate's.
             if idle && self.starter.start.is_none() && !self.request_held() {
-                self.issue_state_request(MachineState::HotWaterRinse, Initiator::Core, out);
+                let _ = self.issue_state_request(
+                    MachineState::HotWaterRinse,
+                    Initiator::Core,
+                    None,
+                    out,
+                );
             }
         }
         if let Some(entry) = self.starter.flow_entry {

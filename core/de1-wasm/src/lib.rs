@@ -5589,14 +5589,23 @@ impl CremaBridge {
         json(self.state().core.on_mmr_write_result(data, ok))
     }
 
-    /// Run the schedule at local wall-clock `local_ms`, Unix `utc_ms`
-    /// (`Date.now()`, the same instant) and the core clock `now_ms` (the one
-    /// `on_tick` takes). See `CremaCore::schedule_tick`.
-    pub fn schedule_tick(&self, local_ms: f64, utc_ms: f64, now_ms: f64) -> String {
-        json(self.state().core.schedule_tick(
+    /// The shell's one periodic tick: the schedule at local wall-clock
+    /// `local_ms`, Unix `utc_ms` (`Date.now()`, the same instant) and the
+    /// core clock `now_ms` (the one `on_tick` takes), then the idle-sleep
+    /// timer at its own clock `idle_now_ms` (`Date.now()`, as `idle_sleep`
+    /// takes), always in that order. See `CremaCore::presence_tick`.
+    pub fn presence_tick(
+        &self,
+        local_ms: f64,
+        utc_ms: f64,
+        now_ms: f64,
+        idle_now_ms: f64,
+    ) -> String {
+        json(self.state().core.presence_tick(
             f64_to_ms(local_ms),
             f64_to_ms(utc_ms),
             std::time::Duration::from_millis(now_ms.max(0.0) as u64),
+            idle_now_ms.max(0.0) as u64,
         ))
     }
 

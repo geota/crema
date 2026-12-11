@@ -1,0 +1,537 @@
+import { beforeEach, expect, test, vi } from 'vitest';
+import { CremaBridge, NotificationSource } from '#lib/wasm/de1_wasm.js';
+import { historyWasm, type WasmDb } from '#lib/history-source/sqlite-kit.js';
+import { blankBean } from '#lib/bean/model.js';
+import { BeanLibraryStore } from '#lib/bean/store.svelte.js';
+import { RECIPE_CAPTURE_LOCK, isUnownedItem, type CaptureCommit, type CaptureItem, type LocalFacts, type UnownedItem } from '#lib/history-db/recipe-capture.js';
+import type { OnceName } from '#lib/history-db/protocol.js';
+import { FakeLocks } from '#lib/history-db/test-kit.js';
+import { RecipeCaptureCoordinator, type KeptCapture } from './recipe-capture.js';
+
+// The history test bundle (`pnpm wasm:history:test`), loaded at run time
+// so type-checking never needs it built.
+type Db = WasmDb & {
+	apply(json: string): Promise<string>;
+	get(json: string): string;
+	upsert(json: string): Promise<unknown>;
+};
+beforeEach(() => {
+	localStorage.clear();
+	Object.defineProperty(navigator, 'locks', { configurable: true, value: new FakeLocks().forCtx('recipe-test') });
+});
+let id = 0;
+const names: OnceName[] = [];
+
+async function fixture() {
+	const { HistoryDb } = await historyWasm();
+	const file = `web-recipe-${++id}.db`;
+	const open = async () => await HistoryDb.open(JSON.stringify({ place: 'memory', file, role: 'authority', journal: 'exclusiveWal' }));
+	let db = await HistoryDb.createRecovery(JSON.stringify({ place: 'memory', file, generation: 0, journal: 'exclusiveWal', recovery: { migrationSource: [], lateBaseline: '{}' } })) as Db;
+	let item: CaptureItem | null = null;
+	const journal = {
+		read: async () => item ? structuredClone(item) : null,
+		save: async (next: CaptureItem) => { item = structuredClone(next); },
+		retire: async () => { item = null; }
+	};
+	let failAfter: OnceName | null = null;
+	let failBefore: OnceName | null = null;
+	const history = {
+		async capture(rowJson: string): Promise<'written'> { await db.upsert(JSON.stringify([{ rowJson }])); return 'written'; },
+		async once<T>(name: OnceName, arg?: unknown): Promise<T> {
+			names.push(name);
+			if (name === failBefore) { failBefore = null; throw new Error('lost request'); }
+			if (name === 'recipeUnownedRow') {
+				// The owner's delivery: the envelope's own tab and sequence.
+				const item = arg as UnownedItem;
+				expect(await journal.read()).toEqual(item);
+				const applied = JSON.parse(await db.apply(JSON.stringify({ tab: item.tab, seq: item.seq, atMs: item.atMs,
+					write: { kind: 'upsert', rows: [{ rowJson: item.unowned.rowJson }] } }))) as { outcome: string };
+				if (name === failAfter) { failAfter = null; throw new Error('lost acknowledgement'); }
+				return applied.outcome as T;
+			}
+			const method = (db as unknown as Record<string, (arg?: string) => unknown>)[name];
+			const result = await (arg === undefined ? method.call(db) : method.call(db, JSON.stringify(arg)));
+			if (name === failAfter) { failAfter = null; throw new Error('lost acknowledgement'); }
+			return (typeof result === 'string' ? JSON.parse(result) : result) as T;
+		}
+	};
+	let core = new CremaBridge();
+	let library = new BeanLibraryStore();
+	let coordinator = new RecipeCaptureCoordinator(core, history, library, journal);
+	return { history, journal, rows: (ids: string[]) => JSON.parse(db.get(JSON.stringify(ids))) as { rowJson: string }[], get core() { return core; }, get library() { return library; }, get coordinator() { return coordinator; },
+		failAfter(name: OnceName) { failAfter = name; },
+		failBefore(name: OnceName) { failBefore = name; },
+		async replaceAuthority() {
+			db.close(); db.free();
+			// Reuse the generation: only the fresh epoch distinguishes the authority.
+			db = await HistoryDb.createRecovery(JSON.stringify({ place: 'memory', file: `web-recipe-${++id}.db`, generation: 0, journal: 'exclusiveWal', recovery: { migrationSource: [], lateBaseline: '{}' } })) as Db;
+		},
+		async reopen() {
+			db.close(); db.free(); db = await open() as Db;
+			coordinator.dispose(); core.free(); core = new CremaBridge(); library = new BeanLibraryStore();
+			coordinator = new RecipeCaptureCoordinator(core, history, library, journal);
+		},
+		close() { coordinator.dispose(); core.free(); db.close(); db.free(); }
+	};
+}
+
+const at = { monoMs: 0, wallMs: 100_000 };
+const recipe = { v: 1, id: 'recipe:example', name: 'Example', createdAt: 1, updatedAt: 1, steps: [
+	{ id: 's_shot0001', kind: 'shot', profile: { type: 'profile', id: 'profile:example', name: 'Example' }, doseG: 18, yieldTarget: { mode: 'grams', value: 36 } }
+] };
+function arm(core: CremaBridge, facts: LocalFacts) {
+	return { capture: JSON.parse(core.recipe_arm_local_json(JSON.stringify({ facts, at, recipe, arm: {}, validation: {} }))) as CaptureCommit, output: null };
+}
+
+const sample = new Uint8Array([0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00, 0x60, 0x40, 0x03, 0x96]);
+/** The native handoff identity the core stamped on the completion. */
+function completion(out: string): number | null {
+	const event = (JSON.parse(out) as { events: { type: string; content?: { recipe_capture?: number | null } }[] }).events.find((e) => e.type === 'ShotCompleted');
+	return event?.content?.recipe_capture ?? null;
+}
+function abort(core: CremaBridge): number | null {
+	core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 1000);
+	core.on_notification(NotificationSource.De1ShotSample, sample, 1250);
+	return completion(core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 2000));
+}
+
+test('uncertain history delivery is reconciled by the original envelope after reopen', async () => {
+	const f = await fixture();
+	try {
+		f.failAfter('recipeCaptureApply');
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)))).rejects.toThrow('lost acknowledgement');
+		const original = await f.journal.read();
+		expect(original?.capture.checkpoint.stamp.revision).toBe(1);
+		await f.reopen();
+		names.length = 0;
+		await f.coordinator.exclusive((lease) => lease.recover());
+		expect(names).toEqual(['recipeCaptureDelivery', 'recipeCaptureEffects']);
+		expect(await f.journal.read()).toBeNull();
+		expect(await f.history.once('recipeCaptureCheckpoint')).toEqual(original?.capture.checkpoint);
+	} finally { f.close(); }
+});
+
+test('abort without a bag saves the marker before ack and Undo uses the same actual row', async () => {
+	const f = await fixture();
+	try {
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		const capture = abort(f.core);
+		const captures: KeptCapture[] = [];
+		await f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, (c) => { captures.push(c); }));
+		const discarded = captures.find((c) => c.undo);
+		expect(discarded?.capture?.rows).toEqual([]);
+		expect(discarded?.undo?.proof).toEqual(f.library.recipeCaptureFacts().marker);
+		const result = await f.coordinator.exclusive((lease) => lease.keepDiscard(discarded!.undo!, { monoMs: 2100, wallMs: 102_100 }, 18));
+		expect(result.capture?.rows).toHaveLength(1);
+		expect(JSON.parse(result.capture!.rows[0].row_json).record.samples).not.toHaveLength(0);
+		expect(f.library.recipeCaptureFacts().marker).toEqual(discarded!.undo!.proof);
+	} finally { f.close(); }
+});
+
+test('a physical head is taken only by the completion carrying its native identity', async () => {
+	const f = await fixture();
+	try {
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		const capture = abort(f.core);
+		expect(capture).not.toBeNull();
+		expect(f.core.recipe_pending_capture()).toBe(capture);
+		const committed = vi.fn();
+		await expect(f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture: capture! + 1 }, 18, committed))).rejects.toThrow('no matching completion');
+		expect(committed).not.toHaveBeenCalled();
+		expect(f.core.recipe_pending_kind()).toBe('shot');
+		expect(f.core.recipe_pending_capture()).toBe(capture);
+	} finally { f.close(); }
+});
+
+test('postcommit ground ack failure leaves the journal and the stored marker survives a fresh library', async () => {
+	const f = await fixture();
+	try {
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		const capture = abort(f.core);
+		f.failAfter('recipeCaptureAckGround');
+		await expect(f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, () => {}))).rejects.toThrow('lost acknowledgement');
+		const original = await f.journal.read();
+		expect(original?.capture.aborted_ground).toBeTruthy();
+		const marker = f.library.recipeCaptureFacts().marker;
+		expect(marker?.stamp).toEqual(original?.capture.checkpoint.stamp);
+		await f.reopen();
+		const save = vi.spyOn(f.library, 'saveRecipeCaptureEffects');
+		await f.coordinator.exclusive((lease) => lease.recover());
+		expect(save).not.toHaveBeenCalled();
+		expect(f.library.recipeCaptureFacts().marker).toEqual(marker);
+		expect(await f.journal.read()).toBeNull();
+	} finally { f.close(); }
+});
+
+
+test('a physical abort with a bag is debited only once, even after lost ground ack', async () => {
+	const f = await fixture();
+	try {
+		await f.coordinator.ordinaryLibraryEffect(() => f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 }));
+		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		f.core.set_cup_dose_reading(18, 1, 100_001);
+		const capture = abort(f.core);
+		f.failAfter('recipeCaptureAckGround');
+		await expect(f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, () => {}))).rejects.toThrow('lost acknowledgement');
+		expect(f.library.getBean('bean:example')?.remaining).toBe(22);
+		await f.reopen();
+		await f.coordinator.exclusive((lease) => lease.recover());
+		expect(f.library.getBean('bean:example')?.remaining).toBe(22);
+	} finally { f.close(); }
+});
+
+test('failed atomic library storage leaves the committed journal and no debit in memory', async () => {
+	const f = await fixture();
+	try {
+		await f.coordinator.ordinaryLibraryEffect(() => f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 }));
+		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		const capture = abort(f.core);
+		const store = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('unavailable'); });
+		await expect(f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, () => {}))).rejects.toThrow('Local recipe library save failed');
+		store.mockRestore();
+		expect(f.library.getBean('bean:example')?.remaining).toBe(40);
+		expect(f.library.recipeCaptureFacts().marker).toBeNull();
+		expect((await f.journal.read())?.capture.aborted_ground).toBeTruthy();
+		await f.reopen();
+		await f.coordinator.exclusive((lease) => lease.recover());
+		expect(f.library.getBean('bean:example')?.remaining).toBe(22);
+	} finally { f.close(); }
+});
+
+
+test('Ready resends only the persisted original delivery; Blocked preserves without input', async () => {
+	const f = await fixture();
+	try {
+		f.failBefore('recipeCaptureApply');
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)))).rejects.toThrow('lost request');
+		const original = (await f.journal.read())!;
+		await f.reopen();
+		await f.coordinator.exclusive((lease) => lease.recover());
+		expect(await f.history.once('recipeCaptureDelivery', original)).toEqual({ state: 'committed' });
+		await f.journal.save({ ...original, atMs: original.atMs + 1 });
+		const input = vi.fn();
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, input))).rejects.toThrow('original RPC identity');
+		expect(input).not.toHaveBeenCalled();
+		expect(await f.journal.read()).toEqual({ ...original, atMs: original.atMs + 1 });
+	} finally { f.close(); }
+});
+
+test('stale Undo during a newer pull keeps only the original ordinary row and does not debit again', async () => {
+	const f = await fixture();
+	try {
+		await f.coordinator.ordinaryLibraryEffect(() => f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 }));
+		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		const capture = abort(f.core);
+		const captures: KeptCapture[] = [];
+		await f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, (c) => { captures.push(c); }));
+		const discarded = captures.find((c) => c.undo)!;
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 3000);
+		f.core.on_notification(NotificationSource.De1ShotSample, sample, 3250);
+		const marker = f.library.recipeCaptureFacts().marker;
+		const historyCapture = vi.spyOn(f.history, 'capture');
+		const result = await f.coordinator.exclusive((lease) => lease.keepDiscard(discarded.undo!, { monoMs: 3500, wallMs: 103_500 }, 18));
+		expect(result.capture).toBeNull();
+		expect(result.ordinaryRowJson).toBeTruthy();
+		expect(JSON.parse(result.ordinaryRowJson!).id).toBe(discarded.physical?.id);
+		expect(JSON.parse(result.ordinaryRowJson!).run).toBeUndefined();
+		expect(historyCapture).toHaveBeenCalledOnce();
+		expect(f.library.getBean('bean:example')?.remaining).toBe(22);
+		expect(f.library.recipeCaptureFacts().marker).toEqual(marker);
+	} finally { f.close(); }
+});
+
+test('a fresh tab cannot bind its stale core to the current predecessor without restore', async () => {
+	const f = await fixture();
+	try {
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		await f.reopen();
+		const edit = vi.fn();
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, edit))).rejects.toThrow('restore before input');
+		expect(edit).not.toHaveBeenCalled();
+		const lease = await f.coordinator.exclusive(async (lease) => lease);
+		expect(() => lease.recover()).toThrow('lease expired');
+	} finally { f.close(); }
+});
+
+
+test('ordinary bean writers cannot alter the envelope during the local lease; only an acknowledged effect has a permit', async () => {
+	const f = await fixture();
+	try {
+		await f.coordinator.ordinaryLibraryEffect(() => f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 }));
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive(async (lease) => {
+			expect(() => f.library.updateBean('bean:example', { remaining: 3 })).toThrow('Local recipe capture is committing');
+			expect(() => lease.libraryEffect(() => f.library.updateBean('bean:example', { remaining: 3 }))).toThrow('No acknowledged');
+			expect(f.library.getBean('bean:example')?.remaining).toBe(40);
+			await lease.input(null, (facts) => arm(f.core, facts));
+			const capture = abort(f.core);
+			await lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, (c) => {
+				expect(() => f.library.clearAll()).toThrow('Local recipe capture is committing');
+				lease.libraryEffect(() => f.library.updateBean('bean:example', { name: 'Updated bag' }));
+				c.undo?.free();
+			});
+		});
+		expect(f.library.getBean('bean:example')?.name).toBe('Updated bag');
+		expect(() => f.library.updateBean('bean:example', { remaining: 39 })).toThrow('admission required');
+		await f.coordinator.ordinaryLibraryEffect(() => f.library.updateBean('bean:example', { remaining: 39 }));
+		expect(f.library.getBean('bean:example')?.remaining).toBe(39);
+	} finally { f.close(); }
+});
+
+test.each(['delivery', 'save'] as const)('a second coordinator retires and advances after lost %s acknowledgement; stale retry never republishes', async (boundary) => {
+	const f = await fixture();
+	const other = new CremaBridge();
+	const coordinator = new RecipeCaptureCoordinator(other, f.history, new BeanLibraryStore(), f.journal);
+	const persist = f.journal.save;
+	const save = vi.spyOn(f.journal, 'save');
+	try {
+		if (boundary === 'delivery') f.failAfter('recipeCaptureApply');
+		else {
+			save.mockImplementationOnce(async (item) => { await persist(item); throw new Error('lost acknowledgement'); });
+		}
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)))).rejects.toThrow('lost acknowledgement');
+		const original = (await f.journal.read())!;
+		await coordinator.exclusive((lease) => lease.recover());
+		expect(await f.journal.read()).toBeNull();
+		await coordinator.exclusive(async (lease) => {
+			await lease.resume(at, null);
+			await lease.input(null, (facts) => ({ capture: JSON.parse(other.recipe_checkpoint_local_json(JSON.stringify({ facts, at }))), output: null }));
+		});
+		const advanced = await f.history.once<CaptureCommit['checkpoint']>('recipeCaptureCheckpoint');
+		expect(advanced.stamp.revision).toBeGreaterThan(original.capture.checkpoint.stamp.revision);
+		save.mockClear();
+		await expect(f.coordinator.exclusive((lease) => lease.retry())).rejects.toThrow('reload');
+		expect(save).not.toHaveBeenCalled();
+		expect(await f.journal.read()).toBeNull();
+		expect(await f.history.once('recipeCaptureCheckpoint')).toEqual(advanced);
+	} finally { save.mockRestore(); coordinator.dispose(); other.free(); f.close(); }
+});
+
+test('initial save failure can retry the identical unstored item only at its original predecessor', async () => {
+	const f = await fixture();
+	const save = vi.spyOn(f.journal, 'save').mockRejectedValueOnce(new Error('save failed'));
+	try {
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)))).rejects.toThrow('save failed');
+		const original = save.mock.calls[0][0];
+		expect(await f.journal.read()).toBeNull();
+		await f.coordinator.exclusive((lease) => lease.retry());
+		expect(save.mock.calls).toEqual([[original], [original]]);
+		expect(await f.history.once('recipeCaptureDelivery', original)).toEqual({ state: 'committed' });
+		expect(await f.journal.read()).toBeNull();
+	} finally { save.mockRestore(); f.close(); }
+});
+
+test.each(['predecessor', 'authority'] as const)('initial save failure cannot publish after %s changes', async (changed) => {
+	const f = await fixture();
+	const other = new CremaBridge();
+	const coordinator = new RecipeCaptureCoordinator(other, f.history, new BeanLibraryStore(), f.journal);
+	const save = vi.spyOn(f.journal, 'save').mockRejectedValueOnce(new Error('save failed'));
+	try {
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)))).rejects.toThrow('save failed');
+		const original = save.mock.calls[0][0];
+		if (changed === 'predecessor') await coordinator.exclusive((lease) => lease.input(null, (facts) => arm(other, facts)));
+		else {
+			await f.replaceAuthority();
+			const authority = await f.history.once('recipeCaptureAuthority');
+			expect(authority).not.toEqual(original.capture.checkpoint.stamp.authority);
+		}
+		const checkpoint = await f.history.once('recipeCaptureCheckpoint');
+		save.mockClear();
+		await expect(f.coordinator.exclusive((lease) => lease.retry())).rejects.toThrow('reload');
+		expect(save).not.toHaveBeenCalled();
+		expect(await f.journal.read()).toBeNull();
+		expect(await f.history.once('recipeCaptureCheckpoint')).toEqual(checkpoint);
+		const input = vi.fn();
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, input))).rejects.toThrow('not yet durable');
+		expect(input).not.toHaveBeenCalled();
+	} finally { save.mockRestore(); coordinator.dispose(); other.free(); f.close(); }
+});
+
+test('no-checkpoint resume after authority reset rejects a live attributed core', async () => {
+	const f = await fixture();
+	try {
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		expect(f.core.recipe_attributed_active()).toBe(true);
+		expect(f.core.recipe_pending_kind()).toBeFalsy();
+		await f.replaceAuthority();
+		expect(await f.history.once('recipeCaptureCheckpoint')).toBeNull();
+		await expect(f.coordinator.exclusive((lease) => lease.resume(at, null))).rejects.toThrow('fresh local session');
+		const input = vi.fn();
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, input))).rejects.toThrow('Pending local recipe handoff');
+		expect(input).not.toHaveBeenCalled();
+		expect(await f.journal.read()).toBeNull();
+	} finally { f.close(); }
+});
+
+test('ordinary Undo row awaits outside the exclusive lease; fresh admission preserves a newer ground marker and bag weight', async () => {
+	const f = await fixture();
+	const other = new CremaBridge();
+	const otherLibrary = new BeanLibraryStore();
+	const coordinator = new RecipeCaptureCoordinator(other, f.history, otherLibrary, f.journal);
+	const write = f.history.capture;
+	let release: () => void = () => {};
+	const waiting = new Promise<void>((resolve) => { release = resolve; });
+	let ready: () => void = () => {};
+	const rowSaved = new Promise<void>((resolve) => { ready = resolve; });
+	const capture = vi.spyOn(f.history, 'capture').mockImplementationOnce(async (row) => {
+		const result = await write(row);
+		ready();
+		await waiting;
+		return result;
+	});
+	let kept: Promise<unknown> | undefined;
+	try {
+		await f.coordinator.ordinaryLibraryEffect(() => f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 }));
+		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		const capture = abort(f.core);
+		const captures: KeptCapture[] = [];
+		await f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture }, 18, (c) => { captures.push(c); }));
+		const discarded = captures.find((c) => c.undo)!;
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 3000);
+		f.core.on_notification(NotificationSource.De1ShotSample, sample, 3250);
+		kept = f.coordinator.exclusive((lease) => lease.keepDiscard(discarded.undo!, { monoMs: 3500, wallMs: 103_500 }, 18));
+		await rowSaved;
+		await vi.waitFor(async () => expect((await navigator.locks.query()).held?.some((l) => l.name === RECIPE_CAPTURE_LOCK)).toBe(false));
+		const premature = vi.fn();
+		await expect(f.coordinator.ordinaryLibraryEffect(premature)).rejects.toThrow('awaiting acknowledgement');
+		expect(premature).not.toHaveBeenCalled();
+		// Another attributed tab advances while the first tab waits for its
+		// ordinary row reply (and could still be awaiting row adoption).
+		await coordinator.exclusive(async (lease) => {
+			other.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+			await lease.resume(at, null);
+			other.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+			const capture = abort(other);
+			await lease.drain({ ctx: { completedAt: 104_000 }, capture }, 18, (c) => c.undo?.free());
+		});
+		const newer = otherLibrary.recipeCaptureFacts();
+		expect(newer.bags[0].weight.remaining).toBe(4);
+		expect(newer.marker).not.toEqual(discarded.undo!.proof);
+		// No StorageEvent delivery to the waiting tab is needed for correctness.
+		expect(f.library.getBean('bean:example')?.remaining).toBe(22);
+		release();
+		await kept;
+		await f.coordinator.ordinaryLibraryEffect(() => {
+			const bag = f.library.getBean('bean:example')!;
+			expect(bag.remaining).toBe(4);
+			// Same whole-envelope write used by autoSaveGrind, but no new debit.
+			f.library.storeBagFromCore({ ...bag, name: 'Undo saved grind' });
+		});
+		expect(f.library.recipeCaptureFacts()).toEqual(newer);
+		expect(f.library.getBean('bean:example')?.name).toBe('Undo saved grind');
+	} finally { release(); await kept?.catch(() => {}); capture.mockRestore(); coordinator.dispose(); other.free(); f.close(); }
+});
+
+test('a refused exclusive lease and a pending journal leave attributed ordinary library edits unadmitted', async () => {
+	const f = await fixture();
+	try {
+		await f.coordinator.ordinaryLibraryEffect(() => f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 }));
+		f.failBefore('recipeCaptureApply');
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)))).rejects.toThrow('lost request');
+		const original = await f.journal.read();
+		await navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, async () => {
+			await expect(f.coordinator.exclusive((lease) => lease.recover())).rejects.toThrow('Another local writer');
+			expect(() => f.library.updateBean('bean:example', { remaining: 1 })).toThrow('admission required');
+			await expect(f.coordinator.ordinaryLibraryEffect(() => f.library.updateBean('bean:example', { remaining: 1 }))).rejects.toThrow('Another tab');
+		});
+		await expect(f.coordinator.ordinaryLibraryEffect(() => f.library.updateBean('bean:example', { remaining: 1 }))).rejects.toThrow('must be recovered');
+		expect(() => f.library.clearAll()).toThrow('admission required');
+		expect(f.library.getBean('bean:example')?.remaining).toBe(40);
+		expect(await f.journal.read()).toEqual(original);
+	} finally { f.close(); }
+});
+
+/** One claimless pull; `frame` tells the shots apart. */
+function pull(core: CremaBridge, at: number, frame: number): number | null {
+	core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), at);
+	const marked = sample.slice();
+	marked[17] = frame;
+	core.on_notification(NotificationSource.De1ShotSample, marked, at + 250);
+	return completion(core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), at + 12_000));
+}
+const recordContent = { duration: 12_000, disposition: 'Record' as const };
+
+test('shots completing while the consumer is blocked on a failed cut keep their own identities and all persist', async () => {
+	const f = await fixture();
+	const save = vi.spyOn(f.journal, 'save').mockRejectedValueOnce(new Error('save failed'));
+	try {
+		await f.coordinator.ordinaryLibraryEffect(() => f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 60, remaining: 60 }));
+		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		f.core.recipe_set_local_capture(true);
+		expect(f.core.recipe_attributed_active()).toBe(false);
+		f.core.set_cup_dose_reading(18, 1, 100_001);
+		const a = pull(f.core, 1_000, 3);
+		expect(a, 'a claimless completion with nothing queued still names its own head').not.toBeNull();
+		const kept: KeptCapture[] = [];
+		const keep = (k: KeptCapture) => { kept.push(k); };
+		await expect(f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 113_000 }, capture: a, content: recordContent }, 18, keep))).rejects.toThrow('save failed');
+		expect(await f.journal.read()).toBeNull();
+		// B and C complete while A's envelope waits: each queues natively with
+		// its own identity, so C never replaces B in the ordinary slot.
+		f.core.set_cup_dose_reading(18, 20_001, 120_001);
+		const b = pull(f.core, 20_000, 4);
+		f.core.set_cup_dose_reading(18, 40_001, 140_001);
+		const c = pull(f.core, 40_000, 5);
+		expect(new Set([a, b, c]).size).toBe(3);
+		expect(f.core.recipe_pending_kind()).toBe('unowned');
+		expect(f.core.recipe_pending_capture()).toBe(b);
+		// Nothing runs past the retained head but the consumer itself.
+		const input = vi.fn();
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, input))).rejects.toThrow('Pending local recipe handoff');
+		expect(input).not.toHaveBeenCalled();
+		await f.coordinator.exclusive((lease) => lease.drain([
+			{ ctx: { completedAt: 132_000 }, capture: b, content: recordContent },
+			{ ctx: { completedAt: 152_000 }, capture: c, content: recordContent }
+		], 18, keep));
+		const envelopes = save.mock.calls.map(([item]) => item);
+		expect(envelopes).toHaveLength(4);
+		expect(envelopes[1], 'A retries its own envelope, never a new one').toEqual(envelopes[0]);
+		expect(envelopes.every(isUnownedItem)).toBe(true);
+		expect(kept.map((k) => k.completion)).toEqual([a, b, c]);
+		const ids = kept.map((k) => String(JSON.parse(k.unowned!.rowJson!).id));
+		expect(new Set(ids).size).toBe(3);
+		const rows = f.rows(ids);
+		expect(rows).toHaveLength(3);
+		for (const row of rows) expect(JSON.parse(row.rowJson).record.samples).not.toHaveLength(0);
+		expect(f.library.getBean('bean:example')?.remaining).toBe(6);
+		expect(f.core.recipe_pending_kind()).toBeUndefined();
+		expect(await f.journal.read()).toBeNull();
+	} finally { save.mockRestore(); f.close(); }
+});
+
+test('an unowned envelope whose delivery reply was lost lands once after reopen', async () => {
+	const f = await fixture();
+	try {
+		await f.coordinator.ordinaryLibraryEffect(() => f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 }));
+		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		f.core.recipe_set_local_capture(true);
+		f.core.set_cup_dose_reading(18, 1, 100_001);
+		const a = pull(f.core, 1_000, 3);
+		f.failAfter('recipeUnownedRow');
+		await expect(f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 113_000 }, capture: a, content: recordContent }, 18, () => {}))).rejects.toThrow('lost acknowledgement');
+		const envelope = (await f.journal.read()) as unknown as UnownedItem;
+		expect(envelope.unowned.debit).toEqual({ beanId: 'bean:example', before: 40, remaining: 22 });
+		expect(f.library.getBean('bean:example')?.remaining).toBe(22);
+		await f.reopen();
+		names.length = 0;
+		await f.coordinator.exclusive((lease) => lease.recover());
+		expect(names).toEqual(['recipeUnownedRow']);
+		expect(await f.journal.read()).toBeNull();
+		expect(f.library.getBean('bean:example')?.remaining).toBe(22);
+		const id = String(JSON.parse(envelope.unowned.rowJson!).id);
+		expect(JSON.parse(f.rows([id])[0].rowJson).bagDebit).toBe(18);
+	} finally { f.close(); }
+});

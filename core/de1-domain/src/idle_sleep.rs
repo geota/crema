@@ -27,7 +27,10 @@
 //! the foreground; mirror relay activity; the machine entering, running or
 //! leaving any non-idle state (espresso, steam, hot water, flush, descale,
 //! clean, …); a shot, a profile upload, a guided brew or a maintenance cycle
-//! in progress; a machine woken from sleep (a GHC tap restarts the timer).
+//! in progress; a machine woken from sleep (a GHC tap restarts the timer);
+//! the first report on a new link that finds the machine awake (what
+//! happened while the link was down is unknown, so a reconnect is a possible
+//! wake, as in decaid and Decenza).
 //! **Scale weight is not activity**, as in all three reference apps.
 //!
 //! ## When the timer expires
@@ -43,14 +46,14 @@
 //! instead; retrying on the tick sleeps the machine as soon as the block
 //! clears rather than a full period later, with the same guards.
 //!
-//! Once Sleep is sent the policy waits for the machine to report
-//! Sleep / GoingToSleep and then stays quiet until the machine wakes. It never
-//! re-sends after a sleep that landed, and never sends while the link is
-//! down (the Decenza `fed2ed0b` / `5c3efc90` lesson: one Sleep per idle
-//! episode). A Sleep the machine never confirms gets one retry after
-//! [`IDLE_SLEEP_CONFIRM_MS`], only if the machine is still resting with no
-//! work in progress (the same check as the first send); after that the
-//! countdown re-arms in full.
+//! Firing restarts the countdown (decaid `_onSleepTimeout` →
+//! `_resetSleepTimer`): the Sleep goes out once, as the core's power intent,
+//! which owns it from there (`de1_app::power`: one fence, never resent), and
+//! while that intent stands the orchestrator pins the countdown. A Sleep that
+//! lands ends the episode: the policy stays quiet until the machine wakes.
+//! One that doesn't leaves a full countdown behind, never a retry, and
+//! nothing is sent while the link is down (the Decenza `fed2ed0b` /
+//! `5c3efc90` lesson: one Sleep per idle episode).
 //!
 //! ## A wake nobody is watching
 //!
@@ -93,14 +96,6 @@ pub const LEGACY_SAVER_DEFAULT_MIN: u32 = 30;
 /// late tick (a throttled background tab, a dozing phone) fires on arrival
 /// rather than losing the elapsed time.
 pub const IDLE_SLEEP_TICK_MS: u64 = 30_000;
-
-/// How long to wait for the machine to report Sleep after the policy sent
-/// it before allowing the one retry, ms.
-pub const IDLE_SLEEP_CONFIRM_MS: u64 = 60_000;
-
-/// Sleep sends per idle episode before giving up and re-arming the
-/// countdown: the first one plus one bounded retry.
-pub const IDLE_SLEEP_MAX_ATTEMPTS: u8 = 2;
 
 /// Minimum spacing between `UserPresent` pokes, ms (de1app writes it at most
 /// once per 30 s on page loads; reaprime throttles to 5 s).
@@ -191,12 +186,8 @@ pub enum IdleSleepBlock {
 pub enum IdleSleepAction {
     /// Nothing to do.
     None,
-    /// Send Sleep now. `attempt` is 1 for the first send of an idle episode,
-    /// 2 for the one retry of an unconfirmed send.
-    Sleep {
-        /// Which send of this episode this is.
-        attempt: u8,
-    },
+    /// Send Sleep now (once: the countdown restarted as it fired).
+    Sleep,
     /// The timer has expired but Sleep can't be sent yet; retried on every
     /// tick. Reported once per reason change.
     Blocked {
@@ -205,9 +196,6 @@ pub enum IdleSleepAction {
         /// The machine state when blocked, when known.
         state: Option<MachineState>,
     },
-    /// Sleep was sent [`IDLE_SLEEP_MAX_ATTEMPTS`] times and the machine
-    /// never reported it; the countdown re-armed in full.
-    Unconfirmed,
 }
 
 /// Snap any minute count to the nearest of [`IDLE_SLEEP_CHOICES_MIN`]. `0`
@@ -249,8 +237,6 @@ pub fn idle_sleep_minutes_from_saver(saver_min: i32, sleep_with_saver: bool) -> 
 enum Phase {
     /// Counting down from the last activity.
     Counting,
-    /// Sleep was sent at `at_ms`; waiting for the machine to report it.
-    Requested { at_ms: u64, attempts: u8 },
     /// The machine reported Sleep / GoingToSleep (whoever caused it).
     Asleep,
 }
@@ -302,14 +288,20 @@ pub struct IdleSleepPolicy {
     /// The timeout, minutes; `None` until the shell configures it (inert),
     /// `Some(0)` = Never.
     minutes: Option<u32>,
+    /// The user's countdown runs from here: the last use, or the last
+    /// reconnect that found the machine awake.
     last_activity_ms: Option<u64>,
+    /// The unattended cap runs from here: the last use (activity, work, the
+    /// wake itself), never a reconnect, so a flapping link can't hold an
+    /// unattended wake awake for good (#1026 review 5).
+    last_use_ms: Option<u64>,
     /// Activity the orchestrator saw without a shell timestamp (a command,
     /// a profile upload, a machine-state transition) — stamped at the next
     /// tick.
     activity_pending: bool,
-    /// A Sleep the app sent outside this policy (power button, quit) —
-    /// adopted at the next tick so the timer never sends a second one.
-    app_sleep_pending: bool,
+    /// A reconnect found the machine awake: the user's countdown restarts at
+    /// the next tick (#954); the cap's doesn't.
+    reconnect_pending: bool,
     state: Option<(MachineState, SubState)>,
     link_ready: bool,
     firmware_build: Option<u32>,
@@ -333,8 +325,9 @@ impl IdleSleepPolicy {
         Self {
             minutes: None,
             last_activity_ms: None,
+            last_use_ms: None,
             activity_pending: false,
-            app_sleep_pending: false,
+            reconnect_pending: false,
             state: None,
             link_ready: false,
             firmware_build: None,
@@ -378,11 +371,9 @@ impl IdleSleepPolicy {
     /// once per [`PRESENCE_THROTTLE_MS`].
     pub fn activity(&mut self, now_ms: u64) -> bool {
         self.last_activity_ms = Some(now_ms);
+        self.last_use_ms = Some(now_ms);
         self.activity_pending = false;
         self.reported_block = None;
-        if matches!(self.phase, Phase::Requested { .. }) {
-            self.phase = Phase::Counting;
-        }
         let idle = self
             .state
             .is_some_and(|(s, _)| matches!(s, MachineState::Idle | MachineState::SchedIdle));
@@ -403,12 +394,6 @@ impl IdleSleepPolicy {
         self.activity_pending = true;
     }
 
-    /// The app sent Sleep itself (the power button, sleep-on-quit). The
-    /// timer adopts it as this episode's send instead of sending another.
-    pub fn note_app_sleep(&mut self) {
-        self.app_sleep_pending = true;
-    }
-
     /// Crema sent a wake nobody is watching (a headless window or a
     /// scheduled wake), or a Bengle woke itself for its scheduled window:
     /// this wake sleeps after [`UNATTENDED_SLEEP_CAP_MIN`] when the user's
@@ -419,6 +404,9 @@ impl IdleSleepPolicy {
     /// machine still asleep ends it. A machine already awake has the
     /// cap at once, until it sleeps.
     pub fn note_unattended_wake(&mut self) {
+        // The cap counts from the wake at the latest (from a later use if
+        // any), even for a machine that was already awake.
+        self.activity_pending = true;
         self.unattended = match self.state {
             Some((state, _)) if !asleep(state) => Unattended::Awake,
             _ => Unattended::Sent {
@@ -435,29 +423,43 @@ impl IdleSleepPolicy {
         self.unattended = Unattended::No;
     }
 
-    /// The timeout this episode runs on: the user's, or the unattended cap
-    /// in place of Never or of a timeout not configured yet.
-    fn effective_minutes(&self) -> Option<u32> {
-        match (self.minutes, self.unattended) {
-            (None | Some(0), Unattended::Sent { .. } | Unattended::Awake) => {
-                Some(UNATTENDED_SLEEP_CAP_MIN)
-            }
-            (minutes, _) => minutes,
+    /// An unattended wake's cap applies (sent or taken).
+    fn unattended(&self) -> bool {
+        matches!(self.unattended, Unattended::Sent { .. } | Unattended::Awake)
+    }
+
+    /// When this episode's countdown runs out: the user's "Sleep after" from
+    /// the last use or reconnect, and for an unattended wake (X36) also
+    /// [`UNATTENDED_SLEEP_CAP_MIN`] from the last use, whichever is first.
+    /// The cap stands in for Never and for a timer not configured yet, and a
+    /// reconnect never moves it (#1026 review 5). `None`: nothing will
+    /// sleep it (Never, attended; or unconfigured).
+    fn due_ms(&self) -> Option<u64> {
+        let user = self
+            .minutes
+            .filter(|&m| m > 0)
+            .zip(self.last_activity_ms)
+            .map(|(m, last)| last + u64::from(m) * 60_000);
+        let cap = self
+            .last_use_ms
+            .filter(|_| self.unattended())
+            .map(|last| last + u64::from(UNATTENDED_SLEEP_CAP_MIN) * 60_000);
+        match (user, cap) {
+            (Some(user), Some(cap)) => Some(user.min(cap)),
+            (user, cap) => user.or(cap),
         }
     }
 
     /// When the countdown runs out, on the shell's idle-sleep clock, as of
     /// the last tick or activity: `None` with the timer off or unconfigured,
-    /// or once a Sleep went out or the machine is asleep. Work that pins the
+    /// or with the machine asleep. Work that pins the
     /// countdown moves it on at every tick.
     #[must_use]
     pub fn sleep_due_ms(&self) -> Option<u64> {
-        let minutes = self.effective_minutes().filter(|&m| m > 0)?;
         if self.phase != Phase::Counting {
             return None;
         }
-        self.last_activity_ms
-            .map(|last| last + u64::from(minutes) * 60_000)
+        self.due_ms()
     }
 
     /// The firmware build and machine model, once read — they decide the
@@ -492,6 +494,17 @@ impl IdleSleepPolicy {
             // Woken — by Crema, the GHC, or anything else: a new episode.
             self.phase = Phase::Counting;
             self.activity_pending = true;
+        } else if prev.is_none() {
+            // The first report on a link, awake: what the machine did while
+            // the link was down is unknown (slept and woken at the group
+            // head, a Bengle's own timeout, a power cycle), so this is a new
+            // episode too, never an expired one that sleeps it at once
+            // (#954). decaid restarts its timer on the first snapshot after
+            // a connect (`presence_controller.dart:176-187`, the state is
+            // null on connect) and Decenza on the phase change a disconnect
+            // and a reconnect make (`main.qml:577-583`). The unattended
+            // cap's start stays where it was.
+            self.reconnect_pending = true;
         }
         let was_active = prev.is_some_and(active);
         if active(state) != was_active || (active(state) && prev != Some(state)) {
@@ -500,10 +513,9 @@ impl IdleSleepPolicy {
     }
 
     /// The link became ready, or went away. Going down forgets the machine
-    /// state (stale until the next report) and turns an unconfirmed send
-    /// back into a countdown, so a Sleep is never queued across a
-    /// disconnect: an expired timer re-sends only once the link is back and
-    /// the machine reports a sleepable state. An unattended wake still
+    /// state (stale until the next report), so a Sleep is never queued
+    /// across a disconnect: an expired timer sends only once the link is
+    /// back and the machine reports a sleepable state. An unattended wake still
     /// waiting for its report keeps waiting, its take window restarting on
     /// the reconnect: the report the drop cut off arrives then (asleep, the
     /// wake is over; awake, it took).
@@ -522,9 +534,6 @@ impl IdleSleepPolicy {
                 since_ms: None,
                 dropped: true,
             };
-        }
-        if matches!(self.phase, Phase::Requested { .. }) {
-            self.phase = Phase::Counting;
         }
     }
 
@@ -547,60 +556,33 @@ impl IdleSleepPolicy {
                 Some(_) => {}
             }
         }
-        let Some(minutes) = self.effective_minutes() else {
+        // Inert until configured, unless an unattended wake's cap applies.
+        if self.minutes.is_none() && !self.unattended() {
             return IdleSleepAction::None;
-        };
-        if self.app_sleep_pending {
-            self.app_sleep_pending = false;
-            if self.phase != Phase::Asleep {
-                self.phase = Phase::Requested {
-                    at_ms: now_ms,
-                    attempts: 1,
-                };
-            }
         }
         // A clock that stepped backwards must not stall the countdown.
         if self.activity_pending
             || busy
             || self.state.is_some_and(|(s, _)| active(s))
-            || self.last_activity_ms.is_none_or(|t| t > now_ms)
+            || self.last_use_ms.is_none_or(|t| t > now_ms)
         {
             self.activity_pending = false;
+            self.reconnect_pending = false;
+            self.last_activity_ms = Some(now_ms);
+            self.last_use_ms = Some(now_ms);
+            self.reported_block = None;
+        } else if self.reconnect_pending || self.last_activity_ms.is_none_or(|t| t > now_ms) {
+            self.reconnect_pending = false;
             self.last_activity_ms = Some(now_ms);
             self.reported_block = None;
         }
-        if minutes == 0 {
+        let Some(due) = self.due_ms() else {
+            return IdleSleepAction::None;
+        };
+        if self.phase == Phase::Asleep {
             return IdleSleepAction::None;
         }
-        match self.phase {
-            Phase::Asleep => return IdleSleepAction::None,
-            Phase::Requested { at_ms, attempts } => {
-                if now_ms.saturating_sub(at_ms) < IDLE_SLEEP_CONFIRM_MS {
-                    return IdleSleepAction::None;
-                }
-                if attempts >= IDLE_SLEEP_MAX_ATTEMPTS {
-                    self.phase = Phase::Counting;
-                    self.last_activity_ms = Some(now_ms);
-                    return IdleSleepAction::Unconfirmed;
-                }
-                // The retry checks for work as the first send did: a lost
-                // Sleep followed by descale, clean or air purge gets none.
-                let working = busy || self.state.is_some_and(|(s, _)| active(s));
-                if !working && self.blocker().is_none() {
-                    self.phase = Phase::Requested {
-                        at_ms: now_ms,
-                        attempts: attempts + 1,
-                    };
-                    return IdleSleepAction::Sleep {
-                        attempt: attempts + 1,
-                    };
-                }
-                self.phase = Phase::Counting;
-            }
-            Phase::Counting => {}
-        }
-        let last = self.last_activity_ms.unwrap_or(now_ms);
-        if now_ms.saturating_sub(last) < u64::from(minutes) * 60_000 {
+        if now_ms < due {
             return IdleSleepAction::None;
         }
         if self.state.is_some_and(|(s, _)| asleep(s)) {
@@ -617,12 +599,12 @@ impl IdleSleepPolicy {
                 state: self.state.map(|(s, _)| s),
             };
         }
+        // Fired: the countdown starts over (the cap's too), so a Sleep
+        // that doesn't land is never retried, only counted down again.
         self.reported_block = None;
-        self.phase = Phase::Requested {
-            at_ms: now_ms,
-            attempts: 1,
-        };
-        IdleSleepAction::Sleep { attempt: 1 }
+        self.last_activity_ms = Some(now_ms);
+        self.last_use_ms = Some(now_ms);
+        IdleSleepAction::Sleep
     }
 
     /// Why Sleep can't be sent right now, if anything.
@@ -630,8 +612,8 @@ impl IdleSleepPolicy {
         if !self.link_ready {
             return Some(IdleSleepBlock::LinkDown);
         }
-        // An active state never gets here — it pins the countdown, and a
-        // retry checks for it first — so a known state is a sleepable one.
+        // An active state never gets here — it pins the countdown — so a
+        // known state is a sleepable one.
         let Some((state, substate)) = self.state else {
             return Some(IdleSleepBlock::StateUnknown);
         };
@@ -680,10 +662,7 @@ mod tests {
     fn expiry_sends_exactly_one_sleep() {
         let mut p = ready();
         assert_eq!(p.tick(T0 + 59 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
         // The machine confirms; nothing more, however long it stays asleep.
         p.machine_state(MachineState::GoingToSleep, SubState::Ready);
         p.machine_state(MachineState::Sleep, SubState::Ready);
@@ -710,7 +689,7 @@ mod tests {
         assert_eq!(p.sleep_due_ms(), Some(T0 + cap));
         assert_eq!(
             run(&mut p, T0, T0 + cap),
-            vec![(T0 + cap, IdleSleepAction::Sleep { attempt: 1 })]
+            vec![(T0 + cap, IdleSleepAction::Sleep)]
         );
     }
 
@@ -845,7 +824,7 @@ mod tests {
         assert_eq!(p.sleep_due_ms(), Some(back + cap));
         assert_eq!(
             run(&mut p, back, back + cap),
-            vec![(back + cap, IdleSleepAction::Sleep { attempt: 1 })]
+            vec![(back + cap, IdleSleepAction::Sleep)]
         );
     }
 
@@ -889,7 +868,7 @@ mod tests {
         assert_eq!(p.sleep_due_ms(), Some(back + 30 * MIN));
         assert_eq!(
             run(&mut p, back, back + 30 * MIN),
-            vec![(back + 30 * MIN, IdleSleepAction::Sleep { attempt: 1 })]
+            vec![(back + 30 * MIN, IdleSleepAction::Sleep)]
         );
         // Turned to Never mid-wake, it is still unattended: the cap.
         let mut p = ready();
@@ -978,7 +957,7 @@ mod tests {
         assert_eq!(p.sleep_due_ms(), Some(T0 + cap));
         assert_eq!(
             run(&mut p, T0, T0 + cap),
-            vec![(T0 + cap, IdleSleepAction::Sleep { attempt: 1 })]
+            vec![(T0 + cap, IdleSleepAction::Sleep)]
         );
         // Without a wake of Crema's, an unconfigured timer stays inert.
         let mut p = IdleSleepPolicy::new();
@@ -996,15 +975,16 @@ mod tests {
         assert_eq!(p.sleep_due_ms(), Some(T0 + 60 * MIN));
     }
 
+    /// Firing restarts the countdown (decaid `_resetSleepTimer`): the next
+    /// Sleep is a full period on, never at once.
     #[test]
-    fn nothing_is_due_once_a_sleep_went_out() {
+    fn firing_restarts_the_countdown() {
         let mut p = ready();
         assert_eq!(p.sleep_due_ms(), Some(T0 + 60 * MIN));
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
-        assert_eq!(p.sleep_due_ms(), None);
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
+        assert_eq!(p.sleep_due_ms(), Some(T0 + 120 * MIN));
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        assert_eq!(p.sleep_due_ms(), None, "asleep: nothing due");
     }
 
     #[test]
@@ -1013,10 +993,7 @@ mod tests {
         p.activity(T0 + 50 * MIN);
         assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::None);
         assert_eq!(p.tick(T0 + 109 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 110 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 110 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1025,10 +1002,7 @@ mod tests {
         p.note_activity();
         assert_eq!(p.tick(T0 + 30 * MIN, false), IdleSleepAction::None);
         assert_eq!(p.tick(T0 + 89 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 90 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 90 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1052,7 +1026,7 @@ mod tests {
         p.machine_state(MachineState::Idle, SubState::Ready);
         assert_eq!(
             p.tick(T0 + 70 * MIN + 30_000, false),
-            IdleSleepAction::Sleep { attempt: 1 }
+            IdleSleepAction::Sleep
         );
     }
 
@@ -1061,10 +1035,7 @@ mod tests {
         let mut p = ready();
         p.set_machine_info(Some(1357), Some(1));
         p.machine_state(MachineState::Refill, SubState::RefillStopped);
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1091,10 +1062,7 @@ mod tests {
     #[test]
     fn a_confirmed_sleep_is_never_resent() {
         let mut p = ready();
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
         p.machine_state(MachineState::Sleep, SubState::Ready);
         // A link drop and reconnect to the sleeping machine: still quiet.
         p.link(false);
@@ -1103,31 +1071,22 @@ mod tests {
         assert!(run(&mut p, T0 + 61 * MIN, T0 + 300 * MIN).is_empty());
     }
 
+    /// #1027b review 6: a Sleep the machine never shows gets no retry of
+    /// the timer's own, only a full new countdown (the core's intent owns
+    /// the one send).
     #[test]
-    fn an_unconfirmed_sleep_gets_one_retry_then_rearms() {
+    fn an_unconfirmed_sleep_is_never_retried() {
         let mut p = ready();
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
-        assert_eq!(p.tick(T0 + 60 * MIN + 30_000, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 61 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 2 }
-        );
-        assert_eq!(p.tick(T0 + 62 * MIN, false), IdleSleepAction::Unconfirmed);
-        // A full new countdown, not a send every tick.
-        assert!(run(&mut p, T0 + 62 * MIN + 30_000, T0 + 121 * MIN + 30_000).is_empty());
-        assert_eq!(
-            p.tick(T0 + 122 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
+        assert!(run(&mut p, T0 + 60 * MIN + 30_000, T0 + 120 * MIN - 30_000).is_empty());
+        assert_eq!(p.tick(T0 + 120 * MIN, false), IdleSleepAction::Sleep);
     }
 
-    /// A Sleep adopted from the app (a headless Sleep) is lost, then the
-    /// machine starts work: no retry lands in the middle of it.
+    /// The timer's Sleep is lost, then the machine starts work: no retry
+    /// lands in the middle of it.
     #[test]
     fn a_retry_never_lands_on_work() {
+        let due = T0 + 60 * MIN;
         for work in [
             MachineState::Busy,
             MachineState::Descale,
@@ -1135,25 +1094,19 @@ mod tests {
             MachineState::AirPurge,
         ] {
             let mut p = ready();
-            p.note_app_sleep();
-            assert_eq!(p.tick(T0 + MIN, false), IdleSleepAction::None, "adopted");
+            assert_eq!(p.tick(due, false), IdleSleepAction::Sleep);
             p.machine_state(work, SubState::Ready);
             assert!(
-                run(&mut p, T0 + MIN, T0 + 10 * MIN).is_empty(),
+                run(&mut p, due + 30_000, due + 10 * MIN).is_empty(),
                 "{work:?}: no second Sleep"
             );
         }
         // Work the orchestrator holds (a shot, an upload) the same.
         let mut p = ready();
-        p.note_app_sleep();
-        assert_eq!(p.tick(T0 + MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + MIN + IDLE_SLEEP_CONFIRM_MS, true),
-            IdleSleepAction::None,
-            "busy: no retry"
-        );
+        assert_eq!(p.tick(due, false), IdleSleepAction::Sleep);
+        let restart = due + MIN;
+        assert_eq!(p.tick(restart, true), IdleSleepAction::None, "busy");
         // Back to resting, the countdown runs again in full.
-        let restart = T0 + MIN + IDLE_SLEEP_CONFIRM_MS;
         assert!(run(&mut p, restart + 30_000, restart + 59 * MIN).is_empty());
     }
 
@@ -1181,28 +1134,121 @@ mod tests {
                 state: None,
             }
         );
+        // The reconnect finds it awake: a new episode (#954), so a full
+        // "Sleep after" from the reconnect, never a Sleep at once.
         p.machine_state(MachineState::Idle, SubState::Ready);
-        assert_eq!(
-            p.tick(T0 + 201 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert!(run(&mut p, T0 + 201 * MIN, T0 + 260 * MIN).is_empty());
+        assert_eq!(p.tick(T0 + 261 * MIN, false), IdleSleepAction::Sleep);
+    }
+
+    /// #954 item 1: the link drops mid-countdown; while it is down the DE1
+    /// is put to sleep and woken at its button (or a Bengle sleeps on its
+    /// own timeout and is woken), so the timer never sees Asleep. The
+    /// reconnect comes a minute after that wake, long past "Sleep after"
+    /// since the last use Crema saw: the DE1 must not be slept on the next
+    /// tick, right after someone woke it.
+    #[test]
+    fn a_button_wake_the_timer_missed_across_a_drop_is_a_new_episode() {
+        for minutes in [15, 60] {
+            let mut p = ready();
+            p.configure(minutes);
+            assert_eq!(p.tick(T0 + 30_000, false), IdleSleepAction::None);
+            p.link(false);
+            let back = T0 + 30_000 + u64::from(minutes) * MIN + 20 * MIN;
+            p.link(true);
+            p.machine_state(MachineState::Idle, SubState::Heating);
+            let full = u64::from(minutes) * MIN;
+            assert!(
+                run(&mut p, back, back + full - 30_000).is_empty(),
+                "{minutes} min"
+            );
+            assert_eq!(p.sleep_due_ms(), Some(back + full));
+            assert_eq!(p.tick(back + full, false), IdleSleepAction::Sleep);
+        }
+    }
+
+    /// The same rule never wakes or sleeps an asleep machine: a reconnect
+    /// that finds it asleep stays quiet, and its wake later restarts the
+    /// countdown as any wake does.
+    /// #1026 review 5: a flapping link restarts the user's countdown on
+    /// every reconnect (#954), but never the unattended cap: an unattended
+    /// wake on Never still sleeps 2 h after its wake, however often the
+    /// link comes back in between.
+    #[test]
+    fn reconnects_never_move_the_unattended_cap() {
+        let mut p = unattended_wake();
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert_eq!(p.tick(T0, false), IdleSleepAction::None);
+        let cap = u64::from(UNATTENDED_SLEEP_CAP_MIN) * MIN;
+        let mut t = T0;
+        while t + 10 * MIN < T0 + cap {
+            t += 10 * MIN;
+            p.link(false);
+            p.link(true);
+            p.machine_state(MachineState::Idle, SubState::Ready);
+            assert_eq!(
+                p.tick(t, false),
+                IdleSleepAction::None,
+                "+{} min",
+                (t - T0) / MIN
+            );
+        }
+        assert_eq!(p.sleep_due_ms(), Some(T0 + cap));
+        assert_eq!(p.tick(T0 + cap, false), IdleSleepAction::Sleep);
+    }
+
+    /// The same with a finite "Sleep after" on an unattended wake: each
+    /// reconnect restarts the user's 60 min, and the cap still bounds it.
+    #[test]
+    fn the_cap_bounds_a_finite_sleep_after_under_reconnects() {
+        let mut p = unattended_wake();
+        p.configure(60);
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert_eq!(p.tick(T0, false), IdleSleepAction::None);
+        let cap = u64::from(UNATTENDED_SLEEP_CAP_MIN) * MIN;
+        let mut t = T0;
+        let mut slept = None;
+        while t < T0 + cap + 30 * MIN {
+            t += 30_000;
+            if (t - T0).is_multiple_of(40 * MIN) {
+                p.link(false);
+                p.link(true);
+                p.machine_state(MachineState::Idle, SubState::Ready);
+            }
+            if p.tick(t, false) == (IdleSleepAction::Sleep) {
+                slept = Some(t);
+                break;
+            }
+        }
+        assert_eq!(slept, Some(T0 + cap));
+    }
+
+    #[test]
+    fn a_reconnect_to_an_asleep_machine_stays_quiet() {
+        let mut p = ready();
+        p.link(false);
+        p.link(true);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        assert!(run(&mut p, T0 + 30_000, T0 + 300 * MIN).is_empty());
+        assert_eq!(p.sleep_due_ms(), None);
     }
 
     #[test]
     fn a_send_lost_to_a_disconnect_is_not_queued() {
         let mut p = ready();
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
         p.link(false);
+        // Nothing retried, nothing queued: a full countdown, then blocked
+        // while the link is down.
+        assert!(run(&mut p, T0 + 60 * MIN + 30_000, T0 + 120 * MIN - 30_000).is_empty());
         assert!(matches!(
-            p.tick(T0 + 62 * MIN, false),
+            p.tick(T0 + 120 * MIN, false),
             IdleSleepAction::Blocked {
                 reason: IdleSleepBlock::LinkDown,
                 ..
             }
         ));
+        assert!(run(&mut p, T0 + 120 * MIN + 30_000, T0 + 300 * MIN).is_empty());
     }
 
     #[test]
@@ -1230,7 +1276,7 @@ mod tests {
             assert_eq!(p.tick(T0 + 360 * MIN, false), IdleSleepAction::None);
             assert_eq!(
                 p.tick(T0 + 361 * MIN, false),
-                IdleSleepAction::Sleep { attempt: 1 },
+                IdleSleepAction::Sleep,
                 "{state:?}"
             );
         }
@@ -1246,10 +1292,7 @@ mod tests {
             t += IDLE_SLEEP_TICK_MS;
         }
         assert_eq!(p.tick(T0 + 359 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 360 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 360 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1265,7 +1308,7 @@ mod tests {
         );
         assert_eq!(
             p.tick(T0 + 1015 * MIN + 30_000, false),
-            IdleSleepAction::Sleep { attempt: 1 }
+            IdleSleepAction::Sleep
         );
     }
 
@@ -1280,19 +1323,13 @@ mod tests {
     #[test]
     fn an_external_wake_restarts_the_timer() {
         let mut p = ready();
-        assert_eq!(
-            p.tick(T0 + 60 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::Sleep);
         p.machine_state(MachineState::Sleep, SubState::Ready);
         // GHC tap at +200 min.
         p.machine_state(MachineState::Idle, SubState::Heating);
         assert_eq!(p.tick(T0 + 200 * MIN, false), IdleSleepAction::None);
         assert_eq!(p.tick(T0 + 259 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 260 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 + 260 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1303,20 +1340,7 @@ mod tests {
         p.link(true);
         p.machine_state(MachineState::Idle, SubState::Ready);
         assert_eq!(p.tick(T0 + 100 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 + 160 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
-    }
-
-    #[test]
-    fn an_app_sleep_is_adopted_not_doubled() {
-        let mut p = ready();
-        // Sleep-on-quit (or the power button) right at expiry.
-        p.note_app_sleep();
-        assert_eq!(p.tick(T0 + 60 * MIN, false), IdleSleepAction::None);
-        p.machine_state(MachineState::Sleep, SubState::Ready);
-        assert!(run(&mut p, T0 + 61 * MIN, T0 + 300 * MIN).is_empty());
+        assert_eq!(p.tick(T0 + 160 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]
@@ -1330,10 +1354,7 @@ mod tests {
     fn a_backwards_clock_does_not_stall_the_countdown() {
         let mut p = ready();
         assert_eq!(p.tick(T0 - 100 * MIN, false), IdleSleepAction::None);
-        assert_eq!(
-            p.tick(T0 - 40 * MIN, false),
-            IdleSleepAction::Sleep { attempt: 1 }
-        );
+        assert_eq!(p.tick(T0 - 40 * MIN, false), IdleSleepAction::Sleep);
     }
 
     #[test]

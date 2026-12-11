@@ -540,6 +540,7 @@ impl CremaCore {
     /// The link is gone (a drop or a teardown): a new link generation for
     /// both syncs (see the module docs and [`crate::packet_sync`]).
     pub(crate) fn link_lost_session(&mut self, out: &mut CoreOutput) {
+        self.power_link_lost();
         self.link.generation = self.link.generation.wrapping_add(1);
         self.link.settled = false;
         self.link.state_seen = false;

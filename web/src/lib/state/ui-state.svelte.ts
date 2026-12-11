@@ -1899,13 +1899,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'ScheduleSlept':
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Schedule — putting the DE1 to sleep') };
 		case 'IdleSleepRequested':
-			return {
-				...snapshot,
-				eventLog: appendLog(
-					snapshot.eventLog,
-					`Idle — putting the DE1 to sleep${event.content.attempt > 1 ? ' (retry)' : ''}`
-				)
-			};
+			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Idle — putting the DE1 to sleep') };
 		case 'IdleSleepBlocked':
 			return {
 				...snapshot,
@@ -1914,14 +1908,6 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 					`Idle sleep due but waiting: ${event.content.reason}${
 						event.content.state ? ` (${event.content.state})` : ''
 					}`
-				)
-			};
-		case 'IdleSleepUnconfirmed':
-			return {
-				...snapshot,
-				eventLog: appendLog(
-					snapshot.eventLog,
-					'Idle sleep: the DE1 never reported Sleep — timer re-armed'
 				)
 			};
 	}

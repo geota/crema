@@ -1,0 +1,170 @@
+/** Local-only wire contracts: row bodies and capture plans are produced by Rust. */
+export interface CaptureAuthority { generation: number; epoch: string }
+export interface CaptureRevision { authority: CaptureAuthority; lineage: string; revision: number }
+export interface CaptureCheckpoint { stamp: CaptureRevision; openRun: unknown; sessionJson: string }
+export interface CaptureGroupEvidence { stamp: CaptureRevision; runId: string; hasLinkedRows: boolean }
+export interface CaptureMarker { stamp: CaptureRevision; fingerprint: number[] }
+export interface BagWeight { remaining: number; bagSize: number }
+export interface CaptureBag { beanId: string; weight: BagWeight }
+export interface BagUpdate { beanId: string; before: BagWeight; remaining: number; emptied: boolean }
+export interface LibraryFacts { marker: CaptureMarker | null; bags: CaptureBag[] }
+export interface LocalFacts extends LibraryFacts {
+	authority: CaptureAuthority;
+	expected: CaptureRevision | null;
+	fallbackDoseG: number | null;
+}
+export interface CaptureCommit {
+	checkpoint: CaptureCheckpoint;
+	rows: { row_json: string }[];
+	aborted_ground?: unknown;
+}
+export interface CaptureItem { tab: string; seq: number; atMs: number; capture: CaptureCommit }
+/** An unowned shot's exact bag update: the bag was at `before` when frozen. */
+export interface UnownedDebit { beanId: string; before: number; remaining: number }
+/**
+ * An unowned (claimless) shot's frozen delivery: the exact native row with
+ * its `bagDebit` (`null` when the shot isn't kept as a row, an aborted
+ * pull's until its Undo), the exact bag update, and the shell's own
+ * presentation facts. Android's `android-unowned:` envelope.
+ */
+export interface UnownedDelivery { rowJson: string | null; debit: UnownedDebit | null; present: Record<string, unknown> }
+export interface UnownedItem { tab: string; seq: number; atMs: number; unowned: UnownedDelivery }
+/** The journal holds one envelope of either kind. */
+export type RecipeJournalItem = CaptureItem | UnownedItem;
+export const UNOWNED_JOURNAL_TAB = 'unowned:';
+export function isUnownedItem(item: RecipeJournalItem): item is UnownedItem {
+	return item.tab.startsWith(UNOWNED_JOURNAL_TAB) && 'unowned' in item;
+}
+export type Delivery = { state: 'ready' | 'committed' } | { state: 'blocked'; reason: string };
+export type LibraryEffects = { state: 'noChange' | 'alreadyApplied' } |
+	{ state: 'apply'; marker: CaptureMarker; updates: BagUpdate[] } |
+	{ state: 'blocked'; reason: string };
+
+/** Separate from ordinary captures and the client's skip-able write sequence. */
+export const RECIPE_JOURNAL_NAME = 'crema-recipe-capture.v1.json';
+export const RECIPE_CAPTURE_LOCK = 'crema-recipe-local-writer';
+
+/** Only absence is recoverable as no entry. Malformed/unreadable data blocks. */
+export async function readRecipeJournal(): Promise<RecipeJournalItem | null> {
+	const root = await navigator.storage.getDirectory();
+	let handle: FileSystemFileHandle;
+	try {
+		handle = await root.getFileHandle(RECIPE_JOURNAL_NAME);
+	} catch (e) {
+		if ((e as DOMException)?.name === 'NotFoundError') return null;
+		throw e;
+	}
+	const text = await (await handle.getFile()).text();
+	// A newly created file can be empty after death before the atomic close.
+	// No history call may have occurred before that close succeeds.
+	if (text === '') return null;
+	const item = JSON.parse(text) as RecipeJournalItem;
+	if (!item || typeof item.tab !== 'string' || !item.tab || !Number.isSafeInteger(item.seq) || item.seq < 1 ||
+		!Number.isSafeInteger(item.atMs) || !validPayload(item)) throw new Error('Invalid local recipe journal');
+	return item;
+}
+
+function validPayload(item: RecipeJournalItem): boolean {
+	if (!isUnownedItem(item)) return !!(item as Partial<CaptureItem>).capture?.checkpoint?.stamp;
+	const { rowJson, debit } = item.unowned ?? {};
+	return (rowJson === null || typeof rowJson === 'string') && (debit === null || (typeof debit === 'object' && typeof debit.beanId === 'string'));
+}
+
+/** The OPFS writable stream replaces the old file only on successful close. */
+export const recipeJournal = {
+	read: readRecipeJournal,
+	async save(item: RecipeJournalItem): Promise<void> {
+		const existing = await readRecipeJournal();
+		if (existing) {
+			if (JSON.stringify(existing) !== JSON.stringify(item)) throw new Error('Unresolved local recipe journal');
+			return;
+		}
+		const root = await navigator.storage.getDirectory();
+		const file = await root.getFileHandle(RECIPE_JOURNAL_NAME, { create: true });
+		const writer = await file.createWritable();
+		try {
+			await writer.write(JSON.stringify(item));
+			await writer.close();
+		} catch (e) {
+			await writer.abort().catch(() => {});
+			throw e;
+		}
+	},
+	async retire(item: RecipeJournalItem): Promise<void> {
+		const existing = await readRecipeJournal();
+		if (!existing || JSON.stringify(existing) !== JSON.stringify(item)) throw new Error('Local recipe journal changed');
+		await (await navigator.storage.getDirectory()).removeEntry(RECIPE_JOURNAL_NAME);
+	}
+};
+
+/**
+ * Ordinary app pages hold shared admission before constructing any core input,
+ * library or history writers, until the page dies. This keeps synchronous
+ * library mutators out of another tab's exclusive capture without converting
+ * their public APIs into promises. An attributed mode must boot separately;
+ * it cannot upgrade a live ordinary page or take a lease under it.
+ * Browsers without OPFS/Web Locks cannot capture attributed recipes at all.
+ */
+export async function holdOrdinaryRecipeWriter(): Promise<() => void> {
+	requireLocalRecipeWriterAdmission();
+	if (typeof navigator === 'undefined' || !navigator.locks || !navigator.storage?.getDirectory) return enterOrdinaryWriter();
+	return new Promise((resolve, reject) => {
+		void withOrdinaryRecipeWriter(admissionJournal, () => new Promise<void>((release) => resolve(release))).catch(reject);
+	});
+}
+
+/** A storage whose OPFS root cannot be opened at all (WebKit's private
+ * browsing and automation contexts) holds no journal, and no local capture
+ * can run on it: the page is admitted as an ordinary writer. */
+async function admissionJournal(): Promise<RecipeJournalItem | null> {
+	try { await navigator.storage.getDirectory(); }
+	catch { return null; }
+	return readRecipeJournal();
+}
+
+// Both boot modes opt into fail-closed admission. In particular, constructing
+// an attributed coordinator cannot leave ordinary writes enabled between its
+// leases, after a denied lease, or after abandoning a halted core.
+let admissionRequired = false;
+let ordinaryWriters = 0;
+export function requireLocalRecipeWriterAdmission(): void { admissionRequired = true; }
+function enterOrdinaryWriter(): () => void {
+	ordinaryWriters++;
+	let active = true;
+	return () => { if (active) { active = false; ordinaryWriters--; } };
+}
+
+/** A short ordinary side effect uses the same checked shared admission as a
+ * normal page, never the exclusive recipe lease. No legacy fallback here. */
+export async function withOrdinaryRecipeWriter<T>(readJournal: () => Promise<RecipeJournalItem | null>, work: () => T | Promise<T>): Promise<T> {
+	requireLocalRecipeWriterAdmission();
+	if (!navigator.locks) throw new Error('Local recipe writer requires Web Locks');
+	return navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
+		if (!lock) throw new Error('Another tab is completing a local recipe. Reload when it is ready.');
+		if (await readJournal()) throw new Error('A local recipe capture must be recovered before starting another writer.');
+		const leave = enterOrdinaryWriter();
+		try { return await work(); }
+		finally { leave(); }
+	});
+}
+
+// In the attributed page the exclusive capture lease may span awaits. Its
+// ordinary synchronous library writers must not touch the envelope then. A
+// committed non-debit effect may write synchronously with an explicit permit.
+let localCapture = false;
+let committedLibraryEffect = false;
+export function enterLocalRecipeWriter(): () => void {
+	if (localCapture) throw new Error('Local recipe writer already held');
+	localCapture = true;
+	return () => { localCapture = false; };
+}
+export function assertOrdinaryLibraryWriter(): void {
+	if (localCapture && !committedLibraryEffect) throw new Error('Local recipe capture is committing; try again after it finishes');
+	if (admissionRequired && !committedLibraryEffect && ordinaryWriters === 0) throw new Error('Local library writer admission required');
+}
+export function runCommittedLibraryEffect(effect: () => void): void {
+	if (!localCapture || committedLibraryEffect) throw new Error('Committed effect requires the local recipe writer');
+	committedLibraryEffect = true;
+	try { effect(); }
+	finally { committedLibraryEffect = false; }
+}
