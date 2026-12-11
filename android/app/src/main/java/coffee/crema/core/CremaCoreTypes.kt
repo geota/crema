@@ -13889,6 +13889,12 @@ enum class StopReason(val string: String) {
 	/// `stop_by_scale_button`; the shells show it on the live Last shot card.
 	@SerialName("ScaleButton")
 	ScaleButton("ScaleButton"),
+	/// The milk probe reached the steam target (`crate::milk_stop`,
+	/// milk-probes spec §3.2). A steam stop, never an espresso one: it ends
+	/// the open `Steam` session with an Idle request, as every app stop does
+	/// (decision 41).
+	@SerialName("MilkTemperature")
+	MilkTemperature("MilkTemperature"),
 }
 
 /// Generated type representing the anonymous struct variant `RateLimited` of the `SyncFailure` Rust enum
