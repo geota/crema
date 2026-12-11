@@ -430,7 +430,6 @@ private fun MachineSection(
             onChange = vm::setMachineSchedule,
             gate = ui.gate(Setting.MACHINE_SCHEDULE),
             hubLabel = ui.remoteHubLabel(),
-            isClassic = vm.hasClassicWakeTarget(),
         )
         // Quit ≠ background: the swipe-away signal rides a tiny service's
         // onTaskRemoved (see QuitSleep) — best-effort, idle-only, primary-only.

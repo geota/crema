@@ -2383,27 +2383,6 @@ pub fn schedule_next_due_json(input_json: String) -> Result<String, CremaError> 
     de1_domain::schedule_next_due_json(&input_json).map_err(crema_err)
 }
 
-/// Latest local wake or sleep occurrence, with the core's priority.
-///
-/// # Errors
-/// On malformed query JSON.
-#[uniffi::export]
-pub fn schedule_latest_due_json(input_json: String) -> Result<String, CremaError> {
-    de1_domain::schedule_latest_due_json(&input_json).map_err(crema_err)
-}
-
-/// The maximum time from a resolved due instant to a scheduled wake.
-#[uniffi::export]
-pub fn schedule_grace_ms() -> i64 {
-    de1_domain::wake_schedule::SCHEDULE_GRACE_MS
-}
-
-/// Known classic DE1 hardware; unknown and Bengle never arm a classic alarm.
-#[uniffi::export]
-pub fn is_classic_model(raw: u32) -> bool {
-    de1_protocol::is_classic_model(raw)
-}
-
 /// A calibration refusal's sentence (#631). See `de1_domain::calibration_refusal_message`.
 ///
 /// # Errors
@@ -5804,59 +5783,6 @@ impl CremaBridge {
         let out =
             self.core()
                 .schedule_tick(local_ms, utc_ms, std::time::Duration::from_millis(now_ms));
-        self.emit(out)
-    }
-
-    /// Android's schedule tick, with classic wakes admitted separately.
-    pub fn schedule_managed_tick(&self, local_ms: i64, utc_ms: i64, now_ms: u64) -> String {
-        let out = self.core().schedule_managed_tick(
-            local_ms,
-            utc_ms,
-            std::time::Duration::from_millis(now_ms),
-        );
-        self.emit(out)
-    }
-
-    /// A durably claimed classic wake, through the existing schedule path.
-    pub fn schedule_admitted_wake(
-        &self,
-        occurrence: i64,
-        resolved_utc: i64,
-        expected_model: u32,
-        local_ms: i64,
-        utc_ms: i64,
-        now_ms: u64,
-    ) -> String {
-        let out = self.core().schedule_admitted_wake(
-            occurrence,
-            resolved_utc,
-            expected_model,
-            local_ms,
-            utc_ms,
-            std::time::Duration::from_millis(now_ms),
-        );
-        self.emit(out)
-    }
-
-    /// Accept a prepared scheduled wake at transport entry. Returns only
-    /// its accepted-dispatch events; no second command is emitted.
-    pub fn schedule_accept_wake(
-        &self,
-        occurrence: i64,
-        resolved_utc: i64,
-        expected_model: u32,
-        local_ms: i64,
-        utc_ms: i64,
-        now_ms: u64,
-    ) -> String {
-        let out = self.core().schedule_accept_wake(
-            occurrence,
-            resolved_utc,
-            expected_model,
-            local_ms,
-            utc_ms,
-            std::time::Duration::from_millis(now_ms),
-        );
         self.emit(out)
     }
 

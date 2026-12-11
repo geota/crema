@@ -9417,20 +9417,6 @@ export interface ScaleUuids {
 	command_write_no_response: boolean;
 }
 
-/** What the schedule asks for now. */
-export enum ScheduleAction {
-	/** Wake the machine (a wake time came). */
-	Wake = "Wake",
-	/** Put the machine to sleep (a sleep time came). */
-	Sleep = "Sleep",
-}
-
-/** An occurrence and the action selected by the existing schedule priority. */
-export interface ScheduleOccurrence {
-	atLocalMs: number;
-	action: ScheduleAction;
-}
-
 /** [`holds_screen`]'s input: what the shell sees now. */
 export interface ScreenHoldInput {
 	/** The "Keep screen on" setting (`CommonSettings::keep_screen_on_brew`). */
@@ -12396,6 +12382,14 @@ export enum ScaleTimerStage {
 	 * Crema sent stop, reset and start once more.
 	 */
 	AfterStart = "AfterStart",
+}
+
+/** What the schedule asks for now. */
+export enum ScheduleAction {
+	/** Wake the machine (a wake time came). */
+	Wake = "Wake",
+	/** Put the machine to sleep (a sleep time came). */
+	Sleep = "Sleep",
 }
 
 /**

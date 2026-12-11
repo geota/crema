@@ -1,10 +1,6 @@
 package coffee.crema.ui
 
 import android.app.Application
-import coffee.crema.headless.WakeAlarmConfig
-import coffee.crema.headless.WakeAlarmToken
-import coffee.crema.headless.WakeAlarms
-import coffee.crema.headless.WindowReason
 import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
@@ -393,7 +389,6 @@ class MainViewModel @JvmOverloads constructor(
         doseScaleState = { doseConnection.state.value },
         companionIdFor = { presence.companionIdFor(it) },
         pushConfig = { proxy.pushConfig() },
-        notify = { notifyUser(it) },
     )
 
     /** Learned SAW drip-model persistence — an opaque core-owned JSON blob. */
@@ -1358,7 +1353,6 @@ class MainViewModel @JvmOverloads constructor(
         disconnect = { disconnect() },
         setBackgroundStartAllowed = { bgConnection.setBackgroundStartAllowed(it) },
         appInForeground = startMode == coffee.crema.SessionMode.Activity,
-        managedWakeTick = { tryManagedWake() },
         scheduleJson = {
             json.encodeToString(
                 coffee.crema.core.MachineSchedule.serializer(),
@@ -1448,10 +1442,7 @@ class MainViewModel @JvmOverloads constructor(
     init {
         // The headless window's inputs: the service's foreground answer (main
         // thread), and the core's events, moved from the lane to Main.
-        bgConnection.onServiceForeground = { ok ->
-            window.onServiceForeground(ok)
-            if (ok) tryManagedWake()
-        }
+        bgConnection.onServiceForeground = { ok -> window.onServiceForeground(ok) }
         lane.on<Event.MachineStateChanged> { event ->
             val state = event.content.state
             val asleep = state == coffee.crema.core.MachineState.Sleep || state == coffee.crema.core.MachineState.GoingToSleep
@@ -1459,12 +1450,9 @@ class MainViewModel @JvmOverloads constructor(
                 window.onMachineState(asleep)
                 keepAliveLock.onMachineState(asleep)
                 pushKeepAliveLock()
-                tryManagedWake()
             }
         }
-        lane.on<Event.MmrValue> { event ->
-            if (event.content.register == MmrRegister.MachineModel) onMain { tryManagedWake() }
-        }
+        lane.on<Event.ScheduleWoke> { onMain { window.onScheduleWoke() } }
         lane.on<Event.TimeToReady> { event ->
             val minutes = event.content.view.secs?.toLong()?.takeIf { it > 0 }?.let { ((it + 59) / 60).toInt() }
             onMain { window.onTimeToReady(minutes) }
@@ -1941,7 +1929,6 @@ class MainViewModel @JvmOverloads constructor(
                 window.onLink(cs.de1 == De1BleManager.State.READY)
                 keepAliveLock.onLink(cs.de1 == De1BleManager.State.READY)
                 pushKeepAliveLock()
-                tryManagedWake()
             }
         }
         library.loadBuiltinProfiles()
@@ -4213,10 +4200,6 @@ class MainViewModel @JvmOverloads constructor(
         // Prime the background keep-alive with the resolved setting (#65).
         bgConnection.setEnabled(p.keepConnectedScreenOff ?: settings.isTablet)
         settings.markLoaded()
-        WakeAlarms.committed(getApplication<Application>(), SettingsStore(getApplication<Application>(), json).committedWakeConfig())
-        if (WakeAlarms.savePending(getApplication<Application>())) {
-            notifyUser("Scheduled wakes are paused because the last edit wasn't saved. Please edit the schedule again.")
-        }
         // The cap, behaviour toggles, stop targets and idle-sleep timer go
         // to the core now (it doesn't echo them back). On a remote that is
         // the hub's values: a snapshot that landed before the load finished
@@ -4294,7 +4277,7 @@ class MainViewModel @JvmOverloads constructor(
     fun setMachineSchedule(schedule: coffee.crema.core.MachineSchedule) {
         editOwnSetting(Setting.MACHINE_SCHEDULE) {
             _ui.update { it.copy(machineSchedule = schedule) }
-            settings.persistPrefs(settleWakeRecovery = true)
+            persistPrefs()
             presence.pushSchedule()
         }
     }
@@ -4350,8 +4333,6 @@ class MainViewModel @JvmOverloads constructor(
                 awaitingForeground = null
                 work.forEach { it() }
             }
-            // Reconcile exact-alarm access on return from system Settings.
-            if (devicesHydrated) WakeAlarms.committed(getApplication<Application>(), SettingsStore(getApplication<Application>(), json).committedWakeConfig())
             // Someone opened Crema: a headless window detaches (#821).
             window.onAppForeground()
             presence.noteForegroundReturn()
@@ -4374,14 +4355,7 @@ class MainViewModel @JvmOverloads constructor(
      * call. Main thread, inside the caller's background-start exemption.
      */
     fun startWindow(reason: coffee.crema.headless.WindowReason, builtSession: Boolean) {
-        if (reason is WindowReason.ScheduledWake && !window.live &&
-            (presence.appInForeground || bgConnection.ownsChargingConnection)) {
-            tryManagedWake(reason.receipt)
-            return
-        }
         window.start(reason, builtSession, appInFront = presence.appInForeground)
-        if (window.live) window.onLink(ble.state.value == De1BleManager.State.READY)
-        tryManagedWake()
         if (window.live && windowTicker?.isActive != true) {
             // Absolute deadlines, checked on every input and on this short
             // tick; the backstop alarm covers Doze.
@@ -4389,7 +4363,6 @@ class MainViewModel @JvmOverloads constructor(
                 while (window.live) {
                     kotlinx.coroutines.delay(WINDOW_CHECK_MS)
                     window.check()
-                    tryManagedWake()
                 }
             }
         }
@@ -4399,20 +4372,11 @@ class MainViewModel @JvmOverloads constructor(
     val windowUnattended: Boolean get() = window.unattended
 
     /** A window notification action or its backstop ([coffee.crema.headless.WindowActionReceiver]). */
-    internal fun onWindowAction(action: String, binding: coffee.crema.headless.WindowActionBinding) {
-        if (!window.matchesAction(binding)) return
-        val windowId = binding.windowId
+    fun onWindowAction(action: String, windowId: Int) {
         when (action) {
             coffee.crema.headless.WindowActionReceiver.ACTION_SLEEP_NOW -> window.sleepNow(windowId)
             coffee.crema.headless.WindowActionReceiver.ACTION_KEEP_AWAKE -> window.keepAwake(windowId)
             coffee.crema.headless.WindowActionReceiver.ACTION_BACKSTOP -> window.onBackstop(windowId)
-            coffee.crema.headless.WindowActionReceiver.ACTION_TURN_OFF_SCHEDULE -> {
-                val receipt = window.scheduledReceipt
-                if (receipt != null && window.canTurnOffSchedule(binding) &&
-                    WakeAlarms.sameRevision(getApplication<Application>(), wakeConfig(), receipt)) {
-                    _ui.value.machineSchedule?.let { setMachineSchedule(it.copy(enabled = false)) }
-                }
-            }
         }
     }
 
@@ -4443,80 +4407,7 @@ class MainViewModel @JvmOverloads constructor(
         if (connection.state.value.rememberedDe1Address == null) {
             return coffee.crema.headless.Preflight.Fail("No DE1 is paired with Crema.")
         }
-        val receipt = window.scheduledReceipt
-        if (receipt != null && !WakeAlarms.pending(app, wakeConfig(), receipt)) {
-            return coffee.crema.headless.Preflight.Fail("The scheduled wake is no longer due.")
-        }
         return coffee.crema.headless.Preflight.Ok
-    }
-
-    private fun wakeConfig(): WakeAlarmConfig? = if (devicesHydrated && _ui.value.mirror == null && proxy.state.value.role == _ui.value.proxyRole) {
-        WakeAlarmConfig.of(connection.state.value.rememberedDe1Address, _ui.value.proxyRole,
-            _ui.value.replayPrimary, _ui.value.machineSchedule)
-    } else null
-
-    internal fun hasClassicWakeTarget(): Boolean {
-        val config = wakeConfig() ?: return false
-        return readyWakeModel(config)?.let { coffee.crema.core.isClassicModel(it) }
-            ?: WakeAlarms.knownClassic(getApplication<Application>(), config)
-    }
-
-    private fun readyWakeModel(config: WakeAlarmConfig): UInt? {
-        if (ble.state.value != De1BleManager.State.READY ||
-            !config.address.equals(ble.connectedAddress, ignoreCase = true) ||
-            !config.address.equals(connection.state.value.de1Address, ignoreCase = true)) return null
-        return _ui.value.de1MachineInfo[MmrRegister.MachineModel]
-    }
-
-    /** Admission is Main-thread serialized. A background tick is not itself
-     * a start exemption: it must have a foreground/charging owner, or the
-     * exact alarm's preflight-approved Connecting window. */
-    private fun tryManagedWake(alarm: WakeAlarmToken? = null) {
-        val app = getApplication<Application>()
-        val config = wakeConfig() ?: return
-        val model = readyWakeModel(config) ?: return
-        WakeAlarms.observeModel(app, config, config.address, model)
-        if (!coffee.crema.core.isClassicModel(model) || _ui.value.machineStateName == null || firmwareHolds()) return
-        val windowReceipt = window.scheduledReceipt
-        // A scheduled window owns only its own occurrence; don't let a tick
-        // consume it during Starting or after it has left Connecting.
-        val ownerId = if (window.live) {
-            if (windowReceipt == null || !window.scheduleReady) return
-            window.windowId
-        } else {
-            if (!presence.appInForeground && !bgConnection.ownsChargingConnection) return
-            null
-        }
-        val receipt = windowReceipt ?: alarm ?: WakeAlarms.candidate(app, config) ?: return
-        if (receipt.model != model || receipt.address != config.address || !WakeAlarms.claim(app, config, receipt)) return
-        val utc = System.currentTimeMillis()
-        val raw = runCatching {
-            bridge.scheduleAdmittedWake(receipt.instant.occurrenceLocalMs, receipt.instant.atUtcMs,
-                model, coffee.crema.headless.WakeAlarmTimes.latestLocalMs(utc, java.time.ZoneId.systemDefault()), utc, android.os.SystemClock.elapsedRealtime().toULong())
-        }.getOrElse { appendLog("Scheduled wake admission failed"); return }
-        lane.deliver(raw, beforeDe1Write = {
-            // The core output may have been queued behind other work. Check
-            // the live target and journal again before the existing BLE write.
-            val current = wakeConfig()
-            val owns = if (ownerId != null) {
-                window.windowId == ownerId && window.scheduledReceipt == receipt && window.scheduleReady
-            } else !window.live && (presence.appInForeground || bgConnection.ownsChargingConnection)
-            if (!owns || current != config || readyWakeModel(config) != model || firmwareHolds() ||
-                !WakeAlarms.claimed(app, current, receipt)) return@deliver false
-            // The BLE child is about to send the exact command. The core's
-            // prepared state/request fence, not the UI's cached state, has
-            // the final word. Only an accepted dispatch produces ScheduleWoke
-            // and the unattended idle-sleep accounting.
-            val at = System.currentTimeMillis()
-            val accepted = bridge.scheduleAcceptWake(receipt.instant.occurrenceLocalMs, receipt.instant.atUtcMs,
-                model, coffee.crema.headless.WakeAlarmTimes.latestLocalMs(at, java.time.ZoneId.systemDefault()),
-                at, android.os.SystemClock.elapsedRealtime().toULong())
-            val events = json.decodeFromString(coffee.crema.core.CoreOutput.serializer(), accepted).events
-            if (Event.ScheduleWoke !in events) return@deliver false
-            if (ownerId != null) window.onScheduleWoke()
-            lane.deliver(accepted)
-            true
-        })
     }
 
     /** The window's end, when it built this session: `endSession(HeadlessDone)`,
@@ -4973,9 +4864,8 @@ class MainViewModel @JvmOverloads constructor(
         // If the service's onTaskRemoved fired first, fire() hands back the
         // write it started, so the wait covers that one too.
         val quitWrite = if (quitSleepSkipped) null else QuitSleep.fire()
-        // A window cut short by a quit revokes the same actions/backstop
-        // as at ordinary window end, without recursively ending the session.
-        window.sessionCleared()
+        // A window cut short by a quit: its backstop goes with it.
+        if (window.live) coffee.crema.headless.WindowActionReceiver.cancelBackstop(getApplication())
         // Unregister the power receiver + stop the keep-alive service (#65).
         bgConnection.close()
         teardownAfterQuitWrite(ProcessScope.main, quitWrite, QUIT_WRITE_BUDGET_MS + QUIT_TEARDOWN_SLACK_MS) {

@@ -949,7 +949,7 @@ class SettingsStore(private val context: Context, private val json: Json) {
      * race can never put older values back (spec §7.5 step 5).
      */
     /** Whether it landed; a snapshot older than one written counts as landed. */
-    suspend fun save(prefs: AppPrefs, generation: Long? = null, wakeRevision: String? = null): Boolean {
+    suspend fun save(prefs: AppPrefs, generation: Long? = null): Boolean {
         if (!SaveFloor.admit(file, WHAT)) return false
         // This lock holds the generation check and both writes together.
         return withContext(NonCancellable + Dispatchers.IO) {
@@ -964,25 +964,10 @@ class SettingsStore(private val context: Context, private val json: Json) {
                     runCatching { json.encodeToString(StoredHotWater.serializer(), prefs.storedHotWater()) }
                         .onSuccess { saveItem(markerFile, it) }
                 }
-                if (saved) coffee.crema.headless.WakeAlarms.committed(context, committedWakeConfig(), revision = wakeRevision)
                 saved
             }
         }
     }
-
-    /** The alarm sees only the committed file, never a backup, migration or
-     *  default inferred by startup. Reading does not open the save floor. */
-    internal fun committedWakeConfig(): coffee.crema.headless.WakeAlarmConfig? {
-        val read = coffee.crema.persist.SafeFile.peek(file) { decodePrefs(json, it) }
-        return (read as? SafeLoad.Loaded)?.takeIf { it.recoveredFrom == null }?.value
-            ?.let(coffee.crema.headless.WakeAlarmConfig::of)
-    }
-
-    internal fun prepareWakeConfig(prefs: AppPrefs, settleRecovery: Boolean = false) = coffee.crema.headless.WakeAlarms.beforePrefsSave(
-        context, coffee.crema.headless.WakeAlarmConfig.of(prefs), settleRecovery,
-    )
-
-    internal fun wakeSavePending() = coffee.crema.headless.WakeAlarms.savePending(context)
 
     /** Test seam: returns once every save asked for so far has finished (the
      *  lock is fair, so this waits behind them). A ViewModel's saves can still
@@ -997,10 +982,8 @@ class SettingsStore(private val context: Context, private val json: Json) {
         // After any save in flight, so an old snapshot can't land after the erase.
         withContext(NonCancellable + Dispatchers.IO) {
             saveLock.withLock {
-                val revision = coffee.crema.headless.WakeAlarms.beforePrefsSave(context, null, settleRecovery = true)
                 eraseStore(file)
                 eraseStore(markerFile)
-                coffee.crema.headless.WakeAlarms.committed(context, null, revision = revision)
             }
         }
     }

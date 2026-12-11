@@ -25,8 +25,6 @@ class HeadlessWindowTest {
         var keepAwakes = 0
         val notices = mutableListOf<WindowNotice>()
         val calls = mutableListOf<String>()
-        val logs = mutableListOf<String>()
-        val cancelled = mutableListOf<WindowActionBinding>()
         var view: WindowView? = null
         var wakeLockUntil: Long? = null
         var backstop: Pair<Int, Long>? = null
@@ -64,12 +62,11 @@ class HeadlessWindowTest {
             this.view = view
             this.wakeLockUntil = wakeLockUntil
         }
-        override fun armBackstop(binding: WindowActionBinding, atMs: Long) {
-            backstop = binding.windowId to atMs
+        override fun armBackstop(windowId: Int, atMs: Long) {
+            backstop = windowId to atMs
         }
-        override fun cancelActions(binding: WindowActionBinding) {
-            cancelled += binding
-            calls += "cancelActions"
+        override fun cancelBackstop() {
+            calls += "cancelBackstop"
             backstop = null
         }
         override fun notice(notice: WindowNotice) {
@@ -79,7 +76,7 @@ class HeadlessWindowTest {
             calls += "endSession"
             legOn = false
         }
-        override fun log(line: String) { logs += line }
+        override fun log(line: String) = Unit
     }
 
     private val port = FakePort()
@@ -140,7 +137,7 @@ class HeadlessWindowTest {
         assertTrue(port.view!!.actions, "Sleep now, Keep awake, Open")
         window.onMachineState(asleep = true)
         assertNull(window.phase)
-        assertEquals(listOf("startLeg", "cancelActions", "endSession"), port.calls)
+        assertEquals(listOf("startLeg", "cancelBackstop", "endSession"), port.calls)
         assertTrue(port.notices.isEmpty())
     }
 
@@ -431,7 +428,7 @@ class HeadlessWindowTest {
         assertFalse(window.unattended)
         assertTrue(window.live, "the leg stays until the DE1 sleeps")
         window.onMachineState(asleep = true)
-        assertEquals(listOf("startLeg", "cancelActions", "stopLeg"), port.calls)
+        assertEquals(listOf("startLeg", "cancelBackstop", "stopLeg"), port.calls)
     }
 
     @Test
@@ -475,85 +472,6 @@ class HeadlessWindowTest {
     }
 
     @Test
-    fun a_scheduled_receipt_waits_for_both_service_and_hydration_and_cannot_be_replaced() {
-        val receipt = WakeAlarmToken("revision", "02:00:00:00:00:01", 1u, WakeInstant(0, port.wallNow()))
-        port.preflight = Preflight.Wait
-        port.leg = LegStart.Pending
-        startWake(WindowReason.ScheduledWake(0, receipt))
-        window.onLink(true)
-        assertFalse(window.scheduleReady)
-        assertFalse(port.view!!.turnOffSchedule, "don't offer an action before settings hydrate")
-        window.onServiceForeground(true)
-        assertFalse(window.scheduleReady)
-        port.preflight = Preflight.Ok
-        window.check()
-        assertTrue(window.scheduleReady)
-        assertTrue(port.view!!.turnOffSchedule)
-        val binding = requireNotNull(window.actionBinding)
-        assertTrue(window.canTurnOffSchedule(binding))
-        assertEquals(receipt.generation, binding.scheduleRevision)
-        assertFalse(window.canTurnOffSchedule(binding.copy(identity = "other-window")))
-        assertFalse(window.canTurnOffSchedule(binding.copy(scheduleRevision = "later")))
-        startWake(WindowReason.ScheduledWake(0, receipt.copy(generation = "later")))
-        assertEquals(receipt, window.scheduledReceipt)
-        window.onScheduleWoke()
-        assertFalse(window.scheduleReady)
-        assertTrue(port.wakes.isEmpty())
-        assertEquals(0, port.sleeps)
-    }
-
-    @Test
-    fun scheduled_window_actions_are_revoked_at_end_and_bound_to_each_window_lifetime() {
-        val receipt = WakeAlarmToken("revision", "02:00:00:00:00:01", 1u, WakeInstant(0, port.wallNow()))
-        startWake(WindowReason.ScheduledWake(0, receipt))
-        val first = requireNotNull(window.actionBinding)
-        assertEquals(first, port.view?.actionBinding)
-        window.onLink(true)
-        window.onScheduleWoke()
-        window.onMachineState(asleep = false)
-        window.onMachineState(asleep = true)
-        assertEquals(first, port.cancelled.single())
-        assertNull(port.view)
-        assertNull(window.actionBinding)
-        assertFalse(window.canTurnOffSchedule(first))
-        startWake(WindowReason.ScheduledWake(0, receipt), built = false)
-        val second = requireNotNull(window.actionBinding)
-        assertTrue(first.identity != second.identity)
-        assertTrue(window.canTurnOffSchedule(second))
-    }
-
-    @Test
-    fun scheduled_reason_diagnostics_use_only_the_fixed_label() {
-        val receipt = WakeAlarmToken("private-revision", "02:00:00:00:00:01", 1u, WakeInstant(123456789, port.wallNow()))
-        val reason = WindowReason.ScheduledWake(123456789, receipt)
-        startWake(reason)
-        startWake(reason)
-        assertTrue(port.logs.any { it.endsWith("started: Scheduled wake") })
-        assertTrue(port.logs.any { it == "Headless window: already running (Scheduled wake)" })
-        val diagnostics = port.logs.joinToString("\n") + reason + receipt + window.actionBinding
-        assertFalse(diagnostics.contains(receipt.address))
-        assertFalse(diagnostics.contains(receipt.generation))
-        assertFalse(diagnostics.contains("123456789"))
-        assertFalse(diagnostics.contains(requireNotNull(window.actionBinding).identity))
-    }
-
-    @Test
-    fun a_late_scheduled_receipt_does_not_get_a_fresh_connection_timeout() {
-        val remaining = 30_000L
-        val receipt = WakeAlarmToken("revision", "02:00:00:00:00:01", 1u,
-            WakeInstant(0, port.wallNow() - WakeAlarmTimes.grace + remaining))
-        port.leg = LegStart.Pending
-        startWake(WindowReason.ScheduledWake(0, receipt))
-        port.clock += 5_000L
-        window.onServiceForeground(true)
-        port.clock += remaining - 5_000L
-        window.onLink(true)
-        assertFalse(window.live)
-        assertFalse(window.scheduleReady)
-        assertTrue(port.wakes.isEmpty())
-    }
-
-    @Test
     fun a_scheduled_wake_the_core_never_sends_ends_quietly() {
         startWake(WindowReason.ScheduledWake(occurrenceLocalMs = 0))
         window.onLink(true)
@@ -583,7 +501,7 @@ class HeadlessWindowTest {
         window.onMachineState(asleep = true)
         window.check()
         assertEquals(1, port.calls.count { it == "endSession" })
-        assertEquals(1, port.calls.count { it == "cancelActions" })
+        assertEquals(1, port.calls.count { it == "cancelBackstop" })
     }
 
     private companion object {

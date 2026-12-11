@@ -9776,24 +9776,6 @@ data class ScaleUuids (
 	val command_write_no_response: Boolean
 )
 
-/// What the schedule asks for now.
-@Serializable
-enum class ScheduleAction(val string: String) {
-	/// Wake the machine (a wake time came).
-	@SerialName("Wake")
-	Wake("Wake"),
-	/// Put the machine to sleep (a sleep time came).
-	@SerialName("Sleep")
-	Sleep("Sleep"),
-}
-
-/// An occurrence and the action selected by the existing schedule priority.
-@Serializable
-data class ScheduleOccurrence (
-	val atLocalMs: Long,
-	val action: ScheduleAction
-)
-
 /// [`holds_screen`]'s input: what the shell sees now.
 @Serializable
 data class ScreenHoldInput (
@@ -13365,6 +13347,17 @@ enum class ScaleTimerStage(val string: String) {
 	/// Crema sent stop, reset and start once more.
 	@SerialName("AfterStart")
 	AfterStart("AfterStart"),
+}
+
+/// What the schedule asks for now.
+@Serializable
+enum class ScheduleAction(val string: String) {
+	/// Wake the machine (a wake time came).
+	@SerialName("Wake")
+	Wake("Wake"),
+	/// Put the machine to sleep (a sleep time came).
+	@SerialName("Sleep")
+	Sleep("Sleep"),
 }
 
 /// Where an espresso shot is in its lifecycle.

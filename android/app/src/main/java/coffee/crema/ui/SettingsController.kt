@@ -30,7 +30,6 @@ internal class SettingsController(
     private val companionIdFor: (String?) -> Int?,
     /** Push the hub's config snapshot to its remotes (a no-op elsewhere). */
     private val pushConfig: () -> Unit,
-    private val notify: (String) -> Unit,
 ) {
     /** True once [hydratePrefs] has filled the UI from disk and [markLoaded]
      *  ran — writes before that would snapshot half-initialised state and
@@ -310,19 +309,7 @@ internal class SettingsController(
         if (!loaded) return false
         val snapshot = currentPrefs()
         val generation = ++prefsGeneration
-        val revision = store.prepareWakeConfig(snapshot)
-        return savePreparedPrefs(snapshot, generation, revision)
-    }
-
-    private suspend fun savePreparedPrefs(snapshot: AppPrefs, generation: Long, revision: String?, settleRecovery: Boolean = false): Boolean {
-        val saved = store.save(snapshot, generation, wakeRevision = revision)
-        // Don't warn for a superseded snapshot or for an unrelated save while
-        // the cold-recovery hold awaits an explicit edit.
-        if (generation == prefsGeneration && ((revision != null && store.wakeSavePending()) ||
-                (settleRecovery && (!saved || revision == null)))) {
-            notify("Couldn't save your wake schedule. Please edit the schedule again.")
-        }
-        return saved
+        return store.save(snapshot, generation)
     }
 
     /** [persistPrefsNow] for a restore: the save awaited, and a hub's mirrors told, as [persistPrefs] tells them. */
@@ -334,14 +321,13 @@ internal class SettingsController(
 
     /** Persist the current prefs snapshot (best-effort, off the main thread).
      *  No-op until the initial load completes ([markLoaded]). */
-    fun persistPrefs(settleWakeRecovery: Boolean = false) {
+    fun persistPrefs() {
         if (!loaded) return
         val snapshot = currentPrefs()
         // Numbered on Main as the snapshot is built: the store skips one that
         // lands after a newer one.
         val generation = ++prefsGeneration
-        val revision = store.prepareWakeConfig(snapshot, settleRecovery = settleWakeRecovery)
-        scope.launch { savePreparedPrefs(snapshot, generation, revision, settleWakeRecovery) }
+        scope.launch { store.save(snapshot, generation) }
         // Multi-device: if we're hosting, push the updated session config to every
         // mirror so a secondary tracks our config mid-session (the attach-time
         // snapshot only covers a fresh join). No-op off-primary.

@@ -203,8 +203,6 @@ class BackgroundConnectionController(
     /** Whether the activity is in front, as last told. */
     val isForeground: Boolean get() = foreground
 
-    internal val ownsChargingConnection: Boolean get() = chargingLegs && running && service.inForeground
-
     fun setForeground(value: Boolean) {
         if (foreground != value) { foreground = value; reconcile() }
     }

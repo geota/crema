@@ -2828,15 +2828,6 @@ pub fn schedule_next_due_json(input_json: &str) -> Result<String, String> {
     de1_domain::schedule_next_due_json(input_json)
 }
 
-/// Latest local wake or sleep occurrence with the core's priority.
-///
-/// # Errors
-/// Throws on malformed query JSON.
-#[wasm_bindgen(js_name = scheduleLatestDueJson)]
-pub fn schedule_latest_due_json(input_json: &str) -> Result<String, String> {
-    de1_domain::schedule_latest_due_json(input_json)
-}
-
 /// A calibration refusal's sentence (#631). See `de1_domain::calibration_refusal_message`.
 ///
 /// # Errors

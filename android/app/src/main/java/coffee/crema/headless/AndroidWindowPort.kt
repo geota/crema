@@ -62,9 +62,9 @@ internal class AndroidWindowPort(
 
     override fun show(view: WindowView?, wakeLockUntil: Long?) = leg.showWindow(view, wakeLockUntil)
 
-    override fun armBackstop(binding: WindowActionBinding, atMs: Long) = WindowActionReceiver.armBackstop(app, binding, atMs)
+    override fun armBackstop(windowId: Int, atMs: Long) = WindowActionReceiver.armBackstop(app, windowId, atMs)
 
-    override fun cancelActions(binding: WindowActionBinding) = WindowActionReceiver.cancelActions(app, binding)
+    override fun cancelBackstop() = WindowActionReceiver.cancelBackstop(app)
 
     override fun notice(notice: WindowNotice) = WakeNotices.post(app, notice, ::timeLabel)
 
