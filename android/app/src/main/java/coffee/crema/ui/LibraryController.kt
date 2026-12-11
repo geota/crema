@@ -553,10 +553,19 @@ class LibraryController(
                 consumer.wake.close()
                 consumer.retry.close()
             }
+        }
+        // Every completion the route saw is stored before it lets go; the
+        // next route delivers it.
+        if (recipeFifoDelegate.isInitialized()) intakeRecipeHeads()
+        synchronized(recipeRouteLock) {
             if (!uiStore.recipeCutInFlight && recipeFifoDelegate.isInitialized()) recipeFifo.close()
         }
-        // Later completions are ordinary again.
-        runCatching { bridge.recipeSetLocalCapture(false) }
+        // Later completions are ordinary again, and the attribution and run
+        // the route owned go with it: nothing queues for a consumer that
+        // no longer runs.
+        runCatching { bridge.recipeRetireRoute() }.onSuccess { dropped ->
+            if (dropped > 0u) appendLog("Recipe capture route closed with $dropped completion(s) it never saw")
+        }
     }
 
     /** Intake: store every sealed native head in the inbox before the core

@@ -1,0 +1,1 @@
+- Closing the local recipe capture route (not yet switched on), for example by erasing all data, now hands the engine back to ordinary shot recording: it stores the finished shots it saw first, and no longer leaves later shots queued for a capture that has stopped.

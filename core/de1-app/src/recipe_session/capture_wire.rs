@@ -418,19 +418,38 @@ impl CremaCore {
     pub fn recipe_attributed_active(&self) -> bool {
         self.user_session.recipe_attribution && !self.read_only
     }
-    /// Whether the shell's local capture route owns completions: set by
-    /// the route, or implied by an attributed arm. Then every recordable
-    /// completion carries a native FIFO identity and none is left in the
-    /// ordinary slot.
+    /// Whether the shell's local capture route owns completions (set by
+    /// the route or an attributed arm). Then every recordable completion
+    /// carries a native FIFO identity and none is left in the ordinary slot.
     pub fn recipe_local_capture_active(&self) -> bool {
-        !self.read_only && (self.recipe_local_capture || self.user_session.recipe_attribution)
+        !self.read_only && self.capture_owner == CaptureOwner::Local
     }
-    /// The shell's local capture route takes (or gives up) ownership of
-    /// completions: from now on each recordable completion is queued with
-    /// its own identity for the route's one consumer. Enable it before the
-    /// route accepts a completion.
+    /// The shell's local capture route takes ownership of completions: from
+    /// now on each recordable completion is queued with its own identity
+    /// for the route's one consumer. Enable it before the route accepts a
+    /// completion. `false` retires the route ([`Self::recipe_retire_route`]).
     pub fn recipe_set_local_capture(&mut self, enabled: bool) {
-        self.recipe_local_capture = enabled;
+        if enabled {
+            self.capture_owner = CaptureOwner::Local;
+        } else {
+            self.recipe_retire_route();
+        }
+    }
+    /// Retire the local route: completions are ordinary again, and the
+    /// attribution and attributed run it owned go with it, so nothing is
+    /// queued for a consumer that no longer runs. The shell takes every
+    /// completion it can into its inbox first; whatever is still queued
+    /// (a head whose completion it never saw) is dropped and counted.
+    pub fn recipe_retire_route(&mut self) -> u32 {
+        let dropped = u32::try_from(self.pending_recipe_handoffs.len()).unwrap_or(u32::MAX);
+        self.pending_recipe_handoffs.clear();
+        self.capture_owner = CaptureOwner::Ordinary;
+        if std::mem::take(&mut self.user_session.recipe_attribution) {
+            self.user_session.recipe_run = None;
+            self.user_session.recipe_reading_seq = None;
+            self.user_session.recipe_brew_selections = None;
+        }
+        dropped
     }
     /// Arm locally against the supplied real history authority.
     pub fn recipe_arm_local_json(&mut self, request: &str) -> Result<String, String> {
