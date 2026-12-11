@@ -121,6 +121,8 @@ pub mod library_edit;
 pub mod library_view;
 pub mod load_verdict;
 pub mod maintenance;
+pub mod milk_lead;
+pub mod milk_stop;
 pub mod mode_targets;
 pub mod oauth_callback;
 pub mod pour_averages;
@@ -492,6 +494,12 @@ pub use maintenance::{
     BurrReadout, BurrWear, MAX_COUNTED_GAP_S, MaintenanceAction, MaintenanceReadout,
     MaintenanceState, counts_toward_water, default_maintenance_state_json, maintenance_apply,
     maintenance_apply_json, maintenance_readout, maintenance_readout_json,
+};
+pub use milk_lead::{LeadUpdate, MilkLeadModel};
+pub use milk_stop::{
+    BENGLE_WIRED_LEAD, MilkDisarm, MilkDisarmReason, MilkProbeRecord, MilkReading, MilkStop,
+    MilkStopCause, MilkStopConfig, MilkStopFire, MilkStopPath, MilkStopState, MilkStopWait,
+    MilkTarget, ProbeBinding, ProbeSource, SteamEnd, StopOutcome, choose_path, probe_backstop_s,
 };
 pub use mode_targets::{
     ModeTargetInputs, ModeTargets, READY_TOLERANCE_C, group_at_temperature, resolve_mode_targets,

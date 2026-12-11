@@ -147,6 +147,10 @@ internal fun backupBundleJsonl(
         for (item in page) {
             // A failed read stops the backup; an unreadable row is reported by
             // the core. Encode the canonical wire shape, not the flat DB row.
+            if (item.nativeRaw != null) {
+                shots += JsonPrimitive(item.nativeRaw)
+                continue
+            }
             val whole = item.row?.let { readWhole(walk::full, it) }
             shots += if (whole == null) JsonNull else runCatching<JsonElement> {
                 JsonPrimitive(wireShotJson(whole, forBackup = true).toString())

@@ -52,6 +52,7 @@ internal class RemoteConfigController(
     private val hubRetention: () -> coffee.crema.core.RetentionView? = { null },
     /** A remote got the hub's model (#747): its core and its row take it. */
     private val onHubRetention: (coffee.crema.core.RetentionView?) -> Unit = {},
+    private val editLibraryState: ((MainUiState) -> MainUiState) -> Unit = updateUi,
 ) {
     // ── The hub's snapshot ───────────────────────────────────────────────────
 
@@ -449,7 +450,7 @@ internal class RemoteConfigController(
         }
         val profileKnown = cfg.activeProfileId?.let { hasProfile(it) } ?: true
         val take = if (profileKnown) changes else changes - Setting.ACTIVE_PROFILE
-        updateUi { s -> adopt(s, cfg, take, hasBean = { id -> s.beans.any { it.id == id } }) }
+        editLibraryState { s -> adopt(s, cfg, take, hasBean = { id -> s.beans.any { it.id == id } }) }
         appendLog("Adopted ${take.size} settings from the hub")
     }
 }

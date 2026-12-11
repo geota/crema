@@ -132,6 +132,11 @@ pub struct SteamSample {
     pub pressure: f32,
     /// Steam heater temperature, °C.
     pub steam_temp: f32,
+    /// The milk probe's reading, °C, when one was fresh (de1app
+    /// `steam_milk_temperature`, `gui.tcl:3707-3709`; decaid
+    /// `SteamSnapshot.milkTemperature`). Milk-probes spec §3.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milk_c: Option<f32>,
 }
 
 /// A completed steam session — its duration and recorded steam telemetry.
@@ -143,6 +148,10 @@ pub struct SteamRecord {
     pub steaming_duration: Duration,
     /// Every steam telemetry sample collected during the session, in order.
     pub samples: Vec<SteamSample>,
+    /// The milk probe's part, when a probe was selected (milk-probes spec
+    /// §3.6, [`crate::milk_stop::MilkStop::record`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milk: Option<crate::milk_stop::MilkProbeRecord>,
 }
 
 impl SteamRecord {
@@ -384,6 +393,7 @@ impl SteamMonitor {
                 duration: session.timer.finish(now).unwrap_or(Duration::ZERO),
                 steaming_duration,
                 samples: session.samples,
+                milk: None,
             };
             let clog = record.clog_analysis();
             events.push(SteamEvent::Completed(record));
@@ -425,6 +435,7 @@ impl SteamMonitor {
                 session.samples.push(SteamSample {
                     pressure: sample.group_pressure,
                     steam_temp: sample.steam_temp,
+                    milk_c: None,
                 });
             }
         }
@@ -656,9 +667,11 @@ mod tests {
                 SteamSample {
                     pressure,
                     steam_temp: temp,
+                    milk_c: None,
                 };
                 count
             ],
+            milk: None,
         }
     }
 
@@ -683,6 +696,7 @@ mod tests {
             SteamSample {
                 pressure: 2.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_CLOG_TRIM_SAMPLES
         ];
@@ -690,6 +704,7 @@ mod tests {
             SteamSample {
                 pressure: 12.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_OVER_PRESSURE_COUNT_TRIGGER + 1
         ]);
@@ -697,6 +712,7 @@ mod tests {
             duration: Duration::ZERO,
             steaming_duration: Duration::ZERO,
             samples,
+            milk: None,
         };
         assert_eq!(record.clog_analysis(), Some(SteamClogReason::OverPressure));
     }
@@ -708,6 +724,7 @@ mod tests {
             SteamSample {
                 pressure: 12.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_CLOG_TRIM_SAMPLES
         ];
@@ -715,6 +732,7 @@ mod tests {
             SteamSample {
                 pressure: 2.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             40
         ]);
@@ -722,6 +740,7 @@ mod tests {
             duration: Duration::ZERO,
             steaming_duration: Duration::ZERO,
             samples,
+            milk: None,
         };
         assert_eq!(record.clog_analysis(), None);
     }
@@ -733,6 +752,7 @@ mod tests {
             SteamSample {
                 pressure: 2.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_CLOG_TRIM_SAMPLES
         ];
@@ -740,6 +760,7 @@ mod tests {
             SteamSample {
                 pressure: 12.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_OVER_PRESSURE_COUNT_TRIGGER
         ]);
@@ -747,6 +768,7 @@ mod tests {
             duration: Duration::ZERO,
             steaming_duration: Duration::ZERO,
             samples,
+            milk: None,
         };
         assert_eq!(record.clog_analysis(), None);
     }
@@ -757,6 +779,7 @@ mod tests {
             SteamSample {
                 pressure: 2.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_CLOG_TRIM_SAMPLES
         ];
@@ -764,6 +787,7 @@ mod tests {
             SteamSample {
                 pressure: 2.0,
                 steam_temp: 200.0,
+                milk_c: None,
             };
             STEAM_OVER_TEMP_COUNT_TRIGGER + 1
         ]);
@@ -771,6 +795,7 @@ mod tests {
             duration: Duration::ZERO,
             steaming_duration: Duration::ZERO,
             samples,
+            milk: None,
         };
         assert_eq!(
             record.clog_analysis(),

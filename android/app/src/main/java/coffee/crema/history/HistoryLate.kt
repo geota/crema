@@ -98,7 +98,10 @@ internal class HistoryLate(
                 }
                 import(entries.filter { it.id in fresh }.map { it.id to rowIn(it) })
                 val again = entries.filter { it.id in fromShotsDb }.map { rowIn(it).copy(pulled = false) }
-                if (again.isNotEmpty()) a.send(a.source.lock.withLock { db.now { it.upsert(again) } }.change)
+                if (again.isNotEmpty()) a.send(a.source.lock.withLock {
+                    a.source.requireOrdinaryRows(entries.filter { it.id in fromShotsDb }.map { it.id })
+                    db.now { it.upsert(again) }
+                }.change)
             }
             // shots.json's rows since P3a's own baseline (S13): only when its bytes moved.
             var hash = baseline.shotsJsonHash
@@ -120,7 +123,13 @@ internal class HistoryLate(
                                 }
                             }
                             // Its own gz, as at P3a's migration (M2): the old build may prune the .json later.
-                            if (samples.isNotEmpty() && !series.write(row.id, samples)) { incomplete = true; continue }
+                            if (samples.isNotEmpty()) {
+                                val written = a.source.lock.withLock {
+                                    a.source.requireOrdinaryRows(listOf(row.id))
+                                    series.write(row.id, samples)
+                                }
+                                if (!written) { incomplete = true; continue }
+                            }
                             if (samples.isEmpty() && row.brewMethod == null) late += row.id
                             ins += row.id to HistoryRowIn(
                                 tables.rowJson(row, summaryOf(row.copy(samples = samples), json)),
@@ -157,7 +166,11 @@ internal class HistoryLate(
         for (id in ids) {
             val row = rows[id]?.let { runCatching { tables.decodeRow(it.rowJson) }.getOrNull() } ?: continue
             val read = series.read(id)
-            if (read is SeriesRead.Found && series.write(id, read.samples)) {
+            val written = read is SeriesRead.Found && a.source.lock.withLock {
+                a.source.requireOrdinaryRows(listOf(id))
+                series.write(id, read.samples)
+            }
+            if (read is SeriesRead.Found && written) {
                 val shot = row.shot
                 a.write(listOf(shot to summaryOf(shot.copy(samples = read.samples), json)))
                 filled += id

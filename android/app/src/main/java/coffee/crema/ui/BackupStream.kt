@@ -225,11 +225,14 @@ private fun walk(
     shotJson: (StoredShot) -> String,
 ): StreamedBackup {
     val lineOf = { shot: WalkRow ->
-        shot.row?.let { row ->
-            // A read that failed is outside the runCatching: it stops the backup rather than leave the row out.
+        // Native rows carry complete telemetry from the frozen portable cut;
+        // neither a later live detail read nor an Android projection is truth.
+        val raw = shot.nativeRaw ?: shot.row?.let { row ->
+            // A failed read stops the backup rather than leave a live row out.
             val whole = readWhole(shots::full, row)
-            runCatching { json.decodeFromString(ShotLine.serializer(), backupShotLine(shotJson(whole))) }.getOrNull()
+            runCatching { shotJson(whole) }.getOrNull()
         }
+        raw?.let { runCatching { json.decodeFromString(ShotLine.serializer(), backupShotLine(it)) }.getOrNull() }
     }
     stop()
     // Pass 1: which shots the core can write, so the header counts them.

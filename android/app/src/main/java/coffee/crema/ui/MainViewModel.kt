@@ -197,6 +197,7 @@ class MainViewModel @JvmOverloads constructor(
         json = json,
         log = { appendLog(it) },
         writeDe1 = { target, bytes, urgent, ackUploadId, beforeWrite ->
+            de1WritesForTest?.invoke(target, bytes, urgent)
             ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite)
         },
         writeScale = { bytes -> scale.writeCommand(bytes) },
@@ -206,7 +207,14 @@ class MainViewModel @JvmOverloads constructor(
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
         faults = faults,
+        afterOutputApplied = { library.afterCoreOutputApplied() },
     )
+
+    /** Every DE1 write the lane hands the BLE manager (target, bytes, the
+     *  urgent Stop lane), for tests, on the lane's thread. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var de1WritesForTest: ((coffee.crema.core.WriteTarget, ByteArray, Boolean) -> Unit)? = null
 
     private val _ui = UiStore(MainUiState())
 
@@ -228,6 +236,7 @@ class MainViewModel @JvmOverloads constructor(
         json = json,
         uiState = { _ui.value },
         updateUi = { transform -> _ui.update(transform) },
+        editLibraryState = { transform -> _ui.edit({ it }, transform) },
         effectiveState = { effectiveState() },
         appendLog = { appendLog(it) },
         refusesOwnEdit = { refusesOwnEdit(it) },
@@ -266,8 +275,9 @@ class MainViewModel @JvmOverloads constructor(
         notify = { notifyUser(it) },
         onMachineState = { prev, state, mode -> presence.onMachineState(prev, state, mode) },
         setLinkPriority = { high -> ble.setConnectionPriority(high = high) },
-        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG ->
-            library.captureCompletedShot(durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG = peakWeightG)
+        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount, recipeCapture ->
+            library.captureCompletedShot(durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG = peakWeightG,
+                sampleCount = sampleCount, recipeCapture = recipeCapture)
         },
         saveShotCapture = { id, jsonl, atStart, toMs -> library.saveShotCapture(id, jsonl, atStart, toMs) },
         setHotWaterTarget = { machineConfig.setHotWaterTarget(it) },
@@ -601,6 +611,7 @@ class MainViewModel @JvmOverloads constructor(
         applyRestoredRecipes = { recipes, meta, wipe -> guided.applyRestoredRecipes(recipes, meta, wipe) },
         applyRestoredCustomMethods = { methods, wipe -> guided.applyRestoredCustomMethods(methods, wipe) },
         uiState = { _ui.value },
+        uiStore = _ui,
         effectiveState = { effectiveState() },
         driveBusy = { drive.state.value.busy },
         restoreRunning = { restoreState() == coffee.crema.restore.RestoreState.RUNNING },
@@ -965,6 +976,7 @@ class MainViewModel @JvmOverloads constructor(
         scope = viewModelScope,
         uiState = { _ui.value },
         updateUi = { transform -> _ui.update(transform) },
+        editLibraryState = { transform -> _ui.edit({ it }, transform) },
         effectiveState = { effectiveState() },
         appendLog = { appendLog(it) },
         notify = { notifyUser(it) },
@@ -1702,6 +1714,10 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The lost banner's choice: rebuild from the snapshot, recover the old copy, or start empty. */
     fun resolveLostHistory(choice: LibraryController.LostChoice) = viewModelScope.launch {
+        if (_ui.recipeLibraryBlocked) {
+            notifyUser("History recovery waits for the recipe capture")
+            return@launch
+        }
         library.resolveLostHistory(choice)
         library.syncHistoryIndex()
     }
@@ -1725,6 +1741,10 @@ class MainViewModel @JvmOverloads constructor(
      *  rename fails too, the banner stays. */
     fun putStoreAside(store: RefusedStore) = viewModelScope.launch {
         storeReload.withLock {
+            if (_ui.recipeLibraryBlocked && store.file.name in setOf(LibraryStore.FILE_NAME, HistoryStore.FILE_NAME)) {
+                notifyUser("Store recovery waits for the recipe capture")
+                return@withLock
+            }
             val kept = withContext(Dispatchers.IO) { SafeFile.setAside(store.file) }
             if (kept == null) {
                 appendLog("Couldn't set ${store.what} aside")
@@ -2897,6 +2917,10 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private suspend fun runPendingHeld(pending: PendingRestore) {
+        if (_ui.recipeLibraryBlocked) {
+            notifyUser("Restore is unavailable until the recipe capture is recovered")
+            return
+        }
         // A plan that changed since the records were read may name other shots.
         val want = coffee.crema.restore.RestoreRecords.shotsTheRunWrites(pending.plan)
         if (want != pending.recordShots) {
@@ -4822,6 +4846,7 @@ class MainViewModel @JvmOverloads constructor(
      * after their tokens are gone from disk.
      */
     fun eraseAll(): Job {
+        _ui.requireLibraryWritable()
         saver.beginErase()
         coffee.crema.MachineNotices.clearShotDone(getApplication())
         // Reset the maintenance counters too (a fresh-install state).
@@ -5121,6 +5146,7 @@ class MainViewModel @JvmOverloads constructor(
 
     override fun onCleared() {
         scalePairing.cancel()
+        library.closeRecipeTestRoute()
         // Quit path (sleep-on-quit): a swipe-away finishes the activity, which
         // ends the session (CremaApplication.endSession(Quit)) and clears this
         // VM ~400 ms before the OS kills the process, so this is the reliable

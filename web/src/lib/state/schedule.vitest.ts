@@ -38,19 +38,23 @@ describe('scheduled wake through the core', () => {
 		await core.idleSleep({ type: 'Link', content: { ready: true } }, 0);
 		await core.onNotification('De1State', new Uint8Array([0, 0]), 10);
 		await core.setMachineSchedule(schedule, MONDAY);
-		expect(writes(await core.scheduleTick(MONDAY + 7 * H - 60_000, MONDAY + 7 * H - 60_000, 1_000))).toHaveLength(0);
-		const out = await core.scheduleTick(MONDAY + 7 * H + 30_000, MONDAY + 7 * H + 30_000, 2_000);
+		expect(writes(await core.presenceTick(MONDAY + 7 * H - 60_000, MONDAY + 7 * H - 60_000, 1_000, 1_000))).toHaveLength(0);
+		const out = await core.presenceTick(MONDAY + 7 * H + 30_000, MONDAY + 7 * H + 30_000, 2_000, 2_000);
 		expect(writes(out)).toHaveLength(1);
 		expect(out.events.map((e) => e.type)).toContain('ScheduleWoke');
-		expect(writes(await core.scheduleTick(MONDAY + 7 * H + 60_000, MONDAY + 7 * H + 60_000, 3_000))).toHaveLength(0);
+		expect(writes(await core.presenceTick(MONDAY + 7 * H + 60_000, MONDAY + 7 * H + 60_000, 3_000, 3_000))).toHaveLength(0);
 	});
 
 	it('a wake time already past when set never fires', async () => {
+		// The core is shared: the last test's 07:00 wake still waits for the
+		// machine to show it (the schedule survives a reset). A schedule
+		// without it drops it.
+		await core.setMachineSchedule({ enabled: false, wakes: [], sleeps: [] }, MONDAY);
 		await core.reset();
 		await core.idleSleep({ type: 'Link', content: { ready: true } }, 0);
 		await core.onNotification('De1State', new Uint8Array([0, 0]), 10);
 		await core.setMachineSchedule({ ...schedule, wakes: [{ hour: 7, minute: 0, days: [], enabled: true }] }, MONDAY + 7 * H + 60_000);
-		expect(writes(await core.scheduleTick(MONDAY + 7 * H + 90_000, MONDAY + 7 * H + 90_000, 1_000))).toHaveLength(0);
+		expect(writes(await core.presenceTick(MONDAY + 7 * H + 90_000, MONDAY + 7 * H + 90_000, 1_000, 1_000))).toHaveLength(0);
 	});
 
 	it('a laptop resuming 90 min late, its performance clock paused, does not wake for 07:00', async () => {
@@ -60,10 +64,10 @@ describe('scheduled wake through the core', () => {
 		await core.setMachineSchedule(schedule, MONDAY);
 		const offset = -8 * H;
 		const before = MONDAY + 7 * H - 60_000;
-		expect(writes(await core.scheduleTick(before, before - offset, 1_000))).toHaveLength(0);
+		expect(writes(await core.presenceTick(before, before - offset, 1_000, 1_000))).toHaveLength(0);
 		// performance.now() barely moved while the lid was shut.
 		const resumed = MONDAY + 8 * H + 29 * 60_000;
-		expect(writes(await core.scheduleTick(resumed, resumed - offset, 1_500))).toHaveLength(0);
+		expect(writes(await core.presenceTick(resumed, resumed - offset, 1_500, 1_500))).toHaveLength(0);
 	});
 
 	it('a scheduled wake sleeps by Sleep after, and a touch moves that sleep on (X36)', async () => {
@@ -75,14 +79,12 @@ describe('scheduled wake through the core', () => {
 		// Minutes from 07:00; the idle clock runs from midnight.
 		const at = (min: number) => MONDAY + 7 * H + min * 60_000;
 		const clock = (min: number) => 7 * H + min * 60_000;
-		/** Both ticks at `min`; the state writes they made. */
-		const tick = async (min: number) => [
-			...writes(await core.scheduleTick(at(min), at(min), clock(min))),
-			...writes(await core.idleSleep({ type: 'Tick' }, clock(min)))
-		];
+		/** The one tick at `min` (schedule, then idle sleep); its state writes. */
+		const tick = async (min: number) =>
+			writes(await core.presenceTick(at(min), at(min), clock(min), clock(min)));
 		// The timer ticks all night before the wake.
 		for (let min = -60; min < 0; min++) expect(await tick(min)).toHaveLength(0);
-		const woke = await core.scheduleTick(at(0), at(0), clock(0));
+		const woke = await core.presenceTick(at(0), at(0), clock(0), clock(0));
 		expect(woke.events.map((e) => e.type)).toContain('ScheduleWoke');
 		await core.onNotification('De1State', new Uint8Array([2, 0]), clock(0) + 2_000);
 		const sleepsBetween = async (from: number, to: number) => {

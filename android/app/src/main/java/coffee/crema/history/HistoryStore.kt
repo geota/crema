@@ -3,6 +3,7 @@ package coffee.crema.history
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
+import coffee.crema.beans.LibraryStore
 import coffee.crema.core.HistoryDbException
 import coffee.crema.core.HistoryHeavy
 import coffee.crema.core.HistoryLateImport
@@ -31,6 +32,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -992,6 +995,10 @@ class HistoryStore(
         settleLatest()
         withProfile += profiled
         withProfile.retainAll(profiled)
+        inlineRows.clear()
+        inlineRows += all.filter { it.native }.map { it.shot.id }
+        inlineCurves.clear()
+        inlineCurves += all.filter { it.native && it.summary.hasCurve() }.map { it.shot.id }
         // A curve on disk is known from the summary; the file isn't read until it's wanted.
         for (r in rows) if (r.summarisedCurve) onDisk += r.id
         bumpVersion()
@@ -1217,7 +1224,7 @@ class HistoryStore(
         val a = auth ?: return HistoryLoad(emptyList(), 0, health)
         val bad = mutableListOf<String>()
         val all = a.loadRows(bad)
-        return landRows(all, bad, a.idsWithProfile(), stage2.snapshot)
+        return landRows(all, bad, a.idsWithProfile() + all.filter { it.inlineProfile }.map { it.shot.id }, stage2.snapshot)
     }
 
     private fun closeAuth() {
@@ -1320,6 +1327,133 @@ class HistoryStore(
 
     /** Only the stage-2 authority has the persistent run table. */
     val supportsRuns: Boolean get() = mode == Mode.AUTH && auth?.db?.isClosed == false
+
+    /** Staged local-only transaction seam. No production owner calls this until
+     * the UI library edits and row/series readers share the capture boundary.
+     * Lock order: history writer, library save queue, authority source lock. */
+    internal suspend fun <T> withRecipeCaptureCut(
+        library: LibraryStore,
+        block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T,
+    ): T = lockedOnIo {
+        val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No writable recipe history authority" }
+        val receipts = mutableListOf<RecipeCaptureCut.Receipt>()
+        val ordinaryIds = mutableListOf<String>()
+        try {
+            library.withRecipeCut { cut, journal ->
+                a.source.lock.withThreadLock {
+                    val capture = RecipeCaptureCut(a.db, journal, cut, receipts::add, ordinaryIds::add)
+                    val recovered = capture.recover()
+                    block(capture, recovered)
+                }
+            }
+        } finally {
+            // A successful receipt remains successful even if a later FIFO head
+            // or cache read fails. The durable canonical row is reloaded at boot.
+            if (receipts.isNotEmpty() || ordinaryIds.isNotEmpty()) runCatching { landRecipeReceipts(a, receipts, ordinaryIds) }
+                .onFailure { persistLine("Recipe history refresh failed: ${it.message}; receipt landed") }
+        }
+    }
+
+    private fun landRecipeReceipts(a: HistoryAuthority, receipts: List<RecipeCaptureCut.Receipt>, ordinaryIds: List<String>) {
+        val ids = (receipts.filterNot { it.item.unowned }.flatMap { receipt ->
+            val c = receipt.item.capture
+            val added = (c["rows"] as? JsonArray).orEmpty().map { row ->
+                Json.parseToJsonElement(row.jsonObject.getValue("row_json").jsonPrimitive.content).jsonObject.getValue("id").jsonPrimitive.content
+            }
+            val released = (c["released_shots"] as? JsonArray).orEmpty().map { release ->
+                release.jsonObject.getValue("owner").jsonObject.getValue("id").jsonPrimitive.content
+            }
+            added + released
+        } + ordinaryIds).distinct()
+        landNativeRows(a, ids)
+    }
+
+    private fun landNativeRows(a: HistoryAuthority, ids: List<String>) {
+        val rows = a.db.now { it.get(ids) }.map { tables.decodeRow(it.rowJson) }
+        synchronized(edits) {
+            for (row in rows) {
+                val shot = row.shot
+                val display = shot.toRow(row.summary ?: unknownSeriesSummary(shot))
+                wrote(shot.id)
+                deleted.remove(shot.id)
+                stored[shot.id] = display
+                seen[shot.id] = display
+                latest.remove(shot.id)
+                if (row.native) {
+                    inlineRows += shot.id
+                    if (row.summary.hasCurve()) inlineCurves += shot.id else inlineCurves.remove(shot.id)
+                    if (row.inlineProfile) withProfile += shot.id
+                }
+            }
+            bumpVersion()
+        }
+        a.send(null)
+        refreshReads()
+    }
+
+    /** A view hint only; the actual writer below checks durable native shape. */
+    internal fun isNativeCaptureRow(id: String) = id in inlineRows
+
+    /** Only explicitly allowed annotation changes, never a reconstructed flat
+     * row. Run the native patch under the same history/source writer cut. */
+    internal suspend fun editNativeMetadata(id: String, transform: (ShotRow) -> ShotRow): ShotRow? = lockedOnIo {
+        check(!recipeJournalPending(File(context.filesDir, RecipeCaptureJournal.FILE_NAME))) { "Recipe capture is pending" }
+        val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo null
+        val changed = a.source.lock.withThreadLock {
+            val actual = a.db.now { it.get(listOf(id)) }.firstOrNull() ?: return@withThreadLock false
+            if (!isNativeRow(actual.rowJson)) return@withThreadLock false
+            val decoded = tables.decodeRow(actual.rowJson)
+            val before = decoded.shot.toRow(checkNotNull(decoded.summary))
+            val after = transform(before)
+            // A new field must be explicitly reviewed before it gets a writer.
+            check(after.copy(rating = before.rating, notes = before.notes, nextPlan = before.nextPlan,
+                barista = before.barista, drinker = before.drinker, pinned = before.pinned,
+                privacy = before.privacy, tags = before.tags, grindSetting = before.grindSetting,
+                grindRpm = before.grindRpm, visualizerId = before.visualizerId, decentId = before.decentId,
+                visualizerUpdatedAt = before.visualizerUpdatedAt) == before) { "Unsupported native shot edit" }
+            if (after == before) return@withThreadLock true
+            val obj = Json.parseToJsonElement(actual.rowJson).jsonObject
+            val raw = obj.toMutableMap()
+            val metadata = obj.getValue("metadata").jsonObject.toMutableMap()
+            fun edit(target: MutableMap<String, kotlinx.serialization.json.JsonElement>, key: String, old: Any?, new: Any?) {
+                if (old == new) return
+                if (new == null) target.remove(key) else target[key] = when (new) {
+                    is String -> JsonPrimitive(new)
+                    is Number -> JsonPrimitive(new)
+                    is Boolean -> JsonPrimitive(new)
+                    else -> error("Unsupported metadata value")
+                }
+            }
+            edit(metadata, "rating", before.rating, after.rating)
+            edit(metadata, "notes", before.notes, after.notes)
+            edit(metadata, "nextPlan", before.nextPlan, after.nextPlan)
+            edit(metadata, "barista", before.barista, after.barista)
+            edit(metadata, "drinker", before.drinker, after.drinker)
+            edit(metadata, "grinderSetting", before.grindSetting, after.grindSetting)
+            raw["metadata"] = JsonObject(metadata)
+            edit(raw, "pinned", before.pinned, after.pinned)
+            edit(raw, "privacy", before.privacy, after.privacy)
+            edit(raw, "grindRpm", before.grindRpm, after.grindRpm)
+            edit(raw, "visualizerId", before.visualizerId, after.visualizerId)
+            edit(raw, "decentId", before.decentId, after.decentId)
+            edit(raw, "visualizerUpdatedAt", before.visualizerUpdatedAt, after.visualizerUpdatedAt)
+            if (before.tags != after.tags) raw["tags"] = JsonArray(after.tags.map(::JsonPrimitive))
+            val patched = JsonObject(raw).toString()
+            val verified = tables.decodeRow(patched)
+            check(verified.shot.toRow(checkNotNull(verified.summary)) == after) { "Native metadata projection changed unexpectedly" }
+            try {
+                a.db.now { it.upsert(listOf(HistoryRowIn(patched, null, false))) }
+            } catch (e: Exception) {
+                // A lost reply is not a license to re-encode the row.
+                if (a.db.now { it.get(listOf(id)) }.firstOrNull()?.rowJson != patched) throw e
+            }
+            check(a.db.now { it.get(listOf(id)) }.firstOrNull()?.rowJson == patched) { "Native metadata write did not land" }
+            true
+        }
+        if (!changed) return@lockedOnIo null
+        landNativeRows(a, listOf(id))
+        row(id)
+    }
 
     /** Check off Main; a failed read must not make a nonempty store appear empty. */
     suspend fun hasRunRecords(): Boolean = withContext(Dispatchers.IO) {
@@ -1565,11 +1699,14 @@ class HistoryStore(
         if (!inSqlite && mode != Mode.LEGACY) return false
         val row = stored[id] ?: return false
         // A curve the last read couldn't reach is still a curve: nothing may fill over it (#419 N5).
-        return (row.summarisedCurve || id in unreadNow) && series.exists(id)
+        return id in inlineCurves || (row.summarisedCurve || id in unreadNow) && series.exists(id)
     }
 
     /** Rows whose series gave an I/O error at the legacy load: unknown, and not to be filled over. */
     private val unreadNow: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** View hint only: overwrite decisions always inspect authority rows under its gate. */
+    private val inlineRows: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val inlineCurves: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** [hasCurve] of [row]. */
     fun hasCurve(row: ShotRow): Boolean = hasCurve(row.id)
@@ -1608,7 +1745,7 @@ class HistoryStore(
     // No app callers from #310 A3b (REVIEW-470 N3): every reader and edit goes through [rows], [row] and [update].
     @androidx.annotation.VisibleForTesting
     fun updateHidden(id: String, transform: (ShotRow) -> ShotRow): Boolean {
-        if (!inSqlite || id in deleting) return false
+        if (!inSqlite || id in deleting || !ordinaryRowsWritable(listOf(id))) return false
         // A save handed in and not yet written is the newest version (#310 A3a).
         val prev = pendingHidden[id] ?: latest[id] ?: stored[id] ?: return false
         val next = transform(prev)
@@ -1691,6 +1828,17 @@ class HistoryStore(
     /** Bumped on every change to the rows [rows] reads: a change notice for what derives from them. */
     val rowsVersion: StateFlow<Long> get() = versionFlow
 
+    /** Until a lossless ordinary writer exists, protect exact native bytes.
+     * The source checks current durable rows, not the UI's cached shape. */
+    internal fun ordinaryRowsWritable(ids: Collection<String>): Boolean = runCatching {
+        val a = auth?.takeIf { mode == Mode.AUTH } ?: return@runCatching
+        // A recreated store owns the same files now. Its actual open source
+        // can still fence this old instance's ordinary pending writes.
+        if (ids.isNotEmpty() && !HistoryAuthority.requireCurrentOrdinary(a.db.path, ids)) {
+            check(ids.none { it in inlineRows }) { "Unable to verify native recipe ownership" }
+        }
+    }.isSuccess
+
     /** Edits of the rows in memory ([update], [put], [edit], [drop]) run one at a time, each on the rows as they stand. Reads take no lock. */
     private val edits = Any()
 
@@ -1702,9 +1850,11 @@ class HistoryStore(
      * callers that pass it on to [save].
      */
     fun accept(rows: List<ShotRow>): Boolean {
+        val changing = rows.filter { seen[it.id] !== it && stored[it.id] != it && it.id !in deleting }
+        if (!ordinaryRowsWritable(changing.map { it.id })) return false
         var any = false
         for (r in rows) {
-            if (seen[r.id] === r || r.id in deleting) continue
+            if (seen[r.id] === r || r.id in deleting || (r.id in inlineRows && stored[r.id] == r)) continue
             if (latest.put(r.id, r) !== r) any = true
         }
         if (any) bumpVersion()
@@ -1718,7 +1868,7 @@ class HistoryStore(
      * row (or is deleting it).
      */
     fun update(id: String, transform: (ShotRow) -> ShotRow): ShotRow? = synchronized(edits) {
-        if (id in deleting) return null
+        if (id in deleting || !ordinaryRowsWritable(listOf(id))) return null
         val prev = latest[id] ?: stored[id] ?: return null
         val next = transform(prev)
         if (next != prev) {
@@ -1748,7 +1898,7 @@ class HistoryStore(
         val after = edit(before)
         val was = HashMap<String, ShotRow>(before.size * 2).apply { for (r in before) put(r.id, r) }
         val changed = after.filter { was[it.id] !== it }
-        accept(changed)
+        if (!accept(changed)) return before
         val kept = after.mapTo(HashSet(after.size * 2)) { it.id }
         val gone = before.filter { it.id !in kept }.map { it.id }
         if (gone.isNotEmpty()) dropLocked(gone)
@@ -1801,6 +1951,7 @@ class HistoryStore(
      * from here.
      */
     fun stage(shot: StoredShot): ShotRow {
+        check(ordinaryRowsWritable(listOf(shot.id))) { "Native history rows cannot be replaced by a flat shot" }
         // A curve read from disk a moment ago ([loadShot]) is on disk already: it needn't be written again.
         val read = synchronized(recent) { recent[shot.id] }
         val given = if (read != null && read.samples === shot.samples && shot.samples.isNotEmpty()) shot.copy(samples = emptyList()) else shot
@@ -1882,12 +2033,17 @@ class HistoryStore(
         synchronized(recent) { recent[row.id] }?.let { return it }
         val gen = writeGen[row.id]
         val a = auth ?: throw HistoryReadException("The shot history can't be read just now")
-        val (profile, brew) = try {
-            a.heavy(row.id)
+        val heavy = try {
+            val native = a.inline(row.id)
+            if (native != null) Heavy(native.shot.samples, native.shot.profile, native.shot.brewSeries)
+            else {
+                check(row.id !in inlineRows) { "Native row is no longer visible" }
+                val (profile, brew) = a.heavy(row.id)
+                Heavy(readSamples(row, missingCurves), profile, brew)
+            }
         } catch (e: Exception) {
             throw HistoryReadException("Couldn't read shot ${row.id}: ${e.message}")
         }
-        val heavy = Heavy(readSamples(row, missingCurves), profile, brew)
         beforeCacheForTest?.invoke(row.id)
         synchronized(recent) { if (writeGen[row.id] == gen) recent[row.id] = heavy }
         return heavy
@@ -2010,6 +2166,7 @@ class HistoryStore(
     /** A restore's step 7, first half: these shots' series files, before any row names them. Returns how many failed. */
     suspend fun writeSeriesOf(shots: List<StoredShot>): Int = withContext(NonCancellable) {
         lockedOnIo {
+            if (!ordinaryRowsWritable(shots.map { it.id })) return@lockedOnIo shots.size
             var failed = 0
             for (shot in shots) {
                 if (shot.samples.isEmpty()) continue
@@ -2062,7 +2219,7 @@ class HistoryStore(
         // Readers of the store see these rows from now, not once the write lands (#310 A3a).
         // A caller that launched this save took note of them at the launch ([accepted]):
         // again now could put back a row a change since ([updateHidden]) has replaced.
-        if (!accepted) accept(rows)
+        if (!accepted && !accept(rows)) return false
         return withContext(NonCancellable) {
             lockedOnIo {
                 ensureOpenLocked()
@@ -2206,6 +2363,8 @@ class HistoryStore(
         unreadNow.remove(id)
         stored.remove(id)
         withProfile.remove(id)
+        inlineRows.remove(id)
+        inlineCurves.remove(id)
         staged.remove(id)
         journaledStage.remove(id)
         seen.remove(id)
@@ -2247,6 +2406,9 @@ class HistoryStore(
 
     /** Write [changed] to `shots.db`, series first; a batch that fails goes a row at a time, then to the journal. */
     private fun writeLocked(changed: List<ShotRow>): Boolean {
+        // Fail before writing any side series or falling back to the ordinary
+        // pending journal. That journal may not replace canonical native bytes.
+        if (!ordinaryRowsWritable(changed.map { it.id })) return false
         val shots = changed.map { row -> staged[row.id].let { st -> Triple(row, st?.let(row::joined) ?: row.light(), st) } }
         // Series first, so a row never names a file that isn't there.
         val curveless = HashSet<String>()

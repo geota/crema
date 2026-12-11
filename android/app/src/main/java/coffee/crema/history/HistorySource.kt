@@ -16,7 +16,7 @@ import coffee.crema.restore.NextShots
  */
 
 /** One row of a walk: its id, and the row, or null when it won't decode (the backup leaves it out and says so). */
-internal class WalkRow(val id: String, val row: ShotRow?)
+internal class WalkRow(val id: String, val row: ShotRow?, val nativeRaw: String? = null)
 
 /**
  * A walk over every shot a backup takes, fixed when it opens: the same rows
