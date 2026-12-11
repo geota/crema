@@ -52,7 +52,9 @@ internal class BackupSnapshot(
     val hidden: Set<String>,
     val prefs: AppPrefs,
     val visualizerPrefs: VisualizerSyncPrefs,
-    val userRecipes: List<coffee.crema.core.BrewRecipe>,
+    /** Every stored recipe row, verbatim (recipes-unified §7.2): tombstones and
+     *  rows this build keeps opaque included, never a built-in. */
+    val userRecipes: List<JsonElement>,
     /** Every shot the backup holds, newest first: the history store's rows (#310 A3b), never the UI state's. */
     val shots: List<ShotRow> = emptyList(),
     /** A row with its profile, brew series and curve, read from the store (#310 P4a: no row holds them).
@@ -70,6 +72,10 @@ internal class BackupSnapshot(
     /** The history the streamed backup reads ([streamBackupZip]). */
     val history: coffee.crema.history.HistorySource get() = source ?: coffee.crema.history.ShotsDbSource(shots, full)
 }
+
+/** A stored recipe row's id, or null when it has none (a row is opaque JSON, §2.1). */
+internal fun recipeRowId(row: JsonElement): String? =
+    ((row as? JsonObject)?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 /** The notice for a backup that wrote nothing. */
 internal const val BACKUP_FAILED = "Backup failed: nothing was saved."
@@ -99,7 +105,7 @@ internal fun omittedRowId(row: OmittedBackupRow, snap: BackupSnapshot): String? 
     "bean" -> snap.state.beans.withTombstones().getOrNull(row.index)?.id
     "roaster" -> snap.state.roasters.withTombstones().getOrNull(row.index)?.id
     "grinder" -> snap.state.grinders.getOrNull(row.index)?.id
-    "recipe" -> snap.userRecipes.getOrNull(row.index)?.id
+    "recipe" -> snap.userRecipes.getOrNull(row.index)?.let(::recipeRowId)
     "brewMethod" -> snap.state.customMethods.getOrNull(row.index)?.id
     else -> null
 }
@@ -226,9 +232,11 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json): JsonObject {
             ),
         ),
     )
-    val recipes = rowStrings(userRecipes) { json.encodeToString(coffee.crema.core.BrewRecipe.serializer(), it) }
-    // Recipe organisation — default pointers (may name built-ins) + hidden
-    // built-in ids, cross-shell like profileMeta.
+    // Every row as stored (§7.2): the core reads either shape.
+    val recipes = rowStrings(userRecipes) { it.toString() }
+    // Recipe organisation — each used method's default (may name a built-in),
+    // so a build from before the unified library still restores it, and the
+    // hidden built-in ids, cross-shell like profileMeta.
     val recipeMetaJson = json.encodeToString(
         JsonObject.serializer(),
         JsonObject(
@@ -298,8 +306,10 @@ data class ParsedBackup(
     val profileMeta: JsonObject?,
     val maintenance: MaintenanceState?,
     val visualizerPrefs: VisualizerSyncPrefs?,
-    /** The user's brew recipes (the core drops built-in ids). */
+    /** The user's brew recipes the old `BrewRecipe` shape reads (the core drops built-in ids). */
     val recipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
+    /** Every `recipe` line's row, verbatim, in either shape (§7.2): what a restore writes. */
+    val recipeRows: List<JsonElement> = emptyList(),
     /** Recipe organisation: `{ defaults:{method:id}, hiddenBuiltins:[ids] }`. */
     val recipeMeta: JsonObject? = null,
     /** The user's own brewing methods, tombstones included (the core accepts
@@ -376,7 +386,8 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
         profileMeta = obj("profileMeta"),
         maintenance = obj("maintenance")?.let { decodeFilled(json, MaintenanceState.serializer(), defaultMaintenanceState(nowMs), it) },
         visualizerPrefs = obj("visualizerPrefs")?.let { decodeFilled(json, VisualizerSyncPrefs.serializer(), DEFAULT_VISUALIZER_SYNC_PREFS, it) },
-        recipes = typed("recipes", coffee.crema.core.BrewRecipe.serializer()),
+        recipes = array("recipes").mapNotNull { row -> runCatching { json.decodeFromJsonElement(coffee.crema.core.BrewRecipe.serializer(), row) }.getOrNull() },
+        recipeRows = array("recipeRows").filter { recipeRowId(it) != null },
         recipeMeta = obj("recipeMeta"),
         customMethods = typed("customMethods", coffee.crema.core.CustomBrewMethod.serializer()),
         flowCalibration = obj("flowCalibration"),

@@ -627,7 +627,8 @@ class MainViewModel @JvmOverloads constructor(
         visualizer = visualizer,
         liveMachine = { sharing.liveMachine() },
         autoUploadShot = { shot -> sharing.autoUpload(shot) },
-        applyRestoredRecipes = { recipes, meta, wipe -> guided.applyRestoredRecipes(recipes, meta, wipe) },
+        clearRecipes = { guided.clearRecipes() },
+        recipeRows = { guided.recipes.backupRows() },
         applyRestoredCustomMethods = { methods, wipe -> guided.applyRestoredCustomMethods(methods, wipe) },
         uiState = { _ui.value },
         uiStore = _ui,
@@ -777,6 +778,10 @@ class MainViewModel @JvmOverloads constructor(
     fun setBuiltinRecipeHidden(id: String, hidden: Boolean) = guided.setBuiltinRecipeHidden(id, hidden)
     fun setDefaultBrewRecipe(recipe: coffee.crema.core.BrewRecipe) = guided.setDefaultBrewRecipe(recipe)
     fun defaultBrewRecipeFor(method: String): coffee.crema.core.BrewRecipe? = guided.defaultBrewRecipeFor(method)
+    /** A recipe as the core runs it (unified JSON), or null (unknown, deleted, or opaque). */
+    fun recipeDocJson(id: String): String? = guided.recipeDocJson(id)
+    /** Hide the recipe migration notice everywhere it shows. */
+    fun dismissRecipeMigrationNotice() = guided.dismissMigrationNotice()
 
     // Setup selections + the recipe editor.
     fun selectGuidedRecipe(recipe: coffee.crema.core.BrewRecipe) = guided.selectGuidedRecipe(recipe)
@@ -1818,7 +1823,7 @@ class MainViewModel @JvmOverloads constructor(
                     library.loadProfileMeta()
                     library.loadCustomProfiles()
                 }
-                RecipeFileStore.FILE_NAME -> guided.loadRecipes()
+                RecipeFileStore.FILE_NAME, in coffee.crema.brew.RecipeLibraryStore.FILES -> guided.loadRecipes()
                 MaintenanceStore.FILE_NAME -> maintenance.load()
                 VisualizerStore.FILE_NAME -> visualizer.load()
                 DecentStore.FILE_NAME -> decent.load()
@@ -5320,6 +5325,8 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.beans.LibraryStore.FILE_NAME,
             coffee.crema.profiles.CustomProfileStore.FILE_NAME,
             coffee.crema.brew.RecipeFileStore.FILE_NAME,
+            coffee.crema.brew.RecipeLibraryStore.LIBRARY_FILE,
+            coffee.crema.brew.RecipeLibraryStore.METHODS_FILE,
             coffee.crema.settings.SettingsStore.FILE_NAME,
             coffee.crema.profiles.PinnedProfileStore.FILE_NAME,
             coffee.crema.profiles.HiddenProfileStore.FILE_NAME,
