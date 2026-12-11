@@ -152,11 +152,66 @@ class WakeAlarmsTest {
         WakeAlarms.arm(app, plan(schedule = later))
         assertEquals(1, alarms.scheduledAlarms.size)
         assertEquals(sevenAm + 3_600_000, alarms.nextScheduledAlarm?.triggerAtTime)
-        alarms.scheduledAlarms.toList().forEach { a -> a.operation?.let { app.getSystemService(AlarmManager::class.java).cancel(it) } }
-        WakeAlarms.arm(app, plan(schedule = later))
-        assertNull(alarms.nextScheduledAlarm, "the same wake: not re-set")
         WakeAlarms.arm(app, plan(schedule = later), force = true)
-        assertNotNull(alarms.nextScheduledAlarm)
+        assertEquals(1, alarms.scheduledAlarms.size)
+    }
+
+    /** B1-4 review 12: the record is not proof the system holds the alarm.
+     *  One the system dropped (a force stop, a package replace: the alarm
+     *  and its PendingIntent go) is set again by a plain re-arm. */
+    @Test
+    fun an_alarm_the_system_dropped_is_set_again() {
+        WakeAlarms.arm(app, plan())
+        val armed = assertNotNull(WakeAlarms.armed(app))
+        dropAlarms()
+        assertTrue(wakeAlarms.isEmpty())
+        assertEquals(armed, WakeAlarms.armed(app), "the record survived")
+        WakeAlarms.arm(app, plan())
+        assertEquals(sevenAm, wakeAlarms.single().triggerAtTime)
+    }
+
+    /** The alarm going off arms the next one first, whatever its window
+     *  does (B1-4 review 12: a crash building the session can't break the
+     *  chain). */
+    @Test
+    fun the_alarm_going_off_arms_the_next_first() {
+        commit()
+        val armed = assertNotNull(WakeAlarms.armed(app))
+        WakeAlarms.wallNow = { sevenAm + 1_000 }
+        WakeAlarmReceiver().onReceive(
+            app,
+            Intent(app, WakeAlarmReceiver::class.java)
+                .setAction(WakeAlarms.ACTION_WAKE)
+                .putExtra(WakeAlarms.EXTRA_OCCURRENCE, armed.occurrenceMs)
+                .putExtra(WakeAlarms.EXTRA_DUE, armed.dueUtcMs)
+                .putExtra(WakeAlarms.EXTRA_REVISION, armed.revision.toLong())
+                .putExtra(WakeAlarms.EXTRA_MACHINE, armed.machine),
+        )
+        assertEquals(sevenAm + 86_400_000, wakeAlarms.single().triggerAtTime)
+        assertEquals(armed.occurrenceMs + 86_400_000, WakeAlarms.armed(app)?.occurrenceMs)
+    }
+
+    /** The other way round (a crash between setting the alarm and its
+     *  record): an alarm the record doesn't know is still cancelled. */
+    @Test
+    fun an_alarm_with_no_record_is_cancelled() {
+        WakeAlarms.arm(app, plan())
+        app.getSharedPreferences(WakeAlarms.FILE, android.content.Context.MODE_PRIVATE).edit()
+            .remove("armedOccurrence").remove("armedAt").remove("armedRevision").remove("armedMachine").commit()
+        WakeAlarms.arm(app, plan(schedule = schedule.copy(enabled = false)))
+        assertTrue(wakeAlarms.isEmpty())
+    }
+
+    /** What the system does to Crema's alarms on a force stop or a package
+     *  replace: the alarms and their PendingIntents go. */
+    private fun dropAlarms() {
+        val manager = app.getSystemService(AlarmManager::class.java)
+        alarms.scheduledAlarms.toList().forEach { a ->
+            a.operation?.let {
+                manager.cancel(it)
+                it.cancel()
+            }
+        }
     }
 
     /** Row 11: a zone change re-arms for the new zone's local time. */
@@ -284,7 +339,7 @@ class WakeAlarmsTest {
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
 
         // A reboot drops it; past its time it goes off at once.
-        alarms.scheduledAlarms.toList().forEach { a -> a.operation?.let { app.getSystemService(AlarmManager::class.java).cancel(it) } }
+        dropAlarms()
         WakeAlarms.wallNow = { at + 60_000 }
         WakeAlarms.rearmBackstop(app)
         assertEquals(at + 60_000, backstops.single().triggerAtTime)

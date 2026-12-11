@@ -4583,7 +4583,9 @@ class MainViewModel @JvmOverloads constructor(
      */
     private fun turnOffSchedule() {
         viewModelScope.launch {
-            settings.turnOffScheduleCommitted()
+            val loaded = settings.loaded
+            val off = settings.turnOffScheduleCommitted()
+            android.util.Log.i("WakeAlarms", "Turn off schedule: committed ${if (off) "off" else "not written"}, session prefs ${if (loaded) "loaded" else "not loaded yet"}")
             settings.ready.await()
             _ui.value.machineSchedule?.takeIf { it.enabled }?.let { setMachineSchedule(it.copy(enabled = false)) }
         }

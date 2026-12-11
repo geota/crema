@@ -158,8 +158,14 @@ internal object WakeAlarms {
         return next.toULong()
     }
 
-    /** Re-arm from the committed prefs. [force]: arm again even if the same
-     *  wake is armed (the system dropped it: boot, a package replace). */
+    /**
+     * Reconcile the alarm with the committed prefs (B1-4 review 11): the
+     * prefs are read inside the same lock as the arm, so a re-arm that read
+     * older prefs can never land after a newer one and undo it. [force]: set
+     * the alarm again even if it is armed (the system dropped it: boot, a
+     * package replace).
+     */
+    @Synchronized
     fun rearm(context: Context, force: Boolean = false) = arm(context, runCatching { committedPlan(context) }.getOrNull(), force)
 
     /**
@@ -180,7 +186,11 @@ internal object WakeAlarms {
                 ScheduleTicket(it.occurrenceLocalMs, it.atUtcMs, revision, p.address.orEmpty().uppercase(Locale.ROOT))
             }
         }
-        if (!force && next == armed(context)) return
+        // The record is only what was last set: whether the system still
+        // holds the alarm is asked of it (B1-4 review 12). A dropped alarm
+        // is set again; a set one with no record (a crash between the two)
+        // is replaced or cancelled.
+        if (!force && next == armed(context) && (next != null) == pending(context)) return
         cancel(context)
         if (next == null) return
         val alarms = alarms(context) ?: return
@@ -202,7 +212,7 @@ internal object WakeAlarms {
                     .putLong(KEY_AT, next.dueUtcMs)
                     .putLong(KEY_ARMED_REVISION, next.revision.toLong())
                     .putString(KEY_ARMED_MACHINE, next.machine)
-                    .apply()
+                    .commit()
                 Log.i(TAG, "Scheduled wake armed")
             }
             .onFailure { Log.w(TAG, "Scheduled wake not armed", it) }
@@ -242,6 +252,16 @@ internal object WakeAlarms {
             !plan.address.isNullOrBlank() &&
             classic(context, plan.address) &&
             exactAllowed(context)
+
+    /** Whether the system holds Crema's wake alarm: its PendingIntent
+     *  exists (a force stop, a reboot or a package replace drops it with
+     *  the alarm). */
+    private fun pending(context: Context): Boolean = PendingIntent.getBroadcast(
+        context,
+        REQUEST,
+        Intent(context, WakeAlarmReceiver::class.java).setAction(ACTION_WAKE),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
+    ) != null
 
     private fun cancel(context: Context) {
         file(context).edit().remove(KEY_OCCURRENCE).remove(KEY_AT).remove(KEY_ARMED_REVISION).remove(KEY_ARMED_MACHINE).apply()
