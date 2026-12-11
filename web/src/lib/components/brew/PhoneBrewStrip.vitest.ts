@@ -1,6 +1,6 @@
 /**
  * The phone Brew dropdown (brew modes §2, owner revision): a search box
- * first, then Espresso profiles and Manual recipes (three recent each), then
+ * first, then Recipes and Profiles (three recent each), then
  * Bean and Grinder. Typing searches all four, grouped by type, top three
  * with "n more", matches highlighted, ✕ back to the sections. Locked rows
  * are disabled (§4).
@@ -80,12 +80,12 @@ describe('PhoneBrewStrip dropdown', () => {
 	const buttonNamed = (root: ParentNode, label: string) =>
 		[...root.querySelectorAll('button')].find((b) => b.textContent?.replace(/\s+/g, ' ').trim() === label);
 
-	it('shows the search, then profiles, recipes, bean and grinder', () => {
+	it('shows the search, then recipes, profiles, bean and grinder', () => {
 		const { target, handlers } = render();
 		expect(target.querySelector('.pdd-search input')?.getAttribute('aria-label')).toBe(
 			'Search profiles, recipes, beans and grinders'
 		);
-		expect(titles(target)).toEqual(['Espresso profiles', 'Manual recipes', 'Bean', 'Grinder']);
+		expect(titles(target)).toEqual(['Recipes', 'Profiles', 'Bean', 'Grinder']);
 		buttonNamed(target, 'All recipes')!.click();
 		expect(handlers.onAllRecipes).toHaveBeenCalled();
 	});
@@ -103,7 +103,7 @@ describe('PhoneBrewStrip dropdown', () => {
 	it('searches every type, grouped, top three with n more, matches highlighted', () => {
 		const { target } = render();
 		type(target, 'dark');
-		expect(titles(target)).toEqual(['Espresso profiles · 4', 'Beans · 1']);
+		expect(titles(target)).toEqual(['Profiles · 4', 'Beans · 1']);
 		expect(names(target)).toEqual([
 			'A-Flow / default-dark',
 			'A-Flow / default-very-dark',
@@ -122,10 +122,10 @@ describe('PhoneBrewStrip dropdown', () => {
 	it('finds recipes by method, and ✕ goes back to the sections', () => {
 		const { target } = render();
 		type(target, 'pourover');
-		expect(titles(target)[0]).toBe('Manual recipes · 1');
+		expect(titles(target)[0]).toBe('Recipes · 1');
 		target.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')!.click();
 		flushSync();
-		expect(titles(target)).toEqual(['Espresso profiles', 'Manual recipes', 'Bean', 'Grinder']);
+		expect(titles(target)).toEqual(['Recipes', 'Profiles', 'Bean', 'Grinder']);
 		expect(target.querySelector<HTMLInputElement>('.pdd-search input')!.value).toBe('');
 	});
 

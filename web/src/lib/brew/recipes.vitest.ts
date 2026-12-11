@@ -15,6 +15,8 @@ import {
 
 const RECIPES_KEY = "crema.brewRecipes.v1";
 const LAST_USED_KEY = "crema.brewRecipes.lastUsed.v1";
+const LIBRARY_KEY = "crema.recipes.v1";
+const BUILTIN_LAST_KEY = "crema.recipes.builtinLastUsed.v1";
 
 /*
  * The catalogue, the copy rule, the migration and the recipe math are
@@ -144,12 +146,12 @@ describe("RecipeStore — built-ins and defaults", () => {
     expect(store.defaultFor("pourover")?.id).toBe(copy.id);
   });
 
-  it("parity 2: running a built-in moves the pointer but never persists it", () => {
+  it("parity 2: running a built-in moves the default but never stores the built-in", () => {
     const store = new RecipeStore();
     store.touch(store.get("builtin:kasuya-4-6")!);
     expect(store.defaultFor("pourover")?.id).toBe("builtin:kasuya-4-6");
-    expect(JSON.parse(localStorage.getItem(LAST_USED_KEY)!)).toEqual({ pourover: "builtin:kasuya-4-6" });
-    expect(localStorage.getItem(RECIPES_KEY)).toBeNull();
+    expect(Object.keys(JSON.parse(localStorage.getItem(BUILTIN_LAST_KEY)!))).toEqual(["builtin:kasuya-4-6"]);
+    expect(localStorage.getItem(LIBRARY_KEY)).toBeNull();
     expect(new RecipeStore().defaultFor("pourover")?.id).toBe("builtin:kasuya-4-6");
   });
 
@@ -202,9 +204,11 @@ describe("RecipeStore — migration off the generic 'classic' starters", () => {
     const store = new RecipeStore();
     expect(store.all).toHaveLength(0);
     expect(store.defaultFor("pourover")?.id).toBe("builtin:hoffmann-1-cup-v60");
-    // Persisted, so the next load doesn't redo it.
-    expect(JSON.parse(localStorage.getItem(RECIPES_KEY)!)).toEqual([]);
-    expect(JSON.parse(localStorage.getItem(LAST_USED_KEY)!)).toEqual({ pourover: "builtin:hoffmann-1-cup-v60" });
+    // Migrated into the unified library, so the next load reads that; the
+    // old store stays as it was, read-only.
+    expect(JSON.parse(localStorage.getItem(LIBRARY_KEY)!)).toEqual([]);
+    expect(Object.keys(JSON.parse(localStorage.getItem(BUILTIN_LAST_KEY)!))).toEqual(["builtin:hoffmann-1-cup-v60"]);
+    expect(JSON.parse(localStorage.getItem(LAST_USED_KEY)!)).toEqual({ pourover: "recipe:old" });
   });
 
   it("keeps an edited starter — it's user data — and its default", () => {

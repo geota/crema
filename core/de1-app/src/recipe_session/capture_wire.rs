@@ -136,6 +136,9 @@ fn transition_json(change: RecipeHandChange, facts: &LocalFacts) -> Result<Strin
         RecipeHandChange::Observed(events) => encode(
             &json!({"capture":null,"output":CoreOutput::default(),"events":hand_events(&events)}),
         ),
+        RecipeHandChange::Machine(output) => {
+            encode(&json!({"capture":null,"output":output,"events":[]}))
+        }
         RecipeHandChange::Checkpoint { change, output } => {
             let events = hand_events(&change.events);
             encode(
@@ -159,6 +162,23 @@ struct ArmRequest {
     recipe: Value,
     arm: RunArm,
     validation: RecipeFacts,
+    /// The profile each Shot step runs, by step id (§3.5); optional.
+    #[serde(default)]
+    shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
+}
+/// A headless arm on the wire (§3.8): the local arm's fields and the
+/// source, and nothing that can name a step or a start.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HeadlessArmRequest {
+    facts: LocalFacts,
+    at: RunNow,
+    source: de1_domain::HeadlessSource,
+    recipe: Value,
+    arm: RunArm,
+    validation: RecipeFacts,
+    #[serde(default)]
+    shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -456,8 +476,32 @@ impl CremaCore {
         let r: ArmRequest = parse(request)?;
         r.facts.validate()?;
         let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
-        let change =
-            self.recipe_attributed_arm(recipe, r.arm, &r.validation, &r.facts.authority, r.at)?;
+        let change = self.recipe_attributed_arm_with_profiles(
+            recipe,
+            r.arm,
+            r.shot_profiles,
+            &r.validation,
+            &r.facts.authority,
+            r.at,
+        )?;
+        encode(&session_capture(change, &r.facts)?)
+    }
+    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
+    pub fn recipe_arm_headless_json(&mut self, request: &str) -> Result<String, String> {
+        let r: HeadlessArmRequest = parse(request)?;
+        r.facts.validate()?;
+        let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
+        let change = self.recipe_arm_headless(
+            super::HeadlessArm {
+                source: r.source,
+                recipe,
+                plan: r.arm,
+                shot_profiles: r.shot_profiles,
+            },
+            &r.validation,
+            &r.facts.authority,
+            r.at,
+        )?;
         encode(&session_capture(change, &r.facts)?)
     }
     /// Persist a discrete local checkpoint after selection/other state edits.
@@ -630,6 +674,35 @@ impl CremaCore {
         let bag = r.facts.bag(bean);
         transition_json(
             self.recipe_live_runner_action(r.action, r.at, bag, r.group_evidence.as_ref())?,
+            &r.facts,
+        )
+    }
+    /// A run action from this app's UI, Start included (§3.7, §3.10): the
+    /// origin is always a local tap; a relayed one never comes through a
+    /// shell.
+    pub fn recipe_action_json(&mut self, request: &str) -> Result<String, String> {
+        let r: RunnerActionRequest = parse(request)?;
+        r.facts.validate()?;
+        if r.group_evidence.as_ref().is_some_and(|g| {
+            r.facts.expected.as_ref() != Some(&g.stamp) || g.run_id != r.action.run_id
+        }) {
+            return Err("Linked group evidence changed".into());
+        }
+        let bean = self
+            .user_session
+            .recipe_brew_selections
+            .as_ref()
+            .and_then(|s| s.bean.as_ref())
+            .and_then(|b| b.bean_id.as_deref());
+        let bag = r.facts.bag(bean);
+        transition_json(
+            self.recipe_action(
+                r.action,
+                &super::ActionOrigin::LocalTap,
+                r.at,
+                bag,
+                r.group_evidence.as_ref(),
+            )?,
             &r.facts,
         )
     }

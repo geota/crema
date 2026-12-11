@@ -51,7 +51,7 @@ use crate::brew_session::{
 use crate::container::{DeviceRole, TargetMode};
 use crate::cup_lines::weight;
 use crate::ids::new_run_id;
-use crate::recipe::{RecipeDoc, RecipeEntry, StepGroup, StepKind, WaterAmountKind};
+use crate::recipe::{RecipeDoc, RecipeEntry, ShotStep, StepGroup, StepKind, WaterAmountKind};
 use crate::recipe_rules::{
     EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule, resolve_steps,
 };
@@ -105,6 +105,9 @@ pub mod end_reason {
     /// 20 minutes with no progress, found at resume: "timed out while Crema
     /// was closed" (§3.14).
     pub const TIMED_OUT_CLOSED: &str = "timedOutWhileClosed";
+    /// The DE1 was given another profile while a Shot step was prepared:
+    /// "The DE1's profile was changed elsewhere" (§3.6).
+    pub const PROFILE_CHANGED: &str = "profileChanged";
 }
 
 /// Now, on both clocks: the core's monotonic ms (deadlines, the session
@@ -143,6 +146,13 @@ pub struct PendingWater {
     pub temp_c: Option<f32>,
 }
 
+/// The Shot step a shot would count for now ([`RecipeRun::pending_shot`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingShot {
+    pub step_id: String,
+    pub step: ShotStep,
+}
+
 /// What a run action asks.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +178,11 @@ pub enum RunActionKind {
     /// done out of the run, within [`DETACH_WINDOW_MS`]. Names the offer's
     /// run, which may be the one that just closed.
     Detach,
+    /// Start the named machine step on the DE1 (§3.7): espresso for a Shot
+    /// step, hot water for a Water step, steam for a Steam step. Only the
+    /// core's `recipe_action` sends it, on a machine that takes app starts;
+    /// the run itself changes when the machine reports the flow.
+    StartMachine,
 }
 
 /// A run action (§3.10): a compare-and-set on the run and, for a step
@@ -251,6 +266,9 @@ impl FlowClaim {
 pub struct ResumeFacts {
     /// The DE1 is asleep, or slept since the snapshot was written.
     pub de1_slept: bool,
+    /// The run is deactivated with its close waiting for the user (End or
+    /// Mark done with the history's facts): no timeout closes it at resume.
+    pub close_pending: bool,
 }
 
 /// Identity of the actual local history authority. The epoch is renewed
@@ -833,6 +851,10 @@ pub struct RecipeRun {
     /// ([`RecipeRun::shot_kept`]), one is matched again.
     discarded: Vec<FlowEnd>,
     detach: Option<Detach>,
+    /// Deactivated (another profile picked while its close can't be
+    /// proven): its close ends the recipe, never arms the next cup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rearm_held: bool,
 }
 
 fn ms_u64(d: std::time::Duration) -> u64 {
@@ -885,6 +907,7 @@ impl RecipeRun {
             next_flow_claim: 0,
             discarded: Vec::new(),
             detach: None,
+            rearm_held: false,
         }
     }
 
@@ -918,6 +941,12 @@ impl RecipeRun {
     #[must_use]
     pub fn run_id(&self) -> &str {
         &self.run_id
+    }
+
+    /// Deactivate the run: whatever closes it (End, Mark done) ends the
+    /// recipe instead of arming the next cup.
+    pub fn hold_rearm(&mut self) {
+        self.rearm_held = true;
     }
 
     #[must_use]
@@ -1000,6 +1029,21 @@ impl RecipeRun {
         })
     }
 
+    /// The Shot step the next shot would count for (§3.9): the step whose
+    /// profile and stop target the core prepares on the DE1 (§3.6). `None`
+    /// once no Shot step is open, or the run is not armed or in progress.
+    #[must_use]
+    pub fn pending_shot(&self) -> Option<PendingShot> {
+        let i = self.match_flow(MachineSession::Shot)?;
+        let StepKind::Shot(step) = &self.doc.steps[i].kind else {
+            return None;
+        };
+        Some(PendingShot {
+            step_id: self.step_id(i),
+            step: step.clone(),
+        })
+    }
+
     /// No shot of this run can have a history row: no shot is running, and
     /// no Shot step was ever done, Unconfirmed, held or redone. Only then is
     /// its group known to be empty without reading the history.
@@ -1020,6 +1064,20 @@ impl RecipeRun {
                         && s.held.is_none()
                         && !s.redo)
             })
+    }
+
+    /// The DE1 was given a profile from outside the run while it was armed
+    /// or in progress: it ends as Partial with
+    /// [`end_reason::PROFILE_CHANGED`] (§3.6). Nothing in any other phase.
+    pub fn end_profile_changed(&mut self, now: RunNow) -> Vec<RunEvent> {
+        if !matches!(
+            self.phase,
+            RunPhase::Armed | RunPhase::Running | RunPhase::Paused
+        ) {
+            return Vec::new();
+        }
+        let now = self.local(now);
+        self.close(now, RunStatus::Partial, end_reason::PROFILE_CHANGED)
     }
 
     /// The current step's index, once the run has started.
@@ -1129,6 +1187,13 @@ impl RecipeRun {
         if action.action == RunActionKind::Detach {
             return self.detach(action, now);
         }
+        if action.action == RunActionKind::StartMachine {
+            // A Start goes to the machine (`start_flow`); its flow moves
+            // the run, as any press does.
+            return vec![RunEvent::Refused {
+                message: "Start it on the machine".to_owned(),
+            }];
+        }
         match self.check(action) {
             Ok(()) => {}
             Err(message) => return vec![RunEvent::Refused { message }],
@@ -1157,8 +1222,37 @@ impl RecipeRun {
             RunActionKind::Redo => self.back(now, true),
             RunActionKind::MarkDone => self.advance(now, StepStatus::Done),
             RunActionKind::End => self.close(now, RunStatus::Partial, end_reason::ENDED),
-            RunActionKind::Detach => Vec::new(),
+            RunActionKind::Detach | RunActionKind::StartMachine => Vec::new(),
         }
+    }
+
+    /// The flow a Start on `action`'s step begins (§3.7): the step must be
+    /// the current one (the first, while armed), a machine step its flow
+    /// would count for (§3.9), with nothing flowing, in an armed or running
+    /// run. A compare-and-set like every
+    /// action: a stale Start is refused and starts nothing.
+    ///
+    /// # Errors
+    /// The message a refused Start shows.
+    pub fn start_flow(&self, action: &RunAction) -> Result<MachineSession, String> {
+        if action.action != RunActionKind::StartMachine {
+            return Err("Not a Start".to_owned());
+        }
+        self.check(action)?;
+        let i = self
+            .doc
+            .steps
+            .iter()
+            .position(|s| action.step_id.as_deref() == Some(s.id.as_str()))
+            .ok_or("That step is not in this recipe")?;
+        let kind = self
+            .flow_kind(i)
+            .ok_or("This step isn't one the machine runs")?;
+        // The step the card shows, and the one its flow would count for.
+        if i != self.cursor() || self.match_flow(kind) != Some(i) {
+            return Err("That has already moved on".to_owned());
+        }
+        Ok(kind)
     }
 
     fn unconfirmed(&self, i: usize) -> bool {
@@ -1293,6 +1387,15 @@ impl RecipeRun {
                 }
             }
             RunActionKind::Detach => Ok(()),
+            RunActionKind::StartMachine => match self.phase {
+                RunPhase::Armed | RunPhase::Running if self.flow.is_some() => {
+                    refuse("The machine is already running a step")
+                }
+                RunPhase::Armed | RunPhase::Running => Ok(()),
+                RunPhase::Paused => refuse("It's paused \u{b7} Resume first"),
+                RunPhase::Parked => refuse("The DE1 slept \u{b7} Arm the recipe again"),
+                _ => refuse("Nothing to start"),
+            },
         }
     }
 
@@ -2153,11 +2256,14 @@ impl RecipeRun {
         run.shift = i64::try_from(shift).map_err(|e| e.to_string())?;
         let now = run.local(now);
         run.lose_flow();
-        let mut events: Vec<RunEvent> = run
-            .tick_at(now, end_reason::TIMED_OUT_CLOSED)
-            .into_iter()
-            .filter(|e| !matches!(e, RunEvent::Cue { .. }))
-            .collect();
+        let mut events: Vec<RunEvent> = if facts.close_pending {
+            Vec::new()
+        } else {
+            run.tick_at(now, end_reason::TIMED_OUT_CLOSED)
+                .into_iter()
+                .filter(|e| !matches!(e, RunEvent::Cue { .. }))
+                .collect()
+        };
         if facts.de1_slept {
             events.extend(run.de1_slept());
         }
@@ -2214,7 +2320,7 @@ impl RecipeRun {
             final_weight_g: self.final_weight,
         };
         let events = vec![RunEvent::Closed(Box::new(closed)), RunEvent::CupEnded];
-        if status == RunStatus::Complete {
+        if status == RunStatus::Complete && !self.rearm_held {
             self.rearm(now);
         } else {
             self.phase = RunPhase::Ended;
@@ -2530,6 +2636,7 @@ impl RecipeRun {
             detach_offer: self.detach.as_ref().map(|d| d.offer.clone()),
             start_note: (self.phase == RunPhase::Armed && self.arm.start_on_pour && self.await_low)
                 .then(|| "Lift the cup or tare to start on the pour".to_owned()),
+            armed_by: None,
         }
     }
 

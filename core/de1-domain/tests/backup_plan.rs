@@ -679,6 +679,11 @@ fn the_import_a_line_at_a_time_is_the_whole_import() {
                 .unwrap()
                 .push(r[*field].clone());
         }
+        // Every recipe line rides verbatim too (recipes-unified §7.2); this
+        // backup's are all the old shape, so typed and verbatim agree.
+        if by_line["recipes"].as_array().is_some_and(|a| !a.is_empty()) {
+            by_line["recipeRows"] = by_line["recipes"].clone();
+        }
         assert_eq!(by_line, whole);
     }
 }

@@ -22,6 +22,30 @@ impl CremaCore {
         self.recipe_water_claim = self.recipe_flow_claim(MachineSession::Water, now);
     }
 
+    /// Leave run `run_id` with only its close waiting for the user's End or
+    /// Mark done (the history's facts), and save that at once: a
+    /// session-only checkpoint, so a restart finds it close-pending.
+    pub(crate) fn recipe_enter_close_pending(&mut self, run_id: String, now: Duration) {
+        self.user_session.recipe_close_pending = Some(run_id.clone());
+        if self.read_only || !self.user_session.recipe_attribution {
+            return;
+        }
+        self.pending_recipe_handoffs
+            .push_back(PendingRecipeHandoff::Session(Box::new(
+                RecipeSessionChange {
+                    run_id,
+                    events: Vec::new(),
+                    open_run: None,
+                    session_json: String::new(),
+                    released_shots: Vec::new(),
+                    summary_row: None,
+                    brew_debit: None,
+                    session_only: true,
+                },
+            )));
+        self.seal_recipe_handoff(now);
+    }
+
     /// The run's last pour completed and its close waits for Mark done.
     pub(crate) fn recipe_close_waits(&self) -> bool {
         self.user_session.recipe_run.as_ref().is_some_and(|run| {
@@ -83,7 +107,7 @@ impl CremaCore {
         }) {
             let Some(row) = self.recipe_core_close_row(run, closed) else {
                 // The run keeps the step current, its pour spent.
-                self.user_session.recipe_close_pending = Some(run.run_id().to_owned());
+                self.recipe_enter_close_pending(run.run_id().to_owned(), now);
                 return;
             };
             summary_row = row;

@@ -502,6 +502,14 @@ pub fn recipe_entry_unowned_json(entry_json: String) -> Result<String, CremaErro
     de1_app::recipe_entry_unowned_json(&entry_json).map_err(crema_err)
 }
 
+/// The refusal a recipe input gets when its close needs the cut's linked
+/// group evidence (`de1_app::GROUP_EVIDENCE_REQUIRED`): the shell sends the
+/// same input again with it. From the core, so no shell copies the text.
+#[uniffi::export]
+pub fn recipe_group_evidence_required() -> String {
+    de1_app::GROUP_EVIDENCE_REQUIRED.to_owned()
+}
+
 /// Mint a fresh stored-shot id — a UUID v7 carrying the `shot:` prefix, the
 /// same minter the web wasm bridge uses. Exposed so Android stops producing
 /// zero-entropy `shot:<epoch-ms>` ids (two shots finishing in the same
@@ -5170,6 +5178,14 @@ impl CremaBridge {
     pub fn recipe_runner_action_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_runner_action_json(&request)))
     }
+    /// A run action from this app's UI, Start included (§3.7).
+    pub fn recipe_action_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_action_json(&request)))
+    }
+    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
+    pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_arm_headless_json(&request))
+    }
     pub fn recipe_detach_local_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_detach_local_json(&request))
     }
@@ -5791,6 +5807,29 @@ impl CremaBridge {
             .core()
             .load_cup_json(json.as_deref(), std::time::Duration::from_millis(now_ms));
         self.emit(out)
+    }
+
+    /// Resume the session blob at startup, before connect (recipes-unified
+    /// §3.14, session-holder §7.2): the cup, and a run that isn't
+    /// attributed, rebased on `now_wall_ms`. The old cup-only blob is
+    /// accepted too. It sends nothing to the machine. Returns a
+    /// `CoreOutput` JSON. See `CremaCore::session_resume`.
+    ///
+    /// # Errors
+    ///
+    /// A malformed or unsupported blob, or an attributed one (that run
+    /// recovers from the history checkpoint); nothing is changed.
+    pub fn session_resume(
+        &self,
+        json: String,
+        now_mono_ms: u64,
+        now_wall_ms: u64,
+    ) -> Result<String, CremaError> {
+        let out = self
+            .core()
+            .session_resume(&json, now_mono_ms, now_wall_ms)
+            .map_err(crema_err)?;
+        Ok(self.emit(out))
     }
 
     /// The time to ready last emitted, as a JSON `TimeToReadyView`: what a

@@ -139,6 +139,7 @@ pub mod recipe;
 pub mod recipe_call;
 pub mod recipe_edit;
 pub mod recipe_import;
+pub mod recipe_legacy;
 pub mod recipe_lists;
 pub mod recipe_pick;
 pub mod recipe_save;
@@ -582,8 +583,8 @@ pub use recipe_run::{
     ARMED_SCREEN_HOLD_MS, AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, CaptureAuthority,
     CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, DETACH_WINDOW_MS, DONE_FADE_MS,
     FlowClaim, FlowEnd, LiveBrewSummaryDraft, OpenRunProjection, OwnedShot, OwnerRelease,
-    PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction, RunActionKind, RunArm,
-    RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
+    PendingShot, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction, RunActionKind,
+    RunArm, RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
 };
 pub use recipe_save::{
     CapturedSession, RECENT_SESSIONS, SavePlan, SavePlanRow, SaveSource, TICK_WINDOW_MS,

@@ -130,9 +130,10 @@ pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
 pub use recipe_session::{
-    CAPTURE_ENTRY_VERSION, PickLock, PickLockReason, RecipeCaptureEntry, RecipeCapturedShot,
-    RecipeHandChange, RecipeHandInput, RecipeSessionChange, RecipeShotHandoff,
-    recipe_entry_session_capture_json, recipe_entry_unowned_json,
+    ActionOrigin, CAPTURE_ENTRY_VERSION, GROUP_EVIDENCE_REQUIRED, HeadlessArm, PickLock,
+    PickLockReason, RecipeCaptureEntry, RecipeCapturedShot, RecipeHandChange, RecipeHandInput,
+    RecipeSessionChange, RecipeShotHandoff, RelayToken, recipe_entry_session_capture_json,
+    recipe_entry_unowned_json,
 };
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
@@ -632,6 +633,17 @@ struct UserSession {
     /// Hand-brew selection for this particular cup: refresh while armed,
     /// freeze once the run starts, then refresh only after its close.
     recipe_brew_selections: Option<ShotSelections>,
+    /// The profile each Shot step runs, frozen at arm (§3.5): step id →
+    /// body. A step with none is not prepared.
+    recipe_shot_profiles: std::collections::BTreeMap<String, CremaProfile>,
+    /// The Shot step the core prepared on the DE1 (§3.6): its profile is the
+    /// desired one, with the step's values, until the run ends.
+    recipe_prepared: Option<recipe_session::PreparedShot>,
+    /// The headless source that armed the run, if one did (§3.8).
+    recipe_armed_by: Option<recipe_session::ArmedBy>,
+    /// A pick of another profile asked to end the run, once its flows are
+    /// over (`shot_prepare`).
+    recipe_end_requested: bool,
     /// A run whose last step, a pour, completed but whose close needs what
     /// only the shell knows: its overlay is off and no pour counts for it,
     /// until Mark done closes it (`water_flow`).
@@ -715,6 +727,10 @@ impl Default for UserSession {
             recipe_attribution: false,
             recipe_reading_seq: None,
             recipe_brew_selections: None,
+            recipe_shot_profiles: std::collections::BTreeMap::new(),
+            recipe_prepared: None,
+            recipe_armed_by: None,
+            recipe_end_requested: false,
             recipe_close_pending: None,
             steam_hotwater_targets: None,
             auto_tare: true,
@@ -1156,6 +1172,12 @@ pub struct CremaCore {
     pending_shot: Option<CompletedShot>,
     /// A physical shot start claimed by the unified runner (not a row ID).
     recipe_shot_claim: Option<de1_domain::FlowClaim>,
+    /// A runner shot Start not yet sent to the DE1 (waiting on its upload or
+    /// flush), bound to the run and step it was admitted for and checked
+    /// again before it goes (`origins`).
+    recipe_shot_binding: Option<de1_domain::RunAction>,
+    /// The same for a runner pour Start held behind the guard.
+    recipe_pour_binding: Option<de1_domain::RunAction>,
     /// A physical hot-water start claimed by the unified runner, the same
     /// claim a shot takes, finished at its `WaterSessionCompleted`.
     recipe_water_claim: Option<de1_domain::FlowClaim>,
@@ -1716,6 +1738,8 @@ impl CremaCore {
             shot_stop_reason: None,
             pending_shot: None,
             recipe_shot_claim: None,
+            recipe_shot_binding: None,
+            recipe_pour_binding: None,
             recipe_water_claim: None,
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,
@@ -4308,6 +4332,8 @@ impl CremaCore {
         }
         self.tick_parked_upload(now, &mut out);
         self.send_pending_end_of_shot_clear(&mut out);
+        // A recipe's Shot step due now becomes the desired profile.
+        self.drive_recipe_prepare(&mut out);
         // A due profile-sync retry goes out.
         self.drive_profile_sync(&mut out);
         // The packet's backstop: a stale scale, or an input change no

@@ -1,0 +1,221 @@
+//! M5, arm-only (`recipes-unified.md` §3.8): no sequence of headless arms,
+//! ticks and machine events makes the core start a flow, lift eco or write
+//! to a grinder. A headless source reaches the runner only through
+//! `recipe_arm_headless`, whose `HeadlessArm` can't name a step or a start;
+//! this checks that nothing the core does on its own after such an arm
+//! starts one either.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use de1_app::{
+    Command, CoreOutput, CremaCore, HeadlessArm, Source, SteamHotWaterTargets, WriteTarget,
+};
+use de1_domain::{
+    BrewDefaults, CaptureAuthority, ConnectSweepSettings, CremaProfile, CupChanges, HeadlessSource,
+    HotWaterDose, HotWaterMode, RecipeDoc, RecipeFacts, RunArm, RunNow,
+};
+use de1_protocol::{MachineState, ShotSettings, requested_state};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+
+const WALL0: u64 = 1_790_000_000_000;
+
+#[derive(Debug, Clone)]
+enum Op {
+    Arm {
+        recipe: usize,
+        source: usize,
+    },
+    Tick {
+        ms: u64,
+    },
+    /// The machine reports a state, as a group-head press or its own end.
+    State {
+        state: u8,
+        substate: u8,
+    },
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        (0..RECIPES, 0..3usize).prop_map(|(recipe, source)| Op::Arm { recipe, source }),
+        (1..30_000u64).prop_map(|ms| Op::Tick { ms }),
+        prop::sample::select(vec![
+            (2u8, 0u8), // Idle
+            (0, 0),     // Sleep
+            (4, 5),     // Espresso, pouring
+            (5, 5),     // Steam
+            (6, 5),     // Hot water
+            (15, 5),    // Flush
+        ])
+        .prop_map(|(state, substate)| Op::State { state, substate }),
+    ]
+}
+
+const RECIPES: usize = 5;
+
+fn shot(id: &str) -> Value {
+    json!({"id": id, "kind": "shot",
+           "profile": {"type": "profile", "id": "profile:latte", "name": "Latte"},
+           "doseG": 20, "yieldTarget": {"mode": "grams", "value": 45}})
+}
+
+fn recipe(i: usize) -> Value {
+    let water = json!({"id": "s_water001", "kind": "water",
+                       "amount": {"mode": "timesShot", "value": 3}, "tempC": 85});
+    let steam = json!({"id": "s_milk0001", "kind": "steam", "milkG": 130});
+    let tap = json!({"id": "s_tap00001", "kind": "instruction", "label": "Add ice"});
+    match i {
+        0 => json!([shot("s_shot0001"), water]),
+        1 => json!([{"id": "s_water001", "kind": "water",
+                     "amount": {"mode": "grams", "value": 200}, "tempC": 90}]),
+        2 => json!([steam, shot("s_shot0001")]),
+        3 => json!([tap, shot("s_shot0001"), steam]),
+        _ => json!([tap]),
+    }
+}
+
+fn latte() -> CremaProfile {
+    let mut p = de1_domain::blank_profile(&BrewDefaults::default());
+    p.id = "profile:latte".into();
+    p.name = "Latte".into();
+    p
+}
+
+fn arm(i: usize, source: usize) -> HeadlessArm {
+    let steps = recipe(i);
+    let doc = RecipeDoc::from_value(json!({
+        "v": 1, "id": format!("recipe:{i}"), "name": "Drink", "createdAt": 1, "updatedAt": 1,
+        "steps": steps
+    }))
+    .expect("a recipe");
+    let has_shot = steps
+        .as_array()
+        .is_some_and(|a| a.iter().any(|s| s["kind"] == "shot"));
+    HeadlessArm {
+        source: [
+            HeadlessSource::Mqtt,
+            HeadlessSource::HomeAssistant,
+            HeadlessSource::Widget,
+        ][source],
+        recipe: doc,
+        plan: RunArm::default(),
+        shot_profiles: has_shot
+            .then(|| ("s_shot0001".to_owned(), latte()))
+            .into_iter()
+            .collect::<BTreeMap<_, _>>(),
+    }
+}
+
+/// What a headless arm must never cause: a flow request (anything but Idle
+/// or Sleep), a grinder write, or a packet that turns the steam heater on
+/// (the user's is off, eco).
+fn forbidden(out: &CoreOutput) -> Option<String> {
+    let quiet = [
+        requested_state(MachineState::Idle),
+        requested_state(MachineState::Sleep),
+    ];
+    out.commands.iter().find_map(|c| match c {
+        Command::WriteCharacteristic {
+            target: WriteTarget::De1RequestedState,
+            data,
+        } if data.first().is_some_and(|b| !quiet.contains(b)) => {
+            Some(format!("a flow request {data:?}"))
+        }
+        Command::WriteGrinder { .. } => Some("a grinder write".to_owned()),
+        Command::WriteCharacteristic {
+            target: WriteTarget::De1ShotSettings,
+            data,
+        } => ShotSettings::decode(data)
+            .ok()
+            .filter(|s| s.steam_temp_c > 0.0)
+            .map(|s| format!("the steam heater on: {s:?}")),
+        _ => None,
+    })
+}
+
+fn core() -> CremaCore {
+    let mut core = CremaCore::new();
+    let _ = core.on_notification(Source::De1State, &[2, 0], 0);
+    let _ = core.connect_sweep(&ConnectSweepSettings::default(), 10);
+    let _ = core.set_steam_hotwater_targets(&SteamHotWaterTargets {
+        steam_temp_c: 0.0,
+        steam_timeout_s: 12.0,
+        hot_water_temp_c: 80.0,
+        hot_water: HotWaterDose {
+            mode: HotWaterMode::Volume,
+            volume_ml: 150.0,
+            ..HotWaterDose::default()
+        },
+    });
+    let mut daily = latte();
+    daily.id = "profile:daily".into();
+    let _ = core.set_desired_profile(
+        Some(&daily),
+        &CupChanges::default(),
+        Duration::from_millis(20),
+    );
+    core
+}
+
+proptest! {
+    #[test]
+    fn a_headless_arm_never_starts_a_flow(
+        first in (0..RECIPES, 0..3usize),
+        ops in prop::collection::vec(op(), 1..40),
+    ) {
+        let mut core = core();
+        let mut t = 1_000u64;
+        let authority = CaptureAuthority { generation: 1, epoch: "epoch:model".into() };
+        let ops = std::iter::once(Op::Arm { recipe: first.0, source: first.1 }).chain(ops);
+        for op in ops {
+            t += 100;
+            let out = match op {
+                Op::Arm { recipe, source } => {
+                    let at = RunNow { mono_ms: t, wall_ms: WALL0 + t };
+                    // An arm returns no machine output; a refused one is fine.
+                    let _ = core.recipe_arm_headless(
+                        arm(recipe, source),
+                        &RecipeFacts::default(),
+                        &authority,
+                        at,
+                    );
+                    CoreOutput::default()
+                }
+                Op::Tick { ms } => {
+                    t += ms;
+                    core.on_tick(t)
+                }
+                Op::State { state, substate } => {
+                    core.on_notification(Source::De1State, &[state, substate], t)
+                }
+            };
+            prop_assert!(forbidden(&out).is_none(), "{:?} at {t}", forbidden(&out));
+            // The shell drains the run's checkpoints, as it does live.
+            while core.take_recipe_session_change().is_some() {}
+        }
+    }
+}
+
+/// The oracle sees what it must: an app's own hot-water start is a flow
+/// request, and every recipe shape arms from the starting core.
+#[test]
+fn the_check_sees_a_start_and_every_recipe_arms() {
+    let out = core().request_machine_state(MachineState::HotWater);
+    assert!(forbidden(&out).is_some());
+    for i in 0..RECIPES {
+        let mut core = core();
+        let at = RunNow {
+            mono_ms: 1_000,
+            wall_ms: WALL0 + 1_000,
+        };
+        let authority = CaptureAuthority {
+            generation: 1,
+            epoch: "epoch:model".into(),
+        };
+        core.recipe_arm_headless(arm(i, i % 3), &RecipeFacts::default(), &authority, at)
+            .expect("armed");
+        assert!(core.recipe_run_view().and_then(|v| v.armed_by).is_some());
+    }
+}
