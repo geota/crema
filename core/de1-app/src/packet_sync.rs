@@ -201,14 +201,25 @@ impl CremaCore {
         if !self.user_session.recipe_attribution {
             return None;
         }
-        self.user_session.recipe_run.as_ref()?.pending_water()
+        // A pour whose close waits for Mark done has poured: the step is
+        // not pending any more.
+        if self.recipe_close_waits() {
+            return None;
+        }
+        // × the shot falls back to the target yield of the profile it ran.
+        self.user_session
+            .recipe_run
+            .as_ref()?
+            .pending_water(self.desired_target_yield())
     }
 
     /// The user's hot-water dose, or a pending Water step's grams poured as
     /// a volume (1 g = 1 ml): the DE1 stops at the volume, or the core at
     /// the weight with a scale, as for the user's own volume dose (Decenza
-    /// pushes a recipe's water amount as its live volume the same way). A
-    /// step with no amount (× the shot with no shot) keeps the user's.
+    /// pushes a recipe's water amount as its live volume the same way). The
+    /// amount resolves in [`de1_domain::RecipeRun::pending_water`]; it is missing only
+    /// with no profile at all to take a yield from, and then the user's
+    /// volume stands.
     fn overlaid_dose(&self, user: HotWaterDose) -> HotWaterDose {
         match self.recipe_overlay().and_then(|o| positive(o.water_g)) {
             Some(g) => HotWaterDose {

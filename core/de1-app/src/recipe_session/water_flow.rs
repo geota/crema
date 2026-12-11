@@ -12,10 +12,21 @@ impl CremaCore {
     /// first seen mid-pour claims nothing, as for a shot.
     pub(crate) fn recipe_water_started(&mut self, now: Duration) {
         self.recipe_water_lost();
-        if !self.user_session.recipe_attribution || self.read_only || self.began_unseen() {
+        if !self.user_session.recipe_attribution
+            || self.read_only
+            || self.began_unseen()
+            || self.recipe_close_waits()
+        {
             return;
         }
         self.recipe_water_claim = self.recipe_flow_claim(MachineSession::Water, now);
+    }
+
+    /// The run's last pour completed and its close waits for Mark done.
+    pub(crate) fn recipe_close_waits(&self) -> bool {
+        self.user_session.recipe_run.as_ref().is_some_and(|run| {
+            self.user_session.recipe_close_pending.as_deref() == Some(run.run_id())
+        })
     }
 
     /// The claimed pour has no completion (a reset, or a start whose end was
@@ -29,12 +40,11 @@ impl CremaCore {
     }
 
     /// The claimed pour completed: its step is done and the run moves on.
-    /// A pour that closes the run records the close as a hand step's close
-    /// would: with no row when the run's shots own the group, or with the
-    /// run-only row when the recipe has no shot steps and no hand brew. A
-    /// close that needs what only the shell knows (a hand brew's bag, or
-    /// whether a shot-step group has rows) is not guessed: the step is left
-    /// Unconfirmed, and Mark done closes it with those facts.
+    /// A pour that closes the run records the close the core can prove
+    /// ([`recipe_core_close_row`](Self::recipe_core_close_row)). A close that
+    /// needs what only the shell knows is left pending: the pour has
+    /// poured, so the overlay is off and no later pour counts for the step,
+    /// and Mark done closes the run with those facts.
     pub(crate) fn recipe_water_completed(
         &mut self,
         ran: Duration,
@@ -45,10 +55,9 @@ impl CremaCore {
             return;
         };
         let at = self.recipe_now(now);
-        let Some(run) = self.user_session.recipe_run.as_mut() else {
+        let Some(run) = self.user_session.recipe_run.as_ref() else {
             return;
         };
-        let before = run.open_projection();
         let mut candidate = run.clone();
         let mut events = candidate.flow_ended_claimed(
             &claim,
@@ -72,22 +81,12 @@ impl CremaCore {
             RunEvent::Closed(closed) => Some(closed),
             _ => None,
         }) {
-            let owned = before.as_ref().is_some_and(|open| !open.shots.is_empty());
-            if run.doc().brew.is_some() || !owned {
-                closed.record.summary_shot_id = Some(de1_domain::new_shot_id());
-                let row = (run.doc().brew.is_none())
-                    .then(|| {
-                        closed
-                            .record
-                            .run_only_row(Duration::from_millis(closed.duration_ms))
-                    })
-                    .flatten();
-                let Some(row) = row else {
-                    run.flow_lost_claimed(&claim, MachineSession::Water);
-                    return;
-                };
-                summary_row = Some(Box::new(row));
-            }
+            let Some(row) = self.recipe_core_close_row(run, closed) else {
+                // The run keeps the step current, its pour spent.
+                self.user_session.recipe_close_pending = Some(run.run_id().to_owned());
+                return;
+            };
+            summary_row = row;
             closed_id = Some(closed.record.id.clone());
         }
         let session_only = closed_id.is_none();
@@ -112,6 +111,73 @@ impl CremaCore {
                     summary_row,
                     brew_debit: None,
                     session_only,
+                },
+            )));
+        self.seal_recipe_handoff(now);
+    }
+
+    /// The row a close the core makes on its own records, as a resume's
+    /// close finds it, or `None` when only the shell's facts can say:
+    /// - a hand brew: its row, recovered from the selections frozen at arm;
+    /// - the run's shots own its group: no row, they are its rows;
+    /// - no shot ran: the run-only row, its group provably empty.
+    ///
+    /// A shot that ran but owns nothing, or a live hand brew (whose row
+    /// takes the bag), needs the history's or the shell's facts.
+    /// `run` is the run before the close, `closed` its close.
+    pub(crate) fn recipe_core_close_row(
+        &self,
+        run: &RecipeRun,
+        closed: &mut de1_domain::RunClosed,
+    ) -> Option<Option<Box<StoredShot>>> {
+        if run.doc().brew.is_some() {
+            let selections = self.user_session.recipe_brew_selections.as_ref()?;
+            return closed
+                .recovered_brew_row(selections)
+                .map(|r| Some(Box::new(r)));
+        }
+        if run
+            .open_projection()
+            .is_some_and(|open| !open.shots.is_empty())
+        {
+            return Some(None);
+        }
+        if !run.no_shot_ran() {
+            return None;
+        }
+        closed.record.summary_shot_id = Some(de1_domain::new_shot_id());
+        closed
+            .record
+            .run_only_row_for_empty_group(Duration::from_millis(closed.duration_ms))
+            .map(|r| Some(Box::new(r)))
+    }
+
+    /// The DE1 went to sleep: an armed recipe that needs it parks (§3.12),
+    /// so its overlay comes off and no pour or shot after the wake counts
+    /// for it until it is armed again. The parking is checkpointed.
+    pub(crate) fn recipe_de1_slept(&mut self, now: Duration) {
+        if self.read_only {
+            return;
+        }
+        let Some(run) = self.user_session.recipe_run.as_mut() else {
+            return;
+        };
+        let events = run.de1_slept();
+        if events.is_empty() || !self.user_session.recipe_attribution {
+            return;
+        }
+        let run_id = run.run_id().to_owned();
+        self.pending_recipe_handoffs
+            .push_back(PendingRecipeHandoff::Session(Box::new(
+                RecipeSessionChange {
+                    run_id,
+                    events,
+                    open_run: None,
+                    session_json: String::new(),
+                    released_shots: Vec::new(),
+                    summary_row: None,
+                    brew_debit: None,
+                    session_only: true,
                 },
             )));
         self.seal_recipe_handoff(now);
