@@ -129,6 +129,10 @@ class LibraryStore(private val context: Context, private val json: Json) {
         return if (marker == null) raw.toString() else JsonObject(raw + (MARKER to marker)).toString()
     }
 
+    /** A local recipe capture is pending in the journal; an unreadable one counts (#1033 D). */
+    internal fun recipeCapturePending(): Boolean =
+        runCatching { coffee.crema.history.recipeJournalPending(journalFile) }.getOrDefault(true)
+
     /** Delete the store file and every copy of it (Erase all data; final review 05 N-1). */
     suspend fun erase(): List<String> = inSaveOrder(file) {
         epoch.incrementAndGet()
