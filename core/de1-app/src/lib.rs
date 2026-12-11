@@ -628,6 +628,9 @@ struct UserSession {
     recipe_prepared: Option<recipe_session::PreparedShot>,
     /// The headless source that armed the run, if one did (§3.8).
     recipe_armed_by: Option<recipe_session::ArmedBy>,
+    /// A pick of another profile asked to end the run, once its flows are
+    /// over (`shot_prepare`).
+    recipe_end_requested: bool,
     /// A run whose last step, a pour, completed but whose close needs what
     /// only the shell knows: its overlay is off and no pour counts for it,
     /// until Mark done closes it (`water_flow`).
@@ -714,6 +717,7 @@ impl Default for UserSession {
             recipe_shot_profiles: std::collections::BTreeMap::new(),
             recipe_prepared: None,
             recipe_armed_by: None,
+            recipe_end_requested: false,
             recipe_close_pending: None,
             steam_hotwater_targets: None,
             auto_tare: true,

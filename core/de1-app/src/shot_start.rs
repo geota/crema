@@ -416,7 +416,9 @@ impl CremaCore {
                 .filter(|s| s.is_flow_state()),
             own_flush: false,
         });
-        // A start doesn't wait for the dial's settle (`DESIGN.md` §3.10).
+        // A start doesn't wait for the dial's settle (`DESIGN.md` §3.10),
+        // and is the user there: a profile a resume restored uploads now.
+        self.profile_sync.attended();
         let desired = self.set_desired_profile_settling(Some(profile), qc, self.clock, false);
         out.events.extend(desired.events);
         out.commands.extend(desired.commands);

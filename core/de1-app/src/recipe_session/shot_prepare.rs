@@ -2,38 +2,53 @@
 //!
 //! The run freezes the profile each Shot step runs at arm (§3.5). When a
 //! Shot step becomes the one the next shot counts for
-//! ([`RecipeRun::pending_shot`]), the core makes its profile the desired one
-//! with the step's values ([`ShotStep::cup_changes`]) and emits
-//! [`Event::StoreSelection`], which the shell writes verbatim. The step's
-//! values are a level of their own, under this cup's and the shell's
-//! Quick Controls ([`CremaCore::cup_qc_over`]), so a shell re-sending the
-//! profile keeps them; they stay while the run is selected and go when it
-//! ends. The profile sync uploads as for any desired change.
+//! ([`RecipeRun::pending_shot`]), the core prepares it: the desired profile
+//! becomes the step's **layered body**, its frozen profile with the step's
+//! values applied ([`ShotStep::cup_changes`], `effective_crema_profile`),
+//! and [`Event::StoreSelection`] tells the shell to store the profile key.
+//! The profile sync uploads it as for any desired change.
 //!
-//! - **A foreign profile ends the run.** Once a step is prepared, a desired
-//!   profile with another id (a pick, a shot started on another profile,
-//!   the hub's) ends the run as Partial, "The DE1's profile was changed
-//!   elsewhere" ([`end_reason::PROFILE_CHANGED`]), once none of its flows
-//!   is in flight.
-//!   Decenza deactivates its recipe the same way when the loaded profile is
-//!   not the recipe's (`MainController`'s `recipeReady`).
-//! - **Nothing is prepared twice.** A step is prepared once, when it
-//!   becomes pending, and not at all when the desired profile already has
-//!   its fingerprint. A resume prepares nothing (M10): the step stays as
-//!   prepared before the restart, and its values go back on a desired
-//!   profile that is its own as state alone, so a headless wake uploads
-//!   nothing and the next start runs them.
+//! - **One owned layer.** The cup stack is: the saved profile, then the
+//!   recipe step, then the shell's Quick Controls and this cup's one-offs
+//!   (settings-layering §2.1). Because the step's values are in the body,
+//!   everything above resolves through them: a one-off is normalised
+//!   against the step's value, not the saved profile's; `resolved_cup`
+//!   shows the step's; and a grams or ratio target above replaces the
+//!   step's target whole, never field by field. The layer has one owner
+//!   record, [`PreparedShot`] (the step and its profile id), kept in the
+//!   session snapshot. Every arm, end and unprepare takes the layer off
+//!   through it, re-adopting the frozen body.
+//! - **One-offs belong to their step.** When the prepared step changes,
+//!   even on the same profile id, this cup's one-offs end (§2.14).
+//! - **The frozen body is pinned.** While a step is prepared, a desired
+//!   change carrying its profile id (the shell's resend, a library edit, the
+//!   cup's own refresh) adopts the layered body, never the body it carries.
+//! - **Only a pick of another profile ends the run** (a user's pick, a shot
+//!   started on another profile, the hub's). The cup's own refresh never
+//!   counts as a pick. The run ends as Partial with
+//!   [`end_reason::PROFILE_CHANGED`] once none of its flows is in flight, so
+//!   a shot's capture is queued before the close. If the core can't prove
+//!   the close's history row, the run is deactivated anyway (no flow
+//!   counts, nothing is prepared) and only its close waits for the user's
+//!   End or Mark done, as R7's close does. Decenza deactivates its recipe
+//!   the same way when the loaded profile is not the recipe's
+//!   (`MainController`'s `recipeReady`).
+//! - **Nothing is uploaded unattended (M10).** A step is prepared once. A
+//!   resume restores the owner record from the snapshot (a step whose shot
+//!   is done included) and puts the layered body back as state alone: the
+//!   upload waits for a changed profile or a start.
 //!
 //! [`end_reason::PROFILE_CHANGED`]: de1_domain::recipe_run::end_reason::PROFILE_CHANGED
 use super::*;
-use de1_domain::{CremaProfile, ShotStep, StoredBrewSelection};
+use de1_domain::{CremaProfile, StoredBrewSelection};
 
-/// The Shot step the core prepared, and the profile it runs.
-#[derive(Debug, Clone, PartialEq)]
+/// The owner record of the recipe step layer: the Shot step prepared on the
+/// DE1, and the profile id it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct PreparedShot {
     step_id: String,
     profile_id: String,
-    step: ShotStep,
 }
 
 /// Every frozen profile is for a Shot step of `doc`, and the one it names.
@@ -58,77 +73,117 @@ pub(super) fn check_shot_profiles(
 
 impl CremaCore {
     /// The attributed run, while it is selected: armed, in progress, parked
-    /// or on its Done card, but not ended.
+    /// or on its Done card; not ended, and not waiting for its close.
     fn recipe_selected_run(&self) -> Option<&RecipeRun> {
-        self.user_session
-            .recipe_run
-            .as_ref()
-            .filter(|run| self.user_session.recipe_attribution && run.phase() != RunPhase::Ended)
+        self.user_session.recipe_run.as_ref().filter(|run| {
+            self.user_session.recipe_attribution
+                && run.phase() != RunPhase::Ended
+                && !self.recipe_close_waits()
+        })
     }
 
-    /// The pending Shot step, with its frozen profile (`None` inside when
-    /// the arm gave it none).
-    fn recipe_pending_shot(&self) -> Option<(PreparedShot, Option<CremaProfile>)> {
-        let pending = self.recipe_selected_run()?.pending_shot()?;
-        let profile = self
-            .user_session
-            .recipe_shot_profiles
-            .get(&pending.step_id)
-            .cloned();
-        Some((
-            PreparedShot {
-                step_id: pending.step_id,
-                profile_id: profile.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
-                step: pending.step,
-            },
-            profile,
+    /// Step `step_id`'s layered body: its frozen profile with the step's
+    /// values applied. `None` for a step with no frozen profile.
+    fn recipe_step_profile(&self, step_id: &str) -> Option<CremaProfile> {
+        let run = self.user_session.recipe_run.as_ref()?;
+        let StepKind::Shot(step) = &run.doc().steps.iter().find(|s| s.id == step_id)?.kind else {
+            return None;
+        };
+        let body = self.user_session.recipe_shot_profiles.get(step_id)?;
+        Some(de1_domain::effective_crema_profile(
+            body,
+            &step.cup_changes(body),
         ))
     }
 
-    /// The prepared step's values for `profile`, the recipe level under this
-    /// cup's changes (settings-layering §2.1): only for the step's own
-    /// profile, and only while its run is selected.
-    pub(crate) fn recipe_shot_changes(&self, profile: &CremaProfile) -> Option<CupChanges> {
-        let prepared = self.user_session.recipe_prepared.as_ref()?;
-        (prepared.profile_id == profile.id && self.recipe_selected_run().is_some())
-            .then(|| prepared.step.cup_changes(profile))
+    /// `profile` as a desired change adopts it: the prepared step's layered
+    /// body when it carries the step's profile id (the pin), else itself.
+    pub(crate) fn recipe_pinned(&self, profile: &CremaProfile) -> CremaProfile {
+        self.user_session
+            .recipe_prepared
+            .as_ref()
+            .filter(|p| p.profile_id == profile.id)
+            .and_then(|p| self.recipe_step_profile(&p.step_id))
+            .unwrap_or_else(|| profile.clone())
     }
 
-    /// A resume: the pending step counts as prepared, and its values are
-    /// put back on a desired profile that is its own, as state alone: the
-    /// stop targets follow at once, and the upload waits for the next
-    /// desired change or start (M10). Nothing is re-adopted or uploaded.
-    pub(crate) fn recipe_resumed_prepared(&mut self) {
-        self.user_session.recipe_prepared = self
-            .recipe_pending_shot()
-            .filter(|(_, profile)| profile.is_some())
-            .map(|(prepared, _)| prepared);
-        let Some(profile) = self.profile_sync.desired_profile().map(|(p, _)| p.clone()) else {
-            return;
-        };
-        if self.recipe_shot_changes(&profile).is_some() {
-            let qc = self.cup_qc(Some(&profile));
-            self.restore_desired_profile(&qc);
+    /// A pick of `profile`: another profile than the prepared step's ends
+    /// the run (see the module docs).
+    pub(crate) fn recipe_profile_picked(&mut self, profile: Option<&CremaProfile>) {
+        if let (Some(prepared), Some(profile)) = (&self.user_session.recipe_prepared, profile)
+            && prepared.profile_id != profile.id
+        {
+            self.user_session.recipe_end_requested = true;
         }
     }
 
-    /// Prepare the pending Shot step, or end the run when the DE1 was given
-    /// another profile — see the module docs. Run before anything uploads:
-    /// on every tick and on every desired-profile change.
+    /// The owner record, for the session snapshot.
+    pub(crate) fn recipe_prepared_record(&self) -> Option<PreparedShot> {
+        self.user_session.recipe_prepared.clone()
+    }
+
+    /// A resume: the owner record is the pending Shot step's, which the
+    /// tick before the snapshot may have prepared after it was written, or
+    /// when every Shot step is done, the snapshot's (`saved`). The layered
+    /// body goes back on a desired profile with its id as state alone
+    /// (M10).
+    pub(crate) fn recipe_resumed_prepared(&mut self, saved: Option<PreparedShot>) {
+        let pending = self.recipe_selected_run().map(RecipeRun::pending_shot);
+        let record = match pending {
+            None => None,
+            Some(Some(pending)) => self
+                .user_session
+                .recipe_shot_profiles
+                .get(&pending.step_id)
+                .map(|profile| PreparedShot {
+                    profile_id: profile.id.clone(),
+                    step_id: pending.step_id,
+                }),
+            Some(None) => saved,
+        }
+        .filter(|p| self.recipe_step_profile(&p.step_id).is_some());
+        self.user_session.recipe_prepared = record;
+        self.user_session.recipe_end_requested = false;
+        let desired = self.profile_sync.desired_profile().map(|(p, _)| p.clone());
+        let body = match desired {
+            // The shell's send came first: put the layer back on it.
+            Some(desired) => self.recipe_pinned(&desired),
+            // It comes next, and with the step's profile id adopts the same.
+            None => match &self.user_session.recipe_prepared {
+                Some(p) => match self.recipe_step_profile(&p.step_id) {
+                    Some(body) => body,
+                    None => return,
+                },
+                None => return,
+            },
+        };
+        if self.user_session.recipe_prepared.is_some() {
+            let qc = self.cup_qc(Some(&body));
+            self.restore_desired_profile(&body, &qc);
+        }
+    }
+
+    /// Prepare the pending Shot step, or end the run a pick asked to end —
+    /// see the module docs. Run before anything uploads: on every tick and
+    /// on every desired-profile change.
     pub(crate) fn drive_recipe_prepare(&mut self, out: &mut CoreOutput) {
         if self.read_only {
             return;
         }
-        self.end_recipe_on_foreign_profile(out);
-        if self.recipe_selected_run().is_none() {
-            self.recipe_unprepare();
+        if self.user_session.recipe_end_requested {
+            self.end_recipe_on_foreign_pick(out);
             return;
         }
-        let Some((next, profile)) = self.recipe_pending_shot() else {
+        let Some(run) = self.recipe_selected_run() else {
+            self.recipe_unprepare();
+            return;
+        };
+        let Some(pending) = run.pending_shot() else {
             // The last Shot step is done: its values stay until the run ends.
             return;
         };
-        let Some(profile) = profile else {
+        let recipe_id = run.doc().id.clone();
+        let Some(body) = self.recipe_step_profile(&pending.step_id) else {
             // A step with no frozen profile runs what the DE1 holds.
             self.recipe_unprepare();
             return;
@@ -137,35 +192,37 @@ impl CremaCore {
             .user_session
             .recipe_prepared
             .as_ref()
-            .is_some_and(|p| p.step_id == next.step_id && p.profile_id == next.profile_id)
+            .is_some_and(|p| p.step_id == pending.step_id)
         {
             return;
         }
-        self.user_session.recipe_prepared = Some(next);
-        // Another profile ends this cup's one-offs, as any pick does.
-        self.cup_profile_picked(Some(&profile), out);
-        let qc = self.cup_qc(Some(&profile));
+        self.user_session.recipe_prepared = Some(PreparedShot {
+            step_id: pending.step_id,
+            profile_id: body.id.clone(),
+        });
+        // This cup's one-offs were the last step's (§2.14).
+        self.cup_recipe_step_changed(out);
+        let qc = self.cup_qc(Some(&body));
         let fingerprint = de1_domain::effective_profile_fingerprint(
-            &profile,
-            &de1_domain::normalize_cup_changes(&profile, &qc),
+            &body,
+            &de1_domain::normalize_cup_changes(&body, &qc),
         )
         .unwrap_or_default();
         let held = self
             .profile_sync
             .desired_profile()
             .map(|(p, _)| p.id.clone());
-        if held.as_deref() == Some(profile.id.as_str())
+        if held.as_deref() == Some(body.id.as_str())
             && self.profile_sync.desired_fingerprint() == Some(fingerprint.as_str())
         {
             // Already what the DE1 is to hold: nothing to upload (M10).
             return;
         }
-        let recipe_id = self.recipe_selected_run().map(|run| run.doc().id.clone());
-        self.adopt_desired_profile(Some(&profile), &qc);
+        self.adopt_desired_profile(Some(&body), &qc);
         out.events.push(Event::StoreSelection {
             stored: StoredBrewSelection {
-                active_profile_id: Some(profile.id.clone()),
-                active_recipe_id: recipe_id,
+                active_profile_id: Some(body.id.clone()),
+                active_recipe_id: Some(recipe_id),
             },
         });
         // As `set_desired_profile` does: the scale's dose and the packet's
@@ -175,44 +232,51 @@ impl CremaCore {
         self.emit_wake(out);
     }
 
-    /// The step's values come off the desired profile: re-adopt it with
-    /// this cup's changes alone. The upload follows on the next drive.
-    fn recipe_unprepare(&mut self) {
-        if self.user_session.recipe_prepared.take().is_none() {
+    /// Take the recipe step layer off through its owner record: a desired
+    /// profile still the step's goes back to its frozen body, with this
+    /// cup's changes. The upload follows on the next drive.
+    pub(crate) fn recipe_unprepare(&mut self) {
+        let Some(prepared) = self.user_session.recipe_prepared.take() else {
+            return;
+        };
+        if self
+            .profile_sync
+            .desired_profile()
+            .is_none_or(|(p, _)| p.id != prepared.profile_id)
+        {
             return;
         }
-        if let Some(profile) = self.profile_sync.desired_profile().map(|(p, _)| p.clone()) {
-            let qc = self.cup_qc(Some(&profile));
-            self.adopt_desired_profile(Some(&profile), &qc);
+        if let Some(body) = self
+            .user_session
+            .recipe_shot_profiles
+            .get(&prepared.step_id)
+            .cloned()
+        {
+            let qc = self.cup_qc(Some(&body));
+            self.adopt_desired_profile(Some(&body), &qc);
         }
     }
 
-    /// The desired profile is not the prepared step's: end the run as
-    /// Partial once none of its flows is in flight (a shot until it is
-    /// captured, a pour until it completes).
+    /// A pick of another profile: end the run as Partial once none of its
+    /// flows is in flight (a shot until it is captured, a pour until it
+    /// completes), so its capture is queued before the close.
     ///
-    /// The close carries the row a resume's close would: a hand brew's from
-    /// its frozen selections; none when the run's shots are its rows; the
-    /// run-only row when no shot ran. A close that needs what only the
-    /// history knows (a shot that ran but no longer holds its step) is not
-    /// guessed: the run stays for the user to end, and the step's values
-    /// stay off the other profile. A parked run stays parked.
-    fn end_recipe_on_foreign_profile(&mut self, out: &mut CoreOutput) {
-        let Some(prepared) = &self.user_session.recipe_prepared else {
-            return;
-        };
+    /// The close carries the row the core can prove
+    /// ([`recipe_core_close_row`](Self::recipe_core_close_row)). When it
+    /// can't, the run is deactivated all the same: it is no longer
+    /// selected, so no flow counts for it and nothing is prepared, and only
+    /// its close waits for the user's End or Mark done with the history's
+    /// facts. A parked run stays parked.
+    fn end_recipe_on_foreign_pick(&mut self, out: &mut CoreOutput) {
         if self.recipe_shot_claim.is_some() || self.recipe_water_claim.is_some() {
             return;
         }
-        let Some((desired, _)) = self.profile_sync.desired_profile() else {
+        self.user_session.recipe_end_requested = false;
+        // The picked profile is desired now: the layer's record goes.
+        self.user_session.recipe_prepared = None;
+        let Some(run) = self.recipe_selected_run() else {
             return;
         };
-        let Some(run) = self.user_session.recipe_run.as_ref() else {
-            return;
-        };
-        if desired.id == prepared.profile_id {
-            return;
-        }
         let now = self.clock;
         let mut candidate = run.clone();
         let mut events = candidate.end_profile_changed(self.recipe_now(now));
@@ -222,12 +286,11 @@ impl CremaCore {
         }) else {
             return;
         };
-        // Only a close the core can prove; else the run stays for the shell.
         let Some(summary_row) = self.recipe_core_close_row(run, closed) else {
+            self.user_session.recipe_close_pending = Some(run.run_id().to_owned());
             return;
         };
         let closed_id = closed.record.id.clone();
-        self.user_session.recipe_prepared = None;
         self.user_session.recipe_run = Some(candidate);
         if events
             .iter()

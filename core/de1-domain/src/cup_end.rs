@@ -207,6 +207,9 @@ pub enum CupEvent {
         /// A `Cleaning` or `Calibrate` profile: the cup is set aside.
         maintenance: bool,
     },
+    /// A recipe moved on to another Shot step: the one-offs were the last
+    /// step's (settings-layering §2.14), even on the same profile.
+    RecipeStepChanged,
     /// A shot started: the Undo window closes.
     ShotStarted,
     /// A shot completed.
@@ -391,6 +394,7 @@ impl CupState {
             CupEvent::ProfilePicked {
                 profile_id: None, ..
             } => None,
+            CupEvent::RecipeStepChanged => self.end(CupEndReason::ProfileChanged),
             CupEvent::ShotStarted => {
                 self.last_ended = None;
                 None
