@@ -294,14 +294,14 @@ mod tests {
         let (outcome, out) = core.headless_sleep(T);
         assert_eq!(outcome, HeadlessOutcome::NotReady);
         assert!(out.commands.is_empty(), "one sleep");
-        // A drop before the answer: the sleep may be the write lost with
-        // the link, so the next link's first report, still Idle, gets it
-        // once more (#1026 review 3), and no more after that.
+        // A drop before the answer: a sleep is never sent again (someone
+        // may have woken the machine at its button meanwhile), so the next
+        // link's first report, still Idle, gets nothing.
         let _ = core.de1_link_lost();
         core.idle_sleep(IdleSleepInput::Link { ready: true }, 20);
         let out = core.on_notification(Source::De1State, &IDLE, 30);
-        assert_eq!(requested(&out), vec![byte(MachineState::Sleep)]);
-        assert_eq!(core.headless_sleep(T).0, HeadlessOutcome::NotReady);
+        assert!(requested(&out).is_empty());
+        assert!(core.power_intent().is_none());
     }
 
     #[test]
