@@ -2099,3 +2099,54 @@ fn pending_water_is_the_step_a_water_press_counts_for() {
     ));
     assert_eq!(pending(&run), None);
 }
+
+// ── The Shot step the core prepares (§3.6, M3) ──
+
+#[test]
+fn pending_shot_is_the_step_a_shot_counts_for() {
+    let mut run = armed(americano());
+    let pending = run.pending_shot().unwrap();
+    assert_eq!(pending.step_id, "s_shot0001");
+    assert_eq!(pending.step.dose_g, Some(18.0));
+    assert!(run.no_shot_ran());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    assert_eq!(run.pending_shot(), None, "only the water is left");
+    assert!(!run.no_shot_ran());
+
+    // A lost shot leaves its step pending, Unconfirmed: a row may exist.
+    let mut run = armed(americano());
+    let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(0));
+    assert!(!run.no_shot_ran(), "a shot is running");
+    run.flow_lost_claimed(&claim.unwrap(), MachineSession::Shot);
+    assert_eq!(run.pending_shot().unwrap().step_id, "s_shot0001");
+    assert!(!run.no_shot_ran());
+
+    // Skipped, never run: still no row.
+    let mut run = armed(americano());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Skip, 1_000);
+    assert!(run.no_shot_ran());
+    assert_eq!(run.pending_shot(), None);
+}
+
+#[test]
+fn a_profile_from_outside_ends_the_run_as_partial() {
+    let mut run = armed(americano());
+    let evs = run.end_profile_changed(now(1_000));
+    let record = &closed(&evs).unwrap().record;
+    assert_eq!(record.status, RunStatus::Partial);
+    assert_eq!(
+        record.end_reason.as_deref(),
+        Some(end_reason::PROFILE_CHANGED)
+    );
+    assert!(evs.iter().any(|e| matches!(e, RunEvent::CupEnded)));
+    assert_eq!(run.phase(), RunPhase::Ended);
+    assert_eq!(run.pending_shot(), None);
+    // Only once: an ended run has nothing to end.
+    assert!(run.end_profile_changed(now(2_000)).is_empty());
+    // Nor does a parked one.
+    let mut run = armed(americano());
+    let _ = run.de1_slept();
+    assert_eq!(run.phase(), RunPhase::Parked);
+    assert!(run.end_profile_changed(now(1_000)).is_empty());
+}

@@ -1,11 +1,15 @@
 //! The old guided-brew shell API is a facade over the unified runner. It
 //! emits the same legacy summary for a hand brew, not a second session state
 //! machine. The old shell consumes that summary and logs the brew itself.
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 mod capture_wire;
+mod shot_prepare;
 mod water_flow;
+
 pub use capture_wire::RecipeShotHandoff;
+pub(crate) use shot_prepare::PreparedShot;
 
 use de1_domain::{
     AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, BrewRecipe, BrewSessionSummary,
@@ -328,6 +332,9 @@ struct SessionSnapshot {
     recipe_reading_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recipe_brew_selections: Option<de1_domain::ShotSelections>,
+    /// The run's frozen Shot-step profiles (§3.5).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    recipe_shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
 }
 
 fn replaced_shots(
@@ -1000,13 +1007,15 @@ impl CremaCore {
             attributed: self.user_session.recipe_attribution,
             recipe_reading_seq: self.user_session.recipe_reading_seq,
             recipe_brew_selections: self.user_session.recipe_brew_selections.clone(),
+            recipe_shot_profiles: self.user_session.recipe_shot_profiles.clone(),
         };
         serde_json::to_string(&snapshot).unwrap_or_else(|_| "null".to_owned())
     }
 
     /// Arm the runner locally, after preparing the actual writable history
-    /// authority. This is the R6 attribution boundary only: it applies no
-    /// profile changes, grinder settings or physical machine commands.
+    /// authority. It sends no grinder settings or physical machine
+    /// commands, and with no frozen profiles prepares no Shot step (see
+    /// [`recipe_attributed_arm_with_profiles`](Self::recipe_attributed_arm_with_profiles)).
     /// The trusted caller must coordinate the returned checkpoint with the
     /// exact current receipt before exposing the run to live input.
     ///
@@ -1016,11 +1025,34 @@ impl CremaCore {
     pub fn recipe_attributed_arm(
         &mut self,
         doc: RecipeDoc,
-        mut arm: RunArm,
+        arm: RunArm,
         facts: &RecipeFacts,
         authority: &CaptureAuthority,
         at: RunNow,
     ) -> Result<RecipeSessionChange, String> {
+        self.recipe_attributed_arm_with_profiles(doc, arm, BTreeMap::new(), facts, authority, at)
+    }
+
+    /// [`recipe_attributed_arm`](Self::recipe_attributed_arm), with the
+    /// profile each Shot step runs, resolved by the caller and frozen for
+    /// the run (§3.5): step id → body. From the next drive the core prepares
+    /// each Shot step itself (§3.6, `shot_prepare`). A step without a body is
+    /// not prepared.
+    ///
+    /// # Errors
+    /// As [`recipe_attributed_arm`](Self::recipe_attributed_arm), and a
+    /// body for no Shot step of `doc`, or for another profile than the one
+    /// the step names.
+    pub fn recipe_attributed_arm_with_profiles(
+        &mut self,
+        doc: RecipeDoc,
+        mut arm: RunArm,
+        shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
+        facts: &RecipeFacts,
+        authority: &CaptureAuthority,
+        at: RunNow,
+    ) -> Result<RecipeSessionChange, String> {
+        shot_prepare::check_shot_profiles(&doc, &shot_profiles)?;
         if self.read_only
             || authority.epoch.trim().is_empty()
             || !self.pending_recipe_handoffs.is_empty()
@@ -1055,6 +1087,8 @@ impl CremaCore {
             .map(|_| self.user_session.shot_selections.clone());
         self.user_session.recipe_run =
             Some(RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now)));
+        self.user_session.recipe_shot_profiles = shot_profiles;
+        self.user_session.recipe_prepared = None;
         self.recipe_local_checkpoint(self.recipe_now(now))
     }
 
@@ -1483,6 +1517,10 @@ impl CremaCore {
         self.user_session.recipe_reading_seq = snapshot.recipe_reading_seq;
         self.user_session.recipe_brew_selections = snapshot.recipe_brew_selections;
         self.user_session.recipe_run = Some(run);
+        self.user_session.recipe_shot_profiles = snapshot.recipe_shot_profiles;
+        // M10: a resume prepares nothing, so it uploads nothing with nobody
+        // there; the step stays as it was prepared before (§3.14).
+        self.recipe_resumed_prepared();
         self.refresh_armed_recipe_brew_selections();
         Ok((!already_closed).then(|| RecipeSessionChange {
             run_id,
@@ -1529,6 +1567,7 @@ impl CremaCore {
                 attributed: false,
                 recipe_reading_seq: None,
                 recipe_brew_selections: None,
+                recipe_shot_profiles: BTreeMap::new(),
             }
         };
         let now = ms_to_duration(now_mono_ms);

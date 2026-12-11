@@ -169,6 +169,11 @@ impl ProfileSync {
         self.desired.as_ref().map(|d| (&d.profile, &d.qc))
     }
 
+    /// The desired effective profile's fingerprint.
+    pub(crate) fn desired_fingerprint(&self) -> Option<&str> {
+        self.desired.as_ref().map(|d| d.fingerprint.as_str())
+    }
+
     /// A new desired profile at `now`. A changed fingerprint starts a fresh
     /// attempt count (reaprime `_onChange`) and waits [`DESIRED_SETTLE`].
     fn set_desired(&mut self, desired: Option<Desired>, now: Duration) {
@@ -387,6 +392,9 @@ impl CremaCore {
     ) -> CoreOutput {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
+        // A recipe Shot step due now is prepared first, so this change
+        // comes after it (and ends the run if it is another profile).
+        self.drive_recipe_prepare(&mut out);
         // This cup (#659): another profile ends it, a maintenance one sets it
         // aside; its changes go over the shell's Quick Controls.
         self.user_session.shell_qc = *qc;
@@ -395,6 +403,7 @@ impl CremaCore {
         }
         let qc = self.cup_qc(profile);
         self.adopt_desired_profile(profile, &qc);
+        self.drive_recipe_prepare(&mut out);
         if !settle {
             self.profile_sync.settle_now();
         }

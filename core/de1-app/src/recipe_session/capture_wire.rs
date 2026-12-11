@@ -159,6 +159,9 @@ struct ArmRequest {
     recipe: Value,
     arm: RunArm,
     validation: RecipeFacts,
+    /// The profile each Shot step runs, by step id (§3.5); optional.
+    #[serde(default)]
+    shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -388,8 +391,14 @@ impl CremaCore {
         let r: ArmRequest = parse(request)?;
         r.facts.validate()?;
         let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
-        let change =
-            self.recipe_attributed_arm(recipe, r.arm, &r.validation, &r.facts.authority, r.at)?;
+        let change = self.recipe_attributed_arm_with_profiles(
+            recipe,
+            r.arm,
+            r.shot_profiles,
+            &r.validation,
+            &r.facts.authority,
+            r.at,
+        )?;
         encode(&session_capture(change, &r.facts)?)
     }
     /// Persist a discrete local checkpoint after selection/other state edits.

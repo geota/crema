@@ -618,6 +618,12 @@ struct UserSession {
     /// Hand-brew selection for this particular cup: refresh while armed,
     /// freeze once the run starts, then refresh only after its close.
     recipe_brew_selections: Option<ShotSelections>,
+    /// The profile each Shot step runs, frozen at arm (§3.5): step id →
+    /// body. A step with none is not prepared.
+    recipe_shot_profiles: std::collections::BTreeMap<String, CremaProfile>,
+    /// The Shot step the core prepared on the DE1 (§3.6): its profile is the
+    /// desired one, with the step's values, until the run ends.
+    recipe_prepared: Option<recipe_session::PreparedShot>,
     /// The steam / hot-water targets and the hot-water dose the user set —
     /// the source of every packet write and of the hot-water weight stop.
     /// Kept apart from `steam_hotwater_settings`, which the machine echo
@@ -697,6 +703,8 @@ impl Default for UserSession {
             recipe_attribution: false,
             recipe_reading_seq: None,
             recipe_brew_selections: None,
+            recipe_shot_profiles: std::collections::BTreeMap::new(),
+            recipe_prepared: None,
             steam_hotwater_targets: None,
             auto_tare: true,
             stop_on_weight: true,
@@ -4247,6 +4255,8 @@ impl CremaCore {
         }
         self.tick_parked_upload(now, &mut out);
         self.send_pending_end_of_shot_clear(&mut out);
+        // A recipe's Shot step due now becomes the desired profile.
+        self.drive_recipe_prepare(&mut out);
         // A due profile-sync retry goes out.
         self.drive_profile_sync(&mut out);
         // The packet's backstop: a stale scale, or an input change no

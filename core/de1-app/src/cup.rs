@@ -704,6 +704,16 @@ impl CremaCore {
         let Some(profile) = profile.filter(|p| !is_maintenance(p)) else {
             return shell;
         };
+        // A prepared recipe Shot step's values sit under the shell's Quick
+        // Controls and this cup's changes (settings-layering §2.1).
+        let recipe = self.recipe_shot_changes(profile).unwrap_or_default();
+        let shell = CupChanges {
+            dose: shell.dose.or(recipe.dose),
+            yield_g: shell.yield_g.or(recipe.yield_g),
+            ratio: shell.ratio.or(recipe.ratio),
+            brew_temp: shell.brew_temp.or(recipe.brew_temp),
+            preinf: shell.preinf.or(recipe.preinf),
+        };
         let changes = if self.user_session.cup.applies_to(Some(profile.id.as_str())) {
             self.user_session.cup.changes
         } else {

@@ -3630,6 +3630,14 @@ data class EventProfileUploadFailedInner (
 	val reason: ProfileUploadFailure
 )
 
+/// Generated type representing the anonymous struct variant `StoreSelection` of the `Event` Rust enum
+@Serializable
+data class EventStoreSelectionInner (
+	/// The profile key (the step's profile) and the recipe key (the
+	/// run's recipe).
+	val stored: StoredBrewSelection
+)
+
 /// Generated type representing the anonymous struct variant `ProfileSyncHolds` of the `Event` Rust enum
 @Serializable
 data class EventProfileSyncHoldsInner (
@@ -4285,6 +4293,13 @@ sealed class Event {
 	@Serializable
 	@SerialName("FlowCalibrationChanged")
 	object FlowCalibrationChanged: Event()
+	/// The core prepared a recipe's Shot step (`recipes-unified.md` §3.6):
+	/// the step's profile is now the desired one. The shell writes `stored`
+	/// to its selection store verbatim: it stays the one writer of the
+	/// profile key, and the core decides the value.
+	@Serializable
+	@SerialName("StoreSelection")
+	data class StoreSelection(val content: EventStoreSelectionInner): Event()
 	/// A profile-sync upload landed: the DE1 now holds the effective profile
 	/// with this fingerprint (the shell's desired one, unless it changed
 	/// meanwhile — the newer one follows). A shot start waits for its own.

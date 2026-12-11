@@ -51,7 +51,7 @@ use crate::brew_session::{
 use crate::container::{DeviceRole, TargetMode};
 use crate::cup_lines::weight;
 use crate::ids::new_run_id;
-use crate::recipe::{RecipeDoc, RecipeEntry, StepGroup, StepKind};
+use crate::recipe::{RecipeDoc, RecipeEntry, ShotStep, StepGroup, StepKind};
 use crate::recipe_rules::{
     EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule, resolve_steps,
 };
@@ -105,6 +105,9 @@ pub mod end_reason {
     /// 20 minutes with no progress, found at resume: "timed out while Crema
     /// was closed" (§3.14).
     pub const TIMED_OUT_CLOSED: &str = "timedOutWhileClosed";
+    /// The DE1 was given another profile while a Shot step was prepared:
+    /// "The DE1's profile was changed elsewhere" (§3.6).
+    pub const PROFILE_CHANGED: &str = "profileChanged";
 }
 
 /// Now, on both clocks: the core's monotonic ms (deadlines, the session
@@ -141,6 +144,13 @@ pub struct PendingWater {
     pub water_g: Option<f32>,
     /// `None` = the machine's.
     pub temp_c: Option<f32>,
+}
+
+/// The Shot step a shot would count for now ([`RecipeRun::pending_shot`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingShot {
+    pub step_id: String,
+    pub step: ShotStep,
 }
 
 /// What a run action asks.
@@ -971,6 +981,55 @@ impl RecipeRun {
             water_g: self.resolved.steps[i].water_g,
             temp_c: step.temp_c,
         })
+    }
+
+    /// The Shot step the next shot would count for (§3.9): the step whose
+    /// profile and stop target the core prepares on the DE1 (§3.6). `None`
+    /// once no Shot step is open, or the run is not armed or in progress.
+    #[must_use]
+    pub fn pending_shot(&self) -> Option<PendingShot> {
+        let i = self.match_flow(MachineSession::Shot)?;
+        let StepKind::Shot(step) = &self.doc.steps[i].kind else {
+            return None;
+        };
+        Some(PendingShot {
+            step_id: self.step_id(i),
+            step: step.clone(),
+        })
+    }
+
+    /// No shot of this run can have a history row: none is running, and no
+    /// Shot step was ever done, Unconfirmed, held or redone. Only then is
+    /// its group known to be empty without reading the history.
+    #[must_use]
+    pub fn no_shot_ran(&self) -> bool {
+        self.flow.is_none()
+            && self.doc.steps.iter().zip(&self.steps).all(|(step, s)| {
+                !matches!(step.kind, StepKind::Shot(_))
+                    || (matches!(
+                        s.status,
+                        StepStatus::Pending
+                            | StepStatus::Current
+                            | StepStatus::Skipped
+                            | StepStatus::NotRun
+                    ) && s.flow_id.is_none()
+                        && s.held.is_none()
+                        && !s.redo)
+            })
+    }
+
+    /// The DE1 was given a profile from outside the run while it was armed
+    /// or in progress: it ends as Partial with
+    /// [`end_reason::PROFILE_CHANGED`] (§3.6). Nothing in any other phase.
+    pub fn end_profile_changed(&mut self, now: RunNow) -> Vec<RunEvent> {
+        if !matches!(
+            self.phase,
+            RunPhase::Armed | RunPhase::Running | RunPhase::Paused
+        ) {
+            return Vec::new();
+        }
+        let now = self.local(now);
+        self.close(now, RunStatus::Partial, end_reason::PROFILE_CHANGED)
     }
 
     /// The current step's index, once the run has started.
