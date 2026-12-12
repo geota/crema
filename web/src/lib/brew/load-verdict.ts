@@ -22,6 +22,8 @@ import { profileLoadVerdictJson, saveLoadPlanJson } from '#lib/wasm/de1_wasm.js'
 import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
 import { getGuidedBrewStore } from './session.svelte.js';
 import { guidedBrewRunning } from './selection.svelte.js';
+import { bootedRecipeView } from '#lib/state/app-boot.svelte.js';
+import { runLive } from './recipe-run.svelte';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 
@@ -35,7 +37,8 @@ export function currentPickLockInput(): BrewPickLockInput {
 	const ui = getCremaUiState().current;
 	return {
 		shotRunning: ui.shotInProgress || ui.shotStarting,
-		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase)
+		// A guided brew on the old facade, or a recipe run on the core (armed doesn't lock, §3.4).
+		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase) || runLive(bootedRecipeView())
 	};
 }
 

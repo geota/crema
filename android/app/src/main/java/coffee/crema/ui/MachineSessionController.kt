@@ -971,6 +971,12 @@ internal class MachineSessionController(
     /** Seed this cup from its saved blob at startup (null = none). */
     fun loadCup(blob: String?) = cupCall("Load this cup") { bridge.loadCupJson(blob, nowMs()) }
 
+    /** Resume the session blob at startup (recipes-unified §3.14): the core's
+     *  `session_resume`, on both clocks; a blob it can't take changes nothing. */
+    fun resumeSession(blob: String) = cupCall("Resume the session") {
+        bridge.sessionResume(blob, nowMs(), System.currentTimeMillis().toULong())
+    }
+
     /** This cup as the core's JSON, for saving. */
     fun cupJson(): String = bridge.cupJson()
 

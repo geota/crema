@@ -29,7 +29,6 @@ import {
 import {
 	FollowStatus,
 	ForgetKind,
-	DeviceRole,
 	RunPhase,
 	StepGroup,
 	MachineState,
@@ -87,6 +86,7 @@ import { commitAttributedShotCompletion, commitShotCompletion, prepareOrdinarySh
 import { RecipeCaptureCoordinator, type RecipeCaptureLease, type RecipeHandInput, type RecipeHandResult } from '#lib/history/recipe-capture.js';
 import type { CaptureCommit } from '#lib/history-db/recipe-capture.js';
 import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
+import { handWeighRole } from '#lib/brew/recipe-scale.js';
 import { bootHistoryDb } from '#lib/history-db/start.js';
 import { isCremaJsonl, shotsFromCremaJsonl } from '#lib/history/crema-jsonl.js';
 import {
@@ -628,6 +628,8 @@ export class CremaApp {
 	#recipeInput = Promise.resolve();
 	#disposeEffects: (() => void) | null = null;
 	#recipeFailed = false;
+	/** Bumped after every recipe input, so screens re-read `localRecipeView`. */
+	#recipeRev = $state(0);
 	#lastRecipeOutage: string | null = null;
 	#recipeOutputs = new WeakSet<CoreOutput>();
 	#lastRecipeSelections: string | null = null;
@@ -1078,6 +1080,7 @@ export class CremaApp {
 				return result;
 			} catch (e) {
 				this.#recipeFailed = true;
+				this.#recipeRev++;
 				this.stopBrewTick();
 				this.state.log(`Local recipe input stopped: ${describeError(e)}`);
 				throw e;
@@ -1190,7 +1193,7 @@ export class CremaApp {
 				if ((reading || tick) && recipe.settled && this.#hasHandRecipeStep() && !this.state.current.shotInProgress &&
 					!isAppStartedFlow(this.state.current.machineStateName)) {
 					const input: RecipeHandInput = reading?.type === 'ScaleReading'
-						? { kind: 'reading', role: DeviceRole.CupScale, weightG: reading.content.weight, flowGS: reading.content.flow }
+						? { kind: 'reading', role: handWeighRole(), weightG: reading.content.weight, flowGS: reading.content.flow }
 						: { kind: 'tick' };
 					await this.#handRecipe(lease, at, input);
 				}
@@ -1220,7 +1223,14 @@ export class CremaApp {
 		}, true);
 	}
 
-	get localRecipeView(): RecipeRunView | null { return this.localRecipe?.view ?? null; }
+	get localRecipeView(): RecipeRunView | null {
+		void this.#recipeRev;
+		return this.localRecipe?.view ?? null;
+	}
+	/** Whether this app runs recipes on the core (the stage-2 boot), not the old facade. */
+	get localRecipesEnabled(): boolean { return this.localRecipe != null; }
+	/** Whether local recipe input stopped and needs a reload to recover. */
+	get localRecipeStopped(): boolean { void this.#recipeRev; return this.#recipeFailed; }
 	#hasHandRecipeStep(): boolean {
 		const view = this.localRecipeView;
 		const step = view?.current ? view.steps.find((s) => s.id === view.current) : view?.steps[0];
@@ -1240,7 +1250,7 @@ export class CremaApp {
 		}
 	}
 
-	/** Explicit local recipe actions. No production UI calls these yet. */
+	/** Explicit local recipe actions: the runner's (`RecipeRun`). */
 	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts): Promise<void> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
 		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
@@ -3441,6 +3451,7 @@ export class CremaApp {
 
 	#syncLocalRecipeTick(): void {
 		if (!this.localRecipe) return;
+		this.#recipeRev++;
 		if (!this.#recipeFailed && this.#hasHandRecipeStep()) this.startBrewTick();
 		else this.stopBrewTick();
 	}

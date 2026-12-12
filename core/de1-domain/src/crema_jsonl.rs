@@ -470,6 +470,10 @@ pub struct BackupImportPlan {
     /// `sourceUrl` intact. Built-in recipes are bundled with the app, so a
     /// `recipe` line naming a built-in id is ignored.
     pub recipes: Vec<BrewRecipe>,
+    /// Every `recipe` line's row, verbatim, in either shape (§7.2): what a
+    /// shell on the unified library restores. A built-in id is ignored.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recipe_rows: Vec<serde_json::Value>,
     /// Recipe organisation (`kind` stripped): `{ defaults:{method:id},
     /// hiddenBuiltins:[ids] }` — opaque to the core, like `profileMeta`.
     pub recipe_meta: Option<serde_json::Value>,
@@ -567,13 +571,11 @@ pub fn export_backup_jsonl_from_json(
         .transpose()?;
     let containers = read_containers(inp.containers, &mut omitted)?;
     let shots: Vec<ShotRow> = read_rows(inp.shots, "shot", &mut omitted, read_shot_row)?;
-    let recipes: Vec<BrewRecipe> = read_rows(inp.recipes, "recipe", &mut omitted, read_row)?;
+    let recipes: Vec<serde_json::Value> =
+        read_rows(inp.recipes, "recipe", &mut omitted, read_recipe_row)?;
     let custom_methods: Vec<CustomBrewMethod> =
         read_rows(inp.custom_methods, "brewMethod", &mut omitted, read_row)?;
-    let recipes: Vec<&BrewRecipe> = recipes
-        .iter()
-        .filter(|r| !is_builtin_recipe(&r.id))
-        .collect();
+    let recipes: Vec<&serde_json::Value> = recipes.iter().filter(|r| !is_builtin_row(r)).collect();
     let run_lines = run_backup_lines(inp.runs.as_deref())?;
     let header = BackupHeader {
         kind: "crema-backup/v1".to_owned(),
@@ -767,7 +769,7 @@ fn push_deleted_shots_line(out: &mut String, ledger: &serde_json::Value) {
 /// The rows of each kind after the shots, read as the full export reads them.
 struct TailRows {
     profiles: Vec<serde_json::Value>,
-    recipes: Vec<BrewRecipe>,
+    recipes: Vec<serde_json::Value>,
     custom_methods: Vec<CustomBrewMethod>,
 }
 
@@ -781,11 +783,11 @@ fn read_tail(
         omitted,
         read_profile_row,
     )?;
-    let recipes: Vec<BrewRecipe> = read_rows(
+    let recipes: Vec<serde_json::Value> = read_rows(
         std::mem::take(&mut inp.recipes),
         "recipe",
         omitted,
-        read_row,
+        read_recipe_row,
     )?;
     let custom_methods: Vec<CustomBrewMethod> = read_rows(
         std::mem::take(&mut inp.custom_methods),
@@ -795,10 +797,7 @@ fn read_tail(
     )?;
     Ok(TailRows {
         profiles,
-        recipes: recipes
-            .into_iter()
-            .filter(|r| !is_builtin_recipe(&r.id))
-            .collect(),
+        recipes: recipes.into_iter().filter(|r| !is_builtin_row(r)).collect(),
         custom_methods,
     })
 }
@@ -1011,6 +1010,22 @@ fn read_rows<T>(
     Ok(out)
 }
 
+/// A recipe row for a backup, verbatim (recipes-unified §7.2): the old
+/// `BrewRecipe` shape or the unified library's, an object with an id.
+fn read_recipe_row(row: &serde_json::Value) -> Option<serde_json::Value> {
+    row.get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())?;
+    Some(row.clone())
+}
+
+/// A row naming a built-in: never backed up, the catalogue ships with the app.
+fn is_builtin_row(row: &serde_json::Value) -> bool {
+    row.get("id")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(is_builtin_recipe)
+}
+
 fn read_row<T: serde::de::DeserializeOwned>(row: &serde_json::Value) -> Option<T> {
     T::deserialize(row).ok()
 }
@@ -1064,6 +1079,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
     let mut shots = Vec::new();
     let mut runs = Vec::new();
     let mut recipes = Vec::new();
+    let mut recipe_rows = Vec::new();
     let mut custom_methods = Vec::new();
     let mut containers = Vec::new();
     let mut has_header = false;
@@ -1113,12 +1129,22 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
                 recipe_meta = Some(value);
             }
             "recipe" => {
-                // Typed (the `kind` key is ignored as unknown); a built-in id
-                // is skipped — the bundled catalogue is the source of truth.
-                if let Ok(r) = serde_json::from_value::<BrewRecipe>(value)
-                    && !is_builtin_recipe(&r.id)
-                {
-                    recipes.push(r);
+                // A built-in id is skipped — the bundled catalogue is the
+                // source of truth. Typed when it is the old shape (the `kind`
+                // key is ignored as unknown); every row verbatim.
+                let mut value = value;
+                let builtin = value
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none_or(is_builtin_recipe);
+                if !builtin {
+                    if let Some(map) = value.as_object_mut() {
+                        map.remove("kind");
+                    }
+                    if let Ok(r) = serde_json::from_value::<BrewRecipe>(value.clone()) {
+                        recipes.push(r);
+                    }
+                    recipe_rows.push(value);
                 }
             }
             "container" => {
@@ -1193,6 +1219,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
         shots,
         runs,
         recipes,
+        recipe_rows,
         recipe_meta,
         custom_methods,
     }
@@ -1418,11 +1445,6 @@ mod tests {
     #[test]
     fn an_unreadable_row_of_any_kind_is_left_out() {
         let bad = serde_json::json!({ "id": "bad", "name": 5, "steps": 5, "createdAt": "x" });
-        let recipe = crate::duplicate_recipe(
-            &crate::builtin_brew_recipe("builtin:hoffmann-1-cup-v60").unwrap(),
-            "recipe:copy",
-            1_700,
-        );
         let cases = [
             (
                 "beans",
@@ -1434,7 +1456,6 @@ mod tests {
                 "roaster",
                 serde_json::to_value(sample_roaster("r1", "Good")).unwrap(),
             ),
-            ("recipes", "recipe", serde_json::to_value(recipe).unwrap()),
             ("customMethods", "brewMethod", custom_method_row()),
         ];
         for (key, kind, good) in cases {
@@ -1449,6 +1470,27 @@ mod tests {
                 "the header and the good row: {key}"
             );
         }
+    }
+
+    /// A recipe row is kept verbatim in either shape (recipes-unified §7.2),
+    /// so only one with no id is unreadable.
+    #[test]
+    fn a_recipe_row_needs_an_id_and_is_kept_verbatim() {
+        let recipe = crate::duplicate_recipe(
+            &crate::builtin_brew_recipe("builtin:hoffmann-1-cup-v60").unwrap(),
+            "recipe:copy",
+            1_700,
+        );
+        let unified = serde_json::json!({ "v": 1, "id": "recipe:new", "future": [1] });
+        let built = export(&serde_json::json!({
+            "recipes": [recipe, unified, { "name": "No id" }, { "id": "builtin:kasuya-4-6" }, 5],
+        }));
+        assert_eq!(built.omitted.len(), 2);
+        assert_eq!(header_of(&built.jsonl).recipe_count, 2);
+        let parsed = parse_backup_jsonl(&built.jsonl);
+        assert_eq!(parsed.recipes.len(), 1, "the old shape, typed");
+        assert_eq!(parsed.recipe_rows.len(), 2, "both shapes, verbatim");
+        assert_eq!(parsed.recipe_rows[1], unified);
     }
 
     #[test]
