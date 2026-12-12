@@ -850,7 +850,7 @@ fun DevicesPanel(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ScaleRoleRow(ui, coffee.crema.core.ScaleRole.Cup, onConnect, onForgetScale, { onRetry(false) })
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            ScaleRoleRow(ui, coffee.crema.core.ScaleRole.Dose, onConnect, onForgetDoseScale, {})
+            ScaleRoleRow(ui, coffee.crema.core.ScaleRole.Dose, onConnect, onForgetDoseScale, { onConnect("retry-dose-scale") })
             if (grinder != null && (ui.showGrinderDevice || ui.hasBluetoothGrinder || ui.rememberedGrinderAddress != null)) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 GrinderDeviceRow(ui, grinder)
@@ -1003,7 +1003,7 @@ fun DevicesPanelWide(
                 Column {
                     ScaleRoleRow(ui, coffee.crema.core.ScaleRole.Cup, onConnect, onForgetScale, { onRetry(false) })
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ScaleRoleRow(ui, coffee.crema.core.ScaleRole.Dose, onConnect, onForgetDoseScale, {})
+                    ScaleRoleRow(ui, coffee.crema.core.ScaleRole.Dose, onConnect, onForgetDoseScale, { onConnect("retry-dose-scale") })
                 }
             }
         }

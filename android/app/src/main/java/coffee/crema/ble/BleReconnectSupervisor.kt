@@ -2,6 +2,8 @@ package coffee.crema.ble
 
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 
 /**
  * The shared connect → (drop → reconnect)* supervisor for the BLE device
@@ -21,8 +23,11 @@ import kotlinx.coroutines.CancellationException
  * control flow and calls back into the deltas:
  *  - [establish] — bring the link up for one attempt; `firstConnect` is false on
  *    a reconnect. Throws on failure so the loop backs off. A
- *    [CancellationException] always propagates (a user disconnect / scope
- *    cancel), never swallowed.
+ *    cancellation of THIS session (a user disconnect / scope cancel) always
+ *    propagates, never swallowed; a [CancellationException] thrown while the
+ *    session is still active — a stray `TimeoutCancellationException` from a
+ *    library's own connect timeout — is a failed attempt, see
+ *    [isOwnCancellation].
  *  - [awaitDrop] — suspend until the link is gone (`FAILED` / `DISCONNECTED`).
  *  - [onConnected] — after a successful establish: move to READY + emit the
  *    device's ready status (and, for the DE1, fire the connect-time seed reads).
@@ -79,6 +84,7 @@ internal suspend fun reconnectingSession(
     try {
         while (true) {
             var kickedDuringPending: ReconnectTrigger? = null
+            var abortedBy: ReconnectTrigger? = null
             var pendingFailed = false
             val connected = if (pendingNext) {
                 pendingNext = false
@@ -93,7 +99,12 @@ internal suspend fun reconnectingSession(
                         }
                     }
                 } catch (c: CancellationException) {
-                    throw c
+                    if (isOwnCancellation()) throw c
+                    Log.w(logTag, "$label pending connect failed", c)
+                    status("$label background reconnect failed (${c.message}) — scanning instead")
+                    timeline?.attemptFailed(label, c.message)
+                    pendingFailed = true
+                    false
                 } catch (e: Exception) {
                     Log.w(logTag, "$label pending connect failed", e)
                     status("$label background reconnect failed (${e.message}) — scanning instead")
@@ -105,10 +116,22 @@ internal suspend fun reconnectingSession(
                 kicker.enter(ReconnectKicker.Phase.ATTEMPTING)
                 timeline?.attemptStarted(label)
                 try {
-                    establish(!everConnected)
-                    true
+                    // A user's "Retry now" abandons this attempt for a fresh one.
+                    when (val r = kicker.raceAbort { establish(!everConnected) }) {
+                        is ReconnectKicker.Race.Done -> true
+                        is ReconnectKicker.Race.Kicked -> {
+                            abortedBy = r.trigger
+                            false
+                        }
+                    }
                 } catch (c: CancellationException) {
-                    throw c // never swallow cancellation (disconnect / onCleared)
+                    // Never swallow this session's own cancellation (disconnect /
+                    // onCleared); anything else is a failed attempt.
+                    if (isOwnCancellation()) throw c
+                    Log.w(logTag, "$label connect timed out", c)
+                    status("$label connection failed: ${c.message ?: "timed out"}")
+                    timeline?.attemptFailed(label, c.message ?: "timed out")
+                    false
                 } catch (e: Exception) {
                     Log.w(logTag, "$label connect failed", e)
                     status("$label connection failed: ${e.message}")
@@ -138,6 +161,15 @@ internal suspend fun reconnectingSession(
                 status("$label connection lost — reconnecting…")
             } else {
                 if (isUserInitiated()) return
+                // The user asked for a fresh attempt: start it now, whatever
+                // the auto-reconnect setting (they are the one retrying).
+                if (abortedBy != null) {
+                    attempt = 0
+                    lurking = false
+                    timeline?.begin(label, abortedBy)
+                    status("Retrying $label now (${abortedBy.label})…")
+                    continue
+                }
                 if (!isAutoReconnectEnabled()) {
                     endedOnItsOwn = true
                     break
@@ -223,6 +255,22 @@ internal suspend fun reconnectingSession(
         if (!isUserInitiated()) teardown()
     }
 }
+
+/**
+ * Whether a [CancellationException] caught in the session is the session's own
+ * cancellation (a user disconnect, a replacing connect, the scope going away)
+ * rather than a stray one thrown at it.
+ *
+ * A `TimeoutCancellationException` from a timeout that is not ours — Nordic's
+ * `ConnectionOptions.Direct(timeout)` throws one when an absent device never
+ * answers — is a `CancellationException` too. Rethrowing it used to end the
+ * whole session silently on the first connect that timed out: no backoff, no
+ * lurk, no log, the device never retried until the app came back to the
+ * foreground (owner report 2026-12-11, two Bookoo scales). The coroutine is
+ * still active then, so it counts as a failed attempt instead — the same rule
+ * as [asDe1WriteFailure].
+ */
+internal suspend fun isOwnCancellation(): Boolean = !currentCoroutineContext().isActive
 
 /** Fast-burst reconnect attempts after an unexpected drop (~web's 8), before
  *  the persistent slow tier takes over. */

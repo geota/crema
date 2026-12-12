@@ -33,6 +33,10 @@
 	const battery = $derived(role === 'scale' && status === 'connected' ? snap?.scaleBattery : null);
 	const busy = $derived(!app || !!pairing || status === 'connecting' || status === 'reconnecting');
 	const assignmentDisabled = $derived(busy || !!app?.scaleAssignmentLocked);
+	// Choose another and Forget stay offered while a connect or reconnect is
+	// under way: a scale that never comes back must not hide them (owner
+	// report 2026-12-11). Each drops the attempt; Forget asks first.
+	const reassignDisabled = $derived(!app || !!pairing || !!app?.scaleAssignmentLocked);
 	const label = $derived(remembered ? 'Reconnect' : 'Pair');
 	function connect(): void {
 		void (role === 'scale' ? app?.connectScale() : app?.connectDoseScale());
@@ -54,6 +58,8 @@
 		</div>
 		{#if status === 'connected'}
 			<button type="button" disabled={!app || !!pairing} aria-label="Disconnect {title.toLowerCase()}" onclick={disconnect}>Disconnect</button>
+		{:else if (status === 'connecting' && !pairing) || (pairing?.role === role && pairing.stage === 'connecting')}
+			<button type="button" disabled={!app} aria-label="Cancel {title.toLowerCase()} connection" onclick={disconnect}>Cancel</button>
 		{:else if status === 'reconnecting'}
 			<button type="button" disabled={!app || !!pairing} aria-label="Retry {title.toLowerCase()} now" onclick={() => app?.retryReconnect(role)}>Retry now</button>
 		{:else}
@@ -66,9 +72,9 @@
 				<button type="button" disabled={!app || !!pairing} aria-label="Disconnect {title.toLowerCase()}" onclick={disconnect}>Disconnect</button>
 			{/if}
 			{#if remembered && status !== 'connected'}
-				<button type="button" disabled={assignmentDisabled} aria-label="Choose another {title.toLowerCase()}" onclick={() => void app?.chooseAnotherScale(role)}>Choose another</button>
+				<button type="button" disabled={reassignDisabled} aria-label="Choose another {title.toLowerCase()}" onclick={() => void app?.chooseAnotherScale(role)}>Choose another</button>
 			{/if}
-			{#if remembered}<button type="button" disabled={assignmentDisabled} aria-label="Forget {title.toLowerCase()}" onclick={forget}>Forget</button>{/if}
+			{#if remembered}<button type="button" disabled={reassignDisabled} aria-label="Forget {title.toLowerCase()}" onclick={forget}>Forget</button>{/if}
 		</div>
 	{/if}
 </div>

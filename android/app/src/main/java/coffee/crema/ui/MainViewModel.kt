@@ -1189,7 +1189,12 @@ class MainViewModel @JvmOverloads constructor(
         bridge = bridge,
         recorder = bleRecorder,
         onCoreOutput = lane::deliver,
-        onStatus = { line -> _ui.update { it.copy(status = line) } },
+        // Also into the event log (and so Copy diagnostics), as the dose
+        // scale's lines are: a connect that keeps failing must say why there.
+        onStatus = { line ->
+            _ui.update { it.copy(status = line) }
+            appendLog("Scale: $line")
+        },
         onScaleIdentified = { name, label -> scaleController.refreshScaleCapabilities(name, label) },
         timeline = coffee.crema.diag.ReconnectTimelines.recorder,
         faults = faults,
@@ -1245,7 +1250,9 @@ class MainViewModel @JvmOverloads constructor(
 
     private fun scaleChoiceAvailable(role: ScaleRole, address: String): Boolean {
         val manager = roleManager(role)
-        return scalePairingAllowed() && (manager.canPair() || manager.state.value == ScaleBleManager.State.READY) &&
+        // A role that is connected, connecting or reconnecting can be
+        // replaced too: its link is dropped first ([prepareScaleChoice]).
+        return scalePairingAllowed() &&
             !manager.connectedAddress.equals(address, ignoreCase = true) &&
             otherScaleAddresses(role).none { it?.equals(address, ignoreCase = true) == true }
     }
@@ -1269,9 +1276,10 @@ class MainViewModel @JvmOverloads constructor(
 
     private suspend fun prepareScaleChoice(role: ScaleRole): Boolean {
         val manager = roleManager(role)
-        if (manager.state.value == ScaleBleManager.State.READY) {
-            // Replacing this role leaves its remembered device untouched until
-            // the explicit replacement reaches READY.
+        if (!manager.canPair()) {
+            // Replacing this role (connected, or a connect / reconnect under
+            // way) leaves its remembered device untouched until the explicit
+            // replacement reaches READY.
             when (role) {
                 ScaleRole.Cup -> connection.disconnectScale()
                 ScaleRole.Dose -> doseConnection.disconnect(forget = false)
@@ -1304,6 +1312,7 @@ class MainViewModel @JvmOverloads constructor(
         refusesOwnEdit = { refusesOwnEdit(it) },
         refreshStopTargets = { session.refreshStopTargetProjection() },
         presumeDead = { reason -> scale.presumeDead(reason) },
+        presumeDoseDead = { reason -> doseScale.presumeDead(reason) },
         // The scale's Next on the recipe boot is the runner's Next, and only
         // where the step takes one (§3.11): never a skip of a machine step.
         skipBrewStep = {
@@ -4883,6 +4892,10 @@ class MainViewModel @JvmOverloads constructor(
     /** "Retry now" on a reconnecting device row ([de1] = the DE1, else the scale). */
     fun retryReconnectNow(de1: Boolean) = connection.retryNow(de1)
 
+    /** "Retry now" on the dose scale: abandons a stuck attempt for a fresh one,
+     *  or connects the remembered dose scale now. */
+    fun retryDoseScaleNow() = doseConnection.kick(coffee.crema.ble.ReconnectTrigger.USER_RETRY)
+
     /** Tap-to-wake: dismiss the saver (and, if set, wake a sleeping DE1). */
     fun dismissSaver() = presence.dismissSaver()
 
@@ -5116,8 +5129,8 @@ class MainViewModel @JvmOverloads constructor(
         }
         if (scalePairing.state.value != null || scalePairing.pending) return
         val manager = if (role == ScaleRole.Cup) scale else doseScale
-        if (!scalePairingAllowed() || (!manager.canPair() && manager.state.value != ScaleBleManager.State.READY)) {
-            notifyUser("Scale pairing is not available right now. Cancel any connection in progress and try again.")
+        if (!scalePairingAllowed()) {
+            notifyUser("Scale pairing is not available right now. Try again in a moment.")
             return
         }
         scalePairing.begin(role, manager.supportedScaleNamePrefixes())

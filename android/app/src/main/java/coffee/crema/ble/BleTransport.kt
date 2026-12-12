@@ -163,6 +163,14 @@ interface BleTransport {
     suspend fun disconnect(device: DeviceHandle)
 
     /**
+     * The transport that carries a link started now: this one, or for a
+     * transport that switches between radios (the LAN proxy) the one in
+     * effect. A late cleanup uses it, so it can't reach a transport switched
+     * in since with a handle that isn't its own.
+     */
+    fun boundTransport(): BleTransport = this
+
+    /**
      * The live connection state of [device]. A [StateFlow]; safe to use for UI
      * — it is connection *state*, not a notification stream, so latest-wins is
      * correct here.
@@ -335,3 +343,11 @@ enum class BleWriteType {
  */
 internal fun writeTypeFor(withoutResponse: Boolean): BleWriteType =
     if (withoutResponse) BleWriteType.WITHOUT_RESPONSE else BleWriteType.DEFAULT
+
+/**
+ * A link that did not come up: a connect nobody answered, a service discovery
+ * that timed out or lost the link. An [java.io.IOException], never a
+ * cancellation, so the managers' reconnect supervisors back off and retry
+ * rather than end the session (see [isOwnCancellation]).
+ */
+class BleLinkException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)

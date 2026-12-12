@@ -330,6 +330,9 @@ export class BleDevice implements De1Transport {
 	 * which is what arms the reconnect.
 	 */
 	private userDisconnected = false;
+	/** Counts the links this device has brought up: a GATT timeout drops
+	 * the link only if it is still the one its operation started on. */
+	private linkEpoch = 0;
 
 	/** `true` while the auto-reconnect backoff loop is running. */
 	private reconnecting = false;
@@ -608,6 +611,7 @@ export class BleDevice implements De1Transport {
 		this.notifyStateChanged();
 		try {
 			await this.connectGattRaw();
+			this.linkEpoch++;
 			this.connectionState = 'connected';
 			this.notifyStateChanged();
 		} catch (error) {
@@ -628,7 +632,10 @@ export class BleDevice implements De1Transport {
 		const gatt = this.device.gatt;
 		if (this.userDisconnected || !gatt?.connected) return [];
 		try {
-			const services = await gatt.getPrimaryServices();
+			// Bounded like every other GATT operation: an answer that never
+			// comes would hold the connect program (and the UI's
+			// "Connecting…") for good.
+			const services = await this.bounded('service discovery', () => gatt.getPrimaryServices());
 			return services.map((s) => s.uuid.toLowerCase());
 		} catch {
 			return [];
@@ -678,8 +685,10 @@ export class BleDevice implements De1Transport {
 						// Abandon the hung connect (Chromium cancels a pending
 						// connect on `disconnect()`). No quick retry: those are for
 						// the flaky-but-fast failures; the reconnect loop's backoff
-						// takes it from here.
-						gatt.disconnect();
+						// takes it from here. Not after a deliberate disconnect: that
+						// already abandoned it, and the shared server may now carry
+						// a replacement's link (#1055 review).
+						if (!this.userDisconnected) gatt.disconnect();
 						throw error;
 					}
 					lastError = error;
@@ -716,10 +725,15 @@ export class BleDevice implements De1Transport {
 	 * and hands recovery to the reconnect loop like any other drop.
 	 */
 	private async bounded<T>(what: string, operation: () => Promise<T>): Promise<T> {
+		const link = this.linkEpoch;
 		try {
 			return await withGattTimeout(operation(), GATT_OP_TIMEOUT_MS, what);
 		} catch (error) {
-			if (error instanceof GattTimeoutError) {
+			// Only the link this operation ran on: the browser shares one GATT
+			// server per device, so after a Cancel and Reconnect (a new
+			// BleDevice) or a reconnect of this one, a late timeout would
+			// otherwise drop the replacement link (#1055 review).
+			if (error instanceof GattTimeoutError && !this.userDisconnected && this.linkEpoch === link) {
 				const gatt = this.device.gatt;
 				if (gatt?.connected) gatt.disconnect();
 			}
@@ -1111,6 +1125,7 @@ export class BleDevice implements De1Transport {
 				this.reconnecting = false;
 				this.resetRequested = false;
 				this.lastRecoveredAttempt = attempt;
+				this.linkEpoch++;
 				this.connectionState = 'connected';
 				if (label !== null) this.timeline.ready(label, this.timelineExpectsPostConnect);
 				this.notifyStateChanged();

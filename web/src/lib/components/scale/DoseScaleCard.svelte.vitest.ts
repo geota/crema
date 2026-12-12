@@ -25,7 +25,7 @@ afterEach(() => {
 	document.body.innerHTML = '';
 });
 
-function card(dose: DoseScaleView) {
+function card(dose: DoseScaleView, scalePairing: CremaApp['scalePairing'] = null) {
 	const cbs = {
 		connectDoseScale: vi.fn(),
 		forgetDoseScale: vi.fn(),
@@ -35,7 +35,7 @@ function card(dose: DoseScaleView) {
 		disconnectDoseScale: vi.fn()
 	};
 	if (dose.remembered) rememberDevice('dose-scale', { id: 'abcd4f21', name: 'Skale II' });
-	const app = { state: { current: { doseScale: dose } }, ...cbs } as unknown as CremaApp;
+	const app = { state: { current: { doseScale: dose } }, scalePairing, ...cbs } as unknown as CremaApp;
 	const target = document.body.appendChild(document.createElement('div'));
 	component = mount(DoseScaleCard, {
 		target,
@@ -107,5 +107,33 @@ describe('DoseScaleCard', () => {
 		expect(c.cbs.connectDoseScale).toHaveBeenCalledOnce();
 		expect(c.cbs.chooseAnotherScale).toHaveBeenCalledWith('dose-scale');
 		expect(c.cbs.forgetDoseScale).toHaveBeenCalledOnce();
+	});
+
+	it('stuck connecting: Cancel, Choose another and Forget stay offered', () => {
+		const c = card({ ...NO_DOSE_SCALE, remembered: true, state: 'connecting' });
+		expect(c.text()).toContain('Connecting…');
+		for (const name of ['Cancel', 'Choose another', 'Forget']) {
+			expect(c.button(name)?.disabled, name).toBe(false);
+		}
+		c.button('Cancel')!.click();
+		c.button('Choose another')!.click();
+		c.button('Forget')!.click();
+		expect(c.cbs.disconnectDoseScale).toHaveBeenCalledOnce();
+		expect(c.cbs.chooseAnotherScale).toHaveBeenCalledWith('dose-scale');
+		expect(c.cbs.forgetDoseScale).toHaveBeenCalledOnce();
+	});
+
+	it('reconnecting: Retry now, Disconnect, Choose another and Forget', () => {
+		const c = card({ ...NO_DOSE_SCALE, remembered: true, state: 'reconnecting' });
+		for (const name of ['Retry now', 'Disconnect', 'Choose another', 'Forget']) {
+			expect(c.button(name)?.disabled, name).toBe(false);
+		}
+	});
+
+	it('Cancel shows while the role looks up its remembered scale, before the link starts', () => {
+		const c = card({ ...NO_DOSE_SCALE, remembered: true, state: 'disconnected' }, { role: 'dose-scale', stage: 'connecting' });
+		expect(c.text()).toContain('Connecting…');
+		c.button('Cancel')!.click();
+		expect(c.cbs.disconnectDoseScale).toHaveBeenCalledOnce();
 	});
 });

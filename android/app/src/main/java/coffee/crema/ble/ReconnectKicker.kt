@@ -25,6 +25,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  *    burst to be reset when that attempt ends ([Result.RESET_PENDING]).
  *  - **READY is untouchable.** A kick while connected is a no-op
  *    ([Result.IGNORED_CONNECTED]); so is one with no session ([Result.IGNORED_IDLE]).
+ *  - **A user's "Retry now" may restart an attempt.** [retryNow] during an
+ *    attempt abandons it and starts a fresh one at once: the attempt may be
+ *    the stuck one the user is looking at. Every other kick follows the rule
+ *    above.
  *  - **Debounced.** Accepted kicks are at least [debounceMs] apart, so rapid
  *    foreground/background toggles (or a foreground kick and a "Retry now"
  *    tap in the same second) collapse into one attempt.
@@ -78,6 +82,24 @@ class ReconnectKicker(
     /** A kick that landed mid-attempt — reset the burst once it ends. */
     private var resetRequest: ReconnectTrigger? = null
 
+    /** A [retryNow] that abandons the running attempt (see [raceAbort]). */
+    private val aborts = Channel<ReconnectTrigger>(Channel.CONFLATED)
+
+    /**
+     * The user's "Retry now": like [kick], except that an attempt in flight
+     * is abandoned and a fresh one starts now ([Result.KICKED]) instead of
+     * only resetting the burst when it ends.
+     */
+    @Synchronized
+    fun retryNow(trigger: ReconnectTrigger): Result {
+        if (phase != Phase.ATTEMPTING && phase != Phase.RETRYING) return kick(trigger)
+        val now = nowMs()
+        lastAcceptedAtMs?.let { if (now - it < debounceMs) return Result.DEBOUNCED }
+        lastAcceptedAtMs = now
+        aborts.trySend(trigger)
+        return Result.KICKED
+    }
+
     /** Ask the session to attempt now. See the class rules. */
     @Synchronized
     fun kick(trigger: ReconnectTrigger): Result {
@@ -104,6 +126,8 @@ class ReconnectKicker(
     @Synchronized
     internal fun enter(next: Phase) {
         val effective = if (next == Phase.ATTEMPTING && _phase.value == Phase.WAITING) Phase.RETRYING else next
+        // An abort is for the attempt it was sent during, never a later one.
+        aborts.tryReceive()
         _phase.value = effective
         when (effective) {
             Phase.CONNECTED, Phase.IDLE -> {
@@ -152,6 +176,19 @@ class ReconnectKicker(
                 work.onAwait { kick.cancel(); Race.Done(it) }
                 kick.onAwait { work.cancel(); Race.Kicked(it) }
             }
+        }
+    }
+
+    /**
+     * Run [block] — one connect attempt — so that a [retryNow] abandons it:
+     * the caller then starts a fresh attempt. A failure in [block] propagates.
+     */
+    internal suspend fun <T> raceAbort(block: suspend () -> T): Race<T> = coroutineScope {
+        val work = async { block() }
+        val abort = async { aborts.receive() }
+        select {
+            work.onAwait { abort.cancel(); Race.Done(it) }
+            abort.onAwait { work.cancel(); Race.Kicked(it) }
         }
     }
 
