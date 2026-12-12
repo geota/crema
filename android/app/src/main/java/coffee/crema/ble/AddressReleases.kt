@@ -14,10 +14,34 @@ import kotlinx.coroutines.withTimeoutOrNull
  * once; Swap roles moving a scale from one manager to the other). The managers
  * that may hold the same device share one instance ([Shared]).
  */
-class AddressReleases {
+class AddressReleases(
+    /** How long a connect waits for a release at most. */
+    private val waitMs: Long = RELEASE_WAIT_MS,
+) {
     private val pending = HashMap<String, MutableSet<Job>>()
 
-    /** [job] releases [address]; a connect to it waits for the job to end. */
+    /** The latest claim per address: the session that owns the link now. */
+    private val claims = HashMap<String, Long>()
+    private var nextClaim = 0L
+
+    /**
+     * A session takes over [address]: its claim. A cleanup started for an
+     * older claim leaves the link alone ([owns]): after the [waitMs] cap a
+     * late release would otherwise drop the new owner's link.
+     */
+    fun claim(address: String): Long = synchronized(claims) {
+        val claim = ++nextClaim
+        claims[address.uppercase()] = claim
+        claim
+    }
+
+    /** Whether [claim] is still the latest on [address] (or nothing newer claimed it). */
+    fun owns(address: String, claim: Long): Boolean = synchronized(claims) {
+        (claims[address.uppercase()] ?: claim) == claim
+    }
+
+    /** [job] releases [address]; a connect to it waits for the job to end.
+     *  The record goes when the job ends, however it ends. */
     fun track(address: String, job: Job) {
         val key = address.uppercase()
         synchronized(pending) { pending.getOrPut(key) { mutableSetOf() }.add(job) }
@@ -31,7 +55,7 @@ class AddressReleases {
     }
 
     /** Wait (up to [timeoutMs]) for every release of [address] tracked so far. */
-    suspend fun awaitReleased(address: String, timeoutMs: Long = RELEASE_WAIT_MS) {
+    suspend fun awaitReleased(address: String, timeoutMs: Long = waitMs) {
         val jobs = synchronized(pending) { pending[address.uppercase()]?.toList() }.orEmpty()
         if (jobs.isEmpty()) return
         withTimeoutOrNull(timeoutMs) { jobs.forEach { it.join() } }

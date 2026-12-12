@@ -685,8 +685,10 @@ export class BleDevice implements De1Transport {
 						// Abandon the hung connect (Chromium cancels a pending
 						// connect on `disconnect()`). No quick retry: those are for
 						// the flaky-but-fast failures; the reconnect loop's backoff
-						// takes it from here.
-						gatt.disconnect();
+						// takes it from here. Not after a deliberate disconnect: that
+						// already abandoned it, and the shared server may now carry
+						// a replacement's link (#1055 review).
+						if (!this.userDisconnected) gatt.disconnect();
 						throw error;
 					}
 					lastError = error;

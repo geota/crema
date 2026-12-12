@@ -255,6 +255,14 @@ class ScaleBleManager(
     /** Orders an attempt's state commits against [connect] / [disconnect]. */
     private val ownerLock = Any()
 
+    /** The current session's claim on its address ([AddressReleases.claim]). */
+    @Volatile
+    private var linkClaim = 0L
+
+    /** The transport the current session's link runs on, for its cleanup. */
+    @Volatile
+    private var linkTransport: BleTransport = transport
+
     /** Whether session [gen] still owns the link. */
     private fun owns(gen: Int): Boolean = gen == sessionGen && !userInitiated
 
@@ -318,9 +326,11 @@ class ScaleBleManager(
         val previousAddress = this.device?.address
         previous?.cancel()
         if (previous != null && previousAddress != null) releases.track(previousAddress, previous)
+        val bound = transport.boundTransport()
         val gen = synchronized(ownerLock) {
             this.device = device
             this.advertisedName = advertisedName
+            linkTransport = bound
             userInitiated = false
             _state.value = State.CONNECTING
             ++sessionGen
@@ -332,7 +342,11 @@ class ScaleBleManager(
         directNext = false
         sessionJob = scope.launch {
             releases.awaitReleased(device.address)
-            session(device, advertisedName, gen)
+            val claim = synchronized(ownerLock) {
+                requireOwner(gen)
+                releases.claim(device.address).also { linkClaim = it }
+            }
+            session(device, advertisedName, gen, Cleanup(claim, bound))
         }
     }
 
@@ -369,7 +383,22 @@ class ScaleBleManager(
      * handle (re-identifying the codec each time), up to the shared
      * [reconnectingSession] cap.
      */
-    private suspend fun session(device: BleTransport.DeviceHandle, advertisedName: String, gen: Int) {
+    /** Where a session's late cleanup may act: its claim on the address and
+     *  the transport its link was started on. */
+    private class Cleanup(val claim: Long, val transport: BleTransport)
+
+    /** Close [device]'s link for [cleanup]'s session, unless a newer session
+     *  has claimed the address since. Never throws. */
+    private suspend fun releaseLink(device: BleTransport.DeviceHandle, cleanup: Cleanup) {
+        if (!releases.owns(device.address, cleanup.claim)) {
+            Log.i(TAG, "${device.address} is owned by a newer session; leaving its link alone")
+            return
+        }
+        runCatching { cleanup.transport.disconnect(device) }
+            .onFailure { Log.w(TAG, "Scale release failed", it) }
+    }
+
+    private suspend fun session(device: BleTransport.DeviceHandle, advertisedName: String, gen: Int, cleanup: Cleanup) {
         reconnectingSession(
             // The slot's key, so the dose scale's episodes don't land in the
             // cup scale's timeline.
@@ -382,12 +411,12 @@ class ScaleBleManager(
             timeline = timeline,
             lurkPolicy = { lurkPolicy() },
             establishPending = if (transport.supportsPendingConnect) {
-                { establish(device, advertisedName, gen, firstConnect = false, pending = true) }
+                { establish(device, advertisedName, gen, cleanup, firstConnect = false, pending = true) }
             } else {
                 null
             },
             establish = { firstConnect ->
-                establish(device, advertisedName, gen, firstConnect = firstConnect)
+                establish(device, advertisedName, gen, cleanup, firstConnect = firstConnect)
             },
             awaitDrop = {
                 transport.connectionState(device).first {
@@ -428,6 +457,7 @@ class ScaleBleManager(
         advertisedName: String,
         /** The session's ownership token (see [publish]). */
         gen: Int,
+        cleanup: Cleanup,
         firstConnect: Boolean,
         /** A long-lived pending (autoConnect) connect instead of a direct one. */
         pending: Boolean = false,
@@ -440,7 +470,7 @@ class ScaleBleManager(
         } catch (t: Throwable) {
             // Whatever the attempt left half-open goes, so the next one starts
             // from a clean GATT (and a cancelled one leaves nothing behind).
-            withContext(NonCancellable) { runCatching { transport.disconnect(device) } }
+            withContext(NonCancellable) { releaseLink(device, cleanup) }
             throw t
         }
         onStatus("Scale connected — discovering services…")
@@ -597,6 +627,7 @@ class ScaleBleManager(
         session?.cancel()
         sessionJob = null
         val d = device
+        val cleanup = Cleanup(linkClaim, linkTransport)
         // Leave the shared recording; the capture file closes only once the
         // last device (DE1 or scale) has disconnected. Synchronised with the
         // session-side open (review #36).
@@ -622,9 +653,12 @@ class ScaleBleManager(
         if (d != null || session != null) {
             val job = scope.launch {
                 session?.join()
-                if (d != null) transport.disconnect(d)
+                if (d != null) releaseLink(d, cleanup)
             }
             release = job
+            // A finished release is forgotten, so it can't hold up a later
+            // pairing ([awaitRelease]).
+            job.invokeOnCompletion { if (release === job) release = null }
             if (d != null) releases.track(d.address, job)
         }
         _state.value = State.DISCONNECTED

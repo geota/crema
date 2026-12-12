@@ -41,6 +41,7 @@ class ScaleOwnershipTest {
     private class FakeTransport(
         private val lateOn: Int = 0,
         private val releaseMs: Long = 0,
+        private val releaseFails: Boolean = false,
     ) : BleTransport {
         val late = CompletableDeferred<Unit>()
         val connects = AtomicInteger()
@@ -57,6 +58,7 @@ class ScaleOwnershipTest {
         }
         override suspend fun disconnect(device: BleTransport.DeviceHandle) {
             withContext(NonCancellable) { delay(releaseMs) }
+            if (releaseFails) error("not this transport's handle")
             state.value = BleTransport.ConnState.DISCONNECTED
             events += "released"
         }
@@ -155,6 +157,64 @@ class ScaleOwnershipTest {
         } finally {
             cup.close()
             dose.close()
+        }
+    }
+
+    @Test
+    fun `a release that fails doesn't hold up the next pairing`() {
+        val t = FakeTransport(releaseFails = true)
+        val m = scale(t, AddressReleases())
+        try {
+            m.connect(bookoo, "BOOKOO_SC 1111")
+            assertTrue(await(m.state, ScaleBleManager.State.READY))
+            m.disconnect()
+            assertTrue(kotlinx.coroutines.runBlocking { m.awaitRelease() }, "released, if not cleanly")
+            assertTrue(kotlinx.coroutines.runBlocking { m.awaitRelease() }, "and again for the next choice")
+        } finally {
+            m.close()
+        }
+    }
+
+    @Test
+    fun `a cleanup that comes after the wait cap leaves the new owner's link alone`() {
+        // The abandoned attempt answers only after the replacement has waited
+        // its 200 ms and connected: its cleanup and the release must not drop
+        // the new link.
+        val t = FakeTransport(lateOn = 1)
+        val m = scale(t, AddressReleases(waitMs = 200))
+        try {
+            m.connect(bookoo, "BOOKOO_SC 1111")
+            val deadline = System.currentTimeMillis() + 5_000
+            while (t.connects.get() < 1 && System.currentTimeMillis() < deadline) Thread.sleep(5)
+            m.disconnect()
+            m.connect(bookoo, "BOOKOO_SC 1111")
+            assertTrue(await(m.state, ScaleBleManager.State.READY), t.events.toString())
+            t.late.complete(Unit)
+            Thread.sleep(500)
+            assertEquals(ScaleBleManager.State.READY, m.state.value, t.events.toString())
+            val events = t.events.toList()
+            assertFalse("released" in events.drop(events.indexOf("connect 2")), "no release after the new connect: $events")
+        } finally {
+            m.close()
+        }
+    }
+
+    @Test
+    fun `a release goes to the transport the link was started on`() {
+        val radio = FakeTransport()
+        val other = FakeTransport()
+        val switchable = coffee.crema.ble.proxy.SwitchableBleTransport(radio)
+        val m = scale(switchable, AddressReleases())
+        try {
+            m.connect(bookoo, "BOOKOO_SC 1111")
+            assertTrue(await(m.state, ScaleBleManager.State.READY))
+            switchable.setDelegate(other) // e.g. the device became a remote meanwhile
+            m.disconnect()
+            assertTrue(kotlinx.coroutines.runBlocking { m.awaitRelease() })
+            assertEquals(listOf("connect 1", "released"), radio.events.toList())
+            assertEquals(emptyList(), other.events.toList())
+        } finally {
+            m.close()
         }
     }
 }

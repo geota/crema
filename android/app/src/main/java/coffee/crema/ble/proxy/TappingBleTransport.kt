@@ -66,6 +66,10 @@ class TappingBleTransport(
 
     override suspend fun disconnect(device: BleTransport.DeviceHandle) = delegate.disconnect(device)
 
+    // Its disconnect only forwards, so a late cleanup may go straight to the
+    // delegate's own transport.
+    override fun boundTransport(): BleTransport = delegate.boundTransport()
+
     // Forward the optional methods (see SwitchableBleTransport): the defaults
     // would silently disable the real radio's behaviour while hosting.
     override fun resolveByAddress(address: String, name: String?): BleTransport.DeviceHandle? =

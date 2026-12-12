@@ -163,6 +163,14 @@ interface BleTransport {
     suspend fun disconnect(device: DeviceHandle)
 
     /**
+     * The transport that carries a link started now: this one, or for a
+     * transport that switches between radios (the LAN proxy) the one in
+     * effect. A late cleanup uses it, so it can't reach a transport switched
+     * in since with a handle that isn't its own.
+     */
+    fun boundTransport(): BleTransport = this
+
+    /**
      * The live connection state of [device]. A [StateFlow]; safe to use for UI
      * — it is connection *state*, not a notification stream, so latest-wins is
      * correct here.
