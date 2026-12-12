@@ -9,7 +9,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.launchIn
@@ -366,14 +370,25 @@ class NordicBleTransport(context: Context) : BleTransport {
         // one takes, so retry generously with a longer settle delay between tries.
         // The DE1 and mainstream scales still connect on the first attempt, so this
         // only lengthens the tail for the devices that need it.
-        centralManager.connect(
-            peripheral = peripheral,
-            options = CentralManager.ConnectionOptions.Direct(
-                timeout = 10.seconds,
-                retry = 6,
-                retryDelay = 2.seconds,
-            ),
-        )
+        try {
+            centralManager.connect(
+                peripheral = peripheral,
+                options = CentralManager.ConnectionOptions.Direct(
+                    timeout = 10.seconds,
+                    retry = 6,
+                    retryDelay = 2.seconds,
+                ),
+            )
+        } catch (t: TimeoutCancellationException) {
+            // Nordic reports its own Direct timeout (an absent or asleep device
+            // never answered) as a TimeoutCancellationException. Thrown at a
+            // caller that is still active, it is a failed connect, not a
+            // cancellation: rethrown as one it ended the managers' reconnect
+            // sessions silently (owner report 2026-12-11). The caller's own
+            // cancellation still propagates.
+            currentCoroutineContext().ensureActive()
+            throw BleLinkException("${handle.address} did not answer the connect (${t.message})", t)
+        }
         // Linked; service discovery follows (timed separately by the caller).
         onLinkUp()
         awaitServices(handle, peripheral)
@@ -456,10 +471,30 @@ class NordicBleTransport(context: Context) : BleTransport {
      * StateFlow that emits Unknown, then Discovering, then Discovered (or Failed).
      */
     private suspend fun awaitServices(handle: NordicDeviceHandle, peripheral: Peripheral) {
-        when (
-            val resolved = peripheral.services()
-                .first { it is RemoteServices.Discovered || it is RemoteServices.Failed }
-        ) {
+        // Bounded, and ended by a drop: if the link goes during discovery,
+        // Nordic puts services back to Unknown and a direct link never comes
+        // back, so waiting for Discovered/Failed alone hung the connect in
+        // DISCOVERING for good — "stuck connecting" (owner report 2026-12-11).
+        // Decenza bounds the same step (DISCOVERY_TIMEOUT_MS, 20 s).
+        val outcome: Any? = withTimeoutOrNull(DISCOVERY_TIMEOUT_MS) {
+            merge(
+                peripheral.services().filter { it is RemoteServices.Discovered || it is RemoteServices.Failed },
+                peripheral.state.filter { it is ConnectionState.Disconnected },
+            ).first()
+        }
+        if (outcome == null || outcome is ConnectionState.Disconnected) {
+            // Close what is left so the next attempt starts from a clean GATT.
+            withContext(NonCancellable) { runCatching { peripheral.disconnect() } }
+            states[handle]?.value = BleTransport.ConnState.DISCONNECTED
+            throw BleLinkException(
+                if (outcome == null) {
+                    "Service discovery on ${handle.address} timed out after ${DISCOVERY_TIMEOUT_MS / 1000}s"
+                } else {
+                    "${handle.address} dropped during service discovery"
+                },
+            )
+        }
+        when (val resolved = outcome as RemoteServices) {
             is RemoteServices.Failed -> error("Service discovery failed: ${resolved.reason}")
             is RemoteServices.Discovered -> {
                 // Capture the discovered service UUIDs for scale identification
@@ -759,6 +794,10 @@ class NordicBleTransport(context: Context) : BleTransport {
          *  the scan — the BLE stack can briefly still reject a scan right after
          *  power-on, and this keeps the retry from looping tightly across it. */
         const val SCAN_RESTART_SETTLE_MS = 500L
+
+        /** Longest service discovery may take before the connect fails
+         *  (Decenza's DISCOVERY_TIMEOUT_MS). */
+        const val DISCOVERY_TIMEOUT_MS = 20_000L
 
         /** Notification silence required before an advert from a "connected"
          *  device is treated as a dead-link signal rather than a peripheral

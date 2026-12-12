@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	ADVERTISEMENT_TIMEOUT_MS,
 	LAST_DEVICES_KEY,
 	LaunchReconnect,
+	SCALE_LAUNCH_RETRY_MS,
 	forgetDevice,
 	readLastDevices,
 	rememberDevice,
@@ -375,6 +377,59 @@ describe('CremaApp wiring', () => {
 		await app.reconnectLastOnLaunch(fakeBluetooth([de1, scale]));
 		expect(spies.de1Known).toHaveBeenCalledWith(de1);
 		expect(spies.scaleKnown).toHaveBeenCalledWith(scale);
+	});
+
+	it('a remembered scale that was out of reach at launch is tried again a minute later', async () => {
+		vi.useFakeTimers();
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		const { app, spies } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		try {
+			const first = app.reconnectLastOnLaunch(fakeBluetooth([scale]));
+			await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+			await first;
+			expect(spies.scaleKnown).not.toHaveBeenCalled();
+			expect(scale.watchAdvertisements).toHaveBeenCalledOnce();
+			// It used to get that one try; now the next pass starts after SCALE_LAUNCH_RETRY_MS.
+			await vi.advanceTimersByTimeAsync(SCALE_LAUNCH_RETRY_MS);
+			expect(scale.watchAdvertisements).toHaveBeenCalledTimes(2);
+			advertise(scale);
+			await vi.waitFor(() => expect(spies.scaleKnown).toHaveBeenCalledWith(scale));
+		} finally {
+			app.dispose();
+		}
+	});
+
+	it('a Disconnect after the missed launch pass stops the retries', async () => {
+		vi.useFakeTimers();
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		const { app, spies } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		try {
+			const first = app.reconnectLastOnLaunch(fakeBluetooth([scale]));
+			await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+			await first;
+			await app.disconnectScale();
+			await vi.advanceTimersByTimeAsync(SCALE_LAUNCH_RETRY_MS);
+			advertise(scale);
+			await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+			expect(spies.scaleKnown).not.toHaveBeenCalled();
+		} finally {
+			app.dispose();
+		}
+	});
+
+	it('dispose clears a pending scale retry', async () => {
+		vi.useFakeTimers();
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		const { app } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		const first = app.reconnectLastOnLaunch(fakeBluetooth([scale]));
+		await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+		await first;
+		app.dispose();
+		await vi.advanceTimersByTimeAsync(SCALE_LAUNCH_RETRY_MS);
+		expect(scale.watchAdvertisements).toHaveBeenCalledOnce();
 	});
 
 	it('a user Connect during the wait cancels it', async () => {

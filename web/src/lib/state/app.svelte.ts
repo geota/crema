@@ -176,6 +176,7 @@ import { setFirmwareUnloadGuard } from '#lib/shell/wake-lock.js';
 import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	LaunchReconnect,
+	SCALE_LAUNCH_RETRY_MS,
 	forgetDevice,
 	hasRememberedDevice,
 	readLastDevices,
@@ -2114,7 +2115,7 @@ export class CremaApp {
 		/** Only this device (the scale, after a firmware flash). */
 		only?: DeviceKind
 	): Promise<void> {
-		await this.#launch.run({
+		const outcomes = await this.#launch.run({
 			bluetooth,
 			isIdle: (kind) => {
 				if (only !== undefined && kind !== only) return false;
@@ -2147,6 +2148,42 @@ export class CremaApp {
 				}
 			}
 		});
+		for (const kind of ['scale', 'dose-scale'] as const) {
+			if (only !== undefined && only !== kind) continue;
+			const state = kind === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
+			const missed =
+				outcomes[kind] === 'not-found' || (outcomes[kind] === 'connecting' && state === 'failed');
+			if (missed) this.#retryScaleLater(kind, bluetooth);
+		}
+	}
+
+	/** The next pass for a remembered scale the last one couldn't reach. */
+	readonly #scaleRetry: Record<'scale' | 'dose-scale', ReturnType<typeof setTimeout> | null> = {
+		scale: null,
+		'dose-scale': null
+	};
+
+	/**
+	 * A remembered scale that was off or out of reach at launch, or whose
+	 * first connect failed, is tried again every {@link SCALE_LAUNCH_RETRY_MS}
+	 * (Android's 60 s lurk tier), each pass waiting for it to advertise. It
+	 * used to get one try per launch (owner report 2026-12-11). The pass
+	 * itself skips a scale the user connected, disconnected or forgot since.
+	 */
+	#retryScaleLater(kind: 'scale' | 'dose-scale', bluetooth: Bluetooth | undefined): void {
+		this.#clearScaleRetry(kind);
+		this.#scaleRetry[kind] = setTimeout(() => {
+			this.#scaleRetry[kind] = null;
+			void this.reconnectLastOnLaunch(bluetooth, kind).catch((e: unknown) => {
+				this.state.log(`${kind === 'scale' ? 'Scale' : 'Dose scale'} reconnect failed: ${describeError(e)}`);
+			});
+		}, SCALE_LAUNCH_RETRY_MS);
+	}
+
+	#clearScaleRetry(kind: 'scale' | 'dose-scale'): void {
+		const timer = this.#scaleRetry[kind];
+		if (timer !== null) clearTimeout(timer);
+		this.#scaleRetry[kind] = null;
 	}
 
 	// ---- Reconnect kicks --------------------------------------------------
@@ -2392,7 +2429,9 @@ export class CremaApp {
 		const state = role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
 		const previous = readLastDevices()[role];
 		const remembered = replace ? null : previous;
-		if (this.scalePairing || (!remembered && this.scaleAssignmentLocked) || linkWanted(state)) return;
+		// Choose another may replace a scale that is still (re)connecting: the
+		// chooser's connect drops that attempt first.
+		if (this.scalePairing || (!remembered && this.scaleAssignmentLocked) || (!replace && linkWanted(state))) return;
 		if (refuseConnect()) return;
 		if ((role === 'scale' ? this.#scaleFlashPause : this.#doseScaleFlashPause).holdConnect()) return;
 		this.#launch.cancel(role);
@@ -2425,10 +2464,15 @@ export class CremaApp {
 
 	/** User disconnect retains the assignment and affects this role only. */
 	async disconnectScale(): Promise<void> {
-		if (!this.scalePairing) await this.#disconnectScaleRole('scale');
+		if (this.#mayDisconnectScaleRole('scale')) await this.#disconnectScaleRole('scale');
 	}
 	async disconnectDoseScale(): Promise<void> {
-		if (!this.scalePairing) await this.#disconnectScaleRole('dose-scale');
+		if (this.#mayDisconnectScaleRole('dose-scale')) await this.#disconnectScaleRole('dose-scale');
+	}
+	/** No pairing under way, or this role's own connect, which Cancel ends. */
+	#mayDisconnectScaleRole(role: 'scale' | 'dose-scale'): boolean {
+		const p = this.scalePairing;
+		return !p || (p.role === role && p.stage === 'connecting');
 	}
 	async #disconnectScaleRole(role: 'scale' | 'dose-scale'): Promise<void> {
 		this.#launch.cancel(role);
@@ -3354,6 +3398,8 @@ export class CremaApp {
 		this.idleSleep.stop();
 		this.clearScaleHeartbeat();
 		this.#clearDoseScaleHeartbeat();
+		this.#clearScaleRetry('scale');
+		this.#clearScaleRetry('dose-scale');
 		this.localRecipe?.dispose();
 	}
 

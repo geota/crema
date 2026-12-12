@@ -335,3 +335,11 @@ enum class BleWriteType {
  */
 internal fun writeTypeFor(withoutResponse: Boolean): BleWriteType =
     if (withoutResponse) BleWriteType.WITHOUT_RESPONSE else BleWriteType.DEFAULT
+
+/**
+ * A link that did not come up: a connect nobody answered, a service discovery
+ * that timed out or lost the link. An [java.io.IOException], never a
+ * cancellation, so the managers' reconnect supervisors back off and retry
+ * rather than end the session (see [isOwnCancellation]).
+ */
+class BleLinkException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)

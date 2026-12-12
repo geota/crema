@@ -628,7 +628,10 @@ export class BleDevice implements De1Transport {
 		const gatt = this.device.gatt;
 		if (this.userDisconnected || !gatt?.connected) return [];
 		try {
-			const services = await gatt.getPrimaryServices();
+			// Bounded like every other GATT operation: an answer that never
+			// comes would hold the connect program (and the UI's
+			// "Connecting…") for good.
+			const services = await this.bounded('service discovery', () => gatt.getPrimaryServices());
 			return services.map((s) => s.uuid.toLowerCase());
 		} catch {
 			return [];

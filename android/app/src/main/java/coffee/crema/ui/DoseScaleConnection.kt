@@ -2,7 +2,9 @@ package coffee.crema.ui
 
 import coffee.crema.ble.BleScanner
 import coffee.crema.ble.BleTransport
+import coffee.crema.ble.KickAction
 import coffee.crema.ble.ScaleBleManager
+import coffee.crema.ble.planKick
 import coffee.crema.ble.showsReconnecting
 import coffee.crema.ble.toLinkState
 import kotlinx.coroutines.CoroutineDispatcher
@@ -258,16 +260,27 @@ internal class DoseScaleConnection(
     }
 
     /** Reconnect the remembered dose scale now (the app came back, the
-     *  screen unlocked, Bluetooth came back on): its link's own reconnect
-     *  when one runs, else a fresh connect. */
+     *  screen unlocked, Bluetooth came back on, or the user tapped "Retry
+     *  now"): the cup scale's rule ([planKick]) — its session's wait is cut
+     *  short (a user retry also abandons a stuck attempt), else a fresh
+     *  connect. A live session between attempts reads CONNECTING, so the
+     *  link state alone no longer turns the kick away. */
     fun kick(trigger: coffee.crema.ble.ReconnectTrigger) {
-        if (remote || _state.value.rememberedAddress == null || flashHeld || doseScale.isUserDisconnected) return
-        when (doseScale.state.value) {
-            ScaleBleManager.State.READY, ScaleBleManager.State.CONNECTING,
-            ScaleBleManager.State.DISCOVERING, ScaleBleManager.State.SUBSCRIBING, ScaleBleManager.State.SCANNING -> return
-            else -> Unit
+        if (remote || _state.value.rememberedAddress == null || flashHeld) return
+        val link = doseScale.state.value
+        val action = planKick(
+            remembered = true,
+            userDisconnected = doseScale.isUserDisconnected,
+            phase = doseScale.reconnectPhase,
+            link = link.toLinkState(),
+            // The dose scan is short-lived ([scanTimeoutMs]): let it run.
+            scanAgeMs = if (link == ScaleBleManager.State.SCANNING) 0L else null,
+        )
+        when (action) {
+            KickAction.NONE -> Unit
+            KickAction.KICK_SESSION -> doseScale.kickReconnect(trigger)
+            KickAction.DIRECT_CONNECT -> directOrScan()
         }
-        if (doseScale.kickReconnect(trigger) == coffee.crema.ble.ReconnectKicker.Result.IGNORED_IDLE) directOrScan()
     }
 
     /** A DE1 firmware flash started or ended (as [ScaleFlashPause]). */

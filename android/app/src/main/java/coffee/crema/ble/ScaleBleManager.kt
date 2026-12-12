@@ -9,6 +9,7 @@ import coffee.crema.core.ScaleUuids as CoreScaleUuids
 import coffee.crema.core.scaleScanUuids
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -110,6 +112,8 @@ class ScaleBleManager(
     private val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.NoFaults,
     /** The core slot this scale feeds: the cup scale, or the dose scale (#665). */
     val slot: ScaleSlot = ScaleSlot.CUP,
+    /** One direct connect + discovery, at most (tests shorten it). */
+    private val connectAttemptTimeoutMs: Long = CONNECT_ATTEMPT_TIMEOUT_MS,
 ) {
     enum class State { IDLE, SCANNING, CONNECTING, DISCOVERING, SUBSCRIBING, READY, DISCONNECTED }
 
@@ -294,15 +298,37 @@ class ScaleBleManager(
         // One supervisor coroutine owns connect → (drop → reconnect)*; a
         // user-initiated disconnect() cancels it.
         sessionJob?.cancel()
+        sessionAttempts = 0
+        directNext = false
         val gen = ++sessionGen
         sessionJob = scope.launch { session(device, advertisedName, gen) }
     }
 
-    /** Attempt a reconnect NOW — the scale twin of [De1BleManager.kickReconnect]. */
+    /** Attempt a reconnect NOW — the scale twin of [De1BleManager.kickReconnect].
+     *  A user's "Retry now" also abandons an attempt in flight for a fresh one
+     *  ([ReconnectKicker.retryNow]). The attempt a kick starts connects
+     *  directly: the app came back, the user asked, or the scale is nearby. */
     fun kickReconnect(trigger: ReconnectTrigger): ReconnectKicker.Result {
-        if (userInitiated || !autoReconnectEnabled || heldForFirmwareFlash) return ReconnectKicker.Result.IGNORED_IDLE
-        return kicker.kick(trigger)
+        if (userInitiated || heldForFirmwareFlash) return ReconnectKicker.Result.IGNORED_IDLE
+        val userRetry = trigger == ReconnectTrigger.USER_RETRY
+        if (!autoReconnectEnabled && !userRetry) return ReconnectKicker.Result.IGNORED_IDLE
+        val r = if (userRetry) kicker.retryNow(trigger) else kicker.kick(trigger)
+        if (r == ReconnectKicker.Result.KICKED || r == ReconnectKicker.Result.RESET_PENDING) directNext = true
+        return r
     }
+
+    /** The next reconnect attempt connects directly instead of waiting for the
+     *  scale to advertise — set by a kick ([kickReconnect]). */
+    @Volatile
+    private var directNext = false
+
+    /** Reconnect attempts in a row that didn't see the scale advertise. */
+    @Volatile
+    private var consecutiveAdvertMisses = 0
+
+    /** Direct-or-scan connect attempts in the current session ([connect]). */
+    @Volatile
+    private var sessionAttempts = 0
 
     /**
      * Establish the scale link, then watch for drops and auto-reconnect (M0) —
@@ -313,7 +339,9 @@ class ScaleBleManager(
      */
     private suspend fun session(device: BleTransport.DeviceHandle, advertisedName: String, gen: Int) {
         reconnectingSession(
-            label = "Scale",
+            // The slot's key, so the dose scale's episodes don't land in the
+            // cup scale's timeline.
+            label = slot.timelineDevice,
             logTag = TAG,
             status = onStatus,
             isUserInitiated = { userInitiated },
@@ -371,14 +399,14 @@ class ScaleBleManager(
     ) {
         _state.value = State.CONNECTING
         onStatus(if (firstConnect) "Connecting to scale…" else "Reconnecting to scale…")
-        if (!pending) timeline?.mark(slot.timelineDevice, ReconnectPhase.GATT_CONNECT)
-        // BleTransport.connect suspends until connected AND services discovered;
-        // onLinkUp splits the GATT connect from discovery for the timeline.
-        val onLinkUp: () -> Unit = {
-            _state.value = State.DISCOVERING
-            timeline?.mark(slot.timelineDevice, ReconnectPhase.DISCOVER)
+        try {
+            link(device, pending)
+        } catch (t: Throwable) {
+            // Whatever the attempt left half-open goes, so the next one starts
+            // from a clean GATT (and a cancelled one leaves nothing behind).
+            withContext(NonCancellable) { runCatching { transport.disconnect(device) } }
+            throw t
         }
-        if (pending) transport.connectWhenAvailable(device, onLinkUp) else transport.connect(device, onLinkUp)
         _state.value = State.DISCOVERING
         onStatus("Scale connected — discovering services…")
 
@@ -464,12 +492,64 @@ class ScaleBleManager(
         observeJob = notifications.onEach { handleNotification(it) }.launchIn(scope)
     }
 
+    /**
+     * Bring the GATT link up for one attempt: connect + discover services.
+     *
+     * - A pending (lurk) connect waits as long as it takes for the scale to
+     *   advertise; the transport bounds its discovery.
+     * - A session's first attempt, or one a kick asked for, connects directly.
+     * - Any other RE-connect first waits for the scale to advertise, as the DE1
+     *   does and as Decenza reconnects scales: a blind direct connect to an
+     *   absent scale holds the radio in "connecting" for each attempt,
+     *   competing with the DE1 and the other scale, and buys nothing (an off
+     *   scale can't be woken by a connect). Every
+     *   [DIRECT_FALLBACK_EVERY_N_MISSES]th miss tries a direct connect anyway,
+     *   in case the address-filtered scan misses the scale.
+     * - A direct connect + discovery is bounded as a whole by
+     *   [connectAttemptTimeoutMs] (Decenza's 20 s scale connection timeout).
+     */
+    private suspend fun link(device: BleTransport.DeviceHandle, pending: Boolean) {
+        // BleTransport.connect suspends until connected AND services discovered;
+        // onLinkUp splits the GATT connect from discovery for the timeline.
+        val onLinkUp: () -> Unit = {
+            _state.value = State.DISCOVERING
+            timeline?.mark(slot.timelineDevice, ReconnectPhase.DISCOVER)
+        }
+        if (pending) {
+            transport.connectWhenAvailable(device, onLinkUp)
+            return
+        }
+        // The session's first attempt connects directly (the scanner or the
+        // remembered address just handed us the scale); every later one —
+        // after a drop, or a first connect that failed — looks first.
+        val sessionFirst = sessionAttempts++ == 0
+        val kicked = directNext.also { directNext = false }
+        if (!sessionFirst && !kicked && !transport.isLinkHeldByStack(device)) {
+            timeline?.mark(slot.timelineDevice, ReconnectPhase.SCAN)
+            onStatus("Looking for the scale…")
+            if (transport.awaitAdvertisement(device, RECONNECT_SCAN_TIMEOUT_MS)) {
+                consecutiveAdvertMisses = 0
+            } else {
+                consecutiveAdvertMisses++
+                if (consecutiveAdvertMisses % DIRECT_FALLBACK_EVERY_N_MISSES != 0) {
+                    throw BleLinkException("Scale not seen advertising within ${RECONNECT_SCAN_TIMEOUT_MS / 1000}s")
+                }
+                onStatus("Scale not seen advertising — trying a direct connect")
+            }
+        }
+        timeline?.mark(slot.timelineDevice, ReconnectPhase.GATT_CONNECT)
+        withTimeoutOrNull(connectAttemptTimeoutMs) { transport.connect(device, onLinkUp) }
+            ?: throw BleLinkException("Scale did not connect within ${connectAttemptTimeoutMs / 1000}s")
+    }
+
     fun disconnect() {
         // Mark intentional BEFORE cancelling so the session loop knows not to
         // reconnect.
         userInitiated = true
+        directNext = false
         timeline?.end(slot.timelineDevice, ReconnectOutcome.CANCELLED)
-        sessionJob?.cancel()
+        val session = sessionJob
+        session?.cancel()
         sessionJob = null
         val d = device
         // Leave the shared recording; the capture file closes only once the
@@ -492,8 +572,13 @@ class ScaleBleManager(
         // weight and a reconnect starts clean (AND4). The De1 manager resets
         // the whole core on its disconnect; this is the scale-only equivalent.
         slot.disconnect(bridge)?.let(onCoreOutput)
-        if (d != null) {
-            release = scope.launch { transport.disconnect(d) }
+        // The release covers the cancelled session too: a replacement waits
+        // until its teardown has run, so the slot reads idle again.
+        if (d != null || session != null) {
+            release = scope.launch {
+                session?.join()
+                if (d != null) transport.disconnect(d)
+            }
         }
         _state.value = State.DISCONNECTED
         onStatus("Scale disconnected")
@@ -717,8 +802,11 @@ class ScaleBleManager(
      */
     private fun handleCommandNotification(notification: BleTransport.Notification) {
         val tMs = notification.atMs
-        recorder.recordInbound(FF12_SRC, notification.data, tMs)
-        Log.d(TAG, "$FF12_SRC notification: ${Hex.encode(notification.data)}")
+        // The cup slot keeps the `SCALE_FF12` label older captures use; the
+        // dose slot records its own source, so its lines replay into its slot.
+        val src = if (slot == ScaleSlot.CUP) FF12_SRC else slot.commandSource.name
+        recorder.recordInbound(src, notification.data, tMs)
+        Log.d(TAG, "$src notification: ${Hex.encode(notification.data)}")
         feedCore(slot.commandSource, notification.data, tMs, "Scale command")
     }
 
@@ -760,6 +848,16 @@ class ScaleBleManager(
 
         /** Spacing before the single write retry (Decenza's retry delay). */
         private const val WRITE_RETRY_DELAY_MS = 500L
+
+        /** How long a re-connect waits for the scale to advertise (the DE1's). */
+        private const val RECONNECT_SCAN_TIMEOUT_MS = 12_000L
+
+        /** Every Nth advert miss in a row tries a direct connect anyway (the DE1's). */
+        private const val DIRECT_FALLBACK_EVERY_N_MISSES = 3
+
+        /** One direct connect + service discovery, at most (Decenza's 20 s
+         *  scale connection timeout). */
+        internal const val CONNECT_ATTEMPT_TIMEOUT_MS = 20_000L
 
         /**
          * Capture `src` label for inbound notifications from the Bookoo command

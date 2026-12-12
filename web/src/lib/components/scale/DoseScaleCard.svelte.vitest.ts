@@ -108,4 +108,25 @@ describe('DoseScaleCard', () => {
 		expect(c.cbs.chooseAnotherScale).toHaveBeenCalledWith('dose-scale');
 		expect(c.cbs.forgetDoseScale).toHaveBeenCalledOnce();
 	});
+
+	it('stuck connecting: Cancel, Choose another and Forget stay offered', () => {
+		const c = card({ ...NO_DOSE_SCALE, remembered: true, state: 'connecting' });
+		expect(c.text()).toContain('Connecting…');
+		for (const name of ['Cancel', 'Choose another', 'Forget']) {
+			expect(c.button(name)?.disabled, name).toBe(false);
+		}
+		c.button('Cancel')!.click();
+		c.button('Choose another')!.click();
+		c.button('Forget')!.click();
+		expect(c.cbs.disconnectDoseScale).toHaveBeenCalledOnce();
+		expect(c.cbs.chooseAnotherScale).toHaveBeenCalledWith('dose-scale');
+		expect(c.cbs.forgetDoseScale).toHaveBeenCalledOnce();
+	});
+
+	it('reconnecting: Retry now, Disconnect, Choose another and Forget', () => {
+		const c = card({ ...NO_DOSE_SCALE, remembered: true, state: 'reconnecting' });
+		for (const name of ['Retry now', 'Disconnect', 'Choose another', 'Forget']) {
+			expect(c.button(name)?.disabled, name).toBe(false);
+		}
+	});
 });

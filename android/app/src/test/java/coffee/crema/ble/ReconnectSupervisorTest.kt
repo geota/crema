@@ -3,6 +3,9 @@ package coffee.crema.ble
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -33,6 +36,8 @@ class ReconnectSupervisorTest {
         var drop = CompletableDeferred<Unit>()
         /** When set, an attempt suspends until completed (to kick mid-attempt). */
         var attemptGate: CompletableDeferred<Unit>? = null
+        /** Attempts that fail the way Nordic's own connect timeout does. */
+        var strayTimeoutOn: (attempt: Int) -> Boolean = { false }
         val statuses = mutableListOf<String>()
         val kicker = ReconnectKicker(nowMs = { scope.currentTime })
         val timeline = ReconnectTimelineRecorder(nowMs = { scope.currentTime }, wallMs = { 0L })
@@ -47,6 +52,7 @@ class ReconnectSupervisorTest {
                 establish = {
                     attemptsAt += scope.currentTime
                     attemptGate?.await()
+                    if (strayTimeoutOn(attemptsAt.size)) throw strayTimeout()
                     if (!connectOk(attemptsAt.size)) error("not found")
                 },
                 awaitDrop = { drop.await() },
@@ -238,4 +244,76 @@ class ReconnectSupervisorTest {
         assertEquals(1, rig.teardowns)
         assertEquals(ReconnectKicker.Phase.IDLE, rig.kicker.phase)
     }
+
+    @Test
+    fun `a connect timeout that is not the session's own is a failed attempt, not the end`() = runTest {
+        // Nordic's Direct(timeout) throws a TimeoutCancellationException at a
+        // caller that is still active. It used to end the session silently:
+        // no backoff, no lurk, no teardown log — the device never came back.
+        val rig = Rig(this)
+        rig.strayTimeoutOn = { it == 1 }
+        rig.connectOk = { it == 2 }
+        val job = rig.start()
+        advanceTimeBy(2) // the stray timeout's own 1 ms
+        runCurrent()
+        assertTrue(job.isActive, "the session survives the timed-out connect")
+        assertEquals(0, rig.teardowns)
+        assertEquals(ReconnectKicker.Phase.WAITING, rig.kicker.phase)
+        advanceTimeBy(backoffMs(1) + 1)
+        runCurrent()
+        assertEquals(2, rig.attemptsAt.size)
+        assertEquals(ReconnectKicker.Phase.CONNECTED, rig.kicker.phase)
+        assertTrue(rig.statuses.any { "connection failed" in it }, rig.statuses.joinToString("\n"))
+        job.cancel()
+    }
+
+    @Test
+    fun `the session's own cancellation still ends it`() = runTest {
+        val rig = Rig(this)
+        rig.attemptGate = CompletableDeferred()
+        val job = rig.start()
+        runCurrent()
+        job.cancel()
+        runCurrent()
+        assertFalse(job.isActive)
+        assertEquals(1, rig.attemptsAt.size)
+        assertEquals(ReconnectKicker.Phase.IDLE, rig.kicker.phase)
+    }
+
+    @Test
+    fun `a user retry abandons a stuck attempt and starts a fresh one now`() = runTest {
+        val rig = Rig(this)
+        rig.connectOk = { it == 2 }
+        rig.attemptGate = CompletableDeferred() // the first attempt never ends
+        val job = rig.start()
+        runCurrent()
+        assertEquals(ReconnectKicker.Phase.ATTEMPTING, rig.kicker.phase)
+        rig.attemptGate = null
+        advanceTimeBy(30_000)
+        val retryAt = currentTime
+        assertEquals(ReconnectKicker.Result.KICKED, rig.kicker.retryNow(ReconnectTrigger.USER_RETRY))
+        runCurrent()
+        assertEquals(listOf(0L, retryAt), rig.attemptsAt)
+        assertEquals(ReconnectKicker.Phase.CONNECTED, rig.kicker.phase)
+        job.cancel()
+    }
+
+    @Test
+    fun `a user retry between attempts is a plain kick`() = runTest {
+        val rig = Rig(this)
+        val job = rig.start()
+        runCurrent()
+        assertEquals(ReconnectKicker.Phase.WAITING, rig.kicker.phase)
+        assertEquals(ReconnectKicker.Result.KICKED, rig.kicker.retryNow(ReconnectTrigger.USER_RETRY))
+        runCurrent()
+        assertEquals(2, rig.attemptsAt.size)
+        job.cancel()
+    }
+}
+
+/** A real TimeoutCancellationException, thrown by a timeout that isn't the caller's. */
+internal suspend fun strayTimeout(): Throwable = try {
+    withTimeout(1) { awaitCancellation() }
+} catch (t: TimeoutCancellationException) {
+    t
 }
