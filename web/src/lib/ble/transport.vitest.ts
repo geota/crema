@@ -377,6 +377,29 @@ describe('BleDevice GATT time limits', () => {
 		t.ble.disconnect();
 	});
 
+	it("a cancelled attempt's late discovery timeout leaves the replacement link alone", async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		Object.assign(t.gatt, { getPrimaryServices: vi.fn(() => new Promise(() => undefined)) });
+		const hung = t.ble.discoveredServiceUuids();
+		// Cancel, then Reconnect at once: a new BleDevice on the same browser device.
+		t.ble.disconnect();
+		const recorder = new ReconnectTimelineRecorder(
+			() => Date.now(),
+			() => 0
+		);
+		const next = new BleDevice(t.device as unknown as BluetoothDevice, recorder, () => Date.now());
+		await next.connectGatt();
+		const disconnects = t.gatt.disconnect.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(GATT_TIMEOUTS.operationMs);
+		expect(await hung).toEqual([]);
+		expect(t.gatt.disconnect.mock.calls.length).toBe(disconnects);
+		expect(t.gatt.connected).toBe(true);
+		expect(next.connectionState).toBe('connected');
+		next.disconnect();
+	});
+
 	it('a hung write frees the queue and drops the link into the reconnect loop', async () => {
 		const t = watchingSetup();
 		t.script.ok = true;

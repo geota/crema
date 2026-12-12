@@ -25,7 +25,7 @@ afterEach(() => {
 	document.body.innerHTML = '';
 });
 
-function card(dose: DoseScaleView) {
+function card(dose: DoseScaleView, scalePairing: CremaApp['scalePairing'] = null) {
 	const cbs = {
 		connectDoseScale: vi.fn(),
 		forgetDoseScale: vi.fn(),
@@ -35,7 +35,7 @@ function card(dose: DoseScaleView) {
 		disconnectDoseScale: vi.fn()
 	};
 	if (dose.remembered) rememberDevice('dose-scale', { id: 'abcd4f21', name: 'Skale II' });
-	const app = { state: { current: { doseScale: dose } }, ...cbs } as unknown as CremaApp;
+	const app = { state: { current: { doseScale: dose } }, scalePairing, ...cbs } as unknown as CremaApp;
 	const target = document.body.appendChild(document.createElement('div'));
 	component = mount(DoseScaleCard, {
 		target,
@@ -128,5 +128,12 @@ describe('DoseScaleCard', () => {
 		for (const name of ['Retry now', 'Disconnect', 'Choose another', 'Forget']) {
 			expect(c.button(name)?.disabled, name).toBe(false);
 		}
+	});
+
+	it('Cancel shows while the role looks up its remembered scale, before the link starts', () => {
+		const c = card({ ...NO_DOSE_SCALE, remembered: true, state: 'disconnected' }, { role: 'dose-scale', stage: 'connecting' });
+		expect(c.text()).toContain('Connecting…');
+		c.button('Cancel')!.click();
+		expect(c.cbs.disconnectDoseScale).toHaveBeenCalledOnce();
 	});
 });

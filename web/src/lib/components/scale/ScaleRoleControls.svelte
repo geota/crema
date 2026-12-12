@@ -58,7 +58,7 @@
 		</div>
 		{#if status === 'connected'}
 			<button type="button" disabled={!app || !!pairing} aria-label="Disconnect {title.toLowerCase()}" onclick={disconnect}>Disconnect</button>
-		{:else if status === 'connecting' && (!pairing || pairing.stage === 'connecting')}
+		{:else if (status === 'connecting' && !pairing) || (pairing?.role === role && pairing.stage === 'connecting')}
 			<button type="button" disabled={!app} aria-label="Cancel {title.toLowerCase()} connection" onclick={disconnect}>Cancel</button>
 		{:else if status === 'reconnecting'}
 			<button type="button" disabled={!app || !!pairing} aria-label="Retry {title.toLowerCase()} now" onclick={() => app?.retryReconnect(role)}>Retry now</button>

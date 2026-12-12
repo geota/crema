@@ -31,7 +31,9 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.merge
@@ -54,6 +56,7 @@ import no.nordicsemi.kotlin.ble.core.exception.BluetoothUnavailableException
 import no.nordicsemi.kotlin.ble.environment.android.NativeAndroidEnvironment
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.toKotlinUuid
@@ -203,8 +206,29 @@ class NordicBleTransport(context: Context) : BleTransport {
         scope.launch { runCatching { disconnect(handle) } }
     }
 
+    /** Every start of the one shared scan goes through Android's budget. */
+    private val scanBudget = ScanStartBudget(
+        nowMs = SystemClock::elapsedRealtime,
+        onDeferred = { Log.i(TAG, "BLE scan start deferred ${it}ms to stay within Android's scan-start limit") },
+    )
+
+    /**
+     * The ONLY scan this app runs. Every search — the DE1's and each scale's
+     * by name, a reconnect waiting for a device to advertise again — is a
+     * filter over it, so concurrent searches cost one radio scan and one scan
+     * start. It runs while anything is waiting, restarted every
+     * [SCAN_RECYCLE] (Android demotes a long unfiltered scan to
+     * opportunistic: results only while another app scans — after 5 min on
+     * a Pixel 7 with Android 17, per Nordic's docs; decaid recycles every
+     * 4 min for the same reason), and each start waits for [scanBudget].
+     */
     private val rawScan =
-        centralManager.scan { /* no filter — see above */ }
+        flow {
+            while (true) {
+                scanBudget.awaitStart()
+                emitAll(centralManager.scan(timeout = SCAN_RECYCLE) { /* no filter — see above */ })
+            }
+        }
             // Every advertisement feeds the dead-link probe above, guarded so
             // a probe failure can never kill the shared scan.
             .onEach { result ->
@@ -311,16 +335,13 @@ class NordicBleTransport(context: Context) : BleTransport {
      * advertisement so the following direct [connect] succeeds against a
      * power-cycled peer instead of 133-storming a stale handle (geota/crema#65).
      *
-     * Two scans race, first sighting wins:
-     *  - a DEDICATED scan filtered on the device's address. Android blocks only
-     *    UNFILTERED scans while the screen is off, so this one keeps working in
-     *    the background; and being freshly started it is never the
-     *    30-minute-old shared scan Android has quietly downgraded to
-     *    opportunistic (results only when another app scans).
-     *  - the shared unfiltered [rawScan], the original path — the safety net if a
-     *    stack's hardware address filter misses the peer (some match the
-     *    filter's address TYPE strictly, and a DE1's nRF module advertises a
-     *    random static address).
+     * It listens on the one shared [rawScan], so the DE1 and both scales
+     * waiting at once cost no extra scan. (It used to start its own scan
+     * "filtered on the address", one more start per wait; but Nordic never
+     * hands the address to Android — `ScanFilterUtils` leaves
+     * `setDeviceAddress` out, as it only matches PUBLIC addresses — so to
+     * Android that scan was unfiltered too, and only used up the five starts
+     * per 30 s the DE1's search needs.)
      */
     override suspend fun awaitAdvertisement(
         device: BleTransport.DeviceHandle,
@@ -328,11 +349,7 @@ class NordicBleTransport(context: Context) : BleTransport {
     ): Boolean {
         val handle = device as NordicDeviceHandle
         return withTimeoutOrNull(timeoutMs) {
-            val filtered = centralManager.scan { Address(handle.address) }
-                // A failed filtered scan (Bluetooth off, a stack that rejects the
-                // filter) just completes; the merged unfiltered scan keeps going.
-                .catch { Log.w(TAG, "address-filtered scan for ${handle.address} failed: ${it.message}") }
-            val result = merge(filtered, rawScan).first { it.peripheral.address == handle.address }
+            val result = rawScan.first { it.peripheral.address == handle.address }
             // Refresh the cached peripheral so connect() targets the current GATT.
             peripherals[handle] = result.peripheral
             Log.i(TAG, "${handle.address} re-advertised — reconnecting")
@@ -794,6 +811,9 @@ class NordicBleTransport(context: Context) : BleTransport {
          *  the scan — the BLE stack can briefly still reject a scan right after
          *  power-on, and this keeps the retry from looping tightly across it. */
         const val SCAN_RESTART_SETTLE_MS = 500L
+
+        /** The shared scan restarts this often while in use (see [rawScan]). */
+        val SCAN_RECYCLE = 4.minutes
 
         /** Longest service discovery may take before the connect fails
          *  (Decenza's DISCOVERY_TIMEOUT_MS). */

@@ -580,6 +580,10 @@ export class CremaApp {
 	scalePairing = $state<{ role: 'scale' | 'dose-scale'; stage: 'choosing' | 'connecting' | 'forgetting' } | null>(null);
 	scaleAssignmentsVersion = $state(0);
 	#selectionBaseline: { role: 'scale' | 'dose-scale'; id: string | null } | null = null;
+	/** Bumped by each scale connect from the role controls and by its Cancel:
+	 * a connect whose lookup answers after Cancel starts nothing and leaves a
+	 * newer pairing alone. */
+	#scalePairingToken = 0;
 
 	get scaleAssignmentLocked(): boolean {
 		const ui = this.state.current;
@@ -2115,6 +2119,7 @@ export class CremaApp {
 		/** Only this device (the scale, after a firmware flash). */
 		only?: DeviceKind
 	): Promise<void> {
+		if (this.#disposed) return;
 		const outcomes = await this.#launch.run({
 			bluetooth,
 			isIdle: (kind) => {
@@ -2151,8 +2156,15 @@ export class CremaApp {
 		for (const kind of ['scale', 'dose-scale'] as const) {
 			if (only !== undefined && only !== kind) continue;
 			const state = kind === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
+			// Still remembered, still down, and the user hasn't taken it over:
+			// not found, its connect failed, or the pass was held for now (a
+			// chooser open for the other role, a firmware flash).
+			const down = state === 'idle' || state === 'disconnected' || state === 'failed';
 			const missed =
-				outcomes[kind] === 'not-found' || (outcomes[kind] === 'connecting' && state === 'failed');
+				outcomes[kind] !== 'unsupported' &&
+				down &&
+				!this.#userTookOver[kind] &&
+				readLastDevices()[kind] != null;
 			if (missed) this.#retryScaleLater(kind, bluetooth);
 		}
 	}
@@ -2172,6 +2184,7 @@ export class CremaApp {
 	 */
 	#retryScaleLater(kind: 'scale' | 'dose-scale', bluetooth: Bluetooth | undefined): void {
 		this.#clearScaleRetry(kind);
+		if (this.#disposed) return;
 		this.#scaleRetry[kind] = setTimeout(() => {
 			this.#scaleRetry[kind] = null;
 			void this.reconnectLastOnLaunch(bluetooth, kind).catch((e: unknown) => {
@@ -2437,6 +2450,7 @@ export class CremaApp {
 		this.#launch.cancel(role);
 		this.#userTookOver[role] = true;
 		const manager = role === 'scale' ? this.scale : this.doseScale;
+		const token = ++this.#scalePairingToken;
 		this.#selectionBaseline = { role, id: previous?.id ?? null };
 		this.scalePairing = { role, stage: 'choosing' };
 		try {
@@ -2446,7 +2460,7 @@ export class CremaApp {
 				const known = await bluetooth!.getDevices().then(
 					(devices) => devices.find((d) => d.id === remembered.id), () => undefined
 				);
-				if (!this.#canSelectScale(role, remembered.id)) return;
+				if (this.#scalePairingToken !== token || !this.#canSelectScale(role, remembered.id)) return;
 				const currentState = role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
 				if (linkWanted(currentState)) return;
 				if (known) {
@@ -2457,8 +2471,10 @@ export class CremaApp {
 			}
 			await manager.connect(remembered?.id);
 		} finally {
-			this.#selectionBaseline = null;
-			this.scalePairing = null;
+			if (this.#scalePairingToken === token) {
+				this.#selectionBaseline = null;
+				this.scalePairing = null;
+			}
 		}
 	}
 
@@ -2469,10 +2485,19 @@ export class CremaApp {
 	async disconnectDoseScale(): Promise<void> {
 		if (this.#mayDisconnectScaleRole('dose-scale')) await this.#disconnectScaleRole('dose-scale');
 	}
-	/** No pairing under way, or this role's own connect, which Cancel ends. */
+	/**
+	 * No pairing under way, or this role's own connect, which Cancel ends:
+	 * the connect is retired at once (its remembered-device lookup may never
+	 * answer), so a late answer starts nothing.
+	 */
 	#mayDisconnectScaleRole(role: 'scale' | 'dose-scale'): boolean {
 		const p = this.scalePairing;
-		return !p || (p.role === role && p.stage === 'connecting');
+		if (!p) return true;
+		if (p.role !== role || p.stage !== 'connecting') return false;
+		this.#scalePairingToken++;
+		this.#selectionBaseline = null;
+		this.scalePairing = null;
+		return true;
 	}
 	async #disconnectScaleRole(role: 'scale' | 'dose-scale'): Promise<void> {
 		this.#launch.cancel(role);
@@ -3398,10 +3423,17 @@ export class CremaApp {
 		this.idleSleep.stop();
 		this.clearScaleHeartbeat();
 		this.#clearDoseScaleHeartbeat();
+		// Retire the launch passes and their retries: a pass still waiting
+		// must not connect, or arm a new retry, for a page that is gone.
+		this.#disposed = true;
+		for (const kind of ['de1', 'scale', 'dose-scale', 'grinder'] as const) this.#launch.cancel(kind);
 		this.#clearScaleRetry('scale');
 		this.#clearScaleRetry('dose-scale');
 		this.localRecipe?.dispose();
 	}
+
+	/** Set by {@link dispose}: no launch pass or retry runs after it. */
+	#disposed = false;
 
 	/** The session-countdown tick, live only while a session runs. */
 	private brewTick: ReturnType<typeof setInterval> | null = null;
