@@ -27,10 +27,15 @@ class ScaleReleaseTest {
     /** A transport whose disconnect finishes only when [release] completes. */
     private class SlowRelease : BleTransport {
         val release = CompletableDeferred<Unit>()
+        /** Completes when the manager starts a link, so there is something to release. */
+        val linking = CompletableDeferred<Unit>()
         @Volatile var released = false
         override fun scan(matches: (name: String) -> Boolean): Flow<BleTransport.ScanMatch> = emptyFlow()
         override suspend fun awaitAdvertisement(device: BleTransport.DeviceHandle, timeoutMs: Long): Boolean = true
-        override suspend fun connect(device: BleTransport.DeviceHandle) = awaitCancellation()
+        override suspend fun connect(device: BleTransport.DeviceHandle): Nothing {
+            linking.complete(Unit)
+            awaitCancellation()
+        }
         override suspend fun connect(device: BleTransport.DeviceHandle, onLinkUp: () -> Unit) = connect(device)
         override suspend fun connectWhenAvailable(device: BleTransport.DeviceHandle, onLinkUp: () -> Unit) = connect(device)
         override suspend fun disconnect(device: BleTransport.DeviceHandle) {
@@ -51,6 +56,8 @@ class ScaleReleaseTest {
         onCoreOutput = {},
         onStatus = {},
         slot = ScaleSlot.DOSE,
+        // Its own release book: another test's hung release must not hold this one's link back.
+        releases = AddressReleases(),
     )
 
     @Test
@@ -58,6 +65,7 @@ class ScaleReleaseTest {
         val t = SlowRelease()
         val m = scale(t)
         m.connect(Handle("AA:AA"), "BOOKOO_SC 1111")
+        withTimeout(5_000) { t.linking.await() }
         m.disconnect()
         Thread { Thread.sleep(200); t.release.complete(Unit) }.start()
         assertTrue(withTimeout(5_000) { m.awaitRelease() })
@@ -70,6 +78,7 @@ class ScaleReleaseTest {
         val t = SlowRelease()
         val m = scale(t)
         m.connect(Handle("AA:AA"), "BOOKOO_SC 1111")
+        withTimeout(5_000) { t.linking.await() }
         m.disconnect()
         val start = System.nanoTime()
         assertTrue(!m.awaitRelease(timeoutMs = 300))
