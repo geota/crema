@@ -147,10 +147,9 @@ fun PhoneProfilesScreen(
             )
         },
         floatingActionButton = {
-            if (recipesOnly) {
-                CremaNewFab(label = "New") { editRecipe(newRecipeFor("pourover", System.currentTimeMillis()), true) }
-            } else {
-                CremaNewFab(label = "New") { vm.startNewProfile(coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") }
+            // New recipe is the Recipes section's own action; the button is for profiles only.
+            if (!recipesOnly) {
+                CremaNewFab(label = "New profile") { vm.startNewProfile(coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") }
             }
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -260,6 +259,7 @@ fun PhoneProfilesScreen(
                             isBuiltin = r.id in builtinRecipeIds,
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
+                            onBrew = { vm.pickRecipe(r.id); onNav("brew") },
                         )
                     }
                     // Recipes only the step editor can show (R11).

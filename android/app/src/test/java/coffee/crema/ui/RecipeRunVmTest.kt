@@ -172,6 +172,49 @@ class RecipeRunVmTest {
         assertTrue(VmHarness.library(vm).recipeInputSettled)
     }
 
+    @Test fun `the ready card lists the recipe's steps before the arm, and the armed run's after`() {
+        val vm = session()
+        val id = builtinId(vm)
+        val before = coffee.crema.ui.brewlog.readySteps(run(vm), id) { vm.recipePreviewSteps(id) }
+        assertTrue(before.size >= 2, "the recipe's own steps, from the core")
+        assertNull(coffee.crema.ui.brewlog.readyNote(run(vm), id), "nothing armed: no start line")
+        assertTrue(arm(vm, id))
+        val armed = coffee.crema.ui.brewlog.readySteps(run(vm), id) { error("armed: the run's steps") }
+        assertEquals(before.map { it.label }, armed.map { it.label })
+        assertNotNull(coffee.crema.ui.brewlog.readyNote(run(vm), id), "armed: how it starts")
+    }
+
+    @Test fun `one Start arms the recipe and starts it, and the foot keeps one label`() {
+        val vm = session()
+        val id = builtinId(vm)
+        assertEquals(coffee.crema.ui.brewlog.RunFoot.Arm, coffee.crema.ui.brewlog.runFoot(run(vm), id))
+        assertTrue(VmHarness.onMain("start $id") { vm.recipeRun.armAndStart(id) })
+        assertEquals(RunPhase.Running, run(vm).view?.phase, "running after one tap")
+        assertFalse(run(vm).stopped)
+    }
+
+    @Test fun `a finished run's Done card stays in place of the runner until it is closed`() {
+        val vm = session()
+        val id = builtinId(vm)
+        assertTrue(VmHarness.onMain("start") { vm.recipeRun.armAndStart(id) })
+        var guard = 0
+        while (run(vm).live && guard++ < 20) {
+            val kind = if (run(vm).current?.actions?.next == true) RunActionKind.Next else RunActionKind.MarkDone
+            assertTrue(act(vm, kind), "on through the steps")
+        }
+        val finished = assertNotNull(run(vm).finished, "Done in place of the runner")
+        assertNotNull(finished.totalMs, "the total time the run took")
+        assertEquals(run(vm).view?.done?.runId, finished.card.runId)
+        assertEquals(coffee.crema.ui.brewlog.RunFoot.Start, coffee.crema.ui.brewlog.runFoot(run(vm), id), "the next cup is one Start away")
+        VmHarness.idleUntil("the run's row") { vm.recipeRunRow(finished.card.runId) != null }
+        VmHarness.onMain("close") { vm.dismissRecipeDone(); true }
+        assertNull(run(vm).finished)
+        // The core keeps its card until it fades: a later view must not bring a closed one back.
+        val view = run(vm).view
+        assertNotNull(finishedAfter(null, null, view, System.currentTimeMillis()), "an unclosed card would show")
+        assertNull(finishedAfter(null, null, view, System.currentTimeMillis(), closed = finished.card.runId), "a closed card doesn't come back")
+    }
+
     @Test fun `an action the step doesn't take is refused without stopping the route`() {
         val vm = session()
         assertTrue(arm(vm))

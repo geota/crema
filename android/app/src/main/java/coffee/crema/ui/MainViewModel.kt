@@ -899,8 +899,25 @@ class MainViewModel @JvmOverloads constructor(
     internal val brewKeepAliveForTest: Pair<Boolean, Long?> get() = bgConnection.brewSessionForTest
 
     /** Arm the selected recipe on the runner (the big button's first press). */
+    /** Recipe [recipeId]'s steps, for the runner before it is armed (null: none to show). */
+    fun recipePreviewSteps(recipeId: String): List<coffee.crema.core.StepView>? = guided.docEdits.previewSteps(recipeId)
+
     fun recipeArm(recipeId: String) {
         viewModelScope.launch { recipeRun.arm(recipeId) }
+    }
+
+    /** Close the recipe's Done card. */
+    fun dismissRecipeDone() = recipeRun.dismissFinished()
+
+    /** The History row a finished run [runId] wrote: its run-only row, else its first. */
+    fun recipeRunRow(runId: String): coffee.crema.history.ShotRow? =
+        library.historyRows().filter { row ->
+            ((row.run as? kotlinx.serialization.json.JsonObject)?.get("runId") as? kotlinx.serialization.json.JsonPrimitive)?.content == runId
+        }.let { rows -> rows.firstOrNull { it.runOnly } ?: rows.firstOrNull() }
+
+    /** The foot's Start on recipe [recipeId] that isn't armed yet: arm it and start it, one tap. */
+    fun recipeStart(recipeId: String) {
+        viewModelScope.launch { recipeRun.armAndStart(recipeId) }
     }
 
     /** Take [kind] on the run, on [stepId] or the step it lands on. */

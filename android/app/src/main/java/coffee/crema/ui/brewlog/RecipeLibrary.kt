@@ -231,11 +231,13 @@ fun BrewRecipeCard(
     onMakeDefault: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
-    /** A bundled, read-only built-in: "Duplicate to edit", Hide — no Edit/Delete. */
+    /** A bundled, read-only built-in: "Duplicate to edit" (in the menu), Hide — no Edit/Delete. */
     isBuiltin: Boolean = false,
     /** A hidden built-in (shown under "Show hidden"). */
     isHidden: Boolean = false,
     onSetHidden: (Boolean) -> Unit = {},
+    /** Pick this recipe and go to Brew: the card's primary action. */
+    onBrew: () -> Unit = {},
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     CremaCard(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
@@ -283,26 +285,22 @@ fun BrewRecipeCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (isBuiltin) {
-                    CremaButton(
-                        onClick = onDuplicate,
-                        modifier = Modifier.weight(1f).testTag("recipe-duplicate-to-edit"),
-                        variant = CremaButtonVariant.Tonal,
-                        icon = "copy",
-                        label = "Duplicate to edit",
-                    )
-                } else {
-                    CremaButton(
-                        onClick = onEdit,
-                        modifier = Modifier.weight(1f),
-                        variant = CremaButtonVariant.Tonal,
-                        icon = "pencil-simple",
-                        label = "Edit",
-                    )
-                    FilledTonalIconButton(onClick = onDuplicate) { PhIcon("copy", sizeDp = 18) }
+                // Brew is the card's one primary action, built-ins included;
+                // editing is beside it, duplicating in the menu.
+                CremaButton(
+                    onClick = onBrew,
+                    modifier = Modifier.weight(1f).testTag("recipe-brew"),
+                    icon = methodIcon(recipe.method),
+                    label = "Brew",
+                )
+                if (!isBuiltin) {
+                    FilledTonalIconButton(onClick = onEdit, modifier = Modifier.testTag("recipe-edit")) {
+                        PhIcon("pencil-simple", sizeDp = 18, contentDescription = "Edit recipe")
+                    }
                 }
                 CremaOverflowMenu(
                     items = buildList {
+                        add(OverflowItem("copy", if (isBuiltin) "Duplicate to edit" else "Duplicate", onDuplicate))
                         if (!isDefault) add(OverflowItem("star", "Make default", onMakeDefault))
                         if (isBuiltin) {
                             if (isHidden) {
