@@ -34,8 +34,10 @@ class SharedScanTest {
         val ads = MutableSharedFlow<String>(extraBufferCapacity = 16)
         var starts = 0
         var active = 0
-        fun scan(): Flow<String> = ads
-            .onStart { starts++; active++ }
+        /** The speed of each start, in order: true = low latency. */
+        val modes = mutableListOf<Boolean>()
+        fun scan(lowLatency: Boolean = true): Flow<String> = ads
+            .onStart { starts++; active++; modes += lowLatency }
             .onCompletion { active-- }
     }
 
@@ -44,12 +46,16 @@ class SharedScanTest {
         adapter: MutableStateFlow<Boolean> = MutableStateFlow(true),
         budget: ScanStartBudget = ScanStartBudget(nowMs = { currentTime }),
         scope: CoroutineScope = backgroundScope,
+        paused: MutableStateFlow<Boolean> = MutableStateFlow(false),
+        lowLatency: MutableStateFlow<Boolean> = MutableStateFlow(true),
     ) = SharedScan(
         scope = scope,
         adapterOn = adapter,
         budget = budget,
         nowMs = { currentTime },
-        physicalScan = radio::scan,
+        physicalScan = { fast -> radio.scan(fast) },
+        paused = paused,
+        lowLatency = lowLatency,
     )
 
     @Test
@@ -129,5 +135,29 @@ class SharedScanTest {
         assertEquals(1, radio.starts)
         advanceTimeBy(SharedScan.LINGER_MS + 1)
         assertEquals(0, radio.active, "stopped once nobody waits")
+    }
+
+    @Test
+    fun `a pause stops the scan without a settle, and a speed change restarts it`() = runTest {
+        val radio = Radio()
+        val paused = MutableStateFlow(false)
+        val fast = MutableStateFlow(true)
+        val scan = shared(radio, paused = paused, lowLatency = fast)
+        val waiter = async { scan.results.first { it == "scale" } }
+        advanceTimeBy(SharedScan.SETTLE_MS + 1)
+        assertEquals(1, radio.active)
+        paused.value = true
+        runCurrent()
+        assertEquals(0, radio.active, "a link attempt holds the radio")
+        assertTrue(!scan.running.value)
+        paused.value = false
+        runCurrent()
+        assertEquals(1, radio.active, "back at once: no Bluetooth settle after a pause")
+        fast.value = false
+        runCurrent()
+        assertEquals(listOf(true, true, false), radio.modes, "restarted balanced")
+        radio.ads.emit("scale")
+        runCurrent()
+        assertEquals("scale", waiter.await())
     }
 }
