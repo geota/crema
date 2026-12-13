@@ -70,7 +70,7 @@ import coffee.crema.ui.theme.JetBrainsMono
  * - The big clock is the run's elapsed time; the steps list is as tall as its
  *   steps.
  * - The last cup's Done card until it fades.
- * - The foot: one big button, arm → start → end.
+ * - The foot: one big button, Start (one tap arms and starts) → End.
  */
 
 /** The wall clock, ticking while the run moves or a card waits to fade. */
@@ -379,9 +379,10 @@ private fun StoppedLine(run: RecipeRunUi) {
 internal enum class RunFoot { Arm, Start, StartMachine, End }
 
 /**
- * The big button (web's foot): Start brew arms [recipe]; an armed run's
- * Start now starts it (a machine step's start goes to the machine); a running
- * machine step starts its flow; otherwise End.
+ * The big button (web's foot), one label, Start, until the run moves: Arm
+ * arms [recipe] and starts it in the same tap; an armed run's Start starts
+ * it (a machine step's start goes to the machine); a running machine step
+ * starts its flow; otherwise End.
  */
 internal fun runFoot(run: RecipeRunUi, recipeId: String): RunFoot {
     val view = run.view
@@ -400,18 +401,24 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: Br
     val run = ui.recipeRun
     val enabled = !run.busy && !run.stopped && run.onRecipes
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-        when (runFoot(run, recipe.id)) {
-            RunFoot.Arm -> StartBrewButton(
+        val foot = runFoot(run, recipe.id)
+        if (foot == RunFoot.End) {
+            PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End) }
+        } else {
+            StartBrewButton(
                 icon = methodIcon(recipe.method),
                 enabled = enabled,
                 modifier = if (fill) Modifier.weight(1f) else Modifier,
-                onClick = { vm.recipeArm(recipe.id) },
+                label = "Start",
+                tag = "recipe-main",
+                onClick = {
+                    when (foot) {
+                        RunFoot.Arm -> vm.recipeStart(recipe.id)
+                        RunFoot.Start -> vm.recipeAct(RunActionKind.Start)
+                        else -> if (!ui.machineBusyForRecipe()) vm.recipeAct(RunActionKind.StartMachine)
+                    }
+                },
             )
-            RunFoot.Start -> PillAction("play", "Start now", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.Start) }
-            RunFoot.StartMachine -> PillAction("play", "Start", tag = "recipe-main") {
-                if (enabled && !ui.machineBusyForRecipe()) vm.recipeAct(RunActionKind.StartMachine)
-            }
-            RunFoot.End -> PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End) }
         }
     }
 }

@@ -184,6 +184,15 @@ class RecipeRunVmTest {
         assertNotNull(coffee.crema.ui.brewlog.readyNote(run(vm), id), "armed: how it starts")
     }
 
+    @Test fun `one Start arms the recipe and starts it, and the foot keeps one label`() {
+        val vm = session()
+        val id = builtinId(vm)
+        assertEquals(coffee.crema.ui.brewlog.RunFoot.Arm, coffee.crema.ui.brewlog.runFoot(run(vm), id))
+        assertTrue(VmHarness.onMain("start $id") { vm.recipeRun.armAndStart(id) })
+        assertEquals(RunPhase.Running, run(vm).view?.phase, "running after one tap")
+        assertFalse(run(vm).stopped)
+    }
+
     @Test fun `an action the step doesn't take is refused without stopping the route`() {
         val vm = session()
         assertTrue(arm(vm))

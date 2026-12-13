@@ -906,6 +906,11 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch { recipeRun.arm(recipeId) }
     }
 
+    /** The foot's Start on recipe [recipeId] that isn't armed yet: arm it and start it, one tap. */
+    fun recipeStart(recipeId: String) {
+        viewModelScope.launch { recipeRun.armAndStart(recipeId) }
+    }
+
     /** Take [kind] on the run, on [stepId] or the step it lands on. */
     fun recipeAct(kind: coffee.crema.core.RunActionKind, stepId: String? = null) {
         viewModelScope.launch { recipeRun.act(kind, stepId) }

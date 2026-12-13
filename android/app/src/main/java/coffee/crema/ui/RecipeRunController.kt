@@ -285,6 +285,17 @@ internal class RecipeRunController(
     }
 
     /**
+     * The foot's one Start (#1060): arm [recipeId] and start it in the same
+     * tap. A machine first step's Start goes to the machine, as the Coffee
+     * button's does. False when either was refused (with its message).
+     */
+    suspend fun armAndStart(recipeId: String): Boolean {
+        if (!arm(recipeId)) return false
+        refresh()
+        return act(RunActionKind.Start)
+    }
+
+    /**
      * Each Shot step's profile, frozen at arm (§3.5): the body its Start
      * runs, by step id. A step whose profile isn't in the library has none,
      * and its Start is refused.
