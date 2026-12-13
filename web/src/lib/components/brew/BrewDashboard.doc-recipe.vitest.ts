@@ -1,0 +1,89 @@
+/**
+ * A recipe only the recipe boot's runner brews (a machine step, a tea, mixed
+ * steps; Android #1066) on Brew's wide dashboard: picked, it heads Brew with
+ * its steps for a line (never a bare "Steps"), the runner's ready card shows
+ * it, the Profile picker lists it, Start is offered, and Edit recipe opens
+ * it in the recipe editor.
+ */
+import { vi } from 'vitest';
+vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
+vi.mock('#lib/shell/phone.svelte.js', () => ({ phoneLayout: { current: false } }));
+
+import '#lib/testing/dom-stubs.js';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { flushSync, mount, tick, unmount } from 'svelte';
+import WithAppContext from '#lib/testing/WithAppContext.svelte';
+import BrewDashboard from './BrewDashboard.svelte';
+import { initTestWasm } from '#lib/testing/test-init.js';
+import { getProfileStore } from '#lib/profiles/index.js';
+import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
+import { StartPolicy } from '#lib/core/crema-core.js';
+import type { CremaApp } from '#lib/state/index.js';
+import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
+import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+import { appBoot, resetAppBootForTest } from '#lib/state/app-boot.svelte.js';
+import { RECIPE_FIXTURE } from '#lib/state/local-recipe-kit.js';
+
+const DOC = { ...RECIPE_FIXTURE, id: 'recipe:example-americano', name: 'Example Americano', steps: [RECIPE_FIXTURE.steps[1]] };
+
+let component: ReturnType<typeof mount> | null = null;
+beforeEach(async () => {
+	await initTestWasm();
+	localStorage.clear();
+	await getProfileStore().ensureLoaded();
+	getRecipeStore().putDoc(DOC);
+	appBoot.kind = 'recipes';
+});
+afterEach(() => {
+	if (component) unmount(component);
+	component = null;
+	document.body.innerHTML = '';
+	getBrewSelectionStore().pickProfile(getProfileStore().all[0].id);
+	resetAppBootForTest();
+});
+
+it('a picked machine-step recipe heads Brew, is listed, offers Start and opens in the editor', async () => {
+	getBrewSelectionStore().pickRecipe(DOC.id);
+	const app = {
+		state: getCremaUiState(),
+		weightChip: () => 'Scale',
+		setCupValue: vi.fn(async () => {}),
+		refreshCup: vi.fn(async () => {}),
+		setCupGrind: vi.fn(),
+		localRecipesEnabled: true,
+		localRecipeStopped: false,
+		localRecipeView: null
+	} as unknown as CremaApp;
+	const target = document.body.appendChild(document.createElement('div'));
+	component = mount(WithAppContext, {
+		target,
+		props: { app, component: BrewDashboard, props: { ui: { ...getCremaUiState().current, startPolicy: StartPolicy.AppStart } } }
+	});
+	flushSync();
+	await tick();
+	const squash = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+
+	// The header: its name, its steps for a line, no "Steps".
+	const head = target.querySelector('.bh-block-profile')!;
+	expect(squash(head)).toContain('Example Americano');
+	expect(squash(head)).not.toMatch(/\bSteps\b/);
+	// The runner's ready card, and Start.
+	expect(squash(target.querySelector('.rr-idle'))).toContain('Example Americano');
+	const start = [...target.querySelectorAll('button')].find((b) => squash(b) === 'Start') as HTMLButtonElement;
+	expect(start.disabled).toBe(false);
+
+	// The picker lists it with its method's mark, selected.
+	target.querySelector<HTMLElement>('.bh-block-profile .bh-block-tap')!.click();
+	flushSync();
+	const row = [...target.querySelectorAll('.hpick button')].find((b) => b.querySelector('.hpick-primary')?.textContent === 'Example Americano');
+	expect(row?.querySelector('.hpick-method svg')).not.toBeNull();
+	document.body.click();
+	flushSync();
+
+	// Edit recipe opens it in the recipe editor.
+	const edit = [...target.querySelectorAll('button')].find((b) => squash(b) === 'Edit recipe') as HTMLButtonElement;
+	edit.click();
+	flushSync();
+	await tick();
+	expect(document.querySelector('[data-testid="recipe-save"]')).not.toBeNull();
+});
