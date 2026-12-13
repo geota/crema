@@ -96,6 +96,8 @@ fun DoseScaleCard(
     onForget: () -> Unit,
     onChooseAnother: () -> Unit,
     modifier: Modifier = Modifier,
+    /** "Retry now" while connecting: abandons a stuck attempt for a fresh one. */
+    onRetry: () -> Unit = {},
     /** The dose role's Scale buttons rows, under Buttons › Open (#665 a4). */
     buttonsRows: @Composable () -> Unit = {},
 ) {
@@ -136,7 +138,18 @@ fun DoseScaleCard(
             }
             if (busy) {
                 Text(if (dose.reconnecting) "Reconnecting…" else if (dose.link == ScaleBleManager.State.SCANNING) "Scanning…" else "Connecting…")
-                CremaButton(onClick = onDisconnect, variant = CremaButtonVariant.Outlined, label = "Cancel connection")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CremaButton(onClick = onDisconnect, variant = CremaButtonVariant.Outlined, label = "Cancel connection")
+                    if (dose.rememberedAddress != null) CremaButton(onClick = onRetry, variant = CremaButtonVariant.Text, label = "Retry now")
+                }
+                // A scale that never comes back must not hide these (owner
+                // report 2026-12-11); each cancels the attempt first.
+                if (dose.rememberedAddress != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CremaButton(onClick = onChooseAnother, enabled = idle && ui.bluetoothOn, variant = CremaButtonVariant.Outlined, label = "Choose another")
+                        CremaButton(onClick = onForget, enabled = idle, variant = CremaButtonVariant.Text, danger = true, label = "Forget")
+                    }
+                }
                 return@Column
             }
             if (dose.rememberedAddress == null && !connected) {
