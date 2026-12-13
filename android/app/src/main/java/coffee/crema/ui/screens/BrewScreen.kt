@@ -311,8 +311,10 @@ fun BrewScreen(
             if (manualRecipe != null && ui.recipeRun.onRecipes) coffee.crema.ui.brewlog.RecipeRunnerBody(
                 vm = vm,
                 ui = ui,
+                recipe = manualRecipe,
                 wide = true,
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                onNav = onNav,
             ) else if (manualRecipe != null) ManualBody(
                 vm = vm,
                 ui = ui,

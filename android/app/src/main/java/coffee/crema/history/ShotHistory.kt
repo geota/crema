@@ -339,6 +339,14 @@ val ShotMeta.grindLabel: String?
     get() = effectiveGrindSetting?.let { "Grind $it" }
 
 /**
+ * A history row's second line: the bean and the grind it was pulled at
+ * (issue #16), or null when it has neither, so the row shows no line at
+ * all rather than a lone dash.
+ */
+val ShotMeta.beanGrindLine: String?
+    get() = listOfNotNull(beanLabel, grindLabel).joinToString(" · ").ifBlank { null }
+
+/**
  * The method-aware `1:N` ratio label (issue #10): espresso-family rows
  * divide yield by dose; filter methods divide water-in by dose (yield
  * fallback). One core rule (`de1_domain::ratio_for_method`) for every

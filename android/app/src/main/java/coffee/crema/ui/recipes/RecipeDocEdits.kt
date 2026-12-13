@@ -82,6 +82,12 @@ class RecipeDocEdits(
     val state: StateFlow<RecipeDocDraft?> = _state.asStateFlow()
 
     /** Open the stored recipe [id] (a built-in opens read-only). False when it can't be read. */
+    /** Recipe [id]'s steps as the core draws them, without opening it: the runner's view before a run is armed. */
+    fun previewSteps(id: String): List<coffee.crema.core.StepView>? {
+        val doc = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() } ?: return null
+        return view(doc)?.steps
+    }
+
     fun open(owner: String, id: String): Boolean {
         val doc = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() } ?: return false
         return start(owner, doc, isNew = false)
