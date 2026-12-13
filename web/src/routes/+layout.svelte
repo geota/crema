@@ -72,9 +72,13 @@
 	import { installServiceWorker, type Handle as ServiceWorkerHandle } from '#lib/pwa/register.js';
 	import { canReloadNow, reloadInputsOf, type ReloadInputs } from '#lib/pwa/update-gate.js';
 	import CoreLoadFailed from '#lib/shell/CoreLoadFailed.svelte';
+	import OpenElsewhere from '#lib/shell/OpenElsewhere.svelte';
+	import { OpenElsewhereError } from '#lib/state/boot-admission.js';
 	import type { LayoutProps } from './$types';
 
 	let { children, data }: LayoutProps = $props();
+	/** Another tab owns the recipe app (1c): this one shows so and builds nothing. */
+	let elsewhere = $state(false);
 
 	/** The phone tab bar, hidden on the pushed editors (Android parity). */
 	const tabBar = $derived(showsPhoneTabs(page.route.id));
@@ -153,6 +157,10 @@
 			loadError = data.coreError;
 			return;
 		}
+		if (data.elsewhere) {
+			elsewhere = true;
+			return;
+		}
 		// Another tab's reset: freeze, and the history store lets its pools go
 		// before that tab removes them (S10).
 		stopResetListener = installResetListener({
@@ -219,9 +227,14 @@
 		// Shots a frozen tab finished before it reloaded: recorded once this
 		// boot knows it isn't frozen too.
 		const bootRuntime = runtime;
+		// On the recipe boot the library is admitted only once the app is up
+		// (#1063 review 3): the frozen shots wait for it, or for the next boot.
+		let appBooted: () => void = () => {};
+		const booted = data.admission === 'recipes' ? new Promise<void>((resolve) => { appBooted = resolve; }) : null;
 		void bootChecked.then(() => {
 			if (restoreFrozen()) return;
-			void commitFrozenShots(bootRuntime);
+			if (booted) void booted.then(() => commitFrozenShots(bootRuntime));
+			else void commitFrozenShots(bootRuntime);
 			// A restore this browser didn't finish, or deletes one still owes.
 			void checkRestoreMarker();
 			// Temporary backup files a closed tab left (#310 P2w).
@@ -283,9 +296,10 @@
 			loadState = 'ready';
 			retryDecent();
 		} catch (err) {
+			if (err instanceof OpenElsewhereError) elsewhere = true;
 			loadState = 'failed';
 			loadError = describeError(err);
-		}
+		} finally { appBooted(); }
 	});
 
 	// Shared display policy: visible-only idle deadline plus the existing
@@ -358,6 +372,9 @@
 		if (onOnline) window.removeEventListener('online', onOnline);
 		if (onVisibility) document.removeEventListener('visibilitychange', onVisibility);
 		if (onPageShow) window.removeEventListener('pageshow', onPageShow);
+		// The app's own teardown: on the recipe boot its owner goes once its
+		// queued input has finished (#1063 review 2.4).
+		app?.dispose();
 		void runtime?.dispose();
 	});
 </script>
@@ -380,6 +397,19 @@
 {#if data.coreError !== null}
 	<!-- No core, no app: the routes and chrome all depend on it. -->
 	<CoreLoadFailed message={data.coreError} />
+{:else if elsewhere || data.elsewhere}
+	<OpenElsewhere />
+{:else if data.admission === 'recipes' && loadState === 'failed'}
+	<!-- The recipe boot failed: no writer is admitted, so nothing that reads
+	     or writes the stores renders. A lost or unopenable history still
+	     shows its recovery choices (the daily copy, Start empty), or a
+	     reload would only fail again (#1063 review 2.1). -->
+	<HistoryStorageStrip />
+	<CoreLoadFailed message={loadError} />
+{:else if data.admission === 'recipes' && loadState !== 'ready'}
+	<!-- The recipe boot recovers and is admitted before any screen reads the
+	     stores (#1063 review 1): Brew's bean library migrates on first use. -->
+	<p class="t-body-sm boot-wait" role="status">Opening Crema…</p>
 {:else}
 	<CremaSidebar {app} />
 	<!-- Phone width (≤ 600 px) swaps the rail for a top bar + bottom tabs; both
@@ -413,6 +443,10 @@
 {/if}
 
 <style>
+	.boot-wait {
+		padding: 2rem;
+		color: var(--fg-3);
+	}
 	/* The content area clears the fixed side rail (--sidebar-w wide). */
 	.shell-content {
 		padding-left: var(--sidebar-w);

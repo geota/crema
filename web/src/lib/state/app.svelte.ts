@@ -85,7 +85,7 @@ import {
 } from '#lib/history/index.js';
 import { coerceStoredShot } from '#lib/history/store.svelte.js';
 import { commitAttributedShotCompletion, commitShotCompletion, prepareOrdinaryShot, type PreparedOrdinaryShot, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
-import { RecipeCaptureCoordinator, type RecipeCaptureLease, type RecipeHandInput, type RecipeHandResult } from '#lib/history/recipe-capture.js';
+import { RecipeCaptureCoordinator, RecipeLeaseUnavailable, type RecipeCaptureLease, type RecipeHandInput, type RecipeHandResult } from '#lib/history/recipe-capture.js';
 import type { CaptureCommit } from '#lib/history-db/recipe-capture.js';
 import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
 import { handWeighRole } from '#lib/brew/recipe-scale.js';
@@ -630,6 +630,12 @@ export class CremaApp {
 	#recipeInput = Promise.resolve();
 	#disposeEffects: (() => void) | null = null;
 	#recipeFailed = false;
+	/** Settles once {@link dispose} has run and this page's recipe input,
+	 * in flight or queued, has stopped (1c: the app owner goes then). */
+	readonly recipeStopped: Promise<void>;
+	#recipeStoppedNow!: () => void;
+	/** How long live input first waits before asking for a lease again. */
+	static recipeLeaseRetryMs = 50;
 	/** Bumped after every recipe input, so screens re-read `localRecipeView`. */
 	#recipeRev = $state(0);
 	#lastRecipeOutage: string | null = null;
@@ -647,6 +653,7 @@ export class CremaApp {
 		private readonly runtime: AppRuntime | null = null,
 		private readonly localRecipe: RecipeCaptureCoordinator | null = null
 	) {
+		this.recipeStopped = new Promise<void>((resolve) => { this.#recipeStoppedNow = resolve; });
 		// Only the separate, dormant local-recipe boot constructs this app with
 		// a recovered coordinator. Its actual device managers and ticker get
 		// the ordered ingress, rather than a second core or a test-only runner.
@@ -1071,16 +1078,26 @@ export class CremaApp {
 	 * A failure may leave a sealed core handoff or journal; never run later
 	 * input against it. The production ordinary boot does not use this lane. */
 	#queueRecipe<T>(work: () => Promise<T>, live = false): Promise<T> {
+		// Torn down: no new input. What was queued before still runs, and
+		// `recipeStopped` waits for it.
+		if (this.#disposed) {
+			const refused = Promise.reject(new Error('Crema is closing'));
+			if (live) refused.catch(() => {});
+			return refused;
+		}
 		const next = this.#recipeInput.then(async () => {
 			if (this.#recipeFailed) throw new Error('Local recipe input stopped; reload to recover');
 			// Live input keeps feeding the core while delivery is blocked;
 			// an explicit recipe action waits for the reload that delivers.
 			if (!live && this.localRecipe?.blocked) throw new Error('Recipe capture is waiting to be saved; reload to recover');
 			try {
-				const result = await work();
+				const result = await this.#leasedRecipe(work, live);
 				this.#syncLocalRecipeTick();
 				return result;
 			} catch (e) {
+				// A lease never granted ran nothing and changed nothing (#1063
+				// review 2): an explicit action is refused, input goes on.
+				if (e instanceof RecipeLeaseUnavailable || this.#disposed) throw e;
 				this.#recipeFailed = true;
 				this.#recipeRev++;
 				this.stopBrewTick();
@@ -1090,6 +1107,21 @@ export class CremaApp {
 		});
 		this.#recipeInput = next.then(() => {}, () => {});
 		return next;
+	}
+
+	/** Run `work`, whose first step asks for the recipe lease. Live input
+	 * whose lease another writer kept past the wait (the daily history
+	 * snapshot's copy) asks again, in its place in the FIFO, so no later
+	 * input overtakes it and none is dropped (#1063 review 2). */
+	async #leasedRecipe<T>(work: () => Promise<T>, live: boolean): Promise<T> {
+		for (let wait = CremaApp.recipeLeaseRetryMs; ; wait = Math.min(wait * 2, 1_000)) {
+			try { return await work(); }
+			catch (e) {
+				if (!live || !(e instanceof RecipeLeaseUnavailable) || this.#disposed) throw e;
+				this.#recipeOutage(e);
+				await new Promise((resolve) => setTimeout(resolve, wait));
+			}
+		}
 	}
 
 	/** A failed intake or delivery: the completions wait in the core or the
@@ -3505,6 +3537,8 @@ export class CremaApp {
 		this.#clearScaleRetry('scale');
 		this.#clearScaleRetry('dose-scale');
 		this.localRecipe?.dispose();
+		// New input is refused from now on; what was queued finishes first.
+		void this.#recipeInput.then(() => this.#recipeStoppedNow());
 	}
 
 	/** Set by {@link dispose}: no launch pass or retry runs after it. */
@@ -4133,6 +4167,8 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 			await lease.resume({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, null);
 			await lease.exclusiveLibraryEffect(() => { runGrinderMigration(library); });
 		});
+		// Between leases this page's ordinary writers are admitted (1c).
+		await recipe.holdWhileIdle();
 		await getHistoryStore().whenReady();
 		return await createAppWithCore(core, runtime, recipe);
 	} catch (e) { recipe.dispose(); throw e; }

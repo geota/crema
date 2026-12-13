@@ -34,8 +34,9 @@ export const prerender = false;
 // unstyled fallback page. The failure is passed to the layout through `data`,
 // which renders the "Failed to load the core" screen instead (review 03 P3-7).
 import { loadCore } from '#lib/core/index.js';
-import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
 import { recoverRecipeCaptureAtBoot } from '#lib/history/recipe-boot.js';
+import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
+import { decideBootAdmission, releaseAppOwner, releaseOrdinaryAdmission, takeAppOwner, takeOrdinaryAdmission } from '#lib/state/boot-admission.js';
 import { describeError } from '#lib/utils/error.js';
 import { migrateLegacyBasicAuth } from '#lib/visualizer/migrate-basic-auth.js';
 import type { LayoutLoad } from './$types';
@@ -52,24 +53,42 @@ import type { LayoutLoad } from './$types';
 migrateLegacyBasicAuth();
 
 let coreError: string | null = null;
-let releaseRecipeWriter: (() => void) | undefined;
+// Decided before any admission: the recipe boot must not hold ordinary
+// admission, or its exclusive capture lease is never available (1c).
+const admission = decideBootAdmission();
+// Until admission is taken, an ordinary library write throws rather than
+// writing outside the fence.
+if (admission === 'recipes') requireLocalRecipeWriterAdmission();
+// One recipe tab per origin (1c): a second one shows that Crema is open in
+// another tab, and writes nothing, recovery included.
+let elsewhere = false;
 try {
+	if (admission === 'recipes') elsewhere = !(await takeAppOwner());
 	// A capture a killed recipe page left is delivered first, on any page:
 	// its backlog fences the admission below (#1040 review 2). A failure
 	// leaves it fenced, and admission says so.
-	await recoverRecipeCaptureAtBoot().catch((err: unknown) => {
-		console.error('[Crema] Recipe capture recovery at startup failed:', err);
-	});
-	// Admission covers all ordinary local inputs and synchronous library
-	// writes before any route or the orchestrator is constructed.
-	releaseRecipeWriter = await holdOrdinaryRecipeWriter();
+	if (!elsewhere) {
+		await recoverRecipeCaptureAtBoot().catch((err: unknown) => {
+			console.error('[Crema] Recipe capture recovery at startup failed:', err);
+		});
+	}
+	// On an ordinary boot, admission covers all ordinary local inputs and
+	// synchronous library writes before any route or the orchestrator is
+	// constructed. A predicted recipe boot takes none here; its facade
+	// fallback takes it late.
+	if (admission === 'ordinary') await takeOrdinaryAdmission();
 	await loadCore();
 } catch (err) {
-	releaseRecipeWriter?.();
+	// A page that cannot load keeps no other tab out (#1063 review 2.4).
+	releaseOrdinaryAdmission();
+	releaseAppOwner();
 	coreError = describeError(err);
 	console.error('[Crema] The wasm core failed to load:', err);
 }
 
-export const load: LayoutLoad = () => ({ coreError });
+export const load: LayoutLoad = () => ({ coreError, admission, elsewhere });
 
-import.meta.hot?.dispose(() => releaseRecipeWriter?.());
+import.meta.hot?.dispose(() => {
+	releaseOrdinaryAdmission();
+	releaseAppOwner();
+});

@@ -11,10 +11,11 @@
  *   and the recipe runner isn't offered. No new migration is started here.
  *
  * The recipe boot is behind a build-time switch, off by default
- * (`VITE_RECIPE_BOOT=1` turns it on): the page's ordinary library-writer
- * admission (`+layout.ts`) and the bean store's writes don't yet go through
- * the recipe app's lease, so it can't start in a real tab. While it's off,
- * every tab boots the facade, and no history line is shown.
+ * (`VITE_RECIPE_BOOT=1` turns it on). With it on, `+layout.ts` takes no
+ * ordinary admission on the recipe boot, the recipe app admits the page's
+ * ordinary writers between its leases, and one tab per origin owns it
+ * (`boot-admission.ts`, 1c). While it's off, every tab boots the facade
+ * exactly as before, and no history line is shown.
  *
  * Once `recipes` is chosen, a failure to boot it is the boot's failure: a
  * local recipe capture may be waiting to be recovered, and the old facade
@@ -23,6 +24,7 @@
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import type { RecipeRunView } from '#lib/core/crema-core.js';
 import type { CremaApp } from './app.svelte.js';
+import { OpenElsewhereError, releaseAppOwner, releaseOrdinaryAdmission, takeAppOwner, takeOrdinaryAdmission } from './boot-admission.js';
 
 export type AppBootKind = 'recipes' | 'facade';
 
@@ -72,7 +74,30 @@ export interface BootDeps {
 
 async function defaultDeps(): Promise<BootDeps> {
 	const [{ bootHistoryDb }, app] = await Promise.all([import('#lib/history-db/start.js'), import('./app.svelte.js')]);
-	return { history: () => bootHistoryDb(), recipes: app.createLocalRecipeApp, facade: app.createCremaApp };
+	// The facade writes as an ordinary page: its admission was taken at load
+	// unless the layout predicted the recipe boot, and is taken late then.
+	const facade = async (runtime: AppRuntime | null) => {
+		await takeOrdinaryAdmission();
+		return app.createCremaApp(runtime);
+	};
+	// The recipe app is one tab's per origin (1c). A layout that predicted an
+	// ordinary boot let its admission go first: the app's own leases need it.
+	// Ownership goes when its boot fails, or once the torn-down app's recipe
+	// input has stopped (#1063 review 5): no tab is kept out by one that
+	// never ran the recipe app, or no longer does.
+	const recipes = async (runtime: AppRuntime | null) => {
+		if (!(await takeAppOwner())) throw new OpenElsewhereError();
+		releaseOrdinaryAdmission();
+		let booted: CremaApp;
+		try { booted = await app.createLocalRecipeApp(runtime); }
+		catch (e) {
+			releaseAppOwner();
+			throw e;
+		}
+		void booted.recipeStopped.then(releaseAppOwner);
+		return booted;
+	};
+	return { history: () => bootHistoryDb(), recipes, facade };
 }
 
 /** Boot the app this tab's history allows. */
