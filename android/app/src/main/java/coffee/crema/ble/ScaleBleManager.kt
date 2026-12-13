@@ -338,8 +338,8 @@ class ScaleBleManager(
         onStatus("Connecting to scale…")
         // One supervisor coroutine owns connect → (drop → reconnect)*; a
         // user-initiated disconnect() cancels it.
-        sessionAttempts = 0
         directNext = false
+        urgentNext = false
         sessionJob = scope.launch {
             releases.awaitReleased(device.address)
             val claim = synchronized(ownerLock) {
@@ -352,29 +352,30 @@ class ScaleBleManager(
 
     /** Attempt a reconnect NOW — the scale twin of [De1BleManager.kickReconnect].
      *  A user's "Retry now" also abandons an attempt in flight for a fresh one
-     *  ([ReconnectKicker.retryNow]). The attempt a kick starts connects
-     *  directly: the app came back, the user asked, or the scale is nearby. */
+     *  ([ReconnectKicker.retryNow]), and that attempt makes one short direct
+     *  connect ([LinkScheduler.USER_RETRY_MS]) without waiting for the scale
+     *  to advertise. Any other kick (the app came back, Bluetooth on, the
+     *  scale nearby) still waits for a sighting, but first in the radio's
+     *  queue and with the scan running fast. */
     fun kickReconnect(trigger: ReconnectTrigger): ReconnectKicker.Result {
         if (userInitiated || heldForFirmwareFlash) return ReconnectKicker.Result.IGNORED_IDLE
         val userRetry = trigger == ReconnectTrigger.USER_RETRY
         if (!autoReconnectEnabled && !userRetry) return ReconnectKicker.Result.IGNORED_IDLE
         val r = if (userRetry) kicker.retryNow(trigger) else kicker.kick(trigger)
-        if (r == ReconnectKicker.Result.KICKED || r == ReconnectKicker.Result.RESET_PENDING) directNext = true
+        if (r == ReconnectKicker.Result.KICKED || r == ReconnectKicker.Result.RESET_PENDING) {
+            if (userRetry) directNext = true
+            urgentNext = true
+        }
         return r
     }
 
-    /** The next reconnect attempt connects directly instead of waiting for the
-     *  scale to advertise — set by a kick ([kickReconnect]). */
+    /** The next attempt is the user's Retry: one short direct connect. */
     @Volatile
     private var directNext = false
 
-    /** Reconnect attempts in a row that didn't see the scale advertise. */
+    /** The next attempt was asked for (a kick): first in the radio's queue. */
     @Volatile
-    private var consecutiveAdvertMisses = 0
-
-    /** Direct-or-scan connect attempts in the current session ([connect]). */
-    @Volatile
-    private var sessionAttempts = 0
+    private var urgentNext = false
 
     /**
      * Establish the scale link, then watch for drops and auto-reconnect (M0) —
@@ -464,15 +465,47 @@ class ScaleBleManager(
     ) {
         if (!publish(gen, State.CONNECTING)) requireOwner(gen)
         onStatus(if (firstConnect) "Connecting to scale…" else "Reconnecting to scale…")
+        val request = linkRequest(device, pending)
+        if (request.admission is Admission.Sighted) {
+            timeline?.mark(slot.timelineDevice, ReconnectPhase.SCAN)
+            onStatus("Looking for the scale…")
+        }
         try {
-            link(device, pending, gen)
-            if (!publish(gen, State.DISCOVERING)) requireOwner(gen)
+            // Connect, discovery and the notification setup hold the radio
+            // alone ([BleTransport.admit]), after the scale was seen.
+            transport.admit(request) {
+                link(device, pending, gen)
+                if (!publish(gen, State.DISCOVERING)) requireOwner(gen)
+                setUp(device, advertisedName, gen)
+            }
         } catch (t: Throwable) {
             // Whatever the attempt left half-open goes, so the next one starts
             // from a clean GATT (and a cancelled one leaves nothing behind).
             withContext(NonCancellable) { releaseLink(device, cleanup) }
             throw t
         }
+    }
+
+    /** How this attempt may have the radio ([LinkScheduler]). */
+    private fun linkRequest(device: BleTransport.DeviceHandle, pending: Boolean): LinkRequest {
+        val userRetry = directNext.also { directNext = false }
+        val urgent = urgentNext.also { urgentNext = false }
+        val admission = when {
+            pending -> Admission.Pending
+            // The user asked: one short connect, seen or not (Decenza's 4 s).
+            userRetry -> Admission.Direct(LinkScheduler.USER_RETRY_MS)
+            // A link the stack still holds isn't advertised: join it directly.
+            transport.isLinkHeldByStack(device) -> Admission.Direct(connectAttemptTimeoutMs)
+            // Otherwise only once the scale advertises: a connect to an absent
+            // or sleeping scale holds the radio for nothing.
+            else -> Admission.Sighted(LinkScheduler.SIGHTING_WAIT_MS)
+        }
+        return LinkRequest(slot.linkRole, device, admission, urgent = urgent || userRetry)
+    }
+
+    /** Linked and discovered: identify the scale with the core and subscribe,
+     *  awaiting the notification setup. */
+    private suspend fun setUp(device: BleTransport.DeviceHandle, advertisedName: String, gen: Int) {
         onStatus("Scale connected — discovering services…")
 
         // Join the shared session recording ONCE per session (not per reconnect),
@@ -562,23 +595,25 @@ class ScaleBleManager(
             requireOwner(gen)
             observeJob = notifications.onEach { handleNotification(it) }.launchIn(scope)
         }
+        // The notification setup is part of the attempt: it holds the radio
+        // until the scale's CCCDs are on, and a scale that never confirms
+        // them fails the attempt (and is retried) instead of reading READY
+        // with no weight. Awaits the subscription's own CCCD write.
+        withTimeoutOrNull(SUBSCRIBE_TIMEOUT_MS) {
+            transport.enableNotifications(device, service, weight)
+            if (coreUuids.command_notifies && command != weight && !coreUuids.command_notify_optional) {
+                transport.enableNotifications(device, service, command)
+            }
+        } ?: throw BleLinkException("Scale notifications not set up within ${SUBSCRIBE_TIMEOUT_MS / 1000}s")
     }
 
     /**
      * Bring the GATT link up for one attempt: connect + discover services.
-     *
-     * - A pending (lurk) connect waits as long as it takes for the scale to
-     *   advertise; the transport bounds its discovery.
-     * - A session's first attempt, or one a kick asked for, connects directly.
-     * - Any other RE-connect first waits for the scale to advertise, as the DE1
-     *   does and as Decenza reconnects scales: a blind direct connect to an
-     *   absent scale holds the radio in "connecting" for each attempt,
-     *   competing with the DE1 and the other scale, and buys nothing (an off
-     *   scale can't be woken by a connect). Every
-     *   [DIRECT_FALLBACK_EVERY_N_MISSES]th miss tries a direct connect anyway,
-     *   in case the address-filtered scan misses the scale.
-     * - A direct connect + discovery is bounded as a whole by
-     *   [connectAttemptTimeoutMs] (Decenza's 20 s scale connection timeout).
+     * Runs once the radio is ours ([linkRequest]): a pending (lurk) connect
+     * waits as long as it takes for the scale to advertise, the transport
+     * bounding its discovery; a direct connect + discovery is bounded as a
+     * whole by [connectAttemptTimeoutMs] (Decenza's 20 s scale connection
+     * timeout), for transports with no scheduler to cap it.
      */
     private suspend fun link(device: BleTransport.DeviceHandle, pending: Boolean, gen: Int) {
         // BleTransport.connect suspends until connected AND services discovered;
@@ -589,24 +624,6 @@ class ScaleBleManager(
         if (pending) {
             transport.connectWhenAvailable(device, onLinkUp)
             return
-        }
-        // The session's first attempt connects directly (the scanner or the
-        // remembered address just handed us the scale); every later one —
-        // after a drop, or a first connect that failed — looks first.
-        val sessionFirst = sessionAttempts++ == 0
-        val kicked = directNext.also { directNext = false }
-        if (!sessionFirst && !kicked && !transport.isLinkHeldByStack(device)) {
-            timeline?.mark(slot.timelineDevice, ReconnectPhase.SCAN)
-            onStatus("Looking for the scale…")
-            if (transport.awaitAdvertisement(device, RECONNECT_SCAN_TIMEOUT_MS)) {
-                consecutiveAdvertMisses = 0
-            } else {
-                consecutiveAdvertMisses++
-                if (consecutiveAdvertMisses % DIRECT_FALLBACK_EVERY_N_MISSES != 0) {
-                    throw BleLinkException("Scale not seen advertising within ${RECONNECT_SCAN_TIMEOUT_MS / 1000}s")
-                }
-                onStatus("Scale not seen advertising — trying a direct connect")
-            }
         }
         timeline?.mark(slot.timelineDevice, ReconnectPhase.GATT_CONNECT)
         withTimeoutOrNull(connectAttemptTimeoutMs) { transport.connect(device, onLinkUp) }
@@ -622,6 +639,7 @@ class ScaleBleManager(
             sessionGen++
         }
         directNext = false
+        urgentNext = false
         timeline?.end(slot.timelineDevice, ReconnectOutcome.CANCELLED)
         val session = sessionJob
         session?.cancel()
@@ -930,15 +948,12 @@ class ScaleBleManager(
         /** Spacing before the single write retry (Decenza's retry delay). */
         private const val WRITE_RETRY_DELAY_MS = 500L
 
-        /** How long a re-connect waits for the scale to advertise (the DE1's). */
-        private const val RECONNECT_SCAN_TIMEOUT_MS = 12_000L
-
-        /** Every Nth advert miss in a row tries a direct connect anyway (the DE1's). */
-        private const val DIRECT_FALLBACK_EVERY_N_MISSES = 3
-
         /** One direct connect + service discovery, at most (Decenza's 20 s
          *  scale connection timeout). */
         internal const val CONNECT_ATTEMPT_TIMEOUT_MS = 20_000L
+
+        /** Longest the scale's notification setup (its CCCD writes) may take. */
+        private const val SUBSCRIBE_TIMEOUT_MS = 5_000L
 
         /**
          * Capture `src` label for inbound notifications from the Bookoo command

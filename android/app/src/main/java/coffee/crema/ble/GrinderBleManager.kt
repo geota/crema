@@ -173,8 +173,15 @@ class GrinderBleManager(
     /** Attempt a reconnect now (foreground, Bluetooth back on, "Retry now"). */
     fun kickReconnect(trigger: ReconnectTrigger): ReconnectKicker.Result {
         if (userInitiated || !autoReconnectEnabled || heldForFirmwareFlash) return ReconnectKicker.Result.IGNORED_IDLE
-        return kicker.kick(trigger)
+        val r = kicker.kick(trigger)
+        // The attempt a kick asks for goes first in the radio's queue.
+        if (r == ReconnectKicker.Result.KICKED || r == ReconnectKicker.Result.RESET_PENDING) urgentNext = true
+        return r
     }
+
+    /** The next attempt was asked for (a kick): first in the radio's queue. */
+    @Volatile
+    private var urgentNext = false
 
     private suspend fun session(device: BleTransport.DeviceHandle, advertisedName: String, gen: Int) {
         reconnectingSession(
@@ -221,6 +228,22 @@ class GrinderBleManager(
     ) {
         _state.value = State.CONNECTING
         onStatus(if (firstConnect) "Connecting to grinder…" else "Reconnecting to grinder…")
+        val urgent = urgentNext.also { urgentNext = false }
+        val admission = when {
+            pending -> Admission.Pending
+            transport.isLinkHeldByStack(device) -> Admission.Direct(LinkScheduler.ATTEMPT_MS)
+            // Only once the grinder advertises: a connect to an absent grinder
+            // holds the radio the DE1 and the scales need.
+            else -> Admission.Sighted(LinkScheduler.SIGHTING_WAIT_MS)
+        }
+        // Connect, discovery, the MTU and the subscription hold the radio
+        // alone ([BleTransport.admit]), last in line after the DE1 and scales.
+        transport.admit(LinkRequest(LinkRole.GRINDER, device, admission, urgent)) {
+            linkAndSubscribe(device, advertisedName, pending)
+        }
+    }
+
+    private suspend fun linkAndSubscribe(device: BleTransport.DeviceHandle, advertisedName: String, pending: Boolean) {
         val onLinkUp: () -> Unit = { _state.value = State.DISCOVERING }
         if (pending) transport.connectWhenAvailable(device, onLinkUp) else transport.connect(device, onLinkUp)
         _state.value = State.DISCOVERING

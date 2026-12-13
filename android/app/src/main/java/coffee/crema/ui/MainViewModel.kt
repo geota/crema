@@ -296,7 +296,12 @@ class MainViewModel @JvmOverloads constructor(
         appendLog = { appendLog(it) },
         notify = { notifyUser(it) },
         onMachineState = { prev, state, mode -> presence.onMachineState(prev, state, mode) },
-        setLinkPriority = { high -> ble.setConnectionPriority(high = high) },
+        setLinkPriority = { high ->
+            // The shot window: the dose scale and the grinder wait to connect
+            // while it runs (LinkScheduler).
+            proxy.transport.setShotActive(high)
+            ble.setConnectionPriority(high = high)
+        },
         captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount, recipeCapture ->
             library.captureCompletedShot(durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG = peakWeightG,
                 sampleCount = sampleCount, recipeCapture = recipeCapture)
@@ -1486,6 +1491,8 @@ class MainViewModel @JvmOverloads constructor(
         // the link drops (`de1LinkLost` / `reset`) and uploads again after
         // the next connect sweep.
         onDe1Dropped = {
+            // A shot can't run on without the link: the waiting connects go.
+            proxy.transport.setShotActive(false)
             firmwareCtl.setupDone = false
             session.sweepRunner.onDropped()
             presence.linkIdleSleep(false)
@@ -1612,6 +1619,8 @@ class MainViewModel @JvmOverloads constructor(
         // transport is the role's before anything can drive it, and here, not
         // in the controller's construction: it reaches [bleRecorder]/[ble].
         proxy.start()
+        // A headless start runs behind the app: its scan is a balanced one.
+        proxy.transport.setAppForeground(startMode == coffee.crema.SessionMode.Activity)
         // Already a hub or remote (API 37+): it needs local network access
         // now. No dialog when Nearby devices is already allowed.
         afterFirstForeground { if (proxy.state.value.role != "normal") localNetwork.ask() }
@@ -4772,6 +4781,8 @@ class MainViewModel @JvmOverloads constructor(
      *  counting in the background for as long as the process lives. */
     fun setAppForeground(foreground: Boolean) {
         presence.appInForeground = foreground
+        // The scan runs fast in front, balanced behind (LinkScheduler).
+        proxy.transport.setAppForeground(foreground)
         // Someone opened Crema: an unattended wake is attended now, and the
         // core's own "Sleep after" holds; no backstop (B1-4 review 4).
         if (foreground) viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.cancelBackstop(getApplication()) }

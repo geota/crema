@@ -107,7 +107,7 @@ class ConnectTimeoutRetryTest {
     }
 
     @Test
-    fun `a scale reconnects after its first connect times out, and waits for its advert first`() {
+    fun `a scale reconnects after its first connect times out, and waits for its advert every time`() {
         val status = Collections.synchronizedList(mutableListOf<String>())
         val t = FakeTransport(timeoutOn = setOf(1))
         val m = scale(t, status)
@@ -115,9 +115,9 @@ class ConnectTimeoutRetryTest {
             m.connect(Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01"), "BOOKOO_SC 1111")
             assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
             assertEquals(2, t.connects.get())
-            // The first connect is direct; the re-connect looks for the scale
-            // first, as the DE1 does (Decenza #1303).
-            assertEquals(1, t.advertWaits.get())
+            // Every attempt looks for the scale first, the first one too: a
+            // connect to an absent scale holds the radio (Decenza #1303).
+            assertEquals(2, t.advertWaits.get())
             assertTrue(t.disconnects.get() >= 1, "the failed attempt's GATT was closed")
         } finally {
             m.close()
@@ -173,8 +173,8 @@ class ConnectTimeoutRetryTest {
             assertEquals(ReconnectKicker.Result.KICKED, m.kickReconnect(ReconnectTrigger.USER_RETRY))
             assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
             assertEquals(3, t.connects.get())
-            // The kicked attempt connected directly: only attempt 2 looked first.
-            assertEquals(1, t.advertWaits.get())
+            // The user's Retry connected directly: only attempts 1 and 2 looked first.
+            assertEquals(2, t.advertWaits.get())
         } finally {
             m.close()
         }

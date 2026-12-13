@@ -171,6 +171,30 @@ interface BleTransport {
     fun boundTransport(): BleTransport = this
 
     /**
+     * Run one link attempt — connect, discovery and notification setup —
+     * once [request] may have the radio ([LinkScheduler]: one attempt at a
+     * time, a sighting first, the scan paused). Throws
+     * [DeviceNotSeenException] when a sighted attempt's device never
+     * advertised. The default (no shared radio to schedule: replay / LAN
+     * proxy) runs it at once, after [awaitAdvertisement] for a sighted one.
+     */
+    suspend fun <T> admit(request: LinkRequest, block: suspend () -> T): T {
+        val admission = request.admission
+        if (admission is Admission.Sighted && !awaitAdvertisement(request.device, admission.waitMs)) {
+            throw DeviceNotSeenException(request.address, admission.waitMs)
+        }
+        return block()
+    }
+
+    /** The app came to the front or left it: the scan runs fast in front,
+     *  balanced behind ([LinkScheduler]). */
+    fun setAppForeground(foreground: Boolean) {}
+
+    /** A shot started or ended: the dose scale and the grinder wait to
+     *  connect while one runs ([LinkScheduler]). */
+    fun setShotActive(active: Boolean) {}
+
+    /**
      * The live connection state of [device]. A [StateFlow]; safe to use for UI
      * — it is connection *state*, not a notification stream, so latest-wins is
      * correct here.
@@ -350,4 +374,4 @@ internal fun writeTypeFor(withoutResponse: Boolean): BleWriteType =
  * cancellation, so the managers' reconnect supervisors back off and retry
  * rather than end the session (see [isOwnCancellation]).
  */
-class BleLinkException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)
+open class BleLinkException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)
