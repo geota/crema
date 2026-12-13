@@ -148,7 +148,9 @@
 	import { type PickerItem } from './HeaderPicker.svelte';
 	import ManualBrew from './manual/ManualBrew.svelte';
 	import RecipeRunner from './manual/RecipeRunner.svelte';
-	import { RecipeRun, samePress, type FootPress } from '#lib/brew/recipe-run.svelte.js';
+	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
+	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
+	import { docPickerRow, docRecipeLine, RecipeRun, samePress, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
 	import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
@@ -1473,7 +1475,7 @@
 	const recipeRun = new RecipeRun({
 		app: () => app,
 		weighScaleConnected: () => scaleConnected,
-		recipeId: () => selection.recipe?.id ?? null
+		recipeId: () => selection.runnerRecipe?.id ?? null
 	});
 	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
 	const recipeDoneRow = historyReads.watch(() => (recipeRun.finished ? runRow(recipeRun.finished.card.runId) : null), null);
@@ -1509,7 +1511,17 @@
 	/** The Profile block in Manual. */
 	const recipeHeader = $derived.by<RecipeHeader | null>(() => {
 		const r = manual ? run.recipe : null;
-		if (!r) return null;
+		if (!r) {
+			// A recipe only the runner brews: its method, else its steps (Android #1066).
+			const d = manual && onRecipes ? selection.runnerRecipe : null;
+			if (!d) return null;
+			return {
+				eyebrow: d.method ? `Recipe · ${methodLabel(d.method)}` : 'Recipe',
+				name: d.name,
+				meta: d.method ? '' : docRecipeLine(d),
+				builtin: false
+			};
+		}
 		return {
 			eyebrow: `Recipe · ${methodLabel(r.method)}`,
 			name: r.name,
@@ -1523,7 +1535,7 @@
 		const list: BrewRecipe[] = [...recipeStore.all, ...recipeStore.visibleBuiltins];
 		const sel = selection.recipe;
 		if (sel && !list.some((r) => r.id === sel.id)) list.push(sel);
-		return recipeStore.inLibraryOrder(list).map((r) => {
+		const rows: PickerItem[] = recipeStore.inLibraryOrder(list).map((r) => {
 			const method = methodLabel(r.method);
 			const est = recipeEstimateLabel(r);
 			return {
@@ -1537,6 +1549,12 @@
 				search: `${r.name} ${method}`.toLowerCase()
 			};
 		});
+		// On the recipe boot, the recipes only its runner brews (a machine step, a tea; Android #1066).
+		for (const d of selection.runnableDocRecipes) {
+			const row = docPickerRow(d);
+			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, search: row.search });
+		}
+		return rows;
 	});
 
 	// ── Recipe editor: Add recipe, Edit recipe, Duplicate to edit ──
@@ -1549,9 +1567,16 @@
 	}
 
 	/** A built-in edits as a credited copy, which becomes the selection. */
+	/** A recipe only the runner brews, open in the recipe editor (as Library's Edit). */
+	let docEditing = $state<RecipeDocJson | null>(null);
+
 	function editSelectedRecipe(): void {
 		const r = run.recipe;
-		if (!r) return;
+		if (!r) {
+			const d = selection.runnerRecipe;
+			docEditing = d ? recipeStore.doc(d.id) : null;
+			return;
+		}
 		if (isBuiltinRecipe(r.id)) {
 			const copy = recipeStore.duplicate(r.id);
 			if (!copy) return;
@@ -1647,13 +1672,15 @@
 	async function recipeAction(press: FootPress): Promise<void> {
 		if (press.foot !== 'arm') return recipeRun.actFoot(press);
 		if (!samePress(press, recipeRun.press)) return;
-		const r = selection.recipe;
+		// The selected recipe, or one only the runner brews (a machine step, a tea; Android #1066).
+		const r = selection.runnerRecipe;
 		if (!r) return;
 		if (!(await recipeRun.armAndStart(r.id))) {
 			toast.info("This recipe can't run here.");
 			return;
 		}
-		recipeStore.touch(r);
+		// Its method's default follows what was made; a recipe with no dose line has none.
+		if (selection.recipe) recipeStore.touch(selection.recipe);
 	}
 
 
@@ -1986,7 +2013,15 @@
 					method: r.method,
 					search: method.toLowerCase()
 				};
-			});
+			})
+			.concat(
+				// On the recipe boot, the recipes only its runner brews (Android #1066), after the rest.
+				selection.runnableDocRecipes.map((d) => {
+					const row = docPickerRow(d);
+					return { id: row.id, name: row.name, meta: row.line, method: row.method, search: row.search };
+				})
+			)
+			.sort((a, b) => Number(b.id === selection.runnerRecipe?.id) - Number(a.id === selection.runnerRecipe?.id));
 	});
 	/** The core's phone picker (§5.2): pinned, then recent; collapsed with neither. */
 	const stripPicker = $derived(recipeStore.pickerView(PickerLayout.Phone));
@@ -1998,7 +2033,7 @@
 	const stripRecipes = $derived.by<StripRecipeRow[]>(() => {
 		if (!stripPicker) return allStripRecipes.slice(0, 3);
 		const picked = new Set(stripPicker.ids);
-		const sel = selection.recipe?.id;
+		const sel = selection.runnerRecipe?.id;
 		return allStripRecipes.filter((r) => r.id === sel || picked.has(r.id)).slice(0, 3);
 	});
 	/** Every live bag as a dropdown row, ranked as the bean picker ranks them. */
@@ -2535,7 +2570,7 @@
 	<button
 		class="crema-bigbtn"
 		class:running={onRecipes ? recipeRun.live : run.phase === 'running' || run.phase === 'paused'}
-		disabled={onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.recipe) : run.idle && !selection.recipe}
+		disabled={onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && !selection.recipe}
 		onpointerdown={() => (footPressed = onRecipes ? recipeRun.press : null)}
 		onpointercancel={() => (footPressed = null)}
 		onpointerleave={(e) => {
@@ -2601,7 +2636,11 @@
 	{#if phoneLayout.current}
 		<div class="pbrew">
 			<PhoneBrewStrip
-				title={manual && run.recipe ? `${run.recipe.name} · ${methodLabel(run.recipe.method)}` : profileName}
+				title={manual && run.recipe
+					? `${run.recipe.name} · ${methodLabel(run.recipe.method)}`
+					: manual && onRecipes && selection.runnerRecipe
+						? [selection.runnerRecipe.name, selection.runnerRecipe.method ? methodLabel(selection.runnerRecipe.method) : null].filter(Boolean).join(' · ')
+						: profileName}
 				beanLine={headerBeanName}
 				specLine={stripSpecLine}
 				specMarker={grindInfo.marker}
@@ -2619,7 +2658,7 @@
 				allProfiles={allStripProfiles}
 				allRecipes={allStripRecipes}
 				allBeans={allStripBeans}
-				activeRecipeId={manual ? (run.recipe?.id ?? null) : null}
+				activeRecipeId={manual ? (run.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
 				onSelectRecipe={(id) => {
 					if (!pickLock?.recipesLocked) selection.pickRecipe(id);
 				}}
@@ -2645,7 +2684,7 @@
 					{#if onRecipes}
 						<RecipeRunner
 							run={recipeRun}
-							recipe={selection.recipe}
+							recipe={selection.runnerRecipe}
 							doneRow={recipeDoneRow.value}
 							onRate={(id, n) => historyStore.setRating(id, n)}
 							onNotes={openRecipeNotes}
@@ -2854,7 +2893,7 @@
 				}}
 				recipe={recipeHeader}
 				{recipeItems}
-				activeRecipeId={manual ? (run.recipe?.id ?? null) : null}
+				activeRecipeId={manual ? (run.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
 				{pickLock}
 				onSelectRecipe={(id) => selection.pickRecipe(id)}
 				onAddRecipe={() => openRecipeEditor(newRecipeFor(run.recipe?.method ?? 'pourover'), true)}
@@ -2875,7 +2914,7 @@
 				{#if onRecipes}
 				<RecipeRunner
 					run={recipeRun}
-					recipe={selection.recipe}
+					recipe={selection.runnerRecipe}
 					doneRow={recipeDoneRow.value}
 					onRate={(id, n) => historyStore.setRating(id, n)}
 					onNotes={openRecipeNotes}
@@ -3118,6 +3157,12 @@
 		</div>
 	{/if}
 </div>
+
+{#if docEditing}
+	{#key docEditing.id}
+		<RecipeDocEditor doc={docEditing} isNew={false} onClose={() => (docEditing = null)} />
+	{/key}
+{/if}
 
 {#if recipeEditing}
 	<RecipeEditor

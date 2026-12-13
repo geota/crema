@@ -15,7 +15,8 @@ import { toast } from '#lib/components/shared/toast.svelte.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { armScales } from './recipe-scale';
-import { getRecipeStore } from './recipes.svelte';
+import { getRecipeStore, type DocRecipe } from './recipes.svelte';
+import { methodLabel } from './methods';
 import { editorView } from './recipe-doc';
 import { getProfileStore } from '#lib/profiles/index.js';
 
@@ -93,6 +94,27 @@ export function previewSteps(id: string): StepView[] {
 	} catch {
 		return [];
 	}
+}
+
+/**
+ * A recipe's line under its name where no dose line can be drawn (a
+ * machine step, a tea, mixed steps): its method, else its steps
+ * ("Shot → Hot water"). Never a bare "Steps".
+ */
+export function docRecipeLine(r: DocRecipe): string {
+	if (r.method) return methodLabel(r.method);
+	return previewSteps(r.id)
+		.map((s) => s.label)
+		.join(' → ');
+}
+
+/**
+ * A recipe only the runner brews as a row of Brew's pickers (Android
+ * #1066): its line, and its method's mark (a cup for mixed steps).
+ */
+export function docPickerRow(d: DocRecipe): { id: string; name: string; line: string; method: string; search: string } {
+	const line = docRecipeLine(d);
+	return { id: d.id, name: d.name, line, method: d.method ?? 'espresso', search: `${d.name} ${line}`.toLowerCase() };
 }
 
 /** A finished run's Done card as Brew shows it: the core's card and the recipe it was. */

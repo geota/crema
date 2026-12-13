@@ -184,6 +184,18 @@ export interface RecipeBackupMeta {
 /** A stored library row: opaque JSON, the core's to read (§2.1). */
 export type RecipeRow = Record<string, unknown> & { id?: unknown };
 
+/**
+ * A recipe by id, name and method only (Android's `DocRecipe`): a stored
+ * recipe today's guided-brew screens can't show (a machine step, a tea), or
+ * what the recipe runner shows of any recipe it brews. `method` is null for
+ * a recipe of mixed steps.
+ */
+export interface DocRecipe {
+	id: string;
+	name: string;
+	method: string | null;
+}
+
 /** One stored row as today's screens read it (core `recipe_legacy_views`). */
 interface LegacyRow {
 	id: string | null;
@@ -423,10 +435,10 @@ export class RecipeStore {
 	 * mixed recipe), by name: the one editor lists them on the recipe boot.
 	 * A row from a newer Crema is left out (it can't be edited here).
 	 */
-	get docOnlyRows(): { id: string; name: string }[] {
+	get docOnlyRows(): DocRecipe[] {
 		return this.views
 			.filter((v) => v.id && v.deletedAt == null && !v.opaque && v.recipe == null)
-			.map((v) => ({ id: v.id as string, name: v.name ?? '' }))
+			.map((v) => ({ id: v.id as string, name: v.name ?? '', method: v.method ?? null }))
 			.sort((a, b) => a.name.localeCompare(b.name));
 	}
 
