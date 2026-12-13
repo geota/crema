@@ -1332,7 +1332,10 @@ class HistoryStore(
         openRecipeRunShots()?.let { owned ->
             check(named.none { it in owned && it !in backupIds }) { "An unfinished recipe run owns shots this restore would remove" }
         }
-        if (a == null || beginSeq == null) return delete(named)
+        // Under the store lock: never wait for a recipe capture here; a
+        // stopped restore runs again once it has landed (#1047 review 2).
+        val waiting = "A recipe shot is still being saved; run the restore again once it has landed"
+        if (a == null || beginSeq == null) return check(deleteUnlessCapturePending(named)) { waiting }
         val want = named.filterNot { it in backupIds }.toHashSet()
         val wipe = ArrayList<String>()
         var after = Long.MIN_VALUE
@@ -1343,7 +1346,7 @@ class HistoryStore(
             after = page.last().rid
             if (page.size < 500) break
         }
-        delete(wipe)
+        check(deleteUnlessCapturePending(wipe)) { waiting }
     }
 
     /** Only the stage-2 authority has the persistent run table. */
@@ -2322,13 +2325,30 @@ class HistoryStore(
      * list's save, so only their series go. [forget] first takes them out of
      * the hidden rows at once.
      */
-    suspend fun delete(ids: Collection<String>) {
-        if (ids.isEmpty()) return
+    suspend fun delete(ids: Collection<String>) = delete(ids, waitForCapture = true)
+
+    /**
+     * [delete], unless a recipe capture waits: then nothing goes and it is
+     * false. Never waits for the capture backlog, so a caller that holds the
+     * store lock (a restore's final deletes) can't block the delivery that
+     * needs that lock (#1047 review 2): its deletes stay owed and are retried
+     * once the capture has landed.
+     */
+    suspend fun deleteUnlessCapturePending(ids: Collection<String>): Boolean = delete(ids, waitForCapture = false)
+
+    /** Suspends until no recipe capture waits. Never call it holding the store lock. */
+    internal suspend fun awaitNoRecipeBacklog() {
+        recipeCuts.first { !recipeBacklog() }
+    }
+
+    private suspend fun delete(ids: Collection<String>, waitForCapture: Boolean): Boolean {
+        if (ids.isEmpty()) return true
+        if (!waitForCapture && mode == Mode.AUTH && recipeBacklog()) return false
         forget(ids)
         withContext(NonCancellable) {
             // A row leaves history.db only once no recipe capture waits
             // (#1047 R2): gone from memory now, from the store after it lands.
-            if (mode == Mode.AUTH) recipeCuts.first { !recipeBacklog() }
+            if (waitForCapture && mode == Mode.AUTH) recipeCuts.first { !recipeBacklog() }
             lockedOnIo {
                 ensureOpenLocked()
                 when (mode) {
@@ -2393,6 +2413,7 @@ class HistoryStore(
                 refreshReads()
             }
         }
+        return true
     }
 
     private fun forgetMemory(id: String) {
@@ -2421,7 +2442,8 @@ class HistoryStore(
     }
 
     /** The restore marker's deletes: these shots' series, by name, the rows no longer listing them. */
-    suspend fun deleteSeriesOf(ids: Collection<String>) = delete(ids)
+    /** A restore's deletes, under the store lock: never waits for a capture ([deleteUnlessCapturePending]). */
+    suspend fun deleteSeriesOf(ids: Collection<String>): Boolean = deleteUnlessCapturePending(ids)
 
     /** No-ops from P3a: saves never delete, so a restore has nothing to pause. */
     fun pauseDeletes() = Unit

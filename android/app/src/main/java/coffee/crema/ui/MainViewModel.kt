@@ -2264,6 +2264,9 @@ class MainViewModel @JvmOverloads constructor(
                 // delivered now, whatever the route, once this load lets go of
                 // the store lock (#1040 review 2).
                 recipeBootRecovery = viewModelScope.launch { library.recoverRecipeCapturesAtBoot() }
+                // A finished restore's deletes a waiting capture held back go
+                // after that capture, never before it (#1047 review 2).
+                finishOwedRestoreDeletes()
                 // UI-only work: a headless session runs it at its first foreground.
                 afterFirstForeground {
                     // Uploads that failed last time retry now (F17).
@@ -3058,7 +3061,25 @@ class MainViewModel @JvmOverloads constructor(
             picksRunning -= pending.pick
             pending.stage?.let(::releaseStage)
         }
+        finishOwedRestoreDeletes()
     }
+
+    /**
+     * Deletes a finished restore still owes stay named in its marker while a
+     * recipe capture waits: they never wait for it holding the store lock,
+     * which the capture's delivery needs (#1047 review 2). Once it has
+     * landed, they run, under the lock again.
+     */
+    private fun finishOwedRestoreDeletes() {
+        if (!restoreEngine.owesDeletes()) return
+        restoreDeletesOwed = viewModelScope.launch {
+            library.awaitRecipeCaptureDelivered()
+            coffee.crema.persist.StoreLock.mutex.withLock { restoreEngine.checkAtBoot() }
+        }
+    }
+
+    /** The retry [finishOwedRestoreDeletes] started, for tests. */
+    @Volatile internal var restoreDeletesOwed: Job? = null
 
     private suspend fun runPendingHeld(pending: PendingRestore) {
         if (_ui.recipeLibraryBlocked) {
