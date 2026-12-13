@@ -147,6 +147,12 @@ describe('RecipeDocEditor', () => {
 		expect(onClose).not.toHaveBeenCalled();
 	});
 
+	it('Back names where it returns to', () => {
+		component = mount(RecipeDocEditor, { target: document.body, props: { doc: v60(), backLabel: 'History', onClose } });
+		flushSync();
+		expect(document.body.querySelector('.rde-back')?.textContent?.trim()).toBe('History');
+	});
+
 	it('leaving without changes closes at once', () => {
 		const root = open(v60());
 		[...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click();

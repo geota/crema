@@ -48,6 +48,7 @@
 	let {
 		doc,
 		isNew = false,
+		backLabel = 'Recipes',
 		onSaved,
 		onClose
 	}: {
@@ -55,6 +56,8 @@
 		doc: RecipeDocJson;
 		/** Not stored yet: Save creates it, and there is nothing to delete. */
 		isNew?: boolean;
+		/** The Back button's word: where closing returns to. */
+		backLabel?: string;
 		onSaved?: (doc: RecipeDocJson) => void;
 		onClose: () => void;
 	} = $props();
@@ -216,7 +219,7 @@
 
 <div class="rde" role="dialog" aria-modal="true" aria-labelledby="rde-title" data-testid="recipe-doc-editor">
 	<header class="rde-bar">
-		<button class="rde-back" onclick={() => void requestClose()} aria-label="Back"><CaretLeftIcon aria-hidden="true" /> <span>Recipes</span></button>
+		<button class="rde-back" onclick={() => void requestClose()} aria-label="Back"><CaretLeftIcon aria-hidden="true" /> <span>{backLabel}</span></button>
 		<div class="rde-bar-title">
 			<div id="rde-title" class="rde-bar-name">{title}</div>
 			<div class="rde-bar-sub">{isNew ? 'New recipe' : view.readOnly ? 'Built-in · read only' : dirty ? 'Unsaved changes' : 'Saved'}</div>

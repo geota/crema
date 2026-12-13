@@ -2274,7 +2274,7 @@
 {/if}
 {#if saveEditing}
 	{#key saveEditing.id}
-		<RecipeDocEditor doc={saveEditing} isNew onClose={() => (saveEditing = null)} />
+		<RecipeDocEditor doc={saveEditing} isNew backLabel="History" onClose={() => (saveEditing = null)} />
 	{/key}
 {/if}
 
