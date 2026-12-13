@@ -1265,10 +1265,10 @@ export class CremaApp {
 	}
 
 	/** Explicit local recipe actions: the runner's (`RecipeRun`). */
-	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts): Promise<void> {
+	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts, shotProfiles: Record<string, unknown> = {}): Promise<void> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
 		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-			await this.#adoptRecipe(await this.localRecipe!.arm(lease, this.#recipeNow(), recipeJson, arm, validation, null));
+			await this.#adoptRecipe(await this.localRecipe!.arm(lease, this.#recipeNow(), recipeJson, arm, validation, null, shotProfiles));
 		}));
 	}
 

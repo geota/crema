@@ -13,6 +13,7 @@ import type { CremaApp } from '#lib/state/app.svelte.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { armScales } from './recipe-scale';
 import { getRecipeStore } from './recipes.svelte';
+import { getProfileStore } from '#lib/profiles/index.js';
 
 /** The actions the runner's own entry takes (`recipe_live_runner_action`). */
 const RUNNER_ACTIONS: ReadonlySet<RunActionKind> = new Set([RunActionKind.Back, RunActionKind.Redo, RunActionKind.MarkDone]);
@@ -47,6 +48,29 @@ function moved(running: boolean, atMs: number, now: number): number {
 /** A run clock, ms, at `now`. */
 export function runClockAt(c: RecipeRunView['clock'], now: number): number {
 	return c.elapsedMs + moved(c.running, c.atMs, now);
+}
+
+/**
+ * Each Shot step's profile, frozen at arm (§3.5): the body its Start runs, by
+ * step id. A step whose profile isn't in the library has none, and its Start
+ * is refused (Android's `shotProfiles`, R12).
+ */
+export function shotProfiles(docJson: string): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	let steps: unknown;
+	try {
+		steps = (JSON.parse(docJson) as { steps?: unknown }).steps;
+	} catch {
+		return out;
+	}
+	if (!Array.isArray(steps)) return out;
+	const profiles = getProfileStore();
+	for (const step of steps as { id?: unknown; kind?: unknown; profile?: { id?: unknown } }[]) {
+		if (step?.kind !== 'shot' || typeof step.id !== 'string' || typeof step.profile?.id !== 'string') continue;
+		const body = profiles.get(step.profile.id);
+		if (body) out[step.id] = body;
+	}
+	return out;
 }
 
 /** A step clock, ms, at `now`: remaining when it counts down, else elapsed. */
@@ -131,7 +155,7 @@ export class RecipeRun {
 			startOnPour,
 			sensorLagMs: 0
 		};
-		await this.#do(() => app.armLocalRecipe(doc, arm, {}));
+		await this.#do(() => app.armLocalRecipe(doc, arm, {}, shotProfiles(doc)));
 		return true;
 	}
 
