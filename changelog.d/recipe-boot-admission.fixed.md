@@ -1,0 +1,1 @@
+- On the web, an install whose history has moved to the new store starts the recipe app again instead of failing to load: the page no longer blocks its own recipe captures. Edits to bags and shots work between captures and wait while one is being saved. Crema now runs the recipe app in one tab at a time: a second tab says Crema is open in another tab and changes nothing.

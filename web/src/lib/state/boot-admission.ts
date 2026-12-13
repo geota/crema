@@ -34,6 +34,39 @@ export function decideBootAdmission(deps: BootAdmissionDeps = defaultDeps()): Bo
 	return readMarker(deps.storage)?.state === 'done' ? 'recipes' : 'ordinary';
 }
 
+/** The recipe app's owner: one recipe tab per origin (1c). */
+export const APP_OWNER_LOCK = 'crema-recipe-app-owner';
+
+/** Another tab owns the recipe app: this one shows so and writes nothing. */
+export class OpenElsewhereError extends Error {
+	constructor() { super('Crema is open in another tab'); }
+}
+
+let owner: Promise<boolean> | null = null;
+let releaseOwner: (() => void) | null = null;
+
+/** Own the recipe app for this page's life, once. False: another tab owns it. */
+export function takeAppOwner(): Promise<boolean> {
+	owner ??= new Promise<boolean>((resolve, reject) => {
+		if (!navigator.locks) throw new Error('The recipe app requires Web Locks');
+		navigator.locks.request(APP_OWNER_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => {
+			resolve(lock !== null);
+			return lock ? new Promise<void>((release) => { releaseOwner = release; }) : undefined;
+		}).catch(reject);
+	}).catch((e: unknown) => {
+		owner = null;
+		throw e;
+	});
+	return owner;
+}
+
+/** Tests and a hot reload: let the ownership go. */
+export function releaseAppOwner(): void {
+	owner = null;
+	releaseOwner?.();
+	releaseOwner = null;
+}
+
 let held: Promise<() => void> | null = null;
 
 /** This page's ordinary admission, taken once: at load on an ordinary boot,

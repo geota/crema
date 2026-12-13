@@ -109,6 +109,16 @@ export class RecipeCaptureCoordinator {
 	#ordinaryPending: string | null = null;
 	#ordinaryFlight: Promise<unknown> | null = null;
 	#postCommitEffect = false;
+	/** The recipe boot's ordinary admission while no lease is held (1c):
+	 * null until [holdWhileIdle]; `release` while held. */
+	#idle: { release: (() => void) | null } | null = null;
+	/** Leases of this coordinator asked for and not yet over. */
+	#leases = 0;
+
+	/** How long a lease waits for this origin's other writers to finish (1c):
+	 * a bounded wait, so this page's own idle hold and a short ordinary
+	 * history write are waited out, a writer that never ends is not. */
+	static leaseWaitMs = 2_000;
 
 	constructor(
 		private readonly core: RecipeCore,
@@ -184,10 +194,64 @@ export class RecipeCaptureCoordinator {
 		});
 	}
 
+	/**
+	 * The recipe boot (1c): this page's synchronous ordinary writers (the bean
+	 * store, the history owner's writes) are admitted whenever no lease is
+	 * held. The coordinator holds the page's shared admission while idle, lets
+	 * it go for each lease, and takes it back once the last lease ends. A
+	 * backlog, a halted core or another writer leaves it unheld, and every
+	 * ordinary writer fenced, until a later lease ends without them. True
+	 * when it is held now.
+	 */
+	async holdWhileIdle(): Promise<boolean> {
+		this.#idle ??= { release: null };
+		await this.#retakeIdle();
+		return this.#idle?.release != null;
+	}
+
+	/** Whether this page holds its idle admission now. */
+	get holdingIdle(): boolean { return this.#idle?.release != null; }
+
+	async #retakeIdle(): Promise<void> {
+		const idle = this.#idle;
+		if (!idle || idle.release || this.#leases) return;
+		const pending = async () => this.#halted || this.#staged !== null || this.#retained !== null || this.#ordinaryPending !== null ||
+			!!this.core.recipe_pending_kind() || await recipeBacklog(() => this.journal.read(), () => this.inbox.entries());
+		let release: (() => void) | null = null;
+		try {
+			release = await new Promise<() => void>((resolve, reject) => {
+				void withOrdinaryRecipeWriter(pending, () => new Promise<void>((leave) => resolve(leave))).catch(reject);
+			});
+		} catch { return; } // fenced until a later lease ends
+		// A lease asked for meanwhile, or the coordinator was disposed: never hold under it.
+		if (this.#leases || this.#idle !== idle || idle.release) release();
+		else idle.release = release;
+	}
+
+	#letIdleGo(): void {
+		const idle = this.#idle;
+		const release = idle?.release;
+		if (idle) idle.release = null;
+		release?.();
+	}
+
 	/** Lease cannot be used after the cross-tab lock has been released. */
 	async exclusive<T>(work: (lease: RecipeCaptureLease) => Promise<T>): Promise<T> {
 		if (!navigator.locks) throw new Error('Local recipe capture requires Web Locks');
-		const result = await navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', ifAvailable: true }, async (lock) => {
+		this.#leases++;
+		this.#letIdleGo();
+		try { return await this.#exclusive(work); }
+		finally {
+			this.#leases--;
+			if (!this.#leases) await this.#retakeIdle();
+		}
+	}
+
+	async #exclusive<T>(work: (lease: RecipeCaptureLease) => Promise<T>): Promise<T> {
+		const wait = new AbortController();
+		const timer = setTimeout(() => wait.abort(), RecipeCaptureCoordinator.leaseWaitMs);
+		const result = await navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', signal: wait.signal }, async (lock) => {
+			clearTimeout(timer);
 			if (!lock) throw new Error('Another local writer is active');
 			const leave = enterLocalRecipeWriter();
 			let active = true;
@@ -246,7 +310,10 @@ export class RecipeCaptureCoordinator {
 				if (pending) await (pending as Promise<unknown>).catch(() => {});
 				leave();
 			}
-		});
+		}).catch((e: unknown) => {
+			if ((e as DOMException)?.name === 'AbortError') throw new Error('Another local writer is active');
+			throw e;
+		}).finally(() => clearTimeout(timer));
 		// A genuinely unowned shot or stale Undo uses the ordinary row path. Never await
 		// an ordinary history RPC while the exclusive writer lease is held.
 		if (this.#ordinaryPending) {
@@ -694,5 +761,10 @@ export class RecipeCaptureCoordinator {
 	}
 
 	/** Called when abandoning a halted core, not on an uncertain delivery. */
-	dispose(): void { this.#heldShot?.free(); this.#heldShot = null; }
+	dispose(): void {
+		this.#letIdleGo();
+		this.#idle = null;
+		this.#heldShot?.free();
+		this.#heldShot = null;
+	}
 }

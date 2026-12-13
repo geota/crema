@@ -4068,6 +4068,8 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 			await lease.resume({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, null);
 			await lease.exclusiveLibraryEffect(() => { runGrinderMigration(library); });
 		});
+		// Between leases this page's ordinary writers are admitted (1c).
+		await recipe.holdWhileIdle();
 		await getHistoryStore().whenReady();
 		return await createAppWithCore(core, runtime, recipe);
 	} catch (e) { recipe.dispose(); throw e; }

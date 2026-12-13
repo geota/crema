@@ -72,9 +72,13 @@
 	import { installServiceWorker, type Handle as ServiceWorkerHandle } from '#lib/pwa/register.js';
 	import { canReloadNow, reloadInputsOf, type ReloadInputs } from '#lib/pwa/update-gate.js';
 	import CoreLoadFailed from '#lib/shell/CoreLoadFailed.svelte';
+	import OpenElsewhere from '#lib/shell/OpenElsewhere.svelte';
+	import { OpenElsewhereError } from '#lib/state/boot-admission.js';
 	import type { LayoutProps } from './$types';
 
 	let { children, data }: LayoutProps = $props();
+	/** Another tab owns the recipe app (1c): this one shows so and builds nothing. */
+	let elsewhere = $state(false);
 
 	/** The phone tab bar, hidden on the pushed editors (Android parity). */
 	const tabBar = $derived(showsPhoneTabs(page.route.id));
@@ -151,6 +155,10 @@
 			// not start restore/reset listeners or construct local writers.
 			loadState = 'failed';
 			loadError = data.coreError;
+			return;
+		}
+		if (data.elsewhere) {
+			elsewhere = true;
 			return;
 		}
 		// Another tab's reset: freeze, and the history store lets its pools go
@@ -283,6 +291,7 @@
 			loadState = 'ready';
 			retryDecent();
 		} catch (err) {
+			if (err instanceof OpenElsewhereError) elsewhere = true;
 			loadState = 'failed';
 			loadError = describeError(err);
 		}
@@ -380,6 +389,8 @@
 {#if data.coreError !== null}
 	<!-- No core, no app: the routes and chrome all depend on it. -->
 	<CoreLoadFailed message={data.coreError} />
+{:else if elsewhere || data.elsewhere}
+	<OpenElsewhere />
 {:else}
 	<CremaSidebar {app} />
 	<!-- Phone width (≤ 600 px) swaps the rail for a top bar + bottom tabs; both

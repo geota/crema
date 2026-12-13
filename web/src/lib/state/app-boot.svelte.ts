@@ -17,7 +17,7 @@
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import type { RecipeRunView } from '#lib/core/crema-core.js';
 import type { CremaApp } from './app.svelte.js';
-import { takeOrdinaryAdmission } from './boot-admission.js';
+import { OpenElsewhereError, releaseOrdinaryAdmission, takeAppOwner, takeOrdinaryAdmission } from './boot-admission.js';
 
 export type AppBootKind = 'recipes' | 'facade';
 
@@ -60,7 +60,14 @@ async function defaultDeps(): Promise<BootDeps> {
 		await takeOrdinaryAdmission();
 		return app.createCremaApp(runtime);
 	};
-	return { history: () => bootHistoryDb(), recipes: app.createLocalRecipeApp, facade };
+	// The recipe app is one tab's per origin (1c). A layout that predicted an
+	// ordinary boot let its admission go first: the app's own leases need it.
+	const recipes = async (runtime: AppRuntime | null) => {
+		if (!(await takeAppOwner())) throw new OpenElsewhereError();
+		releaseOrdinaryAdmission();
+		return app.createLocalRecipeApp(runtime);
+	};
+	return { history: () => bootHistoryDb(), recipes, facade };
 }
 
 /** Boot the app this tab's history allows. */
