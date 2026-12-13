@@ -313,7 +313,8 @@ export async function commitAttributedShotCompletion(
 	lease: RecipeCaptureLease,
 	applyOutput: (output: CoreOutput) => void,
 	active = getActiveShotStore().current,
-	queue: (work: () => Promise<void>) => Promise<void> = (work) => work()
+	queue: (work: () => Promise<void>) => Promise<void> = (work) => work(),
+	outage: (e: unknown) => void = (e) => { throw e; }
 ): Promise<boolean> {
 	if (restoreFrozen()) throw new Error('Cannot capture a recipe during restore');
 	let physicalCaptured = false;
@@ -333,11 +334,14 @@ export async function commitAttributedShotCompletion(
 		}
 		if (slice && fromMs !== null) void persistCaptureSlice(record, meta, fromMs, toMs, ctx.sliceJsonl);
 	};
-	await lease.drain({ ctx: captureContext(active), capture: event.content.recipe_capture ?? null, content: event.content }, fallback, async (kept) => {
+	const own = event.content.recipe_capture ?? null;
+	await lease.drain({ ctx: captureContext(active), capture: own, content: event.content, fallbackDoseG: fallback }, fallback, async (kept) => {
 		const { capture, physical, undo, emptied } = kept;
+		// An earlier completion delivered now presents with its own facts.
+		const shotEvent: ShotCompletedEvent = kept.completion === own || !kept.content ? event : { type: 'ShotCompleted', content: kept.content as ShotCompletedEvent['content'] };
 		if (kept.unowned) {
 			physicalCaptured = true;
-			await presentUnownedShot(kept.unowned, kept.completion === (event.content.recipe_capture ?? null), ctx, lease, keepEffects);
+			await presentUnownedShot(kept.unowned, kept.completion === own, ctx, lease, keepEffects);
 			return;
 		}
 		if (!capture) return;
@@ -349,7 +353,7 @@ export async function commitAttributedShotCompletion(
 		const dose = recordedDose(physical, active);
 		const effects = shotEffects({ disposition: undo ? ShotDisposition.DiscardAborted : ShotDisposition.Record, recordedHere: true, replay: false });
 		countShotUpkeep(physical, dose, effects.debit);
-		if (effects.webhook) fireShotWebhook(event, active, dose, ctx.snapshot, ctx.fireWebhook);
+		if (effects.webhook) fireShotWebhook(shotEvent, active, dose, ctx.snapshot, ctx.fireWebhook);
 		if (!undo) {
 			const row = rows.find((r) => r.id === physical.id);
 			const record = row && coerceStoredShot(row);
@@ -359,7 +363,7 @@ export async function commitAttributedShotCompletion(
 		const id = String(physical.id);
 		ctx.shotGrind?.release(id);
 		let keeping = false;
-		toast.action(`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`, 'Undo', () => {
+		toast.action(`Aborted shot discarded (${(shotEvent.content.duration / 1000).toFixed(1)} s)`, 'Undo', () => {
 			keeping = true;
 			void queue(async () => {
 				const result = await coordinator.exclusive((lease) => lease.keepDiscard(undo, { monoMs: Math.floor(performance.now()), wallMs: Date.now() }, fallback));
@@ -378,8 +382,9 @@ export async function commitAttributedShotCompletion(
 				applyOutput(result.output as CoreOutput);
 			}).catch(() => toast.error('Cannot keep the discarded recipe shot')).finally(() => undo.free());
 		}, 8000, 'info', { onDismiss: () => { if (!keeping) undo.free(); } });
-	});
-	return physicalCaptured;
+	}).catch(outage);
+	// A completion with a native identity is the inbox's, delivered or not.
+	return own !== null || physicalCaptured;
 }
 
 /**

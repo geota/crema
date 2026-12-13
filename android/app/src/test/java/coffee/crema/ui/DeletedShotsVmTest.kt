@@ -135,7 +135,9 @@ class DeletedShotsVmTest {
         assertTrue(after.deletedShotsUnavailable, "a delete doesn't make up for what was lost")
         assertEquals(listOf("shot-1" to 1_700_000_000_100L), after.deletedShots.map { it.shotId to it.completedAt })
         vm.eraseAll()
-        VmHarness.idleUntil("the ledger erased") { !ledgerFile().exists() }
+        // The file goes before the flag clears, on the erase's own thread:
+        // wait for both, or a slow runner reads the flag in between.
+        VmHarness.idleUntil("the ledger erased") { !ledgerFile().exists() && !localState(vm).deletedShotsUnavailable }
         assertFalse(localState(vm).deletedShotsUnavailable)
     }
 

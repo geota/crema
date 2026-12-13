@@ -46,7 +46,8 @@ import { coerceStoredShot } from '#lib/history/store.svelte.js';
 import { getHistorySource } from '#lib/history-source/source.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
-import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+import { getRecipeStore, type RecipeRow } from '#lib/brew/recipes.svelte.js';
+import { BUILTIN_LAST_USED_KEY, RECIPES_KEY } from '#lib/brew/recipe-library-load.js';
 import { getCustomMethodStore, isCustomMethodId } from '#lib/brew/custom-methods.svelte.js';
 import type { BrewRecipe, CustomBrewMethod, DeletedShot } from '#lib/core/crema-core.js';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
@@ -395,13 +396,13 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 		[
 			['beans', 'crema.beans.v1'],
 			['profiles', 'crema.profiles.custom.v1'],
-			['recipes', 'crema.brewRecipes.v1'],
+			['recipes', RECIPES_KEY],
 			['customMethods', 'crema.brewMethods.custom.v1'],
 			['settings', 'crema.settings.v1'],
 			['maintenance', 'crema.maintenance.v2'],
 			['profileMeta', 'crema.profiles.builtinOverrides.v1'],
 			['profileMeta', 'crema.profiles.hiddenBuiltins.v1'],
-			['recipeMeta', 'crema.brewRecipes.lastUsed.v1'],
+			['recipeMeta', BUILTIN_LAST_USED_KEY],
 			['recipeMeta', 'crema.brewRecipes.hiddenBuiltins.v1'],
 			['flowCalibration', FLOW_CALIBRATION_KEY]
 		] as const
@@ -441,7 +442,10 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 		// Merge leaves out a backup shot deleted here whose row is gone (#956),
 		// and is refused while the ledger can't be read (#1013).
 		deletedShots: ledger.entries,
-		deletedShotsUnavailable: ledger.unavailable
+		deletedShotsUnavailable: ledger.unavailable,
+		// Replace is refused while a local recipe run is open (#1033 D): its
+		// shots are owned by the run, and the wipe would be refused half-way.
+		recipeRunOpen: (await history.recipeCheckpoint?.())?.openRun != null
 	} as unknown as LocalState;
 }
 
@@ -491,7 +495,7 @@ export interface BackupRecords {
 	grinders: Grinder[];
 	shots: StoredShot[];
 	runs: string[];
-	recipes: BrewRecipe[];
+	recipes: (RecipeRow & { id: string })[];
 	customMethods: CustomBrewMethod[];
 	settings: Record<string, unknown> | null;
 	maintenance: Record<string, unknown> | null;
@@ -584,7 +588,7 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 					// backup's container lines are read past, not refused.
 					break;
 				case 'recipe':
-					out.recipes.push(one(r.recipe, 'recipe', withId<BrewRecipe>));
+					out.recipes.push(one(r.recipe, 'recipe', withId<RecipeRow & { id: string }>));
 					break;
 				case 'brewMethod':
 					out.customMethods.push(

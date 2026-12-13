@@ -139,6 +139,11 @@ pub mod recipe;
 pub mod recipe_call;
 pub mod recipe_edit;
 pub mod recipe_import;
+pub mod recipe_legacy;
+pub mod recipe_lists;
+pub mod recipe_pick;
+pub mod recipe_save;
+pub mod recipe_share;
 
 pub mod recipe_rules;
 pub mod recipe_run;
@@ -559,6 +564,15 @@ pub use recipe_import::{
     ImportPreview, ImportResult, ImportWrite, import_profile_fingerprint, recipe_import_apply,
     recipe_import_apply_json, recipe_import_preview, recipe_import_preview_json,
 };
+pub use recipe_lists::{
+    PHONE_PICKER_ROWS, PickerLayout, PickerRole, RECIPE_MENU_MAX, RecipeChip, RecipeLibraryQuery,
+    RecipeLibraryView, RecipePickerView, recipe_library_view, recipe_library_view_json,
+    recipe_menu, recipe_menu_json, recipe_picker_view, recipe_picker_view_json,
+};
+pub use recipe_pick::{
+    HeadlessSource, PickFacts, PickOrigin, PickRefusal, PickRequest, PickRunFacts, PickTarget,
+    PickVerdict, RunEffect, pick_verdict,
+};
 pub use recipe_rules::{
     CupDoseFrom, EndRule, MachineSession, RECIPE_MAX_SHOTS, RECIPE_MAX_WATER_STEP_G,
     RECIPE_STEP_CAP, ResolveCup, ResolvedBrew, ResolvedRecipe, ResolvedStep, ResolvedTarget,
@@ -569,8 +583,16 @@ pub use recipe_run::{
     ARMED_SCREEN_HOLD_MS, AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, CaptureAuthority,
     CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, DETACH_WINDOW_MS, DONE_FADE_MS,
     FlowClaim, FlowEnd, LiveBrewSummaryDraft, OpenRunProjection, OwnedShot, OwnerRelease,
-    RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction, RunActionKind, RunArm, RunClosed, RunEvent,
-    RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
+    PendingShot, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction, RunActionKind,
+    RunArm, RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
+};
+pub use recipe_save::{
+    CapturedSession, RECENT_SESSIONS, SavePlan, SavePlanRow, SaveSource, TICK_WINDOW_MS,
+    recipe_from_plan, recipe_from_plan_json, save_as_recipe_plan, save_as_recipe_plan_json,
+};
+pub use recipe_share::{
+    CREMA_RECIPE_FORMAT, CREMA_RECIPE_VERSION, ExportPlan, NEEDS_NEWER_CREMA, recipe_export_plan,
+    recipe_export_plan_json,
 };
 pub use recipe_store::{
     LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,
@@ -726,6 +748,7 @@ pub use visualizer_wire::{
 pub use volume::{LineFreqDetector, VolumeIntegrator};
 pub use wake_schedule::{
     FirmwareWakeWindowPlan, firmware_wake_window_plan, firmware_wake_window_plan_json,
+    schedule_next_due, schedule_next_due_json,
 };
 pub use warmup::{
     TimeToReadyView, TtrCopy, TtrSource, TtrStatus, WarmupModel, WarmupRow, time_to_ready_copy,

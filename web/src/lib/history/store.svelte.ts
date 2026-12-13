@@ -131,6 +131,8 @@ import {
 	rowOf as rowOfShot,
 	lightOf,
 	shotOfRow,
+	hasHeavyParts,
+	wholeOf,
 	withDetails,
 	type DetailsRecord,
 	type HistoryDbFault,
@@ -390,11 +392,6 @@ async function defaultEstimate(): Promise<{ quota?: number; usage?: number } | u
 /** Newest first, then by id, newest first: one order, whatever the store's key order. */
 function byDateThenId(a: StoredShot, b: StoredShot): number {
 	return b.completedAt - a.completedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
-}
-
-/** Whether `shot` holds any heavy part in memory. */
-function hasHeavyParts(shot: StoredShot): boolean {
-	return shot.record.samples.length > 0 || shot.profile != null || (shot.brewSeries?.samples.length ?? 0) > 0;
 }
 
 /** Whether memory holds fewer heavy parts than `d`. */
@@ -1638,7 +1635,7 @@ export class HistoryStore {
 			// Kept only while the row is still what was read for.
 			if (g?.details && g.summary === summary) this.keepLoaded(id, summary, g.details);
 			// A part memory holds that isn't written yet (a pull's) wins.
-			out.push(withDetails(s, hasHeavyParts(s) ? keepHeavy(detailsOf(s), g?.details) : g?.details));
+			out.push(wholeOf(s, g?.details));
 		}
 		if (stale && again) return this.loadMany(ids, false);
 		return out;

@@ -1,0 +1,326 @@
+{
+	"cases": [
+		{
+			"expected": {
+				"base": {},
+				"name": "",
+				"rows": [
+					{
+						"defaultTicked": false,
+						"offsetS": -60,
+						"step": {
+							"amount": {
+								"mode": "grams",
+								"value": 100.0
+							},
+							"kind": "water",
+							"tempC": null
+						}
+					},
+					{
+						"defaultTicked": true,
+						"step": {
+							"doseG": 18.0,
+							"kind": "shot",
+							"profile": {
+								"id": "p-1",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"yieldTarget": {
+								"mode": "grams",
+								"value": 36.0
+							}
+						}
+					},
+					{
+						"defaultTicked": true,
+						"offsetS": 179,
+						"step": {
+							"amount": {
+								"mode": "grams",
+								"value": 120.0
+							},
+							"kind": "water",
+							"tempC": null
+						}
+					},
+					{
+						"defaultTicked": false,
+						"offsetS": 181,
+						"step": {
+							"amount": {
+								"mode": "grams",
+								"value": 140.0
+							},
+							"kind": "water",
+							"tempC": null
+						}
+					}
+				],
+				"suggestedName": {
+					"content": {
+						"name": "Americano"
+					},
+					"type": "text"
+				}
+			},
+			"input": {
+				"sessions": [
+					{
+						"grams": 100.0,
+						"kind": "water",
+						"startedAt": 1699999940000
+					},
+					{
+						"grams": 120.0,
+						"kind": "water",
+						"startedAt": 1700000179000
+					},
+					{
+						"grams": 140.0,
+						"kind": "water",
+						"startedAt": 1700000181000
+					},
+					{
+						"kind": "steam",
+						"startedAt": 1700000005000
+					}
+				],
+				"source": {
+					"kind": "shot",
+					"shot": {
+						"completedAt": 1700000000000,
+						"id": "shot:1",
+						"metadata": {
+							"dose": 18.0
+						},
+						"profileId": "p-1",
+						"profileName": "Example profile",
+						"yieldTarget": 36.0
+					}
+				}
+			},
+			"name": "A shot: water 2:59 after is ticked; 3:01 after and before are offered unticked"
+		},
+		{
+			"expected": {
+				"base": {},
+				"brew": {
+					"doseG": 15.0,
+					"method": "v60",
+					"tempC": 94.0,
+					"water": {
+						"mode": "grams",
+						"value": 250.0
+					}
+				},
+				"name": "",
+				"rows": [
+					{
+						"defaultTicked": true,
+						"step": {
+							"advance": "auto",
+							"kind": "pour",
+							"target": {
+								"g": 50.0,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						}
+					},
+					{
+						"defaultTicked": true,
+						"step": {
+							"advance": "auto",
+							"durationS": 15,
+							"kind": "wait"
+						}
+					},
+					{
+						"defaultTicked": true,
+						"step": {
+							"advance": "auto",
+							"kind": "pour",
+							"target": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						}
+					}
+				],
+				"suggestedName": {
+					"content": {
+						"method": "v60"
+					},
+					"type": "method"
+				}
+			},
+			"input": {
+				"source": {
+					"kind": "handBrew",
+					"shot": {
+						"brewMethod": "v60",
+						"brewSeries": {
+							"samples": [
+								{
+									"elapsedMs": 0,
+									"weightG": 0.0
+								},
+								{
+									"elapsedMs": 30000,
+									"weightG": 50.4
+								},
+								{
+									"elapsedMs": 45000,
+									"weightG": 50.6
+								},
+								{
+									"elapsedMs": 90000,
+									"weightG": 251.0
+								}
+							],
+							"stageMarks": [
+								{
+									"elapsedMs": 0,
+									"stepIndex": 0,
+									"targetWaterG": 50.0
+								},
+								{
+									"elapsedMs": 30000,
+									"stepIndex": 1
+								},
+								{
+									"elapsedMs": 45000,
+									"stepIndex": 2,
+									"targetWaterG": 250.0
+								}
+							]
+						},
+						"brewTempTarget": 94.0,
+						"completedAt": 1700000000000,
+						"id": "shot:h",
+						"metadata": {
+							"dose": 15.0,
+							"waterG": 250.0
+						}
+					}
+				}
+			},
+			"name": "A guided hand brew: planned pours, and a Wait where the scale barely moved"
+		},
+		{
+			"expected": {
+				"base": {
+					"notes": "Example note"
+				},
+				"brew": {
+					"doseG": 15.0,
+					"method": "v60",
+					"water": {
+						"mode": "ratio",
+						"value": 16.0
+					}
+				},
+				"name": "Morning cup",
+				"rows": [
+					{
+						"defaultTicked": true,
+						"step": {
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"kind": "bloom",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 45.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					},
+					{
+						"defaultTicked": true,
+						"step": {
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 240.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					}
+				],
+				"suggestedName": {
+					"content": {
+						"method": "v60"
+					},
+					"type": "method"
+				}
+			},
+			"input": {
+				"source": {
+					"kind": "run",
+					"run": {
+						"id": "run:1",
+						"recipe": {
+							"brew": {
+								"doseG": 15.0,
+								"method": "v60",
+								"water": {
+									"mode": "ratio",
+									"value": 16.0
+								}
+							},
+							"id": "recipe:old",
+							"lastUsedAt": 9,
+							"name": "Morning cup",
+							"notes": "Example note",
+							"pinRank": 2,
+							"steps": [
+								{
+									"advance": "auto",
+									"id": "s_a",
+									"kind": "bloom",
+									"target": {
+										"g": 45,
+										"mode": "total",
+										"on": "cupScale"
+									}
+								},
+								{
+									"advance": "auto",
+									"id": "s_b",
+									"kind": "pour",
+									"target": {
+										"g": 240,
+										"mode": "total",
+										"on": "cupScale"
+									}
+								}
+							],
+							"v": 1
+						}
+					}
+				}
+			},
+			"name": "A run: its recipe's steps, all ticked, local fields left behind"
+		}
+	],
+	"fn": "save_as_recipe_plan"
+}

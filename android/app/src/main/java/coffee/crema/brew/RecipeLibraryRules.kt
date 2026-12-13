@@ -1,11 +1,8 @@
 package coffee.crema.brew
 
 import coffee.crema.core.BrewRecipe
-import coffee.crema.core.RecipeLibrary
-import coffee.crema.core.RecipeLibraryMigration
 import coffee.crema.core.defaultBuiltinRecipeId
 import coffee.crema.core.duplicateRecipeJson
-import coffee.crema.core.migrateRecipeLibraryJson
 
 /*
  * The recipe library's shell rules (built-in brew recipes). Built-ins are the
@@ -13,30 +10,10 @@ import coffee.crema.core.migrateRecipeLibraryJson
  * backed up — mirroring built-in DE1 profiles: identified by catalogue
  * membership, hidden (not deleted) through a persisted id set, and edited
  * only through a credited copy. Pure Kotlin; the core calls are injectable
- * FFI lambdas so the rules are JVM-testable.
+ * FFI lambdas so the rules are JVM-testable. The store's own rules (the
+ * migration, defaults from last-used times) are [RecipeLibraryStore]'s.
  */
 object RecipeLibraryRules {
-    /**
-     * Clean a loaded store: the core's `migrate_recipe_library` drops
-     * untouched legacy "… classic" starters (and any stored built-in),
-     * repointing a default at a dropped one to the method's built-in.
-     * Returns null when nothing changed (the file needn't be rewritten).
-     */
-    fun migrate(
-        env: RecipeFileStore.Envelope,
-        core: (String) -> String = ::migrateRecipeLibraryJson,
-    ): RecipeFileStore.Envelope? {
-        val input = CoreJson.encodeToString(
-            RecipeLibrary.serializer(),
-            RecipeLibrary(env.recipes, HashMap(env.lastUsedByMethod)),
-        )
-        val out = runCatching {
-            CoreJson.decodeFromString(RecipeLibraryMigration.serializer(), core(input))
-        }.getOrNull() ?: return null
-        if (out.droppedIds.isEmpty()) return null
-        return env.copy(recipes = out.recipes, lastUsedByMethod = out.defaultByMethod.toMap())
-    }
-
     /**
      * The recipe [method] opens on: its default pointer when that still
      * resolves (a live user recipe, or a built-in — hidden or not), else the

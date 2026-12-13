@@ -35,6 +35,7 @@ class CoreLaneTest {
 
     private fun TestScope.lane(
         writeDe1: suspend (WriteTarget, Boolean) -> Boolean = { target, urgent -> de1 += target to urgent; true },
+        acceptPower: ((String) -> Boolean)? = null,
     ) = CoreLane(
         scope = this,
         json = coreJson,
@@ -42,6 +43,7 @@ class CoreLaneTest {
         writeDe1 = { target, _, urgent, _, guard -> if (guard?.invoke() == false) false else writeDe1(target, urgent) },
         writeScale = { scaleWrites += it.toList() },
         profileWriteFailed = { EMPTY },
+        acceptPower = acceptPower,
         dispatcher = StandardTestDispatcher(testScheduler),
     )
 
@@ -124,6 +126,49 @@ class CoreLaneTest {
         lane.applyOutput(output, beforeDe1Write = { valid })
         advanceUntilIdle()
         assertEquals(listOf(WriteTarget.De1RequestedState to false), de1)
+    }
+
+    /** B1-4 review 2: a wake or sleep the core prepared for admission goes
+     *  out only if the core accepts its token at the write itself, and only
+     *  the requested-state write waits on it. */
+    @Test
+    fun `a power write is admitted by its token at transport entry`() = runTest {
+        var accept = false
+        val asked = mutableListOf<String>()
+        val lane = lane(acceptPower = { token -> asked += token; accept })
+        val output = CoreOutput(
+            listOf(Event.PowerAdmission(coffee.crema.core.EventPowerAdmissionInner("power-1-1"))),
+            listOf(write(WriteTarget.De1ShotSettings, 0x01), write(WriteTarget.De1RequestedState, 0x00)),
+        )
+        lane.applyOutput(output)
+        accept = false
+        advanceUntilIdle()
+        assertEquals(listOf(WriteTarget.De1ShotSettings to false), de1, "refused: the power write never went out")
+        assertEquals(listOf("power-1-1"), asked)
+        de1.clear()
+        accept = true
+        lane.applyOutput(output)
+        advanceUntilIdle()
+        assertEquals(listOf(WriteTarget.De1ShotSettings to false, WriteTarget.De1RequestedState to false), de1)
+        // Without a token, the write is the caller's alone.
+        de1.clear()
+        accept = false
+        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1RequestedState, 0x00))))
+        advanceUntilIdle()
+        assertEquals(listOf(WriteTarget.De1RequestedState to false), de1)
+    }
+
+    /** Both the caller's guard and the core's token must hold. */
+    @Test
+    fun `a power write needs the caller's guard too`() = runTest {
+        val lane = lane(acceptPower = { true })
+        val output = CoreOutput(
+            listOf(Event.PowerAdmission(coffee.crema.core.EventPowerAdmissionInner("power-1-1"))),
+            listOf(write(WriteTarget.De1RequestedState, 0x00)),
+        )
+        lane.applyOutput(output, beforeDe1Write = { false })
+        advanceUntilIdle()
+        assertEquals(emptyList(), de1)
     }
 
     @Test

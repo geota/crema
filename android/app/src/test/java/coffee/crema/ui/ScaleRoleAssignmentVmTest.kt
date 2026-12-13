@@ -203,4 +203,36 @@ class ScaleRoleAssignmentVmTest {
         machineStarts(vm)
         assertNull(VmHarness.ownState(vm).forgetConfirm)
     }
+
+    @Test
+    fun `a dead dose scale link is answered, as the cup scale's is`() {
+        val vm = build()
+        val lane = field<CoreLane>(vm)
+        val out = coffee.crema.core.CoreOutput(
+            events = listOf(
+                coffee.crema.core.Event.DoseScaleLinkDead(
+                    coffee.crema.core.EventDoseScaleLinkDeadInner(coffee.crema.core.ScaleLinkDeadReason.Silent),
+                ),
+            ),
+            commands = emptyList(),
+        )
+        lane.deliver(coreJson.encodeToString(coffee.crema.core.CoreOutput.serializer(), out))
+        VmHarness.idleUntil("the dead link is logged") { vm.live.value.eventLog.any { "Dose scale link dead" in it } }
+    }
+
+    @Test
+    fun `Choose another is offered while a role is still connecting`() {
+        val adapter = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+            .getSystemService(android.bluetooth.BluetoothManager::class.java).adapter
+        org.robolectric.Shadows.shadowOf(adapter).setEnabled(true)
+        val vm = build()
+        val dose = field<DoseScaleConnection>(vm)
+        dose.hydrate(doseAddress, null) // no name: a scan, so the role reads busy
+        VmHarness.idle()
+        assertTrue(vm.ui.value.doseScale.link != coffee.crema.ble.ScaleBleManager.State.IDLE, "${vm.ui.value.doseScale.link}")
+        vm.pairScale(ScaleRole.Dose)
+        VmHarness.idle()
+        assertEquals(ScaleRole.Dose, vm.scalePairing.state.value?.role, "the picker opens instead of refusing: ${vm.ui.value.userMessages}")
+        vm.scalePairing.cancel()
+    }
 }

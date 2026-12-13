@@ -108,6 +108,11 @@ class RestoreMatrixTest(private val name: String) {
         private val SKIPPED = mapOf(
             "settings: a line with no _shell doesn't apply web extras" to
                 "web only: a line with no _shell is Android's own, so on Android it applies the extras",
+            // The unified library keeps no per-method pointers (recipes-unified §8,
+            // R12): a method's default is its last-used recipe, so a pointer at a
+            // recipe the library doesn't hold has nothing to land on. As on web.
+            "recipe meta: merge keeps a pointer here and fills gaps" to "Android has no recipe pointers (R12)",
+            "recipe meta: replace takes the backup's" to "Android has no recipe pointers (R12)",
         )
 
         /** Pointers Android can't reproduce in a case it otherwise runs, with why: none, now shots pin (#311). */
@@ -362,10 +367,10 @@ class RestoreMatrixTest(private val name: String) {
             val methods = local.ids("customMethods").map { decodeRow("brewMethod", it, CustomBrewMethod.serializer()) }
             if (recipes.isNotEmpty() || methods.isNotEmpty() || recipeMeta != null) {
                 val defaults = (recipeMeta?.get("defaults") as? JsonObject)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
-                assertTrue(
-                    RecipeFileStore(app, json).save(
-                        RecipeFileStore.Envelope(recipes, defaults, recipeMeta?.ids("hiddenBuiltins").orEmpty().toSet(), methods),
-                    ),
+                // The store a build from before R12 left: the startup load migrates it.
+                RecipeFileStore(app.filesDir).writeForTest(
+                    RecipeFileStore.Envelope(recipes, defaults, recipeMeta?.ids("hiddenBuiltins").orEmpty().toSet(), methods),
+                    json,
                 )
             }
 

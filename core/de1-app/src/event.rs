@@ -188,6 +188,24 @@ pub enum Event {
     ScheduleWoke,
     /// A scheduled sleep put the idle machine to sleep (a Sleep write).
     ScheduleSlept,
+    /// A wake nobody watches went out (a schedule occurrence or a headless
+    /// window's unattended wake): it sleeps after `cap_min` minutes unused
+    /// when "Sleep after" is Never (X36). A shell that can lose its process
+    /// while the machine heats keeps that promise outside it (B1-4: an
+    /// alarm that starts a sleep window).
+    UnattendedWake {
+        /// The cap, minutes ([`de1_domain::idle_sleep::UNATTENDED_SLEEP_CAP_MIN`]).
+        cap_min: u32,
+    },
+    /// This output's requested-state write is a wake or sleep prepared for
+    /// admission at transport entry: it goes out only if
+    /// [`CremaCore::accept_power`](crate::CremaCore::accept_power)`(token)`
+    /// accepts it there, just before the write (only for a shell that turned
+    /// on [`CremaCore::set_power_transport_admission`](crate::CremaCore::set_power_transport_admission)).
+    PowerAdmission {
+        /// The preparation's token.
+        token: String,
+    },
     /// The idle-sleep timer ("Sleep after") sent Sleep — see
     /// [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
     /// retried. The shells log it; the Sleep report that follows raises the
@@ -1125,6 +1143,15 @@ pub enum Event {
     /// [`flow_calibration_json`](crate::CremaCore::flow_calibration_json)
     /// and refresh [`flow_cal_view`](crate::CremaCore::flow_cal_view).
     FlowCalibrationChanged,
+    /// The core prepared a recipe's Shot step (`recipes-unified.md` §3.6):
+    /// the step's profile is now the desired one. The shell writes `stored`
+    /// to its selection store verbatim: it stays the one writer of the
+    /// profile key, and the core decides the value.
+    StoreSelection {
+        /// The profile key (the step's profile) and the recipe key (the
+        /// run's recipe).
+        stored: de1_domain::StoredBrewSelection,
+    },
     /// A profile-sync upload landed: the DE1 now holds the effective profile
     /// with this fingerprint (the shell's desired one, unless it changed
     /// meanwhile — the newer one follows). A shot start waits for its own.

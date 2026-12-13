@@ -78,6 +78,18 @@ internal fun readRecipeReceipt(path: File, tearable: Boolean): String? {
     return envelope.first
 }
 
+/**
+ * An unowned delivery's row, read one way everywhere: a string is the
+ * native row; JSON null (an aborted or Undo-offered shot) or no key means
+ * no row. `JsonNull` is itself a `JsonPrimitive`, so `content` alone
+ * would read the text "null" as a row.
+ */
+internal fun unownedRow(unowned: JsonObject): String? = when (val row = unowned["rowJson"]) {
+    null, JsonNull -> null
+    is JsonPrimitive -> { check(row.isString) { "Unowned row is not a native row" }; row.content }
+    else -> error("Unowned row is not a native row")
+}
+
 internal fun readRecipeStaged(file: File): String? = readRecipeReceipt(recipeJournalStaged(file), tearable = true)
 
 private fun readRecipeJournalPrimary(file: File): String? = readRecipeReceipt(file, tearable = false)
@@ -100,6 +112,8 @@ internal class RecipeCaptureJournal(private val file: File) {
         val unowned get() = envelope.getValue("tab").jsonPrimitive.content.startsWith(RECIPE_UNOWNED_TAB)
         val capture get() = envelope.getValue("capture").jsonObject
         val ordinary get() = envelope.getValue("unowned").jsonObject
+        /** The inbox entry (or other source) this item was prepared from. */
+        val sourceId: String get() = envelope.getValue("tab").jsonPrimitive.content.substringAfter(':')
     }
 
     private val staged = recipeJournalStaged(file)
@@ -117,16 +131,19 @@ internal class RecipeCaptureJournal(private val file: File) {
     }
 
     /** The caller keeps this immutable identity even if the first file write fails. */
-    fun prepare(capture: JsonObject, atMs: Long): Item = envelope(RECIPE_CAPTURE_TAB, "capture", capture, atMs)
+    fun prepare(capture: JsonObject, atMs: Long, sourceId: String = UUID.randomUUID().toString()): Item =
+        envelope(RECIPE_CAPTURE_TAB, "capture", capture, atMs, sourceId)
 
     /** An unowned shot's exact row and debit, delivered by [RecipeCaptureCut]. */
-    fun prepareUnowned(unowned: JsonObject, atMs: Long): Item = envelope(RECIPE_UNOWNED_TAB, "unowned", unowned, atMs)
+    fun prepareUnowned(unowned: JsonObject, atMs: Long, sourceId: String): Item =
+        envelope(RECIPE_UNOWNED_TAB, "unowned", unowned, atMs, sourceId)
 
-    private fun envelope(tab: String, key: String, payload: JsonObject, atMs: Long): Item {
+    private fun envelope(tab: String, key: String, payload: JsonObject, atMs: Long, sourceId: String): Item {
         check(read() == null) { "A recipe capture is already pending" }
         val envelope = buildJsonObject {
-            // Dedicated identity per capture. No ordinary history writer can consume its sequence.
-            put("tab", "$tab${UUID.randomUUID()}")
+            // Dedicated identity per capture: its inbox entry's id when it
+            // has one. No ordinary history writer can consume its sequence.
+            put("tab", "$tab$sourceId")
             put("seq", 1)
             put("atMs", atMs)
             put(key, payload)
@@ -222,17 +239,24 @@ internal class RecipeCaptureCut(
      * item (and physical handle, if any) until journal persistence succeeds. */
     fun prepare(capture: JsonObject, atMs: Long): RecipeCaptureJournal.Item = journal.prepare(capture, atMs)
 
+    /** A capture prepared from inbox entry [sourceId]: its journal item names it. */
+    fun prepare(capture: JsonObject, atMs: Long, sourceId: String): RecipeCaptureJournal.Item =
+        journal.prepare(capture, atMs, sourceId)
+
     /** An unowned shot's frozen delivery: `rowJson` (the exact native row, or
      * null when none is recorded) and `debit` (the exact bag update, or null).
      * Other keys are the caller's own presentation facts. Retain the item
      * through every failure, like a capture's. */
-    fun prepareUnowned(unowned: JsonObject, atMs: Long): RecipeCaptureJournal.Item {
-        (unowned["rowJson"] as? JsonPrimitive)?.content?.let(::checkOrdinaryRow)
+    fun prepareUnowned(unowned: JsonObject, atMs: Long, sourceId: String): RecipeCaptureJournal.Item {
+        unownedRow(unowned)?.let(::checkOrdinaryRow)
         (unowned["debit"] as? JsonObject)?.let(library::checkUnownedDebit)
-        return journal.prepareUnowned(unowned, atMs)
+        return journal.prepareUnowned(unowned, atMs, sourceId)
     }
 
-    fun commit(item: RecipeCaptureJournal.Item): Receipt = finish(journal.persist(item))
+    /** [onDurable] runs once the item is durable, before any effect lands:
+     * the inbox entry it was prepared from goes then, never earlier. */
+    fun commit(item: RecipeCaptureJournal.Item, onDurable: (RecipeCaptureJournal.Item) -> Unit = {}): Receipt =
+        finish(journal.persist(item).also(onDurable))
 
     /** A stale keep is a raw ordinary row, never a new ground effect. The
      * caller retains these exact bytes until success, including lost replies. */
@@ -267,7 +291,7 @@ internal class RecipeCaptureCut(
     private fun finishUnowned(item: RecipeCaptureJournal.Item): Receipt {
         val unowned = item.ordinary
         (unowned["debit"] as? JsonObject)?.let { library.applyUnownedDebit(it, item.envelope.getValue("atMs").jsonPrimitive.content.toLong()) }
-        (unowned["rowJson"] as? JsonPrimitive)?.content?.let(::landOrdinaryRow)
+        unownedRow(unowned)?.let(::landOrdinaryRow)
         journal.retire(item)
         return Receipt(item, null).also(onReceipt)
     }

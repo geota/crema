@@ -136,6 +136,9 @@ fn transition_json(change: RecipeHandChange, facts: &LocalFacts) -> Result<Strin
         RecipeHandChange::Observed(events) => encode(
             &json!({"capture":null,"output":CoreOutput::default(),"events":hand_events(&events)}),
         ),
+        RecipeHandChange::Machine(output) => {
+            encode(&json!({"capture":null,"output":output,"events":[]}))
+        }
         RecipeHandChange::Checkpoint { change, output } => {
             let events = hand_events(&change.events);
             encode(
@@ -159,6 +162,23 @@ struct ArmRequest {
     recipe: Value,
     arm: RunArm,
     validation: RecipeFacts,
+    /// The profile each Shot step runs, by step id (§3.5); optional.
+    #[serde(default)]
+    shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
+}
+/// A headless arm on the wire (§3.8): the local arm's fields and the
+/// source, and nothing that can name a step or a start.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HeadlessArmRequest {
+    facts: LocalFacts,
+    at: RunNow,
+    source: de1_domain::HeadlessSource,
+    recipe: Value,
+    arm: RunArm,
+    validation: RecipeFacts,
+    #[serde(default)]
+    shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -244,6 +264,28 @@ pub struct RecipeShotHandoff {
     prepared: Option<RecipeCaptureEffectMarker>,
 }
 impl RecipeShotHandoff {
+    /// The handle a durable inbox entry delivers through: the same
+    /// payload the live take held, whether the entry was written a moment
+    /// ago or recovered after a restart.
+    ///
+    /// # Errors
+    /// Not a stored attributed shot entry.
+    pub fn from_entry_json(entry_json: &str) -> Result<Self, String> {
+        match RecipeCaptureEntry::from_json(entry_json)? {
+            RecipeCaptureEntry::Shot { capture, .. } => Ok(Self {
+                capture: *capture,
+                prepared: None,
+            }),
+            _ => Err("Not an attributed shot entry".into()),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn from_capture(capture: RecipeCapturedShot) -> Self {
+        Self {
+            capture,
+            prepared: None,
+        }
+    }
     /// Read only; never reconstruct a new row from this view.
     pub fn snapshot_json(&self) -> Result<String, String> {
         encode(
@@ -270,6 +312,33 @@ impl RecipeShotHandoff {
         Ok(json)
     }
 }
+/// A stored session entry's capture against the current local cut.
+///
+/// # Errors
+/// Not a session entry, or invalid facts.
+pub fn recipe_entry_session_capture_json(
+    entry_json: &str,
+    facts_json: &str,
+) -> Result<String, String> {
+    let facts: LocalFacts = parse(facts_json)?;
+    facts.validate()?;
+    match RecipeCaptureEntry::from_json(entry_json)? {
+        RecipeCaptureEntry::Session { change, .. } => encode(&session_capture(*change, &facts)?),
+        _ => Err("Not a session entry".into()),
+    }
+}
+
+/// A stored unowned entry's ordinary `StoredShot` JSON.
+///
+/// # Errors
+/// Not an unowned entry.
+pub fn recipe_entry_unowned_json(entry_json: &str) -> Result<String, String> {
+    match RecipeCaptureEntry::from_json(entry_json)? {
+        RecipeCaptureEntry::Unowned { shot, .. } => encode(&shot),
+        _ => Err("Not an unowned entry".into()),
+    }
+}
+
 fn physical_capture(
     shot: &mut RecipeCapturedShot,
     facts: &LocalFacts,
@@ -369,27 +438,70 @@ impl CremaCore {
     pub fn recipe_attributed_active(&self) -> bool {
         self.user_session.recipe_attribution && !self.read_only
     }
-    /// Whether the shell's local capture route owns completions: set by
-    /// the route, or implied by an attributed arm. Then every recordable
-    /// completion carries a native FIFO identity and none is left in the
-    /// ordinary slot.
+    /// Whether the shell's local capture route owns completions (set by
+    /// the route or an attributed arm). Then every recordable completion
+    /// carries a native FIFO identity and none is left in the ordinary slot.
     pub fn recipe_local_capture_active(&self) -> bool {
-        !self.read_only && (self.recipe_local_capture || self.user_session.recipe_attribution)
+        !self.read_only && self.capture_owner == CaptureOwner::Local
     }
-    /// The shell's local capture route takes (or gives up) ownership of
-    /// completions: from now on each recordable completion is queued with
-    /// its own identity for the route's one consumer. Enable it before the
-    /// route accepts a completion.
+    /// The shell's local capture route takes ownership of completions: from
+    /// now on each recordable completion is queued with its own identity
+    /// for the route's one consumer. Enable it before the route accepts a
+    /// completion. `false` retires the route ([`Self::recipe_retire_route`]).
     pub fn recipe_set_local_capture(&mut self, enabled: bool) {
-        self.recipe_local_capture = enabled;
+        if enabled {
+            self.capture_owner = CaptureOwner::Local;
+        } else {
+            self.recipe_retire_route();
+        }
+    }
+    /// Retire the local route: completions are ordinary again, and the
+    /// attribution and attributed run it owned go with it, so nothing is
+    /// queued for a consumer that no longer runs. The shell takes every
+    /// completion it can into its inbox first; whatever is still queued
+    /// (a head whose completion it never saw) is dropped and counted.
+    pub fn recipe_retire_route(&mut self) -> u32 {
+        let dropped = u32::try_from(self.pending_recipe_handoffs.len()).unwrap_or(u32::MAX);
+        self.pending_recipe_handoffs.clear();
+        self.capture_owner = CaptureOwner::Ordinary;
+        if std::mem::take(&mut self.user_session.recipe_attribution) {
+            self.user_session.recipe_run = None;
+            self.user_session.recipe_reading_seq = None;
+            self.user_session.recipe_brew_selections = None;
+        }
+        dropped
     }
     /// Arm locally against the supplied real history authority.
     pub fn recipe_arm_local_json(&mut self, request: &str) -> Result<String, String> {
         let r: ArmRequest = parse(request)?;
         r.facts.validate()?;
         let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
-        let change =
-            self.recipe_attributed_arm(recipe, r.arm, &r.validation, &r.facts.authority, r.at)?;
+        let change = self.recipe_attributed_arm_with_profiles(
+            recipe,
+            r.arm,
+            r.shot_profiles,
+            &r.validation,
+            &r.facts.authority,
+            r.at,
+        )?;
+        encode(&session_capture(change, &r.facts)?)
+    }
+    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
+    pub fn recipe_arm_headless_json(&mut self, request: &str) -> Result<String, String> {
+        let r: HeadlessArmRequest = parse(request)?;
+        r.facts.validate()?;
+        let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
+        let change = self.recipe_arm_headless(
+            super::HeadlessArm {
+                source: r.source,
+                recipe,
+                plan: r.arm,
+                shot_profiles: r.shot_profiles,
+            },
+            &r.validation,
+            &r.facts.authority,
+            r.at,
+        )?;
         encode(&session_capture(change, &r.facts)?)
     }
     /// Persist a discrete local checkpoint after selection/other state edits.
@@ -412,6 +524,51 @@ impl CremaCore {
             .ok_or("Missing restore predecessor")?;
         let change = self.recipe_resume_local(&r.checkpoint, expected, r.at)?;
         encode(&change.map(|c| session_capture(c, &r.facts)).transpose()?)
+    }
+    /// The sealed head as its durable inbox entry, without taking it: the
+    /// shell stores this exactly, then calls [`Self::recipe_ack_entry_json`].
+    /// A physical head needs its own completion's context; a session head
+    /// none. `None` while no sealed head matches.
+    ///
+    /// # Errors
+    /// Not a local capture, or an invalid context.
+    pub fn recipe_head_entry_json(
+        &self,
+        capture_id: Option<u32>,
+        ctx: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        if !self.recipe_local_capture_active() {
+            return Err("Not a local capture".into());
+        }
+        let ctx: Option<ShotCaptureContext> = ctx.map(parse).transpose()?;
+        self.recipe_head_entry(capture_id, ctx.as_ref())
+            .map(|entry| encode(&entry))
+            .transpose()
+    }
+    /// The current session as a checkpoint entry, for the shell to store
+    /// behind an unowned completion: that shot carries no session, so its
+    /// cup change is checkpointed by this entry in the same inbox order.
+    /// `None` without an attributed run or while a head is still queued.
+    ///
+    /// # Errors
+    /// Not a local capture, or an invalid time.
+    pub fn recipe_checkpoint_entry_json(&self, at: &str) -> Result<Option<String>, String> {
+        if !self.recipe_local_capture_active() {
+            return Err("Not a local capture".into());
+        }
+        self.recipe_checkpoint_entry(parse(at)?)
+            .map(|entry| encode(&entry))
+            .transpose()
+    }
+    /// Release the head the shell has stored durably as `entry_json`.
+    ///
+    /// # Errors
+    /// Not a local capture, or not exactly the current head's entry.
+    pub fn recipe_ack_entry_json(&mut self, entry_json: &str) -> Result<(), String> {
+        if !self.recipe_local_capture_active() {
+            return Err("Not a local capture".into());
+        }
+        self.recipe_ack_entry(&RecipeCaptureEntry::from_json(entry_json)?)
     }
     /// Drain the real typed head, holding the original captured shot in Rust.
     /// The head must be the attributed shot of completion `capture_id`.
@@ -517,6 +674,35 @@ impl CremaCore {
         let bag = r.facts.bag(bean);
         transition_json(
             self.recipe_live_runner_action(r.action, r.at, bag, r.group_evidence.as_ref())?,
+            &r.facts,
+        )
+    }
+    /// A run action from this app's UI, Start included (§3.7, §3.10): the
+    /// origin is always a local tap; a relayed one never comes through a
+    /// shell.
+    pub fn recipe_action_json(&mut self, request: &str) -> Result<String, String> {
+        let r: RunnerActionRequest = parse(request)?;
+        r.facts.validate()?;
+        if r.group_evidence.as_ref().is_some_and(|g| {
+            r.facts.expected.as_ref() != Some(&g.stamp) || g.run_id != r.action.run_id
+        }) {
+            return Err("Linked group evidence changed".into());
+        }
+        let bean = self
+            .user_session
+            .recipe_brew_selections
+            .as_ref()
+            .and_then(|s| s.bean.as_ref())
+            .and_then(|b| b.bean_id.as_deref());
+        let bag = r.facts.bag(bean);
+        transition_json(
+            self.recipe_action(
+                r.action,
+                &super::ActionOrigin::LocalTap,
+                r.at,
+                bag,
+                r.group_evidence.as_ref(),
+            )?,
             &r.facts,
         )
     }

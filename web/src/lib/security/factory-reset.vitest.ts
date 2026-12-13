@@ -60,6 +60,9 @@ describe('factoryResetLocalData', () => {
 		const files = new Map<string, string>([
 			['crema-history-snapshot', 'rows'],
 			['crema-history-curves', 'curves'],
+			// The local recipe capture's journal and inbox (#1033 D).
+			['crema-recipe-capture.v1.json', 'journal'],
+			['crema-recipe-inbox.v1.json', 'inbox'],
 			['other', 'kept']
 		]);
 		const root = {
@@ -88,6 +91,8 @@ describe('factoryResetLocalData', () => {
 		expect(result.databasesFailed).toEqual([
 			'crema-history-snapshot',
 			'crema-history-curves',
+			'crema-recipe-capture.v1.json',
+			'crema-recipe-inbox.v1.json',
 			'.crema-history-index',
 			'.crema-history-db'
 		]);

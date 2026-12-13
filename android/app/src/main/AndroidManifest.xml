@@ -51,6 +51,8 @@
          back to an inexact allow-while-idle alarm, and its timed wake lock
          still bounds it. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- The classic DE1's scheduled wake (B1-4): re-armed after a reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Guided-brew cue vibration (issue #10): a normal permission, no prompt. -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
@@ -146,6 +148,21 @@
         <receiver
             android:name=".headless.WindowActionReceiver"
             android:exported="false" />
+
+        <!-- The classic DE1's scheduled wake (B1-4): Crema's own immutable
+             alarm starts a headless window for one occurrence, which the core
+             admits; the system broadcasts re-arm it. -->
+        <receiver
+            android:name=".headless.WakeAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Shot done's Sleep now (#825): a headless sleep through the core's gate. -->
         <receiver

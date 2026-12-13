@@ -30,10 +30,13 @@
  * wipe. A crash leaves the union; running it again finishes it.
  */
 import type { ShotSummary } from '#lib/core/crema-core.js';
+import type { CaptureCheckpoint } from '#lib/history-db/recipe-capture.js';
 import {
 	detailsOf,
 	rowOf,
 	shotOfRow,
+	hasHeavyParts,
+	wholeOf,
 	withDetails,
 	type DetailsRecord,
 	type RowRecord
@@ -113,7 +116,11 @@ function shotOf(rowJson: string, details: DetailsRecord | undefined): StoredShot
 	if (!r || typeof r !== 'object' || !r.record || typeof r.record !== 'object') {
 		return row as StoredShot;
 	}
-	return withDetails(shotOfRow(r as RowRecord).shot, details);
+	// A native row holds its curve and profile inline: read it whole, as the
+	// history does, never through the light-row path that drops them.
+	const { summary: _summary, ...own } = r as RowRecord;
+	const shot = own as unknown as StoredShot;
+	return hasHeavyParts(shot) ? wholeOf(shot, details) : withDetails(shotOfRow(r as RowRecord).shot, details);
 }
 
 function chunks<T>(items: readonly T[], n: number): T[][] {
@@ -330,6 +337,19 @@ export class SqliteSource implements HistorySource {
 	}
 
 	// ── Restore ────────────────────────────────────────────────────────────
+
+	/**
+	 * The capture checkpoint (#1033 D): the stage-1 index has none, so it reads
+	 * as no capture there.
+	 */
+	async recipeCheckpoint(): Promise<CaptureCheckpoint | null> {
+		try {
+			return await this.#db.once<CaptureCheckpoint | null>('recipeCaptureCheckpoint');
+		} catch (e) {
+			if ((e as { code?: string } | null)?.code === 'otherStage') return null;
+			throw e;
+		}
+	}
 
 	/**
 	 * Every row, tombstones too, as the planner reads it. A row a delete holds

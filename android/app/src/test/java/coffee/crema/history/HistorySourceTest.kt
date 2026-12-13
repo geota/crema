@@ -504,6 +504,7 @@ class HistorySourceTest {
             addedBeans = emptyList(),
             deletedShots = emptyList(),
             deletedShotsUnavailable = false,
+            recipeRunOpen = false,
         )
 
         override fun machineBusy() = false

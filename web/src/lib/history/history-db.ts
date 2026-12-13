@@ -95,6 +95,17 @@ export function detailsOf(shot: StoredShot): DetailsRecord {
 	};
 }
 
+/** Whether `shot` holds any heavy part itself, as a native row does inline. */
+export function hasHeavyParts(shot: StoredShot): boolean {
+	return shot.record.samples.length > 0 || shot.profile != null || (shot.brewSeries?.samples.length ?? 0) > 0;
+}
+
+/** `shot` whole, as the history reads it: its own heavy parts, and `details`
+ * where it has none. */
+export function wholeOf(shot: StoredShot, details: DetailsRecord | undefined): StoredShot {
+	return withDetails(shot, hasHeavyParts(shot) ? keepHeavy(detailsOf(shot), details) : details);
+}
+
 /** `shot` without its heavy parts: what a light row in memory is. */
 export function lightOf(shot: StoredShot): StoredShot {
 	const { brewSeries: _b, ...rest } = shot;

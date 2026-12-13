@@ -5,10 +5,10 @@
 //! property tests.
 
 use de1_domain::{
-    DETACH_WINDOW_MS, DeviceRole, FlowEnd, MachineSession, PartDetail, PartStatus, RUN_TIMEOUT_MS,
-    RecipeDoc, RecipeRun, ResolveCup, ResumeFacts, RunAction, RunActionKind, RunArm, RunClosed,
-    RunEvent, RunNow, RunPart, RunPhase, RunReading, RunRecord, RunRef, RunStatus, StepStatus,
-    end_reason,
+    DETACH_WINDOW_MS, DeviceRole, FlowEnd, MachineSession, PartDetail, PartStatus, PendingWater,
+    RUN_TIMEOUT_MS, RecipeDoc, RecipeRun, ResolveCup, ResumeFacts, RunAction, RunActionKind,
+    RunArm, RunClosed, RunEvent, RunNow, RunPart, RunPhase, RunReading, RunRecord, RunRef,
+    RunStatus, StepStatus, end_reason,
 };
 use serde_json::{Value, json};
 
@@ -497,6 +497,87 @@ fn a_new_shot_after_back_replaces_the_old_one_and_is_marked_redone() {
     assert_eq!(shot_id(&c.record, "s_shot0001").as_deref(), Some("shot:b"));
 }
 
+// ── Start from the runner (§3.7, M4) ──
+
+fn start(run: &RecipeRun, step: &str) -> Result<MachineSession, String> {
+    run.start_flow(&RunAction {
+        run_id: run.run_id().to_owned(),
+        step_id: Some(step.to_owned()),
+        action: RunActionKind::StartMachine,
+    })
+}
+
+/// A Start names the machine step a flow would count for now; anything
+/// else is refused and starts nothing. The run only moves on the flow.
+#[test]
+fn a_start_is_for_the_machine_step_a_flow_would_count_for() {
+    let mut run = armed(americano());
+    assert_eq!(start(&run, "s_shot0001"), Ok(MachineSession::Shot));
+    assert!(start(&run, "s_water001").is_err(), "the shot comes first");
+    assert!(
+        start(&run, "s_flush001").is_err(),
+        "a flush isn't a flow step"
+    );
+    assert!(start(&run, "s_nothere1").is_err());
+    let stale = RunAction {
+        run_id: "run:other".into(),
+        step_id: Some("s_shot0001".into()),
+        action: RunActionKind::StartMachine,
+    };
+    assert!(run.start_flow(&stale).is_err());
+    let not_start = RunAction {
+        action: RunActionKind::Next,
+        ..stale
+    };
+    assert!(run.start_flow(&not_start).is_err());
+    // The action itself never moves the run.
+    let evs = act_on(
+        &mut run,
+        RunActionKind::StartMachine,
+        Some("s_shot0001"),
+        500,
+    );
+    assert!(refused(&evs).is_some());
+    assert_eq!(run.phase(), RunPhase::Armed);
+    // With the shot running, nothing else starts; then the water.
+    let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(1_000));
+    assert_eq!(
+        start(&run, "s_shot0001").unwrap_err(),
+        "The machine is already running a step"
+    );
+    run.flow_lost_claimed(&claim.unwrap(), MachineSession::Shot);
+    flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:a"),
+        2_000,
+        30_000,
+    );
+    act_on(&mut run, RunActionKind::Skip, Some("s_flush001"), 40_000);
+    assert_eq!(start(&run, "s_water001"), Ok(MachineSession::Water));
+    assert!(start(&run, "s_shot0001").is_err(), "already done");
+    act(&mut run, RunActionKind::Pause, 41_000);
+    assert_eq!(
+        start(&run, "s_water001").unwrap_err(),
+        "It's paused \u{b7} Resume first"
+    );
+    // Only the step the card shows: steam that a press could count
+    // before the shot isn't started from the shot's card.
+    let run = armed(flat_white());
+    assert!(start(&run, "s_milk0001").is_err());
+    let run = armed(doc(
+        json!([steam("s_milk0001"), shot("s_shot0001")]),
+        Value::Null,
+    ));
+    assert_eq!(start(&run, "s_milk0001"), Ok(MachineSession::Steam));
+    // A parked run starts nothing.
+    let mut run = armed(flat_white());
+    let _ = run.de1_slept();
+    assert_eq!(
+        start(&run, "s_shot0001").unwrap_err(),
+        "The DE1 slept \u{b7} Arm the recipe again"
+    );
+}
+
 // ── LinkLost ──
 
 #[test]
@@ -801,7 +882,15 @@ fn only_an_armed_run_that_needs_the_de1_parks() {
 // ── Snapshot and resume (§3.14, M10) ──
 
 fn resumed(run: &RecipeRun, saved: RunNow, at: RunNow, slept: bool) -> (RecipeRun, Vec<RunEvent>) {
-    RecipeRun::resume(run.snapshot(saved), at, ResumeFacts { de1_slept: slept }).unwrap()
+    RecipeRun::resume(
+        run.snapshot(saved),
+        at,
+        ResumeFacts {
+            de1_slept: slept,
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 
 /// `ms` later on the wall clock, with the monotonic clock restarted at
@@ -1335,7 +1424,10 @@ fn a_resumed_run_carries_on_as_if_it_was_never_closed() {
                         mono_ms: base,
                         wall_ms: WALL0 + at,
                     },
-                    ResumeFacts { de1_slept: slept },
+                    ResumeFacts {
+                        de1_slept: slept,
+                        ..Default::default()
+                    },
                 )
                 .unwrap();
                 assert!(!evs.contains(&RunEvent::Started), "seed {seed}");
@@ -2007,6 +2099,213 @@ fn duplicate_completed_row_does_not_steal_the_next_live_claim() {
         statuses(&run, 34_000),
         vec![StepStatus::Done, StepStatus::Unconfirmed]
     );
+}
+
+// ── The Water step the overlay writes (§3.6, M1) ──
+
+fn pending(run: &RecipeRun) -> Option<(String, Option<f32>, Option<f32>)> {
+    run.pending_water(None).map(
+        |PendingWater {
+             step_id,
+             water_g,
+             temp_c,
+         }| (step_id, water_g, temp_c),
+    )
+}
+
+/// × the shot with a Shot step that leaves its yield to the profile: the
+/// shot as weighed, else the profile's target yield (§3.6).
+#[test]
+fn times_shot_falls_back_to_the_profiles_target_yield() {
+    let americano = || {
+        doc(
+            json!([
+                {"id": "s_shot0001", "kind": "shot",
+                 "profile": {"type": "profile", "id": "p", "name": "Adaptive"}},
+                water("s_water001", json!({"mode": "timesShot", "value": 3}))
+            ]),
+            Value::Null,
+        )
+    };
+    let mut run = armed(americano());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    assert_eq!(run.pending_water(None).unwrap().water_g, None);
+    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, Some(108.0));
+    assert_eq!(run.pending_water(Some(0.0)).unwrap().water_g, None);
+    assert_eq!(run.pending_water(Some(f32::NAN)).unwrap().water_g, None);
+    // As weighed, the cup scale's grams win.
+    let mut run = armed(americano());
+    let poured = FlowEnd {
+        weighed_g: Some(40.0),
+        ..ended(MachineSession::Shot, "shot:a")
+    };
+    flow(&mut run, &poured, 0, 30_000);
+    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, Some(120.0));
+    // A fixed amount, or × the shot with no shot before it, takes no yield.
+    let run = armed(doc(
+        json!([
+            water("s_water001", json!({"mode": "timesShot", "value": 3})),
+            {"id": "s_shot0001", "kind": "shot",
+             "profile": {"type": "profile", "id": "p", "name": "Adaptive"}}
+        ]),
+        Value::Null,
+    ));
+    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, None);
+    let run = armed(doc(
+        json!([water("s_water001", json!({"mode": "grams", "value": 90}))]),
+        Value::Null,
+    ));
+    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, Some(90.0));
+}
+
+/// Whether a close can prove its group empty from the run alone.
+#[test]
+fn no_shot_ran_proves_an_empty_group() {
+    let mut run = armed(americano());
+    assert!(run.no_shot_ran());
+    let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(0));
+    assert!(!run.no_shot_ran(), "a shot is running");
+    run.flow_lost_claimed(&claim.unwrap(), MachineSession::Shot);
+    assert!(!run.no_shot_ran(), "a lost shot may have its row");
+    let mut run = armed(americano());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    assert!(!run.no_shot_ran());
+    // Skipped, never run; a pour running is no shot.
+    let mut run = armed(americano());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Skip, 1_000);
+    let _ = run.flow_started_claim(MachineSession::Water, now(2_000));
+    assert!(run.no_shot_ran());
+}
+
+#[test]
+fn pending_water_is_the_step_a_water_press_counts_for() {
+    // An Americano: nothing before the shot; then × 3 the shot as the cup
+    // scale weighed it; nothing once the water has poured.
+    let mut run = armed(americano());
+    assert_eq!(pending(&run), None, "the shot comes first");
+    let poured = FlowEnd {
+        weighed_g: Some(40.0),
+        ..ended(MachineSession::Shot, "shot:a")
+    };
+    flow(&mut run, &poured, 10_000, 30_000);
+    assert_eq!(
+        pending(&run),
+        Some(("s_water001".into(), Some(120.0), None))
+    );
+    let (_, evs) = flow(
+        &mut run,
+        &ended(MachineSession::Water, "water:a"),
+        50_000,
+        10_000,
+    );
+    assert!(closed(&evs).is_some());
+    assert_eq!(pending(&run), None, "the run is done");
+
+    // With no weight, × 3 follows the shot's target.
+    let mut run = armed(americano());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    assert_eq!(pending(&run).unwrap().1, Some(108.0));
+
+    // After only hand steps, with its own temperature; a second Water step
+    // comes after the first one is done.
+    let tea = || {
+        doc(
+            json!([
+                tap("s_tap00001"),
+                {"id": "s_water001", "kind": "water", "amount": {"mode": "grams", "value": 200}, "tempC": 85},
+                water("s_water002", json!({"mode": "grams", "value": 50}))
+            ]),
+            Value::Null,
+        )
+    };
+    let mut run = armed(tea());
+    assert_eq!(
+        pending(&run),
+        Some(("s_water001".into(), Some(200.0), Some(85.0)))
+    );
+    flow(
+        &mut run,
+        &ended(MachineSession::Water, "water:a"),
+        0,
+        10_000,
+    );
+    assert_eq!(pending(&run), Some(("s_water002".into(), Some(50.0), None)));
+
+    // Skipped, ended or parked: no Water step is pending.
+    let mut run = armed(tea());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Next, 1_000);
+    assert_eq!(pending(&run).unwrap().0, "s_water001");
+    act(&mut run, RunActionKind::Skip, 2_000);
+    assert_eq!(pending(&run).unwrap().0, "s_water002");
+    act(&mut run, RunActionKind::End, 3_000);
+    assert_eq!(pending(&run), None);
+    let mut run = armed(tea());
+    run.de1_slept();
+    assert_eq!(run.phase(), RunPhase::Parked);
+    assert_eq!(pending(&run), None);
+
+    // A Shot or Steam step still to do before it holds it back.
+    let run = armed(doc(
+        json!([
+            steam("s_milk0001"),
+            water("s_water001", json!({"mode": "grams", "value": 100}))
+        ]),
+        Value::Null,
+    ));
+    assert_eq!(pending(&run), None);
+}
+
+// ── The Shot step the core prepares (§3.6, M3) ──
+
+#[test]
+fn pending_shot_is_the_step_a_shot_counts_for() {
+    let mut run = armed(americano());
+    let pending = run.pending_shot().unwrap();
+    assert_eq!(pending.step_id, "s_shot0001");
+    assert_eq!(pending.step.dose_g, Some(18.0));
+    assert!(run.no_shot_ran());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    assert_eq!(run.pending_shot(), None, "only the water is left");
+    assert!(!run.no_shot_ran());
+
+    // A lost shot leaves its step pending, Unconfirmed: a row may exist.
+    let mut run = armed(americano());
+    let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(0));
+    assert!(!run.no_shot_ran(), "a shot is running");
+    run.flow_lost_claimed(&claim.unwrap(), MachineSession::Shot);
+    assert_eq!(run.pending_shot().unwrap().step_id, "s_shot0001");
+    assert!(!run.no_shot_ran());
+
+    // Skipped, never run: still no row.
+    let mut run = armed(americano());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Skip, 1_000);
+    assert!(run.no_shot_ran());
+    assert_eq!(run.pending_shot(), None);
+}
+
+#[test]
+fn a_profile_from_outside_ends_the_run_as_partial() {
+    let mut run = armed(americano());
+    let evs = run.end_profile_changed(now(1_000));
+    let record = &closed(&evs).unwrap().record;
+    assert_eq!(record.status, RunStatus::Partial);
+    assert_eq!(
+        record.end_reason.as_deref(),
+        Some(end_reason::PROFILE_CHANGED)
+    );
+    assert!(evs.iter().any(|e| matches!(e, RunEvent::CupEnded)));
+    assert_eq!(run.phase(), RunPhase::Ended);
+    assert_eq!(run.pending_shot(), None);
+    // Only once: an ended run has nothing to end.
+    assert!(run.end_profile_changed(now(2_000)).is_empty());
+    // Nor does a parked one.
+    let mut run = armed(americano());
+    let _ = run.de1_slept();
+    assert_eq!(run.phase(), RunPhase::Parked);
+    assert!(run.end_profile_changed(now(1_000)).is_empty());
 }
 
 /// #940 (R4b follow-up d): a discarded shot whose record later counted is

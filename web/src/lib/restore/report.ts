@@ -57,6 +57,8 @@ export function refusalMessage(plan: RestorePlan): string {
 			return `Couldn't read your ${STORE_NAMES[first.store ?? ''] ?? 'data'} just now, so nothing was changed.`;
 		case PlanCode.MachineBusy:
 			return 'Finish the shot or firmware update first. Nothing was changed.';
+		case PlanCode.RecipeRunOpen:
+			return 'Finish the recipe first: Replace would remove its shots. Nothing was changed. Merge still works.';
 		case PlanCode.DeletedShotsUnavailable:
 			return "Couldn't read the list of shots deleted on this device, so Merge could bring them back. Nothing was changed. Replace still works.";
 		case PlanCode.BadLines:

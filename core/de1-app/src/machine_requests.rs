@@ -325,6 +325,8 @@ impl CremaCore {
             self.request_guard.held = None;
             self.request_state(state, initiator, out).then_some(true)
         } else {
+            // A runner Start binds the request it holds after this.
+            self.recipe_pour_binding = None;
             self.request_guard.held = Some(Held {
                 state,
                 from: self.last_state.map(|info| info.state),
@@ -368,7 +370,17 @@ impl CremaCore {
                         reason,
                     });
                 }
+            } else if clear
+                && !self.recipe_start_binding_holds(
+                    self.recipe_pour_binding.as_ref(),
+                    de1_domain::MachineSession::Water,
+                )
+            {
+                // A runner Start for a run or step since replaced: it goes
+                // no further (`origins`).
+                self.take_held_request();
             } else if clear {
+                self.recipe_pour_binding = None;
                 self.request_guard.held = None;
                 // The release keeps the request's standing: the machine is
                 // still in the state it was tapped in (a change drops it, and
@@ -465,6 +477,15 @@ impl CremaCore {
         }
         self.request_guard.prepared = Some((state, token, intent));
         true
+    }
+
+    /// The state prepared under `token`, if that is the preparation.
+    pub(crate) fn prepared_target(&self, token: &str) -> Option<MachineState> {
+        self.request_guard
+            .prepared
+            .as_ref()
+            .filter(|(_, key, _)| key == token)
+            .map(|(target, _, _)| *target)
     }
 
     /// Consume only the matching preparation. The caller reruns its fence
@@ -614,6 +635,7 @@ impl CremaCore {
 
     /// Drop the held request, and the power intent it carries.
     fn take_held_request(&mut self) {
+        self.recipe_pour_binding = None;
         if let Some(id) = self.request_guard.held.take().and_then(|held| held.intent) {
             self.power_request_issued(id, None);
         }

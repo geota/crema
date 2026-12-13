@@ -58,6 +58,7 @@ import {
 	MARKER_KEY,
 	PENDING_KEY_PREFIX
 } from '#lib/history-db/names.js';
+import { RECIPE_INBOX_NAME, RECIPE_JOURNAL_NAME } from '#lib/history-db/recipe-capture.js';
 
 
 /**
@@ -303,6 +304,11 @@ export async function factoryResetLocalData(deps: FactoryResetDeps = {}): Promis
 	// for the ones in flight, first.
 	await stopArchiveWrites();
 	if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, HISTORY_CURVES_NAME))) databasesFailed.push(HISTORY_CURVES_NAME);
+	// The local recipe capture's journal and inbox (#1033 D): no completion
+	// outlives the history it would land in.
+	for (const name of [RECIPE_JOURNAL_NAME, RECIPE_INBOX_NAME]) {
+		if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, name))) databasesFailed.push(name);
+	}
 
 	// Before any `crema.*` key goes: the marker must outlive every file it names (S10).
 	const privateRoot = await readPrivateRoot(deps.privateFiles ?? privateFilesRoot);

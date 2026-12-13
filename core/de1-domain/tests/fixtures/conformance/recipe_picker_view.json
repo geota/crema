@@ -1,0 +1,324 @@
+{
+	"fn": "recipe_picker_view",
+	"cases": [
+		{
+			"name": "Pinned then recent; more in the library",
+			"input": {
+				"records": [
+					{
+						"v": 1,
+						"id": "recipe:never",
+						"name": "Never made",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						]
+					},
+					{
+						"v": 1,
+						"id": "recipe:recent",
+						"name": "Recent",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "aeropress",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						],
+						"lastUsedAt": 20
+					},
+					{
+						"v": 1,
+						"id": "recipe:pinned",
+						"name": "Pinned",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						],
+						"pinRank": 0
+					},
+					{
+						"v": 1,
+						"id": "builtin:kasuya-4-6",
+						"name": "Hidden built-in",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						]
+					},
+					{
+						"v": 99,
+						"id": "recipe:newer",
+						"name": "From a newer Crema"
+					},
+					{
+						"id": "recipe:gone",
+						"name": "Gone",
+						"deletedAt": 5
+					}
+				],
+				"hidden": [],
+				"layout": "phone",
+				"role": "local"
+			},
+			"expected": {
+				"ids": [
+					"recipe:pinned",
+					"recipe:recent"
+				],
+				"more": true,
+				"collapsed": false,
+				"fromHub": false
+			}
+		},
+		{
+			"name": "Nothing pinned or recent collapses to New recipe",
+			"input": {
+				"records": [
+					{
+						"v": 1,
+						"id": "recipe:never",
+						"name": "Never made",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						]
+					}
+				],
+				"hidden": [],
+				"layout": "wide",
+				"role": "local"
+			},
+			"expected": {
+				"ids": [],
+				"more": true,
+				"collapsed": true,
+				"fromHub": false
+			}
+		},
+		{
+			"name": "A paired remote with an empty hub menu",
+			"input": {
+				"records": [
+					{
+						"v": 1,
+						"id": "recipe:never",
+						"name": "Never made",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						]
+					},
+					{
+						"v": 1,
+						"id": "recipe:recent",
+						"name": "Recent",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "aeropress",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						],
+						"lastUsedAt": 20
+					},
+					{
+						"v": 1,
+						"id": "recipe:pinned",
+						"name": "Pinned",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						],
+						"pinRank": 0
+					},
+					{
+						"v": 1,
+						"id": "builtin:kasuya-4-6",
+						"name": "Hidden built-in",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"brew": {
+							"method": "pourover",
+							"doseG": 15,
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"steps": [
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"mode": "total",
+									"g": 240,
+									"on": "cupScale"
+								},
+								"advance": "manual"
+							}
+						]
+					},
+					{
+						"v": 99,
+						"id": "recipe:newer",
+						"name": "From a newer Crema"
+					},
+					{
+						"id": "recipe:gone",
+						"name": "Gone",
+						"deletedAt": 5
+					}
+				],
+				"hidden": [],
+				"layout": "phone",
+				"role": "pairedRemote",
+				"hubMenu": []
+			},
+			"expected": {
+				"ids": [],
+				"more": false,
+				"collapsed": true,
+				"fromHub": true
+			}
+		}
+	]
+}

@@ -64,16 +64,33 @@
 //! shell's call with its token ([`CremaCore::admit_headless_sleep`]), so the
 //! queued command can't outlive the state it was admitted on (#1027 review
 //! 10).
+//!
+//! A shell whose writes queue before they reach the machine (Android's BLE
+//! lane) turns on transport admission
+//! ([`CremaCore::set_power_transport_admission`], B1-4 review 2): every
+//! wake or sleep the fence admits is then prepared, as a guarded sleep's
+//! is, and its output names the token ([`Event::PowerAdmission`]).
+//! The shell accepts it at transport entry ([`CremaCore::accept_power`]),
+//! where the fence runs again, so a write queued behind another can't go
+//! out after its intent ended.
+//!
+//! The schedule's alarm (B1-4) brings its own authority: its intent goes
+//! out only to the DE1 the alarm was armed for, seen as a classic one on
+//! this link ([`CremaCore::set_de1_link_id`]); its deadline is the
+//! occurrence's instant plus the grace on the core's clock; and no
+//! schedule occurrence is asked over a user's or unattended ask made after
+//! its instant (see [`CremaCore::schedule_alarm`]).
 
 use std::time::Duration;
 
-use de1_protocol::MachineState;
+use de1_protocol::{MachineState, is_bengle_model};
 use serde::{Deserialize, Serialize};
 
 use crate::headless::HeadlessOutcome;
 use crate::machine_requests::Initiator;
 use crate::schedule::SCHED_IDLE_MIN_FIRMWARE;
 use crate::{CoreOutput, CremaCore, Event};
+use de1_domain::idle_sleep::UNATTENDED_SLEEP_CAP_MIN;
 
 /// The most times one wake's command goes out: once, and once more on a
 /// later link if the first was lost with its link before the machine showed
@@ -189,6 +206,26 @@ pub(crate) struct PowerFlight {
     until: Duration,
 }
 
+/// What decides, beyond the fence's machine checks, whether an intent may
+/// go out (B1-4). Kept across a reset, like the intent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PowerAuthority {
+    /// The schedule revision the shell last committed
+    /// ([`CremaCore::set_schedule_revision`]): an alarm armed under another
+    /// is stale.
+    pub(crate) schedule_revision: Option<u64>,
+    /// When the last user or unattended ask was recorded, core clock: a
+    /// schedule occurrence due before it never overrules it.
+    pub(crate) last_attended_ask: Option<Duration>,
+    /// The intent an alarm bound to its machine: its id and the machine's
+    /// id (upper case).
+    pub(crate) machine: Option<(u32, String)>,
+    /// The shell admits every power write at transport entry.
+    pub(crate) transport_admission: bool,
+    /// The last transport token's number.
+    tokens: u32,
+}
+
 /// What [`CremaCore::admit_power`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Admit {
@@ -271,6 +308,14 @@ impl CremaCore {
     /// tells the user so.
     pub(crate) fn end_power(&mut self, why: PowerEnd) {
         if let Some(intent) = self.power_intent.take() {
+            if self
+                .power_auth
+                .machine
+                .as_ref()
+                .is_some_and(|(of, _)| *of == intent.id)
+            {
+                self.power_auth.machine = None;
+            }
             let by_state = matches!(why, PowerEnd::Answered { .. } | PowerEnd::Overruled);
             self.drop_requests_of(intent.id, !by_state);
             if self.power_ends.len() == POWER_ENDS_KEPT {
@@ -333,6 +378,9 @@ impl CremaCore {
         self.power_seq = self.power_seq.wrapping_add(1);
         next.id = self.power_seq;
         self.power_intent = Some(next);
+        if matches!(source, PowerSource::User | PowerSource::Unattended) {
+            self.power_auth.last_attended_ask = Some(self.clock);
+        }
         Some(next.id)
     }
 
@@ -473,6 +521,7 @@ impl CremaCore {
         else {
             return Err(Admit::Wait(HeadlessOutcome::NotReady));
         };
+        self.power_machine_check(intent.id)?;
         if self.firmware_locks_writes() {
             return Err(Admit::Wait(HeadlessOutcome::FirmwareUpdate));
         }
@@ -561,11 +610,82 @@ impl CremaCore {
             // Only through its asker's call, with the token.
             return Admit::Wait(HeadlessOutcome::NotReady);
         }
+        if self.power_auth.transport_admission {
+            // Accounted at transport entry (`accept_power`), where the
+            // fence runs again; its events go with the write.
+            self.power_auth.tokens = self.power_auth.tokens.wrapping_add(1);
+            let token = format!("power-{}-{}", intent.id, self.power_auth.tokens);
+            if !self.prepare_guarded_state(target, token.clone(), intent.id, out) {
+                return Admit::Wait(HeadlessOutcome::Busy);
+            }
+            Self::power_events(intent, out);
+            out.events.push(Event::PowerAdmission { token });
+            return Admit::Sent;
+        }
         if !self.request_state(target, Initiator::Core, out) {
             return Admit::Wait(HeadlessOutcome::Busy);
         }
-        self.power_sent(link, out);
+        Self::power_events(intent, out);
+        self.power_sent(link);
         Admit::Sent
+    }
+
+    /// An intent bound to its machine (the schedule's alarm) goes out only
+    /// to that DE1, seen as a classic one: it waits until the link's id and
+    /// the model are known, and ends for another DE1 or a Bengle (B1-4
+    /// review 1).
+    fn power_machine_check(&mut self, id: u32) -> Result<(), Admit> {
+        let Some(want) = self
+            .power_auth
+            .machine
+            .as_ref()
+            .filter(|(of, _)| *of == id)
+            .map(|(_, machine)| machine.clone())
+        else {
+            return Ok(());
+        };
+        let other = self.de1_link_id.as_ref().is_some_and(|l| *l != want);
+        let bengle = self.de1_machine_model.is_some_and(is_bengle_model);
+        if other || bengle {
+            self.end_power(PowerEnd::Cancelled);
+            return Err(Admit::Gone);
+        }
+        if self.de1_link_id.is_none() || self.de1_machine_model.is_none() {
+            return Err(Admit::Wait(HeadlessOutcome::NotReady));
+        }
+        Ok(())
+    }
+
+    /// Whether the shell admits power writes at transport entry (see the
+    /// module docs). Off by default; a shell turns it on once.
+    pub fn set_power_transport_admission(&mut self, on: bool) {
+        self.power_auth.transport_admission = on;
+        if !on {
+            self.invalidate_prepared_state();
+        }
+    }
+
+    /// The shell's final admission, at transport entry, for the power write
+    /// its output named `token` ([`Event::PowerAdmission`]): the
+    /// fence runs again for the intent it was prepared for. False, the
+    /// write dropped, once that intent ended, the machine moved, or a newer
+    /// request or a lost link invalidated it.
+    pub fn accept_power(&mut self, token: &str, now: Duration) -> bool {
+        self.clock = self.clock.max(now);
+        self.accept_power_prepared(token)
+    }
+
+    /// The DE1 this link is to (the shell's device id, its Bluetooth
+    /// address; empty: unknown). Set on every link; a reset forgets it.
+    pub fn set_de1_link_id(&mut self, id: &str) {
+        let id = id.trim().to_uppercase();
+        self.de1_link_id = (!id.is_empty()).then_some(id);
+    }
+
+    /// The schedule revision the shell committed (B1-4): bumped by every
+    /// change to the schedule, so an alarm armed before one is refused.
+    pub fn set_schedule_revision(&mut self, revision: u64) {
+        self.power_auth.schedule_revision = Some(revision);
     }
 
     /// Drop the intent once its deadline has passed, as far as it can be
@@ -585,12 +705,22 @@ impl CremaCore {
     }
 
     /// The intent's command went out on `link`.
-    fn power_sent(&mut self, link: u32, out: &mut CoreOutput) {
+    fn power_sent(&mut self, link: u32) {
         self.link.headless_written = true;
         self.mark_power_sent(link);
         let Some(intent) = self.power_intent else {
             return;
         };
+        // Nobody may come (X36, B1-sleep): with Sleep after = Never, an
+        // unattended wake still sleeps after the cap.
+        if intent.action == PowerAction::Wake && intent.source != PowerSource::User {
+            self.idle_sleep.note_unattended_wake();
+        }
+    }
+
+    /// What the shells hear of `intent`'s command, in the output that
+    /// carries it.
+    fn power_events(intent: PowerIntent, out: &mut CoreOutput) {
         match (intent.action, intent.source) {
             (PowerAction::Wake, PowerSource::Schedule { .. }) => {
                 out.events.push(Event::ScheduleWoke)
@@ -603,10 +733,10 @@ impl CremaCore {
             }
             _ => {}
         }
-        // Nobody may come (X36, B1-sleep): with Sleep after = Never, an
-        // unattended wake still sleeps after the cap.
         if intent.action == PowerAction::Wake && intent.source != PowerSource::User {
-            self.idle_sleep.note_unattended_wake();
+            out.events.push(Event::UnattendedWake {
+                cap_min: UNATTENDED_SLEEP_CAP_MIN,
+            });
         }
     }
 
@@ -616,14 +746,22 @@ impl CremaCore {
     /// (deadline included). Accounts the write.
     pub(crate) fn accept_power_prepared(&mut self, token: &str) -> bool {
         // A preparation is the current intent's: it ends with its intent.
-        if !self.take_prepared_state(MachineState::Sleep, token) {
+        let Some(prepared) = self.prepared_target(token) else {
+            return false;
+        };
+        if !self.take_prepared_state(prepared, token) {
             return false;
         }
-        match self.power_fence(None) {
-            Ok((_, link, MachineState::Sleep)) => {
-                self.note_state_written(MachineState::Sleep);
-                let mut out = CoreOutput::default();
-                self.power_sent(link, &mut out);
+        // A local deadline was checked where the write was prepared, on the
+        // tick; a core deadline and everything else are checked here again.
+        let local = self.power_intent.and_then(|i| match i.deadline {
+            PowerDeadline::Local(until) => Some(until),
+            PowerDeadline::Core(_) => None,
+        });
+        match self.power_fence(local) {
+            Ok((_, link, target)) if target == prepared => {
+                self.note_state_written(target);
+                self.power_sent(link);
                 true
             }
             _ => false,

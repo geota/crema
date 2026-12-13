@@ -71,6 +71,12 @@ export const LAST_DEVICES_KEY = 'crema.ble.lastDevices.v1';
 /** How long launch waits for the remembered device to advertise, ms. */
 export const ADVERTISEMENT_TIMEOUT_MS = 30_000;
 
+/**
+ * How long after a pass that couldn't reach a remembered scale the next one
+ * runs, ms: Android's 60 s lurk tier (`LURK_INTERVAL_MS`).
+ */
+export const SCALE_LAUNCH_RETRY_MS = 60_000;
+
 /** A stored entry, whatever its (pre-X11) `auto` says. */
 function isRemembered(v: unknown): v is RememberedDevice {
 	return isJsonObject(v) && typeof v.id === 'string' && (v.name === null || typeof v.name === 'string');

@@ -4,6 +4,7 @@
  * doesn't load the P3 store.
  */
 import type { RestorePlan } from '#lib/core/crema-core.js';
+import type { CaptureCheckpoint } from '#lib/history-db/recipe-capture.js';
 import type { StoredShot } from '#lib/history/model.js';
 import type { StoreHealth } from '#lib/utils/storage.js';
 import type { LocalShot } from '#lib/restore/shots.js';
@@ -82,6 +83,12 @@ export interface HistorySource {
 	readonly restoreCapacity: number | null;
 	/** Every row, tombstones too, as the planner reads it. */
 	localShots(): Promise<LocalShot[]>;
+	/**
+	 * The local recipe capture's last acknowledged checkpoint, with the run it
+	 * leaves open (#1033 D); null with none. Absent on a store with no recipe
+	 * capture.
+	 */
+	recipeCheckpoint?(): Promise<CaptureCheckpoint | null>;
 	/** Deletes off for a restore's run (the P3 store's); the returned function turns them back on. */
 	pauseDeletes(): () => void;
 	/** Step 7: series, then rows, then the deletes the plan names. */

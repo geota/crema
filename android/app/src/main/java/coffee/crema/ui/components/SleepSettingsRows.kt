@@ -124,14 +124,37 @@ fun MachineScheduleRows(
     val s = schedule ?: coffee.crema.core.MachineSchedule(enabled = false)
     val wakes = s.wakes.orEmpty()
     val sleeps = s.sleeps.orEmpty()
+    // B1-alarm: a classic DE1's wake with Crema closed needs exact alarms.
+    val exactAlarms = rememberExactAlarmsAllowed()
     val hint = SCHEDULE_HINT +
         if (isBengle) {
             " This Bengle also keeps the wake times itself, so it wakes with Crema closed, and stays awake for its window."
+        } else if (exactAlarms) {
+            " Wake times also wake the machine with Crema closed. After a wake, the machine sleeps by Sleep after."
         } else {
             " After a wake, the machine sleeps by Sleep after."
         }
     CremaSettingsRow("Wake and sleep on a schedule", hint, gate = gate) {
         CremaSwitch(s.enabled, { onChange(s.copy(enabled = it)) })
+    }
+    if (!isBengle && !exactAlarms && s.enabled && wakes.isNotEmpty()) {
+        val context = LocalContext.current
+        CremaSettingsRow("Wakes only while Crema is open", "Allow exact alarms to wake the machine with Crema closed.", gate = gate) {
+            CremaButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                android.net.Uri.fromParts("package", context.packageName, null),
+                            ),
+                        )
+                    }
+                },
+                variant = CremaButtonVariant.Tonal,
+                label = "Allow exact alarms",
+            )
+        }
     }
     wakes.forEachIndexed { i, w ->
         fun set(next: coffee.crema.core.WakeTime) = onChange(s.copy(wakes = wakes.mapIndexed { j, x -> if (j == i) next else x }))
@@ -268,6 +291,19 @@ internal fun keepAwakeHint(keepAwake: KeepScreenAwake, saverMin: Int, deviceTime
         KeepAwakeMode.Always -> "Crema keeps the screen on while it's open."
         KeepAwakeMode.Device -> "Crema doesn't keep the screen on. $deviceOnly"
     }
+}
+
+/** Crema may set exact alarms, read again on every resume (the grant is in
+ *  system Settings). */
+@Composable
+private fun rememberExactAlarmsAllowed(): Boolean {
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(coffee.crema.headless.WakeAlarms.exactAllowed(context)) }
+    LifecycleResumeEffect(context) {
+        allowed = coffee.crema.headless.WakeAlarms.exactAllowed(context)
+        onPauseOrDispose {}
+    }
+    return allowed
 }
 
 /** `Settings.System.SCREEN_OFF_TIMEOUT`, read again whenever Crema resumes

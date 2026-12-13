@@ -56,6 +56,7 @@ mod packet_sync;
 mod packet_sync_tests;
 mod power;
 mod profile_sync;
+mod recipe_pick;
 mod recipe_session;
 #[cfg(test)]
 mod request_gate_tests;
@@ -71,6 +72,7 @@ mod scale_slot;
 #[cfg(test)]
 mod scale_trust_tests;
 mod schedule;
+pub use schedule::ScheduleTicket;
 pub mod shot_start;
 #[cfg(test)]
 mod start_policy_tests;
@@ -128,8 +130,10 @@ pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
 pub use recipe_session::{
-    PickLock, PickLockReason, RecipeCapturedShot, RecipeHandChange, RecipeHandInput,
-    RecipeSessionChange, RecipeShotHandoff,
+    ActionOrigin, CAPTURE_ENTRY_VERSION, GROUP_EVIDENCE_REQUIRED, HeadlessArm, PickLock,
+    PickLockReason, RecipeCaptureEntry, RecipeCapturedShot, RecipeHandChange, RecipeHandInput,
+    RecipeSessionChange, RecipeShotHandoff, RelayToken, recipe_entry_session_capture_json,
+    recipe_entry_unowned_json,
 };
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
@@ -599,6 +603,15 @@ pub struct SteamHotWaterTargets {
 // Keeping stop settings together with this session protects the reconnect
 // guard (#15 / #56): the profile's stop targets and the user's switches
 // must agree even when the next shot starts at the group head.
+/// Who takes a recordable completion: the ordinary one-shot slot, or the
+/// shell's local capture route, whose one consumer takes each from the
+/// native FIFO with its own identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureOwner {
+    Ordinary,
+    Local,
+}
+
 /// User-owned state, independent of the DE1 link. Keep it together across
 /// reset rather than remembering a new field in the reset carry list.
 /// Link-bearing components that need a loss transition remain separate.
@@ -620,6 +633,21 @@ struct UserSession {
     /// Hand-brew selection for this particular cup: refresh while armed,
     /// freeze once the run starts, then refresh only after its close.
     recipe_brew_selections: Option<ShotSelections>,
+    /// The profile each Shot step runs, frozen at arm (§3.5): step id →
+    /// body. A step with none is not prepared.
+    recipe_shot_profiles: std::collections::BTreeMap<String, CremaProfile>,
+    /// The Shot step the core prepared on the DE1 (§3.6): its profile is the
+    /// desired one, with the step's values, until the run ends.
+    recipe_prepared: Option<recipe_session::PreparedShot>,
+    /// The headless source that armed the run, if one did (§3.8).
+    recipe_armed_by: Option<recipe_session::ArmedBy>,
+    /// A pick of another profile asked to end the run, once its flows are
+    /// over (`shot_prepare`).
+    recipe_end_requested: bool,
+    /// A run whose last step, a pour, completed but whose close needs what
+    /// only the shell knows: its overlay is off and no pour counts for it,
+    /// until Mark done closes it (`water_flow`).
+    recipe_close_pending: Option<String>,
     /// The steam / hot-water targets and the hot-water dose the user set —
     /// the source of every packet write and of the hot-water weight stop.
     /// Kept apart from `steam_hotwater_settings`, which the machine echo
@@ -699,6 +727,11 @@ impl Default for UserSession {
             recipe_attribution: false,
             recipe_reading_seq: None,
             recipe_brew_selections: None,
+            recipe_shot_profiles: std::collections::BTreeMap::new(),
+            recipe_prepared: None,
+            recipe_armed_by: None,
+            recipe_end_requested: false,
+            recipe_close_pending: None,
             steam_hotwater_targets: None,
             auto_tare: true,
             stop_on_weight: true,
@@ -1139,6 +1172,15 @@ pub struct CremaCore {
     pending_shot: Option<CompletedShot>,
     /// A physical shot start claimed by the unified runner (not a row ID).
     recipe_shot_claim: Option<de1_domain::FlowClaim>,
+    /// A runner shot Start not yet sent to the DE1 (waiting on its upload or
+    /// flush), bound to the run and step it was admitted for and checked
+    /// again before it goes (`origins`).
+    recipe_shot_binding: Option<de1_domain::RunAction>,
+    /// The same for a runner pour Start held behind the guard.
+    recipe_pour_binding: Option<de1_domain::RunAction>,
+    /// A physical hot-water start claimed by the unified runner, the same
+    /// claim a shot takes, finished at its `WaterSessionCompleted`.
+    recipe_water_claim: Option<de1_domain::FlowClaim>,
     /// Finalized recipe captures own their telemetry, identity and
     /// transition together until taken, ordered with rowless owner releases.
     pending_recipe_handoffs: VecDeque<recipe_session::PendingRecipeHandoff>,
@@ -1146,10 +1188,10 @@ pub struct CremaCore {
     /// `Event::ShotCompleted.recipe_capture`. Carried across a reset with
     /// the handoffs it names, so a pending identity is never reissued.
     recipe_capture_seq: u32,
-    /// The shell's local capture route owns completions
-    /// ([`recipe_set_local_capture`](Self::recipe_set_local_capture)).
+    /// Who takes recordable completions. Attribution is only ever set
+    /// with the owner Local, and retiring the route clears both.
     /// Carried across a reset, as the route outlives a reconnect.
-    recipe_local_capture: bool,
+    capture_owner: CaptureOwner,
     #[cfg(test)]
     recipe_shot_mint: fn() -> String,
     /// Rolling BLE-capture buffer + identity-keeper. Fed at the top of
@@ -1329,6 +1371,12 @@ pub struct CremaCore {
     power_flight: Option<crate::power::PowerFlight>,
     /// How the last few intents ended, oldest first ([`crate::power`]).
     power_ends: std::collections::VecDeque<(u32, crate::power::PowerEnd)>,
+    /// What else an intent needs to go out ([`crate::power`], B1-4).
+    /// Survives [`reset`](Self::reset).
+    power_auth: crate::power::PowerAuthority,
+    /// The DE1 this link is to, upper case
+    /// ([`set_de1_link_id`](Self::set_de1_link_id)). A reset forgets it.
+    de1_link_id: Option<String>,
     /// The last schedule tick found a Bengle inside its scheduled wake
     /// window: idle sleep holds off (X18, #678).
     schedule_hold: bool,
@@ -1690,9 +1738,12 @@ impl CremaCore {
             shot_stop_reason: None,
             pending_shot: None,
             recipe_shot_claim: None,
+            recipe_shot_binding: None,
+            recipe_pour_binding: None,
+            recipe_water_claim: None,
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,
-            recipe_local_capture: false,
+            capture_owner: CaptureOwner::Ordinary,
             #[cfg(test)]
             recipe_shot_mint: de1_domain::new_shot_id,
             capture: CaptureRecorder::default(),
@@ -1735,6 +1786,8 @@ impl CremaCore {
             power_seq: 0,
             power_flight: None,
             power_ends: std::collections::VecDeque::new(),
+            power_auth: crate::power::PowerAuthority::default(),
+            de1_link_id: None,
             schedule_hold: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
@@ -4279,6 +4332,8 @@ impl CremaCore {
         }
         self.tick_parked_upload(now, &mut out);
         self.send_pending_end_of_shot_clear(&mut out);
+        // A recipe's Shot step due now becomes the desired profile.
+        self.drive_recipe_prepare(&mut out);
         // A due profile-sync retry goes out.
         self.drive_profile_sync(&mut out);
         // The packet's backstop: a stale scale, or an input change no
@@ -4436,10 +4491,11 @@ impl CremaCore {
             self.finalize_shot_completed(settle, now, &mut out);
         }
         self.recipe_shot_lost(self.clock);
+        self.recipe_water_lost();
         let pending_shot = self.pending_shot.take();
         let pending_recipe_handoffs = std::mem::take(&mut self.pending_recipe_handoffs);
         let recipe_capture_seq = self.recipe_capture_seq;
-        let recipe_local_capture = self.recipe_local_capture;
+        let capture_owner = self.capture_owner;
         // No session survives a reset, so no stop is owed.
         out.commands.push(Command::CancelStop);
         self.stop_scale_timer_for_link_loss(&mut out);
@@ -4529,6 +4585,7 @@ impl CremaCore {
         let power_intent = self.power_intent;
         let power_seq = self.power_seq;
         let power_ends = std::mem::take(&mut self.power_ends);
+        let power_auth = std::mem::take(&mut self.power_auth);
         // Upload numbers stay unique across a reconnect (see the field).
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
@@ -4541,7 +4598,7 @@ impl CremaCore {
         self.pending_shot = pending_shot;
         self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.recipe_capture_seq = recipe_capture_seq;
-        self.recipe_local_capture = recipe_local_capture;
+        self.capture_owner = capture_owner;
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
         self.scale_buttons = scale_buttons;
@@ -4551,6 +4608,7 @@ impl CremaCore {
         self.power_intent = power_intent;
         self.power_seq = power_seq;
         self.power_ends = power_ends;
+        self.power_auth = power_auth;
         self.firmware_flash = firmware_flash;
         self.read_only = read_only;
         self.scale = scale;
@@ -4720,6 +4778,12 @@ impl CremaCore {
             let prev_info = self.last_state;
             let prev_state = prev_info.map(|s| s.state);
             self.last_state = Some(info);
+            // The DE1 going to sleep parks an armed recipe (§3.12).
+            let asleep =
+                |s: MachineState| matches!(s, MachineState::Sleep | MachineState::GoingToSleep);
+            if asleep(info.state) && !prev_state.is_some_and(asleep) {
+                self.recipe_de1_slept(now);
+            }
             self.descale.on_state(prev_info, info, now);
             self.advance_maintenance(info, now, out);
             out.events.push(Event::MachineStateChanged {
@@ -7708,6 +7772,9 @@ impl CremaCore {
                 // operational scale; never time mode). Never the machine
                 // echo, which can carry the 250 ml backstop (review #25).
                 if kind == de1_domain::WaterSessionKind::HotWater {
+                    // The run claims the Water step this pour counts for
+                    // (§3.9), as a shot start claims its Shot step.
+                    self.recipe_water_started(now);
                     if !self.user_session.auto_tare {
                         self.take_users_zero(false);
                     }
@@ -7733,6 +7800,9 @@ impl CremaCore {
                     kind: record.kind,
                     duration: duration_to_u32_ms(record.duration),
                 });
+                if record.kind == de1_domain::WaterSessionKind::HotWater {
+                    self.recipe_water_completed(record.duration, now, out);
+                }
                 if record.kind == de1_domain::WaterSessionKind::Flush {
                     self.start_on_flush_completed(out);
                 }

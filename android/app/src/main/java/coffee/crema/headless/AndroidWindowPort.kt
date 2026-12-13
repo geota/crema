@@ -40,6 +40,16 @@ internal class AndroidWindowPort(
         bridge.headlessWake(now().toULong(), unattended, untilMs?.toULong()).also { deliver(it.output, null) }
     }
 
+    /** The core checks the ticket against the schedule revision as
+     *  committed now (an alarm on its way when the schedule changed is
+     *  stale), and the DE1 it was armed for on the link. */
+    override fun scheduleWake(ticket: coffee.crema.core.ScheduleTicket): Ask = ask("Scheduled wake") {
+        val utc = wallNow()
+        bridge.setScheduleRevision(WakeAlarms.revision(app))
+        bridge.scheduleAlarm(ticket, coffee.crema.ui.ScheduleClock.localNowMs(utc), utc, now().toULong())
+            .also { deliver(it.output, null) }
+    }
+
     override fun sleep(untilMs: Long?): Ask = ask("Headless sleep") {
         bridge.askHeadlessSleep(now().toULong(), untilMs?.toULong()).also { deliver(it.output, null) }
     }

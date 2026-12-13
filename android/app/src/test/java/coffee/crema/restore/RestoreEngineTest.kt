@@ -66,6 +66,7 @@ class RestoreEngineTest {
         addedBeans = emptyList(),
         deletedShots = emptyList(),
         deletedShotsUnavailable = false,
+        recipeRunOpen = false,
     )
 
     /** The core's Android backup fixture: a bean, a roaster, a shot, a profile, settings. */

@@ -186,7 +186,8 @@ class RecipeCaptureJournalTest {
         val db = HistoryDbBridge.createRecovery(File(app.filesDir, "fifo.db"),
             HistoryDbBridge.options(HistoryRole.AUTHORITY), HistoryRecovery(emptyList(), "{}"))
         val core = CremaBridge()
-        val fifo = RecipeCaptureFifo(core, coreJson)
+        val inbox = RecipeCaptureInbox(File(app.filesDir, "fifo-inbox"))
+        val fifo = RecipeCaptureFifo(core, coreJson, inbox)
         try {
             core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
             core.setWallClock(0uL, 100_000uL)
@@ -204,12 +205,14 @@ class RecipeCaptureJournalTest {
                 byteArrayOf(0x12, 0x34, 0x90.toByte(), 0, 0x28, 0, 0x5c, 0x80.toByte(), 0, 0x58, 0, 0x5a, 0, 0x5d, 0, 0x60, 0x40, 0x03, 0x96.toByte()), 1_250uL)
             core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 2_000uL)
             var consumed = 0
-            suspend fun drain() = cut(db) { c ->
-                fifo.drain(c, c.recover(), 102_000) {
-                    check(++consumed == 1) { "Physical head taken twice" }
-                    RecipePhysicalContext(ShotCaptureContext(completedAt = 102_000), 18f)
-                }
-            }
+            // Intake stores the head, then the core lets it go: once.
+            assertEquals(1, fifo.intake({
+                check(++consumed == 1) { "Physical head stored twice" }
+                RecipePhysicalContext(ShotCaptureContext(completedAt = 102_000), 18f)
+            }, {}))
+            assertNull(core.recipePendingKind(), "stored in the inbox, then released")
+            assertEquals(1, inbox.size())
+            suspend fun drain() = cut(db) { c -> fifo.drain(c, c.recover(), 102_000) }
             var firstRaw: String? = null
             SafeFile.beforeRename = {
                 if (it.name == "${journalFile.name}.tmp") {
@@ -218,7 +221,7 @@ class RecipeCaptureJournalTest {
                 }
             }
             assertFails { drain() }
-            assertNull(core.recipePendingKind(), "native head already popped")
+            assertEquals(1, inbox.size(), "the entry stays until its journal item is durable")
             assertFalse(fifo.canKeepDiscard)
             assertFalse(journalFile.exists())
             SafeFile.beforeRename = { if (it.name == "${LibraryStore.FILE_NAME}.tmp") throw IOException("test uncertain library cut") }
@@ -232,6 +235,7 @@ class RecipeCaptureJournalTest {
             assertTrue(fifo.canKeepDiscard)
             assertEquals(22f, lib.load().beans.single().remaining)
             assertTrue(drain().isEmpty())
+            assertEquals(0, inbox.size())
             assertEquals(1, consumed)
             fifo.expireDiscard()
             assertFalse(fifo.canKeepDiscard)
@@ -250,7 +254,8 @@ class RecipeCaptureJournalTest {
         HistoryStore.stage2Enabled = true
         val history = HistoryStore(app, coreJson)
         val core = CremaBridge()
-        val fifo = RecipeCaptureFifo(core, coreJson)
+        val inbox = RecipeCaptureInbox(File(app.filesDir, "fifo-inbox"))
+        val fifo = RecipeCaptureFifo(core, coreJson, inbox)
         try {
             history.loadAll()
             history.syncIndex()
@@ -271,8 +276,9 @@ class RecipeCaptureJournalTest {
                     byteArrayOf(0x12, 0x34, 0x90.toByte(), 0, 0x28, 0, 0x5c, 0x80.toByte(), 0, 0x58, 0, 0x5a, 0, 0x5d, 0, 0x60, 0x40, 0x03, 0x96.toByte()), at + 250uL)
                 core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), at + 12_000uL)
                 val completedAt = at.toLong() + 112_000
+                fifo.intake({ RecipePhysicalContext(ShotCaptureContext(completedAt = completedAt), 18f) }, {})
                 val receipt = history.withRecipeCaptureCut(lib) { c, recovered ->
-                    fifo.drain(c, recovered, completedAt) { RecipePhysicalContext(ShotCaptureContext(completedAt = completedAt), 18f) }.single()
+                    fifo.drain(c, recovered, completedAt).single()
                 }
                 val rows = receipt.item.capture.getValue("rows") as kotlinx.serialization.json.JsonArray
                 val raw = rows.single().jsonObject.getValue("row_json").let { (it as kotlinx.serialization.json.JsonPrimitive).content }

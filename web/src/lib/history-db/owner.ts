@@ -840,6 +840,11 @@ class Owner {
 		const applied = (await db.call('apply', { tab: item.tab, seq: item.seq, atMs: item.atMs, write: { kind: 'upsert', rows: [{ rowJson }] } })) as Applied;
 		if (applied.outcome === 'done') this.#notify(applied.written.change);
 		else if (applied.outcome !== 'alreadyApplied') throw { code: 'refused', message: `Unowned row ${applied.outcome}` };
+		// A consumed sequence is not a stored row: the journal retires only
+		// once the row itself is present.
+		else if (!((await db.call('get', [String((JSON.parse(rowJson) as { id?: unknown }).id)])) as unknown[]).length) {
+			throw { code: 'refused', message: 'Unowned row sequence applied but its row is missing' };
+		}
 		return applied.outcome;
 	}
 

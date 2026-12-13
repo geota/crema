@@ -51,6 +51,8 @@ fun refusalMessage(plan: RestorePlan): String {
         PlanCode.StoreUnavailable, PlanCode.StoreLoading ->
             "Couldn't read your ${STORE_NAMES[first.store] ?: "data"} just now, so nothing was changed."
         PlanCode.MachineBusy -> "Finish the shot or firmware update first. Nothing was changed."
+        PlanCode.RecipeRunOpen ->
+            "Finish the recipe first: Replace would remove its shots. Nothing was changed. Merge still works."
         PlanCode.DeletedShotsUnavailable ->
             "Couldn't read the list of shots deleted on this device, so Merge could bring them back. Nothing was changed. Replace still works."
         PlanCode.BadLines, PlanCode.HeaderDamaged, PlanCode.CountMismatch -> {
@@ -149,7 +151,9 @@ fun writtenStores(plan: RestorePlan, singletonsSkipped: Boolean): Set<String> {
     return buildSet {
         if (plan.beans.changed() || plan.roasters.changed()) add("beanLibrary.json")
         if (plan.profiles.changed()) add("customProfiles.json")
-        if (plan.recipes.changed() || plan.customMethods.changed() || plan.recipeMeta.action == apply) add("brew-recipes.json")
+        if (plan.recipes.changed() || plan.recipeMeta.action == apply) add(coffee.crema.brew.RecipeLibraryStore.LIBRARY_FILE)
+        if (plan.customMethods.changed()) add(coffee.crema.brew.RecipeLibraryStore.METHODS_FILE)
+        if (plan.recipeMeta.action == apply) add(coffee.crema.brew.RecipeLibraryStore.META_FILE)
         if (plan.profileMeta.action == apply) { add("pinnedProfiles.json"); add("hiddenProfiles.json") }
         if (!singletonsSkipped && plan.settings.common == apply) add("prefs.json")
         if (!singletonsSkipped && plan.maintenance == apply) add("maintenance.json")

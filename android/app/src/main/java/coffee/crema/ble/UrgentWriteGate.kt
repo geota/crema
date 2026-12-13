@@ -10,18 +10,19 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * The stop-write preemption lane (issue #15).
  *
- * Nordic serialises every GATT operation under `object OperationMutex` — a
- * **process-global singleton**, not per-peripheral — so ANY in-flight
- * operation, on the DE1 *or the scale*, makes the one write that must not
- * wait (the shot stop) queue behind it: up to the 5 s write timeout behind a
- * single wedged op, and scale heartbeats/tares contend too. The mutex is
- * fair FIFO with no priority concept, so the queue cannot be jumped — but it
- * can be *emptied*: every non-critical write registers its coroutine here
- * for the duration of the transport call, and an urgent write first cancels
- * them all. Cancellation is safe by construction — each write already runs
- * under `withTimeout`, so its transport op is cancellable and Nordic's
- * `withLock` releases the mutex on cancellation — which frees the radio for
- * the stop within milliseconds instead of seconds.
+ * Nordic serialises every GATT operation of a peripheral under its
+ * `OperationMutex` — fair FIFO with no priority concept — so ANY in-flight
+ * operation on the DE1 makes the one write that must not wait (the shot
+ * stop) queue behind it: up to the 5 s write timeout behind a single wedged
+ * op. The queue cannot be jumped, but it can be *emptied*: every
+ * non-critical write registers its coroutine here for the duration of the
+ * transport call, and an urgent write first cancels them all. Cancellation
+ * is safe by construction — each write already runs under `withTimeout`, so
+ * its transport op is cancellable and Nordic's `withLock` releases the mutex
+ * on cancellation — which frees the link for the stop within milliseconds
+ * instead of seconds. (Until 2.0.0-beta10 the mutex was one process-global
+ * singleton, so scale writes queued the stop too; they still register,
+ * because they share the radio.)
  *
  * Urgent writes do NOT register, so a stop can never preempt another stop
  * (the enforcer's 1 s re-commands flow through the same lane).
@@ -29,16 +30,6 @@ import java.util.concurrent.ConcurrentHashMap
  * The cost of a preemption is one failed non-critical write (a keep-awake
  * poke, a scale LCD tweak) — logged by its own caller, retried by its own
  * cadence, and worth strictly less than a pour running past its target.
- *
- * ## Why no per-peripheral queues
- *
- * Checked against upstream HEAD (2.0.0-beta03, 2026-07-02): `OperationMutex`
- * is still one global `Mutex` — Nordic offers no per-peripheral lanes, even
- * though Android's platform rule is only one-outstanding-op *per
- * BluetoothGatt*. Presumably defensive against vendor stacks that misbehave
- * with concurrent ops across connections; forking the library to split it
- * would re-litigate exactly those stack bugs for a latency win this gate
- * already delivers.
  *
  * ## Why preempted writes are NOT re-queued
  *

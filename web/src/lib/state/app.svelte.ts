@@ -29,7 +29,6 @@ import {
 import {
 	FollowStatus,
 	ForgetKind,
-	DeviceRole,
 	RunPhase,
 	StepGroup,
 	MachineState,
@@ -87,6 +86,7 @@ import { commitAttributedShotCompletion, commitShotCompletion, prepareOrdinarySh
 import { RecipeCaptureCoordinator, type RecipeCaptureLease, type RecipeHandInput, type RecipeHandResult } from '#lib/history/recipe-capture.js';
 import type { CaptureCommit } from '#lib/history-db/recipe-capture.js';
 import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
+import { handWeighRole } from '#lib/brew/recipe-scale.js';
 import { bootHistoryDb } from '#lib/history-db/start.js';
 import { isCremaJsonl, shotsFromCremaJsonl } from '#lib/history/crema-jsonl.js';
 import {
@@ -176,6 +176,7 @@ import { setFirmwareUnloadGuard } from '#lib/shell/wake-lock.js';
 import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	LaunchReconnect,
+	SCALE_LAUNCH_RETRY_MS,
 	forgetDevice,
 	hasRememberedDevice,
 	readLastDevices,
@@ -579,6 +580,10 @@ export class CremaApp {
 	scalePairing = $state<{ role: 'scale' | 'dose-scale'; stage: 'choosing' | 'connecting' | 'forgetting' } | null>(null);
 	scaleAssignmentsVersion = $state(0);
 	#selectionBaseline: { role: 'scale' | 'dose-scale'; id: string | null } | null = null;
+	/** Bumped by each scale connect from the role controls and by its Cancel:
+	 * a connect whose lookup answers after Cancel starts nothing and leaves a
+	 * newer pairing alone. */
+	#scalePairingToken = 0;
 
 	get scaleAssignmentLocked(): boolean {
 		const ui = this.state.current;
@@ -623,6 +628,9 @@ export class CremaApp {
 	#recipeInput = Promise.resolve();
 	#disposeEffects: (() => void) | null = null;
 	#recipeFailed = false;
+	/** Bumped after every recipe input, so screens re-read `localRecipeView`. */
+	#recipeRev = $state(0);
+	#lastRecipeOutage: string | null = null;
 	#recipeOutputs = new WeakSet<CoreOutput>();
 	#lastRecipeSelections: string | null = null;
 
@@ -1060,15 +1068,19 @@ export class CremaApp {
 	/** Same-page FIFO for real notification/tick and explicit runner inputs.
 	 * A failure may leave a sealed core handoff or journal; never run later
 	 * input against it. The production ordinary boot does not use this lane. */
-	#queueRecipe<T>(work: () => Promise<T>): Promise<T> {
+	#queueRecipe<T>(work: () => Promise<T>, live = false): Promise<T> {
 		const next = this.#recipeInput.then(async () => {
 			if (this.#recipeFailed) throw new Error('Local recipe input stopped; reload to recover');
+			// Live input keeps feeding the core while delivery is blocked;
+			// an explicit recipe action waits for the reload that delivers.
+			if (!live && this.localRecipe?.blocked) throw new Error('Recipe capture is waiting to be saved; reload to recover');
 			try {
 				const result = await work();
 				this.#syncLocalRecipeTick();
 				return result;
 			} catch (e) {
 				this.#recipeFailed = true;
+				this.#recipeRev++;
 				this.stopBrewTick();
 				this.state.log(`Local recipe input stopped: ${describeError(e)}`);
 				throw e;
@@ -1076,6 +1088,15 @@ export class CremaApp {
 		});
 		this.#recipeInput = next.then(() => {}, () => {});
 		return next;
+	}
+
+	/** A failed intake or delivery: the completions wait in the core or the
+	 * inbox and the live input goes on. Only an uncertain core mutation stops it. */
+	#recipeOutage(e: unknown): void {
+		if (this.localRecipe?.halted) throw e;
+		const message = describeError(e);
+		if (message !== this.#lastRecipeOutage) this.state.log(`Recipe capture outage: ${message}`);
+		this.#lastRecipeOutage = message;
 	}
 
 	#recipeNow(monoMs = performance.now(), wallMs = Date.now()): RunNow {
@@ -1127,9 +1148,9 @@ export class CremaApp {
 				if (json === this.#lastRecipeSelections) return;
 				this.#lastRecipeSelections = json;
 				void this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-					await lease.input(null, () => { raw.setShotSelections(JSON.parse(json)); return { capture: null, output: null }; });
-					if (this.localRecipe!.attributed) await this.localRecipe!.checkpoint(lease, now(), null);
-				})).catch(() => {});
+					await lease.feed(() => raw.setShotSelections(JSON.parse(json)));
+					if (this.localRecipe!.attributed && this.localRecipe!.settled) await this.localRecipe!.checkpoint(lease, now(), null);
+				}), true).catch(() => {});
 			}
 		});
 	}
@@ -1143,9 +1164,9 @@ export class CremaApp {
 			const recipe = this.localRecipe!;
 			const ordinary: OrdinaryCompletion[] = [];
 			const result = await recipe.exclusive(async (lease) => {
-				// Check/recover the journal and exact predecessor before the raw
-				// core sees this input; a resolved promise is still inside the lease.
-				const result = await lease.input(null, () => ({ capture: null, output: perform() }));
+				// The raw core sees every live input, even while a delivery is
+				// blocked: its completions queue there until a drain takes them in.
+				const result = await lease.feed(perform);
 				const output = outputOf(result);
 				const completions: OrderedCompletion[] = [];
 				this.applyCoreOutput(output, completions);
@@ -1154,14 +1175,14 @@ export class CremaApp {
 				let physical = false;
 				for (const completion of completions) {
 					const { event, context, active } = completion;
-					physical = await commitAttributedShotCompletion(event, context, recipe, lease, (out) => this.applyCoreOutput(out), active, (work) => this.#queueRecipe(work));
+					physical = await commitAttributedShotCompletion(event, context, recipe, lease, (out) => this.applyCoreOutput(out), active, (work) => this.#queueRecipe(work), (e) => this.#recipeOutage(e));
 					if (!physical) ordinary.push({ ...completion, prepared: prepareOrdinaryShot(context, active) });
 				}
 				// Rowless FIFO heads (e.g. a lost former owner) need no fake
 				// physical metadata. A shot without its completion fails closed.
-				await lease.drain(null, null, async ({ capture }) => { if (capture) await this.#adoptRecipe(capture); });
+				await lease.drain(null, null, async ({ capture }) => { if (capture) await this.#adoptRecipe(capture); }).catch((e) => this.#recipeOutage(e));
 				if (this.#recipeFailed) throw new Error('Local recipe engine stopped; reload');
-				if (recipe.attributed && (discrete || output.events.some((e) => e.type === 'ShotStarted') ||
+				if (recipe.settled && recipe.attributed && (discrete || output.events.some((e) => e.type === 'ShotStarted') ||
 					(!physical && output.events.some((e) => e.type === 'CupChanged' || e.type === 'CupEnded')))) {
 					await recipe.checkpoint(lease, at, null);
 				}
@@ -1169,10 +1190,10 @@ export class CremaApp {
 				// its actual smoothed scale reading or tick into the ordered hand ABI
 				// only when its view names a hand step, never a machine-flow action.
 				const reading = output.events.find((e) => e.type === 'ScaleReading');
-				if ((reading || tick) && this.#hasHandRecipeStep() && !this.state.current.shotInProgress &&
+				if ((reading || tick) && recipe.settled && this.#hasHandRecipeStep() && !this.state.current.shotInProgress &&
 					!isAppStartedFlow(this.state.current.machineStateName)) {
 					const input: RecipeHandInput = reading?.type === 'ScaleReading'
-						? { kind: 'reading', role: DeviceRole.CupScale, weightG: reading.content.weight, flowGS: reading.content.flow }
+						? { kind: 'reading', role: handWeighRole(), weightG: reading.content.weight, flowGS: reading.content.flow }
 						: { kind: 'tick' };
 					await this.#handRecipe(lease, at, input);
 				}
@@ -1199,10 +1220,17 @@ export class CremaApp {
 			}
 			if (outputOf(result).events.some((e) => e.type === 'ShotCompleted') && !this.state.current.shotInProgress) shotFinished();
 			return result;
-		});
+		}, true);
 	}
 
-	get localRecipeView(): RecipeRunView | null { return this.localRecipe?.view ?? null; }
+	get localRecipeView(): RecipeRunView | null {
+		void this.#recipeRev;
+		return this.localRecipe?.view ?? null;
+	}
+	/** Whether this app runs recipes on the core (the stage-2 boot), not the old facade. */
+	get localRecipesEnabled(): boolean { return this.localRecipe != null; }
+	/** Whether local recipe input stopped and needs a reload to recover. */
+	get localRecipeStopped(): boolean { void this.#recipeRev; return this.#recipeFailed; }
 	#hasHandRecipeStep(): boolean {
 		const view = this.localRecipeView;
 		const step = view?.current ? view.steps.find((s) => s.id === view.current) : view?.steps[0];
@@ -1222,7 +1250,7 @@ export class CremaApp {
 		}
 	}
 
-	/** Explicit local recipe actions. No production UI calls these yet. */
+	/** Explicit local recipe actions: the runner's (`RecipeRun`). */
 	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts): Promise<void> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
 		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
@@ -2101,7 +2129,8 @@ export class CremaApp {
 		/** Only this device (the scale, after a firmware flash). */
 		only?: DeviceKind
 	): Promise<void> {
-		await this.#launch.run({
+		if (this.#disposed) return;
+		const outcomes = await this.#launch.run({
 			bluetooth,
 			isIdle: (kind) => {
 				if (only !== undefined && kind !== only) return false;
@@ -2134,6 +2163,50 @@ export class CremaApp {
 				}
 			}
 		});
+		for (const kind of ['scale', 'dose-scale'] as const) {
+			if (only !== undefined && only !== kind) continue;
+			const state = kind === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
+			// Still remembered, still down, and the user hasn't taken it over:
+			// not found, its connect failed, or the pass was held for now (a
+			// chooser open for the other role, a firmware flash).
+			const down = state === 'idle' || state === 'disconnected' || state === 'failed';
+			const missed =
+				outcomes[kind] !== 'unsupported' &&
+				down &&
+				!this.#userTookOver[kind] &&
+				readLastDevices()[kind] != null;
+			if (missed) this.#retryScaleLater(kind, bluetooth);
+		}
+	}
+
+	/** The next pass for a remembered scale the last one couldn't reach. */
+	readonly #scaleRetry: Record<'scale' | 'dose-scale', ReturnType<typeof setTimeout> | null> = {
+		scale: null,
+		'dose-scale': null
+	};
+
+	/**
+	 * A remembered scale that was off or out of reach at launch, or whose
+	 * first connect failed, is tried again every {@link SCALE_LAUNCH_RETRY_MS}
+	 * (Android's 60 s lurk tier), each pass waiting for it to advertise. It
+	 * used to get one try per launch (owner report 2026-12-11). The pass
+	 * itself skips a scale the user connected, disconnected or forgot since.
+	 */
+	#retryScaleLater(kind: 'scale' | 'dose-scale', bluetooth: Bluetooth | undefined): void {
+		this.#clearScaleRetry(kind);
+		if (this.#disposed) return;
+		this.#scaleRetry[kind] = setTimeout(() => {
+			this.#scaleRetry[kind] = null;
+			void this.reconnectLastOnLaunch(bluetooth, kind).catch((e: unknown) => {
+				this.state.log(`${kind === 'scale' ? 'Scale' : 'Dose scale'} reconnect failed: ${describeError(e)}`);
+			});
+		}, SCALE_LAUNCH_RETRY_MS);
+	}
+
+	#clearScaleRetry(kind: 'scale' | 'dose-scale'): void {
+		const timer = this.#scaleRetry[kind];
+		if (timer !== null) clearTimeout(timer);
+		this.#scaleRetry[kind] = null;
 	}
 
 	// ---- Reconnect kicks --------------------------------------------------
@@ -2379,12 +2452,15 @@ export class CremaApp {
 		const state = role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
 		const previous = readLastDevices()[role];
 		const remembered = replace ? null : previous;
-		if (this.scalePairing || (!remembered && this.scaleAssignmentLocked) || linkWanted(state)) return;
+		// Choose another may replace a scale that is still (re)connecting: the
+		// chooser's connect drops that attempt first.
+		if (this.scalePairing || (!remembered && this.scaleAssignmentLocked) || (!replace && linkWanted(state))) return;
 		if (refuseConnect()) return;
 		if ((role === 'scale' ? this.#scaleFlashPause : this.#doseScaleFlashPause).holdConnect()) return;
 		this.#launch.cancel(role);
 		this.#userTookOver[role] = true;
 		const manager = role === 'scale' ? this.scale : this.doseScale;
+		const token = ++this.#scalePairingToken;
 		this.#selectionBaseline = { role, id: previous?.id ?? null };
 		this.scalePairing = { role, stage: 'choosing' };
 		try {
@@ -2394,7 +2470,7 @@ export class CremaApp {
 				const known = await bluetooth!.getDevices().then(
 					(devices) => devices.find((d) => d.id === remembered.id), () => undefined
 				);
-				if (!this.#canSelectScale(role, remembered.id)) return;
+				if (this.#scalePairingToken !== token || !this.#canSelectScale(role, remembered.id)) return;
 				const currentState = role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
 				if (linkWanted(currentState)) return;
 				if (known) {
@@ -2405,17 +2481,33 @@ export class CremaApp {
 			}
 			await manager.connect(remembered?.id);
 		} finally {
-			this.#selectionBaseline = null;
-			this.scalePairing = null;
+			if (this.#scalePairingToken === token) {
+				this.#selectionBaseline = null;
+				this.scalePairing = null;
+			}
 		}
 	}
 
 	/** User disconnect retains the assignment and affects this role only. */
 	async disconnectScale(): Promise<void> {
-		if (!this.scalePairing) await this.#disconnectScaleRole('scale');
+		if (this.#mayDisconnectScaleRole('scale')) await this.#disconnectScaleRole('scale');
 	}
 	async disconnectDoseScale(): Promise<void> {
-		if (!this.scalePairing) await this.#disconnectScaleRole('dose-scale');
+		if (this.#mayDisconnectScaleRole('dose-scale')) await this.#disconnectScaleRole('dose-scale');
+	}
+	/**
+	 * No pairing under way, or this role's own connect, which Cancel ends:
+	 * the connect is retired at once (its remembered-device lookup may never
+	 * answer), so a late answer starts nothing.
+	 */
+	#mayDisconnectScaleRole(role: 'scale' | 'dose-scale'): boolean {
+		const p = this.scalePairing;
+		if (!p) return true;
+		if (p.role !== role || p.stage !== 'connecting') return false;
+		this.#scalePairingToken++;
+		this.#selectionBaseline = null;
+		this.scalePairing = null;
+		return true;
 	}
 	async #disconnectScaleRole(role: 'scale' | 'dose-scale'): Promise<void> {
 		this.#launch.cancel(role);
@@ -3341,8 +3433,17 @@ export class CremaApp {
 		this.idleSleep.stop();
 		this.clearScaleHeartbeat();
 		this.#clearDoseScaleHeartbeat();
+		// Retire the launch passes and their retries: a pass still waiting
+		// must not connect, or arm a new retry, for a page that is gone.
+		this.#disposed = true;
+		for (const kind of ['de1', 'scale', 'dose-scale', 'grinder'] as const) this.#launch.cancel(kind);
+		this.#clearScaleRetry('scale');
+		this.#clearScaleRetry('dose-scale');
 		this.localRecipe?.dispose();
 	}
+
+	/** Set by {@link dispose}: no launch pass or retry runs after it. */
+	#disposed = false;
 
 	/** The session-countdown tick, live only while a session runs. */
 	private brewTick: ReturnType<typeof setInterval> | null = null;
@@ -3350,6 +3451,7 @@ export class CremaApp {
 
 	#syncLocalRecipeTick(): void {
 		if (!this.localRecipe) return;
+		this.#recipeRev++;
 		if (!this.#recipeFailed && this.#hasHandRecipeStep()) this.startBrewTick();
 		else this.stopBrewTick();
 	}

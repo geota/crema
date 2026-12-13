@@ -679,6 +679,11 @@ fn the_import_a_line_at_a_time_is_the_whole_import() {
                 .unwrap()
                 .push(r[*field].clone());
         }
+        // Every recipe line rides verbatim too (recipes-unified §7.2); this
+        // backup's are all the old shape, so typed and verbatim agree.
+        if by_line["recipes"].as_array().is_some_and(|a| !a.is_empty()) {
+            by_line["recipeRows"] = by_line["recipes"].clone();
+        }
         assert_eq!(by_line, whole);
     }
 }
@@ -1481,6 +1486,33 @@ fn a_merge_of_shots_is_refused_when_the_ledger_couldnt_be_read() {
         plan.refusals
             .iter()
             .all(|n| n.code != PlanCode::DeletedShotsUnavailable)
+    );
+}
+
+/// #1033 D: Replace during an unfinished recipe run would wipe the shots
+/// the run owns, so it is refused before any write. Merge still runs.
+#[test]
+fn replace_is_refused_while_a_recipe_run_is_open() {
+    let bytes = backup_shots(&[("shot:web-1", 1_700_000_000_250, Some("Example Bag"))]);
+    let open = ledger(&[], json!({ "recipeRunOpen": true }));
+    let replace = plan_of(&bytes, &open, RestoreMode::Replace, false);
+    assert_eq!(replace.verdict, Verdict::Refused);
+    assert_eq!(replace.refusals[0].code, PlanCode::RecipeRunOpen);
+    let merge = plan_of(&bytes, &open, RestoreMode::Merge, false);
+    assert!(
+        merge
+            .refusals
+            .iter()
+            .all(|n| n.code != PlanCode::RecipeRunOpen),
+        "{:?}",
+        merge.refusals
+    );
+    let closed = plan_of(&bytes, &ledger(&[], json!({})), RestoreMode::Replace, false);
+    assert!(
+        closed
+            .refusals
+            .iter()
+            .all(|n| n.code != PlanCode::RecipeRunOpen)
     );
 }
 

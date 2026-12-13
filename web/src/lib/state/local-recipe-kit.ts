@@ -9,21 +9,22 @@ import { vi } from 'vitest';
 import type { FakeLocks } from '#lib/history-db/test-kit.js';
 import { RECIPE_CAPTURE_LOCK } from '#lib/history-db/recipe-capture.js';
 
-/** Test-only OPFS atomic replacement; it outlives a module reload. */
+/** Test-only OPFS atomic replacement, one text per file name (the recipe
+ * journal and inbox); it outlives a module reload. */
 export function journalFile(): void {
-	let text: string | null = null;
+	const files = new Map<string, string>();
 	Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: async () => ({
-		async getFileHandle(_name: string, opts?: { create?: boolean }) {
-			if (text === null) {
+		async getFileHandle(name: string, opts?: { create?: boolean }) {
+			if (!files.has(name)) {
 				if (!opts?.create) throw new DOMException('missing', 'NotFoundError');
-				text = '';
+				files.set(name, '');
 			}
-			return { getFile: async () => ({ text: async () => text }), createWritable: async () => {
+			return { getFile: async () => ({ text: async () => files.get(name) ?? '' }), createWritable: async () => {
 				let staged = '';
-				return { write: async (value: string) => { staged = value; }, close: async () => { text = staged; }, abort: async () => {} };
+				return { write: async (value: string) => { staged = value; }, close: async () => { files.set(name, staged); }, abort: async () => {} };
 			} };
 		},
-		async removeEntry() { text = null; }
+		async removeEntry(name: string) { files.delete(name); }
 	}) } });
 }
 

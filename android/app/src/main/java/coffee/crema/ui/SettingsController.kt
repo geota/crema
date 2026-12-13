@@ -53,6 +53,10 @@ internal class SettingsController(
     /** The persisted prefs (migrated by the store). */
     suspend fun read(): AppPrefs = store.load()
 
+    /** Turn off schedule in the prefs as committed, loaded or not
+     *  ([SettingsStore.turnOffSchedule]). */
+    suspend fun turnOffScheduleCommitted(): Boolean = store.turnOffSchedule()
+
     /** Fill the UI state from [p] at startup. */
     fun hydratePrefs(p: AppPrefs) {
         // The load stored the migrated dose; read it through the core's rule.
