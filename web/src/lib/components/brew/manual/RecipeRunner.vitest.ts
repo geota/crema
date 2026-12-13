@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { ClockCounts, RunActionKind, RunPhase, StepGroup, StepStatus, type BrewRecipe, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, RunActionKind, RunPhase, StepGroup, StepKindName, StepStatus, type BrewRecipe, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
 import type { FinishedRun, RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import type { ShotRow } from '#lib/history/model.js';
 import RecipeRunner from './RecipeRunner.svelte';
@@ -164,7 +164,10 @@ describe('RecipeRunner', () => {
 				phase: RunPhase.Armed,
 				current: 's1',
 				startNote: 'Pour to start',
-				steps: [step('s1', 1, StepStatus.Pending, { label: 'Bloom', primary: 'to 45 g' }), step('s2', 2, StepStatus.Pending, { label: 'Pour' })]
+				steps: [
+					step('s1', 1, StepStatus.Pending, { label: 'Bloom', primary: 'to 45 g', kind: StepKindName.Bloom }),
+					step('s2', 2, StepStatus.Pending, { label: 'Pour', kind: StepKindName.Pour })
+				]
 			},
 			{ live: false }
 		);
@@ -177,6 +180,18 @@ describe('RecipeRunner', () => {
 		expect(t.querySelectorAll('.rr-sheet')).toHaveLength(1);
 		expect(t.querySelector('.ms')).toBeNull();
 		expect(t.textContent).not.toContain('00:00');
+	});
+
+	it('an armed cup whose first step is a Shot says nothing of pouring', () => {
+		const shot = { label: 'Shot', kind: StepKindName.Shot, group: StepGroup.Machine };
+		const { run } = fakeRun({ phase: RunPhase.Armed, current: 's1', steps: [step('s1', 1, StepStatus.Pending, shot)] }, { live: false });
+		const t = render(run, { recipe: RECIPE });
+		expect(t.querySelector('[data-testid="recipe-run-ready"] .rr-note')).toBeNull();
+		expect(t.textContent).not.toMatch(/pour/i);
+		// Not even the core's cup-scale note: a Shot doesn't start on a pour.
+		const noted = fakeRun({ phase: RunPhase.Armed, current: 's1', startNote: 'Lift the cup or tare to start on the pour', steps: [step('s1', 1, StepStatus.Pending, shot)] }, { live: false });
+		if (component) unmount(component);
+		expect(render(noted.run, { recipe: RECIPE }).querySelector('.rr-note')).toBeNull();
 	});
 
 	it('a recipe not armed yet lists its own steps, with no start line', () => {

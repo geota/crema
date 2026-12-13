@@ -26,7 +26,7 @@
 	 */
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
-	import { ClockCounts, RunActionKind, RunPhase, StepStatus, type StepView } from '#lib/core/crema-core.js';
+	import { ClockCounts, RunActionKind, RunPhase, StepKindName, StepStatus, type StepView } from '#lib/core/crema-core.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
 	import { previewSteps, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 	import { methodLabel } from '#lib/brew/methods.js';
@@ -78,6 +78,15 @@
 	/** An armed run of Brew's recipe (or of whatever is armed, with no recipe selected). */
 	const armedHere = $derived(view?.runId != null && view.phase === RunPhase.Armed && (recipe == null || view.recipeId === recipe.id));
 	/** The ready card's steps: the armed run's, else the recipe's own as the core draws them. */
+	/**
+	 * Whether a pour on the cup scale starts this cup: its first step is a
+	 * pour (Bloom, Pour). A Shot or another first step says nothing of
+	 * pouring (Android's ready card has no such line).
+	 */
+	const startsOnPour = $derived.by(() => {
+		const k = view?.steps?.[0]?.kind;
+		return k === StepKindName.Bloom || k === StepKindName.Pour;
+	});
 	const readySteps = $derived<StepView[]>(armedHere ? (view?.steps ?? []) : recipe ? previewSteps(recipe.id) : []);
 	const readyName = $derived(recipe?.name ?? view?.recipeName ?? 'Recipe');
 	// A recipe of mixed steps has no method: no label, never "Steps".
@@ -181,7 +190,7 @@
 			<section class="rr-sheet" data-testid="recipe-run-ready">
 				{#if readyMethod}<div class="t-eyebrow rr-accent">{readyMethod}</div>{/if}
 				<h2 class="rr-title">{readyName}</h2>
-				{#if armedHere}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
+				{#if armedHere && startsOnPour}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
 				{#if readySteps.length > 0}
 					<ol class="rr-ready-steps">
 						{#each readySteps as s (s.id)}
