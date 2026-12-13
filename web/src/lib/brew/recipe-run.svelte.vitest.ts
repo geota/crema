@@ -100,7 +100,8 @@ test('a built-in arms, starts, steps, goes back and ends on the real local recip
 		for (let i = 0; i < 20 && run.live; i++) await drive(run.act(RunActionKind.Next));
 		// Done re-arms the next cup; the last cup's card shows on it.
 		expect(run.phase).toBe(RunPhase.Armed);
-		expect(run.done?.lines[1]).toBe(`${second.label} skipped`);
+		flushSync();
+		expect(run.finished?.card.lines[1]).toBe(`${second.label} skipped`);
 		expect(run.live).toBe(false);
 		expect(currentPickLockInput().guidedBrewRunning).toBe(false);
 		expect(app.localRecipeStopped).toBe(false);

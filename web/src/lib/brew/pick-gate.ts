@@ -13,15 +13,11 @@ import {
 	PickRefusal,
 	PickTarget,
 	RunActionKind,
-	RunPhase,
 	type BrewPickLock,
-	type RecipeRunView,
 	type PickRequest,
 	type PickVerdict
 } from '#lib/core/crema-core.js';
 import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
-import { getBrewSelectionStore } from './selection.svelte';
-import { runLive } from './recipe-run.svelte';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import { describeError } from '#lib/utils/error.js';
 
@@ -81,41 +77,6 @@ export function recipeFlowRunning(): boolean {
  * End the recipe boot's run because a pick replaces it (§3.4), through the
  * runner, so its capture is journaled. No Undo yet.
  */
-/**
- * Make recipe `id` now, on the recipe boot (§5.1's Make it now, §5.2's
- * picker row): the core's gate decides; a pick it allows is Brew's
- * selection, armed by Brew once no run is live, so the next tap starts it.
- * A pick between steps ends that run first (§3.4). False, with what to
- * finish, when the gate refuses.
- */
-export function makeRecipeNow(id: string): boolean {
-	const gate = recipeBootGate({ target: PickTarget.Recipe, id, origin: { kind: 'picker' } });
-	if (gate && !gate.allowed) {
-		toast.info(gate.message ?? CANT_CHECK);
-		return false;
-	}
-	// An armed run is replaced by the arm; only a live one is ended.
-	if (gate?.endsRun && runLive(bootedRecipeApp()?.localRecipeView)) void endRunForPick();
-	getBrewSelectionStore().makeItNow(id);
-	return true;
-}
-
-/**
- * The recipe Brew should arm now for a pick made to make it ({@link
- * makeRecipeNow}), taken once: none while a run is live or the runner is
- * busy (it waits), none when the selection moved on, or when that recipe is
- * already the armed cup.
- */
-export function takePendingArm(state: { live: boolean; busy: boolean; armed: RecipeRunView | null }): string | null {
-	const selection = getBrewSelectionStore();
-	const id = selection.armRequest;
-	if (!id || state.live || state.busy) return null;
-	selection.takeArmRequest();
-	if (selection.recipe?.id !== id) return null;
-	if (state.armed?.runId && state.armed.phase === RunPhase.Armed && state.armed.recipeId === id) return null;
-	return id;
-}
-
 export async function endRunForPick(): Promise<void> {
 	const app = bootedRecipeApp();
 	const runId = app?.localRecipeView?.runId;

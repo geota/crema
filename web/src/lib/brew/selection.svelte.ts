@@ -104,27 +104,6 @@ export class BrewSelectionStore {
 	}
 
 	/**
-	 * A person's pick of a recipe to make now (Brew's picker, the Library's
-	 * Make it now), for Brew to arm on the recipe boot: a recipe row arms it
-	 * (recipes-unified §5.2), so the next tap is "Start now". Brew takes it
-	 * once, when no run is live.
-	 */
-	armRequest = $state<string | null>(null);
-
-	/** Pick `id` and ask Brew to arm it. */
-	makeItNow(id: string): void {
-		this.pickRecipe(id);
-		this.armRequest = id;
-	}
-
-	/** Brew takes the arm request, once. */
-	takeArmRequest(): string | null {
-		const id = this.armRequest;
-		this.armRequest = null;
-		return id;
-	}
-
-	/**
 	 * The core's own selection (`Event::StoreSelection`, recipes-unified
 	 * §3.6): a run's prepared Shot step stores its profile key and the run's
 	 * recipe key. Persistence only: the core already holds the profile, and

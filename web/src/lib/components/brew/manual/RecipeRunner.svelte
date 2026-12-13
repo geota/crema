@@ -14,12 +14,23 @@
 	 * - The big clock is the run's elapsed time; the card's is the step's.
 	 * - No chart area: the page takes its content's height until this path
 	 *   has a live series to draw.
-	 * - The last cup's Done card, on the next cup's armed view, until it fades.
+	 * - Before the run moves (no run, or armed): one card, the recipe and its
+	 *   steps, nothing else (Android's ready card, #1060): no clock at 0:00, no
+	 *   second card saying the same.
+	 * - A finished run's Done card in place of the runner: its recipe, total
+	 *   time, step lines, the History row's rating and Notes in History, with
+	 *   a close button. The next cup the core arms under it isn't shown; the
+	 *   foot's Start starts it.
 	 *
 	 * The foot (Start / Pause / End) stays in `BrewDashboard`.
 	 */
-	import { ClockCounts, RunActionKind, RunPhase, StepStatus } from '#lib/core/crema-core.js';
-	import type { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import XIcon from 'phosphor-svelte/lib/XIcon';
+	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
+	import { ClockCounts, RunActionKind, RunPhase, StepStatus, type BrewRecipe, type StepView } from '#lib/core/crema-core.js';
+	import { previewSteps, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { methodLabel } from '#lib/brew/methods.js';
+	import type { ShotRow } from '#lib/history/model.js';
+	import StarRating from '#lib/components/common/StarRating.svelte';
 	import { recipeFlowRunning } from '#lib/brew/pick-gate.js';
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 	import ExtractionTimer from '../ExtractionTimer.svelte';
@@ -28,6 +39,10 @@
 
 	let {
 		run,
+		recipe = null,
+		doneRow = null,
+		onRate,
+		onNotes,
 		connected,
 		weightG,
 		flowGs,
@@ -35,6 +50,13 @@
 		tareFlash = false
 	}: {
 		run: RecipeRun;
+		/** Brew's selected recipe: the ready card's, before a run of it is armed. */
+		recipe?: BrewRecipe | null;
+		/** The History row the finished run wrote, once it is read. */
+		doneRow?: ShotRow | null;
+		onRate?: (id: string, rating: number) => void;
+		/** Open the row in History, for its notes. */
+		onNotes?: (id: string) => void;
 		connected: boolean;
 		/** Live net weight, grams, from the scale the recipe weighs on. */
 		weightG: number | null;
@@ -50,17 +72,17 @@
 	const targetM = $derived(convertWeight(current?.target?.g ?? null, prefs.weightUnit));
 	const flowVal = $derived(connected && flowGs != null && Number.isFinite(flowGs) ? flowGs.toFixed(1) : '—');
 
-	/** The last cup's Done card, until it fades: the clock and the card are that cup's, the steps the next cup's. */
-	const done = $derived(run.done);
-	/** The step an armed run starts on: the one the core points at. */
-	const first = $derived(view?.phase === RunPhase.Armed ? view.steps.find((s) => s.id === view.current) : undefined);
+	/** The run that just finished, in place of the runner. */
+	const finished = $derived(run.finished);
+	/** An armed run of Brew's recipe (or of whatever is armed, with no recipe selected). */
+	const armedHere = $derived(view?.runId != null && view.phase === RunPhase.Armed && (recipe == null || view.recipeId === recipe.id));
+	/** The ready card's steps: the armed run's, else the recipe's own as the core draws them. */
+	const readySteps = $derived<StepView[]>(armedHere ? (view?.steps ?? []) : recipe ? previewSteps(recipe.id) : []);
+	const readyName = $derived(recipe?.name ?? view?.recipeName ?? 'Recipe');
+	const readyMethod = $derived(recipe ? methodLabel(recipe.method) : null);
 
 	const caption = $derived.by(() => {
-		if (done) return 'Done';
 		switch (view?.phase) {
-			case RunPhase.Armed:
-				// The card says how it starts; the clock only that it's ready.
-				return 'Ready';
 			case RunPhase.Paused:
 				return 'Paused';
 			case RunPhase.Done:
@@ -121,10 +143,64 @@
 	});
 </script>
 
+{#if !run.live}
+	<!-- The dashboard's frame (its padding), one column. -->
+	<div class="crema-dash-main rr-idle" data-testid="recipe-runner">
+		{#if finished}
+			{@const f = finished}
+			{@const totalMs = f.card.durationMs || doneRow?.record.duration || 0}
+			<!-- What the cup was (§3.12), in place of the runner until the next run moves or it is closed. -->
+			<section class="rr-sheet" aria-live="polite" data-testid="recipe-run-done">
+				<div class="rr-sheet-head">
+					<div class="t-eyebrow rr-accent">Done</div>
+					<button type="button" class="rr-close" aria-label="Close" onclick={() => run.closeFinished()}>
+						<XIcon aria-hidden="true" />
+					</button>
+				</div>
+				<h2 class="rr-title">{f.recipeName ?? 'Recipe'}</h2>
+				{#if totalMs > 0}<div class="rr-total" data-testid="recipe-done-total">{mss(Math.round(totalMs / 1000))}</div>{/if}
+				<ul class="rr-done">
+					{#each f.card.lines as line, i (i)}<li>{line}</li>{/each}
+				</ul>
+				{#if f.card.resetLine}<p class="rr-note">{f.card.resetLine}</p>{/if}
+				{#if f.card.grindLine}<p class="rr-note">{f.card.grindLine}</p>{/if}
+				{#if doneRow}
+					{@const row = doneRow}
+					<div class="rr-rating">
+						<StarRating rating={row.metadata.rating} interactive size={24} onRate={(n) => onRate?.(row.id, n)} />
+					</div>
+					<button type="button" class="rr-link" onclick={() => onNotes?.(row.id)}>
+						<PencilSimpleIcon aria-hidden="true" /> Notes in History
+					</button>
+				{/if}
+			</section>
+		{:else}
+			<!-- Before the run moves: the recipe and its steps, in one card. -->
+			<section class="rr-sheet" data-testid="recipe-run-ready">
+				{#if readyMethod}<div class="t-eyebrow rr-accent">{readyMethod}</div>{/if}
+				<h2 class="rr-title">{readyName}</h2>
+				{#if armedHere}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
+				{#if readySteps.length > 0}
+					<ol class="rr-ready-steps">
+						{#each readySteps as s (s.id)}
+							<li>
+								<b>{s.label}</b>
+								{#if s.primary}<span class="rr-ready-spec">{s.primary}</span>{/if}
+							</li>
+						{/each}
+					</ol>
+				{/if}
+			</section>
+		{/if}
+		{#if run.stopped}
+			<p class="rr-stopped" role="alert">The recipe is waiting to be saved. Reload to finish it.</p>
+		{/if}
+	</div>
+{:else}
 <div class="crema-dash-main mb rr" data-testid="recipe-runner">
 	<div class="crema-dash-timercol">
-		<ExtractionTimer seconds={(done ? (done.durationMs ?? 0) : run.elapsedMs) / 1000} step={caption} />
-		<ManualSteps items={rows} current={run.live ? currentIndex : null} heading={done ? 'Next cup' : null} dimmed={!!done} />
+		<ExtractionTimer seconds={run.elapsedMs / 1000} step={caption} />
+		<ManualSteps items={rows} current={currentIndex} />
 	</div>
 	<div class="crema-dash-chartcol">
 		<div class="crema-readouts mb-tiles">
@@ -144,17 +220,7 @@
 			/>
 			<div class="mb-step">
 				<div class="rr-card" aria-live="polite">
-					{#if done}
-						{@const d = done}
-						<!-- What the cup was (§3.12): its recipe, how long it took, a line per step. -->
-						<div class="t-eyebrow">{view?.recipeName ?? 'Recipe'}</div>
-						<p class="rr-done-head">Done · {mss(Math.round((d.durationMs ?? 0) / 1000))}</p>
-						<ul class="rr-done">
-							{#each d.lines as line, i (i)}<li>{line}</li>{/each}
-						</ul>
-						{#if d.resetLine}<p class="rr-note">{d.resetLine}</p>{/if}
-						{#if d.grindLine}<p class="rr-note">{d.grindLine}</p>{/if}
-					{:else if current && run.live}
+					{#if current}
 						<!-- The step's label and numbers are its highlighted row; the card adds its clock, progress and actions. -->
 						{#if current.prep}<p class="rr-note">{current.prep}</p>{/if}
 						{#if current.body}<p class="rr-body">{current.body}</p>{/if}
@@ -177,15 +243,6 @@
 								{/each}
 							</div>
 						{/if}
-					{:else if first}
-						<!-- Armed: the step it starts on, and how it starts. -->
-						<div class="t-eyebrow">{view?.recipeName ?? 'Recipe'}</div>
-						<p class="rr-first">{first.label}{#if first.primary}<span class="rr-first-spec">{` · ${first.primary}`}</span>{/if}</p>
-						<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start now'}</p>
-					{:else}
-						<!-- Picked, not armed yet (after a reload, or parked). -->
-						<div class="t-eyebrow">{view?.recipeName ?? 'Recipe'}</div>
-						<p class="rr-note">Start brew sets it out</p>
 					{/if}
 				</div>
 			</div>
@@ -195,6 +252,7 @@
 		{/if}
 	</div>
 </div>
+{/if}
 
 <style>
 	.mb-step {
@@ -233,15 +291,89 @@
 		font-size: 13px;
 		color: var(--fg-muted);
 	}
-	.rr-done-head,
-	.rr-first {
+	/* Before the run and after it: one card in the runner's place (Android's ready and Done cards). */
+	.rr-idle {
+		display: flex;
+		flex-direction: column;
+		align-items: stretch;
+		gap: 8px;
+	}
+	.rr-idle > * {
+		max-width: 640px;
+	}
+	.rr-sheet {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 16px 18px;
+		border-radius: 16px;
+		background: var(--bg-surface);
+		box-shadow: inset 0 1px 0 rgba(var(--tint-rgb), 0.04);
+		font-family: var(--font-sans);
+	}
+	.rr-sheet-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+	.rr-accent {
+		color: var(--fg-accent);
+	}
+	.rr-title {
 		margin: 0;
-		font-size: 15px;
-		font-weight: 600;
+		font-family: var(--font-serif);
+		font-size: 26px;
+		font-weight: 400;
 		color: var(--fg-1);
 	}
-	.rr-first-spec {
-		font-weight: 400;
+	.rr-total {
+		font-family: var(--font-mono);
+		font-size: 40px;
+		font-weight: 500;
+		font-variant-numeric: tabular-nums;
+		color: var(--fg-1);
+	}
+	.rr-close,
+	.rr-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		border: 0;
+		background: transparent;
+		font: inherit;
+		cursor: pointer;
+	}
+	.rr-close {
+		padding: 4px;
+		color: var(--fg-muted);
+		font-size: 18px;
+	}
+	.rr-link {
+		align-self: flex-start;
+		padding: 6px 0;
+		font-size: 14px;
+		color: var(--fg-accent);
+	}
+	.rr-rating {
+		margin-top: 4px;
+	}
+	.rr-ready-steps {
+		list-style: none;
+		margin: 6px 0 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+	.rr-ready-steps li {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		font-size: 14px;
+		color: var(--fg-1);
+	}
+	.rr-ready-spec {
+		font-size: 13px;
 		color: var(--fg-muted);
 	}
 	.rr-note,
@@ -285,10 +417,14 @@
 		cursor: default;
 	}
 	.rr-done {
+		list-style: none;
 		margin: 0;
-		padding-left: 18px;
-		font-size: 13px;
-		color: var(--fg-2);
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		font-size: 14px;
+		color: var(--fg-1);
 	}
 	.rr-stopped {
 		margin: 8px 0 0;

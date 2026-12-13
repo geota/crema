@@ -2,7 +2,9 @@
 	import Icon from '#lib/icons/Icon.svelte';
 	import RecipeMigrationNotice from '#lib/components/brew/RecipeMigrationNotice.svelte';
 	import { appBoot, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
-	import { makeRecipeNow } from '#lib/brew/pick-gate.js';
+	import { menuKeyboard } from '#lib/a11y/focus.js';
+	import DotsThreeVerticalIcon from 'phosphor-svelte/lib/DotsThreeVerticalIcon';
+	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import NewRecipeSheet from '#lib/components/recipes/NewRecipeSheet.svelte';
 	import RecipeImportSheet from '#lib/components/recipes/RecipeImportSheet.svelte';
@@ -86,7 +88,7 @@
 	import PhoneProfileCard from '#lib/components/profiles/PhoneProfileCard.svelte';
 	import { recallView } from '#lib/state/view-memory.js';
 	import { persistView, useScrollMemory } from '#lib/state/use-view-memory.svelte.js';
-	import { loadProfile } from '#lib/brew/load-verdict.js';
+	import { brewRecipe, loadProfile } from '#lib/brew/load-verdict.js';
 
 	const store = getProfileStore();
 	const ctx = getCremaAppContext();
@@ -692,11 +694,63 @@
 	}
 
 	/**
-	 * Make it now (recipes-unified §5.1): on the recipe boot a card brews its
-	 * recipe, built-ins too. Brew arms it, so the next tap starts it.
+	 * A card's Brew (recipes-unified §5.1, Android #1060): every recipe card,
+	 * built-ins too. It goes to Brew with the recipe picked; the foot's one
+	 * Start arms and starts it.
 	 */
-	function makeItNow(id: string): void {
-		if (makeRecipeNow(id)) void goto(resolve('/'));
+	function brewIt(id: string): void {
+		if (brewRecipe(id)) void goto(resolve('/'));
+	}
+
+	/** Edit a user recipe: the one editor on the recipe boot, the old one on the facade. */
+	function editRecipe(r: BrewRecipe): void {
+		if (RECIPE_BOOT_ENABLED) return editDoc(r.id);
+		recipeEditingNew = false;
+		recipeEditing = r;
+	}
+
+	/** A recipe card's ⋯: everything that isn't its Brew (Android's card menu). */
+	function recipeMenuItems(r: BrewRecipe): OverflowItem[] {
+		const builtin = isBuiltinRecipe(r.id);
+		const hidden = builtin && recipeStore.isHidden(r.id);
+		const items: OverflowItem[] = builtin
+			? [{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate to edit', onclick: () => duplicateRecipe(r) }]
+			: [
+					{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editRecipe(r) },
+					{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate', onclick: () => duplicateRecipe(r) }
+				];
+		if (!isDefaultRecipe(r)) {
+			items.push({
+				id: 'default',
+				icon: StarIcon,
+				label: 'Make default',
+				sub: `The Scale page opens it for ${methodLabel(r.method)}`,
+				onclick: () => recipeStore.touch(r)
+			});
+		}
+		items.push(
+			builtin
+				? {
+						id: 'hide',
+						icon: hidden ? ArrowCounterClockwiseIcon : ArchiveIcon,
+						label: hidden ? 'Unhide recipe' : 'Hide recipe',
+						sub: hidden ? 'Show it in the library and the Scale picker again' : 'Hide it from the library and the Scale picker',
+						dividerAbove: true,
+						onclick: () => (hidden ? recipeStore.unhide(r.id) : recipeStore.hide(r.id))
+					}
+				: { id: 'delete', icon: TrashIcon, label: 'Delete recipe', danger: true, dividerAbove: true, onclick: () => void removeRecipe(r) }
+		);
+		return items;
+	}
+
+	/** The open recipe card menu: a sheet on a phone, a menu under its ⋯ on a wide screen. */
+	let recipeMenu = $state<{ key: string; title: string; items: OverflowItem[] } | null>(null);
+	function toggleRecipeMenu(key: string, title: string, items: () => OverflowItem[]): void {
+		recipeMenu = recipeMenu?.key === key ? null : { key, title, items: items() };
+	}
+	function pickRecipeMenu(item: OverflowItem): void {
+		recipeMenu = null;
+		item.onclick();
 	}
 
 	/** "Duplicate" (a user recipe) / "Duplicate to edit" (a built-in):
@@ -936,12 +990,9 @@
 						{#each recipeStore.docOnlyRows as r (r.id)}
 							<div class="pp-recipe-card" data-scroll-key={r.id}>
 								<div class="pp-recipe-name">{r.name || 'New recipe'}</div>
-								<div class="pp-recipe-actions">
-									{#if appBoot.kind === 'recipes'}
-										<button class="pp-recipe-btn pp-recipe-btn-make" onclick={() => makeItNow(r.id)}>Make it now</button>
-									{/if}
-									<button class="pp-recipe-btn" onclick={() => editDoc(r.id)}>Edit</button>
-								</div>
+								{@render recipeActions(r.id, r.name || 'New recipe', appBoot.kind === 'recipes', () => [
+									{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) }
+								])}
 							</div>
 						{/each}
 					</div>
@@ -987,56 +1038,7 @@
 									</div>
 									<div class="pp-recipe-steps">{stepChain(r)}</div>
 									<RecipeNotes notes={r.notes} lines={2} />
-									<div class="pp-recipe-actions">
-										{#if appBoot.kind === 'recipes' && !hidden}
-											<button class="pp-recipe-btn pp-recipe-btn-make" onclick={() => makeItNow(r.id)}
-												>Make it now</button
-											>
-										{/if}
-										{#if builtin}
-											<button class="pp-recipe-btn" onclick={() => duplicateRecipe(r)}
-												>Duplicate to edit</button
-											>
-										{:else}
-											<button
-												class="pp-recipe-btn"
-												onclick={() => {
-													if (RECIPE_BOOT_ENABLED) return editDoc(r.id);
-													recipeEditingNew = false;
-													recipeEditing = r;
-												}}>Edit</button
-											>
-											<button class="pp-recipe-btn" onclick={() => duplicateRecipe(r)}
-												>Duplicate</button
-											>
-										{/if}
-										{#if !isDefaultRecipe(r)}
-											<button
-												class="pp-recipe-btn"
-												onclick={() => recipeStore.touch(r)}
-												title="The Scale page opens the default recipe for {methodLabel(r.method)}"
-												>Make default</button
-											>
-										{/if}
-										{#if builtin}
-											<button
-												class="pp-recipe-btn pp-recipe-btn-quiet"
-												onclick={() => hidden ? recipeStore.unhide(r.id) : recipeStore.hide(r.id)}
-												title={hidden
-													? 'Show this built-in in the library and the Scale picker again'
-													: 'Hide this built-in from the library and the Scale picker'}
-												>{hidden ? 'Unhide' : 'Hide'}</button
-											>
-										{:else}
-											<button
-												class="pp-recipe-del"
-												aria-label="Delete recipe"
-												onclick={() => void removeRecipe(r)}
-											>
-												<TrashIcon aria-hidden="true" />
-											</button>
-										{/if}
-									</div>
+									{@render recipeActions(r.id, r.name, !hidden, () => recipeMenuItems(r))}
 								</div>
 							{/each}
 						</div>
@@ -1147,7 +1149,66 @@
 		items={menuItems}
 		onClose={() => (menuFor = null)}
 	/>
+	<PhoneOverflowSheet
+		open={recipeMenu !== null}
+		title={recipeMenu?.title ?? ''}
+		items={recipeMenu?.items ?? []}
+		onClose={() => (recipeMenu = null)}
+	/>
 {/if}
+
+<!-- A click anywhere else closes a recipe card's menu (the menu stops its own clicks). -->
+<svelte:window onclick={() => (recipeMenu = null)} />
+
+{#snippet recipeActions(id: string, name: string, canBrew: boolean, items: () => OverflowItem[])}
+	<!-- A recipe card's actions: Brew, and ⋯ for the rest (Android's card, #1060). -->
+	<div class="pp-recipe-actions">
+		{#if canBrew}
+			<button class="pp-recipe-brew" onclick={() => brewIt(id)}><Icon cls="ph ph-coffee" aria-hidden="true" /> Brew</button>
+		{/if}
+		<!-- svelte-ignore a11y_click_events_have_key_events -->
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div class="pp-recipe-more" onclick={(e) => e.stopPropagation()}>
+			<button
+				class="pp-recipe-more-btn"
+				data-recipe-menu={id}
+				aria-label="More for {name}"
+				aria-haspopup="menu"
+				aria-expanded={recipeMenu?.key === id}
+				onclick={() => toggleRecipeMenu(id, name, items)}
+			>
+				<DotsThreeVerticalIcon weight="bold" aria-hidden="true" />
+			</button>
+			{#if !phoneLayout.current && recipeMenu?.key === id}
+				<div
+					class="pp-recipe-menu"
+					role="menu"
+					aria-label="More for {name}"
+					{@attach menuKeyboard({
+						onClose: () => (recipeMenu = null),
+						trigger: () => document.querySelector<HTMLElement>(`[data-recipe-menu="${CSS.escape(id)}"]`)
+					})}
+				>
+					{#each recipeMenu.items as item (item.id)}
+						{@const ItemIcon = item.icon}
+						{#if item.dividerAbove}<div class="pp-recipe-menu-rule" aria-hidden="true"></div>{/if}
+						<button
+							class={['pp-recipe-menu-item', { 'is-danger': item.danger }]}
+							role="menuitem"
+							onclick={() => pickRecipeMenu(item)}
+						>
+							{#if typeof ItemIcon === 'string'}<Icon cls={ItemIcon} aria-hidden="true" />{:else}<ItemIcon aria-hidden="true" />{/if}
+							<span class="pp-recipe-menu-text">
+								<span>{item.label}</span>
+								{#if item.sub}<span class="pp-recipe-menu-sub">{item.sub}</span>{/if}
+							</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	</div>
+{/snippet}
 
 {#if methodDialog}
 	<CustomMethodDialog
@@ -1505,39 +1566,92 @@
 		text-underline-offset: 2px;
 		cursor: pointer;
 	}
-	.pp-recipe-btn {
-		background: rgba(var(--tint-rgb), 0.04);
-		border: 1px solid rgba(var(--tint-rgb), 0.1);
-		color: var(--fg-1);
-		font-family: var(--font-sans);
-		font-size: 12px;
-		font-weight: 500;
-		padding: 6px 11px;
+	.pp-recipe-brew {
+		flex: 1;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		min-height: 40px;
+		border: 0;
 		border-radius: var(--radius-pill);
+		background: var(--copper-500);
+		color: var(--fg-on-accent);
+		font-family: var(--font-sans);
+		font-size: 14px;
+		font-weight: 600;
 		cursor: pointer;
 	}
-	.pp-recipe-btn:hover {
-		background: rgba(var(--tint-rgb), 0.08);
-	}
-	.pp-recipe-btn-make {
-		background: var(--copper-500);
-		border-color: var(--copper-500);
-		color: var(--fg-on-accent);
-		font-weight: 600;
-	}
-	.pp-recipe-btn-make:hover {
+	.pp-recipe-brew:hover {
 		background: var(--copper-600);
 	}
-	.pp-recipe-del {
+	.pp-recipe-more {
+		position: relative;
 		margin-left: auto;
+	}
+	.pp-recipe-more-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 40px;
+		height: 40px;
+		border: 0;
+		border-radius: 50%;
+		background: rgba(var(--tint-rgb), 0.08);
+		color: var(--fg-1);
+		font-size: 18px;
+		cursor: pointer;
+	}
+	.pp-recipe-more-btn:hover {
+		background: rgba(var(--tint-rgb), 0.14);
+	}
+	.pp-recipe-menu {
+		position: absolute;
+		top: calc(100% + 6px);
+		right: 0;
+		z-index: 60;
+		min-width: 240px;
+		background: var(--bg-page);
+		border: 1px solid rgba(var(--tint-rgb), 0.14);
+		border-radius: var(--radius-md);
+		padding: 6px;
+		box-shadow: var(--shadow-lg);
+	}
+	.pp-recipe-menu-item {
+		display: flex;
+		gap: 10px;
+		align-items: flex-start;
+		width: 100%;
+		text-align: left;
 		background: transparent;
 		border: 0;
-		color: var(--fg-muted);
+		padding: 8px;
+		border-radius: var(--radius-sm);
+		color: var(--fg-1);
+		font: inherit;
+		font-size: 13px;
 		cursor: pointer;
-		padding: 4px;
 	}
-	.pp-recipe-del:hover {
+	.pp-recipe-menu-item:hover,
+	.pp-recipe-menu-item:focus-visible {
+		background: rgba(var(--tint-rgb), 0.06);
+	}
+	.pp-recipe-menu-item.is-danger {
 		color: var(--danger);
+	}
+	.pp-recipe-menu-text {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.pp-recipe-menu-sub {
+		font-size: 11px;
+		color: var(--fg-muted);
+	}
+	.pp-recipe-menu-rule {
+		height: 1px;
+		margin: 4px 0;
+		background: rgba(var(--tint-rgb), 0.1);
 	}
 	.pp-methods {
 		display: flex;
@@ -1629,11 +1743,6 @@
 	}
 	.pp-recipe-card.is-hidden {
 		opacity: 0.6;
-	}
-	.pp-recipe-btn-quiet {
-		margin-left: auto;
-		background: transparent;
-		color: var(--fg-3);
 	}
 	.pp-recipes-empty {
 		padding: 26px 0 8px;
@@ -1730,12 +1839,12 @@
 		}
 		.pp-recipes :global(.pp-btn),
 		.pp-link,
-		.pp-recipe-btn,
-		.pp-recipe-del {
+		.pp-recipe-brew {
 			min-height: 44px;
 		}
-		.pp-recipe-del {
-			min-width: 44px;
+		.pp-recipe-more-btn {
+			width: 44px;
+			height: 44px;
 		}
 	}
 </style>

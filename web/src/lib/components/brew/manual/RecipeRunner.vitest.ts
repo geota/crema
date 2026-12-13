@@ -1,9 +1,20 @@
-/** The runner draws the core's view: steps, the current step's actions, and the Done card until it fades. */
+/**
+ * The runner draws the core's view: steps and the current step's actions
+ * while a run moves; before it, one card with the recipe and its steps; after
+ * it, the Done card in the runner's place (Android #1060).
+ */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { ClockCounts, RunActionKind, RunPhase, StepGroup, StepStatus, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
-import type { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+import { ClockCounts, RunActionKind, RunPhase, StepGroup, StepStatus, type BrewRecipe, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import type { FinishedRun, RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+import type { ShotRow } from '#lib/history/model.js';
 import RecipeRunner from './RecipeRunner.svelte';
+
+const preview = vi.hoisted(() => ({ steps: [] as unknown[] }));
+vi.mock('#lib/brew/recipe-run.svelte.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('#lib/brew/recipe-run.svelte.js')>()),
+	previewSteps: () => preview.steps
+}));
 
 function step(id: string, n: number, status: StepStatus, extra: Partial<StepView> = {}): StepView {
 	return {
@@ -40,7 +51,8 @@ function fakeRun(view: Partial<RecipeRunView>, extra: Partial<Record<keyof Recip
 		current: v.steps.find((s) => s.id === v.current),
 		elapsedMs: 65_000,
 		stepClockMs: 30_000,
-		done: v.done ?? null,
+		finished: null,
+		closeFinished: vi.fn(),
 		busy: false,
 		stopped: false,
 		act,
@@ -50,12 +62,14 @@ function fakeRun(view: Partial<RecipeRunView>, extra: Partial<Record<keyof Recip
 }
 
 let component: ReturnType<typeof mount> | null = null;
-function render(run: RecipeRun): HTMLElement {
+function render(run: RecipeRun, extra: Record<string, unknown> = {}): HTMLElement {
 	const target = document.body.appendChild(document.createElement('div'));
-	component = mount(RecipeRunner, { target, props: { run, connected: true, weightG: 12, flowGs: 1.5 } });
+	component = mount(RecipeRunner, { target, props: { run, connected: true, weightG: 12, flowGs: 1.5, ...extra } });
 	flushSync();
 	return target;
 }
+
+const RECIPE = { id: 'recipe:a', name: 'Sample brew', method: 'aeropress' } as unknown as BrewRecipe;
 afterEach(() => {
 	if (component) unmount(component);
 	component = null;
@@ -115,39 +129,68 @@ describe('RecipeRunner', () => {
 		expect(buttons(render(run)).map((b) => b.textContent)).toEqual(['Resume']);
 	});
 
-	it('shows the last cup’s Done card on the next cup’s armed view', () => {
-		const done = { runId: 'run:0', lines: ['Bloom · 45 g · 0:45', 'Pour · 250 g'], resetLine: 'Back to 15 g for next cup', durationMs: 214_000, fadesAtMs: 9e15 };
-		const { run } = fakeRun({ phase: RunPhase.Armed, done, current: 's1', steps: [step('s1', 1, StepStatus.Pending)] });
-		const t = render(run);
-		expect([...t.querySelectorAll('.rr-done li')].map((li) => li.textContent)).toEqual(done.lines);
-		expect(t.textContent).toContain('Back to 15 g for next cup');
-		expect(buttons(t)).toEqual([]);
-		// The cup that finished: its recipe and how long it took, on the card and the clock.
-		expect(t.querySelector('.rr-card .t-eyebrow')?.textContent).toBe('Sample brew');
-		expect(t.querySelector('.rr-done-head')?.textContent).toBe('Done · 3:34');
-		expect(t.textContent).toContain('Done');
-		expect(t.textContent).toContain('03:34');
-		expect(t.textContent).not.toContain('Pour to start');
-		// The steps under it are the next cup's, labelled and dimmed.
-		const list = t.querySelector('section.ms');
-		expect(list?.classList.contains('is-dimmed')).toBe(true);
-		expect(list?.querySelector('.ms-heading')?.textContent).toBe('Next cup');
+	it('a finished run shows its Done card in the runner\'s place: name, time, steps, rating, notes, close', () => {
+		const card = { runId: 'run:0', lines: ['Bloom · 45 g · 0:45', 'Pour · 250 g'], resetLine: 'Back to 15 g for next cup', durationMs: 214_000, fadesAtMs: 0 };
+		const finished: FinishedRun = { card, recipeName: 'Sample brew' };
+		const { run } = fakeRun({ phase: RunPhase.Armed, current: 's1', steps: [step('s1', 1, StepStatus.Pending)] }, { finished, live: false });
+		const row = { id: 'shot:1', metadata: { rating: 3 }, record: { duration: 214_000 } } as unknown as ShotRow;
+		const onRate = vi.fn();
+		const onNotes = vi.fn();
+		const t = render(run, { recipe: RECIPE, doneRow: row, onRate, onNotes });
+		const done = t.querySelector('[data-testid="recipe-run-done"]')!;
+		expect(done.querySelector('.rr-title')?.textContent).toBe('Sample brew');
+		expect(done.querySelector('[data-testid="recipe-done-total"]')?.textContent).toBe('3:34');
+		expect([...done.querySelectorAll('.rr-done li')].map((li) => li.textContent)).toEqual(card.lines);
+		expect(done.textContent).toContain('Back to 15 g for next cup');
+		// Nothing of the next cup: no clock, no steps panel, no ready card.
+		expect(t.querySelector('.ms')).toBeNull();
+		expect(t.textContent).not.toContain('00:00');
+		expect(t.querySelector('[data-testid="recipe-run-ready"]')).toBeNull();
+		// The row's rating, rated here; its notes are in History.
+		const stars = [...done.querySelectorAll<HTMLButtonElement>('.rr-rating button')];
+		expect(stars).toHaveLength(5);
+		stars[4].click();
+		expect(onRate).toHaveBeenCalledWith('shot:1', 5);
+		[...done.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Notes in History'))!.click();
+		expect(onNotes).toHaveBeenCalledWith('shot:1');
+		done.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
+		expect(run.closeFinished).toHaveBeenCalled();
 	});
 
-	it('armed shows the step it starts on, once, and the clock only says Ready', () => {
-		const { run } = fakeRun({
-			phase: RunPhase.Armed,
-			current: 's1',
-			startNote: 'Pour to start',
-			steps: [step('s1', 1, StepStatus.Pending, { label: 'Bloom', primary: 'to 45 g' }), step('s2', 2, StepStatus.Pending)]
-		});
-		const t = render(run);
-		expect(t.querySelector('.rr-first')?.textContent).toBe('Bloom · to 45 g');
-		expect(t.querySelector('.rr-card .rr-note')?.textContent).toBe('Pour to start');
-		// "Pour to start" is said once, on the card, not again over the clock.
-		expect(t.textContent?.split('Pour to start').length).toBe(2);
-		expect(t.textContent).toContain('Ready');
-		expect(t.querySelector('section.ms')?.classList.contains('is-dimmed')).toBe(false);
+	it('before the run moves: one card with the recipe and its steps, no clock and no second card', () => {
+		// Armed: the armed run's steps, and how it starts.
+		const { run } = fakeRun(
+			{
+				phase: RunPhase.Armed,
+				current: 's1',
+				startNote: 'Pour to start',
+				steps: [step('s1', 1, StepStatus.Pending, { label: 'Bloom', primary: 'to 45 g' }), step('s2', 2, StepStatus.Pending, { label: 'Pour' })]
+			},
+			{ live: false }
+		);
+		const t = render(run, { recipe: RECIPE });
+		const ready = t.querySelector('[data-testid="recipe-run-ready"]')!;
+		expect(ready.querySelector('.rr-title')?.textContent).toBe('Sample brew');
+		expect(ready.querySelector('.t-eyebrow')?.textContent).toBe('AeroPress');
+		expect(ready.querySelector('.rr-note')?.textContent).toBe('Pour to start');
+		expect([...ready.querySelectorAll('.rr-ready-steps b')].map((b) => b.textContent)).toEqual(['Bloom', 'Pour']);
+		expect(t.querySelectorAll('.rr-sheet')).toHaveLength(1);
+		expect(t.querySelector('.ms')).toBeNull();
+		expect(t.textContent).not.toContain('00:00');
+	});
+
+	it('a recipe not armed yet lists its own steps, with no start line', () => {
+		preview.steps = [step('p1', 1, StepStatus.Pending, { label: 'Wet all the coffee', primary: 'to 200 g' })];
+		try {
+			const { run } = fakeRun({ runId: undefined, phase: RunPhase.Armed, steps: [] }, { view: null, live: false });
+			const t = render(run, { recipe: RECIPE });
+			const ready = t.querySelector('[data-testid="recipe-run-ready"]')!;
+			expect(ready.querySelector('.rr-title')?.textContent).toBe('Sample brew');
+			expect(ready.querySelector('.rr-note')).toBeNull();
+			expect(ready.querySelector('.rr-ready-steps li')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Wet all the coffee to 200 g');
+		} finally {
+			preview.steps = [];
+		}
 	});
 
 	it('says when recipe input stopped and needs a reload', () => {

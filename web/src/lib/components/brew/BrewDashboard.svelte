@@ -102,7 +102,7 @@
 	import { formatRatio } from '#lib/utils/ratio.js';
 	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
 	import { PickerLayout, WeightChipShows } from '#lib/core/crema-core.js';
-	import { makeRecipeNow, recipeBootPickLock, takePendingArm } from '#lib/brew/pick-gate.js';
+	import { recipeBootPickLock } from '#lib/brew/pick-gate.js';
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
 	import {
 		getBeanStore,
@@ -185,7 +185,7 @@
 		dialInShot
 	} from '#lib/brew/dial-in-plan.js';
 	import { getHistoryStore, type AnyShot } from '#lib/history/index.js';
-	import { bagRows, getHistoryReads, lastGrinds, newestRow } from '#lib/history/reads.svelte.js';
+	import { bagRows, getHistoryReads, lastGrinds, newestRow, runRow } from '#lib/history/reads.svelte.js';
 	import PowerButton from '#lib/components/PowerButton.svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -1470,7 +1470,13 @@
 	 * The recipe runner on the core (R10), on the stage-2 boot; the old
 	 * facade boot keeps `run`. `onRecipes` picks which one Manual draws.
 	 */
-	const recipeRun = new RecipeRun({ app: () => app, weighScaleConnected: () => scaleConnected });
+	const recipeRun = new RecipeRun({
+		app: () => app,
+		weighScaleConnected: () => scaleConnected,
+		recipeId: () => selection.recipe?.id ?? null
+	});
+	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
+	const recipeDoneRow = historyReads.watch(() => (recipeRun.finished ? runRow(recipeRun.finished.card.runId) : null), null);
 	const onRecipes = $derived(recipeRun.enabled);
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
@@ -1590,17 +1596,9 @@
 	}
 	const manualButton = $derived.by(() => {
 		if (onRecipes) {
-			// Android's RunFoot: a machine step's Start starts its flow (R9, #808).
-			switch (recipeRun.foot) {
-				case 'start':
-					return 'Start now';
-				case 'startMachine':
-					return 'Start';
-				case 'end':
-					return 'End';
-				default:
-					return 'Start brew';
-			}
+			// Android's RunFoot: one Start throughout (#1060): it arms and starts
+			// in one tap, starts an armed cup, or a machine step's flow (R9, #808).
+			return recipeRun.foot === 'end' ? 'End' : 'Start';
 		}
 		switch (run.phase) {
 			case 'armed':
@@ -1641,45 +1639,27 @@
 	}
 
 	/**
-	 * Manual's big button on the recipe runner: Start brew (arm), Start now,
-	 * a machine step's Start, End. It acts on `press`, what the button showed
+	 * Manual's big button on the recipe runner: Start (arm and start in one
+	 * tap, an armed cup's, a machine step's), End. It acts on `press`, what the button showed
 	 * when pressed, never on what it became (#1057). End, as today's Finish:
 	 * no confirm; the steps done are kept (Partial).
 	 */
 	async function recipeAction(press: FootPress): Promise<void> {
 		if (press.foot !== 'arm') return recipeRun.actFoot(press);
 		if (!samePress(press, recipeRun.press)) return;
-		await armSelected();
-	}
-
-	/** Arm the selected recipe for this cup. */
-	async function armSelected(): Promise<void> {
 		const r = selection.recipe;
 		if (!r) return;
-		if (!(await recipeRun.arm(r.id))) {
+		if (!(await recipeRun.armAndStart(r.id))) {
 			toast.info("This recipe can't run here.");
 			return;
 		}
 		recipeStore.touch(r);
 	}
 
-	/**
-	 * A recipe picked to make now (the picker, the Library's Make it now)
-	 * is armed here once no run is live (§5.2): its steps show and the next
-	 * tap is Start now, not a second "Start brew".
-	 */
-	$effect(() => {
-		if (!onRecipes || !selection.armRequest) return;
-		const state = { live: recipeRun.live, busy: recipeRun.busy, armed: recipeRun.view };
-		untrack(() => {
-			if (takePendingArm(state)) armSelected().catch((e) => toast.error(`The recipe couldn't go on: ${describeError(e)}`));
-		});
-	});
 
-	/** A recipe row in Brew's picker: on the recipe boot it is made now (armed), on the facade picked. */
-	function pickRecipe(id: string): void {
-		if (onRecipes) makeRecipeNow(id);
-		else selection.pickRecipe(id);
+	/** The Done card's Notes in History: the run's row, open in History. */
+	function openRecipeNotes(id: string): void {
+		void goto(resolve(`history?shot=${encodeURIComponent(id)}`));
 	}
 
 	// ── BrewHeader wiring (presentational; reuses the profile + bean stores) ──
@@ -2641,7 +2621,7 @@
 				allBeans={allStripBeans}
 				activeRecipeId={manual ? (run.recipe?.id ?? null) : null}
 				onSelectRecipe={(id) => {
-					if (!pickLock?.recipesLocked) pickRecipe(id);
+					if (!pickLock?.recipesLocked) selection.pickRecipe(id);
 				}}
 				onAllRecipes={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
 				recipesCollapsed={stripPicker?.collapsed ?? false}
@@ -2663,7 +2643,17 @@
 			{#if manual}
 				<div class="pbrew-body">
 					{#if onRecipes}
-						<RecipeRunner run={recipeRun} connected={scaleConnected} weightG={ui.scaleWeight} flowGs={ui.scaleFlow} onTare={tapTareManual} />
+						<RecipeRunner
+							run={recipeRun}
+							recipe={selection.recipe}
+							doneRow={recipeDoneRow.value}
+							onRate={(id, n) => historyStore.setRating(id, n)}
+							onNotes={openRecipeNotes}
+							connected={scaleConnected}
+							weightG={ui.scaleWeight}
+							flowGs={ui.scaleFlow}
+							onTare={tapTareManual}
+						/>
 					{:else}
 						<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
 					{/if}
@@ -2866,7 +2856,7 @@
 				{recipeItems}
 				activeRecipeId={manual ? (run.recipe?.id ?? null) : null}
 				{pickLock}
-				onSelectRecipe={pickRecipe}
+				onSelectRecipe={(id) => selection.pickRecipe(id)}
 				onAddRecipe={() => openRecipeEditor(newRecipeFor(run.recipe?.method ?? 'pourover'), true)}
 				onRecipeLibrary={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
 				onEditRecipe={pickLock?.recipesLocked ? undefined : editSelectedRecipe}
@@ -2885,6 +2875,10 @@
 				{#if onRecipes}
 				<RecipeRunner
 					run={recipeRun}
+					recipe={selection.recipe}
+					doneRow={recipeDoneRow.value}
+					onRate={(id, n) => historyStore.setRating(id, n)}
+					onNotes={openRecipeNotes}
 					connected={scaleConnected}
 					weightG={ui.scaleWeight}
 					flowGs={ui.scaleFlow}
