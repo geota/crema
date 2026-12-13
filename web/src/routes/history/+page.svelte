@@ -148,8 +148,9 @@
 	import { COFFEE_FILTER_PREFIX as COFFEE_PREFIX } from '#lib/history/search.js';
 	import { RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 	import SaveAsRecipeSheet from '#lib/components/recipes/SaveAsRecipeSheet.svelte';
-	import type { SaveSource } from '#lib/brew/recipe-doc.js';
-	import type { HistoryChip } from '#lib/history/list-filter.js';
+	import { mintRecipeId, recipeFromPlan, saveAsRecipePlan, type RecipeDocJson, type SaveSource } from '#lib/brew/recipe-doc.js';
+	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
+	import { passesChip, type HistoryChip } from '#lib/history/list-filter.js';
 
 	const store = getHistoryStore();
 	const historyReads = getHistoryReads();
@@ -722,16 +723,29 @@
 
 	// ── Save as recipe (recipes-unified §6.1, R11) ──────────────────────
 	let saveFrom = $state<{ source: SaveSource; from: string } | null>(null);
-	/** Open the Includes sheet for row `id`: a shot, or a hand brew with its marks. */
+	/** A recipe made from one part, open unsaved in the editor. */
+	let saveEditing = $state<RecipeDocJson | null>(null);
+	/**
+	 * Save row `id` as a recipe: the Includes sheet for a shot, or a hand brew
+	 * with its marks. With one part only (a lone shot) there is nothing to
+	 * choose, so the recipe opens in the editor straight away (as Android).
+	 */
 	async function saveAsRecipeById(id: string): Promise<void> {
 		const shot = await store.loadShot(id);
 		if (!shot) return;
 		const brew = methodOf(shot) != null;
 		const time = new Date(shot.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-		saveFrom = {
-			source: brew ? { kind: 'handBrew', shot } : { kind: 'shot', shot },
-			from: brew ? `the brew at ${time}` : `the shot at ${time}`
-		};
+		const source: SaveSource = brew ? { kind: 'handBrew', shot } : { kind: 'shot', shot };
+		try {
+			const plan = saveAsRecipePlan(source);
+			if (plan.rows.length === 1) {
+				saveEditing = recipeFromPlan(plan, [true], mintRecipeId(), Date.now());
+				return;
+			}
+		} catch {
+			// The sheet says why it can't.
+		}
+		saveFrom = { source, from: brew ? `the brew at ${time}` : `the shot at ${time}` };
 	}
 	/**
 	 * The active bean filter — `all` or a bean id, matched against the
@@ -1125,12 +1139,23 @@
 		...profileSplit.more.map((name) => ({ id: name, label: `${name} · ${profileCounts.get(name) ?? 0}` }))
 	]);
 
+	/** Every row the chip keeps: All's count, so it agrees with the stats. */
+	const chipTotal = $derived(chip === 'all' ? shots.length : shots.filter((s) => passesChip(s, chip)).length);
+	/** Whether a filter other than the chip is on. */
+	const otherFilters = $derived(
+		q.trim() !== '' || filterProfile !== 'all' || pinnedOnly || filterBean !== 'all' || filterMethod !== 'all' || selectedTags.length > 0 || range !== 'all'
+	);
+	/** The empty list's words: the chip's own when it is the only filter. */
+	const emptyText = $derived(
+		otherFilters || chip === 'all' ? 'No shots match.' : chip === 'recipes' ? 'No brews from a recipe yet.' : 'No shots yet.'
+	);
+
 	const filterPills = $derived.by(() => {
 		const items: FilterPillItem[] = [
 			{
 				id: 'p:all',
 				label: 'All',
-				count: shots.length,
+				count: chipTotal,
 				selected: filterProfile === 'all'
 			}
 		];
@@ -1384,6 +1409,8 @@
 		// A held shot (unsaved edits, X43) stays in the detail like an opened one.
 		const p = hold.heldId ? { id: hold.heldId } : pin?.scope === filterScope ? pin : null;
 		if (!p || selected?.id !== p.id) return false;
+		// The chip alone is a view, not a filter to clear.
+		if (!otherFilters) return false;
 		if (indexList) return indexList.locate(p.id) === null;
 		return !filtered.some((r) => r.id === p.id);
 	});
@@ -2111,7 +2138,7 @@
 					{/snippet}
 				</VirtualShotList>
 				{#if listCount === 0}
-					<div class="hi-empty">No shots match.</div>
+					<div class="hi-empty">{emptyText}</div>
 				{/if}
 			</div>
 			{#if selectMode}
@@ -2244,6 +2271,11 @@
 
 {#if saveFrom}
 	<SaveAsRecipeSheet source={saveFrom.source} from={saveFrom.from} onClose={() => (saveFrom = null)} />
+{/if}
+{#if saveEditing}
+	{#key saveEditing.id}
+		<RecipeDocEditor doc={saveEditing} isNew onClose={() => (saveEditing = null)} />
+	{/key}
 {/if}
 
 <style>
