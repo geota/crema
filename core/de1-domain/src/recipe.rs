@@ -735,6 +735,32 @@ pub struct ShotStep {
 }
 
 impl ShotStep {
+    /// This step's values as the changes it makes to `profile`, the profile
+    /// it runs (§3.6): the one conversion from a Shot step to the core's
+    /// [`CupChanges`](crate::CupChanges). Unset values follow the profile;
+    /// the temperature offset is taken from the profile's anchor
+    /// ([`brew_temp_anchor`](crate::brew_temp_anchor)). The imported volume
+    /// override has no Quick Controls value, so it is not one of them.
+    #[must_use]
+    pub fn cup_changes(&self, profile: &crate::CremaProfile) -> crate::CupChanges {
+        let (yield_g, ratio) = match self.yield_target.as_ref().map(|y| y.target) {
+            Some(crate::YieldTarget::Grams(g)) => (Some(g), None),
+            Some(crate::YieldTarget::Ratio(r)) => (None, Some(r)),
+            None => (None, None),
+        };
+        crate::CupChanges {
+            dose: self.dose_g,
+            yield_g,
+            ratio,
+            brew_temp: self
+                .temp_offset_c
+                .map(|offset| crate::brew_temp_anchor(profile) + offset),
+            preinf: self.preinf_s,
+        }
+    }
+}
+
+impl ShotStep {
     const KEYS: &[&str] = &[
         "profile",
         "doseG",
@@ -1934,6 +1960,44 @@ mod tests {
             "doseG": 18.0, "yieldTarget": {"mode": "ratio", "value": 2.0},
             "tempOffsetC": null, "preinfS": null
         })
+    }
+
+    /// A Shot step's values as Quick Controls changes: grams or a ratio,
+    /// the temperature from the profile's anchor, the volume left out.
+    #[test]
+    fn a_shot_steps_values_are_its_cup_changes() {
+        let profile = crate::blank_profile(&crate::BrewDefaults::default());
+        let anchor = crate::brew_temp_anchor(&profile);
+        let step = |v: Value| {
+            let StepKind::Shot(s) = RecipeStep::from_value(v, "s_00000001").kind else {
+                panic!("a shot step")
+            };
+            s
+        };
+        let ratio = step(shot_step()).cup_changes(&profile);
+        assert_eq!(
+            ratio,
+            crate::CupChanges {
+                dose: Some(18.0),
+                ratio: Some(2.0),
+                ..crate::CupChanges::default()
+            }
+        );
+        let mut v = shot_step();
+        v["yieldTarget"] = json!({"mode": "grams", "value": 40});
+        v["tempOffsetC"] = json!(-1.5);
+        v["preinfS"] = json!(8);
+        v["targetVolumeMl"] = json!(60);
+        v["doseG"] = Value::Null;
+        assert_eq!(
+            step(v).cup_changes(&profile),
+            crate::CupChanges {
+                yield_g: Some(40.0),
+                brew_temp: Some(anchor - 1.5),
+                preinf: Some(8.0),
+                ..crate::CupChanges::default()
+            }
+        );
     }
 
     #[test]

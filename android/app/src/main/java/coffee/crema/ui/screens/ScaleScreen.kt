@@ -174,6 +174,7 @@ fun ScaleScreen(
                             onFill = vm::setDoseScaleFillBrew,
                             onDisconnect = vm::disconnectDoseScale,
                             onForget = vm::forgetDoseScale,
+                            onRetry = vm::retryDoseScaleNow,
                             onChooseAnother = { onScaleAction("choose-dose-scale") },
                             buttonsRows = { DoseScaleButtonsRows(vm, ui, phone = false) },
                         )

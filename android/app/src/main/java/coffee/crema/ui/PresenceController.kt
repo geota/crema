@@ -301,7 +301,7 @@ internal class PresenceController(
 
     /** Machine states / app work that must never be interrupted by the saver. */
     private fun machineBusyForSaver(s: MainUiState): Boolean =
-        firmwareHolds() || s.shotInProgress || s.profileUploading || s.guidedBrew.live ||
+        firmwareHolds() || s.shotInProgress || s.profileUploading || s.runHoldsSaver() ||
             s.machineStateName in setOf(
                 MachineState.Espresso, MachineState.Steam, MachineState.HotWater,
                 MachineState.HotWaterRinse, MachineState.Descale, MachineState.Clean,

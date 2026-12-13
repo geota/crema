@@ -416,6 +416,7 @@ class MainActivity : ComponentActivity() {
                         "dose-scale" ->
                             if (ui.doseScale.link == ScaleBleManager.State.READY || ui.doseScale.link.isConnectingScale() || ui.doseScale.reconnecting) viewModel.disconnectDoseScale()
                             else withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Dose) }
+                        "retry-dose-scale" -> viewModel.retryDoseScaleNow()
                         "choose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Cup) }
                         "choose-dose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Dose) }
                     }

@@ -381,6 +381,9 @@ impl CremaCore {
     ) -> StartShotResult {
         self.invalidate_prepared_state();
         self.clock = self.clock.max(now);
+        // Every check reads the profile this shot runs: a prepared recipe
+        // step's layered body, its targets included (`shot_prepare`).
+        let profile = &self.next_shot_profile(profile);
         let mut out = CoreOutput::default();
         if let Some(refusal) = self.start_refusal(profile, qc) {
             return StartShotResult {
@@ -390,6 +393,10 @@ impl CremaCore {
                 output: self.gate_read_only(out),
             };
         }
+        // Accepted: this start replaces any earlier one, and its binding.
+        // A refused start (AlreadyStarting) leaves the pending one bound.
+        // A runner Start binds itself after this returns.
+        self.recipe_shot_binding = None;
         // This cup's changes go over the start's Quick Controls (#659).
         let merged = self.cup_qc_over(Some(profile), qc);
         if self.stops_on_weight(profile, &merged) && !self.scale_link().is_fresh() {
@@ -416,7 +423,9 @@ impl CremaCore {
                 .filter(|s| s.is_flow_state()),
             own_flush: false,
         });
-        // A start doesn't wait for the dial's settle (`DESIGN.md` §3.10).
+        // A start doesn't wait for the dial's settle (`DESIGN.md` §3.10),
+        // and is the user there: a profile a resume restored uploads now.
+        self.profile_sync.attended();
         let desired = self.set_desired_profile_settling(Some(profile), qc, self.clock, false);
         out.events.extend(desired.events);
         out.commands.extend(desired.commands);
@@ -536,6 +545,9 @@ impl CremaCore {
 
     /// The DE1 holds the start's profile: the pre-flush, or Espresso.
     fn start_after_sync(&mut self, out: &mut CoreOutput) {
+        if !self.recipe_start_still_bound(out) {
+            return;
+        }
         // The pre-flush is the core's own flow: only on a machine known to
         // take the app's start. A group-head machine would light Flush and
         // need two presses (#808), and neither de1app nor Decenza has a
@@ -557,6 +569,11 @@ impl CremaCore {
     }
 
     fn request_start_espresso(&mut self, out: &mut CoreOutput) {
+        if !self.recipe_start_still_bound(out) {
+            return;
+        }
+        // Dispatched: the start is the machine's now.
+        self.recipe_shot_binding = None;
         self.set_start_phase(
             Phase::Requested {
                 since: self.clock,
@@ -583,6 +600,7 @@ impl CremaCore {
 
     /// End the pending start with `end`.
     fn end_start(&mut self, end: StartEnd, out: &mut CoreOutput) {
+        self.recipe_shot_binding = None;
         if self.starter.start.take().is_some() {
             let message = end.message();
             out.events.push(Event::ShotStartEnded { end, message });
@@ -660,6 +678,20 @@ impl CremaCore {
         if let Some(message) = de1_domain::start_hint(state, policy) {
             out.events.push(Event::StartHint { state, message });
         }
+    }
+
+    /// A runner Start bound to its run and step (`origins`) that no longer
+    /// holds (the run or the step was replaced, or the run deactivated)
+    /// is cancelled before anything is sent: false then.
+    fn recipe_start_still_bound(&mut self, out: &mut CoreOutput) -> bool {
+        if self.recipe_start_binding_holds(
+            self.recipe_shot_binding.as_ref(),
+            de1_domain::MachineSession::Shot,
+        ) {
+            return true;
+        }
+        self.cancel_start(out);
+        false
     }
 
     /// A start is running, at any stage.

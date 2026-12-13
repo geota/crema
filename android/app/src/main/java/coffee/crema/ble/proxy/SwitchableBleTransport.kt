@@ -73,6 +73,8 @@ class SwitchableBleTransport(initial: BleTransport) : BleTransport {
 
     override suspend fun disconnect(device: BleTransport.DeviceHandle) = current.disconnect(device)
 
+    override fun boundTransport(): BleTransport = current.boundTransport()
+
     override fun connectionState(device: BleTransport.DeviceHandle): StateFlow<BleTransport.ConnState> =
         current.connectionState(device)
 

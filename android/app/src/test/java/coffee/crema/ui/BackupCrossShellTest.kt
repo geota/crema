@@ -109,7 +109,7 @@ class BackupCrossShellTest {
             hidden = emptySet(),
             prefs = AppPrefs(tempUnit = "F", maxShotDurationS = 90f),
             visualizerPrefs = DEFAULT_VISUALIZER_SYNC_PREFS,
-            userRecipes = listOf(recipe),
+            userRecipes = listOf(json.encodeToJsonElement(BrewRecipe.serializer(), recipe)),
             shots = listOf(withShot ?: shot).rows(),
         )
     }

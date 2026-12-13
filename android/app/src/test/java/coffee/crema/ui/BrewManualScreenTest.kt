@@ -9,6 +9,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -27,6 +29,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * Brew's modes on screen (brew-modes spec §2–§4 and the owner's late
@@ -70,7 +73,7 @@ class BrewManualScreenTest {
     }
 
     @Test
-    fun `the picker lists profiles then recipes, and a recipe pick is Manual`() {
+    fun `the picker lists recipes then profiles, and a recipe pick is Manual`() {
         val vm = vm()
         val profile = VmHarness.ownState(vm).profiles.first()
         vm.setActiveProfile(profile.id)
@@ -83,8 +86,10 @@ class BrewManualScreenTest {
         openPicker(vm.ui.value.activeProfile()!!.name)
         // One list, two sections; no Espresso | Manual tabs (owner revision).
         compose.onNodeWithText("Search profiles and recipes…").assertExists()
-        compose.onNodeWithTag("pick-section-profiles").assertExists()
-        compose.onNodeWithTag("pick-section-recipes").performScrollTo().assertExists()
+        // Recipes, then Profiles (recipes-unified §5.2).
+        val recipesTop = compose.onNodeWithTag("pick-section-recipes").fetchSemanticsNode().positionInRoot.y
+        val profilesTop = compose.onNodeWithTag("pick-section-profiles").fetchSemanticsNode().positionInRoot.y
+        assertTrue(recipesTop < profilesTop, "Recipes above Profiles")
         compose.onNodeWithText("Espresso").assertDoesNotExist()
         compose.onNodeWithText("Manual").assertDoesNotExist()
         // The search filters both sections: a recipe's name leaves no profile.
@@ -199,7 +204,7 @@ class BrewManualScreenTest {
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun `the phone dropdown has search, then profiles, recipes, bean and grinder`() {
+    fun `the phone dropdown has search, then recipes, profiles, bean and grinder`() {
         val vm = vm()
         val profile = VmHarness.ownState(vm).profiles.first()
         vm.setActiveProfile(profile.id)
@@ -209,10 +214,15 @@ class BrewManualScreenTest {
         compose.onNode(hasText(vm.ui.value.activeProfile()!!.name) and hasClickAction()).performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Search profiles, recipes, beans, grinders").assertExists()
-        compose.onNodeWithText("ESPRESSO PROFILES").assertExists()
-        compose.onNodeWithText("All profiles →").assertExists()
-        compose.onNodeWithText("MANUAL RECIPES").assertExists()
+        compose.onNodeWithText("RECIPES").assertExists()
         compose.onNodeWithText("All recipes →").assertExists()
+        compose.onNodeWithText("PROFILES").assertExists()
+        compose.onNodeWithText("All profiles →").assertExists()
+        assertTrue(
+            compose.onNodeWithText("RECIPES").fetchSemanticsNode().positionInRoot.y <
+                compose.onNodeWithText("PROFILES").fetchSemanticsNode().positionInRoot.y,
+            "Recipes above Profiles",
+        )
         compose.onNodeWithText("BEAN").performScrollTo().assertExists()
         compose.onNodeWithText("GRINDER").performScrollTo().assertExists()
         // Three recent recipes, not the whole library.
@@ -222,7 +232,7 @@ class BrewManualScreenTest {
         // Typing searches every type, grouped; ✕ goes back to the sections.
         compose.onNodeWithTag("dd-search").performTextInput(recipes.first().name)
         compose.waitForIdle()
-        compose.onNodeWithText("MANUAL RECIPES · ", substring = true).assertExists()
+        compose.onNodeWithText("RECIPES · ", substring = true).assertExists()
         compose.onNodeWithText("All recipes →").assertDoesNotExist()
         compose.onNodeWithContentDescription("Clear search").performClick()
         compose.waitForIdle()
@@ -234,7 +244,7 @@ class BrewManualScreenTest {
         compose.onNodeWithTag("manual-phone-step").assertExists()
     }
 
-    /** Brew-modes polish: "All recipes →" opens Profiles on its recipes only, "All profiles →" on the whole library. */
+    /** "All recipes →" opens the Library on its Recipes, "All profiles →" on its Profiles (§5.1). */
     @Test
     @Config(qualifiers = "w411dp-h891dp")
     fun `the phone dropdown's library links name the Profiles filter`() {
@@ -252,12 +262,12 @@ class BrewManualScreenTest {
         compose.waitForIdle()
         compose.onNodeWithText("All profiles →").performClick()
         compose.waitForIdle()
-        assertEquals(listOf(NavRestore.PROFILES_RECIPES, NavRestore.PROFILES_ALL), routes)
+        assertEquals(listOf(NavRestore.PROFILES_RECIPES, NavRestore.PROFILES_ONLY), routes)
     }
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun `the phone Profiles screen on its recipes only leaves the profiles out`() {
+    fun `the phone Library on its Recipes leaves the profiles out`() {
         val vm = vm()
         val own = VmHarness.ownState(vm)
         val profile = own.profiles.first()
@@ -268,22 +278,38 @@ class BrewManualScreenTest {
             CremaTheme { coffee.crema.ui.phone.PhoneProfilesScreen(vm, onNav = { routes += it }, onConnect = {}, filter = filter) }
         }
         compose.waitForIdle()
-        compose.onNodeWithTag("profiles-recipes-only").assertExists()
+        compose.onNodeWithTag("library-sections").assertExists()
         compose.onNodeWithText("Search recipes").assertExists()
         compose.onNodeWithText(profile.name).assertDoesNotExist()
         compose.onNodeWithText(recipe.name).performScrollTo().assertExists()
-        compose.onNodeWithText("Show profiles too").performClick()
-        assertEquals(listOf(NavRestore.PROFILES_ALL), routes)
+        compose.onNodeWithTag("library-profile-filters").assertDoesNotExist()
+        compose.onNodeWithTag("library-section-all").performClick()
+        compose.onNodeWithTag("library-section-profiles").performClick()
+        assertEquals(listOf(NavRestore.PROFILES_ALL, NavRestore.PROFILES_ONLY), routes)
 
-        // The whole library: the profiles are back, the note is gone.
+        // The whole library: the recipes first, then the profiles under their
+        // head, with their filters (roast, status, sort) below it, never
+        // above the recipes.
         filter = "all"
         compose.waitForIdle()
-        compose.onNodeWithTag("profiles-recipes-only").assertDoesNotExist()
+        compose.onNodeWithTag("library-list").performScrollToNode(hasTestTag("library-profiles-head"))
+        compose.onNodeWithTag("library-list").performScrollToNode(hasTestTag("library-profile-filters"))
+        val head = compose.onNodeWithTag("library-profiles-head").fetchSemanticsNode().boundsInRoot
+        val chips = compose.onNodeWithTag("library-profile-filters").fetchSemanticsNode().boundsInRoot
+        assertTrue(chips.top >= head.bottom, "the filters sit under the Profiles head: $head, $chips")
+        compose.onNodeWithTag("library-list").performScrollToNode(hasText(profile.name))
         compose.onNodeWithText(profile.name).assertExists()
+
+        // The Profiles section: no recipes.
+        filter = NavRestore.FILTER_PROFILES
+        compose.waitForIdle()
+        compose.onNodeWithText(recipe.name).assertDoesNotExist()
+        compose.onNodeWithText(profile.name).assertExists()
+        compose.onNodeWithTag("library-profile-filters").assertExists()
     }
 
     @Test
-    fun `the tablet Profiles screen on its recipes only leaves the profiles out`() {
+    fun `the tablet Library on its Recipes leaves the profiles out`() {
         val vm = vm()
         val own = VmHarness.ownState(vm)
         val profile = own.profiles.first()
@@ -291,8 +317,42 @@ class BrewManualScreenTest {
             CremaTheme { coffee.crema.ui.screens.ProfilesScreen(vm, onNav = {}, onConnect = {}, filter = NavRestore.FILTER_RECIPES) }
         }
         compose.waitForIdle()
-        compose.onNodeWithTag("profiles-recipes-only").assertExists()
+        compose.onNodeWithTag("library-sections").assertExists()
         compose.onNodeWithText(profile.name).assertDoesNotExist()
-        compose.onNodeWithText("Brew recipes").assertExists()
+        compose.onNodeWithText("New recipe").assertExists()
+    }
+
+    /** §5.1, §5.2: the migration notice heads the Library's Recipes and the
+     *  picker's; What changed › opens in place; one dismissal hides both. */
+    @Test
+    fun `the migration notice shows in the Library and the picker until one dismissal`() {
+        java.io.File(VmHarness.app().filesDir, coffee.crema.brew.RecipeFileStore.FILE_NAME)
+            .writeText(java.io.File("../../core/de1-domain/tests/fixtures/recipes/android-brew-recipes.json").readText())
+        val vm = vm()
+        VmHarness.idleUntil("the recipe migration") { VmHarness.ownState(vm).recipeMigrationNotice != null }
+        var library by androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent {
+            CremaTheme {
+                if (library) coffee.crema.ui.screens.ProfilesScreen(vm, onNav = {}, onConnect = {}, filter = NavRestore.FILTER_RECIPES)
+                else BrewScreen(vm, onNav = {}, onConnect = {})
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Your 3 guided brews are recipes now").assertExists()
+        compose.onNodeWithText("What changed ›").performClick()
+        compose.onNodeWithText("The Profiles page is now the Library", substring = true).assertExists()
+
+        library = false
+        compose.waitForIdle()
+        openPicker(vm.ui.value.activeProfile()!!.name)
+        compose.onNodeWithText("Your 3 guided brews are recipes now").assertExists()
+        compose.onNodeWithTag("recipe-migration-dismiss").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-migration-notice").assertDoesNotExist()
+
+        compose.onNodeWithTag("pick-section-recipes").assertExists()
+        library = true
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-migration-notice").assertDoesNotExist()
     }
 }

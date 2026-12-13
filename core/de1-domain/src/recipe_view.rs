@@ -815,7 +815,16 @@ pub struct RecipeRunView {
     /// last cup is still on the cup scale, so it waits for the scale to read
     /// under the threshold. Start stays available. `None` otherwise.
     pub start_note: Option<String>,
+    /// What armed this run when it wasn't a tap here (§3.8): the card says
+    /// "Armed by Home Assistant · Undo". `None` for a local arm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armed_by: Option<HeadlessSource>,
 }
+
+/// Where a headless arm came from (§3.8): the pick verdict's source. A
+/// headless source arms, and only arms: its entry point can't express a
+/// step or a start.
+pub use crate::recipe_pick::HeadlessSource;
 
 /// "↺ Not part of this recipe" (§3.9): for a minute after a machine step is
 /// done, its flow can be taken out of the run, this one or (on the Done
@@ -858,6 +867,7 @@ pub fn recipe_armed_view(
         done: None,
         detach_offer: None,
         start_note: None,
+        armed_by: None,
     }
 }
 

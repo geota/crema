@@ -1533,6 +1533,10 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'ProfileSyncWarning':
 			// The app's fold resolves a waiting start / shows the warning.
 			return snapshot;
+		case 'StoreSelection':
+			// A recipe's prepared Shot step: the selection store writes it
+			// once the shell arms recipes (recipes-unified §3.6).
+			return snapshot;
 		case 'FlowCalibrationChanged':
 			// Flow calibration (#674): the shell persists the ledger and
 			// refreshes its view; nothing in the snapshot.

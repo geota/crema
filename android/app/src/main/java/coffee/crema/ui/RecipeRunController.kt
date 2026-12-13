@@ -1,0 +1,605 @@
+package coffee.crema.ui
+
+import android.os.SystemClock
+import coffee.crema.core.CremaBridge
+import coffee.crema.core.DeviceRole
+import coffee.crema.core.MachineState
+import coffee.crema.core.RecipeIssue
+import coffee.crema.core.IssueTier
+import coffee.crema.core.RecipeRunView
+import coffee.crema.core.RunActionKind
+import coffee.crema.core.RunPhase
+import coffee.crema.core.StepGroup
+import coffee.crema.core.StepView
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * The recipe runner in the UI snapshot (recipes-unified §3.2, R12): which
+ * boot this session took, and the core's run view. The shell keeps no run
+ * state but the last view.
+ */
+data class RecipeRunUi(
+    /** Null until the boot is chosen ([AppBoot]). */
+    val boot: AppBootKind? = null,
+    /** The core's `RecipeRunView`, or null with no run. */
+    val view: RecipeRunView? = null,
+    /** Recipe input stopped (the boot failed, a native reply was lost, or a
+     *  capture waits for its durable acknowledgement): only a restart recovers. */
+    val stopped: Boolean = false,
+    /** An action is in flight: the buttons wait for it. */
+    val busy: Boolean = false,
+    /** The screen hold now: `holds.screen`, or before `holds.screenUntilMs`. */
+    val holdsScreen: Boolean = false,
+) {
+    val onRecipes: Boolean get() = boot == AppBootKind.Recipes
+    val live: Boolean get() = runLive(view)
+    val armedOrLive: Boolean get() = runArmedOrLive(view)
+    val current: StepView? get() = view?.current?.let { id -> view.steps.firstOrNull { it.id == id } }
+}
+
+/** Running or paused: it holds the picker and the screen (§3.4, §3.13). */
+fun runLive(view: RecipeRunView?): Boolean =
+    view?.runId != null && (view.phase == RunPhase.Running || view.phase == RunPhase.Paused)
+
+/** Armed, running or paused: an armed run doesn't lock the picker (§3.4). */
+fun runArmedOrLive(view: RecipeRunView?): Boolean =
+    view?.runId != null && (view.phase == RunPhase.Armed || runLive(view))
+
+/** The step the next input lands on: the first while armed, else the current one. */
+internal fun RecipeRunView.activeStep(): StepView? = when (phase) {
+    RunPhase.Armed -> steps.firstOrNull()
+    RunPhase.Running, RunPhase.Paused -> current?.let { id -> steps.firstOrNull { it.id == id } }
+    else -> null
+}
+
+/** The run holds the saver back: `holds.saver` on the recipe boot, else the guided brew. */
+fun MainUiState.runHoldsSaver(): Boolean =
+    if (recipeRun.onRecipes) recipeRun.view?.holds?.saver == true else guidedBrew.live
+
+/** A firmware flash waits: `holds.flashBlocked` on the recipe boot, else the guided brew. */
+fun MainUiState.runBlocksFlash(): Boolean =
+    if (recipeRun.onRecipes) recipeRun.view?.holds?.flashBlocked == true else guidedBrew.live
+
+/** The run holds the screen on: the core's answer on the recipe boot, else the guided brew's (#636). */
+fun MainUiState.runHoldsScreen(): Boolean =
+    if (recipeRun.onRecipes) recipeRun.holdsScreen
+    else guidedBrew.live && coffee.crema.ui.brewlog.GuidedSetupRules.holdsScreenOn(guidedBrew.recipe, guidedBrew.stepIndex)
+
+/** A flow is running (or a shot is starting) on the DE1: no recipe input now (the core's pick lock). */
+internal fun MainUiState.machineBusyForRecipe(): Boolean =
+    shotInProgress || shotStarting || machineStateName in MACHINE_FLOWS
+
+private val MACHINE_FLOWS = setOf(
+    MachineState.Espresso, MachineState.Steam, MachineState.HotWater, MachineState.HotWaterRinse, MachineState.SteamRinse,
+)
+
+/**
+ * The recipe runner's controller (recipes-unified §3.2–§3.14, R12; web's
+ * `RecipeRun`): the core's [RecipeRunView] for the stage-2 boot, and the
+ * actions a person takes. Every number and every line is the core's; this
+ * routes an action to the right core entry, feeds the hand steps their
+ * readings and ticks, and maps the run's holds to their surfaces.
+ *
+ * - **Routing.** Back, Redo and Mark done go to the runner's entry; Start
+ *   on a machine step to `recipe_action` (`startMachine`, the Coffee
+ *   button's path, #808), and so do Skip, End, Pause and Resume there;
+ *   Detach to the detach entry; every other action is a hand input. All through the route's one cut
+ *   ([LibraryController.recipeHandInput] and friends), so each checkpoint is
+ *   durable before the next input.
+ * - **Inputs that would be refused are not sent:** a refusal of a hand
+ *   input can't be told from a lost reply, which stops the route until a
+ *   restart. Start's refusal is only a message (it changes no checkpoint).
+ * - **Readings and ticks** ([onReading], [pump]): the weigh scale's readings
+ *   ([RecipeScale]) while a hand step is armed on a pour or running, at most
+ *   every [FEED_INTERVAL_MS]; a tick when the core asks (`nextWakeMs`), on
+ *   any step, so a run left on a machine step times out too.
+ * - **Holds** ([refresh]): the screen hold and its timed end, and the
+ *   keep-alive leg with its bounded wake lock (session-holder §7.8). The
+ *   saver, the firmware flash and the pick lock read the view in
+ *   [MainUiState] ([runHoldsSaver], [runBlocksFlash], [guidedBrewHolds]).
+ */
+internal class RecipeRunController(
+    private val scope: CoroutineScope,
+    private val bridge: CremaBridge,
+    private val lane: CoreLane,
+    private val library: LibraryController,
+    private val uiFlow: StateFlow<MainUiState>,
+    private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
+    /**
+     * The doc-JSON seam: the unified recipe doc for a recipe id, or null
+     * when it can't run here ([coffee.crema.brew.RecipeLibraryStore.docJson]).
+     */
+    @Volatile var recipeDocJson: (String) -> String?,
+    /** Whether a scale role is connected now (for [RecipeScale.armScales]). */
+    private val scaleConnected: (DeviceRole) -> Boolean,
+    /** The keep-alive leg and its wake-lock end (monotonic ms; null: none). Main thread. */
+    private val keepAlive: (active: Boolean, lockUntil: Long?) -> Unit,
+    /** Play a cue: `approach` or `boundary`. */
+    private val cue: (String) -> Unit,
+    private val notify: (String) -> Unit,
+    private val log: (String) -> Unit,
+    private val monoClock: () -> Long = SystemClock::elapsedRealtime,
+    private val wallClock: () -> Long = System::currentTimeMillis,
+) {
+    private fun state(): RecipeRunUi = uiFlow.value.recipeRun
+
+    private fun update(transform: (RecipeRunUi) -> RecipeRunUi) =
+        updateUi { it.copy(recipeRun = transform(it.recipeRun)) }
+
+    /** One action or fed input at a time; the cut serializes the rest. */
+    private val ops = Mutex()
+
+    /** The core's monotonic clock never goes back (an input behind it is refused). */
+    @Volatile private var lastMono = 0L
+    private fun mono(): Long = synchronized(this) { maxOf(monoClock(), lastMono).also { lastMono = it } }
+
+    /** A test's boot, taken when the session is made ([AppBoot.forcedForTest]). */
+    private val forcedBoot = AppBoot.forcedForTest
+
+    /** The boot failed: stopped for this session. */
+    @Volatile private var bootFailed = false
+
+    // ── Boot ─────────────────────────────────────────────────────────────
+
+    /**
+     * Choose the boot once startup has loaded, and on the recipe boot open
+     * the route (journal recovery and resume first). A failure stops the
+     * runner; it never falls back to the facade.
+     */
+    suspend fun boot() {
+        library.awaitRows()
+        val s = uiFlow.value
+        val kind = forcedBoot
+            ?: AppBoot.choose(library.historySupportsRuns, remote = s.proxyRole == "secondary", replay = s.replayPrimary)
+        update { it.copy(boot = kind) }
+        log("Boot: ${if (kind == AppBootKind.Recipes) "recipes" else "facade"}")
+        if (kind != AppBootKind.Recipes) return
+        try {
+            library.enableRecipeRoute(mono(), wallClock())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            bootFailed = true
+            log("Recipe boot failed: ${e.message}")
+            notify("Recipes couldn't start. Restart Crema to recover them.")
+            update { it.copy(stopped = true) }
+            return
+        }
+        refresh()
+        pumpJob = scope.launch { pump() }
+    }
+
+    /** The route is open and the runner may take input. */
+    private fun ready(): Boolean = state().onRecipes && !bootFailed && !library.recipeRouteStopped && library.recipeRouteReadyNow
+
+    // ── The view and the holds ──────────────────────────────────────────
+
+    private val viewLock = Any()
+    private var lastViewRaw: String? = null
+    private var lastStopped = false
+    private var lastKeep: Pair<Boolean, Long?>? = null
+    private var screenJob: Job? = null
+
+    /** After a core output (the lane) or a delivery round: the view may have changed. */
+    fun afterCoreOutput() {
+        if (state().onRecipes && library.recipeRouteReadyNow) refresh()
+    }
+
+    /** Re-read the core's view, and map its holds. Any thread. */
+    fun refresh() {
+        if (!state().onRecipes) return
+        val raw = runCatching { bridge.recipeRunViewJson() }.getOrElse { return }
+        val stopped = bootFailed || library.recipeRouteStopped
+        val view = synchronized(viewLock) {
+            if (raw == lastViewRaw && stopped == lastStopped) return
+            lastViewRaw = raw
+            lastStopped = stopped
+            runCatching { coreJson.decodeFromString(RecipeRunView.serializer().nullable, raw) }
+                .getOrElse { e -> log("Recipe view unreadable: ${e.message}"); return }
+        }
+        update { it.copy(view = view, stopped = stopped, holdsScreen = screenHeld(view)) }
+        applyHolds(view)
+        wake.trySend(Unit)
+    }
+
+    /** `holds.screen`, or a timed hold (Q1's armed start-on-first-pour) not yet over. */
+    private fun screenHeld(view: RecipeRunView?): Boolean {
+        val holds = view?.holds ?: return false
+        val until = holds.screenUntilMs
+        return holds.screen || (until != null && wallClock() < until)
+    }
+
+    private fun applyHolds(view: RecipeRunView?) {
+        val until = view?.holds?.screenUntilMs
+        val keep = view?.holds?.keepAlive == true
+        // Bounded like the headless window: a timed lock that the run's
+        // progress renews, never past the core's 20-minute timeout plus the
+        // window's slack; rounded to the minute so it re-arms rarely.
+        val lock = if (keep) roundUpToMinute(monoClock() + RUN_LOCK_MS) else null
+        scope.launch(Dispatchers.Main.immediate) {
+            screenJob?.cancel()
+            screenJob = until?.let { at ->
+                val left = at - wallClock()
+                if (left <= 0) null else scope.launch {
+                    delay(left)
+                    update { it.copy(holdsScreen = screenHeld(it.view)) }
+                }
+            }
+            val next = keep to lock
+            if (next != lastKeep) {
+                lastKeep = next
+                keepAlive(keep, lock)
+            }
+        }
+    }
+
+    // ── Arming and actions ───────────────────────────────────────────────
+
+    /**
+     * Arm [recipeId] for this cup from the doc-JSON seam. False when it can't
+     * run here (no doc, a blocking issue, a run in progress, a flow on the
+     * machine), with a message.
+     */
+    suspend fun arm(recipeId: String, startOnPour: Boolean = true): Boolean = userOp {
+        val s = uiFlow.value
+        if (s.recipeRun.live) return@userOp refuse("Finish the current recipe first")
+        if (s.machineBusyForRecipe()) return@userOp refuse("Finish what the DE1 is doing first")
+        val doc = recipeDocJson(recipeId) ?: return@userOp refuse("This recipe can't run here.")
+        blockingIssue(doc)?.let { return@userOp refuse(it) }
+        val mono = mono()
+        val wall = wallClock()
+        val arm = armJson(s, startOnPour)
+        library.armRecipe({ facts ->
+            buildJsonObject {
+                put("facts", facts)
+                putJsonObject("at") { put("monoMs", mono); put("wallMs", wall) }
+                put("recipe", kotlinx.serialization.json.Json.parseToJsonElement(doc))
+                put("arm", arm)
+                putJsonObject("validation") {}
+                put("shotProfiles", shotProfiles(doc))
+            }.toString()
+        }, wall)
+        true
+    }
+
+    /**
+     * Each Shot step's profile, frozen at arm (§3.5): the body its Start
+     * runs, by step id. A step whose profile isn't in the library has none,
+     * and its Start is refused.
+     */
+    private fun shotProfiles(doc: String): JsonObject = buildJsonObject {
+        val steps = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(doc).jsonObject["steps"] as? JsonArray }.getOrNull()
+        steps?.forEach { step ->
+            val o = step as? JsonObject ?: return@forEach
+            if ((o["kind"] as? JsonPrimitive)?.content != "shot") return@forEach
+            val stepId = (o["id"] as? JsonPrimitive)?.content ?: return@forEach
+            val profileId = ((o["profile"] as? JsonObject)?.get("id") as? JsonPrimitive)?.content ?: return@forEach
+            val body = library.profileJson(profileId) ?: return@forEach
+            put(stepId, kotlinx.serialization.json.Json.parseToJsonElement(body))
+        }
+    }
+
+    /** The arm's plan: the scales the seam reports, the units, start on the first pour. */
+    internal fun armJson(s: MainUiState, startOnPour: Boolean): JsonObject = buildJsonObject {
+        putJsonObject("cup") {
+            putJsonArray("scales") { RecipeScale.armScales(scaleConnected).forEach { add(JsonPrimitive(it.string)) } }
+        }
+        putJsonObject("units") { put("weight", s.weightUnit); put("temp", s.tempUnit) }
+        put("startOnPour", startOnPour)
+        put("sensorLagMs", 0)
+    }
+
+    /** The first issue that stops [doc] running, from the core's validator; null when none. */
+    private fun blockingIssue(doc: String): String? = runCatching {
+        val input = """{"doc":$doc,"facts":{}}"""
+        coreJson.decodeFromString(ListSerializer(RecipeIssue.serializer()), coffee.crema.core.recipeCall("validate_recipe", input))
+            .firstOrNull { it.tier != IssueTier.Info }?.text
+    }.getOrElse { "This recipe can't run here." }
+
+    /**
+     * Take [kind] on the run: on [stepId], or on the step it lands on. Back,
+     * Redo and Mark done go to the runner's entry; Start on a machine step to
+     * [startMachine]; Detach to [detach]; the rest as a hand input. False
+     * when refused (with a message) or when it didn't land.
+     */
+    suspend fun act(kind: RunActionKind, stepId: String? = null): Boolean {
+        if (kind == RunActionKind.Detach) return detach()
+        val view = state().view ?: return false
+        val step = stepId?.let { id -> view.steps.firstOrNull { it.id == id } } ?: view.activeStep()
+        if (kind == RunActionKind.StartMachine || (kind == RunActionKind.Start && step?.group == StepGroup.Machine)) {
+            return startMachine(step?.id)
+        }
+        return userOp {
+            val s = uiFlow.value
+            val v = s.recipeRun.view ?: return@userOp false
+            val runId = v.runId ?: return@userOp false
+            val target = stepId?.let { id -> v.steps.firstOrNull { it.id == id } } ?: v.activeStep()
+            if (kind in RUNNER_ACTIONS) {
+                if (target == null || !runnerAllowed(target, kind)) return@userOp refuse("Not on this step")
+                val result = library.recipeRunnerAction(runId, target.id, kind.string, mono(), wallClock())
+                applyResult(result)
+                return@userOp true
+            }
+            if (s.machineBusyForRecipe()) return@userOp refuse("Finish what the DE1 is doing first")
+            if (target == null || !handAllowed(v, target, kind)) return@userOp refuse("Not on this step")
+            // Skip, End, Pause and Resume on a machine step are the runner's
+            // (`recipe_action`); on a hand step, every one is a hand input.
+            if (target.group == StepGroup.Machine && kind in MACHINE_STEP_ACTIONS && runLive(v)) {
+                val step = target.id.takeIf { kind in STEP_ACTIONS }
+                applyResult(library.recipeMachineStepAction(runId, step, kind.string, mono(), wallClock()))
+                return@userOp true
+            }
+            if (target.group != StepGroup.Hand) return@userOp refuse("Not on this step")
+            val action = buildJsonObject {
+                put("runId", runId)
+                if (kind in STEP_ACTIONS) put("stepId", target.id)
+                put("action", kind.string)
+            }
+            val input = buildJsonObject { put("kind", "action"); put("action", action) }
+            applyResult(library.recipeHandInput("hand:$runId:${target.id}:${kind.string}", input, mono(), wallClock()))
+            true
+        }
+    }
+
+    /** Start the step's machine flow (§3.7): the core's own start, as the Coffee button. */
+    private suspend fun startMachine(stepId: String?): Boolean = userOp {
+        val s = uiFlow.value
+        val v = s.recipeRun.view ?: return@userOp false
+        val runId = v.runId ?: return@userOp false
+        val step = stepId?.let { id -> v.steps.firstOrNull { it.id == id } } ?: v.activeStep()
+        if (step == null || step.group != StepGroup.Machine || step.id != v.activeStep()?.id || v.phase !in START_PHASES) {
+            return@userOp refuse("Not on this step")
+        }
+        if (s.machineBusyForRecipe()) return@userOp refuse("Finish what the DE1 is doing first")
+        val result = library.recipeStartMachine(runId, step.id, mono(), wallClock())
+        (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it) }
+        applyResult(result)
+        true
+    }
+
+    /** "↺ Not part of this recipe" (§3.9): the offered step's flow leaves the run. */
+    suspend fun detach(): Boolean = userOp {
+        val view = state().view ?: return@userOp false
+        val offer = view.detachOffer ?: return@userOp false
+        if (wallClock() >= offer.untilMs) return@userOp refuse("Too late to take it out of this recipe")
+        // The core takes it only on the run still open (a finished run's
+        // offer is refused, and a refusal here would stop the route).
+        if (!detachTakes(view)) return@userOp refuse("That run has ended")
+        val shotId = library.historyRows().firstOrNull { row ->
+            val run = row.run as? JsonObject
+            run?.get("runId")?.jsonPrimitive?.content == offer.runId && run["stepId"]?.jsonPrimitive?.content == offer.stepId
+        }?.id ?: return@userOp refuse("Couldn't find that shot")
+        library.recipeDetach(offer.runId, offer.stepId, shotId, mono(), wallClock())
+        notify("Taken out of this recipe")
+        true
+    }
+
+    /** A cup change on an attributed run is checkpointed with the run, so a restart resumes both. */
+    fun checkpointSoon() {
+        if (!ready() || !bridge.recipeAttributedActive()) return
+        // One queued at a time: a burst of cup changes takes one cut.
+        if (!checkpointQueued.compareAndSet(false, true)) return
+        scope.launch {
+            ops.withLock {
+                checkpointQueued.set(false)
+                if (!library.recipeInputSettled) return@withLock
+                runCatching { library.recipeCheckpoint(mono(), wallClock(), key = "cup-checkpoint") }
+                    .onFailure { e -> if (e is CancellationException) throw e else log("Recipe checkpoint failed: ${e.message}") }
+                refresh()
+            }
+        }
+    }
+
+    private val checkpointQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun refuse(message: String): Boolean {
+        notify(message)
+        return false
+    }
+
+    /** Run one user action under [ops], with the buttons waiting. */
+    private suspend fun userOp(block: suspend () -> Boolean): Boolean {
+        if (!ready()) return false
+        return ops.withLock {
+            update { it.copy(busy = true) }
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed(e)
+                false
+            } finally {
+                update { it.copy(busy = false) }
+                refresh()
+            }
+        }
+    }
+
+    private fun failed(e: Exception) {
+        log("Recipe input failed: ${e.message}")
+        if (library.recipeRouteStopped || library.recipeLibraryHeld) {
+            notify("The recipe stopped and is waiting to be saved. Restart Crema to finish it.")
+        } else {
+            notify("The recipe is busy. Try again in a moment.")
+        }
+    }
+
+    /** A transition's ordinary output goes to the core lane; its cues play. */
+    private fun applyResult(result: JsonObject) {
+        (result["output"] as? JsonObject)?.let { out ->
+            val events = out["events"] as? JsonArray
+            val commands = out["commands"] as? JsonArray
+            if (!events.isNullOrEmpty() || !commands.isNullOrEmpty()) lane.deliver(out.toString())
+        }
+        (result["events"] as? JsonArray).orEmpty().forEach { e ->
+            val o = e as? JsonObject ?: return@forEach
+            if (o["kind"]?.jsonPrimitive?.content == "cue") o["cue"]?.jsonPrimitive?.content?.let(cue)
+        }
+    }
+
+    // ── Readings and ticks ───────────────────────────────────────────────
+
+    private data class Reading(val weightG: Float, val flowGS: Float?)
+
+    private val pendingReading = AtomicReference<Reading?>(null)
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private var pumpJob: Job? = null
+    private var lastFedWeight: Float? = null
+    /** Readings over the pour threshold fed in a row while armed. */
+    private var armedOverFed = 0
+
+    /** A scale reading (the lane): kept for the pump when it is the role the recipe weighs on. */
+    fun onReading(role: DeviceRole, weightG: Float, flowGS: Float?) {
+        if (!state().onRecipes || role != RecipeScale.handWeighRole()) return
+        pendingReading.set(Reading(weightG, flowGS))
+        wake.trySend(Unit)
+    }
+
+    /** Feed the hand step: the latest reading, else a tick the core asked for. */
+    private suspend fun pump() {
+        var skippedWake: Long? = null
+        while (true) {
+            // A wake this couldn't feed (a machine step, a flow) waits for
+            // the next change instead of polling.
+            val wakeAt = state().view?.nextWakeMs?.takeIf { it != skippedWake }
+            val due = wakeAt?.let { (it - monoClock()).coerceAtLeast(0) }
+            if (due == null) wake.receive() else withTimeoutOrNull(due) { wake.receive() }
+            if (!feed()) skippedWake = state().view?.nextWakeMs?.takeIf { it <= monoClock() }
+            delay(FEED_INTERVAL_MS)
+        }
+    }
+
+    /** Feed one input; false when one was due and couldn't be fed. */
+    private suspend fun feed(): Boolean {
+        val s = uiFlow.value
+        val view = s.recipeRun.view ?: return true
+        val step = view.activeStep() ?: return false
+        // Never while a machine flow runs. A tick reaches any step (the
+        // run's timeout); only a hand step takes readings.
+        if (s.machineBusyForRecipe() || !ready() || !library.recipeInputSettled) return false
+        val mono = mono()
+        val reading = pendingReading.getAndSet(null)?.takeIf { step.group == StepGroup.Hand }
+        val input = when {
+            reading != null && wantsReading(view, reading) -> buildJsonObject {
+                put("kind", "reading")
+                put("role", RecipeScale.handWeighRole().string)
+                put("weightG", reading.weightG)
+                reading.flowGS?.let { put("flowGS", it) }
+            }
+            view.nextWakeMs?.let { it <= mono } == true -> buildJsonObject { put("kind", "tick") }
+            else -> return true
+        }
+        if (!ops.tryLock()) return true
+        try {
+            val result = library.recipeHandInput("hand:observe", input, mono, wallClock())
+            if (reading != null && input["kind"]?.jsonPrimitive?.content == "reading") {
+                lastFedWeight = reading.weightG
+                armedOverFed = if (reading.weightG >= POUR_THRESHOLD_G) armedOverFed + 1 else 0
+            }
+            applyResult(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("Recipe reading not fed: ${e.message}")
+            if (library.recipeRouteStopped) notify("The recipe stopped and is waiting to be saved. Restart Crema to finish it.")
+        } finally {
+            ops.unlock()
+            refresh()
+        }
+        return true
+    }
+
+    /**
+     * Running, every reading counts (the core records at 4 Hz). Armed to
+     * start on the first pour: a reading that moved, or the second over the
+     * pour threshold in a row (the core starts on two); a cup sitting on the
+     * scale takes no cut.
+     */
+    private fun wantsReading(view: RecipeRunView, r: Reading): Boolean = when (view.phase) {
+        RunPhase.Running -> true
+        RunPhase.Armed -> view.holds.screenUntilMs != null && (
+            lastFedWeight.let { it == null || kotlin.math.abs(it - r.weightG) >= ARMED_MOVE_G } ||
+                (r.weightG >= POUR_THRESHOLD_G && armedOverFed < 2)
+            )
+        else -> false
+    }
+
+    /** Teardown: the pump stops with the scope; nothing else to release. */
+    fun close() {
+        pumpJob?.cancel()
+        screenJob?.cancel()
+    }
+
+    internal companion object {
+        /** The runner's own entry (`recipe_live_runner_action`). */
+        val RUNNER_ACTIONS = setOf(RunActionKind.Back, RunActionKind.Redo, RunActionKind.MarkDone)
+
+        /** The runner's actions on a machine step that's running or paused. */
+        val MACHINE_STEP_ACTIONS = setOf(RunActionKind.Skip, RunActionKind.End, RunActionKind.Pause, RunActionKind.Resume)
+
+        /** The actions that name a step; the run's (Start, Pause, Resume, End) don't. */
+        val STEP_ACTIONS = setOf(RunActionKind.Next, RunActionKind.Skip, RunActionKind.Back, RunActionKind.Redo, RunActionKind.MarkDone)
+
+        /** Where Start may go to the machine. */
+        val START_PHASES = setOf(RunPhase.Armed, RunPhase.Running)
+
+        /** The pump's spacing: the core's 4 Hz recording. */
+        const val FEED_INTERVAL_MS = 250L
+
+        /** An armed run's reading counts once it moved this much. */
+        const val ARMED_MOVE_G = 0.05f
+
+        /** The core's start-on-pour threshold (`START_ON_POUR_THRESHOLD_G`). */
+        const val POUR_THRESHOLD_G = 2.0f
+
+        /** The run's keep-alive wake lock: the core's 20-minute timeout plus the headless window's slack. */
+        val RUN_LOCK_MS = 20 * 60_000L + coffee.crema.headless.HeadlessWindow.CEILING_SLACK_MS
+
+        /** The core's detach entry takes the offer: on the run still open. */
+        fun detachTakes(view: RecipeRunView): Boolean =
+            view.detachOffer?.runId?.let { it == view.runId } == true && runArmedOrLive(view)
+
+        fun runnerAllowed(step: StepView, kind: RunActionKind): Boolean = when (kind) {
+            RunActionKind.Back -> step.actions.back
+            RunActionKind.Redo -> step.actions.redo
+            RunActionKind.MarkDone -> step.actions.markDone
+            else -> false
+        }
+
+        /** A hand input the core takes now (one it would refuse can't be told from a lost reply). */
+        fun handAllowed(view: RecipeRunView, step: StepView, kind: RunActionKind): Boolean = when (kind) {
+            RunActionKind.Start -> view.phase == RunPhase.Armed
+            RunActionKind.Pause -> view.phase == RunPhase.Running
+            RunActionKind.Resume -> view.phase == RunPhase.Paused
+            RunActionKind.End -> runLive(view)
+            RunActionKind.Next -> runLive(view) && step.actions.next
+            RunActionKind.Skip -> runLive(view) && step.actions.skip
+            else -> false
+        }
+
+        private fun roundUpToMinute(ms: Long): Long = (ms + 59_999) / 60_000 * 60_000
+    }
+}
