@@ -227,9 +227,14 @@
 		// Shots a frozen tab finished before it reloaded: recorded once this
 		// boot knows it isn't frozen too.
 		const bootRuntime = runtime;
+		// On the recipe boot the library is admitted only once the app is up
+		// (#1063 review 3): the frozen shots wait for it, or for the next boot.
+		let appBooted: () => void = () => {};
+		const booted = data.admission === 'recipes' ? new Promise<void>((resolve) => { appBooted = resolve; }) : null;
 		void bootChecked.then(() => {
 			if (restoreFrozen()) return;
-			void commitFrozenShots(bootRuntime);
+			if (booted) void booted.then(() => commitFrozenShots(bootRuntime));
+			else void commitFrozenShots(bootRuntime);
 			// A restore this browser didn't finish, or deletes one still owes.
 			void checkRestoreMarker();
 			// Temporary backup files a closed tab left (#310 P2w).
@@ -294,7 +299,7 @@
 			if (err instanceof OpenElsewhereError) elsewhere = true;
 			loadState = 'failed';
 			loadError = describeError(err);
-		}
+		} finally { appBooted(); }
 	});
 
 	// Shared display policy: visible-only idle deadline plus the existing
@@ -391,6 +396,14 @@
 	<CoreLoadFailed message={data.coreError} />
 {:else if elsewhere || data.elsewhere}
 	<OpenElsewhere />
+{:else if data.admission === 'recipes' && loadState === 'failed'}
+	<!-- The recipe boot failed: no writer is admitted, so nothing that reads
+	     or writes the stores renders. -->
+	<CoreLoadFailed message={loadError} />
+{:else if data.admission === 'recipes' && loadState !== 'ready'}
+	<!-- The recipe boot recovers and is admitted before any screen reads the
+	     stores (#1063 review 1): Brew's bean library migrates on first use. -->
+	<p class="t-body-sm boot-wait" role="status">Opening Crema…</p>
 {:else}
 	<CremaSidebar {app} />
 	<!-- Phone width (≤ 600 px) swaps the rail for a top bar + bottom tabs; both
@@ -424,6 +437,10 @@
 {/if}
 
 <style>
+	.boot-wait {
+		padding: 2rem;
+		color: var(--fg-3);
+	}
 	/* The content area clears the fixed side rail (--sidebar-w wide). */
 	.shell-content {
 		padding-left: var(--sidebar-w);

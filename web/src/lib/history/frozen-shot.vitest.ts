@@ -86,6 +86,24 @@ describe('a shot in a frozen tab', () => {
 		expect(p3RowsOf(getHistoryStore()).live.filter((s) => s.id === 'shot:frozen')).toHaveLength(1);
 	});
 
+	it('waits while a recipe lease fences the library, then is recorded with its debit once (#1063 review 3)', async () => {
+		freezeHere();
+		finish('shot:frozen');
+		resetTabSafetyForTest();
+		const { enterLocalRecipeWriter } = await import('#lib/history-db/recipe-capture.js');
+		const leave = enterLocalRecipeWriter();
+		try {
+			await commitFrozenShots(null);
+			expect(getHistoryStore().get('shot:frozen'), 'no row without its debit').toBeUndefined();
+			expect(getBeanStore().getBean('a')?.remaining).toBe(100);
+			expect(peekFrozenShots().map((s) => s.captured.id)).toEqual(['shot:frozen']);
+		} finally { leave(); }
+		await commitFrozenShots(null);
+		expect(getHistoryStore().get('shot:frozen')?.bagDebit).toBe(18);
+		expect(getBeanStore().getBean('a')?.remaining).toBe(82);
+		expect(p3RowsOf(getHistoryStore()).live.filter((s) => s.id === 'shot:frozen')).toHaveLength(1);
+	});
+
 	it('waits while this boot is frozen too, and is kept', async () => {
 		freezeHere();
 		finish('shot:twice');

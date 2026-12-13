@@ -256,6 +256,15 @@ export function assertOrdinaryLibraryWriter(): void {
 	if (localCapture && !committedLibraryEffect) throw new Error('Local recipe capture is committing; try again after it finishes');
 	if (admissionRequired && !committedLibraryEffect && ordinaryWriters === 0) throw new Error('Local library writer admission required');
 }
+/** Whether an ordinary library write is admitted now ([assertOrdinaryLibraryWriter]
+ * would pass). A save that writes a history row and then the library checks
+ * this first, in the same task, so it never leaves a row without its debit
+ * (#1063 review 3). */
+export function ordinaryLibraryWritable(): boolean {
+	try { assertOrdinaryLibraryWriter(); }
+	catch { return false; }
+	return true;
+}
 export function runCommittedLibraryEffect(effect: () => void): void {
 	if (!localCapture || committedLibraryEffect) throw new Error('Committed effect requires the local recipe writer');
 	committedLibraryEffect = true;

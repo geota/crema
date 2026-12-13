@@ -91,6 +91,14 @@ export interface RecipeCaptureLease {
 	keepDiscard(undo: DiscardUndo, at: At, fallbackDoseG: number | null): Promise<{ capture: CaptureCommit | null; ordinaryRowJson: string | null; output: unknown }>;
 }
 
+/** A lease that was never granted (#1063 review 2): another writer held the
+ * lock past [RecipeCaptureCoordinator.leaseWaitMs], for example the daily
+ * history snapshot's copy. Its work never ran and nothing changed, so it is
+ * not a failure: live input waits in order and asks again. */
+export class RecipeLeaseUnavailable extends Error {
+	constructor() { super('Another local writer is active'); }
+}
+
 /**
  * Local-only ordered recipe persistence. Not activated by the legacy shot path.
  * All competing input, ordinary history writes and library writers must share
@@ -116,11 +124,18 @@ export class RecipeCaptureCoordinator {
 	#idle: { release: (() => void) | null } | null = null;
 	/** Leases of this coordinator asked for and not yet over. */
 	#leases = 0;
+	/** The idle hold met another writer: asked again after [idleRetryMs]. */
+	#idleRetry: ReturnType<typeof setTimeout> | null = null;
+	/** The exclusive fence while a capture is held only in memory (#1063
+	 * review 4): `stop` lets it go, `gone` settles once it is let go. */
+	#fence: { stop: () => void; gone: Promise<unknown> } | null = null;
 
 	/** How long a lease waits for this origin's other writers to finish (1c):
 	 * a bounded wait, so this page's own idle hold and a short ordinary
 	 * history write are waited out, a writer that never ends is not. */
 	static leaseWaitMs = 2_000;
+	/** How soon an idle hold that met another writer asks again. */
+	static idleRetryMs = 250;
 
 	constructor(
 		private readonly core: RecipeCore,
@@ -264,6 +279,12 @@ export class RecipeCaptureCoordinator {
 	async #retakeIdle(): Promise<void> {
 		const idle = this.#idle;
 		if (!idle || idle.release || this.#leases) return;
+		if (this.#heldInMemory()) {
+			this.#takeFence();
+			return; // fenced until a later lease ends
+		}
+		await this.#dropFence();
+		if (this.#leases || this.#idle !== idle || idle.release) return;
 		const pending = async () => this.#halted || this.#staged !== null || this.#retained !== null || this.#ordinaryPending !== null ||
 			!!this.core.recipe_pending_kind() || await recipeBacklog(() => this.journal.read(), () => this.inbox.entries());
 		let release: (() => void) | null = null;
@@ -271,17 +292,63 @@ export class RecipeCaptureCoordinator {
 			release = await new Promise<() => void>((resolve, reject) => {
 				void withOrdinaryRecipeWriter(pending, () => new Promise<void>((leave) => resolve(leave))).catch(reject);
 			});
-		} catch { return; } // fenced until a later lease ends
+		} catch {
+			// A backlog: fenced until a later lease ends without one. Another
+			// writer (#1063 review 2): ask again once it has finished.
+			if (!(await pending().catch(() => true)) && !this.#leases && this.#idle === idle && !idle.release && !this.#idleRetry) {
+				this.#idleRetry = setTimeout(() => {
+					this.#idleRetry = null;
+					void this.#retakeIdle();
+				}, RecipeCaptureCoordinator.idleRetryMs);
+			}
+			return;
+		}
 		// A lease asked for meanwhile, or the coordinator was disposed: never hold under it.
 		if (this.#leases || this.#idle !== idle || idle.release) release();
 		else idle.release = release;
 	}
 
 	#letIdleGo(): void {
+		if (this.#idleRetry) clearTimeout(this.#idleRetry);
+		this.#idleRetry = null;
+		this.#fence?.stop();
+		this.#fence = null;
 		const idle = this.#idle;
 		const release = idle?.release;
 		if (idle) idle.release = null;
 		release?.();
+	}
+
+	/** A capture only this page's memory holds: the core's head, or a shot
+	 * handle taken from it, that the inbox couldn't store yet. */
+	#heldInMemory(): boolean {
+		return this.#heldShot !== null || !!this.core.recipe_pending_kind();
+	}
+
+	/**
+	 * While a capture is held only in memory, every ordinary writer is fenced
+	 * (#1063 review 4) by the one check they all make: each asks for the
+	 * shared writer lock only if it is available (the history owner's
+	 * writes, [ordinaryLibraryEffect], another tab's admission). The fence
+	 * is an exclusive request for that lock: queued or held, it makes the
+	 * lock unavailable. Asked for while this page's lease still holds the
+	 * lock, it follows that lease with no gap. Let go when a lease starts.
+	 */
+	#takeFence(): void {
+		if (this.#fence || !this.#idle || !navigator.locks) return;
+		const stop = new AbortController();
+		let over = false;
+		let leave: (() => void) | null = null;
+		const gone = navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', signal: stop.signal }, () => over ? undefined : new Promise<void>((done) => { leave = done; }))
+			.catch(() => {});
+		this.#fence = { stop: () => { over = true; stop.abort(); leave?.(); }, gone };
+	}
+
+	async #dropFence(): Promise<void> {
+		const fence = this.#fence;
+		this.#fence = null;
+		fence?.stop();
+		await fence?.gone;
 	}
 
 	/** Lease cannot be used after the cross-tab lock has been released. */
@@ -301,7 +368,7 @@ export class RecipeCaptureCoordinator {
 		const timer = setTimeout(() => wait.abort(), RecipeCaptureCoordinator.leaseWaitMs);
 		const result = await navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', signal: wait.signal }, async (lock) => {
 			clearTimeout(timer);
-			if (!lock) throw new Error('Another local writer is active');
+			if (!lock) throw new RecipeLeaseUnavailable();
 			const leave = enterLocalRecipeWriter();
 			let active = true;
 			let pending: Promise<unknown> | null = null;
@@ -358,9 +425,13 @@ export class RecipeCaptureCoordinator {
 				// cross-tab lock while that input's journal is still in flight.
 				if (pending) await (pending as Promise<unknown>).catch(() => {});
 				leave();
+				// A capture held only in memory: the fence is queued while this
+				// lease still holds the lock, so no ordinary writer gets between.
+				// An ordinary row still to be written goes first: its retake fences.
+				if (!this.#ordinaryPending && this.#heldInMemory()) this.#takeFence();
 			}
 		}).catch((e: unknown) => {
-			if ((e as DOMException)?.name === 'AbortError') throw new Error('Another local writer is active');
+			if ((e as DOMException)?.name === 'AbortError') throw new RecipeLeaseUnavailable();
 			throw e;
 		}).finally(() => clearTimeout(timer));
 		// A genuinely unowned shot or stale Undo uses the ordinary row path. Never await

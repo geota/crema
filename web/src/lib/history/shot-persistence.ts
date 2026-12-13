@@ -79,6 +79,7 @@ import { isBrewLog } from './model';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import type { RecipeCaptureCoordinator, RecipeCaptureLease } from './recipe-capture.js';
 import type { UnownedDelivery } from '#lib/history-db/recipe-capture.js';
+import { ordinaryLibraryWritable } from '#lib/history-db/recipe-capture.js';
 import type { CoreOutput } from '#lib/core/crema-core.js';
 
 /**
@@ -494,6 +495,10 @@ export async function commitFrozenShots(
 
 function commitFrozenShotsNow(runtime: AppRuntime | null): void {
 	if (restoreFrozen()) return;
+	// Each row and its bag debit together, or neither (#1063 review 3): while
+	// the recipe app's lease or a capture fences the library, the stash
+	// waits. All of it runs in this one task, so no lease starts between.
+	if (!ordinaryLibraryWritable()) return;
 	const done: unknown[] = [];
 	for (const shot of peekFrozenShots()) {
 		const id = shot.captured.id;

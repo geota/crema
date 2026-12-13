@@ -11,11 +11,13 @@ import { RECIPE_CAPTURE_LOCK, recipeJournal } from '#lib/history-db/recipe-captu
 import { MARKER_KEY } from '#lib/history-db/names.js';
 import { Env, openTab, row } from '#lib/history-db/test-kit.js';
 import type { RecipeCaptureCoordinator } from '#lib/history/recipe-capture.js';
+import type { CremaCore } from '#lib/core/index.js';
+import { RunActionKind } from '#lib/core/crema-core.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
 import { blankBean } from '#lib/bean/model.js';
 import { APP_OWNER_LOCK, decideBootAdmission } from './boot-admission.js';
-import { countRecipeBusy, drive, journalFile } from './local-recipe-kit.js';
+import { countRecipeBusy, drive, explicitTicks, journalFile } from './local-recipe-kit.js';
 
 const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
 vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
@@ -110,6 +112,53 @@ test('the real layout on a stage-2 history takes no admission, and the recipe ap
 	} finally { await page.close(); }
 });
 
+/** #1063 review 1: a cold load of `/` with the switch on. Brew's bean
+ * library migrates on first use, which needs admission: the shell renders
+ * no screen until the recipe app has recovered and holds it. */
+test('a cold load of the Brew screen on the recipe boot reads the stores only once admitted', async () => {
+	const page = await stage2Page(DONE);
+	const { mount, unmount, flushSync, createRawSnippet } = await import('svelte');
+	await import('#lib/testing/dom-stubs.js');
+	const Layout = (await import('../../routes/+layout.svelte')).default;
+	const Brew = (await import('../../routes/+page.svelte')).default;
+	const WithAppContext = (await import('#lib/testing/WithAppContext.svelte')).default;
+	const bootMod = await import('./app-boot.svelte.js');
+	const screens: ReturnType<typeof mount>[] = [];
+	let bootedAtFirstRead: string | null | undefined;
+	const children = createRawSnippet(() => ({
+		render: () => '<div class="route"></div>',
+		setup: (el: Element) => {
+			bootedAtFirstRead ??= bootMod.appBoot.kind;
+			screens.push(mount(WithAppContext, { target: el, props: { app: null, component: Brew } }));
+		}
+	}));
+	const target = document.body.appendChild(document.createElement('div'));
+	let shell: ReturnType<typeof mount> | null = null;
+	const errors: unknown[] = [];
+	const onError = (e: PromiseRejectionEvent | ErrorEvent) => errors.push('reason' in e ? e.reason : e.error);
+	window.addEventListener('error', onError);
+	try {
+		const data = await page.layout();
+		expect(data.admission).toBe('recipes');
+		shell = mount(Layout, { target, props: { data, children } as never });
+		flushSync();
+		expect(target.querySelector('.route'), 'no screen before the recipe app is up').toBeNull();
+		expect(target.querySelector('[role="status"]')?.textContent).toContain('Opening Crema');
+		await until(() => { flushSync(); return target.querySelector('.route') !== null; });
+		expect(target.querySelector('.route'), 'the Brew screen once admitted').not.toBeNull();
+		expect(bootedAtFirstRead, 'the recipe app had recovered and migrated the library when Brew first read it').toBe('recipes');
+		expect(errors).toEqual([]);
+	} finally {
+		window.removeEventListener('error', onError);
+		for (const screen of screens) unmount(screen);
+		if (shell) unmount(shell);
+		target.remove();
+		const { bootedRecipeApp } = await import('./app-boot.svelte.js');
+		bootedRecipeApp()?.dispose();
+		await page.close();
+	}
+});
+
 /** The switch off (the build today): the facade path exactly as before. On
  * a stage-2 history every page takes ordinary admission at load, recovers
  * first, and the boot selector chooses the facade. */
@@ -180,6 +229,124 @@ test('the recipe app admits each ordinary write kind between its leases, and non
 			library.updateBean('bean:example', { remaining: 20 });
 			expect(library.getBean('bean:example')?.remaining).toBe(20);
 		} finally { app.dispose(); }
+	} finally { await page.close(); }
+});
+
+/** The recipe app booted on `page`, with its coordinator and core. */
+async function recipeApp(page: Awaited<ReturnType<typeof stage2Page>>) {
+	await page.layout();
+	const { createLocalRecipeApp, CremaApp } = await import('./app.svelte.js');
+	const { RecipeCaptureCoordinator } = await import('#lib/history/recipe-capture.js');
+	const app = await drive(createLocalRecipeApp(null));
+	explicitTicks(app);
+	const recipe = (app as unknown as { localRecipe: RecipeCaptureCoordinator }).localRecipe;
+	await until(() => recipe.holdingIdle);
+	return { app, recipe, core: (app as unknown as { core: CremaCore }).core, CremaApp, Coordinator: RecipeCaptureCoordinator };
+}
+
+/** Hold the writer lock in `mode` from another context until the returned call. */
+function holdLock(page: Awaited<ReturnType<typeof stage2Page>>, ctx: string, mode: 'shared' | 'exclusive'): () => void {
+	let leave: (() => void) | null = null;
+	let over = false;
+	void page.env.locks.forCtx(ctx).request(RECIPE_CAPTURE_LOCK, { mode }, () => over ? undefined : new Promise<void>((done) => { leave = done; }));
+	return () => { over = true; leave?.(); };
+}
+
+/** #1063 review 2: the daily history snapshot holds the shared writer lock
+ * while it copies the database. A lease that waits past its bound was never
+ * granted and changed nothing: live input waits in its place and runs once
+ * the copy is done, an explicit action is refused, and nothing stops. */
+test('a lease kept waiting by the snapshot copy keeps live input in order and stops nothing', async () => {
+	const page = await stage2Page(DONE);
+	try {
+		const { app, core, Coordinator } = await recipeApp(page);
+		try {
+			const copyDone = holdLock(page, `${page.tab.ctx}/w-snapshot`, 'shared');
+			await expect(drive(app.localRecipeHandAction({ runId: 'run:example', action: RunActionKind.Start } as never))).rejects.toThrow('Another local writer');
+			expect(app.localRecipeStopped, 'a refused action stops nothing').toBe(false);
+			const order: string[] = [];
+			const first = core.onTick(performance.now()).then(() => order.push('first'));
+			const second = core.onTick(performance.now() + 1).then(() => order.push('second'));
+			await vi.advanceTimersByTimeAsync(Coordinator.leaseWaitMs * 3);
+			expect(order, 'waiting, not dropped').toEqual([]);
+			expect(app.localRecipeStopped).toBe(false);
+			copyDone();
+			await drive(Promise.all([first, second]));
+			expect(order, 'in their order').toEqual(['first', 'second']);
+			expect(app.localRecipeStopped).toBe(false);
+		} finally { app.dispose(); }
+	} finally { await page.close(); }
+});
+
+/** #1063 review 2: an idle hold that meets another writer asks again once
+ * that writer has finished, without waiting for a later lease. */
+test('the idle hold is taken again once a competing writer finishes', async () => {
+	const page = await stage2Page(DONE);
+	try {
+		const { app, recipe, Coordinator } = await recipeApp(page);
+		try {
+			let other: (() => void) | null = null;
+			await drive(recipe.exclusive(async () => { other = holdLock(page, 'other-writer', 'exclusive'); }));
+			await vi.advanceTimersByTimeAsync(Coordinator.idleRetryMs * 2);
+			expect(recipe.holdingIdle, 'not under another writer').toBe(false);
+			other!();
+			await vi.advanceTimersByTimeAsync(Coordinator.idleRetryMs * 2);
+			expect(recipe.holdingIdle, 'taken again without a lease').toBe(true);
+		} finally { app.dispose(); }
+	} finally { await page.close(); }
+});
+
+/** #1063 review 4: a capture the inbox couldn't store stays only in this
+ * page's memory (the core's head). Every ordinary writer is fenced by the
+ * one check they share, the writer lock: the history owner's row write and
+ * a short library effect are refused until a later lease ends without it. */
+test('a capture held only in memory fences the history owner and library effects', async () => {
+	const page = await stage2Page(DONE);
+	try {
+		const { app, recipe } = await recipeApp(page);
+		try {
+			// The core keeps a head this page couldn't store: its pending kind.
+			const seat = recipe as unknown as { core: object };
+			const real = seat.core;
+			seat.core = new Proxy(real, { get: (target, prop) => {
+				if (prop === 'recipe_pending_kind') return () => 'shot';
+				const value: unknown = Reflect.get(target, prop);
+				return typeof value === 'function' ? value.bind(target) : value;
+			} });
+			await drive(recipe.exclusive(async () => {}));
+			await vi.advanceTimersByTimeAsync(50);
+			expect(recipe.holdingIdle).toBe(false);
+			const before = page.busy.count;
+			const late = page.tab.client.capture(row('shot:ordinary-c', 3));
+			await vi.advanceTimersByTimeAsync(50);
+			expect(page.busy.count, 'the history owner was refused').toBeGreaterThan(before);
+			await expect(drive(recipe.ordinaryLibraryEffect(() => {}))).rejects.toThrow('Another tab');
+			seat.core = real; // stored: the core holds it no longer
+			await drive(recipe.exclusive(async () => {}));
+			await until(() => recipe.holdingIdle);
+			expect(await drive(late), 'the refused row lands once the capture is stored').toBe('written');
+		} finally { app.dispose(); }
+	} finally { await page.close(); }
+});
+
+/** #1063 review 5: the app owner goes when the recipe boot fails (an older
+ * facade tab still holds its admission), and once a torn-down app's input
+ * has stopped, so no tab is kept out by one that no longer runs it. */
+test('the recipe app owner is let go when its boot fails and when the app is torn down', async () => {
+	const page = await stage2Page(DONE);
+	try {
+		expect((await page.layout()).elsewhere).toBe(false);
+		expect(page.owns()).toBe(true);
+		const { createBootedApp } = await import('./app-boot.svelte.js');
+		const facade = holdLock(page, 'facade-tab', 'shared');
+		await expect(drive(createBootedApp(null))).rejects.toThrow('Another local writer');
+		expect(page.owns(), 'a failed boot lets it go').toBe(false);
+		facade();
+		const app = await drive(createBootedApp(null));
+		expect(page.owns(), 'owned again by the booted app').toBe(true);
+		app.dispose();
+		await until(() => !page.owns());
+		expect(page.owns(), 'let go once its input has stopped').toBe(false);
 	} finally { await page.close(); }
 });
 
