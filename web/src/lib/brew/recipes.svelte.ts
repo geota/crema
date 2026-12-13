@@ -412,6 +412,36 @@ export class RecipeStore {
 		return doc ? JSON.stringify(doc) : null;
 	}
 
+	/** {@link docJson}, parsed: what the one editor opens (R11). */
+	doc(id: string): (RecipeRow & { id: string }) | null {
+		const json = this.docJson(id);
+		return json ? (JSON.parse(json) as RecipeRow & { id: string }) : null;
+	}
+
+	/**
+	 * The live stored recipes today's screens can't show (a Shot, Water or
+	 * mixed recipe), by name: the one editor lists them on the recipe boot.
+	 * A row from a newer Crema is left out (it can't be edited here).
+	 */
+	get docOnlyRows(): { id: string; name: string }[] {
+		return this.views
+			.filter((v) => v.id && v.deletedAt == null && !v.opaque && v.recipe == null)
+			.map((v) => ({ id: v.id as string, name: v.name ?? '' }))
+			.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	/**
+	 * Write a recipe from the one editor (create or replace by id) and
+	 * persist. A built-in is never written: the editor saves a copy first.
+	 */
+	putDoc(doc: RecipeRow & { id: string }): boolean {
+		if (isBuiltinRecipe(doc.id)) return false;
+		const row = { ...doc, updatedAt: Date.now() };
+		const idx = this.rows.findIndex((r) => r.id === doc.id);
+		this.rows = idx >= 0 ? this.rows.map((r, i) => (i === idx ? row : r)) : [row, ...this.rows];
+		return this.persist();
+	}
+
 	/**
 	 * What the core's list views read (§5): the stored rows, then each
 	 * built-in in the stored shape, with its last use on this device.
@@ -499,7 +529,7 @@ export class RecipeStore {
 	}
 
 	/** The rank a recipe newly marked favourite takes: after the last pin. */
-	private nextPinRank(): number {
+	nextPinRank(): number {
 		return this.views.reduce((m, v) => (v.pinRank != null && v.pinRank >= m ? v.pinRank + 1 : m), 0);
 	}
 
