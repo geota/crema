@@ -70,8 +70,11 @@ class TappingBleTransport(
     // delegate's own transport.
     override fun boundTransport(): BleTransport = delegate.boundTransport()
 
-    override suspend fun <T> admit(request: coffee.crema.ble.LinkRequest, block: suspend () -> T): T =
-        delegate.admit(request, block)
+    override suspend fun <T> admit(
+        request: coffee.crema.ble.LinkRequest,
+        release: suspend () -> Unit,
+        block: suspend () -> T,
+    ): T = delegate.admit(request, release, block)
 
     override fun setAppForeground(foreground: Boolean) = delegate.setAppForeground(foreground)
 

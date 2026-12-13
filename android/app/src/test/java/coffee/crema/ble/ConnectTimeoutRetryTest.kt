@@ -37,6 +37,8 @@ class ConnectTimeoutRetryTest {
     private open class FakeTransport(
         private val timeoutOn: Set<Int> = emptySet(),
         private val hangOn: Set<Int> = emptySet(),
+        /** Advertisement waits that hear nothing. */
+        private val unseenOn: Set<Int> = emptySet(),
     ) : BleTransport {
         val connects = AtomicInteger()
         val advertWaits = AtomicInteger()
@@ -44,14 +46,13 @@ class ConnectTimeoutRetryTest {
         /** Every attempt's request for the radio, in order. */
         val requests: MutableList<LinkRequest> = Collections.synchronizedList(mutableListOf())
         private val state = MutableStateFlow(BleTransport.ConnState.DISCONNECTED)
-        override suspend fun <T> admit(request: LinkRequest, block: suspend () -> T): T {
+        override suspend fun <T> admit(request: LinkRequest, release: suspend () -> Unit, block: suspend () -> T): T {
             requests += request
-            return super.admit(request, block)
+            return super.admit(request, release, block)
         }
         override fun scan(matches: (name: String) -> Boolean): Flow<BleTransport.ScanMatch> = emptyFlow()
         override suspend fun awaitAdvertisement(device: BleTransport.DeviceHandle, timeoutMs: Long): Boolean {
-            advertWaits.incrementAndGet()
-            return true
+            return advertWaits.incrementAndGet() !in unseenOn
         }
         override suspend fun connect(device: BleTransport.DeviceHandle) {
             val n = connects.incrementAndGet()
@@ -209,6 +210,61 @@ class ConnectTimeoutRetryTest {
             val (first, kicked) = t.requests
             assertTrue(first.admission is Admission.Sighted && !first.urgent, "$first")
             assertTrue(kicked.admission is Admission.Sighted && kicked.urgent, "no direct connect on a kick: $kicked")
+        } finally {
+            m.close()
+        }
+    }
+
+    @Test
+    fun `a remembered scale not heard advertising gets one short direct connect at once`() {
+        val status = Collections.synchronizedList(mutableListOf<String>())
+        // Codex #1062: a Bookoo that advertises rarely (or a screen-off scan
+        // that hears nothing) used to wait ~3 min for the autoConnect tier.
+        val t = FakeTransport(unseenOn = setOf(1))
+        val m = scale(t, status)
+        try {
+            m.connect(Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01"), "BOOKOO_SC 1111")
+            assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
+            assertEquals(1, t.connects.get())
+            assertEquals(2, t.requests.size, "${t.requests}")
+            assertTrue(t.requests[0].admission is Admission.Sighted, "${t.requests[0]}")
+            assertEquals(Admission.Direct(LinkScheduler.USER_RETRY_MS), t.requests[1].admission, "through the slot, capped short")
+            assertEquals(LinkRole.CUP_SCALE, t.requests[1].role)
+        } finally {
+            m.close()
+        }
+    }
+
+    @Test
+    fun `the user's Retry with no session connects directly on its first attempt`() {
+        val status = Collections.synchronizedList(mutableListOf<String>())
+        val t = FakeTransport()
+        val m = scale(t, status)
+        try {
+            m.connect(Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01"), "BOOKOO_SC 1111", userRetry = true)
+            assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
+            assertEquals(LinkRequest(LinkRole.CUP_SCALE, t.requests[0].device, Admission.Direct(LinkScheduler.USER_RETRY_MS), urgent = true), t.requests[0])
+            assertEquals(0, t.advertWaits.get())
+        } finally {
+            m.close()
+        }
+    }
+
+    @Test
+    fun `the user's Retry during the backoff makes the attempt it wakes direct`() {
+        val status = Collections.synchronizedList(mutableListOf<String>())
+        val t = FakeTransport(timeoutOn = setOf(1))
+        val m = scale(t, status)
+        try {
+            m.autoReconnectEnabled = true
+            m.connect(Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01"), "BOOKOO_SC 1111")
+            val deadline = System.currentTimeMillis() + 10_000
+            while (m.reconnectPhase != ReconnectKicker.Phase.WAITING && System.currentTimeMillis() < deadline) Thread.sleep(5)
+            assertEquals(ReconnectKicker.Phase.WAITING, m.reconnectPhase)
+            assertEquals(ReconnectKicker.Result.KICKED, m.kickReconnect(ReconnectTrigger.USER_RETRY))
+            assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
+            assertEquals(2, t.requests.size, "${t.requests}")
+            assertEquals(Admission.Direct(LinkScheduler.USER_RETRY_MS), t.requests[1].admission)
         } finally {
             m.close()
         }

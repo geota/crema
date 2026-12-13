@@ -193,11 +193,11 @@ class GrinderBleManager(
             kicker = kicker,
             lurkPolicy = { lurkPolicy() },
             establishPending = if (transport.supportsPendingConnect) {
-                { establish(device, advertisedName, firstConnect = false, pending = true) }
+                { establish(device, advertisedName, gen, firstConnect = false, pending = true) }
             } else {
                 null
             },
-            establish = { firstConnect -> establish(device, advertisedName, firstConnect) },
+            establish = { firstConnect -> establish(device, advertisedName, gen, firstConnect) },
             awaitDrop = {
                 transport.connectionState(device).first {
                     it == BleTransport.ConnState.FAILED || it == BleTransport.ConnState.DISCONNECTED
@@ -223,6 +223,7 @@ class GrinderBleManager(
     private suspend fun establish(
         device: BleTransport.DeviceHandle,
         advertisedName: String,
+        gen: Int,
         firstConnect: Boolean,
         pending: Boolean = false,
     ) {
@@ -238,7 +239,12 @@ class GrinderBleManager(
         }
         // Connect, discovery, the MTU and the subscription hold the radio
         // alone ([BleTransport.admit]), last in line after the DE1 and scales.
-        transport.admit(LinkRequest(LinkRole.GRINDER, device, admission, urgent)) {
+        // A failed or withdrawn attempt (a shot started) closes its link
+        // before the radio is handed on; a newer session's is left alone.
+        val release: suspend () -> Unit = {
+            if (gen == sessionGen) runCatching { transport.disconnect(device) }
+        }
+        transport.admit(LinkRequest(LinkRole.GRINDER, device, admission, urgent), release) {
             linkAndSubscribe(device, advertisedName, pending)
         }
     }

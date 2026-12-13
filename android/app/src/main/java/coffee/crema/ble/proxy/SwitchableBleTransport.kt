@@ -85,8 +85,11 @@ class SwitchableBleTransport(initial: BleTransport) : BleTransport {
 
     override fun boundTransport(): BleTransport = current.boundTransport()
 
-    override suspend fun <T> admit(request: coffee.crema.ble.LinkRequest, block: suspend () -> T): T =
-        current.admit(request, block)
+    override suspend fun <T> admit(
+        request: coffee.crema.ble.LinkRequest,
+        release: suspend () -> Unit,
+        block: suspend () -> T,
+    ): T = current.admit(request, release, block)
 
     override fun setAppForeground(foreground: Boolean) {
         this.foreground = foreground

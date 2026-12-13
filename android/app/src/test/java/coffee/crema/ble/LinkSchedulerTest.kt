@@ -32,15 +32,20 @@ class LinkSchedulerTest {
     private val cup = Handle("CU:01")
     private val dose = Handle("DO:01")
     private val grinder = Handle("GR:01")
+    private val otherDose = Handle("DO:02")
 
-    private class Rig(val scheduler: LinkScheduler<String>, val scanRunning: MutableStateFlow<Boolean>) {
+    private class Rig(
+        val scheduler: LinkScheduler<String>,
+        val scanRunning: MutableStateFlow<Boolean>,
+        val known: MutableSet<String>,
+    ) {
         var keepers = 0
     }
 
     private fun TestScope.rig(): Rig {
         val running = MutableStateFlow(true)
         lateinit var r: Rig
-        val known = setOf(de1, cup, dose, grinder).map { it.address }
+        val known = setOf(de1, cup, dose, grinder, otherDose).map { it.address }.toMutableSet()
         val s = LinkScheduler<String>(
             scope = backgroundScope,
             nowMs = { currentTime },
@@ -55,7 +60,7 @@ class LinkSchedulerTest {
             },
             scanRunning = running,
         )
-        r = Rig(s, running)
+        r = Rig(s, running, known)
         return r
     }
 
@@ -133,9 +138,9 @@ class LinkSchedulerTest {
         for (d in listOf(grinder, dose, cup, de1)) r.scheduler.sighted(d.address)
         advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
         assertEquals(listOf("DE1"), order, "only the DE1 holds the radio")
-        // The DE1 takes 3 s: past the 2 s freshness, but the others were seen
-        // when the scan stopped, so they follow without a new scan.
-        advanceTimeBy(3_000)
+        // The DE1 takes 1 s: the others' sightings are still fresh at their
+        // grants, so they follow without a new scan.
+        advanceTimeBy(1_000)
         gates[3].complete(Unit)
         runCurrent()
         assertEquals(listOf("DE1", "CUP_SCALE"), order)
@@ -201,31 +206,142 @@ class LinkSchedulerTest {
         r.scheduler.sighted(cup.address)
         advanceTimeBy(LinkScheduler.PAUSE_MS + LinkScheduler.ATTEMPT_MS + 1)
         assertTrue(hung.await().exceptionOrNull() is BleLinkException)
+        // The cup scale's sighting aged while the DE1 held the radio, and the
+        // 20 s paused didn't count against its own wait: the scan runs again.
+        assertFalse(r.scheduler.scanPaused.value)
+        assertEquals(-1L, cupAt)
+        r.scheduler.sighted(cup.address)
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
         next.await()
-        assertEquals(LinkScheduler.PAUSE_MS + LinkScheduler.ATTEMPT_MS, cupAt)
+        assertEquals(LinkScheduler.PAUSE_MS * 2 + LinkScheduler.ATTEMPT_MS + 1, cupAt)
     }
 
     @Test
-    fun `a kicked attempt goes first`() = runTest {
+    fun `the DE1 goes first among those who can go, a kick first within a role`() = runTest {
         val r = rig()
         val holder = CompletableDeferred<Unit>()
         val order = mutableListOf<String>()
+        val first = async { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup)) { holder.await() } }
+        runCurrent()
+        r.scheduler.sighted(cup.address)
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+        fun go(role: LinkRole, device: BleTransport.DeviceHandle, urgent: Boolean, tag: String) =
+            async { r.scheduler.admit(sighted(role, device, urgent)) { order += tag } }
+        // Codex #1062: a kicked grinder used to win the slot over a ready DE1.
+        val attempts = listOf(
+            go(LinkRole.GRINDER, grinder, urgent = true, "grinder"),
+            go(LinkRole.DOSE_SCALE, dose, urgent = false, "dose"),
+            go(LinkRole.DOSE_SCALE, otherDose, urgent = true, "kicked dose"),
+            go(LinkRole.DE1, de1, urgent = false, "de1"),
+        )
+        runCurrent()
+        for (d in listOf(grinder, dose, otherDose, de1)) r.scheduler.sighted(d.address)
+        holder.complete(Unit)
+        first.await()
+        attempts.forEach { it.await() }
+        assertEquals(listOf("de1", "kicked dose", "dose", "grinder"), order)
+    }
+
+    @Test
+    fun `an unseen DE1 doesn't hold up a device that was seen`() = runTest {
+        val r = rig()
+        var cupRan = false
+        val de1Attempt = async { runCatching { r.scheduler.admit(sighted(LinkRole.DE1, de1)) {} } }
+        val cupAttempt = async { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup)) { cupRan = true } }
+        runCurrent()
+        r.scheduler.sighted(cup.address)
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+        cupAttempt.await()
+        assertTrue(cupRan)
+        de1Attempt.cancel()
+    }
+
+    @Test
+    fun `a sighting from before a long hold doesn't get the radio`() = runTest {
+        val r = rig()
+        // Codex #1062: the DE1 got the slot at 19.3 s on a sighting from 0 s.
+        val holder = async { runCatching { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup)) { awaitCancellation() } } }
+        var de1At = -1L
+        val de1Attempt = async { r.scheduler.admit(sighted(LinkRole.DE1, de1)) { de1At = currentTime } }
+        runCurrent()
+        r.scheduler.sighted(cup.address)
+        runCurrent()
+        advanceTimeBy(1)
+        r.scheduler.sighted(de1.address)
+        advanceTimeBy(LinkScheduler.PAUSE_MS + LinkScheduler.ATTEMPT_MS)
+        assertTrue(holder.await().exceptionOrNull() is BleLinkException)
+        runCurrent()
+        assertEquals(-1L, de1At, "a DE1 last heard 20 s ago may have gone back to sleep")
+        assertFalse(r.scheduler.scanPaused.value, "the scan runs again to hear it")
+        r.scheduler.sighted(de1.address)
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+        de1Attempt.await()
+        assertTrue(de1At > LinkScheduler.ATTEMPT_MS)
+    }
+
+    @Test
+    fun `the packet that made a device known counts as its sighting`() = runTest {
+        val r = rig()
+        val fresh = Handle("FE:ED:00:00:00:01")
+        // The raw scan hook hears it before the transport has a handle for it.
+        r.scheduler.sighted(fresh.address, "first packet")
+        assertEquals(null, r.scheduler.lastSighting(fresh.address))
+        // The transport makes the handle, then offers the same packet again
+        // (NordicBleTransport.scan): the attempt that follows needs no second
+        // advertisement.
+        r.known += fresh.address
+        r.scheduler.sighted(fresh.address, "first packet")
+        var ran = false
+        val attempt = async { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, fresh)) { ran = true } }
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+        attempt.await()
+        assertTrue(ran)
+    }
+
+    @Test
+    fun `a sighting wakes a waiter whose scan never reported running`() = runTest {
+        val r = rig()
+        r.scanRunning.value = false
+        // Codex #1062: the scan's brief "running" was conflated away and the
+        // best waiter sat on the scan start, blocking everyone behind it.
+        val order = mutableListOf<String>()
+        val de1Attempt = async { r.scheduler.admit(sighted(LinkRole.DE1, de1)) { order += "de1" } }
+        val cupAttempt = async { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup)) { order += "cup" } }
+        runCurrent()
+        advanceTimeBy(1_000)
+        r.scheduler.sighted(de1.address)
+        r.scheduler.sighted(cup.address)
+        runCurrent()
+        de1Attempt.await()
+        cupAttempt.await()
+        assertEquals(listOf("de1", "cup"), order)
+        assertTrue(currentTime < 2_000, "no stall: ${currentTime}ms")
+        assertFalse(r.scheduler.scanPaused.value)
+    }
+
+    @Test
+    fun `a waiter that can't go never keeps the scan paused`() = runTest {
+        val r = rig()
+        val holder = CompletableDeferred<Unit>()
         val first = async { r.scheduler.admit(sighted(LinkRole.DE1, de1)) { holder.await() } }
         runCurrent()
         r.scheduler.sighted(de1.address)
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+        // Unseen while the scan was paused.
+        val cupAttempt = async { runCatching { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup)) {} } }
         runCurrent()
-        val cupAttempt = async { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup)) { order += "cup" } }
-        val doseAttempt = async { r.scheduler.admit(sighted(LinkRole.DOSE_SCALE, dose, urgent = true)) { order += "dose" } }
-        runCurrent()
-        // Both were seen before the scan stopped for the DE1.
-        r.scheduler.sighted(cup.address)
-        r.scheduler.sighted(dose.address)
-        runCurrent()
+        r.scanRunning.value = false
         holder.complete(Unit)
         first.await()
-        cupAttempt.await()
-        doseAttempt.await()
-        assertEquals(listOf("dose", "cup"), order)
+        runCurrent()
+        assertFalse(r.scheduler.scanPaused.value, "the scan resumes for the cup scale")
+        assertEquals(1, r.keepers)
+        // Its wait started over when the scan was let run: no failure yet.
+        advanceTimeBy(LinkScheduler.SIGHTING_WAIT_MS / 2)
+        assertTrue(cupAttempt.isActive)
+        r.scheduler.sighted(cup.address)
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+        assertTrue(cupAttempt.await().isSuccess)
     }
 
     @Test
@@ -253,6 +369,126 @@ class LinkSchedulerTest {
         advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
         doseAttempt.await()
         assertEquals(listOf("cup", "dose"), ran)
+    }
+
+    @Test
+    fun `a held attempt goes when the shot hold runs out, even if the shot's end never comes`() = runTest {
+        val r = rig()
+        r.scheduler.setShotActive(true)
+        var ranAt = -1L
+        val retry = async {
+            r.scheduler.admit(LinkRequest(LinkRole.DOSE_SCALE, dose, Admission.Direct(LinkScheduler.USER_RETRY_MS), urgent = true)) {
+                ranAt = currentTime
+            }
+        }
+        advanceTimeBy(LinkScheduler.SHOT_HOLD_MAX_MS - 1)
+        assertEquals(-1L, ranAt, "held while the shot runs")
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 2)
+        retry.await()
+        assertTrue(ranAt in LinkScheduler.SHOT_HOLD_MAX_MS..LinkScheduler.SHOT_HOLD_MAX_MS + LinkScheduler.PAUSE_MS, "ran at $ranAt")
+    }
+
+    @Test
+    fun `a background connect for the dose scale or grinder waits out a shot`() = runTest {
+        val r = rig()
+        val pending = LinkRequest(LinkRole.DOSE_SCALE, dose, Admission.Pending)
+        val starts = mutableListOf<Long>()
+        var released = 0
+        val linked = CompletableDeferred<Unit>()
+        // Armed before the shot: withdrawn when it starts, its link closed.
+        val attempt = async {
+            r.scheduler.admit(pending, release = { released++ }) {
+                starts += currentTime
+                linked.await()
+                "linked"
+            }
+        }
+        runCurrent()
+        assertEquals(listOf(0L), starts)
+        advanceTimeBy(1_000)
+        r.scheduler.setShotActive(true)
+        runCurrent()
+        assertEquals(1, released, "withdrawn when the shot starts")
+        advanceTimeBy(30_000)
+        assertEquals(1, starts.size, "nothing connects, discovers or subscribes during the shot")
+        r.scheduler.setShotActive(false)
+        runCurrent()
+        assertEquals(listOf(0L, 31_000L), starts, "armed again after it")
+        linked.complete(Unit)
+        assertEquals("linked", attempt.await())
+        // The cup scale's background connect isn't held.
+        r.scheduler.setShotActive(true)
+        var cupRan = false
+        r.scheduler.admit(LinkRequest(LinkRole.CUP_SCALE, cup, Admission.Pending)) { cupRan = true }
+        assertTrue(cupRan)
+    }
+
+    @Test
+    fun `a failed attempt closes its link before the next one starts`() = runTest {
+        val r = rig()
+        val events = mutableListOf<String>()
+        val hung = async {
+            runCatching {
+                r.scheduler.admit(
+                    sighted(LinkRole.CUP_SCALE, cup),
+                    release = {
+                        events += "close start"
+                        kotlinx.coroutines.delay(1_000)
+                        events += "close done"
+                    },
+                ) { awaitCancellation() }
+            }
+        }
+        runCurrent()
+        r.scheduler.sighted(cup.address)
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+        val next = async { r.scheduler.admit(LinkRequest(LinkRole.DOSE_SCALE, dose, Admission.Direct(LinkScheduler.USER_RETRY_MS))) { events += "dose" } }
+        advanceTimeBy(LinkScheduler.ATTEMPT_MS)
+        assertEquals(listOf("close start"), events, "the slot is still held while the link closes")
+        advanceTimeBy(1_000 + LinkScheduler.PAUSE_MS + 1)
+        assertTrue(hung.await().exceptionOrNull() is BleLinkException)
+        next.await()
+        assertEquals(listOf("close start", "close done", "dose"), events)
+    }
+
+    @Test
+    fun `a stuck link close is bounded`() = runTest {
+        val r = rig()
+        val failing = async {
+            runCatching {
+                r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup), release = { awaitCancellation() }) { error("subscribe failed") }
+            }
+        }
+        runCurrent()
+        r.scheduler.sighted(cup.address)
+        advanceTimeBy(LinkScheduler.PAUSE_MS + LinkScheduler.RELEASE_CAP_MS + 1)
+        assertTrue(failing.await().exceptionOrNull() is IllegalStateException)
+        assertFalse(r.scheduler.scanPaused.value)
+    }
+
+    @Test
+    fun `an attempt cancelled while it only waited closes nothing`() = runTest {
+        val r = rig()
+        var released = 0
+        val waiter = async { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup), release = { released++ }) {} }
+        runCurrent()
+        waiter.cancel()
+        runCurrent()
+        assertEquals(0, released)
+        // Cancelled once it started: closed.
+        val started = CompletableDeferred<Unit>()
+        val holder = async {
+            r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup), release = { released++ }) {
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        runCurrent()
+        r.scheduler.sighted(cup.address)
+        started.await()
+        holder.cancel()
+        runCurrent()
+        assertEquals(1, released)
     }
 
     @Test

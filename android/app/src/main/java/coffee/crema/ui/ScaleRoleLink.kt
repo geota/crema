@@ -266,8 +266,10 @@ internal class ScaleRoleLink(
     }
 
     /** The remembered scale by address when the transport can reach it
-     *  (scan-free: it connects once seen), else the role's name scan. */
-    fun directOrScan() {
+     *  (scan-free: it connects once seen), else the role's name scan. The
+     *  user's Retry ([userRetry]) makes that connect's first attempt one
+     *  short direct connect. */
+    fun directOrScan(userRetry: Boolean = false) {
         if (flashPause.holdConnect() || linkBarred()) return
         // A remote follows its hub roster, not identities it saved while local.
         if (remote()) {
@@ -283,7 +285,7 @@ internal class ScaleRoleLink(
             val codecName = name ?: direct?.name
             if (direct != null && codecName != null && addr.equals(direct.address, ignoreCase = true) && !isOtherRole(direct.address)) {
                 cancelScan()
-                manager.connect(direct, codecName)
+                manager.connect(direct, codecName, userRetry)
             } else {
                 timeline?.mark(label, ReconnectPhase.SCAN)
                 // A local reconnect may only recover its remembered device.
@@ -387,7 +389,7 @@ internal class ScaleRoleLink(
                 if (!kickDebouncer.tryAcquire(label)) return
                 appendLog("$label: connecting now (${trigger.label})")
                 timeline?.begin(label, trigger)
-                directOrScan()
+                directOrScan(userRetry = trigger == ReconnectTrigger.USER_RETRY)
             }
         }
     }

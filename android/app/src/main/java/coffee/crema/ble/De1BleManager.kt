@@ -266,7 +266,7 @@ class De1BleManager(
             } else {
                 null
             },
-            establish = { firstConnect -> establish(device, firstConnect = firstConnect) },
+            establish = { firstConnect -> establish(device, gen, firstConnect = firstConnect) },
             awaitDrop = {
                 transport.connectionState(device).first {
                     it == BleTransport.ConnState.FAILED || it == BleTransport.ConnState.DISCONNECTED
@@ -314,7 +314,7 @@ class De1BleManager(
      * initial attempt (open the recorder, "Connecting…") from a reconnect
      * ("Reconnecting…") so the recorder ref-count stays balanced across drops.
      */
-    private suspend fun establish(device: BleTransport.DeviceHandle, firstConnect: Boolean) {
+    private suspend fun establish(device: BleTransport.DeviceHandle, gen: Int, firstConnect: Boolean) {
         _state.value = State.CONNECTING
         consecutiveWriteFailures = 0 // fresh link, fresh dead-link budget
         onStatus(if (firstConnect) "Connecting…" else "Reconnecting…")
@@ -331,6 +331,15 @@ class De1BleManager(
             }
             afterLinked(device)
         }
+        // An attempt that fails or is cut off after it started (the slot's
+        // cap can land mid-subscribe) closes its half-open link before the
+        // radio is handed on; a newer session's link is left alone.
+        val release: suspend () -> Unit = {
+            if (gen == sessionGen) {
+                runCatching { transport.disconnect(device) }
+                    .onFailure { Log.w(TAG, "DE1 release after a failed attempt failed", it) }
+            }
+        }
         if (transport.isLinkHeldByStack(device)) {
             // This device's stack still holds a GATT link to the DE1 (another
             // client, or a client the OS hasn't let go of). A connected DE1
@@ -339,7 +348,7 @@ class De1BleManager(
             // at once.
             consecutiveAdvertMisses = 0
             if (!firstConnect) onStatus("DE1 link is still open on this device — reusing it")
-            transport.admit(LinkRequest(LinkRole.DE1, device, Admission.Direct(LinkScheduler.ATTEMPT_MS), urgent), linked)
+            transport.admit(LinkRequest(LinkRole.DE1, device, Admission.Direct(LinkScheduler.ATTEMPT_MS), urgent), release, linked)
         } else {
             // Wait for the DE1 to advertise before connecting. A machine that
             // power-cycled (e.g. a power outage — the reported case in
@@ -356,7 +365,7 @@ class De1BleManager(
                 timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.SCAN)
             }
             try {
-                transport.admit(LinkRequest(LinkRole.DE1, device, Admission.Sighted(RECONNECT_SCAN_TIMEOUT_MS), urgent)) {
+                transport.admit(LinkRequest(LinkRole.DE1, device, Admission.Sighted(RECONNECT_SCAN_TIMEOUT_MS), urgent), release) {
                     consecutiveAdvertMisses = 0
                     _state.value = State.CONNECTING
                     if (!firstConnect) onStatus("Reconnecting…")
@@ -383,7 +392,7 @@ class De1BleManager(
                 onStatus("DE1 not seen advertising — trying a direct connect")
                 _state.value = State.CONNECTING
                 onStatus("Reconnecting…")
-                transport.admit(LinkRequest(LinkRole.DE1, device, Admission.Direct(LinkScheduler.ATTEMPT_MS)), linked)
+                transport.admit(LinkRequest(LinkRole.DE1, device, Admission.Direct(LinkScheduler.ATTEMPT_MS)), release, linked)
             }
         }
         seedReads(device)

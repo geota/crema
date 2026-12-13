@@ -254,7 +254,8 @@ class NordicBleTransport(context: Context) : BleTransport {
         }
     }
 
-    override suspend fun <T> admit(request: LinkRequest, block: suspend () -> T): T = linkScheduler.admit(request, block)
+    override suspend fun <T> admit(request: LinkRequest, release: suspend () -> Unit, block: suspend () -> T): T =
+        linkScheduler.admit(request, release, block)
 
     override fun setAppForeground(foreground: Boolean) = linkScheduler.setForeground(foreground)
 
@@ -279,6 +280,10 @@ class NordicBleTransport(context: Context) : BleTransport {
                 states.getOrPut(handle) {
                     MutableStateFlow(BleTransport.ConnState.DISCONNECTED)
                 }
+                // The packet that matched counts as a sighting: the raw hook
+                // above heard it before this handle existed, so it was not
+                // yet a device this app connects.
+                runCatching { linkScheduler.sighted(peripheral.address, peripheral) }
                 BleTransport.ScanMatch(handle, name)
             }
 
