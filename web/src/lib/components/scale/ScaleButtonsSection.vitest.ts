@@ -65,7 +65,7 @@ function choose(select: HTMLSelectElement, value: string): void {
 	flushSync();
 }
 
-/** The Devices page over a fake app whose scale reports `caps`. */
+/** The Devices page over a fake app whose scale reports `caps`, its settings open. */
 function renderPage(caps: Partial<ScaleCapabilities> | null, model: string | null): HTMLElement {
 	const snapshot: UiSnapshot = {
 		...INITIAL_SNAPSHOT,
@@ -79,6 +79,9 @@ function renderPage(caps: Partial<ScaleCapabilities> | null, model: string | nul
 	const app = { state: { current: snapshot } } as unknown as CremaApp;
 	const target = document.body.appendChild(document.createElement('div'));
 	cmp = mount(WithAppContext, { target, props: { app, component: DevicesPage } });
+	flushSync();
+	// The section sits in the brew scale's settings, behind its cog (#988).
+	target.querySelector<HTMLButtonElement>('[aria-label="Brew scale settings"]')?.click();
 	flushSync();
 	return target;
 }
