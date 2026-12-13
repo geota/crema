@@ -1049,6 +1049,10 @@ internal fun ScaleRoleRow(
     onConnect: (String) -> Unit,
     onForget: () -> Unit,
     onRetry: () -> Unit = {},
+    /** The role's one-line job, under its status (the Scales sheet). */
+    job: String? = null,
+    /** The chooser, inside the row while this role is pairing (the Scales sheet). */
+    chooser: (@Composable () -> Unit)? = null,
 ) {
     val key = if (role == coffee.crema.core.ScaleRole.Cup) "scale" else "dose-scale"
     val view = ui.scaleRoleView(role)
@@ -1064,12 +1068,14 @@ internal fun ScaleRoleRow(
                     Box(Modifier.size(7.dp).clip(CircleShape).background(if (view.connected) CremaTheme.telemetry.success else MaterialTheme.colorScheme.outline))
                     Text(view.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                job?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             view.linkAction?.let { action ->
                 CremaButton(onClick = { onConnect(key) }, enabled = view.linkActionEnabled,
                     label = action, variant = if (view.linkActive) CremaButtonVariant.Outlined else CremaButtonVariant.Filled)
             }
         }
+        chooser?.let { Box(Modifier.padding(start = 54.dp)) { it() } }
         if (view.showRetry) CremaButton(onClick = onRetry, label = "Retry now", variant = CremaButtonVariant.Text)
         if (view.showAssignmentActions) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -240,6 +240,7 @@ fun BrewScreen(
             devicesTab = ui.devicesTab,
             onOpenDevicesTab = vm::openDevicesTab,
             grinderDot = ui.grinderRailDot(),
+            doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
         Column(Modifier.weight(1f).fillMaxHeight()) {
             BrewHeader(

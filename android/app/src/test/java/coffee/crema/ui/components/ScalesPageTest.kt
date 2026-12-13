@@ -1,0 +1,146 @@
+package coffee.crema.ui.components
+
+import android.app.Application
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.lifecycle.ViewModelStore
+import coffee.crema.ble.ScaleBleManager
+import coffee.crema.core.ScaleRole
+import coffee.crema.ui.CupScaleUi
+import coffee.crema.ui.DoseScaleUi
+import coffee.crema.ui.MainUiState
+import coffee.crema.ui.ScalePairing
+import coffee.crema.ui.VmHarness
+import coffee.crema.ui.theme.CremaTheme
+import org.junit.After
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * Devices › Scale, direction C (#988): the empty card, the hero row for one
+ * scale, two rows Dose before Brew, the brew-away notice, and the Scales
+ * sheet's chooser inside its row.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class ScalesPageTest {
+
+    @get:Rule val compose = createComposeRule()
+
+    private val store = ViewModelStore()
+
+    @After
+    fun tearDown() {
+        VmHarness.end(store)
+    }
+
+    private val brewReady = MainUiState(
+        rememberedScaleAddress = "AA:BB:CC:DD:4F:21",
+        rememberedScaleName = "Acaia Lunar",
+        cupScale = CupScaleUi(state = ScaleBleManager.State.READY),
+    )
+
+    private fun show(ui: MainUiState, wide: Boolean = false, live: ScaleLiveValues = ScaleLiveValues(12.6f, 18.1f, null, null)) {
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        compose.setContent {
+            CremaTheme {
+                ScalesTab(
+                    vm = vm, ui = ui, live = live, wide = wide, selected = null, pulse = null,
+                    onTare = {}, onSettings = {}, onOpenScales = {}, onConnect = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `no scale shows what each role does and one Connect`() {
+        show(MainUiState())
+        compose.onNodeWithText("No scales connected").assertExists()
+        compose.onNodeWithText("Under the cup. Stops shots by weight.").assertExists()
+        compose.onAllNodesWithText("Connect").assertCountEquals(1)
+        compose.onAllNodesWithText("Tare").assertCountEquals(0)
+    }
+
+    @Test
+    fun `one brew scale is the hero, with the dose bar`() {
+        show(brewReady)
+        compose.onNodeWithText("Brew scale").assertExists()
+        compose.onNodeWithText("Acaia Lunar · …4F21").assertExists()
+        compose.onNodeWithText("12.6").assertExists()
+        compose.onNodeWithText("Live").assertExists()
+        compose.onNodeWithText("Tare").assertExists()
+        compose.onNodeWithText("Dose", substring = true, useUnmergedTree = true).assertExists()
+        compose.onAllNodesWithText("Dose scale").assertCountEquals(0)
+    }
+
+    @Test
+    fun `two scales are two rows, Dose before Brew, and a brew drop says so`() {
+        val both = brewReady.copy(
+            cupScale = CupScaleUi(state = ScaleBleManager.State.SCANNING, reconnecting = true),
+            doseScale = DoseScaleUi(link = ScaleBleManager.State.READY, rememberedAddress = "AA:BB:CC:DD:9C:07", rememberedName = "Bookoo Mini"),
+        )
+        show(both)
+        compose.onNodeWithText("Brew scale is reconnecting. Shots stop by volume and time until it's back.").assertExists()
+        val dose = compose.onNodeWithText("Dose scale").getBoundsInRoot()
+        val brew = compose.onNodeWithText("Brew scale").getBoundsInRoot()
+        assertTrue(dose.top < brew.top, "Dose comes first on the phone")
+        compose.onNodeWithText("Retry now").assertExists()
+        compose.onNodeWithText("--.-").assertExists()
+        // The dropped brew scale's Tare is off; the dose scale's isn't.
+        compose.onAllNodesWithText("Tare")[1].assertIsNotEnabled()
+        compose.onNodeWithText("Dose for", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `on the tablet two scales sit side by side, Dose on the left`() {
+        val both = brewReady.copy(
+            doseScale = DoseScaleUi(link = ScaleBleManager.State.READY, rememberedAddress = "AA:BB:CC:DD:9C:07", rememberedName = "Bookoo Mini"),
+        )
+        show(both, wide = true)
+        val dose = compose.onNodeWithText("Dose scale").getBoundsInRoot()
+        val brew = compose.onNodeWithText("Brew scale").getBoundsInRoot()
+        assertEquals(dose.top, brew.top)
+        assertTrue(dose.left < brew.left)
+    }
+
+    @Test
+    fun `Pair in the Scales sheet shows the chooser inside its row`() {
+        val picker = ScalePairing.State(
+            role = ScaleRole.Dose,
+            session = 7,
+            candidates = listOf(ScalePairing.Candidate("AA:BB:CC:DD:9C:07", "BOOKOO_SC"), ScalePairing.Candidate("AA:BB:CC:DD:4F:21", "LUNAR", available = false, unavailableReason = "Brew scale")),
+            scanning = true,
+        )
+        val chosen = mutableListOf<Pair<Long, String>>()
+        compose.setContent {
+            CremaTheme {
+                ScalesSheetPanel(
+                    ui = MainUiState(),
+                    picker = picker,
+                    onConnect = {}, onForgetScale = {}, onForgetDoseScale = {}, onRetryBrew = {},
+                    onChoose = { s, a -> chosen += s to a },
+                    onRescan = {}, onCancelPick = {}, onDone = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Looking for nearby scales…").assertExists()
+        compose.onNodeWithText("BOOKOO_SC · …9C07").performClick()
+        assertEquals(listOf(7L to "AA:BB:CC:DD:9C:07"), chosen)
+        // The scale holding the other role is shown, greyed, labelled with
+        // that role (the row's eyebrow is the other "Brew scale").
+        compose.onNodeWithText("LUNAR · …4F21", substring = true).assertIsNotEnabled()
+        compose.onAllNodesWithText("Brew scale", substring = true).assertCountEquals(2)
+        compose.onNodeWithText("Done").assertExists()
+    }
+}
