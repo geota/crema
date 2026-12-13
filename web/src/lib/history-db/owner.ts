@@ -57,7 +57,7 @@ import { CHANGES_CHANNEL, OWNER_LOCK, RPC_CHANNEL, TAB_LOCK_PREFIX } from './nam
 import type { IndexSyncLike, P3Source, SyncDeps } from './index-sync.js';
 import { runFlip, type FlipArgs, type FlipCapture, type FlipOutcome } from './flip.js';
 import { lateRows, type LateImport } from './late.js';
-import { RECIPE_CAPTURE_LOCK } from './recipe-capture.js';
+import { RECIPE_CAPTURE_LOCK, recipeBacklog } from './recipe-capture.js';
 import { dbFileName, doneRecordText, generationOf, parseDoneRecord } from './marker.js';
 import { SNAPSHOT_FILE, SNAPSHOT_PREV_FILE } from './names.js';
 import {
@@ -141,6 +141,8 @@ export interface WorkerScope {
 export interface OwnerDeps {
 	/** The outstanding recipe RPC identity must not be pruned before acknowledgement. */
 	recipeJournal?(): Promise<import('./recipe-capture.js').RecipeJournalItem | null>;
+	/** The local capture inbox: with the journal, the one writer fence (#1040 review 2). */
+	recipeInbox?(): Promise<readonly unknown[]>;
 	scope: WorkerScope;
 	engine: Engine;
 	locks: LockManagerLike;
@@ -679,7 +681,7 @@ class Owner {
 	 * has not consumed its sequence and follows its existing retry path. */
 	async #withOrdinaryWriter(work: () => Promise<unknown>): Promise<unknown> {
 		return this.#d.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
-			if (!lock || await this.#d.recipeJournal?.()) {
+			if (!lock || await recipeBacklog(async () => (await this.#d.recipeJournal?.()) ?? null, async () => (await this.#d.recipeInbox?.()) ?? [])) {
 				throw { code: 'recipeBusy', message: 'Local recipe capture must be acknowledged before history writes' };
 			}
 			return work();

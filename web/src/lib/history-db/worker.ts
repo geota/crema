@@ -6,7 +6,7 @@
  * reads itself (`index-sync.ts`, W2).
  */
 import { serveWorker, type WorkerScope } from './owner.js';
-import { readRecipeJournal } from './recipe-capture.js';
+import { readRecipeJournal, recipeInbox } from './recipe-capture.js';
 import { wasmEngine } from './wasm-engine.js';
 import type { LockManagerLike } from './ports.js';
 import type { ChannelLike } from './ports.js';
@@ -46,6 +46,7 @@ serveWorker({
 	scope: self as unknown as WorkerScope,
 	engine: wasmEngine(),
 	recipeJournal: readRecipeJournal,
+	recipeInbox: recipeInbox.entries,
 	locks: navigator.locks as unknown as LockManagerLike,
 	channel,
 	indexSync: (d) =>

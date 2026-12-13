@@ -330,19 +330,16 @@ impl CremaCore {
             self.cup_recipe_end_at(self.user_session.cup.changes, now, out);
         }
         self.refresh_armed_recipe_brew_selections();
-        self.pending_recipe_handoffs
-            .push_back(PendingRecipeHandoff::Session(Box::new(
-                RecipeSessionChange {
-                    run_id: closed_id,
-                    events,
-                    open_run: None,
-                    session_json: String::new(),
-                    released_shots: Vec::new(),
-                    summary_row,
-                    brew_debit: None,
-                    session_only: false,
-                },
-            )));
+        self.queue_session_handoff(RecipeSessionChange {
+            run_id: closed_id,
+            events,
+            open_run: None,
+            session_json: String::new(),
+            released_shots: Vec::new(),
+            summary_row,
+            brew_debit: None,
+            session_only: false,
+        });
         self.seal_recipe_handoff(now);
     }
 }

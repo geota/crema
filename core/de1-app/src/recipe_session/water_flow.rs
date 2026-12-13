@@ -30,19 +30,16 @@ impl CremaCore {
         if self.read_only || !self.user_session.recipe_attribution {
             return;
         }
-        self.pending_recipe_handoffs
-            .push_back(PendingRecipeHandoff::Session(Box::new(
-                RecipeSessionChange {
-                    run_id,
-                    events: Vec::new(),
-                    open_run: None,
-                    session_json: String::new(),
-                    released_shots: Vec::new(),
-                    summary_row: None,
-                    brew_debit: None,
-                    session_only: true,
-                },
-            )));
+        self.queue_session_handoff(RecipeSessionChange {
+            run_id,
+            events: Vec::new(),
+            open_run: None,
+            session_json: String::new(),
+            released_shots: Vec::new(),
+            summary_row: None,
+            brew_debit: None,
+            session_only: true,
+        });
         self.seal_recipe_handoff(now);
     }
 
@@ -124,19 +121,16 @@ impl CremaCore {
             self.cup_recipe_end_at(self.user_session.cup.changes, now, out);
         }
         self.refresh_armed_recipe_brew_selections();
-        self.pending_recipe_handoffs
-            .push_back(PendingRecipeHandoff::Session(Box::new(
-                RecipeSessionChange {
-                    run_id,
-                    events,
-                    open_run: None,
-                    session_json: String::new(),
-                    released_shots: Vec::new(),
-                    summary_row,
-                    brew_debit: None,
-                    session_only,
-                },
-            )));
+        self.queue_session_handoff(RecipeSessionChange {
+            run_id,
+            events,
+            open_run: None,
+            session_json: String::new(),
+            released_shots: Vec::new(),
+            summary_row,
+            brew_debit: None,
+            session_only,
+        });
         self.seal_recipe_handoff(now);
     }
 
@@ -191,19 +185,16 @@ impl CremaCore {
             return;
         }
         let run_id = run.run_id().to_owned();
-        self.pending_recipe_handoffs
-            .push_back(PendingRecipeHandoff::Session(Box::new(
-                RecipeSessionChange {
-                    run_id,
-                    events,
-                    open_run: None,
-                    session_json: String::new(),
-                    released_shots: Vec::new(),
-                    summary_row: None,
-                    brew_debit: None,
-                    session_only: true,
-                },
-            )));
+        self.queue_session_handoff(RecipeSessionChange {
+            run_id,
+            events,
+            open_run: None,
+            session_json: String::new(),
+            released_shots: Vec::new(),
+            summary_row: None,
+            brew_debit: None,
+            session_only: true,
+        });
         self.seal_recipe_handoff(now);
     }
 }

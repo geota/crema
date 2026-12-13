@@ -4637,6 +4637,16 @@ impl CremaBridge {
             s.core.recipe_pending_kind()
         }
     }
+    /// The native identity of the FIFO's head: an inbox entry with it is
+    /// stored but not yet released, so it is never delivered.
+    pub fn recipe_pending_head_id(&self) -> Option<String> {
+        let s = self.state();
+        if s.stashed.is_some() {
+            None
+        } else {
+            s.core.recipe_pending_head_id()
+        }
+    }
     pub fn recipe_run_view_json(&self) -> Result<String, String> {
         self.state().core.recipe_run_view_json()
     }
@@ -4692,20 +4702,30 @@ impl CremaBridge {
             .recipe_head_entry_json(capture_id, ctx.as_deref())?
             .unwrap_or_else(|| "null".into()))
     }
-    /// The current session as a checkpoint entry (`null` when none is
-    /// available), stored behind an unowned completion.
-    pub fn recipe_checkpoint_entry_json(&self, at_json: &str) -> Result<String, String> {
-        Ok(self
-            .state()
-            .local_recipe_core()?
-            .recipe_checkpoint_entry_json(at_json)?
-            .unwrap_or_else(|| "null".into()))
-    }
     /// Release the head once its entry is stored durably.
     pub fn recipe_ack_entry_json(&self, entry_json: &str) -> Result<(), String> {
         self.state()
             .local_recipe_core()?
             .recipe_ack_entry_json(entry_json)
+    }
+    /// The checkpoint queued with the unowned head (`null` when none), stored
+    /// with it in one write.
+    pub fn recipe_head_companion_json(&self) -> Result<String, String> {
+        Ok(self
+            .state()
+            .local_recipe_core()?
+            .recipe_head_companion_json()?
+            .unwrap_or_else(|| "null".into()))
+    }
+    /// Release the head and its companion once both are stored durably.
+    pub fn recipe_ack_pair_json(
+        &self,
+        entry_json: &str,
+        companion_json: &str,
+    ) -> Result<(), String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_ack_pair_json(entry_json, companion_json)
     }
     /// The unowned head of completion `capture_id`, as `StoredShot` JSON
     /// (`null` when it has no telemetry).

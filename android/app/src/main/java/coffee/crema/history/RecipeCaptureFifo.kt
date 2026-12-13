@@ -115,8 +115,20 @@ internal class RecipeCaptureFifo(
             if (kind == "unowned") checkNotNull(context?.event) { "Unowned completion has no event facts" }
             val ctx = context?.let { json.encodeToString(ShotCaptureContext.serializer(), it.shot) }
             val entry = checkNotNull(core.recipeHeadEntryJson(capture, ctx)) { "Recipe head changed" }
-            inbox.append(entry, context?.fallbackDoseG, context?.event)
-            core.recipeAckEntryJson(entry)
+            // An unowned shot's checkpoint is stored with it in one write and
+            // released with it: a kill keeps both or neither (#1047 R4).
+            val companion = if (kind == "unowned") core.recipeHeadCompanionJson() else null
+            if (companion == null) {
+                inbox.append(entry, context?.fallbackDoseG, context?.event)
+                core.recipeAckEntryJson(entry)
+            } else {
+                inbox.appendAll(listOf(
+                    RecipeCaptureInbox.Head(entry, context?.fallbackDoseG, context?.event),
+                    RecipeCaptureInbox.Head(companion, null, null),
+                ))
+                core.recipeAckPairJson(entry, companion)
+                stored++
+            }
             capture?.let(consumed)
             stored++
         }
@@ -126,9 +138,11 @@ internal class RecipeCaptureFifo(
     /**
      * Deliver the oldest inbox entries in order, each through one journal
      * item prepared under this cut. An entry leaves the inbox once its
-     * journal item is durable; a recovered item removes the entry it names
-     * (a kill between the two). The same retained item is retried after a
-     * failure, never prepared twice.
+     * journal item is durable; recovery removed the entry a recovered item
+     * names before its effects landed, in the same order. The same retained
+     * item is retried after a failure, never prepared twice. An entry whose
+     * head the core still holds (its acknowledgement failed) waits: intake
+     * acknowledges it again first, so it is never delivered twice.
      */
     fun drain(
         cut: RecipeCaptureCut,
@@ -140,7 +154,6 @@ internal class RecipeCaptureFifo(
         check(!closed && !takeFailed && keeping == null) { "Recipe FIFO is closed or blocked after an uncertain native take/keep" }
         val done = mutableListOf<RecipeCaptureCut.Receipt>()
         if (recovered != null) {
-            inbox.remove(recovered.item.sourceId)
             val liveHead = pending != null
             acknowledge(recovered)
             if (liveHead) acknowledged(recovered)
@@ -149,6 +162,7 @@ internal class RecipeCaptureFifo(
         while (true) {
             val head = pending ?: run {
                 val entry = inbox.head() ?: return done
+                if (entry.id == core.recipePendingHeadId()) return done
                 take {
                     when (entry.kind) {
                         "shot" -> {
