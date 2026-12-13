@@ -95,6 +95,8 @@ import coffee.crema.ui.remoteBrewCue
 import coffee.crema.ui.activeProfile
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.manualRecipe
+import coffee.crema.ui.runnableDocRecipes
+import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.brewPickLock
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.testTag
@@ -140,6 +142,9 @@ fun PhoneBrewScreen(
     val espressoActive = ui.machineStateName == MachineState.Espresso
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
     val manualRecipe = ui.manualRecipe()
+    // The recipe boot's runner brews any recipe, one only it can run too (#1066).
+    val runnerRecipe = ui.runnerRecipe()
+    val manual = manualRecipe != null || runnerRecipe != null
 
     var quickOpen by remember { mutableStateOf(false) }
     var devicesOpen by rememberDevicesSheetOpen(ui)
@@ -178,6 +183,7 @@ fun PhoneBrewScreen(
                 ProfileStrip(
                     // Manual: "‹recipe› · ‹method›" over the bean line (§2).
                     title = manualRecipe?.let { "${it.name.trim()} · ${coffee.crema.brew.methodLabel(it.method)}" }
+                        ?: runnerRecipe?.let { "${it.name.trim().ifEmpty { "Untitled recipe" }} · ${it.methodText}" }
                         ?: active?.name ?: "No profile loaded",
                     // Remembered (review #37): the lines do list scans + joins,
                     // and this strip recomposes on every UI-state change.
@@ -197,7 +203,7 @@ fun PhoneBrewScreen(
                     freshColor = freshnessColor(frozen, activeBean?.roastLevel?.toInt(), daysOff),
                     onClick = { swapOpen = true },
                 )
-                if (manualRecipe == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                if (!manual) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                 if (swapOpen) {
                     val recentRecipes = remember(ui.brewRecipes, ui.builtinRecipes, ui.hiddenBuiltinRecipes, ui.lastRecipeByMethod, manualRecipe?.id) {
                         coffee.crema.ui.brewlog.recentBrewRecipes(ui, manualRecipe?.id)
@@ -205,7 +211,8 @@ fun PhoneBrewScreen(
                     SwapDropdown(
                         ui = ui,
                         recipes = recentRecipes,
-                        selectedRecipeId = manualRecipe?.id,
+                        docRecipes = ui.runnableDocRecipes(),
+                        selectedRecipeId = runnerRecipe?.id ?: manualRecipe?.id,
                         pickLock = ui.brewPickLock(),
                         onPickRecipe = { vm.pickRecipe(it); swapOpen = false },
                         onAllRecipes = { swapOpen = false; onNav(coffee.crema.ui.NavRestore.PROFILES_RECIPES) },
@@ -260,9 +267,9 @@ fun PhoneBrewScreen(
             }
 
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
-            if (manualRecipe != null && ui.recipeRun.onRecipes) {
+            if (runnerRecipe != null) {
                 // The recipe runner on the stage-2 boot (R12).
-                coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, manualRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav)
+                coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, runnerRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav)
             } else if (manualRecipe != null) {
                 // Manual (§3): the current step, the steps and the scale's status.
                 PhoneManualBody(vm, ui, manualRecipe, guidedNow, scaleConnected, onNav, Modifier.weight(1f))
@@ -315,10 +322,10 @@ fun PhoneBrewScreen(
 
             // ── Foot: mode cluster + Coffee/Stop ─────────────────────────────
             // Manual: Steam, Water and Flush go, and Start brew takes Coffee's place (§3).
-            if (manualRecipe != null && ui.recipeRun.onRecipes) coffee.crema.ui.brewlog.RecipeRunnerControls(
+            if (runnerRecipe != null) coffee.crema.ui.brewlog.RecipeRunnerControls(
                 vm = vm,
                 ui = ui,
-                recipe = manualRecipe,
+                recipe = runnerRecipe,
                 modifier = Modifier.fillMaxWidth().messageAnchor(MessageAnchorSlot.Controls),
                 fill = true,
             ) else if (manualRecipe != null) LiveReadouts(vm.live) { live ->
@@ -353,7 +360,7 @@ fun PhoneBrewScreen(
             }
             // Stop also cancels a start still pending (05 F2).
             val stoppable = espressoActive || ui.shotStarting
-            if (manualRecipe == null) CoffeeCta(
+            if (!manual) CoffeeCta(
                 running = stoppable,
                 uploading = ui.profileUploading,
                 enabled = connected,
@@ -593,6 +600,8 @@ private fun SwapDropdown(
     lastGrinds: (String) -> List<coffee.crema.core.LastGrind> = { emptyList() },
     /** The recipes, most recent first. */
     recipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
+    /** The recipes only the recipe boot's runner brews (#1066), after [recipes]. */
+    docRecipes: List<coffee.crema.ui.DocRecipe> = emptyList(),
     selectedRecipeId: String? = null,
     pickLock: coffee.crema.core.BrewPickLock? = null,
     onPickRecipe: (String) -> Unit = {},
@@ -635,6 +644,16 @@ private fun SwapDropdown(
                     val recipeRow: @Composable (coffee.crema.core.BrewRecipe) -> Unit = { r ->
                         DdRecipeRow(r, active = r.id == selectedRecipeId, enabled = pickLock?.recipesLocked != true, query = q) { onPickRecipe(r.id) }
                     }
+                    val docRow: @Composable (coffee.crema.ui.DocRecipe) -> Unit = { r ->
+                        DdDocRecipeRow(r, active = r.id == selectedRecipeId, enabled = pickLock?.recipesLocked != true, query = q) { onPickRecipe(r.id) }
+                    }
+                    // The search's one Recipes group holds both kinds.
+                    val anyRecipeRow: @Composable (Any) -> Unit = { r ->
+                        when (r) {
+                            is coffee.crema.core.BrewRecipe -> recipeRow(r)
+                            is coffee.crema.ui.DocRecipe -> docRow(r)
+                        }
+                    }
                     val beanRow: @Composable (coffee.crema.core.Bean) -> Unit = { b ->
                         DdBeanRow(b, ui, active = b.id == ui.activeBeanId, query = q) { onSelectBean(b.id) }
                     }
@@ -643,7 +662,9 @@ private fun SwapDropdown(
                         DdSectionHead("Recipes", "All recipes →", onAllRecipes)
                         recipeNotice()
                         recipes.take(DD_RECENT).forEach { recipeRow(it) }
-                        if (recipes.isEmpty()) DdEmpty("No recipes yet — add one in the Library.")
+                        // The selected one first, so the active row is always in view.
+                        docRecipes.sortedByDescending { it.id == selectedRecipeId }.take(DD_RECENT).forEach { docRow(it) }
+                        if (recipes.isEmpty() && docRecipes.isEmpty()) DdEmpty("No recipes yet — add one in the Library.")
                         DdDivider()
                         DdSectionHead("Profiles", "All profiles →", onAllProfiles)
                         visibleProfiles.take(DD_RECENT).forEach { profileRow(it) }
@@ -663,9 +684,9 @@ private fun SwapDropdown(
                     } else {
                         // Grouped by type, three each, then "n more …".
                         val profiles = visibleProfiles.filter { it.name.contains(q, ignoreCase = true) || it.author.contains(q, ignoreCase = true) }
-                        val matchedRecipes = recipes.filter {
+                        val matchedRecipes: List<Any> = recipes.filter {
                             it.name.contains(q, ignoreCase = true) || coffee.crema.brew.methodLabel(it.method).contains(q, ignoreCase = true)
-                        }
+                        } + docRecipes.filter { it.name.contains(q, ignoreCase = true) || it.methodText.contains(q, ignoreCase = true) }
                         val beanHits = coffee.crema.beans.searchBeans(ui.beans, ui.roasters, q)
                         val beans = liveBeans.filter { beanHits.matches(it.id) }.sortedByDescending { beanHits.score(it.id) }
                         val grinders = grinderRows.filter { it.grinder.name.contains(q, ignoreCase = true) }
@@ -684,7 +705,7 @@ private fun SwapDropdown(
                             }
                         }
                         listOfNotNull(
-                            group("Recipes", "recipe", "recipes", matchedRecipes, onAllRecipes, recipeRow),
+                            group("Recipes", "recipe", "recipes", matchedRecipes, onAllRecipes, anyRecipeRow),
                             group("Profiles", "profile", "profiles", profiles, onAllProfiles, profileRow),
                             group("Beans", "bean", "beans", beans, onAllBeans, beanRow),
                             group("Grinders", "grinder", "grinders", grinders, onManageGrinders) { row ->
@@ -851,6 +872,35 @@ private fun DdRecipeRow(r: coffee.crema.core.BrewRecipe, active: Boolean, enable
                     "${summary.waterG.roundToInt()} g",
                     summary.tempC?.let { "${it.roundToInt()} °C" },
                 ).joinToString(" · "),
+                style = TextStyle(fontFamily = JetBrainsMono, fontSize = 11.sp),
+                color = if (active) LocalContentColor.current.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (active) PhIcon("check-circle", sizeDp = 18, tint = MaterialTheme.colorScheme.primary)
+    }
+}
+
+/** A picker row for a recipe only the recipe boot's runner brews (#1066): its method under the name. */
+@Composable
+private fun DdDocRecipeRow(r: coffee.crema.ui.DocRecipe, active: Boolean, enabled: Boolean, query: String, onClick: () -> Unit) {
+    DdRow(active = active, onClick = onClick, enabled = enabled) {
+        Box(
+            Modifier
+                .size(width = 44.dp, height = 26.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+            contentAlignment = Alignment.Center,
+        ) {
+            PhIcon(coffee.crema.brew.methodIcon(r.method), sizeDp = 16, tint = MaterialTheme.colorScheme.primary)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                highlighted(r.name.ifBlank { "Untitled recipe" }, query),
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                r.methodText,
                 style = TextStyle(fontFamily = JetBrainsMono, fontSize = 11.sp),
                 color = if (active) LocalContentColor.current.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
             )

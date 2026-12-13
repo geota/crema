@@ -381,7 +381,7 @@ fun ProfilesScreen(
                     // from a shot or imported) — no legacy projection to draw a card from.
                     if (ui.recipeRun.onRecipes) {
                         items(ui.brewLibrary.docRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
-                            coffee.crema.ui.recipes.DocRecipeCard(r) { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) }
+                            coffee.crema.ui.recipes.DocRecipeCard(r, onBrew = { vm.pickRecipe(r.id); onNav("brew") }) { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) }
                         }
                     }
                     if (hiddenRecipeCount > 0) {

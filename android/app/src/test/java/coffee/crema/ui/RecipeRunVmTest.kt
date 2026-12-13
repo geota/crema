@@ -3,6 +3,7 @@ package coffee.crema.ui
 import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.ViewModelStore
+import coffee.crema.core.BrewMode
 import coffee.crema.core.DeviceRole
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.RunActionKind
@@ -344,6 +345,45 @@ class RecipeRunVmTest {
         assertTrue(act(vm, RunActionKind.Next), "the last step closes the run")
         assertFalse(run(vm).stopped, "a refusal for evidence doesn't stop the route")
         assertTrue(run(vm).view?.runId == null || run(vm).view?.phase != RunPhase.Running, "the run closed")
+    }
+
+    /** [shotDoc] stored in the library as it is (an import), on a profile the library holds: its id. */
+    private fun storeShotRecipe(vm: MainViewModel): String {
+        val held = VmHarness.ownState(vm).profiles.first().id
+        val id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(shotDoc.replace("profile:example", held)))
+        VmHarness.idle()
+        assertEquals(listOf(id), VmHarness.ownState(vm).brewLibrary.docRecipes.map { it.id }, "a recipe only the runner brews")
+        return id
+    }
+
+    @Test fun `a stored machine recipe is picked on Brew, and one Start runs its shot on the machine`() {
+        val vm = session()
+        val id = storeShotRecipe(vm)
+        vm.pickRecipe(id)
+        VmHarness.idle()
+        val picked = VmHarness.ownState(vm)
+        assertEquals(id, picked.activeRecipeId)
+        assertEquals(BrewMode.Manual, picked.brewView().mode)
+        assertNull(picked.manualRecipe(), "no guided-brew recipe for it")
+        assertEquals(id, picked.selectedDocRecipe()?.id)
+        assertEquals(id, picked.runnerRecipe()?.id)
+        // Brew's one Start (#1060): it arms by id, and Start on its first
+        // step goes to the machine.
+        vm.recipeStart(id)
+        VmHarness.idleUntil("the core's shot start ran") { vm.live.value.eventLog.any { "weight stop is off for this shot" in it } }
+        assertEquals(id, run(vm).view?.recipeId)
+        assertFalse(run(vm).stopped)
+    }
+
+    @Test fun `on the facade a stored machine recipe isn't picked`() {
+        val vm = session(boot = AppBootKind.Facade)
+        val id = storeShotRecipe(vm)
+        vm.pickRecipe(id)
+        VmHarness.idle()
+        val state = VmHarness.ownState(vm)
+        assertNotEquals(id, state.activeRecipeId)
+        assertEquals(BrewMode.Espresso, state.brewView().mode)
+        assertNull(state.runnerRecipe())
     }
 
     @Test fun `Start on a machine step while steaming is refused by the core, a message only`() {

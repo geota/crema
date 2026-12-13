@@ -285,13 +285,13 @@ fun BrewRecipeCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Brew is the card's one primary action, built-ins included;
+                // Make it now is the card's one primary action, built-ins included;
                 // editing is beside it, duplicating in the menu.
                 CremaButton(
                     onClick = onBrew,
                     modifier = Modifier.weight(1f).testTag("recipe-brew"),
                     icon = methodIcon(recipe.method),
-                    label = "Brew",
+                    label = "Make it now",
                 )
                 if (!isBuiltin) {
                     FilledTonalIconButton(onClick = onEdit, modifier = Modifier.testTag("recipe-edit")) {

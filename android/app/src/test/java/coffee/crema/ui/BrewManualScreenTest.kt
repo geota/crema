@@ -283,6 +283,7 @@ class BrewManualScreenTest {
         compose.onNodeWithText(profile.name).assertDoesNotExist()
         compose.onNodeWithText(recipe.name).performScrollTo().assertExists()
         compose.onNodeWithTag("library-profile-filters").assertDoesNotExist()
+        compose.onNodeWithText("New profile", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("library-section-all").performClick()
         compose.onNodeWithTag("library-section-profiles").performClick()
         assertEquals(listOf(NavRestore.PROFILES_ALL, NavRestore.PROFILES_ONLY), routes)
@@ -299,6 +300,8 @@ class BrewManualScreenTest {
         assertTrue(chips.top >= head.bottom, "the filters sit under the Profiles head: $head, $chips")
         compose.onNodeWithTag("library-list").performScrollToNode(hasText(profile.name))
         compose.onNodeWithText(profile.name).assertExists()
+        // New profile is the Profiles section's: on All it covered a card's title.
+        compose.onNodeWithText("New profile", useUnmergedTree = true).assertDoesNotExist()
 
         // The Profiles section: no recipes.
         filter = NavRestore.FILTER_PROFILES
@@ -306,6 +309,7 @@ class BrewManualScreenTest {
         compose.onNodeWithText(recipe.name).assertDoesNotExist()
         compose.onNodeWithText(profile.name).assertExists()
         compose.onNodeWithTag("library-profile-filters").assertExists()
+        compose.onNodeWithText("New profile", useUnmergedTree = true).assertExists()
     }
 
     @Test

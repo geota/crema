@@ -147,6 +147,9 @@ import coffee.crema.ui.brewPickLock
 import coffee.crema.ui.estimateLabel
 import coffee.crema.ui.headerLine
 import coffee.crema.ui.manualRecipe
+import coffee.crema.ui.runnableDocRecipes
+import coffee.crema.ui.runnerRecipe
+import coffee.crema.ui.selectedDocRecipe
 import androidx.compose.ui.platform.testTag
 import coffee.crema.ui.StopTargetsView
 import coffee.crema.ui.components.CremaAnchoredPopup
@@ -209,6 +212,9 @@ fun BrewScreen(
     var quickOpen by remember { mutableStateOf(false) }
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
     val manualRecipe = ui.manualRecipe()
+    // The recipe boot's runner brews any recipe, one only it can run too (#1066).
+    val runnerRecipe = ui.runnerRecipe()
+    val docPick = ui.selectedDocRecipe()
     val pickLock = ui.brewPickLock()
     val pickRecipes = remember(ui.brewRecipes, ui.builtinRecipes, ui.hiddenBuiltinRecipes) {
         coffee.crema.ui.brewlog.visibleBrewRecipes(ui.brewRecipes, "", ui.builtinRecipes, ui.hiddenBuiltinRecipes)
@@ -251,6 +257,8 @@ fun BrewScreen(
                 onSelectProfile = vm::pickProfile,
                 recipe = manualRecipe,
                 recipes = pickRecipes,
+                docRecipe = docPick,
+                docRecipes = ui.runnableDocRecipes(),
                 onPickRecipe = vm::pickRecipe,
                 pickLock = pickLock,
                 onOpenRecipes = { onNav(coffee.crema.ui.NavRestore.PROFILES_RECIPES) },
@@ -269,7 +277,9 @@ fun BrewScreen(
                         isNew = true,
                     )
                 },
-                onEditRecipe = { manualRecipe?.let(editRecipe) },
+                onEditRecipe = {
+                    manualRecipe?.let(editRecipe) ?: docPick?.let { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.BREW, it.id) }
+                },
                 recipeEditIsCopy = manualRecipe?.let { vm.isBuiltinRecipe(it.id) } ?: false,
                 uploading = ui.profileUploading,
                 uploadProgress = ui.profileUploadProgress,
@@ -304,14 +314,14 @@ fun BrewScreen(
                 },
                 grinderBlock = { GrinderBlock(vm, ui, onNav) },
             )
-            if (manualRecipe == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
+            if (manualRecipe == null && runnerRecipe == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp))
             // Manual's page (brew-modes §3), the guided-brew engine.
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
-            if (manualRecipe != null && ui.recipeRun.onRecipes) coffee.crema.ui.brewlog.RecipeRunnerBody(
+            if (runnerRecipe != null) coffee.crema.ui.brewlog.RecipeRunnerBody(
                 vm = vm,
                 ui = ui,
-                recipe = manualRecipe,
+                recipe = runnerRecipe,
                 wide = true,
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                 onNav = onNav,
@@ -583,8 +593,7 @@ fun BrewScreen(
                     onCoffee = { if (espressoActive || ui.shotStarting) vm.stopShot() else vm.startShot() },
                     // Manual (§3): Steam and Flush go, Hot water stays, and
                     // Coffee becomes Start brew (the session's controls while it runs).
-                    manualControls = manualRecipe?.let { r ->
-                        if (ui.recipeRun.onRecipes) return@let { coffee.crema.ui.brewlog.RecipeRunnerControls(vm, ui, r) }
+                    manualControls = runnerRecipe?.let { r -> { coffee.crema.ui.brewlog.RecipeRunnerControls(vm, ui, r) } } ?: manualRecipe?.let { r ->
                         {
                             val setup by vm.guidedSetup.collectAsStateWithLifecycle()
                             coffee.crema.ui.brewlog.ManualControls(
@@ -773,6 +782,10 @@ private fun BrewHeader(
     recipe: coffee.crema.core.BrewRecipe?,
     /** The Manual tab's rows. */
     recipes: List<coffee.crema.core.BrewRecipe>,
+    /** The selected recipe when only the recipe boot's runner brews it (#1066): Manual too. */
+    docRecipe: coffee.crema.ui.DocRecipe? = null,
+    /** The rows after [recipes]: the recipes only the runner brews. */
+    docRecipes: List<coffee.crema.ui.DocRecipe> = emptyList(),
     onPickRecipe: (String) -> Unit,
     /** The picker lock while a shot or guided brew runs (§4). */
     pickLock: coffee.crema.core.BrewPickLock?,
@@ -818,6 +831,8 @@ private fun BrewHeader(
             onSelect = onSelectProfile,
             recipe = recipe,
             recipes = recipes,
+            docRecipe = docRecipe,
+            docRecipes = docRecipes,
             onPickRecipe = onPickRecipe,
             pickLock = pickLock,
             onOpenRecipes = onOpenRecipes,
@@ -844,7 +859,7 @@ private fun BrewHeader(
             onNew = onNewBean,
             onEdit = onEditBean,
         )
-        if (recipe != null) {
+        if (recipe != null || docRecipe != null) {
             // Manual: Quick Controls (the DE1's) gives way to the recipe's editor (§3).
             RecipeEditPill(
                 label = if (recipeEditIsCopy) "Duplicate to edit" else "Edit recipe",
@@ -868,6 +883,8 @@ private fun ProfileBlock(
     onSelect: (String) -> Unit,
     recipe: coffee.crema.core.BrewRecipe?,
     recipes: List<coffee.crema.core.BrewRecipe>,
+    docRecipe: coffee.crema.ui.DocRecipe?,
+    docRecipes: List<coffee.crema.ui.DocRecipe>,
     onPickRecipe: (String) -> Unit,
     pickLock: coffee.crema.core.BrewPickLock?,
     onOpenRecipes: () -> Unit,
@@ -897,6 +914,15 @@ private fun ProfileBlock(
                 openTint = open,
                 onClick = { open = !open },
                 lines = listOf(HeaderBlockLine(summary.headerLine())),
+            )
+        } else if (docRecipe != null) {
+            // A recipe only the runner brews: no dose · water line to show.
+            CremaHeaderBlock(
+                eyebrow = "Recipe · ${docRecipe.methodText}",
+                title = docRecipe.name.ifBlank { "Untitled recipe" },
+                openTint = open,
+                onClick = { open = !open },
+                lines = emptyList(),
             )
         } else CremaHeaderBlock(
             eyebrow = "Profile",
@@ -973,7 +999,10 @@ private fun ProfileBlock(
                     q.isEmpty() || it.name.contains(q, ignoreCase = true) ||
                         coffee.crema.brew.methodLabel(it.method).contains(q, ignoreCase = true)
                 }
-                if (shownProfiles.isEmpty() && shownRecipes.isEmpty()) {
+                val shownDocs = docRecipes.filter {
+                    q.isEmpty() || it.name.contains(q, ignoreCase = true) || it.methodText.contains(q, ignoreCase = true)
+                }
+                if (shownProfiles.isEmpty() && shownRecipes.isEmpty() && shownDocs.isEmpty()) {
                     Text(
                         "No profiles or recipes match “$q”",
                         style = MaterialTheme.typography.bodySmall,
@@ -983,7 +1012,7 @@ private fun ProfileBlock(
                 }
                 val summaries = remember(recipes) { recipes.associate { it.id to coffee.crema.ui.BrewSelectionRules.summary(it) } }
                 PopList {
-                    if (shownRecipes.isNotEmpty()) {
+                    if (shownRecipes.isNotEmpty() || shownDocs.isNotEmpty()) {
                         PickerSectionHead("Recipes", Modifier.testTag("pick-section-recipes"))
                         if (q.isEmpty()) recipeNotice()
                     }
@@ -996,17 +1025,25 @@ private fun ProfileBlock(
                             onClick = { open = false; onPickRecipe(r.id) },
                         )
                     }
+                    shownDocs.forEach { r ->
+                        DocRecipePickRow(
+                            recipe = r,
+                            active = r.id == docRecipe?.id,
+                            enabled = pickLock?.recipesLocked != true,
+                            onClick = { open = false; onPickRecipe(r.id) },
+                        )
+                    }
                     if (shownProfiles.isNotEmpty()) {
                         PickerSectionHead(
                             "Profiles",
-                            Modifier.padding(top = if (shownRecipes.isEmpty()) 0.dp else 8.dp).testTag("pick-section-profiles"),
+                            Modifier.padding(top = if (shownRecipes.isEmpty() && shownDocs.isEmpty()) 0.dp else 8.dp).testTag("pick-section-profiles"),
                         )
                     }
                     shownProfiles.forEach { p ->
                         val isActive = p.id == active?.id
                         PickRow(
                             // In Manual the profile waits for Espresso: no row is "loaded" here.
-                            active = isActive && recipe == null,
+                            active = isActive && recipe == null && docRecipe == null,
                             onClick = { open = false; onSelect(p.id) },
                             enabled = pickLock == null,
                             leading = {
@@ -1032,7 +1069,7 @@ private fun ProfileBlock(
                     }
                 }
                 // The foot acts on the mode Brew is in: profiles, or recipes.
-                if (recipe != null) {
+                if (recipe != null || docRecipe != null) {
                     PickerFootRow(
                         onOpenLibrary = { open = false; onOpenRecipes() },
                         onNew = { open = false; onNewRecipe() },
@@ -1494,6 +1531,29 @@ private fun RecipePickRow(
             summary?.let { "${it.waterG.roundToInt()} g" },
             summary?.estimateLabel()?.let { "~$it" },
         ).joinToString(" · "),
+    )
+}
+
+/** A Manual row for a recipe only the recipe boot's runner brews (#1066): its method under the name. */
+@Composable
+private fun DocRecipePickRow(recipe: coffee.crema.ui.DocRecipe, active: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    PickRow(
+        active = active,
+        onClick = onClick,
+        enabled = enabled,
+        leading = {
+            Box(
+                Modifier
+                    .size(width = 48.dp, height = 32.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                contentAlignment = Alignment.Center,
+            ) {
+                PhIcon(coffee.crema.brew.methodIcon(recipe.method), sizeDp = 18, tint = MaterialTheme.colorScheme.primary)
+            }
+        },
+        name = recipe.name.ifBlank { "Untitled recipe" },
+        meta = recipe.methodText,
     )
 }
 

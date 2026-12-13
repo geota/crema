@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import coffee.crema.brew.newRecipeFor
 import coffee.crema.ui.theme.CremaTheme
@@ -16,8 +17,9 @@ import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 
 /**
- * The Library's recipe card (#1060): Brew is its primary action on every
- * recipe, built-ins included; Duplicate to edit is in the menu, not on the card.
+ * The Library's recipe card (#1060): Make it now is its primary action on every
+ * recipe, built-ins included, and a machine or tea recipe's too (#1066);
+ * Duplicate to edit is in the menu, not on the card.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
@@ -58,5 +60,25 @@ class RecipeCardBrewTest {
         compose.onNodeWithTag("recipe-edit").performClick()
         assertEquals(1, brewed)
         assertEquals(1, edited)
+    }
+
+    @Test fun `a machine or tea recipe's card brews and edits too`() {
+        var brewed = 0
+        var opened = 0
+        compose.setContent {
+            CremaTheme {
+                coffee.crema.ui.recipes.DocRecipeCard(
+                    coffee.crema.ui.DocRecipe("recipe:example", "Example shot", null),
+                    onBrew = { brewed++ },
+                ) { opened++ }
+            }
+        }
+        compose.onNodeWithText("Steps").assertExists()
+        // The spec's and web's words (recipes-unified §3).
+        compose.onNodeWithText("Make it now", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("recipe-brew").performClick()
+        compose.onNodeWithTag("recipe-edit").performClick()
+        assertEquals(1, brewed)
+        assertEquals(1, opened)
     }
 }

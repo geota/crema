@@ -834,12 +834,22 @@ data class BrewLibraryUi(
      *  ([GuidedBrewController.dismissMigrationNotice] hides every copy). */
     val migrationNotice: Int? = null,
     /** Stored recipes today's guided-brew screens can't show (a machine step,
-     *  a tea): the Library lists them, and they open in the recipe editor. */
+     *  a tea): the Library lists them, the recipe editor opens them, and on
+     *  the recipe boot Brew runs them (#1066). */
     val docRecipes: List<DocRecipe> = emptyList(),
 )
 
-/** A stored recipe by id and name only (a [BrewLibraryUi.docRecipes] row). */
-data class DocRecipe(val id: String, val name: String, val method: String?)
+/**
+ * A recipe by id, name and method only: a [BrewLibraryUi.docRecipes] row, or
+ * what the recipe runner shows of any recipe it brews ([asDocRecipe]).
+ */
+data class DocRecipe(val id: String, val name: String, val method: String?) {
+    /** Its method's label; a recipe with no method (mixed steps) reads "Steps". */
+    val methodText: String get() = method?.takeIf { it.isNotBlank() }?.let { coffee.crema.brew.methodLabel(it) } ?: "Steps"
+}
+
+/** [this] as the recipe runner shows it. */
+fun coffee.crema.core.BrewRecipe.asDocRecipe(): DocRecipe = DocRecipe(id, name, method)
 
 /** The local display idle preferences, grouped to keep MainUiState below the JVM limit. */
 data class DisplayIdleUi(
