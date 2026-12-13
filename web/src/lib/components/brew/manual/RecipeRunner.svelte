@@ -50,10 +50,17 @@
 	const targetM = $derived(convertWeight(current?.target?.g ?? null, prefs.weightUnit));
 	const flowVal = $derived(connected && flowGs != null && Number.isFinite(flowGs) ? flowGs.toFixed(1) : '—');
 
+	/** The last cup's Done card, until it fades: the clock and the card are that cup's, the steps the next cup's. */
+	const done = $derived(run.done);
+	/** The step an armed run starts on: the one the core points at. */
+	const first = $derived(view?.phase === RunPhase.Armed ? view.steps.find((s) => s.id === view.current) : undefined);
+
 	const caption = $derived.by(() => {
+		if (done) return 'Done';
 		switch (view?.phase) {
 			case RunPhase.Armed:
-				return view.startNote ?? 'Pour to start';
+				// The card says how it starts; the clock only that it's ready.
+				return 'Ready';
 			case RunPhase.Paused:
 				return 'Paused';
 			case RunPhase.Done:
@@ -116,8 +123,8 @@
 
 <div class="crema-dash-main mb rr" data-testid="recipe-runner">
 	<div class="crema-dash-timercol">
-		<ExtractionTimer seconds={run.elapsedMs / 1000} step={caption} />
-		<ManualSteps items={rows} current={run.live ? currentIndex : null} />
+		<ExtractionTimer seconds={(done ? (done.durationMs ?? 0) : run.elapsedMs) / 1000} step={caption} />
+		<ManualSteps items={rows} current={run.live ? currentIndex : null} heading={done ? 'Next cup' : null} dimmed={!!done} />
 	</div>
 	<div class="crema-dash-chartcol">
 		<div class="crema-readouts mb-tiles">
@@ -137,9 +144,11 @@
 			/>
 			<div class="mb-step">
 				<div class="rr-card" aria-live="polite">
-					{#if run.done}
-						{@const d = run.done}
-						<div class="t-eyebrow">Done</div>
+					{#if done}
+						{@const d = done}
+						<!-- What the cup was (§3.12): its recipe, how long it took, a line per step. -->
+						<div class="t-eyebrow">{view?.recipeName ?? 'Recipe'}</div>
+						<p class="rr-done-head">Done · {mss(Math.round((d.durationMs ?? 0) / 1000))}</p>
 						<ul class="rr-done">
 							{#each d.lines as line, i (i)}<li>{line}</li>{/each}
 						</ul>
@@ -168,9 +177,15 @@
 								{/each}
 							</div>
 						{/if}
-					{:else}
+					{:else if first}
+						<!-- Armed: the step it starts on, and how it starts. -->
 						<div class="t-eyebrow">{view?.recipeName ?? 'Recipe'}</div>
-						<p class="rr-note">{caption}</p>
+						<p class="rr-first">{first.label}{#if first.primary}<span class="rr-first-spec">{` · ${first.primary}`}</span>{/if}</p>
+						<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start now'}</p>
+					{:else}
+						<!-- Picked, not armed yet (after a reload, or parked). -->
+						<div class="t-eyebrow">{view?.recipeName ?? 'Recipe'}</div>
+						<p class="rr-note">Start brew sets it out</p>
 					{/if}
 				</div>
 			</div>
@@ -216,6 +231,17 @@
 	.rr-clock-unit {
 		font-family: var(--font-sans);
 		font-size: 13px;
+		color: var(--fg-muted);
+	}
+	.rr-done-head,
+	.rr-first {
+		margin: 0;
+		font-size: 15px;
+		font-weight: 600;
+		color: var(--fg-1);
+	}
+	.rr-first-spec {
+		font-weight: 400;
 		color: var(--fg-muted);
 	}
 	.rr-note,

@@ -116,12 +116,38 @@ describe('RecipeRunner', () => {
 	});
 
 	it('shows the last cup’s Done card on the next cup’s armed view', () => {
-		const done = { runId: 'run:0', lines: ['Bloom · 45 g · 0:45', 'Pour · 250 g'], resetLine: 'Back to 15 g for next cup', fadesAtMs: 9e15 };
-		const { run } = fakeRun({ phase: RunPhase.Armed, done, steps: [step('s1', 1, StepStatus.Pending)] });
+		const done = { runId: 'run:0', lines: ['Bloom · 45 g · 0:45', 'Pour · 250 g'], resetLine: 'Back to 15 g for next cup', durationMs: 214_000, fadesAtMs: 9e15 };
+		const { run } = fakeRun({ phase: RunPhase.Armed, done, current: 's1', steps: [step('s1', 1, StepStatus.Pending)] });
 		const t = render(run);
 		expect([...t.querySelectorAll('.rr-done li')].map((li) => li.textContent)).toEqual(done.lines);
 		expect(t.textContent).toContain('Back to 15 g for next cup');
 		expect(buttons(t)).toEqual([]);
+		// The cup that finished: its recipe and how long it took, on the card and the clock.
+		expect(t.querySelector('.rr-card .t-eyebrow')?.textContent).toBe('Sample brew');
+		expect(t.querySelector('.rr-done-head')?.textContent).toBe('Done · 3:34');
+		expect(t.textContent).toContain('Done');
+		expect(t.textContent).toContain('03:34');
+		expect(t.textContent).not.toContain('Pour to start');
+		// The steps under it are the next cup's, labelled and dimmed.
+		const list = t.querySelector('section.ms');
+		expect(list?.classList.contains('is-dimmed')).toBe(true);
+		expect(list?.querySelector('.ms-heading')?.textContent).toBe('Next cup');
+	});
+
+	it('armed shows the step it starts on, once, and the clock only says Ready', () => {
+		const { run } = fakeRun({
+			phase: RunPhase.Armed,
+			current: 's1',
+			startNote: 'Pour to start',
+			steps: [step('s1', 1, StepStatus.Pending, { label: 'Bloom', primary: 'to 45 g' }), step('s2', 2, StepStatus.Pending)]
+		});
+		const t = render(run);
+		expect(t.querySelector('.rr-first')?.textContent).toBe('Bloom · to 45 g');
+		expect(t.querySelector('.rr-card .rr-note')?.textContent).toBe('Pour to start');
+		// "Pour to start" is said once, on the card, not again over the clock.
+		expect(t.textContent?.split('Pour to start').length).toBe(2);
+		expect(t.textContent).toContain('Ready');
+		expect(t.querySelector('section.ms')?.classList.contains('is-dimmed')).toBe(false);
 	});
 
 	it('says when recipe input stopped and needs a reload', () => {

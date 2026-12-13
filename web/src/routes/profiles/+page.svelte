@@ -2,6 +2,7 @@
 	import Icon from '#lib/icons/Icon.svelte';
 	import RecipeMigrationNotice from '#lib/components/brew/RecipeMigrationNotice.svelte';
 	import { appBoot, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
+	import { makeRecipeNow } from '#lib/brew/pick-gate.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import NewRecipeSheet from '#lib/components/recipes/NewRecipeSheet.svelte';
 	import RecipeImportSheet from '#lib/components/recipes/RecipeImportSheet.svelte';
@@ -690,6 +691,14 @@
 		recipeEditingNew = true;
 	}
 
+	/**
+	 * Make it now (recipes-unified §5.1): on the recipe boot a card brews its
+	 * recipe, built-ins too. Brew arms it, so the next tap starts it.
+	 */
+	function makeItNow(id: string): void {
+		if (makeRecipeNow(id)) void goto(resolve('/'));
+	}
+
 	/** "Duplicate" (a user recipe) / "Duplicate to edit" (a built-in):
 	 *  save a credited copy and open it in the editor. */
 	function duplicateRecipe(r: BrewRecipe): void {
@@ -928,6 +937,9 @@
 							<div class="pp-recipe-card" data-scroll-key={r.id}>
 								<div class="pp-recipe-name">{r.name || 'New recipe'}</div>
 								<div class="pp-recipe-actions">
+									{#if appBoot.kind === 'recipes'}
+										<button class="pp-recipe-btn pp-recipe-btn-make" onclick={() => makeItNow(r.id)}>Make it now</button>
+									{/if}
 									<button class="pp-recipe-btn" onclick={() => editDoc(r.id)}>Edit</button>
 								</div>
 							</div>
@@ -976,6 +988,11 @@
 									<div class="pp-recipe-steps">{stepChain(r)}</div>
 									<RecipeNotes notes={r.notes} lines={2} />
 									<div class="pp-recipe-actions">
+										{#if appBoot.kind === 'recipes' && !hidden}
+											<button class="pp-recipe-btn pp-recipe-btn-make" onclick={() => makeItNow(r.id)}
+												>Make it now</button
+											>
+										{/if}
 										{#if builtin}
 											<button class="pp-recipe-btn" onclick={() => duplicateRecipe(r)}
 												>Duplicate to edit</button
@@ -1120,9 +1137,8 @@
 </div>
 
 {#if phoneLayout.current}
-	{#if recipesOnly}
-		<PhoneFab label="New" title="New recipe" onclick={newRecipe} />
-	{:else}
+	<!-- Recipes only: "New recipe" is the section's own head action (§5.1), so no second "New". -->
+	{#if !recipesOnly}
 		<PhoneFab label="New" title="New profile" onclick={() => goto(resolve('profiles/new'))} />
 	{/if}
 	<PhoneOverflowSheet
@@ -1502,6 +1518,15 @@
 	}
 	.pp-recipe-btn:hover {
 		background: rgba(var(--tint-rgb), 0.08);
+	}
+	.pp-recipe-btn-make {
+		background: var(--copper-500);
+		border-color: var(--copper-500);
+		color: var(--fg-on-accent);
+		font-weight: 600;
+	}
+	.pp-recipe-btn-make:hover {
+		background: var(--copper-600);
 	}
 	.pp-recipe-del {
 		margin-left: auto;

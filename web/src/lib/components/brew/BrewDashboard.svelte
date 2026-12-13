@@ -102,7 +102,7 @@
 	import { formatRatio } from '#lib/utils/ratio.js';
 	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
 	import { PickerLayout, WeightChipShows } from '#lib/core/crema-core.js';
-	import { recipeBootPickLock } from '#lib/brew/pick-gate.js';
+	import { makeRecipeNow, recipeBootPickLock, takePendingArm } from '#lib/brew/pick-gate.js';
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
 	import {
 		getBeanStore,
@@ -1649,6 +1649,11 @@
 	async function recipeAction(press: FootPress): Promise<void> {
 		if (press.foot !== 'arm') return recipeRun.actFoot(press);
 		if (!samePress(press, recipeRun.press)) return;
+		await armSelected();
+	}
+
+	/** Arm the selected recipe for this cup. */
+	async function armSelected(): Promise<void> {
 		const r = selection.recipe;
 		if (!r) return;
 		if (!(await recipeRun.arm(r.id))) {
@@ -1656,6 +1661,25 @@
 			return;
 		}
 		recipeStore.touch(r);
+	}
+
+	/**
+	 * A recipe picked to make now (the picker, the Library's Make it now)
+	 * is armed here once no run is live (§5.2): its steps show and the next
+	 * tap is Start now, not a second "Start brew".
+	 */
+	$effect(() => {
+		if (!onRecipes || !selection.armRequest) return;
+		const state = { live: recipeRun.live, busy: recipeRun.busy, armed: recipeRun.view };
+		untrack(() => {
+			if (takePendingArm(state)) armSelected().catch((e) => toast.error(`The recipe couldn't go on: ${describeError(e)}`));
+		});
+	});
+
+	/** A recipe row in Brew's picker: on the recipe boot it is made now (armed), on the facade picked. */
+	function pickRecipe(id: string): void {
+		if (onRecipes) makeRecipeNow(id);
+		else selection.pickRecipe(id);
 	}
 
 	// ── BrewHeader wiring (presentational; reuses the profile + bean stores) ──
@@ -2617,7 +2641,7 @@
 				allBeans={allStripBeans}
 				activeRecipeId={manual ? (run.recipe?.id ?? null) : null}
 				onSelectRecipe={(id) => {
-					if (!pickLock?.recipesLocked) selection.pickRecipe(id);
+					if (!pickLock?.recipesLocked) pickRecipe(id);
 				}}
 				onAllRecipes={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
 				recipesCollapsed={stripPicker?.collapsed ?? false}
@@ -2842,7 +2866,7 @@
 				{recipeItems}
 				activeRecipeId={manual ? (run.recipe?.id ?? null) : null}
 				{pickLock}
-				onSelectRecipe={(id) => selection.pickRecipe(id)}
+				onSelectRecipe={pickRecipe}
 				onAddRecipe={() => openRecipeEditor(newRecipeFor(run.recipe?.method ?? 'pourover'), true)}
 				onRecipeLibrary={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
 				onEditRecipe={pickLock?.recipesLocked ? undefined : editSelectedRecipe}

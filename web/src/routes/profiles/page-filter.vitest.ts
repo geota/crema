@@ -90,6 +90,28 @@ describe('the Profiles page recipes filter', () => {
 		}
 	});
 
+	it('on the recipe boot every recipe card, built-ins too, offers Make it now, and "New recipe" is offered once', async () => {
+		const { appBoot, resetAppBootForTest } = await import('#lib/state/app-boot.svelte.js');
+		appBoot.kind = 'recipes';
+		try {
+			const target = await open('http://localhost/profiles?filter=recipes');
+			const cards = [...target.querySelectorAll('.pp-recipe-card')];
+			expect(cards.length).toBeGreaterThan(0);
+			for (const card of cards) {
+				const make = [...card.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'Make it now');
+				expect(make, card.textContent ?? '').toHaveLength(1);
+			}
+			// The section's head action is the one "New recipe": no FAB beside it.
+			expect(target.querySelector('.pfab')).toBeNull();
+			expect([...target.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'New recipe')).toHaveLength(1);
+			appBoot.kind = 'facade';
+			flushSync();
+			expect(target.textContent).not.toContain('Make it now');
+		} finally {
+			resetAppBootForTest();
+		}
+	});
+
 	it('an unknown filter is the whole library', async () => {
 		const target = await open('http://localhost/profiles?filter=nonsense');
 		expect(target.querySelector('.pp-grid')).not.toBeNull();

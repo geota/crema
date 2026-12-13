@@ -46,6 +46,7 @@
 		grinderObservationText,
 		isBrewLog,
 		isManualLog,
+		isLoggedByHand,
 		brewDateError,
 		fromLocalInput,
 		toLocalInput,
@@ -900,7 +901,7 @@
 	}
 	const detailTitle = $derived(
 		isBrew
-			? (shot.recipeName ?? methodLabel(method, shot.brewMethodLabel)) + (manual ? ' · logged' : '')
+			? (shot.recipeName ?? methodLabel(method, shot.brewMethodLabel)) + (isLoggedByHand(shot) ? ' · logged' : '')
 			: (shot.profileName ?? 'Untitled shot') + (shot.replay ? ' · replay' : '')
 	);
 	/** The strip's bottom row: the grind this shot was pulled at + the grinder. */
@@ -1544,7 +1545,7 @@
 				{stamp}
 				title={isBrew
 					? (shot.recipeName ?? methodLabel(method, shot.brewMethodLabel)) +
-						(manual ? ' · logged' : '')
+						(isLoggedByHand(shot) ? ' · logged' : '')
 					: (shot.profileName ?? 'Untitled shot') + (shot.replay ? ' · replay' : '')}
 				meta={profileMetaLine}
 				interactive={false}

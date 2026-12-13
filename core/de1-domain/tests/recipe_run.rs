@@ -466,6 +466,8 @@ fn done_closes_the_run_ends_the_cup_and_arms_the_next_cup() {
             "Drawdown \u{b7} 1:30"
         ]
     );
+    // How long the cup took: the card's "done · 3:00".
+    assert_eq!(card.duration_ms, 180_000);
     assert_eq!(card.fades_at_ms, 1_790_000_000_000 + 180_000 + DONE_FADE_MS);
     assert_eq!(v.next_wake_ms, Some(180_000 + DONE_FADE_MS));
     // The cup's dose was spent: the next cup's pour is the recipe's 250 g.

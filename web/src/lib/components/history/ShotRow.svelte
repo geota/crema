@@ -9,7 +9,7 @@
 		grindLabel,
 		hasTelemetry,
 		isBrewLog,
-		isManualLog,
+		isLoggedByHand,
 		methodOf,
 		ratioLabel,
 		peaksOf,
@@ -92,8 +92,8 @@
 	const method = $derived(methodOf(shot));
 	/** A curve to draw, from the row's stored spark (#310 P4w). */
 	const hasCurve = $derived(hasTelemetry(shot) && shot.summary.spark != null);
-	/** Manually logged (no telemetry of any kind) → "logged" tag. */
-	const manual = $derived(isManualLog(shot));
+	/** Manually logged (no telemetry, no recipe run) → "logged" tag. */
+	const manual = $derived(isLoggedByHand(shot));
 
 	/** "0:27" / "3:05" — mm:ss reads right for both shot and pourover. */
 	function fmtTime(ms: number): string {

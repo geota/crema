@@ -27,6 +27,8 @@
 		steps = [],
 		items,
 		current = null,
+		heading = null,
+		dimmed = false,
 		footer
 	}: {
 		steps?: readonly BrewStep[];
@@ -34,6 +36,10 @@
 		items?: readonly StepRow[];
 		/** The current step's index; `null` = none (the brew finished). */
 		current?: number | null;
+		/** A label over the list ("Next cup"). */
+		heading?: string | null;
+		/** Drawn at half strength: the next cup, under the last one's Done card. */
+		dimmed?: boolean;
 		/** Under the list: the scale line and the setup toggles. */
 		footer?: Snippet;
 	} = $props();
@@ -58,7 +64,8 @@
 	}
 </script>
 
-<section class="ms" aria-label="Recipe steps">
+<section class={['ms', { 'is-dimmed': dimmed }]} aria-label={heading ?? 'Recipe steps'}>
+	{#if heading}<div class="ms-heading t-eyebrow">{heading}</div>{/if}
 	<ol class="ms-list" {@attach followCurrent}>
 		{#each rows as row, i (i)}
 			{@const now = i === current}
@@ -92,6 +99,12 @@
 		border-radius: 16px;
 		box-shadow: inset 0 1px 0 rgba(var(--tint-rgb), 0.04);
 		overflow: hidden;
+	}
+	.ms-heading {
+		padding: 12px 16px 0;
+	}
+	.ms.is-dimmed .ms-list {
+		opacity: 0.5;
 	}
 	.ms-list {
 		list-style: none;

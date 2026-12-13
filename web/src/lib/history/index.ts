@@ -36,6 +36,7 @@ export {
 	methodOf,
 	isBrewLog,
 	isManualLog,
+	isLoggedByHand,
 	hasTelemetry,
 	flatSamplesOf
 } from './model';
