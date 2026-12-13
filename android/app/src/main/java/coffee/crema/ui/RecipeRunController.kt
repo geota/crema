@@ -87,7 +87,12 @@ fun MainUiState.runHoldsScreen(): Boolean =
     if (recipeRun.onRecipes) recipeRun.holdsScreen
     else guidedBrew.live && coffee.crema.ui.brewlog.GuidedSetupRules.holdsScreenOn(guidedBrew.recipe, guidedBrew.stepIndex)
 
-/** A flow is running (or a shot is starting) on the DE1: no recipe input now (the core's pick lock). */
+/**
+ * A flow is running (or a shot is starting) on the DE1: no arm, hand action
+ * or reading now. Kept in the shell while the bridge's arm and hand input
+ * throw on the core's refusal (which would halt recipe input); a machine
+ * step's Start has no such check, the core refuses it with a message.
+ */
 internal fun MainUiState.machineBusyForRecipe(): Boolean =
     shotInProgress || shotStarting || machineStateName in MACHINE_FLOWS
 
@@ -372,7 +377,8 @@ internal class RecipeRunController(
         if (step == null || step.group != StepGroup.Machine || step.id != v.activeStep()?.id || v.phase !in START_PHASES) {
             return@userOp refuse("Not on this step")
         }
-        if (s.machineBusyForRecipe()) return@userOp refuse("Finish what the DE1 is doing first")
+        // A flow on the DE1 or a shot starting: the core refuses it ("Finish
+        // steaming first", "A shot is already starting"), a message only.
         val result = library.recipeStartMachine(runId, step.id, mono(), wallClock())
         (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it) }
         applyResult(result)
