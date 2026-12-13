@@ -353,7 +353,7 @@ internal fun ManualControls(
 
 /** Start brew: the Coffee button's shape and size, in the recipe's method glyph. */
 @Composable
-internal fun StartBrewButton(icon: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+internal fun StartBrewButton(icon: String, enabled: Boolean, modifier: Modifier, label: String = "Start brew", tag: String = "manual-start-brew", onClick: () -> Unit) {
     val bg = MaterialTheme.colorScheme.primary
     Surface(
         onClick = onClick,
@@ -361,7 +361,7 @@ internal fun StartBrewButton(icon: String, enabled: Boolean, modifier: Modifier,
         shape = RoundedCornerShape(999.dp),
         color = if (enabled) bg else bg.copy(alpha = 0.4f),
         contentColor = MaterialTheme.colorScheme.onPrimary,
-        modifier = modifier.height(56.dp).testTag("manual-start-brew"),
+        modifier = modifier.height(56.dp).testTag(tag),
     ) {
         Row(
             Modifier.padding(horizontal = 24.dp),
@@ -369,7 +369,7 @@ internal fun StartBrewButton(icon: String, enabled: Boolean, modifier: Modifier,
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         ) {
             PhIcon(icon, sizeDp = 20, tint = MaterialTheme.colorScheme.onPrimary, contentDescription = null)
-            Text("Start brew", style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
+            Text(label, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
         }
     }
 }

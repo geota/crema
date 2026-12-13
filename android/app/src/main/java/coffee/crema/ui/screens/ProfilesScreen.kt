@@ -374,6 +374,7 @@ fun ProfilesScreen(
                             isBuiltin = r.id in builtinRecipeIds,
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
+                            onBrew = { vm.pickRecipe(r.id); onNav("brew") },
                         )
                     }
                     // Recipes only the step editor can show (R11: made there, saved

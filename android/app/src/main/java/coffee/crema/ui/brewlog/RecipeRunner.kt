@@ -1,6 +1,7 @@
 package coffee.crema.ui.brewlog
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,7 +35,6 @@ import coffee.crema.brew.formatClock
 import coffee.crema.brew.methodIcon
 import coffee.crema.core.BrewRecipe
 import coffee.crema.core.ClockCounts
-import coffee.crema.core.DoneCard
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunClock
@@ -65,10 +65,13 @@ import coffee.crema.ui.theme.JetBrainsMono
  *   has no time) and progress, the actions the core allows (with Pause /
  *   Resume), and the detach offer on a machine step. Its label and numbers
  *   are its highlighted row, so the card doesn't repeat them.
+ * - Before the run moves (no run, or armed): one card, the recipe and its
+ *   steps, nothing else (no clock at 0:00, no second card saying the same).
  * - The big clock is the run's elapsed time; the steps list is as tall as its
  *   steps.
- * - The last cup's Done card until it fades.
- * - The foot: one big button, arm → start → end.
+ * - A finished run's Done card in place of the runner (name, total time,
+ *   steps, rating, notes), until the next run moves or it is closed.
+ * - The foot: one big button, Start (one tap arms and starts) → End.
  */
 
 /** The wall clock, ticking while the run moves or a card waits to fade. */
@@ -118,8 +121,6 @@ internal fun stepFigure(clock: StepClock?, target: String?, now: Long): String? 
     return target
 }
 
-/** The last cup's card, until it fades. */
-internal fun doneCard(view: RecipeRunView?, now: Long): DoneCard? = view?.done?.takeIf { now < it.fadesAtMs }
 
 /** The runner's caption: the phase, or the current step running. */
 internal fun runCaption(run: RecipeRunUi): String = when (run.view?.phase) {
@@ -156,11 +157,48 @@ internal fun stepActions(run: RecipeRunUi): List<Pair<RunActionKind, String>> {
     )
 }
 
+/**
+ * The steps the ready card lists: the armed run's when it is [recipeId]'s,
+ * else the recipe's own as the core draws them ([preview]).
+ */
+internal fun readySteps(run: RecipeRunUi, recipeId: String, preview: () -> List<StepView>?): List<StepView> {
+    val view = run.view
+    return if (view?.runId != null && view.recipeId == recipeId && view.phase == RunPhase.Armed) view.steps
+    else preview().orEmpty()
+}
+
+/** The ready card's line: how an armed run starts, else nothing. */
+internal fun readyNote(run: RecipeRunUi, recipeId: String): String? {
+    val view = run.view ?: return null
+    if (view.runId == null || view.recipeId != recipeId || view.phase != RunPhase.Armed) return null
+    return view.startNote ?: "Pour to start, or tap Start"
+}
+
 /** The runner's page: the steps beside the current step on a wide screen, stacked on a phone. */
 @Composable
-internal fun RecipeRunnerBody(vm: MainViewModel, ui: MainUiState, wide: Boolean, modifier: Modifier = Modifier) {
+internal fun RecipeRunnerBody(
+    vm: MainViewModel,
+    ui: MainUiState,
+    recipe: BrewRecipe,
+    wide: Boolean,
+    modifier: Modifier = Modifier,
+    onNav: (String) -> Unit = {},
+) {
     val run = ui.recipeRun
     val now = rememberRunNow(run)
+    if (!run.live) {
+        Column(
+            modifier.testTag("recipe-runner").verticalScroll(rememberScrollState()).then(if (wide) Modifier else Modifier.padding(horizontal = 16.dp)),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // The run that just finished, in place of the runner: the next
+            // cup (armed under it by the core) waits for Start.
+            val finished = run.finished
+            if (finished != null) RunDoneCard(vm, ui, finished, onNav) else RunReadyCard(vm, ui, recipe)
+            StoppedLine(run)
+        }
+        return
+    }
     if (wide) {
         Row(modifier.testTag("recipe-runner"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.width(248.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -183,6 +221,79 @@ internal fun RecipeRunnerBody(vm: MainViewModel, ui: MainUiState, wide: Boolean,
             RunStepCard(vm, run, now, Modifier.fillMaxWidth())
             StoppedLine(run)
             RunStepsCard(run, Modifier.fillMaxWidth(), scroll = false)
+        }
+    }
+}
+
+/** A finished run: its name, total time, steps, rating and what's next. */
+@Composable
+private fun RunDoneCard(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.FinishedRun, onNav: (String) -> Unit) {
+    val row = remember(f.card.runId, ui.history.version) { vm.recipeRunRow(f.card.runId) }
+    val total = f.totalMs ?: row?.durationMs?.takeIf { it > 0 }
+    CremaCard(Modifier.fillMaxWidth().testTag("recipe-run-done")) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Eyebrow("Done", color = MaterialTheme.colorScheme.primary)
+                androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                coffee.crema.ui.components.PhIcon(
+                    "x",
+                    sizeDp = 18,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentDescription = "Close",
+                    modifier = Modifier
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) { vm.dismissRecipeDone() }
+                        .testTag("recipe-done-close"),
+                )
+            }
+            Text(f.recipeName ?: "Recipe", style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            total?.let {
+                Text(
+                    formatClock(it),
+                    style = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium, fontSize = 40.sp, lineHeight = 44.sp, fontFeatureSettings = "tnum"),
+                    modifier = Modifier.testTag("recipe-done-total"),
+                )
+            }
+            f.card.lines.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            listOfNotNull(f.card.resetLine, f.card.grindLine).forEach { Note(it) }
+            if (row != null) {
+                coffee.crema.ui.components.CremaStarRating(
+                    value = row.rating ?: 0,
+                    onChange = { r -> vm.updateShot(row.id, r, row.notes.orEmpty()) },
+                    modifier = Modifier.padding(top = 4.dp).testTag("recipe-done-rating"),
+                )
+                CremaButton(
+                    onClick = { vm.openShotInHistory(row.id); onNav("history") },
+                    variant = CremaButtonVariant.Text,
+                    icon = "pencil-simple",
+                    label = "Notes in History",
+                    modifier = Modifier.testTag("recipe-done-history"),
+                )
+            }
+        }
+    }
+}
+
+/** Before the run moves: the recipe and its steps, in one card. */
+@Composable
+private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: BrewRecipe) {
+    val run = ui.recipeRun
+    val preview = remember(recipe.id, ui.brewLibrary) { vm.recipePreviewSteps(recipe.id) }
+    val steps = readySteps(run, recipe.id) { preview }
+    CremaCard(Modifier.fillMaxWidth().testTag("recipe-run-ready")) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Eyebrow(coffee.crema.brew.methodLabel(recipe.method), color = MaterialTheme.colorScheme.primary)
+                Text(recipe.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                readyNote(run, recipe.id)?.let { Note(it) }
+            }
+            if (steps.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    steps.forEach { s -> RunStepRow(s, current = false) }
+                }
+            }
         }
     }
 }
@@ -246,18 +357,12 @@ private fun RunStepRow(s: StepView, current: Boolean) {
 private fun RunStepCard(vm: MainViewModel, run: RecipeRunUi, now: Long, modifier: Modifier) {
     val view = run.view
     val current = run.current
-    val done = doneCard(view, now)
     CremaCard(modifier.testTag("recipe-run-card")) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             when {
-                done != null -> {
-                    Eyebrow("Done", color = MaterialTheme.colorScheme.primary)
-                    done.lines.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                    listOfNotNull(done.resetLine, done.grindLine).forEach { Note(it) }
-                }
                 current != null && run.live -> {
                     // The step's label and numbers are its highlighted row;
                     // the card adds its text, time left, progress and actions.
@@ -328,9 +433,10 @@ private fun StoppedLine(run: RecipeRunUi) {
 internal enum class RunFoot { Arm, Start, StartMachine, End }
 
 /**
- * The big button (web's foot): Start brew arms [recipe]; an armed run's
- * Start now starts it (a machine step's start goes to the machine); a running
- * machine step starts its flow; otherwise End.
+ * The big button (web's foot), one label, Start, until the run moves: Arm
+ * arms [recipe] and starts it in the same tap; an armed run's Start starts
+ * it (a machine step's start goes to the machine); a running machine step
+ * starts its flow; otherwise End.
  */
 internal fun runFoot(run: RecipeRunUi, recipeId: String): RunFoot {
     val view = run.view
@@ -349,18 +455,24 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: Br
     val run = ui.recipeRun
     val enabled = !run.busy && !run.stopped && run.onRecipes
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-        when (runFoot(run, recipe.id)) {
-            RunFoot.Arm -> StartBrewButton(
+        val foot = runFoot(run, recipe.id)
+        if (foot == RunFoot.End) {
+            PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End) }
+        } else {
+            StartBrewButton(
                 icon = methodIcon(recipe.method),
                 enabled = enabled,
                 modifier = if (fill) Modifier.weight(1f) else Modifier,
-                onClick = { vm.recipeArm(recipe.id) },
+                label = "Start",
+                tag = "recipe-main",
+                onClick = {
+                    when (foot) {
+                        RunFoot.Arm -> vm.recipeStart(recipe.id)
+                        RunFoot.Start -> vm.recipeAct(RunActionKind.Start)
+                        else -> if (!ui.machineBusyForRecipe()) vm.recipeAct(RunActionKind.StartMachine)
+                    }
+                },
             )
-            RunFoot.Start -> PillAction("play", "Start now", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.Start) }
-            RunFoot.StartMachine -> PillAction("play", "Start", tag = "recipe-main") {
-                if (enabled && !ui.machineBusyForRecipe()) vm.recipeAct(RunActionKind.StartMachine)
-            }
-            RunFoot.End -> PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End) }
         }
     }
 }
