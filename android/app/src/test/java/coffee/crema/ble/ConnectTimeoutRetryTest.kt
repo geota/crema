@@ -227,7 +227,7 @@ class ConnectTimeoutRetryTest {
             assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
             assertEquals(1, t.connects.get())
             assertEquals(2, t.requests.size, "${t.requests}")
-            assertTrue(t.requests[0].admission is Admission.Sighted, "${t.requests[0]}")
+            assertEquals(Admission.Sighted(ScaleBleManager.QUICK_SIGHTING_WAIT_MS), t.requests[0].admission, "a launch looks only briefly")
             assertEquals(Admission.Direct(LinkScheduler.USER_RETRY_MS), t.requests[1].admission, "through the slot, capped short")
             assertEquals(LinkRole.CUP_SCALE, t.requests[1].role)
         } finally {
@@ -265,6 +265,31 @@ class ConnectTimeoutRetryTest {
             assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
             assertEquals(2, t.requests.size, "${t.requests}")
             assertEquals(Admission.Direct(LinkScheduler.USER_RETRY_MS), t.requests[1].admission)
+        } finally {
+            m.close()
+        }
+    }
+
+    @Test
+    fun `a kick looks briefly and tries the address from a fresh miss count`() {
+        val status = Collections.synchronizedList(mutableListOf<String>())
+        // Unheard three times; the first direct try times out.
+        val t = FakeTransport(unseenOn = setOf(1, 2, 3), timeoutOn = setOf(1))
+        val m = scale(t, status)
+        try {
+            m.autoReconnectEnabled = true
+            m.connect(Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01"), "BOOKOO_SC 1111")
+            val deadline = System.currentTimeMillis() + 15_000
+            while ((t.requests.size < 3 || m.reconnectPhase != ReconnectKicker.Phase.WAITING) && System.currentTimeMillis() < deadline) Thread.sleep(5)
+            assertEquals(3, t.requests.size, "${t.requests}")
+            // Miss 2 waited the full look and no direct try followed.
+            assertEquals(Admission.Sighted(LinkScheduler.SIGHTING_WAIT_MS), t.requests[2].admission)
+            assertEquals(ReconnectKicker.Result.KICKED, m.kickReconnect(ReconnectTrigger.FOREGROUND))
+            assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
+            // Miss 3 would have waited again; the kick's is a first miss.
+            assertEquals(5, t.requests.size, "${t.requests}")
+            assertEquals(Admission.Sighted(ScaleBleManager.QUICK_SIGHTING_WAIT_MS), t.requests[3].admission)
+            assertEquals(Admission.Direct(LinkScheduler.USER_RETRY_MS), t.requests[4].admission)
         } finally {
             m.close()
         }

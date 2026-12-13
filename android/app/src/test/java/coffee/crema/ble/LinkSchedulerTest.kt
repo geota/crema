@@ -492,6 +492,75 @@ class LinkSchedulerTest {
     }
 
     @Test
+    fun `a sighting wait counts only while the physical scan runs`() = runTest {
+        val r = rig()
+        // Codex #1062b: after a scale released the slot, the start budget
+        // kept the scan off and an awake DE1 was failed as unseen.
+        val holder = CompletableDeferred<Unit>()
+        val first = async { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup)) { holder.await() } }
+        runCurrent()
+        r.scheduler.sighted(cup.address)
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+        val de1Attempt = async { runCatching { r.scheduler.admit(sighted(LinkRole.DE1, de1)) { "linked" } } }
+        runCurrent()
+        r.scanRunning.value = false
+        advanceTimeBy(5_000)
+        holder.complete(Unit)
+        first.await()
+        // The scan may run again but the budget holds it off for 30 s.
+        advanceTimeBy(30_000)
+        assertTrue(de1Attempt.isActive, "not failed while the scanner was off")
+        r.scanRunning.value = true
+        runCurrent()
+        advanceTimeBy(LinkScheduler.SIGHTING_WAIT_MS - 1_000)
+        assertTrue(de1Attempt.isActive, "11 s of scanning so far")
+        // It goes off again, and back on: only scanning time counts.
+        r.scanRunning.value = false
+        advanceTimeBy(10_000)
+        r.scanRunning.value = true
+        runCurrent()
+        assertTrue(de1Attempt.isActive)
+        advanceTimeBy(1_001)
+        assertTrue(de1Attempt.await().exceptionOrNull() is DeviceNotSeenException)
+    }
+
+    @Test
+    fun `a scan that never comes up is bounded by the scan start's wait`() = runTest {
+        val r = rig()
+        r.scanRunning.value = false
+        val attempt = async { runCatching { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup)) {} } }
+        advanceTimeBy(SharedScan.START_WAIT_MS - 1)
+        assertTrue(attempt.isActive)
+        advanceTimeBy(2)
+        assertTrue(attempt.await().exceptionOrNull() is DeviceNotSeenException)
+    }
+
+    @Test
+    fun `a background connect that fails or is cancelled closes its link, for both scales`() = runTest {
+        val r = rig()
+        // Codex #1062b: a pending Bookoo linked but stuck in discovery kept
+        // its GATT open, and Retry rejoined the stalled link.
+        var released = 0
+        val failing = runCatching {
+            r.scheduler.admit(LinkRequest(LinkRole.CUP_SCALE, cup, Admission.Pending), release = { released++ }) {
+                error("discovery failed")
+            }
+        }
+        assertTrue(failing.exceptionOrNull() is IllegalStateException)
+        assertEquals(1, released, "the cup scale's failed pending link is closed")
+        for (role in listOf(LinkRole.CUP_SCALE, LinkRole.DOSE_SCALE)) {
+            val device = if (role == LinkRole.CUP_SCALE) cup else dose
+            val stuck = async {
+                r.scheduler.admit(LinkRequest(role, device, Admission.Pending), release = { released++ }) { awaitCancellation() }
+            }
+            runCurrent()
+            stuck.cancel() // Cancel, or the user's Retry abandoning it
+            runCurrent()
+        }
+        assertEquals(3, released, "both scales' cancelled pending links are closed")
+    }
+
+    @Test
     fun `a cancelled waiter or holder frees the radio`() = runTest {
         val r = rig()
         val holder = async { r.scheduler.admit(sighted(LinkRole.DE1, de1)) { awaitCancellation() } }

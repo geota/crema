@@ -343,6 +343,7 @@ class ScaleBleManager(
         // user-initiated disconnect() cancels it.
         directNext = userRetry
         urgentNext = userRetry
+        quickNext = true
         advertMisses = 0
         sessionJob = scope.launch {
             releases.awaitReleased(device.address)
@@ -367,14 +368,20 @@ class ScaleBleManager(
         if (!autoReconnectEnabled && !userRetry) return ReconnectKicker.Result.IGNORED_IDLE
         // Armed before the kick wakes the session, so the attempt it starts
         // sees them; taken back if the kick did nothing.
-        val wasDirect = directNext
-        val wasUrgent = urgentNext
+        // A kick also looks only briefly before trying the address, from a
+        // fresh miss count.
+        val was = Triple(directNext, urgentNext, quickNext)
+        val wasMisses = advertMisses
         if (userRetry) directNext = true
         urgentNext = true
+        quickNext = true
+        advertMisses = 0
         val r = if (userRetry) kicker.retryNow(trigger) else kicker.kick(trigger)
         if (r != ReconnectKicker.Result.KICKED && r != ReconnectKicker.Result.RESET_PENDING) {
-            directNext = wasDirect
-            urgentNext = wasUrgent
+            directNext = was.first
+            urgentNext = was.second
+            quickNext = was.third
+            advertMisses = wasMisses
         }
         return r
     }
@@ -385,6 +392,11 @@ class ScaleBleManager(
      *  for the one that replaces it. */
     @Volatile
     private var directNext = false
+
+    /** The next sighted attempt is a launch's or a kick's: it looks for
+     *  [QUICK_SIGHTING_WAIT_MS] only, then tries the address directly. */
+    @Volatile
+    private var quickNext = false
 
     /** Sighted attempts in a row whose scale was never heard. */
     @Volatile
@@ -530,6 +542,7 @@ class ScaleBleManager(
     /** How this attempt may have the radio ([LinkScheduler]). */
     private fun linkRequest(device: BleTransport.DeviceHandle, pending: Boolean, userRetry: Boolean): LinkRequest {
         val urgent = urgentNext.also { urgentNext = false }
+        val quick = !pending && quickNext.also { quickNext = false }
         val admission = when {
             pending -> Admission.Pending
             // The user asked: one short connect, seen or not (Decenza's 4 s).
@@ -538,6 +551,9 @@ class ScaleBleManager(
             transport.isLinkHeldByStack(device) -> Admission.Direct(connectAttemptTimeoutMs)
             // Otherwise only once the scale advertises: a connect to an absent
             // or sleeping scale holds the radio for nothing.
+            // A launch or a kick looks only briefly: a present scale whose
+            // advert was missed is then tried by address at once.
+            quick -> Admission.Sighted(QUICK_SIGHTING_WAIT_MS)
             else -> Admission.Sighted(LinkScheduler.SIGHTING_WAIT_MS)
         }
         return LinkRequest(slot.linkRole, device, admission, urgent = urgent || userRetry)
@@ -673,6 +689,7 @@ class ScaleBleManager(
         }
         directNext = false
         urgentNext = false
+        quickNext = false
         timeline?.end(slot.timelineDevice, ReconnectOutcome.CANCELLED)
         val session = sessionJob
         session?.cancel()
@@ -988,6 +1005,10 @@ class ScaleBleManager(
         /** A remembered scale not seen advertising gets one short direct
          *  connect on its first miss and every this many after. */
         internal const val DIRECT_FALLBACK_EVERY_N_MISSES = 3
+
+        /** A launch's or a kick's look for the scale before the direct try
+         *  (scanning time only). */
+        internal const val QUICK_SIGHTING_WAIT_MS = 3_000L
 
         /**
          * Capture `src` label for inbound notifications from the Bookoo command

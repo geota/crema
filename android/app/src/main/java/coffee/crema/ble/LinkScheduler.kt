@@ -120,14 +120,21 @@ internal class LinkScheduler<P : Any>(
     private class Waiter(val request: LinkRequest, val seq: Long, now: Long) {
         val key = request.address.uppercase()
 
-        /** Since when it waits for a scan to come up (bounded by the scan
-         *  start's own wait). Moved on by the time the scan was paused for
-         *  others: a wait counts only while the scan may run. */
-        var since: Long = now
+        /** How long the physical scan has run while it waited, before
+         *  [scanningSince]: a sighted wait counts only scanning time, so a
+         *  scan held off by the start budget or paused for another device's
+         *  connect never fails it as unseen. */
+        var scannedMs = 0L
 
-        /** When a scan was first up (or the device heard) while it waited:
-         *  a sighted wait counts from then, likewise moved on by pauses. */
-        var scanUpAt: Long? = null
+        /** Since when the scan has been running, or null while it is off. */
+        var scanningSince: Long? = null
+
+        /** Since when the scan has been off while it was allowed to run:
+         *  bounded by the scan start's own wait, so a scan that never comes
+         *  back doesn't leave it waiting for good. */
+        var downSince: Long = now
+
+        fun scanned(now: Long): Long = scannedMs + (scanningSince?.let { now - it } ?: 0L)
     }
 
     private val lock = Any()
@@ -161,11 +168,12 @@ internal class LinkScheduler<P : Any>(
     val lowLatency: StateFlow<Boolean> = _lowLatency.asStateFlow()
 
     init {
-        // A scan coming up starts the sighted waiters' clocks, and wakes them.
+        // The waiters' scan clocks run only while the physical scan does.
         scope.launch {
             scanRunning.collect { up ->
                 synchronized(lock) {
-                    if (up) markScanUpLocked(nowMs(), waiting)
+                    val now = nowMs()
+                    for (w in waiting) markScanLocked(w, up && pausedAt == null, now)
                     bumpLocked()
                 }
             }
@@ -189,8 +197,6 @@ internal class LinkScheduler<P : Any>(
             if (seen != null) lastPayload[key] = seen
             evictStaleLocked(now)
             if (waiters.isEmpty()) return
-            // A sighting proves a scan ran, however briefly.
-            markScanUpLocked(now, waiters)
             bumpLocked()
         }
     }
@@ -229,7 +235,7 @@ internal class LinkScheduler<P : Any>(
         val w = synchronized(lock) {
             Waiter(request, seq++, nowMs()).also {
                 waiting += it
-                if (scanRunning.value) markScanUpLocked(it.since, listOf(it))
+                markScanLocked(it, scanRunning.value && pausedAt == null, it.downSince)
                 bumpLocked()
             }
         }
@@ -284,37 +290,43 @@ internal class LinkScheduler<P : Any>(
 
     /**
      * The OS's background connect: outside the slot (it waits on the
-     * controller's accept list, not the initiator). For the dose scale and
-     * the grinder it never runs during a shot: withdrawn when one starts
-     * (its link closed by [release]), armed again when it ends.
+     * controller's accept list, not the initiator). One that fails or is
+     * cancelled (Cancel, the user's Retry) closes its link by [release]: a
+     * pending GATT left open would be rejoined, stalled, by the next connect.
+     * For the dose scale and the grinder it never runs during a shot:
+     * withdrawn when one starts (its link closed the same way), armed again
+     * when it ends.
      */
     private suspend fun <T> admitPending(request: LinkRequest, release: suspend () -> Unit, block: suspend () -> T): T {
         val role = request.role
-        if (!role.waitsDuringShot) return withContext(AdmittedLink(role)) { block() }
-        while (true) {
-            awaitShotHold(held = false, role)
-            var withdrawn = false
-            val done = coroutineScope {
-                val attempt = async { withContext(AdmittedLink(role)) { block() } }
-                val watcher = launch {
-                    awaitShotHold(held = true, role)
-                    withdrawn = true
-                    attempt.cancel()
+        try {
+            if (!role.waitsDuringShot) return withContext(AdmittedLink(role)) { block() }
+            while (true) {
+                awaitShotHold(held = false, role)
+                var withdrawn = false
+                val done = coroutineScope {
+                    val attempt = async { withContext(AdmittedLink(role)) { block() } }
+                    val watcher = launch {
+                        awaitShotHold(held = true, role)
+                        withdrawn = true
+                        attempt.cancel()
+                    }
+                    try {
+                        Result(attempt.await())
+                    } catch (c: CancellationException) {
+                        if (!withdrawn) throw c
+                        null
+                    } finally {
+                        watcher.cancel()
+                    }
                 }
-                try {
-                    Result(attempt.await())
-                } catch (c: CancellationException) {
-                    if (!withdrawn) throw c
-                    null
-                } finally {
-                    watcher.cancel()
-                }
-            } ?: run {
+                if (done != null) return done.value
                 log("A shot started: the ${role.name.lowercase()} background connect waits for it to end")
                 closeLink(request, release)
-                null
             }
-            if (done != null) return done.value
+        } catch (t: Throwable) {
+            closeLink(request, release)
+            throw t
         }
     }
 
@@ -348,7 +360,11 @@ internal class LinkScheduler<P : Any>(
                         scanRunning.value -> pauseMs
                         else -> 0L
                     }
-                    if (pausedSince == null) pausedAt = now
+                    if (pausedSince == null) {
+                        pausedAt = now
+                        // The others' scan clocks stop with the scan.
+                        for (o in waiting) markScanLocked(o, false, now)
+                    }
                     _scanPaused.value = true
                     updateSpeedLocked()
                     return settle
@@ -356,13 +372,20 @@ internal class LinkScheduler<P : Any>(
                 // Nobody who can go: the scan must run.
                 resumeScanIfIdleLocked(now)
                 val timers = mutableListOf<Long>()
-                if (sighted != null && !freshLocked(w, now) && pausedAt == null) {
-                    // The wait counts from a scan being up; until then it is
-                    // bounded by the scan start's own wait. While the scan is
-                    // paused for another device's connect it doesn't count.
-                    val deadline = w.scanUpAt?.plus(sighted.waitMs) ?: (w.since + startWaitMs)
-                    if (now >= deadline) throw DeviceNotSeenException(w.request.address, sighted.waitMs)
-                    timers += deadline - now
+                if (sighted != null && !freshLocked(w, now)) {
+                    val left = when {
+                        // Counted only while the physical scan runs.
+                        w.scanningSince != null -> sighted.waitMs - w.scanned(now)
+                        // The scan should run but doesn't (the start budget,
+                        // the adapter): bounded by the scan start's own wait.
+                        pausedAt == null -> startWaitMs - (now - w.downSince)
+                        // Paused for another device's connect: not counted.
+                        else -> null
+                    }
+                    if (left != null) {
+                        if (left <= 0) throw DeviceNotSeenException(w.request.address, sighted.waitMs)
+                        timers += left
+                    }
                 }
                 if (shotHeldLocked(now, w.request.role)) timers += shotSince + SHOT_HOLD_MAX_MS - now
                 timers.minOrNull()
@@ -379,8 +402,15 @@ internal class LinkScheduler<P : Any>(
         }
     }
 
-    private fun markScanUpLocked(now: Long, waiters: List<Waiter>) {
-        for (w in waiters) if (w.scanUpAt == null) w.scanUpAt = now
+    private fun markScanLocked(w: Waiter, up: Boolean, now: Long) {
+        val since = w.scanningSince
+        if (up && since == null) {
+            w.scanningSince = now
+        } else if (!up && since != null) {
+            w.scannedMs += now - since
+            w.scanningSince = null
+            w.downSince = now
+        }
     }
 
     private fun shotHeldLocked(now: Long, role: LinkRole): Boolean =
@@ -411,10 +441,12 @@ internal class LinkScheduler<P : Any>(
         if (holder != null || bestLocked(now) != null) return
         val pausedSince = pausedAt
         if (pausedSince == null && !_scanPaused.value) return
+        // The time paused for others doesn't count as the scan failing to
+        // start; a scan still up counts again from now.
         if (pausedSince != null) {
             for (w in waiting) {
-                w.since += (now - maxOf(pausedSince, w.since)).coerceAtLeast(0)
-                w.scanUpAt = w.scanUpAt?.let { it + (now - maxOf(pausedSince, it)).coerceAtLeast(0) }
+                w.downSince = now
+                markScanLocked(w, scanRunning.value, now)
             }
         }
         pausedAt = null
