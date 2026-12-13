@@ -50,7 +50,6 @@ import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaCard
 import coffee.crema.ui.components.Eyebrow
-import coffee.crema.ui.machineBusyForRecipe
 import coffee.crema.ui.theme.JetBrainsMono
 
 /*
@@ -469,7 +468,8 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: Br
                     when (foot) {
                         RunFoot.Arm -> vm.recipeStart(recipe.id)
                         RunFoot.Start -> vm.recipeAct(RunActionKind.Start)
-                        else -> if (!ui.machineBusyForRecipe()) vm.recipeAct(RunActionKind.StartMachine)
+                        // A flow on the DE1: the core refuses it, a message.
+                        else -> vm.recipeAct(RunActionKind.StartMachine)
                     }
                 },
             )
