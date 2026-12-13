@@ -30,19 +30,16 @@ impl CremaCore {
         if self.read_only || !self.user_session.recipe_attribution {
             return;
         }
-        self.pending_recipe_handoffs
-            .push_back(PendingRecipeHandoff::Session(Box::new(
-                RecipeSessionChange {
-                    run_id,
-                    events: Vec::new(),
-                    open_run: None,
-                    session_json: String::new(),
-                    released_shots: Vec::new(),
-                    summary_row: None,
-                    brew_debit: None,
-                    session_only: true,
-                },
-            )));
+        self.queue_session_handoff(RecipeSessionChange {
+            run_id,
+            events: Vec::new(),
+            open_run: None,
+            session_json: String::new(),
+            released_shots: Vec::new(),
+            summary_row: None,
+            brew_debit: None,
+            session_only: true,
+        });
         self.seal_recipe_handoff(now);
     }
 
