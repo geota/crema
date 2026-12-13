@@ -35,6 +35,7 @@ export const prerender = false;
 // which renders the "Failed to load the core" screen instead (review 03 P3-7).
 import { loadCore } from '#lib/core/index.js';
 import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
+import { recoverRecipeCaptureAtBoot } from '#lib/history/recipe-boot.js';
 import { describeError } from '#lib/utils/error.js';
 import { migrateLegacyBasicAuth } from '#lib/visualizer/migrate-basic-auth.js';
 import type { LayoutLoad } from './$types';
@@ -53,6 +54,12 @@ migrateLegacyBasicAuth();
 let coreError: string | null = null;
 let releaseRecipeWriter: (() => void) | undefined;
 try {
+	// A capture a killed recipe page left is delivered first, on any page:
+	// its backlog fences the admission below (#1040 review 2). A failure
+	// leaves it fenced, and admission says so.
+	await recoverRecipeCaptureAtBoot().catch((err: unknown) => {
+		console.error('[Crema] Recipe capture recovery at startup failed:', err);
+	});
 	// Admission covers all ordinary local inputs and synchronous library
 	// writes before any route or the orchestrator is constructed.
 	releaseRecipeWriter = await holdOrdinaryRecipeWriter();

@@ -397,6 +397,23 @@ describe.runIf(historyWasmBuilt)('older builds after the flip (SPEC §11 "Downgr
 		expect((await dbRows(owner)).size).toBe(4);
 	});
 
+	it('defers owner startup late rows while only the recipe inbox holds a completion (#1040 review 2)', async () => {
+		let inbox: unknown[] = [];
+		env = flipEnv(disk, done, { recipeInbox: async () => inbox });
+		const { t } = await flipped(3);
+		await olderBuild((db) => db.putShots([{ shot: { ...realShot(300), id: 'deferred-late' }, details: true }], summarize));
+		let next: Tab | null = null;
+		await env.locks.forCtx('recipe-test').request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, async () => {
+			next = await reboot(t);
+			expect((await dbRows(next)).has('deferred-late')).toBe(false);
+			inbox = [{ id: 'shot:example' }];
+		});
+		const owner = next!;
+		expect((await dbRows(owner)).has('deferred-late')).toBe(false);
+		inbox = [];
+		expect((await dbRows(owner)).has('deferred-late')).toBe(true);
+	});
+
 	it('their rows merge at the next open by the id rule; edits and deletes of migrated rows don’t come back', async () => {
 		const seed = shots(10).map((s, i) => (i === 0 ? { ...s, visualizerId: 'viz-held' } : s));
 		const { t } = await flipped(10, seed);

@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1331,7 +1332,10 @@ class HistoryStore(
         openRecipeRunShots()?.let { owned ->
             check(named.none { it in owned && it !in backupIds }) { "An unfinished recipe run owns shots this restore would remove" }
         }
-        if (a == null || beginSeq == null) return delete(named)
+        // Under the store lock: never wait for a recipe capture here; a
+        // stopped restore runs again once it has landed (#1047 review 2).
+        val waiting = "A recipe shot is still being saved; run the restore again once it has landed"
+        if (a == null || beginSeq == null) return check(deleteUnlessCapturePending(named)) { waiting }
         val want = named.filterNot { it in backupIds }.toHashSet()
         val wipe = ArrayList<String>()
         var after = Long.MIN_VALUE
@@ -1342,7 +1346,7 @@ class HistoryStore(
             after = page.last().rid
             if (page.size < 500) break
         }
-        delete(wipe)
+        check(deleteUnlessCapturePending(wipe)) { waiting }
     }
 
     /** Only the stage-2 authority has the persistent run table. */
@@ -1353,6 +1357,7 @@ class HistoryStore(
      * Lock order: history writer, library save queue, authority source lock. */
     internal suspend fun <T> withRecipeCaptureCut(
         library: LibraryStore,
+        onRecovered: (RecipeCaptureJournal.Item) -> Unit = {},
         block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T,
     ): T = lockedOnIo {
         val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No writable recipe history authority" }
@@ -1362,7 +1367,7 @@ class HistoryStore(
             library.withRecipeCut { cut, journal ->
                 a.source.lock.withThreadLock {
                     val capture = RecipeCaptureCut(a.db, journal, cut, receipts::add, ordinaryIds::add)
-                    val recovered = capture.recover()
+                    val recovered = capture.recover(onRecovered)
                     block(capture, recovered)
                 }
             }
@@ -1411,13 +1416,24 @@ class HistoryStore(
         refreshReads()
     }
 
+    /** A head the core still holds, not yet in the inbox: set by the recipe
+     * route's owner (#1047 R2). */
+    @Volatile internal var recipeHeadPending: () -> Boolean = { false }
+
+    /** The one recipe writer fence, the core's held heads included. */
+    internal fun recipeBacklog(): Boolean = recipeCapturePending(context.filesDir, recipeHeadPending)
+
+    /** Bumped when a recipe cut ends: a delete waiting for the backlog looks again. */
+    private val recipeCuts = MutableStateFlow(0L)
+    internal fun recipeCutEnded() = recipeCuts.update { it + 1 }
+
     /** A view hint only; the actual writer below checks durable native shape. */
     internal fun isNativeCaptureRow(id: String) = id in inlineRows
 
     /** Only explicitly allowed annotation changes, never a reconstructed flat
      * row. Run the native patch under the same history/source writer cut. */
     internal suspend fun editNativeMetadata(id: String, transform: (ShotRow) -> ShotRow): ShotRow? = lockedOnIo {
-        check(!recipeJournalPending(File(context.filesDir, RecipeCaptureJournal.FILE_NAME))) { "Recipe capture is pending" }
+        check(!recipeBacklog()) { "Recipe capture is pending" }
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo null
         val changed = a.source.lock.withThreadLock {
             val actual = a.db.now { it.get(listOf(id)) }.firstOrNull() ?: return@withThreadLock false
@@ -1858,6 +1874,9 @@ class HistoryStore(
      * The source checks current durable rows, not the UI's cached shape. */
     internal fun ordinaryRowsWritable(ids: Collection<String>): Boolean = runCatching {
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@runCatching
+        // No ordinary change to a row the store holds while a recipe capture
+        // waits (#1047 R2). A new row (an ordinary shot) still lands.
+        check(ids.none { stored.containsKey(it) } || !recipeBacklog()) { "Recipe capture is pending" }
         // A recreated store owns the same files now. Its actual open source
         // can still fence this old instance's ordinary pending writes.
         if (ids.isNotEmpty() && !HistoryAuthority.requireCurrentOrdinary(a.db.path, ids)) {
@@ -2312,10 +2331,30 @@ class HistoryStore(
      * list's save, so only their series go. [forget] first takes them out of
      * the hidden rows at once.
      */
-    suspend fun delete(ids: Collection<String>) {
-        if (ids.isEmpty()) return
+    suspend fun delete(ids: Collection<String>) = delete(ids, waitForCapture = true)
+
+    /**
+     * [delete], unless a recipe capture waits: then nothing goes and it is
+     * false. Never waits for the capture backlog, so a caller that holds the
+     * store lock (a restore's final deletes) can't block the delivery that
+     * needs that lock (#1047 review 2): its deletes stay owed and are retried
+     * once the capture has landed.
+     */
+    suspend fun deleteUnlessCapturePending(ids: Collection<String>): Boolean = delete(ids, waitForCapture = false)
+
+    /** Suspends until no recipe capture waits. Never call it holding the store lock. */
+    internal suspend fun awaitNoRecipeBacklog() {
+        recipeCuts.first { !recipeBacklog() }
+    }
+
+    private suspend fun delete(ids: Collection<String>, waitForCapture: Boolean): Boolean {
+        if (ids.isEmpty()) return true
+        if (!waitForCapture && mode == Mode.AUTH && recipeBacklog()) return false
         forget(ids)
         withContext(NonCancellable) {
+            // A row leaves history.db only once no recipe capture waits
+            // (#1047 R2): gone from memory now, from the store after it lands.
+            if (waitForCapture && mode == Mode.AUTH) recipeCuts.first { !recipeBacklog() }
             lockedOnIo {
                 ensureOpenLocked()
                 when (mode) {
@@ -2380,6 +2419,7 @@ class HistoryStore(
                 refreshReads()
             }
         }
+        return true
     }
 
     private fun forgetMemory(id: String) {
@@ -2408,7 +2448,8 @@ class HistoryStore(
     }
 
     /** The restore marker's deletes: these shots' series, by name, the rows no longer listing them. */
-    suspend fun deleteSeriesOf(ids: Collection<String>) = delete(ids)
+    /** A restore's deletes, under the store lock: never waits for a capture ([deleteUnlessCapturePending]). */
+    suspend fun deleteSeriesOf(ids: Collection<String>): Boolean = deleteUnlessCapturePending(ids)
 
     /** No-ops from P3a: saves never delete, so a restore has nothing to pause. */
     fun pauseDeletes() = Unit

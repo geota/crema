@@ -1762,6 +1762,9 @@ class MainViewModel @JvmOverloads constructor(
     @androidx.annotation.VisibleForTesting
     internal lateinit var startupLoad: kotlinx.coroutines.Job
 
+    /** The startup delivery of a capture a kill left pending (#1040 review 2). */
+    @Volatile internal var recipeBootRecovery: kotlinx.coroutines.Job? = null
+
     /** The sync controllers' own-state loads, apart from [startupLoad]. */
     @androidx.annotation.VisibleForTesting
     internal lateinit var ownStateLoads: List<kotlinx.coroutines.Job>
@@ -2426,6 +2429,13 @@ class MainViewModel @JvmOverloads constructor(
                     _ui.update { it.copy(interruptedRestore = name) }
                     notifyUser("Your last restore from $name didn't finish. Run it again to complete it.")
                 }
+                // A local recipe capture a kill left in its journal or inbox is
+                // delivered now, whatever the route, once this load lets go of
+                // the store lock (#1040 review 2).
+                recipeBootRecovery = viewModelScope.launch { library.recoverRecipeCapturesAtBoot() }
+                // A finished restore's deletes a waiting capture held back go
+                // after that capture, never before it (#1047 review 2).
+                finishOwedRestoreDeletes()
                 // UI-only work: a headless session runs it at its first foreground.
                 afterFirstForeground {
                     // Uploads that failed last time retry now (F17).
@@ -3220,7 +3230,25 @@ class MainViewModel @JvmOverloads constructor(
             picksRunning -= pending.pick
             pending.stage?.let(::releaseStage)
         }
+        finishOwedRestoreDeletes()
     }
+
+    /**
+     * Deletes a finished restore still owes stay named in its marker while a
+     * recipe capture waits: they never wait for it holding the store lock,
+     * which the capture's delivery needs (#1047 review 2). Once it has
+     * landed, they run, under the lock again.
+     */
+    private fun finishOwedRestoreDeletes() {
+        if (!restoreEngine.owesDeletes()) return
+        restoreDeletesOwed = viewModelScope.launch {
+            library.awaitRecipeCaptureDelivered()
+            coffee.crema.persist.StoreLock.mutex.withLock { restoreEngine.checkAtBoot() }
+        }
+    }
+
+    /** The retry [finishOwedRestoreDeletes] started, for tests. */
+    @Volatile internal var restoreDeletesOwed: Job? = null
 
     private suspend fun runPendingHeld(pending: PendingRestore) {
         if (_ui.recipeLibraryBlocked) {
