@@ -663,6 +663,17 @@ class LibraryController(
     }
 
     /**
+     * Until no recipe capture waits: delivered by the route's consumer, or by
+     * the same recovery as at boot when no route runs. Never call it holding
+     * the store lock: the delivery needs it (#1047 review 2).
+     */
+    internal suspend fun awaitRecipeCaptureDelivered() {
+        if (!historyStore.recipeBacklog()) return
+        if (!recipeRouteReady) recoverRecipeCapturesAtBoot()
+        historyStore.awaitNoRecipeBacklog()
+    }
+
+    /**
      * Boot recovery, whatever the route (#1040 review 2): a capture a kill
      * left in the journal or the inbox is delivered at startup, in delivery
      * order, before the fenced library opens to ordinary writers. A failure
@@ -735,6 +746,10 @@ class LibraryController(
 
     @androidx.annotation.VisibleForTesting
     internal val recipeInboxKindsForTest get() = recipeInbox.entries().map { it.kind }
+
+    /** Test seam: runs as a restore's final deletes begin, under the store lock. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var beforeRestoreDeletesForTest: (suspend () -> Unit)? = null
 
     @androidx.annotation.VisibleForTesting
     internal fun setRecipeInboxCapacityForTest(capacity: Int) { recipeInbox.capacity = capacity }
@@ -1055,6 +1070,9 @@ class LibraryController(
 
     /** The complete profile JSON for [id] (built-in or custom), or null. */
     fun profileJson(id: String): String? = profileJsonById[id]
+
+    /** Every custom profile, as core JSON (a recipe import matches against them). */
+    fun customProfiles(): List<String> = customProfilesJson
 
     /** Whether [id] resolves to any known profile (built-in or custom). */
     fun hasProfile(id: String): Boolean = profileJsonById.containsKey(id)
@@ -1526,6 +1544,9 @@ class LibraryController(
     }
 
     /** [loadShot], or null (and a line in the log) when it can't be read: for what can only show it. */
+    /** The run record [id] as stored, or null. */
+    suspend fun runJson(id: String): String? = historyStore.runJson(id)
+
     suspend fun loadShotOrNull(id: String): StoredShot? =
         runCatching { loadShot(id) }.onFailure { appendLog("Couldn't read shot $id: ${it.message}") }.getOrNull()
 
@@ -3130,16 +3151,19 @@ class LibraryController(
         }
 
         override suspend fun runDeletes(deletes: coffee.crema.restore.MarkerDeletes): Boolean {
+            beforeRestoreDeletesForTest?.invoke()
             // Only over a store that loaded: a corrupt load reads as "not listed" (#325).
             fun loaded(file: String) =
                 coffee.crema.persist.Stores.health(java.io.File(app.filesDir, file)) == coffee.crema.persist.StoreHealth.OK
             // Not before the rows are in: until then every id reads as "not listed".
             if (deletes.shots.isNotEmpty()) awaitRows()
-            val shotsOk = deletes.shots.isEmpty() || historyStore.storeHealth == coffee.crema.persist.StoreHealth.OK
+            var shotsOk = deletes.shots.isEmpty() || historyStore.storeHealth == coffee.crema.persist.StoreHealth.OK
             val photosOk = deletes.photos.isEmpty() || loaded(LibraryStore.FILE_NAME)
             if (shotsOk && deletes.shots.isNotEmpty()) {
                 val listed = allShots().mapTo(HashSet()) { it.id }
-                historyStore.deleteSeriesOf(deletes.shots.filterNot { it in listed })
+                // Under the store lock: a recipe capture that waits keeps these
+                // owed in the marker, never waited for here (#1047 review 2).
+                shotsOk = historyStore.deleteSeriesOf(deletes.shots.filterNot { it in listed })
             }
             if (photosOk && deletes.photos.isNotEmpty()) {
                 val listedBeans = uiState().beans.mapTo(HashSet()) { it.id }

@@ -101,7 +101,8 @@
 	} from '#lib/profiles/index.js';
 	import { formatRatio } from '#lib/utils/ratio.js';
 	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
-	import { WeightChipShows } from '#lib/core/crema-core.js';
+	import { PickerLayout, WeightChipShows } from '#lib/core/crema-core.js';
+	import { recipeBootPickLock } from '#lib/brew/pick-gate.js';
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
 	import {
 		getBeanStore,
@@ -147,7 +148,7 @@
 	import { type PickerItem } from './HeaderPicker.svelte';
 	import ManualBrew from './manual/ManualBrew.svelte';
 	import RecipeRunner from './manual/RecipeRunner.svelte';
-	import { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { RecipeRun, samePress, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
 	import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
@@ -1473,8 +1474,15 @@
 	const onRecipes = $derived(recipeRun.enabled);
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
-	/** The picker lock: a shot locks the profile rows, a guided brew every row. */
-	const pickLock = $derived(brewPickLock(lockInput));
+	/**
+	 * The picker lock. On the recipe boot, the core's gate: anything being
+	 * made locks every row (§3.4). On the facade, a shot locks the profile
+	 * rows, a guided brew every row.
+	 */
+	const pickLock = $derived.by(() => {
+		const gate = recipeBootPickLock();
+		return gate !== undefined ? gate : brewPickLock(lockInput);
+	});
 
 	/** A recipe amount: whole grams, or the ounces setting. */
 	function recipeWeight(g: number): string {
@@ -1504,12 +1512,12 @@
 		};
 	});
 
-	/** The picker's Manual rows: your recipes, then the built-ins you keep. */
+	/** The picker's Manual rows: your recipes and the built-ins you keep, in the library's order (core §5.1). */
 	const recipeItems = $derived.by<PickerItem[]>(() => {
 		const list: BrewRecipe[] = [...recipeStore.all, ...recipeStore.visibleBuiltins];
 		const sel = selection.recipe;
 		if (sel && !list.some((r) => r.id === sel.id)) list.push(sel);
-		return list.map((r) => {
+		return recipeStore.inLibraryOrder(list).map((r) => {
 			const method = methodLabel(r.method);
 			const est = recipeEstimateLabel(r);
 			return {
@@ -1557,13 +1565,38 @@
 
 	/** Manual's big button: Start brew, Start now (armed), Finish, Save brew…. */
 	let logOpen = $state(false);
+	/**
+	 * What the big button showed at pointer-down; a pointer click acts on
+	 * that alone. A cancelled or dragged-off press, or a new button, clears
+	 * it. A keyboard click acts on what the focused button shows.
+	 */
+	let footPressed: FootPress | null = null;
+	/** The big button's identity on the recipe runner. */
+	const footKey = $derived.by(() => {
+		if (!onRecipes) return 'brew';
+		const p = recipeRun.press;
+		return `${p.foot}|${p.runId ?? ''}|${p.stepId ?? ''}`;
+	});
+	$effect(() => {
+		void footKey;
+		footPressed = null;
+	});
+	function footClick(e: MouseEvent): void {
+		const keyboard = e.detail === 0;
+		const press = footPressed;
+		footPressed = null;
+		if (keyboard) void manualAction();
+		else if (press || !onRecipes) void manualAction(press);
+	}
 	const manualButton = $derived.by(() => {
 		if (onRecipes) {
-			switch (recipeRun.phase) {
-				case RunPhase.Armed:
-					return recipeRun.view?.runId ? 'Start now' : 'Start brew';
-				case RunPhase.Running:
-				case RunPhase.Paused:
+			// Android's RunFoot: a machine step's Start starts its flow (R9, #808).
+			switch (recipeRun.foot) {
+				case 'start':
+					return 'Start now';
+				case 'startMachine':
+					return 'Start';
+				case 'end':
 					return 'End';
 				default:
 					return 'Start brew';
@@ -1582,10 +1615,10 @@
 		}
 	});
 
-	async function manualAction(): Promise<void> {
+	async function manualAction(press: FootPress | null = null): Promise<void> {
 		if (onRecipes) {
 			try {
-				await recipeAction();
+				await recipeAction(press ?? recipeRun.press);
 			} catch (e) {
 				toast.error(`The recipe couldn't go on: ${describeError(e)}`);
 			}
@@ -1607,12 +1640,15 @@
 		}
 	}
 
-	/** Manual's big button on the recipe runner: Start brew (arm), Start now, End. */
-	async function recipeAction(): Promise<void> {
-		const live = recipeRun.view?.runId != null;
-		if (live && recipeRun.phase === RunPhase.Armed) return recipeRun.act(RunActionKind.Start);
-		// End, as today's Finish: no confirm; the steps done are kept (Partial).
-		if (recipeRun.live) return recipeRun.act(RunActionKind.End);
+	/**
+	 * Manual's big button on the recipe runner: Start brew (arm), Start now,
+	 * a machine step's Start, End. It acts on `press`, what the button showed
+	 * when pressed, never on what it became (#1057). End, as today's Finish:
+	 * no confirm; the steps done are kept (Partial).
+	 */
+	async function recipeAction(press: FootPress): Promise<void> {
+		if (press.foot !== 'arm') return recipeRun.actFoot(press);
+		if (!samePress(press, recipeRun.press)) return;
 		const r = selection.recipe;
 		if (!r) return;
 		if (!(await recipeRun.arm(r.id))) {
@@ -1927,16 +1963,15 @@
 	});
 	/** The dropdown's Profiles: the first three of that ranking (brew modes §2). */
 	const stripProfiles = $derived(allStripProfiles.slice(0, 3));
-	/** Every recipe as a dropdown row: the selected one, then the ones you have run, then favourites. */
+	/** Every recipe as a dropdown row: the selected one, then the library's order (core §5.1: pinned, then last made). */
 	const allStripRecipes = $derived.by<StripRecipeRow[]>(() => {
 		const list: BrewRecipe[] = [...recipeStore.all, ...recipeStore.visibleBuiltins];
 		const sel = selection.recipe;
 		if (sel && !list.some((r) => r.id === sel.id)) list.push(sel);
-		const rank = (r: BrewRecipe) =>
-			r.id === sel?.id ? 0 : recipeStore.isDefault(r) ? 1 : r.favourite ? 2 : 3;
-		return list
+		return recipeStore
+			.inLibraryOrder(list)
 			.map((r, i) => ({ r, i }))
-			.sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
+			.sort((a, b) => Number(b.r.id === sel?.id) - Number(a.r.id === sel?.id) || a.i - b.i)
 			.map(({ r }) => {
 				const method = methodLabel(r.method);
 				const temp = r.tempC != null ? (prefs.tempUnit === 'C' ? `${Math.round(r.tempC)} °C` : formatTemp(r.tempC, prefs.tempUnit)) : null;
@@ -1949,7 +1984,19 @@
 				};
 			});
 	});
-	const stripRecipes = $derived(allStripRecipes.slice(0, 3));
+	/** The core's phone picker (§5.2): pinned, then recent; collapsed with neither. */
+	const stripPicker = $derived(recipeStore.pickerView(PickerLayout.Phone));
+	/**
+	 * The dropdown's Recipes: the selected one, then the core's phone picker
+	 * rows, three in all. Collapsed, only the selected one (the "+ New recipe"
+	 * line follows); with no answer from the core, the library's first three.
+	 */
+	const stripRecipes = $derived.by<StripRecipeRow[]>(() => {
+		if (!stripPicker) return allStripRecipes.slice(0, 3);
+		const picked = new Set(stripPicker.ids);
+		const sel = selection.recipe?.id;
+		return allStripRecipes.filter((r) => r.id === sel || picked.has(r.id)).slice(0, 3);
+	});
 	/** Every live bag as a dropdown row, ranked as the bean picker ranks them. */
 	const allStripBeans = $derived.by<StripBeanRow[]>(() =>
 		rankForPicker(beanLibrary.beans.filter((b) => b.archivedAt == null), beanLibrary.activeBeanId)
@@ -2477,12 +2524,21 @@
 	{/if}
 {/snippet}
 {#snippet manualStartButton()}
+	<!-- A new button whenever what it does changes (action, run, step): a press
+	     begun on End can never land on a Start (#1057). -->
+	{#key footKey}
 	<!-- Manual's Coffee: Start brew, then Start now / Finish / Save brew…. -->
 	<button
 		class="crema-bigbtn"
 		class:running={onRecipes ? recipeRun.live : run.phase === 'running' || run.phase === 'paused'}
 		disabled={onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.recipe) : run.idle && !selection.recipe}
-		onclick={() => void manualAction()}
+		onpointerdown={() => (footPressed = onRecipes ? recipeRun.press : null)}
+		onpointercancel={() => (footPressed = null)}
+		onpointerleave={(e) => {
+			// Dragged off while held; a touch leaves only after its release.
+			if (e.buttons) footPressed = null;
+		}}
+		onclick={footClick}
 	>
 		{#if onRecipes}
 			{#if recipeRun.live}<StopIcon weight="fill" aria-hidden="true" />
@@ -2494,6 +2550,7 @@
 		{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
 		<span>{manualButton}</span>
 	</button>
+	{/key}
 {/snippet}
 {#snippet shotButton()}
 	<button
@@ -2563,6 +2620,8 @@
 					if (!pickLock?.recipesLocked) selection.pickRecipe(id);
 				}}
 				onAllRecipes={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
+				recipesCollapsed={stripPicker?.collapsed ?? false}
+				onNewRecipe={() => openRecipeEditor(newRecipeFor(run.recipe?.method ?? 'pourover'), true)}
 				profilesLocked={pickLock ? pickLock.note : null}
 				recipesLocked={pickLock?.recipesLocked ? pickLock.note : null}
 				activeProfileId={profileStore.activeId}

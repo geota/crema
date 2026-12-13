@@ -26,7 +26,8 @@ import type {
 	RecipeTimeEstimate,
 	StoreLoadNotes
 } from '#lib/core/crema-core.js';
-import { BrewStepKind, StepAdvance } from '#lib/core/crema-core.js';
+import { BrewStepKind, PickerLayout, PickerRole, StepAdvance } from '#lib/core/crema-core.js';
+import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView } from '#lib/core/crema-core.js';
 import {
 	followOtherTabs,
 	isJsonObject,
@@ -199,6 +200,21 @@ interface LegacyRow {
 
 function call<T>(fn: string, input: unknown): T {
 	return JSON.parse(recipeCall(fn, JSON.stringify(input))) as T;
+}
+
+/** A built-in in the stored shape (built-ins don't change, so each is converted once). */
+const builtinDocs = new Map<string, RecipeRow | null>();
+function builtinDoc(r: BrewRecipe): RecipeRow | null {
+	if (!builtinDocs.has(r.id)) {
+		let doc: RecipeRow | null = null;
+		try {
+			doc = call<RecipeRow>('recipe_from_legacy', { recipe: r, nextPinRank: 0 });
+		} catch {
+			doc = null;
+		}
+		builtinDocs.set(r.id, doc);
+	}
+	return builtinDocs.get(r.id) ?? null;
 }
 
 const isRow = (v: unknown): v is RecipeRow => isJsonObject(v);
@@ -392,12 +408,91 @@ export class RecipeStore {
 			return v.opaque || !row ? null : JSON.stringify(row);
 		}
 		const builtin = builtinRecipes().find((r) => r.id === id);
-		if (!builtin) return null;
+		const doc = builtin ? builtinDoc(builtin) : null;
+		return doc ? JSON.stringify(doc) : null;
+	}
+
+	/** {@link docJson}, parsed: what the one editor opens (R11). */
+	doc(id: string): (RecipeRow & { id: string }) | null {
+		const json = this.docJson(id);
+		return json ? (JSON.parse(json) as RecipeRow & { id: string }) : null;
+	}
+
+	/**
+	 * The live stored recipes today's screens can't show (a Shot, Water or
+	 * mixed recipe), by name: the one editor lists them on the recipe boot.
+	 * A row from a newer Crema is left out (it can't be edited here).
+	 */
+	get docOnlyRows(): { id: string; name: string }[] {
+		return this.views
+			.filter((v) => v.id && v.deletedAt == null && !v.opaque && v.recipe == null)
+			.map((v) => ({ id: v.id as string, name: v.name ?? '' }))
+			.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	/**
+	 * Write a recipe from the one editor (create or replace by id) and
+	 * persist. A built-in is never written: the editor saves a copy first.
+	 */
+	putDoc(doc: RecipeRow & { id: string }): boolean {
+		if (isBuiltinRecipe(doc.id)) return false;
+		const row = { ...doc, updatedAt: Date.now() };
+		const idx = this.rows.findIndex((r) => r.id === doc.id);
+		this.rows = idx >= 0 ? this.rows.map((r, i) => (i === idx ? row : r)) : [row, ...this.rows];
+		return this.persist();
+	}
+
+	/**
+	 * What the core's list views read (§5): the stored rows, then each
+	 * built-in in the stored shape, with its last use on this device.
+	 */
+	private get viewRecords(): RecipeRow[] {
+		const builtins = builtinRecipes().flatMap((r) => {
+			const doc = builtinDoc(r);
+			if (!doc) return [];
+			const last = this.builtinLast[r.id];
+			return [last == null ? doc : { ...doc, lastUsedAt: last }];
+		});
+		return [...this.rows, ...builtins];
+	}
+
+	/** Library › Recipes as the core orders and counts it; `null` when the core can't read the library. */
+	libraryView(query: RecipeLibraryQuery): RecipeLibraryView | null {
 		try {
-			return JSON.stringify(call<RecipeRow>('recipe_from_legacy', { recipe: builtin, nextPinRank: 0 }));
+			return call<RecipeLibraryView>('recipe_library_view', { records: this.viewRecords, hidden: [...this.hidden], query });
 		} catch {
 			return null;
 		}
+	}
+
+	/** The picker's Recipes section as the core ranks it (pinned, then recent). */
+	pickerView(layout: PickerLayout): RecipePickerView | null {
+		try {
+			return call<RecipePickerView>('recipe_picker_view', {
+				records: this.viewRecords,
+				hidden: [...this.hidden],
+				layout,
+				role: PickerRole.Local
+			});
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * `list` in the library's one order (§5.1: pinned in the user's order,
+	 * then by last made, then by name). Rows the core doesn't list (a
+	 * selection no longer in the library) keep their place after it; with
+	 * no answer from the core, `list` is returned as it came.
+	 */
+	inLibraryOrder<T extends { id: string }>(list: readonly T[]): T[] {
+		const ids = this.libraryView({ text: '', showBuiltins: true, showHidden: true })?.ids;
+		if (!ids) return [...list];
+		const at = new Map(ids.map((id, i) => [id, i]));
+		return list
+			.map((r, i) => ({ r, i, k: at.get(r.id) ?? ids.length + i }))
+			.sort((a, b) => a.k - b.k)
+			.map(({ r }) => r);
 	}
 
 	/** A live user recipe today's screens can show, or a built-in, by id. */
@@ -434,7 +529,7 @@ export class RecipeStore {
 	}
 
 	/** The rank a recipe newly marked favourite takes: after the last pin. */
-	private nextPinRank(): number {
+	nextPinRank(): number {
 		return this.views.reduce((m, v) => (v.pinRank != null && v.pinRank >= m ? v.pinRank + 1 : m), 0);
 	}
 

@@ -55,6 +55,8 @@
  * `reconnecting` value driven by the auto-reconnect backoff loop. The managers
  * map this onto their own state enums and the UI's enabled rules.
  */
+import { waitForAdvertisement } from './advertisements';
+import { withConnectGate } from './connect-gate';
 import type { De1Transport } from './de1-transport';
 import {
 	reconnectTimelines,
@@ -110,14 +112,11 @@ const RECONNECT_MAX_ATTEMPTS = 8;
  */
 const RECONNECT_LURK_DELAY_MS = 60_000;
 
-/**
- * In the lurk tier, where the browser can watch advertisements, a cycle that
- * heard none skips its connect attempt — a device that isn't advertising is
- * off, out of range or held by another central, and on iOS each blind
- * `gatt.connect()` costs a 10 s timeout three times over. Every Nth quiet
- * cycle still tries blind, in case advertisement delivery itself is broken.
- */
-const LURK_BLIND_EVERY = 5;
+/** Longest an automatic retry waits for the device to advertise. */
+const RECONNECT_ADVERTISEMENT_TIMEOUT_MS = 10_000;
+
+/** Try a blind connect every Nth watched miss in case advertisement delivery is broken. */
+const RECONNECT_BLIND_EVERY = 5;
 
 /** Dropped-notification reports are summed over this window, ms. */
 const OVERFLOW_REPORT_MS = 10_000;
@@ -143,20 +142,33 @@ export class GattTimeoutError extends Error {
 	override name = 'GattTimeoutError';
 }
 
-/** `p`, or a {@link GattTimeoutError} once `ms` pass first. */
-function withGattTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+/** `p`, bounded by a timeout and, for connection setup, device disposal. */
+function withGattTimeout<T>(p: Promise<T>, ms: number, what: string, signal?: AbortSignal): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
+		const cleanup = (): void => {
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', onAbort);
+		};
+		const onAbort = (): void => {
+			cleanup();
+			reject(new Error('Device was disconnected'));
+		};
 		const timer = setTimeout(
-			() => reject(new GattTimeoutError(`${what} timed out after ${ms / 1000} s`)),
+			() => {
+				cleanup();
+				reject(new GattTimeoutError(`${what} timed out after ${ms / 1000} s`));
+			},
 			ms
 		);
+		signal?.addEventListener('abort', onAbort);
+		if (signal?.aborted) onAbort();
 		p.then(
 			(value) => {
-				clearTimeout(timer);
+				cleanup();
 				resolve(value);
 			},
 			(error: unknown) => {
-				clearTimeout(timer);
+				cleanup();
 				reject(error);
 			}
 		);
@@ -191,18 +203,9 @@ export function reconnectDelayMs(attempt: number): number {
 export const RECONNECT_LADDER = {
 	maxAttempts: RECONNECT_MAX_ATTEMPTS,
 	lurkDelayMs: RECONNECT_LURK_DELAY_MS,
-	lurkBlindEvery: LURK_BLIND_EVERY
+	advertisementTimeoutMs: RECONNECT_ADVERTISEMENT_TIMEOUT_MS,
+	blindEvery: RECONNECT_BLIND_EVERY
 } as const;
-
-/** How a reconnect wait ended — see `BleDevice.waitOrKick`. */
-interface WaitOutcome {
-	/** The kick that cut the wait short, or null. */
-	readonly kickedBy: ReconnectTrigger | null;
-	/** An advertisement from the device ended the wait. */
-	readonly advertised: boolean;
-	/** The browser watched advertisements for the whole wait. */
-	readonly watched: boolean;
-}
 
 /** A GATT server with Beacio's one-round-trip connect + discover (iOS only). */
 type FastConnectServer = BluetoothRemoteGATTServer & {
@@ -314,6 +317,9 @@ export class BleDevice implements De1Transport {
 	 * funnels through this so two operations never overlap.
 	 */
 	private readonly gattQueue = new GattQueue();
+	private readonly connectAbort = new AbortController();
+	private connectPriority = false;
+	private serviceUuids: readonly string[] = [];
 
 	/**
 	 * The device's subscription set — every (service, characteristic) pair
@@ -347,12 +353,14 @@ export class BleDevice implements De1Transport {
 	/**
 	 * The ladder position a loop started by {@link releaseReconnect} resumes
 	 * from when the held link turned out hollow — the attempt that recovered
-	 * it. 0 for a first connect.
+	 * it. Null before the first reconnect.
 	 */
-	private heldCarry = 0;
+	private heldCarry: number | null = null;
 
-	/** The attempt number that last recovered the link (0 = kicked / none). */
-	private lastRecoveredAttempt = 0;
+	/** The attempt number that last recovered the link (0 = kicked, null = none). */
+	private lastRecoveredAttempt: number | null = null;
+
+	private consecutiveAdvertisementMisses = 0;
 
 	/** Aborts the reconnect loop's current backoff / lurk wait — see {@link kick}. */
 	private waitAbort: AbortController | null = null;
@@ -572,6 +580,11 @@ export class BleDevice implements De1Transport {
 		this.timelineExpectsPostConnect = expectPostConnect;
 	}
 
+	/** Give the DE1 priority when it and another device are waiting to connect. */
+	prioritizeConnect(): void {
+		this.connectPriority = true;
+	}
+
 	/**
 	 * Attempt a reconnect NOW — the tab came back into view, or the user
 	 * tapped "Retry now". Cuts the backoff / 60 s lurk wait short and resets
@@ -603,41 +616,54 @@ export class BleDevice implements De1Transport {
 	 * Connect the GATT server. Resolves once connected; rejects on failure.
 	 * The `requestDevice` chooser already happened in {@link requestDevice}.
 	 *
-	 * The `gatt.connect()` call is queued so it cannot overlap any other GATT
-	 * operation on this device.
+	 * The connect is queued so it cannot overlap another GATT operation on
+	 * this device. Connect and primary service discovery share a slot across
+	 * devices.
 	 */
 	async connectGatt(): Promise<void> {
+		this.assertLive();
 		this.connectionState = 'connecting';
 		this.notifyStateChanged();
 		try {
 			await this.connectGattRaw();
+			this.assertLive();
 			this.linkEpoch++;
 			this.connectionState = 'connected';
 			this.notifyStateChanged();
 		} catch (error) {
-			this.connectionState = 'failed';
-			this.notifyStateChanged();
+			if (!this.userDisconnected) {
+				this.connectionState = 'failed';
+				this.notifyStateChanged();
+			}
 			throw error;
 		}
 	}
 
 	/**
-	 * The connected device's primary GATT service UUIDs (lowercased) — passed to
+	 * The primary GATT service UUIDs found during connect (lowercased) — passed to
 	 * `core.connectScale` so a distinctive service can identify the scale when
 	 * the advertised name doesn't. Best-effort: some platforms reject
 	 * `getPrimaryServices` if nothing is cached/accessible, in which case
 	 * identification falls back to the name.
 	 */
 	async discoveredServiceUuids(): Promise<readonly string[]> {
-		const gatt = this.device.gatt;
-		if (this.userDisconnected || !gatt?.connected) return [];
+		return this.userDisconnected || !this.device.gatt?.connected ? [] : this.serviceUuids;
+	}
+
+	/** Read the primary services within the connect slot so discovery cannot overlap another connect. */
+	private async discoverServiceUuids(gatt: BluetoothRemoteGATTServer): Promise<readonly string[]> {
 		try {
 			// Bounded like every other GATT operation: an answer that never
-			// comes would hold the connect program (and the UI's
-			// "Connecting…") for good.
-			const services = await this.bounded('service discovery', () => gatt.getPrimaryServices());
+			// comes would hold the connect slot (and the UI's "Connecting…").
+			const services = await this.bounded(
+				'service discovery',
+				() => gatt.getPrimaryServices(),
+				this.connectAbort.signal
+			);
 			return services.map((s) => s.uuid.toLowerCase());
-		} catch {
+		} catch (error) {
+			this.assertLive();
+			if (!gatt.connected) throw error;
 			return [];
 		}
 	}
@@ -652,11 +678,6 @@ export class BleDevice implements De1Transport {
 			if (gatt === undefined) {
 				throw new Error('Device exposes no GATT server');
 			}
-			// A disconnected device never connects again — checked before the
-			// shared `gatt` too: a replacement device on the same DE1 may have
-			// connected it (audit r10 L-1).
-			this.assertLive();
-			if (gatt.connected) return;
 			// Web Bluetooth's `gatt.connect()` fails intermittently for some
 			// peripherals ("Connection attempt failed" / NetworkError) — several
 			// scales (Bookoo included) are notorious for it — where an immediate
@@ -666,39 +687,65 @@ export class BleDevice implements De1Transport {
 			const backoffMs = 400;
 			let lastError: unknown;
 			for (let attempt = 1; attempt <= attempts; attempt++) {
-				// No retry after a deliberate disconnect: it would land after a
-				// replacement connect, and the reconnect loop would then drop the
-				// shared link (audit r10 L-1).
+				// A retry after a deliberate disconnect could outlive a
+				// replacement connect and interfere with its shared link (audit r10 L-1).
 				this.assertLive();
 				try {
-					// Beacio's iOS bridge can connect and discover the services we
-					// will replay in one round-trip through the extension, instead
-					// of a connect then a lookup per service.
-					const connecting =
-						services.length > 0 && typeof gatt.connectAndDiscover === 'function'
-							? gatt.connectAndDiscover([...services])
-							: gatt.connect();
-					await withGattTimeout(connecting, GATT_CONNECT_TIMEOUT_MS, 'GATT connect');
+					await withConnectGate(this.connectPriority, () => this.connectAndDiscover(gatt, services));
 					return;
 				} catch (error) {
-					if (error instanceof GattTimeoutError) {
-						// Abandon the hung connect (Chromium cancels a pending
-						// connect on `disconnect()`). No quick retry: those are for
-						// the flaky-but-fast failures; the reconnect loop's backoff
-						// takes it from here. Not after a deliberate disconnect: that
-						// already abandoned it, and the shared server may now carry
-						// a replacement's link (#1055 review).
-						if (!this.userDisconnected) gatt.disconnect();
-						throw error;
-					}
+					this.assertLive();
+					// Quick retries are for flaky-but-fast failures. After a timeout
+					// the reconnect loop's backoff takes over (#1055 review).
+					if (error instanceof GattTimeoutError) throw error;
 					lastError = error;
 					if (attempt < attempts) {
-						await new Promise((resolve) => setTimeout(resolve, backoffMs));
+						await abortableSleep(backoffMs, this.connectAbort.signal);
 					}
 				}
 			}
 			throw lastError;
 		});
+	}
+
+	private async connectAndDiscover(gatt: FastConnectServer, services: readonly string[]): Promise<void> {
+		// A disconnected device never connects again. Check after waiting for
+		// the slot and before checking the shared GATT server: a replacement
+		// device on the same DE1 may have connected it (audit r10 L-1).
+		this.assertLive();
+		const wasConnected = gatt.connected;
+		// Beacio's iOS bridge can connect and discover the services we
+		// will replay in one round-trip through the extension, saving a
+		// separate lookup per service.
+		const fastConnect = !wasConnected && services.length > 0 ? gatt.connectAndDiscover : undefined;
+		if (!wasConnected) {
+			try {
+				const connecting = typeof fastConnect === 'function'
+					? fastConnect.call(gatt, [...services])
+					: gatt.connect();
+				await withGattTimeout(
+					connecting,
+					GATT_CONNECT_TIMEOUT_MS,
+					'GATT connect',
+					this.connectAbort.signal
+				);
+			} catch (error) {
+				// Abandon a hung connect before handing off the slot: Chromium
+				// cancels a pending connect on `disconnect()`. A deliberate
+				// disconnect already abandoned it, and the shared server may now
+				// carry a replacement's link (#1055 review).
+				if (error instanceof GattTimeoutError && !this.userDisconnected) gatt.disconnect();
+				throw error;
+			}
+			this.assertLive();
+		}
+		this.consecutiveAdvertisementMisses = 0;
+		if (typeof fastConnect === 'function') return;
+		if (this.reconnecting && this.timelineLabel !== null) {
+			this.timeline.mark(this.timelineLabel, 'discover');
+			this.assertLive();
+		}
+		this.serviceUuids = await this.discoverServiceUuids(gatt);
 	}
 
 	/**
@@ -724,10 +771,10 @@ export class BleDevice implements De1Transport {
 	 * never settles means the link is wedged: drop it, which frees the queue
 	 * and hands recovery to the reconnect loop like any other drop.
 	 */
-	private async bounded<T>(what: string, operation: () => Promise<T>): Promise<T> {
+	private async bounded<T>(what: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
 		const link = this.linkEpoch;
 		try {
-			return await withGattTimeout(operation(), GATT_OP_TIMEOUT_MS, what);
+			return await withGattTimeout(operation(), GATT_OP_TIMEOUT_MS, what, signal);
 		} catch (error) {
 			// Only the link this operation ran on: the browser shares one GATT
 			// server per device, so after a Cancel and Reconnect (a new
@@ -958,7 +1005,7 @@ export class BleDevice implements De1Transport {
 		// A first connect starts the ladder from the bottom; a re-seed resumes
 		// where the loop that recovered this link left off.
 		this.heldCarry = this.lastRecoveredAttempt;
-		this.lastRecoveredAttempt = 0;
+		this.lastRecoveredAttempt = null;
 	}
 
 	/**
@@ -974,7 +1021,7 @@ export class BleDevice implements De1Transport {
 	releaseReconnect(healthy: boolean): boolean {
 		const wasHeld = this.held;
 		const carry = this.heldCarry;
-		this.heldCarry = 0;
+		this.heldCarry = null;
 		if (this.userDisconnected) {
 			this.held = false;
 			return false;
@@ -992,7 +1039,7 @@ export class BleDevice implements De1Transport {
 		if (!this.reconnecting) {
 			this.connectionState = 'reconnecting';
 			this.notifyStateChanged();
-			void this.runReconnectLoop(wasHeld ? carry : 0);
+			void this.runReconnectLoop(wasHeld ? carry : null);
 		}
 		return false;
 	}
@@ -1018,6 +1065,7 @@ export class BleDevice implements De1Transport {
 		if (gatt !== undefined) {
 			gatt.disconnect();
 		}
+		this.connectAbort.abort();
 		// A device is single-use after a disconnect: drop its sink (and refuse
 		// a new one, see setSink) so a link that connected anyway (a browser
 		// that doesn't cancel a pending connect, or characteristics shared
@@ -1049,21 +1097,20 @@ export class BleDevice implements De1Transport {
 	 * so the status line isn't spammed every cycle; the `reconnecting` state
 	 * (and its pip) persists. Only a deliberate disconnect ends the loop.
 	 *
-	 * `startAttempt` > 0 resumes the ladder after a hollow link (see
-	 * {@link releaseReconnect}); that outage was already announced.
+	 * `startAttempt` resumes the ladder after a hollow link (see
+	 * {@link releaseReconnect}), even if a kick had reset it to 0.
 	 */
-	private async runReconnectLoop(startAttempt = 0): Promise<void> {
+	private async runReconnectLoop(startAttempt: number | null = null): Promise<void> {
 		this.reconnecting = true;
 		const label = this.timelineLabel;
 		if (label !== null) this.timeline.begin(label, 'drop');
 		// Clamped so days of slow retries can't grow the counter without bound.
-		let attempt = Math.min(startAttempt, RECONNECT_MAX_ATTEMPTS + 1);
+		let attempt = Math.min(startAttempt ?? 0, RECONNECT_MAX_ATTEMPTS + 1);
 		// Whether this outage has been announced (attempt 1 tells the core
 		// the link was lost) — a kick before the first backoff ends must not
 		// skip that.
 		let announced = attempt > 0;
-		// Lurk cycles in a row that watched for the device and heard nothing.
-		let quietCycles = 0;
+		let needsAdvertisement = startAttempt !== null;
 		while (true) {
 			// A deliberate disconnect during the wait aborts the loop.
 			if (this.userDisconnected) {
@@ -1072,7 +1119,8 @@ export class BleDevice implements De1Transport {
 			}
 			// A kick that landed while the previous attempt ran couldn't start a
 			// second attempt — it asked for the fast burst back instead.
-			if (this.resetRequested) {
+			const reset = this.resetRequested;
+			if (reset) {
 				this.resetRequested = false;
 				attempt = 0;
 			}
@@ -1082,26 +1130,39 @@ export class BleDevice implements De1Transport {
 			// The wait is interruptible: a kick (the tab coming back into view,
 			// "Retry now") ends it early — attempt now, then 500 ms, 1 s, … —
 			// instead of sitting out a lurk timer Chrome throttles in hidden tabs.
-			// In the lurk tier it also listens for the device's advertisements:
-			// one ends the wait at once (the machine was switched back on).
-			const waited = await this.waitOrKick(reconnectDelayMs(attempt), lurking);
+			let { kickedBy } = await this.waitOrKick((signal) =>
+				abortableSleep(reconnectDelayMs(attempt), signal)
+			);
 			if (this.userDisconnected) {
 				this.reconnecting = false;
 				return;
 			}
-			const kickedBy = waited.kickedBy;
+			let missedAdvertisement = false;
+			if (
+				kickedBy === null &&
+				!reset &&
+				needsAdvertisement &&
+				typeof this.device.watchAdvertisements === 'function'
+			) {
+				if (label !== null) this.timeline.mark(label, 'scan');
+				const scan = await this.waitOrKick((signal) =>
+					waitForAdvertisement(this.device, signal, RECONNECT_ADVERTISEMENT_TIMEOUT_MS, (event) => {
+						const rssi = (event as Event & { rssi?: number | null }).rssi;
+						this.onAdvertisementListeners.forEach((l) => l(typeof rssi === 'number' ? rssi : null));
+					})
+				);
+				if (this.userDisconnected) {
+					this.reconnecting = false;
+					return;
+				}
+				kickedBy = scan.kickedBy;
+				if (scan.result.outcome === 'advertised') this.consecutiveAdvertisementMisses = 0;
+				missedAdvertisement = scan.result.outcome === 'timeout' && scan.result.watched;
+			}
 			if (kickedBy !== null) {
 				attempt = 0;
-				quietCycles = 0;
 				lurking = true; // a kicked attempt isn't a numbered burst step
 				if (label !== null) this.timeline.begin(label, kickedBy);
-			} else if (waited.advertised) {
-				quietCycles = 0;
-			} else if (lurking && waited.watched) {
-				// A whole lurk cycle without hearing the device: don't spend a
-				// blind connect on it, except every LURK_BLIND_EVERY-th time.
-				quietCycles += 1;
-				if (quietCycles % LURK_BLIND_EVERY !== 0) continue;
 			}
 			if (!lurking) {
 				this.notifyReconnectAttempt(attempt);
@@ -1111,6 +1172,14 @@ export class BleDevice implements De1Transport {
 				announced = true;
 			}
 			if (label !== null) this.timeline.attemptStarted(label);
+			if (missedAdvertisement && kickedBy === null) {
+				this.consecutiveAdvertisementMisses++;
+				if (this.consecutiveAdvertisementMisses % RECONNECT_BLIND_EVERY !== 0) {
+					if (label !== null) this.timeline.attemptFailed(label, 'No advertisement received');
+					continue;
+				}
+			}
+			needsAdvertisement = true;
 			try {
 				await this.reconnectAndReplay();
 				// A user disconnect landed WHILE this attempt was in flight —
@@ -1146,55 +1215,26 @@ export class BleDevice implements De1Transport {
 	}
 
 	/**
-	 * Wait `ms`, or less if {@link kick} cuts it short — or, with
-	 * `watchAdverts` where the browser supports `watchAdvertisements()`, as soon
-	 * as the device advertises. `watched` is true only when the browser was
-	 * still watching at the end (it stops when the page is hidden), so a quiet
-	 * cycle it didn't watch through still gets its blind attempt.
+	 * Make a backoff or advertisement wait interruptible by kick or disconnect.
+	 * An advertisement wait reports `watched` only if the watch started and the
+	 * browser was still watching at the end. It can stop when the page is hidden,
+	 * so a quiet wait it didn't watch through still gets a blind attempt.
 	 */
-	private async waitOrKick(ms: number, watchAdverts = false): Promise<WaitOutcome> {
+	private async waitOrKick<T>(wait: (signal: AbortSignal) => Promise<T>): Promise<{
+		result: T;
+		kickedBy: ReconnectTrigger | null;
+	}> {
 		const abort = new AbortController();
+		if (this.userDisconnected) abort.abort();
 		this.waitAbort = abort;
 		this.kickTrigger = null;
-		const stopWatch = new AbortController();
-		let advertised = false;
-		let watching = false;
-		const onAdvert = (event: Event): void => {
-			const rssi = (event as Event & { rssi?: number | null }).rssi;
-			this.onAdvertisementListeners.forEach((l) => l(typeof rssi === 'number' ? rssi : null));
-			if (abort.signal.aborted) return;
-			advertised = true;
-			abort.abort();
-		};
-		const device = this.device;
-		const listening = watchAdverts && typeof device.watchAdvertisements === 'function';
-		if (listening) {
-			device.addEventListener('advertisementreceived', onAdvert);
-			// Started alongside the sleep, not awaited before it: a watch that
-			// never settles must not hold the loop (and with it every kick).
-			device.watchAdvertisements({ signal: stopWatch.signal }).then(
-				() => {
-					watching = true;
-				},
-				() => {
-					// Not permitted or not supported here: a plain timed wait.
-				}
-			);
-		}
-		let watched = false;
 		try {
-			await abortableSleep(ms, abort.signal);
+			const result = await wait(abort.signal);
+			return { result, kickedBy: this.kickTrigger };
 		} finally {
 			this.waitAbort = null;
-			watched = watching && device.watchingAdvertisements !== false;
-			if (listening) {
-				stopWatch.abort();
-				device.removeEventListener('advertisementreceived', onAdvert);
-			}
+			this.kickTrigger = null;
 		}
-		const kickedBy = abort.signal.aborted && !advertised ? this.kickTrigger : null;
-		this.kickTrigger = null;
-		return { kickedBy, advertised, watched };
 	}
 
 	/**
@@ -1210,10 +1250,11 @@ export class BleDevice implements De1Transport {
 		if (label !== null) this.timeline.mark(label, 'gatt');
 		const services = new Set([...this.subscriptions.values()].map((s) => s.serviceUuid));
 		await this.connectGattRaw([...services]);
+		this.assertLive();
 		// The cached characteristics belong to the dead GATT session.
 		this.characteristics.clear();
-		// Web Bluetooth discovers services lazily, so resolving + subscribing
-		// below is one span.
+		// Web Bluetooth discovers services lazily. Even after primary service
+		// discovery, resolving each characteristic and subscribing share one span.
 		if (label !== null) this.timeline.mark(label, 'subscribe');
 		// Replay subscriptions in their recorded order; each is one queued step
 		// so they never overlap.

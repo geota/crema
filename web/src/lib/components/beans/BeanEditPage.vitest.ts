@@ -524,7 +524,10 @@ describe('the Active toggle is part of the draft (#624)', () => {
 		await vi.waitFor(() => expect(getToasts().some((t) => t.action?.label === 'Undo')).toBe(true));
 		expect(picks.calls.length).toBe(1);
 		expect(picks.calls[0][0]).toBe('bean:a');
-		expect(picks.calls[0], 'the pick reads what runs itself (#650): only the id is passed').toEqual(['bean:a']);
+		expect(
+			picks.calls[0],
+			'the pick reads what runs itself (#650): only the id and who asks (§3.4) are passed'
+		).toEqual(['bean:a', { kind: 'beansSetActive' }]);
 		expect(library.activeBeanId).toBe('bean:a');
 		expect(profiles.activeId, 'the linked profile came with it').toBe(b.linkedProfileId);
 	});

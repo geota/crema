@@ -4,7 +4,7 @@
  * damaged store, a failed write, a backup and a restore do to it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BrewRecipe } from '#lib/core/crema-core.js';
+import { PickerLayout, type BrewRecipe } from '#lib/core/crema-core.js';
 import { corruptKeyOf, resetStorageStateForTest } from '#lib/utils/storage.js';
 import { BUILTIN_LAST_USED_KEY, RECIPES_KEY } from './recipe-library-load';
 import { RecipeStore } from './recipes.svelte';
@@ -205,5 +205,51 @@ describe('rules a mutation run found untested', () => {
 		vi.useRealTimers();
 		expect(store.defaultFor('pourover')?.id).toBe('builtin:hoffmann-ultimate-v60');
 		expect(new RecipeStore().defaultFor('pourover')?.id).toBe('builtin:hoffmann-ultimate-v60');
+	});
+});
+
+describe("the core's list views (§5)", () => {
+	/** A store with the old recipes `seed`, then `runs` made at the given times. */
+	function storeWith(seed: BrewRecipe[], runs: [string, number][]): RecipeStore {
+		localStorage.setItem(OLD_KEY, JSON.stringify(seed));
+		const store = new RecipeStore();
+		vi.useFakeTimers({ now: 1, toFake: ['Date'] });
+		for (const [id, at] of runs) {
+			vi.setSystemTime(at);
+			store.touch(store.get(id)!);
+		}
+		vi.useRealTimers();
+		return store;
+	}
+
+	it('orders the library pinned, then by last made (built-ins too), then by name', () => {
+		const store = storeWith(
+			[oldRecipe('recipe:never', { name: 'Never made' }), oldRecipe('recipe:recent', { name: 'Recent' }), oldRecipe('recipe:pinned', { name: 'Pinned', favourite: true })],
+			[
+				['builtin:kasuya-4-6', 40],
+				['recipe:recent', 50]
+			]
+		);
+		const ids = store.inLibraryOrder([...store.all, ...store.visibleBuiltins]).map((r) => r.id);
+		expect(ids.slice(0, 3)).toEqual(['recipe:pinned', 'recipe:recent', 'builtin:kasuya-4-6']);
+		expect(ids.indexOf('recipe:never')).toBeGreaterThan(2);
+		// A row the core doesn't list keeps its place after the rest.
+		expect(store.inLibraryOrder([{ id: 'recipe:gone' }, { id: 'recipe:pinned' }]).map((r) => r.id)).toEqual(['recipe:pinned', 'recipe:gone']);
+	});
+
+	it("the phone picker's rows are the pinned and recent ones, three at most, and hidden built-ins aren't offered", () => {
+		const store = storeWith(
+			[oldRecipe('recipe:a', { favourite: true }), oldRecipe('recipe:b'), oldRecipe('recipe:c'), oldRecipe('recipe:d')],
+			[
+				['recipe:d', 7],
+				['recipe:c', 8],
+				['recipe:b', 9],
+				['builtin:kasuya-4-6', 99]
+			]
+		);
+		store.hide('builtin:kasuya-4-6');
+		const v = store.pickerView(PickerLayout.Phone);
+		expect(v?.ids).toEqual(['recipe:a', 'recipe:b', 'recipe:c']);
+		expect(v?.more).toBe(true);
 	});
 });

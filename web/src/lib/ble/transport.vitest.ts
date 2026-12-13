@@ -269,6 +269,7 @@ function watchingSetup() {
 			if (wasConnected) target.dispatchEvent(new Event('gattserverdisconnected'));
 		}),
 		getPrimaryService: vi.fn(async () => service),
+		getPrimaryServices: vi.fn(async () => [{ uuid: 'A000' }]),
 		connectAndDiscover: undefined as ((services: string[]) => Promise<unknown>) | undefined
 	};
 	const device = Object.assign(target, {
@@ -291,6 +292,7 @@ function watchingSetup() {
 		gatt,
 		script,
 		ble,
+		recorder,
 		characteristic,
 		drop: () => {
 			gatt.connected = false;
@@ -303,49 +305,170 @@ function watchingSetup() {
 
 /** Connect calls one failed attempt makes (3 tries). */
 const TRIES_PER_ATTEMPT = 3;
+const FIRST_MISS_MS = reconnectDelayMs(1) + FAILED_ATTEMPT_MS;
+const SECOND_ATTEMPT_MS = FIRST_MISS_MS + reconnectDelayMs(2);
 
-describe('BleDevice lurk tier with advertisement watching', () => {
-	it('a quiet watched cycle skips the blind connect; every Nth still tries', async () => {
-		const t = watchingSetup();
-		t.drop();
-		await vi.advanceTimersByTimeAsync(BURST_MS);
-		const afterBurst = t.gatt.connect.mock.calls.length;
-		expect(afterBurst).toBe(RECONNECT_LADDER.maxAttempts * TRIES_PER_ATTEMPT);
-		await vi.advanceTimersByTimeAsync(
-			(RECONNECT_LADDER.lurkBlindEvery - 1) * RECONNECT_LADDER.lurkDelayMs
-		);
-		expect(t.gatt.connect.mock.calls.length).toBe(afterBurst);
-		await vi.advanceTimersByTimeAsync(RECONNECT_LADDER.lurkDelayMs + FAILED_ATTEMPT_MS);
-		expect(t.gatt.connect.mock.calls.length).toBe(afterBurst + TRIES_PER_ATTEMPT);
-		t.ble.disconnect();
-	});
-
-	it('an advertisement ends the lurk wait at once and reports its RSSI', async () => {
+describe('BleDevice advertisement watch', () => {
+	it('a burst retry waits for an advertisement and reports its RSSI', async () => {
 		const t = watchingSetup();
 		const rssi = vi.fn();
 		t.ble.onAdvertisement(rssi);
 		t.drop();
-		await vi.advanceTimersByTimeAsync(BURST_MS + 5_000);
+		await vi.advanceTimersByTimeAsync(FIRST_MISS_MS);
+		expect(t.device.watchAdvertisements).not.toHaveBeenCalled();
+		expect(t.gatt.connect).toHaveBeenCalledTimes(TRIES_PER_ATTEMPT);
+		await vi.advanceTimersByTimeAsync(reconnectDelayMs(2));
 		expect(t.device.watchingAdvertisements).toBe(true);
+		expect(t.gatt.connect).toHaveBeenCalledTimes(TRIES_PER_ATTEMPT);
 		t.script.ok = true;
 		t.advertise(-61);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(rssi).toHaveBeenCalledWith(-61);
 		expect(t.ble.connectionState).toBe('connected');
 		expect(t.device.watchingAdvertisements).toBe(false);
-	});
-
-	it('a cycle the browser stopped watching (page hidden) still tries blind', async () => {
-		const t = watchingSetup();
-		t.drop();
-		await vi.advanceTimersByTimeAsync(BURST_MS);
-		const afterBurst = t.gatt.connect.mock.calls.length;
-		t.device.watchingAdvertisements = false;
-		await vi.advanceTimersByTimeAsync(RECONNECT_LADDER.lurkDelayMs + FAILED_ATTEMPT_MS);
-		expect(t.gatt.connect.mock.calls.length).toBe(afterBurst + TRIES_PER_ATTEMPT);
 		t.ble.disconnect();
 	});
 
+	it.each(['user-retry', 'foreground'] as const)('%s cuts the watch short and connects directly', async (trigger) => {
+		const t = watchingSetup();
+		t.drop();
+		await vi.advanceTimersByTimeAsync(SECOND_ATTEMPT_MS);
+		expect(t.device.watchingAdvertisements).toBe(true);
+		t.script.ok = true;
+		expect(t.ble.kick(trigger)).toBe('kicked');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(t.ble.connectionState).toBe('connected');
+		expect(t.gatt.connect).toHaveBeenCalledTimes(TRIES_PER_ATTEMPT + 1);
+		expect(t.device.watchingAdvertisements).toBe(false);
+		t.ble.disconnect();
+	});
+
+	it('skips GATT except on every fifth watched miss through the burst and the lurk tier', async () => {
+		const t = watchingSetup();
+		t.ble.setReconnectTimeline('DE1');
+		const attempts = vi.fn();
+		t.ble.onReconnectAttempt(attempts);
+		t.drop();
+		await vi.advanceTimersByTimeAsync(FIRST_MISS_MS);
+		let connectCalls = TRIES_PER_ATTEMPT;
+		for (let n = 2; n <= RECONNECT_LADDER.maxAttempts + RECONNECT_LADDER.blindEvery; n++) {
+			await vi.advanceTimersByTimeAsync(reconnectDelayMs(n) + RECONNECT_LADDER.advertisementTimeoutMs);
+			if ((n - 1) % RECONNECT_LADDER.blindEvery === 0) {
+				await vi.advanceTimersByTimeAsync(FAILED_ATTEMPT_MS);
+				connectCalls += TRIES_PER_ATTEMPT;
+			}
+			expect(t.gatt.connect).toHaveBeenCalledTimes(connectCalls);
+			expect(attempts).toHaveBeenLastCalledWith(Math.min(n, RECONNECT_LADDER.maxAttempts));
+			expect(t.recorder.timelines[0].failures).toBe(n);
+			expect(t.device.watchingAdvertisements).toBe(false);
+		}
+		await vi.advanceTimersByTimeAsync(RECONNECT_LADDER.lurkDelayMs);
+		t.script.ok = true;
+		t.advertise(-61);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(t.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
+	});
+
+	it('connects blind when watch startup fails', async () => {
+		const t = watchingSetup();
+		t.device.watchAdvertisements.mockRejectedValueOnce(new Error('Watch permission denied'));
+		t.drop();
+		await vi.advanceTimersByTimeAsync(FIRST_MISS_MS);
+		t.script.ok = true;
+		await vi.advanceTimersByTimeAsync(reconnectDelayMs(2));
+		expect(t.gatt.connect).toHaveBeenCalledTimes(TRIES_PER_ATTEMPT + 1);
+		expect(t.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
+	});
+
+	it('connects blind when the browser stops watching before the timeout', async () => {
+		const t = watchingSetup();
+		t.drop();
+		await vi.advanceTimersByTimeAsync(SECOND_ATTEMPT_MS);
+		expect(t.device.watchingAdvertisements).toBe(true);
+		t.device.watchingAdvertisements = false;
+		t.script.ok = true;
+		await vi.advanceTimersByTimeAsync(RECONNECT_LADDER.advertisementTimeoutMs);
+		expect(t.gatt.connect).toHaveBeenCalledTimes(TRIES_PER_ATTEMPT + 1);
+		expect(t.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
+	});
+
+	it('a heard advertisement resets the miss count even if the connect fails', async () => {
+		const t = watchingSetup();
+		t.drop();
+		await vi.advanceTimersByTimeAsync(FIRST_MISS_MS);
+		for (let n = 2; n <= RECONNECT_LADDER.blindEvery; n++) {
+			await vi.advanceTimersByTimeAsync(reconnectDelayMs(n) + RECONNECT_LADDER.advertisementTimeoutMs);
+		}
+		expect(t.gatt.connect).toHaveBeenCalledTimes(TRIES_PER_ATTEMPT);
+		const nextAttempt = RECONNECT_LADDER.blindEvery + 1;
+		await vi.advanceTimersByTimeAsync(reconnectDelayMs(nextAttempt));
+		t.advertise(-61);
+		await vi.advanceTimersByTimeAsync(FAILED_ATTEMPT_MS);
+		expect(t.gatt.connect).toHaveBeenCalledTimes(2 * TRIES_PER_ATTEMPT);
+		await vi.advanceTimersByTimeAsync(reconnectDelayMs(nextAttempt + 1) + RECONNECT_LADDER.advertisementTimeoutMs);
+		expect(t.gatt.connect).toHaveBeenCalledTimes(2 * TRIES_PER_ATTEMPT);
+		t.ble.disconnect();
+	});
+
+	it('a successful connect resets the miss count even if subscription replay fails', async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		await t.ble.startNotifications('a000', 'a00d');
+		t.script.ok = false;
+		t.drop();
+		await vi.advanceTimersByTimeAsync(FIRST_MISS_MS);
+		for (let n = 2; n <= RECONNECT_LADDER.blindEvery; n++) {
+			await vi.advanceTimersByTimeAsync(reconnectDelayMs(n) + RECONNECT_LADDER.advertisementTimeoutMs);
+		}
+		t.device.watchAdvertisements.mockRejectedValueOnce(new Error('Watch permission denied'));
+		t.characteristic.startNotifications.mockImplementationOnce(async () => {
+			t.drop();
+			throw new Error('Link dropped during replay');
+		});
+		t.script.ok = true;
+		const nextAttempt = RECONNECT_LADDER.blindEvery + 1;
+		await vi.advanceTimersByTimeAsync(reconnectDelayMs(nextAttempt));
+		expect(t.gatt.connect).toHaveBeenCalledTimes(TRIES_PER_ATTEMPT + 2);
+		expect(t.ble.connectionState).toBe('reconnecting');
+		await vi.advanceTimersByTimeAsync(reconnectDelayMs(nextAttempt + 1) + RECONNECT_LADDER.advertisementTimeoutMs);
+		expect(t.gatt.connect).toHaveBeenCalledTimes(TRIES_PER_ATTEMPT + 2);
+		t.ble.disconnect();
+	});
+
+	it('disconnect cancels the watch and a later advertisement starts no connect', async () => {
+		const t = watchingSetup();
+		t.drop();
+		await vi.advanceTimersByTimeAsync(SECOND_ATTEMPT_MS);
+		const signal = t.device.watchAdvertisements.mock.calls[0][0]?.signal;
+		expect(signal?.aborted).toBe(false);
+		t.ble.disconnect();
+		expect(signal?.aborted).toBe(true);
+		t.script.ok = true;
+		t.advertise(-61);
+		await vi.advanceTimersByTimeAsync(RECONNECT_LADDER.advertisementTimeoutMs);
+		expect(t.gatt.connect).toHaveBeenCalledTimes(TRIES_PER_ATTEMPT);
+		expect(t.ble.connectionState).toBe('disconnected');
+	});
+
+	it('a watch that never settles times out and connects blind', async () => {
+		const t = watchingSetup();
+		t.device.watchAdvertisements.mockImplementation(() => new Promise(() => undefined));
+		t.drop();
+		await vi.advanceTimersByTimeAsync(SECOND_ATTEMPT_MS);
+		t.script.ok = true;
+		await vi.advanceTimersByTimeAsync(RECONNECT_LADDER.advertisementTimeoutMs);
+		expect(t.device.watchAdvertisements.mock.calls[0][0]?.signal?.aborted).toBe(true);
+		expect(t.gatt.connect).toHaveBeenCalledTimes(TRIES_PER_ATTEMPT + 1);
+		expect(t.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
+	});
+});
+
+describe('BleDevice reconnect discovery', () => {
 	it("reconnects through Beacio's connectAndDiscover with the subscribed services", async () => {
 		const t = watchingSetup();
 		t.script.ok = true;
@@ -364,6 +487,56 @@ describe('BleDevice lurk tier with advertisement watching', () => {
 	});
 });
 
+describe('BleDevice shared connect gate', () => {
+	it('gives DE1 priority and holds the gate through primary service discovery', async () => {
+		const scale = watchingSetup();
+		const de1 = watchingSetup();
+		de1.ble.prioritizeConnect();
+		scale.script.ok = true;
+		de1.script.ok = true;
+		let finishConnect!: () => void;
+		de1.gatt.connect.mockImplementationOnce(async () => {
+			await new Promise<void>((resolve) => (finishConnect = resolve));
+			de1.gatt.connected = true;
+			return de1.gatt;
+		});
+		let finishDiscovery!: (services: { uuid: string }[]) => void;
+		de1.gatt.getPrimaryServices.mockImplementationOnce(() => new Promise((resolve) => (finishDiscovery = resolve)));
+		const scaleConnecting = scale.ble.connectGatt();
+		const de1Connecting = de1.ble.connectGatt();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(de1.gatt.connect).toHaveBeenCalledOnce();
+		expect(scale.gatt.connect).not.toHaveBeenCalled();
+		finishConnect();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(de1.gatt.getPrimaryServices).toHaveBeenCalledOnce();
+		expect(scale.gatt.connect).not.toHaveBeenCalled();
+		finishDiscovery([{ uuid: 'A000' }]);
+		await Promise.all([scaleConnecting, de1Connecting]);
+		expect(await de1.ble.discoveredServiceUuids()).toEqual(['a000']);
+		expect(scale.gatt.connect).toHaveBeenCalledOnce();
+		de1.ble.disconnect();
+		scale.ble.disconnect();
+	});
+
+	it('a device cancelled while queued never starts its GATT connect', async () => {
+		const active = watchingSetup();
+		active.script.ok = true;
+		let finishDiscovery!: (services: { uuid: string }[]) => void;
+		active.gatt.getPrimaryServices.mockImplementationOnce(() => new Promise((resolve) => (finishDiscovery = resolve)));
+		const connecting = active.ble.connectGatt();
+		await vi.advanceTimersByTimeAsync(0);
+		const queued = watchingSetup();
+		const cancelled = expect(queued.ble.connectGatt()).rejects.toThrow('Device was disconnected');
+		await vi.advanceTimersByTimeAsync(0);
+		queued.ble.disconnect();
+		finishDiscovery([]);
+		await Promise.all([connecting, cancelled]);
+		expect(queued.gatt.connect).not.toHaveBeenCalled();
+		active.ble.disconnect();
+	});
+});
+
 describe('BleDevice GATT time limits', () => {
 	it('a hung connect is abandoned after the limit and not retried', async () => {
 		const t = watchingSetup();
@@ -377,9 +550,29 @@ describe('BleDevice GATT time limits', () => {
 		t.ble.disconnect();
 	});
 
-	it("a cancelled attempt's late connect timeout leaves the replacement link alone", async () => {
+	it('a hung service discovery drops its link and lets the next device connect', async () => {
 		const t = watchingSetup();
-		t.gatt.connect.mockImplementationOnce(() => new Promise(() => undefined));
+		t.script.ok = true;
+		t.ble.holdReconnect();
+		t.gatt.getPrimaryServices.mockImplementationOnce(() => new Promise(() => undefined));
+		const hung = expect(t.ble.connectGatt()).rejects.toBeInstanceOf(GattTimeoutError);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(t.gatt.getPrimaryServices).toHaveBeenCalledOnce();
+		const next = watchingSetup();
+		next.script.ok = true;
+		const connecting = next.ble.connectGatt();
+		await vi.advanceTimersByTimeAsync(GATT_TIMEOUTS.operationMs);
+		await Promise.all([hung, connecting]);
+		expect(t.gatt.disconnect).toHaveBeenCalledOnce();
+		expect(next.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
+		next.ble.disconnect();
+	});
+
+	it("a cancelled attempt's late connect failure leaves the replacement link alone", async () => {
+		const t = watchingSetup();
+		let failConnect!: (error: Error) => void;
+		t.gatt.connect.mockImplementationOnce(() => new Promise((_resolve, reject) => (failConnect = reject)));
 		const hung = t.ble.connectGatt().catch((e: unknown) => e);
 		await vi.advanceTimersByTimeAsync(0);
 		// Cancel, then Reconnect at once: a new BleDevice on the same browser device.
@@ -392,20 +585,23 @@ describe('BleDevice GATT time limits', () => {
 		const next = new BleDevice(t.device as unknown as BluetoothDevice, recorder, () => Date.now());
 		await next.connectGatt();
 		const disconnects = t.gatt.disconnect.mock.calls.length;
+		failConnect(new GattTimeoutError('late connect timeout'));
 		await vi.advanceTimersByTimeAsync(GATT_TIMEOUTS.connectMs);
-		expect(await hung).toBeInstanceOf(GattTimeoutError);
+		expect(await hung).toEqual(new Error('Device was disconnected'));
 		expect(t.gatt.disconnect.mock.calls.length).toBe(disconnects);
 		expect(t.gatt.connected).toBe(true);
 		expect(next.connectionState).toBe('connected');
 		next.disconnect();
 	});
 
-	it("a cancelled attempt's late discovery timeout leaves the replacement link alone", async () => {
+	it("a cancelled attempt's late discovery failure leaves the replacement link alone", async () => {
 		const t = watchingSetup();
 		t.script.ok = true;
-		await t.ble.connectGatt();
-		Object.assign(t.gatt, { getPrimaryServices: vi.fn(() => new Promise(() => undefined)) });
-		const hung = t.ble.discoveredServiceUuids();
+		let failDiscovery!: (error: Error) => void;
+		t.gatt.getPrimaryServices.mockImplementationOnce(() => new Promise((_resolve, reject) => (failDiscovery = reject)));
+		const hung = t.ble.connectGatt().catch((e: unknown) => e);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(t.gatt.getPrimaryServices).toHaveBeenCalledOnce();
 		// Cancel, then Reconnect at once: a new BleDevice on the same browser device.
 		t.ble.disconnect();
 		const recorder = new ReconnectTimelineRecorder(
@@ -415,8 +611,9 @@ describe('BleDevice GATT time limits', () => {
 		const next = new BleDevice(t.device as unknown as BluetoothDevice, recorder, () => Date.now());
 		await next.connectGatt();
 		const disconnects = t.gatt.disconnect.mock.calls.length;
+		failDiscovery(new GattTimeoutError('late service discovery timeout'));
 		await vi.advanceTimersByTimeAsync(GATT_TIMEOUTS.operationMs);
-		expect(await hung).toEqual([]);
+		expect(await hung).toEqual(new Error('Device was disconnected'));
 		expect(t.gatt.disconnect.mock.calls.length).toBe(disconnects);
 		expect(t.gatt.connected).toBe(true);
 		expect(next.connectionState).toBe('connected');
@@ -528,7 +725,7 @@ describe('BleDevice reconnect hold (hollow links, #167 follow-up)', () => {
 	});
 
 	it('a link that keeps coming up hollow keeps its place on the ladder and reaches the stuck-link hint', async () => {
-		const t = watchingSetup();
+		const t = setup();
 		const attempts: number[] = [];
 		t.ble.onReconnectAttempt((n) => attempts.push(n));
 		// Every recovered link fails its re-seed: hold, then judge it hollow.
@@ -560,7 +757,7 @@ describe('BleDevice reconnect hold (hollow links, #167 follow-up)', () => {
 	});
 
 	it('a kick still resets a hollow streak to the fast burst', async () => {
-		const t = watchingSetup();
+		const t = setup();
 		const attempts: number[] = [];
 		t.ble.onReconnectAttempt((n) => attempts.push(n));
 		let hollow = true;
@@ -580,20 +777,6 @@ describe('BleDevice reconnect hold (hollow links, #167 follow-up)', () => {
 		t.script.ok = true;
 		await vi.advanceTimersByTimeAsync(0);
 		expect(t.ble.connectionState).toBe('connected');
-		t.ble.disconnect();
-	});
-});
-
-describe('BleDevice advertisement watch', () => {
-	it('a watch that never settles cannot hold the loop: the wait still ends and kicks still land', async () => {
-		const t = watchingSetup();
-		t.device.watchAdvertisements.mockImplementation(() => new Promise(() => undefined));
-		t.drop();
-		await vi.advanceTimersByTimeAsync(BURST_MS);
-		const before = t.gatt.connect.mock.calls.length;
-		expect(t.ble.kick('foreground')).toBe('kicked');
-		await vi.advanceTimersByTimeAsync(0);
-		expect(t.gatt.connect.mock.calls.length).toBeGreaterThan(before);
 		t.ble.disconnect();
 	});
 });

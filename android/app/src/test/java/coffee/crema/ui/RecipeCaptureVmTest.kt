@@ -1184,6 +1184,68 @@ class RecipeCaptureVmTest {
         assertTrue(owned.all { history.truthRowJsonForTest(it) != null })
     }
 
+    /** A claimless pull, completed through the controller. */
+    private fun unowned(vm: MainViewModel, at: ULong, frame: Byte) {
+        val out = pull(vm, at, 12_000uL, frame)
+        VmHarness.library(vm).captureCompletedShot(12_000L, 0f, null, null, now = 100_000L + (at + 12_000uL).toLong(),
+            shotId = "shot:caller-id", disposition = ShotDisposition.Record, sampleCount = 1u, recipeCapture = assertNotNull(captureOf(out)))
+    }
+
+    /** A Replace whose final cleanup meets a shot entering the inbox: the
+     * restore's deletes stay owed in its marker, the store lock goes, the
+     * capture is delivered, and only then do the deletes run (#1047 review 2).
+     * With [kill], the delivery fails and the app dies there: the next start
+     * delivers the capture first, then the deletes. */
+    private fun replaceMeetsACapture(kill: Boolean) {
+        val vm = setup(arm = false)
+        val controller = VmHarness.library(vm)
+        val backup = assertNotNull(VmHarness.backupBytes(vm))
+        unowned(vm, 1_000uL, 3)
+        waitWork(controller)
+        val gone = VmHarness.rows(vm).single().id
+        val inbox = File(VmHarness.app().filesDir, RecipeCaptureInbox.DIR_NAME)
+        var owedSeen = false
+        controller.beforeRestoreDeletesForTest = {
+            controller.beforeRestoreDeletesForTest = null
+            if (kill) SafeFile.beforeRename = { if (it.name == stagedFile.name) throw IOException("synthetic journal rename failure") }
+            unowned(vm, 20_000uL, 6)
+            // Intake needs no lock; the delivery waits for the restore's.
+            while (!RecipeCaptureInbox.pending(inbox)) kotlinx.coroutines.delay(5)
+            owedSeen = true
+        }
+        VmHarness.restore(vm, backup, MainViewModel.RestoreMode.WIPE)
+        val history = controller.historyStoreForTest
+        assertTrue(owedSeen, "the cleanup met the capture")
+        if (kill) {
+            waitWork(controller)
+            assertEquals(listOf("unowned"), controller.recipeInboxKindsForTest, "the capture waits in the inbox")
+            assertTrue(vm.restoreEngine.owesDeletes(), "the deletes wait in the marker")
+            VmHarness.end(viewModels)
+            SafeFile.beforeRename = {}
+            val rebuilt = VmHarness.build(viewModels)
+            VmHarness.awaitStartupLoaded(rebuilt)
+            VmHarness.idleUntil("the owed deletes") { rebuilt.restoreDeletesOwed?.isCompleted == true }
+            assertFalse(rebuilt.restoreEngine.owesDeletes())
+            val fresh = VmHarness.library(rebuilt)
+            assertTrue(fresh.recipeInboxKindsForTest.isEmpty())
+            assertNull(fresh.historyStoreForTest.truthRowJsonForTest(gone), "wiped by the Replace")
+            assertEquals(1, VmHarness.rows(rebuilt).size, "the capture delivered")
+        } else {
+            VmHarness.idleUntil("the owed deletes") { vm.restoreDeletesOwed?.isCompleted == true }
+            waitWork(controller)
+            assertFalse(vm.restoreEngine.owesDeletes())
+            assertTrue(controller.recipeInboxKindsForTest.isEmpty())
+            assertNull(history.truthRowJsonForTest(gone), "wiped by the Replace")
+            assertEquals(1, VmHarness.rows(vm).size, "the capture delivered")
+        }
+    }
+
+    @Test fun `a shot entering the inbox during a Replace's final cleanup is delivered before its deletes`() =
+        replaceMeetsACapture(kill = false)
+
+    @Test fun `a shot entering the inbox during a Replace's final cleanup survives a kill there`() =
+        replaceMeetsACapture(kill = true)
+
     /** #1033 D: Erase ends an open route and drops every completion it stored. */
     @Test fun `erase ends the route and empties the inbox`() {
         val vm = setup()

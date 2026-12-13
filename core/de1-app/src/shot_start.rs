@@ -360,6 +360,8 @@ struct FlowEntry {
     since: Duration,
     waits: bool,
     hinted: bool,
+    /// Not a recipe's machine Start (`CremaCore::recipe_flow_request`).
+    retry: bool,
 }
 
 /// The start, the purge and the flow-entry watch (link-only).
@@ -627,6 +629,7 @@ impl CremaCore {
                 since: self.clock,
                 waits: self.start_policy().may_wait_for_press(),
                 hinted: false,
+                retry: !self.recipe_flow_request,
             });
         }
     }
@@ -974,6 +977,7 @@ impl CremaCore {
                         out.events.push(Event::FlowNotEntered {
                             state: entry.state,
                             message: de1_domain::FLOW_NOT_ENTERED_MESSAGE.to_owned(),
+                            retry: entry.retry,
                         });
                     }
                 }

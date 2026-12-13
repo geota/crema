@@ -30,6 +30,7 @@
  */
 
 import { isJsonObject, readJson, writeJson } from '#lib/utils/storage.js';
+import { waitForAdvertisement } from './advertisements';
 
 /**
  * The devices the app connects (the grinder only with the beta on). `scale`
@@ -172,41 +173,6 @@ export type LaunchOutcome =
 	| 'connecting';
 
 /**
- * Wait for `device`'s first advertisement. Resolves `'advertised'`,
- * `'timeout'`, `'aborted'` (the `signal` fired), or `'unavailable'` (the
- * browser refused to watch — the caller then tries a connect directly).
- */
-async function waitForAdvertisement(
-	device: BluetoothDevice,
-	signal: AbortSignal,
-	timeoutMs: number
-): Promise<'advertised' | 'timeout' | 'aborted' | 'unavailable'> {
-	const watch = new AbortController();
-	let resolve!: (v: 'advertised' | 'timeout' | 'aborted') => void;
-	const outcome = new Promise<'advertised' | 'timeout' | 'aborted'>((r) => (resolve = r));
-	const onAdvert = (): void => resolve('advertised');
-	const onAbort = (): void => resolve('aborted');
-	const timer = setTimeout(() => resolve('timeout'), timeoutMs);
-	device.addEventListener('advertisementreceived', onAdvert);
-	signal.addEventListener('abort', onAbort);
-	const cleanup = (): void => {
-		clearTimeout(timer);
-		device.removeEventListener('advertisementreceived', onAdvert);
-		signal.removeEventListener('abort', onAbort);
-		watch.abort();
-	};
-	try {
-		await device.watchAdvertisements({ signal: watch.signal });
-	} catch {
-		cleanup();
-		return 'unavailable';
-	}
-	const result = await outcome;
-	cleanup();
-	return result;
-}
-
-/**
  * Reconnect one remembered device at launch: look it up among the permitted
  * devices and hand it to `connect` — after its first advertisement when the
  * browser can watch for one (giving up after `timeoutMs`), straight away
@@ -233,15 +199,9 @@ export async function reconnectOnLaunch(opts: {
 	if (signal.aborted) return 'aborted';
 	const device = findRemembered(devices, remembered, opts.allowNameFallback);
 	if (device === null) return 'not-found';
-	if (typeof device.watchAdvertisements === 'function') {
-		const seen = await waitForAdvertisement(
-			device,
-			signal,
-			opts.timeoutMs ?? ADVERTISEMENT_TIMEOUT_MS
-		);
-		if (seen === 'timeout') return 'not-found';
-		if (seen === 'aborted') return 'aborted';
-	}
+	const { outcome: seen } = await waitForAdvertisement(device, signal, opts.timeoutMs ?? ADVERTISEMENT_TIMEOUT_MS);
+	if (seen === 'timeout') return 'not-found';
+	if (seen === 'aborted') return 'aborted';
 	if (signal.aborted) return 'aborted';
 	return (await connect(device)) === false ? 'aborted' : 'connecting';
 }
