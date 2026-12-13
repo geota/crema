@@ -185,7 +185,7 @@
 		dialInShot
 	} from '#lib/brew/dial-in-plan.js';
 	import { getHistoryStore, type AnyShot } from '#lib/history/index.js';
-	import { bagRows, getHistoryReads, lastGrinds, newestRow } from '#lib/history/reads.svelte.js';
+	import { bagRows, getHistoryReads, lastGrinds, newestRow, runRow } from '#lib/history/reads.svelte.js';
 	import PowerButton from '#lib/components/PowerButton.svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -1470,7 +1470,13 @@
 	 * The recipe runner on the core (R10), on the stage-2 boot; the old
 	 * facade boot keeps `run`. `onRecipes` picks which one Manual draws.
 	 */
-	const recipeRun = new RecipeRun({ app: () => app, weighScaleConnected: () => scaleConnected });
+	const recipeRun = new RecipeRun({
+		app: () => app,
+		weighScaleConnected: () => scaleConnected,
+		recipeId: () => selection.recipe?.id ?? null
+	});
+	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
+	const recipeDoneRow = historyReads.watch(() => (recipeRun.finished ? runRow(recipeRun.finished.card.runId) : null), null);
 	const onRecipes = $derived(recipeRun.enabled);
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
@@ -1590,17 +1596,9 @@
 	}
 	const manualButton = $derived.by(() => {
 		if (onRecipes) {
-			// Android's RunFoot: a machine step's Start starts its flow (R9, #808).
-			switch (recipeRun.foot) {
-				case 'start':
-					return 'Start now';
-				case 'startMachine':
-					return 'Start';
-				case 'end':
-					return 'End';
-				default:
-					return 'Start brew';
-			}
+			// Android's RunFoot: one Start throughout (#1060): it arms and starts
+			// in one tap, starts an armed cup, or a machine step's flow (R9, #808).
+			return recipeRun.foot === 'end' ? 'End' : 'Start';
 		}
 		switch (run.phase) {
 			case 'armed':
@@ -1641,8 +1639,8 @@
 	}
 
 	/**
-	 * Manual's big button on the recipe runner: Start brew (arm), Start now,
-	 * a machine step's Start, End. It acts on `press`, what the button showed
+	 * Manual's big button on the recipe runner: Start (arm and start in one
+	 * tap, an armed cup's, a machine step's), End. It acts on `press`, what the button showed
 	 * when pressed, never on what it became (#1057). End, as today's Finish:
 	 * no confirm; the steps done are kept (Partial).
 	 */
@@ -1651,11 +1649,17 @@
 		if (!samePress(press, recipeRun.press)) return;
 		const r = selection.recipe;
 		if (!r) return;
-		if (!(await recipeRun.arm(r.id))) {
+		if (!(await recipeRun.armAndStart(r.id))) {
 			toast.info("This recipe can't run here.");
 			return;
 		}
 		recipeStore.touch(r);
+	}
+
+
+	/** The Done card's Notes in History: the run's row, open in History. */
+	function openRecipeNotes(id: string): void {
+		void goto(resolve(`history?shot=${encodeURIComponent(id)}`));
 	}
 
 	// ── BrewHeader wiring (presentational; reuses the profile + bean stores) ──
@@ -2639,7 +2643,17 @@
 			{#if manual}
 				<div class="pbrew-body">
 					{#if onRecipes}
-						<RecipeRunner run={recipeRun} connected={scaleConnected} weightG={ui.scaleWeight} flowGs={ui.scaleFlow} onTare={tapTareManual} />
+						<RecipeRunner
+							run={recipeRun}
+							recipe={selection.recipe}
+							doneRow={recipeDoneRow.value}
+							onRate={(id, n) => historyStore.setRating(id, n)}
+							onNotes={openRecipeNotes}
+							connected={scaleConnected}
+							weightG={ui.scaleWeight}
+							flowGs={ui.scaleFlow}
+							onTare={tapTareManual}
+						/>
 					{:else}
 						<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
 					{/if}
@@ -2861,6 +2875,10 @@
 				{#if onRecipes}
 				<RecipeRunner
 					run={recipeRun}
+					recipe={selection.recipe}
+					doneRow={recipeDoneRow.value}
+					onRate={(id, n) => historyStore.setRating(id, n)}
+					onNotes={openRecipeNotes}
 					connected={scaleConnected}
 					weightG={ui.scaleWeight}
 					flowGs={ui.scaleFlow}

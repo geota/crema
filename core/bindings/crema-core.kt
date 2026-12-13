@@ -5205,6 +5205,9 @@ data class DoneCard (
 	val runId: String,
 	/// One line per step ("Bloom · 45 g · 0:45", "Shot skipped").
 	val lines: List<String>,
+	/// How long the cup took, its run clock where it closed (pauses
+	/// excluded): the card's "done · 3:34". 0 on a card from before it.
+	val durationMs: Long? = null,
 	/// "Back to … for next cup", from the cup the run ended; `None` when no
 	/// one-off ended (filled where the cup lives).
 	val resetLine: String? = null,

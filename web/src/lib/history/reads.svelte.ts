@@ -197,6 +197,30 @@ export function liveRows(): Query<ShotRow[]> {
 	};
 }
 
+/** How many of the newest rows {@link runRow} looks through: a run's rows are written as it closes. */
+export const RUN_ROW_WINDOW = 20;
+
+/**
+ * The row a finished recipe run wrote (its run-only row, else its first),
+ * among the newest rows, or null: the Done card's rating and its way to the
+ * notes (Android's `recipeRunRow`, #1060).
+ */
+export function runRow(runId: string): Query<ShotRow | null> {
+	const pick = (rows: readonly ShotRow[]): ShotRow | null => {
+		const mine = rows.filter((r) => r.run?.runId === runId);
+		return mine.find((r) => r.runOnly) ?? mine[0] ?? null;
+	};
+	return {
+		key: `runRow:${runId}`,
+		p3: (rows) => pick(rows.live.slice(0, RUN_ROW_WINDOW)),
+		async index(read) {
+			const page = await read<PageOut>('page', { query: listQuery(), anchor: 'start', limit: RUN_ROW_WINDOW });
+			return pick(page.rows.map((r) => decodeRow(r.rowJson)));
+		},
+		differ: (a, b) => ((a?.id ?? null) === (b?.id ?? null) && (a?.metadata.rating ?? null) === (b?.metadata.rating ?? null) ? null : `${a?.id ?? 'none'} vs ${b?.id ?? 'none'}`)
+	};
+}
+
 /** The newest live row, or null: the dashboard's just-finished shot. */
 export function newestRow(): Query<ShotRow | null> {
 	return {

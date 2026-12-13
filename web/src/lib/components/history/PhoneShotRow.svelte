@@ -18,7 +18,7 @@
 		grindLabel,
 		hasTelemetry,
 		isBrewLog,
-		isManualLog,
+		isLoggedByHand,
 		methodOf,
 		peaksOf,
 		ratioLabel,
@@ -57,7 +57,7 @@
 	const hasCurve = $derived(hasTelemetry(shot) && shot.summary.spark != null);
 	const beanLine = $derived.by(() => {
 		const bean = [shot.bean?.roasterName?.trim(), shot.bean?.name?.trim()].filter(Boolean);
-		return [...bean, grindLabel(shot)].filter(Boolean).join(' · ') || '—';
+		return [...bean, grindLabel(shot)].filter(Boolean).join(' · ');
 	});
 	const note = $derived(
 		(shot.metadata.nextPlan?.trim() || shot.metadata.notes?.trim() || '').replace(/\s+/g, ' ')
@@ -116,13 +116,14 @@
 	<span class="psr-main">
 		<span class="psr-top">
 			<span class="psr-name">
-				{shotTitle(shot)}{#if isManualLog(shot)}<span class="psr-logged"> · logged</span>{/if}{#if shot.replay}<span class="psr-logged" title="A replay of a capture: never uploaded"> · replay</span>{/if}{#if shot.pinned}<span class="psr-pin" title="Pinned"
+				{shotTitle(shot)}{#if isLoggedByHand(shot)}<span class="psr-logged">{' · logged'}</span>{/if}{#if shot.replay}<span class="psr-logged" title="A replay of a capture: never uploaded">{' · replay'}</span>{/if}{#if shot.pinned}<span class="psr-pin" title="Pinned"
 						><PushPinIcon weight="fill" aria-label="Pinned" /></span
 					>{/if}
 			</span>
 			<span class="psr-ago">{relativeAgo(shot.completedAt)}</span>
 		</span>
-		<span class="psr-bean">{beanLine}</span>
+		<!-- No bean and no grind: no line, never a lone "—". -->
+		{#if beanLine}<span class="psr-bean">{beanLine}</span>{/if}
 		{#if note}<span class="psr-note">{note}</span>{/if}
 		<span class="psr-foot">
 			<span class="psr-stars"><StarRating

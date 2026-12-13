@@ -5073,6 +5073,11 @@ export interface DoneCard {
 	/** One line per step ("Bloom · 45 g · 0:45", "Shot skipped"). */
 	lines: string[];
 	/**
+	 * How long the cup took, its run clock where it closed (pauses
+	 * excluded): the card's "done · 3:34". 0 on a card from before it.
+	 */
+	durationMs?: number;
+	/**
 	 * "Back to … for next cup", from the cup the run ended; `None` when no
 	 * one-off ended (filled where the cup lives).
 	 */
