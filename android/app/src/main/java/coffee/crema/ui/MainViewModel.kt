@@ -1232,17 +1232,21 @@ class MainViewModel @JvmOverloads constructor(
         _ui.update { it.copy(doseScale = it.doseScale.copy(caps = caps, model = model)) }
     }
 
-    private val doseConnection: DoseScaleConnection = DoseScaleConnection(
+    /** The dose scale's link (#665): the same [ScaleRoleLink] as the cup
+     *  scale's, with no link at all on a remote (the hub owns the scales). */
+    private val doseConnection: ScaleRoleLink = ScaleRoleLink(
         scope = viewModelScope,
         coreDispatcher = lane.dispatcher,
-        doseScale = doseScale,
+        manager = doseScale,
         bleScanner = bleScanner,
         transport = proxy.transport,
-        cupAddresses = { listOf(scale.connectedAddress, connection.state.value.rememberedScaleAddress) },
+        otherRoleAddresses = { listOf(scale.connectedAddress, connection.state.value.rememberedScaleAddress) },
         heartbeatIntervalMs = { doseScaleHeartbeatMs },
         sendHeartbeat = { lane.deliver(bridge.doseScaleHeartbeat()) },
         appendLog = { appendLog(it) },
         persistPrefs = { persistPrefs() },
+        remotePolicy = ScaleRoleLink.RemotePolicy.NO_LINK,
+        timeline = coffee.crema.diag.ReconnectTimelines.recorder,
     )
 
     private fun roleManager(role: ScaleRole) = if (role == ScaleRole.Cup) scale else doseScale

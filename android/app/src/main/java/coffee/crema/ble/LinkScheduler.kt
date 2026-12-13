@@ -86,11 +86,16 @@ class AdmittedLink(val role: LinkRole) : AbstractCoroutineContextElement(Key) {
  *  - **Scan speed.** [lowLatency] while the app is in front or someone urgent
  *    waits; balanced in the background (decaid).
  */
-internal class LinkScheduler(
+internal class LinkScheduler<P : Any>(
     private val scope: CoroutineScope,
     private val nowMs: () -> Long,
     /** Keeps the shared scan running for as long as it is collected. */
     private val keepScanning: suspend () -> Unit,
+    /** Whether [address] is a device this app connects (it has a handle).
+     *  Only those, and addresses an attempt waits for, are recorded: an
+     *  unfiltered scan hears every phone nearby, and their random addresses
+     *  rotate, so recording all of them would grow without bound. */
+    private val isKnown: (address: String) -> Boolean,
     /** A physical scan is up now. */
     private val scanRunning: StateFlow<Boolean>,
     private val log: (String) -> Unit = {},
@@ -114,8 +119,11 @@ internal class LinkScheduler(
     /** When the scan was paused for the slot, or null while it may run. */
     private var pausedAt: Long? = null
 
-    /** Last advertisement heard per address (upper case). */
+    /** Last advertisement heard per known address (upper case). */
     private val lastSeen = HashMap<String, Long>()
+
+    /** What each known address last advertised as (the transport's peripheral). */
+    private val lastPayload = HashMap<String, P>()
 
     /** Bumped on every change a waiter may be waiting for. */
     private val changes = MutableStateFlow(0L)
@@ -130,13 +138,39 @@ internal class LinkScheduler(
     /** Scan in low-latency mode (else balanced). */
     val lowLatency: StateFlow<Boolean> = _lowLatency.asStateFlow()
 
-    /** An advertisement from [address] was heard. */
-    fun sighted(address: String) {
+    /**
+     * An advertisement from [address] was heard, as [seen] (the transport's
+     * peripheral, kept for [lastSighting]). Recorded only for a known device
+     * or one an attempt waits for; stale sightings are dropped as new ones
+     * come in, so both maps stay as small as the set of devices this app
+     * connects.
+     */
+    fun sighted(address: String, seen: P? = null) {
         val key = address.uppercase()
         synchronized(lock) {
-            lastSeen[key] = nowMs()
-            if (waiting.none { it.key == key }) return
-            bumpLocked()
+            val waitedFor = waiting.any { it.key == key }
+            if (!waitedFor && !isKnown(address)) return
+            val now = nowMs()
+            lastSeen[key] = now
+            if (seen != null) lastPayload[key] = seen
+            evictStaleLocked(now)
+            if (waitedFor) bumpLocked()
+        }
+    }
+
+    /** What [address] last advertised as, while its sighting is kept. */
+    fun lastSighting(address: String): P? = synchronized(lock) { lastPayload[address.uppercase()] }
+
+    /** Sightings and payloads kept now (for tests). */
+    internal fun sightingCount(): Int = synchronized(lock) { maxOf(lastSeen.size, lastPayload.size) }
+
+    /** Drop sightings past the freshness window, except those an attempt
+     *  waits on (while the scan is paused they still count, see [freshLocked]). */
+    private fun evictStaleLocked(now: Long) {
+        val stale = lastSeen.filter { (k, at) -> now - at > freshMs && waiting.none { it.key == k } }.keys
+        for (k in stale) {
+            lastSeen.remove(k)
+            lastPayload.remove(k)
         }
     }
 

@@ -148,49 +148,47 @@ class ConnectionController(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    /** The scale keep-alive loop, running only while a scale is READY. */
-    private var scaleHeartbeatJob: Job? = null
-
-    /** Scale Bluetooth stands down while a DE1 firmware flash runs (Decenza 270b89df). */
-    private val scaleFlashPause = ScaleFlashPause(object : ScaleFlashPause.Port {
-        override fun scaleWanted(): Boolean {
-            if (scale.isUserDisconnected) return false
-            val s = scale.state.value
-            return _state.value.rememberedScaleAddress != null ||
-                (s != ScaleBleManager.State.IDLE && s != ScaleBleManager.State.DISCONNECTED) ||
-                scale.reconnectPhase != ReconnectKicker.Phase.IDLE
-        }
-
-        override fun standDown() {
-            cancelScaleScan()
-            scale.heldForFirmwareFlash = true
-            val s = scale.state.value
-            if (s == ScaleBleManager.State.IDLE || s == ScaleBleManager.State.DISCONNECTED) {
-                // No link to drop; a scan want (state SCANNING) is cancelled above.
-                if (scale.reconnectPhase == ReconnectKicker.Phase.IDLE) return
+    /** The cup scale's link: remembered scale, connect, kicks, heartbeat and
+     *  flash hold ([ScaleRoleLink], shared with the dose scale). */
+    private val cupLink = ScaleRoleLink(
+        scope = scope,
+        coreDispatcher = coreDispatcher,
+        manager = scale,
+        bleScanner = bleScanner,
+        transport = transport,
+        otherRoleAddresses = doseScaleAddresses,
+        heartbeatIntervalMs = heartbeatIntervalMs,
+        sendHeartbeat = sendScaleHeartbeat,
+        appendLog = appendLog,
+        persistPrefs = persistPrefs,
+        remotePolicy = ScaleRoleLink.RemotePolicy.FOLLOW_HUB,
+        isRemote = isRemote,
+        timeline = timeline,
+        nowMs = nowMs,
+        onRemembered = { addr -> onDeviceRemembered(CompanionDevice.SCALE, addr) },
+        onSessionClosed = onScaleSessionClosed,
+        // A scale connect/disconnect changes the roster this primary
+        // advertises to its mirrors (issue 04): re-push so a secondary that
+        // attached before the scale was connected attaches it now.
+        onLinkChanged = pushRoster,
+        onStateChanged = { s ->
+            _state.update {
+                it.copy(
+                    scale = s.link,
+                    rememberedScaleAddress = s.rememberedAddress,
+                    rememberedScaleName = s.rememberedName,
+                    scaleReconnecting = s.reconnecting,
+                )
             }
-            scale.disconnect()
-            _state.update { it.copy(scale = ScaleBleManager.State.DISCONNECTED) }
-            onScaleSessionClosed()
-        }
-
-        override fun bringBack() {
-            if (_state.value.rememberedScaleAddress != null) directOrScanScale() else if (isRemote()) connectScale()
-        }
-
-        override fun log(line: String) = appendLog(line)
-    })
+        },
+    )
 
     /**
      * A DE1 firmware flash started or ended (the flash driver's keep-alive,
      * which follows the core's flash phases): pause scale Bluetooth for it,
      * and bring the scale back after. See [ScaleFlashPause].
      */
-    fun setFirmwareFlashActive(active: Boolean) {
-        // The manager's own hold lifts first, so the reconnect below can run.
-        if (!active) scale.heldForFirmwareFlash = false
-        scaleFlashPause.onFlashActive(active)
-    }
+    fun setFirmwareFlashActive(active: Boolean) = cupLink.setFirmwareFlashActive(active)
 
     /** Debounces the kick paths that start a fresh connect (no session to kick). */
     private val kickDebouncer = KickDebouncer(nowMs)
@@ -198,8 +196,6 @@ class ConnectionController(
     /** When each device's cold-start scan want was registered, for [planKick]'s
      *  scan-age rule; cleared when the want resolves or is cancelled. */
     @Volatile private var de1ScanSinceMs: Long? = null
-    @Volatile private var scaleScanSinceMs: Long? = null
-    private var scaleScanGeneration = 0L
 
     /** Screen unlocked (USER_PRESENT) while the app is visible: reconnect now.
      *  onStart covers most returns; this catches unlocking onto a visible app. */
@@ -269,13 +265,7 @@ class ConnectionController(
                 _state.update { it.copy(de1Reconnecting = r) }
             }
         }
-        scope.launch {
-            combine(scale.state, scale.reconnectPhaseFlow) { s, p -> s to p }.collect { (s, p) ->
-                if (s != ScaleBleManager.State.SCANNING) scaleScanSinceMs = null
-                val r = showsReconnecting(_state.value.rememberedScaleAddress != null, scale.isUserDisconnected, p, s.toLinkState())
-                _state.update { it.copy(scaleReconnecting = r) }
-            }
-        }
+        cupLink.start()
         // Collect the managers' coarse connection-state flows so the UI
         // snapshot updates promptly when either advances — rather than only
         // when an unrelated event happens to arrive.
@@ -314,26 +304,6 @@ class ConnectionController(
                 }.onFailure { appendLog("DE1 state handling failed: ${it.message}") }
             }
         }
-        scope.launch {
-            scale.state.collect { state ->
-                runCatching {
-                    _state.update { it.copy(scale = state) }
-                    // Capability-driven keep-alive: some scales need a periodic
-                    // heartbeat write — the Decent's LCD (2 s) and the Acaia,
-                    // which stops streaming weight entirely without one (3 s,
-                    // Decenza acaiascale.cpp:264-277).
-                    updateScaleHeartbeat(state == ScaleBleManager.State.READY)
-                    // Connecting auto-remembers the scale → its Auto-connect turns ON.
-                    if (state == ScaleBleManager.State.READY && !isRemote()) rememberReadyScale()
-                    // A scale connect/disconnect changes the roster this primary
-                    // advertises to its mirrors (issue 04) — re-push so a secondary
-                    // that attached BEFORE the scale was connected attaches it now,
-                    // without needing to reconnect (the Welcome roster is attach-time
-                    // only).
-                    pushRoster()
-                }.onFailure { appendLog("Scale state handling failed: ${it.message}") }
-            }
-        }
     }
 
     /** Unregister the adapter watcher and tear both device links down.
@@ -342,12 +312,10 @@ class ConnectionController(
         runCatching { app.unregisterReceiver(bluetoothReceiver) }
         runCatching { app.unregisterReceiver(userPresentReceiver) }
         bleScanner.cancel(SCAN_LABEL_DE1)
-        cancelScaleScan()
         ble.disconnect()
-        scale.disconnect()
         // …and their scopes: no detached child outlives the VM (P3-3).
         ble.close()
-        scale.close()
+        cupLink.close()
     }
 
     // ── Connect / disconnect verbs ────────────────────────────────────────────
@@ -399,100 +367,24 @@ class ConnectionController(
         onDe1SessionClosed()
     }
 
-    /** Scan for and connect to a scale. Independent of the DE1. Held while
-     *  a firmware flash runs ([ScaleFlashPause]). */
-    fun connectScale() = scanForScale(null)
-
-    private fun isDoseScale(address: String): Boolean = doseScaleAddresses().any { it?.equals(address, ignoreCase = true) == true }
-
-    private fun scanForScale(onlyAddress: String?) {
-        val remote = isRemote()
-        if (scaleFlashPause.holdConnect() || (onlyAddress == null && !remote)) return
-        cancelScaleScan()
-        val generation = scaleScanGeneration
-        scale.markScanning()
-        // AND6: scan for EVERY supported scale's advertised-name prefix (the
-        // core-owned registry), not a hardcoded Bookoo rule — the web shell does
-        // the same. Resolved once per scan; the connected model's codec + UUIDs
-        // come from the core in ScaleBleManager.establish(). Case-INSENSITIVE
-        // to match the core's `Scale::identify` (the scan used to be stricter
-        // than identify, so a mixed-case unit could pass identify but never
-        // scan-match — e.g. "eCompass" vs "ECOMPASS").
-        val prefixes = scale.supportedScaleNamePrefixes()
-        scaleScanSinceMs = nowMs()
-        bleScanner.scanFor(
-            SCAN_LABEL_SCALE,
-            { name -> prefixes.any { name.startsWith(it, ignoreCase = true) } },
-            skip = { addr ->
-                !remote && (isDoseScale(addr) || !onlyAddress.equals(addr, ignoreCase = true))
-            },
-        ) { device, name ->
-            scope.launch {
-                if (generation != scaleScanGeneration || remote != isRemote() || scale.state.value != ScaleBleManager.State.SCANNING || scaleFlashPause.paused) return@launch
-                if (!remote && (!onlyAddress.equals(device.address, ignoreCase = true) ||
-                        !_state.value.rememberedScaleAddress.equals(device.address, ignoreCase = true))) {
-                    disconnectScale()
-                    return@launch
-                }
-                if (!remote && isDoseScale(device.address)) {
-                    disconnectScale()
-                    appendLog("Scale is already assigned to the dose role")
-                    return@launch
-                }
-                cancelScaleScan()
-                scale.connect(device, name)
-            }
-        }
-    }
+    /** A remote's scale: the first one its hub advertises. Independent of
+     *  the DE1. Held while a firmware flash runs ([ScaleFlashPause]). */
+    fun connectScale() = cupLink.connectRemote()
 
     /** Persist only a confirmed, connected local device. */
-    fun rememberReadyScale() {
-        if (isRemote() || scale.state.value != ScaleBleManager.State.READY) return
-        val addr = scale.connectedAddress ?: return
-        val name = scale.connectedName
-        scale.autoReconnectEnabled = true
-        if (_state.value.rememberedScaleAddress != addr || _state.value.rememberedScaleName != name) {
-            val newDevice = _state.value.rememberedScaleAddress != addr
-            _state.update { it.copy(rememberedScaleAddress = addr, rememberedScaleName = name) }
-            persistPrefs()
-            if (newDevice) onDeviceRemembered(CompanionDevice.SCALE, addr)
-        }
-    }
+    fun rememberReadyScale() = cupLink.remember()
 
     /** A user explicitly picked an advertisement, rather than letting a scan
      * choose. Recheck the destination and other slot before taking the link. */
-    internal fun connectSelectedScale(match: BleTransport.ScanMatch): Boolean {
-        if (scaleFlashPause.paused || isRemote() || !scale.canPair() || isDoseScale(match.device.address)) return false
-        scale.autoReconnectEnabled = false
-        cancelScaleScan()
-        scale.connect(match.device, match.name)
-        return true
-    }
+    internal fun connectSelectedScale(match: BleTransport.ScanMatch): Boolean = cupLink.connectSelected(match)
 
-    /** Drop the scanner want and invalidate a match already queued on Main. */
-    private fun cancelScaleScan() {
-        ++scaleScanGeneration
-        bleScanner.cancel(SCAN_LABEL_SCALE)
-        scaleScanSinceMs = null
-    }
-
-    fun disconnectScale() {
-        cancelScaleScan()
-        scale.disconnect()
-        _state.update { it.copy(scale = ScaleBleManager.State.DISCONNECTED) }
-        onScaleSessionClosed()
-    }
+    fun disconnectScale() = cupLink.disconnect(forget = false)
 
     /** Seed a remembered assignment without opening the link. */
-    internal fun seedRememberedScale(address: String?, name: String?) {
-        _state.update { it.copy(rememberedScaleAddress = address, rememberedScaleName = name) }
-        scale.autoReconnectEnabled = address != null
-    }
+    internal fun seedRememberedScale(address: String?, name: String?) = cupLink.seedRemembered(address, name)
 
     /** Connect the remembered cup scale now, if there is one. */
-    fun connectRememberedScale() {
-        if (_state.value.rememberedScaleAddress != null) directOrScanScale()
-    }
+    fun connectRememberedScale() = cupLink.connectRemembered()
 
     // ── Auto-connect (per device) ─────────────────────────────────────────────
 
@@ -512,13 +404,7 @@ class ConnectionController(
     }
 
     /** Per-device "Auto-connect" toggle for the scale (the scale-side twin). */
-    fun setScaleAutoConnect(on: Boolean) {
-        val addr = if (on) (scale.connectedAddress ?: _state.value.rememberedScaleAddress) else null
-        _state.update { it.copy(rememberedScaleAddress = addr) }
-        scale.autoReconnectEnabled = addr != null
-        if (!on && scale.state.value != ScaleBleManager.State.READY) disconnectScale()
-        persistPrefs()
-    }
+    fun setScaleAutoConnect(on: Boolean) = cupLink.setAutoConnect(on)
 
     /**
      * Hydrate the remembered addresses from the persisted prefs (the VM's
@@ -529,27 +415,18 @@ class ConnectionController(
      * range) just no-ops.
      */
     fun hydrateRemembered(de1Address: String?, scaleAddress: String?, scaleName: String?) {
-        _state.update { it.copy(
-            rememberedDe1Address = de1Address,
-            rememberedScaleAddress = scaleAddress,
-            rememberedScaleName = scaleName,
-        ) }
+        _state.update { it.copy(rememberedDe1Address = de1Address) }
         // Per-device auto-connect = a remembered address: arm each manager's
         // link-drop loop only for a device whose Auto-connect is ON.
         ble.autoReconnectEnabled = de1Address != null
-        scale.autoReconnectEnabled = scaleAddress != null
         runCatching {
             if (de1Address != null && ble.state.value == De1BleManager.State.IDLE) {
                 timeline?.begin(De1BleManager.TIMELINE_DEVICE, ReconnectTrigger.LAUNCH)
                 timeline?.mark(De1BleManager.TIMELINE_DEVICE, ReconnectPhase.SCAN)
                 connect()
             }
-            if (scaleAddress != null && scale.state.value == ScaleBleManager.State.IDLE) {
-                timeline?.begin(ScaleBleManager.TIMELINE_DEVICE, ReconnectTrigger.LAUNCH)
-                timeline?.mark(ScaleBleManager.TIMELINE_DEVICE, ReconnectPhase.SCAN)
-                directOrScanScale()
-            }
         }
+        cupLink.hydrate(scaleAddress, scaleName)
     }
 
     /**
@@ -575,7 +452,7 @@ class ConnectionController(
      */
     fun kickReconnect(trigger: ReconnectTrigger) {
         runCatching { kickDe1(trigger) }.onFailure { appendLog("DE1 reconnect kick failed: ${it.message}") }
-        runCatching { kickScale(trigger) }.onFailure { appendLog("Scale reconnect kick failed: ${it.message}") }
+        runCatching { cupLink.kick(trigger) }.onFailure { appendLog("Scale reconnect kick failed: ${it.message}") }
         runCatching { kickOthers(trigger) }.onFailure { appendLog("Reconnect kick failed: ${it.message}") }
     }
 
@@ -598,7 +475,7 @@ class ConnectionController(
         when (presenceAction(target, present, userDisconnected)) {
             PresenceAction.KICK -> {
                 appendLog("${if (target == CompanionDevice.DE1) "DE1" else "Scale"} is nearby — reconnecting")
-                if (target == CompanionDevice.DE1) kickDe1(ReconnectTrigger.PRESENCE) else kickScale(ReconnectTrigger.PRESENCE)
+                if (target == CompanionDevice.DE1) kickDe1(ReconnectTrigger.PRESENCE) else cupLink.kick(ReconnectTrigger.PRESENCE)
             }
             PresenceAction.IDLE ->
                 appendLog("${if (target == CompanionDevice.DE1) "DE1" else "Scale"} went out of range — waiting for it")
@@ -608,7 +485,7 @@ class ConnectionController(
 
     /** "Retry now" on one device's reconnecting status. */
     fun retryNow(de1: Boolean) {
-        if (de1) kickDe1(ReconnectTrigger.USER_RETRY) else kickScale(ReconnectTrigger.USER_RETRY)
+        if (de1) kickDe1(ReconnectTrigger.USER_RETRY) else cupLink.kick(ReconnectTrigger.USER_RETRY)
     }
 
     private fun kickDe1(trigger: ReconnectTrigger) {
@@ -648,111 +525,15 @@ class ConnectionController(
         }
     }
 
-    private fun kickScale(trigger: ReconnectTrigger) {
-        val st = _state.value
-        if (st.rememberedScaleAddress == null) return
-        // A firmware flash holds scale connects; it reconnects when it ends.
-        if (scaleFlashPause.paused) return
-        val action = planKick(
-            remembered = true,
-            userDisconnected = scale.isUserDisconnected,
-            phase = scale.reconnectPhase,
-            link = scale.state.value.toLinkState(),
-            scanAgeMs = scaleScanSinceMs?.let { nowMs() - it },
-        )
-        when (action) {
-            KickAction.NONE -> Unit
-            KickAction.KICK_SESSION -> {
-                val r = scale.kickReconnect(trigger)
-                if (r == ReconnectKicker.Result.KICKED) appendLog("Scale: reconnecting now (${trigger.label})")
-            }
-            KickAction.DIRECT_CONNECT -> {
-                if (!kickDebouncer.tryAcquire(ScaleBleManager.TIMELINE_DEVICE)) return
-                appendLog("Scale: connecting now (${trigger.label})")
-                timeline?.begin(ScaleBleManager.TIMELINE_DEVICE, trigger)
-                directOrScanScale()
-            }
-        }
-    }
-
     /**
-     * One best-effort scale (re)connect kick — direct by the remembered
-     * address when possible (scan-free, throttle-proof), else the name scan.
-     * A no-op while the scale is already connected or mid-handshake. Used by
-     * the BT-recovery path above and by shot start (issue #29): a forgotten
-     * scale can still arrive mid-shot, where the #15 fix arms SAW late.
+     * One best-effort scale (re)connect kick when its link is down: used by
+     * shot start (issue #29), where a forgotten scale can still arrive
+     * mid-shot and the #15 fix arms SAW late.
      */
-    fun kickScaleReconnect() {
-        if (scaleFlashPause.holdConnect()) return
-        val s = scale.state.value
-        val stale = s == ScaleBleManager.State.IDLE || s == ScaleBleManager.State.DISCONNECTED || s == ScaleBleManager.State.SCANNING
-        if (!stale) return
-        // A live session between attempts: interrupt its wait instead of
-        // replacing it (replacing used to race its teardown).
-        if (scale.reconnectPhase != ReconnectKicker.Phase.IDLE) {
-            scale.kickReconnect(ReconnectTrigger.USER_RETRY)
-            return
-        }
-        directOrScanScale()
-    }
-
-    /** Direct connect by the remembered address when possible, else the scan. */
-    private fun directOrScanScale() {
-        if (scaleFlashPause.holdConnect()) return
-        val st = _state.value
-        // A remote follows its hub roster, not identities it saved while local.
-        if (isRemote()) { scanForScale(null); return }
-        val address = st.rememberedScaleAddress ?: return
-        runCatching {
-            val name = st.rememberedScaleName
-            val direct = if (name != null && !isDoseScale(address)) {
-                transport.resolveByAddress(address, name)
-            } else {
-                null
-            }
-            if (direct != null && name != null && address.equals(direct.address, ignoreCase = true) && !isDoseScale(direct.address)) {
-                cancelScaleScan()
-                scale.connect(direct, name)
-            } else {
-                timeline?.mark(ScaleBleManager.TIMELINE_DEVICE, ReconnectPhase.SCAN)
-                // Local reconnects may only recover their remembered device.
-                scanForScale(address)
-            }
-        }
-    }
-
-    // ── Scale keep-alive ──────────────────────────────────────────────────────
-
-    /** Start/stop the capability-driven scale heartbeat. The cadence comes
-     *  from `ScaleCapabilities.heartbeat_interval_ms`; scales without one
-     *  idle the loop at a slow poll so a late-arriving capability read (it
-     *  lands just after READY) still picks the clock up. */
-    private fun updateScaleHeartbeat(ready: Boolean) {
-        if (!ready) {
-            scaleHeartbeatJob?.cancel()
-            scaleHeartbeatJob = null
-            return
-        }
-        if (scaleHeartbeatJob?.isActive == true) return
-        // The heartbeat's bridge call runs on the core lane, not Main
-        // (review #28).
-        scaleHeartbeatJob = scope.launch(coreDispatcher) {
-            while (true) {
-                val interval = heartbeatIntervalMs()
-                if (interval != null) {
-                    runCatching { sendScaleHeartbeat() }
-                        .onFailure { appendLog("Scale heartbeat failed: ${it.message}") }
-                    delay(interval)
-                } else {
-                    delay(1_000)
-                }
-            }
-        }
-    }
+    fun kickScaleReconnect() = cupLink.kickIfStale()
 
     private companion object {
         /** [BleScanner] want labels — one per device the app discovers. */
         const val SCAN_LABEL_DE1 = "DE1"
-        const val SCAN_LABEL_SCALE = "Scale"
     }
 }

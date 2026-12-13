@@ -191,10 +191,6 @@ class NordicBleTransport(context: Context) : BleTransport {
     private val linkSchedulerPaused = MutableStateFlow(false)
     private val linkSchedulerSpeed = MutableStateFlow(true)
 
-    /** The peripheral each address was last heard advertising as: a connect
-     *  targets the one the scan just saw, not a stale handle (#65). */
-    private val lastScanned = ConcurrentHashMap<String, Peripheral>()
-
     /**
      * The ONLY scan this app runs ([SharedScan]). Every search — the DE1's and
      * each scale's by name, a reconnect waiting for a device to advertise
@@ -224,9 +220,10 @@ class NordicBleTransport(context: Context) : BleTransport {
                 // kill the shared scan.
                 .onEach { result ->
                     runCatching {
-                        val address = result.peripheral.address
-                        lastScanned[address.uppercase()] = result.peripheral
-                        linkScheduler.sighted(address)
+                        // Kept only for the devices this app connects (see
+                        // LinkScheduler.sighted): a connect targets the
+                        // peripheral the scan just saw, not a stale handle (#65).
+                        linkScheduler.sighted(result.peripheral.address, result.peripheral)
                     }
                     runCatching { advertWhileConnectedProbe(result.peripheral.address) }
                 }
@@ -242,11 +239,13 @@ class NordicBleTransport(context: Context) : BleTransport {
      * the scan paused ([LinkScheduler]). Created after [sharedScan] reads its
      * flows, so they go through these forwarding state flows.
      */
-    private val linkScheduler: LinkScheduler by lazy {
-        LinkScheduler(
+    private val linkScheduler: LinkScheduler<Peripheral> by lazy {
+        LinkScheduler<Peripheral>(
             scope = scope,
             nowMs = SystemClock::elapsedRealtime,
             keepScanning = { sharedScan.results.collect {} },
+            // A device this app has a handle for (scan-matched or remembered).
+            isKnown = { address -> states.keys.any { it.address.equals(address, ignoreCase = true) } },
             scanRunning = sharedScan.running,
             log = { Log.i(TAG, it) },
         ).also { s ->
@@ -353,7 +352,7 @@ class NordicBleTransport(context: Context) : BleTransport {
         val handle = device as NordicDeviceHandle
         // The peripheral the scan heard last, so the connect targets the GATT
         // it advertises now rather than a stale handle (#65).
-        lastScanned[handle.address.uppercase()]?.let { peripherals[handle] = it }
+        linkScheduler.lastSighting(handle.address)?.let { peripherals[handle] = it }
         val peripheral = peripherals[handle]
             ?: error("connect() for an unknown device handle ${handle.address}")
         awaitReleaseGap(handle.address)

@@ -41,7 +41,13 @@ class ConnectTimeoutRetryTest {
         val connects = AtomicInteger()
         val advertWaits = AtomicInteger()
         val disconnects = AtomicInteger()
+        /** Every attempt's request for the radio, in order. */
+        val requests: MutableList<LinkRequest> = Collections.synchronizedList(mutableListOf())
         private val state = MutableStateFlow(BleTransport.ConnState.DISCONNECTED)
+        override suspend fun <T> admit(request: LinkRequest, block: suspend () -> T): T {
+            requests += request
+            return super.admit(request, block)
+        }
         override fun scan(matches: (name: String) -> Boolean): Flow<BleTransport.ScanMatch> = emptyFlow()
         override suspend fun awaitAdvertisement(device: BleTransport.DeviceHandle, timeoutMs: Long): Boolean {
             advertWaits.incrementAndGet()
@@ -101,6 +107,7 @@ class ConnectTimeoutRetryTest {
             assertTrue(await(m.state, De1BleManager.State.READY), status.joinToString("\n"))
             assertEquals(2, t.connects.get())
             assertTrue(status.any { "connection failed" in it }, "the timeout is said, not swallowed")
+            assertTrue(t.requests.all { it.role == LinkRole.DE1 && it.admission is Admission.Sighted }, "${t.requests}")
         } finally {
             m.close()
         }
@@ -136,6 +143,9 @@ class ConnectTimeoutRetryTest {
             dose.connect(Handle("BOOKOO_SC 2222", "AA:AA:AA:AA:AA:02"), "BOOKOO_SC 2222")
             assertTrue(await(cup.state, ScaleBleManager.State.READY), status.joinToString("\n"))
             assertTrue(await(dose.state, ScaleBleManager.State.READY), status.joinToString("\n"))
+            // Each in its own place in the radio's queue: the cup scale first.
+            assertTrue(cupT.requests.all { it.role == LinkRole.CUP_SCALE }, "${cupT.requests}")
+            assertTrue(doseT.requests.all { it.role == LinkRole.DOSE_SCALE }, "${doseT.requests}")
         } finally {
             cup.close()
             dose.close()
@@ -175,6 +185,30 @@ class ConnectTimeoutRetryTest {
             assertEquals(3, t.connects.get())
             // The user's Retry connected directly: only attempts 1 and 2 looked first.
             assertEquals(2, t.advertWaits.get())
+            // One short direct connect (Decenza's 4 s), first in the queue.
+            assertEquals(LinkRequest(LinkRole.CUP_SCALE, t.requests[2].device, Admission.Direct(LinkScheduler.USER_RETRY_MS), urgent = true), t.requests[2])
+        } finally {
+            m.close()
+        }
+    }
+
+    @Test
+    fun `a kick still waits for the scale to advertise, first in the radio's queue`() {
+        val status = Collections.synchronizedList(mutableListOf<String>())
+        // Attempt 1 hangs until its bound; the app comes back meanwhile.
+        val t = FakeTransport(hangOn = setOf(1))
+        val m = scale(t, status, attemptMs = 300)
+        try {
+            m.autoReconnectEnabled = true
+            m.connect(Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01"), "BOOKOO_SC 1111")
+            val deadline = System.currentTimeMillis() + 10_000
+            while (t.connects.get() < 1 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+            assertEquals(ReconnectKicker.Result.RESET_PENDING, m.kickReconnect(ReconnectTrigger.FOREGROUND))
+            assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
+            assertEquals(2, t.requests.size, "${t.requests}")
+            val (first, kicked) = t.requests
+            assertTrue(first.admission is Admission.Sighted && !first.urgent, "$first")
+            assertTrue(kicked.admission is Admission.Sighted && kicked.urgent, "no direct connect on a kick: $kicked")
         } finally {
             m.close()
         }

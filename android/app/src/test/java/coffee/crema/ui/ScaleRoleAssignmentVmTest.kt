@@ -41,7 +41,7 @@ class ScaleRoleAssignmentVmTest {
     fun `disconnecting dose preserves both assigned devices`() {
         val vm = build()
         val cup = field<ConnectionController>(vm)
-        val dose = field<DoseScaleConnection>(vm)
+        val dose = field<ScaleRoleLink>(vm)
         cup.seedRememberedScale(cupAddress, "BOOKOO_SC 0001")
         dose.seedRemembered(doseAddress, "BOOKOO_SC 0002")
         vm.disconnectDoseScale()
@@ -53,7 +53,7 @@ class ScaleRoleAssignmentVmTest {
     fun `forgetting dose leaves brew assignment intact`() {
         val vm = build()
         val cup = field<ConnectionController>(vm)
-        val dose = field<DoseScaleConnection>(vm)
+        val dose = field<ScaleRoleLink>(vm)
         cup.seedRememberedScale(cupAddress, "BOOKOO_SC 0001")
         dose.seedRemembered(doseAddress, "BOOKOO_SC 0002")
         vm.forgetDoseScale()
@@ -72,7 +72,7 @@ class ScaleRoleAssignmentVmTest {
     fun `forgetting brew asks first and leaves dose assignment intact`() {
         val vm = build()
         val cup = field<ConnectionController>(vm)
-        val dose = field<DoseScaleConnection>(vm)
+        val dose = field<ScaleRoleLink>(vm)
         cup.seedRememberedScale(cupAddress, "Test cup scale")
         dose.seedRemembered(doseAddress, "Test dose scale")
         vm.forgetScale()
@@ -91,7 +91,7 @@ class ScaleRoleAssignmentVmTest {
     fun `confirming Forget keeps a replacement paired while the question was open`() {
         val vm = build()
         val cup = field<ConnectionController>(vm)
-        val dose = field<DoseScaleConnection>(vm)
+        val dose = field<ScaleRoleLink>(vm)
         cup.seedRememberedScale(cupAddress, "Test cup scale")
         dose.seedRemembered(doseAddress, "Test dose scale")
         vm.forgetDoseScale()
@@ -127,7 +127,7 @@ class ScaleRoleAssignmentVmTest {
     fun `active shot cannot forget a scale assignment`() {
         val vm = build()
         val cup = field<ConnectionController>(vm)
-        val dose = field<DoseScaleConnection>(vm)
+        val dose = field<ScaleRoleLink>(vm)
         cup.seedRememberedScale(cupAddress, "BOOKOO_SC 0001")
         dose.seedRemembered(doseAddress, "BOOKOO_SC 0002")
         val bridge = VmHarness.bridge(vm)
@@ -160,7 +160,7 @@ class ScaleRoleAssignmentVmTest {
     fun `cancelling a replacement leaves both remembered assignments intact`() {
         val vm = build()
         val cup = field<ConnectionController>(vm)
-        val dose = field<DoseScaleConnection>(vm)
+        val dose = field<ScaleRoleLink>(vm)
         cup.seedRememberedScale(cupAddress, "BOOKOO_SC 0001")
         dose.seedRemembered(doseAddress, "BOOKOO_SC 0002")
         vm.scalePairing.begin(ScaleRole.Dose, listOf("BOOKOO"))
@@ -173,7 +173,7 @@ class ScaleRoleAssignmentVmTest {
     fun `both controllers refuse attachment of the other remembered identity`() {
         val vm = build()
         val cup = field<ConnectionController>(vm)
-        val dose = field<DoseScaleConnection>(vm)
+        val dose = field<ScaleRoleLink>(vm)
         cup.seedRememberedScale(cupAddress, "BOOKOO_SC 0001")
         dose.seedRemembered(doseAddress, "BOOKOO_SC 0002")
         fun match(addr: String) = BleTransport.ScanMatch(object : BleTransport.DeviceHandle {
@@ -226,7 +226,7 @@ class ScaleRoleAssignmentVmTest {
             .getSystemService(android.bluetooth.BluetoothManager::class.java).adapter
         org.robolectric.Shadows.shadowOf(adapter).setEnabled(true)
         val vm = build()
-        val dose = field<DoseScaleConnection>(vm)
+        val dose = field<ScaleRoleLink>(vm)
         dose.hydrate(doseAddress, null) // no name: a scan, so the role reads busy
         VmHarness.idle()
         assertTrue(vm.ui.value.doseScale.link != coffee.crema.ble.ScaleBleManager.State.IDLE, "${vm.ui.value.doseScale.link}")

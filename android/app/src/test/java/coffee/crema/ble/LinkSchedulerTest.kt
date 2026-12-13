@@ -33,16 +33,18 @@ class LinkSchedulerTest {
     private val dose = Handle("DO:01")
     private val grinder = Handle("GR:01")
 
-    private class Rig(val scheduler: LinkScheduler, val scanRunning: MutableStateFlow<Boolean>) {
+    private class Rig(val scheduler: LinkScheduler<String>, val scanRunning: MutableStateFlow<Boolean>) {
         var keepers = 0
     }
 
     private fun TestScope.rig(): Rig {
         val running = MutableStateFlow(true)
         lateinit var r: Rig
-        val s = LinkScheduler(
+        val known = setOf(de1, cup, dose, grinder).map { it.address }
+        val s = LinkScheduler<String>(
             scope = backgroundScope,
             nowMs = { currentTime },
+            isKnown = { it in known },
             keepScanning = {
                 r.keepers++
                 try {
@@ -285,5 +287,32 @@ class LinkSchedulerTest {
         kicked.cancel()
         runCurrent()
         assertFalse(r.scheduler.lowLatency.value)
+    }
+
+    @Test
+    fun `sightings are kept only for this app's devices, and only while fresh`() = runTest {
+        val r = rig()
+        // A busy café: every phone nearby advertises, with rotating random
+        // addresses. None of them is recorded.
+        repeat(10_000) { i ->
+            r.scheduler.sighted("%02X:%02X:%02X:00:00:00".format(i shr 16 and 0xff, i shr 8 and 0xff, i and 0xff), "phone")
+        }
+        assertEquals(0, r.scheduler.sightingCount())
+        // The app's own devices are, with what they advertised as.
+        r.scheduler.sighted(cup.address, "cup peripheral")
+        assertEquals("cup peripheral", r.scheduler.lastSighting(cup.address))
+        assertEquals(1, r.scheduler.sightingCount())
+        // An address an attempt waits for is recorded, known or not.
+        val stranger = Handle("AB:CD:EF:00:00:01")
+        val waiting = async { runCatching { r.scheduler.admit(sighted(LinkRole.DOSE_SCALE, stranger)) { "linked" } } }
+        runCurrent()
+        r.scheduler.sighted(stranger.address, "stranger")
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+        assertEquals("linked", waiting.await().getOrNull())
+        // Past the freshness window, the next sighting evicts the stale ones.
+        advanceTimeBy(LinkScheduler.FRESH_MS + 1)
+        r.scheduler.sighted(de1.address, "de1 peripheral")
+        assertEquals(1, r.scheduler.sightingCount(), "only the DE1's fresh sighting is left")
+        assertEquals(null, r.scheduler.lastSighting(cup.address))
     }
 }
