@@ -24,11 +24,7 @@ export type ReconnectTrigger =
 	| 'launch'
 	| 'user-retry';
 
-/**
- * A step of a reconnect. Web Bluetooth resolves services lazily on first use,
- * so the web timeline has no separate `discover` span — it is inside
- * `subscribe` (resolve + startNotifications per characteristic).
- */
+/** A step of a reconnect. Beacio combines primary service discovery with `gatt`. */
 export type ReconnectPhase =
 	| 'backoff'
 	| 'scan'

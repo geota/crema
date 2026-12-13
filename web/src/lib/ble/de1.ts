@@ -298,6 +298,7 @@ export class De1Manager {
 	/** Wire a chosen device and run the connect program (both connect paths). */
 	private async attach(device: De1Transport): Promise<void> {
 		this.device = device;
+		if (device instanceof BleDevice) device.prioritizeConnect();
 		// Reconnect episodes are recorded as "DE1"; READY waits for the
 		// post-connect profile sync (CremaApp marks it).
 		device.setReconnectTimeline?.('DE1', true);
