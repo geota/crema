@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
-import { ClockCounts, DeviceRole, PickTarget, RunActionKind, RunPhase, StepGroup } from '#lib/core/crema-core.js';
+import { ClockCounts, DeviceRole, PickTarget, RunActionKind, RunPhase, StepGroup, StepStatus, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
 import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
@@ -120,4 +120,27 @@ test('the run clock and the step clock move together, even on a view newer than 
 	expect(stepClockAt({ ...step, counts: ClockCounts.Up, remainingMs: 2_000 }, 11_000)).toBe(3_000);
 	expect(stepClockAt(step, 60_000)).toBe(0);
 	expect(runClockAt({ ...run, running: false }, 60_000)).toBe(1_600);
+});
+
+test('the main button follows Android: a machine step\'s Start, and who may take it (§3.7)', async () => {
+	const { runFoot, machineStartRefusal } = await import('./recipe-run.svelte');
+	const step = (id: string, group: StepGroup, status: StepStatus) => ({ id, group, status }) as unknown as StepView;
+	const shot = step('s_shot', StepGroup.Machine, StepStatus.Current);
+	const pour = step('s_pour', StepGroup.Hand, StepStatus.Current);
+	const view = (phase: RunPhase, steps: StepView[], current?: string) =>
+		({ runId: 'run:1', phase, steps, current, clock: { elapsedMs: 0, atMs: 0, running: false }, holds: {} }) as unknown as RecipeRunView;
+	expect(runFoot(null)).toBe('arm');
+	expect(runFoot(view(RunPhase.Armed, [shot]))).toBe('startMachine');
+	expect(runFoot(view(RunPhase.Armed, [pour, shot]))).toBe('start');
+	expect(runFoot(view(RunPhase.Running, [pour, shot], 's_shot'))).toBe('startMachine');
+	expect(runFoot(view(RunPhase.Running, [pour, shot], 's_pour'))).toBe('end');
+
+	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', true)).toBeNull();
+	expect(machineStartRefusal(view(RunPhase.Armed, [shot]), undefined, true)).toBeNull();
+	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', false)).toBe('Start it on the device running the recipe');
+	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_pour', true)).toBe('Not on this step');
+	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_pour'), undefined, true)).toBe('Not on this step');
+	for (const phase of [RunPhase.Paused, RunPhase.Parked]) {
+		expect(machineStartRefusal(view(phase, [pour, shot], 's_shot'), 's_shot', true)).toBe('Not on this step');
+	}
 });

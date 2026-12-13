@@ -103,6 +103,17 @@ export class BrewSelectionStore {
 		this.store(this.pick({ kind: BrewSelectionKind.Recipe, id }));
 	}
 
+	/**
+	 * The core's own selection (`Event::StoreSelection`, recipes-unified
+	 * §3.6): a run's prepared Shot step stores its profile key and the run's
+	 * recipe key, as a desired profile the core already holds, never a pick.
+	 */
+	adoptStored(stored: StoredBrewSelection): void {
+		const profileId = stored.activeProfileId;
+		if (profileId && this.profiles.activeId !== profileId && this.profiles.get(profileId)) this.profiles.setActive(profileId);
+		if (stored.activeRecipeId) this.store(stored);
+	}
+
 	private pick(pick: BrewSelection): StoredBrewSelection {
 		const stored: StoredBrewSelection = {
 			activeProfileId: this.profiles.activeId ?? undefined,

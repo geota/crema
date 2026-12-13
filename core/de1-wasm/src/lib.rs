@@ -4743,6 +4743,14 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_runner_action_json(request)
     }
+    /// A run action from this app's UI, Start on a machine step included
+    /// (`startMachine`, recipes-unified §3.7, #808). A refusal changes
+    /// nothing and sends nothing.
+    pub fn recipe_action_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_action_json(request)
+    }
     pub fn recipe_detach_local_json(&self, request: &str) -> Result<String, String> {
         self.state()
             .local_recipe_core()?

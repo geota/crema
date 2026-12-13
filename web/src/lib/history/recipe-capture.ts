@@ -19,7 +19,7 @@ function sameRevision(a: CaptureRevision | null, b: CaptureRevision | null): boo
 }
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_run_view_json' |
 	'recipe_arm_local_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_head_entry_json' | 'recipe_ack_entry_json' |
-	'recipe_checkpoint_entry_json' | 'recipe_hand_input_json' | 'recipe_runner_action_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
+	'recipe_checkpoint_entry_json' | 'recipe_hand_input_json' | 'recipe_runner_action_json' | 'recipe_action_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
 	'recipe_set_local_capture'>;
 /** The core's refusal of a terminal transition that needs group evidence
  * (`GROUP_EVIDENCE_REQUIRED` in recipe_session.rs). */
@@ -154,6 +154,48 @@ export class RecipeCaptureCoordinator {
 
 	/** The group proof belongs to this exact cut: obtain it after recovery
 	 * and facts, before invoking MarkDone, without releasing the lease. */
+	/**
+	 * Pause, Resume, Skip or End while the current step is a machine step:
+	 * the runner's on that step, not the hand input's (§3.10), through the
+	 * core's one action entry. Group proof as for {@link hand}.
+	 */
+	async machineStepAction(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult> {
+		return lease.input(fallbackDoseG, async (facts) => {
+			const send = (groupEvidence: CaptureGroupEvidence | null) =>
+				JSON.parse(this.core.recipe_action_json(JSON.stringify({ facts, at, action, groupEvidence }))) as RecipeHandResult;
+			let result: RecipeHandResult;
+			try {
+				result = send(null);
+			} catch (e) {
+				if ((e instanceof Error ? e.message : String(e)) !== GROUP_EVIDENCE_REQUIRED) throw e;
+				result = send(await this.history.once<CaptureGroupEvidence | null>('recipeCaptureGroupEvidence'));
+			}
+			return { capture: result.capture, output: result };
+		});
+	}
+
+	/**
+	 * Start a machine step's flow (`startMachine`, §3.7, #808): the core's own
+	 * start for its Shot (on the step's frozen profile) or Hot water. It
+	 * changes no checkpoint; the run moves when the machine reports the flow.
+	 * A refusal ("Finish the current shot first") changes nothing and sends
+	 * nothing in the core, so it is only a message here: `refused`, never a
+	 * halt.
+	 */
+	async startMachine(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult | { refused: string }> {
+		return lease.input<RecipeHandResult | { refused: string }>(fallbackDoseG, (facts) => {
+			let result: RecipeHandResult;
+			try {
+				result = JSON.parse(this.core.recipe_action_json(JSON.stringify({ facts, at, action }))) as RecipeHandResult;
+			} catch (e) {
+				const refused = { refused: e instanceof Error ? e.message : String(e) };
+				return { capture: null, output: refused };
+			}
+			if (result.capture) throw new Error('A machine Start changed the recipe checkpoint');
+			return { capture: null, output: result };
+		});
+	}
+
 	async runnerAction(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult> {
 		return lease.input(fallbackDoseG, async (facts) => {
 			const groupEvidence = action.action === RunActionKind.MarkDone

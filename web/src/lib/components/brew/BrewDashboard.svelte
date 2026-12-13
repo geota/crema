@@ -1567,11 +1567,13 @@
 	let logOpen = $state(false);
 	const manualButton = $derived.by(() => {
 		if (onRecipes) {
-			switch (recipeRun.phase) {
-				case RunPhase.Armed:
-					return recipeRun.view?.runId ? 'Start now' : 'Start brew';
-				case RunPhase.Running:
-				case RunPhase.Paused:
+			// Android's RunFoot: a machine step's Start starts its flow (R9, #808).
+			switch (recipeRun.foot) {
+				case 'start':
+					return 'Start now';
+				case 'startMachine':
+					return 'Start';
+				case 'end':
 					return 'End';
 				default:
 					return 'Start brew';
@@ -1617,10 +1619,14 @@
 
 	/** Manual's big button on the recipe runner: Start brew (arm), Start now, End. */
 	async function recipeAction(): Promise<void> {
-		const live = recipeRun.view?.runId != null;
-		if (live && recipeRun.phase === RunPhase.Armed) return recipeRun.act(RunActionKind.Start);
+		const foot = recipeRun.foot;
+		if (foot === 'start') return recipeRun.act(RunActionKind.Start);
+		if (foot === 'startMachine') {
+			await recipeRun.startMachine();
+			return;
+		}
 		// End, as today's Finish: no confirm; the steps done are kept (Partial).
-		if (recipeRun.live) return recipeRun.act(RunActionKind.End);
+		if (foot === 'end') return recipeRun.act(RunActionKind.End);
 		const r = selection.recipe;
 		if (!r) return;
 		if (!(await recipeRun.arm(r.id))) {
