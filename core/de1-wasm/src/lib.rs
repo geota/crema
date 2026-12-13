@@ -4733,10 +4733,13 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_take_session_json(facts)
     }
-    pub fn recipe_hand_input_json(&self, request: &str) -> Result<String, String> {
+    /// Hand input to the run. An expected refusal is an ordinary result,
+    /// `{"refused": message}`, which changed nothing; a thrown error is a
+    /// failure the shell halts on.
+    pub fn recipe_hand_input_outcome_json(&self, request: &str) -> Result<String, String> {
         self.state()
             .local_recipe_core()?
-            .recipe_hand_input_json(request)
+            .recipe_hand_input_outcome_json(request)
     }
     pub fn recipe_runner_action_json(&self, request: &str) -> Result<String, String> {
         self.state()
@@ -4744,12 +4747,13 @@ impl CremaBridge {
             .recipe_runner_action_json(request)
     }
     /// A run action from this app's UI, Start on a machine step included
-    /// (`startMachine`, recipes-unified §3.7, #808). A refusal changes
-    /// nothing and sends nothing.
-    pub fn recipe_action_json(&self, request: &str) -> Result<String, String> {
+    /// (`startMachine`, recipes-unified §3.7, #808). An expected refusal is
+    /// an ordinary result, `{"refused": message}`: it changed nothing and
+    /// sent nothing. A thrown error is a failure the shell halts on.
+    pub fn recipe_action_outcome_json(&self, request: &str) -> Result<String, String> {
         self.state()
             .local_recipe_core()?
-            .recipe_action_json(request)
+            .recipe_action_outcome_json(request)
     }
     pub fn recipe_detach_local_json(&self, request: &str) -> Result<String, String> {
         self.state()

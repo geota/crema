@@ -1252,7 +1252,7 @@ export class CremaApp {
 		return !!view && [RunPhase.Armed, RunPhase.Running, RunPhase.Paused].includes(view.phase) && step?.group === StepGroup.Hand;
 	}
 
-	/** A hand input; the core's refusal of a Pause, Resume, Skip or End comes back as its message. */
+	/** A hand input; the core's typed refusal of an action (it changed nothing) comes back as its message. */
 	async #handRecipe(lease: RecipeCaptureLease, at: RunNow, input: RecipeHandInput): Promise<string | null> {
 		const result = await this.localRecipe!.hand(lease, at, input, null);
 		if ('refused' in result) return result.refused;
@@ -1309,19 +1309,9 @@ export class CremaApp {
 			const result = await this.localRecipe!.startMachine(lease, this.#recipeNow(), action, null);
 			if ('refused' in result) return result.refused;
 			await this.#applyRecipeTransition(result);
-			// A pour (not a shot) that may not begin: its Try again comes back here.
-			this.#recipeFlowStart = result.output.events.some((e) => e.type === 'ShotStartProgress') ? null : action;
 			return null;
 		}));
 	}
-
-	/**
-	 * The recipe's machine Start whose flow hasn't begun yet (#653's Try
-	 * again): a retry goes back through the core's admission with the same
-	 * run and step, never straight to the machine, so a paused or ended run
-	 * sends nothing (#1057).
-	 */
-	#recipeFlowStart: RunAction | null = null;
 
 	localRecipeRunnerAction(action: RunAction): Promise<void> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
@@ -1410,18 +1400,14 @@ export class CremaApp {
 				toast.info(event.content.message, 6000);
 			}
 			if (event.type === 'FlowNotEntered') {
-				// #653: the app's steam / water / flush never began.
-				const recipeStart = this.#recipeFlowStart;
-				this.#recipeFlowStart = null;
-				this.#offerFlowRetry(event.content.state, event.content.message, recipeStart);
-			}
-			if (
-				event.type === 'MachineStateChanged' &&
-				event.content.state !== MachineState.Idle &&
-				event.content.state !== MachineState.Sleep
-			) {
-				// A flow began (or the machine moved on): the recipe's Start is spent.
-				this.#recipeFlowStart = null;
+				// #653: the app's steam / water / flush never began. A recipe's
+				// Start offers no Try again: the runner's Start is its retry,
+				// through the core's admission (#1057).
+				if (event.content.retry) this.#offerFlowRetry(event.content.state, event.content.message);
+				else {
+					this.#dropFlowRetry();
+					toast.info(event.content.message, 8000);
+				}
 			}
 			if (event.type === 'MachineStateChanged' && isAppStartedFlow(event.content.state)) {
 				// #653: a flow began (a late entry, or one at the group head):
@@ -1522,6 +1508,10 @@ export class CremaApp {
 				// A recipe's prepared Shot step (§3.6): store its profile key and
 				// the run's recipe key; the core already holds the profile.
 				getBrewSelectionStore().adoptStored(event.content.stored);
+				// The core's desired profile is now that one: a later pick's
+				// Undo goes back to it, never to the one before the recipe.
+				const profileId = event.content.stored.activeProfileId;
+				if (profileId) this.#desiredProfileId = profileId;
 			}
 			if (event.type === 'WarmupModelChanged' && this.replayFiber === null) {
 				// A warm-up was learned (#671): save the blob, device-local.
@@ -3920,7 +3910,7 @@ export class CremaApp {
 	 * retry goes out only from Idle or Sleep: over a running flow (a late
 	 * entry, a group-head shot) it would bounce that flow through Idle.
 	 */
-	#offerFlowRetry(state: MachineState, message: string, recipeStart: RunAction | null = null): void {
+	#offerFlowRetry(state: MachineState, message: string): void {
 		this.#dropFlowRetry();
 		const id = toast.action(
 			message,
@@ -3928,9 +3918,7 @@ export class CremaApp {
 			() => {
 				const now = this.state.current.machineStateName;
 				if (now !== MachineState.Idle && now !== MachineState.Sleep) return;
-				// A recipe's Start retries as that Start: the core admits or refuses it.
-				if (recipeStart) void this.#retryRecipeStart(recipeStart);
-				else void this.requestMachineState(state);
+				void this.requestMachineState(state);
 			},
 			8000,
 			'info',
@@ -3941,15 +3929,6 @@ export class CremaApp {
 			}
 		);
 		this.#flowRetryToast = id;
-	}
-
-	async #retryRecipeStart(action: RunAction): Promise<void> {
-		try {
-			const refused = await this.localRecipeStartMachine(action);
-			if (refused) toast.info(refused);
-		} catch (e) {
-			toast.error(`The recipe couldn't go on: ${describeError(e)}`);
-		}
 	}
 
 	/** Take the Try again down, if it shows. */

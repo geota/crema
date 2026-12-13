@@ -1565,7 +1565,11 @@
 
 	/** Manual's big button: Start brew, Start now (armed), Finish, Save brew…. */
 	let logOpen = $state(false);
-	/** What the big button showed at pointer-down; its click acts on that. */
+	/**
+	 * What the big button showed at pointer-down; a pointer click acts on
+	 * that alone. A cancelled or dragged-off press, or a new button, clears
+	 * it. A keyboard click acts on what the focused button shows.
+	 */
 	let footPressed: FootPress | null = null;
 	/** The big button's identity on the recipe runner. */
 	const footKey = $derived.by(() => {
@@ -1573,6 +1577,17 @@
 		const p = recipeRun.press;
 		return `${p.foot}|${p.runId ?? ''}|${p.stepId ?? ''}`;
 	});
+	$effect(() => {
+		void footKey;
+		footPressed = null;
+	});
+	function footClick(e: MouseEvent): void {
+		const keyboard = e.detail === 0;
+		const press = footPressed;
+		footPressed = null;
+		if (keyboard) void manualAction();
+		else if (press || !onRecipes) void manualAction(press);
+	}
 	const manualButton = $derived.by(() => {
 		if (onRecipes) {
 			// Android's RunFoot: a machine step's Start starts its flow (R9, #808).
@@ -2518,11 +2533,12 @@
 		class:running={onRecipes ? recipeRun.live : run.phase === 'running' || run.phase === 'paused'}
 		disabled={onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.recipe) : run.idle && !selection.recipe}
 		onpointerdown={() => (footPressed = onRecipes ? recipeRun.press : null)}
-		onclick={() => {
-			const press = footPressed;
-			footPressed = null;
-			void manualAction(press);
+		onpointercancel={() => (footPressed = null)}
+		onpointerleave={(e) => {
+			// Dragged off while held; a touch leaves only after its release.
+			if (e.buttons) footPressed = null;
 		}}
+		onclick={footClick}
 	>
 		{#if onRecipes}
 			{#if recipeRun.live}<StopIcon weight="fill" aria-hidden="true" />

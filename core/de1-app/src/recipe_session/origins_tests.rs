@@ -877,3 +877,148 @@ fn a_sent_pour_leaves_no_binding_behind() {
         "the app's own pour goes"
     );
 }
+
+/// An armed run's Start begins the first step that runs here: an
+/// unsupported machine step before it is skipped, so the hand step's
+/// "Start now" is accepted rather than refused as "not an active hand step".
+#[test]
+fn an_armed_start_begins_the_first_runnable_step() {
+    let latte = profile("profile:latte");
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(
+        &mut core,
+        json!([
+            {"id": "s_flush001", "group": "machine", "kind": "flush"},
+            {"id": "s_pour0001", "kind": "instruction", "text": "Pour"}
+        ]),
+        &latte,
+    );
+    let action = RunAction {
+        run_id: run_id(&core),
+        step_id: None,
+        action: RunActionKind::Start,
+    };
+    core.recipe_live_hand_input(crate::RecipeHandInput::Action(action), now(2_000), None)
+        .expect("Start on the first runnable hand step");
+    let view = core.recipe_run_view().unwrap();
+    assert_eq!(view.phase, RunPhase::Running);
+    assert_eq!(view.current.as_deref(), Some("s_pour0001"));
+}
+
+/// Only an expected refusal is `Refused`; a change that can't be captured
+/// is `Failed`, which the shell halts on rather than showing as a message.
+#[test]
+fn only_an_expected_refusal_is_typed_refused() {
+    use crate::RecipeActionError;
+    let latte = profile("profile:latte");
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(&mut core, json!([water(), shot()]), &latte);
+    let refused = core
+        .recipe_action(
+            start_action(&core, "s_shot0001"),
+            &ActionOrigin::LocalTap,
+            now(2_000),
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        RecipeActionError::Refused("That has already moved on".into())
+    );
+    let act = |core: &mut CremaCore, action: RunActionKind, at: u64| {
+        let action = RunAction {
+            run_id: run_id(core),
+            step_id: None,
+            action,
+        };
+        core.recipe_action(action, &ActionOrigin::LocalTap, now(at), None, None)
+    };
+    // Pause before the run starts: the run's own refusal.
+    assert!(matches!(
+        act(&mut core, RunActionKind::Pause, 2_100),
+        Err(RecipeActionError::Refused(_))
+    ));
+    // An imported recipe: a hand step, then a step this app doesn't know.
+    // End can't prove a run-only summary, so it fails and nothing changes.
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(
+        &mut core,
+        json!([
+            {"id": "s_pour0001", "kind": "instruction", "text": "Pour"},
+            {"id": "s_shake001", "group": "hand", "kind": "shake"}
+        ]),
+        &latte,
+    );
+    act(&mut core, RunActionKind::Start, 3_000).expect("Start");
+    let before = core.recipe_run_view();
+    let failed = act(&mut core, RunActionKind::End, 4_000).unwrap_err();
+    assert_eq!(
+        failed,
+        RecipeActionError::Failed("No proven run-only summary".into())
+    );
+    assert_eq!(core.recipe_run_view(), before);
+}
+
+/// Each `FlowNotEntered` in `out`, with its `retry`.
+fn not_entered(out: &CoreOutput) -> Vec<(MachineState, bool)> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::FlowNotEntered { state, retry, .. } => Some((*state, *retry)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A recipe's pour that never begins offers no Try again: its retry is the
+/// runner's Start, through admission. The mark is on that attempt alone, so
+/// a later request of the app's own (here Steam, superseding it) retries,
+/// and a Start held behind an upload keeps it when it goes.
+#[test]
+fn a_recipe_pour_that_never_began_offers_no_bare_retry() {
+    let latte = profile("profile:latte");
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(&mut core, json!([water()]), &latte);
+    let out = start(&mut core, "s_water001", &ActionOrigin::LocalTap, 1_000).unwrap();
+    assert_eq!(
+        flow_requests(&out),
+        vec![requested_state(MachineState::HotWater)]
+    );
+    assert_eq!(
+        not_entered(&core.on_tick(7_000)),
+        vec![(MachineState::HotWater, false)]
+    );
+    // Superseded by the app's own Steam: that attempt retries.
+    let _ = start(&mut core, "s_water001", &ActionOrigin::LocalTap, 8_000).unwrap();
+    let _ = core.request_machine_state(MachineState::Steam);
+    assert_eq!(
+        not_entered(&core.on_tick(20_000)),
+        vec![(MachineState::Steam, true)]
+    );
+    // Held behind an upload, then sent: still the recipe's.
+    let upload = core.set_desired_profile_settling(
+        Some(&profile("profile:other")),
+        &CupChanges::default(),
+        Duration::from_millis(21_000),
+        false,
+    );
+    let _ = start(&mut core, "s_water001", &ActionOrigin::LocalTap, 21_100).unwrap();
+    let mut outs = ack_out(&mut core, &upload, 21_500);
+    outs.push(core.on_tick(22_000));
+    assert!(
+        outs.iter()
+            .any(|o| flow_requests(o) == vec![requested_state(MachineState::HotWater)])
+    );
+    let late: Vec<_> = [27_000, 28_000]
+        .into_iter()
+        .flat_map(|t| not_entered(&core.on_tick(t)))
+        .collect();
+    assert_eq!(late, vec![(MachineState::HotWater, false)]);
+    // The app's own hot water retries.
+    let _ = core.request_machine_state(MachineState::HotWater);
+    assert_eq!(
+        not_entered(&core.on_tick(40_000)),
+        vec![(MachineState::HotWater, true)]
+    );
+}

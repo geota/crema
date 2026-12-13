@@ -19,17 +19,15 @@ function sameRevision(a: CaptureRevision | null, b: CaptureRevision | null): boo
 }
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_run_view_json' |
 	'recipe_arm_local_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_head_entry_json' | 'recipe_ack_entry_json' |
-	'recipe_checkpoint_entry_json' | 'recipe_hand_input_json' | 'recipe_runner_action_json' | 'recipe_action_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
+	'recipe_checkpoint_entry_json' | 'recipe_hand_input_outcome_json' | 'recipe_runner_action_json' | 'recipe_action_outcome_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
 	'recipe_set_local_capture'>;
 /** The core's refusal of a terminal transition that needs group evidence
  * (`GROUP_EVIDENCE_REQUIRED` in recipe_session.rs). */
 const GROUP_EVIDENCE_REQUIRED = 'Exact durable linked group evidence is required';
 export type RecipeHandInput = { kind: 'action'; action: RunAction } | { kind: 'reading'; role: DeviceRole; weightG: number; flowGS?: number } | { kind: 'tick' };
 export interface RecipeHandResult { capture: CaptureCommit | null; output: CoreOutput; events: unknown[] };
-/** The core's expected refusal: it changed nothing, so it is only a message. */
+/** The core's typed, expected refusal of an action (`RecipeActionError::Refused`): it changed nothing, so it is only a message. */
 export interface RecipeRefusal { refused: string }
-/** The run actions whose refusal is an ordinary answer, never an uncertain mutation (#1057). */
-const REFUSABLE: ReadonlySet<RunActionKind> = new Set([RunActionKind.Pause, RunActionKind.Resume, RunActionKind.Skip, RunActionKind.End]);
 
 export class DiscardUndo {
 	constructor(public handle: RecipeShotHandoff | null, readonly proof: CaptureMarker) {}
@@ -143,44 +141,33 @@ export class RecipeCaptureCoordinator {
 	 * carries this cut's group proof: fetch it then, inside the same lease. */
 	async hand(lease: RecipeCaptureLease, at: At, input: RecipeHandInput, fallbackDoseG: number | null): Promise<RecipeHandResult | RecipeRefusal> {
 		return lease.input<RecipeHandResult | RecipeRefusal>(fallbackDoseG, (facts) =>
-			this.#refusable(input.kind === 'action' ? input.action.action : null, (groupEvidence) =>
-				JSON.parse(this.core.recipe_hand_input_json(JSON.stringify({ facts, at, input, groupEvidence }))) as RecipeHandResult
+			this.#refusable(input.kind === 'action', (groupEvidence) =>
+				JSON.parse(this.core.recipe_hand_input_outcome_json(JSON.stringify({ facts, at, input, groupEvidence }))) as RecipeHandResult | RecipeRefusal
 			)
 		);
 	}
 
 	/**
 	 * Send `send`, with this cut's group proof when the core asks for it.
-	 * Pause, Resume, Skip and End are refused before the core changes
-	 * anything ("Recipe input requires a quiet ordered local run" while a
-	 * flow runs, "It's paused · Resume first"): when the run is exactly as it
-	 * was, that refusal is an ordinary answer, not a halt. Any other error,
-	 * or a run that moved, stays an uncertain mutation.
+	 * The core's typed refusal of an action ("It's paused · Resume first",
+	 * "Recipe input requires a quiet ordered local run" while a flow runs)
+	 * changed nothing: it is an ordinary answer, not a halt. Every thrown
+	 * error, a capture that couldn't be built or proven included, and a
+	 * refused reading or tick stay failures, which halt recipe input.
 	 */
-	async #refusable(action: RunActionKind | null, send: (groupEvidence: CaptureGroupEvidence | null) => RecipeHandResult): Promise<{ capture: CaptureCommit | null; output: RecipeHandResult | RecipeRefusal }> {
-		const before = action != null && REFUSABLE.has(action) ? this.#runState() : null;
-		const attempt = (groupEvidence: CaptureGroupEvidence | null): RecipeHandResult | RecipeRefusal => {
-			try {
-				return send(groupEvidence);
-			} catch (e) {
-				const message = e instanceof Error ? e.message : String(e);
-				if (message !== GROUP_EVIDENCE_REQUIRED && before !== null && this.#runState() === before) return { refused: message };
-				throw e;
-			}
-		};
+	async #refusable(takesRefusal: boolean, send: (groupEvidence: CaptureGroupEvidence | null) => RecipeHandResult | RecipeRefusal): Promise<{ capture: CaptureCommit | null; output: RecipeHandResult | RecipeRefusal }> {
 		let result: RecipeHandResult | RecipeRefusal;
 		try {
-			result = attempt(null);
+			result = send(null);
 		} catch (e) {
 			if ((e instanceof Error ? e.message : String(e)) !== GROUP_EVIDENCE_REQUIRED) throw e;
-			result = attempt(await this.history.once<CaptureGroupEvidence | null>('recipeCaptureGroupEvidence'));
+			result = send(await this.history.once<CaptureGroupEvidence | null>('recipeCaptureGroupEvidence'));
 		}
-		return { capture: 'refused' in result ? null : result.capture, output: result };
-	}
-
-	/** The run as the core holds it, and its pending capture: unchanged means nothing happened. */
-	#runState(): string {
-		return `${this.core.recipe_run_view_json()}|${this.core.recipe_pending_kind() ?? ''}`;
+		if ('refused' in result) {
+			if (!takesRefusal) throw new Error(result.refused);
+			return { capture: null, output: result };
+		}
+		return { capture: result.capture, output: result };
 	}
 
 	/**
@@ -190,8 +177,8 @@ export class RecipeCaptureCoordinator {
 	 */
 	async machineStepAction(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult | RecipeRefusal> {
 		return lease.input<RecipeHandResult | RecipeRefusal>(fallbackDoseG, (facts) =>
-			this.#refusable(action.action, (groupEvidence) =>
-				JSON.parse(this.core.recipe_action_json(JSON.stringify({ facts, at, action, groupEvidence }))) as RecipeHandResult
+			this.#refusable(true, (groupEvidence) =>
+				JSON.parse(this.core.recipe_action_outcome_json(JSON.stringify({ facts, at, action, groupEvidence }))) as RecipeHandResult | RecipeRefusal
 			)
 		);
 	}
@@ -200,19 +187,14 @@ export class RecipeCaptureCoordinator {
 	 * Start a machine step's flow (`startMachine`, §3.7, #808): the core's own
 	 * start for its Shot (on the step's frozen profile) or Hot water. It
 	 * changes no checkpoint; the run moves when the machine reports the flow.
-	 * A refusal ("Finish the current shot first") changes nothing and sends
-	 * nothing in the core, so it is only a message here: `refused`, never a
-	 * halt.
+	 * The core's typed refusal ("Finish the current shot first") changes
+	 * nothing and sends nothing, so it is only a message here: `refused`,
+	 * never a halt. A thrown error is a failure, as for any action.
 	 */
-	async startMachine(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult | { refused: string }> {
-		return lease.input<RecipeHandResult | { refused: string }>(fallbackDoseG, (facts) => {
-			let result: RecipeHandResult;
-			try {
-				result = JSON.parse(this.core.recipe_action_json(JSON.stringify({ facts, at, action }))) as RecipeHandResult;
-			} catch (e) {
-				const refused = { refused: e instanceof Error ? e.message : String(e) };
-				return { capture: null, output: refused };
-			}
+	async startMachine(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult | RecipeRefusal> {
+		return lease.input<RecipeHandResult | RecipeRefusal>(fallbackDoseG, (facts) => {
+			const result = JSON.parse(this.core.recipe_action_outcome_json(JSON.stringify({ facts, at, action }))) as RecipeHandResult | RecipeRefusal;
+			if ('refused' in result) return { capture: null, output: result };
 			if (result.capture) throw new Error('A machine Start changed the recipe checkpoint');
 			return { capture: null, output: result };
 		});

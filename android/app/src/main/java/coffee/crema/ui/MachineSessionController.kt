@@ -665,8 +665,13 @@ internal class MachineSessionController(
             appendLog("Start policy: ${event.content.policy}")
         }
         // #653: the app's steam / water / flush never began — Try again.
+        // A recipe's Start offers none: its retry is the runner's Start.
         lane.on<Event.FlowNotEntered> { event ->
             appendLog("${event.content.state.string}: ${event.content.message}")
+            if (!event.content.retry) {
+                notify(event.content.message)
+                return@on
+            }
             updateUi {
                 it.copy(
                     flowRetryOffer = FlowRetryOffer(

@@ -14,6 +14,14 @@ fn encode<T: Serialize>(value: &T) -> Result<String, String> {
     serde_json::to_string(value).map_err(|e| e.to_string())
 }
 
+/// An expected refusal as an ordinary result; every other error stays one.
+fn refusal_as_result(result: Result<String, RecipeActionError>) -> Result<String, String> {
+    match result {
+        Err(RecipeActionError::Refused(message)) => encode(&json!({ "refused": message })),
+        other => other.map_err(String::from),
+    }
+}
+
 /// Facts from the current writable authority and one local library cut.
 /// The authoritative predecessor is supplied, never guessed by the core.
 #[derive(Debug, Deserialize)]
@@ -630,6 +638,14 @@ impl CremaCore {
     /// Hand input to the current actual runner. Select the *frozen* cup bag
     /// from the current local library cut, never the next selected bag.
     pub fn recipe_hand_input_json(&mut self, request: &str) -> Result<String, String> {
+        self.recipe_hand_input_wire(request).map_err(String::from)
+    }
+    /// [`Self::recipe_hand_input_json`] with an expected refusal as an
+    /// ordinary result, `{"refused": message}`; any other error stays one.
+    pub fn recipe_hand_input_outcome_json(&mut self, request: &str) -> Result<String, String> {
+        refusal_as_result(self.recipe_hand_input_wire(request))
+    }
+    fn recipe_hand_input_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
         let r: HandRequest = parse(request)?;
         r.facts.validate()?;
         if r.group_evidence
@@ -654,6 +670,7 @@ impl CremaCore {
             )?,
             &r.facts,
         )
+        .map_err(RecipeActionError::Failed)
     }
     /// Actual navigation/recovery action on the runner, including machine
     /// steps. No synthetic flow start or physical command is sent.
@@ -681,6 +698,14 @@ impl CremaCore {
     /// origin is always a local tap; a relayed one never comes through a
     /// shell.
     pub fn recipe_action_json(&mut self, request: &str) -> Result<String, String> {
+        self.recipe_action_wire(request).map_err(String::from)
+    }
+    /// [`Self::recipe_action_json`] with an expected refusal as an ordinary
+    /// result, `{"refused": message}`; any other error stays one.
+    pub fn recipe_action_outcome_json(&mut self, request: &str) -> Result<String, String> {
+        refusal_as_result(self.recipe_action_wire(request))
+    }
+    fn recipe_action_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
         let r: RunnerActionRequest = parse(request)?;
         r.facts.validate()?;
         if r.group_evidence.as_ref().is_some_and(|g| {
@@ -705,6 +730,7 @@ impl CremaCore {
             )?,
             &r.facts,
         )
+        .map_err(RecipeActionError::Failed)
     }
     /// Exact active detach; never an independent row edit.
     pub fn recipe_detach_local_json(&mut self, request: &str) -> Result<String, String> {

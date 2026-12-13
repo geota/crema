@@ -1,9 +1,10 @@
 /**
- * A recipe's Water step on web (R9, #808, Codex review of #1057): the "Didn't
- * start" Try again goes back through the core's admission, so a paused or
- * ended run sends nothing (A); and the core's refusal of Pause while the
- * machine pours is only a message, never a stop of recipe input (C). Its own
- * file: the local recipe session is one per module load.
+ * A recipe's Water step on web (R9, #808, Codex review of #1057): a pour the
+ * machine never begins says so with no Try again, since the runner's Start is
+ * its retry, through the core's admission, so a paused or ended run sends
+ * nothing (A); and the core's refusal of Pause while the machine pours is
+ * only a message, never a stop of recipe input (C). Its own file: the local
+ * recipe session is one per module load.
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { MachineState, RunActionKind, RunPhase } from '#lib/core/crema-core.js';
@@ -13,6 +14,7 @@ import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
 import { drive, explicitTicks, journalFile } from '#lib/state/local-recipe-kit.js';
+import { ghcInfoReply } from '#lib/testing/mmr-replies.js';
 
 const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
 vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
@@ -29,7 +31,7 @@ const RECIPE = { v: 1, id: 'recipe:water', name: 'Water', createdAt: 1, updatedA
 	{ id: 's_water001', kind: 'water', amount: { mode: 'grams', value: 120 } }
 ] };
 
-test('Try again after Pause or End sends no write; Pause while the machine pours is only a message', async () => {
+test('a recipe pour that never began offers no Try again; Pause while the machine pours is only a message', async () => {
 	journalFile();
 	const disk = memoryDisk();
 	const env = new Env({ engine: (ctx) => disk.engine(ctx), onKill: (ctx) => disk.kill(ctx), recipeJournal: () => recipeJournal.read() });
@@ -55,7 +57,7 @@ test('Try again after Pause or End sends no write; Pause while the machine pours
 	const { recipeFlowRunning } = await import('./pick-gate');
 	const core = (app as unknown as { core: CremaCore }).core;
 	const toasts = (await import('#lib/components/shared/toast.svelte.js')).getToasts;
-	const outs: { commands?: unknown[]; events?: { type: string }[] }[] = [];
+	const outs: { events?: { type: string; content?: { retry?: boolean } }[] }[] = [];
 	const seam = app as unknown as { applyCoreOutput: (o: unknown, ...rest: unknown[]) => void };
 	const apply = seam.applyCoreOutput.bind(app);
 	vi.spyOn(seam, 'applyCoreOutput').mockImplementation((o, ...rest) => { outs.push(o as never); return apply(o, ...rest); });
@@ -64,22 +66,22 @@ test('Try again after Pause or End sends no write; Pause while the machine pours
 	const stop = $effect.root(() => {
 		run = new RecipeRun({ app: () => app, weighScaleConnected: () => false });
 	});
-	/** The machine never entered the pour: the core's #653 notice, then its Try again. */
-	const notEntered = () => {
-		apply({ events: [{ type: 'FlowNotEntered', content: { state: MachineState.HotWater, message: "Hot water didn't start" } }], commands: [] });
-		const t = toasts().at(-1)!;
-		expect(t.action?.label).toBe('Try again');
-		return t.action!;
-	};
-	const writesAfter = async (retry: () => void) => {
+	/** The machine never enters the pour: past the core's 5 s, its #653 notice. */
+	const neverEntered = async () => {
 		outs.length = 0;
-		direct.mockClear();
-		retry();
-		await drive(Promise.resolve());
-		for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(1);
-		return { direct: direct.mock.calls.length, outputs: outs.length };
+		const earlier = new Set(toasts().map((t) => t.id));
+		await vi.advanceTimersByTimeAsync(5_100);
+		await drive(core.onTick(performance.now()));
+		const notices = outs.flatMap((o) => o.events ?? []).filter((e) => e.type === 'FlowNotEntered');
+		expect(notices.length).toBeGreaterThan(0);
+		expect(notices.every((e) => e.content?.retry === false)).toBe(true);
+		const shown = toasts().filter((t) => !earlier.has(t.id) && t.message === 'Didn’t start · press it on the machine');
+		expect(shown).toHaveLength(1);
+		return shown[0];
 	};
 	try {
+		// A machine that takes app starts (no GHC): the 5 s entry wait.
+		await drive(core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
 		await drive(core.onNotification('De1State', new Uint8Array([2, 0]), performance.now()));
 		expect(await drive(run.arm(RECIPE.id))).toBe(true);
 		await drive(run.act(RunActionKind.Start));
@@ -87,21 +89,23 @@ test('Try again after Pause or End sends no write; Pause while the machine pours
 		expect(run.current?.id).toBe('s_water001');
 		expect(run.foot).toBe('startMachine');
 
-		// (A) Started, then paused while the DE1 is still Idle: Try again asks
-		// the core again, which refuses the paused run and sends nothing.
+		// (A) Started, then paused while the DE1 is still Idle: the notice
+		// offers nothing to retry, and nothing went to the machine but the
+		// core's own start.
 		expect(await drive(run.startMachine())).toBe(true);
 		await drive(run.act(RunActionKind.Pause));
 		expect(run.phase).toBe(RunPhase.Paused);
-		const afterPause = notEntered();
-		expect(await writesAfter(afterPause.run)).toEqual({ direct: 0, outputs: 0 });
-		expect(app.localRecipeStopped).toBe(false);
+		const afterPause = await neverEntered();
+		expect(afterPause.action).toBeUndefined();
+		// The runner's Start is the retry: refused while paused.
+		await drive(run.act(RunActionKind.Resume));
+		expect(run.foot).toBe('startMachine');
 
 		// The same after End.
-		await drive(run.act(RunActionKind.Resume));
 		expect(await drive(run.startMachine())).toBe(true);
 		await drive(run.act(RunActionKind.End));
-		const afterEnd = notEntered();
-		expect(await writesAfter(afterEnd.run)).toEqual({ direct: 0, outputs: 0 });
+		expect((await neverEntered()).action).toBeUndefined();
+		expect(direct).not.toHaveBeenCalled();
 		expect(app.localRecipeStopped).toBe(false);
 
 		// (C) A new run pours: the core takes no Pause while the water runs,
