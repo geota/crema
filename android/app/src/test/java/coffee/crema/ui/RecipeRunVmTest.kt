@@ -82,7 +82,7 @@ class RecipeRunVmTest {
     // ── The boot selector ────────────────────────────────────────────────
 
     @Test fun `the stage-2 authority boots the recipe runner and opens the route`() {
-        AppBoot.enabledForTest = true
+        // The build's own switch: on by default.
         val vm = session(boot = null)
         assertEquals(AppBootKind.Recipes, run(vm).boot)
         assertTrue(VmHarness.library(vm).recipeRouteReadyNow)
@@ -91,6 +91,7 @@ class RecipeRunVmTest {
     }
 
     @Test fun `with the build switch off, the stage-2 authority still boots the facade`() {
+        AppBoot.enabledForTest = false
         val vm = session(boot = null)
         assertEquals(AppBootKind.Facade, run(vm).boot)
         assertFalse(VmHarness.library(vm).recipeRouteReadyNow)
@@ -113,8 +114,8 @@ class RecipeRunVmTest {
         assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = false, remote = false, replay = false, enabled = true))
         assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = true, replay = false, enabled = true))
         assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = false, replay = true, enabled = true))
-        // Off by default, and off: the facade.
-        assertEquals(false, coffee.crema.BuildConfig.RECIPE_BOOT)
+        // On by default (-PrecipeBoot=0 builds it off); off: the facade.
+        assertEquals(true, coffee.crema.BuildConfig.RECIPE_BOOT)
         assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = false, replay = false, enabled = false))
     }
 

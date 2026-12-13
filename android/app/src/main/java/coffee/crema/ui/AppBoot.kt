@@ -11,10 +11,9 @@ package coffee.crema.ui
  * - **Facade**: anything else. Guided brews run on today's facade
  *   ([GuidedBrewController]) exactly as before; the route stays closed.
  *
- * The recipe boot is behind a build switch, off by default
- * (`BuildConfig.RECIPE_BOOT`, `-PrecipeBoot=1` turns it on), as web's
- * `VITE_RECIPE_BOOT` is: recipes are switched on in every shell together.
- * While it is off, every session boots the facade.
+ * The recipe boot is on by default (`BuildConfig.RECIPE_BOOT`); for one
+ * release `-PrecipeBoot=0` builds the facade-only app, the off switch. While
+ * it is off, every session boots the facade.
  *
  * Once Recipes is chosen, a failure to open the route is the boot's failure:
  * a local recipe capture may be waiting to be recovered, and the facade must

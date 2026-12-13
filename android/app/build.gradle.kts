@@ -82,13 +82,12 @@ android {
         versionName = (project.findProperty("versionName") as String?) ?: "0.1"
         // Stamped into the crash report so it names the exact build that failed.
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
-        // The recipe boot (recipes-unified R12), off until recipes are switched
-        // on in every shell together: `-PrecipeBoot=1` turns it on, as web's
-        // `VITE_RECIPE_BOOT=1` does.
+        // The recipe boot (recipes-unified R12), on by default (release 1).
+        // `-PrecipeBoot=0` turns it off, to the facade, for one release.
         buildConfigField(
             "boolean",
             "RECIPE_BOOT",
-            ((project.findProperty("recipeBoot") as String?) == "1").toString(),
+            ((project.findProperty("recipeBoot") as String?) != "0").toString(),
         )
 
         // Reversed-client-id redirect scheme for the Google Drive OAuth flow,
