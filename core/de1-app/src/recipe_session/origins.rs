@@ -146,7 +146,9 @@ impl CremaCore {
     /// their contracts.
     ///
     /// # Errors
-    /// The refused action's message; nothing changes and nothing is sent.
+    /// [`RecipeActionError::Refused`] with the refused action's message:
+    /// nothing changes and nothing is sent. [`RecipeActionError::Failed`]
+    /// when the change couldn't be captured.
     pub fn recipe_action(
         &mut self,
         action: RunAction,
@@ -154,7 +156,7 @@ impl CremaCore {
         at: RunNow,
         bag: Option<&BrewDebitBag>,
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
-    ) -> Result<RecipeHandChange, String> {
+    ) -> Result<RecipeHandChange, RecipeActionError> {
         match action.action {
             RunActionKind::StartMachine => self
                 .recipe_start_machine(&action, origin, at)
@@ -188,8 +190,19 @@ impl CremaCore {
     }
 
     /// Start the named machine step's flow (M4), as the app's own button
-    /// for it does under every start policy (#808).
+    /// for it does under every start policy (#808). Every refusal is
+    /// [`RecipeActionError::Refused`]: nothing has changed yet.
     fn recipe_start_machine(
+        &mut self,
+        action: &RunAction,
+        origin: &ActionOrigin,
+        at: RunNow,
+    ) -> Result<CoreOutput, RecipeActionError> {
+        self.recipe_start_machine_or_refuse(action, origin, at)
+            .map_err(RecipeActionError::Refused)
+    }
+
+    fn recipe_start_machine_or_refuse(
         &mut self,
         action: &RunAction,
         _origin: &ActionOrigin,
@@ -238,7 +251,9 @@ impl CremaCore {
                 Ok(started.output)
             }
             MachineSession::Water => {
+                self.recipe_flow_request = true;
                 let out = self.request_machine_state(MachineState::HotWater);
+                self.recipe_flow_request = false;
                 if self.request_held() {
                     self.recipe_pour_binding = Some(action.clone());
                 }

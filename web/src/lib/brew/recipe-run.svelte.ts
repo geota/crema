@@ -5,10 +5,12 @@
  *
  * Every number and every line is the core's: this only anchors the clocks
  * (`elapsed + (now − at)` while running) and routes an action to the right
- * core entry, Back, Redo and Mark done to the runner's, everything else as a
- * hand input.
+ * core entry: Start on a machine step to the core's own start for its flow
+ * (`startMachine`, R9 §3.7, #808), Back, Redo and Mark done to the runner's,
+ * everything else as a hand input.
  */
-import { ClockCounts, RunActionKind, RunPhase, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, RunActionKind, RunPhase, StepGroup, StepStatus, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { toast } from '#lib/components/shared/toast.svelte.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { armScales } from './recipe-scale';
@@ -25,6 +27,72 @@ const STEP_ACTIONS: ReadonlySet<RunActionKind> = new Set([
 	RunActionKind.Redo,
 	RunActionKind.MarkDone
 ]);
+
+/** On a machine step these are the runner's, not the hand input's (§3.10). */
+const MACHINE_STEP_ACTIONS: ReadonlySet<RunActionKind> = new Set([RunActionKind.Pause, RunActionKind.Resume, RunActionKind.Skip, RunActionKind.End]);
+
+/** Phases a machine step's Start is taken in: never a paused or parked run (§3.7). */
+const START_PHASES: ReadonlySet<RunPhase> = new Set([RunPhase.Armed, RunPhase.Running]);
+
+/** The runner's main button (Android's `RunFoot`): arm, Start, a machine step's Start, End. */
+export type RunFoot = 'arm' | 'start' | 'startMachine' | 'end';
+
+/** The step a Start is for: the current one, or the first while armed. */
+export function activeStep(view: RecipeRunView | null | undefined): StepView | undefined {
+	if (!view) return undefined;
+	return view.current ? view.steps.find((s) => s.id === view.current) : view.phase === RunPhase.Armed ? view.steps[0] : undefined;
+}
+
+/**
+ * The main button for `view` (Android's `runFoot`). Armed, it follows the
+ * step the core points at (`view.current`, the first runnable one), never
+ * `steps[0]`: a run whose first step can't run here starts on the next.
+ */
+export function runFoot(view: RecipeRunView | null | undefined): RunFoot {
+	if (!view?.runId) return 'arm';
+	if (view.phase === RunPhase.Armed) return activeStep(view)?.group === StepGroup.Machine ? 'startMachine' : 'start';
+	if (runLive(view)) {
+		const c = activeStep(view);
+		return c?.group === StepGroup.Machine && c.status === StepStatus.Current ? 'startMachine' : 'end';
+	}
+	return 'arm';
+}
+
+/**
+ * What the main button showed when it was pressed: its action, run and
+ * step. A press acts on that, never on what the button became (#1057).
+ */
+export interface FootPress {
+	foot: RunFoot;
+	runId: string | null;
+	stepId: string | null;
+}
+
+/** The main button's identity for `view`: a change of any part is a new button. */
+export function footPress(view: RecipeRunView | null | undefined): FootPress {
+	return { foot: runFoot(view), runId: view?.runId ?? null, stepId: activeStep(view)?.id ?? null };
+}
+
+/** The same button: same action, run and step. */
+export function samePress(a: FootPress, b: FootPress): boolean {
+	return a.foot === b.foot && a.runId === b.runId && a.stepId === b.stepId;
+}
+
+/**
+ * Why a machine step's Start can't be taken here, or `null` when it can
+ * (the shell's half of §3.7): not on this device's run, not the step the
+ * card shows, or a paused or parked run. The core checks those again, and
+ * owns the rest: a flow running on the DE1 ("Finish steaming first"), a
+ * shot starting, a step with no frozen profile.
+ */
+export function machineStartRefusal(view: RecipeRunView | null | undefined, stepId: string | undefined, local: boolean): string | null {
+	if (!local || !view?.runId) return 'Start it on the device running the recipe';
+	const step = activeStep(view);
+	if (!step || step.group !== StepGroup.Machine || (stepId != null && stepId !== step.id) || !START_PHASES.has(view.phase)) {
+		return 'Not on this step';
+	}
+	return null;
+}
 
 /** Phases a run is live in: it holds the picker, the reload and the screen. */
 export function runLive(view: RecipeRunView | null | undefined): boolean {
@@ -164,10 +232,75 @@ export class RecipeRun {
 		const app = this.#in.app();
 		const runId = this.view?.runId;
 		if (!app || !runId) return;
+		// Start on a machine step is the core's start for its flow (as Android).
+		if (action === RunActionKind.StartMachine || (action === RunActionKind.Start && activeStep(this.view)?.group === StepGroup.Machine)) {
+			await this.startMachine(stepId);
+			return;
+		}
 		// A step's actions name their step; the run's (Start, Pause, Resume, End) don't.
 		const sid = STEP_ACTIONS.has(action) ? (stepId ?? this.view?.current) : undefined;
 		const req = sid ? { runId, action, stepId: sid } : { runId, action };
-		await this.#do(() => (RUNNER_ACTIONS.has(action) ? app.localRecipeRunnerAction(req) : app.localRecipeHandAction(req)));
+		const onMachine = runLive(this.view) && this.current?.group === StepGroup.Machine && MACHINE_STEP_ACTIONS.has(action);
+		let refused: string | null = null;
+		await this.#do(async () => {
+			if (RUNNER_ACTIONS.has(action)) await app.localRecipeRunnerAction(req);
+			else refused = await (onMachine ? app.localRecipeMachineStepAction(req) : app.localRecipeHandAction(req));
+		});
+		// The core refused, changing nothing: only a message.
+		if (refused) toast.info(refused);
+	}
+
+	/** The main button now (Android's `RunFoot`). */
+	get foot(): RunFoot {
+		return runFoot(this.view);
+	}
+
+	/** The main button's identity now. */
+	get press(): FootPress {
+		return footPress(this.view);
+	}
+
+	/**
+	 * The main button's action for `press`, what it showed when pressed. If
+	 * the button has since become another (End turned Start as a step
+	 * advanced), nothing is done: a press never starts what it didn't show.
+	 * Arm is the caller's.
+	 */
+	async actFoot(press: FootPress): Promise<void> {
+		if (press.foot === 'arm') return;
+		if (!samePress(press, this.press)) {
+			toast.info('That has already moved on');
+			return;
+		}
+		if (press.foot === 'start') await this.act(RunActionKind.Start);
+		else if (press.foot === 'startMachine') await this.startMachine(press.stepId ?? undefined);
+		else await this.act(RunActionKind.End);
+	}
+
+	/**
+	 * Start the machine step `stepId` (else the active one): the core starts
+	 * its Shot on the step's frozen profile, or its Hot water. False, with a
+	 * message, when it can't here or the core refuses; a refusal changes
+	 * nothing.
+	 */
+	async startMachine(stepId?: string): Promise<boolean> {
+		const app = this.#in.app();
+		const view = this.view;
+		const refusal = machineStartRefusal(view, stepId, app?.localRecipesEnabled ?? false);
+		const step = activeStep(view);
+		if (refusal || !app || !view?.runId || !step) {
+			toast.info(refusal ?? 'Not on this step');
+			return false;
+		}
+		let refused: string | null = null;
+		await this.#do(async () => {
+			refused = await app.localRecipeStartMachine({ runId: view.runId!, stepId: step.id, action: RunActionKind.StartMachine });
+		});
+		if (refused) {
+			toast.info(refused);
+			return false;
+		}
+		return true;
 	}
 
 	async #do(work: () => Promise<void>): Promise<void> {

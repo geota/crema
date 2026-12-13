@@ -887,13 +887,18 @@ pub enum Event {
     /// The app's steam, hot water or flush request went out, and the machine
     /// didn't report that flow within [`FLOW_ENTRY_TIMEOUT`](crate::FLOW_ENTRY_TIMEOUT)
     /// (it may only start flows from its group head, or the request was
-    /// lost). A shell shows `message` with a Try again. Espresso reports this
-    /// as [`StartEnd::NotEntered`](crate::StartEnd::NotEntered) instead.
+    /// lost). A shell shows `message`, with a Try again when `retry`.
+    /// Espresso reports this as
+    /// [`StartEnd::NotEntered`](crate::StartEnd::NotEntered) instead.
     FlowNotEntered {
         /// The flow that was requested.
         state: MachineState,
         /// The sentence to show.
         message: String,
+        /// Whether a Try again may send the same request again. False for a
+        /// recipe's machine Start (§3.7): its retry is the runner's Start,
+        /// through the core's admission, never a bare machine request.
+        retry: bool,
     },
     /// On a machine that may be waiting for its group-head press (anything
     /// but a known `AppStart`), the user's flow request (Espresso included)

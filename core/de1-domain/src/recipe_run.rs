@@ -1113,6 +1113,17 @@ impl RecipeRun {
         matches!(self.phase, RunPhase::Running | RunPhase::Paused).then_some(self.current)
     }
 
+    /// Where the run is while it is open: the current step, or before it
+    /// starts the first step that runs here (the one Start begins).
+    #[must_use]
+    pub fn active_index(&self) -> Option<usize> {
+        matches!(
+            self.phase,
+            RunPhase::Armed | RunPhase::Running | RunPhase::Paused
+        )
+        .then(|| self.cursor())
+    }
+
     /// Session time, pauses excluded; 0 before the clock starts.
     #[must_use]
     pub fn elapsed_ms(&self, mono_ms: u64) -> u64 {

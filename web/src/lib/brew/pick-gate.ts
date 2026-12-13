@@ -64,6 +64,16 @@ export function recipeBootPickLock(): BrewPickLock | null | undefined {
 }
 
 /**
+ * A physical flow (a shot, steam, hot water, flush) runs, by the core's
+ * gate: the run's Pause and Skip wait for it (the core refuses them then).
+ * False on the facade.
+ */
+export function recipeFlowRunning(): boolean {
+	const a = recipeBootGate({ target: PickTarget.Recipe, id: '', origin: { kind: 'picker' } });
+	return a !== undefined && !a.allowed && a.refusal != null && a.refusal !== PickRefusal.Brew;
+}
+
+/**
  * End the recipe boot's run because a pick replaces it (§3.4), through the
  * runner, so its capture is journaled. No Undo yet.
  */
@@ -72,7 +82,8 @@ export async function endRunForPick(): Promise<void> {
 	const runId = app?.localRecipeView?.runId;
 	if (!app || !runId) return;
 	try {
-		await app.localRecipeHandAction({ runId, action: RunActionKind.End });
+		const refused = await app.localRecipeHandAction({ runId, action: RunActionKind.End });
+		if (refused) toast.info(refused);
 	} catch (e) {
 		toast.error(`Couldn't end the recipe: ${describeError(e)}`);
 	}

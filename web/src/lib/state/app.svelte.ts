@@ -63,6 +63,7 @@ import type {
 import { grindView } from '#lib/brew/grind-view.js';
 import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
 import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
+import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { playBrewCue } from '#lib/brew/cues.js';
 import {
 	De1Manager,
@@ -1251,8 +1252,12 @@ export class CremaApp {
 		return !!view && [RunPhase.Armed, RunPhase.Running, RunPhase.Paused].includes(view.phase) && step?.group === StepGroup.Hand;
 	}
 
-	async #handRecipe(lease: RecipeCaptureLease, at: RunNow, input: RecipeHandInput): Promise<void> {
-		await this.#applyRecipeTransition(await this.localRecipe!.hand(lease, at, input, null));
+	/** A hand input; the core's typed refusal of an action (it changed nothing) comes back as its message. */
+	async #handRecipe(lease: RecipeCaptureLease, at: RunNow, input: RecipeHandInput): Promise<string | null> {
+		const result = await this.localRecipe!.hand(lease, at, input, null);
+		if ('refused' in result) return result.refused;
+		await this.#applyRecipeTransition(result);
+		return null;
 	}
 
 	async #applyRecipeTransition(result: RecipeHandResult): Promise<void> {
@@ -1272,9 +1277,40 @@ export class CremaApp {
 		}));
 	}
 
-	localRecipeHandAction(action: RunAction): Promise<void> {
+	/** A run or hand-step action; the core's refusal (it changed nothing) is returned as its message. */
+	localRecipeHandAction(action: RunAction): Promise<string | null> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
 		return this.#queueRecipe(() => this.localRecipe!.exclusive((lease) => this.#handRecipe(lease, this.#recipeNow(), { kind: 'action', action })));
+	}
+
+	/**
+	 * Pause, Resume, Skip or End on a machine step: the runner's there
+	 * (§3.10). The core's refusal (a flow running, an already paused run)
+	 * changed nothing and is returned as its message.
+	 */
+	localRecipeMachineStepAction(action: RunAction): Promise<string | null> {
+		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
+		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
+			const result = await this.localRecipe!.machineStepAction(lease, this.#recipeNow(), action, null);
+			if ('refused' in result) return result.refused;
+			await this.#applyRecipeTransition(result);
+			return null;
+		}));
+	}
+
+	/**
+	 * Start the run's machine step (`startMachine`, §3.7, #808): the core
+	 * starts its flow, a Shot on the step's frozen profile. Returns the
+	 * core's refusal, which changes nothing, or `null` when it started.
+	 */
+	localRecipeStartMachine(action: RunAction): Promise<string | null> {
+		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
+		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
+			const result = await this.localRecipe!.startMachine(lease, this.#recipeNow(), action, null);
+			if ('refused' in result) return result.refused;
+			await this.#applyRecipeTransition(result);
+			return null;
+		}));
 	}
 
 	localRecipeRunnerAction(action: RunAction): Promise<void> {
@@ -1364,8 +1400,14 @@ export class CremaApp {
 				toast.info(event.content.message, 6000);
 			}
 			if (event.type === 'FlowNotEntered') {
-				// #653: the app's steam / water / flush never began.
-				this.#offerFlowRetry(event.content.state, event.content.message);
+				// #653: the app's steam / water / flush never began. A recipe's
+				// Start offers no Try again: the runner's Start is its retry,
+				// through the core's admission (#1057).
+				if (event.content.retry) this.#offerFlowRetry(event.content.state, event.content.message);
+				else {
+					this.#dropFlowRetry();
+					toast.info(event.content.message, 8000);
+				}
 			}
 			if (event.type === 'MachineStateChanged' && isAppStartedFlow(event.content.state)) {
 				// #653: a flow began (a late entry, or one at the group head):
@@ -1461,6 +1503,15 @@ export class CremaApp {
 						.catch(() => undefined);
 				}
 				void this.refreshCup();
+			}
+			if (event.type === 'StoreSelection' && this.replayFiber === null) {
+				// A recipe's prepared Shot step (§3.6): store its profile key and
+				// the run's recipe key; the core already holds the profile.
+				getBrewSelectionStore().adoptStored(event.content.stored);
+				// The core's desired profile is now that one: a later pick's
+				// Undo goes back to it, never to the one before the recipe.
+				const profileId = event.content.stored.activeProfileId;
+				if (profileId) this.#desiredProfileId = profileId;
 			}
 			if (event.type === 'WarmupModelChanged' && this.replayFiber === null) {
 				// A warm-up was learned (#671): save the blob, device-local.

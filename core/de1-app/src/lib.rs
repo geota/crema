@@ -131,9 +131,9 @@ pub use profile_sync::{
 };
 pub use recipe_session::{
     ActionOrigin, CAPTURE_ENTRY_VERSION, GROUP_EVIDENCE_REQUIRED, HeadlessArm, PickLock,
-    PickLockReason, RecipeCaptureEntry, RecipeCapturedShot, RecipeHandChange, RecipeHandInput,
-    RecipeSessionChange, RecipeShotHandoff, RelayToken, recipe_entry_session_capture_json,
-    recipe_entry_unowned_json,
+    PickLockReason, RecipeActionError, RecipeCaptureEntry, RecipeCapturedShot, RecipeHandChange,
+    RecipeHandInput, RecipeSessionChange, RecipeShotHandoff, RelayToken,
+    recipe_entry_session_capture_json, recipe_entry_unowned_json,
 };
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
@@ -1178,6 +1178,9 @@ pub struct CremaCore {
     recipe_shot_binding: Option<de1_domain::RunAction>,
     /// The same for a runner pour Start held behind the guard.
     recipe_pour_binding: Option<de1_domain::RunAction>,
+    /// Set only while a recipe's machine Start writes its flow request, so
+    /// that attempt's [`Event::FlowNotEntered`] offers no Try again.
+    recipe_flow_request: bool,
     /// A physical hot-water start claimed by the unified runner, the same
     /// claim a shot takes, finished at its `WaterSessionCompleted`.
     recipe_water_claim: Option<de1_domain::FlowClaim>,
@@ -1740,6 +1743,7 @@ impl CremaCore {
             recipe_shot_claim: None,
             recipe_shot_binding: None,
             recipe_pour_binding: None,
+            recipe_flow_request: false,
             recipe_water_claim: None,
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,

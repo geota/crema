@@ -596,6 +596,18 @@ export class ProfileStore {
 	}
 
 	/**
+	 * Store the active profile's key only: no core push, no `onActivate`, no
+	 * last-used stamp. For the core's own `StoreSelection` (recipes-unified
+	 * §3.6): the core already holds the prepared profile, so this must never
+	 * come back to it as a pick (#1057).
+	 */
+	storeActiveId(id: string): void {
+		if (this.activeId === id) return;
+		this.activeId = id;
+		writeJson(ACTIVE_KEY, id);
+	}
+
+	/**
 	 * Mark a profile "active" — the one shown on the Brew dashboard header.
 	 * Persists the id and stamps a real last-used timestamp on the profile.
 	 *
