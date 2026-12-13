@@ -817,38 +817,6 @@ fn a_newer_crema_share_file_is_refused_whole() {
 }
 
 #[test]
-fn a_crema_share_file_with_two_custom_profiles_is_refused() {
-    let doc = json!({"v": 1, "id": "recipe:two", "name": "Two shots", "steps": [
-        {"id": "s_1", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"}},
-        {"id": "s_2", "kind": "shot", "profile": {"type": "beanProfile", "fallbackId": "p-b", "fallbackName": "B"}}
-    ]});
-    let plan =
-        de1_domain::recipe_export_plan(&doc, &[custom("p-a"), custom("p-b")], &[], &[]).unwrap();
-    assert!(recipe_import_preview(plan.text.as_bytes(), &ImportLibraryFacts::default()).is_err());
-}
-
-#[test]
-fn a_crema_bean_profile_fallback_is_relinked() {
-    let doc = json!({"v": 1, "id": "recipe:bean", "name": "Bean shot", "steps": [
-        {"id": "s_1", "kind": "shot", "profile": {"type": "beanProfile", "fallbackId": "p-a", "fallbackName": "A"}}
-    ]});
-    let plan = de1_domain::recipe_export_plan(&doc, &[custom("p-a")], &[], &[]).unwrap();
-    let preview =
-        recipe_import_preview(plan.text.as_bytes(), &ImportLibraryFacts::default()).unwrap();
-    let result = recipe_import_apply(&preview, &choices()).unwrap();
-    let RecipeEntry::Doc(doc) = &result.recipes[0] else {
-        panic!("typed")
-    };
-    let raw = serde_json::to_value(doc.as_ref()).unwrap();
-    assert_eq!(raw["steps"][0]["profile"]["type"], "beanProfile");
-    assert_eq!(
-        raw["steps"][0]["profile"]["fallbackId"],
-        json!(result.profiles[0].id)
-    );
-    assert!(raw["steps"][0]["profile"].get("id").is_none());
-}
-
-#[test]
 fn a_shared_import_leaves_the_source_file_and_its_drinker_home() {
     let file = json!({"id":"example-workflow", "name":"Example workflow","profile":profile(),
         "steamSettings":{},"hotWaterData":{},"rinseData":{},
@@ -892,4 +860,36 @@ fn a_file_over_the_cap_is_refused_before_parsing() {
         recipe_import_preview(&at_cap, &ImportLibraryFacts::default()).unwrap_err(),
         de1_domain::recipe_import::TOO_LARGE
     );
+}
+
+#[test]
+fn a_crema_share_file_with_two_custom_profiles_is_refused() {
+    let doc = json!({"v": 1, "id": "recipe:two", "name": "Two shots", "steps": [
+        {"id": "s_1", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"}},
+        {"id": "s_2", "kind": "shot", "profile": {"type": "beanProfile", "fallbackId": "p-b", "fallbackName": "B"}}
+    ]});
+    let plan =
+        de1_domain::recipe_export_plan(&doc, &[custom("p-a"), custom("p-b")], &[], &[]).unwrap();
+    assert!(recipe_import_preview(plan.text.as_bytes(), &ImportLibraryFacts::default()).is_err());
+}
+
+#[test]
+fn a_crema_bean_profile_fallback_is_relinked() {
+    let doc = json!({"v": 1, "id": "recipe:bean", "name": "Bean shot", "steps": [
+        {"id": "s_1", "kind": "shot", "profile": {"type": "beanProfile", "fallbackId": "p-a", "fallbackName": "A"}}
+    ]});
+    let plan = de1_domain::recipe_export_plan(&doc, &[custom("p-a")], &[], &[]).unwrap();
+    let preview =
+        recipe_import_preview(plan.text.as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    let result = recipe_import_apply(&preview, &choices()).unwrap();
+    let RecipeEntry::Doc(doc) = &result.recipes[0] else {
+        panic!("typed")
+    };
+    let raw = serde_json::to_value(doc.as_ref()).unwrap();
+    assert_eq!(raw["steps"][0]["profile"]["type"], "beanProfile");
+    assert_eq!(
+        raw["steps"][0]["profile"]["fallbackId"],
+        json!(result.profiles[0].id)
+    );
+    assert!(raw["steps"][0]["profile"].get("id").is_none());
 }
