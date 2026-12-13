@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1412,13 +1413,24 @@ class HistoryStore(
         refreshReads()
     }
 
+    /** A head the core still holds, not yet in the inbox: set by the recipe
+     * route's owner (#1047 R2). */
+    @Volatile internal var recipeHeadPending: () -> Boolean = { false }
+
+    /** The one recipe writer fence, the core's held heads included. */
+    internal fun recipeBacklog(): Boolean = recipeCapturePending(context.filesDir, recipeHeadPending)
+
+    /** Bumped when a recipe cut ends: a delete waiting for the backlog looks again. */
+    private val recipeCuts = MutableStateFlow(0L)
+    internal fun recipeCutEnded() = recipeCuts.update { it + 1 }
+
     /** A view hint only; the actual writer below checks durable native shape. */
     internal fun isNativeCaptureRow(id: String) = id in inlineRows
 
     /** Only explicitly allowed annotation changes, never a reconstructed flat
      * row. Run the native patch under the same history/source writer cut. */
     internal suspend fun editNativeMetadata(id: String, transform: (ShotRow) -> ShotRow): ShotRow? = lockedOnIo {
-        check(!recipeCapturePending(context.filesDir)) { "Recipe capture is pending" }
+        check(!recipeBacklog()) { "Recipe capture is pending" }
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo null
         val changed = a.source.lock.withThreadLock {
             val actual = a.db.now { it.get(listOf(id)) }.firstOrNull() ?: return@withThreadLock false
@@ -1853,6 +1865,9 @@ class HistoryStore(
      * The source checks current durable rows, not the UI's cached shape. */
     internal fun ordinaryRowsWritable(ids: Collection<String>): Boolean = runCatching {
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@runCatching
+        // No ordinary change to a row the store holds while a recipe capture
+        // waits (#1047 R2). A new row (an ordinary shot) still lands.
+        check(ids.none { stored.containsKey(it) } || !recipeBacklog()) { "Recipe capture is pending" }
         // A recreated store owns the same files now. Its actual open source
         // can still fence this old instance's ordinary pending writes.
         if (ids.isNotEmpty() && !HistoryAuthority.requireCurrentOrdinary(a.db.path, ids)) {
@@ -2311,6 +2326,9 @@ class HistoryStore(
         if (ids.isEmpty()) return
         forget(ids)
         withContext(NonCancellable) {
+            // A row leaves history.db only once no recipe capture waits
+            // (#1047 R2): gone from memory now, from the store after it lands.
+            if (mode == Mode.AUTH) recipeCuts.first { !recipeBacklog() }
             lockedOnIo {
                 ensureOpenLocked()
                 when (mode) {

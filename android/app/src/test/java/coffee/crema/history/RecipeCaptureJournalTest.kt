@@ -203,6 +203,46 @@ class RecipeCaptureJournalTest {
 
     private fun physical(@Suppress("UNUSED_PARAMETER") capture: UInt) = RecipePhysicalContext(ShotCaptureContext(completedAt = 102_000), 18f)
 
+    /** #1047 R4: an unowned shot and its checkpoint are stored in one
+     * write. A kill before the pair lands leaves neither; once it lands both
+     * are there, in order, and delivering the shot keeps its checkpoint. */
+    @Test
+    fun `an unowned shot and its checkpoint are stored together or not at all`() {
+        val dir = File(app.filesDir, "pair-inbox")
+        val inbox = RecipeCaptureInbox(dir)
+        val shot = RecipeCaptureInbox.Head("""{"v":2,"id":"shot:example-a","kind":"unowned","captureId":1}""", 18f, null)
+        val checkpoint = RecipeCaptureInbox.Head("""{"v":2,"id":"handoff:example-b","kind":"session"}""", null, null)
+        try {
+            // Killed after both files were written, before the pair was renamed into place.
+            SafeFile.beforeRename = { if (it.parentFile == dir) throw IOException("killed") }
+            assertFails { inbox.appendAll(listOf(shot, checkpoint)) }
+            SafeFile.beforeRename = {}
+            assertTrue(inbox.entries().isEmpty(), "neither")
+            assertFalse(RecipeCaptureInbox.pending(dir), "a staged pair is not a backlog")
+            val reopened = RecipeCaptureInbox(dir)
+            reopened.appendAll(listOf(shot, checkpoint))
+            assertEquals(listOf("shot:example-a" to "unowned", "handoff:example-b" to "session"),
+                reopened.entries().map { it.id to it.kind })
+            assertTrue(dir.listFiles()!!.none { it.name.endsWith(".tmp") }, "the staged copy was the one renamed")
+            // Stored again (a lost acknowledgement): nothing new.
+            reopened.appendAll(listOf(shot, checkpoint))
+            assertEquals(2, reopened.size())
+            reopened.remove("shot:example-a")
+            assertEquals(listOf("handoff:example-b"), reopened.entries().map { it.id })
+            assertTrue(RecipeCaptureInbox.pending(dir))
+            reopened.remove("handoff:example-b")
+            assertFalse(RecipeCaptureInbox.pending(dir))
+            assertTrue(dir.listFiles()!!.isEmpty())
+            // A pair past capacity stores neither.
+            reopened.capacity = 1
+            assertFails { reopened.appendAll(listOf(shot, checkpoint)) }
+            assertTrue(reopened.entries().isEmpty())
+        } finally {
+            SafeFile.beforeRename = {}
+            dir.deleteRecursively()
+        }
+    }
+
     /** #1040 review 6: an entry stored before its acknowledgement failed is
      * keyed by the head's native id, so intake stores it once, and delivery
      * waits until the core has let the head go: never two deliveries. */

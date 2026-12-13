@@ -75,8 +75,52 @@ internal class RecipeCaptureInbox(private val dir: File) {
     /** [CAPACITY]; tests lower it to fill the inbox. */
     @Volatile internal var capacity = CAPACITY
 
-    private fun fileOf(seq: Long, id: String) = File(dir, "%020d-%s.json".format(seq, id))
+    private fun fileOf(seq: Long, id: String, parent: File = dir) = File(parent, "%020d-%s.json".format(seq, id))
     private fun staged(file: File) = File(dir, "${file.name}.tmp")
+
+    /**
+     * Each entry's file, oldest first: one stored alone, or one of a pair
+     * stored together in a `.pair` directory (#1047 R4: an unowned shot and
+     * its checkpoint). A pair's directory is renamed into place whole, so a
+     * kill keeps both or neither.
+     */
+    private fun entryFiles(): List<File> = (dir.listFiles() ?: throw IOException("Couldn't list the recipe capture inbox"))
+        .flatMap { f ->
+            when {
+                f.name.endsWith(".json") -> listOf(f)
+                f.name.endsWith(PAIR) && f.isDirectory ->
+                    (f.listFiles() ?: throw IOException("Couldn't list ${f.name}")).filter { it.name.endsWith(".json") }
+                else -> emptyList()
+            }
+        }
+        .sortedBy { it.name }
+
+    /** A completion as intake stores it. */
+    class Head(val coreEntry: String, val fallbackDoseG: Float?, val event: RecipeCompletionFacts?) {
+        val id: String = Json.parseToJsonElement(coreEntry).jsonObject.getValue("id").jsonPrimitive.content
+            .also { check(it.isNotBlank() && '/' !in it) { "Recipe head has no native identity" } }
+
+        fun raw(): String = buildJsonObject {
+            put("entry", coreEntry)
+            put("fallbackDoseG", fallbackDoseG?.let(::JsonPrimitive) ?: JsonNull)
+            put("event", event?.let { e ->
+                buildJsonObject {
+                    put("durationMs", e.durationMs)
+                    put("yieldG", e.yieldG)
+                    put("peakPressure", e.peakPressure)
+                    put("peakTemp", e.peakTemp)
+                    put("peakWeightG", e.peakWeightG)
+                    put("disposition", e.disposition.name)
+                }
+            } ?: JsonNull)
+        }.toString()
+    }
+
+    private fun writeSynced(file: File, raw: String) = FileOutputStream(file).use { out ->
+        out.write(raw.toByteArray(Charsets.UTF_8))
+        out.flush()
+        out.fd.sync()
+    }
 
     /**
      * Every stored entry, oldest first. A staged copy that never made it
@@ -85,9 +129,7 @@ internal class RecipeCaptureInbox(private val dir: File) {
      * corruption: it throws, so nothing delivers past it.
      */
     @Synchronized
-    fun entries(): List<Entry> = (dir.listFiles() ?: throw IOException("Couldn't list the recipe capture inbox"))
-        .filter { it.name.endsWith(".json") }
-        .sortedBy { it.name }
+    fun entries(): List<Entry> = entryFiles()
         .map { file ->
             val (seq, id) = file.name.removeSuffix(".json").split("-", limit = 2).let { it[0].toLong() to it[1] }
             val raw = try {
@@ -113,48 +155,56 @@ internal class RecipeCaptureInbox(private val dir: File) {
      */
     @Synchronized
     fun append(coreEntry: String, fallbackDoseG: Float?, event: RecipeCompletionFacts?): Entry {
-        val stored = entries()
-        val id = Json.parseToJsonElement(coreEntry).jsonObject.getValue("id").jsonPrimitive.content
-        check(id.isNotBlank() && '/' !in id) { "Recipe head has no native identity" }
-        stored.firstOrNull { it.id == id }?.let { return it }
-        check(stored.size < capacity) { "Recipe capture inbox is full" }
-        val seq = (stored.lastOrNull()?.seq ?: 0) + 1
-        val raw = buildJsonObject {
-            put("entry", coreEntry)
-            put("fallbackDoseG", fallbackDoseG?.let(::JsonPrimitive) ?: JsonNull)
-            put("event", event?.let { e ->
-                buildJsonObject {
-                    put("durationMs", e.durationMs)
-                    put("yieldG", e.yieldG)
-                    put("peakPressure", e.peakPressure)
-                    put("peakTemp", e.peakTemp)
-                    put("peakWeightG", e.peakWeightG)
-                    put("disposition", e.disposition.name)
-                }
-            } ?: JsonNull)
-        }.toString()
-        val file = fileOf(seq, id)
-        val tmp = staged(file)
-        FileOutputStream(tmp).use { out ->
-            out.write(raw.toByteArray(Charsets.UTF_8))
-            out.flush()
-            out.fd.sync()
-        }
-        SafeFile.beforeRename(tmp)
-        if (!tmp.renameTo(file)) throw IOException("couldn't rename ${tmp.name} over ${file.name}")
-        return Entry(id, seq, raw)
+        val head = Head(coreEntry, fallbackDoseG, event)
+        appendAll(listOf(head))
+        return entries().first { it.id == head.id }
     }
 
-    /** Remove a delivered entry (absent already is fine: recovery may repeat it). */
+    /**
+     * Store [heads] in one durable write: all of them or none (#1047 R4).
+     * One already filed under its id is kept as is; past [CAPACITY] none is
+     * stored, and every head stays in the core.
+     */
+    @Synchronized
+    fun appendAll(heads: List<Head>) {
+        val stored = entries()
+        val fresh = heads.filter { h -> stored.none { it.id == h.id } }.distinctBy { it.id }
+        if (fresh.isEmpty()) return
+        check(stored.size + fresh.size <= capacity) { "Recipe capture inbox is full" }
+        val first = (stored.lastOrNull()?.seq ?: 0) + 1
+        if (fresh.size == 1) {
+            val file = fileOf(first, fresh[0].id)
+            val tmp = staged(file)
+            writeSynced(tmp, fresh[0].raw())
+            SafeFile.beforeRename(tmp)
+            if (!tmp.renameTo(file)) throw IOException("couldn't rename ${tmp.name} over ${file.name}")
+            return
+        }
+        val pair = File(dir, "%020d$PAIR".format(first))
+        val tmp = staged(pair)
+        if (tmp.exists()) tmp.deleteRecursively()
+        check(tmp.mkdirs()) { "Couldn't stage ${tmp.name}" }
+        fresh.forEachIndexed { i, h -> writeSynced(fileOf(first + i, h.id, tmp), h.raw()) }
+        SafeFile.beforeRename(tmp)
+        if (!tmp.renameTo(pair)) throw IOException("couldn't rename ${tmp.name} over ${pair.name}")
+    }
+
+    /** Remove a delivered entry (absent already is fine: recovery may repeat it).
+     * The other entry of its pair stays, alone in the pair's directory. */
     @Synchronized
     fun remove(id: String) {
-        dir.listFiles()?.filter { it.name.endsWith("-$id.json") }?.forEach { Files.deleteIfExists(it.toPath()) }
+        val top = dir.listFiles() ?: return
+        top.filter { it.name.endsWith("-$id.json") }.forEach { Files.deleteIfExists(it.toPath()) }
+        for (pair in top.filter { it.name.endsWith(PAIR) && it.isDirectory }) {
+            pair.listFiles()?.filter { it.name.endsWith("-$id.json") }?.forEach { Files.deleteIfExists(it.toPath()) }
+            if (pair.listFiles()?.isEmpty() == true) Files.deleteIfExists(pair.toPath())
+        }
     }
 
     /** Erase: drop every entry and staged copy. */
     @Synchronized
     fun clear() {
-        dir.listFiles()?.forEach { Files.deleteIfExists(it.toPath()) }
+        dir.listFiles()?.forEach { it.deleteRecursively() }
     }
 
     companion object {
@@ -164,8 +214,9 @@ internal class RecipeCaptureInbox(private val dir: File) {
         fun pending(dir: File): Boolean {
             if (!dir.exists()) return false
             val files = dir.listFiles() ?: return true
-            return files.any { it.name.endsWith(".json") }
+            return files.any { it.name.endsWith(".json") || it.name.endsWith(PAIR) }
         }
+        private const val PAIR = ".pair"
         /** Completions that may wait for delivery; past this, intake refuses. */
         const val CAPACITY = 64
     }

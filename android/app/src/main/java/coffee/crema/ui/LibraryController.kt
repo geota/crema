@@ -264,7 +264,10 @@ class LibraryController(
     private val library = LibraryStore(app, json)
 
     /** Shot-history persistence — a JSON file in filesDir. */
-    private val historyStore = HistoryStore(app, json)
+    private val historyStore = HistoryStore(app, json).also { store ->
+        // The core's held heads are part of the one recipe fence (#1047 R2).
+        store.recipeHeadPending = { bridge.recipePendingKind() != null }
+    }
 
     // The real controller path is available only to explicit synthetic tests.
     // Production still has no public recipe-arm/input or machine hook activation.
@@ -369,7 +372,9 @@ class LibraryController(
                     block(cut, recovered) to cut.librarySnapshot()
                 }
                 beforeRecipeCutReleaseForTest?.invoke()
-                uiStore.finishRecipeCut(owner, snapshot)
+                // A cut that stopped at a held head, or left any backlog,
+                // keeps ordinary writers out until one clears it (#1047 R2).
+                uiStore.finishRecipeCut(owner, snapshot, backlog = historyStore.recipeBacklog())
                 result
             } catch (e: Throwable) {
                 uiStore.blockRecipeCut(owner)
@@ -382,6 +387,7 @@ class LibraryController(
                     }
                     expireRecipeDiscard = false
                 }
+                historyStore.recipeCutEnded()
             }
         }
     }
@@ -3098,6 +3104,8 @@ class LibraryController(
         // The UI isn't the only guard: a walk still running would write these shots without their curves.
         backupRunning()?.let { return coffee.crema.history.FreeUpResult(0, refused = it) }
         if (plan.ids.isEmpty()) return coffee.crema.history.FreeUpResult(0)
+        // Its deletes would wait for the capture (#1047 R2): say so now instead.
+        if (historyStore.recipeBacklog()) return coffee.crema.history.FreeUpResult(0, refused = "a recipe shot is still being saved")
         val backupKept = plan.ids.count { it in notInBackup }
         val named = plan.ids.filterNot { it in notInBackup }.toHashSet()
         // Pinned and unsent are read on the rows as they stand: a shot pinned, queued or edited since the preview stays.

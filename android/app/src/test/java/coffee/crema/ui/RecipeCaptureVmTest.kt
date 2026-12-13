@@ -7,6 +7,7 @@ import coffee.crema.beans.LibraryStore
 import coffee.crema.beans.newBean
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.ShotDisposition
+import coffee.crema.history.RecipeCaptureInbox
 import coffee.crema.history.RecipeCaptureJournal
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
@@ -553,12 +554,13 @@ class RecipeCaptureVmTest {
         assertEquals(firstId, core.recipePendingCapture(), "the earlier head is not given the later context")
         assertEquals(1, controller.recipeContextCountForTest)
         assertTrue(VmHarness.rows(vm).isEmpty())
-        assertFalse(controller.recipeLibraryBlockedForTest)
+        assertTrue(controller.recipeLibraryBlockedForTest, "a head still waits in the core (#1047 R2)")
         vm.setBaristaName("First example")
         VmHarness.deliverCoreOutput(vm, firstOut)
         VmHarness.drainCoreLane(vm)
         waitWork(controller)
         assertNull(core.recipePendingKind())
+        assertFalse(controller.recipeLibraryBlockedForTest)
         assertEquals(0, controller.recipeContextCountForTest)
         val byStep = VmHarness.rows(vm).associateBy { stepOf(it) }
         assertEquals(setOf("s_shot0000", "s_shot0001"), byStep.keys)
@@ -1062,6 +1064,50 @@ class RecipeCaptureVmTest {
         assertTrue(controller.recipeInboxKindsForTest.isEmpty())
         assertFalse(controller.recipeLibraryBlockedForTest)
         assertEquals(setOf("s_shot0000", "s_shot0001"), VmHarness.rows(vm).map { stepOf(it) }.toSet())
+    }
+
+    /** #1047 R2: a round that leaves a head in the core (its intake failed)
+     * keeps the one fence closed: no ordinary bag edit, no ordinary edit of
+     * a stored history row, and a delete waits. Once the head lands, all of
+     * them go through again. */
+    @Test fun `a head still held after a round keeps ordinary writers out until it lands`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        assertFalse(controller.recipeLibraryBlockedForTest)
+        val first = VmHarness.rows(vm).single()
+        val history = controller.historyStoreForTest
+        val ordinary = "shot:ordinary-example"
+        kotlinx.coroutines.runBlocking {
+            assertTrue(history.save(listOf(coffee.crema.history.StoredShot(id = ordinary, completedAtMs = 50_000, durationMs = 30_000))))
+        }
+        val inboxDir = File(VmHarness.app().filesDir, RecipeCaptureInbox.DIR_NAME)
+        SafeFile.beforeRename = { if (it.parentFile == inboxDir) throw IOException("synthetic inbox write failure") }
+        val second = pull(vm, 14_000uL, 12_000uL, frame = 6)
+        controller.captureCompletedShot(12_000L, 0f, null, null, now = 126_000L, shotId = "shot:caller-id",
+            disposition = ShotDisposition.Record, sampleCount = 1u, recipeCapture = assertNotNull(captureOf(second)))
+        waitWork(controller)
+        assertEquals("shot", core.recipePendingKind(), "the failed write leaves the head in the core")
+        assertTrue(controller.recipeInboxKindsForTest.isEmpty())
+        assertTrue(controller.recipeLibraryBlockedForTest, "the round's cut left the fence closed")
+        var ran = false
+        assertFails { controller.mutateBean(bagId) { ran = true; it.copy(name = "Should not run") } }
+        assertFalse(ran, "no in-memory bag edit while a shot waits")
+        assertNull(history.update(ordinary) { it.copy(pinned = true) }, "no ordinary edit of a stored row")
+        val delete = controller.deleteShot(first.id)
+        repeat(40) { VmHarness.idle(); Thread.sleep(10) }
+        assertFalse(delete.isCompleted, "the delete waits for the capture")
+        assertNotNull(history.truthRowJsonForTest(first.id), "its row is still in the store")
+        SafeFile.beforeRename = {}
+        controller.retryRecipeCompletionForTest(130_000)
+        waitWork(controller)
+        VmHarness.idleUntil("the delete") { delete.isCompleted }
+        assertNull(history.truthRowJsonForTest(first.id))
+        assertNull(core.recipePendingKind())
+        assertFalse(controller.recipeLibraryBlockedForTest)
+        assertNotNull(history.update(ordinary) { it.copy(pinned = true) }, "edits go through again")
+        assertEquals(listOf("s_shot0001"), VmHarness.rows(vm).filter { it.id != ordinary }.map { stepOf(it) })
     }
 
     /** #1040 review 2: a completion only the inbox holds (a kill before its

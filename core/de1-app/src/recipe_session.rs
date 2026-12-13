@@ -260,6 +260,9 @@ pub(crate) struct PendingUnownedShot {
     completed: de1_domain::CompletedShot,
     flow_cal_draft: Option<(u32, de1_domain::flow_calibration::LedgerRow)>,
     id: String,
+    /// The id of the checkpoint head queued and sealed right behind it, if
+    /// any: the shell stores the two in one durable write (#1047 R4).
+    checkpoint: Option<String>,
 }
 
 #[derive(Debug)]
@@ -754,6 +757,7 @@ impl CremaCore {
                     completed,
                     flow_cal_draft,
                     id,
+                    checkpoint: None,
                 },
             )));
         // An unowned shot carries no session. Under an attributed run its
@@ -776,6 +780,15 @@ impl CremaCore {
             };
             self.queue_session_handoff(change);
             self.seal_recipe_handoff(now);
+            let checkpoint = self
+                .pending_recipe_handoffs
+                .back()
+                .map(|p| p.id().to_owned());
+            if let Some(PendingRecipeHandoff::Unowned(shot)) =
+                self.pending_recipe_handoffs.iter_mut().rev().nth(1)
+            {
+                shot.checkpoint = checkpoint;
+            }
         }
         Some(capture_id)
     }
@@ -878,6 +891,57 @@ impl CremaCore {
             }
             _ => None,
         }
+    }
+
+    /// The checkpoint head queued with the unowned shot at the front, as its
+    /// entry, once sealed: the shell stores the shot and this entry in one
+    /// durable write and releases both together (#1047 R4), so a kill can
+    /// never keep the shot and lose its checkpoint.
+    #[must_use]
+    pub fn recipe_head_companion(&self) -> Option<RecipeCaptureEntry> {
+        let mut queued = self.pending_recipe_handoffs.iter();
+        let Some(PendingRecipeHandoff::Unowned(shot)) = queued.next() else {
+            return None;
+        };
+        let want = shot.checkpoint.as_deref()?;
+        match queued.next()? {
+            PendingRecipeHandoff::Session(change, id)
+                if id == want && !change.session_json.is_empty() =>
+            {
+                Some(RecipeCaptureEntry::Session {
+                    v: CAPTURE_ENTRY_VERSION,
+                    id: id.clone(),
+                    change: change.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Release the head and its companion checkpoint together, once the
+    /// shell holds both durably. Nothing is released unless both are exactly
+    /// the entries the core gives now.
+    ///
+    /// # Errors
+    /// No companion is queued, or either entry differs.
+    pub fn recipe_ack_pair(
+        &mut self,
+        entry: &RecipeCaptureEntry,
+        companion: &RecipeCaptureEntry,
+    ) -> Result<(), String> {
+        let value = |e: &RecipeCaptureEntry| serde_json::to_value(e).map_err(|e| e.to_string());
+        let want = self
+            .recipe_head_companion()
+            .ok_or("No checkpoint is queued with the recipe head")?;
+        let (capture_id, ctx) = entry.key();
+        let head = self
+            .recipe_head_entry(capture_id, ctx)
+            .ok_or("The recipe head is not that entry's completion")?;
+        if value(&want)? != value(companion)? || value(&head)? != value(entry)? {
+            return Err("The stored entries do not match the recipe head".into());
+        }
+        self.recipe_ack_entry(entry)?;
+        self.recipe_ack_entry(companion)
     }
 
     /// Let the head go once the shell holds `entry` durably: it must be
@@ -5181,11 +5245,28 @@ mod tests {
         let unowned = core.recipe_head_entry(Some(capture), Some(&ctx)).unwrap();
         assert!(matches!(&unowned, RecipeCaptureEntry::Unowned { .. }));
         assert_eq!(unowned.id(), "shot:plain-native");
+        // Its checkpoint is offered with it, and the two leave together
+        // (#1047 R4): never one alone, never a changed companion.
+        let companion = core.recipe_head_companion().expect("queued with the shot");
+        let mut changed = serde_json::to_value(&companion).unwrap();
+        changed["change"]["sessionJson"] = "{}".into();
+        let changed = RecipeCaptureEntry::from_json(&changed.to_string()).unwrap();
+        assert!(core.recipe_ack_pair(&unowned, &changed).is_err());
+        assert!(core.recipe_ack_pair(&companion, &companion).is_err());
+        assert_eq!(core.pending_recipe_handoffs.len(), 2, "nothing released");
         core.recipe_ack_entry(&unowned).unwrap();
+        assert!(
+            core.recipe_head_companion().is_none(),
+            "only an unowned head has one"
+        );
         assert_eq!(core.recipe_pending_kind().as_deref(), Some("session"));
         let checkpoint = core
             .recipe_head_entry(None, None)
             .expect("sealed with its completion");
+        assert_eq!(
+            serde_json::to_value(&checkpoint).unwrap(),
+            serde_json::to_value(&companion).unwrap()
+        );
         let head_id = core.recipe_pending_head_id().unwrap();
         assert_eq!(checkpoint.id(), head_id);
         assert!(head_id.starts_with("handoff:"));
@@ -5201,6 +5282,13 @@ mod tests {
         core.recipe_ack_entry(&checkpoint).unwrap();
         assert!(core.pending_recipe_handoffs.is_empty());
         assert_eq!(core.recipe_pending_head_id(), None);
+        // The pair is released at once.
+        core.recipe_shot_mint = || "shot:plain-second".into();
+        let second = completion_capture(&kept_shot(&mut core, 30_000)).unwrap();
+        let unowned = core.recipe_head_entry(Some(second), Some(&ctx)).unwrap();
+        let companion = core.recipe_head_companion().unwrap();
+        core.recipe_ack_pair(&unowned, &companion).unwrap();
+        assert!(core.pending_recipe_handoffs.is_empty());
     }
 
     /// Retiring the route after an attributed arm leaves an ordinary core:

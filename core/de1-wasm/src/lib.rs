@@ -4703,6 +4703,25 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_ack_entry_json(entry_json)
     }
+    /// The checkpoint queued with the unowned head (`null` when none), stored
+    /// with it in one write.
+    pub fn recipe_head_companion_json(&self) -> Result<String, String> {
+        Ok(self
+            .state()
+            .local_recipe_core()?
+            .recipe_head_companion_json()?
+            .unwrap_or_else(|| "null".into()))
+    }
+    /// Release the head and its companion once both are stored durably.
+    pub fn recipe_ack_pair_json(
+        &self,
+        entry_json: &str,
+        companion_json: &str,
+    ) -> Result<(), String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_ack_pair_json(entry_json, companion_json)
+    }
     /// The unowned head of completion `capture_id`, as `StoredShot` JSON
     /// (`null` when it has no telemetry).
     pub fn recipe_take_unowned_json(&self, capture_id: u32, ctx: &str) -> Result<String, String> {

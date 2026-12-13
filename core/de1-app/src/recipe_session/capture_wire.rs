@@ -514,6 +514,33 @@ impl CremaCore {
             .map(|entry| encode(&entry))
             .transpose()
     }
+    /// [`Self::recipe_head_companion`] as entry JSON, or `None`.
+    ///
+    /// # Errors
+    /// Not a local capture.
+    pub fn recipe_head_companion_json(&self) -> Result<Option<String>, String> {
+        if !self.recipe_local_capture_active() {
+            return Err("Not a local capture".into());
+        }
+        self.recipe_head_companion().map(|e| encode(&e)).transpose()
+    }
+    /// Release the head and its companion, stored durably together.
+    ///
+    /// # Errors
+    /// Not a local capture, or not exactly the head and its companion.
+    pub fn recipe_ack_pair_json(
+        &mut self,
+        entry_json: &str,
+        companion_json: &str,
+    ) -> Result<(), String> {
+        if !self.recipe_local_capture_active() {
+            return Err("Not a local capture".into());
+        }
+        self.recipe_ack_pair(
+            &RecipeCaptureEntry::from_json(entry_json)?,
+            &RecipeCaptureEntry::from_json(companion_json)?,
+        )
+    }
     /// Release the head the shell has stored durably as `entry_json`.
     ///
     /// # Errors

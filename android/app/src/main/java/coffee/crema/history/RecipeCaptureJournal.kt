@@ -100,10 +100,12 @@ internal fun recipeJournalPending(file: File): Boolean = readRecipeJournalPrimar
 
 /**
  * The one writer fence (#1040 review 2): a local recipe capture is pending
- * while its journal holds an item or its inbox holds a completion. Ordinary
- * writers wait for both; an unreadable one counts as pending.
+ * while its journal holds an item, its inbox holds a completion, or the core
+ * still holds a head not yet stored ([headPending], #1047 R2). Ordinary
+ * writers wait for all three; an unreadable one counts as pending.
  */
-internal fun recipeCapturePending(filesDir: File): Boolean = runCatching {
+internal fun recipeCapturePending(filesDir: File, headPending: () -> Boolean = { false }): Boolean = runCatching {
+    headPending() ||
     recipeJournalPending(File(filesDir, RecipeCaptureJournal.FILE_NAME)) ||
         RecipeCaptureInbox.pending(File(filesDir, RecipeCaptureInbox.DIR_NAME))
 }.getOrDefault(true)

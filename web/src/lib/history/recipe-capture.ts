@@ -19,7 +19,7 @@ function sameRevision(a: CaptureRevision | null, b: CaptureRevision | null): boo
 }
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_run_view_json' |
 	'recipe_arm_local_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_head_entry_json' | 'recipe_ack_entry_json' |
-	'recipe_pending_head_id' | 'recipe_hand_input_json' | 'recipe_runner_action_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
+	'recipe_head_companion_json' | 'recipe_ack_pair_json' | 'recipe_pending_head_id' | 'recipe_hand_input_json' | 'recipe_runner_action_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
 	'recipe_set_local_capture'>;
 /** The core's refusal of a terminal transition that needs group evidence
  * (`GROUP_EVIDENCE_REQUIRED` in recipe_session.rs). */
@@ -513,8 +513,9 @@ export class RecipeCaptureCoordinator {
 	/** Store each sealed head under its native identity, then let the core
 	 * release it; returns how many were stored. A lost acknowledgement
 	 * stores nothing new (the inbox already holds that id) and is retried
-	 * here. An unowned shot's checkpoint is the core's own head behind it,
-	 * taken in like any other (#1040 review 4). */
+	 * here. An unowned shot's checkpoint is the core's own head behind it
+	 * (#1040 review 4), stored with the shot in one write and released with
+	 * it (#1047 R4): a kill keeps both or neither. */
 	async #intake(fallbackDoseG: number | null): Promise<number> {
 		if (!this.core.recipe_pending_kind()) return 0;
 		await this.#requireKnownRevision();
@@ -525,9 +526,17 @@ export class RecipeCaptureCoordinator {
 			if (head != null && !completion) throw new Error('Physical recipe handoff has no matching completion event');
 			const entry = this.core.recipe_head_entry_json(head ?? undefined, completion ? JSON.stringify(completion.ctx) : undefined);
 			if (entry === 'null') break; // not sealed yet
-			await this.inbox.append(entry, completion ? completion.fallbackDoseG ?? null : fallbackDoseG, completion?.content ?? null);
-			this.core.recipe_ack_entry_json(entry);
-			taken++;
+			const own = { core: entry, fallbackDoseG: completion ? completion.fallbackDoseG ?? null : fallbackDoseG, content: completion?.content ?? null };
+			const companion = this.core.recipe_head_companion_json();
+			if (companion === 'null') {
+				await this.inbox.append(own);
+				this.core.recipe_ack_entry_json(entry);
+				taken++;
+			} else {
+				await this.inbox.append(own, { core: companion, fallbackDoseG, content: null });
+				this.core.recipe_ack_pair_json(entry, companion);
+				taken += 2;
+			}
 			if (head != null) this.#contexts.delete(head);
 		}
 		return taken;
@@ -536,10 +545,14 @@ export class RecipeCaptureCoordinator {
 	/** A completion follows the revision this core knows (#1040 review 5):
 	 * when another coordinator has moved the durable checkpoint, this core
 	 * is stale, and its completion is refused before it is stored or
-	 * acknowledged. It halts: only a reload restores the core. */
+	 * acknowledged. It halts: only a reload restores the core. An advance
+	 * made by this coordinator's own outstanding journal item (committed,
+	 * its library save not yet) is its own, not another's (#1047 R1). */
 	async #requireKnownRevision(): Promise<void> {
 		const checkpoint = await this.history.once<CaptureCheckpoint | null>('recipeCaptureCheckpoint');
-		if (!sameRevision(checkpoint?.stamp ?? null, this.#known)) {
+		const stamp = checkpoint?.stamp ?? null;
+		const own = this.#staged?.durable && !isUnownedItem(this.#staged.item) ? this.#staged.item.capture.checkpoint.stamp : null;
+		if (!sameRevision(stamp, this.#known) && !(own && sameRevision(stamp, own))) {
 			this.#halted = true;
 			throw new Error('Local recipe checkpoint changed; reload before taking a completion');
 		}

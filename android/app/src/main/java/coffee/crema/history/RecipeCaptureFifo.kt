@@ -115,8 +115,20 @@ internal class RecipeCaptureFifo(
             if (kind == "unowned") checkNotNull(context?.event) { "Unowned completion has no event facts" }
             val ctx = context?.let { json.encodeToString(ShotCaptureContext.serializer(), it.shot) }
             val entry = checkNotNull(core.recipeHeadEntryJson(capture, ctx)) { "Recipe head changed" }
-            inbox.append(entry, context?.fallbackDoseG, context?.event)
-            core.recipeAckEntryJson(entry)
+            // An unowned shot's checkpoint is stored with it in one write and
+            // released with it: a kill keeps both or neither (#1047 R4).
+            val companion = if (kind == "unowned") core.recipeHeadCompanionJson() else null
+            if (companion == null) {
+                inbox.append(entry, context?.fallbackDoseG, context?.event)
+                core.recipeAckEntryJson(entry)
+            } else {
+                inbox.appendAll(listOf(
+                    RecipeCaptureInbox.Head(entry, context?.fallbackDoseG, context?.event),
+                    RecipeCaptureInbox.Head(companion, null, null),
+                ))
+                core.recipeAckPairJson(entry, companion)
+                stored++
+            }
             capture?.let(consumed)
             stored++
         }

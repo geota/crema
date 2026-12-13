@@ -34,7 +34,11 @@ async function fixture(capacity?: number) {
 		retire: async () => { item = null; }
 	};
 	let inboxText: string | null = null;
-	const inbox = createRecipeInbox({ read: async () => inboxText, write: async (text) => { inboxText = text; } }, capacity);
+	let inboxDown = false;
+	const inbox = createRecipeInbox({ read: async () => inboxText, write: async (text) => {
+		if (inboxDown) { inboxDown = false; throw new Error('inbox write failed'); }
+		inboxText = text;
+	} }, capacity);
 	let failAfter: OnceName | null = null;
 	let failBefore: OnceName | null = null;
 	const history = {
@@ -63,6 +67,8 @@ async function fixture(capacity?: number) {
 	return { history, journal, inbox, rows: (ids: string[]) => JSON.parse(db.get(JSON.stringify(ids))) as { rowJson: string }[], get core() { return core; }, get library() { return library; }, get coordinator() { return coordinator; },
 		failAfter(name: OnceName) { failAfter = name; },
 		failBefore(name: OnceName) { failBefore = name; },
+		/** The next inbox file write fails: the process died before it landed. */
+		failInboxWrite() { inboxDown = true; },
 		async replaceAuthority() {
 			db.close(); db.free();
 			// Reuse the generation: only the fresh epoch distinguishes the authority.
@@ -626,35 +632,98 @@ test('an unowned shot during an attributed recipe is followed by its own session
 	} finally { f.close(); }
 });
 
-/** #1040 review 4: the checkpoint behind an unowned shot is the core's own
- * head, so an inbox write that fails for it loses nothing: it waits in the
- * core and is taken in on the next turn. */
-test('an unowned shot\'s checkpoint survives a failed inbox write', async () => {
+/** An attributed run's unowned shot, completed and not yet taken in: the
+ * core holds it and its sealed checkpoint behind it. */
+async function unownedUnderRun(f: Awaited<ReturnType<typeof fixture>>) {
+	f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+	await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+	const before = await f.history.once<CaptureCommit['checkpoint']>('recipeCaptureCheckpoint');
+	f.core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 1_000);
+	f.core.reset();
+	f.core.set_cup_dose_reading(17, 1_501, 101_501);
+	const unowned = pull(f.core, 2_000, 4);
+	expect(f.core.recipe_pending_head_id()).toMatch(/^shot:/);
+	return { before, unowned, completion: { ctx: { completedAt: 132_000 }, capture: unowned, content: recordContent } };
+}
+
+/** #1047 R4: an unowned shot and the checkpoint behind it are stored in one
+ * inbox write and released together. A write that never lands keeps
+ * neither, and both still wait in the core for the next turn. */
+test('an unowned shot and its checkpoint are stored in one write, or neither', async () => {
 	const f = await fixture();
-	const append = f.inbox.append;
-	let calls = 0;
-	const spy = vi.spyOn(f.inbox, 'append').mockImplementation(async (...args) => {
-		if (++calls === 2) throw new Error('inbox write failed');
-		return append(...args);
-	});
 	try {
-		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
-		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
-		const before = await f.history.once<CaptureCommit['checkpoint']>('recipeCaptureCheckpoint');
-		f.core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 1_000);
-		f.core.reset();
-		f.core.set_cup_dose_reading(17, 1_501, 101_501);
-		const unowned = pull(f.core, 2_000, 4);
-		expect(f.core.recipe_pending_head_id()).toMatch(/^shot:/);
+		const { before, unowned, completion } = await unownedUnderRun(f);
+		f.failInboxWrite();
 		const kept: KeptCapture[] = [];
-		await f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 132_000 }, capture: unowned, content: recordContent }, 18, (k) => { kept.push(k); }));
-		expect(calls).toBe(3);
+		await expect(f.coordinator.exclusive((lease) => lease.drain(completion, 18, (k) => { kept.push(k); }))).rejects.toThrow('inbox write failed');
+		expect(await f.inbox.entries(), 'neither stored').toEqual([]);
+		expect(f.core.recipe_pending_capture(), 'both wait in the core').toBe(unowned);
+		expect(f.core.recipe_head_companion_json()).not.toBe('null');
+		expect(kept).toEqual([]);
+		await f.coordinator.exclusive((lease) => lease.drain(null, 18, (k) => { kept.push(k); }));
 		expect(kept.map((k) => [k.unowned ? 'unowned' : 'session', k.completion])).toEqual([['unowned', unowned], ['session', null]]);
 		const after = await f.history.once<CaptureCommit['checkpoint']>('recipeCaptureCheckpoint');
 		expect(after.sessionJson).not.toEqual(before.sessionJson);
 		expect(f.core.recipe_pending_kind()).toBeUndefined();
 		expect(await f.inbox.entries()).toEqual([]);
-	} finally { spy.mockRestore(); f.close(); }
+	} finally { f.close(); }
+});
+
+/** #1047 R4: killed after the pair's write and before the core let it go,
+ * the inbox holds both, and recovery delivers both. */
+test('an unowned shot and its checkpoint both survive a kill after their write', async () => {
+	const f = await fixture();
+	const ack = vi.spyOn(f.core, 'recipe_ack_pair_json').mockImplementationOnce(() => { throw new Error('killed'); });
+	try {
+		const { before, completion } = await unownedUnderRun(f);
+		await expect(f.coordinator.exclusive((lease) => lease.drain(completion, 18, () => {}))).rejects.toThrow('killed');
+		const stored = await inboxed(f);
+		expect(stored.map(([kind]) => kind)).toEqual(['unowned', 'session']);
+		const shot = (await f.inbox.entries())[0].id;
+		await f.reopen();
+		await f.coordinator.exclusive((lease) => lease.resume(at, null));
+		expect(f.rows([shot])).toHaveLength(1);
+		const after = await f.history.once<CaptureCommit['checkpoint']>('recipeCaptureCheckpoint');
+		expect(after.stamp.revision).toBeGreaterThan(before.stamp.revision);
+		expect(after.sessionJson).not.toEqual(before.sessionJson);
+		expect(await f.inbox.entries()).toEqual([]);
+		expect(await f.journal.read()).toBeNull();
+	} finally { ack.mockRestore(); f.close(); }
+});
+
+/** #1047 R1: this coordinator's own committed capture whose library save
+ * failed moves the checkpoint; that advance is its own, so the next
+ * completion is still taken in, and a reload lands both. */
+test('a failed library save doesn\'t refuse the next completion, and both survive a reload', async () => {
+	const f = await fixture();
+	try {
+		await f.coordinator.ordinaryLibraryEffect(() => f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 }));
+		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		const before = await f.history.once<CaptureCommit['checkpoint']>('recipeCaptureCheckpoint');
+		const first = abort(f.core);
+		const store = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('unavailable'); });
+		await expect(f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 102_000 }, capture: first }, 18, () => {}))).rejects.toThrow('Local recipe library save failed');
+		store.mockRestore();
+		const advanced = await f.history.once<CaptureCommit['checkpoint']>('recipeCaptureCheckpoint');
+		expect(advanced.stamp.revision, 'its own capture moved the checkpoint').toBeGreaterThan(before.stamp.revision);
+		const journaled = await f.journal.read();
+		expect(journaled?.capture.aborted_ground).toBeTruthy();
+		const second = pull(f.core, 20_000, 4);
+		expect(second).not.toBeNull();
+		await f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 132_000 }, capture: second, content: recordContent }, 18, () => {}));
+		expect(f.coordinator.halted).toBe(false);
+		expect(f.core.recipe_pending_capture(), 'taken in').toBeUndefined();
+		const shots = (await f.inbox.entries()).filter((e) => (JSON.parse(e.core) as { kind: string }).kind !== 'session').map((e) => e.id);
+		expect(shots).toHaveLength(1);
+		await f.reopen();
+		await f.coordinator.exclusive((lease) => lease.resume(at, null));
+		expect(f.library.getBean('bean:example')?.remaining, 'the first capture\'s debit').toBeLessThan(40);
+		expect(f.rows(shots), 'the second completion').toHaveLength(1);
+		expect(await f.journal.read()).toBeNull();
+		expect(await f.inbox.entries()).toEqual([]);
+	} finally { f.close(); }
 });
 
 /** #1040 review 3: a full inbox refuses the next head, which waits in the

@@ -127,19 +127,22 @@ export function createRecipeInbox(file: InboxFile, capacity = RECIPE_INBOX_CAPAC
 	};
 	return {
 		entries,
-		/** Store the core's entry under its native identity, and return the
-		 * stored entry. One already filed under that id (an acknowledgement
-		 * that didn't land) is returned as is: intake is idempotent. */
-		async append(core: string, fallbackDoseG: number | null, content: Record<string, unknown> | null): Promise<RecipeInboxEntry> {
-			const { id } = JSON.parse(core) as { id?: unknown };
-			if (typeof id !== 'string' || !id) throw new Error('Recipe head has no native identity');
+		/** Store the core's entries under their native identities in one
+		 * write: all of them or none (#1047 R4, an unowned shot and its
+		 * checkpoint). One already filed under its id (an acknowledgement
+		 * that didn't land) is kept as is: intake is idempotent. */
+		async append(...heads: { core: string; fallbackDoseG: number | null; content: Record<string, unknown> | null }[]): Promise<void> {
 			const list = await entries();
-			const stored = list.find((e) => e.id === id);
-			if (stored) return stored;
-			if (list.length >= capacity) throw new Error('Local recipe inbox is full');
-			const entry = { id, seq: (list.at(-1)?.seq ?? 0) + 1, core, fallbackDoseG, content };
-			await file.write(JSON.stringify([...list, entry]));
-			return entry;
+			const next = [...list];
+			for (const { core, fallbackDoseG, content } of heads) {
+				const { id } = JSON.parse(core) as { id?: unknown };
+				if (typeof id !== 'string' || !id) throw new Error('Recipe head has no native identity');
+				if (next.some((e) => e.id === id)) continue;
+				next.push({ id, seq: (next.at(-1)?.seq ?? 0) + 1, core, fallbackDoseG, content });
+			}
+			if (next.length === list.length) return;
+			if (next.length > capacity) throw new Error('Local recipe inbox is full');
+			await file.write(JSON.stringify(next));
 		},
 		async remove(id: string): Promise<void> {
 			const list = await entries();

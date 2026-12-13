@@ -155,10 +155,13 @@ class UiStore(initial: MainUiState) {
         (blockedOwner ?: RecipeOwner(stamp.copy(library = flow.value.libraryFile()), blocked)).also { token = it }
     }
 
-    internal fun finishRecipeCut(owner: RecipeOwner, snapshot: LibraryStore.Snapshot) = synchronized(libraryGate) {
+    /** The cut's library is installed. The fence stays closed while
+     * [backlog] remains (#1047 R2): a cut that stops at a held head leaves
+     * no ordinary edit in, so the next cut has no UI snapshot to flush. */
+    internal fun finishRecipeCut(owner: RecipeOwner, snapshot: LibraryStore.Snapshot, backlog: Boolean = false) = synchronized(libraryGate) {
         check(token === owner) { "Recipe library owner changed" }
         install(snapshot)
-        blocked = false
+        blocked = backlog
         blockedOwner = null
         token = null
     }
