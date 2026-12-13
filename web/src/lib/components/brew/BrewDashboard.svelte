@@ -148,7 +148,7 @@
 	import { type PickerItem } from './HeaderPicker.svelte';
 	import ManualBrew from './manual/ManualBrew.svelte';
 	import RecipeRunner from './manual/RecipeRunner.svelte';
-	import { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { RecipeRun, samePress, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
 	import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
@@ -1565,6 +1565,14 @@
 
 	/** Manual's big button: Start brew, Start now (armed), Finish, Save brew…. */
 	let logOpen = $state(false);
+	/** What the big button showed at pointer-down; its click acts on that. */
+	let footPressed: FootPress | null = null;
+	/** The big button's identity on the recipe runner. */
+	const footKey = $derived.by(() => {
+		if (!onRecipes) return 'brew';
+		const p = recipeRun.press;
+		return `${p.foot}|${p.runId ?? ''}|${p.stepId ?? ''}`;
+	});
 	const manualButton = $derived.by(() => {
 		if (onRecipes) {
 			// Android's RunFoot: a machine step's Start starts its flow (R9, #808).
@@ -1592,10 +1600,10 @@
 		}
 	});
 
-	async function manualAction(): Promise<void> {
+	async function manualAction(press: FootPress | null = null): Promise<void> {
 		if (onRecipes) {
 			try {
-				await recipeAction();
+				await recipeAction(press ?? recipeRun.press);
 			} catch (e) {
 				toast.error(`The recipe couldn't go on: ${describeError(e)}`);
 			}
@@ -1617,16 +1625,15 @@
 		}
 	}
 
-	/** Manual's big button on the recipe runner: Start brew (arm), Start now, End. */
-	async function recipeAction(): Promise<void> {
-		const foot = recipeRun.foot;
-		if (foot === 'start') return recipeRun.act(RunActionKind.Start);
-		if (foot === 'startMachine') {
-			await recipeRun.startMachine();
-			return;
-		}
-		// End, as today's Finish: no confirm; the steps done are kept (Partial).
-		if (foot === 'end') return recipeRun.act(RunActionKind.End);
+	/**
+	 * Manual's big button on the recipe runner: Start brew (arm), Start now,
+	 * a machine step's Start, End. It acts on `press`, what the button showed
+	 * when pressed, never on what it became (#1057). End, as today's Finish:
+	 * no confirm; the steps done are kept (Partial).
+	 */
+	async function recipeAction(press: FootPress): Promise<void> {
+		if (press.foot !== 'arm') return recipeRun.actFoot(press);
+		if (!samePress(press, recipeRun.press)) return;
 		const r = selection.recipe;
 		if (!r) return;
 		if (!(await recipeRun.arm(r.id))) {
@@ -2502,12 +2509,20 @@
 	{/if}
 {/snippet}
 {#snippet manualStartButton()}
+	<!-- A new button whenever what it does changes (action, run, step): a press
+	     begun on End can never land on a Start (#1057). -->
+	{#key footKey}
 	<!-- Manual's Coffee: Start brew, then Start now / Finish / Save brew…. -->
 	<button
 		class="crema-bigbtn"
 		class:running={onRecipes ? recipeRun.live : run.phase === 'running' || run.phase === 'paused'}
 		disabled={onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.recipe) : run.idle && !selection.recipe}
-		onclick={() => void manualAction()}
+		onpointerdown={() => (footPressed = onRecipes ? recipeRun.press : null)}
+		onclick={() => {
+			const press = footPressed;
+			footPressed = null;
+			void manualAction(press);
+		}}
 	>
 		{#if onRecipes}
 			{#if recipeRun.live}<StopIcon weight="fill" aria-hidden="true" />
@@ -2519,6 +2534,7 @@
 		{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
 		<span>{manualButton}</span>
 	</button>
+	{/key}
 {/snippet}
 {#snippet shotButton()}
 	<button

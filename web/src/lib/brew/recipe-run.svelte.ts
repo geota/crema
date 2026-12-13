@@ -43,15 +43,39 @@ export function activeStep(view: RecipeRunView | null | undefined): StepView | u
 	return view.current ? view.steps.find((s) => s.id === view.current) : view.phase === RunPhase.Armed ? view.steps[0] : undefined;
 }
 
-/** The main button for `view` (Android's `runFoot`). */
+/**
+ * The main button for `view` (Android's `runFoot`). Armed, it follows the
+ * step the core points at (`view.current`, the first runnable one), never
+ * `steps[0]`: a run whose first step can't run here starts on the next.
+ */
 export function runFoot(view: RecipeRunView | null | undefined): RunFoot {
 	if (!view?.runId) return 'arm';
-	if (view.phase === RunPhase.Armed) return view.steps[0]?.group === StepGroup.Machine ? 'startMachine' : 'start';
+	if (view.phase === RunPhase.Armed) return activeStep(view)?.group === StepGroup.Machine ? 'startMachine' : 'start';
 	if (runLive(view)) {
 		const c = activeStep(view);
 		return c?.group === StepGroup.Machine && c.status === StepStatus.Current ? 'startMachine' : 'end';
 	}
 	return 'arm';
+}
+
+/**
+ * What the main button showed when it was pressed: its action, run and
+ * step. A press acts on that, never on what the button became (#1057).
+ */
+export interface FootPress {
+	foot: RunFoot;
+	runId: string | null;
+	stepId: string | null;
+}
+
+/** The main button's identity for `view`: a change of any part is a new button. */
+export function footPress(view: RecipeRunView | null | undefined): FootPress {
+	return { foot: runFoot(view), runId: view?.runId ?? null, stepId: activeStep(view)?.id ?? null };
+}
+
+/** The same button: same action, run and step. */
+export function samePress(a: FootPress, b: FootPress): boolean {
+	return a.foot === b.foot && a.runId === b.runId && a.stepId === b.stepId;
 }
 
 /**
@@ -217,18 +241,40 @@ export class RecipeRun {
 		const sid = STEP_ACTIONS.has(action) ? (stepId ?? this.view?.current) : undefined;
 		const req = sid ? { runId, action, stepId: sid } : { runId, action };
 		const onMachine = runLive(this.view) && this.current?.group === StepGroup.Machine && MACHINE_STEP_ACTIONS.has(action);
-		await this.#do(() =>
-			RUNNER_ACTIONS.has(action)
-				? app.localRecipeRunnerAction(req)
-				: onMachine
-					? app.localRecipeMachineStepAction(req)
-					: app.localRecipeHandAction(req)
-		);
+		let refused: string | null = null;
+		await this.#do(async () => {
+			if (RUNNER_ACTIONS.has(action)) await app.localRecipeRunnerAction(req);
+			else refused = await (onMachine ? app.localRecipeMachineStepAction(req) : app.localRecipeHandAction(req));
+		});
+		// The core refused, changing nothing: only a message.
+		if (refused) toast.info(refused);
 	}
 
 	/** The main button now (Android's `RunFoot`). */
 	get foot(): RunFoot {
 		return runFoot(this.view);
+	}
+
+	/** The main button's identity now. */
+	get press(): FootPress {
+		return footPress(this.view);
+	}
+
+	/**
+	 * The main button's action for `press`, what it showed when pressed. If
+	 * the button has since become another (End turned Start as a step
+	 * advanced), nothing is done: a press never starts what it didn't show.
+	 * Arm is the caller's.
+	 */
+	async actFoot(press: FootPress): Promise<void> {
+		if (press.foot === 'arm') return;
+		if (!samePress(press, this.press)) {
+			toast.info('That has already moved on');
+			return;
+		}
+		if (press.foot === 'start') await this.act(RunActionKind.Start);
+		else if (press.foot === 'startMachine') await this.startMachine(press.stepId ?? undefined);
+		else await this.act(RunActionKind.End);
 	}
 
 	/**

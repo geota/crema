@@ -26,6 +26,10 @@ export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_
 const GROUP_EVIDENCE_REQUIRED = 'Exact durable linked group evidence is required';
 export type RecipeHandInput = { kind: 'action'; action: RunAction } | { kind: 'reading'; role: DeviceRole; weightG: number; flowGS?: number } | { kind: 'tick' };
 export interface RecipeHandResult { capture: CaptureCommit | null; output: CoreOutput; events: unknown[] };
+/** The core's expected refusal: it changed nothing, so it is only a message. */
+export interface RecipeRefusal { refused: string }
+/** The run actions whose refusal is an ordinary answer, never an uncertain mutation (#1057). */
+const REFUSABLE: ReadonlySet<RunActionKind> = new Set([RunActionKind.Pause, RunActionKind.Resume, RunActionKind.Skip, RunActionKind.End]);
 
 export class DiscardUndo {
 	constructor(public handle: RecipeShotHandoff | null, readonly proof: CaptureMarker) {}
@@ -137,41 +141,59 @@ export class RecipeCaptureCoordinator {
 	/** A hand input that closes a shot-step recipe with no positive owner
 	 * (a Redo whose replacement was lost) is refused, unchanged, until it
 	 * carries this cut's group proof: fetch it then, inside the same lease. */
-	async hand(lease: RecipeCaptureLease, at: At, input: RecipeHandInput, fallbackDoseG: number | null): Promise<RecipeHandResult> {
-		return lease.input(fallbackDoseG, async (facts) => {
-			const send = (groupEvidence: CaptureGroupEvidence | null) =>
-				JSON.parse(this.core.recipe_hand_input_json(JSON.stringify({ facts, at, input, groupEvidence }))) as RecipeHandResult;
-			let result: RecipeHandResult;
-			try {
-				result = send(null);
-			} catch (e) {
-				if ((e instanceof Error ? e.message : String(e)) !== GROUP_EVIDENCE_REQUIRED) throw e;
-				result = send(await this.history.once<CaptureGroupEvidence | null>('recipeCaptureGroupEvidence'));
-			}
-			return { capture: result.capture, output: result };
-		});
+	async hand(lease: RecipeCaptureLease, at: At, input: RecipeHandInput, fallbackDoseG: number | null): Promise<RecipeHandResult | RecipeRefusal> {
+		return lease.input<RecipeHandResult | RecipeRefusal>(fallbackDoseG, (facts) =>
+			this.#refusable(input.kind === 'action' ? input.action.action : null, (groupEvidence) =>
+				JSON.parse(this.core.recipe_hand_input_json(JSON.stringify({ facts, at, input, groupEvidence }))) as RecipeHandResult
+			)
+		);
 	}
 
-	/** The group proof belongs to this exact cut: obtain it after recovery
-	 * and facts, before invoking MarkDone, without releasing the lease. */
+	/**
+	 * Send `send`, with this cut's group proof when the core asks for it.
+	 * Pause, Resume, Skip and End are refused before the core changes
+	 * anything ("Recipe input requires a quiet ordered local run" while a
+	 * flow runs, "It's paused · Resume first"): when the run is exactly as it
+	 * was, that refusal is an ordinary answer, not a halt. Any other error,
+	 * or a run that moved, stays an uncertain mutation.
+	 */
+	async #refusable(action: RunActionKind | null, send: (groupEvidence: CaptureGroupEvidence | null) => RecipeHandResult): Promise<{ capture: CaptureCommit | null; output: RecipeHandResult | RecipeRefusal }> {
+		const before = action != null && REFUSABLE.has(action) ? this.#runState() : null;
+		const attempt = (groupEvidence: CaptureGroupEvidence | null): RecipeHandResult | RecipeRefusal => {
+			try {
+				return send(groupEvidence);
+			} catch (e) {
+				const message = e instanceof Error ? e.message : String(e);
+				if (message !== GROUP_EVIDENCE_REQUIRED && before !== null && this.#runState() === before) return { refused: message };
+				throw e;
+			}
+		};
+		let result: RecipeHandResult | RecipeRefusal;
+		try {
+			result = attempt(null);
+		} catch (e) {
+			if ((e instanceof Error ? e.message : String(e)) !== GROUP_EVIDENCE_REQUIRED) throw e;
+			result = attempt(await this.history.once<CaptureGroupEvidence | null>('recipeCaptureGroupEvidence'));
+		}
+		return { capture: 'refused' in result ? null : result.capture, output: result };
+	}
+
+	/** The run as the core holds it, and its pending capture: unchanged means nothing happened. */
+	#runState(): string {
+		return `${this.core.recipe_run_view_json()}|${this.core.recipe_pending_kind() ?? ''}`;
+	}
+
 	/**
 	 * Pause, Resume, Skip or End while the current step is a machine step:
 	 * the runner's on that step, not the hand input's (§3.10), through the
 	 * core's one action entry. Group proof as for {@link hand}.
 	 */
-	async machineStepAction(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult> {
-		return lease.input(fallbackDoseG, async (facts) => {
-			const send = (groupEvidence: CaptureGroupEvidence | null) =>
-				JSON.parse(this.core.recipe_action_json(JSON.stringify({ facts, at, action, groupEvidence }))) as RecipeHandResult;
-			let result: RecipeHandResult;
-			try {
-				result = send(null);
-			} catch (e) {
-				if ((e instanceof Error ? e.message : String(e)) !== GROUP_EVIDENCE_REQUIRED) throw e;
-				result = send(await this.history.once<CaptureGroupEvidence | null>('recipeCaptureGroupEvidence'));
-			}
-			return { capture: result.capture, output: result };
-		});
+	async machineStepAction(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult | RecipeRefusal> {
+		return lease.input<RecipeHandResult | RecipeRefusal>(fallbackDoseG, (facts) =>
+			this.#refusable(action.action, (groupEvidence) =>
+				JSON.parse(this.core.recipe_action_json(JSON.stringify({ facts, at, action, groupEvidence }))) as RecipeHandResult
+			)
+		);
 	}
 
 	/**
@@ -196,6 +218,8 @@ export class RecipeCaptureCoordinator {
 		});
 	}
 
+	/** The group proof belongs to this exact cut: obtain it after recovery
+	 * and facts, before invoking MarkDone, without releasing the lease. */
 	async runnerAction(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult> {
 		return lease.input(fallbackDoseG, async (facts) => {
 			const groupEvidence = action.action === RunActionKind.MarkDone

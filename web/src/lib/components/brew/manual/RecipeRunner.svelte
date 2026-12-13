@@ -20,6 +20,7 @@
 	 */
 	import { ClockCounts, RunActionKind, RunPhase, StepStatus } from '#lib/core/crema-core.js';
 	import type { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { recipeFlowRunning } from '#lib/brew/pick-gate.js';
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 	import ExtractionTimer from '../ExtractionTimer.svelte';
 	import ChannelReadout from '../ChannelReadout.svelte';
@@ -98,15 +99,18 @@
 	const stepActions = $derived.by(() => {
 		const a = current?.actions;
 		if (!a || !run.live) return [];
+		// While the machine pours, steams or pulls, the core takes no Pause or
+		// Skip: they wait for the flow (#1057).
+		const flowing = recipeFlowRunning();
 		return [
-			run.phase === RunPhase.Running && { kind: RunActionKind.Pause, label: 'Pause' },
+			run.phase === RunPhase.Running && { kind: RunActionKind.Pause, label: 'Pause', waits: flowing },
 			run.phase === RunPhase.Paused && { kind: RunActionKind.Resume, label: 'Resume' },
 			a.back && { kind: RunActionKind.Back, label: 'Back' },
 			a.redo && { kind: RunActionKind.Redo, label: 'Redo' },
-			a.skip && { kind: RunActionKind.Skip, label: 'Skip' },
+			a.skip && { kind: RunActionKind.Skip, label: 'Skip', waits: flowing },
 			a.markDone && { kind: RunActionKind.MarkDone, label: 'Mark done' },
 			a.next && { kind: RunActionKind.Next, label: 'Next' }
-		].filter((x): x is { kind: RunActionKind; label: string } => !!x);
+		].filter((x): x is { kind: RunActionKind; label: string; waits?: boolean } => !!x);
 	});
 </script>
 
@@ -160,7 +164,7 @@
 						{#if stepActions.length > 0}
 							<div class="rr-actions">
 								{#each stepActions as a (a.kind)}
-									<button type="button" class="rr-btn" disabled={run.busy} onclick={() => void run.act(a.kind)}>{a.label}</button>
+									<button type="button" class="rr-btn" disabled={run.busy || a.waits} onclick={() => void run.act(a.kind)}>{a.label}</button>
 								{/each}
 							</div>
 						{/if}

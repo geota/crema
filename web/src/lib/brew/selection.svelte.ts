@@ -106,11 +106,13 @@ export class BrewSelectionStore {
 	/**
 	 * The core's own selection (`Event::StoreSelection`, recipes-unified
 	 * §3.6): a run's prepared Shot step stores its profile key and the run's
-	 * recipe key, as a desired profile the core already holds, never a pick.
+	 * recipe key. Persistence only: the core already holds the profile, and
+	 * an activation here could reach it after a later Skip as a stale pick
+	 * that ends the run (#1057).
 	 */
 	adoptStored(stored: StoredBrewSelection): void {
 		const profileId = stored.activeProfileId;
-		if (profileId && this.profiles.activeId !== profileId && this.profiles.get(profileId)) this.profiles.setActive(profileId);
+		if (profileId && this.profiles.get(profileId)) this.profiles.storeActiveId(profileId);
 		if (stored.activeRecipeId) this.store(stored);
 	}
 
