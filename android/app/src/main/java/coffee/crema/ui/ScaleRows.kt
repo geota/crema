@@ -95,8 +95,8 @@ internal fun brewRowStatus(link: ScaleLink, timer: String?, flowGs: Float?): Row
 private fun clockTime(ms: Long): String =
     java.text.SimpleDateFormat("H:mm", java.util.Locale.getDefault()).format(java.util.Date(ms))
 
-/** The dose row: [coffee.crema.ui.components.doseStatusLine]'s states,
- *  shortened for a row. A dropped scale keeps its last weigh. */
+/** The dose row: the dose follow's states in a row's few words (web's
+ *  scale-rows.ts). A dropped scale keeps its last weigh. */
 internal fun doseRowStatus(view: DoseFollowView?, link: ScaleLink, fillBrew: Boolean, unit: String): RowStatus {
     val g = { v: Float -> convertWeight(v, unit).let { "${it.value} ${it.unit}" } }
     if (link == ScaleLink.CONNECTING) return RowStatus("Connecting…")
