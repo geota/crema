@@ -65,6 +65,8 @@ import coffee.crema.ui.theme.JetBrainsMono
  *   has no time) and progress, the actions the core allows (with Pause /
  *   Resume), and the detach offer on a machine step. Its label and numbers
  *   are its highlighted row, so the card doesn't repeat them.
+ * - Before the run moves (no run, or armed): one card, the recipe and its
+ *   steps, nothing else (no clock at 0:00, no second card saying the same).
  * - The big clock is the run's elapsed time; the steps list is as tall as its
  *   steps.
  * - The last cup's Done card until it fades.
@@ -156,11 +158,38 @@ internal fun stepActions(run: RecipeRunUi): List<Pair<RunActionKind, String>> {
     )
 }
 
+/**
+ * The steps the ready card lists: the armed run's when it is [recipeId]'s,
+ * else the recipe's own as the core draws them ([preview]).
+ */
+internal fun readySteps(run: RecipeRunUi, recipeId: String, preview: () -> List<StepView>?): List<StepView> {
+    val view = run.view
+    return if (view?.runId != null && view.recipeId == recipeId && view.phase == RunPhase.Armed) view.steps
+    else preview().orEmpty()
+}
+
+/** The ready card's line: how an armed run starts, else nothing. */
+internal fun readyNote(run: RecipeRunUi, recipeId: String): String? {
+    val view = run.view ?: return null
+    if (view.runId == null || view.recipeId != recipeId || view.phase != RunPhase.Armed) return null
+    return view.startNote ?: "Pour to start, or tap Start"
+}
+
 /** The runner's page: the steps beside the current step on a wide screen, stacked on a phone. */
 @Composable
-internal fun RecipeRunnerBody(vm: MainViewModel, ui: MainUiState, wide: Boolean, modifier: Modifier = Modifier) {
+internal fun RecipeRunnerBody(vm: MainViewModel, ui: MainUiState, recipe: BrewRecipe, wide: Boolean, modifier: Modifier = Modifier) {
     val run = ui.recipeRun
     val now = rememberRunNow(run)
+    if (!run.live) {
+        Column(
+            modifier.testTag("recipe-runner").verticalScroll(rememberScrollState()).then(if (wide) Modifier else Modifier.padding(horizontal = 16.dp)),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RunReadyCard(vm, ui, recipe)
+            StoppedLine(run)
+        }
+        return
+    }
     if (wide) {
         Row(modifier.testTag("recipe-runner"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.width(248.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -183,6 +212,28 @@ internal fun RecipeRunnerBody(vm: MainViewModel, ui: MainUiState, wide: Boolean,
             RunStepCard(vm, run, now, Modifier.fillMaxWidth())
             StoppedLine(run)
             RunStepsCard(run, Modifier.fillMaxWidth(), scroll = false)
+        }
+    }
+}
+
+/** Before the run moves: the recipe and its steps, in one card. */
+@Composable
+private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: BrewRecipe) {
+    val run = ui.recipeRun
+    val preview = remember(recipe.id, ui.brewLibrary) { vm.recipePreviewSteps(recipe.id) }
+    val steps = readySteps(run, recipe.id) { preview }
+    CremaCard(Modifier.fillMaxWidth().testTag("recipe-run-ready")) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Eyebrow(coffee.crema.brew.methodLabel(recipe.method), color = MaterialTheme.colorScheme.primary)
+                Text(recipe.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                readyNote(run, recipe.id)?.let { Note(it) }
+            }
+            if (steps.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    steps.forEach { s -> RunStepRow(s, current = false) }
+                }
+            }
         }
     }
 }

@@ -899,6 +899,9 @@ class MainViewModel @JvmOverloads constructor(
     internal val brewKeepAliveForTest: Pair<Boolean, Long?> get() = bgConnection.brewSessionForTest
 
     /** Arm the selected recipe on the runner (the big button's first press). */
+    /** Recipe [recipeId]'s steps, for the runner before it is armed (null: none to show). */
+    fun recipePreviewSteps(recipeId: String): List<coffee.crema.core.StepView>? = guided.docEdits.previewSteps(recipeId)
+
     fun recipeArm(recipeId: String) {
         viewModelScope.launch { recipeRun.arm(recipeId) }
     }

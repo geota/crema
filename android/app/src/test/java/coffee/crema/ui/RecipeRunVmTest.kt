@@ -172,6 +172,18 @@ class RecipeRunVmTest {
         assertTrue(VmHarness.library(vm).recipeInputSettled)
     }
 
+    @Test fun `the ready card lists the recipe's steps before the arm, and the armed run's after`() {
+        val vm = session()
+        val id = builtinId(vm)
+        val before = coffee.crema.ui.brewlog.readySteps(run(vm), id) { vm.recipePreviewSteps(id) }
+        assertTrue(before.size >= 2, "the recipe's own steps, from the core")
+        assertNull(coffee.crema.ui.brewlog.readyNote(run(vm), id), "nothing armed: no start line")
+        assertTrue(arm(vm, id))
+        val armed = coffee.crema.ui.brewlog.readySteps(run(vm), id) { error("armed: the run's steps") }
+        assertEquals(before.map { it.label }, armed.map { it.label })
+        assertNotNull(coffee.crema.ui.brewlog.readyNote(run(vm), id), "armed: how it starts")
+    }
+
     @Test fun `an action the step doesn't take is refused without stopping the route`() {
         val vm = session()
         assertTrue(arm(vm))

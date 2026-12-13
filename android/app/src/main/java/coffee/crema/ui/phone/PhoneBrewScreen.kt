@@ -262,7 +262,7 @@ fun PhoneBrewScreen(
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
             if (manualRecipe != null && ui.recipeRun.onRecipes) {
                 // The recipe runner on the stage-2 boot (R12).
-                coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, wide = false, modifier = Modifier.weight(1f))
+                coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, manualRecipe, wide = false, modifier = Modifier.weight(1f))
             } else if (manualRecipe != null) {
                 // Manual (§3): the current step, the steps and the scale's status.
                 PhoneManualBody(vm, ui, manualRecipe, guidedNow, scaleConnected, onNav, Modifier.weight(1f))
