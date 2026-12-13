@@ -583,8 +583,8 @@ pub use recipe_run::{
     ARMED_SCREEN_HOLD_MS, AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, CaptureAuthority,
     CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, DETACH_WINDOW_MS, DONE_FADE_MS,
     FlowClaim, FlowEnd, LiveBrewSummaryDraft, OpenRunProjection, OwnedShot, OwnerRelease,
-    PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction, RunActionKind, RunArm,
-    RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
+    PendingShot, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction, RunActionKind,
+    RunArm, RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
 };
 pub use recipe_save::{
     CapturedSession, RECENT_SESSIONS, SavePlan, SavePlanRow, SaveSource, TICK_WINDOW_MS,

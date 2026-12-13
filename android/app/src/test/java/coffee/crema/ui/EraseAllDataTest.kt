@@ -33,6 +33,8 @@ class EraseAllDataTest {
     private val stores = listOf(
         "beanLibrary.json", "shots.json", "customProfiles.json", "pinnedProfiles.json",
         "hiddenProfiles.json", "brew-recipes.json", "maintenance.json", "prefs.json",
+        // The unified recipe library (R12) beside the old store it migrated.
+        "recipes.json", "recipe-meta.json", "brew-methods.json", "recipe-notice.json",
         "sawModel.json", "sawModel.corrupt.json", "flowCalibration.json", "flowCalibration.corrupt.json",
         "visualizer.json", "decent.json", "drive.json",
         "last-shot.txt",

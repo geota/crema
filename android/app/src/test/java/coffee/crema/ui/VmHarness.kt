@@ -41,6 +41,18 @@ internal object VmHarness {
      *  AndroidKeyStore (installed by [build] and [relayStore]). */
     val keystore = FakeKeystore()
 
+    /**
+     * The boot the next [build] takes (R12's selector, [AppBoot]): the facade
+     * by default, so the tests written for it keep it; a recipe-runner test
+     * sets [AppBootKind.Recipes], or null for the selector's own choice.
+     * Reset by [end]. Activity-made sessions take the facade too.
+     */
+    @Volatile var boot: AppBootKind? = AppBootKind.Facade
+
+    init {
+        AppBoot.forcedForTest = AppBootKind.Facade
+    }
+
     /** A new factory per call: `AndroidViewModelFactory.getInstance` caches the
      *  first test's Application, whose files dir a later test doesn't use. */
     fun build(store: ViewModelStore): MainViewModel =
@@ -50,6 +62,7 @@ internal object VmHarness {
      *  provider, say): the same set-up before and the same tracking after. */
     fun buildWith(make: () -> MainViewModel): MainViewModel {
         val owner = recordOwner()
+        AppBoot.forcedForTest = boot
         RelayKeyStore.backendForTests = keystore
         // One restore per process: a test's last one never outlives it.
         coffee.crema.restore.RestoreEngine.resetForTest()
@@ -76,6 +89,8 @@ internal object VmHarness {
      * [build] waits 10 s for it, moving the main looper's clock 10 s on.
      */
     fun end(store: ViewModelStore) {
+        boot = AppBootKind.Facade
+        AppBoot.forcedForTest = AppBootKind.Facade
         store.clear()
         idle()
         settleEnded()

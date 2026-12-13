@@ -81,11 +81,11 @@ class RailSplitTest {
     @Test
     fun `the item lists split Devices into Scale and Grinder`() {
         assertEquals(
-            listOf("Brew", "Profiles", "Beans", "History", "Scale", "Grinder", "Settings"),
+            listOf("Brew", "Library", "Beans", "History", "Scale", "Grinder", "Settings"),
             railItems(split = true).map { it.label },
         )
         assertEquals(
-            listOf("Brew", "Profiles", "Beans", "History", "Devices", "Settings"),
+            listOf("Brew", "Library", "Beans", "History", "Devices", "Settings"),
             railItems(split = false).map { it.label },
         )
         assertEquals(listOf("scale", "grinder"), railItems(true).mapNotNull { it.devicesTab })

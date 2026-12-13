@@ -122,9 +122,10 @@ export class RecipeCaptureCoordinator {
 	get settled(): boolean { return !this.#halted && !this.#blocked && !this.#retained && !this.core.recipe_pending_kind(); }
 	get view(): RecipeRunView | null { return JSON.parse(this.core.recipe_run_view_json()) as RecipeRunView | null; }
 
-	async arm(lease: RecipeCaptureLease, at: At, recipeJson: string, arm: unknown, validation: RecipeFacts, fallbackDoseG: number | null): Promise<CaptureCommit> {
+	/** `shotProfiles`: each Shot step's profile body by step id, frozen at arm (§3.5); a Start on a Shot step without one is refused. */
+	async arm(lease: RecipeCaptureLease, at: At, recipeJson: string, arm: unknown, validation: RecipeFacts, fallbackDoseG: number | null, shotProfiles: Record<string, unknown> = {}): Promise<CaptureCommit> {
 		return lease.input(fallbackDoseG, (facts) => {
-			const capture = JSON.parse(this.core.recipe_arm_local_json(JSON.stringify({ facts, at, recipe: JSON.parse(recipeJson), arm, validation }))) as CaptureCommit;
+			const capture = JSON.parse(this.core.recipe_arm_local_json(JSON.stringify({ facts, at, recipe: JSON.parse(recipeJson), arm, validation, shotProfiles }))) as CaptureCommit;
 			return { capture, output: capture };
 		});
 	}

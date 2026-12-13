@@ -3637,6 +3637,14 @@ data class EventProfileUploadFailedInner (
 	val reason: ProfileUploadFailure
 )
 
+/// Generated type representing the anonymous struct variant `StoreSelection` of the `Event` Rust enum
+@Serializable
+data class EventStoreSelectionInner (
+	/// The profile key (the step's profile) and the recipe key (the
+	/// run's recipe).
+	val stored: StoredBrewSelection
+)
+
 /// Generated type representing the anonymous struct variant `ProfileSyncHolds` of the `Event` Rust enum
 @Serializable
 data class EventProfileSyncHoldsInner (
@@ -4302,6 +4310,13 @@ sealed class Event {
 	@Serializable
 	@SerialName("FlowCalibrationChanged")
 	object FlowCalibrationChanged: Event()
+	/// The core prepared a recipe's Shot step (`recipes-unified.md` §3.6):
+	/// the step's profile is now the desired one. The shell writes `stored`
+	/// to its selection store verbatim: it stays the one writer of the
+	/// profile key, and the core decides the value.
+	@Serializable
+	@SerialName("StoreSelection")
+	data class StoreSelection(val content: EventStoreSelectionInner): Event()
 	/// A profile-sync upload landed: the DE1 now holds the effective profile
 	/// with this fingerprint (the shell's desired one, unless it changed
 	/// meanwhile — the newer one follows). A shot start waits for its own.
@@ -9003,6 +9018,17 @@ data class RunHolds (
 	val reloadWaits: Boolean
 )
 
+/// A headless caller.
+@Serializable
+enum class HeadlessSource(val string: String) {
+	@SerialName("mqtt")
+	Mqtt("mqtt"),
+	@SerialName("homeAssistant")
+	HomeAssistant("homeAssistant"),
+	@SerialName("widget")
+	Widget("widget"),
+}
+
 /// A run as both shells and the relay draw it (§3.2). The runner
 /// (`recipe_run`) fills it; before a run it is the armed view of the recipe,
 /// from [`recipe_armed_view`]. The detach offer comes with the machine steps.
@@ -9029,7 +9055,10 @@ data class RecipeRunView (
 	/// Why an armed start-on-pour run hasn't started on a pour (#940): the
 	/// last cup is still on the cup scale, so it waits for the scale to read
 	/// under the threshold. Start stays available. `None` otherwise.
-	val startNote: String? = null
+	val startNote: String? = null,
+	/// What armed this run when it wasn't a tap here (§3.8): the card says
+	/// "Armed by Home Assistant · Undo". `None` for a local arm.
+	val armedBy: HeadlessSource? = null
 )
 
 /// A recipe's estimated run time ([`BrewRecipe::estimated_duration`]).
@@ -9616,6 +9645,12 @@ enum class RunActionKind(val string: String) {
 	/// run, which may be the one that just closed.
 	@SerialName("detach")
 	Detach("detach"),
+	/// Start the named machine step on the DE1 (§3.7): espresso for a Shot
+	/// step, hot water for a Water step, steam for a Steam step. Only the
+	/// core's `recipe_action` sends it, on a machine that takes app starts;
+	/// the run itself changes when the machine reports the flow.
+	@SerialName("startMachine")
+	StartMachine("startMachine"),
 }
 
 /// A run action (§3.10): a compare-and-set on the run and, for a step
@@ -12434,17 +12469,6 @@ sealed class GrinderWriteError {
 	@Serializable
 	@SerialName("Other")
 	data class Other(val content: String): GrinderWriteError()
-}
-
-/// A headless caller.
-@Serializable
-enum class HeadlessSource(val string: String) {
-	@SerialName("mqtt")
-	Mqtt("mqtt"),
-	@SerialName("homeAssistant")
-	HomeAssistant("homeAssistant"),
-	@SerialName("widget")
-	Widget("widget"),
 }
 
 /// What the shell saw the user do. Every kind restarts the countdown the

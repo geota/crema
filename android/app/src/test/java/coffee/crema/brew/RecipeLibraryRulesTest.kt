@@ -3,8 +3,6 @@ package coffee.crema.brew
 import coffee.crema.core.BrewRecipe
 import coffee.crema.core.BrewStep
 import coffee.crema.core.BrewStepKind
-import coffee.crema.core.RecipeLibrary
-import coffee.crema.core.RecipeLibraryMigration
 import coffee.crema.core.StepAdvance
 import coffee.crema.ui.brewlog.isOpenableSourceUrl
 import coffee.crema.ui.brewlog.recipeEstimate
@@ -43,53 +41,6 @@ class RecipeLibraryRulesTest {
     private val builtins = listOf(v60, kasuya, official)
     private val defaults: (String) -> String? = { m ->
         when (m) { "pourover" -> v60.id; "aeropress" -> official.id; else -> null }
-    }
-
-    // ── migration ────────────────────────────────────────────────────
-
-    @Test fun `a dropped legacy starter rewrites the store and repoints its default`() {
-        val legacy = r("recipe:old", name = "V60 classic")
-        val kept = r("recipe:mine", name = "My V60")
-        val env = RecipeFileStore.Envelope(
-            recipes = listOf(legacy, kept),
-            lastUsedByMethod = mapOf("pourover" to legacy.id, "aeropress" to "recipe:x"),
-            hiddenBuiltins = setOf(kasuya.id),
-        )
-        var seen: RecipeLibrary? = null
-        val core: (String) -> String = { input ->
-            seen = CoreJson.decodeFromString(RecipeLibrary.serializer(), input)
-            CoreJson.encodeToString(
-                RecipeLibraryMigration.serializer(),
-                RecipeLibraryMigration(
-                    recipes = listOf(kept),
-                    defaultByMethod = hashMapOf("pourover" to v60.id, "aeropress" to "recipe:x"),
-                    droppedIds = listOf(legacy.id),
-                ),
-            )
-        }
-        val out = RecipeLibraryRules.migrate(env, core)!!
-        // The core saw the whole stored library, pointers included.
-        assertEquals(listOf(legacy.id, kept.id), seen!!.recipes.map { it.id })
-        assertEquals(legacy.id, seen!!.defaultByMethod["pourover"])
-        assertEquals(listOf(kept), out.recipes)
-        assertEquals(v60.id, out.lastUsedByMethod["pourover"])
-        // Hidden built-ins are untouched by the migration.
-        assertEquals(setOf(kasuya.id), out.hiddenBuiltins)
-    }
-
-    @Test fun `an edited starter is kept and the store is not rewritten`() {
-        val edited = r("recipe:old", name = "V60 classic").copy(doseG = 16f)
-        val env = RecipeFileStore.Envelope(listOf(edited), mapOf("pourover" to edited.id))
-        val core: (String) -> String = { input ->
-            val lib = CoreJson.decodeFromString(RecipeLibrary.serializer(), input)
-            CoreJson.encodeToString(
-                RecipeLibraryMigration.serializer(),
-                RecipeLibraryMigration(lib.recipes, lib.defaultByMethod, emptyList()),
-            )
-        }
-        assertNull(RecipeLibraryRules.migrate(env, core))
-        // A core failure never loses data either.
-        assertNull(RecipeLibraryRules.migrate(env) { error("boom") })
     }
 
     // ── defaults + picker ────────────────────────────────────────────
