@@ -52,6 +52,13 @@ describe('the boot admission decision', () => {
 	});
 });
 
+/** The boot selector's own imports, loaded before a test drives the fake
+ * clock: on a slow runner a real module load would outlast the clock's
+ * budget (CI on #1063). */
+async function preloadBoot(): Promise<void> {
+	await Promise.all([import('./app.svelte.js'), import('#lib/history-db/start.js'), import('./app-boot.svelte.js')]);
+}
+
 /** Let the clock run until `done` holds (a lease the app started has ended). */
 async function until(done: () => boolean, ms = 2_000): Promise<void> {
 	for (let i = 0; i < ms && !done(); i++) await vi.advanceTimersByTimeAsync(1);
@@ -115,8 +122,9 @@ test('the real layout on a stage-2 history takes no admission, and the recipe ap
 /** #1063 review 1: a cold load of `/` with the switch on. Brew's bean
  * library migrates on first use, which needs admission: the shell renders
  * no screen until the recipe app has recovered and holds it. */
-test('a cold load of the Brew screen on the recipe boot reads the stores only once admitted', async () => {
+test('a cold load of the Brew screen on the recipe boot reads the stores only once admitted', { timeout: 60_000 }, async () => {
 	const page = await stage2Page(DONE);
+	await preloadBoot();
 	const { mount, unmount, flushSync, createRawSnippet } = await import('svelte');
 	await import('#lib/testing/dom-stubs.js');
 	const Layout = (await import('../../routes/+layout.svelte')).default;
@@ -168,8 +176,9 @@ test('a cold load of the Brew screen on the recipe boot reads the stores only on
 
 /** #1063 review 2.1: a recipe boot that fails over a lost history still
  * shows the history's recovery choices, not only Reload. */
-test('a failed recipe boot over a lost history shows the recovery choices', async () => {
+test('a failed recipe boot over a lost history shows the recovery choices', { timeout: 60_000 }, async () => {
 	const page = await stage2Page(DONE);
+	await preloadBoot();
 	const { mount, unmount, flushSync, createRawSnippet } = await import('svelte');
 	await import('#lib/testing/dom-stubs.js');
 	const Layout = (await import('../../routes/+layout.svelte')).default;
@@ -404,6 +413,7 @@ test('a capture held only in memory fences the history owner and library effects
  * has stopped, so no tab is kept out by one that no longer runs it. */
 test('the recipe app owner is let go when its boot fails and when the app is torn down', async () => {
 	const page = await stage2Page(DONE);
+	await preloadBoot();
 	try {
 		expect((await page.layout()).elsewhere).toBe(false);
 		expect(page.owns()).toBe(true);
@@ -424,6 +434,7 @@ test('the recipe app owner is let go when its boot fails and when the app is tor
  * recovery, builds no app and shows that Crema is open in another tab. */
 test('a second recipe tab shows that Crema is open elsewhere and writes nothing', async () => {
 	const page = await stage2Page(DONE);
+	await preloadBoot();
 	const leave = page.otherOwner();
 	try {
 		const recovery = await import('#lib/history/recipe-boot.js');
