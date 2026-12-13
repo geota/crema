@@ -193,6 +193,28 @@ class RecipeRunVmTest {
         assertFalse(run(vm).stopped)
     }
 
+    @Test fun `a finished run's Done card stays in place of the runner until it is closed`() {
+        val vm = session()
+        val id = builtinId(vm)
+        assertTrue(VmHarness.onMain("start") { vm.recipeRun.armAndStart(id) })
+        var guard = 0
+        while (run(vm).live && guard++ < 20) {
+            val kind = if (run(vm).current?.actions?.next == true) RunActionKind.Next else RunActionKind.MarkDone
+            assertTrue(act(vm, kind), "on through the steps")
+        }
+        val finished = assertNotNull(run(vm).finished, "Done in place of the runner")
+        assertNotNull(finished.totalMs, "the total time the run took")
+        assertEquals(run(vm).view?.done?.runId, finished.card.runId)
+        assertEquals(coffee.crema.ui.brewlog.RunFoot.Start, coffee.crema.ui.brewlog.runFoot(run(vm), id), "the next cup is one Start away")
+        VmHarness.idleUntil("the run's row") { vm.recipeRunRow(finished.card.runId) != null }
+        VmHarness.onMain("close") { vm.dismissRecipeDone(); true }
+        assertNull(run(vm).finished)
+        // The core keeps its card until it fades: a later view must not bring a closed one back.
+        val view = run(vm).view
+        assertNotNull(finishedAfter(null, null, view, System.currentTimeMillis()), "an unclosed card would show")
+        assertNull(finishedAfter(null, null, view, System.currentTimeMillis(), closed = finished.card.runId), "a closed card doesn't come back")
+    }
+
     @Test fun `an action the step doesn't take is refused without stopping the route`() {
         val vm = session()
         assertTrue(arm(vm))

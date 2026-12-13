@@ -6,6 +6,7 @@ import coffee.crema.core.DeviceRole
 import coffee.crema.core.MachineState
 import coffee.crema.core.RecipeIssue
 import coffee.crema.core.IssueTier
+import coffee.crema.core.DoneCard
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunPhase
@@ -52,11 +53,40 @@ data class RecipeRunUi(
     val busy: Boolean = false,
     /** The screen hold now: `holds.screen`, or before `holds.screenUntilMs`. */
     val holdsScreen: Boolean = false,
+    /** The run that just finished, shown in place of the runner until the
+     *  next run moves or the person closes it (#1060). */
+    val finished: FinishedRun? = null,
 ) {
     val onRecipes: Boolean get() = boot == AppBootKind.Recipes
     val live: Boolean get() = runLive(view)
     val armedOrLive: Boolean get() = runArmedOrLive(view)
     val current: StepView? get() = view?.current?.let { id -> view.steps.firstOrNull { it.id == id } }
+}
+
+/**
+ * A finished run's Done card: the core's card (its lines outlive its fade
+ * here), the recipe's name, and the run's total time when this session saw
+ * it run (null: the History row's duration stands in).
+ */
+data class FinishedRun(val card: DoneCard, val recipeName: String?, val totalMs: Long?)
+
+/**
+ * The Done card after [view]: a run moving clears it; the core's new card
+ * (a run id not shown yet) replaces it, with the total from [lastLive], the
+ * last live view of that run; otherwise it stays, past the core's fade. A
+ * card the person [closed] doesn't come back.
+ */
+internal fun finishedAfter(shown: FinishedRun?, lastLive: RecipeRunView?, view: RecipeRunView?, nowWall: Long, closed: String? = null): FinishedRun? {
+    if (runLive(view)) return null
+    val card = view?.done ?: return shown
+    if (card.runId == closed) return null
+    if (shown?.card?.runId == card.runId) return shown.copy(card = card)
+    val same = lastLive?.takeIf { it.runId == card.runId }
+    return FinishedRun(
+        card = card,
+        recipeName = same?.recipeName ?: view.recipeName,
+        totalMs = same?.clock?.let { coffee.crema.ui.brewlog.runClockAt(it, nowWall) },
+    )
 }
 
 /** Running or paused: it holds the picker and the screen (§3.4, §3.13). */
@@ -197,6 +227,8 @@ internal class RecipeRunController(
     // ── The view and the holds ──────────────────────────────────────────
 
     private val viewLock = Any()
+    /** The last live view's run, name and clock: a Done card's total time. */
+    private var lastLive: RecipeRunView? = null
     private var lastViewRaw: String? = null
     private var lastStopped = false
     private var lastKeep: Pair<Boolean, Long?>? = null
@@ -219,9 +251,23 @@ internal class RecipeRunController(
             runCatching { coreJson.decodeFromString(RecipeRunView.serializer().nullable, raw) }
                 .getOrElse { e -> log("Recipe view unreadable: ${e.message}"); return }
         }
-        update { it.copy(view = view, stopped = stopped, holdsScreen = screenHeld(view)) }
+        val finished = synchronized(viewLock) {
+            val before = lastLive
+            if (runLive(view)) lastLive = view
+            finishedAfter(state().finished, before, view, wallClock(), closedRun)
+        }
+        update { it.copy(view = view, stopped = stopped, holdsScreen = screenHeld(view), finished = finished) }
         applyHolds(view)
         wake.trySend(Unit)
+    }
+
+    /** The run whose Done card the person closed. */
+    @Volatile private var closedRun: String? = null
+
+    /** Close the Done card (its runner view comes back). */
+    fun dismissFinished() {
+        closedRun = state().finished?.card?.runId ?: closedRun
+        update { it.copy(finished = null) }
     }
 
     /** `holds.screen`, or a timed hold (Q1's armed start-on-first-pour) not yet over. */

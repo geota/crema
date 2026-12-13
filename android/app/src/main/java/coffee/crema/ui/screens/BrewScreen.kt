@@ -314,6 +314,7 @@ fun BrewScreen(
                 recipe = manualRecipe,
                 wide = true,
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                onNav = onNav,
             ) else if (manualRecipe != null) ManualBody(
                 vm = vm,
                 ui = ui,

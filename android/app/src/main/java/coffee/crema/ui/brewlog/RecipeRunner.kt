@@ -1,6 +1,7 @@
 package coffee.crema.ui.brewlog
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,7 +35,6 @@ import coffee.crema.brew.formatClock
 import coffee.crema.brew.methodIcon
 import coffee.crema.core.BrewRecipe
 import coffee.crema.core.ClockCounts
-import coffee.crema.core.DoneCard
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunClock
@@ -69,7 +69,8 @@ import coffee.crema.ui.theme.JetBrainsMono
  *   steps, nothing else (no clock at 0:00, no second card saying the same).
  * - The big clock is the run's elapsed time; the steps list is as tall as its
  *   steps.
- * - The last cup's Done card until it fades.
+ * - A finished run's Done card in place of the runner (name, total time,
+ *   steps, rating, notes), until the next run moves or it is closed.
  * - The foot: one big button, Start (one tap arms and starts) → End.
  */
 
@@ -120,8 +121,6 @@ internal fun stepFigure(clock: StepClock?, target: String?, now: Long): String? 
     return target
 }
 
-/** The last cup's card, until it fades. */
-internal fun doneCard(view: RecipeRunView?, now: Long): DoneCard? = view?.done?.takeIf { now < it.fadesAtMs }
 
 /** The runner's caption: the phase, or the current step running. */
 internal fun runCaption(run: RecipeRunUi): String = when (run.view?.phase) {
@@ -177,7 +176,14 @@ internal fun readyNote(run: RecipeRunUi, recipeId: String): String? {
 
 /** The runner's page: the steps beside the current step on a wide screen, stacked on a phone. */
 @Composable
-internal fun RecipeRunnerBody(vm: MainViewModel, ui: MainUiState, recipe: BrewRecipe, wide: Boolean, modifier: Modifier = Modifier) {
+internal fun RecipeRunnerBody(
+    vm: MainViewModel,
+    ui: MainUiState,
+    recipe: BrewRecipe,
+    wide: Boolean,
+    modifier: Modifier = Modifier,
+    onNav: (String) -> Unit = {},
+) {
     val run = ui.recipeRun
     val now = rememberRunNow(run)
     if (!run.live) {
@@ -185,7 +191,10 @@ internal fun RecipeRunnerBody(vm: MainViewModel, ui: MainUiState, recipe: BrewRe
             modifier.testTag("recipe-runner").verticalScroll(rememberScrollState()).then(if (wide) Modifier else Modifier.padding(horizontal = 16.dp)),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            RunReadyCard(vm, ui, recipe)
+            // The run that just finished, in place of the runner: the next
+            // cup (armed under it by the core) waits for Start.
+            val finished = run.finished
+            if (finished != null) RunDoneCard(vm, ui, finished, onNav) else RunReadyCard(vm, ui, recipe)
             StoppedLine(run)
         }
         return
@@ -212,6 +221,57 @@ internal fun RecipeRunnerBody(vm: MainViewModel, ui: MainUiState, recipe: BrewRe
             RunStepCard(vm, run, now, Modifier.fillMaxWidth())
             StoppedLine(run)
             RunStepsCard(run, Modifier.fillMaxWidth(), scroll = false)
+        }
+    }
+}
+
+/** A finished run: its name, total time, steps, rating and what's next. */
+@Composable
+private fun RunDoneCard(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.FinishedRun, onNav: (String) -> Unit) {
+    val row = remember(f.card.runId, ui.history.version) { vm.recipeRunRow(f.card.runId) }
+    val total = f.totalMs ?: row?.durationMs?.takeIf { it > 0 }
+    CremaCard(Modifier.fillMaxWidth().testTag("recipe-run-done")) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Eyebrow("Done", color = MaterialTheme.colorScheme.primary)
+                androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                coffee.crema.ui.components.PhIcon(
+                    "x",
+                    sizeDp = 18,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentDescription = "Close",
+                    modifier = Modifier
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) { vm.dismissRecipeDone() }
+                        .testTag("recipe-done-close"),
+                )
+            }
+            Text(f.recipeName ?: "Recipe", style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            total?.let {
+                Text(
+                    formatClock(it),
+                    style = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium, fontSize = 40.sp, lineHeight = 44.sp, fontFeatureSettings = "tnum"),
+                    modifier = Modifier.testTag("recipe-done-total"),
+                )
+            }
+            f.card.lines.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            listOfNotNull(f.card.resetLine, f.card.grindLine).forEach { Note(it) }
+            if (row != null) {
+                coffee.crema.ui.components.CremaStarRating(
+                    value = row.rating ?: 0,
+                    onChange = { r -> vm.updateShot(row.id, r, row.notes.orEmpty()) },
+                    modifier = Modifier.padding(top = 4.dp).testTag("recipe-done-rating"),
+                )
+                CremaButton(
+                    onClick = { vm.openShotInHistory(row.id); onNav("history") },
+                    variant = CremaButtonVariant.Text,
+                    icon = "pencil-simple",
+                    label = "Notes in History",
+                    modifier = Modifier.testTag("recipe-done-history"),
+                )
+            }
         }
     }
 }
@@ -297,18 +357,12 @@ private fun RunStepRow(s: StepView, current: Boolean) {
 private fun RunStepCard(vm: MainViewModel, run: RecipeRunUi, now: Long, modifier: Modifier) {
     val view = run.view
     val current = run.current
-    val done = doneCard(view, now)
     CremaCard(modifier.testTag("recipe-run-card")) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             when {
-                done != null -> {
-                    Eyebrow("Done", color = MaterialTheme.colorScheme.primary)
-                    done.lines.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                    listOfNotNull(done.resetLine, done.grindLine).forEach { Note(it) }
-                }
                 current != null && run.live -> {
                     // The step's label and numbers are its highlighted row;
                     // the card adds its text, time left, progress and actions.

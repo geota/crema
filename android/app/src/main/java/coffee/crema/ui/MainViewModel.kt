@@ -906,6 +906,15 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch { recipeRun.arm(recipeId) }
     }
 
+    /** Close the recipe's Done card. */
+    fun dismissRecipeDone() = recipeRun.dismissFinished()
+
+    /** The History row a finished run [runId] wrote: its run-only row, else its first. */
+    fun recipeRunRow(runId: String): coffee.crema.history.ShotRow? =
+        library.historyRows().filter { row ->
+            ((row.run as? kotlinx.serialization.json.JsonObject)?.get("runId") as? kotlinx.serialization.json.JsonPrimitive)?.content == runId
+        }.let { rows -> rows.firstOrNull { it.runOnly } ?: rows.firstOrNull() }
+
     /** The foot's Start on recipe [recipeId] that isn't armed yet: arm it and start it, one tap. */
     fun recipeStart(recipeId: String) {
         viewModelScope.launch { recipeRun.armAndStart(recipeId) }
