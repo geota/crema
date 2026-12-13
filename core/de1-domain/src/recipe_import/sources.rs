@@ -74,6 +74,7 @@ pub(super) fn dsx2(source: &str) -> Result<Draft, String> {
     d.profile = Some(ProfileRef {
         name: title.to_owned(),
         embedded: None,
+        source_id: None,
     });
     let dose = match app.get("grinder_dose_weight") {
         None => None,
@@ -313,6 +314,7 @@ pub(super) fn decenza(v: &Value) -> Result<Draft, String> {
         d.profile = Some(ProfileRef {
             name: title.to_owned(),
             embedded,
+            source_id: None,
         });
         d.steps.push(shot(title, dose, y, offset));
     }
@@ -414,6 +416,7 @@ pub(super) fn decaid(v: &Value) -> Result<Draft, String> {
     d.profile = Some(ProfileRef {
         name: title.clone(),
         embedded: Some(profile),
+        source_id: None,
     });
     let dose = optional_number(c, "targetDoseWeight")?;
     if dose.is_some_and(|g| g < 0.0) {
@@ -527,5 +530,143 @@ pub(super) fn xbloom(v: &Value) -> Result<Draft, String> {
     // A bypass block and per-pour temperature/flow/pattern are real semantics,
     // not mere presentation; until the runner supports them, keep it whole.
     d.require("xbloom-pour-settings");
+    Ok(d)
+}
+
+/// The profile a Crema Shot step names: its id, or a bean choice's fallback.
+pub(crate) fn crema_profile_id(step: &Value) -> Option<&str> {
+    let p = &step["profile"];
+    if p["type"] == "beanProfile" {
+        p["fallbackId"].as_str()
+    } else {
+        p["id"].as_str()
+    }
+}
+
+/// Top-level recipe keys a Crema share file's reader sets itself or drops.
+const CREMA_OWN_KEYS: &[&str] = &[
+    "v",
+    "id",
+    "name",
+    "steps",
+    "brew",
+    "usually",
+    "grinderSettings",
+    "requires",
+    "notes",
+    "drinker",
+    "createdAt",
+    "updatedAt",
+    "lastUsedAt",
+    "deletedAt",
+    "pinRank",
+    "provenance",
+    "importSource",
+];
+
+/// A Crema share file (`recipe_share`). The recipe passes through whole;
+/// custom profiles come embedded, built-ins by id; the grinder and the
+/// vessels are matched again by name, as for the outside formats.
+pub(super) fn crema(v: &Value) -> Result<Draft, String> {
+    let newer = || crate::recipe_share::NEEDS_NEWER_CREMA.to_owned();
+    match v["version"].as_u64() {
+        Some(n) if n == u64::from(crate::recipe_share::CREMA_RECIPE_VERSION) => {}
+        Some(n) if n > u64::from(crate::recipe_share::CREMA_RECIPE_VERSION) => return Err(newer()),
+        _ => return Err("Crema: invalid version".into()),
+    }
+    let recipe = v["recipe"].as_object().ok_or("Crema: missing recipe")?;
+    if recipe
+        .get("v")
+        .and_then(Value::as_u64)
+        .is_none_or(|n| n > u64::from(crate::recipe::RECIPE_DOC_V))
+    {
+        return Err(newer());
+    }
+    let name = recipe.get("name").and_then(text).unwrap_or("");
+    let mut d = Draft::new("crema", name, v.clone());
+    let refs = &v["refs"];
+    let mut steps = match recipe.get("steps") {
+        None => Vec::new(),
+        Some(Value::Array(s)) => s.clone(),
+        Some(_) => return Err("Crema: steps is not a list".into()),
+    };
+    for (i, step) in steps.iter_mut().enumerate() {
+        let Some(o) = step.as_object_mut() else {
+            continue;
+        };
+        if let Some(Value::String(vessel)) = o.remove("vesselId")
+            && let Some(c) = refs["containers"]
+                .as_array()
+                .and_then(|cs| cs.iter().find(|c| c["id"] == vessel.as_str()))
+            && let Some(cname) = text(&c["name"])
+        {
+            d.containers
+                .push(Reference::container(i, cname, number(&c["emptyWeightG"])));
+        }
+    }
+    let embedded = v["profiles"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut custom: Vec<&str> = steps
+        .iter()
+        .filter(|s| s["kind"] == "shot")
+        .filter_map(crema_profile_id)
+        .filter(|id| embedded.iter().any(|e| e["id"] == *id))
+        .collect();
+    custom.sort_unstable();
+    custom.dedup();
+    match custom.as_slice() {
+        [] => {}
+        [id] => {
+            let entry = embedded
+                .iter()
+                .find(|e| e["id"] == *id)
+                .ok_or("Crema: profile missing")?;
+            let profile = super::read_profile(&entry["profile"].to_string())?;
+            d.profile = Some(ProfileRef {
+                name: profile.name.clone(),
+                embedded: Some(profile),
+                source_id: Some((*id).to_owned()),
+            });
+        }
+        _ => {
+            return Err(
+                "Crema: a recipe with more than one custom profile can't be imported yet".into(),
+            );
+        }
+    }
+    d.steps = steps;
+    d.brew = recipe.get("brew").cloned().unwrap_or(Value::Null);
+    d.notes = recipe.get("notes").and_then(text).map(str::to_owned);
+    d.drinker = recipe.get("drinker").and_then(text).map(str::to_owned);
+    if let Some(Value::Array(tags)) = recipe.get("requires") {
+        for tag in tags.iter().filter_map(Value::as_str) {
+            d.require(tag);
+        }
+    }
+    let usually = recipe.get("usually").cloned().unwrap_or_default();
+    if let Some(cname) = text(&usually["coffee"]["name"]) {
+        d.coffee = Some(Reference::coffee(
+            cname,
+            text(&usually["coffee"]["roaster"]),
+        ));
+    }
+    if let Some(gid) = usually["grinderId"].as_str()
+        && let Some(g) = refs["grinders"]
+            .as_array()
+            .and_then(|gs| gs.iter().find(|g| g["id"] == gid))
+    {
+        d.grinder = Some(Reference::grinder(
+            text(&g["presetId"]),
+            text(&g["name"]),
+            Value::Null,
+        ));
+    }
+    if let Some(Value::Array(gs)) = recipe.get("grinderSettings") {
+        d.grinder_settings.clone_from(gs);
+    }
+    d.extra = recipe
+        .iter()
+        .filter(|(k, _)| !CREMA_OWN_KEYS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     Ok(d)
 }

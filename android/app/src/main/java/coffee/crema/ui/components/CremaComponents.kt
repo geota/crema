@@ -2410,7 +2410,7 @@ data class RailItem(
 
 private val cremaRailItems = listOf(
     RailItem("brew", "coffee", "Brew"),
-    RailItem("profiles", "list-bullets", "Profiles"),
+    RailItem("profiles", "list-bullets", "Library"),
     RailItem("beans", "coffee-bean", "Beans"),
     RailItem("history", "chart-line", "History"),
     RailItem("scale", "scales", "Devices"),

@@ -361,6 +361,7 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "BackgroundConnectionController.setForeground(Boolean)" to "service gate input",
     "BackgroundConnectionController.setBackgroundStartAllowed(Boolean)" to "service gate input",
     "BackgroundConnectionController.setKeepAliveLockUntil(Long?)" to "runtime wake-lock deadline (not persisted)",
+    "BackgroundConnectionController.setBrewSessionLockUntil(Long?)" to "runtime wake-lock deadline (not persisted)",
 )
 
 /** Snapshot fields that are not settings: identity and bookkeeping. */

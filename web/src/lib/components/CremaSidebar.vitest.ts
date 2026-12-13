@@ -51,7 +51,7 @@ describe('railItems', () => {
 	it('splits Devices into Scale and Grinder, digits top to bottom', () => {
 		expect(railItems(true, 'grinder').map((i) => `${i.kbd}:${i.label}:${i.href}`)).toEqual([
 			'1:Brew:/',
-			'2:Profiles:/profiles',
+			'2:Library:/profiles',
 			'3:Beans:/beans',
 			'4:History:/history',
 			'5:Scale:/scale',
@@ -63,7 +63,7 @@ describe('railItems', () => {
 	it('keeps one Devices item, on the last tab, when there is no room', () => {
 		expect(railItems(false, 'grinder').map((i) => `${i.kbd}:${i.label}:${i.href}`)).toEqual([
 			'1:Brew:/',
-			'2:Profiles:/profiles',
+			'2:Library:/profiles',
 			'3:Beans:/beans',
 			'4:History:/history',
 			'5:Devices:/scale?tab=grinder',
@@ -132,7 +132,7 @@ describe('CremaSidebar', () => {
 		render();
 		expect(links().map((l) => l.label)).toEqual([
 			'Brew',
-			'Profiles',
+			'Library',
 			'Beans',
 			'History',
 			'Scale',
@@ -153,7 +153,7 @@ describe('CremaSidebar', () => {
 		visit('/scale');
 		media.set(false);
 		flushSync();
-		expect(links().map((l) => l.label)).toEqual(['Brew', 'Profiles', 'Beans', 'History', 'Devices', 'Settings']);
+		expect(links().map((l) => l.label)).toEqual(['Brew', 'Library', 'Beans', 'History', 'Devices', 'Settings']);
 		const devices = () => links().find((l) => l.label === 'Devices')!;
 		expect(devices().href).toBe('/scale');
 

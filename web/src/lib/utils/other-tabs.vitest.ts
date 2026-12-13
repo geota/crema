@@ -13,6 +13,7 @@ import { coerceBean } from '#lib/bean/model.js';
 import { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import { CustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
 import { RecipeStore } from '#lib/brew/recipes.svelte.js';
+import { recipeCall } from '#lib/wasm/de1_wasm.js';
 import { MaintenanceStore } from '#lib/maintenance/store.svelte.js';
 import { ProfileStore } from '#lib/profiles/store.svelte.js';
 import { SettingsStore } from '#lib/settings/store.svelte.js';
@@ -223,8 +224,16 @@ describe('the other stores', () => {
 		otherTabWrites('crema.brewMethods.custom.v1', [
 			{ id: 'm1', label: 'Siphon', createdAt: 1, deletedAt: null }
 		]);
-		otherTabWrites('crema.brewRecipes.v1', [{ id: 'r1', method: 'pourover', name: 'Mine', deletedAt: null }]);
-		otherTabWrites('crema.brewRecipes.lastUsed.v1', { pourover: 'r1' });
+		// The other tab's unified library: a recipe it just ran.
+		const row = JSON.parse(
+			recipeCall(
+				'recipe_from_legacy',
+				JSON.stringify({
+					recipe: { id: 'r1', method: 'pourover', name: 'Mine', doseG: 15, waterG: 250, steps: [], createdAt: 1, updatedAt: 1 }
+				})
+			)
+		) as Record<string, unknown>;
+		otherTabWrites('crema.recipes.v1', [{ ...row, lastUsedAt: 5 }]);
 		otherTabWrites('crema.brewRecipes.hiddenBuiltins.v1', ['b1']);
 		expect(methods.get('m1')).toBeDefined();
 		expect(recipes.get('r1')).toBeDefined();

@@ -28,15 +28,15 @@ fun holdsScreen(input: ScreenHoldInput): Boolean = runCatching {
 
 /**
  * The input for the state on screen. [firmwareFlashing] comes from the
- * firmware controller. Until recipes-unified's `run_holds().screen` lands, the
- * run's part is the guided brew's answer (#636).
+ * firmware controller. The run's part is `RunHolds.screen` (and its timed
+ * hold) on the recipe boot, else the guided brew's answer (#636): see
+ * [runHoldsScreen].
  */
 fun MainUiState.screenHoldInput(firmwareFlashing: Boolean, idleHoldsScreen: Boolean = false): ScreenHoldInput = ScreenHoldInput(
     settingOn = keepScreenOnBrew,
     shotRunning = shotInProgress,
     machineState = machineStateName,
-    runHoldsScreen = guidedBrew.live &&
-        coffee.crema.ui.brewlog.GuidedSetupRules.holdsScreenOn(guidedBrew.recipe, guidedBrew.stepIndex),
+    runHoldsScreen = runHoldsScreen(),
     firmwareFlashing = firmwareFlashing,
     idleHoldsScreen = idleHoldsScreen,
 )

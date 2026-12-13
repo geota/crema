@@ -251,6 +251,14 @@ fun BrewScreen(
                 onPickRecipe = vm::pickRecipe,
                 pickLock = pickLock,
                 onOpenRecipes = { onNav(coffee.crema.ui.NavRestore.PROFILES_RECIPES) },
+                recipeNotice = {
+                    coffee.crema.ui.brewlog.RecipeMigrationNotice(
+                        ui.recipeMigrationNotice,
+                        onDismiss = vm::dismissRecipeMigrationNotice,
+                        recipeBoot = ui.recipeRun.onRecipes,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                },
                 onNewRecipe = {
                     vm.openRecipeEdit(
                         coffee.crema.ui.brewlog.RecipeEditOwner.BREW,
@@ -271,7 +279,7 @@ fun BrewScreen(
                 onOpenQuick = { quickOpen = true },
                 // Footer/empty-state routes — mirror ProfilesScreen/BeansScreen wiring
                 // (start a fresh editor in the VM, then route to its screen).
-                onOpenProfiles = { onNav(coffee.crema.ui.NavRestore.PROFILES_ALL) },
+                onOpenProfiles = { onNav(coffee.crema.ui.NavRestore.PROFILES_ONLY) },
                 onNewProfile = { vm.startNewProfile(coffee.crema.core.SaveOrigin.Brew); onNav("profile-edit") },
                 // Edit the active profile — custom edits in place, built-in edits a
                 // copy (ProfilesScreen parity); no active profile → start a new one.
@@ -297,7 +305,12 @@ fun BrewScreen(
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp))
             // Manual's page (brew-modes §3), the guided-brew engine.
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
-            if (manualRecipe != null) ManualBody(
+            if (manualRecipe != null && ui.recipeRun.onRecipes) coffee.crema.ui.brewlog.RecipeRunnerBody(
+                vm = vm,
+                ui = ui,
+                wide = true,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            ) else if (manualRecipe != null) ManualBody(
                 vm = vm,
                 ui = ui,
                 recipe = manualRecipe,
@@ -566,6 +579,7 @@ fun BrewScreen(
                     // Manual (§3): Steam and Flush go, Hot water stays, and
                     // Coffee becomes Start brew (the session's controls while it runs).
                     manualControls = manualRecipe?.let { r ->
+                        if (ui.recipeRun.onRecipes) return@let { coffee.crema.ui.brewlog.RecipeRunnerControls(vm, ui, r) }
                         {
                             val setup by vm.guidedSetup.collectAsStateWithLifecycle()
                             coffee.crema.ui.brewlog.ManualControls(
@@ -757,6 +771,8 @@ private fun BrewHeader(
     /** The picker lock while a shot or guided brew runs (§4). */
     pickLock: coffee.crema.core.BrewPickLock?,
     onOpenRecipes: () -> Unit,
+    /** The migration notice at the top of the picker's Recipes (§5.2). */
+    recipeNotice: @Composable () -> Unit = {},
     onNewRecipe: () -> Unit,
     /** Duplicate (a built-in) or edit the selected recipe. */
     onEditRecipe: () -> Unit,
@@ -799,6 +815,7 @@ private fun BrewHeader(
             onPickRecipe = onPickRecipe,
             pickLock = pickLock,
             onOpenRecipes = onOpenRecipes,
+            recipeNotice = recipeNotice,
             onNewRecipe = onNewRecipe,
             onEditRecipe = onEditRecipe,
             uploading = uploading,
@@ -848,6 +865,7 @@ private fun ProfileBlock(
     onPickRecipe: (String) -> Unit,
     pickLock: coffee.crema.core.BrewPickLock?,
     onOpenRecipes: () -> Unit,
+    recipeNotice: @Composable () -> Unit,
     onNewRecipe: () -> Unit,
     onEditRecipe: () -> Unit,
     uploading: Boolean,
@@ -920,8 +938,8 @@ private fun ProfileBlock(
             PopCard {
                 // Type-to-filter (web HeaderPicker). State lives in the popup
                 // content, so closing the picker resets the query. One list,
-                // two sections (brew-modes owner revision): the DE1 profiles
-                // (Espresso), then the recipes (Manual); the search filters both.
+                // two sections (recipes-unified §5.2): the recipes, then the
+                // profiles; the search filters both.
                 var query by remember { mutableStateOf("") }
                 CremaSearchPill(
                     query = query,
@@ -959,8 +977,24 @@ private fun ProfileBlock(
                 }
                 val summaries = remember(recipes) { recipes.associate { it.id to coffee.crema.ui.BrewSelectionRules.summary(it) } }
                 PopList {
+                    if (shownRecipes.isNotEmpty()) {
+                        PickerSectionHead("Recipes", Modifier.testTag("pick-section-recipes"))
+                        if (q.isEmpty()) recipeNotice()
+                    }
+                    shownRecipes.forEach { r ->
+                        RecipePickRow(
+                            recipe = r,
+                            summary = summaries[r.id],
+                            active = r.id == recipe?.id,
+                            enabled = pickLock?.recipesLocked != true,
+                            onClick = { open = false; onPickRecipe(r.id) },
+                        )
+                    }
                     if (shownProfiles.isNotEmpty()) {
-                        PickerSectionHead("Espresso profiles", Modifier.testTag("pick-section-profiles"))
+                        PickerSectionHead(
+                            "Profiles",
+                            Modifier.padding(top = if (shownRecipes.isEmpty()) 0.dp else 8.dp).testTag("pick-section-profiles"),
+                        )
                     }
                     shownProfiles.forEach { p ->
                         val isActive = p.id == active?.id
@@ -988,21 +1022,6 @@ private fun ProfileBlock(
                             // 2nd line = author; blank → Built-in / Custom (proto .bh-pick-meta).
                             meta = p.author.takeIf { it.isNotBlank() }
                                 ?: if (p.source == "builtin") "Built-in" else "Custom",
-                        )
-                    }
-                    if (shownRecipes.isNotEmpty()) {
-                        PickerSectionHead(
-                            "Manual recipes",
-                            Modifier.padding(top = if (shownProfiles.isEmpty()) 0.dp else 8.dp).testTag("pick-section-recipes"),
-                        )
-                    }
-                    shownRecipes.forEach { r ->
-                        RecipePickRow(
-                            recipe = r,
-                            summary = summaries[r.id],
-                            active = r.id == recipe?.id,
-                            enabled = pickLock?.recipesLocked != true,
-                            onClick = { open = false; onPickRecipe(r.id) },
                         )
                     }
                 }

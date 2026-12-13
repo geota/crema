@@ -33,6 +33,8 @@ internal class ScaleController(
     private val refreshStopTargets: () -> Unit,
     /** Tear the scale link down for the reconnect supervisor. */
     private val presumeDead: suspend (String) -> Unit,
+    /** The dose scale's twin of [presumeDead]. */
+    private val presumeDoseDead: suspend (String) -> Unit = {},
     /** A scale-button press mapped to Next step: the guided brew's own skip. */
     private val skipBrewStep: () -> Unit = {},
     /** A press put the DE1 to sleep: not idleness, so no screensaver (as the
@@ -133,6 +135,15 @@ internal class ScaleController(
             appendLog("Scale link dead: ${event.content.reason.string}")
             if (uiState().scaleState == ScaleBleManager.State.READY) {
                 scope.launch { presumeDead(event.content.reason.string) }
+            }
+        }
+        lane.on<Event.DoseScaleLinkDead> { event ->
+            // The dose slot's dead link (as ScaleLinkDead): tear it down so its
+            // reconnect supervisor recovers it, only while it still claims READY.
+            updateLive { it.copy(doseScaleWeightG = null) }
+            appendLog("Dose scale link dead: ${event.content.reason.string}")
+            if (uiState().doseScale.link == ScaleBleManager.State.READY) {
+                scope.launch { presumeDoseDead(event.content.reason.string) }
             }
         }
         lane.on<Event.ScaleButtonPressed> { event ->

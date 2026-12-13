@@ -128,6 +128,8 @@ class UiStore(initial: MainUiState) {
 
     internal val recipeLibraryBlocked: Boolean get() = synchronized(libraryGate) { blocked || token != null }
     internal val recipeCutInFlight: Boolean get() = synchronized(libraryGate) { token != null }
+    /** A failed cut left the library waiting for its recovery (no cut in flight). */
+    internal val recipeLibraryHeld: Boolean get() = synchronized(libraryGate) { blocked && token == null }
 
     internal fun requireLibraryWritable() = synchronized(libraryGate) {
         check(!blocked && token == null) { "Recipe capture is awaiting its durable library acknowledgement" }

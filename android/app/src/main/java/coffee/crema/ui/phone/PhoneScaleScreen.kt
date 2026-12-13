@@ -159,6 +159,7 @@ fun PhoneScaleScreen(
                     onFill = vm::setDoseScaleFillBrew,
                     onDisconnect = vm::disconnectDoseScale,
                     onForget = vm::forgetDoseScale,
+                    onRetry = vm::retryDoseScaleNow,
                     onChooseAnother = { onConnect("choose-dose-scale") },
                     buttonsRows = { DoseScaleButtonsRows(vm, ui, phone = true) },
                 )

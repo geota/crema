@@ -19,7 +19,7 @@ import type { DeletedShot, RestorePlan, StorePlan, VisualizerSyncPrefs } from '#
 import type { Bean, Roaster } from '#lib/bean/model.js';
 import { sampleCountOf, type AnyShot, type StoredShot } from '#lib/history/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
-import type { BrewRecipe, CustomBrewMethod } from '#lib/core/crema-core.js';
+import type { CustomBrewMethod } from '#lib/core/crema-core.js';
 import type { PreparedBackup, RestoreStep, WebMode } from './engine';
 import { p3RowsOf } from '#lib/history/p3-rows.js';
 
@@ -414,7 +414,7 @@ async function readBack(app: App) {
 		),
 		recipes: {
 			methods: byId(app.methods().everything as CustomBrewMethod[]),
-			recipes: byId(recipes.ownRecipes as BrewRecipe[]),
+			recipes: byId(recipes.ownRecipes),
 			meta: { defaults: recipeMeta.defaults ?? {}, hidden: sorted(recipeMeta.hiddenBuiltins ?? []) }
 		},
 		beans: {
@@ -463,7 +463,12 @@ const SKIP: Record<string, string> = {
 	// A web device's LocalState always says `shell: "web"`: an Android device's
 	// extras rule is RestoreMatrixTest.kt's.
 	'settings: replace applies, extras only from the same shell': 'the device is Android',
-	"settings: a line with no _shell is Android's": 'the device is Android'
+	"settings: a line with no _shell is Android's": 'the device is Android',
+	// The unified library keeps no per-method pointers (recipes-unified §8): a
+	// method's default is its last-used recipe, so a pointer at a recipe the
+	// library doesn't hold has nothing to land on. Android keeps them until R12.
+	"recipe meta: merge keeps a pointer here and fills gaps": 'web has no recipe pointers (R10)',
+	"recipe meta: replace takes the backup's": 'web has no recipe pointers (R10)'
 };
 
 /**

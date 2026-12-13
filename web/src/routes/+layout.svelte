@@ -17,7 +17,8 @@
 	 */
 	import { onMount, onDestroy, untrack } from 'svelte';
 	import '../app.css';
-	import { createCremaApp, type CremaApp } from '#lib/state/index.js';
+	import { type CremaApp } from '#lib/state/index.js';
+	import { bootedRecipeView, createBootedApp } from '#lib/state/app-boot.svelte.js';
 	import { CremaSidebar } from '#lib/components/index.js';
 	import DebugPanel from '#lib/shell/DebugPanel.svelte';
 	import ReconnectStrip from '#lib/shell/ReconnectStrip.svelte';
@@ -121,9 +122,11 @@
 	 * parked update offer.
 	 */
 	function reloadInputs(): ReloadInputs {
+		// A recipe run on the core holds a reload as a live guided brew does.
+		const recipeHolds = bootedRecipeView()?.holds;
 		return reloadInputsOf(
 			app?.state.current ?? null,
-			getGuidedBrewStore().phase,
+			recipeHolds?.reloadWaits ? 'running' : getGuidedBrewStore().phase,
 			app?.firmware.running ?? false
 		);
 	}
@@ -275,7 +278,8 @@
 		try {
 			// Thread the runtime into the orchestrator so its Visualizer side
 			// effects (queue lifecycle, shot-completion upload) run on it.
-			app = await createCremaApp(runtime);
+			// The boot selector: the recipe app on the stage-2 history, else the old facade.
+			app = await createBootedApp(runtime);
 			loadState = 'ready';
 			retryDecent();
 		} catch (err) {
@@ -292,7 +296,8 @@
 			displayClock.configure(null, null, false);
 			return;
 		}
-		const runHoldsScreen = getGuidedBrewStore().wantsWakeLock;
+		// The old facade's guided brew, or the core's recipe run (`RunHolds.screen`).
+		const runHoldsScreen = getGuidedBrewStore().wantsWakeLock || (bootedRecipeView()?.holds.screen ?? false);
 		const prefs = getSettingsStore().current;
 		const snap = a.state.current;
 		displayClock.configure({

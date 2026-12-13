@@ -17,7 +17,7 @@ describe('nav items', () => {
 	});
 
 	it('orders the tabs as Android does, without Settings', () => {
-		expect(PHONE_TABS.map((t) => t.label)).toEqual(['Brew', 'Devices', 'Profiles', 'Beans', 'History']);
+		expect(PHONE_TABS.map((t) => t.label)).toEqual(['Brew', 'Devices', 'Library', 'Beans', 'History']);
 	});
 
 	it('lights a tab on its pushed routes, and Brew only on /', () => {
@@ -69,7 +69,7 @@ describe('PhoneTabBar', () => {
 		expect(links.map((a) => a.textContent?.trim())).toEqual([
 			'Brew',
 			'Devices',
-			'Profiles',
+			'Library',
 			'Beans',
 			'History'
 		]);

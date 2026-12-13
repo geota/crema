@@ -1353,6 +1353,8 @@ mod recipe_overlay {
         assert_eq!(packets(&core.on_tick(1_000)).len(), 1);
         let _ = state(&mut core, 6, 5, 40_000);
         let out = state(&mut core, 2, 0, 50_000);
+        let saved = core.take_recipe_session_change().expect("its checkpoint");
+        assert!(saved.session_only, "close-pending is saved, nothing closed");
         assert!(core.pending_recipe_handoffs.is_empty());
         assert_ne!(statuses(&core)[1], StepStatus::Unconfirmed);
         assert_eq!(

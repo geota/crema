@@ -125,7 +125,9 @@ pub enum BackupLine {
     Grinder(Box<Grinder>),
     /// A container record (#668).
     Container(Box<Container>),
-    Recipe(Box<BrewRecipe>),
+    /// A recipe row, verbatim with `kind` removed, and its id: the old
+    /// `BrewRecipe` shape or the unified library's (recipes-unified §7.2).
+    Recipe(Box<serde_json::Value>, String),
     Method(Box<CustomBrewMethod>),
     /// A custom profile, verbatim with `kind` removed, and its id.
     Profile(serde_json::Value, String),
@@ -196,8 +198,9 @@ pub enum ParsedBackupLine {
     Container {
         container: Box<Container>,
     },
+    /// Either shape, verbatim: the store's load reads both (§7.2).
     Recipe {
-        recipe: Box<BrewRecipe>,
+        recipe: Box<serde_json::Value>,
     },
     BrewMethod {
         method: Box<CustomBrewMethod>,
@@ -255,7 +258,7 @@ pub fn parse_backup_line_parsed(line: &[u8]) -> ParsedBackupLine {
         Ok(BackupLine::Roaster(roaster)) => ParsedBackupLine::Roaster { roaster },
         Ok(BackupLine::Grinder(grinder)) => ParsedBackupLine::Grinder { grinder },
         Ok(BackupLine::Container(container)) => ParsedBackupLine::Container { container },
-        Ok(BackupLine::Recipe(recipe)) => ParsedBackupLine::Recipe { recipe },
+        Ok(BackupLine::Recipe(recipe, _)) => ParsedBackupLine::Recipe { recipe },
         Ok(BackupLine::Method(method)) => ParsedBackupLine::BrewMethod { method },
         Ok(BackupLine::Profile(profile, id)) => ParsedBackupLine::Profile { id, profile },
         Ok(BackupLine::Singleton(which, value)) => ParsedBackupLine::Singleton {
@@ -378,7 +381,19 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
         "container" => crate::container::coerce_container(&row)
             .map(|c| BackupLine::Container(Box::new(c)))
             .ok_or(LineError::BadRow),
-        "recipe" => Ok(BackupLine::Recipe(Box::new(typed(row)?))),
+        "recipe" => {
+            let mut row = row;
+            let id = row
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or(LineError::BadRow)?
+                .to_owned();
+            if let Some(map) = row.as_object_mut() {
+                map.remove("kind");
+            }
+            Ok(BackupLine::Recipe(Box::new(row), id))
+        }
         "brewMethod" => Ok(BackupLine::Method(Box::new(typed(row)?))),
         "profile" => {
             let mut row = row;
@@ -895,9 +910,9 @@ impl BackupScan {
                     self.manifest.containers.push(c.id);
                 }
             }
-            BackupLine::Recipe(r) => {
-                if self.row(RowStore::Recipes, &r.id) {
-                    self.manifest.recipes.push(r.id);
+            BackupLine::Recipe(_, id) => {
+                if self.row(RowStore::Recipes, &id) {
+                    self.manifest.recipes.push(id);
                 }
             }
             BackupLine::Method(m) => {
@@ -1016,8 +1031,9 @@ pub enum BackupRecord {
     Container {
         container: Box<Container>,
     },
+    /// Either shape, verbatim: the store's load reads both (§7.2).
     Recipe {
-        recipe: Box<BrewRecipe>,
+        recipe: Box<serde_json::Value>,
     },
     BrewMethod {
         method: Box<CustomBrewMethod>,
@@ -1089,8 +1105,8 @@ impl BackupImport {
             BackupLine::Container(container) => self
                 .fresh(RowStore::Containers, &container.id)
                 .then_some(BackupRecord::Container { container }),
-            BackupLine::Recipe(recipe) => (!is_builtin_recipe(&recipe.id)
-                && self.fresh(RowStore::Recipes, &recipe.id))
+            BackupLine::Recipe(recipe, id) => (!is_builtin_recipe(&id)
+                && self.fresh(RowStore::Recipes, &id))
             .then_some(BackupRecord::Recipe { recipe }),
             BackupLine::Method(method) => (is_custom_method_id(&method.id)
                 && self.fresh(RowStore::CustomMethods, &method.id))
@@ -1143,7 +1159,14 @@ pub fn import_backup_bytes(bytes: &[u8]) -> BackupImportPlan {
             BackupRecord::Roaster { roaster } => plan.roasters.push(*roaster),
             BackupRecord::Grinder { grinder } => plan.grinders.push(*grinder),
             BackupRecord::Container { container } => plan.containers.push(*container),
-            BackupRecord::Recipe { recipe } => plan.recipes.push(*recipe),
+            BackupRecord::Recipe { recipe } => {
+                // Typed for a shell still on `BrewRecipe`; every row, either
+                // shape, for one on the unified library.
+                if let Ok(r) = serde_json::from_value::<BrewRecipe>((*recipe).clone()) {
+                    plan.recipes.push(r);
+                }
+                plan.recipe_rows.push(*recipe);
+            }
             BackupRecord::BrewMethod { method } => plan.custom_methods.push(*method),
             BackupRecord::Profile { profile } => plan.profiles.push(profile),
             BackupRecord::Singleton { kind, value } => {

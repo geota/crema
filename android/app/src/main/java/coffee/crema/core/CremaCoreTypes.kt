@@ -3637,6 +3637,14 @@ data class EventProfileUploadFailedInner (
 	val reason: ProfileUploadFailure
 )
 
+/// Generated type representing the anonymous struct variant `StoreSelection` of the `Event` Rust enum
+@Serializable
+data class EventStoreSelectionInner (
+	/// The profile key (the step's profile) and the recipe key (the
+	/// run's recipe).
+	val stored: StoredBrewSelection
+)
+
 /// Generated type representing the anonymous struct variant `ProfileSyncHolds` of the `Event` Rust enum
 @Serializable
 data class EventProfileSyncHoldsInner (
@@ -4302,6 +4310,13 @@ sealed class Event {
 	@Serializable
 	@SerialName("FlowCalibrationChanged")
 	object FlowCalibrationChanged: Event()
+	/// The core prepared a recipe's Shot step (`recipes-unified.md` §3.6):
+	/// the step's profile is now the desired one. The shell writes `stored`
+	/// to its selection store verbatim: it stays the one writer of the
+	/// profile key, and the core decides the value.
+	@Serializable
+	@SerialName("StoreSelection")
+	data class StoreSelection(val content: EventStoreSelectionInner): Event()
 	/// A profile-sync upload landed: the DE1 now holds the effective profile
 	/// with this fingerprint (the shell's desired one, unless it changed
 	/// meanwhile — the newer one follows). A shot start waits for its own.
@@ -7732,6 +7747,68 @@ data class PickLock (
 	val note: String
 )
 
+/// What a pick changes.
+@Serializable
+enum class PickTarget(val string: String) {
+	@SerialName("profile")
+	Profile("profile"),
+	@SerialName("bag")
+	Bag("bag"),
+	@SerialName("grinder")
+	Grinder("grinder"),
+	@SerialName("recipe")
+	Recipe("recipe"),
+	/// The library's "Load" of a profile.
+	@SerialName("libraryLoad")
+	LibraryLoad("libraryLoad"),
+}
+
+/// Where a pick came from. Required, with no default: a caller can't get a
+/// verdict without saying who asks.
+@Serializable
+sealed class PickOrigin {
+	@Serializable
+	@SerialName("picker")
+	object Picker: PickOrigin()
+	@Serializable
+	@SerialName("favourite")
+	object Favourite: PickOrigin()
+	@Serializable
+	@SerialName("makeAgain")
+	object MakeAgain: PickOrigin()
+	@Serializable
+	@SerialName("saveAsNew")
+	object SaveAsNew: PickOrigin()
+	@Serializable
+	@SerialName("beansSetActive")
+	object BeansSetActive: PickOrigin()
+	@Serializable
+	@SerialName("profilesLoad")
+	object ProfilesLoad: PickOrigin()
+	/// A paired remote, by its relay token.
+	@Serializable
+	@SerialName("relay")
+	data class Relay(val content: String): PickOrigin()
+	@Serializable
+	@SerialName("headless")
+	data class Headless(val content: HeadlessSource): PickOrigin()
+}
+
+/// One pick. `target`, `id` and `origin` are required, and no other field is
+/// accepted but `bagChangesProfile`.
+@Serializable
+data class PickRequest (
+	val target: PickTarget,
+	/// The picked profile, bag, grinder or recipe id.
+	val id: String,
+	val origin: PickOrigin,
+	/// For a bag pick: whether the new bag links a different profile than the
+	/// bag in use. The bean library is the shell's, so it says; unknown
+	/// (`None`) is read as "changes", so a run is never left on the wrong
+	/// profile.
+	val bagChangesProfile: Boolean? = null
+)
+
 /// One row of a picker, as [`rank_for_picker`] reads it.
 @Serializable
 data class PickerItem (
@@ -8390,6 +8467,16 @@ data class RangeCapability (
 	val max: UByte
 )
 
+/// One chip.
+@Serializable
+data class RecipeChip (
+	/// The method id, or `builtin`.
+	val id: String,
+	/// What tapping it would show, under the other selections.
+	val count: UInt,
+	val selected: Boolean
+)
+
 /// What the core holds about the devices.
 @Serializable
 data class RecipeDeviceFacts (
@@ -8812,6 +8899,33 @@ data class RecipeLibraryMigration (
 	val droppedIds: List<String>
 )
 
+/// The library's selections. Every field is required.
+@Serializable
+data class RecipeLibraryQuery (
+	/// The search text; blank is no search.
+	val text: String,
+	/// A method chip's id, narrowing the list to that method's hand brews.
+	val method: String? = null,
+	/// The Built-in chip: list the built-ins.
+	val showBuiltins: Boolean,
+	/// List hidden built-ins too ("Show hidden").
+	val showHidden: Boolean
+)
+
+/// Library › Recipes as the shells draw it.
+@Serializable
+data class RecipeLibraryView (
+	/// The rows to show, in order.
+	val ids: List<String>,
+	/// One chip per method with recipes, in list order. The shells label
+	/// each method as they do elsewhere.
+	val methodChips: List<RecipeChip>,
+	/// The Built-in chip.
+	val builtinChip: RecipeChip,
+	/// Hidden built-ins ("Show hidden (n)").
+	val hiddenCount: UInt
+)
+
 /// Recipe organisation after the restore, when it changes.
 @Serializable
 data class RecipeMetaPlan (
@@ -8819,6 +8933,19 @@ data class RecipeMetaPlan (
 	/// Written in order, as [`RecipeMeta::defaults`].
 	val defaults: HashMap<String, String>,
 	val hiddenBuiltins: List<String>
+)
+
+/// The picker's Recipes section.
+@Serializable
+data class RecipePickerView (
+	/// The rows, in order: library ids, or the hub menu's on a paired remote.
+	val ids: List<String>,
+	/// "All recipes ›": the library holds more than the rows show.
+	val more: Boolean,
+	/// No pinned or recent recipe: one "+ New recipe" line instead of rows.
+	val collapsed: Boolean,
+	/// The rows are the hub's menu.
+	val fromHub: Boolean
 )
 
 /// A run's phase.
@@ -8891,6 +9018,17 @@ data class RunHolds (
 	val reloadWaits: Boolean
 )
 
+/// A headless caller.
+@Serializable
+enum class HeadlessSource(val string: String) {
+	@SerialName("mqtt")
+	Mqtt("mqtt"),
+	@SerialName("homeAssistant")
+	HomeAssistant("homeAssistant"),
+	@SerialName("widget")
+	Widget("widget"),
+}
+
 /// A run as both shells and the relay draw it (§3.2). The runner
 /// (`recipe_run`) fills it; before a run it is the armed view of the recipe,
 /// from [`recipe_armed_view`]. The detach offer comes with the machine steps.
@@ -8917,7 +9055,10 @@ data class RecipeRunView (
 	/// Why an armed start-on-pour run hasn't started on a pour (#940): the
 	/// last cup is still on the cup scale, so it waits for the scale to read
 	/// under the threshold. Start stays available. `None` otherwise.
-	val startNote: String? = null
+	val startNote: String? = null,
+	/// What armed this run when it wasn't a tap here (§3.8): the card says
+	/// "Armed by Home Assistant · Undo". `None` for a local arm.
+	val armedBy: HeadlessSource? = null
 )
 
 /// A recipe's estimated run time ([`BrewRecipe::estimated_duration`]).
@@ -9504,6 +9645,12 @@ enum class RunActionKind(val string: String) {
 	/// run, which may be the one that just closed.
 	@SerialName("detach")
 	Detach("detach"),
+	/// Start the named machine step on the DE1 (§3.7): espresso for a Shot
+	/// step, hot water for a Water step, steam for a Steam step. Only the
+	/// core's `recipe_action` sends it, on a machine that takes app starts;
+	/// the run itself changes when the machine reports the flow.
+	@SerialName("startMachine")
+	StartMachine("startMachine"),
 }
 
 /// A run action (§3.10): a compare-and-set on the run and, for a step
@@ -12807,6 +12954,68 @@ enum class PartialReason(val string: String) {
 	HistoryFull("HistoryFull"),
 }
 
+/// Why a pick is refused: what is being made.
+@Serializable
+enum class PickRefusal(val string: String) {
+	@SerialName("shot")
+	Shot("shot"),
+	@SerialName("steam")
+	Steam("steam"),
+	@SerialName("water")
+	Water("water"),
+	@SerialName("flush")
+	Flush("flush"),
+	/// The hand-step clock is running or paused.
+	@SerialName("brew")
+	Brew("brew"),
+}
+
+/// Generated type representing the anonymous struct variant `Refused` of the `PickVerdict` Rust enum
+@Serializable
+data class PickVerdictRefusedInner (
+	val reason: PickRefusal,
+	val message: String
+)
+
+/// Generated type representing the anonymous struct variant `Allowed` of the `PickVerdict` Rust enum
+@Serializable
+data class PickVerdictAllowedInner (
+	val runEffect: RunEffect,
+	/// The shell offers Undo (the run ended).
+	val offerUndo: Boolean
+)
+
+/// The gate's answer.
+@Serializable
+sealed class PickVerdict {
+	@Serializable
+	@SerialName("refused")
+	data class Refused(val content: PickVerdictRefusedInner): PickVerdict()
+	@Serializable
+	@SerialName("allowed")
+	data class Allowed(val content: PickVerdictAllowedInner): PickVerdict()
+}
+
+/// Which picker draws the section.
+@Serializable
+enum class PickerLayout(val string: String) {
+	@SerialName("phone")
+	Phone("phone"),
+	@SerialName("wide")
+	Wide("wide"),
+}
+
+/// Whose recipes the picker lists.
+@Serializable
+enum class PickerRole(val string: String) {
+	/// This device's own library.
+	@SerialName("local")
+	Local("local"),
+	/// A remote paired to a hub: the hub's menu only (§3.15).
+	@SerialName("pairedRemote")
+	PairedRemote("pairedRemote"),
+}
+
 /// Generated type representing the anonymous struct variant `TooManySteps` of the `ProfileUploadFailure` Rust enum
 @Serializable
 data class ProfileUploadFailureTooManyStepsInner (
@@ -13397,6 +13606,34 @@ sealed class RowOutcome {
 	@Serializable
 	@SerialName("Failed")
 	data class Failed(val details: RowOutcomeFailedInner): RowOutcome()
+}
+
+/// Generated type representing the anonymous struct variant `Ended` of the `RunEffect` Rust enum
+@Serializable
+data class RunEffectEndedInner (
+	val partial: Boolean
+)
+
+/// What an allowed pick does to the run.
+@Serializable
+sealed class RunEffect {
+	/// Nothing: no run, or the pick leaves it as it is.
+	@Serializable
+	@SerialName("none")
+	object None: RunEffect()
+	/// The run ends, with Undo. `partial` when any step is done.
+	@Serializable
+	@SerialName("ended")
+	data class Ended(val content: RunEffectEndedInner): RunEffect()
+	/// The armed run is armed again for the next cup.
+	@Serializable
+	@SerialName("rearmed")
+	object Rearmed: RunEffect()
+	/// The armed run resolves again: a "bean's profile" Shot step follows
+	/// the new bag's link.
+	@Serializable
+	@SerialName("resolved")
+	object Resolved: RunEffect()
 }
 
 /// Generated type representing the anonymous struct variant `Complete` of the `RunOutcome` Rust enum

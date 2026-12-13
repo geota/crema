@@ -87,8 +87,8 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('the web recipe store migration', () => {
-	it('is off: nothing writes the new shape until R10 ships the screens', () => {
-		expect(RECIPE_STORE_V2).toBe(false);
+	it('is on: the web reads and writes the unified store (R10)', () => {
+		expect(RECIPE_STORE_V2).toBe(true);
 	});
 
 	it('migrates the web fixture, keeping every recipe and leaving the old keys as they were', () => {
@@ -294,6 +294,25 @@ describe('a load that cannot be trusted writes nothing', () => {
 		core.rewrite = (out) => ({ ...out, writeNew: true });
 		expect(load()).toMatchObject({ kind: 'refused', reason: 'unverified' });
 		expect(snapshot()).toEqual(before);
+	});
+});
+
+describe('unreadable built-in times', () => {
+	it('read as none and are reported, so the library still loads and nothing is written', () => {
+		seedFixture();
+		load();
+		localStorage.setItem(BUILTIN_LAST_USED_KEY, '{not json');
+		const before = snapshot();
+		const r = load();
+		expect(r).toMatchObject({ kind: 'ready', builtinUnread: true, builtinLastUsedAt: {}, wrote: false });
+		expect(snapshot()).toEqual(before);
+	});
+
+	it('are replaced by a migration, which reads none of them', () => {
+		seedFixture();
+		localStorage.setItem(BUILTIN_LAST_USED_KEY, '{not json');
+		expect(load()).toMatchObject({ kind: 'ready', migrated: true, builtinUnread: false });
+		expect(JSON.parse(localStorage.getItem(BUILTIN_LAST_USED_KEY)!)).toEqual({});
 	});
 });
 

@@ -36,7 +36,7 @@
 	/** One section of a sectioned picker (Brew's profiles, then recipes). */
 	export type PickerSection = {
 		id: string;
-		/** "Espresso profiles". */
+		/** "Recipes" or "Profiles". */
 		label: string;
 		items: PickerItem[];
 		activeId?: string | null;
@@ -46,6 +46,7 @@
 </script>
 
 <script lang="ts">
+	import RecipeMigrationNotice from './RecipeMigrationNotice.svelte';
 	/**
 	 * `HeaderPicker` — the dropdown a brew-header block's ▾ opens: a search box, a
 	 * scrollable all-items list (pinned/favourites first, the active one marked),
@@ -53,7 +54,7 @@
 	 * data + the activate/route handlers and the open state.
 	 *
 	 * With `sections`, the list is one scroll of headed sections (Brew's
-	 * Espresso profiles, then Manual recipes; brew modes §2) and the search
+	 * Recipes, then Profiles; recipes-unified §5.2) and the search
 	 * filters each. A section's `locked` note disables its rows (§4).
 	 */
 	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
@@ -232,6 +233,7 @@
 				{#if sections}
 					<div class="hpick-section" role="group" aria-labelledby="hpick-sec-{g.id}">
 						<div class="hpick-section-head" id="hpick-sec-{g.id}">{g.label}</div>
+						{#if g.id === 'recipes'}<RecipeMigrationNotice />{/if}
 						{#if g.locked}<div class="hpick-locked" role="note">{g.locked}</div>{/if}
 						{@render rows(g.rows, g.activeId ?? null, g.locked ?? null, g.id)}
 					</div>

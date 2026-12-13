@@ -32,8 +32,8 @@
 	 * wiring lives in `BrewDashboard.svelte`. Errors and maintenance are not
 	 * here: they are `BrewStatusCard`, at the foot of the left column.
 	 *
-	 * Brew modes (§2): the Profile picker lists Espresso profiles, then Manual
-	 * recipes, and its search filters both. In Manual (`recipe` set) the Profile block shows
+	 * The picker lists Recipes, then Profiles (recipes-unified §5.2), and its
+	 * search filters both. In Manual (`recipe` set) the Profile block shows
 	 * the recipe ("Recipe · V60", its name, dose · water · temp · time) and
 	 * Quick Controls gives way to Duplicate to edit (Edit recipe for your own).
 	 * While a shot or guided brew runs (`pickLock`) the rows are disabled.
@@ -150,7 +150,7 @@
 		quickSheetOpen?: boolean;
 		/** Set in Manual: the Profile block shows this recipe. */
 		recipe?: RecipeHeader | null;
-		/** The picker's Manual recipes rows. */
+		/** The picker's Recipes rows. */
 		recipeItems?: PickerItem[];
 		activeRecipeId?: string | null;
 		/** The picker lock (§4), or null. */
@@ -180,21 +180,21 @@
 		openPicker = openPicker === which ? null : which;
 	}
 
-	/** The Profile picker: Espresso profiles, then Manual recipes (§2, §4). */
+	/** The picker ("What are you making?"): Recipes, then Profiles (recipes-unified §5.2). */
 	const pickerSections = $derived<PickerSection[]>([
 		{
-			id: 'profiles',
-			label: 'Espresso profiles',
-			items: profileItems,
-			activeId: recipe ? null : activeProfileId,
-			locked: pickLock ? pickLock.note : null
-		},
-		{
 			id: 'recipes',
-			label: 'Manual recipes',
+			label: 'Recipes',
 			items: recipeItems,
 			activeId: activeRecipeId,
 			locked: pickLock?.recipesLocked ? pickLock.note : null
+		},
+		{
+			id: 'profiles',
+			label: 'Profiles',
+			items: profileItems,
+			activeId: recipe ? null : activeProfileId,
+			locked: pickLock ? pickLock.note : null
 		}
 	]);
 	// Close the open picker on any click outside its block (the tap target + the

@@ -685,6 +685,28 @@ impl CremaCore {
         }
     }
 
+    /// A recipe moved on to another Shot step: this cup's one-offs were the
+    /// last step's and end (settings-layering §2.14), even on the same
+    /// profile. No refresh: the prepare adopts the new step next.
+    pub(crate) fn cup_recipe_step_changed(&mut self, out: &mut CoreOutput) {
+        let before = persisted(&self.user_session.cup);
+        if let Some(ended) = self
+            .user_session
+            .cup
+            .apply(&de1_domain::CupEvent::RecipeStepChanged)
+        {
+            self.cup_ended_at = Some(self.clock);
+            out.events.push(Event::CupEnded {
+                reason: ended.reason,
+                ended: ended.ended,
+            });
+        }
+        if persisted(&self.user_session.cup) != before {
+            self.cup_normalized_away = None;
+            out.events.push(Event::CupChanged);
+        }
+    }
+
     /// The Quick Controls the desired `profile` runs with: this cup's
     /// changes over the shell's, while the cup applies to it. The yield
     /// and ratio move as one (one target at a time). A maintenance profile
