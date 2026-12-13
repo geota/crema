@@ -25,7 +25,10 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 }));
 
 beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllEnvs();
+});
 
 const DONE = JSON.stringify({ state: 'done', generation: 0, poolGeneration: 0, at: 1 });
 const PENDING = JSON.stringify({ state: 'pending', failures: 1, nextTryAt: 0, lastError: null, rebuildIndex: false });
@@ -33,16 +36,17 @@ const PENDING = JSON.stringify({ state: 'pending', failures: 1, nextTryAt: 0, la
 describe('the boot admission decision', () => {
 	const storage = (marker: string | null) => ({ getItem: () => marker, setItem: () => {}, removeItem: () => {} });
 	it.each([
-		['the staged history boot cannot run', { storage: storage(DONE), staged: false }],
-		['no storage', { storage: null, staged: true }],
-		['no marker', { storage: storage(null), staged: true }],
-		['a flip that has not passed', { storage: storage(PENDING), staged: true }],
-		['an unreadable marker', { storage: storage('{'), staged: true }]
+		['the recipe boot is switched off', { storage: storage(DONE), staged: true, enabled: false }],
+		['the staged history boot cannot run', { storage: storage(DONE), staged: false, enabled: true }],
+		['no storage', { storage: null, staged: true, enabled: true }],
+		['no marker', { storage: storage(null), staged: true, enabled: true }],
+		['a flip that has not passed', { storage: storage(PENDING), staged: true, enabled: true }],
+		['an unreadable marker', { storage: storage('{'), staged: true, enabled: true }]
 	] as const)('is ordinary when %s', (_, deps) => {
 		expect(decideBootAdmission(deps)).toBe('ordinary');
 	});
 	it('is the recipe boot when the marker says stage 2 is the truth', () => {
-		expect(decideBootAdmission({ storage: storage(DONE), staged: true })).toBe('recipes');
+		expect(decideBootAdmission({ storage: storage(DONE), staged: true, enabled: true })).toBe('recipes');
 	});
 });
 
@@ -51,8 +55,10 @@ async function until(done: () => boolean): Promise<void> {
 	for (let i = 0; i < 2_000 && !done(); i++) await vi.advanceTimersByTimeAsync(1);
 }
 
-/** A stage-2 history owner in this tab, and a fresh module graph. */
-async function stage2Page(marker: string | null) {
+/** A stage-2 history owner in this tab, and a fresh module graph. The
+ * recipe path runs with the build switch on, as the flip will build it. */
+async function stage2Page(marker: string | null, recipeBoot = true) {
+	vi.stubEnv('VITE_RECIPE_BOOT', recipeBoot ? '1' : '0');
 	vi.resetModules();
 	(await import('#lib/wasm/de1_wasm.js')).initSync({ module: readFileSync(path.resolve('src/lib/wasm/de1_wasm_bg.wasm')) });
 	journalFile();
@@ -102,6 +108,27 @@ test('the real layout on a stage-2 history takes no admission, and the recipe ap
 		await until(() => !page.shared());
 		expect(page.shared(), 'let go with the app').toBe(false);
 	} finally { await page.close(); }
+});
+
+/** The switch off (the build today): the facade path exactly as before. On
+ * a stage-2 history every page takes ordinary admission at load, recovers
+ * first, and the boot selector chooses the facade. */
+test('with the recipe boot switched off, a stage-2 page boots the facade as before', async () => {
+	const page = await stage2Page(DONE, false);
+	try {
+		const { RECIPE_BOOT_ENABLED, chooseAppBoot } = await import('./app-boot.svelte.js');
+		expect(RECIPE_BOOT_ENABLED).toBe(false);
+		expect(await page.layout()).toEqual({ coreError: null, admission: 'ordinary', elsewhere: false });
+		expect(page.shared(), 'ordinary admission at load').toBe(true);
+		expect(page.owns(), 'no recipe app owner').toBe(false);
+		expect(chooseAppBoot({ client: page.tab.client, choice: { stage: 2 } })).toBe('facade');
+		const { getBeanStore } = await import('#lib/bean/index.js');
+		getBeanStore().upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 });
+		expect(getBeanStore().getBean('bean:example')?.remaining).toBe(40);
+	} finally {
+		(await import('./boot-admission.js')).releaseOrdinaryAdmission();
+		await page.close();
+	}
 });
 
 /** The recipe app (1c B): its coordinator holds this page's ordinary

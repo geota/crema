@@ -11,10 +11,11 @@
  *   and the recipe runner isn't offered. No new migration is started here.
  *
  * The recipe boot is behind a build-time switch, off by default
- * (`VITE_RECIPE_BOOT=1` turns it on): the page's ordinary library-writer
- * admission (`+layout.ts`) and the bean store's writes don't yet go through
- * the recipe app's lease, so it can't start in a real tab. While it's off,
- * every tab boots the facade, and no history line is shown.
+ * (`VITE_RECIPE_BOOT=1` turns it on). With it on, `+layout.ts` takes no
+ * ordinary admission on the recipe boot, the recipe app admits the page's
+ * ordinary writers between its leases, and one tab per origin owns it
+ * (`boot-admission.ts`, 1c). While it's off, every tab boots the facade
+ * exactly as before, and no history line is shown.
  *
  * Once `recipes` is chosen, a failure to boot it is the boot's failure: a
  * local recipe capture may be waiting to be recovered, and the old facade

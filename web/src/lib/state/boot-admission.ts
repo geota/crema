@@ -6,7 +6,8 @@
  * history marker alone (`crema.history.sqlite` says `done`: stage 2 is the
  * truth):
  *
- * - **ordinary**: admission is taken at load, as before.
+ * - **ordinary**: admission is taken at load, as before. Always, while the
+ *   recipe boot's switch (`VITE_RECIPE_BOOT`) is off.
  * - **recipes**: none is taken at load. The recipe boot runs under its own
  *   leases. If the history store turns out unavailable on this load, the
  *   facade boots instead and takes admission late (`takeOrdinaryAdmission`).
@@ -14,23 +15,26 @@
 import { readMarker, type MarkerStorage } from '#lib/history-db/marker.js';
 import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
 import { stagedBootActive } from '#lib/history-db/start.js';
+import { RECIPE_BOOT_ENABLED } from './app-boot.svelte.js';
 
 export type BootAdmission = 'recipes' | 'ordinary';
 
 export interface BootAdmissionDeps {
 	storage: MarkerStorage | null;
 	staged: boolean;
+	/** The recipe boot's build switch ([RECIPE_BOOT_ENABLED]): off, every page is ordinary. */
+	enabled: boolean;
 }
 
 function defaultDeps(): BootAdmissionDeps {
 	let storage: MarkerStorage | null = null;
 	try { storage = globalThis.localStorage ?? null; } catch { storage = null; }
-	return { storage, staged: stagedBootActive() };
+	return { storage, staged: stagedBootActive(), enabled: RECIPE_BOOT_ENABLED };
 }
 
 /** The admission this page takes at load. Never throws: anything unknown is ordinary. */
 export function decideBootAdmission(deps: BootAdmissionDeps = defaultDeps()): BootAdmission {
-	if (!deps.staged || !deps.storage) return 'ordinary';
+	if (!deps.enabled || !deps.staged || !deps.storage) return 'ordinary';
 	return readMarker(deps.storage)?.state === 'done' ? 'recipes' : 'ordinary';
 }
 
