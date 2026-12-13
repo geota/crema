@@ -79,7 +79,7 @@ import { isBrewLog } from './model';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import type { RecipeCaptureCoordinator, RecipeCaptureLease } from './recipe-capture.js';
 import type { UnownedDelivery } from '#lib/history-db/recipe-capture.js';
-import { ordinaryLibraryWritable } from '#lib/history-db/recipe-capture.js';
+import { ordinaryLibraryWritable, whenOrdinaryLibraryWritable } from '#lib/history-db/recipe-capture.js';
 import type { CoreOutput } from '#lib/core/crema-core.js';
 
 /**
@@ -482,23 +482,32 @@ export async function commitFrozenShots(
 	if (!(await getHistoryStore().readyWithin())) return;
 	// Tabs reloading together each see the same stash: one at a time, so a
 	// kept shot is recorded and uploaded once. Without Web Locks, as before.
-	if (!locks) {
-		commitFrozenShotsNow(runtime);
-		return;
-	}
-	try {
-		await locks.request(FROZEN_SHOTS_KEY, { mode: 'exclusive' }, () => commitFrozenShotsNow(runtime));
-	} catch {
-		// The lock was refused (an opaque origin): the stash stays for a later boot.
+	// Fenced (the recipe app's lease, a capture): asked again each time the
+	// library is admitted, in this session (#1063 review 2.3).
+	for (;;) {
+		let fenced = false;
+		if (!locks) fenced = !commitFrozenShotsNow(runtime);
+		else {
+			try {
+				fenced = !(await locks.request(FROZEN_SHOTS_KEY, { mode: 'exclusive' }, () => commitFrozenShotsNow(runtime)));
+			} catch {
+				// The lock was refused (an opaque origin): the stash stays for a later boot.
+				return;
+			}
+		}
+		if (!fenced) return;
+		await whenOrdinaryLibraryWritable();
 	}
 }
 
-function commitFrozenShotsNow(runtime: AppRuntime | null): void {
-	if (restoreFrozen()) return;
+/** False when the library was fenced and the stash waits. */
+function commitFrozenShotsNow(runtime: AppRuntime | null): boolean {
+	if (restoreFrozen()) return true;
+	if (!peekFrozenShots().length) return true;
 	// Each row and its bag debit together, or neither (#1063 review 3): while
 	// the recipe app's lease or a capture fences the library, the stash
 	// waits. All of it runs in this one task, so no lease starts between.
-	if (!ordinaryLibraryWritable()) return;
+	if (!ordinaryLibraryWritable()) return false;
 	const done: unknown[] = [];
 	for (const shot of peekFrozenShots()) {
 		const id = shot.captured.id;
@@ -519,6 +528,7 @@ function commitFrozenShotsNow(runtime: AppRuntime | null): void {
 		}
 	}
 	dropFrozenShots(done);
+	return true;
 }
 
 /**

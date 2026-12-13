@@ -366,8 +366,10 @@ export class RecipeCaptureCoordinator {
 	async #exclusive<T>(work: (lease: RecipeCaptureLease) => Promise<T>): Promise<T> {
 		const wait = new AbortController();
 		const timer = setTimeout(() => wait.abort(), RecipeCaptureCoordinator.leaseWaitMs);
+		let granted = false;
 		const result = await navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', signal: wait.signal }, async (lock) => {
 			clearTimeout(timer);
+			granted = lock !== null;
 			if (!lock) throw new RecipeLeaseUnavailable();
 			const leave = enterLocalRecipeWriter();
 			let active = true;
@@ -431,7 +433,9 @@ export class RecipeCaptureCoordinator {
 				if (!this.#ordinaryPending && this.#heldInMemory()) this.#takeFence();
 			}
 		}).catch((e: unknown) => {
-			if ((e as DOMException)?.name === 'AbortError') throw new RecipeLeaseUnavailable();
+			// Only a lease never granted is contention (#1063 review 2.2): an
+			// abort inside a granted lease is that work's own failure.
+			if (!granted && (e as DOMException)?.name === 'AbortError') throw new RecipeLeaseUnavailable();
 			throw e;
 		}).finally(() => clearTimeout(timer));
 		// A genuinely unowned shot or stale Undo uses the ordinary row path. Never await

@@ -372,6 +372,9 @@
 		if (onOnline) window.removeEventListener('online', onOnline);
 		if (onVisibility) document.removeEventListener('visibilitychange', onVisibility);
 		if (onPageShow) window.removeEventListener('pageshow', onPageShow);
+		// The app's own teardown: on the recipe boot its owner goes once its
+		// queued input has finished (#1063 review 2.4).
+		app?.dispose();
 		void runtime?.dispose();
 	});
 </script>
@@ -398,7 +401,10 @@
 	<OpenElsewhere />
 {:else if data.admission === 'recipes' && loadState === 'failed'}
 	<!-- The recipe boot failed: no writer is admitted, so nothing that reads
-	     or writes the stores renders. -->
+	     or writes the stores renders. A lost or unopenable history still
+	     shows its recovery choices (the daily copy, Start empty), or a
+	     reload would only fail again (#1063 review 2.1). -->
+	<HistoryStorageStrip />
 	<CoreLoadFailed message={loadError} />
 {:else if data.admission === 'recipes' && loadState !== 'ready'}
 	<!-- The recipe boot recovers and is admitted before any screen reads the

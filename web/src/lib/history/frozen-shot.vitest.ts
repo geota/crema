@@ -92,13 +92,16 @@ describe('a shot in a frozen tab', () => {
 		resetTabSafetyForTest();
 		const { enterLocalRecipeWriter } = await import('#lib/history-db/recipe-capture.js');
 		const leave = enterLocalRecipeWriter();
+		let replay: Promise<void>;
 		try {
-			await commitFrozenShots(null);
+			replay = commitFrozenShots(null);
+			for (let i = 0; i < 20; i++) await Promise.resolve();
 			expect(getHistoryStore().get('shot:frozen'), 'no row without its debit').toBeUndefined();
 			expect(getBeanStore().getBean('a')?.remaining).toBe(100);
 			expect(peekFrozenShots().map((s) => s.captured.id)).toEqual(['shot:frozen']);
 		} finally { leave(); }
-		await commitFrozenShots(null);
+		// Admitted again in the same session: the same replay saves it (#1063 review 2.3).
+		await replay;
 		expect(getHistoryStore().get('shot:frozen')?.bagDebit).toBe(18);
 		expect(getBeanStore().getBean('a')?.remaining).toBe(82);
 		expect(p3RowsOf(getHistoryStore()).live.filter((s) => s.id === 'shot:frozen')).toHaveLength(1);

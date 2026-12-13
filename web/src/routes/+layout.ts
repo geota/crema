@@ -79,7 +79,9 @@ try {
 	if (admission === 'ordinary') await takeOrdinaryAdmission();
 	await loadCore();
 } catch (err) {
+	// A page that cannot load keeps no other tab out (#1063 review 2.4).
 	releaseOrdinaryAdmission();
+	releaseAppOwner();
 	coreError = describeError(err);
 	console.error('[Crema] The wasm core failed to load:', err);
 }

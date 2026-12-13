@@ -53,8 +53,8 @@ describe('the boot admission decision', () => {
 });
 
 /** Let the clock run until `done` holds (a lease the app started has ended). */
-async function until(done: () => boolean): Promise<void> {
-	for (let i = 0; i < 2_000 && !done(); i++) await vi.advanceTimersByTimeAsync(1);
+async function until(done: () => boolean, ms = 2_000): Promise<void> {
+	for (let i = 0; i < ms && !done(); i++) await vi.advanceTimersByTimeAsync(1);
 }
 
 /** A stage-2 history owner in this tab, and a fresh module graph. The
@@ -148,6 +148,13 @@ test('a cold load of the Brew screen on the recipe boot reads the stores only on
 		expect(target.querySelector('.route'), 'the Brew screen once admitted').not.toBeNull();
 		expect(bootedAtFirstRead, 'the recipe app had recovered and migrated the library when Brew first read it').toBe('recipes');
 		expect(errors).toEqual([]);
+		// The shell's teardown disposes the app, and its owner goes (#1063 review 2.4).
+		expect(page.owns()).toBe(true);
+		for (const screen of screens.splice(0)) unmount(screen);
+		unmount(shell);
+		shell = null;
+		await until(() => !page.owns());
+		expect(page.owns(), 'let go when the shell is torn down').toBe(false);
 	} finally {
 		window.removeEventListener('error', onError);
 		for (const screen of screens) unmount(screen);
@@ -157,6 +164,69 @@ test('a cold load of the Brew screen on the recipe boot reads the stores only on
 		bootedRecipeApp()?.dispose();
 		await page.close();
 	}
+});
+
+/** #1063 review 2.1: a recipe boot that fails over a lost history still
+ * shows the history's recovery choices, not only Reload. */
+test('a failed recipe boot over a lost history shows the recovery choices', async () => {
+	const page = await stage2Page(DONE);
+	const { mount, unmount, flushSync, createRawSnippet } = await import('svelte');
+	await import('#lib/testing/dom-stubs.js');
+	const Layout = (await import('../../routes/+layout.svelte')).default;
+	const { getHistoryStore } = await import('#lib/history/store.svelte.js');
+	const lost = vi.spyOn(getHistoryStore(), 'health', 'get').mockReturnValue('lost');
+	const children = createRawSnippet(() => ({ render: () => '<div class="route"></div>' }));
+	const target = document.body.appendChild(document.createElement('div'));
+	let shell: ReturnType<typeof mount> | null = null;
+	// An older facade tab's admission: the recipe boot's first lease fails.
+	const facade = holdLock(page, 'facade-tab', 'shared');
+	try {
+		const data = await page.layout();
+		shell = mount(Layout, { target, props: { data, children } as never });
+		await until(() => { flushSync(); return target.querySelector('.clf-detail') !== null; }, 10_000);
+		expect(target.querySelector('.route'), 'no screen').toBeNull();
+		const buttons = [...target.querySelectorAll('button')].map((b) => b.textContent?.trim());
+		expect(buttons, 'the lost history\'s recovery choices').toContain('Start empty');
+	} finally {
+		facade();
+		lost.mockRestore();
+		if (shell) unmount(shell);
+		target.remove();
+		await page.close();
+	}
+});
+
+/** #1063 review 2.4: a layout that cannot load (a failed WASM download)
+ * keeps no other tab out. */
+test('a layout load that fails lets the recipe app owner go', async () => {
+	const page = await stage2Page(DONE);
+	vi.doMock('#lib/core/index.js', async (importOriginal) => ({
+		...(await importOriginal<typeof import('#lib/core/index.js')>()),
+		loadCore: () => Promise.reject(new Error('The wasm download failed'))
+	}));
+	try {
+		const data = await page.layout();
+		expect(data.coreError).toContain('wasm download failed');
+		expect(page.owns(), 'no owner kept by a page that cannot load').toBe(false);
+	} finally {
+		vi.doUnmock('#lib/core/index.js');
+		await page.close();
+	}
+});
+
+/** #1063 review 2.2: only a lease never granted is contention. An abort
+ * inside a granted lease is that work's own failure. */
+test('an abort inside a granted lease is a failure, not contention', async () => {
+	const page = await stage2Page(DONE);
+	try {
+		const { app, recipe } = await recipeApp(page);
+		const { RecipeLeaseUnavailable } = await import('#lib/history/recipe-capture.js');
+		try {
+			const failed = await drive(recipe.exclusive(async () => { throw new DOMException('The write was aborted', 'AbortError'); })).catch((e: unknown) => e);
+			expect(failed).not.toBeInstanceOf(RecipeLeaseUnavailable);
+			expect((failed as DOMException).name).toBe('AbortError');
+		} finally { app.dispose(); }
+	} finally { await page.close(); }
 });
 
 /** The switch off (the build today): the facade path exactly as before. On

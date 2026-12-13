@@ -223,6 +223,7 @@ let ordinaryWriters = 0;
 export function requireLocalRecipeWriterAdmission(): void { admissionRequired = true; }
 function enterOrdinaryWriter(): () => void {
 	ordinaryWriters++;
+	wakeWritable();
 	let active = true;
 	return () => { if (active) { active = false; ordinaryWriters--; } };
 }
@@ -250,7 +251,10 @@ let committedLibraryEffect = false;
 export function enterLocalRecipeWriter(): () => void {
 	if (localCapture) throw new Error('Local recipe writer already held');
 	localCapture = true;
-	return () => { localCapture = false; };
+	return () => {
+		localCapture = false;
+		wakeWritable();
+	};
 }
 export function assertOrdinaryLibraryWriter(): void {
 	if (localCapture && !committedLibraryEffect) throw new Error('Local recipe capture is committing; try again after it finishes');
@@ -264,6 +268,21 @@ export function ordinaryLibraryWritable(): boolean {
 	try { assertOrdinaryLibraryWriter(); }
 	catch { return false; }
 	return true;
+}
+
+const writableWaiters = new Set<() => void>();
+function wakeWritable(): void {
+	if (!writableWaiters.size || !ordinaryLibraryWritable()) return;
+	const waiters = [...writableWaiters];
+	writableWaiters.clear();
+	for (const wake of waiters) wake();
+}
+/** Settles the next time an ordinary library write is admitted (at once
+ * if one is now): a save that was refused asks again then (#1063 review
+ * 2.3). It may be fenced again by the time it runs: check once more. */
+export function whenOrdinaryLibraryWritable(): Promise<void> {
+	if (ordinaryLibraryWritable()) return Promise.resolve();
+	return new Promise((resolve) => { writableWaiters.add(resolve); });
 }
 export function runCommittedLibraryEffect(effect: () => void): void {
 	if (!localCapture || committedLibraryEffect) throw new Error('Committed effect requires the local recipe writer');
