@@ -84,6 +84,7 @@ import coffee.crema.core.daysOffRoast as coreDaysOffRoast
 import coffee.crema.ui.freshnessColor
 import coffee.crema.brew.methodIcon
 import coffee.crema.brew.methodLabel
+import coffee.crema.history.beanGrindLine
 import coffee.crema.history.beanLabel
 import coffee.crema.history.effectiveGrindSetting
 import coffee.crema.history.formatShotDuration
@@ -998,15 +999,17 @@ private fun ShotRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                // Bean + the grind it was pulled at (issue #16) — the reporter
-                // scans the list for "what did I grind last time".
-                listOfNotNull(shot.beanLabel, shot.grindLabel).joinToString(" \u00b7 ").ifBlank { "\u2014" },
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            // Bean + the grind it was pulled at (issue #16) — the reporter
+            // scans the list for "what did I grind last time". No line without either.
+            shot.beanGrindLine?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             // One glance-able journal line: the forward-looking plan when
             // set (the most actionable thing a row can say), else the
             // tasting notes. Absent \u2192 no extra line, layout unchanged.
