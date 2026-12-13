@@ -7,6 +7,7 @@ import coffee.crema.beans.LibraryStore
 import coffee.crema.beans.newBean
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.ShotDisposition
+import coffee.crema.history.RecipeCaptureInbox
 import coffee.crema.history.RecipeCaptureJournal
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
@@ -195,9 +196,8 @@ class RecipeCaptureVmTest {
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
         val fresh = VmHarness.library(rebuilt)
-        assertTrue(fresh.recipeLibraryBlockedForTest)
-        assertEquals(40f, remaining(rebuilt))
-        VmHarness.onMain("resume from exact durable checkpoint") { fresh.enableRecipeRoute(0, 103_000) }
+        // Boot recovery resumes from the exact durable checkpoint, whatever
+        // the route (#1040 review 2).
         assertFalse(fresh.recipeLibraryBlockedForTest)
         assertFalse(journal.exists())
         assertEquals(22f, remaining(rebuilt))
@@ -554,12 +554,13 @@ class RecipeCaptureVmTest {
         assertEquals(firstId, core.recipePendingCapture(), "the earlier head is not given the later context")
         assertEquals(1, controller.recipeContextCountForTest)
         assertTrue(VmHarness.rows(vm).isEmpty())
-        assertFalse(controller.recipeLibraryBlockedForTest)
+        assertTrue(controller.recipeLibraryBlockedForTest, "a head still waits in the core (#1047 R2)")
         vm.setBaristaName("First example")
         VmHarness.deliverCoreOutput(vm, firstOut)
         VmHarness.drainCoreLane(vm)
         waitWork(controller)
         assertNull(core.recipePendingKind())
+        assertFalse(controller.recipeLibraryBlockedForTest)
         assertEquals(0, controller.recipeContextCountForTest)
         val byStep = VmHarness.rows(vm).associateBy { stepOf(it) }
         assertEquals(setOf("s_shot0000", "s_shot0001"), byStep.keys)
@@ -620,9 +621,7 @@ class RecipeCaptureVmTest {
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
         val fresh = VmHarness.library(rebuilt)
-        assertTrue(fresh.recipeLibraryBlockedForTest, "the staged capture fences ordinary writers after restart")
-        assertEquals(40f, remaining(rebuilt))
-        VmHarness.onMain("recover the staged capture") { fresh.enableRecipeRoute(0, 120_000) }
+        // Boot recovery delivers the staged capture, whatever the route (#1040 review 2).
         assertFalse(fresh.recipeLibraryBlockedForTest)
         assertFalse(journal.exists())
         assertFalse(staged.exists())
@@ -700,9 +699,7 @@ class RecipeCaptureVmTest {
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
         val fresh = VmHarness.library(rebuilt)
-        assertTrue(fresh.recipeLibraryBlockedForTest, "the staged unowned shot fences ordinary writers after restart")
-        assertEquals(22f, remaining(rebuilt))
-        VmHarness.onMain("recover the staged unowned shot") { fresh.enableRecipeRoute(0, 130_000) }
+        // Boot recovery delivers the staged unowned shot, whatever the route (#1040 review 2).
         assertFalse(fresh.recipeLibraryBlockedForTest)
         assertFalse(journalFile.exists())
         assertFalse(stagedFile.exists())
@@ -722,8 +719,7 @@ class RecipeCaptureVmTest {
         val replayed = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(replayed)
         val again = VmHarness.library(replayed)
-        assertTrue(again.recipeLibraryBlockedForTest)
-        VmHarness.onMain("replay the delivered unowned shot") { again.enableRecipeRoute(0, 131_000) }
+        // Boot recovery replays the delivered unowned shot.
         assertFalse(again.recipeLibraryBlockedForTest)
         assertFalse(journalFile.exists())
         assertEquals(22f - taken, remaining(replayed), "no second debit")
@@ -1001,7 +997,8 @@ class RecipeCaptureVmTest {
         VmHarness.drainCoreLane(vm)
         waitWork(controller)
         assertTrue(controller.recipeLibraryBlockedForTest)
-        assertEquals(listOf("session", "unowned"), controller.recipeInboxKindsForTest, "the completion waits behind the release")
+        assertEquals(listOf("session", "unowned", "session"), controller.recipeInboxKindsForTest,
+            "the completion waits behind the release, its checkpoint behind it")
         // The profile's dose is edited while the completion waits.
         controller.updateUiForTest { s -> s.copy(profiles = s.profiles.map { if (it.id == s.activeProfileId) it.copy(dose = completionDose + 3f) else it }) }
         var unownedRaw: String? = null
@@ -1042,19 +1039,117 @@ class RecipeCaptureVmTest {
         ).localState()
     }
 
+    /** #1040 review 3: a full inbox refuses the next head, which waits in
+     * the core; the retry delivers first, then takes the head that waited,
+     * until neither moves. */
+    @Test fun `a full inbox delivers first and then takes the head that waited`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        controller.setRecipeInboxCapacityForTest(1)
+        SafeFile.beforeRename = { if (it.name == stagedFile.name) throw IOException("synthetic journal rename failure") }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        assertTrue(controller.recipeLibraryBlockedForTest)
+        assertEquals(listOf("shot"), controller.recipeInboxKindsForTest)
+        val second = pull(vm, 14_000uL, 12_000uL, frame = 6)
+        controller.captureCompletedShot(12_000L, 0f, null, null, now = 126_000L, shotId = "shot:caller-id",
+            disposition = ShotDisposition.Record, sampleCount = 1u, recipeCapture = assertNotNull(captureOf(second)))
+        waitWork(controller)
+        assertEquals("shot", core.recipePendingKind(), "the full inbox leaves the head in the core")
+        assertEquals(listOf("shot"), controller.recipeInboxKindsForTest)
+        SafeFile.beforeRename = {}
+        controller.retryRecipeCompletionForTest(130_000)
+        waitWork(controller)
+        assertNull(core.recipePendingKind(), "taken once the inbox had room")
+        assertTrue(controller.recipeInboxKindsForTest.isEmpty())
+        assertFalse(controller.recipeLibraryBlockedForTest)
+        assertEquals(setOf("s_shot0000", "s_shot0001"), VmHarness.rows(vm).map { stepOf(it) }.toSet())
+    }
+
+    /** #1047 R2: a round that leaves a head in the core (its intake failed)
+     * keeps the one fence closed: no ordinary bag edit, no ordinary edit of
+     * a stored history row, and a delete waits. Once the head lands, all of
+     * them go through again. */
+    @Test fun `a head still held after a round keeps ordinary writers out until it lands`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        assertFalse(controller.recipeLibraryBlockedForTest)
+        val first = VmHarness.rows(vm).single()
+        val history = controller.historyStoreForTest
+        val ordinary = "shot:ordinary-example"
+        kotlinx.coroutines.runBlocking {
+            assertTrue(history.save(listOf(coffee.crema.history.StoredShot(id = ordinary, completedAtMs = 50_000, durationMs = 30_000))))
+        }
+        val inboxDir = File(VmHarness.app().filesDir, RecipeCaptureInbox.DIR_NAME)
+        SafeFile.beforeRename = { if (it.parentFile == inboxDir) throw IOException("synthetic inbox write failure") }
+        val second = pull(vm, 14_000uL, 12_000uL, frame = 6)
+        controller.captureCompletedShot(12_000L, 0f, null, null, now = 126_000L, shotId = "shot:caller-id",
+            disposition = ShotDisposition.Record, sampleCount = 1u, recipeCapture = assertNotNull(captureOf(second)))
+        waitWork(controller)
+        assertEquals("shot", core.recipePendingKind(), "the failed write leaves the head in the core")
+        assertTrue(controller.recipeInboxKindsForTest.isEmpty())
+        assertTrue(controller.recipeLibraryBlockedForTest, "the round's cut left the fence closed")
+        var ran = false
+        assertFails { controller.mutateBean(bagId) { ran = true; it.copy(name = "Should not run") } }
+        assertFalse(ran, "no in-memory bag edit while a shot waits")
+        assertNull(history.update(ordinary) { it.copy(pinned = true) }, "no ordinary edit of a stored row")
+        val delete = controller.deleteShot(first.id)
+        repeat(40) { VmHarness.idle(); Thread.sleep(10) }
+        assertFalse(delete.isCompleted, "the delete waits for the capture")
+        assertNotNull(history.truthRowJsonForTest(first.id), "its row is still in the store")
+        SafeFile.beforeRename = {}
+        controller.retryRecipeCompletionForTest(130_000)
+        waitWork(controller)
+        VmHarness.idleUntil("the delete") { delete.isCompleted }
+        assertNull(history.truthRowJsonForTest(first.id))
+        assertNull(core.recipePendingKind())
+        assertFalse(controller.recipeLibraryBlockedForTest)
+        assertNotNull(history.update(ordinary) { it.copy(pinned = true) }, "edits go through again")
+        assertEquals(listOf("s_shot0001"), VmHarness.rows(vm).filter { it.id != ordinary }.map { stepOf(it) })
+    }
+
+    /** #1040 review 2: a completion only the inbox holds (a kill before its
+     * journal item was staged) fences ordinary writers, and the next start
+     * delivers it without the route. */
+    @Test fun `an inbox-only backlog fences writers and is delivered at startup without the route`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        SafeFile.beforeRename = { if (it.name == stagedFile.name) throw IOException("synthetic journal rename failure") }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        assertEquals(listOf("shot"), controller.recipeInboxKindsForTest)
+        VmHarness.end(viewModels)
+        SafeFile.beforeRename = {}
+        assertTrue(stagedFile.delete())
+        assertFalse(journalFile.exists())
+        val store = LibraryStore(VmHarness.app(), coreJson)
+        assertTrue(store.recipeCapturePending(), "the inbox alone fences writers")
+        kotlinx.coroutines.runBlocking { assertTrue(store.loadSnapshot().pending) }
+        val rebuilt = VmHarness.build(viewModels)
+        VmHarness.awaitStartupLoaded(rebuilt)
+        val fresh = VmHarness.library(rebuilt)
+        assertFalse(fresh.recipeLibraryBlockedForTest)
+        assertTrue(fresh.recipeInboxKindsForTest.isEmpty())
+        assertFalse(store.recipeCapturePending())
+        assertEquals("s_shot0000", stepOf(VmHarness.rows(rebuilt).single()))
+        assertEquals(22f, remaining(rebuilt), "exactly one debit")
+    }
+
     /** #1033 D: a backup is taken only at a capture boundary. While a capture
      * is pending none is made; once it lands, the shot and its bag's debit
-     * are in the backup together. */
+     * are in the backup together. The failure outlives the restart, so the
+     * boot recovery (#1040 review 2) is blocked too. */
     @Test fun `a backup waits for a pending capture and then holds the shot with its debit`() {
         val vm = setup()
         val journal = File(VmHarness.app().filesDir, RecipeCaptureJournal.FILE_NAME)
         val staged = File(journal.parentFile, "${journal.name}.tmp")
         SafeFile.beforeRename = { if (it.name == staged.name) throw IOException("synthetic physical journal rename failure") }
         finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
-        SafeFile.beforeRename = {}
         VmHarness.end(viewModels)
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
+        SafeFile.beforeRename = {}
         val fresh = VmHarness.library(rebuilt)
         assertTrue(fresh.recipeLibraryBlockedForTest)
         assertNull(VmHarness.backupBytes(rebuilt), "no backup while the capture is pending")
@@ -1089,6 +1184,68 @@ class RecipeCaptureVmTest {
         assertTrue(owned.all { history.truthRowJsonForTest(it) != null })
     }
 
+    /** A claimless pull, completed through the controller. */
+    private fun unowned(vm: MainViewModel, at: ULong, frame: Byte) {
+        val out = pull(vm, at, 12_000uL, frame)
+        VmHarness.library(vm).captureCompletedShot(12_000L, 0f, null, null, now = 100_000L + (at + 12_000uL).toLong(),
+            shotId = "shot:caller-id", disposition = ShotDisposition.Record, sampleCount = 1u, recipeCapture = assertNotNull(captureOf(out)))
+    }
+
+    /** A Replace whose final cleanup meets a shot entering the inbox: the
+     * restore's deletes stay owed in its marker, the store lock goes, the
+     * capture is delivered, and only then do the deletes run (#1047 review 2).
+     * With [kill], the delivery fails and the app dies there: the next start
+     * delivers the capture first, then the deletes. */
+    private fun replaceMeetsACapture(kill: Boolean) {
+        val vm = setup(arm = false)
+        val controller = VmHarness.library(vm)
+        val backup = assertNotNull(VmHarness.backupBytes(vm))
+        unowned(vm, 1_000uL, 3)
+        waitWork(controller)
+        val gone = VmHarness.rows(vm).single().id
+        val inbox = File(VmHarness.app().filesDir, RecipeCaptureInbox.DIR_NAME)
+        var owedSeen = false
+        controller.beforeRestoreDeletesForTest = {
+            controller.beforeRestoreDeletesForTest = null
+            if (kill) SafeFile.beforeRename = { if (it.name == stagedFile.name) throw IOException("synthetic journal rename failure") }
+            unowned(vm, 20_000uL, 6)
+            // Intake needs no lock; the delivery waits for the restore's.
+            while (!RecipeCaptureInbox.pending(inbox)) kotlinx.coroutines.delay(5)
+            owedSeen = true
+        }
+        VmHarness.restore(vm, backup, MainViewModel.RestoreMode.WIPE)
+        val history = controller.historyStoreForTest
+        assertTrue(owedSeen, "the cleanup met the capture")
+        if (kill) {
+            waitWork(controller)
+            assertEquals(listOf("unowned"), controller.recipeInboxKindsForTest, "the capture waits in the inbox")
+            assertTrue(vm.restoreEngine.owesDeletes(), "the deletes wait in the marker")
+            VmHarness.end(viewModels)
+            SafeFile.beforeRename = {}
+            val rebuilt = VmHarness.build(viewModels)
+            VmHarness.awaitStartupLoaded(rebuilt)
+            VmHarness.idleUntil("the owed deletes") { rebuilt.restoreDeletesOwed?.isCompleted == true }
+            assertFalse(rebuilt.restoreEngine.owesDeletes())
+            val fresh = VmHarness.library(rebuilt)
+            assertTrue(fresh.recipeInboxKindsForTest.isEmpty())
+            assertNull(fresh.historyStoreForTest.truthRowJsonForTest(gone), "wiped by the Replace")
+            assertEquals(1, VmHarness.rows(rebuilt).size, "the capture delivered")
+        } else {
+            VmHarness.idleUntil("the owed deletes") { vm.restoreDeletesOwed?.isCompleted == true }
+            waitWork(controller)
+            assertFalse(vm.restoreEngine.owesDeletes())
+            assertTrue(controller.recipeInboxKindsForTest.isEmpty())
+            assertNull(history.truthRowJsonForTest(gone), "wiped by the Replace")
+            assertEquals(1, VmHarness.rows(vm).size, "the capture delivered")
+        }
+    }
+
+    @Test fun `a shot entering the inbox during a Replace's final cleanup is delivered before its deletes`() =
+        replaceMeetsACapture(kill = false)
+
+    @Test fun `a shot entering the inbox during a Replace's final cleanup survives a kill there`() =
+        replaceMeetsACapture(kill = true)
+
     /** #1033 D: Erase ends an open route and drops every completion it stored. */
     @Test fun `erase ends the route and empties the inbox`() {
         val vm = setup()
@@ -1098,6 +1255,8 @@ class RecipeCaptureVmTest {
         controller.captureCompletedShot(12_000L, 0f, null, null, now = 113_000L, shotId = "shot:caller-id",
             disposition = ShotDisposition.Record, sampleCount = 1u, recipeCapture = assertNotNull(captureOf(seen)))
         assertTrue(core.recipeAttributedActive())
+        // Erase is refused while a cut holds the library: let the delivery land.
+        waitWork(controller)
         vm.eraseAll()
         VmHarness.idleUntil("the erase") { !core.recipeAttributedActive() && controller.recipeInboxKindsForTest.isEmpty() }
         assertNull(core.recipePendingKind())

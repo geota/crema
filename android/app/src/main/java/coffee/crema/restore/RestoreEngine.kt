@@ -484,6 +484,9 @@ class RestoreEngine(
         return null
     }
 
+    /** A finished restore whose deletes are still owed (they waited for a recipe capture, say). */
+    fun owesDeletes(): Boolean = !running.get() && marker.read()?.phase == RestoreMarkerStore.PHASE_FINISHING
+
     /** The notice's Dismiss: the leftover marker moves to `finishing`, so its deletes still run. */
     suspend fun dismissLeftover() {
         if (running.get()) return
