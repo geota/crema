@@ -89,7 +89,14 @@ fn not_entered(out: &CoreOutput) -> Vec<(MachineState, String)> {
     out.events
         .iter()
         .filter_map(|e| match e {
-            Event::FlowNotEntered { state, message } => Some((*state, message.clone())),
+            Event::FlowNotEntered {
+                state,
+                message,
+                retry,
+            } => {
+                assert!(*retry, "the app's own flow request retries as itself");
+                Some((*state, message.clone()))
+            }
             _ => None,
         })
         .collect()

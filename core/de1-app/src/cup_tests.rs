@@ -878,3 +878,59 @@ fn the_back_to_line_goes_with_the_undo_window() {
     let out = core.undo_cup_end(ms(42_001));
     assert!(!changed(&out), "and nothing comes back");
 }
+
+/// A recipe run armed on this cup, with actual attribution on (R6).
+fn armed(core: &mut CremaCore, steps: serde_json::Value) {
+    let doc = de1_domain::RecipeDoc::from_value(serde_json::json!({
+        "v": 1, "id": "recipe:example", "name": "Example drink", "steps": steps,
+        "createdAt": 1, "updatedAt": 1
+    }))
+    .unwrap();
+    core.user_session.recipe_run = Some(de1_domain::RecipeRun::arm(
+        doc,
+        de1_domain::RunArm::default(),
+        "run:example".into(),
+        core.recipe_now(ms(10)),
+    ));
+    core.user_session.recipe_attribution = true;
+}
+
+/// #940 (M8, the kept-shot half): while a recipe is armed the run owns the
+/// cup, so a kept shot no step claims (here a hand-only recipe) does not
+/// end it; only the run's Done does. Mutation check: "a kept shot ends the
+/// cup while armed" fails this test.
+#[test]
+fn a_kept_shot_while_a_recipe_is_armed_keeps_the_cup() {
+    let mut core = dialled();
+    core.set_cup_dose_reading(18.6, ms(3), wall(3));
+    armed(
+        &mut core,
+        serde_json::json!([{"id": "s_pour0001", "kind": "pour", "targetWaterG": 250, "advance": "auto"}]),
+    );
+    let out = shot(&mut core, 1_000, 12_000);
+    assert_eq!(disposition(&out), Some(ShotDisposition::Record));
+    assert_eq!(ended(&out), None, "the armed run owns the cup");
+    assert_eq!(core.cup().changes.yield_g, Some(40.0));
+    assert!(!core.cup().dose_reading.unwrap().spent);
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+}
+
+/// The other side: a parked recipe (the DE1 slept, §3.12) owns nothing, so
+/// a kept shot then is a plain shot and ends the cup as usual.
+#[test]
+fn a_kept_shot_while_a_recipe_is_parked_ends_the_cup() {
+    let mut core = dialled();
+    armed(
+        &mut core,
+        serde_json::json!([{"id": "s_shot0001", "kind": "shot",
+            "profile": {"type": "profile", "id": "a", "name": "A"},
+            "doseG": 18, "yieldTarget": {"mode": "grams", "value": 36}}]),
+    );
+    core.user_session.recipe_run.as_mut().unwrap().de1_slept();
+    let out = shot(&mut core, 1_000, 12_000);
+    assert_eq!(disposition(&out), Some(ShotDisposition::Record));
+    let (reason, cleared) = ended(&out).expect("a plain shot ends the cup");
+    assert_eq!(reason, CupEndReason::Done);
+    assert_eq!(cleared.yield_g, Some(40.0));
+    assert!(core.cup().changes.is_empty());
+}

@@ -1,8 +1,22 @@
+<script lang="ts" module>
+	/** One row as drawn: the runner's, from the core's `StepView`. */
+	export interface StepRow {
+		label: string;
+		spec: string;
+		note?: string | null;
+		/** Waits for a tap ("Tap"). */
+		tap: boolean;
+		/** The step's outcome ("Done", "Skipped"), when it has one. */
+		status?: string | null;
+	}
+</script>
+
 <script lang="ts">
 	/**
 	 * `ManualSteps` — the recipe's steps on Brew's Manual page (brew modes
 	 * §3): the current one highlighted ("Now"), and "Tap" on the steps that
-	 * wait for a tap rather than advancing on their own.
+	 * wait for a tap rather than advancing on their own. The recipe runner
+	 * (R10) passes the core's rows as `items` instead of `steps`.
 	 */
 	import type { Snippet } from 'svelte';
 	import type { BrewStep } from '#lib/core/crema-core.js';
@@ -10,16 +24,29 @@
 	import { kindLabel, stepNote, stepSpec } from '#lib/brew/guided-run.svelte.js';
 
 	let {
-		steps,
+		steps = [],
+		items,
 		current = null,
 		footer
 	}: {
-		steps: readonly BrewStep[];
+		steps?: readonly BrewStep[];
+		/** Rows already drawn (the runner's); `steps` is ignored when set. */
+		items?: readonly StepRow[];
 		/** The current step's index; `null` = none (the brew finished). */
 		current?: number | null;
 		/** Under the list: the scale line and the setup toggles. */
 		footer?: Snippet;
 	} = $props();
+
+	const rows = $derived<readonly StepRow[]>(
+		items ??
+			steps.map((step) => ({
+				label: kindLabel(step),
+				spec: stepSpec(step),
+				note: stepNote(step),
+				tap: step.advance === StepAdvance.Manual
+			}))
+	);
 
 	/** Keep the current step in view as the brew moves on. */
 	function followCurrent(list: HTMLOListElement) {
@@ -33,18 +60,20 @@
 
 <section class="ms" aria-label="Recipe steps">
 	<ol class="ms-list" {@attach followCurrent}>
-		{#each steps as step, i (i)}
+		{#each rows as row, i (i)}
 			{@const now = i === current}
 			<li class={['ms-step', { 'is-now': now }]} aria-current={now ? 'step' : undefined}>
 				<span class="ms-n">{i + 1}</span>
 				<span class="ms-body">
-					<b>{kindLabel(step)}</b>
-					<span class="ms-spec">{stepSpec(step)}</span>
-					{#if stepNote(step)}<span class="ms-note">{stepNote(step)}</span>{/if}
+					<b>{row.label}</b>
+					<span class="ms-spec">{row.spec}</span>
+					{#if row.note}<span class="ms-note">{row.note}</span>{/if}
 				</span>
 				{#if now}
 					<span class="ms-badge">Now</span>
-				{:else if step.advance === StepAdvance.Manual}
+				{:else if row.status}
+					<span class="ms-badge is-quiet">{row.status}</span>
+				{:else if row.tap}
 					<span class="ms-badge is-quiet">Tap</span>
 				{/if}
 			</li>

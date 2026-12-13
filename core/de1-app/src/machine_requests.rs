@@ -380,7 +380,9 @@ impl CremaCore {
                 // no further (`origins`).
                 self.take_held_request();
             } else if clear {
-                self.recipe_pour_binding = None;
+                // A runner Start's pour, if it is bound, retries as the
+                // runner's Start, never as this request.
+                self.recipe_flow_request = self.recipe_pour_binding.take().is_some();
                 self.request_guard.held = None;
                 // The release keeps the request's standing: the machine is
                 // still in the state it was tapped in (a change drops it, and
@@ -388,6 +390,7 @@ impl CremaCore {
                 // intent it carries is still current (it would have taken
                 // the request with it).
                 let sent = self.request_state(held.state, held.initiator, out);
+                self.recipe_flow_request = false;
                 if let Some(id) = held.intent {
                     self.power_request_issued(id, sent.then_some(true));
                 }

@@ -407,6 +407,12 @@ export interface CremaCore {
 	 * sustained pour instead of a Start tap.
 	 */
 	brewSessionArm(recipeJson: string, startOnPour: boolean): Promise<CoreOutput>;
+	/**
+	 * The pick gate (recipes-unified §3.4): a `PickRequest` JSON in, a
+	 * `PickVerdict` JSON out, from the core's own lock and run. Synchronous:
+	 * it reads, never writes. Optional so test fakes needn't carry it.
+	 */
+	pick?(requestJson: string): string;
 	/** Start an armed guided session's clock (the Start tap). */
 	brewSessionBegin(nowMs: number): Promise<CoreOutput>;
 	/** Freeze a running guided session's clock. */
@@ -1405,6 +1411,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		onCoreStopped(listener) {
 			stoppedListeners.push(listener);
+		},
+		pick(requestJson) {
+			return bridge.pick_json(requestJson);
 		},
 		async brewSessionArm(recipeJson, startOnPour) {
 			return parseOutput(bridge.brew_session_arm(recipeJson, startOnPour));

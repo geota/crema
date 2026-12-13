@@ -217,7 +217,10 @@ fun BrewScreen(
     // own), here and in the picker's foot: the editor opens over Brew and
     // Save comes back with the saved recipe selected.
     val editRecipe: (coffee.crema.core.BrewRecipe) -> Unit = { r ->
-        if (vm.isBuiltinRecipe(r.id)) {
+        if (ui.recipeRun.onRecipes) {
+            // The recipe boot (R11): the step editor; a built-in opens as its copy.
+            vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.BREW, r.id)
+        } else if (vm.isBuiltinRecipe(r.id)) {
             vm.duplicateBrewRecipe(r.id)?.let { copy ->
                 vm.pickRecipe(copy.id)
                 vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.BREW, copy)
@@ -665,6 +668,7 @@ fun BrewScreen(
     // Manual's side sheets on this tab (brew-modes §3): the recipe editor
     // (Duplicate to edit, + New recipe) and the finished brew's log form.
     coffee.crema.ui.brewlog.RecipeEditorSheet(vm, owner = coffee.crema.ui.brewlog.RecipeEditOwner.BREW)
+    coffee.crema.ui.recipes.RecipeDocEditorSheet(vm, owner = coffee.crema.ui.recipes.RecipeDocOwner.BREW)
     coffee.crema.ui.brewlog.LogBrewSheet(vm, owner = coffee.crema.ui.brewlog.BrewLogOwner.BREW)
 }
 

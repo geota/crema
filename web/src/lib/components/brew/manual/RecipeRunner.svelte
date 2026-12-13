@@ -8,17 +8,23 @@
 	 * - Left column: the run clock, then the steps (glyph, label, the core's
 	 *   key numbers, status), the current one highlighted.
 	 * - Tiles: Weight / Flow against the step's target, then the current step:
-	 *   its prep and body lines, its clock and progress, and the actions the
-	 *   core allows on it (Next, Skip, Back, Redo, Mark done).
+	 *   its prep and body lines, its clock (the time left on a countdown) and
+	 *   progress, and the actions the core allows on it. Its label and numbers
+	 *   are its highlighted row, so the card doesn't repeat them.
+	 * - The big clock is the run's elapsed time; the card's is the step's.
+	 * - No chart area: the page takes its content's height until this path
+	 *   has a live series to draw.
 	 * - The last cup's Done card, on the next cup's armed view, until it fades.
 	 *
 	 * The foot (Start / Pause / End) stays in `BrewDashboard`.
 	 */
-	import { RunActionKind, RunPhase, StepStatus } from '#lib/core/crema-core.js';
+	import { ClockCounts, RunActionKind, RunPhase, StepStatus } from '#lib/core/crema-core.js';
 	import type { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { recipeFlowRunning } from '#lib/brew/pick-gate.js';
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 	import ExtractionTimer from '../ExtractionTimer.svelte';
 	import ChannelReadout from '../ChannelReadout.svelte';
+	import ManualSteps, { type StepRow } from './ManualSteps.svelte';
 
 	let {
 		run,
@@ -60,11 +66,14 @@
 		}
 	});
 
-	/** "m:ss" for a clock, ms. */
-	function clock(ms: number): string {
-		const s = Math.floor(ms / 1000);
+	/** "m:ss" for a countdown, ms: whole seconds left, so it reads 0:40 at the start and 0:00 at the end. */
+	function countdown(ms: number): string {
+		return mss(Math.ceil(ms / 1000));
+	}
+	function mss(s: number): string {
 		return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 	}
+	const stepCountsDown = $derived(view?.stepClock?.counts === ClockCounts.Down);
 
 	const STATUS_LABEL: Partial<Record<StepStatus, string>> = {
 		[StepStatus.Done]: 'Done',
@@ -74,37 +83,41 @@
 		[StepStatus.NotRun]: 'Not run'
 	};
 
+	/** The steps as Manual's list draws them: the core's label, key numbers and outcome. */
+	const rows = $derived<StepRow[]>(
+		(view?.steps ?? []).map((s) => ({
+			label: s.label,
+			spec: s.primary ?? '',
+			note: s.secondary ?? null,
+			tap: s.ends.holdsForTap,
+			status: STATUS_LABEL[s.status] ?? null
+		}))
+	);
+	const currentIndex = $derived(view?.steps.findIndex((s) => s.id === view.current) ?? -1);
+
 	/** The current step's actions, as the core allows them. */
 	const stepActions = $derived.by(() => {
 		const a = current?.actions;
 		if (!a || !run.live) return [];
+		// While the machine pours, steams or pulls, the core takes no Pause or
+		// Skip: they wait for the flow (#1057).
+		const flowing = recipeFlowRunning();
 		return [
-			run.phase === RunPhase.Running && { kind: RunActionKind.Pause, label: 'Pause' },
+			run.phase === RunPhase.Running && { kind: RunActionKind.Pause, label: 'Pause', waits: flowing },
 			run.phase === RunPhase.Paused && { kind: RunActionKind.Resume, label: 'Resume' },
 			a.back && { kind: RunActionKind.Back, label: 'Back' },
 			a.redo && { kind: RunActionKind.Redo, label: 'Redo' },
-			a.skip && { kind: RunActionKind.Skip, label: 'Skip' },
+			a.skip && { kind: RunActionKind.Skip, label: 'Skip', waits: flowing },
 			a.markDone && { kind: RunActionKind.MarkDone, label: 'Mark done' },
 			a.next && { kind: RunActionKind.Next, label: 'Next' }
-		].filter((x): x is { kind: RunActionKind; label: string } => !!x);
+		].filter((x): x is { kind: RunActionKind; label: string; waits?: boolean } => !!x);
 	});
 </script>
 
 <div class="crema-dash-main mb rr" data-testid="recipe-runner">
 	<div class="crema-dash-timercol">
 		<ExtractionTimer seconds={run.elapsedMs / 1000} step={caption} />
-		<ol class="rr-steps" aria-label="Steps">
-			{#each view?.steps ?? [] as s (s.id)}
-				<li class="rr-step" class:is-current={s.id === view?.current && run.live} data-status={s.status}>
-					<span class="rr-glyph" aria-hidden="true">{s.glyph}</span>
-					<span class="rr-step-main">
-						<span class="rr-step-label">{s.label}</span>
-						{#if s.primary}<span class="rr-step-num">{s.primary}</span>{/if}
-					</span>
-					{#if STATUS_LABEL[s.status]}<span class="rr-step-status">{STATUS_LABEL[s.status]}</span>{/if}
-				</li>
-			{/each}
-		</ol>
+		<ManualSteps items={rows} current={run.live ? currentIndex : null} />
 	</div>
 	<div class="crema-dash-chartcol">
 		<div class="crema-readouts mb-tiles">
@@ -133,13 +146,16 @@
 						{#if d.resetLine}<p class="rr-note">{d.resetLine}</p>{/if}
 						{#if d.grindLine}<p class="rr-note">{d.grindLine}</p>{/if}
 					{:else if current && run.live}
-						<div class="t-eyebrow">Step {current.number}</div>
-						<div class="rr-card-label">{current.label}</div>
+						<!-- The step's label and numbers are its highlighted row; the card adds its clock, progress and actions. -->
 						{#if current.prep}<p class="rr-note">{current.prep}</p>{/if}
-						{#if current.primary}<div class="rr-card-num">{current.primary}</div>{/if}
-						{#if current.secondary}<p class="rr-note">{current.secondary}</p>{/if}
 						{#if current.body}<p class="rr-body">{current.body}</p>{/if}
-						{#if run.stepClockMs != null}<div class="rr-clock">{clock(run.stepClockMs)}</div>{/if}
+						<!-- The time left on a timed step, else the step's target: never a second
+						     elapsed clock, the big clock is the run's (Android's stepFigure). -->
+						{#if stepCountsDown && run.stepClockMs != null}
+							<div class="rr-clock">{countdown(run.stepClockMs)} <span class="rr-clock-unit">left</span></div>
+						{:else if current.primary}
+							<div class="rr-clock">{current.primary}</div>
+						{/if}
 						{#if current.progress != null}
 							<div class="rr-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(current.progress * 100)}>
 								<span style="width:{Math.min(100, Math.max(0, current.progress * 100))}%"></span>
@@ -148,7 +164,7 @@
 						{#if stepActions.length > 0}
 							<div class="rr-actions">
 								{#each stepActions as a (a.kind)}
-									<button type="button" class="rr-btn" disabled={run.busy} onclick={() => void run.act(a.kind)}>{a.label}</button>
+									<button type="button" class="rr-btn" disabled={run.busy || a.waits} onclick={() => void run.act(a.kind)}>{a.label}</button>
 								{/each}
 							</div>
 						{/if}
@@ -176,49 +192,11 @@
 			grid-column: 1 / -1;
 		}
 	}
-	@media (min-width: 821px) {
-		.mb {
-			flex: 1 1 0;
-			grid-template-rows: minmax(0, 1fr);
-		}
-	}
-	.rr-steps {
-		list-style: none;
-		margin: 0;
-		padding: 8px 0;
-		overflow: auto;
-		font-family: var(--font-sans);
-	}
-	.rr-step {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		padding: 8px 12px;
-		border-radius: var(--radius-sm);
-		color: var(--fg-2);
-	}
-	.rr-step.is-current {
-		background: rgba(var(--tint-rgb), 0.08);
-		color: var(--fg-1);
-	}
-	.rr-step[data-status='done'],
-	.rr-step[data-status='skipped'] {
-		color: var(--fg-3);
-	}
-	.rr-glyph {
-		width: 1.5em;
-		text-align: center;
-	}
-	.rr-step-main {
-		display: flex;
-		flex-direction: column;
-		flex: 1;
-		min-width: 0;
-	}
-	.rr-step-num,
-	.rr-step-status {
-		font-size: 12px;
-		color: var(--fg-3);
+	/* The weight tile's target stays on one line. */
+	.rr :global(.crema-readout-target) {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.rr-card {
 		flex: 1;
@@ -230,19 +208,15 @@
 		background: rgba(var(--tint-rgb), 0.04);
 		font-family: var(--font-sans);
 	}
-	.rr-card-label {
-		font-size: 18px;
-		color: var(--fg-1);
-	}
-	.rr-card-num {
-		font-family: var(--font-mono);
-		font-size: 22px;
-		color: var(--fg-1);
-	}
 	.rr-clock {
 		font-family: var(--font-mono);
 		font-size: 28px;
 		color: var(--fg-1);
+	}
+	.rr-clock-unit {
+		font-family: var(--font-sans);
+		font-size: 13px;
+		color: var(--fg-muted);
 	}
 	.rr-note,
 	.rr-body {

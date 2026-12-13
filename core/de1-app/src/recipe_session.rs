@@ -260,6 +260,62 @@ pub enum RecipeHandChange {
     Machine(CoreOutput),
 }
 
+/// Why a run action didn't go. Only the run's or the machine's expected
+/// refusal is [`Self::Refused`]: it changed nothing, and the shell shows its
+/// message. Everything else, a plain `String` error included, is
+/// [`Self::Failed`]: building, proving or encoding the capture went wrong,
+/// and the shell halts recipe input as for any uncertain change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecipeActionError {
+    Refused(String),
+    Failed(String),
+}
+
+impl RecipeActionError {
+    pub(crate) fn refused(message: impl Into<String>) -> Self {
+        Self::Refused(message.into())
+    }
+
+    #[must_use]
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Refused(m) | Self::Failed(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for RecipeActionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl From<String> for RecipeActionError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for RecipeActionError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_owned())
+    }
+}
+
+impl From<RecipeActionError> for String {
+    fn from(error: RecipeActionError) -> Self {
+        match error {
+            RecipeActionError::Refused(m) | RecipeActionError::Failed(m) => m,
+        }
+    }
+}
+
+impl PartialEq<&str> for RecipeActionError {
+    fn eq(&self, other: &&str) -> bool {
+        self.message() == *other
+    }
+}
+
 /// A claimless physical completion (began unseen, no run, or a run that
 /// refused the flow claim) finalized while earlier handoffs were pending.
 /// It belongs to no run: the shell records it on its ordinary row path once
@@ -1440,7 +1496,7 @@ impl CremaCore {
         input: RecipeHandInput,
         at: RunNow,
         bag: Option<&BrewDebitBag>,
-    ) -> Result<RecipeHandChange, String> {
+    ) -> Result<RecipeHandChange, RecipeActionError> {
         self.recipe_live_hand_input_with_evidence(input, at, bag, None)
     }
 
@@ -1458,7 +1514,7 @@ impl CremaCore {
         at: RunNow,
         bag: Option<&BrewDebitBag>,
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
-    ) -> Result<RecipeHandChange, String> {
+    ) -> Result<RecipeHandChange, RecipeActionError> {
         if group_evidence.is_some_and(|g| {
             self.user_session
                 .recipe_run
@@ -1485,7 +1541,7 @@ impl CremaCore {
         at: RunNow,
         bag: Option<&BrewDebitBag>,
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
-    ) -> Result<RecipeHandChange, String> {
+    ) -> Result<RecipeHandChange, RecipeActionError> {
         if !matches!(
             action.action,
             RunActionKind::Skip | RunActionKind::End | RunActionKind::Pause | RunActionKind::Resume
@@ -1514,7 +1570,7 @@ impl CremaCore {
         at: RunNow,
         bag: Option<&BrewDebitBag>,
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
-    ) -> Result<RecipeHandChange, String> {
+    ) -> Result<RecipeHandChange, RecipeActionError> {
         if !matches!(
             action.action,
             RunActionKind::Back | RunActionKind::Redo | RunActionKind::MarkDone
@@ -1540,7 +1596,7 @@ impl CremaCore {
         bag: Option<&BrewDebitBag>,
         hand_only: bool,
         has_linked_rows: Option<bool>,
-    ) -> Result<RecipeHandChange, String> {
+    ) -> Result<RecipeHandChange, RecipeActionError> {
         if self.read_only
             || !self.user_session.recipe_attribution
             || !self.pending_recipe_handoffs.is_empty()
@@ -1549,18 +1605,18 @@ impl CremaCore {
                 .is_some_and(|lock| lock.reason != PickLockReason::Brew)
             || at.mono_ms < duration_to_ms(self.clock)
         {
-            return Err("Recipe input requires a quiet ordered local run".into());
+            return Err(RecipeActionError::refused(
+                "Recipe input requires a quiet ordered local run",
+            ));
         }
         let run = self
             .user_session
             .recipe_run
             .as_ref()
-            .ok_or("No local recipe run")?;
-        let index = match run.phase() {
-            RunPhase::Armed => Some(0),
-            RunPhase::Running | RunPhase::Paused => run.current_index(),
-            _ => None,
-        };
+            .ok_or_else(|| RecipeActionError::refused("No local recipe run"))?;
+        // Armed: the first step that runs here, which Start begins (an
+        // unsupported machine step before it is skipped).
+        let index = run.active_index();
         // A tick drives the run's clocks on any step: the timeout, the Done
         // card's fade, the Detach offer's end. Only a hand step's timers move.
         if hand_only
@@ -1569,7 +1625,9 @@ impl CremaCore {
                 .and_then(|i| run.doc().steps.get(i))
                 .is_some_and(|s| s.group() == StepGroup::Hand)
         {
-            return Err("This is not an active hand step".into());
+            return Err(RecipeActionError::refused(
+                "This is not an active hand step",
+            ));
         }
         let before = run.open_projection();
         let mut candidate = run.clone();
@@ -1604,7 +1662,7 @@ impl CremaCore {
             RunEvent::Refused { message } => Some(message),
             _ => None,
         }) {
-            return Err(message.clone());
+            return Err(RecipeActionError::refused(message.clone()));
         }
         let next = candidate.open_projection();
         let mut summary_row = None;

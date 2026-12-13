@@ -1,0 +1,111 @@
+package coffee.crema.ui.recipes
+
+import coffee.crema.core.newProfileId
+import coffee.crema.core.newRecipeId
+import coffee.crema.core.recipeCall
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * Save as recipe and the share file (R11) through the real core: the
+ * Includes rows and their default ticks, the recipe built from the ticks,
+ * and a share file that imports back as the same recipe.
+ */
+class RecipeShareSaveAsTest {
+    private val core: (String, String) -> String = ::recipeCall
+
+    @Test
+    fun `a shot offers its Shot step ticked, and the recipe is built from the ticks`() {
+        val shot = Json.parseToJsonElement(
+            """{"id":"shot:1","completedAt":1700000000000,"profileId":"p-1","profileName":"Sample profile",""" +
+                """"metadata":{"dose":18.0},"yieldTarget":36.0}""",
+        ).jsonObject
+        val plan = RecipeSaveAs.plan(core, SaveAsSource.Shot(shot)).getOrThrow()
+        assertEquals(listOf(SaveAsRow("Shot", null, true)), plan.rows)
+
+        val doc = Json.parseToJsonElement(RecipeSaveAs.build(core, plan, listOf(true), newRecipeId(), 5).getOrThrow()).jsonObject
+        val step = doc["steps"]!!.jsonArray.single().jsonObject
+        assertEquals("shot", step["kind"]!!.jsonPrimitive.content)
+        assertEquals("p-1", step["profile"]!!.jsonObject["id"]!!.jsonPrimitive.content)
+        // The editor opens what the plan built.
+        val edits = editsOver()
+        assertTrue(edits.openUnsaved(RecipeDocOwner.HISTORY, doc.toString()), "the built recipe opens in the editor")
+        // One tick per row, or the core says no.
+        assertTrue(RecipeSaveAs.build(core, plan, emptyList(), newRecipeId(), 5).isFailure)
+    }
+
+    @Test
+    fun `a hand brew offers a row per stage, named from its kind`() {
+        val brew = Json.parseToJsonElement(
+            """{"id":"shot:h","completedAt":1700000000000,"brewMethod":"v60","brewTempTarget":94.0,""" +
+                """"metadata":{"dose":15.0,"waterG":250.0},"brewSeries":{"samples":[{"elapsedMs":0,"weightG":0.0},""" +
+                """{"elapsedMs":30000,"weightG":50.4},{"elapsedMs":45000,"weightG":50.6},{"elapsedMs":90000,"weightG":251.0}],""" +
+                """"stageMarks":[{"elapsedMs":0,"stepIndex":0,"targetWaterG":50.0},{"elapsedMs":30000,"stepIndex":1},""" +
+                """{"elapsedMs":45000,"stepIndex":2,"targetWaterG":250.0}]}}""",
+        ).jsonObject
+        val plan = RecipeSaveAs.plan(core, SaveAsSource.HandBrew(brew)).getOrThrow()
+        assertEquals(listOf("Pour", "Wait", "Pour"), plan.rows.map { it.label })
+        assertTrue(plan.rows.all { it.defaultTicked })
+
+        // Its brew's water (a YieldTarget, tagged `mode` by the core) reads and edits.
+        val doc = RecipeSaveAs.build(core, plan, plan.rows.map { it.defaultTicked }, newRecipeId(), 5).getOrThrow()
+        val edits = editsOver()
+        assertTrue(edits.openUnsaved(RecipeDocOwner.HISTORY, doc))
+        assertEquals(coffee.crema.core.YieldTarget.Grams(250f), edits.state.value!!.view.brew!!.water)
+        assertTrue(
+            edits.apply(
+                coffee.crema.core.RecipeEditOp.SetBrew(
+                    coffee.crema.core.RecipeEditOpSetBrewInner(
+                        coffee.crema.core.BrewChange.Water(coffee.crema.core.BrewChangeWaterInner(coffee.crema.core.YieldTarget.Ratio(16f))),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(coffee.crema.core.YieldTarget.Ratio(16f), edits.state.value!!.view.brew!!.water)
+    }
+
+    private fun editsOver() = RecipeDocEdits(
+        core = core,
+        facts = { coffee.crema.core.RecipeFacts() },
+        units = { coffee.crema.core.ViewUnits(weight = "g", temp = "C") },
+        docOf = { null }, putDoc = { true }, remove = { true }, newId = { newRecipeId() }, clock = { 1L },
+    )
+
+    @Test
+    fun `row offsets read as minutes before or after`() {
+        assertEquals("2:59 after", RecipeSaveAs.offsetText(179))
+        assertEquals("1:00 before", RecipeSaveAs.offsetText(-60))
+        assertEquals("Hot water", RecipeSaveAs.kindLabel("water"))
+    }
+
+    @Test
+    fun `a shared recipe previews and imports back as the same recipe`() {
+        val id = newRecipeId()
+        val doc = """{"v":1,"id":"$id","name":"Sample share","brew":{"method":"v60","doseG":15.0,"water":{"mode":"grams","value":250.0}},""" +
+            """"steps":[{"id":"s_a","kind":"pour","group":"hand","target":{"mode":"total","g":250.0,"on":"cupScale"},"advance":"auto"}],""" +
+            """"createdAt":1,"updatedAt":2}"""
+        val export = RecipeShare.exportPlan(core, doc, emptyList())!!
+        assertTrue(export.fileName.endsWith(".crema-recipe.json"), export.fileName)
+
+        val preview = RecipeShare.preview(core, export.text, recipeNames = emptyList(), recipeIds = emptyList(), profilesJson = emptyList()).getOrThrow()
+        assertEquals("Sample share", preview.name)
+        assertFalse(preview.needsNewerCrema)
+
+        val result = RecipeShare.apply(core, preview, newRecipeId(), newProfileId(), 9).getOrThrow()
+        val back = Json.parseToJsonElement(result.recipes.single()).jsonObject
+        assertEquals("Sample share", back["name"]!!.jsonPrimitive.content)
+        assertEquals("pour", back["steps"]!!.jsonArray.single().jsonObject["kind"]!!.jsonPrimitive.content)
+        assertTrue(result.profiles.isEmpty())
+    }
+
+    @Test
+    fun `a file that isn't a recipe fails the preview with the core's reason`() {
+        assertTrue(RecipeShare.preview(core, "not a recipe", emptyList(), emptyList(), emptyList()).isFailure)
+    }
+}

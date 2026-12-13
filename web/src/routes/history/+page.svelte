@@ -146,6 +146,11 @@
 	import HiddenByFiltersNote from '#lib/components/history/HiddenByFiltersNote.svelte';
 	import { getCustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
 	import { COFFEE_FILTER_PREFIX as COFFEE_PREFIX } from '#lib/history/search.js';
+	import { RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
+	import SaveAsRecipeSheet from '#lib/components/recipes/SaveAsRecipeSheet.svelte';
+	import { mintRecipeId, recipeFromPlan, saveAsRecipePlan, type RecipeDocJson, type SaveSource } from '#lib/brew/recipe-doc.js';
+	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
+	import { passesChip, type HistoryChip } from '#lib/history/list-filter.js';
 
 	const store = getHistoryStore();
 	const historyReads = getHistoryReads();
@@ -708,6 +713,40 @@
 	let filterProfile = $state('all');
 	/** Only pinned shots (#311). */
 	let pinnedOnly = $state(false);
+	/** All · Shots · Recipes (recipes-unified §4.6, Q5), on the recipe boot. */
+	let chip = $state<HistoryChip>('all');
+	const CHIPS: { id: HistoryChip; label: string }[] = [
+		{ id: 'all', label: 'All' },
+		{ id: 'shots', label: 'Shots' },
+		{ id: 'recipes', label: 'Recipes' }
+	];
+
+	// ── Save as recipe (recipes-unified §6.1, R11) ──────────────────────
+	let saveFrom = $state<{ source: SaveSource; from: string } | null>(null);
+	/** A recipe made from one part, open unsaved in the editor. */
+	let saveEditing = $state<RecipeDocJson | null>(null);
+	/**
+	 * Save row `id` as a recipe: the Includes sheet for a shot, or a hand brew
+	 * with its marks. With one part only (a lone shot) there is nothing to
+	 * choose, so the recipe opens in the editor straight away (as Android).
+	 */
+	async function saveAsRecipeById(id: string): Promise<void> {
+		const shot = await store.loadShot(id);
+		if (!shot) return;
+		const brew = methodOf(shot) != null;
+		const time = new Date(shot.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		const source: SaveSource = brew ? { kind: 'handBrew', shot } : { kind: 'shot', shot };
+		try {
+			const plan = saveAsRecipePlan(source);
+			if (plan.rows.length === 1) {
+				saveEditing = recipeFromPlan(plan, [true], mintRecipeId(), Date.now());
+				return;
+			}
+		} catch {
+			// The sheet says why it can't.
+		}
+		saveFrom = { source, from: brew ? `the brew at ${time}` : `the shot at ${time}` };
+	}
 	/**
 	 * The active bean filter — `all` or a bean id, matched against the
 	 * shot's frozen bean-snapshot id. Single-select like the profile
@@ -803,7 +842,7 @@
 		key: () =>
 			phoneDetail
 				? `history/detail|${phoneShot}`
-				: `history/list|${filterProfile}|${filterBean}|${filterMethod}|${selectedTags.join(',')}|${range}|${pinnedOnly ? 'pinned' : ''}|${sortField}-${sortDir}`,
+				: `history/list|${filterProfile}|${filterBean}|${filterMethod}|${selectedTags.join(',')}|${range}|${pinnedOnly ? 'pinned' : ''}|${chip}|${sortField}-${sortDir}`,
 		container: () => (phoneLayout.current ? pageEl : listEl),
 		scrollToKey: (key) => (phoneDetail ? null : (shotList?.scrollTopForKey(key) ?? null))
 	});
@@ -847,6 +886,7 @@
 			cutoff: rangeCutoff(range, nowBucket),
 			profile: filterProfile,
 			pinnedOnly,
+			chip,
 			bean: filterBean,
 			method: filterMethod,
 			tags: selectedTags,
@@ -906,6 +946,7 @@
 				cutoff: rangeCutoff(range, nowBucket),
 				profile: filterProfile,
 				pinnedOnly,
+				chip,
 				bean: filterBean,
 				method: filterMethod,
 				tags: selectedTags,
@@ -1098,12 +1139,23 @@
 		...profileSplit.more.map((name) => ({ id: name, label: `${name} · ${profileCounts.get(name) ?? 0}` }))
 	]);
 
+	/** Every row the chip keeps: All's count, so it agrees with the stats. */
+	const chipTotal = $derived(chip === 'all' ? shots.length : shots.filter((s) => passesChip(s, chip)).length);
+	/** Whether a filter other than the chip is on. */
+	const otherFilters = $derived(
+		q.trim() !== '' || filterProfile !== 'all' || pinnedOnly || filterBean !== 'all' || filterMethod !== 'all' || selectedTags.length > 0 || range !== 'all'
+	);
+	/** The empty list's words: the chip's own when it is the only filter. */
+	const emptyText = $derived(
+		otherFilters || chip === 'all' ? 'No shots match.' : chip === 'recipes' ? 'No brews from a recipe yet.' : 'No shots yet.'
+	);
+
 	const filterPills = $derived.by(() => {
 		const items: FilterPillItem[] = [
 			{
 				id: 'p:all',
 				label: 'All',
-				count: shots.length,
+				count: chipTotal,
 				selected: filterProfile === 'all'
 			}
 		];
@@ -1357,6 +1409,8 @@
 		// A held shot (unsaved edits, X43) stays in the detail like an opened one.
 		const p = hold.heldId ? { id: hold.heldId } : pin?.scope === filterScope ? pin : null;
 		if (!p || selected?.id !== p.id) return false;
+		// The chip alone is a view, not a filter to clear.
+		if (!otherFilters) return false;
 		if (indexList) return indexList.locate(p.id) === null;
 		return !filtered.some((r) => r.id === p.id);
 	});
@@ -1369,6 +1423,7 @@
 		filterMethod = 'all';
 		selectedTags = [];
 		range = 'all';
+		chip = 'all';
 	}
 
 	/** Select a shot. */
@@ -1823,6 +1878,14 @@
 			</button>
 		</div>
 	{:else}
+		{#if RECIPE_BOOT_ENABLED}
+			<!-- The run is the unit (recipes-unified §4.6): All · Shots · Recipes (Q5). -->
+			<div class="hi-kind" class:hi-kind-phone={phoneLayout.current} role="group" aria-label="Show" data-testid="history-chips">
+				{#each CHIPS as c (c.id)}
+					<button type="button" class="hi-kind-chip" aria-pressed={chip === c.id} onclick={() => (chip = c.id)}>{c.label}</button>
+				{/each}
+			</div>
+		{/if}
 		{#if phoneLayout.current}
 			<!-- Android's phone stack: six tiles 3 × 2, the chip strip with the
 			     compare entry pinned at its end, then the search the bar opens.
@@ -2075,7 +2138,7 @@
 					{/snippet}
 				</VirtualShotList>
 				{#if listCount === 0}
-					<div class="hi-empty">No shots match.</div>
+					<div class="hi-empty">{emptyText}</div>
 				{/if}
 			</div>
 			{#if selectMode}
@@ -2136,6 +2199,7 @@
 						uploadTargets={uploadTargetsFor(selected)}
 						onUpload={uploadShotTo}
 						onLogAgain={logAgainById}
+						onSaveAsRecipe={RECIPE_BOOT_ENABLED ? (id) => void saveAsRecipeById(id) : null}
 						onUnsavedChange={(unsaved, id, saveable) => hold.report(unsaved, id, saveable)}
 					/>
 				{/key}
@@ -2203,6 +2267,15 @@
 			});
 		}}
 	/>
+{/if}
+
+{#if saveFrom}
+	<SaveAsRecipeSheet source={saveFrom.source} from={saveFrom.from} onClose={() => (saveFrom = null)} />
+{/if}
+{#if saveEditing}
+	{#key saveEditing.id}
+		<RecipeDocEditor doc={saveEditing} isNew backLabel="History" onClose={() => (saveEditing = null)} />
+	{/key}
 {/if}
 
 <style>
@@ -2414,6 +2487,29 @@
 	/* Clear-tags chip — surfaces alongside the profile / tag pill rail
 	   when at least one tag is selected. Mirrors `.bn-chip-clear` in
 	   `/beans` so the visual rhythm matches. */
+	.hi-kind {
+		display: flex;
+		gap: 6px;
+		padding: 4px 0 10px;
+	}
+	.hi-kind-phone {
+		padding-inline: 16px;
+	}
+	.hi-kind-chip {
+		font: inherit;
+		font-size: 13px;
+		padding: 6px 14px;
+		border-radius: 999px;
+		border: 1px solid rgba(var(--tint-rgb), 0.16);
+		background: transparent;
+		color: var(--fg-2);
+		cursor: pointer;
+	}
+	.hi-kind-chip[aria-pressed='true'] {
+		background: rgba(var(--tint-rgb), 0.12);
+		color: var(--fg-1);
+		border-color: rgba(var(--tint-rgb), 0.3);
+	}
 	.hi-chip-clear {
 		display: inline-flex;
 		align-items: center;
