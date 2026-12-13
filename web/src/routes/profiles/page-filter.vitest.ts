@@ -90,13 +90,13 @@ describe('the Profiles page recipes filter', () => {
 		}
 	});
 
-	it('every recipe card, built-ins too, has Brew first and the rest under ⋯; "New recipe" is offered once', async () => {
+	it('every recipe card, built-ins too, has Make it now first and the rest under ⋯; "New recipe" is offered once', async () => {
 		const target = await open('http://localhost/profiles?filter=recipes');
 		const cards = [...target.querySelectorAll('.pp-recipe-card')].filter((c) => !c.classList.contains('is-hidden'));
 		expect(cards.length).toBeGreaterThan(0);
 		for (const card of cards) {
 			const actions = [...card.querySelectorAll('.pp-recipe-actions > button, .pp-recipe-actions .pp-recipe-more-btn')];
-			expect(actions.map((b) => b.textContent?.trim() || b.getAttribute('aria-label')?.split(' for ')[0]), card.textContent ?? '').toEqual(['Brew', 'More']);
+			expect(actions.map((b) => b.textContent?.trim() || b.getAttribute('aria-label')?.split(' for ')[0]), card.textContent ?? '').toEqual(['Make it now', 'More']);
 		}
 		// A built-in's ⋯: Duplicate to edit, then the rest.
 		const builtin = cards.find((c) => c.textContent?.includes('BUILT-IN'))!;

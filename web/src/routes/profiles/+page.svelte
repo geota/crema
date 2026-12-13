@@ -694,7 +694,7 @@
 	}
 
 	/**
-	 * A card's Brew (recipes-unified §5.1, Android #1060): every recipe card,
+	 * A card's Make it now (recipes-unified §3/§5.1, Android #1060/#1066): every recipe card,
 	 * built-ins too. It goes to Brew with the recipe picked; the foot's one
 	 * Start arms and starts it.
 	 */
@@ -709,7 +709,7 @@
 		recipeEditing = r;
 	}
 
-	/** A recipe card's ⋯: everything that isn't its Brew (Android's card menu). */
+	/** A recipe card's ⋯: everything that isn't its Make it now (Android's card menu). */
 	function recipeMenuItems(r: BrewRecipe): OverflowItem[] {
 		const builtin = isBuiltinRecipe(r.id);
 		const hidden = builtin && recipeStore.isHidden(r.id);
@@ -1161,10 +1161,10 @@
 <svelte:window onclick={() => (recipeMenu = null)} />
 
 {#snippet recipeActions(id: string, name: string, canBrew: boolean, items: () => OverflowItem[])}
-	<!-- A recipe card's actions: Brew, and ⋯ for the rest (Android's card, #1060). -->
+	<!-- A recipe card's actions: Make it now, and ⋯ for the rest (Android's card, #1060). -->
 	<div class="pp-recipe-actions">
 		{#if canBrew}
-			<button class="pp-recipe-brew" onclick={() => brewIt(id)}><Icon cls="ph ph-coffee" aria-hidden="true" /> Brew</button>
+			<button class="pp-recipe-brew" onclick={() => brewIt(id)}><Icon cls="ph ph-coffee" aria-hidden="true" /> Make it now</button>
 		{/if}
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->

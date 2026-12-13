@@ -5,7 +5,7 @@
   runner's place with the recipe's name, its total time, each step's time,
   the History row's rating (rate it there), Notes in History and a close
   button; it stays until the next cup starts or it is closed. Every Library
-  recipe card, built-ins too, has Brew as its main action, with the rest
+  recipe card, built-ins too, has Make it now as its main action, with the rest
   (Duplicate to edit, Make default, Hide or Delete) under ⋯, and phones show
   one "New recipe". A recipe brew's History row no longer reads "logged" or
   shows a lone "—" when it has no bean. Web.
