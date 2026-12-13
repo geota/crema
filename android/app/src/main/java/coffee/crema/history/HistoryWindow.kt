@@ -10,6 +10,7 @@ import coffee.crema.core.HistoryAnchor
 import coffee.crema.core.HistoryBeanScope
 import coffee.crema.core.HistoryDir
 import coffee.crema.core.HistoryFacets
+import coffee.crema.core.HistoryChip
 import coffee.crema.core.HistoryQuery
 import coffee.crema.core.HistorySort
 import coffee.crema.core.HistorySortKey
@@ -112,6 +113,8 @@ data class HistoryFilters(
     val sort: String,
     val sortDesc: Boolean,
     val nowMs: Long,
+    /** The History chip: All · Shots · Recipes (recipes-unified §4.6). */
+    val chip: HistoryChip = HistoryChip.ALL,
 ) {
     /** The search as both paths run it: under 3 characters is no search (owner question 3). */
     val search: String get() = searchText(text)
@@ -132,6 +135,7 @@ data class HistoryFilters(
         method = method,
         tagsAll = tags,
         pinnedOnly = pinnedOnly,
+        chip = chip.takeIf { it != HistoryChip.ALL },
         sort = HistorySort(sortKeyOf(sort), if (sortDesc) HistoryDir.DESC else HistoryDir.ASC),
     )
 

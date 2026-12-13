@@ -1481,6 +1481,12 @@ class HistoryStore(
         runCatching { a.db.now { it.runsAfter("", 1u).isNotEmpty() } }.getOrDefault(true)
     }
 
+    /** The run record [id] as stored (a Save as recipe reads its recipe), or null. */
+    suspend fun runJson(id: String): String? = withContext(Dispatchers.IO) {
+        val a = auth?.takeIf { mode == Mode.AUTH } ?: return@withContext null
+        runCatching { a.db.now { it.getRun(id) } }.getOrNull()
+    }
+
     /** Restore runs before any incoming shots; the core reconciles exact detach links. */
     suspend fun restoreRuns(records: List<String>): Boolean = lockedOnIo {
         if (records.isEmpty()) return@lockedOnIo true

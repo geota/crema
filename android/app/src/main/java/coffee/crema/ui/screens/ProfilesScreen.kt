@@ -173,7 +173,15 @@ fun ProfilesScreen(
     // The editor opens in place as a side sheet over a VM-held draft
     // (RecipeEditorSheet, below) — it survives a rotation to the phone shell.
     val editRecipe: (BrewRecipe, Boolean) -> Unit = { r, isNew ->
-        vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES, r, isNew)
+        when {
+            // The recipe boot (R11): the step editor over the stored document.
+            ui.recipeRun.onRecipes && isNew -> vm.newRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES)
+            ui.recipeRun.onRecipes -> vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
+            else -> vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES, r, isNew)
+        }
+    }
+    val recipeImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.previewRecipeImport(uri)
     }
 
     Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -320,6 +328,16 @@ fun ProfilesScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (ui.recipeRun.onRecipes) {
+                                CremaButton(
+                                    onClick = { recipeImportLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
+                                    variant = CremaButtonVariant.Text,
+                                    icon = "upload-simple",
+                                    label = "Import recipe",
+                                    modifier = Modifier.testTag("recipes-import"),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
                             CremaButton(
                                 onClick = {
                                     editRecipe(newRecipeFor("pourover", System.currentTimeMillis()), true)
@@ -357,6 +375,13 @@ fun ProfilesScreen(
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
                         )
+                    }
+                    // Recipes only the step editor can show (R11: made there, saved
+                    // from a shot or imported) — no legacy projection to draw a card from.
+                    if (ui.recipeRun.onRecipes) {
+                        items(ui.brewLibrary.docRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
+                            coffee.crema.ui.recipes.DocRecipeCard(r) { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) }
+                        }
                     }
                     if (hiddenRecipeCount > 0) {
                         item(key = "recipes-hidden-toggle", span = { GridItemSpan(maxLineSpan) }) {
@@ -424,6 +449,8 @@ fun ProfilesScreen(
     }
 
     coffee.crema.ui.brewlog.RecipeEditorSheet(vm, owner = coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES)
+    coffee.crema.ui.recipes.RecipeDocEditorSheet(vm, owner = coffee.crema.ui.recipes.RecipeDocOwner.PROFILES)
+    coffee.crema.ui.recipes.RecipeImportSheet(vm)
 }
 
 @Composable

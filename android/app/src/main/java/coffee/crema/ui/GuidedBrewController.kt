@@ -85,6 +85,41 @@ internal class GuidedBrewController(
      * [RecipeLibraryStore.docJson] ([recipeDocJson]).
      */
     internal val recipes = coffee.crema.brew.RecipeLibraryStore(app.filesDir, scope)
+
+    /**
+     * The recipe editor on the core's `RecipeEditorView` (recipes-unified §6,
+     * R11): any recipe, as its document. Saves go to [recipes] whole.
+     */
+    val docEdits = coffee.crema.ui.recipes.RecipeDocEdits(
+        core = { f: String, j: String -> coffee.crema.core.recipeCall(f, j) },
+        facts = ::recipeFacts,
+        units = { coffee.crema.core.ViewUnits(weight = uiState().weightUnit, temp = uiState().tempUnit) },
+        docOf = { id -> recipes.docJson(id) },
+        putDoc = { json -> recipes.putDoc(json).also { ok -> if (ok) syncLibrary() else notify(DOC_NOT_SAVED) } },
+        remove = { id -> recipes.remove(id).also { ok -> if (ok) syncLibrary() } },
+        newId = { coffee.crema.core.newRecipeId() },
+        clock = System::currentTimeMillis,
+    )
+
+    /** What the editor checks a recipe against: the library's ids and the scales connected now. */
+    private fun recipeFacts(): coffee.crema.core.RecipeFacts {
+        val s = uiState()
+        return coffee.crema.core.RecipeFacts(
+            library = coffee.crema.core.RecipeLibraryFacts(
+                profileIds = s.profiles.map { it.id },
+                openCoffeeKeys = emptyList(),
+                grinderIds = s.grinders.filter { it.deletedAt == null }.map { it.id },
+                grinderModels = s.grinders.filter { it.deletedAt == null }.mapNotNull { it.presetId },
+            ),
+            device = coffee.crema.core.RecipeDeviceFacts(
+                scales = RecipeScale.armScales(recipeScaleConnected),
+                steamCalibrated = false,
+            ),
+        )
+    }
+
+    /** Whether a scale role is connected now; the VM sets it. */
+    internal var recipeScaleConnected: (coffee.crema.core.DeviceRole) -> Boolean = { false }
     private var brewTickJob: kotlinx.coroutines.Job? = null
 
     /** Test seam: the 250 ms session tick is running. */
@@ -193,6 +228,7 @@ internal class GuidedBrewController(
                 builtinRecipes = recipes.builtins,
                 customMethods = recipes.customMethods,
                 migrationNotice = recipes.migrationNotice,
+                docRecipes = recipes.docOnly().map { DocRecipe(it.id.orEmpty(), it.name.orEmpty(), it.method) },
             ))
         }
     }
@@ -851,5 +887,6 @@ internal class GuidedBrewController(
     private companion object {
         /** A save the core refused: the row holds more than this editor shows. */
         const val NOT_SAVED = "That recipe has parts this screen can't show, so it wasn't changed."
+        const val DOC_NOT_SAVED = "That recipe couldn't be saved."
     }
 }

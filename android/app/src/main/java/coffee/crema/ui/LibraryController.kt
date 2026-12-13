@@ -1004,6 +1004,9 @@ class LibraryController(
     /** The complete profile JSON for [id] (built-in or custom), or null. */
     fun profileJson(id: String): String? = profileJsonById[id]
 
+    /** Every custom profile, as core JSON (a recipe import matches against them). */
+    fun customProfiles(): List<String> = customProfilesJson
+
     /** Whether [id] resolves to any known profile (built-in or custom). */
     fun hasProfile(id: String): Boolean = profileJsonById.containsKey(id)
 
@@ -1474,6 +1477,9 @@ class LibraryController(
     }
 
     /** [loadShot], or null (and a line in the log) when it can't be read: for what can only show it. */
+    /** The run record [id] as stored, or null. */
+    suspend fun runJson(id: String): String? = historyStore.runJson(id)
+
     suspend fun loadShotOrNull(id: String): StoredShot? =
         runCatching { loadShot(id) }.onFailure { appendLog("Couldn't read shot $id: ${it.message}") }.getOrNull()
 
