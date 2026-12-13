@@ -26,6 +26,7 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
+import type { PickRequest, PickVerdict } from '#lib/core/crema-core.js';
 import {
 	FollowStatus,
 	ForgetKind,
@@ -1227,6 +1228,19 @@ export class CremaApp {
 		void this.#recipeRev;
 		return this.localRecipe?.view ?? null;
 	}
+	/**
+	 * The pick gate (§3.4) on the core's own lock and run. Reactive to recipe
+	 * input; `null` when the core can't answer (callers refuse then).
+	 */
+	pickVerdict(request: PickRequest): PickVerdict | null {
+		void this.#recipeRev;
+		try {
+			const out = this.core.pick?.(JSON.stringify(request));
+			return out ? (JSON.parse(out) as PickVerdict) : null;
+		} catch {
+			return null;
+		}
+	}
 	/** Whether this app runs recipes on the core (the stage-2 boot), not the old facade. */
 	get localRecipesEnabled(): boolean { return this.localRecipe != null; }
 	/** Whether local recipe input stopped and needs a reload to recover. */
@@ -1251,10 +1265,10 @@ export class CremaApp {
 	}
 
 	/** Explicit local recipe actions: the runner's (`RecipeRun`). */
-	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts): Promise<void> {
+	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts, shotProfiles: Record<string, unknown> = {}): Promise<void> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
 		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-			await this.#adoptRecipe(await this.localRecipe!.arm(lease, this.#recipeNow(), recipeJson, arm, validation, null));
+			await this.#adoptRecipe(await this.localRecipe!.arm(lease, this.#recipeNow(), recipeJson, arm, validation, null, shotProfiles));
 		}));
 	}
 

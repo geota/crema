@@ -598,8 +598,8 @@
 	/**
 	 * The library — the user's recipes plus the credited built-ins (hidden
 	 * ones only when revealed), grouped by method in label order: within a
-	 * group the user's own first (favourites, then most recent), then the
-	 * built-ins in catalogue order. Honors the page search.
+	 * group the core's library order (§5.1: pinned in the user's order, then
+	 * by last made, then by name). Honors the page search.
 	 */
 	const recipeGroups = $derived.by(() => {
 		const query = q.trim().toLowerCase();
@@ -617,7 +617,7 @@
 					);
 		const groups = new Map<string, BrewRecipe[]>();
 
-		for (const r of list) groups.set(r.method, [...groups.get(r.method) ?? [], r]);
+		for (const r of recipeStore.inLibraryOrder(list)) groups.set(r.method, [...groups.get(r.method) ?? [], r]);
 
 		return [...groups.entries()].sort(([a], [b]) => methodLabel(a).localeCompare(methodLabel(b))).map(([method, recipes]) => ({ method, recipes }));
 	});
@@ -820,18 +820,18 @@
 			<div class="pp-recipes-head">
 				<div>
 					<h2 class="pp-recipes-title">Recipes</h2>
-					{#if appBoot.kind === 'facade'}
+					{#if appBoot.kind === 'facade' && !appBoot.held}
 						<!-- The old facade boot (R10): no recipe runner without the history upgrade. -->
 						<p class="pp-sub" data-testid="recipes-need-history">
 							Recipes need the history upgrade to run; until then your guided brews run as before. See the history notice.
 						</p>
 					{/if}
-					<RecipeMigrationNotice />
 				</div>
 				<button class="pp-btn pp-btn-secondary" onclick={newRecipe}>
 					<PlusIcon aria-hidden="true" /> New recipe
 				</button>
 			</div>
+			<RecipeMigrationNotice />
 			<div class="pp-methods" aria-label="Your methods">
 				<div class="pp-methods-head">
 					<span class="pp-recipe-group-head" style="margin:0">Your methods</span>

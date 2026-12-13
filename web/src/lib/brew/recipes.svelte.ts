@@ -26,7 +26,8 @@ import type {
 	RecipeTimeEstimate,
 	StoreLoadNotes
 } from '#lib/core/crema-core.js';
-import { BrewStepKind, StepAdvance } from '#lib/core/crema-core.js';
+import { BrewStepKind, PickerLayout, PickerRole, StepAdvance } from '#lib/core/crema-core.js';
+import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView } from '#lib/core/crema-core.js';
 import {
 	followOtherTabs,
 	isJsonObject,
@@ -199,6 +200,21 @@ interface LegacyRow {
 
 function call<T>(fn: string, input: unknown): T {
 	return JSON.parse(recipeCall(fn, JSON.stringify(input))) as T;
+}
+
+/** A built-in in the stored shape (built-ins don't change, so each is converted once). */
+const builtinDocs = new Map<string, RecipeRow | null>();
+function builtinDoc(r: BrewRecipe): RecipeRow | null {
+	if (!builtinDocs.has(r.id)) {
+		let doc: RecipeRow | null = null;
+		try {
+			doc = call<RecipeRow>('recipe_from_legacy', { recipe: r, nextPinRank: 0 });
+		} catch {
+			doc = null;
+		}
+		builtinDocs.set(r.id, doc);
+	}
+	return builtinDocs.get(r.id) ?? null;
 }
 
 const isRow = (v: unknown): v is RecipeRow => isJsonObject(v);
@@ -392,12 +408,61 @@ export class RecipeStore {
 			return v.opaque || !row ? null : JSON.stringify(row);
 		}
 		const builtin = builtinRecipes().find((r) => r.id === id);
-		if (!builtin) return null;
+		const doc = builtin ? builtinDoc(builtin) : null;
+		return doc ? JSON.stringify(doc) : null;
+	}
+
+	/**
+	 * What the core's list views read (§5): the stored rows, then each
+	 * built-in in the stored shape, with its last use on this device.
+	 */
+	private get viewRecords(): RecipeRow[] {
+		const builtins = builtinRecipes().flatMap((r) => {
+			const doc = builtinDoc(r);
+			if (!doc) return [];
+			const last = this.builtinLast[r.id];
+			return [last == null ? doc : { ...doc, lastUsedAt: last }];
+		});
+		return [...this.rows, ...builtins];
+	}
+
+	/** Library › Recipes as the core orders and counts it; `null` when the core can't read the library. */
+	libraryView(query: RecipeLibraryQuery): RecipeLibraryView | null {
 		try {
-			return JSON.stringify(call<RecipeRow>('recipe_from_legacy', { recipe: builtin, nextPinRank: 0 }));
+			return call<RecipeLibraryView>('recipe_library_view', { records: this.viewRecords, hidden: [...this.hidden], query });
 		} catch {
 			return null;
 		}
+	}
+
+	/** The picker's Recipes section as the core ranks it (pinned, then recent). */
+	pickerView(layout: PickerLayout): RecipePickerView | null {
+		try {
+			return call<RecipePickerView>('recipe_picker_view', {
+				records: this.viewRecords,
+				hidden: [...this.hidden],
+				layout,
+				role: PickerRole.Local
+			});
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * `list` in the library's one order (§5.1: pinned in the user's order,
+	 * then by last made, then by name). Rows the core doesn't list (a
+	 * selection no longer in the library) keep their place after it; with
+	 * no answer from the core, `list` is returned as it came.
+	 */
+	inLibraryOrder<T extends { id: string }>(list: readonly T[]): T[] {
+		const ids = this.libraryView({ text: '', showBuiltins: true, showHidden: true })?.ids;
+		if (!ids) return [...list];
+		const at = new Map(ids.map((id, i) => [id, i]));
+		return list
+			.map((r, i) => ({ r, i, k: at.get(r.id) ?? ids.length + i }))
+			.sort((a, b) => a.k - b.k)
+			.map(({ r }) => r);
 	}
 
 	/** A live user recipe today's screens can show, or a built-in, by id. */
