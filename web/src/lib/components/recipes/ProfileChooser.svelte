@@ -18,7 +18,7 @@
 	import FilterPills from '#lib/components/shared/FilterPills.svelte';
 	import ProfilePreview from '#lib/components/profiles/ProfilePreview.svelte';
 	import { profileChooserView, profileSubline as sub } from '#lib/profiles/library-view.js';
-	import { preinfuseSeconds, type CremaProfile } from '#lib/profiles/index.js';
+	import { preinfusionSeconds, type CremaProfile } from '#lib/profiles/index.js';
 
 	let {
 		profiles,
@@ -146,9 +146,9 @@
 		<aside class="pc-preview" aria-label="Preview">
 			<span class="pc-psub">{sub(previewed)}</span>
 			<h4 class="pc-pname">{previewed.name}</h4>
-			<div class="pc-chart"><ProfilePreview segments={previewed.segments} active /></div>
+			<div class="pc-chart"><ProfilePreview segments={previewed.segments} preinf={preinfusionSeconds(previewed)} active /></div>
 			<dl class="pc-facts">
-				<div><dt>Pre-infusion</dt><dd>{Math.round(preinfuseSeconds(previewed.segments))} s</dd></div>
+				<div><dt>Pre-infusion</dt><dd>{Math.round(preinfusionSeconds(previewed))} s</dd></div>
 				<div><dt>Temperature</dt><dd>{previewed.brewTemp.toFixed(1)} °C</dd></div>
 				<div><dt>Dose</dt><dd>{previewed.dose.toFixed(1)} g</dd></div>
 				<div><dt>Yield</dt><dd>{previewed.yieldOut.toFixed(1)} g</dd></div>

@@ -1644,6 +1644,14 @@ pub fn profile_library_view_json(input_json: String) -> Result<String, CremaErro
     de1_domain::profile_library_view_json(&input_json).map_err(crema_err)
 }
 
+/// A profile chooser row's second line ("Decent · Espresso"): the author
+/// and the drink. See [`de1_domain::profile_subline`].
+#[uniffi::export]
+#[must_use]
+pub fn profile_subline(author: String, beverage_type: Option<String>) -> String {
+    de1_domain::profile_subline(&author, beverage_type.as_deref())
+}
+
 /// A profile chooser (the recipe editor's Shot step): `{ profiles:
 /// ProfileRow[], hiddenIds: string[], query: ProfileChooserQuery }` JSON in, a
 /// `ProfileChooserView` JSON (Used lately, the rows, the chips) out. See
