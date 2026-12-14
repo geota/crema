@@ -29,7 +29,7 @@ internal class SettingsController(
     /** The remembered addresses live on the connection controller. */
     private val connectionState: () -> ConnectionController.State,
     /** The dose scale's link and remembered device (#665). */
-    private val doseScaleState: () -> DoseScaleConnection.State = { DoseScaleConnection.State() },
+    private val doseScaleState: () -> ScaleRoleLink.State = { ScaleRoleLink.State() },
     private val companionIdFor: (String?) -> Int?,
     /** Push the hub's config snapshot to its remotes (a no-op elsewhere). */
     private val pushConfig: () -> Unit,

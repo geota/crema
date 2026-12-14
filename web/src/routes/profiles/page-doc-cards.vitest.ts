@@ -1,0 +1,60 @@
+/**
+ * Recipes only the recipe boot's runner brews (a machine step, a tea, mixed
+ * steps; Android #1066) get the same Library card as the rest: the method's
+ * mark, the name, a line of their steps (never a bare "Steps" label), Make
+ * it now and ⋯. Make it now picks the recipe and goes to Brew.
+ */
+import { vi } from 'vitest';
+vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
+const { goto } = vi.hoisted(() => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('$app/navigation')>()), goto }));
+
+import '#lib/testing/dom-stubs.js';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { flushSync, mount, tick, unmount } from 'svelte';
+import { page } from '$app/state';
+import { initTestWasm } from '#lib/testing/test-init.js';
+import WithAppContext from '#lib/testing/WithAppContext.svelte';
+import { getProfileStore } from '#lib/profiles/index.js';
+import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
+import { appBoot, resetAppBootForTest } from '#lib/state/app-boot.svelte.js';
+import { RECIPE_FIXTURE } from '#lib/state/local-recipe-kit.js';
+import ProfilesPage from './+page.svelte';
+
+const DOC = { ...RECIPE_FIXTURE, id: 'recipe:example-americano', name: 'Example Americano', steps: [RECIPE_FIXTURE.steps[1]] };
+
+let component: ReturnType<typeof mount> | null = null;
+beforeEach(async () => {
+	await initTestWasm();
+	localStorage.clear();
+	await getProfileStore().ensureLoaded();
+	getRecipeStore().putDoc(DOC);
+	appBoot.kind = 'recipes';
+});
+afterEach(() => {
+	if (component) unmount(component);
+	component = null;
+	document.body.innerHTML = '';
+	resetAppBootForTest();
+});
+
+it('a machine-step recipe has the common card, with Make it now and no "Steps" label', async () => {
+	page.url = new URL('http://localhost/profiles?filter=recipes');
+	const target = document.body.appendChild(document.createElement('div'));
+	component = mount(WithAppContext, { target, props: { app: null, component: ProfilesPage } });
+	flushSync();
+	await tick();
+	const card = target.querySelector<HTMLElement>('[data-testid="doc-recipe-card"]')!;
+	expect(card.querySelector('.pp-recipe-name')?.textContent).toBe('Example Americano');
+	expect(card.querySelector('.pp-recipe-method svg')).not.toBeNull();
+	expect(card.querySelector('.pp-recipe-method')?.textContent?.trim()).toBe('');
+	expect(card.querySelector('.pp-recipe-steps')?.textContent).not.toBe('');
+	expect(card.textContent).not.toMatch(/\bSteps\b/);
+	const actions = [...card.querySelectorAll('.pp-recipe-actions > button, .pp-recipe-more-btn')];
+	expect(actions.map((b) => b.textContent?.trim() || 'More')).toEqual(['Make it now', 'More']);
+	(actions[0] as HTMLButtonElement).click();
+	flushSync();
+	expect(getBrewSelectionStore().runnerRecipe?.id).toBe(DOC.id);
+	expect(goto).toHaveBeenCalled();
+});

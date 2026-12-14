@@ -23,8 +23,8 @@ import {
 import { profileLoadVerdictJson, saveLoadPlanJson } from '#lib/wasm/de1_wasm.js';
 import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
 import { getGuidedBrewStore } from './session.svelte.js';
-import { guidedBrewRunning } from './selection.svelte.js';
-import { bootedRecipeView } from '#lib/state/app-boot.svelte.js';
+import { brewPickLock, getBrewSelectionStore, guidedBrewRunning } from './selection.svelte.js';
+import { bootedRecipeApp, bootedRecipeView } from '#lib/state/app-boot.svelte.js';
 import { runLive } from './recipe-run.svelte';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
@@ -86,6 +86,32 @@ export function loadProfile(id: string): boolean {
 		return false;
 	}
 	getProfileStore().setActive(id);
+	return true;
+}
+
+/**
+ * Brew recipe `id` (the Library card's Brew, recipes-unified §5.1): the
+ * core's gate decides, as Brew's picker does; a pick it allows is Brew's
+ * selection, and the foot's one Start arms and starts it. A pick between
+ * steps ends that run first (§3.4). False, with what to finish, when the
+ * gate refuses. On the facade the old pick lock decides.
+ */
+export function brewRecipe(id: string): boolean {
+	const gate = recipeBootGate({ target: PickTarget.Recipe, id, origin: { kind: 'picker' } });
+	const selection = getBrewSelectionStore();
+	if (gate === undefined) {
+		const lock = brewPickLock(currentPickLockInput());
+		if (lock?.recipesLocked) {
+			toast.info(lock.note);
+			return false;
+		}
+	} else if (!gate.allowed) {
+		toast.info(gate.message ?? "Couldn't check what's running");
+		return false;
+	}
+	// An armed run is replaced by the next arm; only a live one is ended.
+	if (gate?.endsRun && runLive(bootedRecipeApp()?.localRecipeView)) void endRunForPick();
+	selection.pickRecipe(id);
 	return true;
 }
 

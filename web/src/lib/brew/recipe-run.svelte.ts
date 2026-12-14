@@ -9,12 +9,15 @@
  * (`startMachine`, R9 §3.7, #808), Back, Redo and Mark done to the runner's,
  * everything else as a hand input.
  */
-import { ClockCounts, RunActionKind, RunPhase, StepGroup, StepStatus, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, RunActionKind, RunPhase, StepGroup, StepStatus, type DoneCard, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { untrack } from 'svelte';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { armScales } from './recipe-scale';
-import { getRecipeStore } from './recipes.svelte';
+import { getRecipeStore, type DocRecipe } from './recipes.svelte';
+import { methodLabel } from './methods';
+import { editorView } from './recipe-doc';
 import { getProfileStore } from '#lib/profiles/index.js';
 
 /** The actions the runner's own entry takes (`recipe_live_runner_action`). */
@@ -47,10 +50,15 @@ export function activeStep(view: RecipeRunView | null | undefined): StepView | u
  * The main button for `view` (Android's `runFoot`). Armed, it follows the
  * step the core points at (`view.current`, the first runnable one), never
  * `steps[0]`: a run whose first step can't run here starts on the next.
+ * An armed run of another recipe than `recipeId` (Brew's selection) is
+ * re-armed: the button starts what Brew shows.
  */
-export function runFoot(view: RecipeRunView | null | undefined): RunFoot {
+export function runFoot(view: RecipeRunView | null | undefined, recipeId?: string | null): RunFoot {
 	if (!view?.runId) return 'arm';
-	if (view.phase === RunPhase.Armed) return activeStep(view)?.group === StepGroup.Machine ? 'startMachine' : 'start';
+	if (view.phase === RunPhase.Armed) {
+		if (recipeId != null && view.recipeId !== recipeId) return 'arm';
+		return activeStep(view)?.group === StepGroup.Machine ? 'startMachine' : 'start';
+	}
 	if (runLive(view)) {
 		const c = activeStep(view);
 		return c?.group === StepGroup.Machine && c.status === StepStatus.Current ? 'startMachine' : 'end';
@@ -69,8 +77,65 @@ export interface FootPress {
 }
 
 /** The main button's identity for `view`: a change of any part is a new button. */
-export function footPress(view: RecipeRunView | null | undefined): FootPress {
-	return { foot: runFoot(view), runId: view?.runId ?? null, stepId: activeStep(view)?.id ?? null };
+export function footPress(view: RecipeRunView | null | undefined, recipeId?: string | null): FootPress {
+	return { foot: runFoot(view, recipeId), runId: view?.runId ?? null, stepId: activeStep(view)?.id ?? null };
+}
+
+/**
+ * Recipe `id`'s steps as the core draws them, before a run is armed
+ * (Android's `previewSteps`): the ready card lists them. Empty when the
+ * recipe can't be read.
+ */
+export function previewSteps(id: string): StepView[] {
+	const doc = getRecipeStore().docJson(id);
+	if (!doc) return [];
+	try {
+		return editorView(JSON.parse(doc)).steps;
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * A recipe's line under its name where no dose line can be drawn (a
+ * machine step, a tea, mixed steps): its method, else its steps
+ * ("Shot → Hot water"). Never a bare "Steps".
+ */
+export function docRecipeLine(r: DocRecipe): string {
+	if (r.method) return methodLabel(r.method);
+	return previewSteps(r.id)
+		.map((s) => s.label)
+		.join(' → ');
+}
+
+/**
+ * A recipe only the runner brews as a row of Brew's pickers (Android
+ * #1066): its line, and its method's mark (a cup for mixed steps).
+ */
+export function docPickerRow(d: DocRecipe): { id: string; name: string; line: string; method: string; search: string } {
+	const line = docRecipeLine(d);
+	return { id: d.id, name: d.name, line, method: d.method ?? 'espresso', search: `${d.name} ${line}`.toLowerCase() };
+}
+
+/** A finished run's Done card as Brew shows it: the core's card and the recipe it was. */
+export interface FinishedRun {
+	card: DoneCard;
+	recipeName: string | null;
+}
+
+/**
+ * The Done card after `view` (Android's `finishedAfter`, #1060): a run
+ * moving clears it; the core's card for a run not shown yet replaces it;
+ * otherwise it stays, past the core's 60 s fade. The card the person
+ * `closed` doesn't come back.
+ */
+export function finishedAfter(shown: FinishedRun | null, view: RecipeRunView | null | undefined, closed: string | null): FinishedRun | null {
+	if (runLive(view)) return null;
+	const card = view?.done;
+	if (!card) return shown;
+	if (card.runId === closed) return null;
+	if (shown?.card.runId === card.runId) return { ...shown, card };
+	return { card, recipeName: view?.recipeName ?? null };
 }
 
 /** The same button: same action, run and step. */
@@ -149,6 +214,8 @@ export function stepClockAt(c: NonNullable<RecipeRunView['stepClock']>, now: num
 
 export interface RecipeRunInputs {
 	app: () => CremaApp | null;
+	/** Brew's selected recipe: an armed run of another is re-armed by Start. */
+	recipeId?: () => string | null;
 	/** Whether the scale the recipe weighs on is connected (see `recipe-scale.ts`). */
 	weighScaleConnected: () => boolean;
 }
@@ -159,15 +226,23 @@ export class RecipeRun {
 	now = $state(Date.now());
 	/** An action in flight: the buttons wait for it. */
 	busy = $state(false);
+	/** The run that just finished, shown in place of the runner (see {@link finishedAfter}). */
+	#finished = $state<FinishedRun | null>(null);
+	/** The run whose Done card the person closed. */
+	#closed: string | null = null;
 
 	constructor(inputs: RecipeRunInputs) {
 		this.#in = inputs;
 		$effect(() => {
 			const v = this.view;
-			const ticking = v != null && (v.clock.running || v.stepClock?.running || (v.done != null && Date.now() < v.done.fadesAtMs));
+			const ticking = v != null && (v.clock.running || v.stepClock?.running);
 			if (!ticking) return;
 			const t = setInterval(() => (this.now = Date.now()), 250);
 			return () => clearInterval(t);
+		});
+		$effect(() => {
+			const v = this.view;
+			untrack(() => (this.#finished = finishedAfter(this.#finished, v, this.#closed)));
 		});
 	}
 
@@ -205,10 +280,20 @@ export class RecipeRun {
 		const c = this.view?.stepClock;
 		return c ? stepClockAt(c, this.now) : null;
 	}
-	/** The last cup's card, until it fades. */
-	get done() {
-		const d = this.view?.done;
-		return d && this.now < d.fadesAtMs ? d : null;
+	/** The run that just finished, until the next run moves or the person closes it. */
+	get finished(): FinishedRun | null {
+		return this.#finished;
+	}
+
+	/** Close the Done card: the runner comes back, ready for the next cup. */
+	closeFinished(): void {
+		this.#closed = this.#finished?.card.runId ?? this.#closed;
+		this.#finished = null;
+	}
+
+	/** Brew's selected recipe. */
+	get #recipeId(): string | null {
+		return this.#in.recipeId?.() ?? null;
 	}
 
 	/** Arm `recipeId` for this cup. False when it can't be run here. */
@@ -224,6 +309,19 @@ export class RecipeRun {
 			sensorLagMs: 0
 		};
 		await this.#do(() => app.armLocalRecipe(doc, arm, {}, shotProfiles(doc)));
+		return true;
+	}
+
+	/**
+	 * The foot's one Start (Android's `armAndStart`, #1060): arm `recipeId`
+	 * and start it in the same tap. A machine first step's Start goes to the
+	 * machine. False when the arm didn't take.
+	 */
+	async armAndStart(recipeId: string): Promise<boolean> {
+		if (!(await this.arm(recipeId))) return false;
+		const v = this.view;
+		if (v?.phase !== RunPhase.Armed || v.recipeId !== recipeId) return false;
+		await this.act(RunActionKind.Start);
 		return true;
 	}
 
@@ -252,12 +350,12 @@ export class RecipeRun {
 
 	/** The main button now (Android's `RunFoot`). */
 	get foot(): RunFoot {
-		return runFoot(this.view);
+		return runFoot(this.view, this.#recipeId);
 	}
 
 	/** The main button's identity now. */
 	get press(): FootPress {
-		return footPress(this.view);
+		return footPress(this.view, this.#recipeId);
 	}
 
 	/**

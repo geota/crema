@@ -90,6 +90,30 @@ describe('the Profiles page recipes filter', () => {
 		}
 	});
 
+	it('every recipe card, built-ins too, has Make it now first and the rest under ⋯; "New recipe" is offered once', async () => {
+		const target = await open('http://localhost/profiles?filter=recipes');
+		const cards = [...target.querySelectorAll('.pp-recipe-card')].filter((c) => !c.classList.contains('is-hidden'));
+		expect(cards.length).toBeGreaterThan(0);
+		for (const card of cards) {
+			const actions = [...card.querySelectorAll('.pp-recipe-actions > button, .pp-recipe-actions .pp-recipe-more-btn')];
+			expect(actions.map((b) => b.textContent?.trim() || b.getAttribute('aria-label')?.split(' for ')[0]), card.textContent ?? '').toEqual(['Make it now', 'More']);
+		}
+		// A built-in's ⋯: Duplicate to edit, then the rest.
+		const builtin = cards.find((c) => c.textContent?.includes('BUILT-IN'))!;
+		builtin.querySelector<HTMLButtonElement>('.pp-recipe-more-btn')!.click();
+		flushSync();
+		const items = [...builtin.querySelectorAll('[role="menuitem"]')].map((b) => b.querySelector('span > span')?.textContent);
+		expect(items[0]).toBe('Duplicate to edit');
+		expect(items).toContain('Hide recipe');
+		// A click elsewhere closes it.
+		document.body.click();
+		flushSync();
+		expect(builtin.querySelector('[role="menu"]')).toBeNull();
+		// The section's head action is the one "New recipe": no FAB beside it.
+		expect(target.querySelector('.pfab')).toBeNull();
+		expect([...target.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'New recipe')).toHaveLength(1);
+	});
+
 	it('an unknown filter is the whole library', async () => {
 		const target = await open('http://localhost/profiles?filter=nonsense');
 		expect(target.querySelector('.pp-grid')).not.toBeNull();

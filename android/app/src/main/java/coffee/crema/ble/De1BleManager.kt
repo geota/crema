@@ -229,8 +229,15 @@ class De1BleManager(
      */
     fun kickReconnect(trigger: ReconnectTrigger): ReconnectKicker.Result {
         if (userInitiated || !autoReconnectEnabled) return ReconnectKicker.Result.IGNORED_IDLE
-        return kicker.kick(trigger)
+        val r = kicker.kick(trigger)
+        // The attempt a kick asks for goes first in the radio's queue.
+        if (r == ReconnectKicker.Result.KICKED || r == ReconnectKicker.Result.RESET_PENDING) urgentNext = true
+        return r
     }
+
+    /** The next attempt was asked for (a kick): first in the radio's queue. */
+    @Volatile
+    private var urgentNext = false
 
     /**
      * Establish the link, then watch for drops and auto-reconnect (M0).
@@ -259,7 +266,7 @@ class De1BleManager(
             } else {
                 null
             },
-            establish = { firstConnect -> establish(device, firstConnect = firstConnect) },
+            establish = { firstConnect -> establish(device, gen, firstConnect = firstConnect) },
             awaitDrop = {
                 transport.connectionState(device).first {
                     it == BleTransport.ConnState.FAILED || it == BleTransport.ConnState.DISCONNECTED
@@ -307,38 +314,71 @@ class De1BleManager(
      * initial attempt (open the recorder, "Connecting…") from a reconnect
      * ("Reconnecting…") so the recorder ref-count stays balanced across drops.
      */
-    private suspend fun establish(device: BleTransport.DeviceHandle, firstConnect: Boolean) {
+    private suspend fun establish(device: BleTransport.DeviceHandle, gen: Int, firstConnect: Boolean) {
         _state.value = State.CONNECTING
         consecutiveWriteFailures = 0 // fresh link, fresh dead-link budget
         onStatus(if (firstConnect) "Connecting…" else "Reconnecting…")
-        // On a RECONNECT, wait for the DE1 to re-advertise before connecting. A
-        // machine that power-cycled (e.g. a power outage — the reported case in
-        // geota/crema#65) comes back with a fresh GATT, and Android won't reliably
-        // direct-connect a device it hasn't just re-seen in a scan: a blind connect
-        // to the stale cached handle storms GATT_ERROR(133) forever. Scanning first
-        // primes the stack and refreshes the handle. Throwing on timeout lets the
-        // supervisor back off and rescan rather than burn a full connect timeout on
-        // an absent machine. (First connect already arrived via the scanner.)
-        if (!firstConnect && transport.isLinkHeldByStack(device)) {
+        val urgent = urgentNext.also { urgentNext = false }
+        // Connect, discovery and the subscriptions hold the radio alone
+        // ([BleTransport.admit]); the seed reads after are ordinary traffic.
+        val linked: suspend () -> Unit = {
+            timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.GATT_CONNECT)
+            // BleTransport.connect suspends until connected AND services discovered;
+            // onLinkUp splits the GATT connect from discovery for the timeline.
+            transport.connect(device) {
+                _state.value = State.DISCOVERING
+                timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.DISCOVER)
+            }
+            afterLinked(device)
+        }
+        // An attempt that fails or is cut off after it started (the slot's
+        // cap can land mid-subscribe) closes its half-open link before the
+        // radio is handed on; a newer session's link is left alone.
+        val release: suspend () -> Unit = {
+            if (gen == sessionGen) {
+                runCatching { transport.disconnect(device) }
+                    .onFailure { Log.w(TAG, "DE1 release after a failed attempt failed", it) }
+            }
+        }
+        if (transport.isLinkHeldByStack(device)) {
             // This device's stack still holds a GATT link to the DE1 (another
             // client, or a client the OS hasn't let go of). A connected DE1
-            // never advertises, so the scan below would miss it for as long as
-            // that link lives; a direct connect joins the open link at once.
+            // never advertises, so waiting for it to be seen would miss it for
+            // as long as that link lives; a direct connect joins the open link
+            // at once.
             consecutiveAdvertMisses = 0
-            onStatus("DE1 link is still open on this device — reusing it")
-        } else if (!firstConnect) {
-            _state.value = State.SCANNING
-            onStatus("Looking for the DE1…")
-            timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.SCAN)
-            if (transport.awaitAdvertisement(device, RECONNECT_SCAN_TIMEOUT_MS)) {
-                consecutiveAdvertMisses = 0
-            } else {
+            if (!firstConnect) onStatus("DE1 link is still open on this device — reusing it")
+            transport.admit(LinkRequest(LinkRole.DE1, device, Admission.Direct(LinkScheduler.ATTEMPT_MS), urgent), release, linked)
+        } else {
+            // Wait for the DE1 to advertise before connecting. A machine that
+            // power-cycled (e.g. a power outage — the reported case in
+            // geota/crema#65) comes back with a fresh GATT, and Android won't
+            // reliably direct-connect a device it hasn't just re-seen in a
+            // scan: a blind connect to the stale cached handle storms
+            // GATT_ERROR(133) forever. Seeing it first primes the stack and
+            // refreshes the handle, and a miss lets the supervisor back off and
+            // look again rather than burn a full connect timeout on an absent
+            // machine. A first connect from the scanner was just seen.
+            if (!firstConnect) {
+                _state.value = State.SCANNING
+                onStatus("Looking for the DE1…")
+                timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.SCAN)
+            }
+            try {
+                transport.admit(LinkRequest(LinkRole.DE1, device, Admission.Sighted(RECONNECT_SCAN_TIMEOUT_MS), urgent), release) {
+                    consecutiveAdvertMisses = 0
+                    _state.value = State.CONNECTING
+                    if (!firstConnect) onStatus("Reconnecting…")
+                    linked()
+                }
+            } catch (e: DeviceNotSeenException) {
+                if (firstConnect) throw e
                 // Belt and braces: every third miss in a row, try one direct
-                // connect anyway rather than back off. The scan-first rule
+                // connect anyway rather than back off. The seen-first rule
                 // exists for the power-cycled-machine 133 storm, but a stack
-                // whose address filter misses the DE1 with the screen off
-                // (where the unfiltered half of the scan is throttled) would
-                // otherwise never reconnect in the background at all.
+                // whose scan misses the DE1 with the screen off (where an
+                // unfiltered scan is throttled) would otherwise never
+                // reconnect in the background at all.
                 consecutiveAdvertMisses++
                 if (consecutiveAdvertMisses % DIRECT_FALLBACK_EVERY_N_MISSES != 0) {
                     // A machine we were just connected to that stays unseen is
@@ -350,18 +390,11 @@ class De1BleManager(
                     )
                 }
                 onStatus("DE1 not seen advertising — trying a direct connect")
+                _state.value = State.CONNECTING
+                onStatus("Reconnecting…")
+                transport.admit(LinkRequest(LinkRole.DE1, device, Admission.Direct(LinkScheduler.ATTEMPT_MS)), release, linked)
             }
-            _state.value = State.CONNECTING
-            onStatus("Reconnecting…")
         }
-        timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.GATT_CONNECT)
-        // BleTransport.connect suspends until connected AND services discovered;
-        // onLinkUp splits the GATT connect from discovery for the timeline.
-        transport.connect(device) {
-            _state.value = State.DISCOVERING
-            timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.DISCOVER)
-        }
-        afterLinked(device)
         seedReads(device)
     }
 

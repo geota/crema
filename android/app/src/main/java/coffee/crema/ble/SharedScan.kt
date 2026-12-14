@@ -14,8 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,6 +40,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  *    to [recycleMs], so a quiet room or a blocked screen-off scan doesn't
  *    spend the start budget.
  *  - **Failed** (an exception): it starts again after [retryBackoffMs].
+ *  - **Paused** while [paused] says so ([LinkScheduler]: a link attempt holds
+ *    the radio), and restarted at the speed [lowLatency] asks for when it
+ *    changes.
  *
  * Every start waits for [budget]. [running] says whether a physical scan is
  * up now, so a waiter's deadline can start then, not while a start waits for
@@ -49,14 +54,19 @@ internal class SharedScan<R>(
     adapterOn: Flow<Boolean>,
     private val budget: ScanStartBudget,
     private val nowMs: () -> Long,
-    /** Start one physical scan; it runs until the flow is cancelled. */
-    private val physicalScan: () -> Flow<R>,
+    /** Start one physical scan, low-latency or balanced; it runs until the
+     *  flow is cancelled. */
+    private val physicalScan: (lowLatency: Boolean) -> Flow<R>,
     private val recycleMs: Long = RECYCLE_MS,
     private val silentMs: Long = SILENT_MS,
     lingerMs: Long = LINGER_MS,
     private val settleMs: Long = SETTLE_MS,
     private val retryBackoffMs: (attempt: Int) -> Long = { 1_000L shl it.coerceIn(0, 5) },
     private val log: (String) -> Unit = {},
+    /** The scan must stop for now (a link attempt holds the radio). */
+    private val paused: Flow<Boolean> = flowOf(false),
+    /** Scan in low-latency mode, else balanced. */
+    private val lowLatency: Flow<Boolean> = flowOf(true),
 ) {
     private val _running = MutableStateFlow(false)
 
@@ -73,15 +83,39 @@ internal class SharedScan<R>(
         }
     }.shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = lingerMs), replay = 0)
 
+    private class Conditions(val on: Boolean, val paused: Boolean, val lowLatency: Boolean) {
+        override fun equals(other: Any?) =
+            other is Conditions && other.on == on && other.paused == paused && other.lowLatency == lowLatency
+        override fun hashCode() = listOf(on, paused, lowLatency).hashCode()
+    }
+
     private suspend fun kotlinx.coroutines.channels.ProducerScope<R>.scanWhileOn(adapterOn: Flow<Boolean>) {
-        adapterOn.distinctUntilChanged().collectLatest { on ->
-            if (!on) {
-                _running.value = false
-                log("BLE scan paused: Bluetooth is off")
-                return@collectLatest
+        // Whether Bluetooth has been on since the last settle.
+        var settled = false
+        combine(adapterOn, paused, lowLatency) { on, p, fast -> Conditions(on, p, fast) }
+            .distinctUntilChanged()
+            .collectLatest { c ->
+                if (!c.on) {
+                    _running.value = false
+                    settled = false
+                    log("BLE scan paused: Bluetooth is off")
+                    return@collectLatest
+                }
+                if (c.paused) {
+                    _running.value = false
+                    return@collectLatest
+                }
+                // Right after power-on the stack can still refuse a scan for a beat.
+                if (!settled) {
+                    delay(settleMs)
+                    settled = true
+                }
+                scanRounds(c.lowLatency)
             }
-            // Right after power-on the stack can still refuse a scan for a beat.
-            delay(settleMs)
+    }
+
+    private suspend fun kotlinx.coroutines.channels.ProducerScope<R>.scanRounds(lowLatency: Boolean) {
+        coroutineScope {
             var silentWait = silentMs
             var failures = 0
             while (true) {
@@ -97,7 +131,7 @@ internal class SharedScan<R>(
                     _running.value = true
                     val scan = launch {
                         try {
-                            physicalScan().collect {
+                            physicalScan(lowLatency).collect {
                                 lastResultAt = nowMs()
                                 heard = true
                                 send(it)

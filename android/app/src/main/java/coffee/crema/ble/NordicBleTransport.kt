@@ -43,6 +43,8 @@ import no.nordicsemi.kotlin.ble.client.RemoteServices
 import no.nordicsemi.kotlin.ble.client.android.CentralManager
 import no.nordicsemi.kotlin.ble.client.android.ConnectionPriority
 import no.nordicsemi.kotlin.ble.client.android.Peripheral
+import no.nordicsemi.kotlin.ble.client.android.ScanMode
+import no.nordicsemi.kotlin.ble.client.android.ScanResult
 import no.nordicsemi.kotlin.ble.client.android.native
 import no.nordicsemi.kotlin.ble.core.CharacteristicProperty
 import no.nordicsemi.kotlin.ble.core.ConnectionState
@@ -185,6 +187,10 @@ class NordicBleTransport(context: Context) : BleTransport {
         scope.launch { runCatching { disconnect(handle) } }
     }
 
+    /** What the [linkScheduler] asks of the shared scan: paused, and fast. */
+    private val linkSchedulerPaused = MutableStateFlow(false)
+    private val linkSchedulerSpeed = MutableStateFlow(true)
+
     /**
      * The ONLY scan this app runs ([SharedScan]). Every search — the DE1's and
      * each scale's by name, a reconnect waiting for a device to advertise
@@ -198,7 +204,7 @@ class NordicBleTransport(context: Context) : BleTransport {
      * scale reliably advertises its 128-bit service UUID, so the name is
      * matched in Kotlin instead, the same rule the legacy de1app uses.
      */
-    private val sharedScan = SharedScan(
+    private val sharedScan: SharedScan<ScanResult> = SharedScan(
         scope = scope,
         adapterOn = centralManager.state.map { it == Manager.State.POWERED_ON },
         budget = ScanStartBudget(
@@ -206,15 +212,54 @@ class NordicBleTransport(context: Context) : BleTransport {
             onDeferred = { Log.i(TAG, "BLE scan start deferred ${it}ms to stay within Android's scan-start limit") },
         ),
         nowMs = SystemClock::elapsedRealtime,
-        physicalScan = {
-            centralManager.scan { /* no filter — see above */ }
-                // Every advertisement feeds the dead-link probe above, guarded
-                // so a probe failure can never kill the shared scan.
-                .onEach { result -> runCatching { advertWhileConnectedProbe(result.peripheral.address) } }
+        physicalScan = { lowLatency ->
+            val mode = if (lowLatency) ScanMode.LOW_LATENCY else ScanMode.BALANCED
+            centralManager.scan(options = CentralManager.ScanOptions(mode = mode)) { /* no filter — see above */ }
+                // Every advertisement is a sighting for the link scheduler and
+                // feeds the dead-link probe above, guarded so neither can ever
+                // kill the shared scan.
+                .onEach { result ->
+                    runCatching {
+                        // Kept only for the devices this app connects (see
+                        // LinkScheduler.sighted): a connect targets the
+                        // peripheral the scan just saw, not a stale handle (#65).
+                        linkScheduler.sighted(result.peripheral.address, result.peripheral)
+                    }
+                    runCatching { advertWhileConnectedProbe(result.peripheral.address) }
+                }
         },
         retryBackoffMs = { scanRetryBackoffMs(it.toLong()) },
         log = { Log.i(TAG, it) },
+        paused = linkSchedulerPaused,
+        lowLatency = linkSchedulerSpeed,
     )
+
+    /**
+     * Hands the radio to one link attempt at a time, after a sighting, with
+     * the scan paused ([LinkScheduler]). Created after [sharedScan] reads its
+     * flows, so they go through these forwarding state flows.
+     */
+    private val linkScheduler: LinkScheduler<Peripheral> by lazy {
+        LinkScheduler<Peripheral>(
+            scope = scope,
+            nowMs = SystemClock::elapsedRealtime,
+            keepScanning = { sharedScan.results.collect {} },
+            // A device this app has a handle for (scan-matched or remembered).
+            isKnown = { address -> states.keys.any { it.address.equals(address, ignoreCase = true) } },
+            scanRunning = sharedScan.running,
+            log = { Log.i(TAG, it) },
+        ).also { s ->
+            s.scanPaused.onEach { linkSchedulerPaused.value = it }.launchIn(scope)
+            s.lowLatency.onEach { linkSchedulerSpeed.value = it }.launchIn(scope)
+        }
+    }
+
+    override suspend fun <T> admit(request: LinkRequest, release: suspend () -> Unit, block: suspend () -> T): T =
+        linkScheduler.admit(request, release, block)
+
+    override fun setAppForeground(foreground: Boolean) = linkScheduler.setForeground(foreground)
+
+    override fun setShotActive(active: Boolean) = linkScheduler.setShotActive(active)
 
     private val rawScan = sharedScan.results
 
@@ -235,6 +280,10 @@ class NordicBleTransport(context: Context) : BleTransport {
                 states.getOrPut(handle) {
                     MutableStateFlow(BleTransport.ConnState.DISCONNECTED)
                 }
+                // The packet that matched counts as a sighting: the raw hook
+                // above heard it before this handle existed, so it was not
+                // yet a device this app connects.
+                runCatching { linkScheduler.sighted(peripheral.address, peripheral) }
                 BleTransport.ScanMatch(handle, name)
             }
 
@@ -306,23 +355,30 @@ class NordicBleTransport(context: Context) : BleTransport {
 
     override suspend fun connect(device: BleTransport.DeviceHandle, onLinkUp: () -> Unit) {
         val handle = device as NordicDeviceHandle
+        // The peripheral the scan heard last, so the connect targets the GATT
+        // it advertises now rather than a stale handle (#65).
+        linkScheduler.lastSighting(handle.address)?.let { peripherals[handle] = it }
         val peripheral = peripherals[handle]
             ?: error("connect() for an unknown device handle ${handle.address}")
+        awaitReleaseGap(handle.address)
         prepareConnect(handle, peripheral)
-        // Direct connection; Nordic applies its own connect timeout + retries,
-        // closing the GATT client between attempts. Cheap/older BLE stacks (e.g. an
-        // Allwinner combo chip on a budget tablet) routinely storm GATT_ERROR(133)
-        // — "Connection Failed to be Established" — on the first few attempts before
-        // one takes, so retry generously with a longer settle delay between tries.
-        // The DE1 and mainstream scales still connect on the first attempt, so this
-        // only lengthens the tail for the devices that need it.
+        val role = currentCoroutineContext()[AdmittedLink]?.role
+        // Direct connection; Nordic applies its own connect timeout + retries
+        // (the timeout covers them all), closing the GATT client between
+        // attempts. The link scheduler connects only to a device it just heard
+        // advertising, so a timeout is a real failure: two quick retries for a
+        // stack's first-try GATT_ERROR(133), not a long storm. decaid dropped
+        // its native retry loop altogether ("raced app-level reconnects").
         try {
             centralManager.connect(
                 peripheral = peripheral,
                 options = CentralManager.ConnectionOptions.Direct(
-                    timeout = 10.seconds,
-                    retry = 6,
-                    retryDelay = 2.seconds,
+                    timeout = CONNECT_TIMEOUT_S.seconds,
+                    retry = CONNECT_RETRIES,
+                    retryDelay = CONNECT_RETRY_DELAY_S.seconds,
+                    // A scale's 20-byte frames fit the default MTU: no MTU
+                    // exchange, one round trip less before discovery.
+                    automaticallyRequestHighestValueLength = role?.isScale != true,
                 ),
             )
         } catch (t: TimeoutCancellationException) {
@@ -332,8 +388,13 @@ class NordicBleTransport(context: Context) : BleTransport {
             // cancellation: rethrown as one it ended the managers' reconnect
             // sessions silently (owner report 2026-12-11). The caller's own
             // cancellation still propagates.
+            noteReleased(handle.address)
             currentCoroutineContext().ensureActive()
             throw BleLinkException("${handle.address} did not answer the connect (${t.message})", t)
+        } catch (t: Throwable) {
+            // Nordic closed the GATT client of the failed (or cancelled) connect.
+            noteReleased(handle.address)
+            throw t
         }
         // Linked; service discovery follows (timed separately by the caller).
         onLinkUp()
@@ -367,7 +428,9 @@ class NordicBleTransport(context: Context) : BleTransport {
         try {
             centralManager.connect(
                 peripheral = peripheral,
-                options = CentralManager.ConnectionOptions.AutoConnect(),
+                options = CentralManager.ConnectionOptions.AutoConnect(
+                    automaticallyRequestHighestValueLength = currentCoroutineContext()[AdmittedLink]?.role?.isScale != true,
+                ),
             )
             // Whether connect() returns once the request is queued or once
             // linked, wait for the link itself: skip any stale state from the
@@ -400,8 +463,17 @@ class NordicBleTransport(context: Context) : BleTransport {
         // so repeated connect()s (every reconnect attempt) don't stack duplicate
         // collectors all racing to write the same state (issue 10).
         stateMirrorJobs.remove(handle)?.cancel()
+        var linked = false
         stateMirrorJobs[handle] = peripheral.state
-            .onEach { stateFlow.value = it.toConnState() }
+            .onEach {
+                stateFlow.value = it.toConnState()
+                // A link that goes away starts the gap before the next connect.
+                if (it is ConnectionState.Connected) linked = true
+                if (it is ConnectionState.Disconnected && linked) {
+                    linked = false
+                    noteReleased(handle.address)
+                }
+            }
             .launchIn(scope)
 
         stateFlow.value = BleTransport.ConnState.CONNECTING
@@ -432,6 +504,7 @@ class NordicBleTransport(context: Context) : BleTransport {
             // Close what is left so the next attempt starts from a clean GATT.
             withContext(NonCancellable) { runCatching { peripheral.disconnect() } }
             states[handle]?.value = BleTransport.ConnState.DISCONNECTED
+            noteReleased(handle.address)
             throw BleLinkException(
                 if (outcome == null) {
                     "Service discovery on ${handle.address} timed out after ${DISCOVERY_TIMEOUT_MS / 1000}s"
@@ -588,6 +661,26 @@ class NordicBleTransport(context: Context) : BleTransport {
         runCatching { peripheral.disconnect() }
             .onFailure { Log.w(TAG, "disconnect(${handle.address}) failed", it) }
         states[handle]?.value = BleTransport.ConnState.DISCONNECTED
+        noteReleased(handle.address)
+    }
+
+    /** When each address's GATT client was last let go (`elapsedRealtime()`). */
+    private val releasedAt = ConcurrentHashMap<String, Long>()
+
+    private fun noteReleased(address: String) {
+        releasedAt[address.uppercase()] = SystemClock.elapsedRealtime()
+    }
+
+    /**
+     * Keep [RELEASE_GAP_MS] between letting a device's GATT client go and
+     * connecting it again: a connect straight after a close is a known
+     * GATT_ERROR(133) cause (decaid keeps 2 s between connect and disconnect
+     * of a device; Decenza closes before it reconnects).
+     */
+    private suspend fun awaitReleaseGap(address: String) {
+        val at = releasedAt[address.uppercase()] ?: return
+        val wait = at + RELEASE_GAP_MS - SystemClock.elapsedRealtime()
+        if (wait > 0) delay(wait)
     }
 
     override fun connectionState(device: BleTransport.DeviceHandle): StateFlow<BleTransport.ConnState> {
@@ -736,9 +829,21 @@ class NordicBleTransport(context: Context) : BleTransport {
     private companion object {
         const val TAG = "NordicBleTransport"
 
-        /** Longest service discovery may take before the connect fails
-         *  (Decenza's DISCOVERY_TIMEOUT_MS). */
-        const val DISCOVERY_TIMEOUT_MS = 20_000L
+        /** Longest service discovery may take before the connect fails. It
+         *  runs alone on the radio ([LinkScheduler]); a healthy Bookoo or DE1
+         *  discovers in well under a second (decaid bounds it at 10 s too). */
+        const val DISCOVERY_TIMEOUT_MS = 10_000L
+
+        /** One direct connect, all of Nordic's retries included. */
+        const val CONNECT_TIMEOUT_S = 8
+
+        /** Nordic's retries after a failed connect (GATT_ERROR 133), and the
+         *  wait between them. */
+        const val CONNECT_RETRIES = 2
+        const val CONNECT_RETRY_DELAY_S = 1
+
+        /** Least time between a device's release and its next connect. */
+        const val RELEASE_GAP_MS = 1_000L
 
         /** Notification silence required before an advert from a "connected"
          *  device is treated as a dead-link signal rather than a peripheral

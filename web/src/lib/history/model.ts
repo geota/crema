@@ -594,6 +594,15 @@ export function isManualLog(shot: AnyShot): boolean {
 }
 
 /**
+ * Whether the row reads "· logged": manually logged ({@link isManualLog})
+ * and not a recipe run's. A run's hand brew with no scale has no telemetry
+ * either, but it was made on the runner, not logged afterwards.
+ */
+export function isLoggedByHand(shot: AnyShot): boolean {
+	return isManualLog(shot) && shot.run == null;
+}
+
+/**
  * Whether the row has any drawable telemetry — the DE1 sample series or
  * a guided-brew weight series. Drives the row sparkline / detail chart
  * slot: rows without either show the method mark instead.

@@ -2368,7 +2368,7 @@ impl RecipeRun {
         };
         let events = vec![RunEvent::Closed(Box::new(closed)), RunEvent::CupEnded];
         if status == RunStatus::Complete && !self.rearm_held {
-            self.rearm(now);
+            self.rearm(now, at);
         } else {
             self.phase = RunPhase::Ended;
             self.end_reason = Some(reason.to_owned());
@@ -2379,10 +2379,11 @@ impl RecipeRun {
     /// Done (§3.12): the same recipe armed again for the next cup, with a new
     /// run id, the cup's one-offs ended (its dose and poured shots spent),
     /// and the Done card until it fades.
-    fn rearm(&mut self, now: RunNow) {
+    fn rearm(&mut self, now: RunNow, duration_ms: u64) {
         let card = DoneCard {
             run_id: self.run_id.clone(),
             lines: self.done_lines(),
+            duration_ms,
             reset_line: None,
             grind_line: None,
             fades_at_ms: now.wall_ms + DONE_FADE_MS,
