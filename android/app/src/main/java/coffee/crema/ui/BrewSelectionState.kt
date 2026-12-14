@@ -24,9 +24,13 @@ import kotlin.math.roundToInt
  */
 object BrewSelectionRules {
 
-    /** The recipe [id] is one this device can brew now: a built-in, or a custom recipe that isn't deleted. */
-    fun recipeLive(id: String?, recipes: List<BrewRecipe>, builtins: List<BrewRecipe>): Boolean =
-        id != null && (builtins.any { it.id == id } || recipes.any { it.id == id && it.deletedAt == null })
+    /**
+     * The recipe [id] is one this device can brew now: a built-in, a custom
+     * recipe that isn't deleted, or one of [docs] (only the recipe boot's
+     * runner brews those, so only it passes them).
+     */
+    fun recipeLive(id: String?, recipes: List<BrewRecipe>, builtins: List<BrewRecipe>, docs: List<DocRecipe> = emptyList()): Boolean =
+        id != null && (builtins.any { it.id == id } || recipes.any { it.id == id && it.deletedAt == null } || docs.any { it.id == id })
 
     /** The selection and its mode, from what's stored ([coffee.crema.core.brewSelectionViewJson]). */
     fun view(activeProfileId: String?, activeRecipeId: String?, recipeLive: Boolean): BrewSelectionView =
@@ -71,7 +75,7 @@ private object BrewViewMemo {
 
 /** Brew's selection and mode on this device. */
 fun MainUiState.brewView(): BrewSelectionView {
-    val key = Triple(activeProfileId, activeRecipeId, BrewSelectionRules.recipeLive(activeRecipeId, brewRecipes, builtinRecipes))
+    val key = Triple(activeProfileId, activeRecipeId, BrewSelectionRules.recipeLive(activeRecipeId, brewRecipes, builtinRecipes, runnableDocRecipes()))
     BrewViewMemo.last?.let { (k, v) -> if (k == key) return v }
     return BrewSelectionRules.view(key.first, key.second, key.third).also { BrewViewMemo.last = key to it }
 }
@@ -94,6 +98,23 @@ fun MainUiState.selectedRecipe(): BrewRecipe? {
  */
 fun MainUiState.manualRecipe(): BrewRecipe? =
     selectedRecipe() ?: guidedBrew.recipe?.takeIf { guidedBrew.phase != "idle" }
+
+/** The [BrewLibraryUi.docRecipes] this device can brew: all of them on the recipe boot, none on the facade (#1066). */
+fun MainUiState.runnableDocRecipes(): List<DocRecipe> = if (recipeRun.onRecipes) brewLibrary.docRecipes else emptyList()
+
+/** The selected recipe when it's one only the recipe boot's runner brews (a machine step, a tea), else null. */
+fun MainUiState.selectedDocRecipe(): DocRecipe? {
+    val sel = brewView().selection?.takeIf { it.kind == BrewSelectionKind.Recipe } ?: return null
+    return runnableDocRecipes().firstOrNull { it.id == sel.id }
+}
+
+/**
+ * The recipe the recipe boot's runner brews on Brew's Manual page: the
+ * [manualRecipe], else the [selectedDocRecipe]. Null on the facade or in
+ * Espresso.
+ */
+fun MainUiState.runnerRecipe(): DocRecipe? =
+    if (!recipeRun.onRecipes) null else manualRecipe()?.asDocRecipe() ?: selectedDocRecipe()
 
 /** The stored pair the core reads and writes. */
 fun MainUiState.storedBrewSelection(): StoredBrewSelection = StoredBrewSelection(activeProfileId, activeRecipeId)

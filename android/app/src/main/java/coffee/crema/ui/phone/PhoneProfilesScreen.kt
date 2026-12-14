@@ -147,8 +147,9 @@ fun PhoneProfilesScreen(
             )
         },
         floatingActionButton = {
-            // New recipe is the Recipes section's own action; the button is for profiles only.
-            if (!recipesOnly) {
+            // Profiles only: New recipe is the Recipes section's own action, and
+            // on All the button covers a recipe card's title.
+            if (section == coffee.crema.ui.brewlog.LibrarySection.Profiles) {
                 CremaNewFab(label = "New profile") { vm.startNewProfile(coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") }
             }
         },
@@ -265,7 +266,15 @@ fun PhoneProfilesScreen(
                     // Recipes only the step editor can show (R11).
                     if (ui.recipeRun.onRecipes) {
                         items(ui.brewLibrary.docRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
-                            coffee.crema.ui.recipes.DocRecipeCard(r) {
+                            coffee.crema.ui.recipes.DocRecipeCard(
+                                r,
+                                onBrew = { vm.pickRecipe(r.id); onNav("brew") },
+                                onDuplicate = {
+                                    vm.duplicateStoredRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
+                                    onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
+                                },
+                                onDelete = { vm.deleteBrewRecipe(r.id) },
+                            ) {
                                 vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
                                 onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
                             }

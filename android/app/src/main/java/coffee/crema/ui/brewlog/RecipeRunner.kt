@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coffee.crema.brew.formatClock
 import coffee.crema.brew.methodIcon
-import coffee.crema.core.BrewRecipe
 import coffee.crema.core.ClockCounts
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
@@ -178,7 +177,8 @@ internal fun readyNote(run: RecipeRunUi, recipeId: String): String? {
 internal fun RecipeRunnerBody(
     vm: MainViewModel,
     ui: MainUiState,
-    recipe: BrewRecipe,
+    /** The picked recipe: a guided-brew recipe's, or one only the runner brews (#1066). */
+    recipe: coffee.crema.ui.DocRecipe,
     wide: Boolean,
     modifier: Modifier = Modifier,
     onNav: (String) -> Unit = {},
@@ -277,15 +277,15 @@ private fun RunDoneCard(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.F
 
 /** Before the run moves: the recipe and its steps, in one card. */
 @Composable
-private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: BrewRecipe) {
+private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe) {
     val run = ui.recipeRun
     val preview = remember(recipe.id, ui.brewLibrary) { vm.recipePreviewSteps(recipe.id) }
     val steps = readySteps(run, recipe.id) { preview }
     CremaCard(Modifier.fillMaxWidth().testTag("recipe-run-ready")) {
         Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Eyebrow(coffee.crema.brew.methodLabel(recipe.method), color = MaterialTheme.colorScheme.primary)
-                Text(recipe.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Eyebrow(recipe.methodName ?: "Recipe", color = MaterialTheme.colorScheme.primary)
+                Text(recipe.name.ifBlank { "Untitled recipe" }, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 readyNote(run, recipe.id)?.let { Note(it) }
             }
             if (steps.isNotEmpty()) {
@@ -450,7 +450,7 @@ internal fun runFoot(run: RecipeRunUi, recipeId: String): RunFoot {
 
 /** The foot's controls in place of Coffee, never taller than it (56dp). */
 @Composable
-internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: BrewRecipe, modifier: Modifier = Modifier, fill: Boolean = false) {
+internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe, modifier: Modifier = Modifier, fill: Boolean = false) {
     val run = ui.recipeRun
     val enabled = !run.busy && !run.stopped && run.onRecipes
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {

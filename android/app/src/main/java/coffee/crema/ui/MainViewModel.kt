@@ -851,6 +851,11 @@ class MainViewModel @JvmOverloads constructor(
         if (!guided.docEdits.open(owner, target)) notifyUser("That recipe can’t be opened here.")
     }
 
+    /** A copy of the stored recipe document [id] (one only the editor shows), stored and opened in the editor. */
+    fun duplicateStoredRecipeDoc(owner: String, id: String) {
+        if (!guided.docEdits.duplicate(owner, id)) notifyUser("That recipe can’t be copied here.")
+    }
+
     /** A built-in's editable copy (credited), opened in its place. */
     fun duplicateRecipeDoc(id: String) {
         val owner = guided.docEdits.state.value?.owner ?: coffee.crema.ui.recipes.RecipeDocOwner.PROFILES
@@ -2561,13 +2566,14 @@ class MainViewModel @JvmOverloads constructor(
      * Pick recipe [id] in Brew's picker (brew-modes §2): Brew turns to Manual.
      * Local on every device (recipes are per device, §5), so nothing is
      * relayed; the profile stays for Espresso. Refused while the lock (§4)
-     * covers recipe rows: a guided brew runs here.
+     * covers recipe rows: a guided brew runs here. On the recipe boot a
+     * recipe only its runner brews (a machine step, a tea) is picked too.
      */
     fun pickRecipe(id: String) {
         val st = _ui.value
         val recipe = st.builtinRecipes.firstOrNull { it.id == id }
             ?: st.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null }
-            ?: return
+        if (recipe == null && st.runnableDocRecipes().none { it.id == id }) return
         effectiveState().brewPickLock()?.takeIf { it.recipesLocked }?.let { notifyUser(it.note); return }
         val stored = BrewSelectionRules.pick(
             st.storedBrewSelection(),
@@ -2575,8 +2581,10 @@ class MainViewModel @JvmOverloads constructor(
         )
         _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
         // The guided engine brews the setup's recipe; recents follow the pick.
-        guided.selectGuidedRecipe(recipe)
-        guided.setDefaultBrewRecipe(recipe)
+        if (recipe != null) {
+            guided.selectGuidedRecipe(recipe)
+            guided.setDefaultBrewRecipe(recipe)
+        }
         persistPrefs()
     }
 
