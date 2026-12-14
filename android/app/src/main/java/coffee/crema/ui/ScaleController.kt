@@ -573,4 +573,30 @@ internal class ScaleController(
         }
         lane.deliver(raw)
     }
+
+    /**
+     * Stop the connected scale's built-in timer: the core's `stop_timer`, the
+     * same per-scale frames web sends (a Difluid's stop is followed by its
+     * reset frame). Capability-gated in the core like [startScaleTimer].
+     */
+    fun stopScaleTimer() {
+        val raw = runCatching { bridge.stopTimer() }.getOrElse {
+            appendLog("Stop timer failed: ${it.message}")
+            return
+        }
+        lane.deliver(raw)
+    }
+
+    /**
+     * Reset the connected scale's built-in timer to zero: the core's
+     * `reset_timer`, as web sends it (a Bookoo's reset is preceded by a
+     * stop). Capability-gated in the core like [startScaleTimer].
+     */
+    fun resetScaleTimer() {
+        val raw = runCatching { bridge.resetTimer() }.getOrElse {
+            appendLog("Reset timer failed: ${it.message}")
+            return
+        }
+        lane.deliver(raw)
+    }
 }

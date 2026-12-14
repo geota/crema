@@ -39,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -111,8 +112,10 @@ import androidx.compose.foundation.verticalScroll
  *  - The cog opens that scale's settings ([ScaleSettingsBody]): a bottom
  *    sheet on the phone, the right column on the tablet.
  *
- * Tare and the timer are sent exactly as before (vm.tareScale,
- * vm.tareDoseScale, vm.startScaleTimer): only where the buttons sit changed.
+ * Tare and timer start are sent exactly as before (vm.tareScale,
+ * vm.tareDoseScale, vm.startScaleTimer). Timer stop and reset
+ * (vm.stopScaleTimer / vm.resetScaleTimer) are the core's own per-scale
+ * frames, as web sends them.
  */
 
 /** What the page needs from the live telemetry, read once per frame. */
@@ -121,6 +124,15 @@ internal data class ScaleLiveValues(
     val doseG: Float?,
     val flowGs: Float?,
     val timerMs: Long?,
+)
+
+/** The brew scale's own timer on its row (web's `timer` prop): the clock,
+ *  whether we asked it to run (the scale doesn't echo that), toggle, reset. */
+internal data class RowTimer(
+    val label: String,
+    val running: Boolean,
+    val onToggle: () -> Unit,
+    val onReset: () -> Unit,
 )
 
 /** The scale tab's body: the brew-away notice, then the empty card or the table. */
@@ -140,6 +152,9 @@ internal fun ScalesTab(
     modifier: Modifier = Modifier,
 ) {
     val roles = ui.assignedScaleRoles()
+    // Held here, not in a row, so it survives the brew row moving when a
+    // dose scale joins. Local, as on web: the scale doesn't echo it.
+    var timerRunning by rememberSaveable { mutableStateOf(false) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (roles.isEmpty()) {
             ScalesEmptyCard(onOpenScales)
@@ -168,6 +183,8 @@ internal fun ScalesTab(
                     wide = wide,
                     selected = selected == role,
                     pulse = pulse == role,
+                    timerRunning = timerRunning,
+                    onTimerRunning = { timerRunning = it },
                     onTare = { onTare(role) },
                     onSettings = { onSettings(role) },
                     onConnect = onConnect,
@@ -249,6 +266,8 @@ private fun ScaleRowFor(
     wide: Boolean,
     selected: Boolean,
     pulse: Boolean,
+    timerRunning: Boolean,
+    onTimerRunning: (Boolean) -> Unit,
     onTare: () -> Unit,
     onSettings: () -> Unit,
     onConnect: (String) -> Unit,
@@ -267,15 +286,27 @@ private fun ScaleRowFor(
         rowMeta(ui.doseScale.rememberedName, ui.doseScale.rememberedAddress, ui.doseScale.battery, connected)
     }
     val (grams, stale) = rowGrams(role, link, if (brew) live.brewG else live.doseG, ui.doseFollow?.doseG)
+    // The timer only for a scale that reports one (owner answer 4).
+    val timerSupported = brew && connected && ui.scaleCapabilities?.reports_timer == true
     val line = if (brew) {
-        brewRowStatus(link, timerClock(live.timerMs), live.flowGs.takeIf { ui.scaleCapabilities?.reports_flow == true })
+        val clock = if (timerSupported && (timerRunning || (live.timerMs ?: 0L) > 0L)) timerClock(live.timerMs) else null
+        brewRowStatus(link, clock, live.flowGs.takeIf { ui.scaleCapabilities?.reports_flow == true })
     } else {
         doseRowStatus(ui.doseFollow, link, ui.doseScale.fillBrew, ui.weightUnit)
     }
-    // The timer only for a scale that reports one (owner answer 4); Start
-    // is the one timer command Crema sends.
-    val timer = if (brew && !remote && connected && ui.scaleCapabilities?.reports_timer == true) {
-        timerClock(live.timerMs) ?: "0:00"
+    val timer = if (timerSupported && !remote) {
+        RowTimer(
+            label = timerClock(live.timerMs) ?: "0:00",
+            running = timerRunning,
+            onToggle = {
+                if (timerRunning) vm.stopScaleTimer() else vm.startScaleTimer()
+                onTimerRunning(!timerRunning)
+            },
+            onReset = {
+                vm.resetScaleTimer()
+                onTimerRunning(false)
+            },
+        )
     } else {
         null
     }
@@ -296,7 +327,6 @@ private fun ScaleRowFor(
         selected = selected,
         linkAction = if (remote) null else rowLinkAction(link),
         timer = timer,
-        onStartTimer = vm::startScaleTimer,
         onTare = onTare,
         onRetry = { if (brew) vm.retryReconnectNow(false) else vm.retryDoseScaleNow() },
         onReconnect = { onConnect(if (brew) "scale" else "dose-scale") },
@@ -310,7 +340,8 @@ private fun ScaleRowFor(
     )
 }
 
-/** One scale in the table: head line, weight, status line, Tare (+ timer). */
+/** One scale in the table: head line, weight, status line, Tare (+ timer
+ *  toggle and reset). */
 @Composable
 internal fun ScaleInstrumentRow(
     label: String,
@@ -326,8 +357,7 @@ internal fun ScaleInstrumentRow(
     line: RowStatus,
     selected: Boolean,
     linkAction: RowLinkAction?,
-    timer: String?,
-    onStartTimer: () -> Unit,
+    timer: RowTimer?,
     onTare: () -> Unit,
     onRetry: () -> Unit,
     onReconnect: () -> Unit,
@@ -380,19 +410,37 @@ internal fun ScaleInstrumentRow(
                 modifier = m.height(48.dp),
             )
         }
+        val outline = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         val timerButton: @Composable () -> Unit = {
             if (timer != null) {
+                // The toggle (web's aria-pressed): Start, or Stop while we
+                // asked it to run; then reset, a square icon button.
                 Surface(
-                    onClick = onStartTimer,
+                    selected = timer.running,
+                    onClick = timer.onToggle,
                     enabled = live,
                     shape = RoundedCornerShape(999.dp),
                     color = Color.Transparent,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.height(48.dp).semantics { contentDescription = "Start scale timer" },
+                    border = outline,
+                    modifier = Modifier.height(48.dp).semantics {
+                        contentDescription = if (timer.running) "Stop scale timer" else "Start scale timer"
+                    },
                 ) {
                     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PhIcon("timer", sizeDp = 18, contentDescription = null)
-                        Text(timer, style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMono, fontFeatureSettings = "tnum"))
+                        Text(timer.label, style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMono, fontFeatureSettings = "tnum"))
+                    }
+                }
+                Surface(
+                    onClick = timer.onReset,
+                    enabled = live,
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Transparent,
+                    border = outline,
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = "Reset scale timer" },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        PhIcon("arrow-counter-clockwise", sizeDp = 18, contentDescription = null)
                     }
                 }
             }

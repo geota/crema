@@ -5,6 +5,7 @@
   Scales sheet for either role, and picking a scale happens inside that row
   instead of a separate dialog. On the tablet a scale's settings open in a
   column beside the table; on the phone, in a sheet. Reset peak moved into the
-  brew scale's settings; the timer shows only for scales that report one; the
+  brew scale's settings; the timer shows only for scales that report one,
+  and now stops and resets from the app as well as starting; the
   rail has a Dose dot beside Brew; Recent activity and the top-bar reconnect
   arrows are gone (#988).

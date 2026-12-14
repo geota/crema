@@ -5509,6 +5509,12 @@ class MainViewModel @JvmOverloads constructor(
     /** Start the connected scale's built-in timer. */
     fun startScaleTimer() = scaleController.startScaleTimer()
 
+    /** Stop the connected scale's built-in timer (Devices › Scale's timer toggle). */
+    fun stopScaleTimer() = scaleController.stopScaleTimer()
+
+    /** Reset the connected scale's built-in timer to zero. */
+    fun resetScaleTimer() = scaleController.resetScaleTimer()
+
     /**
      * "Send logs to Decent support", step 1: what would go — the same text as
      * Copy diagnostics (app, device, the recent event log, any Rust panic, the

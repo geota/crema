@@ -3,6 +3,9 @@ package coffee.crema.ui.components
 import android.app.Application
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -82,6 +85,29 @@ class ScalesPageTest {
         compose.onNodeWithText("Tare").assertExists()
         compose.onNodeWithText("Dose", substring = true, useUnmergedTree = true).assertExists()
         compose.onAllNodesWithText("Dose scale").assertCountEquals(0)
+    }
+
+    @Test
+    fun `a scale that reports a timer gets a start-stop toggle and a reset`() {
+        val caps = coffee.crema.core.ScaleCapabilities(
+            reports_flow = false, reports_timer = true, flow_smoothing = false, anti_mistouch = false,
+            auto_stop = false, auto_stop_targets = emptyList(), auto_stop_modes = emptyList(), modes = emptyList(),
+            can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false,
+            buttons = null,
+        )
+        show(brewReady.copy(cupScale = brewReady.cupScale.copy(capabilities = caps)))
+        compose.onNodeWithContentDescription("Start scale timer").assertIsNotSelected().performClick()
+        compose.onNodeWithContentDescription("Stop scale timer").assertIsSelected().performClick()
+        compose.onNodeWithContentDescription("Start scale timer").performClick()
+        compose.onNodeWithContentDescription("Reset scale timer").performClick()
+        compose.onNodeWithContentDescription("Start scale timer").assertIsNotSelected()
+    }
+
+    @Test
+    fun `no timer for a scale that doesn't report one`() {
+        show(brewReady)
+        compose.onNodeWithContentDescription("Start scale timer").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Reset scale timer").assertDoesNotExist()
     }
 
     @Test
