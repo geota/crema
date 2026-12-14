@@ -2502,6 +2502,9 @@ fun CremaNavigationRail(
     onOpenDevicesTab: (String) -> Unit = {},
     /** The grinder's dot under Scale (`MainUiState.grinderRailDot`); null = none. */
     grinderDot: GrinderDot? = null,
+    /** The dose scale's link: with it, the scale pips read BREW and DOSE
+     *  (scale-page-redesign.md); null = the one Scale pip. */
+    doseScaleConnected: Boolean? = null,
 ) {
     // Size by the rail's own measured height (not screenHeightDp) so split-screen,
     // freeform windows and a landscape phone all get the layout that fits.
@@ -2516,8 +2519,8 @@ fun CremaNavigationRail(
             onNav(item.id)
         }
         when (density) {
-            RailDensity.Regular -> RegularRail(items, nav, machineConnected, scaleConnected, onConnect, layout.itemHeightDp, grinderDot)
-            RailDensity.Compact -> CompactRail(items, nav, machineConnected, scaleConnected, onConnect, grinderDot)
+            RailDensity.Regular -> RegularRail(items, nav, machineConnected, scaleConnected, onConnect, layout.itemHeightDp, grinderDot, doseScaleConnected)
+            RailDensity.Compact -> CompactRail(items, nav, machineConnected, scaleConnected, onConnect, grinderDot, doseScaleConnected)
         }
     }
 }
@@ -2541,6 +2544,7 @@ private fun RegularRail(
     /** A shorter labelled item, so a split rail fits ([railLayout]); null = M3's height. */
     itemHeightDp: Float? = null,
     grinderDot: GrinderDot? = null,
+    doseScaleConnected: Boolean? = null,
 ) {
     val containerColor = NavigationRailDefaults.ContainerColor
     NavigationRail(
@@ -2584,7 +2588,8 @@ private fun RegularRail(
         }
         // Connection pips — pinned at the bottom, always visible.
         ConnectionPip("DE1", machineConnected) { onConnect("machine") }
-        ConnectionPip("Scale", scaleConnected, pulse = LocalScaleButtonPulse.current) { onConnect("scale") }
+        ConnectionPip(if (doseScaleConnected != null) "Brew" else "Scale", scaleConnected, pulse = LocalScaleButtonPulse.current) { onConnect("scale") }
+        doseScaleConnected?.let { ConnectionPip("Dose", it) { onConnect("dose-scale") } }
         grinderDot?.let { GrinderPip(it, compact = false) { onConnect("grinder") } }
         Spacer(Modifier.height(12.dp))
     }
@@ -2605,6 +2610,7 @@ private fun CompactRail(
     scaleConnected: Boolean,
     onConnect: (String) -> Unit,
     grinderDot: GrinderDot? = null,
+    doseScaleConnected: Boolean? = null,
 ) {
     val containerColor = NavigationRailDefaults.ContainerColor
     // No fixed width: the rail wraps its content (the 96dp pip row) plus any start
@@ -2623,8 +2629,10 @@ private fun CompactRail(
             }
             Row(horizontalArrangement = Arrangement.Center) {
                 ConnectionPip("DE1", machineConnected, compact = true) { onConnect("machine") }
-                ConnectionPip("Scale", scaleConnected, compact = true, pulse = LocalScaleButtonPulse.current) { onConnect("scale") }
+                ConnectionPip(if (doseScaleConnected != null) "Brew" else "Scale", scaleConnected, compact = true, pulse = LocalScaleButtonPulse.current) { onConnect("scale") }
             }
+            // The dose scale's pip on a row of its own, so the rail keeps its width.
+            doseScaleConnected?.let { ConnectionPip("Dose", it, compact = true) { onConnect("dose-scale") } }
             // The grinder's dot goes on a row of its own, so the rail keeps its width.
             grinderDot?.let { GrinderPip(it, compact = true) { onConnect("grinder") } }
         }

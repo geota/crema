@@ -1435,6 +1435,10 @@ class MainViewModel @JvmOverloads constructor(
             otherScaleAddresses(role).none { it?.equals(address, ignoreCase = true) == true }
     }
 
+    /** The Scales sheet is open and shows the chooser inside its rows, so
+     *  the pairing dialog stays closed (scale-page-redesign.md, answer 3). */
+    internal val scalesSheetOpen = kotlinx.coroutines.flow.MutableStateFlow(false)
+
     internal val scalePairing = ScalePairing(
         scope = viewModelScope,
         transport = proxy.transport,
@@ -5504,6 +5508,12 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Start the connected scale's built-in timer. */
     fun startScaleTimer() = scaleController.startScaleTimer()
+
+    /** Stop the connected scale's built-in timer (Devices › Scale's timer toggle). */
+    fun stopScaleTimer() = scaleController.stopScaleTimer()
+
+    /** Reset the connected scale's built-in timer to zero. */
+    fun resetScaleTimer() = scaleController.resetScaleTimer()
 
     /**
      * "Send logs to Decent support", step 1: what would go — the same text as

@@ -197,6 +197,7 @@ fun SettingsScreen(
             devicesTab = ui.devicesTab,
             onOpenDevicesTab = vm::openDevicesTab,
             grinderDot = ui.grinderRailDot(),
+            doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
         Row(Modifier.weight(1f).fillMaxHeight()) {
             // ── Section nav (248dp) ──────────────────────────────────────────

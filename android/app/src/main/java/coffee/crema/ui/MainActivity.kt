@@ -1034,7 +1034,8 @@ class MainActivity : ComponentActivity() {
                     onDismiss = viewModel::dismissScaleButtonPill,
                 )
                 val scalePicker by viewModel.scalePairing.state.collectAsStateWithLifecycle()
-                scalePicker?.takeIf { ui.scaleAssignmentIdle() }?.let { picker ->
+                val scalesSheetOpen by viewModel.scalesSheetOpen.collectAsStateWithLifecycle()
+                scalePicker?.takeIf { ui.scaleAssignmentIdle() && !scalesSheetOpen }?.let { picker ->
                     coffee.crema.ui.components.ScalePairingDialog(
                         state = picker,
                         onChoose = { address -> viewModel.scalePairing.choose(picker.session, address) },
