@@ -41,6 +41,7 @@
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { promptBagEmpty } from '#lib/bean/bag-empty-prompt.js';
 	import { getHistoryStore } from '#lib/history/store.svelte.js';
+	import { ordinaryLibraryWritable } from '#lib/history-db/recipe-capture.js';
 	import { getHistoryReads, liveRows } from '#lib/history/reads.svelte.js';
 	import { msToNextMinute } from '#lib/history/range.js';
 	import { snapshotFromBean, type AnyShot, type ShotRow, type StoredShot } from '#lib/history/model.js';
@@ -302,6 +303,13 @@
 		if (!storedMethod) return;
 		if (doseMissing) return;
 		if (dateProblem(whenLocal)) return;
+		// The row and its bag debit together, or neither (#1063 review 3):
+		// while a recipe shot is being saved the library is fenced, so the
+		// form stays open to save again. The rest of the save is one task.
+		if (!ordinaryLibraryWritable()) {
+			toast.error('A recipe shot is being saved. Save again in a moment.');
+			return;
+		}
 		const completedAt =
 			whenLocal && (whenEdited || seed?.completedAt != null)
 				? fromLocalInput(whenLocal)

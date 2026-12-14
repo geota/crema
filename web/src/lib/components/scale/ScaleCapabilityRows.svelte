@@ -1,0 +1,268 @@
+<script lang="ts">
+	/**
+	 * The brew scale's own settings ("On the scale"), each shown only when the
+	 * scale reports the capability: flow smoothing, anti-mistouch, auto-stop,
+	 * auto-sleep, beeper volume, display mode and display unit. Moved from
+	 * Devices › Scale's Quick settings card (#988); the setters are the same
+	 * two-way `CremaApp` calls. Renders nothing for a weight-only scale.
+	 */
+	import type { CremaApp } from '#lib/state/index.js';
+	import { getSettingsStore } from '#lib/settings/index.js';
+
+	let { app }: { app: CremaApp | null } = $props();
+
+	const settings = getSettingsStore();
+	const prefs = $derived(settings.current);
+	const snap = $derived(app?.state.current ?? null);
+	const caps = $derived(snap?.scaleState === 'ready' ? (snap?.scaleCapabilities ?? null) : null);
+
+	const flowSmoothing = $derived(snap?.scaleFlowSmoothing ?? false);
+	const antiMistouch = $derived(snap?.scaleAntiMistouch ?? false);
+	const standbyMinutes = $derived(snap?.scaleStandby ?? 0);
+	const autoSleepOn = $derived(standbyMinutes > 0);
+	const scaleVolume = $derived(snap?.scaleVolume ?? 0);
+	const autoStopModes = $derived(caps?.auto_stop_modes ?? []);
+
+	function toggleFlowSmoothing(): void {
+		if (caps?.flow_smoothing) app?.setScaleFlowSmoothing(!flowSmoothing);
+	}
+	function toggleAntiMistouch(): void {
+		if (caps?.anti_mistouch) app?.setScaleAntiMistouch(!antiMistouch);
+	}
+	/** Off → the range's minimum; on → 5 min, clamped to the scale's range. */
+	function toggleAutoSleep(): void {
+		if (!app || !caps?.standby) return;
+		const range = caps.standby;
+		app.setScaleStandby(autoSleepOn ? range.min : Math.max(range.min, Math.min(5, range.max)));
+	}
+	function setVolume(level: number): void {
+		if (caps?.volume) app?.setScaleVolume(level);
+	}
+	function setMode(id: number): void {
+		app?.setScaleMode(id);
+	}
+	/** The on-scale unit follows the global weight unit, both ways. */
+	async function setLcdUnit(unit: 'g' | 'oz'): Promise<void> {
+		settings.set('weightUnit', unit);
+		if (!app) return;
+		await app.applyWeightUnitPref(unit);
+		await app.refreshScaleLcd();
+	}
+</script>
+
+	<!-- Filter strength → flow-smoothing (real capability) -->
+	{#if caps?.flow_smoothing}
+		<div class="sc-set-row">
+			<div>
+				<div class="sc-set-title">Flow smoothing</div>
+				<div class="sc-set-sub">
+					Smooths the scale's live mass-flow readout. Calmer, slower to settle.
+				</div>
+			</div>
+			<button
+				class="qmini-tog"
+				class:on={flowSmoothing}
+				onclick={toggleFlowSmoothing}
+				aria-label="Flow smoothing"
+			></button>
+		</div>
+	{/if}
+
+	<!-- Anti-mistouch (real capability) -->
+	{#if caps?.anti_mistouch}
+		<div class="sc-set-row">
+			<div>
+				<div class="sc-set-title">Anti-mistouch</div>
+				<div class="sc-set-sub">Ignore accidental taps on the scale's buttons.</div>
+			</div>
+			<button
+				class="qmini-tog"
+				class:on={antiMistouch}
+				onclick={toggleAntiMistouch}
+				aria-label="Anti-mistouch"
+			></button>
+		</div>
+	{/if}
+
+	<!-- Auto-stop per mode (a scale that sets it separately for each,
+	     e.g. a Bookoo Ultra on firmware 4+: timing and ratio). -->
+	{#if caps && (caps.auto_stop_targets ?? []).length > 0}
+		{#each caps.auto_stop_targets as t (t.id)}
+			<div class="sc-set-row">
+				<div>
+					<div class="sc-set-title" id="sc-autostop-{t.id}">Auto-stop · {t.name} mode</div>
+					<div class="sc-set-sub">
+						What ends the scale's automatic {t.name.toLowerCase()} mode. The scale doesn't
+						report it back, so this shows what Crema last set.
+					</div>
+				</div>
+				<div class="st-segment" role="group" aria-labelledby="sc-autostop-{t.id}">
+					{#each autoStopModes as o (o.id)}
+						<button
+							type="button"
+							class:is-active={snap?.scaleAutoStopFor[t.id] === o.id}
+							aria-pressed={snap?.scaleAutoStopFor[t.id] === o.id}
+							onclick={() => app?.setScaleAutoStopFor(t.id, o.id)}>{o.name}</button
+						>
+					{/each}
+				</div>
+			</div>
+		{/each}
+	{:else if caps?.auto_stop}
+		<div class="sc-set-row">
+			<div>
+				<div class="sc-set-title" id="sc-autostop">Auto-stop</div>
+				<div class="sc-set-sub">
+					What ends the scale's automatic mode and stops its timer.
+				</div>
+			</div>
+			<div class="st-segment" role="group" aria-labelledby="sc-autostop">
+				{#each autoStopModes as o (o.id)}
+					<button
+						type="button"
+						class:is-active={snap?.scaleAutoStop === o.id}
+						aria-pressed={snap?.scaleAutoStop === o.id}
+						onclick={() => app?.setScaleAutoStop(o.id)}>{o.name}</button
+					>
+				{/each}
+			</div>
+		</div>
+	{/if}
+
+	<!-- Auto-sleep ↔ standby timeout (real capability) -->
+	{#if caps?.standby}
+		<div class="sc-set-row">
+			<div>
+				<div class="sc-set-title">Auto-sleep</div>
+				<div class="sc-set-sub">
+					{#if autoSleepOn}
+						Sleeps after {standbyMinutes} min of no activity.
+					{:else}
+						Put the scale to sleep after a few minutes of no activity.
+					{/if}
+				</div>
+			</div>
+			<button
+				class="qmini-tog"
+				class:on={autoSleepOn}
+				onclick={toggleAutoSleep}
+				aria-label="Auto-sleep"
+			></button>
+		</div>
+	{/if}
+
+	<!-- Beeper volume ↔ volume RangeCapability (F2 — real capability).
+	     The polished page dropped this control; the volume range and
+	     the live `scaleVolume` are already wired in state. -->
+	{#if caps?.volume}
+		<div class="sc-set-row">
+			<div>
+				<div class="sc-set-title" id="sc-volume-title">Beeper volume</div>
+				<div class="sc-set-sub">How loud the scale's button / target tones are.</div>
+			</div>
+			<!-- Selected state + group name (final review 07 N3). -->
+			<div class="st-segment" role="group" aria-labelledby="sc-volume-title">
+				{#each Array.from( { length: caps.volume.max - caps.volume.min + 1 }, (_, i) => caps.volume!.min + i ) as step (step)}
+					<button
+						type="button"
+						class:is-active={scaleVolume === step}
+						aria-pressed={scaleVolume === step}
+						onclick={() => setVolume(step)}>{step}</button
+					>
+				{/each}
+			</div>
+		</div>
+	{/if}
+
+	<!-- Display mode (real capability — when the scale exposes modes) -->
+	{#if caps && caps.modes.length > 0}
+		<div class="sc-set-row">
+			<div>
+				<div class="sc-set-title" id="sc-mode-title">Display mode</div>
+				<div class="sc-set-sub">Switches the scale's on-device display / behaviour.</div>
+			</div>
+			<div class="st-segment" role="group" aria-labelledby="sc-mode-title">
+				{#each caps.modes as m (m.id)}
+					<button
+						type="button"
+						class:is-active={snap?.scaleActiveMode === m.id}
+						aria-pressed={snap?.scaleActiveMode === m.id}
+						onclick={() => setMode(m.id)}>{m.name}</button
+					>
+				{/each}
+			</div>
+		</div>
+	{/if}
+
+	<!-- On-scale display unit — the scale's own LCD/readout shows the
+	     user's preferred weight unit. Bound to the global
+	     `Settings.weightUnit` so toggling here mirrors the Display
+	     section (and vice versa). Capability-gated to scales whose
+	     displayed unit is software-controlled (Decent LCD, Skale,
+	     Eureka, Difluid, Hiroia …); the handler re-emits via
+	     `refreshScaleLcd`, itself a no-op on scales without the
+	     underlying command. -->
+	{#if caps?.can_lcd || caps?.can_set_unit_grams || caps?.can_toggle_unit}
+		<div class="sc-set-row">
+			<div>
+				<div class="sc-set-title" id="sc-unit-title">Display unit</div>
+				<div class="sc-set-sub">
+					What the on-scale display reads in. Mirrors the global Display
+					setting.
+				</div>
+			</div>
+			<div class="st-segment" role="group" aria-labelledby="sc-unit-title">
+				<button
+					type="button"
+					class:is-active={prefs.weightUnit === 'g'}
+					aria-pressed={prefs.weightUnit === 'g'}
+					onclick={() => setLcdUnit('g')}>g</button
+				>
+				<button
+					type="button"
+					class:is-active={prefs.weightUnit === 'oz'}
+					aria-pressed={prefs.weightUnit === 'oz'}
+					onclick={() => setLcdUnit('oz')}>oz</button
+				>
+			</div>
+		</div>
+	{/if}
+
+<style>
+	.sc-set-row {
+		display: grid;
+		grid-template-columns: 1fr auto;
+		gap: 18px;
+		align-items: center;
+		min-height: 56px;
+		padding: 10px 0;
+		border-bottom: 1px solid rgba(var(--tint-rgb), 0.06);
+	}
+	.sc-set-title {
+		font-family: var(--font-sans);
+		font-size: 15px;
+		font-weight: 500;
+		color: var(--fg-1);
+	}
+	.sc-set-sub {
+		margin-top: 2px;
+		font-family: var(--font-sans);
+		font-size: 12.5px;
+		line-height: 1.4;
+		color: var(--fg-3);
+	}
+	.sc-set-row :global(.qmini-tog) {
+		position: relative;
+		flex: none;
+	}
+	/* A 44 px target around the switch. */
+	.sc-set-row :global(.qmini-tog)::before {
+		content: '';
+		position: absolute;
+		inset: -13px -7px;
+	}
+	.sc-set-row :global(.st-segment > button) {
+		min-width: 40px;
+		min-height: 40px;
+	}
+</style>

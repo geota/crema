@@ -1,16 +1,16 @@
 /**
- * Devices' Dose scale card (#666).
+ * The role controls the Scales sheet shows per scale (#666, #991), here for
+ * the dose scale: Pair, Disconnect, and the remembered-scale actions.
  */
 
 import { afterEach, beforeEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
-import { ButtonKind, DoseFollowStatus } from '#lib/core/crema-core.js';
+import { DoseFollowStatus } from '#lib/core/crema-core.js';
 import { NO_DOSE_SCALE, type DoseScaleView } from '#lib/state/ui-state.svelte.js';
 import { rememberDevice } from '#lib/ble/launch-reconnect.js';
 import type { CremaApp } from '#lib/state/index.js';
-import type { ScaleCapabilities } from '#lib/core/index.js';
-import DoseScaleCard from './DoseScaleCard.svelte';
+import ScaleRoleControls from './ScaleRoleControls.svelte';
 
 let component: ReturnType<typeof mount> | null = null;
 
@@ -30,17 +30,13 @@ function card(dose: DoseScaleView, scalePairing: CremaApp['scalePairing'] = null
 		connectDoseScale: vi.fn(),
 		forgetDoseScale: vi.fn(),
 		chooseAnotherScale: vi.fn(),
-		onTare: vi.fn(),
-		onFill: vi.fn(),
+		retryReconnect: vi.fn(),
 		disconnectDoseScale: vi.fn()
 	};
 	if (dose.remembered) rememberDevice('dose-scale', { id: 'abcd4f21', name: 'Skale II' });
 	const app = { state: { current: { doseScale: dose } }, scalePairing, ...cbs } as unknown as CremaApp;
 	const target = document.body.appendChild(document.createElement('div'));
-	component = mount(DoseScaleCard, {
-		target,
-		props: { app, dose, weightUnit: 'g', onTare: cbs.onTare, onFill: cbs.onFill }
-	});
+	component = mount(ScaleRoleControls, { target, props: { app, role: 'dose-scale' } });
 	flushSync();
 	const button = (name: string) =>
 		[...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === name) ?? null;
@@ -57,39 +53,18 @@ const CONNECTED: DoseScaleView = {
 	follow: { status: DoseFollowStatus.Captured, doseG: 18.1 }
 };
 
-describe('DoseScaleCard', () => {
-	it('no dose scale: what it is for, and Pair', () => {
+describe('ScaleRoleControls (dose scale)', () => {
+	it('no dose scale: Pair', () => {
 		const c = card(NO_DOSE_SCALE);
 		expect(c.text()).toContain('No scale assigned');
 		c.button('Pair')!.click();
 		expect(c.cbs.connectDoseScale).toHaveBeenCalledOnce();
-		expect(c.button('Tare')).toBeNull();
 	});
 
-	it('connected: name and short id, live weight, status, Tare', () => {
+	it('connected: name, short id and status', () => {
 		const c = card(CONNECTED);
-		expect(c.text()).toContain('…4F21');
-		expect(c.text()).toContain('18.1g');
-		expect(c.text()).toContain("Steady · Brew's dose is 18.1 g");
-		c.button('Tare')!.click();
-		expect(c.cbs.onTare).toHaveBeenCalledOnce();
-	});
-
-	it('Fill Brew\'s dose is a switch that turns it off', () => {
-		const c = card(CONNECTED);
-		const sw = c.target.querySelector<HTMLButtonElement>('[role="switch"]')!;
-		expect(sw.getAttribute('aria-checked')).toBe('true');
-		sw.click();
-		expect(c.cbs.onFill).toHaveBeenCalledWith(false);
-	});
-
-	it('the Buttons row shows for a scale whose buttons reach Crema', () => {
-		expect(card(CONNECTED).text()).not.toContain('tares this scale');
-		component && unmount(component);
-		const caps = { buttons: { kind: ButtonKind.CircleSquare, long_press: false } } as unknown as ScaleCapabilities;
-		expect(card({ ...CONNECTED, capabilities: caps }).text()).toContain(
-			"Circle tares this scale. Start / stop shot isn't offered here."
-		);
+		expect(c.text()).toContain('Skale II');
+		expect(c.text()).toMatch(/…4F21 ·\s?Connected/);
 	});
 
 	it('Disconnect dose scale', () => {
@@ -128,6 +103,8 @@ describe('DoseScaleCard', () => {
 		for (const name of ['Retry now', 'Disconnect', 'Choose another', 'Forget']) {
 			expect(c.button(name)?.disabled, name).toBe(false);
 		}
+		c.button('Retry now')!.click();
+		expect(c.cbs.retryReconnect).toHaveBeenCalledWith('dose-scale');
 	});
 
 	it('Cancel shows while the role looks up its remembered scale, before the link starts', () => {

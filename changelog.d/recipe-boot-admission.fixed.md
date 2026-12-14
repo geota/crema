@@ -1,0 +1,1 @@
+- On the web, the recipe app (still switched off) can now start in a real tab: the page no longer blocks its own recipe captures. Edits to bags and shots work between captures and wait while one is being saved. Only one tab at a time runs the recipe app: a second tab says Crema is open in another tab and changes nothing.

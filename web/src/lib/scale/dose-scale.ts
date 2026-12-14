@@ -1,12 +1,10 @@
 /**
- * `#lib/scale/dose-scale.js` — the dose scale's words (#666), as the
- * owner-approved dual-scale design's Main and DoseStates boards word them.
- * Display copy only: what the follow is doing is the core's `DoseFollowView`.
- * Pure, so the wording is unit-testable.
+ * `#lib/scale/dose-scale.js` — the dose scale's words (#666). The row's
+ * status line is `doseRowStatus` in `scale-rows.ts`. Pure, so the wording is
+ * unit-testable.
  */
 
-import { ButtonKind, DoseFollowStatus, type DoseFollowView } from '#lib/core/crema-core.js';
-import { convertWeight, type WeightUnit } from '#lib/settings/index.js';
+import { ButtonKind } from '#lib/core/crema-core.js';
 
 /**
  * A scale's short id: the Bookoo serial's last four when known, else the last
@@ -18,54 +16,6 @@ export function shortScaleId(serial: string | null, deviceId: string | null): st
 	if (source == null) return null;
 	const tail = [...source].filter((c) => /[a-z0-9]/i.test(c)).slice(-4).join('').toUpperCase();
 	return tail.length > 0 ? `…${tail}` : null;
-}
-
-/** The wall clock's "7:38" for a Unix ms time. */
-function clockTime(ms: number): string {
-	const d = new Date(ms);
-	return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-/**
- * The Dose card's status line: what the dose follow is doing, in words.
- * Brew's badge and stepper read the same view (part 3).
- */
-export function doseStatusLine(
-	view: DoseFollowView | null,
-	scale: string,
-	unit: WeightUnit
-): string {
-	const g = (v: number): string => {
-		const m = convertWeight(v, unit);
-		return `${m.value} ${m.unit}`;
-	};
-	if (view === null) return `Waiting for ${scale}`;
-	switch (view.status) {
-		case DoseFollowStatus.Off:
-			return 'Not connected';
-		case DoseFollowStatus.Waiting:
-			return view.aboveRange === true && view.liveG != null
-				? `${g(view.liveG)} on the scale · tare with the cup on`
-				: `${scale} · tare, then weigh`;
-		case DoseFollowStatus.Weighing:
-			return 'weighing… holds when steady';
-		case DoseFollowStatus.Captured:
-			return view.doseG != null ? `Steady · Brew's dose is ${g(view.doseG)}` : 'Steady';
-		case DoseFollowStatus.Used:
-			return view.usedAtMs != null
-				? `used by the ${clockTime(view.usedAtMs)} shot · weigh again`
-				: 'used · weigh again';
-		case DoseFollowStatus.Typed:
-			return 'the next steady weigh replaces it';
-		case DoseFollowStatus.Held:
-			return view.doseG != null ? `next shot: ${g(view.doseG)} weighed` : 'held for the next shot';
-		case DoseFollowStatus.Paused:
-			return 'following paused for today';
-		case DoseFollowStatus.Stale:
-			return view.capturedAtMs != null
-				? `${scale} disconnected · last weigh ${clockTime(view.capturedAtMs)}`
-				: `${scale} disconnected`;
-	}
 }
 
 /**

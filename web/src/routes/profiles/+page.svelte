@@ -3,6 +3,7 @@
 	import RecipeMigrationNotice from '#lib/components/brew/RecipeMigrationNotice.svelte';
 	import { appBoot, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 	import { menuKeyboard } from '#lib/a11y/focus.js';
+	import { docRecipeLine } from '#lib/brew/recipe-run.svelte.js';
 	import DotsThreeVerticalIcon from 'phosphor-svelte/lib/DotsThreeVerticalIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
@@ -988,11 +989,24 @@
 					<div class="pp-recipe-group-head">Drinks and mixed recipes</div>
 					<div class="pp-recipes-grid">
 						{#each recipeStore.docOnlyRows as r (r.id)}
-							<div class="pp-recipe-card" data-scroll-key={r.id}>
+							<!-- The same card as the others (Android #1066): the method's mark, the name, its line, Make it now. -->
+							{@const line = docRecipeLine(r)}
+							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="doc-recipe-card">
+								<div class="pp-recipe-top">
+									<span class="pp-recipe-method">
+										<MethodMark method={r.method ?? 'espresso'} size={14} />
+										{#if r.method}{methodLabel(r.method)}{/if}
+									</span>
+								</div>
 								<div class="pp-recipe-name">{r.name || 'New recipe'}</div>
-								{@render recipeActions(r.id, r.name || 'New recipe', appBoot.kind === 'recipes', () => [
-									{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) }
-								])}
+								{#if line && !r.method}<div class="pp-recipe-steps">{line}</div>{/if}
+								{@render recipeActions(
+									r.id,
+									r.name || 'New recipe',
+									appBoot.kind === 'recipes',
+									() => [{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) }],
+									r.method ?? 'espresso'
+								)}
 							</div>
 						{/each}
 					</div>
@@ -1038,7 +1052,7 @@
 									</div>
 									<div class="pp-recipe-steps">{stepChain(r)}</div>
 									<RecipeNotes notes={r.notes} lines={2} />
-									{@render recipeActions(r.id, r.name, !hidden, () => recipeMenuItems(r))}
+									{@render recipeActions(r.id, r.name, !hidden, () => recipeMenuItems(r), r.method)}
 								</div>
 							{/each}
 						</div>
@@ -1160,11 +1174,11 @@
 <!-- A click anywhere else closes a recipe card's menu (the menu stops its own clicks). -->
 <svelte:window onclick={() => (recipeMenu = null)} />
 
-{#snippet recipeActions(id: string, name: string, canBrew: boolean, items: () => OverflowItem[])}
+{#snippet recipeActions(id: string, name: string, canBrew: boolean, items: () => OverflowItem[], method: string)}
 	<!-- A recipe card's actions: Make it now, and ⋯ for the rest (Android's card, #1060). -->
 	<div class="pp-recipe-actions">
 		{#if canBrew}
-			<button class="pp-recipe-brew" onclick={() => brewIt(id)}><Icon cls="ph ph-coffee" aria-hidden="true" /> Make it now</button>
+			<button class="pp-recipe-brew" onclick={() => brewIt(id)}><MethodMark {method} size={16} /> Make it now</button>
 		{/if}
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1565,6 +1579,17 @@
 		text-decoration: underline;
 		text-underline-offset: 2px;
 		cursor: pointer;
+	}
+	.pp-recipe-method {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font-family: var(--font-sans);
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: var(--track-allcaps);
+		text-transform: uppercase;
+		color: var(--fg-muted);
 	}
 	.pp-recipe-brew {
 		flex: 1;
