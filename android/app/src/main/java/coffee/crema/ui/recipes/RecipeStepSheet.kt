@@ -1,6 +1,8 @@
 package coffee.crema.ui.recipes
 
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,41 +101,50 @@ internal fun StepSheet(vm: MainViewModel, view: RecipeEditorView, step: StepView
     // Back (or a tap outside) leaves the chooser first, then the sheet.
     Dialog(
         onDismissRequest = { if (choosing) choosing = false else onClose() },
-        properties = DialogProperties(usePlatformDefaultWidth = !(choosing && wide)),
+        properties = DialogProperties(usePlatformDefaultWidth = !choosing),
     ) {
         if (choosing && shot != null && !ro) {
             val ui by vm.ui.collectAsStateWithLifecycle()
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier
-                    .widthIn(max = if (wide) 920.dp else 520.dp)
-                    .height((screen.screenHeightDp * 0.85f).dp.coerceAtMost(760.dp))
-                    .testTag("recipe-doc-step-sheet"),
+            // A tablet's chooser is a centred two-pane card; a phone's is a
+            // full-width bottom sheet (as web's), with the scrim above it
+            // backing out to the step (the Surface keeps its own taps).
+            Box(
+                // A tap gesture, not a clickable, so the sheet's rows keep their own semantics.
+                Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { choosing = false } },
+                contentAlignment = if (wide) Alignment.Center else Alignment.BottomCenter,
             ) {
-                Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { choosing = false }, modifier = Modifier.testTag("recipe-doc-chooser-back")) {
-                            PhIcon("arrow-left", contentDescription = "Back to the step")
+                Surface(
+                    shape = if (wide) RoundedCornerShape(20.dp) else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .then(if (wide) Modifier.widthIn(max = 920.dp).padding(horizontal = 24.dp) else Modifier.fillMaxWidth())
+                        .height(if (wide) (screen.screenHeightDp * 0.85f).dp.coerceAtMost(760.dp) else (screen.screenHeightDp * 0.85f).dp)
+                        .testTag("recipe-doc-step-sheet"),
+                ) {
+                    Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { choosing = false }, modifier = Modifier.testTag("recipe-doc-chooser-back")) {
+                                PhIcon("arrow-left", contentDescription = "Back to the step")
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("Step ${step.number} · ${step.label}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Choose a profile", style = MaterialTheme.typography.titleMedium)
+                            }
+                            IconButton(onClick = onClose) { PhIcon("x", contentDescription = "Done") }
                         }
-                        Column(Modifier.weight(1f)) {
-                            Text("Step ${step.number} · ${step.label}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("Choose a profile", style = MaterialTheme.typography.titleMedium)
-                        }
-                        IconButton(onClick = onClose) { PhIcon("x", contentDescription = "Done") }
+                        ProfileChooser(
+                            profiles = ui.profiles,
+                            hiddenIds = ui.hiddenProfileIds,
+                            lastUsed = ui.profileLastUsed,
+                            selectedId = shot.profileId,
+                            wide = wide,
+                            onChoose = { p ->
+                                field(StepField.Profile(StepFieldProfileInner(ShotProfile(id = p.id, name = p.name, beanProfile = shot.beanProfile))))
+                                choosing = false
+                            },
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                        )
                     }
-                    ProfileChooser(
-                        profiles = ui.profiles,
-                        hiddenIds = ui.hiddenProfileIds,
-                        lastUsed = ui.profileLastUsed,
-                        selectedId = shot.profileId,
-                        wide = wide,
-                        onChoose = { p ->
-                            field(StepField.Profile(StepFieldProfileInner(ShotProfile(id = p.id, name = p.name, beanProfile = shot.beanProfile))))
-                            choosing = false
-                        },
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
-                    )
                 }
             }
             return@Dialog
