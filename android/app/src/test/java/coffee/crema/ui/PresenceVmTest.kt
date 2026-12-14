@@ -65,6 +65,36 @@ class PresenceVmTest {
     }
 
     @Test
+    fun `only a sleep the idle timer sent is the idle timer's, for the saver tap`() {
+        val vm = build()
+        state(vm, IDLE)
+        // The app's own idle sleep: the timer's Sleep, then the machine sleeping.
+        VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"IdleSleepRequested"}],"commands":[]}""")
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        state(vm, SLEEP)
+        assertTrue(vm.ui.value.saverVisible)
+        assertTrue(vm.sleepIsIdleTimersForTest, "the idle timer's sleep")
+        state(vm, IDLE)
+        assertFalse(vm.sleepIsIdleTimersForTest, "waking clears it")
+
+        // A GHC tap (an external sleep): the saver comes up, but the sleep isn't the timer's.
+        state(vm, SLEEP)
+        assertTrue(vm.ui.value.saverVisible)
+        assertFalse(vm.sleepIsIdleTimersForTest, "a GHC sleep isn't the timer's")
+        vm.dismissSaver()
+        VmHarness.idle()
+        assertFalse(vm.ui.value.saverVisible, "the tap still clears the screen")
+    }
+
+    @Test
+    fun `a machine already asleep at connect is not the idle timer's`() {
+        val vm = build()
+        state(vm, SLEEP)
+        assertFalse(vm.sleepIsIdleTimersForTest)
+    }
+
+    @Test
     fun `dismissing the saver clears it`() {
         val vm = build()
         state(vm, IDLE)

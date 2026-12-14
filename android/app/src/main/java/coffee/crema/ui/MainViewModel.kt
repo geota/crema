@@ -5123,6 +5123,10 @@ class MainViewModel @JvmOverloads constructor(
     /** Tap-to-wake: dismiss the saver (and, if set, wake a sleeping DE1). */
     fun dismissSaver() = presence.dismissSaver()
 
+    /** Test seam: the machine's sleep is one the idle timer sent (a saver tap may wake it). */
+    @androidx.annotation.VisibleForTesting
+    internal val sleepIsIdleTimersForTest: Boolean get() = presence.sleepIsIdleTimers
+
     /** Set the screensaver idle timeout, minutes (0 = never). Persisted. */
     fun setScreensaverAfterMin(minutes: Int) = settings.setScreensaverAfterMin(minutes)
 

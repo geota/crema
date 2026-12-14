@@ -4,8 +4,9 @@ import android.animation.ValueAnimator
 import android.os.SystemClock
 import android.view.Window
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +27,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -58,6 +62,8 @@ internal fun SaverOverlay(
     lastActivity: StateFlow<Long>,
     window: Window,
     onWake: () -> Unit,
+    /** Back on the saver: leave the app, the saver and the machine as they are. */
+    onLeave: () -> Unit,
 ) {
     val library by controller.state.collectAsStateWithLifecycle()
     val activityAt by lastActivity.collectAsStateWithLifecycle()
@@ -96,10 +102,10 @@ internal fun SaverOverlay(
         else -> null
     }
     SaverBrightness(window, brightness)
-    Box(Modifier.fillMaxSize().background(Color.Black).clickable(
-        interactionSource = remember { MutableInteractionSource() }, indication = null,
-        onClickLabel = "Dismiss screensaver", onClick = onWake,
-    )) {
+    // Back leaves the app (as at its root): it never dismisses the saver,
+    // so it never wakes the machine.
+    BackHandler(onBack = onLeave)
+    Box(Modifier.fillMaxSize().background(Color.Black).saverTap(onWake)) {
         if (background == SaverBackground.Photos) {
             SaverPhotoBackground(controller, library, p.fit, p.everySeconds * 1000L, !ValueAnimator.areAnimatorsEnabled()) { hasPhoto ->
                 SideEffect { photoVisible = hasPhoto }
@@ -111,6 +117,34 @@ internal fun SaverOverlay(
         }
     }
 }
+
+/**
+ * The saver's dismiss: a tap only. A press that moves past the touch slop (a
+ * swipe, the start of a system gesture the app still sees) or is cancelled
+ * (a home, back or recents gesture the system takes, the app leaving) is
+ * not one, so leaving the app never dismisses the saver or wakes the
+ * machine. `clickable` counted any press that lifted inside the screen,
+ * however far it moved, so a swipe over the full-screen saver was a tap.
+ * TalkBack's click action dismisses it as before.
+ */
+internal fun Modifier.saverTap(onTap: () -> Unit): Modifier = this
+    .semantics { onClick(label = "Dismiss screensaver") { onTap(); true } }
+    .pointerInput(onTap) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val slop = viewConfiguration.touchSlop
+            var moved = false
+            while (true) {
+                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                if ((change.position - down.position).getDistance() > slop) moved = true
+                if (!change.pressed) {
+                    // A cancelled press lands as a consumed "up": not a tap.
+                    if (!moved && !change.isConsumed) onTap()
+                    return@awaitEachGesture
+                }
+            }
+        }
+    }
 
 /** Restore precisely the prior activity brightness on dismissal or background.
  *  No window flags are changed. */
