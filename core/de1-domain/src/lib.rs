@@ -529,9 +529,10 @@ pub use profile_import::{
 };
 pub use profile_roast::roast_from_profile;
 pub use profile_view::{
-    BEVERAGE_ORDER, PickerItem, PickerRankInput, ProfileChip, ProfileLibraryQuery,
-    ProfileLibraryView, ProfileRow, ProfileSort, ProfileStatus, profile_library_view,
-    profile_library_view_json, rank_for_picker, rank_for_picker_json,
+    BEVERAGE_ORDER, CHOOSER_RECENT_MAX, PickerItem, PickerRankInput, ProfileChip,
+    ProfileChooserQuery, ProfileChooserView, ProfileLibraryQuery, ProfileLibraryView, ProfileRow,
+    ProfileSort, ProfileStatus, profile_chooser_view, profile_chooser_view_json,
+    profile_library_view, profile_library_view_json, rank_for_picker, rank_for_picker_json,
 };
 pub use pull_run::{
     KeyCandidate, KnownRow, ListRow, ListStep, PaceBucket, PageInput, PagePlan, PoisonEntry,
