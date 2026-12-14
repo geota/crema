@@ -1,19 +1,13 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { ButtonKind, DoseFollowStatus, type DoseFollowView } from '#lib/core/crema-core.js';
+import { ButtonKind } from '#lib/core/crema-core.js';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import {
 	doseButtonsSub,
-	doseStatusLine,
 	shortScaleId
 } from './dose-scale';
 
 beforeAll(async () => {
 	await initTestWasm();
-});
-
-const view = (status: DoseFollowStatus, extra: Partial<DoseFollowView> = {}): DoseFollowView => ({
-	status,
-	...extra
 });
 
 describe('short ids and labels', () => {
@@ -23,40 +17,6 @@ describe('short ids and labels', () => {
 		expect(shortScaleId(null, null)).toBeNull();
 	});
 
-});
-
-describe('doseStatusLine (the DoseStates board)', () => {
-	const line = (v: DoseFollowView | null) => doseStatusLine(v, 'Skale', 'g');
-
-	it('one line per DoseFollowStatus', () => {
-		expect(line(null)).toBe('Waiting for Skale');
-		expect(line(view(DoseFollowStatus.Off))).toBe('Not connected');
-		expect(line(view(DoseFollowStatus.Waiting))).toBe('Skale · tare, then weigh');
-		expect(line(view(DoseFollowStatus.Waiting, { aboveRange: true, liveG: 212.4 }))).toBe(
-			'212.4 g on the scale · tare with the cup on'
-		);
-		expect(line(view(DoseFollowStatus.Weighing, { liveG: 14.2 }))).toBe('weighing… holds when steady');
-		expect(line(view(DoseFollowStatus.Captured, { doseG: 18.1 }))).toBe("Steady · Brew's dose is 18.1 g");
-		expect(line(view(DoseFollowStatus.Typed, { doseG: 18 }))).toBe('the next steady weigh replaces it');
-		expect(line(view(DoseFollowStatus.Held, { doseG: 18.1 }))).toBe('next shot: 18.1 g weighed');
-		expect(line(view(DoseFollowStatus.Paused))).toBe('following paused for today');
-		expect(line(view(DoseFollowStatus.Stale))).toBe('Skale disconnected');
-		expect(line(view(DoseFollowStatus.Used))).toBe('used · weigh again');
-	});
-
-	it('Used and Stale name the wall-clock time', () => {
-		const at = new Date(2026, 11, 6, 7, 41).getTime();
-		expect(line(view(DoseFollowStatus.Used, { usedAtMs: at }))).toBe('used by the 7:41 shot · weigh again');
-		expect(line(view(DoseFollowStatus.Stale, { capturedAtMs: at }))).toBe(
-			'Skale disconnected · last weigh 7:41'
-		);
-	});
-
-	it('follows the weight unit', () => {
-		expect(doseStatusLine(view(DoseFollowStatus.Captured, { doseG: 18 }), 'Skale', 'oz')).toMatch(
-			/^Steady · Brew's dose is 0\.6\d oz$/
-		);
-	});
 });
 
 describe('the Buttons row', () => {

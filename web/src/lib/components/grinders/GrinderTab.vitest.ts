@@ -466,14 +466,14 @@ describe('the Devices page tabs', () => {
 		const root = renderPage('http://localhost/scale?tab=grinder');
 		expect(button(root, 'Grinder 0').getAttribute('aria-pressed')).toBe('true');
 		expect(root.textContent).toContain('Your grinders');
-		expect(root.querySelector('.sc-hero')).toBeNull();
+		expect(root.querySelector('.sc-empty')).toBeNull();
 	});
 
 	it('opens on the Scale tab without it', () => {
 		const root = renderPage('http://localhost/scale');
 		expect(root.querySelector('.dv-tab[aria-pressed="true"]')?.textContent).toContain('Scale');
 		expect(root.textContent).not.toContain('Your grinders');
-		expect(root.querySelector('.sc-hero')).not.toBeNull();
+		expect(root.querySelector('.sc-empty')).not.toBeNull();
 	});
 });
 
