@@ -36,6 +36,26 @@ internal fun shouldRaiseSaver(
 }
 
 /**
+ * Whether this machine's sleep is one the app's idle timer sent: it went to
+ * sleep within [windowMs] of the timer's Sleep ([lastIdleSleepAtMs], 0 =
+ * none). Any other sleep (a GHC tap, the power button, the schedule, a quit,
+ * one that was already in place at connect) is not, and a saver tap leaves
+ * it alone ([saverTapWakes]).
+ */
+internal fun sleptByIdleTimer(lastIdleSleepAtMs: Long, nowMs: Long, windowMs: Long): Boolean =
+    lastIdleSleepAtMs != 0L && nowMs - lastIdleSleepAtMs in 0 until windowMs
+
+/**
+ * Whether a tap on the screensaver also wakes the DE1: only with "Wake
+ * machine with screensaver" on, the link up, the machine asleep, and the
+ * sleep one the app's own idle timer sent ([sleptByIdleTimer]). A sleep
+ * someone chose at the machine or in the app stays: dismissing the saver
+ * only clears the screen.
+ */
+internal fun saverTapWakes(wakeWithSaver: Boolean, de1Ready: Boolean, state: MachineState?, idleTimerSleep: Boolean): Boolean =
+    wakeWithSaver && de1Ready && state == MachineState.Sleep && idleTimerSleep
+
+/**
  * Whether an AUTOMATIC sleep request (screensaver coupling, sleep-on-quit)
  * would be latched by the DE1 and fire right after the user refills the tank
  * instead of sleeping the machine now — firmware < 1357 (or unknown) in

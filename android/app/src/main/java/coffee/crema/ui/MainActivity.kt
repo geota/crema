@@ -1073,8 +1073,10 @@ class MainActivity : ComponentActivity() {
                 fullscreenChart?.let { fc ->
                     ChartExpandOverlay(chart = fc, onClose = { fullscreenChart = null })
                 }
-                // Screensaver — above even the chart overlay; tap wakes the
-                // screen AND the machine (SaverOverlay's doc has the design).
+                // Screensaver — above even the chart overlay; a tap clears it
+                // and wakes the machine only from the app's own idle sleep
+                // (PresenceController.dismissSaver); a swipe, Back, Home or
+                // Recents never does.
                 if (ui.saverVisible) {
                     SaverOverlay(
                         controller = viewModel.saver,
@@ -1083,6 +1085,8 @@ class MainActivity : ComponentActivity() {
                         lastActivity = viewModel.displayLastActivity,
                         window = window,
                         onWake = viewModel::dismissSaver,
+                        // Back on the saver leaves the app, as at its root.
+                        onLeave = { moveTaskToBack(true) },
                     )
                 }
                 }

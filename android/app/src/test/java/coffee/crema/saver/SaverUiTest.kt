@@ -127,7 +127,7 @@ class SaverUiTest {
         val window = compose.activity.window
         compose.runOnIdle { window.attributes = window.attributes.apply { screenBrightness = 0.42f } }
         compose.setContent { CremaTheme {
-            if (visible.value) SaverOverlay(controller, MainUiState(), flowOf(null), clock, window) { visible.value = false }
+            if (visible.value) SaverOverlay(controller, MainUiState(), flowOf(null), clock, window, onWake = { visible.value = false }, onLeave = {})
         } }
         VmHarness.idleUntil("saver loaded") { controller.state.value.ready && !controller.state.value.busy }
         compose.waitForIdle()

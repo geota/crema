@@ -113,6 +113,22 @@ internal class PresenceController(
     @Volatile
     private var appSleepRequestedAtMs: Long = 0L
 
+    /** Monotonic ms of the idle timer's last Sleep not yet matched to a
+     *  sleep, or 0: spent on the next awake→asleep transition, so a later
+     *  sleep (a GHC tap moments after a wake) is never taken for it. */
+    @Volatile
+    private var idleSleepMarkAtMs: Long = 0L
+
+    /** The sleep the machine is in now is one the idle timer sent
+     *  ([sleptByIdleTimer]): only that one a saver tap undoes. Set as the
+     *  machine goes to sleep, cleared as it wakes. */
+    @Volatile
+    private var sleepFromIdleTimer: Boolean = false
+
+    /** Test seam: [sleepFromIdleTimer]. */
+    @androidx.annotation.VisibleForTesting
+    internal val sleepIsIdleTimers: Boolean get() = sleepFromIdleTimer
+
     /** Monotonic ms of the schedule's last wake, or 0: the machine waking
      *  right after it doesn't dismiss the saver (it's no one at the machine). */
     @Volatile
@@ -130,6 +146,7 @@ internal class PresenceController(
     init {
         lane.on<Event.IdleSleepRequested> {
             lastIdleSleepAtMs = SystemClock.elapsedRealtime()
+            idleSleepMarkAtMs = lastIdleSleepAtMs
             appendLog("Idle for ${uiState().idleSleepMin} min — putting the DE1 to sleep")
         }
         lane.on<Event.IdleSleepBlocked> { event ->
@@ -236,6 +253,13 @@ internal class PresenceController(
         //  • entering any active mode counts as user presence.
         val asleep = state.isAsleep()
         val wasAsleep = prevState.isAsleep()
+        // Whose sleep this is, for the saver tap ([dismissSaver]).
+        if (asleep && !wasAsleep) {
+            sleepFromIdleTimer = sleptByIdleTimer(idleSleepMarkAtMs, SystemClock.elapsedRealtime(), APP_SLEEP_WINDOW_MS)
+            idleSleepMarkAtMs = 0L
+        } else if (!asleep) {
+            sleepFromIdleTimer = false
+        }
         // The flash's own Sleep is not the user walking away (audit L8).
         if (!firmwareHolds() && shouldRaiseSaver(prevState, state, ::appAskedForSleep)) {
             updateUi { it.copy(saverVisible = true) }
@@ -314,21 +338,18 @@ internal class PresenceController(
     }
 
     /** Tap-to-wake: dismiss the saver, re-arm the idle clock, and — when
-     *  [MainUiState.wakeMachineWithSaver] is on — wake the DE1 if we (or the
-     *  GHC) put it to sleep, so one tap does both, like de1app's saver button
-     *  and Decenza's ScreensaverPage.wake(). With it off the tap only clears
-     *  the overlay: you can use the app (history, profiles) without heating
-     *  the machine, and the power button wakes it when you mean to. */
+     *  [MainUiState.wakeMachineWithSaver] is on — wake the DE1 if the app's
+     *  own idle timer put it to sleep, so one tap undoes what the app did
+     *  ([saverTapWakes]). A sleep someone chose (a GHC tap, the power
+     *  button, the schedule) stays: the tap only clears the overlay, and the
+     *  power button wakes it when you mean to. With the setting off the tap
+     *  never wakes. */
     fun dismissSaver() {
         noteUserInteraction()
         if (!uiState().saverVisible) return
         updateUi { it.copy(saverVisible = false) }
-        if (uiState().wakeMachineWithSaver &&
-            de1Ready() &&
-            uiState().machineStateName == MachineState.Sleep
-        ) {
-            wake()
-        }
+        val s = uiState()
+        if (saverTapWakes(s.wakeMachineWithSaver, de1Ready(), s.machineStateName, sleepFromIdleTimer)) wake()
     }
 
     /** Install sleep-on-quit, once, from the VM's `init`; [clearQuitSleep]
