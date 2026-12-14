@@ -7957,6 +7957,36 @@ data class ProfileChip (
 	val selected: Boolean
 )
 
+/// A profile chooser's selections (the recipe editor's Shot step):
+/// one chip at a time and the search.
+@Serializable
+data class ProfileChooserQuery (
+	/// `recent`, `pinned`, a facet id (as [`ProfileLibraryQuery::facet`]),
+	/// or `None` for all.
+	val chip: String? = null,
+	/// The search text; blank is no search.
+	val text: String,
+	/// The profile the step holds now: ticked, and first among the rest.
+	val selectedId: String? = null
+)
+
+/// A profile chooser as the shells draw it.
+@Serializable
+data class ProfileChooserView (
+	/// "Used lately", most recent first: filled only with no chip and no
+	/// search, and then left out of [`ids`](Self::ids).
+	val recentIds: List<String>,
+	/// The rows. With no chip and no search: the selected profile, pinned,
+	/// then A to Z. Otherwise the matches: the selected one, pinned, then
+	/// most recently used, never used last by name. The Used lately chip
+	/// keeps recency order alone.
+	val ids: List<String>,
+	/// All, Used lately, Pinned, then the library's facet chips that would
+	/// show something (or are selected), each counting what tapping it shows
+	/// given the search.
+	val chips: List<ProfileChip>
+)
+
 /// The profile editor's ranges: applied when the user edits a field, never
 /// to rewrite a stored or imported profile.
 @Serializable

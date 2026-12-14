@@ -81,7 +81,6 @@
 
 	const guard = guardUnsavedChanges(() => dirty);
 
-	const profiles = $derived(profileStore.all.map((p) => ({ id: p.id, name: p.name })));
 	const methods = $derived(brewMethodPresets().filter((m) => !isEspressoMethod(m.id)));
 	const roasterName = (id: string | null | undefined): string | undefined =>
 		id ? beans.allRoasters.find((r) => r.id === id)?.name : undefined;
@@ -445,7 +444,8 @@
 {#if openView}
 	<RecipeStepSheet
 		step={openView}
-		{profiles}
+		profiles={profileStore.all}
+		readOnly={view.readOnly}
 		onField={field(openView.id)}
 		onLabel={(label) => openView && apply({ type: 'setStepLabel', content: { id: openView.id, label } })}
 		onClose={() => (openStep = null)}

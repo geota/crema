@@ -97,9 +97,13 @@
 		return [pressure.time, flow.value, pressure.value, temp];
 	}
 
-	/** Round-numbered second marks — every 5 s, or 10 s on a long shot. */
-	function timeSplits(max: number): number[] {
-		const step = max > 30 ? 10 : 5;
+	/**
+	 * Round-numbered second marks — every 5 s, or 10 s on a long shot, and
+	 * sparser still when that many labels wouldn't fit `width` px.
+	 */
+	function timeSplits(max: number, width: number): number[] {
+		const room = Math.max(2, Math.floor(width / 34));
+		const step = [5, 10, 20, 30, 60].find((s) => (max <= 30 || s >= 10) && max / s <= room) ?? 120;
 		const out: number[] = [];
 		for (let t = step; t < max; t += step) out.push(t);
 		return out;
@@ -143,7 +147,7 @@
 					ticks: { show: false },
 					font,
 					size: 22,
-					splits: (u) => timeSplits((u.scales.x.max ?? 1) as number),
+					splits: (u) => timeSplits((u.scales.x.max ?? 1) as number, u.width),
 					values: (_u, splits) => splits.map((v) => `${v}s`)
 				},
 				{

@@ -7643,6 +7643,44 @@ export interface ProfileChip {
 }
 
 /**
+ * A profile chooser's selections (the recipe editor's Shot step):
+ * one chip at a time and the search.
+ */
+export interface ProfileChooserQuery {
+	/**
+	 * `recent`, `pinned`, a facet id (as [`ProfileLibraryQuery::facet`]),
+	 * or `None` for all.
+	 */
+	chip?: string;
+	/** The search text; blank is no search. */
+	text: string;
+	/** The profile the step holds now: ticked, and first among the rest. */
+	selectedId?: string;
+}
+
+/** A profile chooser as the shells draw it. */
+export interface ProfileChooserView {
+	/**
+	 * "Used lately", most recent first: filled only with no chip and no
+	 * search, and then left out of [`ids`](Self::ids).
+	 */
+	recentIds: string[];
+	/**
+	 * The rows. With no chip and no search: the selected profile, pinned,
+	 * then A to Z. Otherwise the matches: the selected one, pinned, then
+	 * most recently used, never used last by name. The Used lately chip
+	 * keeps recency order alone.
+	 */
+	ids: string[];
+	/**
+	 * All, Used lately, Pinned, then the library's facet chips that would
+	 * show something (or are selected), each counting what tapping it shows
+	 * given the search.
+	 */
+	chips: ProfileChip[];
+}
+
+/**
  * The profile editor's ranges: applied when the user edits a field, never
  * to rewrite a stored or imported profile.
  */

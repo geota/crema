@@ -1221,6 +1221,17 @@ pub fn profile_library_view_json(input_json: &str) -> Result<String, String> {
     de1_domain::profile_library_view_json(input_json)
 }
 
+/// A profile chooser (the recipe editor's Shot step): `{ profiles:
+/// ProfileRow[], hiddenIds: string[], query: ProfileChooserQuery }` JSON in, a
+/// `ProfileChooserView` JSON out. See `de1_domain::profile_chooser_view`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = profileChooserViewJson)]
+pub fn profile_chooser_view_json(input_json: &str) -> Result<String, String> {
+    de1_domain::profile_chooser_view_json(input_json)
+}
+
 /// A Brew picker's order (#623): a `PickerRankInput` JSON in, the ids JSON
 /// out. See `de1_domain::rank_for_picker`.
 ///

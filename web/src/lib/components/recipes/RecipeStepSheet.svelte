@@ -6,7 +6,14 @@
 	 * temperature. Steam waits for release 2 and a step from a newer Crema
 	 * can only move or be removed, so both read only. Every change is one
 	 * `recipe_edit` op, applied to the draft at once (nothing saves here).
+	 *
+	 * A Shot's Profile opens the profile chooser in the sheet's place
+	 * ([ProfileChooser]), with a back arrow; on a wide screen the sheet widens
+	 * for its preview. A read-only recipe's Profile doesn't open it.
 	 */
+	import { MediaQuery } from 'svelte/reactivity';
+	import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeftIcon';
+	import CaretRightIcon from 'phosphor-svelte/lib/CaretRightIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import type { StepField, StepView } from '#lib/core/crema-core.js';
 	import { ManualKind, StepAdvance, TargetMode, WaterMode } from '#lib/core/crema-core.js';
@@ -14,19 +21,28 @@
 	import StSegment from '#lib/components/settings/StSegment.svelte';
 	import StSelect from '#lib/components/settings/StSelect.svelte';
 	import StToggle from '#lib/components/settings/StToggle.svelte';
+	import type { CremaProfile } from '#lib/profiles/index.js';
+	import { profileSubline } from '#lib/profiles/library-view.js';
+	import ProfileChooser from './ProfileChooser.svelte';
 	import { stepIcon } from './step-glyph.js';
 
 	let {
 		step,
 		profiles,
+		readOnly = false,
+		wide: wideProp,
 		onField,
 		onLabel,
 		onClose
 	}: {
 		/** The step as the current draft's view draws it. */
 		step: StepView;
-		/** The profiles a Shot can pin. */
-		profiles: { id: string; name: string }[];
+		/** The profiles a Shot can pin (the library, `store.all`). */
+		profiles: readonly CremaProfile[];
+		/** The recipe is read only: the Profile doesn't open the chooser. */
+		readOnly?: boolean;
+		/** Two-pane chooser; defaults to the window being wide (tests set it). */
+		wide?: boolean;
 		onField: (field: StepField) => void;
 		onLabel: (label: string | undefined) => void;
 		onClose: () => void;
@@ -34,6 +50,19 @@
 
 	const Icon = $derived(stepIcon(step.kind));
 	const detail = $derived(step.detail);
+
+	/** The profile chooser is open in the sheet's place. */
+	let choosing = $state(false);
+	const wideQuery = new MediaQuery('(min-width: 960px)', false);
+	const wide = $derived(wideProp ?? wideQuery.current);
+	const shot = $derived(detail?.type === 'shot' ? detail.content : null);
+	const shotProfile = $derived(shot ? profiles.find((p) => p.id === shot.profileId) : undefined);
+	const shotProfileSub = $derived(shotProfile ? profileSubline(shotProfile) : 'Not in this library');
+
+	function choose(p: CremaProfile): void {
+		if (shot) onField({ type: 'profile', content: { profile: { id: p.id, name: p.name, beanProfile: shot.beanProfile } } });
+		choosing = false;
+	}
 
 	const KIND_LABELS: Record<ManualKind, string> = {
 		[ManualKind.Bloom]: 'Bloom',
@@ -57,7 +86,9 @@
 	function onKey(e: KeyboardEvent): void {
 		if (e.key === 'Escape') {
 			e.preventDefault();
-			onClose();
+			// Escape backs out of the chooser first, then closes the sheet.
+			if (choosing) choosing = false;
+			else onClose();
 		}
 	}
 </script>
@@ -65,7 +96,17 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="ss-scrim" onclick={onClose} onkeydown={onKey} role="button" tabindex="-1" aria-label="Close step"></div>
-<div class="ss" role="dialog" aria-modal="true" aria-labelledby="ss-title" tabindex="-1" data-testid="recipe-step-sheet">
+<div class="ss" class:is-choosing={choosing} class:is-wide={choosing && wide} role="dialog" aria-modal="true" aria-labelledby="ss-title" tabindex="-1" data-testid="recipe-step-sheet">
+	{#if choosing && shot}
+		<header class="ss-head">
+			<button class="ss-x ss-back" onclick={() => (choosing = false)} aria-label="Back to the step"><ArrowLeftIcon aria-hidden="true" /></button>
+			<h3 id="ss-title" class="ss-title"><span class="ss-crumb">Step {step.number} · {step.label}</span>Choose a profile</h3>
+			<button class="ss-x" onclick={onClose} aria-label="Done"><XIcon aria-hidden="true" /></button>
+		</header>
+		<div class="ss-body ss-choose">
+			<ProfileChooser {profiles} selectedId={shot.profileId} {wide} onChoose={choose} />
+		</div>
+	{:else}
 	<header class="ss-head">
 		<span class="ss-tile"><Icon aria-hidden="true" /><span class="ss-n">{step.number}</span></span>
 		<h3 id="ss-title" class="ss-title">{step.label}</h3>
@@ -134,11 +175,17 @@
 				{@const d = detail.content}
 				<div class="ss-row">
 					<span class="ss-l">Profile</span>
-					<StSelect
-						value={d.profileId}
-						options={profiles.some((p) => p.id === d.profileId) ? profiles.map((p) => ({ value: p.id, label: p.name })) : [{ value: d.profileId, label: d.profileName }, ...profiles.map((p) => ({ value: p.id, label: p.name }))]}
-						onChange={(id) => onField({ type: 'profile', content: { profile: { id, name: profiles.find((p) => p.id === id)?.name ?? '', beanProfile: d.beanProfile } } })}
-					/>
+					<button
+						type="button"
+						class="ss-pick"
+						disabled={readOnly}
+						onclick={() => (choosing = true)}
+						aria-label={`Profile: ${d.profileName}. Choose another`}
+						data-testid="recipe-step-profile"
+					>
+						<span class="ss-pick-tx"><span class="ss-pick-nm">{d.profileName}</span><span class="ss-pick-sub">{shotProfileSub}</span></span>
+						{#if !readOnly}<CaretRightIcon aria-hidden="true" />{/if}
+					</button>
 				</div>
 				<div class="ss-row">
 					<span class="ss-l">The bean's profile</span>
@@ -222,6 +269,7 @@
 			<p class="ss-issue" data-tier={issue.tier}>{issue.text}</p>
 		{/each}
 	</div>
+	{/if}
 </div>
 
 <style>
@@ -245,6 +293,58 @@
 		display: flex;
 		flex-direction: column;
 		box-shadow: var(--shadow-lg);
+	}
+	.ss.is-choosing {
+		height: 85dvh;
+	}
+	.ss.is-wide {
+		width: min(920px, 100vw);
+	}
+	.ss-choose {
+		flex: 1;
+		min-height: 0;
+		overflow: hidden;
+	}
+	.ss-crumb {
+		display: block;
+		font-size: 12px;
+		font-weight: 500;
+		color: var(--fg-3);
+	}
+	.ss-pick {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 8px 10px;
+		font: inherit;
+		color: var(--fg-1);
+		text-align: left;
+		background: rgba(var(--tint-rgb), 0.05);
+		border: 1px solid rgba(var(--tint-rgb), 0.14);
+		border-radius: var(--radius-sm);
+		cursor: pointer;
+	}
+	.ss-pick:disabled {
+		cursor: default;
+		opacity: 0.7;
+	}
+	.ss-pick-tx {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.ss-pick-nm {
+		font-weight: 500;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.ss-pick-sub {
+		font-size: 12px;
+		color: var(--fg-3);
 	}
 	.ss-head {
 		display: flex;

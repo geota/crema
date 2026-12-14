@@ -1644,6 +1644,18 @@ pub fn profile_library_view_json(input_json: String) -> Result<String, CremaErro
     de1_domain::profile_library_view_json(&input_json).map_err(crema_err)
 }
 
+/// A profile chooser (the recipe editor's Shot step): `{ profiles:
+/// ProfileRow[], hiddenIds: string[], query: ProfileChooserQuery }` JSON in, a
+/// `ProfileChooserView` JSON (Used lately, the rows, the chips) out. See
+/// [`de1_domain::profile_chooser_view`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn profile_chooser_view_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::profile_chooser_view_json(&input_json).map_err(crema_err)
+}
+
 /// A Brew picker's order (#623): a `PickerRankInput` JSON in, the ids JSON
 /// out: the loaded row, then pinned, then the rest, each group in the order
 /// given. See [`de1_domain::rank_for_picker`].
