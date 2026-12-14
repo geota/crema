@@ -266,7 +266,15 @@ fun PhoneProfilesScreen(
                     // Recipes only the step editor can show (R11).
                     if (ui.recipeRun.onRecipes) {
                         items(ui.brewLibrary.docRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
-                            coffee.crema.ui.recipes.DocRecipeCard(r, onBrew = { vm.pickRecipe(r.id); onNav("brew") }) {
+                            coffee.crema.ui.recipes.DocRecipeCard(
+                                r,
+                                onBrew = { vm.pickRecipe(r.id); onNav("brew") },
+                                onDuplicate = {
+                                    vm.duplicateStoredRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
+                                    onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
+                                },
+                                onDelete = { vm.deleteBrewRecipe(r.id) },
+                            ) {
                                 vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
                                 onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
                             }

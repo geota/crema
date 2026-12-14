@@ -37,6 +37,9 @@ import kotlinx.serialization.json.put
  */
 private val TypedJson get() = coffee.crema.ui.coreJson
 
+/** A copy's credit prefix (the core's `ADAPTED_FROM`, brew_builtin.rs). */
+private const val ADAPTED_FROM = "Adapted from "
+
 /** Where the editor was opened from: its host draws it, the others don't. */
 object RecipeDocOwner {
     const val PROFILES = "profiles"
@@ -86,6 +89,47 @@ class RecipeDocEdits(
     fun previewSteps(id: String): List<coffee.crema.core.StepView>? {
         val doc = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() } ?: return null
         return view(doc)?.steps
+    }
+
+    /**
+     * Stored recipe [id] as its Library card and picker row draw it: the
+     * core's summary (its hand brew's method, dose and water) and its steps'
+     * labels. Without them when it can't be read.
+     */
+    fun card(id: String, name: String, method: String?): coffee.crema.ui.DocRecipe {
+        val doc = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() }
+            ?: return coffee.crema.ui.DocRecipe(id, name, method)
+        val summary = runCatching {
+            val input = buildJsonObject {
+                put("doc", doc)
+                put("units", TypedJson.encodeToJsonElement(ViewUnits.serializer(), units()))
+            }
+            TypedJson.decodeFromString(coffee.crema.core.RecipeSummary.serializer(), core("recipe_summary", input.toString()))
+        }.getOrNull()
+        return coffee.crema.ui.DocRecipe(id, name, method, summary, view(doc)?.steps?.map { it.label }.orEmpty())
+    }
+
+    /**
+     * A copy of stored recipe [id], stored and opened in the editor: a fresh
+     * id, "<name> (copy)", credited "Adapted from …", unpinned and never
+     * made — the core's `duplicate_recipe` rule for a guided recipe, on the
+     * document. False when it can't be read or stored.
+     */
+    fun duplicate(owner: String, id: String): Boolean {
+        val doc = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() } as? JsonObject ?: return false
+        val now = clock()
+        val name = (doc["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+        val credit = (doc["credit"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+        val copy = JsonObject(
+            doc.filterKeys { it !in setOf("pinRank", "lastUsedAt", "deletedAt") } + mapOf(
+                "id" to JsonPrimitive(newId()),
+                "name" to JsonPrimitive("$name (copy)"),
+                "createdAt" to JsonPrimitive(now),
+                "updatedAt" to JsonPrimitive(now),
+            ) + (credit?.let { mapOf("credit" to JsonPrimitive(if (it.startsWith(ADAPTED_FROM)) it else ADAPTED_FROM + it)) } ?: emptyMap()),
+        )
+        val stored = store(copy.toString()) ?: return false
+        return open(owner, stored)
     }
 
     fun open(owner: String, id: String): Boolean {

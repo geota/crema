@@ -24,6 +24,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * A recipe only the recipe boot's runner brews (a machine step; #1066) on
@@ -76,7 +78,9 @@ class DocRecipeBrewScreenTest {
         compose.onNodeWithText(name, useUnmergedTree = true).performClick()
         compose.waitForIdle()
         assertEquals(id, VmHarness.ownState(vm).activeRecipeId)
-        compose.onNodeWithText("$name · Steps").assertExists()
+        // No method label for a recipe with no hand brew (the core's summary).
+        compose.onNodeWithText("Steps", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        assertEquals(2, compose.onAllNodesWithText(name, useUnmergedTree = true).fetchSemanticsNodes().size, "the strip's title and the ready card's, no method after it")
         compose.onNodeWithTag("recipe-run-ready").assertExists()
         // The card lists the core's two steps.
         val steps = assertNotNull(vm.recipePreviewSteps(id))
@@ -97,9 +101,47 @@ class DocRecipeBrewScreenTest {
         VmHarness.idle()
         compose.setContent { CremaTheme { BrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()
-        compose.onNodeWithText("Recipe · Steps", ignoreCase = true, useUnmergedTree = true).assertExists()
+        // "Recipe" over the name, and its steps for a line: no method to show.
+        assertEquals(2, compose.onAllNodesWithText("Recipe", ignoreCase = true, useUnmergedTree = true).fetchSemanticsNodes().size, "the header's eyebrow and the ready card's")
+        compose.onNodeWithText("Shot → Shot", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Steps", substring = true, useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("recipe-run-ready").assertExists()
         compose.onNodeWithTag("manual-edit-recipe").assertExists()
         compose.onNodeWithTag("recipe-main").assertExists()
+    }
+
+    @Test
+    fun `a card has the core's method and numbers where it has a hand brew, else its steps`() {
+        val (vm, id) = session()
+        val held = VmHarness.ownState(vm).profiles.first().id
+        val shot = """{"id":"s_shot0002","kind":"shot","profile":{"type":"profile","id":"$held","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}"""
+        val brewed = """{"v":1,"id":"recipe:example-mixed","name":"Example mixed","steps":[$shot],""" +
+            """"brew":{"method":"v60","doseG":15,"water":{"mode":"ratio","value":16}},"createdAt":2,"updatedAt":2}"""
+        assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(brewed))
+        VmHarness.idle()
+        val docs = VmHarness.ownState(vm).brewLibrary.docRecipes.associateBy { it.id }
+        val machine = assertNotNull(docs[id])
+        assertNull(machine.methodName, "no hand brew, no method label")
+        assertNull(machine.brewLine)
+        assertEquals("Shot → Shot", machine.stepChain)
+        assertEquals("Shot → Shot", machine.pickerMeta)
+        assertEquals(coffee.crema.brew.methodIcon(null), machine.icon)
+        val mixed = assertNotNull(docs["recipe:example-mixed"])
+        assertEquals(coffee.crema.brew.methodLabel("v60"), mixed.methodName)
+        assertEquals(coffee.crema.brew.methodIcon("v60"), mixed.icon, "its method's icon")
+        assertEquals("15 g · 240 g water", mixed.brewLine)
+    }
+
+    @Test
+    fun `Duplicate copies a stored recipe document and opens the copy`() {
+        val (vm, id) = session()
+        vm.duplicateStoredRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, id)
+        VmHarness.idle()
+        val docs = VmHarness.ownState(vm).brewLibrary.docRecipes
+        val copy = assertNotNull(docs.firstOrNull { it.id != id })
+        assertEquals("$name (copy)", copy.name)
+        assertEquals("Shot → Shot", copy.stepChain)
+        assertEquals(copy.id, vm.recipeDocEdit.value?.view?.id, "the editor opens on the copy")
+        assertTrue(docs.any { it.id == id }, "the original stays")
     }
 }

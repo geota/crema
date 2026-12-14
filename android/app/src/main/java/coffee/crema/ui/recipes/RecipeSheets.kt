@@ -112,32 +112,34 @@ private fun SmallSheet(onDismiss: () -> Unit, tag: String, content: @Composable 
 
 /**
  * A Library card for a recipe only the step editor can show (no legacy
- * projection): Make it now is its primary action, as on every recipe card (#1066),
- * and the card or its pencil opens the editor.
+ * projection: a shot or water step, a tea; #1066), in every recipe card's
+ * shape ([coffee.crema.ui.brewlog.RecipeCardLayout]): its hand brew's
+ * method and numbers from the core's summary where it has one, its steps,
+ * Make it now, and ⋯ with Edit, Duplicate and Delete.
  */
 @Composable
-fun DocRecipeCard(r: coffee.crema.ui.DocRecipe, onBrew: () -> Unit = {}, onOpen: () -> Unit) {
-    coffee.crema.ui.components.CremaCard(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).testTag("doc-recipe-card"),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(r.name.ifBlank { "Untitled recipe" }, style = MaterialTheme.typography.titleMedium)
-            Note(r.methodText)
-            Row(
-                Modifier.padding(top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                CremaButton(
-                    onClick = onBrew,
-                    modifier = Modifier.weight(1f).testTag("recipe-brew"),
-                    icon = coffee.crema.brew.methodIcon(r.method),
-                    label = "Make it now",
-                )
-                androidx.compose.material3.FilledTonalIconButton(onClick = onOpen, modifier = Modifier.testTag("recipe-edit")) {
-                    coffee.crema.ui.components.PhIcon("pencil-simple", sizeDp = 18, contentDescription = "Edit recipe")
-                }
-            }
-        }
-    }
+fun DocRecipeCard(
+    r: coffee.crema.ui.DocRecipe,
+    onBrew: () -> Unit = {},
+    onDuplicate: () -> Unit = {},
+    onDelete: () -> Unit = {},
+    onOpen: () -> Unit,
+) {
+    coffee.crema.ui.brewlog.RecipeCardLayout(
+        icon = r.icon,
+        eyebrow = r.methodName,
+        name = r.name,
+        brewLine = r.brewLine,
+        stepChain = r.stepChain,
+        onBrew = onBrew,
+        modifier = Modifier.testTag("doc-recipe-card"),
+        menu = { askDelete ->
+            listOf(
+                coffee.crema.ui.components.OverflowItem("pencil-simple", "Edit", onOpen),
+                coffee.crema.ui.components.OverflowItem("copy", "Duplicate", onDuplicate),
+                coffee.crema.ui.components.OverflowItem("trash", "Delete recipe", askDelete, danger = true),
+            )
+        },
+        onDelete = onDelete,
+    )
 }

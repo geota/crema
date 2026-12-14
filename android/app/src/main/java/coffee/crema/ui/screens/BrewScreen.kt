@@ -916,13 +916,13 @@ private fun ProfileBlock(
                 lines = listOf(HeaderBlockLine(summary.headerLine())),
             )
         } else if (docRecipe != null) {
-            // A recipe only the runner brews: no dose · water line to show.
             CremaHeaderBlock(
-                eyebrow = "Recipe · ${docRecipe.methodText}",
+                eyebrow = docRecipe.methodName?.let { "Recipe · $it" } ?: "Recipe",
                 title = docRecipe.name.ifBlank { "Untitled recipe" },
                 openTint = open,
                 onClick = { open = !open },
-                lines = emptyList(),
+                // Its hand brew's numbers, else its steps (the core's summary).
+                lines = listOfNotNull(docRecipe.brewLine ?: docRecipe.stepChain.ifBlank { null }).map { HeaderBlockLine(it) },
             )
         } else CremaHeaderBlock(
             eyebrow = "Profile",
@@ -1000,7 +1000,7 @@ private fun ProfileBlock(
                         coffee.crema.brew.methodLabel(it.method).contains(q, ignoreCase = true)
                 }
                 val shownDocs = docRecipes.filter {
-                    q.isEmpty() || it.name.contains(q, ignoreCase = true) || it.methodText.contains(q, ignoreCase = true)
+                    q.isEmpty() || it.name.contains(q, ignoreCase = true) || it.pickerMeta.contains(q, ignoreCase = true)
                 }
                 if (shownProfiles.isEmpty() && shownRecipes.isEmpty() && shownDocs.isEmpty()) {
                     Text(
@@ -1534,7 +1534,7 @@ private fun RecipePickRow(
     )
 }
 
-/** A Manual row for a recipe only the recipe boot's runner brews (#1066): its method under the name. */
+/** A Manual row for a recipe only the recipe boot's runner brews (#1066): its method, else its steps, under the name. */
 @Composable
 private fun DocRecipePickRow(recipe: coffee.crema.ui.DocRecipe, active: Boolean, enabled: Boolean, onClick: () -> Unit) {
     PickRow(
@@ -1549,11 +1549,11 @@ private fun DocRecipePickRow(recipe: coffee.crema.ui.DocRecipe, active: Boolean,
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                 contentAlignment = Alignment.Center,
             ) {
-                PhIcon(coffee.crema.brew.methodIcon(recipe.method), sizeDp = 18, tint = MaterialTheme.colorScheme.primary)
+                PhIcon(recipe.icon, sizeDp = 18, tint = MaterialTheme.colorScheme.primary)
             }
         },
         name = recipe.name.ifBlank { "Untitled recipe" },
-        meta = recipe.methodText,
+        meta = recipe.pickerMeta,
     )
 }
 

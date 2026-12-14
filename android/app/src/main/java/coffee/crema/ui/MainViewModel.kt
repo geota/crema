@@ -846,6 +846,11 @@ class MainViewModel @JvmOverloads constructor(
         if (!guided.docEdits.open(owner, target)) notifyUser("That recipe can’t be opened here.")
     }
 
+    /** A copy of the stored recipe document [id] (one only the editor shows), stored and opened in the editor. */
+    fun duplicateStoredRecipeDoc(owner: String, id: String) {
+        if (!guided.docEdits.duplicate(owner, id)) notifyUser("That recipe can’t be copied here.")
+    }
+
     /** A built-in's editable copy (credited), opened in its place. */
     fun duplicateRecipeDoc(id: String) {
         val owner = guided.docEdits.state.value?.owner ?: coffee.crema.ui.recipes.RecipeDocOwner.PROFILES

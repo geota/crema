@@ -228,7 +228,7 @@ internal class GuidedBrewController(
                 builtinRecipes = recipes.builtins,
                 customMethods = recipes.customMethods,
                 migrationNotice = recipes.migrationNotice,
-                docRecipes = recipes.docOnly().map { DocRecipe(it.id.orEmpty(), it.name.orEmpty(), it.method) },
+                docRecipes = recipes.docOnly().map { docEdits.card(it.id.orEmpty(), it.name.orEmpty(), it.method) },
             ))
         }
     }

@@ -840,12 +840,39 @@ data class BrewLibraryUi(
 )
 
 /**
- * A recipe by id, name and method only: a [BrewLibraryUi.docRecipes] row, or
- * what the recipe runner shows of any recipe it brews ([asDocRecipe]).
+ * A recipe by id, name and method: a [BrewLibraryUi.docRecipes] row (with
+ * the core's [summary] and its steps' labels, for its card and picker row),
+ * or what the recipe runner shows of any recipe it brews ([asDocRecipe]).
  */
-data class DocRecipe(val id: String, val name: String, val method: String?) {
-    /** Its method's label; a recipe with no method (mixed steps) reads "Steps". */
-    val methodText: String get() = method?.takeIf { it.isNotBlank() }?.let { coffee.crema.brew.methodLabel(it) } ?: "Steps"
+data class DocRecipe(
+    val id: String,
+    val name: String,
+    val method: String?,
+    /** The core's `recipe_summary`: method, dose and water from its hand brew; null when not read. */
+    val summary: coffee.crema.core.RecipeSummary? = null,
+    /** Its steps' labels, in order ("Shot", "Hot water"). */
+    val stepLabels: List<String> = emptyList(),
+) {
+    /** Its method: the core's (from its hand brew), else the stored one; null for a recipe with no hand brew. */
+    val methodId: String? get() = summary?.method?.takeIf { it.isNotBlank() } ?: method?.takeIf { it.isNotBlank() }
+
+    /**
+     * Its method's label, or null: a recipe with no hand brew (a shot, hot
+     * water) has none, and shows its steps instead (the core's summary).
+     */
+    val methodName: String? get() = methodId?.let { coffee.crema.brew.methodLabel(it) }
+
+    /** Its method's icon; a cup for a recipe with no method. */
+    val icon: String get() = coffee.crema.brew.methodIcon(methodId)
+
+    /** "Shot → Hot water": its plan line, as a recipe card's. */
+    val stepChain: String get() = stepLabels.joinToString(" → ")
+
+    /** "15 g · 250 g water · 92 °C · ~3:00" when it has a hand brew, else null. */
+    val brewLine: String? get() = summary?.takeIf { it.method.isNotBlank() && it.doseG > 0f }?.headerLine()
+
+    /** What a picker row shows under the name: the method, else the steps. */
+    val pickerMeta: String get() = methodName ?: stepChain
 }
 
 /** [this] as the recipe runner shows it. */

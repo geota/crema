@@ -183,7 +183,7 @@ fun PhoneBrewScreen(
                 ProfileStrip(
                     // Manual: "‹recipe› · ‹method›" over the bean line (§2).
                     title = manualRecipe?.let { "${it.name.trim()} · ${coffee.crema.brew.methodLabel(it.method)}" }
-                        ?: runnerRecipe?.let { "${it.name.trim().ifEmpty { "Untitled recipe" }} · ${it.methodText}" }
+                        ?: runnerRecipe?.let { r -> listOfNotNull(r.name.trim().ifEmpty { "Untitled recipe" }, r.methodName).joinToString(" · ") }
                         ?: active?.name ?: "No profile loaded",
                     // Remembered (review #37): the lines do list scans + joins,
                     // and this strip recomposes on every UI-state change.
@@ -686,7 +686,7 @@ private fun SwapDropdown(
                         val profiles = visibleProfiles.filter { it.name.contains(q, ignoreCase = true) || it.author.contains(q, ignoreCase = true) }
                         val matchedRecipes: List<Any> = recipes.filter {
                             it.name.contains(q, ignoreCase = true) || coffee.crema.brew.methodLabel(it.method).contains(q, ignoreCase = true)
-                        } + docRecipes.filter { it.name.contains(q, ignoreCase = true) || it.methodText.contains(q, ignoreCase = true) }
+                        } + docRecipes.filter { it.name.contains(q, ignoreCase = true) || it.pickerMeta.contains(q, ignoreCase = true) }
                         val beanHits = coffee.crema.beans.searchBeans(ui.beans, ui.roasters, q)
                         val beans = liveBeans.filter { beanHits.matches(it.id) }.sortedByDescending { beanHits.score(it.id) }
                         val grinders = grinderRows.filter { it.grinder.name.contains(q, ignoreCase = true) }
@@ -880,7 +880,7 @@ private fun DdRecipeRow(r: coffee.crema.core.BrewRecipe, active: Boolean, enable
     }
 }
 
-/** A picker row for a recipe only the recipe boot's runner brews (#1066): its method under the name. */
+/** A picker row for a recipe only the recipe boot's runner brews (#1066): its method, else its steps, under the name. */
 @Composable
 private fun DdDocRecipeRow(r: coffee.crema.ui.DocRecipe, active: Boolean, enabled: Boolean, query: String, onClick: () -> Unit) {
     DdRow(active = active, onClick = onClick, enabled = enabled) {
@@ -891,7 +891,7 @@ private fun DdDocRecipeRow(r: coffee.crema.ui.DocRecipe, active: Boolean, enable
                 .background(MaterialTheme.colorScheme.surfaceContainerLowest),
             contentAlignment = Alignment.Center,
         ) {
-            PhIcon(coffee.crema.brew.methodIcon(r.method), sizeDp = 16, tint = MaterialTheme.colorScheme.primary)
+            PhIcon(r.icon, sizeDp = 16, tint = MaterialTheme.colorScheme.primary)
         }
         Column(Modifier.weight(1f)) {
             Text(
@@ -900,7 +900,8 @@ private fun DdDocRecipeRow(r: coffee.crema.ui.DocRecipe, active: Boolean, enable
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                r.methodText,
+                r.pickerMeta,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = TextStyle(fontFamily = JetBrainsMono, fontSize = 11.sp),
                 color = if (active) LocalContentColor.current.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
             )
