@@ -5,23 +5,32 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coffee.crema.core.DeviceRole
 import coffee.crema.core.ManualKind
@@ -51,17 +60,17 @@ import coffee.crema.core.Target
 import coffee.crema.core.TargetMode
 import coffee.crema.core.WaterMode
 import coffee.crema.core.YieldTarget
+import coffee.crema.profiles.subline
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
-import coffee.crema.ui.components.CremaFilterDropdown
 import coffee.crema.ui.components.CremaSegmentedButton
 import coffee.crema.ui.components.CremaStepper
 import coffee.crema.ui.components.CremaStepperStyle
 import coffee.crema.ui.components.CremaTextField
 import coffee.crema.ui.components.Eyebrow
+import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.components.SegOption
-import coffee.crema.ui.components.SortKey
 import coffee.crema.ui.fmt
 
 /*
@@ -71,6 +80,10 @@ import coffee.crema.ui.fmt
  * offset and pre-infusion; unset follows the profile. Water: grams or × shot,
  * and its temperature. Every row is a `SetStepField` op; a step this build
  * can't read only moves or goes (its row's ⋯).
+ *
+ * A Shot's Profile opens the profile chooser ([ProfileChooser]) in the sheet's
+ * place, with a back arrow; on a wide screen the sheet widens for its preview.
+ * A read-only recipe's Profile doesn't open it.
  */
 
 @Composable
@@ -78,7 +91,52 @@ internal fun StepSheet(vm: MainViewModel, view: RecipeEditorView, step: StepView
     val edits = vm.recipeDocEdits
     val ro = view.readOnly
     fun field(f: StepField) = edits.apply(RecipeEditOp.SetStepField(RecipeEditOpSetStepFieldInner(step.id, f)))
-    Dialog(onDismissRequest = onClose) {
+    var choosing by rememberSaveable(step.id) { mutableStateOf(false) }
+    val shot = (step.detail as? StepDetail.Shot)?.content
+    val screen = LocalConfiguration.current
+    val wide = screen.screenWidthDp >= 840
+    // Back (or a tap outside) leaves the chooser first, then the sheet.
+    Dialog(
+        onDismissRequest = { if (choosing) choosing = false else onClose() },
+        properties = DialogProperties(usePlatformDefaultWidth = !(choosing && wide)),
+    ) {
+        if (choosing && shot != null && !ro) {
+            val ui by vm.ui.collectAsStateWithLifecycle()
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .widthIn(max = if (wide) 920.dp else 520.dp)
+                    .height((screen.screenHeightDp * 0.85f).dp.coerceAtMost(760.dp))
+                    .testTag("recipe-doc-step-sheet"),
+            ) {
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { choosing = false }, modifier = Modifier.testTag("recipe-doc-chooser-back")) {
+                            PhIcon("arrow-left", contentDescription = "Back to the step")
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("Step ${step.number} · ${step.label}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Choose a profile", style = MaterialTheme.typography.titleMedium)
+                        }
+                        IconButton(onClick = onClose) { PhIcon("x", contentDescription = "Done") }
+                    }
+                    ProfileChooser(
+                        profiles = ui.profiles,
+                        hiddenIds = ui.hiddenProfileIds,
+                        lastUsed = ui.profileLastUsed,
+                        selectedId = shot.profileId,
+                        wide = wide,
+                        onChoose = { p ->
+                            field(StepField.Profile(StepFieldProfileInner(ShotProfile(id = p.id, name = p.name, beanProfile = shot.beanProfile))))
+                            choosing = false
+                        },
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                    )
+                }
+            }
+            return@Dialog
+        }
         Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.widthIn(max = 520.dp).testTag("recipe-doc-step-sheet")) {
             Column(
                 Modifier.heightIn(max = 640.dp).verticalScroll(rememberScrollState()).padding(20.dp),
@@ -95,7 +153,7 @@ internal fun StepSheet(vm: MainViewModel, view: RecipeEditorView, step: StepView
                 issuesOn(view, step.id).forEach { Note(it.text) }
                 when (val detail = step.detail) {
                     is StepDetail.Hand -> HandFields(detail, ro, ::field)
-                    is StepDetail.Shot -> ShotFields(vm, detail, ro, ::field)
+                    is StepDetail.Shot -> ShotFields(vm, detail, ro, ::field) { choosing = true }
                     is StepDetail.Water -> WaterFields(detail, ro, ::field)
                     is StepDetail.Steam -> Note("Steam steps come in a later Crema. This one is kept as it is.")
                     null -> Note("This step needs a newer Crema. It can be moved or removed, and is kept as it is.")
@@ -188,19 +246,31 @@ private fun HandFields(detail: StepDetail.Hand, ro: Boolean, field: (StepField) 
 }
 
 @Composable
-private fun ShotFields(vm: MainViewModel, detail: StepDetail.Shot, ro: Boolean, field: (StepField) -> Unit) {
+private fun ShotFields(vm: MainViewModel, detail: StepDetail.Shot, ro: Boolean, field: (StepField) -> Unit, onChooseProfile: () -> Unit) {
     val s = detail.content
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val profiles = ui.profiles
+    val current = ui.profiles.firstOrNull { it.id == s.profileId }
     Text("Profile", style = MaterialTheme.typography.labelMedium)
-    CremaFilterDropdown(
-        icon = "sliders-horizontal",
-        keys = (profiles.map { SortKey(it.id, it.name) } + SortKey(s.profileId, s.profileName)).distinctBy { it.id },
-        selectedKey = s.profileId,
-        onKeyChange = { id ->
-            profiles.firstOrNull { it.id == id }?.let { p -> field(StepField.Profile(StepFieldProfileInner(ShotProfile(id = p.id, name = p.name, beanProfile = false)))) }
-        },
-    )
+    // Opens the chooser; a read-only recipe's can't.
+    Surface(
+        onClick = onChooseProfile,
+        enabled = !ro,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
+        modifier = Modifier.fillMaxWidth().testTag("recipe-doc-step-profile"),
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(s.profileName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    current?.subline ?: "Not in this library",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (!ro) PhIcon("caret-right", sizeDp = 18, contentDescription = null)
+        }
+    }
     OptionalStepper("Dose", s.doseG, "g", 0.5, 5.0, 40.0, 18f, ro) { field(StepField.ShotDoseG(StepFieldShotDoseGInner(it))) }
     val yieldG = (s.yieldTarget as? YieldTarget.Grams)?.value
     OptionalStepper("Yield", yieldG, "g", 1.0, 5.0, 200.0, 36f, ro) { g -> field(StepField.ShotYield(StepFieldShotYieldInner(g?.let { YieldTarget.Grams(it) }))) }

@@ -23,7 +23,12 @@ import {
 	type ProfileRow,
 	type SortKeyList
 } from '#lib/core/crema-core.js';
-import { profileChooserViewJson, profileLibraryViewJson, rankForPickerJson } from '#lib/wasm/de1_wasm.js';
+import {
+	profileChooserViewJson,
+	profileLibraryViewJson,
+	profileSubline as wasmProfileSubline,
+	rankForPickerJson
+} from '#lib/wasm/de1_wasm.js';
 import { sortKeys } from '#lib/bean/list-view.js';
 import type { CremaProfile } from './model';
 
@@ -118,16 +123,7 @@ export function profileChooserView(
 	}
 }
 
-const BEVERAGE_LABELS: Record<string, string> = {
-	espresso: 'Espresso',
-	pourover: 'Pour over',
-	manual: 'Manual',
-	cleaning: 'Cleaning',
-	calibrate: 'Calibrate'
-};
-
 /** A chooser row's second line: the author and the drink, e.g. "Decent · Espresso". */
 export function profileSubline(p: CremaProfile): string {
-	const drink = p.beverageType ?? 'espresso';
-	return [p.author?.trim(), BEVERAGE_LABELS[drink] ?? drink].filter(Boolean).join(' · ');
+	return wasmProfileSubline(p.author ?? '', p.beverageType ?? undefined);
 }

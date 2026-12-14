@@ -1221,6 +1221,14 @@ pub fn profile_library_view_json(input_json: &str) -> Result<String, String> {
     de1_domain::profile_library_view_json(input_json)
 }
 
+/// A profile chooser row's second line ("Decent · Espresso"). See
+/// `de1_domain::profile_subline`.
+#[wasm_bindgen(js_name = profileSubline)]
+#[must_use]
+pub fn profile_subline(author: &str, beverage_type: Option<String>) -> String {
+    de1_domain::profile_subline(author, beverage_type.as_deref())
+}
+
 /// A profile chooser (the recipe editor's Shot step): `{ profiles:
 /// ProfileRow[], hiddenIds: string[], query: ProfileChooserQuery }` JSON in, a
 /// `ProfileChooserView` JSON out. See `de1_domain::profile_chooser_view`.

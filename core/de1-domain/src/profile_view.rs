@@ -415,6 +415,27 @@ pub fn rank_for_picker_json(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&rank_for_picker(&input)).map_err(|e| e.to_string())
 }
 
+/// A chooser row's second line: the author and the drink, e.g. "Decent ·
+/// Espresso". A blank author is left out; no drink reads as espresso.
+#[must_use]
+pub fn profile_subline(author: &str, beverage_type: Option<&str>) -> String {
+    let drink = match beverage_type
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or("espresso")
+    {
+        "espresso" => "Espresso".to_owned(),
+        "pourover" => "Pour over".to_owned(),
+        other => title_case(other),
+    };
+    let author = author.trim();
+    if author.is_empty() {
+        drink
+    } else {
+        format!("{author} · {drink}")
+    }
+}
+
 /// How many profiles a chooser's "Used lately" holds.
 pub const CHOOSER_RECENT_MAX: usize = 4;
 
@@ -927,5 +948,19 @@ mod tests {
             serde_json::from_str(&profile_chooser_view_json(&input.to_string()).unwrap()).unwrap();
         assert_eq!(out.ids, ["h", "t", "c"]);
         assert!(profile_chooser_view_json("{").is_err());
+    }
+
+    #[test]
+    fn a_profile_subline_names_the_author_and_the_drink() {
+        assert_eq!(
+            profile_subline("Decent", Some("espresso")),
+            "Decent · Espresso"
+        );
+        assert_eq!(profile_subline(" ", Some("pourover")), "Pour over");
+        assert_eq!(
+            profile_subline("Example Roaster", None),
+            "Example Roaster · Espresso"
+        );
+        assert_eq!(profile_subline("", Some("cleaning")), "Cleaning");
     }
 }
