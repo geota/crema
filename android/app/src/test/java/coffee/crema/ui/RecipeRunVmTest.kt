@@ -346,6 +346,19 @@ class RecipeRunVmTest {
         assertTrue(run(vm).view?.runId == null || run(vm).view?.phase != RunPhase.Running, "the run closed")
     }
 
+    @Test fun `Start on a machine step while steaming is refused by the core, a message only`() {
+        val vm = session()
+        val held = VmHarness.ownState(vm).profiles.first().id
+        vm.recipeRun.recipeDocJson = { id -> shotDoc.replace("profile:example", held).takeIf { id == "recipe:example-shot" } }
+        assertTrue(arm(vm, "recipe:example-shot"))
+        // The DE1 steams (state 5, pouring): the shell doesn't check, the core does.
+        VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(5, 5), SystemClock.elapsedRealtime().toULong())
+        assertFalse(act(vm, RunActionKind.Start), "refused")
+        VmHarness.idleUntil("the core's refusal") { vm.ui.value.userMessages.any { "Finish steaming first" in it } }
+        assertFalse(run(vm).stopped, "a refusal doesn't stop the route")
+        assertEquals(RunPhase.Armed, run(vm).view?.phase)
+    }
+
     @Test fun `Start on a machine step goes to the machine, and its flow can be taken out of the recipe`() {
         val vm = session()
         val core = VmHarness.bridge(vm)
