@@ -1430,6 +1430,16 @@ class HistoryStore(
     /** A view hint only; the actual writer below checks durable native shape. */
     internal fun isNativeCaptureRow(id: String) = id in inlineRows
 
+    /** Whether [after] changes [before] only where the native patch
+     * ([editNativeMetadata]) has a writer: the annotations and sync ids. A
+     * new field must be explicitly reviewed before it gets a writer. */
+    internal fun nativeEditable(before: ShotRow, after: ShotRow): Boolean =
+        after.copy(rating = before.rating, notes = before.notes, nextPlan = before.nextPlan,
+            barista = before.barista, drinker = before.drinker, pinned = before.pinned,
+            privacy = before.privacy, tags = before.tags, grindSetting = before.grindSetting,
+            grindRpm = before.grindRpm, visualizerId = before.visualizerId, decentId = before.decentId,
+            visualizerUpdatedAt = before.visualizerUpdatedAt) == before
+
     /** Only explicitly allowed annotation changes, never a reconstructed flat
      * row. Run the native patch under the same history/source writer cut. */
     internal suspend fun editNativeMetadata(id: String, transform: (ShotRow) -> ShotRow): ShotRow? = lockedOnIo {
@@ -1441,12 +1451,7 @@ class HistoryStore(
             val decoded = tables.decodeRow(actual.rowJson)
             val before = decoded.shot.toRow(checkNotNull(decoded.summary))
             val after = transform(before)
-            // A new field must be explicitly reviewed before it gets a writer.
-            check(after.copy(rating = before.rating, notes = before.notes, nextPlan = before.nextPlan,
-                barista = before.barista, drinker = before.drinker, pinned = before.pinned,
-                privacy = before.privacy, tags = before.tags, grindSetting = before.grindSetting,
-                grindRpm = before.grindRpm, visualizerId = before.visualizerId, decentId = before.decentId,
-                visualizerUpdatedAt = before.visualizerUpdatedAt) == before) { "Unsupported native shot edit" }
+            check(nativeEditable(before, after)) { "Unsupported native shot edit" }
             if (after == before) return@withThreadLock true
             val obj = Json.parseToJsonElement(actual.rowJson).jsonObject
             val raw = obj.toMutableMap()

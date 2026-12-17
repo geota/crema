@@ -190,13 +190,13 @@ class DeletedShotsVmTest {
         val vm = vmWith()
         import(vm)
         val (a, b) = shots(vm)
-        // Two deletes back to back: each key is on the ledger at once, with no save in between.
+        // Two deletes back to back: each key is on the ledger at once, with no
+        // save in between. The rows go once the ledger is saved (#1082 review).
         val first = checkNotNull(vm.deleteShot(a.id))
         val second = checkNotNull(vm.deleteShot(b.id))
-        assertTrue(shots(vm).isEmpty())
         import(vm)
-        assertTrue(shots(vm).isEmpty(), "neither comes back, saved or not")
         VmHarness.onMain("both deletes written") { first.join(); second.join() }
+        assertTrue(shots(vm).isEmpty(), "neither comes back, saved or not")
         assertEquals(2, ledgerFile().readText().count { it == '{' })
     }
 
@@ -301,5 +301,38 @@ class DeletedShotsVmTest {
             release.countDown()
             coffee.crema.persist.SafeFile.beforeRename = {}
         }
+    }
+    /**
+     * #1034 A6: the ledger's save failed, so the delete doesn't go ahead. The
+     * row stays on the disk and comes back to the list, and the ledger keeps
+     * no entry for it: a row gone without its entry would let a Merge from an
+     * older backup bring the shot back after a restart.
+     */
+    @Test
+    fun `a delete whose ledger save fails keeps the row`() {
+        val vm = vmWith(listOf(StoredShot(id = "shot-1", completedAtMs = 1_700_000_000_100, durationMs = 30_000, visualizerId = "viz-1")))
+        coffee.crema.persist.SafeFile.beforeRename = { tmp ->
+            if (tmp.name.startsWith(DeletedShotStore.FILE_NAME)) throw java.io.IOException("synthetic ledger write failure")
+        }
+        try {
+            // Also on Visualizer: a delete that fails here removes nothing there (#1082 review).
+            val written = checkNotNull(vm.deleteShot("shot-1", alsoOnVisualizer = true))
+            VmHarness.onMain("the failed delete") { written.join() }
+        } finally {
+            coffee.crema.persist.SafeFile.beforeRename = {}
+        }
+        repeat(20) { VmHarness.idle(); Thread.sleep(10) }
+        assertTrue(vm.visualizer.shotTombstones.isEmpty(), "no tombstone, so no remote delete")
+        assertTrue("shot-1" in VmHarness.truthIds(vm), "the row stays on the disk")
+        assertEquals(listOf("shot-1"), shots(vm).map { it.id }, "and back in the list")
+        assertTrue(localState(vm).deletedShots.none { it.shotId == "shot-1" }, "no ledger entry for a shot still here")
+        assertTrue(vm.ui.value.userMessages.any { it.startsWith("The shot wasn't deleted") }, "${vm.ui.value.userMessages}")
+
+        // The next delete, with the ledger writable again, goes through, tombstone and all.
+        val again = checkNotNull(vm.deleteShot("shot-1", alsoOnVisualizer = true))
+        VmHarness.onMain("the delete written") { again.join() }
+        assertFalse("shot-1" in VmHarness.truthIds(vm))
+        assertTrue(ledgerFile().readText().contains("shot-1"))
+        VmHarness.idleUntil("the tombstone", 10_000) { vm.visualizer.shotTombstones.isNotEmpty() }
     }
 }
