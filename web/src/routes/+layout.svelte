@@ -63,6 +63,17 @@
 	import { createAppRuntime, type AppRuntime } from '#lib/effect/runtime.js';
 	import { createCremaServices, type CremaServices } from '#lib/effect/crema-services.js';
 	import { DisplayIdleClock } from '#lib/shell/display-idle.js';
+	import Screensaver from '#lib/shell/Screensaver.svelte';
+	import { getScreensaver, saverBusyInput, tapSaver } from '#lib/saver/saver.svelte.js';
+	import { getSaverPrefs } from '#lib/saver/prefs.svelte.js';
+	import { getSaverPhotoLibrary, screenLongEdge } from '#lib/saver/photo-library.svelte.js';
+	import { saverBeanLine, saverBusy, saverStatusLines } from '#lib/saver/rules.js';
+	import { lastShotText, saverSnapshotOf, type SaverOverlayData } from '#lib/saver/overlay.js';
+	import { getMaintenanceStore } from '#lib/maintenance/store.svelte.js';
+	import { getBeanStore } from '#lib/bean/store.svelte.js';
+	import { getBrewContext } from '#lib/state/brew-context.svelte.js';
+	import { getScaleButtonFeedback } from '#lib/scale/button-feedback.svelte.js';
+	import { MachineState } from '#lib/core/crema-core.js';
 	import { afterNavigate } from '$app/navigation';
 	import { setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
 	import FirmwareUpdateHost from '#lib/components/settings/FirmwareUpdateHost.svelte';
@@ -89,6 +100,9 @@
 
 	const displayClock = new DisplayIdleClock();
 	let displayVisible = $state(false);
+	/** The web screensaver (SS3, #841). */
+	const saver = getScreensaver();
+	const saverPrefs = getSaverPrefs();
 	afterNavigate(() => displayClock.activity());
 
 	let app = $state<CremaApp | null>(null);
@@ -321,8 +335,81 @@
 			runHoldsScreen,
 			firmwareFlashing: a.firmware.running,
 			idleHoldsScreen: false
-		}, prefs.keepScreenAwake, displayVisible);
+		}, prefs.keepScreenAwake, displayVisible, {
+			afterMin: prefs.screensaverAfterMin,
+			showing: saver.visible,
+			// Read at the deadline, not tracked: the busy guard is retried.
+			due: () => untrack(() => {
+				if (saverIsBusy(a)) return false;
+				saver.show();
+				return true;
+			})
+		});
 	});
+
+	/** What keeps the idle saver away: the core's `saver_busy`, with a recipe
+	 *  run's `RunHolds.saver` (hand-only runs included) or a live guided brew. */
+	function saverIsBusy(a: CremaApp): boolean {
+		return saverBusy(saverBusyInput(
+			a.state.current,
+			bootedRecipeView()?.holds.saver ?? false,
+			getGuidedBrewStore().phase,
+			flashRunning()
+		));
+	}
+
+	// A recipe run, a shot or a flash that starts while the saver shows
+	// takes it down, as Android's saver yields to them.
+	$effect(() => {
+		const a = app;
+		if (!a || !saver.visible) return;
+		if (saverIsBusy(a)) untrack(() => saver.hide());
+	});
+
+	// The saver gone, whatever took it down, restarts the display idle clock
+	// (Android's `noteDisplayActivity`); the scale's button pill stays hidden
+	// while it shows.
+	let saverWasVisible = false;
+	$effect(() => {
+		const visible = saver.visible;
+		untrack(() => {
+			getScaleButtonFeedback().screensaverActive = visible;
+			if (saverWasVisible && !visible) displayClock.activity();
+			saverWasVisible = visible;
+		});
+	});
+
+	/** The card's lines at a wall-clock time. */
+	function saverOverlay(wallMs: number): SaverOverlayData {
+		const a = app;
+		if (!a) return { machine: [], bean: null, lastShot: null };
+		const prefs = getSettingsStore().current;
+		const snap = a.state.current;
+		let maintenance = null;
+		try {
+			maintenance = getMaintenanceStore().readout;
+		} catch {
+			maintenance = null;
+		}
+		return {
+			machine: saverStatusLines(saverSnapshotOf(snap, prefs.wakeMachineWithSaver, maintenance, wallMs), snap.timeToReady),
+			bean: saverBeanLine(getBeanStore().activeBean, getBrewContext().dose, wallMs),
+			lastShot: lastShotText(snap.completedShot, prefs.weightUnit, Date.now(), performance.now())
+		};
+	}
+
+	/**
+	 * A tap on the saver: it goes, and the DE1 wakes only when the core says
+	 * so (the idle timer's own sleep, "Wake machine with screensaver" on, the
+	 * link up; #1077). This is the saver's only machine command.
+	 */
+	function onSaverTap(): void {
+		const a = app;
+		tapSaver(saver, getSettingsStore().current.wakeMachineWithSaver, a?.state.current ?? null, () => {
+			void a?.requestMachineState(MachineState.Idle).catch(() => undefined);
+		});
+		displayClock.activity();
+	}
 
 	// The empty-bag prompt (#620) waits while the machine runs a shot, steam,
 	// hot water or a flush, and shows again once it's free: the core's
@@ -440,6 +527,17 @@
 	     power-cycle step stays visible on every page. -->
 	<FirmwareUpdateHost {app} />
 	<RestoreFreezeOverlay onSaved={() => restoreListener?.idle()} />
+	{#if saver.visible && saver.shownAt !== null}
+		<Screensaver
+			prefs={saverPrefs.current}
+			shownAt={saver.shownAt}
+			idleMs={() => displayClock.idleMs()}
+			overlay={saverOverlay}
+			photos={saverPrefs.current.background === 'photos' ? getSaverPhotoLibrary() : null}
+			edge={screenLongEdge()}
+			onTap={onSaverTap}
+		/>
+	{/if}
 {/if}
 
 <style>

@@ -347,6 +347,7 @@ describe('pre-unification flat settings go through the core sanitize too (F15)',
 			const store = new SettingsStore();
 			expect(store.current.keepScreenAwake).toEqual({ mode: 'device', minutes: 30 });
 			for (const choice of [
+				{ mode: KeepAwakeMode.UntilSaver, minutes: 30 },
 				{ mode: KeepAwakeMode.Minutes, minutes: 137 },
 				{ mode: KeepAwakeMode.Always, minutes: 137 },
 				{ mode: KeepAwakeMode.Device, minutes: 5 }
@@ -357,7 +358,8 @@ describe('pre-unification flat settings go through the core sanitize too (F15)',
 			}
 			// Old, unknown or wrong-typed values load as the default; a bad
 			// duration alone keeps the mode.
-			for (const invalid of [null, 12, 'always', { mode: 'untilSaver', minutes: 5 }, { mode: 'later', minutes: 5 }, {}]) {
+			// "Until the screensaver starts" is offered since the web saver (#841).
+			for (const invalid of [null, 12, 'always', { mode: 'later', minutes: 5 }, {}]) {
 				localStorage.setItem('crema.settings.v1', JSON.stringify({ common: { themeMode: 'light' }, keepScreenAwake: invalid, screenOffAfterMin: 0 }));
 				const prefs = new SettingsStore().current;
 				expect(prefs.keepScreenAwake).toEqual({ mode: 'device', minutes: 30 });

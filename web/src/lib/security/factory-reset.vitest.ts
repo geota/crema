@@ -51,7 +51,8 @@ describe('factoryResetLocalData', () => {
 			'crema-captures',
 			'crema-history',
 			'crema-history-series',
-			'crema-keys'
+			'crema-keys',
+			'crema-saver'
 		]);
 	});
 
@@ -63,6 +64,8 @@ describe('factoryResetLocalData', () => {
 			// The local recipe capture's journal and inbox (#1033 D).
 			['crema-recipe-capture.v1.json', 'journal'],
 			['crema-recipe-inbox.v1.json', 'inbox'],
+			// The screensaver's copies and decode cache (#841).
+			['crema-saver', 'photos'],
 			['other', 'kept']
 		]);
 		const root = {
@@ -93,6 +96,7 @@ describe('factoryResetLocalData', () => {
 			'crema-history-curves',
 			'crema-recipe-capture.v1.json',
 			'crema-recipe-inbox.v1.json',
+			'crema-saver',
 			'.crema-history-index',
 			'.crema-history-db'
 		]);
