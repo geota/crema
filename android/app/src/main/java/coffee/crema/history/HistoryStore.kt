@@ -2452,12 +2452,6 @@ class HistoryStore(
         bumpVersion()
     }
 
-    /** Put [ids] back after a [forget] whose delete didn't go ahead: the rows were never deleted (#1034 A6). */
-    fun unforget(ids: Collection<String>) {
-        deleting.removeAll(ids.toSet())
-        bumpVersion()
-    }
-
     /** The restore marker's deletes: these shots' series, by name, the rows no longer listing them. */
     /** A restore's deletes, under the store lock: never waits for a capture ([deleteUnlessCapturePending]). */
     suspend fun deleteSeriesOf(ids: Collection<String>): Boolean = deleteUnlessCapturePending(ids)

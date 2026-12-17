@@ -45,6 +45,7 @@ class RecipeCaptureVmTest {
     @Before fun open() = SafeFile.openAllForTest()
     @After fun close() {
         SafeFile.beforeRename = {}
+        coffee.crema.history.HistoryStore.freeSpaceForTest = null
         VmHarness.end(viewModels)
     }
 
@@ -1123,8 +1124,20 @@ class RecipeCaptureVmTest {
         assertTrue(controller.historyStoreForTest.isNativeCaptureRow(row.id))
         val raw = obj(assertNotNull(controller.historyStoreForTest.truthRowJsonForTest(row.id)))
         vm.editShot(row.id) { it.copy(rating = 5, notes = "Example sheet note") }
+        // A capture waiting when the write runs (#1082 review): refused, and
+        // the draft stays for the next Save, nothing written.
+        val history = controller.historyStoreForTest
+        val heads = history.recipeHeadPending
+        history.recipeHeadPending = { true }
+        try {
+            assertEquals(coffee.crema.history.ShotSaveResult.Refused, VmHarness.onMain("the refused save") { vm.saveShotEditsNow(row.id) })
+        } finally {
+            history.recipeHeadPending = heads
+        }
+        assertNotNull(vm.shotEdits.draftFor(row.id), "the draft stays")
+        assertEquals(raw, obj(assertNotNull(history.truthRowJsonForTest(row.id))), "nothing written")
         assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("the save") { vm.saveShotEditsNow(row.id) })
-        waitWork(controller)
+        assertNull(vm.shotEdits.draftFor(row.id), "saved: the draft goes")
         val patched = obj(assertNotNull(controller.historyStoreForTest.truthRowJsonForTest(row.id)))
         assertEquals(raw - "metadata", patched - "metadata", "only the metadata changed")
         assertEquals("Example sheet note", patched.getValue("metadata").jsonObject.getValue("notes").jsonPrimitive.content)
@@ -1154,16 +1167,26 @@ class RecipeCaptureVmTest {
         kotlinx.coroutines.runBlocking {
             assertTrue(history.save(listOf(ordinary, other).map { coffee.crema.history.StoredShot(id = it, completedAtMs = 50_000, durationMs = 30_000) }))
         }
-        // The disk is full until the reserve goes: the journal's write fails on space.
+        // The disk is full until the reserve goes: the journal's write fails
+        // on space, torn (no staged copy survives it), so the retry must
+        // prepare the shot again from its inbox entry.
         var failures = 0
-        SafeFile.beforeRename = { if (it.name == stagedFile.name && reserve.exists()) {
-            failures++
-            throw IOException("write failed: ENOSPC (No space left on device)")
+        var inboxAtRetry: List<String>? = null
+        SafeFile.beforeRename = { if (it.name == stagedFile.name) {
+            if (reserve.exists()) {
+                failures++
+                it.delete()
+                throw IOException("write failed: ENOSPC (No space left on device)")
+            }
+            if (inboxAtRetry == null) inboxAtRetry = controller.recipeInboxKindsForTest
         } }
+        // Too little room left to write the reserve again after the delivery.
+        coffee.crema.history.HistoryStore.freeSpaceForTest = { 4 * coffee.crema.history.StorageSpace.MB }
         finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
         // Only the first try failed: the second ran with the reserve gone.
         assertEquals(1, failures, "the first delivery failed on space")
-        assertTrue(controller.spaceReserveHeldForTest, "held again, the test's disk having room")
+        assertEquals(listOf("shot"), inboxAtRetry, "the inbox entry was kept for the retry")
+        assertFalse(controller.spaceReserveHeldForTest, "no room to hold it again yet")
         assertFalse(history.recipeBacklog(), "the shot landed on the second try")
         assertFalse(controller.recipeLibraryBlockedForTest)
         assertTrue(controller.recipeInboxKindsForTest.isEmpty())
@@ -1171,10 +1194,13 @@ class RecipeCaptureVmTest {
         assertEquals(22f, remaining(vm), "exactly one debit")
 
         val plan = coffee.crema.history.FreeUpPlan(Long.MAX_VALUE, listOf(ordinary), 0, 0)
+        // Free up space makes room: the reserve is held again (#1082 review).
+        coffee.crema.history.HistoryStore.freeSpaceForTest = null
         val freed = VmHarness.onMain("Free up space") { controller.freeUpSpace(plan) }
         assertNull(freed.refused)
         assertEquals(1, freed.deleted)
         assertNull(history.truthRowJsonForTest(ordinary))
+        VmHarness.idleUntil("the reserve written again") { controller.spaceReserveWork?.isCompleted != false && controller.spaceReserveHeldForTest }
         val delete = controller.deleteShot(other)
         VmHarness.idleUntil("the delete") { delete.isCompleted }
         assertNull(history.truthRowJsonForTest(other), "a history delete goes through too")

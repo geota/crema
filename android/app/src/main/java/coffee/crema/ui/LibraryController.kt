@@ -372,6 +372,21 @@ class LibraryController(
         withContext(Dispatchers.IO) { runCatching { spaceReserve.ensure(historyStore.freeBytes()) } }
     }
 
+    /**
+     * [keepSpaceReserve] in the background while the recipe route is open,
+     * whenever space may have come back: after a save, a delete, Free up
+     * space and a storage check (#1082 review). A capture cut that used it
+     * may have left too little to write it again right then.
+     */
+    private fun keepSpaceReserveSoon() {
+        if (!recipeRouteOpen || spaceReserve.held) return
+        spaceReserveWork = scope.launch { keepSpaceReserve() }
+    }
+
+    /** Test seam: the last background [keepSpaceReserveSoon]. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var spaceReserveWork: Job? = null
+
     /** Test seam: whether the space reserve is on disk. */
     @androidx.annotation.VisibleForTesting
     internal val spaceReserveHeldForTest: Boolean get() = spaceReserve.held
@@ -1297,6 +1312,7 @@ class LibraryController(
         // The statfs after a save, off the main thread (PR #1014 review 14).
         val free = withContext(Dispatchers.IO) { historyStore.freeBytes() }
         storageLevelIs(free)
+        keepSpaceReserveSoon()
     }
 
     /**
@@ -1306,7 +1322,10 @@ class LibraryController(
      * notice, once dismissed, comes back only after the space recovers and
      * runs low again.
      */
-    fun checkStorage() = storageLevelIs(historyStore.freeBytes())
+    fun checkStorage() {
+        storageLevelIs(historyStore.freeBytes())
+        keepSpaceReserveSoon()
+    }
 
     private fun storageLevelIs(freeBytes: Long) {
         val level = coffee.crema.history.StorageSpace.levelOf(freeBytes)
@@ -3388,37 +3407,41 @@ class LibraryController(
     /**
      * Remove a stored shot from the local history. Persisted: the returned job
      * completes once the ledger and the row's delete are on disk, or once a
-     * failed ledger save has put the row back.
+     * failed ledger save has left the row where it was. [ledgerSaved] runs
+     * once the ledger is on disk, before the row goes (the Visualizer
+     * tombstone: never for a delete that doesn't happen).
      */
-    fun deleteShot(id: String): Job {
+    fun deleteShot(id: String, ledgerSaved: () -> Unit = {}): Job {
         // Its import key goes on the deleted-shots ledger first (#723), so a
         // re-import of the same archive can't bring it back.
         val ledger = findShot(id)?.let { row -> noteShotsDeleted(listOf(row.deleting())) }
-        // Gone from every reader at once.
-        historyStore.forget(listOf(id))
         // The one way a row leaves the store: named (#310 P3a). The legacy
         // backend's list save goes first, so its series go only after. The
-        // row is already gone from memory, so the delete must reach the disk
-        // even if the ViewModel ends meanwhile (the user leaves right after):
-        // started whatever the scope's state, and not cancelled by it, or the
-        // row comes back at the next launch (#754).
+        // delete must reach the disk even if the ViewModel ends meanwhile
+        // (the user leaves right after): started whatever the scope's state,
+        // and not cancelled by it, or the row comes back at the next launch
+        // (#754).
         return scope.launch(start = CoroutineStart.ATOMIC) {
             withContext(NonCancellable) {
-                persistHistory()
-                deleteSavedForTest()
-                // The ledger reaches the disk before the row leaves it: a
-                // crash between the two then still keeps a re-import out.
-                // A ledger that didn't land keeps the row (#1034 A6): gone
-                // without its entry, a Merge from an older backup would
-                // bring it back after a restart.
+                // The ledger reaches the disk before the row is touched at
+                // all (#1034 A6): a crash after it still keeps a re-import
+                // out, and a ledger that didn't land leaves the row as it
+                // was. Hidden earlier, a save meanwhile (the legacy
+                // backend's whole-list write) would drop it without its
+                // entry, and a Merge from an older backup would bring it back.
                 if (ledger != null && !ledger.saved.await()) {
                     undoShotsDeleted(ledger)
-                    historyStore.unforget(listOf(id))
                     appendLog("Deleting shot $id failed: the deleted-shots list couldn't be saved")
                     notify("The shot wasn't deleted: Crema couldn't save its list of deleted shots")
                     return@withContext
                 }
+                ledgerSaved()
+                // Gone from every reader at once.
+                historyStore.forget(listOf(id))
+                persistHistory()
+                deleteSavedForTest()
                 historyStore.delete(listOf(id))
+                keepSpaceReserveSoon()
             }
         }
     }
@@ -5481,7 +5504,7 @@ class LibraryController(
      * Tags go on as a net change ([ShotEditDraft.applyTo]) and are marked once
      * with it (#626, #942), so the website's own tag edits stay.
      */
-    fun saveShotEdits(id: String, draft: coffee.crema.history.ShotEditDraft, nowMs: Long = System.currentTimeMillis()): coffee.crema.history.ShotSaveResult {
+    suspend fun saveShotEdits(id: String, draft: coffee.crema.history.ShotEditDraft, nowMs: Long = System.currentTimeMillis()): coffee.crema.history.ShotSaveResult {
         shotEditCounts.saveThread = Thread.currentThread().name.substringBefore(" @")
         val unchanged = coffee.crema.history.ShotSaveResult.Unchanged
         val refusal = coffee.crema.history.ShotSaveResult.Refused
@@ -5610,13 +5633,15 @@ class LibraryController(
 
     /**
      * [saveShotEdits] for a recipe-captured row (#1034): the native patch
-     * ([editNativeIfEnabled]), as a rating edit takes, with the same marks,
-     * PATCH and Decent re-send as the flat path. The native writer takes only
-     * the annotations; the row's recorded facts (its bag, dose, yield, time,
-     * grinder) stay as the capture wrote them, so a Save that changes one is
-     * refused, and no bag moves.
+     * ([HistoryStore.editNativeMetadata]), as a rating edit takes, with the
+     * same marks, PATCH and Decent re-send as the flat path. The native
+     * writer takes only the annotations; the row's recorded facts (its bag,
+     * dose, yield, time, grinder) stay as the capture wrote them, so a Save
+     * that changes one is refused, and no bag moves. Saved only once the
+     * write landed: a refusal (a capture waiting meanwhile) or a conflict
+     * keeps the draft, and says so.
      */
-    private fun saveNativeShotEdits(
+    private suspend fun saveNativeShotEdits(
         id: String,
         shot: ShotRow,
         target: ShotRow,
@@ -5629,8 +5654,9 @@ class LibraryController(
             notify("A recipe shot's bag, dose and other recorded facts can't be edited")
             return refusal
         }
+        val busy = "A recipe shot is still being saved. Try again in a moment."
         if (uiStore.recipeLibraryBlocked) {
-            notify("A recipe shot is still being saved. Try again in a moment.")
+            notify(busy)
             return refusal
         }
         val effects = coffee.crema.history.ShotEditEffects.between(shot, target)
@@ -5639,15 +5665,27 @@ class LibraryController(
         var marked = (effects.annotations || effects.barista) &&
             markForVisualizer(id, annotations = effects.annotations, barista = effects.barista)
         if (effects.tags && shot.visualizerId != null && visualizer.markTagEdited(id, shot.tags, target.tags)) marked = true
-        val routed = editNativeIfEnabled(id, { row ->
-            // Changed elsewhere since the check above: left as it is.
-            if (draft.conflicts(row).isEmpty()) draft.applyTo(row, freshBean) else row
-        }) {
-            saveMarkedEdit(marked)
-            if (effects.patch) schedulePatchEdited(id)
-            if (decent) resendDecent(id)
+        var conflict: ShotRow? = null
+        val written = try {
+            historyStore.editNativeMetadata(id) { row ->
+                // Changed elsewhere since the check above: nothing written.
+                if (draft.conflicts(row).isEmpty()) draft.applyTo(row, freshBean) else row.also { conflict = it }
+            }
+        } catch (e: Exception) {
+            appendLog("Native shot edit blocked: ${e.message}")
+            notify(busy)
+            return refusal
         }
-        return if (routed) coffee.crema.history.ShotSaveResult.Saved else refusal
+        conflict?.let { row -> return coffee.crema.history.ShotSaveResult.Conflict(draft.conflicts(row), row) }
+        if (written == null) {
+            appendLog("Native shot edit of $id didn't land")
+            notify("The shot's edits weren't saved. Try again in a moment.")
+            return refusal
+        }
+        saveMarkedEdit(marked)
+        if (effects.patch) schedulePatchEdited(id)
+        if (decent) resendDecent(id)
+        return coffee.crema.history.ShotSaveResult.Saved
     }
 
     /** Test-enabled native annotation route: no staged flat row or side file,

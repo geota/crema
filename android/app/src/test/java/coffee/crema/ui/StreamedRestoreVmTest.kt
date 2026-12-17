@@ -331,8 +331,9 @@ class StreamedRestoreVmTest {
             val file = backupWithShots(10, 1_790_000_000_000)
             vm.startRestoreFile(file, "ten", MainViewModel.RestoreMode.MERGE)
             VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
-            for (i in 0 until 5) vm.deleteShot("here$i")
-            VmHarness.idle()
+            // Each delete's rows go once its ledger entry is saved (#1082 review).
+            val deletes = (0 until 5).map { i -> checkNotNull(vm.deleteShot("here$i")) }
+            for (d in deletes) VmHarness.awaitJob("the delete", d)
             val before = vm.ui.value.userMessages.size
             vm.confirmRestore()
             VmHarness.idleUntil("the report again", 60_000) { vm.ui.value.restoreReport != null || vm.ui.value.userMessages.size > before }
@@ -397,8 +398,7 @@ class StreamedRestoreVmTest {
         val file = backupWithShots(3, 1_790_000_000_000)
         restoreAll(vm, file, MainViewModel.RestoreMode.MERGE)
         assertEquals(setOf("s0", "s1", "s2"), VmHarness.rows(vm).map { it.id }.toSet())
-        vm.deleteShot("s1")
-        VmHarness.idle()
+        VmHarness.awaitJob("the delete", checkNotNull(vm.deleteShot("s1")))
 
         // The records the first plan reads already hold the shot deleted here,
         // so either answer to the report runs from one read.
@@ -658,8 +658,9 @@ class StreamedRestoreVmTest {
             assertNotNull(vm.ui.value.restoreReport, "the first report is still open")
 
             // Room for all ten now: the first's run reads its backup again for them.
-            for (i in 0 until 5) vm.deleteShot("here$i")
-            VmHarness.idle()
+            // Each delete's rows go once its ledger entry is saved (#1082 review).
+            val deletes = (0 until 5).map { i -> checkNotNull(vm.deleteShot("here$i")) }
+            for (d in deletes) VmHarness.awaitJob("the delete", d)
             val asked = vm.ui.value.userMessages.size
             vm.confirmRestore()
             VmHarness.idleUntil("the report again", 60_000) { vm.ui.value.restoreReport != null || vm.ui.value.userMessages.size > asked }

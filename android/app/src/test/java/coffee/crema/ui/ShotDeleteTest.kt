@@ -42,8 +42,9 @@ class ShotDeleteTest {
         val vm = VmHarness.build(store)
         VmHarness.idleUntil("the history load", 10_000) { VmHarness.rows(vm).size == 2 }
 
+        // Gone once its deleted-shots entry is saved (#1082 review).
         vm.deleteShot("local")
-        VmHarness.idle()
+        VmHarness.idleUntil("the delete", 10_000) { VmHarness.rows(vm).size == 1 }
         assertEquals(listOf("synced"), VmHarness.rows(vm).map { it.id })
         assertTrue(vm.visualizer.shotTombstones.isEmpty(), "a never-uploaded shot leaves no tombstone")
 

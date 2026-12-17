@@ -29,6 +29,19 @@ class SpaceReserveTest {
         assertFalse(reserve.release(), "nothing left to release")
     }
 
+    /** The reserve holds real blocks, not a sparse file: releasing it frees them (#1082 review). */
+    @Test
+    fun `its blocks are allocated`() {
+        val file = dir.root.resolve(SpaceReserve.FILE_NAME)
+        val reserve = SpaceReserve(file, 4 * StorageSpace.MB)
+        assertTrue(reserve.ensure(Long.MAX_VALUE))
+        val du = runCatching {
+            ProcessBuilder("du", "-k", file.path).start().inputStream.bufferedReader().readText().trim().split(Regex("\\s+")).first().toLong()
+        }.getOrNull()
+        org.junit.Assume.assumeTrue("needs du", du != null)
+        assertTrue(du!! >= 4 * 1024, "allocated: $du KiB")
+    }
+
     @Test
     fun `a full disk is told from other failures`() {
         assertTrue(SpaceReserve.isOutOfSpace(IOException("write failed: ENOSPC (No space left on device)")))
