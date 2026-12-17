@@ -865,7 +865,7 @@ private fun PhoneShotDetail(
         dirty = unsaved,
         handleBack = false,
         onLeave = {
-            edits.discard()
+            edits.discard(stored.id)
             if (leavingBack) {
                 leavingBack = false
                 onBack()
@@ -887,7 +887,7 @@ private fun PhoneShotDetail(
         if (unsaved && leaveGuard != null) leaveGuard.leaveThen { confirmDelete = true } else confirmDelete = true
     }
     // A draft left from another shot (one opened from elsewhere) is dropped.
-    LaunchedEffect(stored.id) { if (edits.draft.let { it != null && it.shotId != stored.id }) edits.discard() }
+    LaunchedEffect(stored.id) { edits.draft?.takeIf { it.shotId != stored.id }?.let { edits.discard(it.shotId) } }
 
     Scaffold(
         topBar = {
@@ -1320,7 +1320,7 @@ private fun PhoneShotDetail(
             "x", coffee.crema.ui.components.DISCARD_CHANGES_LABEL,
             sub = if (unsaved) "Back to the saved shot" else "Nothing to discard",
             disabled = !unsaved,
-        ) { edits.discard() }
+        ) { edits.discard(shot.id) }
         CremaOverflowSheet(
             title = shotTitle(shot) + " · " + remember(shot.completedAtMs) {
                 java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(shot.completedAtMs))

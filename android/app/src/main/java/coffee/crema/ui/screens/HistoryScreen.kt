@@ -307,7 +307,7 @@ fun HistoryScreen(
     val draftRow = remember(ui.history.version, edits.draft?.shotId) { edits.draft?.shotId?.let { id -> ui.history[id] } }
     val unsaved = edits.unsaved(draftRow)
     val selected = shotDetailShown(listedSelection, draftRow, unsaved)
-    coffee.crema.ui.components.rememberConfirmLeave(dirty = unsaved, handleBack = unsaved, onLeave = edits::discard)
+    coffee.crema.ui.components.rememberConfirmLeave(dirty = unsaved, handleBack = unsaved, onLeave = { draftRow?.let { edits.discard(it.id) } })
     val leaveGuard = coffee.crema.ui.components.LocalLeaveGuard.current
     val pickShot: (String) -> Unit = { id ->
         if (id == selected?.id || leaveGuard == null) selectedId = id else leaveGuard.leaveThen { selectedId = id }
@@ -323,7 +323,7 @@ fun HistoryScreen(
     }
     // A draft left from a shot no longer on screen (deleted, or a swap) is dropped.
     LaunchedEffect(edits.draft?.shotId, draftRow == null) {
-        if (edits.draft != null && draftRow == null) edits.discard()
+        edits.draft?.takeIf { draftRow == null }?.let { edits.discard(it.shotId) }
     }
     // Whether the shot on screen has a replayable capture (#645), off the main thread.
     val selectedHasCapture by androidx.compose.runtime.produceState(false, selected?.id, ui.history.version) {
@@ -805,7 +805,7 @@ fun HistoryScreen(
                             stored = selected,
                             onDoseChange = { d -> vm.editShotDose(selected, d, gen) },
                             onSaveEdits = { vm.saveShotEdits(selected.id) },
-                            onDiscardEdits = vm::discardShotEdits,
+                            onDiscardEdits = { vm.discardShotEdits(selected.id) },
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                         )
                     }

@@ -3633,8 +3633,8 @@ class MainViewModel @JvmOverloads constructor(
         return result
     }
 
-    /** Drop every pending edit. */
-    fun discardShotEdits() = shotEdits.discard()
+    /** Drop [id]'s pending edits. */
+    fun discardShotEdits(id: String) = shotEdits.discard(id)
 
     // ── Brew Log (issue #10) ─────────────────────────────────────────
     /** Record a manual brew / guided-session result; debits the bag. */
