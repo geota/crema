@@ -471,8 +471,14 @@ class LibraryController(
             !uiStore.recipeLibraryBlocked && recipeFifoDelegate.isInitialized() && recipeFifo.inputSettled &&
             synchronized(recipeRouteLock) { recipeContexts.isEmpty() }
 
-    /** Arm through the route: [request] builds the arm from this cut's facts. */
-    internal suspend fun armRecipe(request: (JsonObject) -> String, atMs: Long) {
+    /**
+     * Arm through the route: [request] builds the arm from this cut's facts.
+     * The core's expected refusal (a flow on the DE1, a recipe already
+     * running) changed nothing: its message is returned, and the route goes
+     * on (#1064). Null once armed.
+     */
+    internal suspend fun armRecipe(request: (JsonObject) -> String, atMs: Long): String? {
+        var refusal: String? = null
         recipeCut(preflight = {
             check(recipeRouteReady && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
             check(recipeFifo.inputSettled && recipeContexts.isEmpty())
@@ -480,9 +486,13 @@ class LibraryController(
             val arm = pendingRecipeArm ?: run {
                 check(recovered == null)
                 val input = request(cut.facts())
-                val raw = try { bridge.recipeArmLocalJson(input) } catch (e: Exception) {
+                val raw = try { bridge.recipeArmLocalOutcomeJson(input) } catch (e: Exception) {
                     recipeArmUncertain = true
                     throw e
+                }
+                (json.parseToJsonElement(raw).jsonObject["refused"] as? JsonPrimitive)?.let {
+                    refusal = it.content
+                    return@recipeCut
                 }
                 RecipeArm(raw, atMs).also { pendingRecipeArm = it }
             }
@@ -493,6 +503,7 @@ class LibraryController(
             }
             pendingRecipeArm = null
         }
+        return refusal
     }
 
     /** Discrete non-physical transitions use the same UI/history/library cut
@@ -563,7 +574,9 @@ class LibraryController(
      * step change commits its checkpoint. [key] names the input, so only the
      * same input retries a delivery whose acknowledgement was lost. A close
      * the core can't prove without this cut's linked-group evidence is
-     * refused unchanged, then sent again with it.
+     * refused unchanged, then sent again with it. The core's expected
+     * refusal ("Finish steaming first") comes back as `{"refused": message}`:
+     * it changed nothing, and the route goes on (#1064).
      */
     internal suspend fun recipeHandInput(key: String, input: JsonObject, monoMs: Long, atMs: Long): JsonObject =
         recipeTransition(key, atMs, { it["capture"] as? JsonObject }, request = { cut ->
@@ -574,11 +587,11 @@ class LibraryController(
             }.toString()
         }, apply = { cut, request ->
             try {
-                bridge.recipeHandInputJson(request)
+                bridge.recipeHandInputOutcomeJson(request)
             } catch (e: coffee.crema.core.CremaException) {
                 if (e.message?.contains(coffee.crema.core.recipeGroupEvidenceRequired()) != true) throw e
                 val withEvidence = JsonObject(json.parseToJsonElement(request).jsonObject + ("groupEvidence" to cut.groupEvidence()))
-                bridge.recipeHandInputJson(withEvidence.toString())
+                bridge.recipeHandInputOutcomeJson(withEvidence.toString())
             }
         })
 
@@ -600,7 +613,7 @@ class LibraryController(
                 })
                 put("groupEvidence", cut.groupEvidence())
             }.toString()
-        }, apply = { _, input -> bridge.recipeActionJson(input) })
+        }, apply = { _, input -> bridge.recipeActionOutcomeJson(input) })
     }
 
     /**

@@ -227,6 +227,44 @@ class RecipeRunVmTest {
         assertEquals(RunPhase.Running, run(vm).view?.phase)
     }
 
+    @Test fun `while the DE1 steams, the arm, a hand action and a reading are refused by the core, a message only`() {
+        val vm = session()
+        fun state(state: Byte, sub: Byte) =
+            VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(state, sub), SystemClock.elapsedRealtime().toULong())
+        fun steamRefusals() = vm.ui.value.userMessages.count { "Finish steaming first" in it }
+        // #1064: no shell check; the core refuses, and the route goes on.
+        state(5, 5)
+        assertFalse(arm(vm), "the arm is refused")
+        VmHarness.idleUntil("the arm's refusal") { steamRefusals() == 1 }
+        assertFalse(run(vm).stopped, "a refused arm doesn't stop the route")
+        assertNull(run(vm).view?.runId, "nothing armed")
+
+        state(2, 0)
+        assertTrue(arm(vm))
+        state(5, 5)
+        // A pour while steaming isn't fed: the run stays armed.
+        for (g in listOf(0f, 5f, 5f)) {
+            vm.recipeRun.onReading(DeviceRole.CupScale, g, null)
+            VmHarness.advance(RecipeRunController.FEED_INTERVAL_MS + 50)
+        }
+        VmHarness.idleUntil("settled") { VmHarness.library(vm).recipeInputSettled }
+        assertEquals(RunPhase.Armed, run(vm).view?.phase, "a reading while steaming changes nothing")
+        assertFalse(run(vm).stopped, "a refused reading doesn't stop the route")
+
+        state(2, 0)
+        assertTrue(act(vm, RunActionKind.Start))
+        val first = assertNotNull(run(vm).view?.current)
+        state(5, 5)
+        assertFalse(act(vm, RunActionKind.Next), "Next is refused")
+        VmHarness.idleUntil("the hand action's refusal") { steamRefusals() == 2 }
+        assertFalse(run(vm).stopped, "a refused hand action doesn't stop the route")
+        assertEquals(first, run(vm).view?.current)
+
+        state(2, 0)
+        assertTrue(act(vm, RunActionKind.Next), "Next once the steam is done")
+        assertNotEquals(first, run(vm).view?.current)
+    }
+
     // ── Holds ────────────────────────────────────────────────────────────
 
     @Test fun `a running recipe locks the picks and holds the screen, saver, flash and keep-alive, an armed one only the screen`() {

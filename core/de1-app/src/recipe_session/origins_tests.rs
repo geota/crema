@@ -1022,3 +1022,38 @@ fn a_recipe_pour_that_never_began_offers_no_bare_retry() {
         vec![(MachineState::HotWater, true)]
     );
 }
+
+#[test]
+fn a_flow_on_the_de1_refuses_the_arm_and_a_hand_input_by_name() {
+    let latte = profile("profile:latte");
+    let mut core = synced(&latte);
+    let _ = core.on_notification(Source::De1State, &[5, 5], 3_000);
+    assert_eq!(
+        core.recipe_arm_refusal().as_deref(),
+        Some("Finish steaming first")
+    );
+    let at = now(crate::duration_to_ms(core.clock) + 1);
+    let refused = core
+        .recipe_attributed_arm_with_profiles(
+            doc(json!([water()])),
+            RunArm::default(),
+            BTreeMap::new(),
+            &RecipeFacts::default(),
+            &authority(),
+            at,
+        )
+        .unwrap_err();
+    assert_eq!(refused, "Finish steaming first");
+    let _ = core.on_notification(Source::De1State, &[2, 0], 4_000);
+    assert_eq!(core.recipe_arm_refusal(), None);
+    arm_local(&mut core, json!([water()]), &latte);
+    // A hand input while the DE1 steams names the flow, and changes nothing.
+    let _ = core.on_notification(Source::De1State, &[5, 5], 5_000);
+    let action = start_action(&core, "s_water001");
+    let at = now(crate::duration_to_ms(core.clock) + 1);
+    let refused = core
+        .recipe_live_hand_input(crate::RecipeHandInput::Action(action), at, None)
+        .unwrap_err();
+    assert_eq!(refused.message(), "Finish steaming first");
+    assert_eq!(statuses(&core)[0], StepStatus::Current);
+}

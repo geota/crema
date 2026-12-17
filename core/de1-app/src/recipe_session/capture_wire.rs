@@ -507,6 +507,15 @@ impl CremaCore {
         )?;
         encode(&session_capture(change, &r.facts)?)
     }
+    /// [`Self::recipe_arm_local_json`] with an expected refusal (a flow on
+    /// the DE1, a recipe already running: [`Self::recipe_arm_refusal`]) as
+    /// an ordinary result, `{"refused": message}`; any other error stays one.
+    pub fn recipe_arm_local_outcome_json(&mut self, request: &str) -> Result<String, String> {
+        if let Some(refusal) = self.recipe_arm_refusal() {
+            return encode(&json!({ "refused": refusal }));
+        }
+        self.recipe_arm_local_json(request)
+    }
     /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
     pub fn recipe_arm_headless_json(&mut self, request: &str) -> Result<String, String> {
         let r: HeadlessArmRequest = parse(request)?;
