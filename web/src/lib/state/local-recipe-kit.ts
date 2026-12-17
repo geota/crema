@@ -47,15 +47,33 @@ export const RECIPE_FIXTURE = { v: 1, id: 'recipe:example', name: 'Example', cre
 
 /**
  * Settle `p` on the controlled clock: 0 ms steps first (the fake Worker and
- * channel hops are zero-delay timers), then 1 ms steps for the few real
- * waits. Fails rather than hangs when it never settles.
+ * channel hops are zero-delay timers), then 1 ms steps for the timed waits.
+ * Fails rather than hangs when `ms` of test-clock time pass unsettled.
+ *
+ * The clock moves only while a fake timer is pending. With none, nothing on
+ * the test clock can settle `p`: it waits on real work (a module import, a
+ * file read, the history wasm's compile), which takes real time however far
+ * the fake clock runs. Each step is one real event-loop turn, so stepping the
+ * clock through such a wait spent the budget at the loop's speed, tens of
+ * steps per real millisecond: a wasm load slowed past ~100 ms on a busy CI
+ * runner failed with `never settled` (#1084, #1089). A real wait is bounded
+ * by the test's own timeout instead.
  */
 export async function drive<T>(p: Promise<T>, ms = 30_000): Promise<T> {
 	let out: { v?: T; e?: unknown; done: boolean } = { done: false };
 	p.then((v) => (out = { v, done: true }), (e) => (out = { e, done: true }));
 	for (let i = 0; i < 50 && !out.done; i++) await vi.advanceTimersByTimeAsync(0);
-	for (let t = 0; t < ms && !out.done; t++) await vi.advanceTimersByTimeAsync(1);
-	if (!out.done) throw new Error('never settled');
+	let spent = 0;
+	while (!out.done) {
+		if (vi.getTimerCount() === 0) {
+			// One real turn for the real work, the clock where it is.
+			await vi.advanceTimersByTimeAsync(0);
+			continue;
+		}
+		if (spent >= ms) throw new Error(`never settled in ${ms} ms of test-clock time`);
+		await vi.advanceTimersByTimeAsync(1);
+		spent++;
+	}
 	if (out.e !== undefined) throw out.e;
 	return out.v as T;
 }
