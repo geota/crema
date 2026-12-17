@@ -3472,3 +3472,107 @@ fn a_shot_opened_after_a_lost_flowing_report_is_not_judged_late() {
             .collect::<Vec<_>>()
     );
 }
+
+/// #1080: the nightly's case (seed b83eef5a), shrunk. On a burst-pace scale a
+/// 5 g hand lands on the cup 0.4 s into the pour, at a burst's first reading:
+/// judged across the 500 ms between bursts, the step is inside the band and
+/// reads as coffee (§3.5's limit), and the flow estimate, a few merged
+/// readings long since the tare, carried it over 0.5 g/s for the gate's
+/// whole hold. The gate opened on the hand at 4 ml poured; the hand lifting
+/// was then a disturbance after the gate, and the estimate ran on from its
+/// 5 g, an `EstimatedWeight` stop at a true 19.3 g of 36. The gate now asks
+/// the cup to have really gained its flow over the hold (`GATE_RISE_G`), so
+/// the lift is a disturbance before it: blind, late, never early. Every 5 to
+/// 8 g hand that opens a burst in the first second of flow holds the same.
+#[test]
+fn a_hand_held_still_at_a_bursts_start_never_stops_the_shot_early() {
+    let case = |at_ms: u64, grams: f32| RealCase {
+        setup: Case {
+            params: De1Params {
+                preinfusion: false,
+                ending: Ending::None,
+                idle_ignored: 2,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1000,
+            },
+            headspace_ml: 0.0,
+            lane_timeout_ms: 10_000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 800,
+            ghc_info: Some(0),
+            ledger: vec![],
+            ops: vec![Op::DoseScaleConnect],
+        },
+        pace: ScalePace {
+            every_ms: 100,
+            burst_ms: 500,
+            jitter_ms: 0,
+        },
+        jitter_seed: 1_351_334_638_987_819_811,
+        retention_g: 2.0,
+        dose_g: 14.0,
+        shots: vec![
+            (
+                vec![
+                    Op::DoseScaleConnect,
+                    Op::Advance { ms: 5_200 },
+                    Op::DoseScaleDrop,
+                    Op::Advance { ms: 8_700 },
+                ],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: None,
+                    during: vec![],
+                },
+            ),
+            (
+                vec![
+                    Op::Advance { ms: 200 },
+                    Op::Advance { ms: 21_700 },
+                    Op::Advance { ms: 13_400 },
+                    Op::DoseWeigh { grams: 0.0 },
+                    Op::DoseWeigh { grams: 14.0 },
+                    Op::Advance { ms: 23_800 },
+                    Op::Advance { ms: 7_800 },
+                    Op::DoseWeigh { grams: 14.0 },
+                    Op::Advance { ms: 5_900 },
+                    Op::Advance { ms: 3_900 },
+                ],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: Some(Disturbance::Touch {
+                        at_ms,
+                        grams,
+                        ms: 1_200,
+                    }),
+                    during: vec![],
+                },
+            ),
+        ],
+    };
+    for at_ms in [1_900, 2_400] {
+        for grams in [5.0, 6.0, 7.0, 8.0] {
+            let case = case(at_ms, grams);
+            let (world, _) = run_realistic(&case);
+            assert!(
+                !world
+                    .violations
+                    .iter()
+                    .any(|v| v.invariant == Invariant::NoEarlyStop),
+                "{grams} g at {at_ms}: {:?}",
+                world.violations
+            );
+            assert!(
+                world.stops.iter().all(|&(_, g)| g >= 33.0),
+                "{grams} g at {at_ms}: {:?}",
+                world.stops
+            );
+            let broken = unlisted(&case);
+            assert!(broken.is_empty(), "{grams} g at {at_ms}: {broken:#?}");
+        }
+    }
+}

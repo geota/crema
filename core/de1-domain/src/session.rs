@@ -240,6 +240,13 @@ pub const GATE_WEIGHT_G: f32 = 5.0;
 pub const GATE_FLOW_G_S: f32 = 0.5;
 /// How long the gate's condition must hold, so a bump can't open it.
 pub const GATE_HOLD: Duration = Duration::from_secs(1);
+/// What the cup must really gain over the gate's hold, grams: its flow over
+/// its hold, weighed. The scale's flow estimate alone carries a step for
+/// seconds where its window is sparse (a burst pace merges each burst into
+/// one reading), so a hand held still on the cup as the pour began opened
+/// the gate, and when it lifted, the estimate ran on from it, half a shot
+/// early (#1080).
+pub const GATE_RISE_G: f32 = GATE_FLOW_G_S * GATE_HOLD.as_secs_f32();
 /// With auto-tare off, a scale reading over this when a session opens refuses
 /// the weight stop for that session: the user's zero has something on it.
 pub const UNTARED_AT_OPEN_G: f32 = 5.0;
