@@ -608,6 +608,25 @@ describe('a factory reset', () => {
 		expect(opfs.dir('crema-saver')).toBeUndefined();
 	});
 
+	it('a persist() prompt that never answers does not hold the reset, and writes no copies', async () => {
+		const { lib, opfs } = setup({ showDirectoryPicker: null, persist: () => new Promise<boolean>(() => {}) });
+		await lib.load();
+		const importing = lib.importFiles([picked('photo-01.jpg', 1)], 1920);
+		// The photo is copied; the import now waits on the prompt.
+		while (![...(opfs.dir('crema-saver')?.entries.values() ?? [])].some((e) => e instanceof FakeDir && e.entries.size > 0)) {
+			await new Promise((r) => setTimeout(r, 0));
+		}
+		const outcome = await Promise.race([
+			stopSaverWrites().then(() => 'stopped'),
+			new Promise((r) => setTimeout(() => r('hung'), 500))
+		]);
+		expect(outcome).toBe('stopped');
+		expect((await importing).error).toBe('failed');
+		const base = opfs.dir('crema-saver')!;
+		expect(base.file('copies.json')).toBeUndefined();
+		expect([...base.entries.keys()].filter((n) => n.startsWith('copies-'))).toEqual([]);
+	});
+
 	it('a tab that freezes for a reset stops its saver writes', () => {
 		expect(saverWritesStopped()).toBe(false);
 		freezeCremaWrites({ storageProto: { setItem() {} }, indexedDB: new IDBFactory() });

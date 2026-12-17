@@ -312,11 +312,18 @@ export async function factoryResetLocalData(deps: FactoryResetDeps = {}): Promis
 	// The local recipe capture's journal and inbox (#1033 D): no completion
 	// outlives the history it would land in.
 	// The screensaver's copied photos and decode cache (#841): stop its
-	// writes, and wait for the ones in flight, first.
-	await stopSaverWrites();
+	// writes, and wait for the ones in flight, first. The wait is bounded:
+	// later writes are refused anyway, and the wipe always goes on. A write
+	// still running may land after the removal, so the folder is then
+	// reported, and the user runs the reset again.
+	const saverStopped = await withTimeout(stopSaverWrites(), deleteTimeoutMs).then(
+		() => true,
+		() => false
+	);
 	for (const name of [RECIPE_JOURNAL_NAME, RECIPE_INBOX_NAME, SAVER_OPFS_DIR]) {
 		if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, name))) databasesFailed.push(name);
 	}
+	if (!saverStopped && !databasesFailed.includes(SAVER_OPFS_DIR)) databasesFailed.push(SAVER_OPFS_DIR);
 
 	// Before any `crema.*` key goes: the marker must outlive every file it names (S10).
 	const privateRoot = await readPrivateRoot(deps.privateFiles ?? privateFilesRoot);

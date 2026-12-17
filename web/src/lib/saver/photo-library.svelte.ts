@@ -516,6 +516,9 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 	#epoch = 0;
 	/** Set by {@link stopWrites}: this library writes nothing more. */
 	#halted = false;
+	/** Rejects once {@link stopWrites} runs: a wait raced against it ends then. */
+	#halt: Promise<never>;
+	#haltNow: () => void = () => {};
 	#lane: Promise<unknown> = Promise.resolve();
 	#loading: Promise<void> | null = null;
 	#cache: Map<string, CacheItem> | null = null;
@@ -538,6 +541,10 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 		this.#heic = deps.heic ?? false;
 		this.#cacheBytes = deps.cacheBytes ?? null;
 		this.#canWrite = deps.canWriteFiles ?? defaultCanWrite();
+		this.#halt = new Promise<never>((_, reject) => {
+			this.#haltNow = () => reject(resetting());
+		});
+		this.#halt.catch(() => {});
 		onStopSaverWrites(() => this.stopWrites());
 	}
 
@@ -612,6 +619,7 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 	async stopWrites(): Promise<void> {
 		this.#halted = true;
 		this.#epoch++;
+		this.#haltNow();
 		await this.settled();
 	}
 
@@ -799,6 +807,11 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 		const next = this.#lane.then(guarded, guarded);
 		this.#lane = next.catch(() => {});
 		return next;
+	}
+
+	/** Settle like `p`, or reject as soon as a factory reset stops the writes. */
+	#untilStopped<T>(p: Promise<T>): Promise<T> {
+		return this.#stopped() ? Promise.reject(resetting()) : Promise.race([p, this.#halt]);
 	}
 
 	/** A factory reset is under way: no write may start. */
@@ -999,12 +1012,13 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 			}
 			const previous = this.#copyIndex;
 			// The first import's answer is kept; asked here when the click came before the load.
+			// The browser's persist() can wait on a prompt: a reset doesn't wait for it.
 			const persisted = askPersist
-				? await askPersist
+				? await this.#untilStopped(askPersist)
 				: previous
 					? previous.persisted
 					: this.#persist
-						? await this.#persist().catch(() => false)
+						? await this.#untilStopped(this.#persist().catch(() => false))
 						: null;
 			const index: CopyIndex = {
 				v: 1,
