@@ -178,7 +178,7 @@ export class RecipeCaptureCoordinator {
 	/**
 	 * Send `send`, with this cut's group proof when the core asks for it.
 	 * The core's typed refusal of an action ("It's paused · Resume first",
-	 * "Recipe input requires a quiet ordered local run" while a flow runs)
+	 * "Finish steaming first" while a flow runs)
 	 * changed nothing: it is an ordinary answer, not a halt. Every thrown
 	 * error, a capture that couldn't be built or proven included, and a
 	 * refused reading or tick stay failures, which halt recipe input.

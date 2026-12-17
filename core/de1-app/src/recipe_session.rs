@@ -1286,6 +1286,26 @@ impl CremaCore {
         Ok(out)
     }
 
+    /// Why a recipe can't arm now, if it can't: a flow on the DE1 (its
+    /// note, "Finish steaming first"), or a recipe already running. An
+    /// expected refusal: it changes nothing, and the shell shows it.
+    #[must_use]
+    pub fn recipe_arm_refusal(&self) -> Option<String> {
+        match self.pick_lock() {
+            Some(lock) if lock.reason != PickLockReason::Brew => Some(lock.note),
+            Some(_) => Some("Finish the current recipe first".to_owned()),
+            None if self
+                .user_session
+                .recipe_run
+                .as_ref()
+                .is_some_and(|run| matches!(run.phase(), RunPhase::Running | RunPhase::Paused)) =>
+            {
+                Some("Finish the current recipe first".to_owned())
+            }
+            None => None,
+        }
+    }
+
     /// Whether any selection may change right now. A hand clock locks only
     /// once started; an armed or parked recipe does not. Physical machine
     /// activity always wins, including a shot still settling its result.
@@ -1446,14 +1466,8 @@ impl CremaCore {
         {
             return Err("Recipe arm requires the local history authority".into());
         }
-        if self.pick_lock().is_some()
-            || self
-                .user_session
-                .recipe_run
-                .as_ref()
-                .is_some_and(|run| matches!(run.phase(), RunPhase::Running | RunPhase::Paused))
-        {
-            return Err("Finish the current recipe or physical flow first".into());
+        if let Some(refusal) = self.recipe_arm_refusal() {
+            return Err(refusal);
         }
         if let Some(issue) = validate_recipe(&doc, facts)
             .into_iter()
@@ -1597,12 +1611,16 @@ impl CremaCore {
         hand_only: bool,
         has_linked_rows: Option<bool>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
+        // A flow on the DE1 says which ("Finish steaming first").
+        if let Some(lock) = self
+            .pick_lock()
+            .filter(|lock| lock.reason != PickLockReason::Brew)
+        {
+            return Err(RecipeActionError::refused(lock.note));
+        }
         if self.read_only
             || !self.user_session.recipe_attribution
             || !self.pending_recipe_handoffs.is_empty()
-            || self
-                .pick_lock()
-                .is_some_and(|lock| lock.reason != PickLockReason::Brew)
             || at.mono_ms < duration_to_ms(self.clock)
         {
             return Err(RecipeActionError::refused(
