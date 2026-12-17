@@ -192,6 +192,50 @@ fn a_bump_never_opens_the_gate() {
     assert_eq!(reason, StopReason::Volume, "no estimate from an empty cup");
 }
 
+/// #1080: a hand held still on the cup as the pour begins, on a 10 Hz scale
+/// that delivers its readings in bursts of five every 500 ms. Each burst
+/// lands within a few ms, so the flow estimate takes it as one reading, and
+/// the hand's 5 g step, judged across the 500 ms between bursts, is inside
+/// the band and reads as coffee. A few sparse readings long, the estimate
+/// carries the step for over a second; the cup gained nothing over the hold,
+/// so the gate stays shut, and the hand lifting inside a burst is a
+/// disturbance before the gate: blind, late, never early. Opened on the hand,
+/// the lift was a disturbance after it, and the estimate counted on from the
+/// hand's 5 g at 6 ml poured, far short of the target.
+#[test]
+fn a_hand_held_still_never_opens_the_gate() {
+    let mut core = espresso(36.0);
+    let mut pour = Pour::from(100, 30.0);
+    let mut stop = None;
+    while pour.t < 90_000 && stop.is_none() {
+        pour.t += 100;
+        let mut reasons = vec![];
+        let o = core.on_notification(Source::De1ShotSample, &sample((pour.t / 8) as u16), pour.t);
+        reasons.extend(stop_reasons(&o));
+        pour.poured_ml = pour.poured_ml.max(core.pour_ml());
+        if pour.t.is_multiple_of(500) {
+            for i in 0..5 {
+                let weighed = pour.t - 400 + i * 100;
+                let hand = if (1_100..=2_200).contains(&weighed) {
+                    5.0
+                } else {
+                    0.0
+                };
+                let o = core.on_notification(
+                    Source::ScaleWeight,
+                    &bookoo(pour.cup_g() + hand),
+                    pour.t + 1 + i,
+                );
+                reasons.extend(stop_reasons(&o));
+            }
+        }
+        reasons.extend(stop_reasons(&core.on_tick(pour.t + 10)));
+        stop = reasons.first().map(|r| (*r, pour.cup_g()));
+    }
+    ends_late(stop);
+    assert!(core.espresso_weight_blind(), "disturbed before the gate");
+}
+
 /// Mutation check 8: a passed limit doesn't rearm when the scale is lost
 /// after the gate; the estimate stops the shot near its target.
 #[test]

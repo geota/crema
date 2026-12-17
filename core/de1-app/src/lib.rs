@@ -1008,8 +1008,8 @@ pub struct CremaCore {
     /// moving (→ suppress). `None` when not settling.
     untared_settle: Option<UntaredSettle>,
     /// Since when the cup-trust gate's condition has held, this session
-    /// (`DESIGN.md` §3.4).
-    gate_since: Option<Duration>,
+    /// (`DESIGN.md` §3.4), and the net weight then.
+    gate_since: Option<(Duration, f32)>,
     /// When the last DE1 sample arrived: `last` pairs only with one under
     /// 1 s old.
     last_sample_at: Option<Duration>,

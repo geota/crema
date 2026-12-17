@@ -9,8 +9,8 @@
 use std::time::Duration;
 
 use de1_domain::session::{
-    ActiveMode, Baseline, Blocked, EMPTY_CUP_G, GATE_FLOW_G_S, GATE_HOLD, GATE_WEIGHT_G,
-    LastTrusted, UNTARED_AT_OPEN_G,
+    ActiveMode, Baseline, Blocked, EMPTY_CUP_G, GATE_FLOW_G_S, GATE_HOLD, GATE_RISE_G,
+    GATE_WEIGHT_G, LastTrusted, UNTARED_AT_OPEN_G,
 };
 
 use crate::{CremaCore, SettleEntry, UntaredSettle};
@@ -79,7 +79,8 @@ impl CremaCore {
     /// §3.4).
     ///
     /// - `Tared` becomes `Trusted` once weight is at least 5 g and scale flow
-    ///   at least 0.5 g/s, held for 1 s: a bump can't open it.
+    ///   at least 0.5 g/s, held for 1 s, and the cup really gained 0.5 g
+    ///   over it: a bump, or a hand held still on the cup, can't open it.
     /// - `Trusted` refreshes `last` on each reading, but only beside a sample
     ///   under 1 s old, and falls back to `Tared` under 3 g.
     pub(crate) fn update_trust(&mut self, net_g: f32, flow_g_s: f32, now: Duration) {
@@ -101,8 +102,11 @@ impl CremaCore {
         match session.baseline {
             Baseline::Tared => {
                 if net_g >= GATE_WEIGHT_G && flow_g_s >= GATE_FLOW_G_S {
-                    let since = *self.gate_since.get_or_insert(now);
-                    if now.saturating_sub(since) >= GATE_HOLD && fresh_sample {
+                    let (since, from_g) = *self.gate_since.get_or_insert((now, net_g));
+                    if now.saturating_sub(since) >= GATE_HOLD
+                        && net_g - from_g >= GATE_RISE_G
+                        && fresh_sample
+                    {
                         session.trusted(last);
                     }
                 } else {

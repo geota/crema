@@ -604,7 +604,9 @@ pub struct World {
     /// lost after it is the estimate's to finish (REVIEW-414 M1). `gate_seen`
     /// is I13's coarser view, which ignores the flow.
     trust_flow: FlowEstimator,
-    trust_since: Option<u64>,
+    /// Since when, and the reading then: the cup must gain 0.5 g over the
+    /// hold, as the core's gate asks (#1080).
+    trust_since: Option<(u64, f32)>,
     trusted: bool,
     /// The true cup at the last reading, grams.
     last_cup_g: f32,
@@ -2597,8 +2599,8 @@ impl World {
             .update(grams, Duration::from_millis(self.now))
             .flow;
         if grams >= 5.0 && flow >= 0.5 {
-            let since = *self.trust_since.get_or_insert(self.now);
-            self.trusted = self.now.saturating_sub(since) >= 1_000;
+            let (since, from_g) = *self.trust_since.get_or_insert((self.now, grams));
+            self.trusted = self.now.saturating_sub(since) >= 1_000 && grams - from_g >= 0.5;
         } else {
             self.trust_since = None;
         }
