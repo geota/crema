@@ -17,6 +17,8 @@ import type {
 } from '#lib/core/crema-core.js';
 import {
 	saverBeanLineJson,
+	saverCacheBytes as coreSaverCacheBytes,
+	saverPhotoCap as coreSaverPhotoCap,
 	saverBusyJson,
 	saverFrameJson,
 	saverStatusLinesJson
@@ -63,4 +65,14 @@ export function saverFrame(input: SaverFrameInput): SaverFrame {
 	} catch {
 		return { dimClock: false, swapCorner: false, driftX: 0, driftY: 0, rotation: 0 };
 	}
+}
+
+/** The newest photos the slideshow keeps from a folder or an import. */
+export function saverPhotoCap(): number {
+	return coreSaverPhotoCap();
+}
+
+/** The size cap, in bytes, of the downscaled-photo cache. */
+export function saverCacheBytes(): number {
+	return coreSaverCacheBytes();
 }

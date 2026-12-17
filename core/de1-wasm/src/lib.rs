@@ -1135,6 +1135,21 @@ pub fn keep_awake_minute_choices(saver_min: u32, chosen: Option<u32>) -> Vec<u32
 /// The minutes a timed "Keep screen awake" hold runs: at least one, and never
 /// ending before the saver starts (X41). See
 /// `de1_domain::keep_awake_effective_minutes`.
+/// The newest photos a screensaver slideshow keeps (SS2, #841).
+#[wasm_bindgen(js_name = saverPhotoCap)]
+#[must_use]
+pub fn saver_photo_cap() -> u32 {
+    de1_domain::SAVER_PHOTO_CAP
+}
+
+/// The size cap, in bytes, of the screensaver's downscaled-photo cache.
+#[wasm_bindgen(js_name = saverCacheBytes)]
+#[must_use]
+#[allow(clippy::cast_precision_loss)] // 150 MiB is exact in an f64
+pub fn saver_cache_bytes() -> f64 {
+    de1_domain::SAVER_CACHE_BYTES as f64
+}
+
 #[wasm_bindgen(js_name = keepAwakeEffectiveMinutes)]
 #[must_use]
 pub fn keep_awake_effective_minutes(minutes: u32, saver_min: u32) -> u32 {

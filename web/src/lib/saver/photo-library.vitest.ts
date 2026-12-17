@@ -15,7 +15,10 @@ import {
 	type SaverHandleStore,
 	type SaverPhotoLibraryDeps
 } from './photo-library.svelte';
-import { SAVER_PHOTO_CAP, type SaverFolderState } from './photo-types';
+import type { SaverFolderState } from './photo-types';
+import { saverPhotoCap } from './rules';
+
+const CAP = saverPhotoCap();
 
 // ── A file system in memory: a live folder and the private file system ──
 
@@ -189,7 +192,7 @@ describe('helpers', () => {
 describe('a live folder', () => {
 	it('lists top-level images newest first, at most 500, with the total', async () => {
 		const { lib, folder, handles } = setup();
-		for (let i = 0; i < SAVER_PHOTO_CAP + 3; i++) folder.add(`photo-${String(i).padStart(3, '0')}.jpg`, 10_000 + i);
+		for (let i = 0; i < CAP + 3; i++) folder.add(`photo-${String(i).padStart(3, '0')}.jpg`, 10_000 + i);
 		folder.add('notes.txt', 99_999);
 		folder.add('photo-new.heic', 99_999);
 		const sub = new FakeDir('older');
@@ -199,8 +202,8 @@ describe('a live folder', () => {
 
 		await lib.load();
 		const state = ready(lib.folder);
-		expect(state).toMatchObject({ name: 'Pictures/Crema', live: true, total: SAVER_PHOTO_CAP + 3 });
-		expect(state.photos).toHaveLength(SAVER_PHOTO_CAP);
+		expect(state).toMatchObject({ name: 'Pictures/Crema', live: true, total: CAP + 3 });
+		expect(state.photos).toHaveLength(CAP);
 		expect(state.photos[0].name).toBe('photo-502.jpg');
 		expect(state.photos.at(-1)?.name).toBe('photo-003.jpg');
 		expect(state.photos.map((p) => p.lastModified)).toEqual([...state.photos.map((p) => p.lastModified)].sort((a, b) => b - a));
@@ -471,10 +474,10 @@ describe('a copied folder', () => {
 	it('caps the copies at the newest 500', async () => {
 		const { lib } = setup(copyMode);
 		await lib.load();
-		const files = Array.from({ length: SAVER_PHOTO_CAP + 2 }, (_, i) => picked(`photo-${i}.jpg`, i + 1));
+		const files = Array.from({ length: CAP + 2 }, (_, i) => picked(`photo-${i}.jpg`, i + 1));
 		const result = await lib.importFiles(files, 1920);
-		expect(result).toEqual({ copied: SAVER_PHOTO_CAP, skipped: 0, total: SAVER_PHOTO_CAP + 2 });
-		expect(ready(lib.folder).photos[0].name).toBe(`photo-${SAVER_PHOTO_CAP + 1}.jpg`);
+		expect(result).toEqual({ copied: CAP, skipped: 0, total: CAP + 2 });
+		expect(ready(lib.folder).photos[0].name).toBe(`photo-${CAP + 1}.jpg`);
 	});
 
 	it('removes an unfinished import at load', async () => {

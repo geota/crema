@@ -31,16 +31,14 @@
 import {
 	SAVER_DB_NAME,
 	SAVER_OPFS_DIR,
-	SAVER_PHOTO_CAP,
 	type SaverFolderState,
 	type SaverPhoto,
 	type SaverPhotoSource
 } from './photo-types.js';
+import { saverCacheBytes, saverPhotoCap } from './rules.js';
 
 export { SAVER_DB_NAME, SAVER_OPFS_DIR };
 
-/** The decode cache's size cap (Android's `SAVER_CACHE_BYTES`). */
-export const SAVER_CACHE_BYTES = 150 * 1024 * 1024;
 /** Never decode a long edge beyond this, whatever the screen. */
 export const SAVER_MAX_EDGE = 2560;
 /** The settings strip's thumbnails. */
@@ -305,7 +303,7 @@ async function listFolder(
 		found.push({ name: entry.name, lastModified: file.lastModified, size: file.size });
 	}
 	found.sort(newestFirst);
-	return { found: found.slice(0, SAVER_PHOTO_CAP), total: found.length };
+	return { found: found.slice(0, saverPhotoCap()), total: found.length };
 }
 
 function parseCopyIndex(text: string): CopyIndex | null {
@@ -498,7 +496,8 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 	readonly #persist: (() => Promise<boolean>) | null;
 	readonly #now: () => number;
 	readonly #heic: boolean;
-	readonly #cacheBytes: number;
+	/** Null: the core's cap. */
+	readonly #cacheBytes: number | null;
 	readonly #canWrite: boolean;
 
 	#handle: FileSystemDirectoryHandle | null = null;
@@ -528,7 +527,7 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 		this.#persist = deps.persist === undefined ? defaultPersist() : deps.persist;
 		this.#now = deps.now ?? Date.now;
 		this.#heic = deps.heic ?? false;
-		this.#cacheBytes = deps.cacheBytes ?? SAVER_CACHE_BYTES;
+		this.#cacheBytes = deps.cacheBytes ?? null;
 		this.#canWrite = deps.canWriteFiles ?? defaultCanWrite();
 	}
 
@@ -929,7 +928,7 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 		const folderName = topLevel.find((f) => f.webkitRelativePath)?.webkitRelativePath.split('/')[0] ?? 'Imported photos';
 		// Every image type is tried: HEIC copies where the browser decodes it.
 		const images = topLevel.filter((f) => isSaverImage(f.name, f.type, true)).sort(newestFirst);
-		const chosen = images.slice(0, SAVER_PHOTO_CAP);
+		const chosen = images.slice(0, saverPhotoCap());
 		const total = images.length;
 		const base = this.#canWrite ? await this.#base(true).catch(() => null) : null;
 		if (!base) return { copied: 0, skipped: 0, total, error: 'unsupported' };
@@ -1085,11 +1084,12 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 		await writeFile(dir, name, blob);
 		cache.set(name, { bytes: blob.size, usedAt: this.#now() });
 		// Least recently used out, never the one just written.
+		const cap = this.#cacheBytes ?? saverCacheBytes();
 		let bytes = 0;
 		for (const item of cache.values()) bytes += item.bytes;
 		const oldest = [...cache.entries()].filter(([n]) => n !== name).sort((a, b) => a[1].usedAt - b[1].usedAt);
 		for (const [n, item] of oldest) {
-			if (bytes <= this.#cacheBytes) break;
+			if (bytes <= cap) break;
 			try {
 				await removeEntry(dir, n);
 				cache.delete(n);

@@ -29,6 +29,13 @@ use typeshare::typeshare;
 /// it. Android's `APP_SLEEP_WINDOW_MS`.
 pub const SAVER_ATTRIBUTION_WINDOW_MS: u64 = 15_000;
 
+/// The newest photos a slideshow keeps from a folder or an import. The
+/// count it shows still includes the older ones.
+pub const SAVER_PHOTO_CAP: u32 = 500;
+
+/// The size cap of the cache of downscaled photos.
+pub const SAVER_CACHE_BYTES: u64 = 150 * 1024 * 1024;
+
 /// Sleep and its `GoingToSleep` run-up both count as "the machine is down".
 fn is_asleep(state: Option<MachineState>) -> bool {
     matches!(
@@ -296,6 +303,12 @@ mod tests {
     use MachineState::{Espresso, GoingToSleep, Idle, Sleep, Steam};
 
     const T: u64 = 1_000_000;
+
+    #[test]
+    fn the_photo_limits_match_android_ss2() {
+        assert_eq!(SAVER_PHOTO_CAP, 500);
+        assert_eq!(SAVER_CACHE_BYTES, 150 * 1024 * 1024);
+    }
 
     #[test]
     fn an_external_sleep_raises_the_saver() {

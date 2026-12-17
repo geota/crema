@@ -16,7 +16,8 @@
 	 */
 	import type { Attachment } from 'svelte/attachments';
 	import { getSaverPhotoLibrary, type SaverPhotoLibrary } from '#lib/saver/photo-library.svelte.js';
-	import { SAVER_PHOTO_CAP, type SaverPhoto } from '#lib/saver/photo-types.js';
+	import type { SaverPhoto } from '#lib/saver/photo-types.js';
+	import { saverPhotoCap } from '#lib/saver/rules.js';
 	import StRow from './StRow.svelte';
 	import StButton from './StButton.svelte';
 
@@ -47,7 +48,7 @@
 	function photoCount(state: typeof folder, copied: boolean): string {
 		if (state.kind !== 'ready') return '';
 		if (state.photos.length === 0) return `No photos in ${state.name}`;
-		if (state.total > SAVER_PHOTO_CAP) return `Showing the newest ${count(state.photos.length)} of ${count(state.total)}`;
+		if (state.total > saverPhotoCap()) return `Showing the newest ${count(state.photos.length)} of ${count(state.total)}`;
 		const n = state.photos.length;
 		return copied ? `Copied ${count(n)} ${n === 1 ? 'photo' : 'photos'}` : `${count(n)} ${n === 1 ? 'photo' : 'photos'}`;
 	}

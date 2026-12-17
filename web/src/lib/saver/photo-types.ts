@@ -38,16 +38,13 @@ export type SaverFolderState =
 			readonly name: string;
 			/** A live handle (true) or a copied import (false). */
 			readonly live: boolean;
-			/** Newest first, at most {@link SAVER_PHOTO_CAP}. */
+			/** Newest first, at most the core's `saverPhotoCap()`. */
 			readonly photos: readonly SaverPhoto[];
 			/** Images in the folder, before the cap. */
 			readonly total: number;
 			/** `Date.now()` of the last listing or import. */
 			readonly checkedAtMs: number;
 	  };
-
-/** The carousel uses the newest 500 photos. */
-export const SAVER_PHOTO_CAP = 500;
 
 /** A live folder is listed again this often while the saver is up. */
 export const SAVER_RELIST_MS = 15 * 60_000;

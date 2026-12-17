@@ -635,8 +635,9 @@ pub use saver::{
     saver_bean_line_json, saver_status_lines, saver_status_lines_json,
 };
 pub use saver_presence::{
-    SAVER_ATTRIBUTION_WINDOW_MS, SaverBusyInput, SaverChange, SaverFrame, SaverFrameInput,
-    SaverPresence, saver_busy, saver_busy_json, saver_dims, saver_frame, saver_frame_json,
+    SAVER_ATTRIBUTION_WINDOW_MS, SAVER_CACHE_BYTES, SAVER_PHOTO_CAP, SaverBusyInput, SaverChange,
+    SaverFrame, SaverFrameInput, SaverPresence, saver_busy, saver_busy_json, saver_dims,
+    saver_frame, saver_frame_json,
 };
 pub use scale_buttons::{
     BUTTON_ACTIONS, BUTTON_PILL_MS, BUTTON_PILL_WITH_ACTION_MS, ButtonAction, ButtonContext,
