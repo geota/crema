@@ -4998,6 +4998,10 @@ impl CremaBridge {
             return Ok(result);
         }
         let mut value: serde_json::Value = serde_json::from_str(&result).map_err(crema_err)?;
+        // A refusal (`{"refused": …}`) carries no output to strip.
+        if value.get("refused").is_some() {
+            return Ok(result);
+        }
         value["output"]["commands"] = serde_json::json!([]);
         serde_json::to_string(&value).map_err(crema_err)
     }
@@ -5139,6 +5143,12 @@ impl CremaBridge {
     pub fn recipe_arm_local_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_arm_local_json(&request))
     }
+    /// Arm, with an expected refusal (a flow on the DE1, a recipe already
+    /// running) as an ordinary result, `{"refused": message}`: it changed
+    /// nothing. A thrown error is a failure (#1064).
+    pub fn recipe_arm_local_outcome_json(&self, request: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_arm_local_outcome_json(&request))
+    }
     pub fn recipe_checkpoint_local_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_checkpoint_local_json(&request))
     }
@@ -5216,12 +5226,23 @@ impl CremaBridge {
     pub fn recipe_hand_input_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_hand_input_json(&request)))
     }
+    /// Hand input to the run, with an expected refusal ("Finish steaming
+    /// first") as an ordinary result, `{"refused": message}`: it changed
+    /// nothing. A thrown error is a failure the shell halts on (#1064).
+    pub fn recipe_hand_input_outcome_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_hand_input_outcome_json(&request)))
+    }
     pub fn recipe_runner_action_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_runner_action_json(&request)))
     }
     /// A run action from this app's UI, Start included (§3.7).
     pub fn recipe_action_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_action_json(&request)))
+    }
+    /// [`Self::recipe_action_json`] with an expected refusal as an ordinary
+    /// result, `{"refused": message}`: it changed nothing and sent nothing.
+    pub fn recipe_action_outcome_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_action_outcome_json(&request)))
     }
     /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
     pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {

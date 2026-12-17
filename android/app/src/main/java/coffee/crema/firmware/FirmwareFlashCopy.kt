@@ -113,7 +113,7 @@ fun blockerText(b: FlashBlocker): String = when (b) {
     FlashBlocker.RefillStopped -> "The DE1 gave up refilling. Refill the water tank first."
     FlashBlocker.MachineError -> "The DE1 reports an error. Clear it first."
     FlashBlocker.ShotInProgress -> "Wait for the shot, steam or hot water to finish."
-    FlashBlocker.GuidedBrewActive -> "Finish the guided brew first."
+    FlashBlocker.GuidedBrewActive -> "Finish the recipe first."
     FlashBlocker.ProfileUploading -> "Wait for the profile upload to finish."
     FlashBlocker.MaintenanceRunning -> "Wait for the cleaning or descaling cycle to finish."
     FlashBlocker.LowPower -> "Plug this device in, or charge it above 50 %."

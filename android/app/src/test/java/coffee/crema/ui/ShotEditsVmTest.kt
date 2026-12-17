@@ -163,7 +163,7 @@ class ShotEditsVmTest {
         val gen = vm.shotEdits.generation
         vm.editMany()
         vm.editShotBean(before, null)
-        vm.discardShotEdits()
+        vm.discardShotEdits("s")
         assertNull(vm.shotEdits.draft)
         assertFalse(vm.shotEdits.unsaved(before))
         assertEquals(gen + 1, vm.shotEdits.generation, "the fields reset")
@@ -196,6 +196,31 @@ class ShotEditsVmTest {
         assertTrue(vm.shotEdits.unsaved(before), "a changed note counts")
     }
 
+    /** #1082 review: a slow Save of shot A ends after the user discarded A
+     * and typed notes on shot B. A's Save and a Discard of A leave B's draft. */
+    @Test
+    fun `a slow Save of one shot keeps the next shot's draft`() {
+        val vm = vmWith(listOf(bag("a")), listOf(shot("s"), shot("t", beanId = null, bagDebit = null)))
+        vm.editShot("s") { it.copy(notes = "Example note A") }
+        val saving = kotlin.test.assertNotNull(vm.shotEdits.draftFor("s"), "the draft A's Save took")
+        // While A's Save waits on the history writer: Discard A, then type on B.
+        vm.discardShotEdits("s")
+        vm.editShot("t") { it.copy(notes = "Example note B") }
+        val gen = vm.shotEdits.generation
+        // A's Save ends.
+        vm.shotEdits.saved(saving, vm.row("s"))
+        assertEquals("Example note B", vm.shotEdits.draftFor("t")?.notes, "B's notes stay")
+        assertEquals(gen, vm.shotEdits.generation, "B's fields aren't reset")
+        vm.shotEdits.saved(saving, null)
+        vm.discardShotEdits("s")
+        assertEquals("Example note B", vm.shotEdits.draftFor("t")?.notes, "a Discard of A leaves B's notes")
+        assertEquals(gen, vm.shotEdits.generation)
+        assertTrue(vm.save("t"))
+        VmHarness.idle()
+        assertEquals("Example note B", vm.row("t").notes)
+        assertNull(vm.shotEdits.draft)
+    }
+
     @Test
     fun `Discard changes puts the saved shot back on screen`() {
         val vm = vmWith(listOf(bag("a")), listOf(shot()))
@@ -203,7 +228,7 @@ class ShotEditsVmTest {
         vm.editMany()
         assertEquals(20f, vm.shotEdits.shown(before).doseG)
         val counts = vm.counts()
-        vm.discardShotEdits()
+        vm.discardShotEdits("s")
         assertFalse(vm.shotEdits.unsaved(before), "Save and Discard changes grey out")
         assertSame(before, vm.shotEdits.shown(before), "the detail shows the shot as saved")
         assertEquals("weighed on Lunar", shotDoseCaption(vm.shotEdits.shown(before), pending = false, weightUnit = "g"))

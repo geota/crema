@@ -427,6 +427,10 @@ pub struct World {
     read_only: bool,
     pre_flush: bool,
     was_down: bool,
+    /// A core made while the DE1's link was down (a relaunch or a reset out
+    /// of reach) had no connect setup: the shell runs its full one, the
+    /// identity table with it, when the link is back (#1053).
+    attach_owed: bool,
     /// A state has reached the core on this link.
     state_heard_on_link: bool,
     /// An app start is pending.
@@ -831,6 +835,7 @@ impl World {
             read_only,
             pre_flush,
             was_down: false,
+            attach_owed: false,
             state_heard_on_link: false,
             flowed: false,
             auto_tare: true,
@@ -2126,7 +2131,9 @@ impl World {
                 self.stale_open = false;
                 self.dead_open = false;
                 self.stopped_this_flow = false;
-                if !self.link.down(self.now) {
+                if self.link.down(self.now) {
+                    self.attach_owed = true;
+                } else {
                     self.attach();
                 }
                 // The relaunched app connects the scale again, which kept
@@ -2164,7 +2171,9 @@ impl World {
                 self.stale_open = false;
                 self.dead_open = false;
                 self.stopped_this_flow = false;
-                if !self.link.down(self.now) {
+                if self.link.down(self.now) {
+                    self.attach_owed = true;
+                } else {
                     self.attach_with(false);
                 }
             }
@@ -2636,7 +2645,15 @@ impl World {
             if self.was_down {
                 self.was_down = false;
                 self.reported = None;
-                self.reconnect_identity();
+                // A core that never had a connect setup reads the whole
+                // identity, the machine model with it (#1053): without it the
+                // core knows no machine, and no ledger bounds a blind shot.
+                // The scale keeps its own link.
+                if std::mem::take(&mut self.attach_owed) {
+                    self.attach_with(false);
+                } else {
+                    self.reconnect_identity();
+                }
             }
             if std::mem::take(&mut self.read_requested) {
                 // A read's reply comes whatever was reported before.

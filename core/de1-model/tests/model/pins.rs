@@ -3576,3 +3576,103 @@ fn a_hand_held_still_at_a_bursts_start_never_stops_the_shot_early() {
         }
     }
 }
+
+/// #1053: the nightly's case (seed e8329b62), shrunk. The app relaunches
+/// while the DE1's link is down, and the next shot's scale power-cycles as
+/// water reaches the puck: the session is blind (#753 step 2) and must end on
+/// its ledger's water leg. The sim made the relaunched core with no connect
+/// setup and on the link's return replayed only build, serial and flow
+/// multiplier, never the machine model, so the core knew no machine, used no
+/// ledger, and ran to the 114 ml backstop (a true 73.8 g of 36). A shell
+/// reads the whole identity table on every connect; so does the sim now.
+#[test]
+fn a_relaunch_while_the_de1_is_away_still_bounds_a_blind_shot() {
+    let case = RealCase {
+        setup: Case {
+            params: De1Params {
+                preinfusion: true,
+                ending: Ending::None,
+                idle_ignored: 5,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1000,
+            },
+            headspace_ml: 50.0,
+            lane_timeout_ms: 5_000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 500,
+            ghc_info: Some(0),
+            ledger: machine_ledger(18.0, 0.0),
+            ops: vec![],
+        },
+        pace: ScalePace {
+            every_ms: 200,
+            burst_ms: 0,
+            jitter_ms: 0,
+        },
+        jitter_seed: 10_297_698_743_881_188_949,
+        retention_g: 2.0,
+        dose_g: 14.0,
+        shots: vec![
+            (
+                vec![Op::LinkDown { ms: 100 }, Op::Attach],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: None,
+                    during: vec![],
+                },
+            ),
+            (
+                vec![],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: Some(Disturbance::PowerCycle {
+                        at_ms: 1_500,
+                        ms: 1_000,
+                    }),
+                    during: vec![],
+                },
+            ),
+        ],
+    };
+    let (world, _) = run_realistic(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    // The relaunched core knows its machine once the link is back.
+    assert_eq!(
+        world.flow_cal_view().machine,
+        de1_app::FlowCalMachine::Ready
+    );
+    // The first shot on weight; the blind one on the water leg, not the
+    // backstop.
+    assert!(
+        matches!(
+            world.stops.as_slice(),
+            [(StopReason::Weight, _), (StopReason::Volume, g)] if *g < 36.0 + 10.0
+        ),
+        "{:?}",
+        world.stops
+    );
+    let broken = unlisted(&case);
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
+/// #1053: a core made while the DE1's link is down, by a relaunch or a reset,
+/// gets the shell's whole connect setup when the link is back, the machine
+/// model with it.
+#[test]
+fn a_core_made_while_the_link_is_down_reads_its_identity_on_return() {
+    for op in [Op::Attach, Op::De1Reset] {
+        let mut world = World::new(De1Params::default(), 0.0, 5_000, false, false);
+        world.apply(&Op::LinkDown { ms: 1_000 });
+        world.apply(&op);
+        world.apply(&Op::Advance { ms: 2_000 });
+        assert_eq!(
+            world.flow_cal_view().machine,
+            de1_app::FlowCalMachine::Ready,
+            "{op:?}"
+        );
+    }
+}

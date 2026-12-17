@@ -96,7 +96,7 @@ export function blockerText(b: FlashBlocker): string {
 		case 'ShotInProgress':
 			return 'Wait for the shot, steam or hot water to finish.';
 		case 'GuidedBrewActive':
-			return 'Finish the guided brew first.';
+			return 'Finish the recipe first.';
 		case 'ProfileUploading':
 			return 'Wait for the profile upload to finish.';
 		case 'MaintenanceRunning':

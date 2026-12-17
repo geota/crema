@@ -19,14 +19,22 @@ import { blankBean } from '#lib/bean/model.js';
 import { APP_OWNER_LOCK, decideBootAdmission } from './boot-admission.js';
 import { countRecipeBusy, drive, explicitTicks, journalFile } from './local-recipe-kit.js';
 
-const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
+const { bootHistoryDb, doneRecord } = vi.hoisted(() => ({ bootHistoryDb: vi.fn(), doneRecord: { text: null as string | null } }));
 vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/history-db/start.js')>()),
 	bootHistoryDb,
 	stagedBootActive: () => true
 }));
+// The OPFS done-record the page reads: none unless a test plants one.
+vi.mock('#lib/history-db/marker.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('#lib/history-db/marker.js')>()),
+	opfsDoneRecordReader: () => ({ read: async () => doneRecord.text })
+}));
 
-beforeEach(() => vi.useFakeTimers());
+beforeEach(() => {
+	vi.useFakeTimers();
+	doneRecord.text = null;
+});
 afterEach(() => {
 	vi.useRealTimers();
 	vi.unstubAllEnvs();
@@ -37,18 +45,34 @@ const PENDING = JSON.stringify({ state: 'pending', failures: 1, nextTryAt: 0, la
 
 describe('the boot admission decision', () => {
 	const storage = (marker: string | null) => ({ getItem: () => marker, setItem: () => {}, removeItem: () => {} });
+	const record = (read: () => Promise<string | null>) => ({ read });
+	const none = record(async () => null);
 	it.each([
-		['the recipe boot is switched off', { storage: storage(DONE), staged: true, enabled: false }],
-		['the staged history boot cannot run', { storage: storage(DONE), staged: false, enabled: true }],
-		['no storage', { storage: null, staged: true, enabled: true }],
-		['no marker', { storage: storage(null), staged: true, enabled: true }],
-		['a flip that has not passed', { storage: storage(PENDING), staged: true, enabled: true }],
-		['an unreadable marker', { storage: storage('{'), staged: true, enabled: true }]
-	] as const)('is ordinary when %s', (_, deps) => {
-		expect(decideBootAdmission(deps)).toBe('ordinary');
+		['the recipe boot is switched off', { storage: storage(DONE), doneRecord: none, staged: true, enabled: false }],
+		['the staged history boot cannot run', { storage: storage(DONE), doneRecord: none, staged: false, enabled: true }],
+		['no storage', { storage: null, doneRecord: none, staged: true, enabled: true }],
+		['no marker and no done-record', { storage: storage(null), doneRecord: none, staged: true, enabled: true }],
+		['no marker and no OPFS', { storage: storage(null), doneRecord: null, staged: true, enabled: true }],
+		['a flip that has not passed', { storage: storage(PENDING), doneRecord: none, staged: true, enabled: true }],
+		['an unreadable marker', { storage: storage('{'), doneRecord: none, staged: true, enabled: true }],
+		// A read that throws boots stage 1 (REVIEW-473 B2): no stage 2 to find.
+		['the done-record read throws', { storage: storage(null), doneRecord: record(() => Promise.reject(new DOMException('denied', 'SecurityError'))), staged: true, enabled: true }],
+		['the switch is off, whatever the done-record says', { storage: storage(null), doneRecord: record(async () => DONE), staged: true, enabled: false }]
+	] as const)('is ordinary when %s', async (_, deps) => {
+		expect(await decideBootAdmission(deps)).toBe('ordinary');
 	});
-	it('is the recipe boot when the marker says stage 2 is the truth', () => {
-		expect(decideBootAdmission({ storage: storage(DONE), staged: true, enabled: true })).toBe('recipes');
+	it('is the recipe boot when the marker says stage 2 is the truth', async () => {
+		expect(await decideBootAdmission({ storage: storage(DONE), doneRecord: none, staged: true, enabled: true })).toBe('recipes');
+	});
+	/** #1059: the history boot finds stage 2 from the done-record when the
+	 * marker is missing, or scans for the file when the record doesn't
+	 * parse; the prediction does the same. */
+	it.each([
+		['a done-record', DONE],
+		['a done-record that does not parse', '{']
+	])('is the recipe boot with no marker but %s', async (_, text) => {
+		expect(await decideBootAdmission({ storage: storage(null), doneRecord: record(async () => text), staged: true, enabled: true })).toBe('recipes');
+		expect(await decideBootAdmission({ storage: storage(PENDING), doneRecord: record(async () => text), staged: true, enabled: true })).toBe('recipes');
 	});
 });
 
@@ -453,6 +477,72 @@ test('a second recipe tab shows that Crema is open elsewhere and writes nothing'
 		leave();
 		await page.close();
 	}
+});
+
+/** #1059: the marker is missing (a failed localStorage rewrite) but the
+ * done-record says stage 2, while another tab owns the recipe app. The
+ * layout resolves ownership first: no recovery of the owner's backlog, no
+ * ordinary admission that would fence its leases. */
+test('a page with no marker but a done-record checks ownership before recovery or admission', async () => {
+	const page = await stage2Page(null);
+	doneRecord.text = DONE;
+	await preloadBoot();
+	const leave = page.otherOwner();
+	try {
+		const recovery = await import('#lib/history/recipe-boot.js');
+		const recover = vi.spyOn(recovery, 'recoverRecipeCaptureAtBoot');
+		expect(await page.layout()).toEqual({ coreError: null, admission: 'recipes', elsewhere: true });
+		expect(recover).not.toHaveBeenCalled();
+		expect(page.shared(), 'no ordinary admission').toBe(false);
+	} finally {
+		leave();
+		await page.close();
+	}
+});
+
+/** #1059: a page that predicted an ordinary boot (no marker, no
+ * done-record) and whose recovery finds stage 2 anyway, while another tab
+ * owns the recipe app: that owner delivers its own backlog. This page
+ * delivers none of it and takes no ordinary admission. */
+test('a recovery that finds stage 2 on a predicted ordinary page leaves the owner\'s backlog to the owner', async () => {
+	const page = await stage2Page(null);
+	await preloadBoot();
+	const item = { tab: 'recipe:example', seq: 1, atMs: 1, capture: { checkpoint: { stamp: { lineage: 'example' } } } } as never;
+	await drive(recipeJournal.save(item));
+	const leave = page.otherOwner();
+	try {
+		const { RecipeCaptureCoordinator: Coordinator } = await import('#lib/history/recipe-capture.js');
+		const lease = vi.spyOn(Coordinator.prototype, 'exclusive');
+		expect(await page.layout()).toEqual({ coreError: null, admission: 'ordinary', elsewhere: true });
+		expect(lease, 'no lease taken to deliver the owner\'s backlog').not.toHaveBeenCalled();
+		expect(await drive(recipeJournal.read()), 'the owner\'s item is where it was').not.toBeNull();
+		expect(page.shared(), 'no ordinary admission').toBe(false);
+	} finally {
+		leave();
+		await drive(recipeJournal.retire(item));
+		await page.close();
+	}
+});
+
+/** #1059: a predicted ordinary page that finds stage 2 only at its boot
+ * (a flip another tab finished) while another tab owns the recipe app lets
+ * its ordinary admission go: held for the page's life it would fence the
+ * owner's leases. */
+test('a boot refused as open elsewhere lets its ordinary admission go', async () => {
+	const page = await stage2Page(null);
+	await preloadBoot();
+	try {
+		expect(await page.layout()).toEqual({ coreError: null, admission: 'ordinary', elsewhere: false });
+		expect(page.shared()).toBe(true);
+		const leave = page.otherOwner();
+		try {
+			const { createBootedApp } = await import('./app-boot.svelte.js');
+			const { OpenElsewhereError } = await import('./boot-admission.js');
+			await expect(drive(createBootedApp(null))).rejects.toBeInstanceOf(OpenElsewhereError);
+			await until(() => !page.shared());
+			expect(page.shared(), 'the owner\'s leases are not fenced').toBe(false);
+		} finally { leave(); }
+	} finally { await page.close(); }
 });
 
 test('an ordinary layout holds admission for the page\'s life, so the recipe lease is never available', async () => {

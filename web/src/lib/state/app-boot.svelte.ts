@@ -85,9 +85,12 @@ async function defaultDeps(): Promise<BootDeps> {
 	// Ownership goes when its boot fails, or once the torn-down app's recipe
 	// input has stopped (#1063 review 5): no tab is kept out by one that
 	// never ran the recipe app, or no longer does.
+	// A page refused as open elsewhere lets its admission go too: held for
+	// the page's life, it would fence the owner's leases (#1059).
 	const recipes = async (runtime: AppRuntime | null) => {
-		if (!(await takeAppOwner())) throw new OpenElsewhereError();
+		const owns = await takeAppOwner();
 		releaseOrdinaryAdmission();
+		if (!owns) throw new OpenElsewhereError();
 		let booted: CremaApp;
 		try { booted = await app.createLocalRecipeApp(runtime); }
 		catch (e) {

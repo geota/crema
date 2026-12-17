@@ -3,7 +3,6 @@ package coffee.crema.ui
 import android.os.SystemClock
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.DeviceRole
-import coffee.crema.core.MachineState
 import coffee.crema.core.RecipeIssue
 import coffee.crema.core.IssueTier
 import coffee.crema.core.DoneCard
@@ -116,19 +115,6 @@ fun MainUiState.runBlocksFlash(): Boolean =
 fun MainUiState.runHoldsScreen(): Boolean =
     if (recipeRun.onRecipes) recipeRun.holdsScreen
     else guidedBrew.live && coffee.crema.ui.brewlog.GuidedSetupRules.holdsScreenOn(guidedBrew.recipe, guidedBrew.stepIndex)
-
-/**
- * A flow is running (or a shot is starting) on the DE1: no arm, hand action
- * or reading now. Kept in the shell while the bridge's arm and hand input
- * throw on the core's refusal (which would halt recipe input); a machine
- * step's Start has no such check, the core refuses it with a message.
- */
-internal fun MainUiState.machineBusyForRecipe(): Boolean =
-    shotInProgress || shotStarting || machineStateName in MACHINE_FLOWS
-
-private val MACHINE_FLOWS = setOf(
-    MachineState.Espresso, MachineState.Steam, MachineState.HotWater, MachineState.HotWaterRinse, MachineState.SteamRinse,
-)
 
 /**
  * The recipe runner's controller (recipes-unified §3.2–§3.14, R12; web's
@@ -316,13 +302,14 @@ internal class RecipeRunController(
     suspend fun arm(recipeId: String, startOnPour: Boolean = true): Boolean = userOp {
         val s = uiFlow.value
         if (s.recipeRun.live) return@userOp refuse("Finish the current recipe first")
-        if (s.machineBusyForRecipe()) return@userOp refuse("Finish what the DE1 is doing first")
         val doc = recipeDocJson(recipeId) ?: return@userOp refuse("This recipe can't run here.")
         blockingIssue(doc)?.let { return@userOp refuse(it) }
         val mono = mono()
         val wall = wallClock()
         val arm = armJson(s, startOnPour)
-        library.armRecipe({ facts ->
+        // A flow on the DE1: the core refuses the arm with a message ("Finish
+        // steaming first"), and the route goes on (#1064).
+        val refusal = library.armRecipe({ facts ->
             buildJsonObject {
                 put("facts", facts)
                 putJsonObject("at") { put("monoMs", mono); put("wallMs", wall) }
@@ -332,6 +319,7 @@ internal class RecipeRunController(
                 put("shotProfiles", shotProfiles(doc))
             }.toString()
         }, wall)
+        refusal?.let { return@userOp refuse(it) }
         true
     }
 
@@ -404,14 +392,14 @@ internal class RecipeRunController(
                 applyResult(result)
                 return@userOp true
             }
-            if (s.machineBusyForRecipe()) return@userOp refuse("Finish what the DE1 is doing first")
+            // A flow on the DE1: the core refuses these with a message ("Finish
+            // steaming first"), and the route goes on (#1064).
             if (target == null || !handAllowed(v, target, kind)) return@userOp refuse("Not on this step")
             // Skip, End, Pause and Resume on a machine step are the runner's
             // (`recipe_action`); on a hand step, every one is a hand input.
             if (target.group == StepGroup.Machine && kind in MACHINE_STEP_ACTIONS && runLive(v)) {
                 val step = target.id.takeIf { kind in STEP_ACTIONS }
-                applyResult(library.recipeMachineStepAction(runId, step, kind.string, mono(), wallClock()))
-                return@userOp true
+                return@userOp applyOrRefuse(library.recipeMachineStepAction(runId, step, kind.string, mono(), wallClock()))
             }
             if (target.group != StepGroup.Hand) return@userOp refuse("Not on this step")
             val action = buildJsonObject {
@@ -420,8 +408,7 @@ internal class RecipeRunController(
                 put("action", kind.string)
             }
             val input = buildJsonObject { put("kind", "action"); put("action", action) }
-            applyResult(library.recipeHandInput("hand:$runId:${target.id}:${kind.string}", input, mono(), wallClock()))
-            true
+            applyOrRefuse(library.recipeHandInput("hand:$runId:${target.id}:${kind.string}", input, mono(), wallClock()))
         }
     }
 
@@ -511,6 +498,13 @@ internal class RecipeRunController(
     }
 
     /** A transition's ordinary output goes to the core lane; its cues play. */
+    /** Apply [result], or show the core's refusal (it changed nothing); whether it was applied. */
+    private fun applyOrRefuse(result: JsonObject): Boolean {
+        (result["refused"] as? JsonPrimitive)?.content?.let { return refuse(it) }
+        applyResult(result)
+        return true
+    }
+
     private fun applyResult(result: JsonObject) {
         (result["output"] as? JsonObject)?.let { out ->
             val events = out["events"] as? JsonArray
@@ -560,9 +554,10 @@ internal class RecipeRunController(
         val s = uiFlow.value
         val view = s.recipeRun.view ?: return true
         val step = view.activeStep() ?: return false
-        // Never while a machine flow runs. A tick reaches any step (the
-        // run's timeout); only a hand step takes readings.
-        if (s.machineBusyForRecipe() || !ready() || !library.recipeInputSettled) return false
+        // A tick reaches any step (the run's timeout); only a hand step
+        // takes readings. While a flow runs on the DE1 the core refuses
+        // both, changing nothing (#1064).
+        if (!ready() || !library.recipeInputSettled) return false
         val mono = mono()
         val reading = pendingReading.getAndSet(null)?.takeIf { step.group == StepGroup.Hand }
         val input = when {
@@ -578,6 +573,7 @@ internal class RecipeRunController(
         if (!ops.tryLock()) return true
         try {
             val result = library.recipeHandInput("hand:observe", input, mono, wallClock())
+            if (result["refused"] != null) return false
             if (reading != null && input["kind"]?.jsonPrimitive?.content == "reading") {
                 lastFedWeight = reading.weightG
                 armedOverFed = if (reading.weightG >= POUR_THRESHOLD_G) armedOverFed + 1 else 0
