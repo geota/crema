@@ -1110,6 +1110,76 @@ class RecipeCaptureVmTest {
         assertEquals(listOf("s_shot0001"), VmHarness.rows(vm).filter { it.id != ordinary }.map { stepOf(it) })
     }
 
+    /** #1034: the shot edit sheet's Save on a recipe-captured row goes
+     * through the native patch, like a rating edit: the annotations land in
+     * the raw row's metadata and nothing else of it changes. Its recorded
+     * facts (here the dose) have no native writer, so that Save is refused
+     * and the row stays as it was. */
+    @Test fun `the shot edit sheet saves a recipe shot's annotations through the native patch`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        val row = VmHarness.rows(vm).single()
+        assertTrue(controller.historyStoreForTest.isNativeCaptureRow(row.id))
+        val raw = obj(assertNotNull(controller.historyStoreForTest.truthRowJsonForTest(row.id)))
+        vm.editShot(row.id) { it.copy(rating = 5, notes = "Example sheet note") }
+        assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("the save") { vm.saveShotEditsNow(row.id) })
+        waitWork(controller)
+        val patched = obj(assertNotNull(controller.historyStoreForTest.truthRowJsonForTest(row.id)))
+        assertEquals(raw - "metadata", patched - "metadata", "only the metadata changed")
+        assertEquals("Example sheet note", patched.getValue("metadata").jsonObject.getValue("notes").jsonPrimitive.content)
+        assertEquals(5, VmHarness.rows(vm).single().rating)
+        assertEquals(22f, remaining(vm), "no bag moved")
+
+        vm.editShotDose(VmHarness.rows(vm).single(), 20f)
+        assertEquals(coffee.crema.history.ShotSaveResult.Refused, VmHarness.onMain("the dose save") { vm.saveShotEditsNow(row.id) })
+        waitWork(controller)
+        assertEquals(patched, obj(assertNotNull(controller.historyStoreForTest.truthRowJsonForTest(row.id))), "the recorded dose stays")
+        assertEquals(22f, remaining(vm))
+        assertTrue(vm.ui.value.userMessages.any { it.contains("recipe shot") }, "${vm.ui.value.userMessages}")
+    }
+
+    /** #1059: a shot reaches the inbox with too little room left for its
+     * delivery. Its delivery fails on space, releases the reserve and lands
+     * on the second try, inbox entry kept meanwhile, so nothing fences Free
+     * up space or a history delete; the delete then goes through. */
+    @Test fun `a delivery that runs out of space releases the reserve and lets Free up space and deletes through`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val history = controller.historyStoreForTest
+        assertTrue(controller.spaceReserveHeldForTest, "the route holds the reserve")
+        val reserve = File(VmHarness.app().noBackupFilesDir, coffee.crema.history.SpaceReserve.FILE_NAME)
+        val ordinary = "shot:ordinary-example"
+        val other = "shot:ordinary-other"
+        kotlinx.coroutines.runBlocking {
+            assertTrue(history.save(listOf(ordinary, other).map { coffee.crema.history.StoredShot(id = it, completedAtMs = 50_000, durationMs = 30_000) }))
+        }
+        // The disk is full until the reserve goes: the journal's write fails on space.
+        var failures = 0
+        SafeFile.beforeRename = { if (it.name == stagedFile.name && reserve.exists()) {
+            failures++
+            throw IOException("write failed: ENOSPC (No space left on device)")
+        } }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        // Only the first try failed: the second ran with the reserve gone.
+        assertEquals(1, failures, "the first delivery failed on space")
+        assertTrue(controller.spaceReserveHeldForTest, "held again, the test's disk having room")
+        assertFalse(history.recipeBacklog(), "the shot landed on the second try")
+        assertFalse(controller.recipeLibraryBlockedForTest)
+        assertTrue(controller.recipeInboxKindsForTest.isEmpty())
+        assertEquals(listOf("s_shot0000"), VmHarness.rows(vm).filter { it.id != ordinary && it.id != other }.map { stepOf(it) })
+        assertEquals(22f, remaining(vm), "exactly one debit")
+
+        val plan = coffee.crema.history.FreeUpPlan(Long.MAX_VALUE, listOf(ordinary), 0, 0)
+        val freed = VmHarness.onMain("Free up space") { controller.freeUpSpace(plan) }
+        assertNull(freed.refused)
+        assertEquals(1, freed.deleted)
+        assertNull(history.truthRowJsonForTest(ordinary))
+        val delete = controller.deleteShot(other)
+        VmHarness.idleUntil("the delete") { delete.isCompleted }
+        assertNull(history.truthRowJsonForTest(other), "a history delete goes through too")
+    }
+
     /** #1040 review 2: a completion only the inbox holds (a kill before its
      * journal item was staged) fences ordinary writers, and the next start
      * delivers it without the route. */

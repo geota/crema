@@ -302,4 +302,31 @@ class DeletedShotsVmTest {
             coffee.crema.persist.SafeFile.beforeRename = {}
         }
     }
+    /**
+     * #1034 A6: the ledger's save failed, so the delete doesn't go ahead. The
+     * row stays on the disk and comes back to the list, and the ledger keeps
+     * no entry for it: a row gone without its entry would let a Merge from an
+     * older backup bring the shot back after a restart.
+     */
+    @Test
+    fun `a delete whose ledger save fails keeps the row`() {
+        val vm = vmWith(listOf(StoredShot(id = "shot-1", completedAtMs = 1_700_000_000_100, durationMs = 30_000)))
+        coffee.crema.persist.SafeFile.beforeRename = { tmp ->
+            if (tmp.name.startsWith(DeletedShotStore.FILE_NAME)) throw java.io.IOException("synthetic ledger write failure")
+        }
+        try {
+            deleteWritten(vm, "shot-1")
+        } finally {
+            coffee.crema.persist.SafeFile.beforeRename = {}
+        }
+        assertTrue("shot-1" in VmHarness.truthIds(vm), "the row stays on the disk")
+        assertEquals(listOf("shot-1"), shots(vm).map { it.id }, "and back in the list")
+        assertTrue(localState(vm).deletedShots.none { it.shotId == "shot-1" }, "no ledger entry for a shot still here")
+        assertTrue(vm.ui.value.userMessages.any { it.startsWith("The shot wasn't deleted") }, "${vm.ui.value.userMessages}")
+
+        // The next delete, with the ledger writable again, goes through.
+        deleteWritten(vm, "shot-1")
+        assertFalse("shot-1" in VmHarness.truthIds(vm))
+        assertTrue(ledgerFile().readText().contains("shot-1"))
+    }
 }

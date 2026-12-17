@@ -128,6 +128,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -344,11 +345,66 @@ class LibraryController(
     @androidx.annotation.VisibleForTesting
     @Volatile internal var beforeRecipeCutReleaseForTest: (() -> Unit)? = null
 
+    /** Room held back for a delivery that fails on a full disk (#1059). */
+    private val spaceReserve by lazy {
+        coffee.crema.history.SpaceReserve(java.io.File(app.noBackupFilesDir, coffee.crema.history.SpaceReserve.FILE_NAME))
+    }
+
+    /** Whether [e] failed for want of space: its own kind, or a disk with less free than the reserve. */
+    private fun outOfSpace(e: Throwable): Boolean =
+        coffee.crema.history.SpaceReserve.isOutOfSpace(e) ||
+            runCatching { historyStore.freeBytes() < coffee.crema.history.SpaceReserve.BYTES }.getOrDefault(false)
+
+    /**
+     * After a failure [e]: release the reserve when [e] was a full disk and
+     * the reserve held space, so the caller can try once more (#1059).
+     * Whether it did.
+     */
+    private fun releaseReserveFor(e: Throwable): Boolean {
+        if (e is kotlinx.coroutines.CancellationException || !outOfSpace(e) || !spaceReserve.release()) return false
+        appendLog("Recipe capture ran out of space: released the reserve and trying again")
+        return true
+    }
+
+    /** Hold the reserve again once there is room to spare for it. */
+    private suspend fun keepSpaceReserve() {
+        if (spaceReserve.held) return
+        withContext(Dispatchers.IO) { runCatching { spaceReserve.ensure(historyStore.freeBytes()) } }
+    }
+
+    /** Test seam: whether the space reserve is on disk. */
+    @androidx.annotation.VisibleForTesting
+    internal val spaceReserveHeldForTest: Boolean get() = spaceReserve.held
+
+    /**
+     * [recipeCutOnce], and for a delivery ([spaceRetry] true) once more when
+     * it failed on a full disk and the reserve could be released (#1059): a
+     * shot waiting in the inbox fences every history delete and Free up
+     * space, so without this nothing in Crema could free the room it needs.
+     * The second cut recovers what the first left exactly as a later retry
+     * would. Once it works, the reserve comes back when there is room.
+     */
+    private suspend fun <T> recipeCut(
+        preflight: () -> Unit = {},
+        route: Boolean = true,
+        spaceRetry: () -> Boolean = { false },
+        block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T,
+    ): T {
+        val result = try {
+            recipeCutOnce(preflight, route, block)
+        } catch (e: Exception) {
+            if (!spaceRetry() || !releaseReserveFor(e)) throw e
+            recipeCutOnce(preflight, route, block)
+        }
+        if (spaceRetry()) keepSpaceReserve()
+        return result
+    }
+
     /** One exclusive UI + history + primary library writer cut. The gate's
      * original UI snapshot survives a failed first flush as well as capture.
      * Pending recovery precedes that flush, and no UI library is published
      * until the durable cut has finished. */
-    private suspend fun <T> recipeCut(
+    private suspend fun <T> recipeCutOnce(
         preflight: () -> Unit = {},
         route: Boolean = true,
         block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T,
@@ -409,7 +465,7 @@ class LibraryController(
             check(!recipeRouteClosing && !recipeRouteReady && !recipeResumeUncertain)
             recipeRouteOpen = true
         }
-        recipeCut { cut, recovered ->
+        recipeCut(spaceRetry = { !recipeResumeUncertain }) { cut, recovered ->
             val held = pendingRecipeResume
             if (held != null) {
                 if (recovered != null) check(held.item?.raw == recovered.item.raw)
@@ -657,7 +713,7 @@ class LibraryController(
     internal suspend fun drainRecipeCaptures(atMs: Long): List<RecipeCaptureCut.Receipt> {
         return recipeCut(preflight = {
             check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
-        }) { cut, recovered ->
+        }, spaceRetry = { true }) { cut, recovered ->
             recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, ::unownedDelivery)
         }
     }
@@ -684,7 +740,7 @@ class LibraryController(
         awaitRows()
         if (!historyStore.supportsRuns) return
         try {
-            recipeCut(route = false) { cut, recovered ->
+            recipeCut(route = false, spaceRetry = { true }) { cut, recovered ->
                 recipeFifo.drain(cut, recovered, System.currentTimeMillis(), recipePresentation::add, ::unownedDelivery)
             }
             val receipts = recipePresentation.toList()
@@ -731,11 +787,19 @@ class LibraryController(
      * heads stay in the core and the next round tries again. Returns how
      * many heads it stored. */
     private fun intakeRecipeHeads(): Int {
+        fun intake() = recipeFifo.intake(
+            contextFor = { capture -> synchronized(recipeRouteLock) { recipeContexts[capture] } },
+            consumed = { capture -> synchronized(recipeRouteLock) { recipeContexts.remove(capture) } },
+        )
         return try {
-            recipeFifo.intake(
-                contextFor = { capture -> synchronized(recipeRouteLock) { recipeContexts[capture] } },
-                consumed = { capture -> synchronized(recipeRouteLock) { recipeContexts.remove(capture) } },
-            )
+            try {
+                intake()
+            } catch (e: Exception) {
+                // A full disk: once more with the reserve released (#1059).
+                // Storing a head the inbox already holds is a no-op.
+                if (!releaseReserveFor(e)) throw e
+                intake()
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -3323,12 +3387,13 @@ class LibraryController(
 
     /**
      * Remove a stored shot from the local history. Persisted: the returned job
-     * completes once the ledger and the row's delete are on disk.
+     * completes once the ledger and the row's delete are on disk, or once a
+     * failed ledger save has put the row back.
      */
     fun deleteShot(id: String): Job {
         // Its import key goes on the deleted-shots ledger first (#723), so a
         // re-import of the same archive can't bring it back.
-        val ledgerSaved = findShot(id)?.let { row -> noteShotsDeleted(listOf(row.deleting())) }
+        val ledger = findShot(id)?.let { row -> noteShotsDeleted(listOf(row.deleting())) }
         // Gone from every reader at once.
         historyStore.forget(listOf(id))
         // The one way a row leaves the store: named (#310 P3a). The legacy
@@ -3343,28 +3408,74 @@ class LibraryController(
                 deleteSavedForTest()
                 // The ledger reaches the disk before the row leaves it: a
                 // crash between the two then still keeps a re-import out.
-                ledgerSaved?.join()
+                // A ledger that didn't land keeps the row (#1034 A6): gone
+                // without its entry, a Merge from an older backup would
+                // bring it back after a restart.
+                if (ledger != null && !ledger.saved.await()) {
+                    undoShotsDeleted(ledger)
+                    historyStore.unforget(listOf(id))
+                    appendLog("Deleting shot $id failed: the deleted-shots list couldn't be saved")
+                    notify("The shot wasn't deleted: Crema couldn't save its list of deleted shots")
+                    return@withContext
+                }
                 historyStore.delete(listOf(id))
             }
         }
     }
 
     /**
-     * Add [shots] to the deleted-shots ledger (#723) now, before their rows
-     * go, then persist it. Before the first load they wait in [ledgerPending].
+     * A delete's ledger entries: [saved] completes with whether the ledger
+     * holding them reached the disk, and [undoShotsDeleted] takes them back
+     * out. [replaced] are the entries the record took out (a same-key entry,
+     * or one past the cap), known when the ledger was loaded.
      */
-    private fun noteShotsDeleted(shots: List<coffee.crema.core.DeletingShot>): Job? {
+    private class LedgerNote(
+        val saved: kotlinx.coroutines.Deferred<Boolean>,
+        val ids: Set<String>,
+        val at: Long,
+        val replaced: List<coffee.crema.core.DeletedShot>,
+    )
+
+    /**
+     * Add [shots] to the deleted-shots ledger (#723) now, before their rows
+     * go, then persist it. Before the first load they wait in [ledgerPending],
+     * and the save waits for the load.
+     */
+    private fun noteShotsDeleted(shots: List<coffee.crema.core.DeletingShot>): LedgerNote {
         val at = System.currentTimeMillis()
-        val loaded = synchronized(ledgerLock) {
+        var replaced = emptyList<coffee.crema.core.DeletedShot>()
+        synchronized(ledgerLock) {
             if (ledgerLoaded) {
-                deletedShots = coffee.crema.history.recordDeletedShots(deletedShots, shots, at)
+                val before = deletedShots
+                deletedShots = coffee.crema.history.recordDeletedShots(before, shots, at)
+                replaced = before - deletedShots.toSet()
             } else {
                 ledgerPending += shots to at
             }
-            ledgerLoaded
         }
         // Started whatever the scope's state, like the row's delete (#754).
-        return if (loaded) scope.launch(start = CoroutineStart.ATOMIC) { withContext(NonCancellable) { saveDeletedShots() } } else null
+        val saved = scope.async(start = CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) {
+                deletedShotsLoaded.await()
+                saveDeletedShots()
+            }
+        }
+        return LedgerNote(saved, shots.mapNotNullTo(HashSet()) { it.shotId }, at, replaced)
+    }
+
+    /**
+     * Take a delete's entries back off the ledger, its save having failed: the
+     * rows stay, and an entry for a live row would keep it out of a restore.
+     * What the record replaced comes back. Saved, as a later delete's save may
+     * have written the entries meanwhile.
+     */
+    private suspend fun undoShotsDeleted(note: LedgerNote) {
+        synchronized(ledgerLock) {
+            val kept = deletedShots.filterNot { it.shotId in note.ids && it.deletedAt == note.at }
+            deletedShots = if (note.replaced.isEmpty()) kept
+            else coffee.crema.history.recordDeletedShots(kept, emptyList(), System.currentTimeMillis(), restored = note.replaced)
+        }
+        if (!saveDeletedShots()) appendLog("The deleted-shots list couldn't be saved after a failed delete")
     }
 
     /** Load the ledger, fold in the deletes made before it, and save those. */
@@ -5388,6 +5499,8 @@ class LibraryController(
         }
         val target = draft.applyTo(shot, freshBean)
         if (target == shot) return unchanged
+        // A recipe-captured row has its own writer (#1034): never the flat update below.
+        if (recipeRouteOpen && historyStore.isNativeCaptureRow(id)) return saveNativeShotEdits(id, shot, target, draft, freshBean)
         if (shot.isManualLog && target.completedAtMs != shot.completedAtMs &&
             brewDateError(target.completedAtMs, nowMs) != null
         ) return refusal
@@ -5493,6 +5606,48 @@ class LibraryController(
         if (decent) resendDecent(id)
         emptied?.let(::onBagEmptied)
         return coffee.crema.history.ShotSaveResult.Saved
+    }
+
+    /**
+     * [saveShotEdits] for a recipe-captured row (#1034): the native patch
+     * ([editNativeIfEnabled]), as a rating edit takes, with the same marks,
+     * PATCH and Decent re-send as the flat path. The native writer takes only
+     * the annotations; the row's recorded facts (its bag, dose, yield, time,
+     * grinder) stay as the capture wrote them, so a Save that changes one is
+     * refused, and no bag moves.
+     */
+    private fun saveNativeShotEdits(
+        id: String,
+        shot: ShotRow,
+        target: ShotRow,
+        draft: coffee.crema.history.ShotEditDraft,
+        freshBean: coffee.crema.history.Edit<coffee.crema.core.ShotBean?>?,
+    ): coffee.crema.history.ShotSaveResult {
+        val refusal = coffee.crema.history.ShotSaveResult.Refused
+        if (!historyStore.nativeEditable(shot, target)) {
+            appendLog("Saving the shot's edits refused: a recipe shot's recorded facts can't be edited")
+            notify("A recipe shot's bag, dose and other recorded facts can't be edited")
+            return refusal
+        }
+        if (uiStore.recipeLibraryBlocked) {
+            notify("A recipe shot is still being saved. Try again in a moment.")
+            return refusal
+        }
+        val effects = coffee.crema.history.ShotEditEffects.between(shot, target)
+        val decent = coffee.crema.history.decentResend(shot, target)
+        // The marks before the row changes, as the flat path's.
+        var marked = (effects.annotations || effects.barista) &&
+            markForVisualizer(id, annotations = effects.annotations, barista = effects.barista)
+        if (effects.tags && shot.visualizerId != null && visualizer.markTagEdited(id, shot.tags, target.tags)) marked = true
+        val routed = editNativeIfEnabled(id, { row ->
+            // Changed elsewhere since the check above: left as it is.
+            if (draft.conflicts(row).isEmpty()) draft.applyTo(row, freshBean) else row
+        }) {
+            saveMarkedEdit(marked)
+            if (effects.patch) schedulePatchEdited(id)
+            if (decent) resendDecent(id)
+        }
+        return if (routed) coffee.crema.history.ShotSaveResult.Saved else refusal
     }
 
     /** Test-enabled native annotation route: no staged flat row or side file,
