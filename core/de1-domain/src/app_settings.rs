@@ -18,7 +18,7 @@
 //!
 //! NOT here (per-device / per-shell platform extras, kept shell-local and
 //! `_shell`-tagged in a backup): BLE addresses, `activeProfileId`, LAN-proxy /
-//! paired-devices, `qcGrind` (Android-only), and web's `density` / `screensaver`
+//! paired-devices, `qcGrind` (Android-only), and web's `density` / `screensaverAfterMin`
 //! / `lineFrequencyHz`. `smoothPressure` was a web platform key until X8
 //! (#630) made it common ("Telemetry rate" was removed then), and the
 //! webhooks were until #661 (X19).

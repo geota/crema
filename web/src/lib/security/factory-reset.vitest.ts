@@ -4,6 +4,7 @@ import { CREMA_DATABASES, factoryResetLocalData } from './factory-reset';
 import { getCaptureStore } from '#lib/capture/store.js';
 import { putSeries } from '#lib/history/series-store.js';
 import { createIndexedDbKeyProvider } from './secret-box';
+import { onStopSaverWrites, resumeSaverWritesForTest, saverWritesStopped } from '#lib/saver/saver-writes.js';
 
 /**
  * Review 05 P2-1: a factory reset must erase what the dialog and the privacy
@@ -23,6 +24,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	(globalThis as { indexedDB?: IDBFactory }).indexedDB = realIdb;
+	resumeSaverWritesForTest();
 });
 
 async function cremaDatabases(): Promise<string[]> {
@@ -51,7 +53,8 @@ describe('factoryResetLocalData', () => {
 			'crema-captures',
 			'crema-history',
 			'crema-history-series',
-			'crema-keys'
+			'crema-keys',
+			'crema-saver'
 		]);
 	});
 
@@ -63,6 +66,8 @@ describe('factoryResetLocalData', () => {
 			// The local recipe capture's journal and inbox (#1033 D).
 			['crema-recipe-capture.v1.json', 'journal'],
 			['crema-recipe-inbox.v1.json', 'inbox'],
+			// The screensaver's copies and decode cache (#841).
+			['crema-saver', 'photos'],
 			['other', 'kept']
 		]);
 		const root = {
@@ -81,6 +86,24 @@ describe('factoryResetLocalData', () => {
 		expect(again.databasesFailed, 'no snapshot is not a failure').toEqual([]);
 	});
 
+	it('a saver write that never ends bounds the wait: the wipe goes on and the folder is reported', async () => {
+		const off = onStopSaverWrites(() => new Promise<void>(() => {}));
+		try {
+			const files = new Set(['crema-saver', 'other']);
+			const root = {
+				removeEntry: async (name: string) => {
+					if (!files.delete(name)) throw new DOMException('gone', 'NotFoundError');
+				}
+			} as unknown as FileSystemDirectoryHandle;
+			const result = await factoryResetLocalData({ privateFiles: async () => root, deleteTimeoutMs: 20 });
+			expect(saverWritesStopped(), 'later writes are refused at once').toBe(true);
+			expect([...files], 'the folder is still removed').toEqual(['other']);
+			expect(result.databasesFailed, 'run the reset again').toEqual(['crema-saver']);
+		} finally {
+			off();
+		}
+	});
+
 	it('a snapshot that stays is reported, like a database another tab holds', async () => {
 		const root = {
 			removeEntry: async () => {
@@ -93,6 +116,7 @@ describe('factoryResetLocalData', () => {
 			'crema-history-curves',
 			'crema-recipe-capture.v1.json',
 			'crema-recipe-inbox.v1.json',
+			'crema-saver',
 			'.crema-history-index',
 			'.crema-history-db'
 		]);

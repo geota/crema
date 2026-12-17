@@ -9418,6 +9418,49 @@ export interface SaverBeanLine {
 	shotsLeft?: string;
 }
 
+/**
+ * What keeps the idle saver away when its deadline passes (de1app and
+ * Decenza never interrupt these). The deadline is retried, not restarted.
+ */
+export interface SaverBusyInput {
+	/** A firmware flash runs or holds the link. */
+	flashHolds: boolean;
+	shotRunning: boolean;
+	profileUploading: boolean;
+	/** `RunHolds::saver`: a recipe run in progress, hand-only runs included. */
+	runHoldsSaver: boolean;
+	machineState?: MachineState;
+}
+
+/** How the saver draws this frame. */
+export interface SaverFrame {
+	/** Night hours or long idle: any background falls back to the dim clock. */
+	dimClock: boolean;
+	/** The card sits in the opposite corner this half hour. */
+	swapCorner: boolean;
+	/** The card's drift, dp / CSS px, each in `-12..=12`. */
+	driftX: number;
+	driftY: number;
+	/** Which window of the optional rows shows (`visible_ms / 20 s`). */
+	rotation: number;
+}
+
+/** The saver's appearance clock, one frame a minute or so. */
+export interface SaverFrameInput {
+	/** Local minute of the day, 0 to 1439. */
+	minuteOfDay: number;
+	/** Wall-clock minutes since the epoch (the drift's step). */
+	epochMinute: number;
+	/** Since the last touch (the display idle clock), ms. */
+	idleMs: number;
+	/** Since the saver showed, ms. */
+	visibleMs: number;
+	nightOn: boolean;
+	/** Night hours, minutes of the day; equal means none. */
+	nightStart: number;
+	nightEnd: number;
+}
+
 /** Machine overlay colour role, not an actual colour. */
 export enum SaverTone {
 	Normal = "normal",
@@ -12749,6 +12792,16 @@ export type RunOutcome =
 	/** What stopped it. */
 	why: BlockReason;
 }};
+
+/** What a machine state report does to the saver. */
+export enum SaverChange {
+	/** Nothing. */
+	Keep = "keep",
+	/** Show the saver. */
+	Raise = "raise",
+	/** Hide it: the machine woke by someone's hand. */
+	Dismiss = "dismiss",
+}
 
 /**
  * What loading a persisted SAW model blob found — returned to the shell by

@@ -1132,6 +1132,30 @@ pub fn keep_awake_minute_choices(saver_min: u32, chosen: Option<u32>) -> Vec<u32
     de1_domain::keep_awake_minute_choices(saver_min, chosen)
 }
 
+/// The minutes a timed "Keep screen awake" hold runs: at least one, and never
+/// ending before the saver starts (X41). See
+/// `de1_domain::keep_awake_effective_minutes`.
+/// The newest photos a screensaver slideshow keeps (SS2, #841).
+#[wasm_bindgen(js_name = saverPhotoCap)]
+#[must_use]
+pub fn saver_photo_cap() -> u32 {
+    de1_domain::SAVER_PHOTO_CAP
+}
+
+/// The size cap, in bytes, of the screensaver's downscaled-photo cache.
+#[wasm_bindgen(js_name = saverCacheBytes)]
+#[must_use]
+#[allow(clippy::cast_precision_loss)] // 150 MiB is exact in an f64
+pub fn saver_cache_bytes() -> f64 {
+    de1_domain::SAVER_CACHE_BYTES as f64
+}
+
+#[wasm_bindgen(js_name = keepAwakeEffectiveMinutes)]
+#[must_use]
+pub fn keep_awake_effective_minutes(minutes: u32, saver_min: u32) -> u32 {
+    de1_domain::keep_awake_effective_minutes(minutes, saver_min)
+}
+
 /// A setting row's words (#782): a `SettingCopyInput` JSON in, a
 /// `SettingCopy` JSON out. See `de1_domain::setting_copy`.
 ///
@@ -1192,6 +1216,116 @@ pub fn saver_status_lines_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = saverBeanLineJson)]
 pub fn saver_bean_line_json(input_json: &str) -> Result<String, String> {
     de1_domain::saver_bean_line_json(input_json)
+}
+
+/// Whether the idle screensaver waits (SS3, #841): a `SaverBusyInput` JSON
+/// in, a JSON boolean out. See `de1_domain::saver_busy`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverBusyJson)]
+pub fn saver_busy_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_busy_json(input_json)
+}
+
+/// The saver's night fallback, corner swap, drift and row rotation (SS3,
+/// #841): a `SaverFrameInput` JSON in, a `SaverFrame` JSON out.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverFrameJson)]
+pub fn saver_frame_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_frame_json(input_json)
+}
+
+/// A machine state name (`"Sleep"`, `"Idle"`, …) as the core's enum; an
+/// unknown or empty name is none.
+fn machine_state_named(name: Option<String>) -> Option<de1_protocol::MachineState> {
+    serde_json::from_value(serde_json::Value::String(name?)).ok()
+}
+
+/// When the screensaver shows, goes, and when a tap wakes the DE1 (SS3,
+/// #841), one per display. See `de1_domain::SaverPresence`. Times are the
+/// shell's monotonic clock (`performance.now()`), in ms.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct SaverPresence {
+    inner: de1_domain::SaverPresence,
+}
+
+#[wasm_bindgen]
+impl SaverPresence {
+    /// No marks.
+    #[wasm_bindgen(constructor)]
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The app asked the DE1 to sleep (power button, schedule).
+    #[wasm_bindgen(js_name = appSleepRequested)]
+    pub fn app_sleep_requested(&mut self, now_ms: f64) {
+        self.inner.app_sleep_requested(monotonic_ms(now_ms));
+    }
+
+    /// The idle timer sent Sleep (`IdleSleepRequested`).
+    #[wasm_bindgen(js_name = idleSleepSent)]
+    pub fn idle_sleep_sent(&mut self, now_ms: f64) {
+        self.inner.idle_sleep_sent(monotonic_ms(now_ms));
+    }
+
+    /// The schedule woke the DE1 (`ScheduleWoke`).
+    #[wasm_bindgen(js_name = scheduleWoke)]
+    pub fn schedule_woke(&mut self, now_ms: f64) {
+        self.inner.schedule_woke(monotonic_ms(now_ms));
+    }
+
+    /// A machine state report: `"keep"`, `"raise"` or `"dismiss"` (a
+    /// `SaverChange`). `prev` is the state shown until now, if any.
+    #[wasm_bindgen(js_name = machineState)]
+    pub fn machine_state(
+        &mut self,
+        prev: Option<String>,
+        next: &str,
+        now_ms: f64,
+        flash_holds: bool,
+        saver_showing: bool,
+    ) -> String {
+        let Some(next) = machine_state_named(Some(next.to_owned())) else {
+            return "keep".to_owned();
+        };
+        let change = self.inner.machine_state(
+            machine_state_named(prev),
+            next,
+            monotonic_ms(now_ms),
+            flash_holds,
+            saver_showing,
+        );
+        serde_json::to_value(change)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "keep".to_owned())
+    }
+
+    /// Whether a tap on the saver also wakes the DE1.
+    #[wasm_bindgen(js_name = tapWakes)]
+    #[must_use]
+    pub fn tap_wakes(&self, wake_with_saver: bool, de1_ready: bool, state: Option<String>) -> bool {
+        self.inner
+            .tap_wakes(wake_with_saver, de1_ready, machine_state_named(state))
+    }
+}
+
+/// A `performance.now()` reading as whole ms; negative or NaN is 0.
+fn monotonic_ms(now_ms: f64) -> u64 {
+    if now_ms.is_finite() && now_ms > 0.0 {
+        // Saturating float-to-int cast: no wrap, past u64::MAX is u64::MAX.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let ms = now_ms as u64;
+        ms
+    } else {
+        0
+    }
 }
 
 /// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`

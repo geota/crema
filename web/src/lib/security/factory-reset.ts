@@ -11,12 +11,14 @@
  *     the local wipe. Decent has no revoke endpoint, so only Visualizer and
  *     Google Drive are revoked.
  *  2. **IndexedDB.** Every database the app creates — per-shot captures, the
- *     history telemetry series, bean bag photos, the secret-box key — plus any
+ *     history telemetry series, bean bag photos, the secret-box key, the
+ *     screensaver folder's handle — plus any
  *     other `crema-*` database the browser lists. The stores that cache a
  *     connection close it on `versionchange`, so this tab never blocks its own
  *     delete; another open Crema tab can, which the result reports. Then
  *     the history's rows snapshot in the origin private file system, which a
- *     newer build writes (#310).
+ *     newer build writes (#310), and the screensaver's copied photos and
+ *     decode cache (`crema-saver`).
  *  3. **The SQLite history's files.** Every origin-private entry whose name
  *     starts with `.crema-history-` (both pools, any repair generations, the
  *     done-record last), which a newer build writes (SQLite history H0). This
@@ -59,6 +61,8 @@ import {
 	PENDING_KEY_PREFIX
 } from '#lib/history-db/names.js';
 import { RECIPE_INBOX_NAME, RECIPE_JOURNAL_NAME } from '#lib/history-db/recipe-capture.js';
+import { SAVER_DB_NAME, SAVER_OPFS_DIR } from '#lib/saver/photo-types.js';
+import { stopSaverWrites } from '#lib/saver/saver-writes.js';
 
 
 /**
@@ -71,7 +75,8 @@ export const CREMA_DATABASES: readonly string[] = [
 	SERIES_DB,
 	BEAN_IMAGES_DB,
 	KEYS_DB,
-	HISTORY_DB_NAME
+	HISTORY_DB_NAME,
+	SAVER_DB_NAME
 ];
 
 /** Prefix of every Crema web-storage key. */
@@ -306,9 +311,19 @@ export async function factoryResetLocalData(deps: FactoryResetDeps = {}): Promis
 	if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, HISTORY_CURVES_NAME))) databasesFailed.push(HISTORY_CURVES_NAME);
 	// The local recipe capture's journal and inbox (#1033 D): no completion
 	// outlives the history it would land in.
-	for (const name of [RECIPE_JOURNAL_NAME, RECIPE_INBOX_NAME]) {
+	// The screensaver's copied photos and decode cache (#841): stop its
+	// writes, and wait for the ones in flight, first. The wait is bounded:
+	// later writes are refused anyway, and the wipe always goes on. A write
+	// still running may land after the removal, so the folder is then
+	// reported, and the user runs the reset again.
+	const saverStopped = await withTimeout(stopSaverWrites(), deleteTimeoutMs).then(
+		() => true,
+		() => false
+	);
+	for (const name of [RECIPE_JOURNAL_NAME, RECIPE_INBOX_NAME, SAVER_OPFS_DIR]) {
 		if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, name))) databasesFailed.push(name);
 	}
+	if (!saverStopped && !databasesFailed.includes(SAVER_OPFS_DIR)) databasesFailed.push(SAVER_OPFS_DIR);
 
 	// Before any `crema.*` key goes: the marker must outlive every file it names (S10).
 	const privateRoot = await readPrivateRoot(deps.privateFiles ?? privateFilesRoot);

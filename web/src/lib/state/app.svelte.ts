@@ -175,6 +175,7 @@ import {
 	shotStarted
 } from '#lib/restore/tab-safety.js';
 import { setFirmwareUnloadGuard } from '#lib/shell/wake-lock.js';
+import { getScreensaver } from '#lib/saver/saver.svelte.js';
 import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	LaunchReconnect,
@@ -1403,7 +1404,10 @@ export class CremaApp {
 			// Stash the prior error text so we can detect a `null → text`
 			// transition into an `Error*` substate after the fold below.
 			const priorMachineError = this.state.current.machineError;
+			// The state on screen until now, for the screensaver (null after connect).
+			const priorMachineState = this.state.current.machineStateName;
 			this.state.applyEvent(event);
+			this.#saverEvent(event, priorMachineState);
 			// Flow calibration (#674): refresh its view, save the ledger.
 			getFlowCalStore().onEvent(event);
 			if (event.type === 'ShotStartProgress') this.state.patch({ shotStarting: true });
@@ -3998,6 +4002,29 @@ export class CremaApp {
 	}
 
 	/**
+	 * The screensaver's marks and its sleep and wake coupling (SS3, #841):
+	 * the idle timer's Sleep, the schedule's sleep and wake, and each machine
+	 * state with the one before it. The rules are the core's (`SaverPresence`).
+	 */
+	#saverEvent(event: CoreOutput['events'][number], prev: MachineState | null): void {
+		const saver = getScreensaver();
+		switch (event.type) {
+			case 'IdleSleepRequested':
+				saver.idleSleepSent();
+				break;
+			case 'ScheduleSlept':
+				saver.appSleepRequested();
+				break;
+			case 'ScheduleWoke':
+				saver.scheduleWoke();
+				break;
+			case 'MachineStateChanged':
+				saver.machineState(prev, event.content.state, this.firmware.running || this.firmware.holdsLink);
+				break;
+		}
+	}
+
+	/**
 	 * Ask the DE1 to enter a machine state — most usefully Sleep or Idle.
 	 * One byte gets written to the RequestedState characteristic
 	 * (cuuid_02). Idle also stops a running shot and wakes the machine
@@ -4011,6 +4038,9 @@ export class CremaApp {
 
 	async requestMachineState(state: MachineState): Promise<void> {
 		this.#machineRequests += 1;
+		// A sleep the app asked for is deliberate, not idle: it doesn't
+		// raise the screensaver, and a tap on the saver doesn't undo it.
+		if (state === MachineState.Sleep) getScreensaver().appSleepRequested();
 		// A user's request (a control, the power button, a maintenance run)
 		// cancels a pending shot start in the core (05 F2, F16): a Stop, or
 		// another mode, during the sync or the pre-flush never ends in

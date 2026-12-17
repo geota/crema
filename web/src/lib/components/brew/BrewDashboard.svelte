@@ -178,6 +178,8 @@
 	import CupChip from './CupChip.svelte';
 	import CupLines from './CupLines.svelte';
 	import LastShotCard from './LastShotCard.svelte';
+	import SaverAllowChip from '#lib/saver/SaverAllowChip.svelte';
+	import { getSaverPrefs } from '#lib/saver/prefs.svelte.js';
 	import DialInCard from './DialInCard.svelte';
 	import { takePendingDialIn } from './dial-in.svelte';
 	import {
@@ -1034,6 +1036,8 @@
 	const elapsedSec = $derived(ui.shotElapsed / 1000);
 	/** The just-finished shot's summary, or null. */
 	const lastShot = $derived(ui.completedShot);
+	/** The screensaver shows photos: its folder's "Allow" chip may show. */
+	const saverPhotos = $derived(getSaverPrefs().current.background === 'photos');
 	/** Show the Last-shot card once a shot has finished, until the next starts. */
 	const showLastShot = $derived(lastShot !== null && !ui.shotInProgress);
 
@@ -2817,6 +2821,7 @@
 						{tarePulse}
 					/>
 					{#if showStatusCard && brewStatus}<BrewStatusCard {...brewStatus} />{/if}
+					{#if saverPhotos}<SaverAllowChip />{/if}
 				{/if}
 			</div>
 			{/if}
@@ -2979,6 +2984,8 @@
 							<!-- The status card takes the Last shot / Dial-in slot while it
 							     shows; dismissing it brings that card back. -->
 							{@render cupLines()}
+							<!-- The screensaver folder waits for a click (SS3, #841). -->
+							{#if saverPhotos}<SaverAllowChip />{/if}
 							{#if showStatusCard && brewStatus}
 								<BrewStatusCard {...brewStatus} />
 							{:else if showLastShot && lastShot}

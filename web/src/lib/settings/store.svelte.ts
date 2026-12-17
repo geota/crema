@@ -118,10 +118,13 @@ export interface Settings {
 	theme: ThemePref;
 	/** Card padding / stepper sizing. App preference (no live surface yet). */
 	density: Density;
-	/** Legacy saver flag, kept until the web saver ships. */
-	screensaver: boolean;
-	/** "Keep screen awake" (X41, amended 2026-12-09). Device-local. Web has
-	 *  no saver yet, so only `minutes`, `always` and `device` are offered. */
+	/** "Screensaver after", minutes; 0 is never (X41, SS3 #841). Device-local,
+	 *  Android's `screensaverAfterMin`. Replaces the old `screensaver` flag. */
+	screensaverAfterMin: number;
+	/** "Wake machine with screensaver": a tap on the saver also wakes a DE1
+	 *  that Crema's own idle timer put to sleep (#1077). Device-local. */
+	wakeMachineWithSaver: boolean;
+	/** "Keep screen awake" (X41, amended 2026-12-09). Device-local. */
 	keepScreenAwake: KeepScreenAwake;
 	/** Weight display unit. */
 	weightUnit: WeightUnit;
@@ -427,15 +430,21 @@ export interface Settings {
 	showDebugPanel: boolean;
 }
 
-/** Web's "Keep screen awake" default: no saver to wait for, so the device
- *  setting decides; 30 min is the duration offered on switching to a time. */
+/** Web's "Keep screen awake" default: the device setting decides (a browser
+ *  tab is often a laptop); 30 min is the duration offered on switching to a
+ *  time. */
 const WEB_KEEP_AWAKE_DEFAULT: KeepScreenAwake = Object.freeze({ mode: KeepAwakeMode.Device, minutes: 30 });
+
+/** "Screensaver after" by default, minutes: Android's tablet default (the old
+ *  web flag was on by default too). */
+export const DEFAULT_SCREENSAVER_AFTER_MIN = 30;
 
 /** The web-only settings' defaults — every field that isn't in the core's
  *  `CommonSettings` (see `PLATFORM_KEYS`). */
 const PLATFORM_DEFAULTS = {
 	density: 'comfortable',
-	screensaver: true,
+	screensaverAfterMin: DEFAULT_SCREENSAVER_AFTER_MIN,
+	wakeMachineWithSaver: true,
 	keepScreenAwake: WEB_KEEP_AWAKE_DEFAULT,
 	lineFrequencyHz: 0
 } as const satisfies Pick<Settings, (typeof PLATFORM_KEYS)[number]>;
@@ -553,7 +562,8 @@ const CHART_FLAG_TO_KEY: ReadonlyArray<readonly [keyof Settings, string]> = [
  *  persisted alongside `common` and `_shell:'web'`-tagged in a backup. */
 const PLATFORM_KEYS = [
 	'density',
-	'screensaver',
+	'screensaverAfterMin',
+	'wakeMachineWithSaver',
 	'keepScreenAwake',
 	'lineFrequencyHz'
 ] as const satisfies ReadonlyArray<keyof Settings>;
@@ -627,9 +637,26 @@ export function settingsToCommon(s: Settings): CommonSettings {
 	};
 }
 
-/** The "Keep screen awake" choices web offers: no saver here, so no
- *  "Until the screensaver starts". */
-const WEB_KEEP_AWAKE_MODES: readonly string[] = [KeepAwakeMode.Minutes, KeepAwakeMode.Always, KeepAwakeMode.Device];
+/** The "Keep screen awake" choices web offers: all of Android's. */
+const WEB_KEEP_AWAKE_MODES: readonly string[] = [KeepAwakeMode.UntilSaver, KeepAwakeMode.Minutes, KeepAwakeMode.Always, KeepAwakeMode.Device];
+
+/** A stored "Screensaver after": whole minutes, 0 (never) or more, bounded
+ *  by the Android preference's integer range; anything else is the default. */
+export function screensaverAfterOf(value: unknown): number {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2147483647
+		? value
+		: DEFAULT_SCREENSAVER_AFTER_MIN;
+}
+
+/** The display settings read field by field, as stored or restored. */
+function withDisplayKeys(s: Settings): Settings {
+	return {
+		...s,
+		keepScreenAwake: keepScreenAwakeOf(s.keepScreenAwake),
+		screensaverAfterMin: screensaverAfterOf(s.screensaverAfterMin),
+		wakeMachineWithSaver: typeof s.wakeMachineWithSaver === 'boolean' ? s.wakeMachineWithSaver : true
+	};
+}
 
 /** A stored "Keep screen awake" choice, or the web default (No, use device
  *  setting) for anything unknown or old. Minutes are bounded by the Android
@@ -687,8 +714,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 	const c = sanitizeCommon(cIn);
 	const on = new Set(c.chartChannels);
 	return {
-		...s,
-		keepScreenAwake: keepScreenAwakeOf(s.keepScreenAwake),
+		...withDisplayKeys(s),
 		theme: c.themeMode === 'light' || c.themeMode === 'system' ? c.themeMode : 'dark',
 		maxShotDurationS: c.maxShotDurationS,
 		autoTareOnShotStart: c.autoTare,
@@ -874,6 +900,8 @@ function settingsOf(stored: Record<string, unknown> | null): Settings {
 		for (const k of PLATFORM_KEYS) {
 			if (k in stored) (platform as Record<string, unknown>)[k] = stored[k];
 		}
+		// The old "Screensaver" switch (#841): off stays off.
+		if (!('screensaverAfterMin' in stored) && stored.screensaver === false) platform.screensaverAfterMin = 0;
 		return applyCommonToSettings(withLegacyPlatformKeys(stored.common as CommonSettings, stored), {
 			...DEFAULT_SETTINGS,
 			...platform
@@ -1019,7 +1047,7 @@ export class SettingsStore {
 	 * `data-theme` on `<html>` so the switch is immediate and end-to-end.
 	 */
 	set<K extends keyof Settings>(key: K, value: Settings[K]): void {
-		this.current = { ...this.current, [key]: key === 'keepScreenAwake' ? keepScreenAwakeOf(value) : value };
+		this.current = withDisplayKeys({ ...this.current, [key]: value });
 		if (key === 'theme') applyTheme(this.current.theme);
 		this.persist();
 	}
@@ -1032,7 +1060,7 @@ export class SettingsStore {
 	replaceAll(next: Settings): boolean {
 		// A backup with no hot-water mode goes through the core's rule — its
 		// own fields, never this device's marker.
-		const normalized = { ...next, keepScreenAwake: keepScreenAwakeOf(next.keepScreenAwake) };
+		const normalized = withDisplayKeys(next);
 		this.current = normalized.qcHotWaterMode == null ? withHotWaterDose(normalized, hotWaterDoseOf(normalized)) : normalized;
 		applyTheme(this.current.theme);
 		const stored = this.persist();
