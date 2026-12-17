@@ -103,7 +103,6 @@ import coffee.crema.settings.Setting
 import coffee.crema.ui.gate
 import coffee.crema.ui.resetPreferencesTitle
 import coffee.crema.ui.components.DisplayIdleRows
-import coffee.crema.ui.components.WAKE_WITH_SAVER_HINT
 import coffee.crema.ui.components.CremaSwitch
 import coffee.crema.ui.components.CremaValueUnit
 import coffee.crema.ui.components.Eyebrow
@@ -776,7 +775,7 @@ fun SettingsScreen(
                         SetGroup("Screensaver") {
                             DisplayIdleRows(ui.screensaverAfterMin, vm::setScreensaverAfterMin, ui.keepScreenAwake, vm::setKeepScreenAwake, CremaStepperStyle.Bare)
                             coffee.crema.ui.components.SaverSettingsRows(vm.saver, CremaStepperStyle.Bare)
-                            CremaSettingsRow("Wake machine with screensaver", WAKE_WITH_SAVER_HINT) { CremaSwitch(ui.wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
+                            CremaSettingsRow(coffee.crema.ui.CoreCopy.wakeMachineWithSaver.title, coffee.crema.ui.CoreCopy.wakeMachineWithSaver.sub) { CremaSwitch(ui.wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
                             CremaSettingsRow("Keep screen on during brewing", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(ui.keepScreenOnBrew, vm::setKeepScreenOnBrew) }
                         }
                         SetGroup("Guided brew cues") {

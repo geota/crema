@@ -20,4 +20,7 @@ internal object CoreCopy {
 
     /** "Stop on estimated weight without a scale" (#588), with its limits. */
     val flowEstimateStop: SettingCopy by lazy { load("flowEstimateStop") }
+
+    /** "Wake machine with screensaver" (#1077, #1088): a tap wakes only the idle timer's sleep. */
+    val wakeMachineWithSaver: SettingCopy by lazy { load("wakeMachineWithSaver") }
 }
