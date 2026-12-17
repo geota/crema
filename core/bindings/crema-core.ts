@@ -321,6 +321,36 @@ export interface BeanOrigin {
 	harvestTime?: string;
 }
 
+/** A grinder preset as a bag stores it. */
+export interface PresetRef {
+	/**
+	 * The preset's slot on the grinder, 0-based; [`MANUAL_PRESET`] (`-1`)
+	 * is the manual mode.
+	 */
+	index: number;
+	/**
+	 * The preset's id on the grinder, when it was known at save. A preset
+	 * is found by this id first, so a reordered preset is still the one
+	 * picked.
+	 */
+	uid?: string;
+	/** The preset's name when saved, for display. */
+	name?: string;
+}
+
+/**
+ * The grinder settings a bag (or a recipe, per grinder model) holds. Each
+ * part is optional: an unset part leaves the grinder as it is.
+ */
+export interface GrinderSyncSettings {
+	/** The preset to select, first. */
+	preset?: PresetRef;
+	/** The grinding speed, rpm. */
+	grindRpm?: number;
+	/** The bean-feeder speed, rpm. */
+	feedRpm?: number;
+}
+
 /** A grind saved on a bag for one grinder. */
 export interface BagGrind {
 	/**
@@ -344,6 +374,13 @@ export interface BagGrind {
 	 * row is stored as it always was.
 	 */
 	family?: string;
+	/**
+	 * The grinder's machine settings for this bag (grind-by-weight GW2):
+	 * sent to the grinder on a bag pick, automatically with an Undo (A16).
+	 * Only the parts the grinder can set are stored. Not written when
+	 * `None`, so a row without them is stored as it always was.
+	 */
+	settings?: GrinderSyncSettings;
 }
 
 /**
@@ -570,6 +607,11 @@ export interface AutoSaveInput {
 	 * [`grind_family`] is the row the grind saves to.
 	 */
 	shotBrewMethod?: string;
+	/**
+	 * The grinder settings the shot ran at (grind-by-weight GW2), saved
+	 * with the grind; `None` leaves the row's settings as they are.
+	 */
+	shotGrinderSettings?: GrinderSyncSettings;
 }
 
 /** How many shots a backup holds, and how many of those have curves. */
@@ -856,6 +898,26 @@ export interface SelectionNotice {
 }
 
 /**
+ * What a pick asks the grinder to be set to (grind-by-weight GW2): the
+ * resolved settings and the selection they belong to. The core's apply
+ * queue sends them only to the grinder linked to `grinder_id`, while Brew
+ * still has this bag and grinder selected.
+ */
+export interface GrinderApplyTarget {
+	/** The bag picked. */
+	beanId: string;
+	/**
+	 * The grinder record the settings are for (the active grinder after the
+	 * pick).
+	 */
+	grinderId: string;
+	/** Its name, for the message ("Motto 80 set to 1200 rpm"). */
+	grinderName: string;
+	/** What to set. */
+	settings: GrinderSyncSettings;
+}
+
+/**
  * One bag selection, resolved (review F6): the change, its inverse for the
  * one Undo, and the words to show (REVIEW-FINAL-2 SF4), so every shell
  * shows the same thing verbatim.
@@ -890,6 +952,15 @@ export interface BagSelection {
 	 * profile not loaded mid-shot). They can come with no change.
 	 */
 	notices?: SelectionNotice[];
+	/**
+	 * The grinder settings the bag saved for the grinder active after the
+	 * pick, in the pick's family (grind-by-weight GW2), for the core's
+	 * apply queue (`grinder_apply`). `None` when the bag has none for it,
+	 * or no grinder is active. Set whether or not anything else changed:
+	 * the queue sends only what differs from the grinder's reading, and its
+	 * own message and Undo are separate from this one's.
+	 */
+	grinderApply?: GrinderApplyTarget;
 }
 
 /**
@@ -3590,6 +3661,16 @@ export type Event =
 	presets: GrinderPreset[];
 }}
 	/**
+	 * Grinder settings sync (grind-by-weight GW2, A16): a bag pick's
+	 * settings are on their way to the grinder, were applied, failed, or
+	 * were dropped. Brew's grind chip shows `message` verbatim, with Undo
+	 * (`grinder_apply_undo`) when `can_undo`.
+	 */
+	| { type: "GrinderApply", content: {
+	/** The apply's state. */
+	apply: GrinderApplyView;
+}}
+	/**
 	 * Follow mode changed (SPEC grinder-ble §5): what Brew's Grind cell
 	 * shows — following, paused, stale, the "Use ‹grinder›" chip.
 	 */
@@ -6210,6 +6291,41 @@ export interface GrinderAdd {
 	kind: GrinderAddKind;
 }
 
+/** What an apply's outcome is. */
+export type GrinderApplyStatus = 
+	/**
+	 * Writes are needed and on their way (or wait for the grinder to be
+	 * idle).
+	 */
+	| { type: "Pending", content?: undefined }
+	/** Every write was accepted. */
+	| { type: "Applied", content?: undefined }
+	/** It stopped. What was written before stays. */
+	| { type: "Failed", content: {
+	/** Why. */
+	reason: GrinderApplyFailure;
+}}
+	/**
+	 * It was dropped (another pick, the selection changed, the Off switch)
+	 * or had nothing left to do: clear the chip.
+	 */
+	| { type: "Dropped", content?: undefined };
+
+/** One apply's state, for Brew's grind chip. */
+export interface GrinderApplyView {
+	/** The outcome. */
+	status: GrinderApplyStatus;
+	/**
+	 * What to show, verbatim ("Motto 80 set to 1200 rpm"); empty when
+	 * `Dropped`.
+	 */
+	message: string;
+	/** This is an Undo's run. */
+	undo: boolean;
+	/** Undo is offered (something was written, and this isn't an Undo). */
+	canUndo: boolean;
+}
+
 /** What [`archive_grinder`] answers. */
 export interface GrinderArchive {
 	/** The archived row to store. */
@@ -6981,6 +7097,20 @@ export interface ListRow {
 	clock: number;
 	/** Unix s. */
 	updated_at: number;
+}
+
+/**
+ * What the grinder reports now, as far as settings go: the selected preset
+ * ([`MANUAL_PRESET`] for manual mode) and the two speeds. `None` = not
+ * reported.
+ */
+export interface LiveGrinderSettings {
+	/** The selected preset, or [`MANUAL_PRESET`]. */
+	preset?: number;
+	/** The grinding speed, rpm. */
+	grindRpm?: number;
+	/** The bean-feeder speed, rpm. */
+	feedRpm?: number;
 }
 
 /** A shot here, as far as a plan needs it. Include tombstoned rows. */
@@ -9808,6 +9938,14 @@ export interface SeriesPoint {
 	v: number;
 }
 
+/** A settable range, inclusive. */
+export interface SettableRange {
+	/** Smallest value. */
+	min: number;
+	/** Largest value. */
+	max: number;
+}
+
 /** A setting row's title and the line under it. */
 export interface SettingCopy {
 	/** The row's title. */
@@ -11855,6 +11993,31 @@ export type GrindProvenance =
 	grinder_said: string;
 }};
 
+/** Why an apply stopped. */
+export type GrinderApplyFailure = 
+	/** The settings can't go to this grinder: nothing was written. */
+	| { type: "Settings", content: {
+	/** Which part, and why. */
+	refusal: SettingsRefusal;
+}}
+	/**
+	 * The grinder rejected a write (`OUT_OF_RANGE`, `INVALID_STATE`,
+	 * `GENE_SETTING_KEY_UNSUPPORTED`, …).
+	 */
+	| { type: "Rejected", content: {
+	/** The grinder's reason. */
+	error: GrinderWriteError;
+}}
+	/** A write got no reply: the link ended, and the apply isn't retried. */
+	| { type: "Unanswered", content?: undefined }
+	/** The grinder disconnected mid-apply. */
+	| { type: "Disconnected", content?: undefined }
+	/** The driver wouldn't build a write. */
+	| { type: "NotSent", content: {
+	/** Why, as a person reads it. */
+	reason: string;
+}};
+
 /**
  * Why a grinder link counts as dead. The shell drops the link and
  * reconnects.
@@ -11872,6 +12035,26 @@ export enum GrinderLinkDeadReason {
 	 */
 	WriteUnanswered = "WriteUnanswered",
 }
+
+/** One write to the grinder, in the order it goes out. */
+export type GrinderSettingWrite = 
+	/** Select a preset ([`MANUAL_PRESET`] = manual mode). */
+	| { type: "Preset", content: {
+	/** The slot. */
+	index: number;
+	/** Its name, for the message, when known. */
+	name?: string;
+}}
+	/** Set the grinding speed. */
+	| { type: "GrindRpm", content: {
+	/** rpm. */
+	rpm: number;
+}}
+	/** Set the bean-feeder speed. */
+	| { type: "FeedRpm", content: {
+	/** rpm. */
+	rpm: number;
+}};
 
 /** One setting write a grinder accepts, with its value. */
 export type GrinderWrite = 
@@ -12826,6 +13009,31 @@ export enum ScheduleAction {
 	/** Put the machine to sleep (a sleep time came). */
 	Sleep = "Sleep",
 }
+
+/** Why a target can't go to this grinder at all. Nothing is written. */
+export type SettingsRefusal = 
+	/** The grinder can't set this part ("grind rpm", "feed rpm", "preset"). */
+	| { type: "Unsupported", content: {
+	/** Which part. */
+	part: string;
+}}
+	/** A speed is outside the grinder's range. */
+	| { type: "OutOfRange", content: {
+	/** Which part ("grind rpm", "feed rpm"). */
+	part: string;
+	/** The value asked for. */
+	value: number;
+	/** The grinder's range. */
+	range: SettableRange;
+}}
+	/**
+	 * The preset isn't on the grinder (its id is gone, or its slot is past
+	 * the grinder's last).
+	 */
+	| { type: "PresetMissing", content: {
+	/** The preset's name when saved, or its slot. */
+	preset: string;
+}};
 
 /**
  * Where an espresso shot is in its lifecycle.

@@ -34,7 +34,9 @@ use de1_scale::Scale;
 use crate::CremaCore;
 use crate::event::{Command, CoreOutput, Event, Source};
 
+mod apply;
 mod follow;
+pub use apply::{GrinderApplyFailure, GrinderApplyStatus, GrinderApplyView};
 use follow::{FollowInputs, Steadier, follow_status};
 pub use follow::{FollowStatus, GrinderFollowView, STABLE_READINGS};
 
@@ -82,6 +84,8 @@ pub(crate) struct GrinderSlot {
     /// The capabilities last given to the shells (at identify, then by
     /// `GrinderCapabilitiesChanged`).
     capabilities: Option<GrinderCapabilities>,
+    /// Grinder settings sync (GW2): the apply queue.
+    apply: apply::ApplyQueue,
 }
 
 /// A grind a taken shot claimed.
@@ -158,6 +162,11 @@ impl CremaCore {
     ) -> Option<String> {
         let driver = GrinderDriver::identify(advertised_name, discovered_services);
         let model = driver.as_ref().map(|d| d.model().to_owned());
+        // A connect without a disconnect first: the old link ended. Its
+        // outcome can't be said here; the next output clears the chip.
+        let mut ended = CoreOutput::default();
+        self.grinder_apply_link_ended(None, &mut ended);
+        self.grinder.apply.note_unsaid(!ended.events.is_empty());
         self.grinder.capabilities = driver.as_ref().map(GrinderDriver::capabilities);
         self.grinder.trusted = self
             .grinder
@@ -197,6 +206,7 @@ impl CremaCore {
         self.grinder.live = false;
         self.grinder.last_reading = None;
         self.grinder.steadier.relink();
+        self.grinder_apply_link_ended(None, &mut out);
         if let Some(session) = self.grinder.tracker.link_lost() {
             self.complete_grind(session, &mut out);
         }
@@ -213,6 +223,8 @@ impl CremaCore {
         self.grinder.linked = grinder_id.filter(|id| !id.trim().is_empty());
         self.grinder.asked = None;
         self.drive_follow(&mut out);
+        // A waiting apply for the newly linked grinder goes at its next
+        // reading (five a second).
         out
     }
 
@@ -473,8 +485,10 @@ impl CremaCore {
             Some(driver) => driver.on_notification(data, now_ms),
             None => return,
         };
-        self.map_grinder_events(events, out);
+        self.map_grinder_events(events, now_ms, out);
         self.request_preset_export(now_ms, out);
+        // After the export, which goes first once per connection.
+        self.pump_grinder_apply(now_ms, out);
     }
 
     /// The preset export, once per connection, at `Ready` if the grinder is
@@ -611,10 +625,10 @@ impl CremaCore {
             Some(driver) => driver.tick(now_ms),
             None => return,
         };
-        self.map_grinder_events(events, out);
+        self.map_grinder_events(events, now_ms, out);
     }
 
-    fn map_grinder_events(&mut self, events: Vec<GrinderEvent>, out: &mut CoreOutput) {
+    fn map_grinder_events(&mut self, events: Vec<GrinderEvent>, now_ms: u64, out: &mut CoreOutput) {
         for event in events {
             match event {
                 GrinderEvent::Ready { info } => {
@@ -654,20 +668,24 @@ impl CremaCore {
                 GrinderEvent::LinkDead { reason } => {
                     self.grinder.live = false;
                     out.events.push(Event::GrinderLinkDead { reason });
+                    self.grinder_apply_link_ended(Some(reason), out);
                     self.drive_follow(out);
                 }
                 GrinderEvent::WriteDone { write } => {
                     out.events.push(Event::GrinderWriteDone { write });
+                    self.grinder_apply_reply(&write, None, now_ms, out);
                 }
                 GrinderEvent::WriteFailed { write, error } => {
                     let message = format!("The grinder refused {write}: {error}");
                     out.events.push(Event::GrinderWriteFailed {
                         write,
-                        error,
+                        error: error.clone(),
                         message,
                     });
+                    self.grinder_apply_reply(&write, Some(&error), now_ms, out);
                 }
                 GrinderEvent::Presets(presets) => {
+                    self.grinder.apply.presets = Some(presets.clone());
                     out.events.push(Event::GrinderPresets { presets });
                 }
                 // A driver event this core doesn't surface yet.

@@ -111,6 +111,7 @@ pub mod flow_weight;
 pub mod grind_value;
 pub mod grinder;
 pub mod grinder_catalogue;
+pub mod grinder_settings;
 pub mod history;
 pub mod history_export;
 pub mod history_import;
@@ -239,7 +240,8 @@ pub use bag_grind::{
     last_grinds_from_rows_json, migrate_bag_grinds, new_bag_grind_row, new_bag_grind_row_json,
     newest_shot_grind, newest_shot_grind_json, pick_grind, resolve_bag_selection,
     resolve_bag_selection_json, resolve_grinder_switch, resolve_grinder_switch_json,
-    save_bag_grind, save_bag_grind_json, stage_grinder_pick, stage_grinder_pick_json,
+    save_bag_grind, save_bag_grind_json, save_bag_grind_with_settings,
+    save_bag_grind_with_settings_json, stage_grinder_pick, stage_grinder_pick_json,
     staged_grinders_on_save, staged_grinders_on_save_json,
 };
 pub use bag_prompt::{BagPromptInput, PROMPT_ARM_MS, bag_prompt_shows, bag_prompt_shows_json};
@@ -462,6 +464,12 @@ pub use grinder_catalogue::{
     CatalogueGrinder, CatalogueGrinderInfo, CatalogueScale, GRINDER_CATALOGUE, GrinderKind,
     ScaleTier, catalogue_entry, catalogue_entry_for_name, grinder_catalogue,
     grinder_catalogue_json,
+};
+pub use grinder_settings::{
+    GrinderApplyTarget, GrinderSettable, GrinderSettingWrite, GrinderSyncSettings, KnownPreset,
+    LiveGrinderSettings, MANUAL_PRESET, PresetRef, SettableRange, SettingsRefusal,
+    grinder_settings_undo, grinder_settings_writes, grinder_writes_summary,
+    resolve_grinder_settings,
 };
 pub use history::{
     DoseSource, DoseWeighed, HistoryStats, STORED_SHOT_FORMAT_VERSION, ShotMachine, ShotMetadata,

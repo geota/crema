@@ -1938,6 +1938,7 @@ mod tests {
             grind: "14".to_owned(),
             starred: true,
             family: None,
+            settings: None,
         }]);
         bean
     }

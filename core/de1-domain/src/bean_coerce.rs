@@ -211,6 +211,9 @@ fn coerce_bag_grind(raw: &Value) -> Option<BagGrind> {
         grind,
         starred: obj.get("starred").and_then(Value::as_bool).unwrap_or(false),
         family: str_field(obj, "family"),
+        settings: obj
+            .get("settings")
+            .and_then(crate::grinder_settings::coerce_grinder_settings),
     })
 }
 

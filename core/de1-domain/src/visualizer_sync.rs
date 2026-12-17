@@ -1885,6 +1885,7 @@ pub(crate) mod tests {
             grind: "14".to_owned(),
             starred: true,
             family: None,
+            settings: None,
         }]);
         let decoded = bean("bean:remote", "Yirgacheffe", Some("b1"));
         let actions = pull(

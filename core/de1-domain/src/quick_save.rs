@@ -425,6 +425,7 @@ mod tests {
             grind: grind.into(),
             starred: false,
             family: None,
+            settings: None,
         }
     }
 

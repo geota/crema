@@ -1839,6 +1839,31 @@ pub fn save_bag_grind_json(
         .map_err(crema_err)
 }
 
+/// Brew's Save of the grind with the grinder's settings now (grind-by-weight
+/// GW2): as [`save_bag_grind_json`], plus `settings_json`, a
+/// `GrinderSyncSettings` JSON (`CremaBridge::grinder_live_settings`) or `null`.
+/// See [`de1_domain::save_bag_grind_with_settings`].
+///
+/// # Errors
+/// On a malformed bag, grinder or settings.
+#[uniffi::export]
+pub fn save_bag_grind_with_settings_json(
+    bean_json: String,
+    grinder_json: String,
+    grind: String,
+    settings_json: String,
+    now_unix_ms: i64,
+) -> Result<String, CremaError> {
+    de1_domain::save_bag_grind_with_settings_json(
+        &bean_json,
+        &grinder_json,
+        &grind,
+        &settings_json,
+        now_unix_ms,
+    )
+    .map_err(crema_err)
+}
+
 /// The grind rows the bag editor's Save refuses (blank grind), by slot key
 /// (#488, #936). See [`de1_domain::bag_grinds_to_fix`].
 ///
@@ -5426,6 +5451,46 @@ impl CremaBridge {
     /// [`de1_app::CremaCore::grinder_frame_written`].
     pub fn grinder_frame_written(&self, now_ms: u64) {
         self.core().grinder_frame_written(now_ms);
+    }
+
+    /// The Devices › Grinder Off switch for automatic grinder settings
+    /// (grind-by-weight GW2, A16). The core starts off: pass the stored
+    /// setting (on by default) at start. Returns a `CoreOutput` JSON. See
+    /// [`de1_app::CremaCore::set_grinder_apply_enabled`].
+    pub fn set_grinder_apply_enabled(&self, enabled: bool) -> String {
+        let out = self.core().set_grinder_apply_enabled(enabled);
+        self.emit(out)
+    }
+
+    /// A bag pick's grinder settings (`BagSelection.grinderApply`, a
+    /// `GrinderApplyTarget` JSON), sent automatically once every hold has
+    /// cleared. Returns a `CoreOutput` JSON. See
+    /// [`de1_app::CremaCore::grinder_apply`].
+    ///
+    /// # Errors
+    /// On a malformed target.
+    pub fn grinder_apply(&self, target_json: String, now_ms: u64) -> Result<String, CremaError> {
+        let out = self
+            .core()
+            .grinder_apply_json(&target_json, now_ms)
+            .map_err(crema_err)?;
+        Ok(self.emit(out))
+    }
+
+    /// The grind chip's Undo of the last grinder apply. Returns a
+    /// `CoreOutput` JSON. See [`de1_app::CremaCore::grinder_apply_undo`].
+    pub fn grinder_apply_undo(&self, now_ms: u64) -> String {
+        let out = self.core().grinder_apply_undo(now_ms);
+        self.emit(out)
+    }
+
+    /// What the connected grinder is set to now, for Brew's Save: a
+    /// `GrinderSyncSettings` JSON, or `None`. See
+    /// [`de1_app::CremaCore::grinder_live_settings`].
+    pub fn grinder_live_settings(&self) -> Option<String> {
+        self.core()
+            .grinder_live_settings()
+            .and_then(|s| serde_json::to_string(&s).ok())
     }
 
     /// The shell discarded shot `shot_id` (an aborted pull, a cleaning run):

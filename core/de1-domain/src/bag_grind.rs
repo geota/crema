@@ -55,6 +55,7 @@ use crate::grinder::{
     Grinder, GrinderAddKind, GrinderMatchKind, active_grinder, add_grinder, grinder_named,
     grinders_for_names, restore_grinder, shot_names_grinder,
 };
+use crate::grinder_settings::{GrinderApplyTarget, GrinderSyncSettings};
 #[cfg(doc)]
 use crate::history::StoredShot;
 
@@ -97,6 +98,12 @@ pub struct BagGrind {
     /// row is stored as it always was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,
+    /// The grinder's machine settings for this bag (grind-by-weight GW2):
+    /// sent to the grinder on a bag pick, automatically with an Undo (A16).
+    /// Only the parts the grinder can set are stored. Not written when
+    /// `None`, so a row without them is stored as it always was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<GrinderSyncSettings>,
 }
 
 impl BagGrind {
@@ -228,6 +235,25 @@ pub fn save_bag_grind(
     grind: &str,
     now_ms: i64,
 ) -> GrindSave {
+    save_bag_grind_with_settings(bag, grinder, family, grind, None, now_ms)
+}
+
+/// [`save_bag_grind`] that also saves the grinder's machine settings
+/// (grind-by-weight GW2): Brew's Save passes what the connected grinder is
+/// set to now (the core's `grinder_live_settings`), auto-save what the shot
+/// ran at. `None`, or settings with no part set, leave the row's settings as
+/// they are; else they replace them, keeping the stored row's extras from a
+/// newer Crema. A blank grind still changes nothing.
+#[must_use]
+pub fn save_bag_grind_with_settings(
+    bag: &Bean,
+    grinder: Option<&Grinder>,
+    family: Option<&str>,
+    grind: &str,
+    settings: Option<&GrinderSyncSettings>,
+    now_ms: i64,
+) -> GrindSave {
+    let settings = settings.filter(|s| !s.is_empty());
     let unchanged = || GrindSave {
         bean: bag.clone(),
         changed: false,
@@ -240,9 +266,18 @@ pub fn save_bag_grind(
     mark_legacy_grind_pending(bag, &mut bean);
     let rows = bean.grinds.get_or_insert_with(Vec::new);
     match rows.iter_mut().find(|r| r.is_for(id, family)) {
-        Some(row) if same_grind(&row.grind, grind) => return unchanged(),
         Some(row) => {
-            row.grind = grind.to_owned();
+            let new_settings = settings.map(|s| with_kept_extras(s, row.settings.as_ref()));
+            let settings_same = new_settings.is_none() || new_settings == row.settings;
+            if same_grind(&row.grind, grind) && settings_same {
+                return unchanged();
+            }
+            if !same_grind(&row.grind, grind) {
+                row.grind = grind.to_owned();
+            }
+            if new_settings.is_some() {
+                row.settings = new_settings;
+            }
             if !name.trim().is_empty() {
                 row.grinder_name = name.to_owned();
             }
@@ -253,6 +288,7 @@ pub fn save_bag_grind(
             grind: grind.to_owned(),
             starred: false,
             family: grind_family(family),
+            settings: settings.cloned(),
         }),
     }
     bean.updated_at = now_ms.max(bag.updated_at);
@@ -260,6 +296,21 @@ pub fn save_bag_grind(
         bean,
         changed: true,
     }
+}
+
+/// `new` with the extras `stored` kept from a newer Crema (the new ones win
+/// on a clash).
+fn with_kept_extras(
+    new: &GrinderSyncSettings,
+    stored: Option<&GrinderSyncSettings>,
+) -> GrinderSyncSettings {
+    let mut out = new.clone();
+    if let Some(stored) = stored {
+        for (k, v) in &stored.extra {
+            out.extra.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+    out
 }
 
 /// A save that makes the list on a bag the migration hasn't reached
@@ -323,7 +374,8 @@ pub fn bag_grinds_to_fix(bag: &Bean) -> Vec<String> {
 /// The bag editor's grind rows (`edited` against `base`, the rows the editor
 /// opened on) applied onto `current`, the rows as stored now, row by row by
 /// (grinder id, family): an edited or added row takes the editor's grind and
-/// name, a removed row goes, and a changed star moves to the editor's starred
+/// name and its grinder settings, each only when the editor changed it, a
+/// removed row goes, and a changed star moves to the editor's starred
 /// row (or off). Rows the editor didn't touch, and rows added elsewhere
 /// meanwhile (auto-save, another family's save), keep `current`'s values. At
 /// most one row per (id, family) and one star come out.
@@ -348,15 +400,24 @@ pub(crate) fn merge_bag_grinds(
     out.retain(|r| !base.iter().any(|b| b.same_slot(r)) || in_edited(r));
     for row in edited {
         let was = base.iter().find(|b| b.same_slot(row));
-        let touched =
-            was.is_none_or(|b| b.grind != row.grind || b.grinder_name != row.grinder_name);
+        let touched = was.is_none_or(|b| {
+            b.grind != row.grind || b.grinder_name != row.grinder_name || b.settings != row.settings
+        });
         if !touched {
             continue;
         }
         match out.iter_mut().find(|r| r.same_slot(row)) {
             Some(r) => {
-                r.grind.clone_from(&row.grind);
-                r.grinder_name.clone_from(&row.grinder_name);
+                // Each part only when the editor changed it: a settings edit
+                // leaves a grind saved meanwhile (Brew's Save) alone, and the
+                // other way round.
+                if was.is_none_or(|b| b.grind != row.grind || b.grinder_name != row.grinder_name) {
+                    r.grind.clone_from(&row.grind);
+                    r.grinder_name.clone_from(&row.grinder_name);
+                }
+                if was.is_none_or(|b| b.settings != row.settings) {
+                    r.settings.clone_from(&row.settings);
+                }
             }
             None => out.push(BagGrind {
                 starred: false,
@@ -438,6 +499,7 @@ pub fn migrate_bag_grinds(
             grind: bean.grinder_setting.clone(),
             starred: false,
             family: None,
+            settings: None,
         }
     } else {
         let found = grinder_named(grinders, name).cloned().or_else(|| {
@@ -455,6 +517,7 @@ pub fn migrate_bag_grinds(
             grinder_name: gname,
             grind: bean.grinder_setting.clone(),
             family: None,
+            settings: None,
         }
     };
     match out.grinds.as_mut() {
@@ -601,6 +664,14 @@ pub struct BagSelection {
     /// profile not loaded mid-shot). They can come with no change.
     #[serde(default)]
     pub notices: Vec<SelectionNotice>,
+    /// The grinder settings the bag saved for the grinder active after the
+    /// pick, in the pick's family (grind-by-weight GW2), for the core's
+    /// apply queue (`grinder_apply`). `None` when the bag has none for it,
+    /// or no grinder is active. Set whether or not anything else changed:
+    /// the queue sends only what differs from the grinder's reading, and its
+    /// own message and Undo are separate from this one's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grinder_apply: Option<GrinderApplyTarget>,
 }
 
 fn non_blank(s: Option<&str>) -> Option<&str> {
@@ -720,6 +791,16 @@ pub fn resolve_bag_selection(input: &BagSelectInput) -> BagSelection {
             });
         }
     }
+    let grinder_apply = active_after.and_then(|a| {
+        let row = saved_grind(bag, &a.id, input.family.as_deref())?;
+        let settings = row.settings.clone().filter(|s| !s.is_empty())?;
+        Some(GrinderApplyTarget {
+            bean_id: bag.id.clone(),
+            grinder_id: a.id.clone(),
+            grinder_name: a.name.clone(),
+            settings: crate::resolve_grinder_settings(None, Some(&settings)),
+        })
+    });
     let changed = !change.is_empty() || collar_target.is_some();
     let message = changed.then(|| {
         let mut parts = Vec::new();
@@ -764,6 +845,7 @@ pub fn resolve_bag_selection(input: &BagSelectInput) -> BagSelection {
         grinder_name,
         message,
         notices,
+        grinder_apply,
     }
 }
 
@@ -890,6 +972,10 @@ pub struct AutoSaveInput {
     /// The shot's brew method (`brewMethod`): `None` for a DE1 shot. Its
     /// [`grind_family`] is the row the grind saves to.
     pub shot_brew_method: Option<String>,
+    /// The grinder settings the shot ran at (grind-by-weight GW2), saved
+    /// with the grind; `None` leaves the row's settings as they are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shot_grinder_settings: Option<GrinderSyncSettings>,
 }
 
 /// Auto-save (#488): after a kept shot on the device that recorded it, with
@@ -917,11 +1003,12 @@ pub fn auto_save_shot_grind(input: &AutoSaveInput, now_ms: i64) -> Option<GrindS
         ..Grinder::default()
     });
     let family = grind_family(input.shot_brew_method.as_deref());
-    Some(save_bag_grind(
+    Some(save_bag_grind_with_settings(
         bag,
         grinder.as_ref(),
         family.as_deref(),
         grind,
+        input.shot_grinder_settings.as_ref(),
         now_ms,
     ))
 }
@@ -1267,6 +1354,7 @@ pub fn new_bag_grind_row(
             .unwrap_or_default(),
         starred: false,
         family: grind_family(family),
+        settings: None,
     }
 }
 
@@ -1296,6 +1384,32 @@ pub fn save_bag_grind_json(
     let bag: Bean = parse(bean_json)?;
     let grinder: Option<Grinder> = parse(grinder_json)?;
     to_json(&save_bag_grind(&bag, grinder.as_ref(), None, grind, now_ms))
+}
+
+/// JSON-bridged [`save_bag_grind_with_settings`] for Brew's Save: as
+/// [`save_bag_grind_json`], plus the grinder's settings now (a
+/// [`GrinderSyncSettings`] JSON or `null`).
+///
+/// # Errors
+/// The JSON parse error string on a malformed bag, grinder or settings.
+pub fn save_bag_grind_with_settings_json(
+    bean_json: &str,
+    grinder_json: &str,
+    grind: &str,
+    settings_json: &str,
+    now_ms: i64,
+) -> Result<String, String> {
+    let bag: Bean = parse(bean_json)?;
+    let grinder: Option<Grinder> = parse(grinder_json)?;
+    let settings: Option<GrinderSyncSettings> = parse(settings_json)?;
+    to_json(&save_bag_grind_with_settings(
+        &bag,
+        grinder.as_ref(),
+        None,
+        grind,
+        settings.as_ref(),
+        now_ms,
+    ))
 }
 
 /// JSON-bridged [`bag_grind_slots`]: a `BagGrind[]` JSON in, a
@@ -1488,6 +1602,7 @@ mod tests {
             grind: grind.into(),
             starred,
             family: None,
+            settings: None,
         }
     }
 
@@ -1532,6 +1647,7 @@ mod tests {
                 grind: "14".into(),
                 starred: true,
                 family: None,
+                settings: None,
             }]
         );
     }
@@ -3053,6 +3169,7 @@ mod tests {
             shot_grind: Some("22".into()),
             bag: Some(bag.clone()),
             shot_brew_method: Some("Pourover".into()),
+            shot_grinder_settings: None,
         };
         let rows = auto_save_shot_grind(&input, NOW)
             .unwrap()
