@@ -1152,6 +1152,30 @@ class RecipeCaptureVmTest {
         assertTrue(vm.ui.value.userMessages.any { it.contains("recipe shot") }, "${vm.ui.value.userMessages}")
     }
 
+    /** #1086: a session that boots the facade on a history holding recipe
+     * shots (a paired remote, the build switch off) has no route open. A
+     * recipe shot's notes and rating still go through its native patch: the
+     * flat update refuses the row, and the sheet took that as Unchanged and
+     * dropped the typed draft. */
+    @Test fun `a recipe shot's annotations save with the route closed`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val history = controller.historyStoreForTest
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        val row = VmHarness.rows(vm).single()
+        VmHarness.onMain("close the route") { controller.closeRecipeRoute() }
+        assertTrue(history.isNativeCaptureRow(row.id))
+        vm.editShot(row.id) { it.copy(notes = "Example closed-route note") }
+        assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("the save") { vm.saveShotEditsNow(row.id) })
+        assertNull(vm.shotEdits.draftFor(row.id), "saved: the draft goes")
+        val patched = obj(assertNotNull(history.truthRowJsonForTest(row.id)))
+        assertEquals("Example closed-route note", patched.getValue("metadata").jsonObject.getValue("notes").jsonPrimitive.content)
+        VmHarness.onMain("a rating from the list") { controller.updateShot(row.id, 4, "Example closed-route note") }
+        VmHarness.idleUntil("the rating's native patch") { controller.recipeWorkForTest?.isCompleted != false }
+        assertEquals("4", obj(assertNotNull(history.truthRowJsonForTest(row.id))).getValue("metadata").jsonObject.getValue("rating").jsonPrimitive.content)
+        assertEquals(4, VmHarness.rows(vm).single().rating)
+    }
+
     /** #1059: a shot reaches the inbox with too little room left for its
      * delivery. Its delivery fails on space, releases the reserve and lands
      * on the second try, inbox entry kept meanwhile, so nothing fences Free

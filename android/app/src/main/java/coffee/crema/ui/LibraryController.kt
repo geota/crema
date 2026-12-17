@@ -5535,8 +5535,11 @@ class LibraryController(
         }
         val target = draft.applyTo(shot, freshBean)
         if (target == shot) return unchanged
-        // A recipe-captured row has its own writer (#1034): never the flat update below.
-        if (recipeRouteOpen && historyStore.isNativeCaptureRow(id)) return saveNativeShotEdits(id, shot, target, draft, freshBean)
+        // A recipe-captured row has its own writer (#1034): never the flat
+        // update below, which refuses it. Whatever the route: a session that
+        // boots the facade on a history with recipe shots (a remote, the
+        // build switch off) still saves their notes (#1086).
+        if (historyStore.isNativeCaptureRow(id)) return saveNativeShotEdits(id, shot, target, draft, freshBean)
         if (shot.isManualLog && target.completedAtMs != shot.completedAtMs &&
             brewDateError(target.completedAtMs, nowMs) != null
         ) return refusal
@@ -5701,10 +5704,12 @@ class LibraryController(
         return coffee.crema.history.ShotSaveResult.Saved
     }
 
-    /** Test-enabled native annotation route: no staged flat row or side file,
-     * projection only after the authoritative raw patch succeeds. */
+    /** A recipe-captured row's annotation edit, through its native patch: no
+     * staged flat row or side file, projection only after the authoritative
+     * raw patch succeeds. Whatever the route, as [saveShotEdits] (#1086): the
+     * flat update refuses the row. False for any other row. */
     private fun editNativeIfEnabled(id: String, transform: (ShotRow) -> ShotRow, after: () -> Unit = {}): Boolean {
-        if (!recipeRouteOpen || !historyStore.isNativeCaptureRow(id)) return false
+        if (!historyStore.isNativeCaptureRow(id)) return false
         uiStore.requireLibraryWritable()
         recipeWorkForTest = scope.launch {
             runCatching { historyStore.editNativeMetadata(id, transform) }

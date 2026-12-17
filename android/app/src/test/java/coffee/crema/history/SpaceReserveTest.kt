@@ -42,6 +42,38 @@ class SpaceReserveTest {
         assertTrue(du!! >= 4 * 1024, "allocated: $du KiB")
     }
 
+    /**
+     * A capture that releases the reserve while the background refill still
+     * writes it (#1086): deleted then, its blocks stay taken until the write
+     * closes the file, and the capture's retry finds the disk as full as
+     * before. The release waits for the write, so what it frees is free.
+     */
+    @Test
+    fun `a release waits for a write in progress, so the space it frees is free`() {
+        val writing = java.util.concurrent.CountDownLatch(1)
+        val proceed = java.util.concurrent.CountDownLatch(1)
+        val order = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val file = dir.root.resolve(SpaceReserve.FILE_NAME)
+        val reserve = SpaceReserve(file, 4 * bytes, afterBlockForTest = {
+            if (writing.count > 0) {
+                writing.countDown()
+                proceed.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        })
+        val refill = Thread { reserve.ensure(Long.MAX_VALUE); order += "written" }.apply { start() }
+        assertTrue(writing.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        var released = false
+        val capture = Thread { released = reserve.release(); order += "released" }.apply { start() }
+        // Unserialised, the delete lands here, mid-write.
+        capture.join(300)
+        proceed.countDown()
+        refill.join(5_000)
+        capture.join(5_000)
+        assertEquals(listOf("written", "released"), order.toList())
+        assertTrue(released)
+        assertFalse(file.exists())
+    }
+
     @Test
     fun `a full disk is told from other failures`() {
         assertTrue(SpaceReserve.isOutOfSpace(IOException("write failed: ENOSPC (No space left on device)")))
