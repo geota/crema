@@ -36,7 +36,7 @@ export const prerender = false;
 import { loadCore } from '#lib/core/index.js';
 import { recoverRecipeCaptureAtBoot } from '#lib/history/recipe-boot.js';
 import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
-import { decideBootAdmission, releaseAppOwner, releaseOrdinaryAdmission, takeAppOwner, takeOrdinaryAdmission } from '#lib/state/boot-admission.js';
+import { decideBootAdmission, recipeBootPossible, releaseAppOwner, releaseOrdinaryAdmission, takeAppOwner, takeOrdinaryAdmission } from '#lib/state/boot-admission.js';
 import { describeError } from '#lib/utils/error.js';
 import { migrateLegacyBasicAuth } from '#lib/visualizer/migrate-basic-auth.js';
 import type { LayoutLoad } from './$types';
@@ -54,8 +54,9 @@ migrateLegacyBasicAuth();
 
 let coreError: string | null = null;
 // Decided before any admission: the recipe boot must not hold ordinary
-// admission, or its exclusive capture lease is never available (1c).
-const admission = decideBootAdmission();
+// admission, or its exclusive capture lease is never available (1c). From
+// the marker, or the done-record when the marker is missing (#1059).
+const admission = await decideBootAdmission();
 // Until admission is taken, an ordinary library write throws rather than
 // writing outside the fence.
 if (admission === 'recipes') requireLocalRecipeWriterAdmission();
@@ -66,17 +67,23 @@ try {
 	if (admission === 'recipes') elsewhere = !(await takeAppOwner());
 	// A capture a killed recipe page left is delivered first, on any page:
 	// its backlog fences the admission below (#1040 review 2). A failure
-	// leaves it fenced, and admission says so.
+	// leaves it fenced, and admission says so. A predicted ordinary page
+	// whose recovery finds stage 2 anyway owns the recipe app before it
+	// delivers, or leaves the backlog to the tab that does (#1059).
 	if (!elsewhere) {
-		await recoverRecipeCaptureAtBoot().catch((err: unknown) => {
+		const owner = admission === 'ordinary' && recipeBootPossible() ? takeAppOwner : undefined;
+		const recovered = await recoverRecipeCaptureAtBoot({ owner }).catch((err: unknown) => {
 			console.error('[Crema] Recipe capture recovery at startup failed:', err);
+			return null;
 		});
+		if (recovered === 'elsewhere') elsewhere = true;
 	}
 	// On an ordinary boot, admission covers all ordinary local inputs and
 	// synchronous library writes before any route or the orchestrator is
 	// constructed. A predicted recipe boot takes none here; its facade
-	// fallback takes it late.
-	if (admission === 'ordinary') await takeOrdinaryAdmission();
+	// fallback takes it late. A page open elsewhere takes none: held for
+	// its life, it would fence the owner's leases.
+	if (admission === 'ordinary' && !elsewhere) await takeOrdinaryAdmission();
 	await loadCore();
 } catch (err) {
 	// A page that cannot load keeps no other tab out (#1063 review 2.4).
