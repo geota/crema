@@ -1811,6 +1811,9 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'GrinderWriteDone':
 		case 'GrinderPresets':
 		case 'GrinderCapabilitiesChanged':
+		// Grinder settings sync (GW2): the core API lands first; Brew's grind
+		// chip with its Undo comes with GW3.
+		case 'GrinderApply':
 			return snapshot;
 		case 'UnknownMachineByte':
 			return {

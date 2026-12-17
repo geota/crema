@@ -133,15 +133,18 @@ class GrinderController internal constructor(
     /**
      * The grinder record the core follows and stamps shots for: the link,
      * while it belongs to the connected or remembered grinder (a remote
-     * never has one). Handed over only when it changes.
+     * never has one). Handed over when it changes, and again on every new
+     * connection ([newConnection]): the core trusts a link only on the
+     * connection it was set on, so grinder settings never go to a grinder
+     * another one's link was meant for.
      */
-    internal fun syncCoreLink() {
+    internal fun syncCoreLink(newConnection: Boolean = false) {
         val st = uiState()
         val address = manager.connectedAddress ?: st.rememberedGrinderAddress
         val id = st.grinderLinkedId?.takeIf {
             allowed() && address != null && address.equals(st.grinderLinkedAddress, ignoreCase = true)
         }
-        if (coreLink == id) return
+        if (!newConnection && coreLink == id) return
         coreLink = id
         runCatching { setCoreLink(id) }.onFailure { appendLog("Grinder link not handed to the core: ${it.message}") }
     }
@@ -326,7 +329,7 @@ class GrinderController internal constructor(
 
     /** Connecting auto-remembers the grinder, like the scale (Auto-connect on). */
     private fun remember() {
-        syncCoreLink()
+        syncCoreLink(newConnection = true)
         val addr = manager.connectedAddress ?: return
         val name = manager.connectedName
         manager.autoReconnectEnabled = true

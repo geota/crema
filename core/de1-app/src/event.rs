@@ -692,6 +692,14 @@ pub enum Event {
         /// The presets that decoded, in the grinder's order.
         presets: Vec<GrinderPreset>,
     },
+    /// Grinder settings sync (grind-by-weight GW2, A16): a bag pick's
+    /// settings are on their way to the grinder, were applied, failed, or
+    /// were dropped. Brew's grind chip shows `message` verbatim, with Undo
+    /// (`grinder_apply_undo`) when `can_undo`.
+    GrinderApply {
+        /// The apply's state.
+        apply: crate::grinder::GrinderApplyView,
+    },
     /// Follow mode changed (SPEC grinder-ble §5): what Brew's Grind cell
     /// shows — following, paused, stale, the "Use ‹grinder›" chip.
     GrinderFollowChanged {

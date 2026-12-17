@@ -4192,7 +4192,8 @@ impl CremaCore {
     /// change mid-shot or before [`take_stored_shot`](Self::take_stored_shot)
     /// never reaches it. Kept across a [`reset`](Self::reset).
     pub fn set_shot_selections(&mut self, selections: ShotSelections) {
-        self.user_session.shot_selections = selections;
+        let before = std::mem::replace(&mut self.user_session.shot_selections, selections);
+        self.grinder_apply_selection_changed(&before);
         self.user_session.shot_selections_seeded = true;
         self.refresh_armed_recipe_brew_selections();
     }

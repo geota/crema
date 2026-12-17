@@ -353,6 +353,9 @@ class GrinderControllerTest {
         }
         until("Brew follows") { applied.lastOrNull() == "480" && ui.value.qcGrind == "480" }
         until("following") { ui.value.grinderFollow.status == coffee.crema.core.FollowStatus.Following }
+        // The core trusts a link only on the connection it was set on: it is
+        // set again once this connection is ready, though unchanged.
+        assertEquals(listOf("grinder:motto", "grinder:motto"), links.toList(), "set at launch, then on the connection")
         assertEquals(false, ui.value.gate(coffee.crema.settings.Setting.QC_GRIND).editable, "the collar sets it")
         assertEquals("from grinder \u00b7 900 rpm", ui.value.grindFollowNote())
         // Paused: the stepper is back and the collar no longer moves Brew's grind.

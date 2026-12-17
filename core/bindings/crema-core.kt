@@ -369,7 +369,14 @@ data class BagGrind (
 	/// The grind family ([`grind_family`]): `None` is espresso, which every
 	/// row from before families is. Not written when `None`, so an espresso
 	/// row is stored as it always was.
-	val family: String? = null
+	val family: String? = null,
+	/// The grinder's machine settings for this bag (grind-by-weight GW2):
+	/// sent to the grinder on a bag pick, automatically with an Undo (A16).
+	/// Only the parts the grinder can set are stored. Not written when
+	/// `None`, so a row without them is stored as it always was. Plain JSON
+	/// in the bindings (Kotlin `JsonElement`, TS `unknown`), so a shell that
+	/// decodes the bag keeps a newer Crema's keys in it, as the core does.
+	val settings: kotlinx.serialization.json.JsonElement? = null
 )
 
 /// One bag of coffee — a row in the bean library. This is
@@ -521,6 +528,34 @@ data class Bean (
 	val updatedAt: Long
 )
 
+/// A grinder preset as a bag stores it. `index` has no default: a stored
+/// preset without one reads as no preset ([`coerce_grinder_settings`]).
+@Serializable
+data class PresetRef (
+	/// The preset's slot on the grinder, 0-based; [`MANUAL_PRESET`] (`-1`)
+	/// is the manual mode.
+	val index: Byte,
+	/// The preset's id on the grinder, when it was known at save. A slot is
+	/// selected only when the grinder's export shows this id in it.
+	val uid: String? = null,
+	/// The preset's name when saved, for display.
+	val name: String? = null
+)
+
+/// The grinder settings a bag (or a recipe, per grinder model) holds. Each
+/// part is optional: an unset part leaves the grinder as it is. Read
+/// leniently ([`coerce_grinder_settings`]): a part with the wrong type, or a
+/// preset with no index, is left out rather than failing the bag.
+@Serializable
+data class GrinderSyncSettings (
+	/// The preset to select, first.
+	val preset: PresetRef? = null,
+	/// The grinding speed, rpm.
+	val grindRpm: UInt? = null,
+	/// The bean-feeder speed, rpm.
+	val feedRpm: UInt? = null
+)
+
 /// What [`auto_save_shot_grind`] reads.
 @Serializable
 data class AutoSaveInput (
@@ -545,7 +580,10 @@ data class AutoSaveInput (
 	val bag: Bean? = null,
 	/// The shot's brew method (`brewMethod`): `None` for a DE1 shot. Its
 	/// [`grind_family`] is the row the grind saves to.
-	val shotBrewMethod: String? = null
+	val shotBrewMethod: String? = null,
+	/// The grinder settings the shot ran at (grind-by-weight GW2), saved
+	/// with the grind; `None` leaves the row's settings as they are.
+	val shotGrinderSettings: GrinderSyncSettings? = null
 )
 
 /// How many shots a backup holds, and how many of those have curves.
@@ -827,6 +865,27 @@ data class SelectionNotice (
 	val text: String
 )
 
+/// What a pick asks the grinder to be set to (grind-by-weight GW2): the
+/// resolved settings and the selection they belong to. The core's apply
+/// queue sends them only to the grinder linked to `grinder_id` on this
+/// connection, while Brew still has this bag, grinder and family selected.
+@Serializable
+data class GrinderApplyTarget (
+	/// The bag picked.
+	val beanId: String,
+	/// The grinder record the settings are for (the active grinder after the
+	/// pick).
+	val grinderId: String,
+	/// Its name, for the message ("Motto 80 set to 1200 rpm").
+	val grinderName: String,
+	/// The grind family the settings were saved for
+	/// ([`crate::bag_grind::grind_family`]; `None` is espresso): Brew must
+	/// still brew in it when they go out.
+	val family: String? = null,
+	/// What to set.
+	val settings: GrinderSyncSettings
+)
+
 /// One bag selection, resolved (review F6): the change, its inverse for the
 /// one Undo, and the words to show (REVIEW-FINAL-2 SF4), so every shell
 /// shows the same thing verbatim.
@@ -854,7 +913,14 @@ data class BagSelection (
 	val message: String? = null,
 	/// Passing notices, no Undo, in order (a missing linked profile, a
 	/// profile not loaded mid-shot). They can come with no change.
-	val notices: List<SelectionNotice>? = null
+	val notices: List<SelectionNotice>? = null,
+	/// The grinder settings the bag saved for the grinder active after the
+	/// pick, in the pick's family (grind-by-weight GW2), for the core's
+	/// apply queue (`grinder_apply`). `None` when the bag has none for it,
+	/// or no grinder is active. Set whether or not anything else changed:
+	/// the queue sends only what differs from the grinder's reading, and its
+	/// own message and Undo are separate from this one's.
+	val grinderApply: GrinderApplyTarget? = null
 )
 
 /// A bag's weight as stored on this device, for [`shot_debit`] and
@@ -3272,6 +3338,13 @@ data class EventGrinderPresetsInner (
 	val presets: List<GrinderPreset>
 )
 
+/// Generated type representing the anonymous struct variant `GrinderApply` of the `Event` Rust enum
+@Serializable
+data class EventGrinderApplyInner (
+	/// The apply's state.
+	val apply: GrinderApplyView
+)
+
 /// Generated type representing the anonymous struct variant `GrinderFollowChanged` of the `Event` Rust enum
 @Serializable
 data class EventGrinderFollowChangedInner (
@@ -3996,6 +4069,13 @@ sealed class Event {
 	@Serializable
 	@SerialName("GrinderPresets")
 	data class GrinderPresets(val content: EventGrinderPresetsInner): Event()
+	/// Grinder settings sync (grind-by-weight GW2, A16): a bag pick's
+	/// settings are on their way to the grinder, were applied, failed, or
+	/// were dropped. Brew's grind chip shows `message` verbatim, with Undo
+	/// (`grinder_apply_undo`) when `can_undo`.
+	@Serializable
+	@SerialName("GrinderApply")
+	data class GrinderApply(val content: EventGrinderApplyInner): Event()
 	/// Follow mode changed (SPEC grinder-ble §5): what Brew's Grind cell
 	/// shows — following, paused, stale, the "Use ‹grinder›" chip.
 	@Serializable
@@ -6528,6 +6608,50 @@ data class GrinderAdd (
 	val kind: GrinderAddKind
 )
 
+/// Generated type representing the anonymous struct variant `Failed` of the `GrinderApplyStatus` Rust enum
+@Serializable
+data class GrinderApplyStatusFailedInner (
+	/// Why.
+	val reason: GrinderApplyFailure
+)
+
+/// What an apply's outcome is.
+@Serializable
+sealed class GrinderApplyStatus {
+	/// Writes are needed and on their way (or wait for the grinder to be
+	/// idle).
+	@Serializable
+	@SerialName("Pending")
+	object Pending: GrinderApplyStatus()
+	/// Every write was accepted.
+	@Serializable
+	@SerialName("Applied")
+	object Applied: GrinderApplyStatus()
+	/// It stopped. What was written before stays.
+	@Serializable
+	@SerialName("Failed")
+	data class Failed(val content: GrinderApplyStatusFailedInner): GrinderApplyStatus()
+	/// It was dropped (another pick, the selection changed, the Off switch)
+	/// or had nothing left to do: clear the chip.
+	@Serializable
+	@SerialName("Dropped")
+	object Dropped: GrinderApplyStatus()
+}
+
+/// One apply's state, for Brew's grind chip.
+@Serializable
+data class GrinderApplyView (
+	/// The outcome.
+	val status: GrinderApplyStatus,
+	/// What to show, verbatim ("Motto 80 set to 1200 rpm"); empty when
+	/// `Dropped`.
+	val message: String,
+	/// This is an Undo's run.
+	val undo: Boolean,
+	/// Undo is offered (something was written, and this isn't an Undo).
+	val canUndo: Boolean
+)
+
 /// What [`archive_grinder`] answers.
 @Serializable
 data class GrinderArchive (
@@ -7286,6 +7410,19 @@ data class ListRow (
 	val clock: Long,
 	/// Unix s.
 	val updated_at: Long
+)
+
+/// What the grinder reports now, as far as settings go: the selected preset
+/// ([`MANUAL_PRESET`] for manual mode) and the two speeds. `None` = not
+/// reported.
+@Serializable
+data class LiveGrinderSettings (
+	/// The selected preset, or [`MANUAL_PRESET`].
+	val preset: Byte? = null,
+	/// The grinding speed, rpm.
+	val grindRpm: UInt? = null,
+	/// The bean-feeder speed, rpm.
+	val feedRpm: UInt? = null
 )
 
 /// A shot here, as far as a plan needs it. Include tombstoned rows.
@@ -10208,6 +10345,15 @@ data class SeriesPoint (
 	val v: Double
 )
 
+/// A settable range, inclusive.
+@Serializable
+data class SettableRange (
+	/// Smallest value.
+	val min: UInt,
+	/// Largest value.
+	val max: UInt
+)
+
 /// A setting row's title and the line under it.
 @Serializable
 data class SettingCopy (
@@ -12469,6 +12615,58 @@ sealed class GrindProvenance {
 	data class Edited(val details: GrindProvenanceEditedInner): GrindProvenance()
 }
 
+/// Generated type representing the anonymous struct variant `Settings` of the `GrinderApplyFailure` Rust enum
+@Serializable
+data class GrinderApplyFailureSettingsInner (
+	/// Which part, and why.
+	val refusal: SettingsRefusal
+)
+
+/// Generated type representing the anonymous struct variant `Rejected` of the `GrinderApplyFailure` Rust enum
+@Serializable
+data class GrinderApplyFailureRejectedInner (
+	/// The grinder's reason.
+	val error: GrinderWriteError
+)
+
+/// Generated type representing the anonymous struct variant `NotSent` of the `GrinderApplyFailure` Rust enum
+@Serializable
+data class GrinderApplyFailureNotSentInner (
+	/// Why, as a person reads it.
+	val reason: String
+)
+
+/// Why an apply stopped.
+@Serializable
+sealed class GrinderApplyFailure {
+	/// The settings can't go to this grinder: nothing was written.
+	@Serializable
+	@SerialName("Settings")
+	data class Settings(val content: GrinderApplyFailureSettingsInner): GrinderApplyFailure()
+	/// The grinder rejected a write (`OUT_OF_RANGE`, `INVALID_STATE`,
+	/// `GENE_SETTING_KEY_UNSUPPORTED`, …).
+	@Serializable
+	@SerialName("Rejected")
+	data class Rejected(val content: GrinderApplyFailureRejectedInner): GrinderApplyFailure()
+	/// A write got no reply: the link ended, and the apply isn't retried.
+	@Serializable
+	@SerialName("Unanswered")
+	object Unanswered: GrinderApplyFailure()
+	/// The grinder disconnected mid-apply.
+	@Serializable
+	@SerialName("Disconnected")
+	object Disconnected: GrinderApplyFailure()
+	/// The grinder's reading changed mid-apply (another preset, a turned
+	/// speed): the steps left were dropped.
+	@Serializable
+	@SerialName("ChangedOnGrinder")
+	object ChangedOnGrinder: GrinderApplyFailure()
+	/// The driver wouldn't build a write.
+	@Serializable
+	@SerialName("NotSent")
+	data class NotSent(val content: GrinderApplyFailureNotSentInner): GrinderApplyFailure()
+}
+
 /// Why a grinder link counts as dead. The shell drops the link and
 /// reconnects.
 @Serializable
@@ -12486,6 +12684,46 @@ enum class GrinderLinkDeadReason(val string: String) {
 	/// told from the answer to a new write, so the session ends.
 	@SerialName("WriteUnanswered")
 	WriteUnanswered("WriteUnanswered"),
+}
+
+/// Generated type representing the anonymous struct variant `Preset` of the `GrinderSettingWrite` Rust enum
+@Serializable
+data class GrinderSettingWritePresetInner (
+	/// The slot.
+	val index: Byte,
+	/// Its name, for the message, when known.
+	val name: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `GrindRpm` of the `GrinderSettingWrite` Rust enum
+@Serializable
+data class GrinderSettingWriteGrindRpmInner (
+	/// rpm.
+	val rpm: UInt
+)
+
+/// Generated type representing the anonymous struct variant `FeedRpm` of the `GrinderSettingWrite` Rust enum
+@Serializable
+data class GrinderSettingWriteFeedRpmInner (
+	/// rpm.
+	val rpm: UInt
+)
+
+/// One write to the grinder, in the order it goes out.
+@Serializable
+sealed class GrinderSettingWrite {
+	/// Select a preset ([`MANUAL_PRESET`] = manual mode).
+	@Serializable
+	@SerialName("Preset")
+	data class Preset(val content: GrinderSettingWritePresetInner): GrinderSettingWrite()
+	/// Set the grinding speed.
+	@Serializable
+	@SerialName("GrindRpm")
+	data class GrindRpm(val content: GrinderSettingWriteGrindRpmInner): GrinderSettingWrite()
+	/// Set the bean-feeder speed.
+	@Serializable
+	@SerialName("FeedRpm")
+	data class FeedRpm(val content: GrinderSettingWriteFeedRpmInner): GrinderSettingWrite()
 }
 
 /// Generated type representing the anonymous struct variant `GrindRpm` of the `GrinderWrite` Rust enum
@@ -13886,6 +14124,35 @@ enum class ScheduleAction(val string: String) {
 	/// Put the machine to sleep (a sleep time came).
 	@SerialName("Sleep")
 	Sleep("Sleep"),
+}
+
+/// Generated type representing the anonymous struct variant `PresetMissing` of the `SettingsRefusal` Rust enum
+@Serializable
+data class SettingsRefusalPresetMissingInner (
+	/// The preset's name when saved, or its slot.
+	val preset: String
+)
+
+/// Generated type representing the anonymous struct variant `PresetUnconfirmed` of the `SettingsRefusal` Rust enum
+@Serializable
+data class SettingsRefusalPresetUnconfirmedInner (
+	/// The preset's name when saved, or its slot.
+	val preset: String
+)
+
+/// Why a target can't go to this grinder at all. Nothing is written.
+@Serializable
+sealed class SettingsRefusal {
+	/// The preset isn't on the grinder: its id is in no slot of the export.
+	@Serializable
+	@SerialName("PresetMissing")
+	data class PresetMissing(val content: SettingsRefusalPresetMissingInner): SettingsRefusal()
+	/// The preset's slot can't be confirmed: the grinder's preset export
+	/// failed or hasn't answered on this connection, or the saved preset
+	/// has no id.
+	@Serializable
+	@SerialName("PresetUnconfirmed")
+	data class PresetUnconfirmed(val content: SettingsRefusalPresetUnconfirmedInner): SettingsRefusal()
 }
 
 /// Where an espresso shot is in its lifecycle.

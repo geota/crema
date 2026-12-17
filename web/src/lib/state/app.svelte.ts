@@ -964,7 +964,16 @@ export class CremaApp {
 					gone ? { state, reading: null, info: null, lastRun: null } : { state }
 				);
 				this.ticker.onGrinderState(state);
-				if (state === 'ready' && was !== 'ready') this.#rememberConnected('grinder');
+				if (state === 'ready' && was !== 'ready') {
+					this.#rememberConnected('grinder');
+					// The core trusts a link only on the connection it was set
+					// on (grinder settings go to this grinder only): set it
+					// again for every connection, the same grinder included.
+					if (!this.#replaying) {
+						const deviceId = this.grinder.identity()?.id ?? null;
+						this.#pushGrinderLink(this.#linkedGrinderId(deviceId));
+					}
+				}
 			},
 			onProblem: (problem) => {
 				// Auto-reconnect gave up: tab-return kicks leave it alone too
@@ -1062,14 +1071,7 @@ export class CremaApp {
 			$effect(() => {
 				const linked = this.#linkedGrinderId();
 				if (this.#replaying || linked === this.#pushedGrinderLink) return;
-				this.#pushedGrinderLink = linked;
-				void this.core
-					.setGrinderLink(linked)
-					.then((out) => {
-						this.applyCoreOutput(out);
-						getGrinderFollow().setFollowed(this.core.followedGrinderId());
-					})
-					.catch((e: unknown) => this.state.log(`Grinder: link update failed: ${describeError(e)}`));
+				this.#pushGrinderLink(linked);
 			});
 		});
 		if (this.localRecipe) this.#syncLocalRecipeTick();
@@ -2449,13 +2451,24 @@ export class CremaApp {
 	/** The record link last given to the core (`undefined` = none yet). */
 	#pushedGrinderLink: string | null | undefined = undefined;
 
+	/** Give the core the connected grinder's record link (`null` = none). */
+	#pushGrinderLink(linked: string | null): void {
+		this.#pushedGrinderLink = linked;
+		void this.core
+			.setGrinderLink(linked)
+			.then((out) => {
+				this.applyCoreOutput(out);
+				getGrinderFollow().setFollowed(this.core.followedGrinderId());
+			})
+			.catch((e: unknown) => this.state.log(`Grinder: link update failed: ${describeError(e)}`));
+	}
+
 	/**
-	 * The live grinder record this device's connected grinder is linked to;
-	 * else `null`. Reactive: the link store, the connected device and the
-	 * library.
+	 * The live grinder record this device's connected grinder (`deviceId`,
+	 * the connected one by default) is linked to; else `null`. Reactive: the
+	 * link store, the connected device and the library.
 	 */
-	#linkedGrinderId(): string | null {
-		const deviceId = this.state.current.grinder.deviceId;
+	#linkedGrinderId(deviceId = this.state.current.grinder.deviceId): string | null {
 		if (!deviceId) return null;
 		const id = getGrinderLinkStore().linkOf(deviceId);
 		const record = id ? getBeanStore().getGrinder(id) : null;

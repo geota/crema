@@ -900,6 +900,7 @@ mod tests {
                     grind: (*g).into(),
                     starred: false,
                     family: None,
+                    settings: None,
                 })
                 .collect(),
         );
