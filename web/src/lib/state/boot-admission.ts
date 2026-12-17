@@ -3,8 +3,9 @@
  * holds shared admission (`holdOrdinaryRecipeWriter`) for its whole life;
  * the recipe app must not, or its own exclusive capture lease is never
  * available. So `+layout.ts` decides before it takes any admission, from the
- * history marker alone (`crema.history.sqlite` says `done`: stage 2 is the
- * truth):
+ * history marker (`crema.history.sqlite` says `done`: stage 2 is the truth),
+ * or with no such marker from the OPFS done-record the history boot would
+ * find stage 2 from too (#1059):
  *
  * - **ordinary**: admission is taken at load, as before. Always, while the
  *   recipe boot's switch (`VITE_RECIPE_BOOT`) is off.
@@ -12,7 +13,7 @@
  *   leases. If the history store turns out unavailable on this load, the
  *   facade boots instead and takes admission late (`takeOrdinaryAdmission`).
  */
-import { readMarker, type MarkerStorage } from '#lib/history-db/marker.js';
+import { opfsDoneRecordReader, readDoneRecord, readMarker, type DoneRecordReader, type MarkerStorage } from '#lib/history-db/marker.js';
 import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
 import { stagedBootActive } from '#lib/history-db/start.js';
 import { RECIPE_BOOT_ENABLED } from './app-boot.svelte.js';
@@ -21,6 +22,8 @@ export type BootAdmission = 'recipes' | 'ordinary';
 
 export interface BootAdmissionDeps {
 	storage: MarkerStorage | null;
+	/** The OPFS done-record, read only when the marker doesn't say `done`. */
+	doneRecord: DoneRecordReader | null;
 	staged: boolean;
 	/** The recipe boot's build switch ([RECIPE_BOOT_ENABLED]): off, every page is ordinary. */
 	enabled: boolean;
@@ -29,13 +32,27 @@ export interface BootAdmissionDeps {
 function defaultDeps(): BootAdmissionDeps {
 	let storage: MarkerStorage | null = null;
 	try { storage = globalThis.localStorage ?? null; } catch { storage = null; }
-	return { storage, staged: stagedBootActive(), enabled: RECIPE_BOOT_ENABLED };
+	return { storage, doneRecord: opfsDoneRecordReader(), staged: stagedBootActive(), enabled: RECIPE_BOOT_ENABLED };
 }
 
-/** The admission this page takes at load. Never throws: anything unknown is ordinary. */
-export function decideBootAdmission(deps: BootAdmissionDeps = defaultDeps()): BootAdmission {
+/**
+ * The admission this page takes at load. Never throws: anything unknown is
+ * ordinary. With no `done` marker, the history boot still finds stage 2 from
+ * a done-record, or scans for the file when one doesn't parse (`stage.ts`),
+ * so either predicts the recipe boot too: this page then settles who owns
+ * the recipe app before it recovers anything or takes ordinary admission
+ * (#1059). A read that throws boots stage 1, so it predicts ordinary.
+ */
+export async function decideBootAdmission(deps: BootAdmissionDeps = defaultDeps()): Promise<BootAdmission> {
 	if (!deps.enabled || !deps.staged || !deps.storage) return 'ordinary';
-	return readMarker(deps.storage)?.state === 'done' ? 'recipes' : 'ordinary';
+	if (readMarker(deps.storage)?.state === 'done') return 'recipes';
+	const record = await readDoneRecord(deps.doneRecord);
+	return record.kind === 'done' || record.kind === 'unreadable' ? 'recipes' : 'ordinary';
+}
+
+/** Whether this build and browser can boot the recipe app at all: the switch on and the staged history boot. */
+export function recipeBootPossible(): boolean {
+	return RECIPE_BOOT_ENABLED && stagedBootActive();
 }
 
 /** The recipe app's owner: one recipe tab per origin (1c). */
