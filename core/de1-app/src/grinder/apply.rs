@@ -8,45 +8,55 @@
 //! reconnect, a reading or a selection restored at boot start nothing: with
 //! no request waiting, the queue sends nothing.
 //!
-//! **When a waiting request goes out.** On the request itself, and at every
-//! grinder reading after it (so when the grinder connects, or comes back to
-//! idle), once every hold has cleared ([`ApplyHold`], in the order checked):
+//! **Before every write** — the first and each one after — every hold must
+//! have cleared ([`ApplyHold`], in the order checked), against the state
+//! now, never the state at the pick:
 //! 1. the Off switch is on ([`set_grinder_apply_enabled`](CremaCore::set_grinder_apply_enabled),
 //!    off until the shell says otherwise); off drops the request;
 //! 2. this core isn't a read-only mirror (the hub applies); a mirror drops
 //!    the request;
 //! 3. no earlier write is waiting for its reply;
-//! 4. a live grinder (not a dead link's last reading) linked to the
-//!    target's grinder record;
-//! 5. Brew still has the target's bag and grinder selected;
-//! 6. a reading arrived after the last reply (the grinder's state and
-//!    settings are known after the last change);
-//! 7. the one write gate (#687): a grinder connected, no DE1 firmware flash,
-//!    and the driver's checks: confirmed firmware, a live session, nothing
-//!    in flight, the grinder idle (never while grinding).
+//! 4. the grinder is live and the shell linked it to the target's grinder
+//!    record **on this connection** ([`set_grinder_link`](CremaCore::set_grinder_link)
+//!    after the connect): a link left from an earlier connection names
+//!    another physical grinder as easily as this one;
+//! 5. Brew still brews in the target's grind family (espresso, or the
+//!    method of the hand-brew recipe armed or running); another family drops
+//!    the request;
+//! 6. Brew still has the target's bag and grinder selected; moving off
+//!    either drops the request;
+//! 7. a reading arrived after the last reply;
+//! 8. the one write gate (#687): no DE1 firmware flash, and the driver's
+//!    checks: confirmed firmware, a live session, nothing in flight, the
+//!    grinder idle (never while grinding);
 //!
-//! **What goes out.** [`grinder_settings_writes`] against the reading: only
-//! what differs, the preset first, one request at a time, each after the
-//! previous one's echoed reply and a fresh reading. Nothing differs: nothing
-//! is sent and nothing is said. A part the grinder can't take refuses the
-//! whole apply before anything is written.
+//! A target that selects a preset slot isn't judged until this connection's
+//! preset export has answered; a failed or unanswered export refuses it.
 //!
-//! **What stops it.** A new request replaces a waiting one. A selection
-//! change (another bag or grinder) or the Off switch drops it. A rejected
-//! write, an unanswered one (the link ends, and is never retried) or a drop
-//! mid-apply ends it as failed; what was written stays, with its Undo. A
-//! request waiting for the grinder to connect survives a drop.
+//! **The steps.** [`grinder_settings_writes`] against the first fresh
+//! reading: only what differs, the preset first, one request at a time.
+//! Before each later step the latest reading must still show what the
+//! steps so far left ([`grinder_reading_holds`]): a change made on the
+//! grinder meanwhile (another preset, a turned speed) stops the steps left.
+//! Nothing differs: nothing is sent and nothing is said.
 //!
-//! **Undo.** The settings the grinder had before the apply, for the parts it
-//! wrote, while the grinder still holds what the apply set
-//! ([`grinder_settings_undo`]), through the same queue and holds.
+//! **What stops it.** A new request replaces a waiting one. A rejected
+//! write, an unanswered one (the link ends, and is never retried), a change
+//! on the grinder or a drop mid-apply ends it as failed; what was written
+//! stays, with its Undo. A request waiting for the grinder to connect
+//! survives a drop.
+//!
+//! **Undo** waits for the first reading after the apply (what the apply
+//! left), then each part goes back only while the latest reading still
+//! shows it ([`grinder_settings_undo`]), through the same holds and steps.
 
 use std::collections::VecDeque;
 
 use de1_domain::{
     GrinderApplyTarget, GrinderSettable, GrinderSettingWrite, GrinderSyncSettings, KnownPreset,
-    LiveGrinderSettings, MANUAL_PRESET, PresetRef, SettableRange, SettingsRefusal,
-    grinder_settings_undo, grinder_settings_writes, grinder_writes_summary,
+    LiveGrinderSettings, MANUAL_PRESET, PresetRef, SettableRange, SettingsRefusal, grind_family,
+    grinder_expected_after, grinder_reading_holds, grinder_settings_undo, grinder_settings_writes,
+    grinder_writes_summary,
 };
 use de1_grinder::{
     GrinderLinkDeadReason, GrinderPreset, GrinderRange, GrinderReading, GrinderWrite,
@@ -58,7 +68,7 @@ use typeshare::typeshare;
 use crate::CremaCore;
 use crate::event::{CoreOutput, Event};
 
-/// Why a waiting apply doesn't go out now, in the order checked.
+/// Why a waiting apply doesn't take its next step now, in the order checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyHold {
     /// Nothing is waiting.
@@ -69,8 +79,11 @@ pub enum ApplyHold {
     ReadOnly,
     /// A write waits for its reply.
     InFlight,
-    /// No live grinder, or it isn't linked to the target's grinder record.
+    /// No live grinder, or it isn't linked to the target's grinder record on
+    /// this connection.
     NotLinked,
+    /// Brew brews in another grind family than the target's: dropped.
+    FamilyDiffers,
     /// Brew doesn't have the target's bag and grinder selected (yet).
     SelectionDiffers,
     /// No reading since the last reply.
@@ -119,6 +132,9 @@ pub enum GrinderApplyFailure {
     Unanswered,
     /// The grinder disconnected mid-apply.
     Disconnected,
+    /// The grinder's reading changed mid-apply (another preset, a turned
+    /// speed): the steps left were dropped.
+    ChangedOnGrinder,
     /// The driver wouldn't build a write.
     NotSent {
         /// Why, as a person reads it.
@@ -142,30 +158,83 @@ pub struct GrinderApplyView {
     pub can_undo: bool,
 }
 
-/// The settings a finished apply wrote, for Undo.
+/// What an apply changed, for its Undo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Written {
     target: GrinderApplyTarget,
+    /// The reading the apply started from.
     before: LiveGrinderSettings,
-    wrote: Vec<GrinderSettingWrite>,
+    /// The preset selected then, with its id from that connection's export.
+    before_preset: Option<PresetRef>,
+    /// What the apply set: the values it wrote (a speed a preset brought is
+    /// unknown).
+    set: LiveGrinderSettings,
+    /// The first reading after the apply, for the parts `set` doesn't know.
+    /// `None` until it arrives.
+    seen: Option<LiveGrinderSettings>,
 }
 
-/// The writes of an apply that has started.
+impl Written {
+    /// What the apply left: what it set, the rest as first seen after it
+    /// (or, before that reading, as `live` shows it).
+    fn after(&self, live: &LiveGrinderSettings) -> LiveGrinderSettings {
+        let seen = self.seen.unwrap_or(*live);
+        LiveGrinderSettings {
+            preset: self.set.preset.or(seen.preset),
+            grind_rpm: self.set.grind_rpm.or(seen.grind_rpm),
+            feed_rpm: self.set.feed_rpm.or(seen.feed_rpm),
+        }
+    }
+}
+
+/// An apply that has started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Plan {
     before: LiveGrinderSettings,
+    before_preset: Option<PresetRef>,
+    /// What the grinder should show once the steps so far landed.
+    expected: LiveGrinderSettings,
     left: VecDeque<GrinderSettingWrite>,
     done: Vec<GrinderSettingWrite>,
+}
+
+/// What a job sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Goal {
+    /// A pick's settings.
+    Apply,
+    /// Put back what an apply changed, judged at the Undo's first step.
+    Undo(Box<Written>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Job {
     target: GrinderApplyTarget,
-    undo: bool,
+    goal: Goal,
     /// `Pending` was reported.
     announced: bool,
-    /// Frozen at the first write.
     plan: Option<Plan>,
+}
+
+impl Job {
+    fn is_undo(&self) -> bool {
+        matches!(self.goal, Goal::Undo(_))
+    }
+}
+
+/// This connection's preset export, as far as an apply needs it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum PresetExport {
+    /// Not asked yet on this connection.
+    #[default]
+    NotYet,
+    /// Asked; no answer yet.
+    Asked,
+    /// Answered: the presets, by id and slot.
+    Known(Vec<GrinderPreset>),
+    /// It failed or went unanswered (the driver freed the slot with no
+    /// presets): no slot can be confirmed on this connection.
+    Failed,
 }
 
 /// The queue on the grinder slot.
@@ -184,8 +253,11 @@ pub(crate) struct ApplyQueue {
     last: Option<Written>,
     /// A job was dropped where no output could say so: the next pump does.
     dropped_unsaid: bool,
-    /// The grinder's presets from its export this connection.
-    pub(crate) presets: Option<Vec<GrinderPreset>>,
+    /// The shell set the link on this connection: cleared whenever the
+    /// link ends (a drop, a dead link, a new connect).
+    linked_here: bool,
+    /// This connection's preset export.
+    pub(crate) export: PresetExport,
 }
 
 impl ApplyQueue {
@@ -193,6 +265,18 @@ impl ApplyQueue {
     /// chip.
     pub(crate) fn note_unsaid(&mut self, unsaid: bool) {
         self.dropped_unsaid |= unsaid;
+    }
+
+    /// The shell set (or cleared) the link on this connection.
+    pub(crate) fn linked(&mut self, linked: bool) {
+        self.linked_here = linked;
+    }
+
+    fn presets(&self) -> Option<&[GrinderPreset]> {
+        match &self.export {
+            PresetExport::Known(p) => Some(p),
+            _ => None,
+        }
     }
 }
 
@@ -228,18 +312,6 @@ fn live_of(r: &GrinderReading) -> LiveGrinderSettings {
     }
 }
 
-/// `live` with the echoed writes on it.
-fn echoed(mut live: LiveGrinderSettings, wrote: &[GrinderSettingWrite]) -> LiveGrinderSettings {
-    for w in wrote {
-        match w {
-            GrinderSettingWrite::Preset { index, .. } => live.preset = Some(*index),
-            GrinderSettingWrite::GrindRpm { rpm } => live.grind_rpm = Some(*rpm),
-            GrinderSettingWrite::FeedRpm { rpm } => live.feed_rpm = Some(*rpm),
-        }
-    }
-    live
-}
-
 fn range(r: Option<GrinderRange>) -> Option<SettableRange> {
     r.map(|r| SettableRange {
         min: r.min,
@@ -256,6 +328,28 @@ fn known(presets: &[GrinderPreset]) -> Vec<KnownPreset> {
             name: p.name.clone(),
         })
         .collect()
+}
+
+/// The selected preset as a stored one: manual mode, or the slot with its
+/// id and name from the export (none when the export doesn't list it).
+fn preset_ref(index: i8, presets: Option<&[GrinderPreset]>) -> PresetRef {
+    let found = u8::try_from(index)
+        .ok()
+        .and_then(|i| presets.and_then(|ps| ps.iter().find(|p| p.index == i)));
+    PresetRef {
+        index,
+        uid: found.map(|p| p.uid.clone()),
+        name: found.map(|p| p.name.clone()),
+    }
+}
+
+/// The target selects a user preset slot (not manual mode): it needs the
+/// export.
+fn needs_presets(settings: &GrinderSyncSettings) -> bool {
+    settings
+        .preset
+        .as_ref()
+        .is_some_and(|p| p.index != MANUAL_PRESET)
 }
 
 fn grinder_name(target: &GrinderApplyTarget) -> &str {
@@ -277,6 +371,7 @@ impl std::fmt::Display for GrinderApplyFailure {
             GrinderApplyFailure::Rejected { error } => error.fmt(f),
             GrinderApplyFailure::Unanswered => f.write_str("it didn't answer"),
             GrinderApplyFailure::Disconnected => f.write_str("it disconnected"),
+            GrinderApplyFailure::ChangedOnGrinder => f.write_str("it was changed on the grinder"),
             GrinderApplyFailure::NotSent { reason } => f.write_str(reason),
         }
     }
@@ -310,7 +405,8 @@ impl CremaCore {
     /// later.
     pub fn grinder_apply(&mut self, target: GrinderApplyTarget, now_ms: u64) -> CoreOutput {
         let mut out = CoreOutput::default();
-        self.replace_apply(target, false, &mut out);
+        self.grinder.apply.last = None;
+        self.replace_apply(target, Goal::Apply, &mut out);
         self.pump_grinder_apply(now_ms, &mut out);
         out
     }
@@ -331,27 +427,21 @@ impl CremaCore {
         Ok(self.grinder_apply(target, now_ms))
     }
 
-    /// The chip's Undo: put back what the last apply wrote, for the parts the
-    /// grinder still holds as it set them, through the same queue and holds
-    /// (the Off switch clears the Undo; a mirror's is dropped unsent). A
-    /// `Dropped` view when there is nothing to put back; nothing with no
-    /// apply to undo.
+    /// The chip's Undo: put back what the last apply changed, through the
+    /// same holds and steps. It is judged at its first step against the
+    /// latest reading (each part only while the grinder still shows what the
+    /// apply left), so it waits for a reading first. A `Dropped` view when
+    /// there turns out to be nothing to put back; nothing with no apply to
+    /// undo. With no grinder connected it says so and the Undo stays.
     pub fn grinder_apply_undo(&mut self, now_ms: u64) -> CoreOutput {
         let mut out = CoreOutput::default();
-        let Some(last) = self.grinder.apply.last.clone() else {
+        let Some(last) = &self.grinder.apply.last else {
             return out;
         };
-        let live = self
-            .grinder
-            .last_reading
-            .as_ref()
-            .filter(|_| self.grinder.live)
-            .map(live_of);
-        let Some(live) = live else {
-            // Can't tell what still holds: the Undo stays for when it's back.
+        if !self.grinder.live {
             let job = Job {
-                target: last.target,
-                undo: true,
+                target: last.target.clone(),
+                goal: Goal::Undo(Box::new(last.clone())),
                 announced: false,
                 plan: None,
             };
@@ -365,37 +455,15 @@ impl CremaCore {
                 ),
             });
             return out;
-        };
-        // A tap right after the last reply, before a reading shows it: the
-        // grinder holds what it echoed.
-        let fresh = self
-            .grinder
-            .last_reading
-            .as_ref()
-            .is_some_and(|r| self.grinder.apply.replied_at.is_none_or(|at| r.at_ms > at));
-        let live = if fresh {
-            live
-        } else {
-            echoed(live, &last.wrote)
-        };
-        let settings = grinder_settings_undo(&last.before, &last.wrote, &live);
-        if settings.is_empty() {
-            self.grinder.apply.last = None;
-            out.events.push(Event::GrinderApply {
-                apply: GrinderApplyView {
-                    status: GrinderApplyStatus::Dropped,
-                    message: String::new(),
-                    undo: true,
-                    can_undo: false,
-                },
-            });
-            return out;
         }
-        let target = GrinderApplyTarget {
-            settings,
-            ..last.target
+        let Some(last) = self.grinder.apply.last.take() else {
+            return out;
         };
-        self.replace_apply(target, true, &mut out);
+        let target = GrinderApplyTarget {
+            settings: GrinderSyncSettings::default(),
+            ..last.target.clone()
+        };
+        self.replace_apply(target, Goal::Undo(Box::new(last)), &mut out);
         self.pump_grinder_apply(now_ms, &mut out);
         out
     }
@@ -415,22 +483,7 @@ impl CremaCore {
         let preset = reading
             .preset
             .filter(|_| commands.select_preset.is_some())
-            .map(|slot| {
-                let index = preset_index(slot);
-                let found = match slot {
-                    PresetSlot::Slot { index } => g
-                        .apply
-                        .presets
-                        .as_deref()
-                        .and_then(|ps| ps.iter().find(|p| p.index == index)),
-                    PresetSlot::Manual => None,
-                };
-                PresetRef {
-                    index,
-                    uid: found.map(|p| p.uid.clone()),
-                    name: found.map(|p| p.name.clone()),
-                }
-            });
+            .map(|slot| preset_ref(preset_index(slot), g.apply.presets()));
         let settings = GrinderSyncSettings {
             preset,
             grind_rpm: reading
@@ -442,7 +495,18 @@ impl CremaCore {
         (!settings.is_empty()).then_some(settings)
     }
 
-    /// Why a waiting apply doesn't go out now; `None` when its next step may.
+    /// The latest reading, when one arrived after the last reply.
+    fn fresh_live(&self) -> Option<LiveGrinderSettings> {
+        let replied_at = self.grinder.apply.replied_at;
+        self.grinder
+            .last_reading
+            .as_ref()
+            .filter(|r| replied_at.is_none_or(|at| r.at_ms > at))
+            .map(live_of)
+    }
+
+    /// Why a waiting apply doesn't take its next step now; `None` when it
+    /// may.
     pub(crate) fn grinder_apply_hold(&self) -> Option<ApplyHold> {
         let q = &self.grinder.apply;
         let Some(job) = &q.job else {
@@ -457,29 +521,60 @@ impl CremaCore {
         if q.in_flight.is_some() {
             return Some(ApplyHold::InFlight);
         }
-        // Not live: between a dead link and the reconnect the last reading
-        // is stale, so nothing may be judged against it.
-        if !self.grinder.live
-            || self.grinder.linked.as_deref() != Some(job.target.grinder_id.as_str())
+        // Only a link set on this connection: one from an earlier connection
+        // may name another physical grinder. (It ends with the link, so it
+        // also covers a dead link's stale last reading.)
+        if !q.linked_here || self.grinder.linked.as_deref() != Some(job.target.grinder_id.as_str())
         {
             return Some(ApplyHold::NotLinked);
         }
-        let sel = &self.user_session.shot_selections;
-        let bean = sel.bean.as_ref().and_then(|b| b.bean_id.as_deref());
-        if bean != Some(job.target.bean_id.as_str())
-            || sel.grinder_id.as_deref() != Some(job.target.grinder_id.as_str())
-        {
+        if self.brew_family() != grind_family(job.target.family.as_deref()) {
+            return Some(ApplyHold::FamilyDiffers);
+        }
+        if !self.selection_is(&job.target) {
             return Some(ApplyHold::SelectionDiffers);
         }
-        let fresh = self
-            .grinder
-            .last_reading
-            .as_ref()
-            .is_some_and(|r| q.replied_at.is_none_or(|at| r.at_ms > at));
-        if !fresh {
+        if self.fresh_live().is_none() {
             return Some(ApplyHold::NoFreshReading);
         }
-        self.grinder_writes_allowed().err().map(ApplyHold::Gate)
+        if let Err(e) = self.grinder_writes_allowed() {
+            return Some(ApplyHold::Gate(e));
+        }
+        None
+    }
+
+    /// The job hasn't started, may select a preset slot, and this
+    /// connection's export hasn't answered yet: it can't be judged (it
+    /// waits; the export holds the request slot meanwhile).
+    fn waits_for_presets(&self, job: &Job) -> bool {
+        let wants = match &job.goal {
+            Goal::Apply => needs_presets(&job.target.settings),
+            Goal::Undo(w) => w.before_preset.is_some(),
+        };
+        job.plan.is_none()
+            && wants
+            && matches!(
+                self.grinder.apply.export,
+                PresetExport::NotYet | PresetExport::Asked
+            )
+    }
+
+    /// Brew has the target's bag and grinder selected now.
+    fn selection_is(&self, target: &GrinderApplyTarget) -> bool {
+        let sel = &self.user_session.shot_selections;
+        let bean = sel.bean.as_ref().and_then(|b| b.bean_id.as_deref());
+        bean == Some(target.bean_id.as_str())
+            && sel.grinder_id.as_deref() == Some(target.grinder_id.as_str())
+    }
+
+    /// The grind family Brew brews in now ([`grind_family`]): the method of
+    /// the hand-brew recipe armed or running, else espresso (`None`).
+    pub(crate) fn brew_family(&self) -> Option<String> {
+        self.user_session
+            .recipe_run
+            .as_ref()
+            .and_then(|run| run.doc().brew.as_ref())
+            .and_then(|brew| grind_family(Some(&brew.method)))
     }
 
     fn apply_view(
@@ -489,7 +584,8 @@ impl CremaCore {
     ) -> GrinderApplyView {
         let name = grinder_name(&job.target);
         let summary = grinder_writes_summary(writes);
-        let message = match (&status, job.undo) {
+        let undo = job.is_undo();
+        let message = match (&status, undo) {
             (GrinderApplyStatus::Pending, false) => format!("Setting {name} to {summary}"),
             (GrinderApplyStatus::Pending, true) => format!("Putting {name} back to {summary}"),
             (GrinderApplyStatus::Applied, false) => {
@@ -513,17 +609,16 @@ impl CremaCore {
         GrinderApplyView {
             status,
             message,
-            undo: job.undo,
-            can_undo: wrote && !job.undo,
+            undo,
+            can_undo: wrote && !undo,
         }
     }
 
-    fn replace_apply(&mut self, target: GrinderApplyTarget, undo: bool, out: &mut CoreOutput) {
+    fn replace_apply(&mut self, target: GrinderApplyTarget, goal: Goal, out: &mut CoreOutput) {
         self.drop_apply(out);
-        self.grinder.apply.last = None;
         self.grinder.apply.job = Some(Job {
             target,
-            undo,
+            goal,
             announced: false,
             plan: None,
         });
@@ -552,8 +647,9 @@ impl CremaCore {
     }
 
     /// Brew's selection changed (`set_shot_selections`): a job for a bag or
-    /// grinder no longer selected is dropped. A part that changes onto the
-    /// target's value (the pick landing a part at a time) keeps it.
+    /// grinder no longer selected is dropped. A part that
+    /// changes onto the target's value (the pick landing a part at a time)
+    /// keeps it.
     pub(crate) fn grinder_apply_selection_changed(&mut self, before: &de1_domain::ShotSelections) {
         let Some(job) = &self.grinder.apply.job else {
             return;
@@ -586,7 +682,10 @@ impl CremaCore {
         let unanswered = q.in_flight.take().is_some()
             && matches!(reason, Some(GrinderLinkDeadReason::WriteUnanswered));
         q.replied_at = None;
-        q.presets = None;
+        // A new connection may be another grinder: the shell links it
+        // again; its presets are unread.
+        q.linked_here = false;
+        q.export = PresetExport::NotYet;
         if q.job.as_ref().is_some_and(|j| j.plan.is_some()) {
             let failure = if unanswered {
                 GrinderApplyFailure::Unanswered
@@ -629,9 +728,27 @@ impl CremaCore {
             );
             return;
         }
+        plan.expected = grinder_expected_after(plan.expected, &sent);
         plan.done.push(sent);
         if plan.left.is_empty() {
             self.finish_apply(out);
+        }
+    }
+
+    /// Keep what an apply changed for its Undo (nothing for an Undo, or when
+    /// nothing was written).
+    fn keep_for_undo(&mut self, job: &Job) {
+        let Some(plan) = job.plan.as_ref().filter(|p| !p.done.is_empty()) else {
+            return;
+        };
+        if !job.is_undo() {
+            self.grinder.apply.last = Some(Written {
+                target: job.target.clone(),
+                before: plan.before,
+                before_preset: plan.before_preset.clone(),
+                set: plan.expected,
+                seen: None,
+            });
         }
     }
 
@@ -643,13 +760,7 @@ impl CremaCore {
         out.events.push(Event::GrinderApply {
             apply: Self::apply_view(&job, GrinderApplyStatus::Applied, &plan.done),
         });
-        if !job.undo && !plan.done.is_empty() {
-            self.grinder.apply.last = Some(Written {
-                target: job.target.clone(),
-                before: plan.before,
-                wrote: plan.done.clone(),
-            });
-        }
+        self.keep_for_undo(&job);
     }
 
     fn fail_apply(&mut self, reason: GrinderApplyFailure, out: &mut CoreOutput) {
@@ -664,40 +775,58 @@ impl CremaCore {
         out.events.push(Event::GrinderApply {
             apply: Self::apply_view(&job, GrinderApplyStatus::Failed { reason }, &done),
         });
-        if !job.undo
-            && !done.is_empty()
-            && let Some(plan) = &job.plan
-        {
-            self.grinder.apply.last = Some(Written {
-                target: job.target.clone(),
-                before: plan.before,
-                wrote: done,
-            });
-        }
+        self.keep_for_undo(&job);
     }
 
     /// The next step of the waiting apply, when every hold has cleared:
-    /// plan it against the reading (refusing, or finishing silently when
-    /// nothing differs), report it once, and send its next write.
+    /// plan it against the fresh reading the first time (refusing, or
+    /// finishing quietly when nothing differs), check the reading still
+    /// shows what the steps so far left, and send the next write.
     pub(crate) fn pump_grinder_apply(&mut self, now_ms: u64, out: &mut CoreOutput) {
         if self.grinder.apply.dropped_unsaid {
             self.drop_apply(out);
         }
+        self.grinder_apply_check_export();
+        // What the last apply left: the first reading after its last reply.
+        if let Some(live) = self.fresh_live().filter(|_| self.grinder.live) {
+            let q = &mut self.grinder.apply;
+            let undo = q.job.as_mut().and_then(|j| match &mut j.goal {
+                Goal::Undo(w) => Some(&mut **w),
+                Goal::Apply => None,
+            });
+            for w in q.last.iter_mut().chain(undo) {
+                w.seen.get_or_insert(live);
+            }
+        }
         match self.grinder_apply_hold() {
             None => {}
-            Some(ApplyHold::Off | ApplyHold::ReadOnly) => {
+            Some(ApplyHold::Off | ApplyHold::ReadOnly | ApplyHold::FamilyDiffers) => {
                 self.drop_apply(out);
                 return;
             }
             Some(ApplyHold::Gate(_)) => {
                 // Held by the gate (grinding, a request in flight, the
-                // firmware): plan now, so the chip can say what waits.
+                // firmware): say what waits, once.
                 self.plan_apply(out, false);
                 return;
             }
             Some(_) => return,
         }
         if !self.plan_apply(out, true) {
+            return;
+        }
+        let Some(live) = self.fresh_live() else {
+            return;
+        };
+        let holds = self
+            .grinder
+            .apply
+            .job
+            .as_ref()
+            .and_then(|j| j.plan.as_ref())
+            .is_some_and(|p| grinder_reading_holds(&p.expected, &live));
+        if !holds {
+            self.fail_apply(GrinderApplyFailure::ChangedOnGrinder, out);
             return;
         }
         let Some(next) = self
@@ -738,10 +867,23 @@ impl CremaCore {
         }
     }
 
-    /// Plan the waiting job against the latest reading if it hasn't started:
+    /// The waiting job's settings, judged against `live`: a pick's as
+    /// picked; an Undo's from what the apply left and what the grinder shows
+    /// now.
+    fn job_settings(job: &Job, live: &LiveGrinderSettings) -> GrinderSyncSettings {
+        match &job.goal {
+            Goal::Apply => job.target.settings.clone(),
+            Goal::Undo(w) => {
+                grinder_settings_undo(&w.before, w.before_preset.as_ref(), &w.after(live), live)
+            }
+        }
+    }
+
+    /// Plan the waiting job against the fresh reading if it hasn't started:
     /// a refusal fails it, nothing to write drops it quietly, else `Pending`
-    /// is reported once. With `start`, the plan is frozen (its first write
-    /// goes next). Returns whether a started plan has a write left.
+    /// is reported once. With `start`, the plan is fixed (its first write
+    /// goes next, each later one checked against the reading). Returns
+    /// whether a started plan has a write left.
     fn plan_apply(&mut self, out: &mut CoreOutput, start: bool) -> bool {
         let Some(job) = &self.grinder.apply.job else {
             return false;
@@ -749,11 +891,12 @@ impl CremaCore {
         if let Some(plan) = &job.plan {
             return !plan.left.is_empty();
         }
-        let (Some(reading), Some(driver)) = (&self.grinder.last_reading, &self.grinder.driver)
-        else {
+        if self.waits_for_presets(job) {
+            return false;
+        }
+        let (Some(live), Some(driver)) = (self.fresh_live(), &self.grinder.driver) else {
             return false;
         };
-        let live = live_of(reading);
         let commands = driver.capabilities().commands;
         let settable = GrinderSettable {
             grind_rpm: range(commands.set_grind_rpm),
@@ -765,25 +908,26 @@ impl CremaCore {
             // nothing can be judged.
             return false;
         }
-        let known = self.grinder.apply.presets.as_deref().map(known);
-        let writes =
-            match grinder_settings_writes(&job.target.settings, &live, &settable, known.as_deref())
-            {
-                Ok(w) => w,
-                Err(refusal) => {
-                    self.fail_apply(GrinderApplyFailure::Settings { refusal }, out);
-                    return false;
-                }
-            };
+        let presets = self.grinder.apply.presets();
+        let known = presets.map(known);
+        let settings = Self::job_settings(job, &live);
+        let writes = match grinder_settings_writes(&settings, &live, &settable, known.as_deref()) {
+            Ok(w) => w,
+            Err(refusal) => {
+                self.fail_apply(GrinderApplyFailure::Settings { refusal }, out);
+                return false;
+            }
+        };
         if writes.is_empty() {
             let job = self.grinder.apply.job.take();
-            if let Some(job) = job.filter(|j| j.announced) {
+            if let Some(job) = job.filter(|j| j.announced || j.is_undo()) {
                 out.events.push(Event::GrinderApply {
                     apply: Self::apply_view(&job, GrinderApplyStatus::Dropped, &[]),
                 });
             }
             return false;
         }
+        let before_preset = live.preset.map(|i| preset_ref(i, presets));
         let Some(job) = self.grinder.apply.job.as_mut() else {
             return false;
         };
@@ -796,11 +940,35 @@ impl CremaCore {
         if start {
             job.plan = Some(Plan {
                 before: live,
+                before_preset,
+                expected: live,
                 left: writes.into(),
                 done: Vec::new(),
             });
         }
         start
+    }
+
+    /// The preset export went out on this connection.
+    pub(crate) fn grinder_apply_export_asked(&mut self) {
+        self.grinder.apply.export = PresetExport::Asked;
+    }
+
+    /// The export answered with the grinder's presets.
+    pub(crate) fn grinder_apply_presets(&mut self, presets: Vec<GrinderPreset>) {
+        self.grinder.apply.export = PresetExport::Known(presets);
+    }
+
+    /// An export asked for whose slot is free again with no presets came
+    /// back failed (unreadable, rejected or unanswered): the driver doesn't
+    /// retry it.
+    fn grinder_apply_check_export(&mut self) {
+        if self.grinder.apply.export == PresetExport::Asked
+            && let Some(driver) = &self.grinder.driver
+            && driver.may_write() != Err(GrinderWriteRefused::Busy)
+        {
+            self.grinder.apply.export = PresetExport::Failed;
+        }
     }
 }
 

@@ -114,20 +114,26 @@ fn the_preset_goes_first_and_then_every_speed_it_overrides() {
     let target = GrinderSyncSettings {
         preset: Some(PresetRef {
             index: 3,
-            uid: None,
+            uid: Some("uid-esp".into()),
             name: Some("Espresso".into()),
         }),
         grind_rpm: Some(1_200),
         feed_rpm: Some(30),
         ..GrinderSyncSettings::default()
     };
+    let known = [KnownPreset {
+        uid: "uid-esp".into(),
+        index: 3,
+        name: "Espresso".into(),
+    }];
+    let known = Some(&known[..]);
     // The reading already shows the speeds, but selecting the preset moves
     // them: both go after it.
     let got = grinder_settings_writes(
         &target,
         &live(Some(-1), Some(1_200), Some(30)),
         &MOTTO,
-        None,
+        known,
     );
     assert_eq!(
         got,
@@ -141,7 +147,12 @@ fn the_preset_goes_first_and_then_every_speed_it_overrides() {
         ])
     );
     // On the preset already: only the speeds that differ.
-    let got = grinder_settings_writes(&target, &live(Some(3), Some(1_100), Some(30)), &MOTTO, None);
+    let got = grinder_settings_writes(
+        &target,
+        &live(Some(3), Some(1_100), Some(30)),
+        &MOTTO,
+        known,
+    );
     assert_eq!(got, Ok(vec![W::GrindRpm { rpm: 1_200 }]));
     // A preset alone writes no speed.
     let only = GrinderSyncSettings {
@@ -205,112 +216,125 @@ fn a_preset_is_found_by_its_id_first() {
         }),
         "a deleted preset refuses everything, the speeds too"
     );
-    // Presets unknown (the export failed): the stored slot.
-    let got = grinder_settings_writes(&gone, &live(Some(0), Some(1_200), None), &MOTTO, None);
+}
+
+#[test]
+fn a_slot_is_selected_only_when_the_export_confirms_the_preset_in_it() {
+    let espresso = GrinderSyncSettings {
+        preset: Some(PresetRef {
+            index: 1,
+            uid: Some("uid-esp".into()),
+            name: Some("Espresso".into()),
+        }),
+        grind_rpm: Some(1_200),
+        ..GrinderSyncSettings::default()
+    };
+    let refusal = SettingsRefusal::PresetUnconfirmed {
+        preset: "preset \u{2018}Espresso\u{2019}".into(),
+    };
+    let unconfirmed = Err(refusal.clone());
+    // No export on this connection (failed, unanswered or not yet): slot 1
+    // may hold another preset now, so nothing goes, the speed included.
+    let at = live(Some(0), Some(900), None);
     assert_eq!(
-        got,
+        grinder_settings_writes(&espresso, &at, &MOTTO, None),
+        unconfirmed
+    );
+    // A stored preset with no id can't be confirmed either.
+    let mut no_uid = espresso.clone();
+    no_uid.preset.as_mut().unwrap().uid = None;
+    let known = [KnownPreset {
+        uid: "uid-esp".into(),
+        index: 1,
+        name: "Espresso".into(),
+    }];
+    assert_eq!(
+        grinder_settings_writes(&no_uid, &at, &MOTTO, Some(&known)),
+        unconfirmed
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "its presets couldn't be read to find preset \u{2018}Espresso\u{2019}"
+    );
+    // Confirmed: it goes.
+    assert_eq!(
+        grinder_settings_writes(&espresso, &at, &MOTTO, Some(&known)),
         Ok(vec![
             W::Preset {
                 index: 1,
-                name: Some("Turkish".into())
+                name: Some("Espresso".into())
             },
             W::GrindRpm { rpm: 1_200 }
         ])
     );
+    // Manual mode needs no export.
+    let manual = GrinderSyncSettings {
+        preset: Some(preset(MANUAL_PRESET)),
+        ..GrinderSyncSettings::default()
+    };
+    assert!(grinder_settings_writes(&manual, &at, &MOTTO, None).is_ok());
 }
 
 #[test]
-fn a_target_the_grinder_cant_take_refuses_before_anything_is_written() {
-    let none = GrinderSettable::default();
+fn speeds_are_clamped_to_the_grinders_range_and_the_valid_parts_still_go() {
+    let none = live(None, None, None);
+    // 1600 grind rpm on a Motto 80 (500–1500): clamped; the feed still goes.
     assert_eq!(
-        grinder_settings_writes(
-            &rpm(Some(1_200), None),
-            &live(None, None, None),
-            &none,
-            None
-        ),
-        Err(SettingsRefusal::Unsupported {
-            part: "grind rpm".into()
-        })
+        grinder_settings_writes(&rpm(Some(1_600), Some(30)), &none, &MOTTO, None),
+        Ok(vec![W::GrindRpm { rpm: 1_500 }, W::FeedRpm { rpm: 30 }])
     );
     assert_eq!(
-        grinder_settings_writes(&rpm(None, Some(30)), &live(None, None, None), &none, None),
-        Err(SettingsRefusal::Unsupported {
-            part: "feed rpm".into()
-        })
+        grinder_settings_writes(&rpm(Some(100), Some(9)), &none, &MOTTO, None),
+        Ok(vec![W::GrindRpm { rpm: 500 }, W::FeedRpm { rpm: 10 }])
+    );
+    assert_eq!(
+        grinder_settings_writes(&rpm(Some(1_200), Some(66)), &none, &MOTTO, None),
+        Ok(vec![W::GrindRpm { rpm: 1_200 }, W::FeedRpm { rpm: 65 }])
+    );
+    // Range edges are inclusive: kept as they are.
+    for (grind, feed) in [(500, 10), (1_500, 65)] {
+        assert_eq!(
+            grinder_settings_writes(&rpm(Some(grind), Some(feed)), &none, &MOTTO, None),
+            Ok(vec![W::GrindRpm { rpm: grind }, W::FeedRpm { rpm: feed }])
+        );
+    }
+    // Clamped onto what the grinder shows already: nothing to write.
+    assert_eq!(
+        grinder_settings_writes(
+            &rpm(Some(1_600), None),
+            &live(None, Some(1_500), None),
+            &MOTTO,
+            None
+        ),
+        Ok(vec![])
+    );
+    // A part the grinder can't set is left out, the rest goes.
+    let feed_only = GrinderSettable {
+        grind_rpm: None,
+        ..MOTTO
+    };
+    assert_eq!(
+        grinder_settings_writes(&rpm(Some(1_200), Some(30)), &none, &feed_only, None),
+        Ok(vec![W::FeedRpm { rpm: 30 }])
     );
     let p = GrinderSyncSettings {
         preset: Some(preset(1)),
+        grind_rpm: Some(1_200),
         ..GrinderSyncSettings::default()
     };
-    assert_eq!(
-        grinder_settings_writes(&p, &live(None, None, None), &none, None),
-        Err(SettingsRefusal::Unsupported {
-            part: "preset".into()
-        })
-    );
-    // Range edges are inclusive.
-    for ok in [500, 1_500] {
-        assert!(
-            grinder_settings_writes(&rpm(Some(ok), None), &live(None, None, None), &MOTTO, None)
-                .is_ok()
-        );
-    }
-    for ok in [10, 65] {
-        assert!(
-            grinder_settings_writes(&rpm(None, Some(ok)), &live(None, None, None), &MOTTO, None)
-                .is_ok()
-        );
-    }
-    let out = grinder_settings_writes(
-        &rpm(Some(1_200), Some(66)),
-        &live(None, None, None),
-        &MOTTO,
-        None,
-    );
-    assert_eq!(
-        out,
-        Err(SettingsRefusal::OutOfRange {
-            part: "feed rpm".into(),
-            value: 66,
-            range: SettableRange { min: 10, max: 65 }
-        }),
-        "the speed in range isn't written either"
-    );
-    assert_eq!(
-        out.unwrap_err().to_string(),
-        "66 is outside its feed rpm range (10\u{2013}65)"
-    );
-    for bad in [499, 1_501] {
-        assert!(matches!(
-            grinder_settings_writes(&rpm(Some(bad), None), &live(None, None, None), &MOTTO, None),
-            Err(SettingsRefusal::OutOfRange { .. })
-        ));
-    }
-    assert!(matches!(
-        grinder_settings_writes(&rpm(None, Some(9)), &live(None, None, None), &MOTTO, None),
-        Err(SettingsRefusal::OutOfRange { .. })
-    ));
-    // Slots past the grinder's last, and negative ones other than manual.
-    for bad in [10, 11, -2] {
-        let p = GrinderSyncSettings {
-            preset: Some(preset(bad)),
-            ..GrinderSyncSettings::default()
-        };
-        assert!(
-            matches!(
-                grinder_settings_writes(&p, &live(None, None, None), &MOTTO, None),
-                Err(SettingsRefusal::PresetMissing { .. })
-            ),
-            "{bad}"
-        );
-    }
-    let last = GrinderSyncSettings {
-        preset: Some(preset(9)),
-        ..GrinderSyncSettings::default()
+    let no_presets = GrinderSettable {
+        presets: None,
+        ..MOTTO
     };
-    assert!(grinder_settings_writes(&last, &live(None, None, None), &MOTTO, None).is_ok());
-    // A known preset on a slot past the count.
+    assert_eq!(
+        grinder_settings_writes(&p, &none, &no_presets, None),
+        Ok(vec![W::GrindRpm { rpm: 1_200 }])
+    );
+    assert_eq!(
+        grinder_settings_writes(&p, &none, &GrinderSettable::default(), None),
+        Ok(vec![])
+    );
+    // A known preset on a slot past the grinder's last isn't on it.
     let known = [KnownPreset {
         uid: "u".into(),
         index: 10,
@@ -325,82 +349,132 @@ fn a_target_the_grinder_cant_take_refuses_before_anything_is_written() {
         ..GrinderSyncSettings::default()
     };
     assert!(matches!(
-        grinder_settings_writes(&by_uid, &live(None, None, None), &MOTTO, Some(&known)),
+        grinder_settings_writes(&by_uid, &none, &MOTTO, Some(&known)),
         Err(SettingsRefusal::PresetMissing { .. })
+    ));
+}
+
+#[test]
+fn each_step_is_checked_against_what_the_steps_before_it_left() {
+    let before = live(Some(-1), Some(900), Some(40));
+    let after_grind = grinder_expected_after(before, &W::GrindRpm { rpm: 1_200 });
+    assert_eq!(after_grind, live(Some(-1), Some(1_200), Some(40)));
+    assert!(grinder_reading_holds(&after_grind, &after_grind));
+    // The feed turned on the grinder meanwhile: it doesn't hold.
+    assert!(!grinder_reading_holds(
+        &after_grind,
+        &live(Some(-1), Some(1_200), Some(45))
+    ));
+    // After a preset write the speeds are the preset's: anything holds but
+    // another preset.
+    let after_preset = grinder_expected_after(
+        before,
+        &W::Preset {
+            index: 3,
+            name: None,
+        },
+    );
+    assert_eq!(after_preset, live(Some(3), None, None));
+    assert!(grinder_reading_holds(
+        &after_preset,
+        &live(Some(3), Some(1_100), Some(55))
+    ));
+    assert!(!grinder_reading_holds(
+        &after_preset,
+        &live(Some(4), Some(1_100), Some(55))
+    ));
+    assert!(!grinder_reading_holds(
+        &after_preset,
+        &live(None, Some(1_100), Some(55))
+    ));
+    let after_feed = grinder_expected_after(after_preset, &W::FeedRpm { rpm: 30 });
+    assert_eq!(after_feed, live(Some(3), None, Some(30)));
+    assert!(!grinder_reading_holds(
+        &after_feed,
+        &live(Some(3), Some(1_100), Some(31))
     ));
 }
 
 #[test]
 fn undo_puts_back_only_what_still_holds_what_the_apply_set() {
     let before = live(Some(-1), Some(900), Some(40));
-    let wrote = [W::GrindRpm { rpm: 1_200 }, W::FeedRpm { rpm: 30 }];
+    let set = live(Some(-1), Some(1_200), Some(30));
+    let undo = |after: &LiveGrinderSettings, now: &LiveGrinderSettings| {
+        grinder_settings_undo(&before, Some(&preset(MANUAL_PRESET)), after, now)
+    };
+    assert_eq!(undo(&set, &set), rpm(Some(900), Some(40)));
+    // Set to 1300 on the grinder since (even before any reading came back):
+    // it stands.
     assert_eq!(
-        grinder_settings_undo(&before, &wrote, &live(Some(-1), Some(1_200), Some(30))),
-        rpm(Some(900), Some(40))
-    );
-    // The speed was turned on the grinder since: it stands.
-    assert_eq!(
-        grinder_settings_undo(&before, &wrote, &live(Some(-1), Some(1_000), Some(30))),
+        undo(&set, &live(Some(-1), Some(1_300), Some(30))),
         rpm(None, Some(40))
     );
-    // A part that wasn't written isn't touched.
-    assert_eq!(
-        grinder_settings_undo(&before, &wrote[..1], &live(Some(-1), Some(1_200), Some(30))),
-        rpm(Some(900), None)
-    );
+    // A part the apply didn't change isn't touched.
+    let grind_only = live(Some(-1), Some(1_200), Some(40));
+    assert_eq!(undo(&grind_only, &grind_only), rpm(Some(900), None));
     // An old value that wasn't reported can't be put back.
     assert_eq!(
-        grinder_settings_undo(
-            &live(Some(-1), None, Some(40)),
-            &wrote,
-            &live(Some(-1), Some(1_200), Some(30))
-        ),
+        grinder_settings_undo(&live(Some(-1), None, Some(40)), None, &set, &set),
         rpm(None, Some(40))
     );
-    assert!(grinder_settings_undo(&before, &[], &before).is_empty());
+    assert!(undo(&before, &before).is_empty());
+    // Another preset picked on the grinder since: its speeds are its own,
+    // nothing goes back.
+    assert!(undo(&set, &live(Some(2), Some(1_200), Some(30))).is_empty());
 }
 
 #[test]
-fn a_preset_apply_is_undone_whole_while_its_preset_holds() {
+fn a_preset_apply_is_undone_while_its_preset_holds_keeping_turned_speeds() {
     let before = live(Some(2), Some(900), Some(40));
-    let wrote = [
-        W::Preset {
-            index: 5,
-            name: None,
-        },
-        W::GrindRpm { rpm: 1_200 },
-    ];
-    let undo = grinder_settings_undo(&before, &wrote, &live(Some(5), Some(1_000), Some(55)));
-    assert_eq!(undo.preset, Some(preset(2)));
+    let old = PresetRef {
+        index: 2,
+        uid: Some("uid-old".into()),
+        name: Some("Filter".into()),
+    };
+    // Preset 5 selected, 1200 written, the feed as preset 5 brought it.
+    let after = live(Some(5), Some(1_200), Some(55));
+    let undo = grinder_settings_undo(&before, Some(&old), &after, &after);
+    assert_eq!(undo.preset, Some(old.clone()));
     assert_eq!(undo.grind_rpm, Some(900));
     assert_eq!(undo.feed_rpm, Some(40));
     // Written back through the same list: the preset, then both speeds.
-    let writes =
-        grinder_settings_writes(&undo, &live(Some(5), Some(1_000), Some(55)), &MOTTO, None);
+    let known = [KnownPreset {
+        uid: "uid-old".into(),
+        index: 2,
+        name: "Filter".into(),
+    }];
     assert_eq!(
-        writes,
+        grinder_settings_writes(&undo, &after, &MOTTO, Some(&known)),
         Ok(vec![
             W::Preset {
                 index: 2,
-                name: None
+                name: Some("Filter".into())
             },
             W::GrindRpm { rpm: 900 },
             W::FeedRpm { rpm: 40 }
         ])
     );
+    // The grind turned to 1000 on preset 5 since: the old preset comes back
+    // with the turned grind on it, and the old feed.
+    let turned = live(Some(5), Some(1_000), Some(55));
+    let undo = grinder_settings_undo(&before, Some(&old), &after, &turned);
+    assert_eq!(undo.preset, Some(old.clone()));
+    assert_eq!(undo.grind_rpm, Some(1_000));
+    assert_eq!(undo.feed_rpm, Some(40));
     // Another preset picked on the grinder since: nothing.
     assert!(
-        grinder_settings_undo(&before, &wrote, &live(Some(3), Some(1_200), Some(55))).is_empty()
+        grinder_settings_undo(
+            &before,
+            Some(&old),
+            &after,
+            &live(Some(3), Some(1_200), Some(55))
+        )
+        .is_empty()
     );
     // The old preset wasn't reported: nothing (the speeds alone would land
     // on the new preset).
     assert!(
-        grinder_settings_undo(
-            &live(None, Some(900), Some(40)),
-            &wrote,
-            &live(Some(5), Some(1_200), Some(55))
-        )
-        .is_empty()
+        grinder_settings_undo(&live(None, Some(900), Some(40)), None, &after, &after).is_empty()
     );
 }
 
@@ -597,6 +671,19 @@ fn a_stored_row_is_read_leniently() {
     let bad = serde_json::json!({"preset": {"index": 300}, "grindRpm": -5});
     let s = coerce_grinder_settings(&bad).unwrap();
     assert!(s.is_empty());
+    // A preset with no index is no preset, never slot 0.
+    let no_index = serde_json::json!({"preset": {"name": "French Press", "uid": "u-1"}});
+    assert_eq!(coerce_grinder_settings(&no_index).unwrap().preset, None);
+    let typed: GrinderSyncSettings =
+        serde_json::from_str(r#"{"preset":{"name":"French Press"},"feedRpm":30}"#).unwrap();
+    assert_eq!(typed.preset, None, "serde reads it the same way");
+    assert_eq!(typed.feed_rpm, Some(30));
+    let row: BagGrind = serde_json::from_str(
+        r#"{"grinderId":"g","grind":"4","settings":{"preset":{"name":"French Press"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(row.settings.unwrap().preset, None);
+    assert!(serde_json::from_str::<PresetRef>(r#"{"name":"French Press"}"#).is_err());
     assert!(coerce_grinder_settings(&serde_json::json!("1200")).is_none());
     // Through the bag's coerce.
     let bean = serde_json::json!({
@@ -651,6 +738,7 @@ fn a_bag_pick_names_the_settings_for_the_grinder_active_after_it() {
             bean_id: "bean:placeholder".into(),
             grinder_id: "grinder:motto".into(),
             grinder_name: "Motto 80".into(),
+            family: None,
             settings: s.clone(),
         })
     );
@@ -696,7 +784,13 @@ fn a_bag_pick_names_the_settings_for_the_grinder_active_after_it() {
     );
     let mut hand = pick_input(bag(vec![v60]), Some("grinder:motto"));
     hand.family = Some("Pourover".into());
-    assert!(resolve_bag_selection(&hand).grinder_apply.is_some());
+    assert_eq!(
+        resolve_bag_selection(&hand)
+            .grinder_apply
+            .and_then(|t| t.family),
+        Some("pourover".into()),
+        "the target names the family its settings are for"
+    );
     // Re-picking the selected bag changes nothing, the grinder included.
     let mut again = pick_input(bag(vec![row(Some(s))]), Some("grinder:motto"));
     again.active_bean_id = Some("bean:placeholder".into());

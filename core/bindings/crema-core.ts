@@ -321,36 +321,6 @@ export interface BeanOrigin {
 	harvestTime?: string;
 }
 
-/** A grinder preset as a bag stores it. */
-export interface PresetRef {
-	/**
-	 * The preset's slot on the grinder, 0-based; [`MANUAL_PRESET`] (`-1`)
-	 * is the manual mode.
-	 */
-	index: number;
-	/**
-	 * The preset's id on the grinder, when it was known at save. A preset
-	 * is found by this id first, so a reordered preset is still the one
-	 * picked.
-	 */
-	uid?: string;
-	/** The preset's name when saved, for display. */
-	name?: string;
-}
-
-/**
- * The grinder settings a bag (or a recipe, per grinder model) holds. Each
- * part is optional: an unset part leaves the grinder as it is.
- */
-export interface GrinderSyncSettings {
-	/** The preset to select, first. */
-	preset?: PresetRef;
-	/** The grinding speed, rpm. */
-	grindRpm?: number;
-	/** The bean-feeder speed, rpm. */
-	feedRpm?: number;
-}
-
 /** A grind saved on a bag for one grinder. */
 export interface BagGrind {
 	/**
@@ -378,9 +348,11 @@ export interface BagGrind {
 	 * The grinder's machine settings for this bag (grind-by-weight GW2):
 	 * sent to the grinder on a bag pick, automatically with an Undo (A16).
 	 * Only the parts the grinder can set are stored. Not written when
-	 * `None`, so a row without them is stored as it always was.
+	 * `None`, so a row without them is stored as it always was. Plain JSON
+	 * in the bindings (Kotlin `JsonElement`, TS `unknown`), so a shell that
+	 * decodes the bag keeps a newer Crema's keys in it, as the core does.
 	 */
-	settings?: GrinderSyncSettings;
+	settings?: unknown;
 }
 
 /**
@@ -569,6 +541,40 @@ export interface Bean {
 	createdAt: number;
 	/** Unix epoch ms when this bag was last updated. */
 	updatedAt: number;
+}
+
+/**
+ * A grinder preset as a bag stores it. `index` has no default: a stored
+ * preset without one reads as no preset ([`coerce_grinder_settings`]).
+ */
+export interface PresetRef {
+	/**
+	 * The preset's slot on the grinder, 0-based; [`MANUAL_PRESET`] (`-1`)
+	 * is the manual mode.
+	 */
+	index: number;
+	/**
+	 * The preset's id on the grinder, when it was known at save. A slot is
+	 * selected only when the grinder's export shows this id in it.
+	 */
+	uid?: string;
+	/** The preset's name when saved, for display. */
+	name?: string;
+}
+
+/**
+ * The grinder settings a bag (or a recipe, per grinder model) holds. Each
+ * part is optional: an unset part leaves the grinder as it is. Read
+ * leniently ([`coerce_grinder_settings`]): a part with the wrong type, or a
+ * preset with no index, is left out rather than failing the bag.
+ */
+export interface GrinderSyncSettings {
+	/** The preset to select, first. */
+	preset?: PresetRef;
+	/** The grinding speed, rpm. */
+	grindRpm?: number;
+	/** The bean-feeder speed, rpm. */
+	feedRpm?: number;
 }
 
 /** What [`auto_save_shot_grind`] reads. */
@@ -900,8 +906,8 @@ export interface SelectionNotice {
 /**
  * What a pick asks the grinder to be set to (grind-by-weight GW2): the
  * resolved settings and the selection they belong to. The core's apply
- * queue sends them only to the grinder linked to `grinder_id`, while Brew
- * still has this bag and grinder selected.
+ * queue sends them only to the grinder linked to `grinder_id` on this
+ * connection, while Brew still has this bag, grinder and family selected.
  */
 export interface GrinderApplyTarget {
 	/** The bag picked. */
@@ -913,6 +919,12 @@ export interface GrinderApplyTarget {
 	grinderId: string;
 	/** Its name, for the message ("Motto 80 set to 1200 rpm"). */
 	grinderName: string;
+	/**
+	 * The grind family the settings were saved for
+	 * ([`crate::bag_grind::grind_family`]; `None` is espresso): Brew must
+	 * still brew in it when they go out.
+	 */
+	family?: string;
 	/** What to set. */
 	settings: GrinderSyncSettings;
 }
@@ -12012,6 +12024,11 @@ export type GrinderApplyFailure =
 	| { type: "Unanswered", content?: undefined }
 	/** The grinder disconnected mid-apply. */
 	| { type: "Disconnected", content?: undefined }
+	/**
+	 * The grinder's reading changed mid-apply (another preset, a turned
+	 * speed): the steps left were dropped.
+	 */
+	| { type: "ChangedOnGrinder", content?: undefined }
 	/** The driver wouldn't build a write. */
 	| { type: "NotSent", content: {
 	/** Why, as a person reads it. */
@@ -13012,25 +13029,17 @@ export enum ScheduleAction {
 
 /** Why a target can't go to this grinder at all. Nothing is written. */
 export type SettingsRefusal = 
-	/** The grinder can't set this part ("grind rpm", "feed rpm", "preset"). */
-	| { type: "Unsupported", content: {
-	/** Which part. */
-	part: string;
-}}
-	/** A speed is outside the grinder's range. */
-	| { type: "OutOfRange", content: {
-	/** Which part ("grind rpm", "feed rpm"). */
-	part: string;
-	/** The value asked for. */
-	value: number;
-	/** The grinder's range. */
-	range: SettableRange;
+	/** The preset isn't on the grinder: its id is in no slot of the export. */
+	| { type: "PresetMissing", content: {
+	/** The preset's name when saved, or its slot. */
+	preset: string;
 }}
 	/**
-	 * The preset isn't on the grinder (its id is gone, or its slot is past
-	 * the grinder's last).
+	 * The preset's slot can't be confirmed: the grinder's preset export
+	 * failed or hasn't answered on this connection, or the saved preset
+	 * has no id.
 	 */
-	| { type: "PresetMissing", content: {
+	| { type: "PresetUnconfirmed", content: {
 	/** The preset's name when saved, or its slot. */
 	preset: string;
 }};

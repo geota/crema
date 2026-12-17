@@ -13,10 +13,19 @@
 //! holds its own speeds (Motto 80 official §10.1), so "a preset and 1200 rpm"
 //! means "select the preset, then override the speed".
 //!
-//! **Nothing is guessed.** A setting the grinder can't take, a speed out of
-//! its range or a preset that isn't on it refuses the whole target before
-//! anything is written, so no apply is left half done by a value it was
-//! never going to take.
+//! **Speeds** are clamped to the grinder's range, and a part the grinder
+//! can't set is left out: the valid parts still apply.
+//!
+//! **A preset slot is never guessed.** A slot is selected only when the
+//! grinder's preset export on this connection shows the saved preset's id
+//! in it (a reordered preset is found where it moved). No export, a failed
+//! one, a preset with no id or one no longer on the grinder refuses the
+//! whole target before anything is written: the speeds would otherwise land
+//! on the wrong preset.
+//!
+//! **Each step is checked** against the grinder's latest reading
+//! ([`grinder_expected_after`], [`grinder_reading_holds`]): a change made on
+//! the grinder mid-apply stops the steps left.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -25,29 +34,31 @@ use typeshare::typeshare;
 /// The manual mode's preset index (the Motto's "N mode").
 pub const MANUAL_PRESET: i8 = -1;
 
-/// A grinder preset as a bag stores it.
+/// A grinder preset as a bag stores it. `index` has no default: a stored
+/// preset without one reads as no preset ([`coerce_grinder_settings`]).
 #[typeshare]
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PresetRef {
     /// The preset's slot on the grinder, 0-based; [`MANUAL_PRESET`] (`-1`)
     /// is the manual mode.
     pub index: i8,
-    /// The preset's id on the grinder, when it was known at save. A preset
-    /// is found by this id first, so a reordered preset is still the one
-    /// picked.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The preset's id on the grinder, when it was known at save. A slot is
+    /// selected only when the grinder's export shows this id in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uid: Option<String>,
     /// The preset's name when saved, for display.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
 /// The grinder settings a bag (or a recipe, per grinder model) holds. Each
-/// part is optional: an unset part leaves the grinder as it is.
+/// part is optional: an unset part leaves the grinder as it is. Read
+/// leniently ([`coerce_grinder_settings`]): a part with the wrong type, or a
+/// preset with no index, is left out rather than failing the bag.
 #[typeshare]
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GrinderSyncSettings {
     /// The preset to select, first.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,6 +73,14 @@ pub struct GrinderSyncSettings {
     #[serde(flatten)]
     #[typeshare(skip)]
     pub extra: Map<String, Value>,
+}
+
+impl<'de> Deserialize<'de> for GrinderSyncSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        coerce_grinder_settings(&v)
+            .ok_or_else(|| serde::de::Error::custom("grinder settings: not an object"))
+    }
 }
 
 impl GrinderSyncSettings {
@@ -129,8 +148,8 @@ pub fn resolve_grinder_settings(
 
 /// What a pick asks the grinder to be set to (grind-by-weight GW2): the
 /// resolved settings and the selection they belong to. The core's apply
-/// queue sends them only to the grinder linked to `grinder_id`, while Brew
-/// still has this bag and grinder selected.
+/// queue sends them only to the grinder linked to `grinder_id` on this
+/// connection, while Brew still has this bag, grinder and family selected.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -142,6 +161,11 @@ pub struct GrinderApplyTarget {
     pub grinder_id: String,
     /// Its name, for the message ("Motto 80 set to 1200 rpm").
     pub grinder_name: String,
+    /// The grind family the settings were saved for
+    /// ([`crate::bag_grind::grind_family`]; `None` is espresso): Brew must
+    /// still brew in it when they go out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
     /// What to set.
     pub settings: GrinderSyncSettings,
 }
@@ -224,23 +248,15 @@ pub enum GrinderSettingWrite {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "content")]
 pub enum SettingsRefusal {
-    /// The grinder can't set this part ("grind rpm", "feed rpm", "preset").
-    Unsupported {
-        /// Which part.
-        part: String,
-    },
-    /// A speed is outside the grinder's range.
-    OutOfRange {
-        /// Which part ("grind rpm", "feed rpm").
-        part: String,
-        /// The value asked for.
-        value: u32,
-        /// The grinder's range.
-        range: SettableRange,
-    },
-    /// The preset isn't on the grinder (its id is gone, or its slot is past
-    /// the grinder's last).
+    /// The preset isn't on the grinder: its id is in no slot of the export.
     PresetMissing {
+        /// The preset's name when saved, or its slot.
+        preset: String,
+    },
+    /// The preset's slot can't be confirmed: the grinder's preset export
+    /// failed or hasn't answered on this connection, or the saved preset
+    /// has no id.
+    PresetUnconfirmed {
         /// The preset's name when saved, or its slot.
         preset: String,
     },
@@ -250,14 +266,11 @@ impl std::fmt::Display for SettingsRefusal {
     /// Why, as a person reads it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SettingsRefusal::Unsupported { part } => write!(f, "it can't set the {part}"),
-            SettingsRefusal::OutOfRange { part, value, range } => write!(
-                f,
-                "{value} is outside its {part} range ({}\u{2013}{})",
-                range.min, range.max
-            ),
             SettingsRefusal::PresetMissing { preset } => {
                 write!(f, "{preset} isn't on the grinder")
+            }
+            SettingsRefusal::PresetUnconfirmed { preset } => {
+                write!(f, "its presets couldn't be read to find {preset}")
             }
         }
     }
@@ -271,9 +284,8 @@ fn preset_label(p: &PresetRef) -> String {
     }
 }
 
-/// The slot a stored preset is on this grinder: by its id when the grinder's
-/// presets are known (`known` is `Some`) and the preset has one, else by its
-/// stored slot. Manual mode is always there.
+/// The slot a stored preset is on this grinder: manual mode always; a user
+/// preset only by its id in the export (`known`, this connection's).
 fn resolve_preset(
     p: &PresetRef,
     count: u8,
@@ -282,76 +294,52 @@ fn resolve_preset(
     if p.index == MANUAL_PRESET {
         return Ok((MANUAL_PRESET, None));
     }
-    let missing = || SettingsRefusal::PresetMissing {
-        preset: preset_label(p),
+    let label = || preset_label(p);
+    let (Some(uid), Some(known)) = (p.uid.as_deref(), known) else {
+        return Err(SettingsRefusal::PresetUnconfirmed { preset: label() });
     };
-    if let (Some(uid), Some(known)) = (p.uid.as_deref(), known) {
-        let found = known.iter().find(|k| k.uid == uid).ok_or_else(missing)?;
-        let index = i8::try_from(found.index).map_err(|_| missing())?;
-        if found.index >= count {
-            return Err(missing());
-        }
-        let name = Some(found.name.clone()).filter(|n| !n.trim().is_empty());
-        return Ok((index, name.or_else(|| p.name.clone())));
+    let missing = || SettingsRefusal::PresetMissing { preset: label() };
+    let found = known.iter().find(|k| k.uid == uid).ok_or_else(missing)?;
+    if found.index >= count {
+        return Err(missing());
     }
-    match u8::try_from(p.index) {
-        Ok(i) if i < count => Ok((p.index, p.name.clone())),
-        _ => Err(missing()),
-    }
-}
-
-fn check_rpm(part: &str, value: u32, range: Option<SettableRange>) -> Result<(), SettingsRefusal> {
-    let range = range.ok_or_else(|| SettingsRefusal::Unsupported {
-        part: part.to_owned(),
-    })?;
-    if value < range.min || value > range.max {
-        return Err(SettingsRefusal::OutOfRange {
-            part: part.to_owned(),
-            value,
-            range,
-        });
-    }
-    Ok(())
+    let index = i8::try_from(found.index).map_err(|_| missing())?;
+    let name = Some(found.name.clone()).filter(|n| !n.trim().is_empty());
+    Ok((index, name.or_else(|| p.name.clone())))
 }
 
 /// The writes that bring the grinder from `live` to `target`, in order:
 ///
-/// 1. The preset, when the target sets one and the grinder isn't on it (an
-///    unreported preset counts as different).
-/// 2. The speeds the target sets: after a preset write every one of them
-///    (selecting a preset moves the speeds, and the reading before it can't
-///    say where to), else only those that differ from the reading.
+/// 1. The preset, when the target sets one, the grinder can select presets
+///    and isn't on it (an unreported preset counts as different).
+/// 2. The speeds the target sets and the grinder can set, clamped to its
+///    range: after a preset write every one of them (selecting a preset
+///    moves the speeds, and the reading before it can't say where to), else
+///    only those that differ from the reading.
 ///
-/// Empty when the grinder already matches. Every part of the target is
-/// checked first ([`SettingsRefusal`]): one the grinder can't set, a speed
-/// out of its range or a missing preset refuses the whole target.
+/// Empty when the grinder already matches. `known_presets` is this
+/// connection's preset export, `None` when it failed or hasn't answered.
 ///
 /// # Errors
 ///
-/// [`SettingsRefusal`] for the first part that can't go to this grinder.
+/// [`SettingsRefusal`] when the target's preset can't be found for sure: the
+/// whole target is refused.
 pub fn grinder_settings_writes(
     target: &GrinderSyncSettings,
     live: &LiveGrinderSettings,
     settable: &GrinderSettable,
     known_presets: Option<&[KnownPreset]>,
 ) -> Result<Vec<GrinderSettingWrite>, SettingsRefusal> {
-    let preset = match &target.preset {
-        Some(p) => {
-            let count = settable
-                .presets
-                .ok_or_else(|| SettingsRefusal::Unsupported {
-                    part: "preset".to_owned(),
-                })?;
-            Some(resolve_preset(p, count, known_presets)?)
-        }
-        None => None,
+    let preset = match (&target.preset, settable.presets) {
+        (Some(p), Some(count)) => Some(resolve_preset(p, count, known_presets)?),
+        _ => None,
     };
-    if let Some(rpm) = target.grind_rpm {
-        check_rpm("grind rpm", rpm, settable.grind_rpm)?;
-    }
-    if let Some(rpm) = target.feed_rpm {
-        check_rpm("feed rpm", rpm, settable.feed_rpm)?;
-    }
+    let clamp = |v: Option<u32>, r: Option<SettableRange>| {
+        let r = r?;
+        v.map(|v| v.clamp(r.min, r.max))
+    };
+    let grind = clamp(target.grind_rpm, settable.grind_rpm);
+    let feed = clamp(target.feed_rpm, settable.feed_rpm);
     let mut writes = Vec::new();
     let mut preset_written = false;
     if let Some((index, name)) = preset
@@ -360,12 +348,12 @@ pub fn grinder_settings_writes(
         writes.push(GrinderSettingWrite::Preset { index, name });
         preset_written = true;
     }
-    if let Some(rpm) = target.grind_rpm
+    if let Some(rpm) = grind
         && (preset_written || live.grind_rpm != Some(rpm))
     {
         writes.push(GrinderSettingWrite::GrindRpm { rpm });
     }
-    if let Some(rpm) = target.feed_rpm
+    if let Some(rpm) = feed
         && (preset_written || live.feed_rpm != Some(rpm))
     {
         writes.push(GrinderSettingWrite::FeedRpm { rpm });
@@ -373,53 +361,88 @@ pub fn grinder_settings_writes(
     Ok(writes)
 }
 
-/// What an Undo sends back, as a target for the same queue: the settings the
-/// grinder had (`before`) for the parts an apply wrote (`wrote`), each only
-/// while the grinder still holds what the apply set (`live`), so a change
-/// made on the grinder since stands. An apply that selected a preset is
-/// undone as a whole (the old preset, then the old speeds) while that preset
-/// is still selected, and not at all once another is. A part whose old value
-/// wasn't reported can't be put back and is left out. Empty: nothing to undo.
+/// What the grinder should report after `write` lands on `expected`: the
+/// written part takes its value; a preset write leaves both speeds unknown
+/// (the preset brings its own).
+#[must_use]
+pub fn grinder_expected_after(
+    mut expected: LiveGrinderSettings,
+    write: &GrinderSettingWrite,
+) -> LiveGrinderSettings {
+    match write {
+        GrinderSettingWrite::Preset { index, .. } => {
+            expected.preset = Some(*index);
+            expected.grind_rpm = None;
+            expected.feed_rpm = None;
+        }
+        GrinderSettingWrite::GrindRpm { rpm } => expected.grind_rpm = Some(*rpm),
+        GrinderSettingWrite::FeedRpm { rpm } => expected.feed_rpm = Some(*rpm),
+    }
+    expected
+}
+
+/// The latest reading still shows what an apply's next step assumes: every
+/// part `expected` knows matches `live`. A part it doesn't know (a speed
+/// after a preset write) matches anything.
+#[must_use]
+pub fn grinder_reading_holds(expected: &LiveGrinderSettings, live: &LiveGrinderSettings) -> bool {
+    let holds = |e: Option<i64>, l: Option<i64>| e.is_none() || e == l;
+    holds(expected.preset.map(i64::from), live.preset.map(i64::from))
+        && holds(
+            expected.grind_rpm.map(i64::from),
+            live.grind_rpm.map(i64::from),
+        )
+        && holds(
+            expected.feed_rpm.map(i64::from),
+            live.feed_rpm.map(i64::from),
+        )
+}
+
+/// What an Undo sends back, as a target for the same queue, judged against
+/// the latest reading (`live`): each part goes back to what the grinder had
+/// (`before`) only while it still shows what the apply left (`after`: the
+/// values it wrote, and for a speed a preset brought, the first reading
+/// after it), so a change made on the grinder since stands, preset and
+/// speeds alike.
+///
+/// - **The preset** must still be the one the apply left, or nothing goes
+///   back: the speeds belong to the preset selected since.
+/// - **An apply that changed the preset** is undone by selecting the old one again (`before_preset`,
+///   with its id from the export), and not at all without it: the speeds
+///   alone would land on the wrong preset. Selecting it moves both speeds,
+///   so each is then written too: its old value while it still holds, else
+///   the value the grinder shows now, so a turned speed stands.
+/// - **Otherwise** a speed goes back while it holds and the apply changed
+///   it.
+///
+/// A part whose old value wasn't reported can't be put back and is left
+/// out. Empty: nothing to undo.
 #[must_use]
 pub fn grinder_settings_undo(
     before: &LiveGrinderSettings,
-    wrote: &[GrinderSettingWrite],
+    before_preset: Option<&PresetRef>,
+    after: &LiveGrinderSettings,
     live: &LiveGrinderSettings,
 ) -> GrinderSyncSettings {
     let mut undo = GrinderSyncSettings::default();
-    let preset = wrote.iter().find_map(|w| match w {
-        GrinderSettingWrite::Preset { index, .. } => Some(*index),
-        _ => None,
-    });
-    if let Some(index) = preset {
-        // The old preset can't be told: the speeds alone would land on the
-        // new one.
-        let Some(old) = before.preset else {
-            return undo;
-        };
-        if live.preset != Some(index) {
-            return undo;
-        }
-        undo.preset = Some(PresetRef {
-            index: old,
-            uid: None,
-            name: None,
-        });
-        undo.grind_rpm = before.grind_rpm;
-        undo.feed_rpm = before.feed_rpm;
+    // Another preset selected since: the speeds are that preset's now.
+    if live.preset != after.preset {
         return undo;
     }
-    for w in wrote {
-        match w {
-            GrinderSettingWrite::GrindRpm { rpm } if live.grind_rpm == Some(*rpm) => {
-                undo.grind_rpm = before.grind_rpm;
-            }
-            GrinderSettingWrite::FeedRpm { rpm } if live.feed_rpm == Some(*rpm) => {
-                undo.feed_rpm = before.feed_rpm;
-            }
-            _ => {}
-        }
+    let held = |a: Option<u32>, l: Option<u32>| a.is_some() && l == a;
+    if before.preset != after.preset {
+        let Some(old) = before_preset.filter(|_| after.preset.is_some()) else {
+            return undo;
+        };
+        let speed = |b: Option<u32>, a, l: Option<u32>| if held(a, l) { b.or(l) } else { l };
+        undo.preset = Some(old.clone());
+        undo.grind_rpm = speed(before.grind_rpm, after.grind_rpm, live.grind_rpm);
+        undo.feed_rpm = speed(before.feed_rpm, after.feed_rpm, live.feed_rpm);
+        return undo;
     }
+    let speed = |b: Option<u32>, a: Option<u32>, l| if held(a, l) && b != a { b } else { None };
+    undo.grind_rpm = speed(before.grind_rpm, after.grind_rpm, live.grind_rpm);
+    undo.feed_rpm = speed(before.feed_rpm, after.feed_rpm, live.feed_rpm);
     undo
 }
 

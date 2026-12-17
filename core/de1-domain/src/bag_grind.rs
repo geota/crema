@@ -101,8 +101,11 @@ pub struct BagGrind {
     /// The grinder's machine settings for this bag (grind-by-weight GW2):
     /// sent to the grinder on a bag pick, automatically with an Undo (A16).
     /// Only the parts the grinder can set are stored. Not written when
-    /// `None`, so a row without them is stored as it always was.
+    /// `None`, so a row without them is stored as it always was. Plain JSON
+    /// in the bindings (Kotlin `JsonElement`, TS `unknown`), so a shell that
+    /// decodes the bag keeps a newer Crema's keys in it, as the core does.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[typeshare(serialized_as = "Option<Json>")]
     pub settings: Option<GrinderSyncSettings>,
 }
 
@@ -798,6 +801,7 @@ pub fn resolve_bag_selection(input: &BagSelectInput) -> BagSelection {
             bean_id: bag.id.clone(),
             grinder_id: a.id.clone(),
             grinder_name: a.name.clone(),
+            family: grind_family(input.family.as_deref()),
             settings: crate::resolve_grinder_settings(None, Some(&settings)),
         })
     });

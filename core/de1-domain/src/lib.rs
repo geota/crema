@@ -468,8 +468,8 @@ pub use grinder_catalogue::{
 pub use grinder_settings::{
     GrinderApplyTarget, GrinderSettable, GrinderSettingWrite, GrinderSyncSettings, KnownPreset,
     LiveGrinderSettings, MANUAL_PRESET, PresetRef, SettableRange, SettingsRefusal,
-    grinder_settings_undo, grinder_settings_writes, grinder_writes_summary,
-    resolve_grinder_settings,
+    grinder_expected_after, grinder_reading_holds, grinder_settings_undo, grinder_settings_writes,
+    grinder_writes_summary, resolve_grinder_settings,
 };
 pub use history::{
     DoseSource, DoseWeighed, HistoryStats, STORED_SHOT_FORMAT_VERSION, ShotMachine, ShotMetadata,

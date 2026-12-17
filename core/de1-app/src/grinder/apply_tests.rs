@@ -89,6 +89,7 @@ fn target(settings: GrinderSyncSettings) -> GrinderApplyTarget {
         bean_id: BAG.into(),
         grinder_id: MOTTO.into(),
         grinder_name: "Motto 80".into(),
+        family: None,
         settings,
     }
 }
@@ -523,41 +524,22 @@ fn a_rejected_write_ends_it_and_shows_the_grinders_reason() {
 }
 
 #[test]
-fn settings_the_grinder_cant_take_write_nothing() {
+fn a_speed_out_of_range_is_clamped_and_the_valid_parts_still_go() {
     let mut core = ready();
-    let out = core.grinder_apply(target(rpm(Some(1_200), Some(80))), 500);
-    assert!(setting_writes(&out).is_empty());
-    let [failed] = applies(&out)[..] else {
-        panic!("{out:?}")
-    };
-    assert!(matches!(
-        failed.status,
-        GrinderApplyStatus::Failed {
-            reason: GrinderApplyFailure::Settings { .. }
-        }
-    ));
+    let out = core.grinder_apply(target(rpm(Some(1_600), Some(30))), 500);
     assert_eq!(
-        failed.message,
-        "Couldn't set Motto 80: 80 is outside its feed rpm range (10\u{2013}65)"
+        setting_writes(&out),
+        [r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":1500}}}}"#]
     );
-    assert!(!failed.can_undo);
-    // A deleted preset (by its id).
-    let mut core = ready();
-    let out = core.grinder_apply(
-        target(GrinderSyncSettings {
-            preset: Some(PresetRef {
-                index: 2,
-                uid: Some("fedcba9876543210fedcba9876543210".into()),
-                name: Some("Turkish".into()),
-            }),
-            ..GrinderSyncSettings::default()
-        }),
-        500,
-    );
-    assert!(setting_writes(&out).is_empty());
     assert_eq!(
         applies(&out)[0].message,
-        "Couldn't set Motto 80: preset \u{2018}Turkish\u{2019} isn't on the grinder"
+        "Setting Motto 80 to 1500 rpm, feed 30 rpm"
+    );
+    feed(&mut core, &ok_reply("grindRpm", 1_500), 600);
+    let out = feed(&mut core, &idle(1_500), 700);
+    assert_eq!(
+        setting_writes(&out),
+        [r#"{"request":{"geneSetting":{"op":"set","data":{"feedingRpm":30}}}}"#]
     );
 }
 
@@ -696,6 +678,7 @@ fn undo_with_the_grinder_gone_says_so_and_stays() {
     ));
     core.connect_grinder(NAME, &[]);
     core.grinder_subscribed(20, 900);
+    core.set_grinder_link(Some(MOTTO.into()));
     feed(&mut core, BASE, 1_000);
     feed(&mut core, &idle(1_200), 1_100);
     feed(&mut core, PRESETS, 1_200);
@@ -768,6 +751,7 @@ fn nothing_is_judged_against_a_dead_links_last_reading() {
     core.disconnect_grinder();
     core.connect_grinder(NAME, &[]);
     core.grinder_subscribed(20, 7_100);
+    core.set_grinder_link(Some(MOTTO.into()));
     feed(&mut core, BASE, 7_200);
     feed(&mut core, &idle(1_000), 7_300);
     let mut writes = setting_writes(&feed(&mut core, PRESETS, 7_400));
@@ -790,4 +774,237 @@ fn a_mirror_that_takes_over_drops_a_waiting_apply() {
     assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Dropped);
     core.set_read_only(false);
     assert!(setting_writes(&feed(&mut core, IDLE_900, 700)).is_empty());
+}
+
+// ── Revalidated before every write (review round 1) ──
+
+const ESPRESSO_UID: &str = "0123456789abcdef0123456789abcdef";
+
+fn espresso(grind: Option<u32>, feed: Option<u32>) -> GrinderSyncSettings {
+    GrinderSyncSettings {
+        preset: Some(PresetRef {
+            index: 2,
+            uid: Some(ESPRESSO_UID.into()),
+            name: Some("Espresso".into()),
+        }),
+        grind_rpm: grind,
+        feed_rpm: feed,
+        ..GrinderSyncSettings::default()
+    }
+}
+
+/// Feed `msgs` from `t0`, 100 ms apart, collecting the setting writes.
+fn run(core: &mut CremaCore, msgs: &[&str], t0: u64) -> Vec<String> {
+    let mut writes = Vec::new();
+    for (i, m) in msgs.iter().enumerate() {
+        writes.extend(setting_writes(&feed(core, m, t0 + i as u64 * 100)));
+    }
+    writes
+}
+
+#[test]
+fn a_link_from_an_earlier_connection_isnt_this_grinders() {
+    // Linked on the first connection; the pick waits while it's away.
+    let mut core = ready();
+    core.disconnect_grinder();
+    let out = core.grinder_apply(target(rpm(Some(1_200), None)), 500);
+    assert!(sent(&out).is_empty());
+    // Another Motto connects: the old link doesn't vouch for it.
+    core.connect_grinder(NAME, &[]);
+    core.grinder_subscribed(20, 600);
+    let idle_900 = idle(900);
+    let msgs = [BASE, idle_900.as_str(), PRESETS, idle_900.as_str()];
+    assert!(run(&mut core, &msgs, 700).is_empty());
+    assert_eq!(core.grinder_apply_hold(), Some(ApplyHold::NotLinked));
+    // A link set while nothing is connected doesn't count either.
+    let mut away = ready();
+    away.disconnect_grinder();
+    away.set_grinder_link(Some(MOTTO.into()));
+    away.grinder_apply(target(rpm(Some(1_200), None)), 500);
+    away.connect_grinder(NAME, &[]);
+    away.grinder_subscribed(20, 600);
+    assert!(run(&mut away, &msgs, 700).is_empty());
+    // The shell links this connection's grinder: now it goes.
+    core.set_grinder_link(Some(MOTTO.into()));
+    assert_eq!(
+        setting_writes(&feed(&mut core, &idle(900), 1_200)),
+        [r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":1200}}}}"#]
+    );
+}
+
+#[test]
+fn undo_checks_the_latest_reading_not_the_echo() {
+    let mut core = ready();
+    core.grinder_apply(target(rpm(Some(1_200), None)), 500);
+    feed(&mut core, &ok_reply("grindRpm", 1_200), 600);
+    // Undo tapped right after the acknowledgment ...
+    assert!(sent(&core.grinder_apply_undo(650)).is_empty());
+    // ... and the next reading shows 1300, set on the grinder: it stands.
+    let out = feed(&mut core, &idle(1_300), 700);
+    assert!(setting_writes(&out).is_empty(), "{out:?}");
+    assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Dropped);
+}
+
+#[test]
+fn a_preset_undo_keeps_a_speed_turned_on_the_grinder_since() {
+    let mut core = ready();
+    core.grinder_apply(target(espresso(Some(1_100), None)), 500);
+    feed(&mut core, &ok_reply("selectPreset", 2), 600);
+    let writes = run(&mut core, &[&reading("IDLE", 1_200, 30, 2)], 700);
+    assert_eq!(
+        writes,
+        [r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":1100}}}}"#]
+    );
+    feed(&mut core, &ok_reply("grindRpm", 1_100), 800);
+    feed(&mut core, &reading("IDLE", 1_100, 30, 2), 900);
+    // The feed turned to 50 on Espresso since.
+    feed(&mut core, &reading("IDLE", 1_100, 50, 2), 1_000);
+    let mut writes = setting_writes(&core.grinder_apply_undo(1_050));
+    writes.extend(run(
+        &mut core,
+        &[
+            &ok_reply("selectPreset", -1),
+            &reading("IDLE", 1_000, 45, -1),
+            &ok_reply("grindRpm", 900),
+            &reading("IDLE", 900, 45, -1),
+        ],
+        1_100,
+    ));
+    assert_eq!(
+        writes,
+        [
+            r#"{"request":{"geneSetting":{"op":"set","data":{"selectPreset":-1}}}}"#,
+            r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":900}}}}"#,
+            r#"{"request":{"geneSetting":{"op":"set","data":{"feedingRpm":50}}}}"#,
+        ],
+        "the grind goes back; the turned feed is kept on the old preset"
+    );
+}
+
+#[test]
+fn a_change_on_the_grinder_mid_apply_drops_the_steps_left() {
+    let mut core = ready();
+    core.grinder_apply(target(espresso(None, Some(30))), 500);
+    feed(&mut core, &ok_reply("selectPreset", 2), 600);
+    // The next reading shows preset 4: the feed would land on it.
+    let out = feed(&mut core, &reading("IDLE", 1_000, 40, 4), 700);
+    assert!(setting_writes(&out).is_empty(), "{out:?}");
+    let [failed] = applies(&out)[..] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(
+        failed.status,
+        GrinderApplyStatus::Failed {
+            reason: GrinderApplyFailure::ChangedOnGrinder
+        }
+    );
+    assert_eq!(
+        failed.message,
+        "Couldn't set Motto 80: it was changed on the grinder"
+    );
+    assert!(failed.can_undo);
+    // A speed turned between two speed writes stops it the same way.
+    let mut core = ready();
+    core.grinder_apply(target(rpm(Some(1_200), Some(30))), 500);
+    feed(&mut core, &ok_reply("grindRpm", 1_200), 600);
+    let out = feed(&mut core, &idle(1_250), 700);
+    assert!(setting_writes(&out).is_empty());
+    assert!(matches!(
+        applies(&out)[0].status,
+        GrinderApplyStatus::Failed {
+            reason: GrinderApplyFailure::ChangedOnGrinder
+        }
+    ));
+}
+
+#[test]
+fn a_preset_slot_waits_for_this_connections_export_and_a_failed_one_refuses_it() {
+    // Before the export answers, the pick waits.
+    let mut core = connected();
+    core.set_grinder_apply_enabled(true);
+    core.set_grinder_link(Some(MOTTO.into()));
+    core.set_shot_selections(selections(BAG, MOTTO));
+    feed(&mut core, BASE, 100);
+    feed(&mut core, &idle(900), 200);
+    let out = core.grinder_apply(target(espresso(Some(1_100), None)), 250);
+    assert!(setting_writes(&out).is_empty());
+    assert!(applies(&out).is_empty(), "not judged yet: {out:?}");
+    assert_eq!(
+        core.grinder_apply_hold(),
+        Some(ApplyHold::Gate(GrinderWriteRefused::Busy)),
+        "the export holds the request slot"
+    );
+    // The export fails: nothing goes, the speed included.
+    let fail = r#"{"response":{"grindPreset":{"result":"fail","data":"INVALID_STATE"}}}"#;
+    let mut out = feed(&mut core, fail, 300);
+    let more = feed(&mut core, &idle(900), 400);
+    out.events.extend(more.events);
+    out.commands.extend(more.commands);
+    assert!(setting_writes(&out).is_empty(), "{out:?}");
+    let [failed] = applies(&out)[..] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(
+        failed.message,
+        "Couldn't set Motto 80: its presets couldn't be read to find preset \u{2018}Espresso\u{2019}"
+    );
+    // A speed-only pick still goes without the export.
+    let out = core.grinder_apply(target(rpm(Some(1_200), None)), 500);
+    assert_eq!(setting_writes(&out).len(), 1);
+    // An export from an earlier connection doesn't count: the reconnect
+    // waits for its own.
+    let mut core = ready();
+    core.disconnect_grinder();
+    core.connect_grinder(NAME, &[]);
+    core.grinder_subscribed(20, 600);
+    core.set_grinder_link(Some(MOTTO.into()));
+    feed(&mut core, BASE, 700);
+    core.grinder_apply(target(espresso(None, None)), 750);
+    feed(&mut core, &reading("GRINDING", 900, 40, -1), 800);
+    assert!(run(&mut core, &[&reading("GRINDING", 900, 40, -1)], 900).is_empty());
+    assert_eq!(
+        run(&mut core, &[&idle(900), PRESETS, &idle(900)], 1_000),
+        [r#"{"request":{"geneSetting":{"op":"set","data":{"selectPreset":2}}}}"#]
+    );
+}
+
+#[test]
+fn a_stored_preset_without_an_index_is_no_preset() {
+    let mut core = ready();
+    let out = core
+        .grinder_apply_json(
+            r#"{"beanId":"bean:placeholder","grinderId":"grinder:motto","grinderName":"Motto 80","settings":{"preset":{"name":"French Press"},"grindRpm":1200}}"#,
+            500,
+        )
+        .expect("a target");
+    assert_eq!(
+        setting_writes(&out),
+        [r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":1200}}}}"#],
+        "no slot-0 write"
+    );
+}
+
+const POUR_OVER: &str = r#"{
+    "id": "recipe:placeholder", "name": "Placeholder Pour", "method": "pourover",
+    "doseG": 15, "waterG": 250,
+    "steps": [{"kind": "pour", "targetWaterG": 250, "advance": "auto"}],
+    "favourite": false, "createdAt": 0, "updatedAt": 0
+}"#;
+
+#[test]
+fn a_pick_for_another_grind_family_is_dropped() {
+    // Picked for espresso while grinding; then a pour-over is armed.
+    let mut core = ready();
+    feed(&mut core, GRINDING_900, 450);
+    let out = core.grinder_apply(target(rpm(Some(1_200), None)), 500);
+    assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Pending);
+    core.brew_session_arm(POUR_OVER, false);
+    let out = feed(&mut core, IDLE_900, 600);
+    assert!(setting_writes(&out).is_empty(), "{out:?}");
+    assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Dropped);
+    assert_eq!(core.grinder_apply_hold(), Some(ApplyHold::NothingWaiting));
+    // A pick for the pour-over family goes while it is armed.
+    let mut hand = target(rpm(Some(1_200), None));
+    hand.family = Some("pourover".into());
+    assert_eq!(setting_writes(&core.grinder_apply(hand, 700)).len(), 1);
 }

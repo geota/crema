@@ -222,9 +222,12 @@ impl CremaCore {
         let mut out = CoreOutput::default();
         self.grinder.linked = grinder_id.filter(|id| !id.trim().is_empty());
         self.grinder.asked = None;
-        self.drive_follow(&mut out);
-        // A waiting apply for the newly linked grinder goes at its next
+        // An apply trusts the link only on the connection it was set on
+        // (any connect or drop clears it): shells set it again after each
+        // connect. A waiting apply for the linked grinder goes at its next
         // reading (five a second).
+        self.grinder.apply.linked(self.grinder.linked.is_some());
+        self.drive_follow(&mut out);
         out
     }
 
@@ -501,9 +504,15 @@ impl CremaCore {
         let Some(driver) = &mut self.grinder.driver else {
             return;
         };
-        for data in driver.preset_export_writes(now_ms).unwrap_or_default() {
-            out.commands.push(Command::WriteGrinder { data });
-        }
+        let Some(frames) = driver.preset_export_writes(now_ms) else {
+            return;
+        };
+        out.commands.extend(
+            frames
+                .into_iter()
+                .map(|data| Command::WriteGrinder { data }),
+        );
+        self.grinder_apply_export_asked();
     }
 
     /// The one gate every grinder request passes (#687): a grinder is
@@ -685,7 +694,7 @@ impl CremaCore {
                     self.grinder_apply_reply(&write, Some(&error), now_ms, out);
                 }
                 GrinderEvent::Presets(presets) => {
-                    self.grinder.apply.presets = Some(presets.clone());
+                    self.grinder_apply_presets(presets.clone());
                     out.events.push(Event::GrinderPresets { presets });
                 }
                 // A driver event this core doesn't surface yet.
