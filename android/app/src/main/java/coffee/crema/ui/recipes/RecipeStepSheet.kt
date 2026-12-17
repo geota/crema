@@ -101,7 +101,8 @@ internal fun StepSheet(vm: MainViewModel, view: RecipeEditorView, step: StepView
     // Back (or a tap outside) leaves the chooser first, then the sheet.
     Dialog(
         onDismissRequest = { if (choosing) choosing = false else onClose() },
-        properties = DialogProperties(usePlatformDefaultWidth = !choosing),
+        // A phone's sheets are full-width bottom sheets (as web's); a tablet's are centred cards.
+        properties = DialogProperties(usePlatformDefaultWidth = wide && !choosing),
     ) {
         if (choosing && shot != null && !ro) {
             val ui by vm.ui.collectAsStateWithLifecycle()
@@ -149,38 +150,48 @@ internal fun StepSheet(vm: MainViewModel, view: RecipeEditorView, step: StepView
             }
             return@Dialog
         }
-        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.widthIn(max = 520.dp).testTag("recipe-doc-step-sheet")) {
-            Column(
-                Modifier.heightIn(max = 640.dp).verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+        // On a phone, a tap above the sheet closes it (as the scrim does on a tablet).
+        Box(
+            if (wide) Modifier else Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } },
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Surface(
+                shape = if (wide) RoundedCornerShape(20.dp) else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = (if (wide) Modifier.widthIn(max = 520.dp) else Modifier.fillMaxWidth()).testTag("recipe-doc-step-sheet"),
             ) {
-                Eyebrow("Step ${step.number}")
-                CoreTextField(
-                    value = if (step.labelIsDefault) "" else step.label,
-                    onValueChange = { edits.apply(RecipeEditOp.SetStepLabel(RecipeEditOpSetStepLabelInner(step.id, it.ifBlank { null }))) },
-                    label = "Say",
-                    placeholder = step.label,
-                    modifier = Modifier.fillMaxWidth().testTag("recipe-doc-step-label"),
-                )
-                issuesOn(view, step.id).forEach { Note(it.text) }
-                when (val detail = step.detail) {
-                    is StepDetail.Hand -> HandFields(detail, ro, ::field)
-                    is StepDetail.Shot -> ShotFields(vm, detail, ro, ::field) { choosing = true }
-                    is StepDetail.Water -> WaterFields(detail, ro, ::field)
-                    is StepDetail.Steam -> Note("Steam steps come in a later Crema. This one is kept as it is.")
-                    null -> Note("This step needs a newer Crema. It can be moved or removed, and is kept as it is.")
-                }
-                if (step.detail != null) {
+                Column(
+                    Modifier.heightIn(max = if (wide) 640.dp else (screen.screenHeightDp * 0.85f).dp).verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Eyebrow("Step ${step.number}")
                     CoreTextField(
-                        value = step.prep.orEmpty(),
-                        onValueChange = { field(StepField.Prep(StepFieldPrepInner(it.ifBlank { null }))) },
-                        label = "Before it",
-                        placeholder = "Small jug, 130 g milk",
-                        modifier = Modifier.fillMaxWidth(),
+                        value = if (step.labelIsDefault) "" else step.label,
+                        onValueChange = { edits.apply(RecipeEditOp.SetStepLabel(RecipeEditOpSetStepLabelInner(step.id, it.ifBlank { null }))) },
+                        label = "Say",
+                        placeholder = step.label,
+                        modifier = Modifier.fillMaxWidth().testTag("recipe-doc-step-label"),
                     )
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    CremaButton(onClick = onClose, label = "Done", modifier = Modifier.testTag("recipe-doc-step-done"))
+                    issuesOn(view, step.id).forEach { Note(it.text) }
+                    when (val detail = step.detail) {
+                        is StepDetail.Hand -> HandFields(detail, ro, ::field)
+                        is StepDetail.Shot -> ShotFields(vm, detail, ro, ::field) { choosing = true }
+                        is StepDetail.Water -> WaterFields(detail, ro, ::field)
+                        is StepDetail.Steam -> Note("Steam steps come in a later Crema. This one is kept as it is.")
+                        null -> Note("This step needs a newer Crema. It can be moved or removed, and is kept as it is.")
+                    }
+                    if (step.detail != null) {
+                        CoreTextField(
+                            value = step.prep.orEmpty(),
+                            onValueChange = { field(StepField.Prep(StepFieldPrepInner(it.ifBlank { null }))) },
+                            label = "Before it",
+                            placeholder = "Small jug, 130 g milk",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        CremaButton(onClick = onClose, label = "Done", modifier = Modifier.testTag("recipe-doc-step-done"))
+                    }
                 }
             }
         }
