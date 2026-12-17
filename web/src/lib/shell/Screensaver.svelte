@@ -164,7 +164,7 @@
 	$effect(() => {
 		const source = photos;
 		if (background !== 'photos' || !source) return;
-		const id = setInterval(() => void source.refresh(), SAVER_RELIST_MS);
+		const id = setInterval(() => void source.refresh().catch(() => {}), SAVER_RELIST_MS);
 		return () => clearInterval(id);
 	});
 

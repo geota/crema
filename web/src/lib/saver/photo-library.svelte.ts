@@ -36,6 +36,8 @@ import {
 	type SaverPhotoSource
 } from './photo-types.js';
 import { saverCacheBytes, saverPhotoCap } from './rules.js';
+import { onStopSaverWrites, saverWritesStopped } from './saver-writes.js';
+import { cremaWritesFrozen } from '#lib/security/reset-coordinator.js';
 
 export { SAVER_DB_NAME, SAVER_OPFS_DIR };
 
@@ -276,6 +278,11 @@ async function writeFile(dir: FileSystemDirectoryHandle, name: string, data: Blo
 	}
 }
 
+/** Thrown by a write a factory reset stopped. */
+function resetting(): DOMException {
+	return new DOMException('Crema is resetting; the screensaver writes nothing', 'InvalidStateError');
+}
+
 async function removeEntry(dir: FileSystemDirectoryHandle, name: string): Promise<void> {
 	try {
 		await dir.removeEntry(name, { recursive: true });
@@ -507,6 +514,8 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 	#baselined = false;
 	/** Bumped by a folder change or Forget: older reads write no cache. */
 	#epoch = 0;
+	/** Set by {@link stopWrites}: this library writes nothing more. */
+	#halted = false;
 	#lane: Promise<unknown> = Promise.resolve();
 	#loading: Promise<void> | null = null;
 	#cache: Map<string, CacheItem> | null = null;
@@ -529,6 +538,7 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 		this.#heic = deps.heic ?? false;
 		this.#cacheBytes = deps.cacheBytes ?? null;
 		this.#canWrite = deps.canWriteFiles ?? defaultCanWrite();
+		onStopSaverWrites(() => this.stopWrites());
 	}
 
 	/** Reactive. */
@@ -591,6 +601,18 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 			() => {},
 			() => {}
 		);
+	}
+
+	/**
+	 * A factory reset is coming (`stopSaverWrites`): refuse every later
+	 * change and cache write, drop the reads in flight, and resolve once the
+	 * work already queued has ended, so nothing lands after the reset removes
+	 * `crema-saver`.
+	 */
+	async stopWrites(): Promise<void> {
+		this.#halted = true;
+		this.#epoch++;
+		await this.settled();
 	}
 
 	/** List the folder again; no permission prompt. */
@@ -674,8 +696,15 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 			this.#persist && this.#folder.kind !== 'loading' && this.#copyIndex === null
 				? this.#persist().catch(() => false)
 				: null;
-		await this.load();
-		const result = await this.#run(() => this.#importNow(list, saverEdge(maxEdge), askPersist));
+		let result: SaverImportResult;
+		try {
+			await this.load();
+			result = await this.#run(() => this.#importNow(list, saverEdge(maxEdge), askPersist));
+		} catch (e) {
+			if (!this.#stopped()) throw e;
+			// A factory reset is under way: nothing was copied.
+			result = { copied: 0, skipped: 0, total: list.length, error: 'failed' };
+		}
 		this.#lastImport = result;
 		return result;
 	}
@@ -766,9 +795,15 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 
 	/** Folder changes, imports, Forget and cache writes run one at a time. */
 	#run<T>(work: () => Promise<T>): Promise<T> {
-		const next = this.#lane.then(work, work);
+		const guarded = (): Promise<T> => (this.#stopped() ? Promise.reject(resetting()) : work());
+		const next = this.#lane.then(guarded, guarded);
 		this.#lane = next.catch(() => {});
 		return next;
+	}
+
+	/** A factory reset is under way: no write may start. */
+	#stopped(): boolean {
+		return this.#halted || saverWritesStopped() || cremaWritesFrozen();
 	}
 
 	async #loadNow(): Promise<void> {
@@ -876,6 +911,9 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 			const file = await readFile(base, COPIES_INDEX).catch(() => null);
 			index = file ? parseCopyIndex(await file.text()) : null;
 			if (sweep) await this.#sweepCopies(base, index?.dir ?? null).catch(() => {});
+			// No folder linked and no copies: a cache left behind (a Forget or
+			// a reset cut short) belongs to nothing.
+			if (sweep && !index) await removeEntry(base, CACHE_DIR).catch(() => {});
 		}
 		this.#setCopies(index);
 	}
@@ -930,6 +968,7 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 		const images = topLevel.filter((f) => isSaverImage(f.name, f.type, true)).sort(newestFirst);
 		const chosen = images.slice(0, saverPhotoCap());
 		const total = images.length;
+		if (this.#stopped()) return { copied: 0, skipped: 0, total, error: 'failed' };
 		const base = this.#canWrite ? await this.#base(true).catch(() => null) : null;
 		if (!base) return { copied: 0, skipped: 0, total, error: 'unsupported' };
 
@@ -945,6 +984,7 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 					skipped++;
 				} else {
 					const name = `p${String(i).padStart(4, '0')}.webp`;
+					if (this.#stopped()) throw resetting();
 					await writeFile(dir, name, out);
 					records.push({
 						key: copyKey(file.name, file.lastModified, file.size),
@@ -975,6 +1015,7 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 				persisted,
 				photos: records
 			};
+			if (this.#stopped()) throw resetting();
 			await writeFile(base, COPIES_INDEX, JSON.stringify(index));
 			this.#epoch++;
 			// A linked folder and copies are never both kept.
@@ -1024,7 +1065,7 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 	}
 
 	async #cacheDir(create: boolean): Promise<FileSystemDirectoryHandle | null> {
-		if (!this.#canWrite && create) return null;
+		if (create && (!this.#canWrite || this.#stopped())) return null;
 		const base = await this.#base(create);
 		return base ? subdir(base, CACHE_DIR, create) : null;
 	}
@@ -1077,10 +1118,11 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 	}
 
 	async #cacheWrite(name: string, blob: Blob, epoch: number): Promise<void> {
-		if (epoch !== this.#epoch) return;
+		if (epoch !== this.#epoch || this.#stopped()) return;
 		const dir = await this.#cacheDir(true);
 		if (!dir) return;
 		const cache = await this.#cacheIndex(dir);
+		if (epoch !== this.#epoch || this.#stopped()) return;
 		await writeFile(dir, name, blob);
 		cache.set(name, { bytes: blob.size, usedAt: this.#now() });
 		// Least recently used out, never the one just written.
@@ -1098,6 +1140,7 @@ export class SaverPhotoLibrary implements SaverPhotoSource {
 				// Held by another tab: try again next write.
 			}
 		}
+		if (this.#stopped()) return;
 		await writeFile(dir, CACHE_INDEX, JSON.stringify(Object.fromEntries(cache)));
 	}
 
@@ -1130,7 +1173,7 @@ let library: SaverPhotoLibrary | undefined;
 export function getSaverPhotoLibrary(): SaverPhotoLibrary {
 	if (!library) {
 		library = new SaverPhotoLibrary();
-		void library.load();
+		void library.load().catch(() => {});
 	}
 	return library;
 }

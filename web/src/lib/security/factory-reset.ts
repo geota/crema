@@ -62,6 +62,7 @@ import {
 } from '#lib/history-db/names.js';
 import { RECIPE_INBOX_NAME, RECIPE_JOURNAL_NAME } from '#lib/history-db/recipe-capture.js';
 import { SAVER_DB_NAME, SAVER_OPFS_DIR } from '#lib/saver/photo-types.js';
+import { stopSaverWrites } from '#lib/saver/saver-writes.js';
 
 
 /**
@@ -310,7 +311,9 @@ export async function factoryResetLocalData(deps: FactoryResetDeps = {}): Promis
 	if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, HISTORY_CURVES_NAME))) databasesFailed.push(HISTORY_CURVES_NAME);
 	// The local recipe capture's journal and inbox (#1033 D): no completion
 	// outlives the history it would land in.
-	// The screensaver's copied photos and decode cache (#841).
+	// The screensaver's copied photos and decode cache (#841): stop its
+	// writes, and wait for the ones in flight, first.
+	await stopSaverWrites();
 	for (const name of [RECIPE_JOURNAL_NAME, RECIPE_INBOX_NAME, SAVER_OPFS_DIR]) {
 		if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, name))) databasesFailed.push(name);
 	}

@@ -4,7 +4,7 @@
  * system, the decode cache, the session's new/unavailable marks, and Forget.
  * The folder, the private file system and the decoder are fakes in memory.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import {
 	SaverPhotoLibrary,
@@ -17,6 +17,8 @@ import {
 } from './photo-library.svelte';
 import type { SaverFolderState } from './photo-types';
 import { saverPhotoCap } from './rules';
+import { resumeSaverWritesForTest, saverWritesStopped, stopSaverWrites } from './saver-writes';
+import { freezeCremaWrites, resetCoordinatorForTest } from '#lib/security/reset-coordinator.js';
 
 const CAP = saverPhotoCap();
 
@@ -541,6 +543,85 @@ describe('forget', () => {
 		expect(lib.folder.kind).toBe('none');
 		expect(opfs.dir('crema-saver')).toBeUndefined();
 		expect(lib.copiedBytes).toBe(0);
+	});
+});
+
+// ── A factory reset ──
+
+describe('a factory reset', () => {
+	afterEach(() => {
+		resumeSaverWritesForTest();
+		resetCoordinatorForTest();
+	});
+
+	/** A decoder held until `open()`, as a slow photo is. */
+	function heldDecoder() {
+		let open!: () => void;
+		let started!: () => void;
+		const gate = new Promise<void>((r) => (open = r));
+		const decoding = new Promise<void>((r) => (started = r));
+		const decode = async (blob: Blob, edge: number): Promise<Blob | null> => {
+			started();
+			await gate;
+			return new Blob([`${edge}:${await blob.text()}`], { type: 'image/webp' });
+		};
+		return { decode, open, decoding };
+	}
+
+	it('a cache write racing the reset leaves nothing behind', async () => {
+		const held = heldDecoder();
+		const { lib, folder, handles, opfs } = setup({ decode: held.decode });
+		folder.add('photo-01.jpg', 5);
+		handles.current = folder;
+		await lib.load();
+		const [photo] = ready(lib.folder).photos;
+		const shown = lib.image(photo, 1920);
+		// The reset: stop the writes, then remove the directory.
+		await stopSaverWrites();
+		await opfs.removeEntry('crema-saver').catch(() => {});
+		held.open();
+		expect(await shown).toBeNull();
+		await lib.settled();
+		expect(opfs.dir('crema-saver')).toBeUndefined();
+	});
+
+	it('an import racing the reset writes no copies, and the reset waits for it', async () => {
+		const held = heldDecoder();
+		const { lib, opfs } = setup({ showDirectoryPicker: null, decode: held.decode });
+		await lib.load();
+		const importing = lib.importFiles([picked('photo-01.jpg', 1), picked('photo-02.jpg', 2)], 1920);
+		await held.decoding;
+		let stopped = false;
+		const stopping = stopSaverWrites().then(() => (stopped = true));
+		await new Promise((r) => setTimeout(r, 0));
+		expect(stopped, 'the reset waits for the import in flight').toBe(false);
+		held.open();
+		await stopping;
+		expect((await importing).error).toBe('failed');
+		const base = opfs.dir('crema-saver');
+		expect(base?.file('copies.json')).toBeUndefined();
+		expect([...(base?.entries.keys() ?? [])].filter((n) => n.startsWith('copies-'))).toEqual([]);
+		// Nothing starts after the stop.
+		expect((await lib.importFiles([picked('photo-03.jpg', 3)], 1920)).copied).toBe(0);
+		await opfs.removeEntry('crema-saver').catch(() => {});
+		await lib.settled();
+		expect(opfs.dir('crema-saver')).toBeUndefined();
+	});
+
+	it('a tab that freezes for a reset stops its saver writes', () => {
+		expect(saverWritesStopped()).toBe(false);
+		freezeCremaWrites({ storageProto: { setItem() {} }, indexedDB: new IDBFactory() });
+		expect(saverWritesStopped()).toBe(true);
+	});
+
+	it('at load, a cache with no linked folder and no copies is removed', async () => {
+		const { lib, opfs } = setup();
+		const base = await opfs.getDirectoryHandle('crema-saver', { create: true });
+		const cache = await base.getDirectoryHandle('cache', { create: true });
+		cache.add('old.webp', 1);
+		await lib.load();
+		expect(lib.folder.kind).toBe('none');
+		expect(base.dir('cache')).toBeUndefined();
 	});
 });
 

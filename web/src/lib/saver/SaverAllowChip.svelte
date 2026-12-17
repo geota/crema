@@ -18,7 +18,10 @@
 		if (asking) return;
 		asking = true;
 		// Asked synchronously, inside the click.
-		library.allow().finally(() => (asking = false));
+		library
+			.allow()
+			.catch(() => false)
+			.finally(() => (asking = false));
 	}
 </script>
 

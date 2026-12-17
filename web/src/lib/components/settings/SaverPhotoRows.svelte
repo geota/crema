@@ -37,7 +37,10 @@
 	function act(run: () => Promise<unknown>): void {
 		if (busy) return;
 		busy = true;
-		run().finally(() => (busy = false));
+		// A refusal (a factory reset under way) needs no message: the tab reloads.
+		run()
+			.catch(() => {})
+			.finally(() => (busy = false));
 	}
 
 	const count = (n: number): string => n.toLocaleString();

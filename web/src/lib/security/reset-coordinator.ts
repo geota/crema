@@ -24,6 +24,8 @@
  * reloads — so it cannot leak into normal use.
  */
 
+import { stopSaverWrites } from '#lib/saver/saver-writes.js';
+
 /** BroadcastChannel name every Crema tab listens on. */
 export const RESET_CHANNEL = 'crema-reset';
 /** Another tab reloads anyway after this long without `done`. */
@@ -84,6 +86,9 @@ export function cremaWritesFrozen(): boolean {
  */
 export function freezeCremaWrites(targets: FreezeTargets = {}): void {
 	frozen = true;
+	// The screensaver's photo writes go through the private file system,
+	// which the wrappers below don't reach (#841).
+	void stopSaverWrites();
 	const proto =
 		targets.storageProto ?? (typeof Storage === 'undefined' ? undefined : Storage.prototype);
 	if (proto && !(proto.setItem as { cremaFrozen?: boolean }).cremaFrozen) {
