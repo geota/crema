@@ -29,7 +29,9 @@ describe('steam / hot-water targets (AC-F5.2)', () => {
 			target: string,
 			data: Uint8Array
 		) => {
-			if (target === 'De1ShotSettings') written.push(data);
+			// A packet that changes the steam timeout goes to its idle-only
+			// target (#847); the DE1 is idle throughout here.
+			if (target === 'De1ShotSettings' || target === 'De1ShotSettingsWhenIdle') written.push(data);
 			return true;
 		}) as never);
 		const core = await loadCore();
@@ -69,6 +71,74 @@ describe('steam / hot-water targets (AC-F5.2)', () => {
 		// The hot-water timeout is Crema's now (the 60 s backstop of a
 		// volume dose); the flags, espresso volume and group target are kept.
 		expect([...written[0]]).toEqual([...shotSettings([0x40, 150, 20, 85, 160, 60, 220], 88.5)]);
+	});
+
+	it('a steam-timeout change held in the queue goes on the next idle DE1 (#847)', async () => {
+		const { loadCore } = await import('#lib/core/index.js');
+		const { CremaApp } = await import('#lib/state/app.svelte.js');
+		const { De1Manager } = await import('#lib/ble/index.js');
+		const written: Uint8Array[] = [];
+		// Idle-only packets wait in the queue until released, then ask their
+		// guard, as the GATT queue does at its head.
+		let release: (() => void) | null = null;
+		vi.spyOn(De1Manager.prototype, 'writeCharacteristic').mockImplementation((async (
+			target: string,
+			data: Uint8Array,
+			guard?: () => boolean
+		) => {
+			if (target === 'De1ShotSettingsWhenIdle') {
+				await new Promise<void>((resolve) => (release = resolve));
+				if (guard !== undefined && !guard()) return false;
+			}
+			if (target === 'De1ShotSettings' || target === 'De1ShotSettingsWhenIdle') written.push(data);
+			return true;
+		}) as never);
+		const core = await loadCore();
+		core.reset();
+		const reported = vi.spyOn(core, 'shotSettingsWriteResult');
+		const app = new CremaApp(core, null);
+		const internals = app as unknown as {
+			de1: { callbacks: { onState(s: string): void } };
+			applyCoreOutput(o: unknown): void;
+		};
+		internals.applyCoreOutput(
+			await core.onNotification(
+				'De1ShotSettings',
+				shotSettings([0x40, 160, 30, 90, 200, 45, 220], 88.5),
+				0
+			)
+		);
+		internals.applyCoreOutput(await core.onNotification('De1State', new Uint8Array([2, 0]), 0));
+		internals.de1.callbacks.onState('ready');
+		// The sweep's own change of the DE1's 30 s goes idle-only: let it land.
+		await vi.waitFor(() => expect(release).not.toBeNull());
+		(release as unknown as () => void)();
+		await vi.waitFor(() => expect(reported).toHaveBeenCalledTimes(1));
+		release = null;
+		written.length = 0;
+
+		const { getSettingsStore } = await import('#lib/settings/index.js');
+		const settings = getSettingsStore();
+		// A time the store doesn't hold already (the stores outlive a test).
+		settings.set('qcSteamTimeS', 27);
+		await app.pushSteamHotwater();
+		await vi.waitFor(() => expect(release).not.toBeNull());
+		// Steam starts at the group head while the packet waits.
+		internals.applyCoreOutput(await core.onNotification('De1State', new Uint8Array([5, 7]), 1_000));
+		(release as unknown as () => void)();
+		await vi.waitFor(() => expect(reported).toHaveBeenCalledTimes(2));
+		expect(reported.mock.calls[1][1]).toBe(false);
+		expect(written).toHaveLength(0);
+
+		// Idle again: the core writes it again, and it lands.
+		release = null;
+		internals.applyCoreOutput(await core.onNotification('De1State', new Uint8Array([2, 0]), 30_000));
+		await vi.waitFor(() => expect(release).not.toBeNull());
+		(release as unknown as () => void)();
+		await vi.waitFor(() => expect(written).toHaveLength(1));
+		expect(written[0][2]).toBe(27);
+		await vi.waitFor(() => expect(reported).toHaveBeenCalledTimes(3));
+		expect(reported.mock.calls[2][1]).toBe(true);
 	});
 
 	it('settings steam edit keeps the dose', async () => {

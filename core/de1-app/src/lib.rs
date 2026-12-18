@@ -787,6 +787,13 @@ pub struct CremaCore {
     /// The encoded packet written in this link generation; the packet sync
     /// never writes the same bytes twice.
     shot_settings_written: Option<[u8; 9]>,
+    /// The steam-timeout byte the DE1 holds, as far as Crema knows: its
+    /// read-back, an ordinary packet written, or an idle-only one it
+    /// confirmed. `None` until either this link generation.
+    steam_timeout_on_de1: Option<u8>,
+    /// Idle-only packets ([`WriteTarget::De1ShotSettingsWhenIdle`]) whose
+    /// outcome the shell hasn't reported yet, oldest first.
+    idle_settings_pending: VecDeque<[u8; 9]>,
     /// This generation's one restore after a foreign packet change is used.
     foreign_restore_used: bool,
     /// The hot-water target last sent in [`Event::HotWaterTarget`] this
@@ -1649,6 +1656,8 @@ impl CremaCore {
             session: None,
             shot_began_unseen: false,
             shot_settings_written: None,
+            steam_timeout_on_de1: None,
+            idle_settings_pending: VecDeque::new(),
             foreign_restore_used: false,
             last_hot_water_target: None,
             steam_eco_temp: de1_domain::STEAM_ECO_TEMPERATURE_C,
@@ -7094,7 +7103,7 @@ impl CremaCore {
                 // The learned warm-ups are this machine's (#671).
                 self.warmup.on_serial(value);
                 // So is the steam calibration (#847).
-                self.steam_milk_serial(value);
+                self.steam_milk_serial(value, out);
                 self.steam_milk_update(out);
                 if let Some(flash) = self.firmware_flash.as_mut() {
                     flash.on_serial(value, flash.clock_ms());
@@ -10404,7 +10413,7 @@ mod tests {
             .iter()
             .filter_map(|c| match c {
                 Command::WriteCharacteristic {
-                    target: WriteTarget::De1ShotSettings,
+                    target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
                     data,
                 } => ShotSettings::decode(data).ok(),
                 _ => None,
@@ -16114,7 +16123,8 @@ mod tests {
                     .iter()
                     .filter_map(|c| match c {
                         Command::WriteCharacteristic {
-                            target: WriteTarget::De1ShotSettings,
+                            target:
+                                WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
                             data,
                         } => ShotSettings::decode(data).ok(),
                         _ => None,

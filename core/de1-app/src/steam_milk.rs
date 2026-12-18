@@ -6,41 +6,52 @@
 //! computes the steam time from this DE1's calibration
 //! ([`de1_domain::steam_seconds`]), and sets the DE1's steam timeout itself:
 //!
+//! - **Bound to the connected DE1.** Nothing is set until this link's serial
+//!   is read; a drop or a teardown forgets the time set, so one machine's
+//!   time never reaches another. A DE1 whose serial reads 0 (unreadable)
+//!   gets a calibration and stops for this link only, in memory, never
+//!   shared. A stop before the serial is held and filed when it arrives.
 //! - **Only while idle.** The computed time takes over the packet's steam
 //!   timeout only on a call where the DE1 is `Idle` and the packet can go
-//!   out now (a settled link, no firmware flash, not a read-only mirror);
-//!   the write then goes out on the same call. Mid-steam a new weigh waits
-//!   ("Set after this one"): −5 s and Stop are stop requests, never writes
-//!   (A12). Turning the feature off restores the user's own time on the
-//!   same rule.
+//!   out now; the packet goes to the idle-only target, so the shell drops it
+//!   if the DE1 started steaming while it waited in the queue
+//!   ([`crate::packet_sync`]). Mid-steam a new weigh waits ("Set after this
+//!   one"): −5 s and Stop are stop requests, never writes (A12). Turning the
+//!   feature off restores the user's own time on the same rule.
 //! - **Through the one packet path.** The time stands in for the user's
 //!   steam timeout in [`CremaCore::drive_shot_settings`]'s packet and its
-//!   read-back, so a remote sees it. The user's own time is kept: a shell
-//!   that echoes the computed time back is not an edit; a different time is
-//!   ("typed over"), and the card is manual until the next milk weigh.
+//!   read-back, so a remote sees it. The user's own time is kept. The
+//!   user's edit comes through [`CremaCore::set_steam_time`] and always
+//!   wins, an equal time too: the card is manual until the next weigh (a
+//!   change of 1 g or more, or the jug lifted and set down again).
 //! - **Debounced** to the vessel's 1 s steady rule, and written only when the
 //!   whole-second time changes.
-//! - **Eco (A9).** A new steady weigh of at least
-//!   [`MILK_MIN_G`](de1_domain::MILK_MIN_G) lifts steam eco, as an idle write
-//!   (the eco timer restarts from it, as for app activity). Never when steam
-//!   is off: a 0 °C target computes nothing and lifts nothing.
+//! - **Eco (A9).** A new steady weigh that gives a time from a real
+//!   calibration lifts steam eco on an idle DE1 (the eco timer restarts
+//!   from it, as for app activity). Never when steam is off (the packet's
+//!   target, after the 1–134 °C snap to 0), and never on a weigh that went
+//!   stale or gave no time.
+//! - **No recipe.** While a recipe is armed or running nothing is computed:
+//!   a recipe's Steam step is #855's.
 //! - **Every stop is recorded (A11)** on this DE1's document: how long steam
-//!   flowed, the milk, the flow, the timeout and who stopped. The shells
-//!   offer a learned point from it; the `a + b × grams` model is fitted from
-//!   them later.
+//!   flowed, the milk (a fresh weigh only), the flow, the timeout the DE1
+//!   held and who stopped, from the stop itself: Crema's Stop, its milk
+//!   probe, or the machine (its timer or its button; the DE1 reports no
+//!   difference). The shells offer a learned point from it; the
+//!   `a + b × grams` model is fitted from them later.
 //!
 //! The calibration and the stops persist per DE1 (by serial) in one
 //! device-local blob, as the warm-up model does:
 //! [`steam_calibration_json`](CremaCore::steam_calibration_json),
 //! [`load_steam_calibration_json`](CremaCore::load_steam_calibration_json)
-//! and [`Event::SteamCalibrationChanged`].
+//! and [`Event::SteamCalibrationChanged`]. The shells save it in SM2 (#848).
 
 use std::time::Duration;
 
 use de1_domain::session::ActiveMode;
 use de1_domain::stop::{StopCause, StopState};
 use de1_domain::{
-    AddPointError, CalibrationPoint, DEFAULT_FINISH_C, MILK_MIN_G, SteamCalcError,
+    AddPointError, CalibrationPoint, DEFAULT_FINISH_C, MAX_STOPS, MachineSteam, SteamCalcError,
     SteamCalibration, SteamCalibrationDoc, SteamStopBy, SteamStopRecord, StopReason, steam_seconds,
 };
 use de1_protocol::MachineState;
@@ -54,9 +65,8 @@ use crate::{CoreOutput, CremaCore, Event};
 const WEIGH_FRESH: Duration = Duration::from_secs(300);
 /// A steady milk weight that moved this much, grams, is a new weigh.
 const NEW_WEIGH_G: f32 = 1.0;
-/// Steam that flowed to within this of the timeout, seconds, was stopped by
-/// the DE1's timer.
-const TIMER_SLACK_S: f32 = 1.0;
+/// The serial a DE1 reports when it can't read its own (older machines).
+const UNREADABLE_SERIAL: u32 = 0;
 
 /// Where steam from milk weight stands, for the Steam card.
 #[typeshare]
@@ -65,13 +75,16 @@ const TIMER_SLACK_S: f32 = 1.0;
 pub enum SteamMilkStatus {
     /// "Steam from milk weight" is off.
     Off,
-    /// The steam heater is off (0 °C): nothing is computed.
+    /// A recipe is armed or running: its Steam step sets the time (#855).
+    Recipe,
+    /// The steam heater is off (0 °C, or 1–134 °C snapped to it): nothing
+    /// is computed.
     SteamOff,
     /// No milk on a scale (or the jug is lifted: the last time stays).
     NoMilk,
     /// Milk is on, not steady yet.
     Weighing,
-    /// Under [`MILK_MIN_G`]: the timer is left alone.
+    /// Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G): the timer is left alone.
     TooLittle,
     /// More milk than the jug holds: no write.
     OverCapacity,
@@ -79,9 +92,10 @@ pub enum SteamMilkStatus {
     NotCalibrated,
     /// The steam flow set is outside the calibrated ones (or not known).
     FlowNotCalibrated,
-    /// Computed while the DE1 isn't idle: set after this one.
+    /// Computed, not on the DE1 yet: it isn't idle (set after this one), or
+    /// the write is on its way.
     Waiting,
-    /// The steam time is set from the milk weight.
+    /// The DE1 holds the steam time set from the milk weight.
     Set,
     /// The steam time was typed over: manual until the next milk weigh.
     Manual,
@@ -130,7 +144,6 @@ struct Applied {
     seconds: f32,
     milk_g: f32,
     at: Duration,
-    serial: Option<u32>,
 }
 
 /// A steam session's facts at its start, for its stop record.
@@ -138,24 +151,33 @@ struct Applied {
 struct SteamStart {
     milk_g: Option<f32>,
     flow_ml_s: Option<f32>,
-    timeout_s: Option<f32>,
-    from_milk: bool,
+    /// The time set from milk then.
+    applied_s: Option<f32>,
 }
 
-/// The tracker (see the module docs). User data: it survives
-/// [`CremaCore::reset`] except for the DE1's serial.
+/// The tracker (see the module docs). The switch and the persisted
+/// document are user data and survive [`CremaCore::reset`]; everything
+/// bound to the connected DE1 goes with its link.
 #[derive(Debug)]
 pub(crate) struct SteamFromMilk {
     enabled: bool,
     doc: SteamCalibrationDoc,
+    /// This link's DE1 serial, once read.
     serial: Option<u32>,
+    /// The calibration and stops of a DE1 whose serial is unreadable: this
+    /// link's only, never persisted.
+    unnamed: MachineSteam,
+    /// Stops that ended before this link's serial arrived.
+    unfiled: Vec<SteamStopRecord>,
     /// The steam flow Crema last set or read, ml/s.
     flow_ml_s: Option<f32>,
     applied: Option<Applied>,
     /// Typed over: manual until the next weigh.
     manual: bool,
-    /// The last steady milk weigh, grams, and when.
+    /// The last steady milk weigh, grams, and when it was last seen.
     last_weigh: Option<(f32, Duration)>,
+    /// The jug went since the last weigh: the next steady one is new.
+    weigh_gone: bool,
     /// A new weigh's eco lift waits for an idle DE1.
     lift_owed: bool,
     /// When each scale's milk last went steady.
@@ -172,10 +194,13 @@ impl Default for SteamFromMilk {
             enabled: true,
             doc: SteamCalibrationDoc::default(),
             serial: None,
+            unnamed: MachineSteam::default(),
+            unfiled: Vec::new(),
             flow_ml_s: None,
             applied: None,
             manual: false,
             last_weigh: None,
+            weigh_gone: false,
             lift_owed: false,
             steady_at: [None, None],
             last_view: None,
@@ -191,19 +216,68 @@ impl SteamFromMilk {
         self.applied.map(|a| a.seconds)
     }
 
-    /// The link went: its serial (and so its calibration) with it, and a
-    /// steam session's stop with its session.
-    pub(crate) fn link_lost(&mut self) {
+    /// A new link generation (a drop or a teardown): everything bound to the
+    /// DE1 goes, so the next link, maybe another machine, starts clean. A
+    /// steam session survives a drop, and its facts with it.
+    pub(crate) fn new_link(&mut self) {
         self.serial = None;
-        self.steam_stop = None;
-        self.steam_start = None;
+        self.unnamed = MachineSteam::default();
+        self.unfiled.clear();
+        self.applied = None;
+        self.manual = false;
+        self.last_weigh = None;
+        self.weigh_gone = false;
+        self.lift_owed = false;
+        self.steady_at = [None, None];
         self.last_view = None;
     }
 
+    /// [`CremaCore::reset`]: a new link, and no steam session either.
+    pub(crate) fn link_lost(&mut self) {
+        self.new_link();
+        self.steam_stop = None;
+        self.steam_start = None;
+    }
+
+    /// The connected DE1's data: by serial, or this link's own for an
+    /// unreadable one. `None` before the serial is read.
+    fn machine(&self) -> Option<&MachineSteam> {
+        match self.serial? {
+            UNREADABLE_SERIAL => Some(&self.unnamed),
+            serial => self.doc.machines.get(&serial.to_string()),
+        }
+    }
+
     fn calibration(&self) -> SteamCalibration {
-        self.serial
-            .map(|s| self.doc.calibration(s))
+        self.machine()
+            .map(|m| m.calibration.clone())
             .unwrap_or_default()
+    }
+
+    /// The connected DE1's data to change, and whether it persists.
+    fn machine_mut(&mut self) -> Option<(&mut MachineSteam, bool)> {
+        match self.serial? {
+            UNREADABLE_SERIAL => Some((&mut self.unnamed, false)),
+            serial => Some((self.doc.machine_mut(serial), true)),
+        }
+    }
+
+    /// File `record` on the connected DE1, or hold it until its serial is
+    /// read. Returns whether the persisted document changed.
+    fn file_stop(&mut self, record: SteamStopRecord) -> bool {
+        match self.machine_mut() {
+            Some((machine, persisted)) => {
+                machine.record_stop(record);
+                persisted
+            }
+            None => {
+                self.unfiled.push(record);
+                if self.unfiled.len() > MAX_STOPS {
+                    self.unfiled.remove(0);
+                }
+                false
+            }
+        }
     }
 }
 
@@ -219,28 +293,12 @@ impl CremaCore {
         self.steam_milk.override_s().unwrap_or(user_s)
     }
 
-    /// The shell set its steam / hot-water targets: is the steam time typed
-    /// over? Returns the user's time to keep. An echo of the time set from
-    /// milk keeps the user's own; another time is an edit, and the card is
-    /// manual until the next weigh.
-    pub(crate) fn steam_milk_user_timeout(&mut self, incoming_s: f32) -> f32 {
-        let prev = self
-            .user_session
-            .steam_hotwater_targets
-            .as_ref()
-            .map(|t| t.steam_timeout_s);
-        let Some(applied) = self.steam_milk.applied else {
-            return incoming_s;
-        };
-        let differs = |a: f32, b: f32| (a - b).abs() >= 0.5;
-        if !differs(incoming_s, applied.seconds) {
-            return prev.unwrap_or(incoming_s);
-        }
-        if prev.is_some_and(|p| differs(incoming_s, p)) {
-            self.steam_milk.applied = None;
-            self.steam_milk.manual = true;
-        }
-        incoming_s
+    /// The user typed a steam time ([`set_steam_time`](Self::set_steam_time)):
+    /// it replaces a time set from milk, and the card is manual until the
+    /// next weigh.
+    pub(crate) fn steam_milk_typed_over(&mut self) {
+        self.steam_milk.applied = None;
+        self.steam_milk.manual = true;
     }
 
     /// The steam flow Crema set or read, ml/s.
@@ -250,24 +308,32 @@ impl CremaCore {
         }
     }
 
-    /// The DE1 reported its serial: its calibration applies. Another
-    /// machine's time set from milk isn't this one's.
-    pub(crate) fn steam_milk_serial(&mut self, serial: u32) {
-        self.steam_milk.serial = Some(serial);
-        if self
-            .steam_milk
-            .applied
-            .is_some_and(|a| a.serial.is_some_and(|s| s != serial))
-        {
-            self.steam_milk.applied = None;
+    /// The DE1 reported its serial: its calibration applies, and the stops
+    /// that ended before it are filed on it.
+    pub(crate) fn steam_milk_serial(&mut self, serial: u32, out: &mut CoreOutput) {
+        let t = &mut self.steam_milk;
+        t.serial = Some(serial);
+        let mut changed = false;
+        for record in std::mem::take(&mut t.unfiled) {
+            changed |= t.file_stop(record);
+        }
+        if changed {
+            out.events.push(Event::SteamCalibrationChanged);
         }
     }
 
-    /// The packet can take a steam-timeout change now: the DE1 is `Idle`,
-    /// and a write goes out on this call.
+    /// The DE1 holds `seconds` as its steam timeout, as far as Crema knows.
+    fn steam_timeout_held(&self, seconds: f32) -> bool {
+        self.steam_timeout_on_de1
+            .is_none_or(|held| f32::from(held) == seconds)
+    }
+
+    /// The packet can take a steam-timeout change now: this link's DE1 is
+    /// known and `Idle`, and a write goes out on this call.
     fn steam_milk_can_write(&self) -> bool {
         !self.read_only
             && self.link.settled
+            && self.steam_milk.serial.is_some()
             && !self.firmware_locks_writes()
             && self.user_session.steam_hotwater_targets.is_some()
             && self
@@ -275,8 +341,7 @@ impl CremaCore {
                 .is_some_and(|s| s.state == MachineState::Idle)
     }
 
-    /// The milk to steam: a step's measure first, then the scale whose milk
-    /// went steady last.
+    /// The milk to steam: the scale whose milk went steady last.
     fn steam_milk_weigh(&mut self) -> Option<MilkWeigh> {
         let now = self.clock;
         let weighs = [
@@ -291,9 +356,6 @@ impl CremaCore {
                 _ => {}
             }
         }
-        if let Some(w) = weighs.iter().flatten().find(|w| w.step) {
-            return Some(*w);
-        }
         let [cup, dose] = weighs;
         match (cup, dose) {
             (Some(c), Some(d)) => {
@@ -306,18 +368,18 @@ impl CremaCore {
 
     /// Run the tracker (see the module docs) after anything it reads changed:
     /// a scale reading, a state report, the targets, the flow, the
-    /// calibration, the serial or the switch.
+    /// calibration, the serial, a write's outcome or the switch.
     pub(crate) fn steam_milk_update(&mut self, out: &mut CoreOutput) {
         if self.read_only {
             return;
         }
         let now = self.clock;
         let can_write = self.steam_milk_can_write();
-        let steam_off = self
-            .user_session
-            .steam_hotwater_targets
-            .as_ref()
-            .is_some_and(|t| t.steam_temp_c <= 0.0);
+        // The packet's steam target, after the 1–134 °C snap to off.
+        let steam_on = self
+            .shot_settings_intent()
+            .map(|(packet, _)| packet.steam_temp_c > 0.0);
+        let recipe = self.user_session.recipe_run.is_some();
         let weigh = self.steam_milk_weigh();
         let flow = self.steam_milk.flow_ml_s;
         let mut milk_g = None;
@@ -329,19 +391,24 @@ impl CremaCore {
                 self.steam_milk.applied = None;
             }
             SteamMilkStatus::Off
-        } else if steam_off {
-            self.steam_milk.lift_owed = false;
+        } else if recipe {
+            SteamMilkStatus::Recipe
+        } else if steam_on == Some(false) {
             SteamMilkStatus::SteamOff
         } else if let Some(w) = weigh {
             milk_g = Some(w.milk_g);
             self.steam_milk_on_weigh(w, flow, can_write, &mut seconds)
         } else {
-            // The jug went before the DE1 was idle: no lift owed for it.
-            self.steam_milk.lift_owed = false;
+            self.steam_milk.weigh_gone = true;
             SteamMilkStatus::NoMilk
         };
-        // The eco lift: a new weigh's, on an idle DE1 with steam on (A9).
-        if self.steam_milk.lift_owed && can_write && !steam_off && self.steam_milk.enabled {
+        // The eco lift (A9): a new weigh that gave a time, on an idle DE1
+        // with steam on. A weigh that gave none (stale, too little, too
+        // much, uncalibrated) owes nothing.
+        if seconds.is_none() {
+            self.steam_milk.lift_owed = false;
+        }
+        if self.steam_milk.lift_owed && can_write && steam_on == Some(true) {
             self.steam_milk.lift_owed = false;
             for event in self.steam.on_activity(now) {
                 self.map_steam_event(event, out);
@@ -353,6 +420,16 @@ impl CremaCore {
             debug_assert!(can_write, "a steam-timeout change only while idle");
             self.drive_shot_settings(out, false);
         }
+        // Set or not is the DE1's: after this call's write.
+        let status = match status {
+            SteamMilkStatus::Set | SteamMilkStatus::Waiting => match self.steam_milk.applied {
+                Some(a) if seconds == Some(a.seconds) && self.steam_timeout_held(a.seconds) => {
+                    SteamMilkStatus::Set
+                }
+                _ => SteamMilkStatus::Waiting,
+            },
+            other => other,
+        };
         let applied = self.steam_milk.applied;
         let view = SteamMilkView {
             status,
@@ -396,17 +473,18 @@ impl CremaCore {
             return SteamMilkStatus::Weighing;
         }
         let now = self.clock;
+        let calibration = self.steam_milk.calibration();
         let t = &mut self.steam_milk;
-        let new_weigh = t
-            .last_weigh
-            .is_none_or(|(g, _)| (w.milk_g - g).abs() >= NEW_WEIGH_G);
+        let new_weigh = t.weigh_gone
+            || t.last_weigh
+                .is_none_or(|(g, _)| (w.milk_g - g).abs() >= NEW_WEIGH_G);
+        t.weigh_gone = false;
         t.last_weigh = Some((w.milk_g, now));
         if new_weigh {
-            // The next milk weigh ends a typed-over time.
+            // The next milk weigh ends a typed-over time, and owes an eco
+            // lift if it gives a time.
             t.manual = false;
-            if w.milk_g >= MILK_MIN_G {
-                t.lift_owed = true;
-            }
+            t.lift_owed = true;
         }
         if w.capacity_g.is_some_and(|c| w.milk_g > c) {
             return SteamMilkStatus::OverCapacity;
@@ -414,8 +492,7 @@ impl CremaCore {
         let Some(flow) = flow else {
             return SteamMilkStatus::FlowNotCalibrated;
         };
-        let computed = steam_seconds(w.milk_g, flow, DEFAULT_FINISH_C, &t.calibration());
-        let s = match computed {
+        let s = match steam_seconds(w.milk_g, flow, DEFAULT_FINISH_C, &calibration) {
             Ok(s) => whole(s),
             Err(SteamCalcError::TooLittle) => return SteamMilkStatus::TooLittle,
             Err(SteamCalcError::NotCalibrated) => return SteamMilkStatus::NotCalibrated,
@@ -435,7 +512,6 @@ impl CremaCore {
             seconds: s,
             milk_g: w.milk_g,
             at: now,
-            serial: t.serial,
         });
         SteamMilkStatus::Set
     }
@@ -458,54 +534,51 @@ impl CremaCore {
     pub(crate) fn steam_milk_started(&mut self) {
         let now = self.clock;
         let t = &self.steam_milk;
+        // Only a fresh weigh tells this steam's milk.
         let milk_g = t
             .last_weigh
             .filter(|&(_, at)| now.saturating_sub(at) <= WEIGH_FRESH)
             .map(|(g, _)| g);
-        let timeout_s = self
-            .steam_hotwater_settings
-            .as_ref()
-            .map(|p| p.steam_timeout_s);
         let start = SteamStart {
-            milk_g: t.applied.map(|a| a.milk_g).or(milk_g),
+            milk_g,
             flow_ml_s: t.flow_ml_s,
-            timeout_s,
-            from_milk: t.applied.is_some(),
+            applied_s: t.override_s(),
         };
         self.steam_milk.steam_stop = None;
         self.steam_milk.steam_start = Some(start);
     }
 
     /// A steam session ended after `steaming` of flowing steam: record the
-    /// stop (A11).
+    /// stop (A11), on this DE1 or held until its serial is read.
     pub(crate) fn steam_milk_completed(&mut self, steaming: Duration, out: &mut CoreOutput) {
         if self.read_only {
             return;
         }
         let start = self.steam_milk.steam_start.take();
-        let cause = self.steam_milk.steam_stop.take();
-        let steaming_s = steaming.as_secs_f32();
-        let timeout_s = start.and_then(|s| s.timeout_s);
-        let by = if timeout_s.is_some_and(|t| t > 0.0 && steaming_s >= t - TIMER_SLACK_S) {
-            SteamStopBy::Timer
-        } else {
-            match cause {
-                Some(StopCause::Auto(StopReason::MilkTemperature)) => SteamStopBy::Probe,
-                Some(_) => SteamStopBy::App,
-                None => SteamStopBy::Machine,
-            }
+        // Who stopped it, from the stop itself.
+        let by = match self.steam_milk.steam_stop.take() {
+            Some(StopCause::Auto(StopReason::MilkTemperature)) => SteamStopBy::Probe,
+            Some(_) => SteamStopBy::App,
+            None => SteamStopBy::Machine,
         };
+        // The timeout the DE1 held: it never changes mid-steam.
+        let timeout_s = self.steam_timeout_on_de1.map(f32::from).or_else(|| {
+            self.steam_hotwater_settings
+                .as_ref()
+                .map(|p| p.steam_timeout_s)
+        });
         let record = SteamStopRecord {
             at_ms: i64::try_from(self.wall_ms_at(self.clock)).unwrap_or(0),
-            steaming_s,
+            steaming_s: steaming.as_secs_f32(),
             milk_g: start.and_then(|s| s.milk_g),
             flow_ml_s: start.and_then(|s| s.flow_ml_s),
             timeout_s,
-            from_milk: start.is_some_and(|s| s.from_milk),
+            from_milk: start
+                .and_then(|s| s.applied_s)
+                .is_some_and(|a| timeout_s == Some(a)),
             by,
         };
-        if let Some(serial) = self.steam_milk.serial {
-            self.steam_milk.doc.record_stop(serial, record.clone());
+        if self.steam_milk.file_stop(record.clone()) {
             out.events.push(Event::SteamCalibrationChanged);
         }
         out.events.push(Event::SteamStopRecorded { record });
@@ -543,6 +616,7 @@ impl CremaCore {
     /// shell saves on each [`Event::SteamCalibrationChanged`] and loads at
     /// start-up with
     /// [`load_steam_calibration_json`](Self::load_steam_calibration_json).
+    /// A DE1 with an unreadable serial isn't in it.
     #[must_use]
     pub fn steam_calibration_json(&self) -> String {
         self.steam_milk.doc.to_json()
@@ -574,24 +648,23 @@ impl CremaCore {
     ///
     /// # Errors
     /// "No DE1" before its serial is read, "Not a usable point" when its
-    /// numbers can't make an estimate, and "Calibrated at four flows
-    /// already" at a fifth flow.
+    /// numbers can't make an estimate, "Calibrated at four flows already" at
+    /// a fifth flow, and "Too many points" when none of them is a learned one
+    /// to make room.
     pub fn add_steam_calibration_point(
         &mut self,
         point: CalibrationPoint,
     ) -> Result<CoreOutput, String> {
-        let serial = self.steam_milk.serial.ok_or("No DE1")?;
-        self.steam_milk
-            .doc
-            .machine_mut(serial)
-            .calibration
-            .add(point)
-            .map_err(|e| match e {
-                AddPointError::Invalid => "Not a usable point".to_owned(),
-                AddPointError::TooManyFlows => "Calibrated at four flows already".to_owned(),
-            })?;
+        let (machine, persisted) = self.steam_milk.machine_mut().ok_or("No DE1")?;
+        machine.calibration.add(point).map_err(|e| match e {
+            AddPointError::Invalid => "Not a usable point".to_owned(),
+            AddPointError::TooManyFlows => "Calibrated at four flows already".to_owned(),
+            AddPointError::Full => "Too many points".to_owned(),
+        })?;
         let mut out = CoreOutput::default();
-        out.events.push(Event::SteamCalibrationChanged);
+        if persisted {
+            out.events.push(Event::SteamCalibrationChanged);
+        }
         self.steam_milk_update(&mut out);
         Ok(out)
     }
@@ -609,17 +682,13 @@ impl CremaCore {
     /// Remove the connected DE1's points made at `at_ms`.
     pub fn remove_steam_calibration_point(&mut self, at_ms: i64) -> CoreOutput {
         let mut out = CoreOutput::default();
-        let Some(serial) = self.steam_milk.serial else {
+        let Some((machine, persisted)) = self.steam_milk.machine_mut() else {
             return out;
         };
-        if self
-            .steam_milk
-            .doc
-            .machine_mut(serial)
-            .calibration
-            .remove(at_ms)
-        {
-            out.events.push(Event::SteamCalibrationChanged);
+        if machine.calibration.remove(at_ms) {
+            if persisted {
+                out.events.push(Event::SteamCalibrationChanged);
+            }
             self.steam_milk_update(&mut out);
         }
         out

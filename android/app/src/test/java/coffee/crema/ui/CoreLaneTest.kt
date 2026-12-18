@@ -128,6 +128,57 @@ class CoreLaneTest {
         assertEquals(listOf(WriteTarget.De1RequestedState to false), de1)
     }
 
+    /** #847: a steam-timeout change waits in the BLE queue; it reaches the
+     *  DE1 only if it is still Idle on the same link when it leaves, and the
+     *  core hears each outcome. */
+    @Test
+    fun `an idle-only settings packet is held once the DE1 leaves Idle or the link`() = runTest {
+        val gate = mutableListOf<CompletableDeferred<Unit>>()
+        val landed = mutableListOf<Boolean>()
+        val reported = mutableListOf<Boolean>()
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = { log += it },
+            writeDe1 = { _, _, _, _, guard ->
+                // The transport checks the guard at the head of its queue.
+                val wait = CompletableDeferred<Unit>().also { gate += it }
+                wait.await()
+                (guard?.invoke() != false).also { landed += it }
+            },
+            writeScale = {},
+            profileWriteFailed = { EMPTY },
+            shotSettingsWriteResult = { _, delivered -> reported += delivered; EMPTY },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        fun state(state: coffee.crema.core.MachineState) = CoreOutput(
+            listOf(Event.MachineStateChanged(coffee.crema.core.EventMachineStateChangedInner(state, coffee.crema.core.SubState.Ready))),
+            emptyList(),
+        )
+        val packet = CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 148, 32)))
+        lane.applyOutput(state(coffee.crema.core.MachineState.Idle))
+        lane.applyOutput(packet)
+        runCurrent()
+        // Steam starts while it waits.
+        lane.applyOutput(state(coffee.crema.core.MachineState.Steam))
+        gate.removeAt(0).complete(Unit)
+        advanceUntilIdle()
+        lane.applyOutput(state(coffee.crema.core.MachineState.Idle))
+        lane.applyOutput(packet)
+        runCurrent()
+        // The link drops and comes back Idle: still not this link's DE1.
+        lane.de1LinkLost()
+        lane.applyOutput(state(coffee.crema.core.MachineState.Idle))
+        gate.removeAt(0).complete(Unit)
+        advanceUntilIdle()
+        lane.applyOutput(packet)
+        runCurrent()
+        gate.removeAt(0).complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(false, false, true), landed)
+        assertEquals(listOf(false, false, true), reported)
+    }
+
     /** B1-4 review 2: a wake or sleep the core prepared for admission goes
      *  out only if the core accepts its token at the write itself, and only
      *  the requested-state write waits on it. */

@@ -1,7 +1,9 @@
 //! Steam time from milk weight (#847): the core sets the steam timeout from
-//! a milk jug on the cup scale only while the DE1 is idle (I31), and milk on
-//! the scale never lights steam that is off (I9). Pins, and a property over
-//! weighs interleaved with steam, resets, link drops and steam on and off.
+//! a milk jug on the cup scale only while the DE1 is idle, and a packet that
+//! waited in the queue never reaches a DE1 that left Idle (I31); milk on the
+//! scale never lights steam that is off (I9). Pins, and a property over
+//! weighs interleaved with steam, sleep, slow writes, resets, link drops and
+//! steam on and off.
 
 use super::*;
 use de1_model::MILK_JUG_G;
@@ -49,7 +51,7 @@ fn a_milk_weigh_sets_the_steam_time_while_idle() {
     run_ops(&mut world, &weigh(150.0, 10_000));
     world.apply(&Op::Advance { ms: 3_000 });
     // 150 g × 0.2 s/g.
-    assert_eq!(world.steam_timeout_written(), Some(30.0));
+    assert_eq!(world.de1_steam_timeout(), Some(30.0));
     assert_eq!(world.coverage.milk_times, 1);
     assert!(world.violations.is_empty(), "{:?}", world.violations);
     // Steam then runs to the time set.
@@ -82,11 +84,11 @@ fn a_milk_weigh_during_steam_waits_for_idle() {
         world.steam_from_milk().status,
         de1_app::SteamMilkStatus::Waiting
     );
-    assert_ne!(world.steam_timeout_written(), Some(30.0));
+    assert_ne!(world.de1_steam_timeout(), Some(30.0));
     // The sweep's 12 s timer ends the steam; the next reading sets the time.
     world.apply(&Op::Advance { ms: 30_000 });
     assert_eq!(world.de1.state, MachineState::Idle);
-    assert_eq!(world.steam_timeout_written(), Some(30.0));
+    assert_eq!(world.de1_steam_timeout(), Some(30.0));
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
@@ -102,12 +104,51 @@ fn a_milk_weigh_while_asleep_waits_for_idle() {
         world.steam_from_milk().status,
         de1_app::SteamMilkStatus::Waiting
     );
-    assert_ne!(world.steam_timeout_written(), Some(30.0));
+    assert_ne!(world.de1_steam_timeout(), Some(30.0));
     // Stop wakes it.
     world.apply(&Op::UserStop);
     world.apply(&Op::Advance { ms: 2_000 });
     assert_eq!(world.heard(), Some(MachineState::Idle));
-    assert_eq!(world.steam_timeout_written(), Some(30.0));
+    assert_eq!(world.de1_steam_timeout(), Some(30.0));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// The packet that sets the time waits in the shell's queue behind a slow
+/// write, and steam starts at the group head meanwhile: the shell's guard
+/// holds it, the DE1 steams on its old time, and the next idle DE1 gets it.
+#[test]
+fn a_queued_time_never_reaches_a_steaming_de1() {
+    let mut world = milk_world();
+    run_ops(
+        &mut world,
+        &[
+            Op::Load {
+                grams: 0.0,
+                ms: None,
+            },
+            Op::Advance { ms: 1_500 },
+            Op::Load {
+                grams: MILK_JUG_G,
+                ms: None,
+            },
+            Op::Advance { ms: 3_000 },
+            // The next write hangs until the lane's timeout.
+            Op::HangWrite,
+            Op::SetSteamTarget(150.0),
+            Op::Load {
+                grams: MILK_JUG_G + 150.0,
+                ms: None,
+            },
+            Op::Advance { ms: 1_500 },
+            Op::GroupHead(MachineState::Steam),
+            Op::Advance { ms: 9_000 },
+        ],
+    );
+    assert!(world.coverage.idle_writes_held >= 1, "held by the guard");
+    assert_eq!(world.de1_steam_timeout(), Some(12.0), "steams its old time");
+    world.apply(&Op::Advance { ms: 20_000 });
+    assert_eq!(world.heard(), Some(MachineState::Idle));
+    assert_eq!(world.de1_steam_timeout(), Some(30.0));
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
@@ -130,7 +171,7 @@ fn milk_lifts_eco_but_never_lights_steam_that_is_off() {
     run_ops(&mut world, &weigh(150.0, 10_000));
     world.apply(&Op::Advance { ms: 3_000 });
     assert_eq!(world.coverage.eco_lifts, before, "no lift with steam off");
-    assert_eq!(world.steam_timeout_written(), Some(60.0), "nothing set");
+    assert_eq!(world.de1_steam_timeout(), Some(60.0), "nothing set");
     assert_eq!(
         world.steam_from_milk().status,
         de1_app::SteamMilkStatus::SteamOff
@@ -161,6 +202,8 @@ fn milk_step() -> impl Strategy<Value = Vec<Op>> {
         1 => (500_u64..8_000).prop_map(|ms| vec![Op::LinkDown { ms }]),
         1 => Just(vec![Op::De1Reset]),
         1 => Just(vec![Op::LoseStates(1)]),
+        // A slow write: what queues behind it waits.
+        1 => Just(vec![Op::HangWrite]),
     ]
 }
 
@@ -203,16 +246,18 @@ fn the_milk_property_reaches_what_it_watches() {
         Config::default(),
         TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
     );
-    let (mut times, mut lifts, mut steam) = (0, 0, 0);
+    let (mut times, mut lifts, mut steam, mut held) = (0, 0, 0, 0);
     for _ in 0..128 {
         let ops = milk_case().new_tree(&mut runner).expect("a case").current();
         let world = run_milk(&ops);
         times += world.coverage.milk_times;
         lifts += world.coverage.eco_lifts;
         steam += world.coverage.steam;
+        held += world.coverage.idle_writes_held;
     }
-    println!("milk times {times}, eco lifts {lifts}, steam sessions {steam}");
+    println!("milk times {times}, eco lifts {lifts}, steam sessions {steam}, held {held}");
     assert!(times >= 40, "milk times {times}");
     assert!(lifts >= 10, "eco lifts {lifts}");
     assert!(steam >= 30, "steam sessions {steam}");
+    assert!(held >= 1, "held packets {held}");
 }

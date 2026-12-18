@@ -256,7 +256,7 @@ pub fn de1_write_target_uuid(target: WriteTarget) -> String {
     let u = de1_uuids();
     match target {
         WriteTarget::De1RequestedState => u.requested_state,
-        WriteTarget::De1ShotSettings => u.shot_settings,
+        WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle => u.shot_settings,
         WriteTarget::De1MmrRequest => u.mmr_read,
         WriteTarget::De1MmrWrite => u.mmr_write,
         WriteTarget::De1Calibration => u.calibration,

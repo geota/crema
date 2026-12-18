@@ -11088,13 +11088,18 @@ export interface SteamHotWaterTargets {
 export enum SteamMilkStatus {
 	/** "Steam from milk weight" is off. */
 	Off = "off",
-	/** The steam heater is off (0 °C): nothing is computed. */
+	/** A recipe is armed or running: its Steam step sets the time (#855). */
+	Recipe = "recipe",
+	/**
+	 * The steam heater is off (0 °C, or 1–134 °C snapped to it): nothing
+	 * is computed.
+	 */
 	SteamOff = "steamOff",
 	/** No milk on a scale (or the jug is lifted: the last time stays). */
 	NoMilk = "noMilk",
 	/** Milk is on, not steady yet. */
 	Weighing = "weighing",
-	/** Under [`MILK_MIN_G`]: the timer is left alone. */
+	/** Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G): the timer is left alone. */
 	TooLittle = "tooLittle",
 	/** More milk than the jug holds: no write. */
 	OverCapacity = "overCapacity",
@@ -11102,9 +11107,12 @@ export enum SteamMilkStatus {
 	NotCalibrated = "notCalibrated",
 	/** The steam flow set is outside the calibrated ones (or not known). */
 	FlowNotCalibrated = "flowNotCalibrated",
-	/** Computed while the DE1 isn't idle: set after this one. */
+	/**
+	 * Computed, not on the DE1 yet: it isn't idle (set after this one), or
+	 * the write is on its way.
+	 */
 	Waiting = "waiting",
-	/** The steam time is set from the milk weight. */
+	/** The DE1 holds the steam time set from the milk weight. */
 	Set = "set",
 	/** The steam time was typed over: manual until the next milk weigh. */
 	Manual = "manual",
@@ -11129,13 +11137,15 @@ export interface SteamMilkView {
 
 /** Who ended a steaming (A11). */
 export enum SteamStopBy {
-	/** The DE1's own timer: steam flowed to within a second of the timeout. */
-	Timer = "timer",
 	/** A Stop from Crema (the app, or a remote through it). */
 	App = "app",
 	/** Crema's milk-probe stop. */
 	Probe = "probe",
-	/** Stopped at the machine (the group head, the wand) before the timer. */
+	/**
+	 * Ended at the machine: its own timer or a stop at the group head. The
+	 * DE1 reports no difference, so the record keeps how long steam flowed
+	 * and the timeout instead.
+	 */
 	Machine = "machine",
 }
 
@@ -13678,6 +13688,16 @@ export enum WriteTarget {
 	De1RequestedState = "De1RequestedState",
 	/** The DE1 steam / hot-water `ShotSettings` characteristic (`cuuid_0B`). */
 	De1ShotSettings = "De1ShotSettings",
+	/**
+	 * The same characteristic (`cuuid_0B`), for a packet that changes the
+	 * steam timeout (#847). The core builds one only while the DE1 is
+	 * `Idle`; the shell writes it only if, when it reaches the head of the
+	 * queue, its last `MachineStateChanged` is still `Idle` on the same
+	 * connection (the profile writes' guard, for this packet), and reports
+	 * the outcome to `shot_settings_write_result`. A queued timeout change
+	 * never reaches a DE1 that started steaming.
+	 */
+	De1ShotSettingsWhenIdle = "De1ShotSettingsWhenIdle",
 	/**
 	 * The DE1 `ReadFromMMR` characteristic (`cuuid_05`) — an MMR read request
 	 * is *written* here; the DE1 answers on the same characteristic's notify.

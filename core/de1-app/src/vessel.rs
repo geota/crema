@@ -109,8 +109,6 @@ pub(crate) struct MilkWeigh {
     pub steady: bool,
     /// The vessel's capacity, grams, when it has one.
     pub capacity_g: Option<f32>,
-    /// A step's measure, not the vessel's usual contents.
-    pub step: bool,
 }
 
 /// A measure the core set for a step (`set_step_measure`).
@@ -865,27 +863,24 @@ impl VesselSlot {
         }
     }
 
-    /// The milk in this vessel, for steam from milk weight (SM1, #847), while
-    /// it stands on the scale:
+    /// The milk in this vessel for standalone steam from milk weight (SM1,
+    /// #847), while it stands on the scale: a vessel whose usual contents is
+    /// milk, its net less everything else in its ledger (the chocolate-milk
+    /// jug steams for its milk alone). When its total isn't known (an
+    /// unexplained re-zero), the milk the ledger and the open measure
+    /// counted.
     ///
-    /// - a step's `Milk` measure: the grams it added;
-    /// - with no step, a vessel whose usual contents is milk: its net less
-    ///   everything else in its ledger (the chocolate-milk jug steams for
-    ///   its milk alone). When its total isn't known (an unexplained
-    ///   re-zero), the milk the ledger and the open measure counted.
-    ///
-    /// `None` with no such vessel, or with it off the scale.
+    /// `None` with no such vessel, with it off the scale, or under a step's
+    /// measure: a recipe's Steam step is #855's.
     pub(crate) fn milk_weigh(&self, now: Duration, library: &[Container]) -> Option<MilkWeigh> {
         let a = self.active.as_ref().filter(|a| a.lifted_at.is_none())?;
         let net = self.net(self.last_raw?)?;
         let open = self.open.as_ref();
         let open_milk = |o: &&OpenMeasure| o.contents == Some(Contents::Milk);
-        let (milk_g, step) = if let Some(step) = &self.step {
-            if step.contents != Contents::Milk {
-                return None;
-            }
-            (open.filter(open_milk).map_or(0.0, |o| o.step_g), true)
-        } else if a.usual_contents == Some(Contents::Milk) {
+        if self.step.is_some() || a.usual_contents != Some(Contents::Milk) {
+            return None;
+        }
+        let milk_g = {
             let ledger = |milk: bool| -> f32 {
                 self.ledger
                     .iter()
@@ -893,17 +888,14 @@ impl VesselSlot {
                     .map(|e| e.grams)
                     .sum()
             };
-            let g = if a.total_known {
+            if a.total_known {
                 let other_open = open
                     .filter(|o| o.contents.is_some() && !open_milk(o))
                     .map_or(0.0, |o| o.step_g);
                 net - ledger(false) - other_open
             } else {
                 ledger(true) + open.filter(open_milk).map_or(0.0, |o| o.step_g)
-            };
-            (g, false)
-        } else {
-            return None;
+            }
         };
         Some(MilkWeigh {
             milk_g,
@@ -912,7 +904,6 @@ impl VesselSlot {
                 .iter()
                 .find(|c| c.id == a.id)
                 .and_then(|c| c.capacity_g),
-            step,
         })
     }
 

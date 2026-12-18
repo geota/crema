@@ -120,6 +120,9 @@ pub enum AddPointError {
     Invalid,
     /// It's at a fifth flow.
     TooManyFlows,
+    /// [`MAX_POINTS`] already, none of them learned: the user's own points
+    /// are never trimmed.
+    Full,
 }
 
 /// One machine's calibration points.
@@ -153,11 +156,15 @@ impl SteamCalibration {
             .collect()
     }
 
-    /// Add `point`, keeping the newest [`MAX_POINTS`].
+    /// Add `point`. Past [`MAX_POINTS`] the oldest learned point goes: the
+    /// guided and typed points are the user's and are never trimmed, so no
+    /// flow loses its calibration to newer points.
     ///
     /// # Errors
     /// [`AddPointError::Invalid`] when its numbers can't make an estimate,
-    /// [`AddPointError::TooManyFlows`] when it's at a fifth flow.
+    /// [`AddPointError::TooManyFlows`] when it's at a fifth flow,
+    /// [`AddPointError::Full`] at [`MAX_POINTS`] with no learned point to
+    /// trim.
     pub fn add(&mut self, point: CalibrationPoint) -> Result<(), AddPointError> {
         if point.k().is_none() {
             return Err(AddPointError::Invalid);
@@ -167,11 +174,15 @@ impl SteamCalibration {
         if flows.len() >= MAX_FLOWS && !flows.iter().any(|&(f, _)| flow_key(f) == key) {
             return Err(AddPointError::TooManyFlows);
         }
-        self.points.push(point);
-        if self.points.len() > MAX_POINTS {
-            let excess = self.points.len() - MAX_POINTS;
-            self.points.drain(..excess);
+        if self.points.len() >= MAX_POINTS {
+            let learned = self
+                .points
+                .iter()
+                .position(|p| p.source == CalibrationSource::Learned)
+                .ok_or(AddPointError::Full)?;
+            self.points.remove(learned);
         }
+        self.points.push(point);
         Ok(())
     }
 
@@ -247,13 +258,13 @@ pub fn steam_seconds(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SteamStopBy {
-    /// The DE1's own timer: steam flowed to within a second of the timeout.
-    Timer,
     /// A Stop from Crema (the app, or a remote through it).
     App,
     /// Crema's milk-probe stop.
     Probe,
-    /// Stopped at the machine (the group head, the wand) before the timer.
+    /// Ended at the machine: its own timer or a stop at the group head. The
+    /// DE1 reports no difference, so the record keeps how long steam flowed
+    /// and the timeout instead.
     Machine,
 }
 
@@ -289,6 +300,17 @@ pub struct MachineSteam {
     pub calibration: SteamCalibration,
     /// Oldest first, at most [`MAX_STOPS`].
     pub stops: Vec<SteamStopRecord>,
+}
+
+impl MachineSteam {
+    /// Record `stop`, keeping the newest [`MAX_STOPS`].
+    pub fn record_stop(&mut self, stop: SteamStopRecord) {
+        self.stops.push(stop);
+        if self.stops.len() > MAX_STOPS {
+            let excess = self.stops.len() - MAX_STOPS;
+            self.stops.drain(..excess);
+        }
+    }
 }
 
 /// Every machine's steam calibration and stops: device-local, keyed by the
@@ -342,12 +364,7 @@ impl SteamCalibrationDoc {
 
     /// Record `stop` on machine `serial`, keeping the newest [`MAX_STOPS`].
     pub fn record_stop(&mut self, serial: u32, stop: SteamStopRecord) {
-        let stops = &mut self.machine_mut(serial).stops;
-        stops.push(stop);
-        if stops.len() > MAX_STOPS {
-            let excess = stops.len() - MAX_STOPS;
-            stops.drain(..excess);
-        }
+        self.machine_mut(serial).record_stop(stop);
     }
 }
 
@@ -490,6 +507,42 @@ mod tests {
         assert_eq!(s.add(cold), Err(AddPointError::Invalid));
     }
 
+    /// Retention trims learned points only, oldest first: a flow's guided
+    /// point survives any number of newer points at another flow.
+    #[test]
+    fn retention_never_removes_the_users_points() {
+        let mut s = SteamCalibration::default();
+        let mut guided = point(0.8, 200.0, 40.0);
+        guided.at_ms = 1;
+        s.add(guided).unwrap();
+        let mut at = 2;
+        let mut learned = |source| {
+            let mut p = point(1.6, 180.0, 36.0);
+            p.at_ms = at;
+            p.source = source;
+            at += 1;
+            p
+        };
+        for _ in 0..(MAX_POINTS + 10) {
+            s.add(learned(CalibrationSource::Learned)).unwrap();
+        }
+        assert_eq!(s.points.len(), MAX_POINTS);
+        assert_eq!(s.points[0].at_ms, 1, "the guided point stays");
+        // The oldest learned went first.
+        assert_eq!(s.points[1].at_ms, 13);
+        assert_eq!(s.flows().len(), 2);
+        // All the user's own: the next one is refused, nothing is trimmed.
+        let mut s = SteamCalibration::default();
+        for _ in 0..MAX_POINTS {
+            s.add(learned(CalibrationSource::Typed)).unwrap();
+        }
+        assert_eq!(
+            s.add(learned(CalibrationSource::Guided)),
+            Err(AddPointError::Full)
+        );
+        assert_eq!(s.points.len(), MAX_POINTS);
+    }
+
     #[test]
     fn a_point_is_removed_by_its_time() {
         let mut s = SteamCalibration::default();
@@ -520,7 +573,7 @@ mod tests {
                     flow_ml_s: Some(1.5),
                     timeout_s: Some(34.0),
                     from_milk: true,
-                    by: SteamStopBy::Timer,
+                    by: SteamStopBy::Machine,
                 },
             );
         }

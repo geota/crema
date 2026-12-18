@@ -5562,6 +5562,21 @@ impl CremaBridge {
         Ok(self.core().active_vessel(role))
     }
 
+    /// The user typed a steam time (#847): it wins over a time set from
+    /// milk weight, on the idle rule. A JSON [`CoreOutput`]. See
+    /// `CremaCore::set_steam_time`.
+    pub fn set_steam_time(&self, seconds: f32) -> String {
+        self.emit(self.core().set_steam_time(seconds))
+    }
+
+    /// The shell's outcome for one `De1ShotSettingsWhenIdle` write (`data`
+    /// as the core emitted it, `delivered` = it reached the DE1; false when
+    /// its idle guard held it or it failed), #847. A JSON [`CoreOutput`].
+    /// See `CremaCore::shot_settings_write_result`.
+    pub fn shot_settings_write_result(&self, data: Vec<u8>, delivered: bool) -> String {
+        self.emit(self.core().shot_settings_write_result(&data, delivered))
+    }
+
     /// Turn "Steam from milk weight" on or off (#847; on by default, inert
     /// without a calibration). A JSON [`CoreOutput`].
     pub fn set_steam_from_milk(&self, enabled: bool) -> String {

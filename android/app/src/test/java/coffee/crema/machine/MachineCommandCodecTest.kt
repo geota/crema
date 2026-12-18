@@ -173,7 +173,7 @@ class MachineCommandCodecTest {
         assertEquals(null, MachineCommand.SetQc(QcField.STEAM_TEMP, 0f).refusal()) // heater off
         assertEquals(null, MachineCommand.SetQc(QcField.STEAM_TEMP, 148f).refusal())
         assertNotNull(MachineCommand.SetQc(QcField.STEAM_TEMP, 120f).refusal()) // the band the firmware snaps to off
-        assertNotNull(MachineCommand.SetQc(QcField.STEAM_TIME, 61f).refusal())
+        assertNotNull(MachineCommand.SetQc(QcField.STEAM_TIME, 121f).refusal()) // over the 120 s cap (#847)
         assertNotNull(MachineCommand.SetQc(QcField.HOT_WATER_VOLUME, 501f).refusal())
         assertNotNull(MachineCommand.SetQc(QcField.FLUSH_TEMP, Float.NaN).refusal())
     }

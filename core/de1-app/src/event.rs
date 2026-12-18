@@ -1332,6 +1332,14 @@ pub enum WriteTarget {
     De1RequestedState,
     /// The DE1 steam / hot-water `ShotSettings` characteristic (`cuuid_0B`).
     De1ShotSettings,
+    /// The same characteristic (`cuuid_0B`), for a packet that changes the
+    /// steam timeout (#847). The core builds one only while the DE1 is
+    /// `Idle`; the shell writes it only if, when it reaches the head of the
+    /// queue, its last `MachineStateChanged` is still `Idle` on the same
+    /// connection (the profile writes' guard, for this packet), and reports
+    /// the outcome to `shot_settings_write_result`. A queued timeout change
+    /// never reaches a DE1 that started steaming.
+    De1ShotSettingsWhenIdle,
     /// The DE1 `ReadFromMMR` characteristic (`cuuid_05`) — an MMR read request
     /// is *written* here; the DE1 answers on the same characteristic's notify.
     De1MmrRequest,
