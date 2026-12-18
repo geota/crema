@@ -99,7 +99,7 @@ class DamagedReplayCaptureVmTest {
 
         assertTrue(VmHarness.log(vm).any { "PRIMARY (live BLE)" in it }, "no capture left to play: live Bluetooth")
         assertEquals(cut, keptAside(newest).single().readText())
-        assertEquals("primary", vm.ui.value.proxyRole)
+        assertEquals("primary", vm.ui.value.multiDevice.proxyRole)
     }
 
     @Test
@@ -119,7 +119,7 @@ class DamagedReplayCaptureVmTest {
         assertContentEquals(zeros, newest.readBytes(), "left where it is")
         assertTrue(keptAside(newest).isEmpty())
         assertEquals(null, vm.ui.value.keptAsideNotice, "nothing was kept aside, so nothing says so")
-        assertEquals("primary", vm.ui.value.proxyRole)
+        assertEquals("primary", vm.ui.value.multiDevice.proxyRole)
     }
 
     @Test

@@ -349,7 +349,7 @@ class MainViewModel @JvmOverloads constructor(
     )
 
     /** Whether this device sends webhooks: it holds the DE1 (not a remote, not a replay). */
-    internal fun webhooksSendHere(): Boolean = _ui.value.let { it.mirror == null && !it.replayPrimary }
+    internal fun webhooksSendHere(): Boolean = _ui.value.let { it.mirror == null && !it.multiDevice.replayPrimary }
 
     /** Outgoing webhooks (#661): the core's rules; only the device holding the DE1 sends. */
     private val webhooks: coffee.crema.net.WebhookSender by lazy {
@@ -1174,15 +1174,17 @@ class MainViewModel @JvmOverloads constructor(
         onModeApplied = { role, host, port ->
             _ui.update {
                 it.copy(
-                    proxyRole = role,
-                    // Keep the secondary target sticky across mode changes: only a
-                    // `secondary` switch updates host/port. Otherwise stopping a mirror
-                    // (→ normal) would wipe the debug/manual peer from the picker, so on
-                    // a network with no NSD you couldn't re-mirror without re-seeding it.
-                    proxyPrimaryHost = if (role == "secondary") host else it.proxyPrimaryHost,
-                    proxyPrimaryPort = if (role == "secondary") port else it.proxyPrimaryPort,
-                    // A new remote target's Welcome names its hub again.
-                    mirroringPrimaryName = "",
+                    multiDevice = it.multiDevice.copy(
+                        proxyRole = role,
+                        // Keep the secondary target sticky across mode changes: only a
+                        // `secondary` switch updates host/port. Otherwise stopping a mirror
+                        // (→ normal) would wipe the debug/manual peer from the picker, so on
+                        // a network with no NSD you couldn't re-mirror without re-seeding it.
+                        proxyPrimaryHost = if (role == "secondary") host else it.multiDevice.proxyPrimaryHost,
+                        proxyPrimaryPort = if (role == "secondary") port else it.multiDevice.proxyPrimaryPort,
+                        // A new remote target's Welcome names its hub again.
+                        mirroringPrimaryName = "",
+                    ),
                 )
             }
             persistPrefs()
@@ -1200,7 +1202,7 @@ class MainViewModel @JvmOverloads constructor(
         onTargetMoved = { host, port ->
             viewModelScope.launch {
                 settings.ready.await()
-                _ui.update { it.copy(proxyPrimaryHost = host, proxyPrimaryPort = port) }
+                _ui.update { it.copy(multiDevice = it.multiDevice.copy(proxyPrimaryHost = host, proxyPrimaryPort = port)) }
                 persistPrefs()
             }
         },
@@ -1229,7 +1231,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     private val localNetwork = LocalNetworkGate(
         isGranted = { hasLocalNetworkAccess() },
-        publish = { access -> _ui.update { it.copy(localNetwork = access) } },
+        publish = { access -> _ui.update { it.copy(multiDevice = it.multiDevice.copy(localNetwork = access)) } },
         notify = { notifyUser(it) },
         onGranted = { proxy.onLocalNetworkGranted() },
         // Headless, nobody can answer the dialog: never ask, run nothing.
@@ -2209,39 +2211,41 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 _ui.update {
                     it.copy(
-                        peers = ps.peers,
-                        mirrorReconnecting = ps.mirrorReconnecting,
-                        mirrorViewOnly = ps.mirrorViewOnly,
-                        pendingPairing = ps.pendingPairing,
-                        pairingSecondsLeft = ps.pairingSecondsLeft,
-                        pairingLockedSecondsLeft = ps.pairingLockedSecondsLeft,
-                        // Relay v4: the pins are the paired devices (never persisted with the prefs).
-                        pairedDevices = ps.pairedRemotes.map { r -> PairedDevice(r.id, r.name, r.scope == "control", r.lastSeenMs) },
-                        remoteConnecting = ps.remoteConnecting,
-                        pairedHubs = ps.pairedHubs,
-                        relayPairing = ps.pairing,
-                        relayKeysUnavailable = ps.relayKeysUnavailable,
-                        relayKeysDamaged = ps.relayKeysDamaged,
-                        relayKeyResetNotice = ps.keyResetNotice,
-                        relayNeedsRepair = ps.needsRepair,
-                        relayUpgradeNotice = ps.upgradeNotice,
-                        remotes = ps.remotes,
+                        multiDevice = it.multiDevice.copy(
+                            peers = ps.peers,
+                            mirrorReconnecting = ps.mirrorReconnecting,
+                            mirrorViewOnly = ps.mirrorViewOnly,
+                            pendingPairing = ps.pendingPairing,
+                            pairingSecondsLeft = ps.pairingSecondsLeft,
+                            pairingLockedSecondsLeft = ps.pairingLockedSecondsLeft,
+                            // Relay v4: the pins are the paired devices (never persisted with the prefs).
+                            pairedDevices = ps.pairedRemotes.map { r -> PairedDevice(r.id, r.name, r.scope == "control", r.lastSeenMs) },
+                            remoteConnecting = ps.remoteConnecting,
+                            pairedHubs = ps.pairedHubs,
+                            relayPairing = ps.pairing,
+                            relayKeysUnavailable = ps.relayKeysUnavailable,
+                            relayKeysDamaged = ps.relayKeysDamaged,
+                            relayKeyResetNotice = ps.keyResetNotice,
+                            relayNeedsRepair = ps.needsRepair,
+                            relayUpgradeNotice = ps.upgradeNotice,
+                            remotes = ps.remotes,
+                            // The Welcome names the hub before its first snapshot does.
+                            mirroringPrimaryName = ps.hubName.ifBlank { it.multiDevice.mirroringPrimaryName },
+                            remoteHubHasMachine = ps.hubHasMachine,
+                            refindGaveUp = ps.refindGaveUp,
+                            hubStoppedHosting = ps.hubStoppedHosting,
+                            hubHoldingMachine = if (ps.role == "normal") {
+                                ps.peers.firstOrNull { p -> p.isMirrorSource && p.id != proxy.instanceId }
+                            } else {
+                                null
+                            },
+                            pairedHubPinned = ps.pairedHubPinned,
+                        ),
                         // The link to the hub dropped: pending edits become
                         // unconfirmed (never resent) until it's back.
                         mirror = it.mirror?.let { m ->
                             if (ps.mirrorReconnecting && !m.reconnecting) m.reconnectingNow() else m
                         },
-                        // The Welcome names the hub before its first snapshot does.
-                        mirroringPrimaryName = ps.hubName.ifBlank { it.mirroringPrimaryName },
-                        remoteHubHasMachine = ps.hubHasMachine,
-                        refindGaveUp = ps.refindGaveUp,
-                        hubStoppedHosting = ps.hubStoppedHosting,
-                        hubHoldingMachine = if (ps.role == "normal") {
-                            ps.peers.firstOrNull { p -> p.isMirrorSource && p.id != proxy.instanceId }
-                        } else {
-                            null
-                        },
-                        pairedHubPinned = ps.pairedHubPinned,
                     )
                 }
             }
@@ -4659,8 +4663,8 @@ class MainViewModel @JvmOverloads constructor(
      * replay, partial cold hydration, or a role in transition. */
     internal fun noticeMachine(): coffee.crema.NoticeMachine? {
         val state = _ui.value
-        if (!devicesHydrated || state.mirror != null || proxy.state.value.role != state.proxyRole) return null
-        return coffee.crema.NoticeMachine.of(connection.state.value.rememberedDe1Address, state.proxyRole, state.replayPrimary)
+        if (!devicesHydrated || state.mirror != null || proxy.state.value.role != state.multiDevice.proxyRole) return null
+        return coffee.crema.NoticeMachine.of(connection.state.value.rememberedDe1Address, state.multiDevice.proxyRole, state.multiDevice.replayPrimary)
     }
 
     private fun noticeMachineReady(machine: coffee.crema.NoticeMachine): Boolean {
@@ -4690,7 +4694,7 @@ class MainViewModel @JvmOverloads constructor(
      * later doesn't post a stale reminder.
      */
     private fun checkDescaleDue(state: coffee.crema.core.MaintenanceState, readout: coffee.crema.core.MaintenanceReadout?) {
-        if (readout == null || _ui.value.mirror != null || _ui.value.proxyRole == "secondary") return
+        if (readout == null || _ui.value.mirror != null || _ui.value.multiDevice.proxyRole == "secondary") return
         val app = getApplication<Application>()
         val notified = coffee.crema.NotificationSwitches.descaleNotifiedFor(app)
         if (!coffee.crema.descaleNoticeDue(readout.descaleEnabled, readout.descaleOk, state.descaleAtMs, notified)) return
@@ -5095,7 +5099,7 @@ class MainViewModel @JvmOverloads constructor(
                 return coffee.crema.headless.Preflight.Fail("The Shot done notice is no longer current for this machine.")
             }
         }
-        if (_ui.value.proxyRole == "secondary") {
+        if (_ui.value.multiDevice.proxyRole == "secondary") {
             return coffee.crema.headless.Preflight.Fail("This device is a remote: its hub drives the DE1.")
         }
         if (connection.state.value.rememberedDe1Address == null) {
@@ -5194,7 +5198,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Debug: replay a captured shot as a fake DE1 when primary (emulator demos).
      *  Restart-to-apply (read at primary-start). Off = a real primary uses live BT. */
     fun setReplayPrimary(enabled: Boolean) {
-        if (enabled != _ui.value.replayPrimary) coffee.crema.MachineNotices.clearShotDone(getApplication())
+        if (enabled != _ui.value.multiDevice.replayPrimary) coffee.crema.MachineNotices.clearShotDone(getApplication())
         settings.setReplayPrimary(enabled)
     }
 
@@ -5341,22 +5345,22 @@ class MainViewModel @JvmOverloads constructor(
      *  [ConnectionController.connectScale]. Independent of the DE1. */
     fun connectScale() {
         if (proxy.modeChanging) return
-        if (_ui.value.proxyRole == "secondary") connection.connectScale()
+        if (_ui.value.multiDevice.proxyRole == "secondary") connection.connectScale()
         else reconnectOrPairScale(ScaleRole.Cup)
     }
 
     private fun scaleAssignmentAllowed(): Boolean = devicesHydrated && _ui.value.scaleAssignmentIdle() &&
-        _ui.value.proxyRole != "secondary" && !firmwareHolds() && !proxy.modeChanging &&
+        _ui.value.multiDevice.proxyRole != "secondary" && !firmwareHolds() && !proxy.modeChanging &&
         !runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(true)
 
     private fun scalePairingAllowed(): Boolean = scaleAssignmentAllowed() &&
-        _ui.value.proxyRole != "secondary" && _ui.value.bluetoothOn && !firmwareHolds() && !proxy.modeChanging
+        _ui.value.multiDevice.proxyRole != "secondary" && _ui.value.bluetoothOn && !firmwareHolds() && !proxy.modeChanging
 
     /** User pairing: a bounded shared scan, then an explicit role/device choice.
      * The remote's scale attach is still roster-driven, not local discovery. */
     fun pairScale(role: ScaleRole) {
         if (proxy.modeChanging) return
-        if (_ui.value.proxyRole == "secondary") {
+        if (_ui.value.multiDevice.proxyRole == "secondary") {
             if (role == ScaleRole.Cup) connectScale()
             return
         }
@@ -5446,7 +5450,7 @@ class MainViewModel @JvmOverloads constructor(
      *  scale's steady weight stops filling the dose for today. This
      *  device's own follow; a remote shows the hub's. */
     fun setDoseFollowPaused(paused: Boolean) {
-        if (_ui.value.proxyRole == "secondary") return
+        if (_ui.value.multiDevice.proxyRole == "secondary") return
         lane.route("Dose follow pause") { bridge.setDoseFollowPaused(paused) }
     }
 
@@ -5458,7 +5462,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     internal fun refreshWeightChip() {
         val ui = _ui.value
-        val relayed = if (ui.proxyRole == "secondary") ui.doseFollow?.status?.string else null
+        val relayed = if (ui.multiDevice.proxyRole == "secondary") ui.doseFollow?.status?.string else null
         val recipe = ui.guidedBrew.phase in RECIPE_RUN_PHASES
         val shows = runCatching {
             json.decodeFromString(
@@ -5480,7 +5484,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Brew's one-scale "Use 18.3 g as dose" (#665): the cup scale's steady
      *  weight, as the core offers it, becomes this cup's dose. */
     fun useCupWeightAsDose() {
-        if (_ui.value.proxyRole == "secondary") return
+        if (_ui.value.multiDevice.proxyRole == "secondary") return
         lane.route("Use cup weight as dose") {
             bridge.useCupWeightAsDose(android.os.SystemClock.elapsedRealtime().toULong(), System.currentTimeMillis().toULong())
         }
@@ -5489,7 +5493,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Connect a dose scale beside the cup scale (#665): a scan that passes
      *  over the cup scale. */
     fun connectDoseScale() {
-        if (_ui.value.proxyRole == "secondary" || proxy.modeChanging || scalePairing.pending) return
+        if (_ui.value.multiDevice.proxyRole == "secondary" || proxy.modeChanging || scalePairing.pending) return
         if (doseConnection.state.value.rememberedAddress != null) doseConnection.connectRemembered()
         else pairScale(ScaleRole.Dose)
     }
@@ -5497,14 +5501,14 @@ class MainViewModel @JvmOverloads constructor(
     fun reconnectOrPairScale(role: ScaleRole) {
         if (proxy.modeChanging || scalePairing.pending) return
         if (role == ScaleRole.Dose) { connectDoseScale(); return }
-        if (_ui.value.proxyRole == "secondary") connectScale()
+        if (_ui.value.multiDevice.proxyRole == "secondary") connectScale()
         else if (connection.state.value.rememberedScaleAddress != null) connection.connectRememberedScale()
         else pairScale(role)
     }
 
     /** Disconnect without changing the remembered dose assignment. */
     fun disconnectDoseScale() {
-        if (_ui.value.proxyRole == "secondary") return
+        if (_ui.value.multiDevice.proxyRole == "secondary") return
         scalePairing.cancelRole(ScaleRole.Dose)
         _ui.update { it.copy(doseScale = it.doseScale.copy(caps = null, battery = null, model = null, lastPress = null)) }
         doseConnection.disconnect(forget = false)

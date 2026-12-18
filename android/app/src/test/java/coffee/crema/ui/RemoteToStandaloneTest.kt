@@ -159,7 +159,7 @@ class RemoteToStandaloneTest {
     fun `hub mode on with the hub gone adopts the hub's settings on confirm`() {
         val vm = remoteWithPendingEdit()
         fixture.kill()
-        VmHarness.idleUntil("the hub gone") { vm.ui.value.mirrorReconnecting }
+        VmHarness.idleUntil("the hub gone") { vm.ui.value.multiDevice.mirrorReconnecting }
         vm.setHubMode(true)
         VmHarness.idle()
         assertNotNull(vm.ui.value.adoptPrompt)

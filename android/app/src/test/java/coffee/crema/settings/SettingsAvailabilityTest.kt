@@ -4,6 +4,7 @@ import coffee.crema.ble.proxy.Golden
 import coffee.crema.machine.MachineCommand
 import coffee.crema.machine.QcField
 import coffee.crema.ui.MainUiState
+import coffee.crema.ui.MultiDeviceUi
 import coffee.crema.ui.SettingAvailability
 import coffee.crema.ui.SettingAvailability.EDITABLE
 import coffee.crema.ui.SettingAvailability.OFFLINE
@@ -43,7 +44,10 @@ class SettingsAvailabilityTest {
     private val echoed = setOf(Setting.SCALE_VOLUME, Setting.SCALE_STANDBY, Setting.SCALE_FLOW_SMOOTHING, Setting.SCALE_AUTO_STOP)
 
     private fun remote(snapshot: ConfigSnapshot? = v4, scale: Set<Setting> = echoed) = MainUiState(
-        proxyRole = "secondary", mirroringPrimaryName = "Kitchen tablet", scaleEchoed = scale,
+        multiDevice = MultiDeviceUi(
+            proxyRole = "secondary",
+ mirroringPrimaryName = "Kitchen tablet",
+        ), scaleEchoed = scale,
         mirror = MirroredSettings(snapshot = snapshot, hubName = "Kitchen tablet"),
     )
 
@@ -68,7 +72,7 @@ class SettingsAvailabilityTest {
     @Test
     fun `everything is editable on a normal device or a hub`() {
         for (role in listOf("normal", "primary")) {
-            val ui = MainUiState(proxyRole = role)
+            val ui = MainUiState(multiDevice = MultiDeviceUi(proxyRole = role))
             for (s in Setting.entries) {
                 assertEquals(EDITABLE, ui.availability(s), "$role $s")
                 assertNull(ui.availabilityNote(s))
@@ -96,7 +100,7 @@ class SettingsAvailabilityTest {
 
     @Test
     fun `a view-only remote can't edit relayed settings`() {
-        val ui = remote().copy(mirrorViewOnly = true)
+        val ui = remote().run { copy(multiDevice = multiDevice.copy(mirrorViewOnly = true)) }
         for (s in Setting.entries) assertEquals(expected(s, true, false, v4, echoed), ui.availability(s), "$s")
         assertEquals(VIEW_ONLY, ui.availability(Setting.AUTO_TARE))
         assertEquals(READ_ONLY, ui.availability(Setting.PRE_FLUSH))
@@ -106,7 +110,7 @@ class SettingsAvailabilityTest {
 
     @Test
     fun `a reconnecting remote shows relayed settings offline`() {
-        for (ui in listOf(remote().copy(mirrorReconnecting = true), remote().let { it.copy(mirror = it.mirror!!.reconnectingNow()) })) {
+        for (ui in listOf(remote().run { copy(multiDevice = multiDevice.copy(mirrorReconnecting = true)) }, remote().let { it.copy(mirror = it.mirror!!.reconnectingNow()) })) {
             for (s in Setting.entries) assertEquals(expected(s, false, true, v4, echoed), ui.availability(s), "$s")
             assertEquals(OFFLINE, ui.availability(Setting.QC_GRIND))
             assertEquals(READ_ONLY, ui.availability(Setting.QC_STEAM_TIME))
@@ -166,7 +170,7 @@ class SettingsAvailabilityTest {
         assertEquals(UNKNOWN, volumeOnly.availability(Setting.SCALE_STANDBY))
         val all = remote()
         for (s in echoed) assertEquals(READ_ONLY, all.availability(s), "$s after its echo")
-        for (ui in listOf(none, all, all.copy(mirrorViewOnly = true))) {
+        for (ui in listOf(none, all, all.copy(multiDevice = all.multiDevice.copy(mirrorViewOnly = true)))) {
             for (s in listOf(Setting.SCALE_ANTI_MISTOUCH, Setting.SCALE_MODE)) {
                 assertEquals(UNKNOWN, ui.availability(s), "$s")
                 assertEquals("Change on Kitchen tablet", ui.availabilityNote(s))
@@ -186,7 +190,7 @@ class SettingsAvailabilityTest {
     @Test
     fun `reset preferences names whose they are`() {
         assertEquals("Reset preferences", resetPreferencesTitle(MainUiState()))
-        assertEquals("Reset preferences", resetPreferencesTitle(MainUiState(proxyRole = "primary")))
+        assertEquals("Reset preferences", resetPreferencesTitle(MainUiState(multiDevice = MultiDeviceUi(proxyRole = "primary"))))
         assertEquals("Reset this device's preferences", resetPreferencesTitle(remote()))
     }
 }

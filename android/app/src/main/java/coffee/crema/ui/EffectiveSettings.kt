@@ -204,8 +204,8 @@ fun MainUiState.availability(setting: coffee.crema.settings.Setting): SettingAva
     if (!knownOnRemote(setting)) return SettingAvailability.UNKNOWN
     return when (setting.onRemote) {
         coffee.crema.settings.OnRemote.RELAYED -> when {
-            mirrorViewOnly -> SettingAvailability.VIEW_ONLY
-            m.reconnecting || mirrorReconnecting -> SettingAvailability.OFFLINE
+            multiDevice.mirrorViewOnly -> SettingAvailability.VIEW_ONLY
+            m.reconnecting || multiDevice.mirrorReconnecting -> SettingAvailability.OFFLINE
             setting in m.unconfirmed -> SettingAvailability.UNCONFIRMED
             setting in m.pending -> SettingAvailability.PENDING
             else -> SettingAvailability.VIA_HUB

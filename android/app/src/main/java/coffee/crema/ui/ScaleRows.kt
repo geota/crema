@@ -27,7 +27,7 @@ internal fun ScaleRole.row(): ScaleRowRole = if (this == ScaleRole.Cup) ScaleRow
 
 /** The role's link: on a remote, the hub's report. */
 internal fun MainUiState.scaleLink(role: ScaleRowRole): ScaleLink {
-    if (proxyRole == "secondary") {
+    if (multiDevice.proxyRole == "secondary") {
         return if (scaleRoleView(role.core).connected) ScaleLink.CONNECTED else ScaleLink.DISCONNECTED
     }
     val brew = role == ScaleRowRole.BREW
@@ -47,7 +47,7 @@ internal fun scaleLink(state: ScaleBleManager.State, reconnecting: Boolean): Sca
 /** Whether the role has a scale: remembered, its link up or coming up, or
  *  (on a remote) the hub reports one. */
 internal fun MainUiState.scaleAssigned(role: ScaleRowRole): Boolean {
-    if (proxyRole == "secondary") {
+    if (multiDevice.proxyRole == "secondary") {
         return if (role == ScaleRowRole.BREW) mirror?.snapshot?.brewScale != null else mirror?.doseScale != null
     }
     val remembered = if (role == ScaleRowRole.BREW) rememberedScaleAddress != null else doseScale.rememberedAddress != null

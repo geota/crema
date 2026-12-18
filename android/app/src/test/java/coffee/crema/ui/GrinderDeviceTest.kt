@@ -63,7 +63,7 @@ class GrinderDeviceTest {
 
     @Test
     fun `a remote never shows the grinder, the hub holds it`() {
-        val s = state(true, motto).copy(proxyRole = "secondary")
+        val s = state(true, motto).run { copy(multiDevice = multiDevice.copy(proxyRole = "secondary")) }
         assertFalse(s.hasBluetoothGrinder)
         assertFalse(s.showGrinderDevice)
     }

@@ -131,10 +131,12 @@ internal class SettingsController(
                 activeRecipeId = p.activeRecipeId,
                 lastBrewLogMethod = p.lastBrewLogMethod,
             ),
-            proxyRole = p.proxyRole,
-            proxyPrimaryHost = p.proxyPrimaryHost,
-            proxyPrimaryPort = p.proxyPrimaryPort,
-            replayPrimary = p.replayPrimary,
+            multiDevice = it.multiDevice.copy(
+                proxyRole = p.proxyRole,
+                proxyPrimaryHost = p.proxyPrimaryHost,
+                proxyPrimaryPort = p.proxyPrimaryPort,
+                replayPrimary = p.replayPrimary,
+            ),
             companionDeclined = p.companionDeclined,
             rememberedGrinderAddress = p.grinderAddress,
             rememberedGrinderName = p.grinderName,
@@ -308,10 +310,10 @@ internal class SettingsController(
         de1CompanionId = companionIdFor(connectionState().rememberedDe1Address),
         scaleCompanionId = companionIdFor(connectionState().rememberedScaleAddress),
         companionDeclined = uiState().companionDeclined,
-        proxyRole = uiState().proxyRole,
-        proxyPrimaryHost = uiState().proxyPrimaryHost,
-        proxyPrimaryPort = uiState().proxyPrimaryPort,
-        replayPrimary = uiState().replayPrimary,
+        proxyRole = uiState().multiDevice.proxyRole,
+        proxyPrimaryHost = uiState().multiDevice.proxyPrimaryHost,
+        proxyPrimaryPort = uiState().multiDevice.proxyPrimaryPort,
+        replayPrimary = uiState().multiDevice.replayPrimary,
     )
 
     /** [persistPrefs], awaited: the T6 commit saves the adopted values before
@@ -508,19 +510,19 @@ internal class SettingsController(
     }
 
     fun setProxyPrimaryHost(host: String) {
-        updateUi { it.copy(proxyPrimaryHost = host.trim()) }
+        updateUi { it.copy(multiDevice = it.multiDevice.copy(proxyPrimaryHost = host.trim())) }
         persistPrefs()
     }
 
     fun setProxyPrimaryPort(port: Int) {
-        updateUi { it.copy(proxyPrimaryPort = port) }
+        updateUi { it.copy(multiDevice = it.multiDevice.copy(proxyPrimaryPort = port)) }
         persistPrefs()
     }
 
     /** Debug: replay a captured shot as a fake DE1 when primary (emulator demos).
      *  Restart-to-apply (read at primary-start). Off = a real primary uses live BT. */
     fun setReplayPrimary(enabled: Boolean) {
-        updateUi { it.copy(replayPrimary = enabled) }
+        updateUi { it.copy(multiDevice = it.multiDevice.copy(replayPrimary = enabled)) }
         persistPrefs()
     }
 

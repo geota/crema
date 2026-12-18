@@ -37,6 +37,7 @@ import coffee.crema.ui.ConnectedGrinderUi
 import coffee.crema.ui.GrinderLinkStatus
 import coffee.crema.ui.LiveTelemetry
 import coffee.crema.ui.MainUiState
+import coffee.crema.ui.MultiDeviceUi
 import coffee.crema.ui.components.CremaNavigationRail
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.rowViewOf
@@ -192,7 +193,10 @@ class GrinderDevicesSheetTest {
     fun `remote displays assigned hub roles and never exposes local assignment actions`() {
         val hub = coffee.crema.settings.DoseScaleSnapshot(connected = false, name = "Hub dose", shortId = "…1234")
         val brew = coffee.crema.settings.DoseScaleSnapshot(connected = true, name = "Hub brew", shortId = "…5678")
-        val ui = MainUiState(proxyRole = "secondary", rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "Local brew",
+        val ui = MainUiState(
+multiDevice = MultiDeviceUi(
+proxyRole = "secondary",
+), rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "Local brew",
             mirror = coffee.crema.settings.MirroredSettings(snapshot = coffee.crema.ui.RemoteFixture.S.copy(brewScale = brew, doseScale = hub), doseScale = hub))
         show(ui, wide = false)
         for (wide in listOf(false, true)) {
