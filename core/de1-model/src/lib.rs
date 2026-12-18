@@ -21,4 +21,4 @@ pub use sim::{
     De1Params, Ending, Reading, ScaleCounts, ScaleMode, ScalePace, SimCup, SimDe1, SimLane,
     SimLink, SimScale,
 };
-pub use world::{Coverage, Op, World};
+pub use world::{Coverage, MILK_JUG_G, Op, World};

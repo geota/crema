@@ -217,6 +217,7 @@ class MainViewModel @JvmOverloads constructor(
         readState = { ble.readState() },
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
+        shotSettingsWriteResult = { data, delivered -> bridge.shotSettingsWriteResult(data, delivered) },
         acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong()) },
         faults = faults,
         afterOutputApplied = {
@@ -1678,6 +1679,8 @@ class MainViewModel @JvmOverloads constructor(
             firmwareCtl.setupDone = false
             session.sweepRunner.onDropped()
             presence.linkIdleSleep(false)
+            // A steam-timeout packet still queued was for this link (#847).
+            lane.de1LinkLost()
             // The last state the DE1 reported is history once the link is
             // gone. Until the next connect's StateInfo seed read lands, the
             // Brew hero must say "syncing", not replay "Idle" from before the

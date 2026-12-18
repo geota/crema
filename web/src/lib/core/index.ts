@@ -1135,6 +1135,18 @@ export interface CremaCore {
 	 * a Bengle's wake-schedule push lands once all its writes did.
 	 */
 	onMmrWriteResult(data: Uint8Array, ok: boolean): Promise<CoreOutput>;
+	/**
+	 * Report one `De1ShotSettingsWhenIdle` write's outcome
+	 * (`CremaCore::shot_settings_write_result`, #847): `delivered` false when
+	 * its idle guard held it or it failed, so the core writes it again on the
+	 * next idle DE1.
+	 */
+	shotSettingsWriteResult(data: Uint8Array, delivered: boolean): Promise<CoreOutput>;
+	/**
+	 * The user typed a steam time (`CremaCore::set_steam_time`, #847): it wins
+	 * over a time set from milk weight.
+	 */
+	setSteamTime(seconds: number): Promise<CoreOutput>;
 	/** Tell the firmware whether the user is present (distinct from feature flags). */
 	setUserPresent(present: boolean): Promise<CoreOutput>;
 	/** Set the firmware feature-flag bitmask (distinct from user-present). */
@@ -1944,6 +1956,12 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async onMmrWriteResult(data, ok) {
 			return parseOutput(bridge.on_mmr_write_result(data, ok));
+		},
+		async shotSettingsWriteResult(data, delivered) {
+			return parseOutput(bridge.shot_settings_write_result(data, delivered));
+		},
+		async setSteamTime(seconds) {
+			return parseOutput(bridge.set_steam_time(seconds));
 		},
 		async setUserPresent(present) {
 			return parseOutput(bridge.set_user_present(present));

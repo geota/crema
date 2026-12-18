@@ -66,7 +66,7 @@ class RestoreResweepTest {
         // settled one would write the restored dose here.
         val out = coreJson.decodeFromString(CoreOutput.serializer(), bridge.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL))
         assertTrue(
-            out.commands.filterIsInstance<Command.WriteCharacteristic>().none { it.content.target == WriteTarget.De1ShotSettings },
+            out.commands.filterIsInstance<Command.WriteCharacteristic>().none { it.content.target == WriteTarget.De1ShotSettings || it.content.target == WriteTarget.De1ShotSettingsWhenIdle },
             "no packet before the on-ready sweep",
         )
     }

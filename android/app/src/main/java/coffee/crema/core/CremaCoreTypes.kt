@@ -1982,6 +1982,37 @@ data class ButtonMapEntry (
 	val action: ButtonAction
 )
 
+/// How a calibration point was made.
+@Serializable
+enum class CalibrationSource(val string: String) {
+	/// The guided calibration: weighed, steamed, stopped when right.
+	@SerialName("guided")
+	Guided("guided"),
+	/// Typed in by hand.
+	@SerialName("typed")
+	Typed("typed"),
+	/// From a stop the user made before the timer (A10, off by default).
+	@SerialName("learned")
+	Learned("learned"),
+}
+
+/// One steaming the user judged right.
+@Serializable
+data class CalibrationPoint (
+	/// The steam flow it ran at, ml/s.
+	val flowMlS: Float,
+	/// The milk steamed, grams.
+	val milkG: Float,
+	/// How long steam flowed, seconds.
+	val seconds: Float,
+	/// The guessed finish, °C.
+	val finishC: Float,
+	/// When it was made, Unix ms (0 when unknown). It names the point for
+	/// removal.
+	val atMs: Long,
+	val source: CalibrationSource
+)
+
 /// Generated type representing the anonymous struct variant `OutOfRange` of the `CalibrationRefusal` Rust enum
 @Serializable
 data class CalibrationRefusalOutOfRangeInner (
@@ -3193,6 +3224,18 @@ data class EventSteamClogSuspectedInner (
 	val reason: SteamClogReason
 )
 
+/// Generated type representing the anonymous struct variant `SteamFromMilk` of the `Event` Rust enum
+@Serializable
+data class EventSteamFromMilkInner (
+	val view: SteamMilkView
+)
+
+/// Generated type representing the anonymous struct variant `SteamStopRecorded` of the `Event` Rust enum
+@Serializable
+data class EventSteamStopRecordedInner (
+	val record: SteamStopRecord
+)
+
 /// Generated type representing the anonymous struct variant `SteamEcoModeChanged` of the `Event` Rust enum
 @Serializable
 data class EventSteamEcoModeChangedInner (
@@ -3964,6 +4007,23 @@ sealed class Event {
 	@Serializable
 	@SerialName("SteamClogSuspected")
 	data class SteamClogSuspected(val content: EventSteamClogSuspectedInner): Event()
+	/// Steam time from milk weight (#847): the Steam card's "from milk
+	/// weight" state changed (a weigh, a computed or set time, a status).
+	/// A remote shows the hub's from its snapshot.
+	@Serializable
+	@SerialName("SteamFromMilk")
+	data class SteamFromMilk(val content: EventSteamFromMilkInner): Event()
+	/// The steam calibration or its stop records changed: the shell saves
+	/// [`CremaCore::steam_calibration_json`](crate::CremaCore::steam_calibration_json)
+	/// (device-local, never in a backup).
+	@Serializable
+	@SerialName("SteamCalibrationChanged")
+	object SteamCalibrationChanged: Event()
+	/// A steam session ended (A11, #847): its stop, for the Done card's
+	/// "Use 24 s for 128 g as a calibration point?".
+	@Serializable
+	@SerialName("SteamStopRecorded")
+	data class SteamStopRecorded(val content: EventSteamStopRecordedInner): Event()
 	/// Steam eco mode engaged or disengaged. When it changes, an accompanying
 	/// [`Command`] rewrites the DE1's steam target temperature.
 	@Serializable
@@ -11278,6 +11338,13 @@ data class StartShotResult (
 	val output: CoreOutput
 )
 
+/// One machine's calibration points.
+@Serializable
+data class SteamCalibration (
+	/// Oldest first, at most [`MAX_POINTS`].
+	val points: List<CalibrationPoint>
+)
+
 /// The steam / hot-water targets the shells own in the DE1's combined
 /// settings packet (cuuid_0B), the input to
 /// [`set_steam_hotwater_targets`](CremaCore::set_steam_hotwater_targets).
@@ -11296,6 +11363,102 @@ data class SteamHotWaterTargets (
 	/// The hot-water dose: time, volume or ratio (see
 	/// [`de1_domain::hot_water`]).
 	val hotWater: HotWaterDose
+)
+
+/// Where steam from milk weight stands, for the Steam card.
+@Serializable
+enum class SteamMilkStatus(val string: String) {
+	/// "Steam from milk weight" is off.
+	@SerialName("off")
+	Off("off"),
+	/// A recipe is armed or running: its Steam step sets the time (#855).
+	@SerialName("recipe")
+	Recipe("recipe"),
+	/// The steam heater is off (0 °C, or 1–134 °C snapped to it): nothing
+	/// is computed.
+	@SerialName("steamOff")
+	SteamOff("steamOff"),
+	/// No milk on a scale (or the jug is lifted: the last time stays).
+	@SerialName("noMilk")
+	NoMilk("noMilk"),
+	/// Milk is on, not steady yet.
+	@SerialName("weighing")
+	Weighing("weighing"),
+	/// Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G): the timer is left alone.
+	@SerialName("tooLittle")
+	TooLittle("tooLittle"),
+	/// More milk than the jug holds: no write.
+	@SerialName("overCapacity")
+	OverCapacity("overCapacity"),
+	/// No calibration on this DE1 (or its serial isn't known yet).
+	@SerialName("notCalibrated")
+	NotCalibrated("notCalibrated"),
+	/// The steam flow set is outside the calibrated ones (or not known).
+	@SerialName("flowNotCalibrated")
+	FlowNotCalibrated("flowNotCalibrated"),
+	/// Computed, not on the DE1 yet: it isn't idle (set after this one), or
+	/// the write is on its way.
+	@SerialName("waiting")
+	Waiting("waiting"),
+	/// The DE1 holds the steam time set from the milk weight.
+	@SerialName("set")
+	Set("set"),
+	/// The steam time was typed over: manual until the next milk weigh.
+	@SerialName("manual")
+	Manual("manual"),
+}
+
+/// The Steam card's "from milk weight" state ([`Event::SteamFromMilk`]).
+@Serializable
+data class SteamMilkView (
+	val status: SteamMilkStatus,
+	/// The milk weighed now, grams.
+	val milkG: Float? = null,
+	/// The steam time for it, whole seconds.
+	val seconds: Float? = null,
+	/// The steam flow set, ml/s, when known.
+	val flowMlS: Float? = null,
+	/// The time set from milk on the DE1, seconds.
+	val appliedS: Float? = null,
+	/// The milk it was set for, grams.
+	val appliedMilkG: Float? = null,
+	/// When it was set, core ms: "set for 142 g, 12 min ago".
+	val appliedAtMs: Long? = null
+)
+
+/// Who ended a steaming (A11).
+@Serializable
+enum class SteamStopBy(val string: String) {
+	/// A Stop from Crema (the app, or a remote through it).
+	@SerialName("app")
+	App("app"),
+	/// Crema's milk-probe stop.
+	@SerialName("probe")
+	Probe("probe"),
+	/// Ended at the machine: its own timer or a stop at the group head. The
+	/// DE1 reports no difference, so the record keeps how long steam flowed
+	/// and the timeout instead.
+	@SerialName("machine")
+	Machine("machine"),
+}
+
+/// One steam stop, recorded for the later `a + b × grams` model (A11), and
+/// what a guided or learned point is made from.
+@Serializable
+data class SteamStopRecord (
+	/// When it ended, Unix ms (0 when unknown).
+	val atMs: Long,
+	/// How long steam flowed, seconds: only the flowing substates.
+	val steamingS: Float,
+	/// The milk weighed for it, grams, when known.
+	val milkG: Float? = null,
+	/// The steam flow set, ml/s, when known.
+	val flowMlS: Float? = null,
+	/// The steam timeout the machine held, seconds, when known.
+	val timeoutS: Float? = null,
+	/// The timeout was Crema's, from the milk weight.
+	val fromMilk: Boolean,
+	val by: SteamStopBy
 )
 
 /// What a load did, for the "Your 3 guided brews are recipes now" notice.
@@ -14287,6 +14450,20 @@ enum class StartPhase(val string: String) {
 	Requested("Requested"),
 }
 
+/// Why there's no steam time for the milk.
+@Serializable
+enum class SteamCalcError(val string: String) {
+	/// No calibration point on this machine.
+	@SerialName("notCalibrated")
+	NotCalibrated("notCalibrated"),
+	/// The flow is outside the calibrated ones: no extrapolation.
+	@SerialName("outOfRange")
+	OutOfRange("outOfRange"),
+	/// Less than [`MILK_MIN_G`] of milk.
+	@SerialName("tooLittle")
+	TooLittle("tooLittle"),
+}
+
 /// Why a steam-clog warning was raised — which threshold the telemetry tripped.
 /// 
 /// `#[non_exhaustive]` so further clog signatures (e.g. a future flow-based
@@ -14856,6 +15033,15 @@ enum class WriteTarget(val string: String) {
 	/// The DE1 steam / hot-water `ShotSettings` characteristic (`cuuid_0B`).
 	@SerialName("De1ShotSettings")
 	De1ShotSettings("De1ShotSettings"),
+	/// The same characteristic (`cuuid_0B`), for a packet that changes the
+	/// steam timeout (#847). The core builds one only while the DE1 is
+	/// `Idle`; the shell writes it only if, when it reaches the head of the
+	/// queue, its last `MachineStateChanged` is still `Idle` on the same
+	/// connection (the profile writes' guard, for this packet), and reports
+	/// the outcome to `shot_settings_write_result`. A queued timeout change
+	/// never reaches a DE1 that started steaming.
+	@SerialName("De1ShotSettingsWhenIdle")
+	De1ShotSettingsWhenIdle("De1ShotSettingsWhenIdle"),
 	/// The DE1 `ReadFromMMR` characteristic (`cuuid_05`) — an MMR read request
 	/// is *written* here; the DE1 answers on the same characteristic's notify.
 	@SerialName("De1MmrRequest")

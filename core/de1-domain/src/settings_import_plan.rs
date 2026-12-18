@@ -620,16 +620,16 @@ mod tests {
         );
     }
 
-    /// Values pass through the Settings clamps: a 120 s de1app steam timeout
-    /// lands on the 60 s Settings maximum, and a 2-minute screen saver on the
-    /// nearest choice rather than Never.
+    /// Values pass through the Settings clamps: a 200 s de1app steam timeout
+    /// lands on the 120 s Settings maximum (A13), and a 2-minute screen saver
+    /// on the nearest choice rather than Never.
     #[test]
     fn values_go_through_the_settings_clamps() {
         let p = plan(
-            "steam_max_time 120\nscreen_saver_delay 2\n",
+            "steam_max_time 200\nscreen_saver_delay 2\n",
             &default_common_settings(),
         );
-        assert_eq!(p.common.qc_steam_time_s.to_bits(), 60f32.to_bits());
+        assert_eq!(p.common.qc_steam_time_s.to_bits(), 120f32.to_bits());
         assert_eq!(p.common.idle_sleep_min, Some(15));
         let p = plan("screen_saver_delay 0\n", &default_common_settings());
         assert_eq!(p.common.idle_sleep_min, Some(0));
