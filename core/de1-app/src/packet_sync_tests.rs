@@ -1705,6 +1705,33 @@ fn a_pour_gets_its_dose_behind_an_unreported_steam_time() {
     assert_eq!(idle_only_timeouts(&idle), [40.0], "sent again on Idle");
 }
 
+/// From Idle, the pour's packet behind an unreported steam time goes
+/// idle-only: the DE1 takes both in order, and no ordinary packet moves
+/// its timeout (I31).
+#[test]
+fn a_pour_from_idle_sends_its_packet_idle_only() {
+    let mut core = connected(volume(150.0));
+    let _ = core.set_steam_time(40.0);
+    let mut edit = targets(volume(200.0));
+    edit.steam_timeout_s = 12.0;
+    let _ = core.set_steam_time(12.0);
+    let _ = core.set_steam_hotwater_targets(&edit);
+    let pour = core.request_machine_state(MachineState::HotWater);
+    assert!(packets(&pour).is_empty(), "no ordinary packet");
+    let sent: Vec<_> = idle_only_bytes(&pour)
+        .iter()
+        .filter_map(|b| ShotSettings::decode(b).ok())
+        .map(|p| (p.hot_water_volume_ml, p.steam_timeout_s))
+        .collect();
+    assert_eq!(sent, [(200.0, 12.0)]);
+    let last = pour.commands.last();
+    assert!(matches!(
+        last,
+        Some(Command::WriteCharacteristic { target: WriteTarget::De1RequestedState, data })
+            if data == &[requested_state(MachineState::HotWater)]
+    ));
+}
+
 /// #1098 review 3: a timed-out write may have landed. Steaming, no packet
 /// is built on the old timeout; the next idle DE1 is sent the new one.
 #[test]
