@@ -89,7 +89,8 @@
 	}
 	function setSteamTime(v: number): void {
 		settings.set('qcSteamTimeS', v);
-		pushSteamHotwater();
+		// The user's own time, which wins over one set from milk (#1095).
+		void app?.setSteamTime(v);
 	}
 	// Steam flow is a standalone MMR write (same re-seed-on-connect semantics).
 	function setSteamFlow(v: number): void {

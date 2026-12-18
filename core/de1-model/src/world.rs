@@ -3778,7 +3778,10 @@ impl World {
                         WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle => {
                             Some(Write {
                                 idle_only: target == WriteTarget::De1ShotSettingsWhenIdle,
-                                raced: self.lane.idle_only_pending(),
+                                // The core holds an ordinary packet while an
+                                // idle-only one is unreported (#1095): none is
+                                // built behind one, so only a reorder races.
+                                raced: false,
                                 requested: None,
                                 settings: Some(data),
                                 profile: None,

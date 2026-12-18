@@ -2030,6 +2030,9 @@ export class CremaApp {
 					command.content.data.length === 1 &&
 					command.content.data[0] === REQUESTED_SLEEP &&
 					SLEEP_FROM.has(this.state.current.machineStateName ?? '');
+				// The guard held it: surely not written (else the outcome is
+				// unknown, #1095).
+				let held = false;
 				const guard =
 					profileBatch !== null
 						? () => {
@@ -2037,8 +2040,11 @@ export class CremaApp {
 								return !skipped;
 							}
 						: idleOnly
-							? () =>
-									this.state.current.machineStateName === 'Idle' && idleLink === this.#de1Link
+							? () => {
+									held =
+										this.state.current.machineStateName !== 'Idle' || idleLink !== this.#de1Link;
+									return !held;
+								}
 							: sleep
 								? () => {
 										const ok =
@@ -2073,7 +2079,11 @@ export class CremaApp {
 					this.applyCoreOutput(await this.core.onMmrWriteResult(data, delivered));
 				}
 				if (idleOnly) {
-					this.applyCoreOutput(await this.core.shotSettingsWriteResult(data, delivered));
+					this.applyCoreOutput(
+						delivered || held
+							? await this.core.shotSettingsWriteResult(data, delivered)
+							: await this.core.shotSettingsWriteUnknown(data)
+					);
 				}
 				if (profileBatch !== null) {
 					if (skipped) break;
@@ -3408,6 +3418,16 @@ export class CremaApp {
 			})
 		);
 		await this.refreshHotWaterTarget();
+	}
+
+	/**
+	 * The user's steam time (the Steam time steppers, which persist it), sent
+	 * as theirs (`set_steam_time`): it wins over a time set from milk weight,
+	 * even an equal one (#847, #1095). The other packet fields go through
+	 * {@link pushSteamHotwater}.
+	 */
+	async setSteamTime(seconds: number): Promise<void> {
+		this.applyCoreOutput(await this.core.setSteamTime(seconds));
 	}
 
 	/**
