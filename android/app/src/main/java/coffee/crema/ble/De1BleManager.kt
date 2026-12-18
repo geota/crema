@@ -210,6 +210,7 @@ class De1BleManager(
      */
     fun connect(device: BleTransport.DeviceHandle) {
         this.device = device
+        reportedState = null
         userInitiated = false
         consecutiveAdvertMisses = 0
         _state.value = State.CONNECTING
@@ -303,6 +304,7 @@ class De1BleManager(
                     recorder.close()
                 }
                 this@De1BleManager.device = null
+                reportedState = null
                 _state.value = State.DISCONNECTED
             },
         )
@@ -453,6 +455,7 @@ class De1BleManager(
         observeJob?.cancel()
         observeJob = null
         device = null
+        reportedState = null
         if (d != null) {
             scope.launch { transport.disconnect(d) }
         }
@@ -591,7 +594,7 @@ class De1BleManager(
         val bytes = laned {
             kotlinx.coroutines.withTimeoutOrNull(SEED_READ_TIMEOUT_MS) {
                 transport.read(d, De1Uuids.SERVICE, De1Uuids.STATE_INFO)
-            }
+            }?.also(::noteState)
         } ?: error("state read timed out")
         if (device != d) return
         feedState(bytes)
@@ -615,7 +618,7 @@ class De1BleManager(
         val bytes = laned {
             kotlinx.coroutines.withTimeoutOrNull(SEED_READ_TIMEOUT_MS) {
                 transport.read(device, De1Uuids.SERVICE, char)
-            }
+            }?.also { if (char == De1Uuids.STATE_INFO) noteState(it) }
         } ?: error("read timed out")
         val tMs = SystemClock.elapsedRealtime()
         recorder.recordInbound(source, bytes, tMs)
@@ -650,6 +653,7 @@ class De1BleManager(
         // Liveness heartbeat: any inbound traffic proves the link is alive, so
         // the passive [livenessLoop] holds off its active probe read (#65).
         lastInboundMs = tMs
+        if (source == NotificationSource.DE1_STATE) noteState(notification.data)
         recorder.recordInbound(source, notification.data, tMs)
         feedCore(notification.data, "DE1 ${source.name}", "notification") {
             bridge.onNotification(source, notification.data, tMs.toULong())
@@ -712,6 +716,20 @@ class De1BleManager(
     private val gattLane = kotlinx.coroutines.sync.Mutex()
 
     private suspend fun <T> laned(block: suspend () -> T): T = gattLane.withLock { block() }
+
+    /**
+     * The state byte of the DE1's last StateInfo on this link, read or
+     * notified, recorded as it arrives (a read: before it leaves [gattLane]).
+     * The core hears it a moment later, on the core lane; an idle-only write
+     * at the head of the lane checks this too, so it never takes a Steam
+     * still on its way to the core as Idle (#1102). Null until one arrives.
+     */
+    @Volatile
+    private var reportedState: Int? = null
+
+    private fun noteState(bytes: ByteArray) {
+        bytes.firstOrNull()?.let { reportedState = it.toInt() and 0xFF }
+    }
 
     /**
      * Wait (at most [timeoutMs]) for ordinary writes that passed the gate
@@ -853,7 +871,8 @@ class De1BleManager(
                             // was queued. Keep the exact handle and no retry;
                             // asked at the write's turn on the link.
                             laned {
-                                if (device !== d || firmwareExclusive || !runCatching { beforeWrite() }.getOrDefault(false)) {
+                                val notIdle = target == WriteTarget.De1ShotSettingsWhenIdle && reportedState != DE1_IDLE
+                                if (device !== d || firmwareExclusive || notIdle || !runCatching { beforeWrite() }.getOrDefault(false)) {
                                     sent = false
                                 } else {
                                     withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, De1Uuids.forWriteTarget(target), bytes) }
@@ -958,7 +977,7 @@ class De1BleManager(
             paused = { firmwareExclusive },
             // The probe's reply is a state report like any other: it heals one
             // lost while a stop is owed.
-            probe = { feedState(laned { transport.read(device, De1Uuids.SERVICE, De1Uuids.STATE_INFO) }) },
+            probe = { feedState(laned { transport.read(device, De1Uuids.SERVICE, De1Uuids.STATE_INFO).also(::noteState) }) },
         )
         while (true) {
             delay(De1LivenessCheck.CHECK_INTERVAL_MS)
@@ -1031,6 +1050,9 @@ class De1BleManager(
 
     companion object {
         private const val TAG = "De1BleManager"
+
+        /** StateInfo's Idle state byte. */
+        private const val DE1_IDLE = 0x02
 
         /** Ceiling on one GATT write before it counts as a dead-link signal —
          *  Decenza uses the same 5 s write timeout. */

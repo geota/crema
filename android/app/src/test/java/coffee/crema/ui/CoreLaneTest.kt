@@ -263,6 +263,39 @@ class CoreLaneTest {
         assertEquals(listOf(WriteTarget.De1ShotSettings to false), de1)
     }
 
+    /** #1102 review 1: the core's output for DE1 A waits on the lane while
+     *  the link drops and B connects. Its writes keep A's link, so none
+     *  reaches B, and its Idle report says nothing of B. */
+    @Test
+    fun an_output_keeps_the_link_it_was_produced_on() = runTest {
+        val reported = mutableListOf<Boolean?>()
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = { log += it },
+            writeDe1 = { target, _, urgent, _, guard ->
+                if (guard?.invoke() == false) false else { de1 += target to urgent; true }
+            },
+            writeScale = {},
+            profileWriteFailed = { EMPTY },
+            shotSettingsWriteResult = { _, delivered -> reported += delivered; EMPTY },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val fromA = CoreOutput(
+            listOf(Event.MachineStateChanged(coffee.crema.core.EventMachineStateChangedInner(coffee.crema.core.MachineState.Idle, coffee.crema.core.SubState.Ready))),
+            listOf(write(WriteTarget.De1ShotSettings, 0, 148, 32)),
+        )
+        lane.deliver(coreJson.encodeToString(CoreOutput.serializer(), fromA))
+        lane.de1LinkLost() // before the lane runs A's output
+        advanceUntilIdle()
+        assertEquals(emptyList(), de1, "A's packet never reaches B")
+        // B's own idle-only packet: A's Idle report didn't make B Idle.
+        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 148, 40))))
+        advanceUntilIdle()
+        assertEquals(emptyList(), de1)
+        assertEquals(listOf<Boolean?>(false), reported)
+    }
+
     /** B1-4 review 2: a wake or sleep the core prepared for admission goes
      *  out only if the core accepts its token at the write itself, and only
      *  the requested-state write waits on it. */
