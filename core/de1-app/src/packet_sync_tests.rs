@@ -1750,6 +1750,23 @@ fn an_unknown_outcome_builds_nothing_on_the_old_timeout() {
     assert!(idle_only_bytes(&settled).is_empty());
 }
 
+/// #1098 review 2: a write times out, and its retry on Idle lands. That
+/// confirmation ends the doubt: nothing is sent again on later Idle ticks.
+#[test]
+fn a_confirmed_retry_ends_the_doubt() {
+    let mut core = connected(ratio(3.0));
+    let typed = core.set_steam_time(40.0);
+    let _ = core.shot_settings_write_unknown(&idle_only_bytes(&typed)[0]);
+    let retry = core.on_tick(1_000);
+    assert_eq!(idle_only_timeouts(&retry), [40.0]);
+    let _ = core.shot_settings_write_result(&idle_only_bytes(&retry)[0], true);
+    for t in [2_000, 3_000, 60_000] {
+        let tick = core.on_tick(t);
+        assert!(idle_only_bytes(&tick).is_empty(), "nothing again at {t} ms");
+        assert!(packets(&tick).is_empty());
+    }
+}
+
 /// #1098 review 4: two idle-only packets land out of order (Android's
 /// sweep packet waited behind its MMR writes). Each outcome drains its own;
 /// an older packet landing last is followed by the wanted one again.
