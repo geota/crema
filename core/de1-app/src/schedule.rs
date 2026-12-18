@@ -1035,6 +1035,39 @@ mod tests {
         assert!(sleeps.is_empty(), "{sleeps:?}");
     }
 
+    /// #1104 review 2: Crema is back after the grace and finds the Bengle
+    /// asleep (its window's wake didn't happen, or it was slept), and the
+    /// user wakes it at the group head before the next tick; or Crema finds
+    /// it awake and the user touches Crema's screen before the tick. Either
+    /// way the wake is the user's: Never holds.
+    #[test]
+    fn a_users_wake_or_touch_before_the_tick_keeps_never() {
+        for touched in [false, true] {
+            let mut core = bengle(0);
+            let mut s = wake_only();
+            s.wakes[0].keep_awake_min = Some(60);
+            core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+            core.set_machine_schedule(s, MONDAY);
+            let back = MONDAY + 7 * H + 20 * 60_000;
+            let found = if touched { 2 } else { 0 };
+            let mut sleeps = away(&mut core, MONDAY + 6 * H, back, found);
+            if touched {
+                core.idle_sleep(
+                    IdleSleepInput::Activity {
+                        kind: IdleActivity::Touch,
+                    },
+                    u64::try_from(back + 10_000 - MONDAY).unwrap(),
+                );
+            } else {
+                // Woken at the group head.
+                state_at(&mut core, 2, back + 10_000);
+            }
+            let (later, _) = run_idle(&mut core, back + 60_000, MONDAY + 14 * H);
+            sleeps.extend(later);
+            assert!(sleeps.is_empty(), "touched={touched}: {sleeps:?}");
+        }
+    }
+
     /// #1029 (1026-8): a link that flaps inside the window, the Bengle
     /// awake on both sides and in use at Crema's screen, is no new wake:
     /// Never holds.

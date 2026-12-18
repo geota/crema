@@ -768,15 +768,23 @@ impl CremaCore {
         }
     }
 
-    /// The first report on a link (before `last_state` takes it): a machine
-    /// last seen asleep, or never, and awake at the next schedule tick may
-    /// be a Bengle that woke itself for its window while Crema was away.
-    /// That tick, with the local clock and the model, decides
-    /// ([`check_bengle_found_awake`](Self::check_bengle_found_awake)). A
-    /// machine last seen awake (a link that flapped) is not: its wake was
-    /// judged when it was seen, and a reconnect never restarts the cap.
-    pub(crate) fn note_first_report(&mut self) {
-        self.bengle_found_awake = self.last_state.is_none_or(|s| asleep(s.state));
+    /// A state report (before `last_state` takes it). The first on a link
+    /// that finds the machine awake, last seen asleep or never, may be a
+    /// Bengle that woke itself for its window while Crema was away; the
+    /// next schedule tick, with the local clock and the model, decides
+    /// ([`check_bengle_found_awake`](Self::check_bengle_found_awake)). It
+    /// is decided from the state found then: a machine found asleep and
+    /// woken after is someone's wake, and one that sleeps before the tick
+    /// is no longer that wake (#1104 review 2). A machine last seen awake
+    /// (a link that flapped) is not one either: its wake was judged when it
+    /// was seen, and a reconnect never restarts the cap.
+    pub(crate) fn note_report_for_found_wake(&mut self, first_on_link: bool, state: MachineState) {
+        if first_on_link {
+            self.bengle_found_awake =
+                !asleep(state) && self.last_state.is_none_or(|s| asleep(s.state));
+        } else if asleep(state) {
+            self.bengle_found_awake = false;
+        }
     }
 
     /// #1029 (1026-8): a Bengle found awake on a link's first report,
@@ -785,13 +793,13 @@ impl CremaCore {
     /// note it). That wake is unattended (X36), as one Crema sees is: the
     /// window's hold keeps it awake, and the cap sleeps it after, even with
     /// "Sleep after" Never. Waits for the model; nothing for a classic
-    /// DE1, outside a window, or a machine asleep again by then.
+    /// DE1 or outside a window.
     pub(crate) fn check_bengle_found_awake(&mut self) {
         if !self.bengle_found_awake || self.de1_machine_model.is_none() {
             return;
         }
         self.bengle_found_awake = false;
-        if self.schedule_hold && self.last_state.is_some_and(|s| !asleep(s.state)) {
+        if self.schedule_hold {
             self.idle_sleep.note_unattended_wake();
         }
     }
