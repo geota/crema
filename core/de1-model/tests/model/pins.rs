@@ -3676,3 +3676,48 @@ fn a_core_made_while_the_link_is_down_reads_its_identity_on_return() {
         );
     }
 }
+
+/// #1090: the nightly's multi-fault case (seed 0d6d5b5c), shrunk. With the
+/// DE1's link down, a reset rebuilds the core, and the user asks for Steam
+/// before the rebuilt core's next input. The core went back to clock 0, so
+/// it stamped the request's hold of machine writes from 0, not the 1.1 s the
+/// shells' clock read: the hold ran out 1.1 s early, and once the link was
+/// back (#1081's connect setup gives the core its machine) the profile
+/// switch's flow write landed inside it, where the oracle allows a second.
+/// The reset keeps the clock now.
+#[test]
+fn a_request_after_a_reset_holds_flow_writes_its_whole_hold() {
+    let case = Case {
+        params: De1Params {
+            preinfusion: false,
+            ending: Ending::None,
+            idle_ignored: 0,
+            two_tap_steam: false,
+            unknown_pour: false,
+            heating_ms: 1000,
+        },
+        headspace_ml: 0.0,
+        lane_timeout_ms: 5_000,
+        read_only: false,
+        pre_flush: false,
+        pace: None,
+        untared_cup_g: None,
+        tare_latency_ms: 200,
+        ghc_info: Some(0),
+        ledger: vec![],
+        ops: vec![
+            Op::LinkDown { ms: 17_400 },
+            Op::AppStart { yield_g: 18.0 },
+            Op::Advance { ms: 100 },
+            Op::PressLit,
+            Op::De1Reset,
+            Op::MuteSamples { ms: 100 },
+            Op::AppRequest(MachineState::Steam),
+            Op::SwitchProfile,
+        ],
+    };
+    let world = run(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    // The profile switch's write still goes out, after the hold.
+    assert!(world.coverage.flow_writes > 0, "a flow write was judged");
+}
