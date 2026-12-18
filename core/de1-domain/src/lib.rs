@@ -177,6 +177,7 @@ pub mod shot_quality;
 pub mod shot_summary;
 pub mod start_policy;
 pub mod steam;
+pub mod steam_calc;
 pub mod step_weight;
 pub mod stolen_serials;
 pub mod stop;
@@ -697,6 +698,11 @@ pub use start_policy::{
 pub use steam::{
     MAX_STEAM_SAMPLES, STEAM_ECO_DELAY, STEAM_ECO_TEMPERATURE_C, SteamClogReason, SteamEvent,
     SteamMonitor, SteamRecord, SteamSample, steam_eco_delay_minutes, steam_is_flowing,
+};
+pub use steam_calc::{
+    AddPointError, CalibrationPoint, CalibrationSource, DEFAULT_FINISH_C, MAX_STOPS, MILK_MIN_G,
+    MachineSteam, STEAM_TIME_MAX_S, STEAM_TIME_MIN_S, SteamCalcError, SteamCalibration,
+    SteamCalibrationDoc, SteamStopBy, SteamStopRecord, steam_seconds,
 };
 pub use step_weight::{SKIP_EVIDENCE_MAX_AGE, SKIP_RETRY_AFTER, SKIP_RETRY_MAX, StepWeightExit};
 pub use stolen_serials::{

@@ -382,6 +382,9 @@ export class CremaApp {
 	);
 	/** Which profile writes may still go out and be acked (#2 N2). */
 	readonly #profileWrites = new ProfileWriteGenerations();
+	/** Bumped when the DE1 link goes: an idle-only packet queued on the old
+	 * link never reaches the next one (#847). */
+	#de1Link = 0;
 	/** The 1 s core clock while the DE1 link is up or recovering (#2 N1). */
 	private readonly ticker: CoreTicker;
 	private readonly de1: De1Manager;
@@ -775,6 +778,8 @@ export class CremaApp {
 				shotLinkDown(de1State !== 'ready' && de1State !== 'subscribing');
 				if (de1State !== 'ready' && de1State !== 'subscribing') {
 					this.state.patch({ machineState: null, machineStateName: null, machineSubstate: null });
+					// A steam-timeout packet still queued was for this link (#847).
+					this.#de1Link += 1;
 					// The wake stays armed: the core still waits on deadlines a
 					// drop doesn't end (a silent scale's dead timeout, #706), and
 					// a stray wake is one extra tick.
@@ -1994,13 +1999,21 @@ export class CremaApp {
 				// queued at once (#2 N2).
 				const profileBatch = isProfileWriteTarget(command.content.target) ? batch : null;
 				let skipped = false;
+				// A packet that changes the steam timeout (#847) goes out only
+				// while the DE1 is still Idle on this connection when it reaches
+				// the head of the queue; the core hears the outcome below.
+				const idleOnly = command.content.target === WriteTarget.De1ShotSettingsWhenIdle;
+				const idleLink = this.#de1Link;
 				const guard =
-					profileBatch === null
-						? undefined
-						: () => {
+					profileBatch !== null
+						? () => {
 								skipped = !this.#profileWrites.mayWrite(profileBatch);
 								return !skipped;
-							};
+							}
+						: idleOnly
+							? () =>
+									this.state.current.machineStateName === 'Idle' && idleLink === this.#de1Link
+							: undefined;
 				// The result is recorded inside the queued step (`settled`), so a
 				// failure stops this batch before its next write checks the guard.
 				let outcome: ProfileWriteOutcome | null = null;
@@ -2024,6 +2037,9 @@ export class CremaApp {
 				// A Bengle's wake-schedule push lands once all its writes did.
 				if (command.content.target === WriteTarget.De1MmrWrite) {
 					this.applyCoreOutput(await this.core.onMmrWriteResult(data, delivered));
+				}
+				if (idleOnly) {
+					this.applyCoreOutput(await this.core.shotSettingsWriteResult(data, delivered));
 				}
 				if (profileBatch !== null) {
 					if (skipped) break;

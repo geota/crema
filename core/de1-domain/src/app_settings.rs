@@ -1058,7 +1058,8 @@ mod tests {
             s.qc_steam_temp_c, 0.0,
             "1–134 °C snaps to off, as the firmware does"
         );
-        assert_eq!((s.qc_steam_flow_ml_s, s.qc_steam_time_s), (3.0, 60.0));
+        // The steam time cap is 120 s (A13, #847).
+        assert_eq!((s.qc_steam_flow_ml_s, s.qc_steam_time_s), (3.0, 120.0));
         assert_eq!((s.qc_flush_time_s, s.qc_flush_temp_c), (1.0, 60.0));
         assert_eq!((s.default_dose_g, s.default_ratio), (30.0, 5.0));
         assert_eq!((s.default_brew_temp_c, s.default_preinfuse_s), (80.0, 60.0));

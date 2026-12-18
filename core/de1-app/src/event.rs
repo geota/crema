@@ -555,6 +555,19 @@ pub enum Event {
         /// Which threshold the steam telemetry tripped.
         reason: SteamClogReason,
     },
+    /// Steam time from milk weight (#847): the Steam card's "from milk
+    /// weight" state changed (a weigh, a computed or set time, a status).
+    /// A remote shows the hub's from its snapshot.
+    SteamFromMilk {
+        view: crate::steam_milk::SteamMilkView,
+    },
+    /// The steam calibration or its stop records changed: the shell saves
+    /// [`CremaCore::steam_calibration_json`](crate::CremaCore::steam_calibration_json)
+    /// (device-local, never in a backup).
+    SteamCalibrationChanged,
+    /// A steam session ended (A11, #847): its stop, for the Done card's
+    /// "Use 24 s for 128 g as a calibration point?".
+    SteamStopRecorded { record: de1_domain::SteamStopRecord },
     /// Steam eco mode engaged or disengaged. When it changes, an accompanying
     /// [`Command`] rewrites the DE1's steam target temperature.
     SteamEcoModeChanged {
@@ -1319,6 +1332,14 @@ pub enum WriteTarget {
     De1RequestedState,
     /// The DE1 steam / hot-water `ShotSettings` characteristic (`cuuid_0B`).
     De1ShotSettings,
+    /// The same characteristic (`cuuid_0B`), for a packet that changes the
+    /// steam timeout (#847). The core builds one only while the DE1 is
+    /// `Idle`; the shell writes it only if, when it reaches the head of the
+    /// queue, its last `MachineStateChanged` is still `Idle` on the same
+    /// connection (the profile writes' guard, for this packet), and reports
+    /// the outcome to `shot_settings_write_result`. A queued timeout change
+    /// never reaches a DE1 that started steaming.
+    De1ShotSettingsWhenIdle,
     /// The DE1 `ReadFromMMR` characteristic (`cuuid_05`) — an MMR read request
     /// is *written* here; the DE1 answers on the same characteristic's notify.
     De1MmrRequest,

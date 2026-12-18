@@ -209,7 +209,16 @@ pub enum Op {
         /// The pan's load, grams.
         grams: f32,
     },
+    /// The user keeps a milk jug ([`MILK_JUG_G`] empty, usually holding
+    /// milk) in the container library and calibrates steam from milk weight
+    /// on this DE1 (#847): a jug then placed on the cup scale and filled
+    /// with milk sets the steam time. Only the steam-from-milk property and
+    /// its pins draw it.
+    MilkSetup,
 }
+
+/// The empty milk jug [`Op::MilkSetup`] keeps, grams.
+pub const MILK_JUG_G: f32 = 320.0;
 
 /// The oracle's dose reading (#664): a dose-scale capture in this cup.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -321,6 +330,13 @@ pub struct Coverage {
     /// Cups with dials ended by a kept shot (#659): the next shot's target
     /// is the profile's own.
     pub cups_ended: u32,
+    /// Steam timeouts the core set from a milk weigh (#847).
+    pub milk_times: u32,
+    /// Steam eco lifted (`SteamEcoModeChanged` to off).
+    pub eco_lifts: u32,
+    /// Idle-only packets the shell's guard held: the DE1 had left Idle while
+    /// they waited (#847).
+    pub idle_writes_held: u32,
     /// Dose-scale captures that became this cup's dose (#664).
     pub dose_captures: u32,
     /// Dose-scale captures made during a shot, held for the next.
@@ -482,6 +498,12 @@ pub struct World {
     unseen: bool,
     reported: Option<[u8; 2]>,
     heard: Option<MachineState>,
+    /// The user's own steam timeout, as the world last gave it to the core:
+    /// another one in a packet is a milk time (coverage only).
+    user_steam_timeout: f32,
+    /// A raced packet changed the DE1's steam timeout behind the core's
+    /// back: I31's landing check waits for an idle-only packet or a read.
+    settings_desync: bool,
     /// Shot samples the core has received.
     samples_heard: u32,
     /// Scale readings the core has received.
@@ -860,6 +882,8 @@ impl World {
             unseen: false,
             reported: None,
             heard: None,
+            user_steam_timeout: 60.0,
+            settings_desync: false,
             samples_heard: 0,
             weights_heard: 0,
             steam_target_c: 148.0,
@@ -974,7 +998,20 @@ impl World {
 
     /// The identity a shell reads again on every connect that flow
     /// calibration needs (#674): build, serial and the multiplier register.
+    /// The shells' connect-time seed read of the packet (`de1_seed_reads`),
+    /// which lands before the link is ready: what the DE1 holds.
+    fn seed_shot_settings(&mut self) {
+        self.settings_desync = false;
+        if let Some(data) = self.de1.settings_bytes() {
+            let out = self
+                .core
+                .on_notification(Source::De1ShotSettings, &data, self.now);
+            self.ingest(out, Who::Core);
+        }
+    }
+
     fn reconnect_identity(&mut self) {
+        self.seed_shot_settings();
         for (address, value) in [
             (0x80_0010, 1352),
             (0x80_3830, 1790),
@@ -1012,11 +1049,13 @@ impl World {
             self.ingest(out, Who::Core);
         }
         self.report_state();
+        self.seed_shot_settings();
         let sweep = ConnectSweepSettings {
             steam_temp_c: self.steam_target_c,
             steam_eco: true,
             ..ConnectSweepSettings::default()
         };
+        self.user_steam_timeout = sweep.steam_timeout_s;
         let out = self.core.connect_sweep(&sweep, self.now);
         self.ingest(out, Who::Core);
         if scale && self.scale.is_some() {
@@ -1436,6 +1475,18 @@ impl World {
     #[must_use]
     pub fn flow_cal_view(&self) -> de1_app::FlowCalView {
         self.core.flow_cal_view()
+    }
+
+    /// The steam timeout the DE1 holds, seconds (#847).
+    #[must_use]
+    pub fn de1_steam_timeout(&self) -> Option<f32> {
+        self.de1.steam_timeout_s()
+    }
+
+    /// The core's Steam card state for steam from milk weight (#847).
+    #[must_use]
+    pub fn steam_from_milk(&self) -> de1_app::SteamMilkView {
+        self.core.steam_from_milk_view()
     }
 
     /// The world's clock, ms.
@@ -2036,6 +2087,7 @@ impl World {
                 }
             }
             Op::FlowEstimateStop(on) => self.set_flow_estimate_stop(on),
+            Op::MilkSetup => self.milk_setup(),
             Op::DoseScaleConnect => {
                 if self.dose_pan.is_none() {
                     self.core.connect_dose_scale("BOOKOO_SC", &[]);
@@ -2246,8 +2298,37 @@ impl World {
         self.ingest(result.output, Who::User);
     }
 
+    /// [`Op::MilkSetup`]: the jug in the library, and 150 g of milk in 30 s
+    /// at the sweep's steam flow (0.2 s/g) on the attached DE1.
+    fn milk_setup(&mut self) {
+        let jug = de1_domain::Container {
+            id: "container:model-jug".to_owned(),
+            name: "Model jug".to_owned(),
+            empty_g: MILK_JUG_G,
+            capacity_g: Some(700.0),
+            shape: de1_domain::ContainerShape::Jug,
+            usual_scale: de1_domain::ContainerShape::Jug.default_usual_scale(),
+            usual_contents: Some(de1_domain::Contents::Milk),
+            ..de1_domain::Container::default()
+        };
+        let out = self.core.set_containers(vec![jug]);
+        self.ingest(out, Who::User);
+        let point = de1_domain::CalibrationPoint {
+            flow_ml_s: ConnectSweepSettings::default().steam_flow_ml_s,
+            milk_g: 150.0,
+            seconds: 30.0,
+            finish_c: de1_domain::DEFAULT_FINISH_C,
+            at_ms: 1,
+            source: de1_domain::CalibrationSource::Guided,
+        };
+        if let Ok(out) = self.core.add_steam_calibration_point(point) {
+            self.ingest(out, Who::User);
+        }
+    }
+
     fn set_steam_target(&mut self, celsius: f32) {
         self.steam_target_c = celsius;
+        self.user_steam_timeout = 60.0;
         let targets = de1_app::SteamHotWaterTargets {
             steam_temp_c: celsius,
             steam_timeout_s: 60.0,
@@ -2637,8 +2718,19 @@ impl World {
         if self.de1.pours_into_cup() {
             self.cup.pour(poured);
         }
-        for write in self.lane.step(self.now) {
+        // The shell's guard on an idle-only packet: the DE1 it last heard
+        // is idle (#847). The link's own queue dies with the link.
+        let idle = self.heard == Some(MachineState::Idle);
+        let (landed, refused) = self.lane.step_guarded(self.now, idle);
+        for write in landed {
             self.land(write);
+        }
+        for write in refused {
+            self.coverage.idle_writes_held += 1;
+            if let Some(data) = write.settings {
+                let out = self.core.shot_settings_write_result(&data, false);
+                self.ingest(out, Who::Core);
+            }
         }
         let down = self.link.down(self.now);
         if !down {
@@ -3489,7 +3581,12 @@ impl World {
             None => {}
         }
         if let Some(data) = write.settings {
+            self.watch_steam_timeout_lands(&data, write.idle_only, write.raced);
             self.de1.on_settings(&data);
+            if write.idle_only {
+                let out = self.core.shot_settings_write_result(&data, true);
+                self.ingest(out, Who::Core);
+            }
         }
         if let Some((header, data)) = write.profile {
             let source = if header {
@@ -3667,6 +3764,7 @@ impl World {
                                 profile: None,
                                 stop: false,
                                 flow_mult: None,
+                                ..Write::default()
                             })
                         }
                         WriteTarget::De1RequestedState => Some(Write {
@@ -3675,20 +3773,26 @@ impl World {
                             profile: None,
                             stop: false,
                             flow_mult: None,
+                            ..Write::default()
                         }),
-                        WriteTarget::De1ShotSettings => Some(Write {
-                            requested: None,
-                            settings: Some(data),
-                            profile: None,
-                            stop: false,
-                            flow_mult: None,
-                        }),
+                        WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle => {
+                            Some(Write {
+                                idle_only: target == WriteTarget::De1ShotSettingsWhenIdle,
+                                raced: self.lane.idle_only_pending(),
+                                requested: None,
+                                settings: Some(data),
+                                profile: None,
+                                stop: false,
+                                flow_mult: None,
+                            })
+                        }
                         WriteTarget::De1ProfileHeader => Some(Write {
                             requested: None,
                             settings: None,
                             profile: Some((true, data)),
                             stop: false,
                             flow_mult: None,
+                            ..Write::default()
                         }),
                         WriteTarget::De1MmrWrite if data.get(1..4) == Some(&FLOW_MULT[..]) => {
                             let raw = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
@@ -3710,6 +3814,7 @@ impl World {
                             profile: Some((false, data)),
                             stop: false,
                             flow_mult: None,
+                            ..Write::default()
                         }),
                         _ => None,
                     };
@@ -3730,6 +3835,7 @@ impl World {
                             profile: None,
                             stop: true,
                             flow_mult: None,
+                            ..Write::default()
                         });
                     }
                 }
@@ -3759,6 +3865,9 @@ impl World {
     }
 
     fn watch_event(&mut self, event: &Event) {
+        if matches!(event, Event::SteamEcoModeChanged { eco: false }) {
+            self.coverage.eco_lifts += 1;
+        }
         if let Event::Telemetry {
             estimated_weight: Some(_),
             ..
@@ -4051,6 +4160,58 @@ impl World {
         }
     }
 
+    /// I31, as a packet is built: one that changes the steam timeout goes
+    /// to the idle-only target, built only while the core last heard the
+    /// DE1 `Idle` (#847). A milk time counts for coverage.
+    fn watch_steam_timeout(&mut self, timeout_s: f32, idle_only: bool) {
+        if !idle_only {
+            return;
+        }
+        if (timeout_s - self.user_steam_timeout).abs() >= 0.5 {
+            self.coverage.milk_times += 1;
+        }
+        if self.heard != Some(MachineState::Idle) {
+            let heard = self.heard;
+            self.violate(
+                Invariant::SteamTimeoutWriteOnlyIdle,
+                format!("an idle-only packet ({timeout_s} s) built with {heard:?} heard"),
+            );
+        }
+    }
+
+    /// I31, as a packet lands: the DE1's steam timeout changes only through
+    /// an idle-only packet, whatever its value or its source, the first
+    /// packet on a link included. One built while an idle-only packet was
+    /// still on its way is exempt: it can't know whether that one landed.
+    fn watch_steam_timeout_lands(&mut self, data: &[u8], idle_only: bool, raced: bool) {
+        let (Ok(packet), Some(held)) = (ShotSettings::decode(data), self.de1.steam_timeout_s())
+        else {
+            return;
+        };
+        let changes = (packet.steam_timeout_s - held).abs() >= 0.5;
+        if idle_only {
+            // Crema knows what the DE1 holds again.
+            self.settings_desync = false;
+            return;
+        }
+        if raced || self.settings_desync {
+            // What the DE1 holds is now not what the core believes, until it
+            // writes a change or reads it again.
+            self.settings_desync |= changes;
+            return;
+        }
+        if changes {
+            let state = self.de1.state;
+            self.violate(
+                Invariant::SteamTimeoutWriteOnlyIdle,
+                format!(
+                    "steam timeout {held} → {} s by an ordinary packet, the DE1 in {state:?}",
+                    packet.steam_timeout_s
+                ),
+            );
+        }
+    }
+
     fn watch_command(&mut self, command: &Command, who: Who) {
         let Command::WriteCharacteristic { target, data } = command else {
             return;
@@ -4114,7 +4275,7 @@ impl World {
                     );
                 }
             }
-            WriteTarget::De1ShotSettings => {
+            WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle => {
                 if let Ok(packet) = ShotSettings::decode(data)
                     && packet.steam_temp_c > self.steam_target_c
                 {
@@ -4122,6 +4283,12 @@ impl World {
                     self.violate(
                         Invariant::SteamTempWithinTarget,
                         format!("steam {sent} over target {target}"),
+                    );
+                }
+                if let Ok(packet) = ShotSettings::decode(data) {
+                    self.watch_steam_timeout(
+                        packet.steam_timeout_s,
+                        *target == WriteTarget::De1ShotSettingsWhenIdle,
                     );
                 }
             }

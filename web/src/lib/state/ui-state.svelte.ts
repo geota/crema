@@ -1814,6 +1814,12 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// Grinder settings sync (GW2): the core API lands first; Brew's grind
 		// chip with its Undo comes with GW3.
 		case 'GrinderApply':
+		// Steam time from milk weight (SM1, #847): the core lands first; the
+		// Steam card's "from milk weight" state, the calibration sheet and its
+		// persistence come with the shells' phase.
+		case 'SteamFromMilk':
+		case 'SteamCalibrationChanged':
+		case 'SteamStopRecorded':
 			return snapshot;
 		case 'UnknownMachineByte':
 			return {

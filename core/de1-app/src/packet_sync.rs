@@ -23,6 +23,15 @@
 //!   state is unknown; the write goes out at the first non-flow state. The
 //!   hot-water request flushes it after its Idle bounce, and an eco change
 //!   (which restores the steam target as a steam session starts) is not held.
+//! - **The steam timeout changes only on an idle DE1** (#847, I31). A packet
+//!   built while the DE1 isn't `Idle` carries the timeout the DE1 holds
+//!   (its read-back, or the last packet it took), so a flush mid-steam, a
+//!   write in Sleep or a maintenance write never changes it. A packet built
+//!   on an idle DE1 that does change it goes to
+//!   [`WriteTarget::De1ShotSettingsWhenIdle`]: the shell writes it only if
+//!   the DE1 is still idle when it leaves the queue, and reports the outcome
+//!   ([`CremaCore::shot_settings_write_result`]); one not delivered is
+//!   written again at the next drive.
 //! - **Foreign changes.** A cuuid_0B notification that differs from the
 //!   recorded write clears the record once per generation, so the next drive
 //!   restores Crema's packet; a second one is reported and left alone. The
@@ -56,6 +65,12 @@ use de1_protocol::{MachineState, ShotSettings};
 use crate::{
     Command, CoreOutput, CremaCore, Event, STEAM_TIMEOUT_MAX_S, SteamHotWaterTargets, WriteTarget,
 };
+
+/// The steam timeout's byte in the `ShotSettings` packet.
+const TIMEOUT_BYTE: usize = 2;
+/// Idle-only packets awaiting their outcome, at most: a shell that never
+/// reports keeps no more.
+const IDLE_PENDING_MAX: usize = 8;
 
 /// The DE1 connection the profile sync, the packet sync and the session share:
 /// the link generation (bumped by every drop and teardown, kept across
@@ -122,7 +137,34 @@ impl CremaCore {
             return out;
         }
         self.store_steam_hotwater_targets(targets);
+        self.steam_hotwater_targets_changed()
+    }
+
+    /// The user typed a steam time (the Steam card's Time stepper): it wins
+    /// over a time set from milk, even an equal one, and the card is manual
+    /// until the next milk weigh (#847). It goes out on the idle rule. No
+    /// targets yet: nothing to change.
+    pub fn set_steam_time(&mut self, seconds: f32) -> CoreOutput {
+        if let Some(out) = self.refuse_if_firmware_locked("set_steam_time") {
+            return out;
+        }
+        let Some(targets) = self.user_session.steam_hotwater_targets.as_mut() else {
+            return CoreOutput::default();
+        };
+        if !seconds.is_finite() {
+            return CoreOutput::default();
+        }
+        targets.steam_timeout_s = seconds;
+        self.steam_milk_typed_over();
+        self.steam_hotwater_targets_changed()
+    }
+
+    /// The targets changed: the Steam card, the write, the projection.
+    fn steam_hotwater_targets_changed(&mut self) -> CoreOutput {
         let mut out = CoreOutput::default();
+        // Steam off or on, or a typed-over time, changes the Steam card; a
+        // time it sets goes out in the one write below (#847).
+        self.steam_milk_update(&mut out);
         // The shells' machine snapshot (which outranks the QC dial in
         // `resolve_mode_targets`) follows the core's projection (issue 43):
         // whether the DE1 echoes a host cuuid_0B write is unconfirmed (the
@@ -153,10 +195,18 @@ impl CremaCore {
         }
     }
 
-    /// Keep `targets`, the dose clamped.
+    /// Keep `targets`, the dose clamped. While a time from milk is set, the
+    /// user's own steam time is kept: the targets carry an echo of the
+    /// read-back, and the user's edit comes through
+    /// [`set_steam_time`](Self::set_steam_time) (#847).
     pub(crate) fn store_steam_hotwater_targets(&mut self, targets: &SteamHotWaterTargets) {
+        let steam_timeout_s = match &self.user_session.steam_hotwater_targets {
+            Some(prev) if self.steam_milk.override_s().is_some() => prev.steam_timeout_s,
+            _ => targets.steam_timeout_s,
+        };
         self.user_session.steam_hotwater_targets = Some(SteamHotWaterTargets {
             hot_water: sanitize_hot_water_dose(&targets.hot_water, &HOT_WATER_FIRMWARE),
+            steam_timeout_s,
             ..targets.clone()
         });
     }
@@ -241,7 +291,7 @@ impl CremaCore {
     /// maintenance steam overrides, or `None` with no targets. A pending
     /// recipe Water step's temperature and amount stand in for the user's
     /// ([`recipe_overlay`](Self::recipe_overlay)).
-    fn shot_settings_intent(&self) -> Option<(ShotSettings, HotWaterTarget)> {
+    pub(crate) fn shot_settings_intent(&self) -> Option<(ShotSettings, HotWaterTarget)> {
         let targets = self.user_session.steam_hotwater_targets.as_ref()?;
         let hot_water = self.hot_water_target()?;
         let baseline = self.steam_hotwater_settings.clone().unwrap_or_default();
@@ -251,7 +301,8 @@ impl CremaCore {
             .unwrap_or(targets.hot_water_temp_c);
         let packet = Self::clamp_shot_settings(ShotSettings {
             steam_temp_c: targets.steam_temp_c,
-            steam_timeout_s: targets.steam_timeout_s,
+            // The time set from milk weight stands in for the user's (#847).
+            steam_timeout_s: self.effective_steam_timeout(targets.steam_timeout_s),
             hot_water_temp_c,
             hot_water_volume_ml: hot_water.wire_volume_ml,
             hot_water_timeout_s: hot_water.wire_timeout_s,
@@ -321,15 +372,36 @@ impl CremaCore {
         if self.read_only || !self.link.settled || self.firmware_locks_writes() {
             return false;
         }
-        let Some(packet) = self.desired_shot_settings() else {
+        let Some(mut packet) = self.desired_shot_settings() else {
             return false;
         };
+        // The steam timeout changes only on an idle DE1 (see the module
+        // docs): otherwise the packet keeps the one the DE1 holds.
+        let idle = self
+            .last_state
+            .is_some_and(|s| s.state == MachineState::Idle);
+        if !idle && let Some(held) = self.steam_timeout_on_de1 {
+            packet.steam_timeout_s = f32::from(held);
+        }
         let bytes = packet.encode();
         if self.shot_settings_written == Some(bytes) || (!flush && self.packet_busy()) {
             return false;
         }
+        let changes_timeout = self
+            .steam_timeout_on_de1
+            .is_some_and(|held| held != bytes[TIMEOUT_BYTE]);
+        let target = if changes_timeout {
+            self.idle_settings_pending.push_back(bytes);
+            if self.idle_settings_pending.len() > IDLE_PENDING_MAX {
+                self.idle_settings_pending.pop_front();
+            }
+            WriteTarget::De1ShotSettingsWhenIdle
+        } else {
+            self.steam_timeout_on_de1 = Some(bytes[TIMEOUT_BYTE]);
+            WriteTarget::De1ShotSettings
+        };
         out.commands.push(Command::WriteCharacteristic {
-            target: WriteTarget::De1ShotSettings,
+            target,
             data: bytes.to_vec(),
         });
         if let Some(event) = self.shot_settings_projection() {
@@ -345,6 +417,10 @@ impl CremaCore {
     /// foreign-restore budget is back, and the target is told afresh.
     pub(crate) fn packet_sync_new_generation(&mut self) {
         self.shot_settings_written = None;
+        self.steam_timeout_on_de1 = None;
+        self.idle_settings_pending.clear();
+        // The steam time set from milk was the old link's machine's (#847).
+        self.steam_milk.new_link();
         self.foreign_restore_used = false;
         self.last_hot_water_target = None;
     }
@@ -401,7 +477,41 @@ impl CremaCore {
                 &mut out.events,
             );
         }
+        // What the DE1 holds: a timeout change from here is idle-only.
+        if let Some(&held) = data.get(TIMEOUT_BYTE) {
+            self.steam_timeout_on_de1 = Some(held);
+        }
         settings.steam_temp_c = shown_steam;
         self.steam_hotwater_settings = Some(settings);
+    }
+
+    /// The shell's outcome for a [`WriteTarget::De1ShotSettingsWhenIdle`]
+    /// write: `delivered` when it reached the DE1, false when its guard
+    /// held it (the DE1 wasn't idle, or the connection changed) or the
+    /// write failed. Delivered, the DE1 holds its steam timeout; not, the
+    /// next drive on an idle DE1 writes it again. Other bytes are ignored.
+    pub fn shot_settings_write_result(&mut self, data: &[u8], delivered: bool) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        let Ok(bytes) = <[u8; 9]>::try_from(data) else {
+            return out;
+        };
+        let Some(i) = self.idle_settings_pending.iter().position(|b| *b == bytes) else {
+            return out;
+        };
+        self.idle_settings_pending.drain(..=i);
+        if delivered {
+            self.steam_timeout_on_de1 = Some(bytes[TIMEOUT_BYTE]);
+        } else {
+            self.shot_settings_written = None;
+            if let (Some(settings), Some(held)) = (
+                self.steam_hotwater_settings.as_mut(),
+                self.steam_timeout_on_de1,
+            ) {
+                settings.steam_timeout_s = f32::from(held);
+            }
+        }
+        // "Set" once the DE1 holds the time from milk (#847).
+        self.steam_milk_update(&mut out);
+        out
     }
 }

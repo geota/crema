@@ -8,6 +8,7 @@ The tests (`tests/model/`):
 - `properties.rs`: every enforced invariant on both generators, the committed seeds, and the coverage that proves the generators reach what the invariants watch.
 - `known.rs`: the known-failure list. Each entry names an invariant, a shape, the cause it is blamed on and a ceiling on the committed sample; a listed shape may get better, never worse.
 - `pins.rs`, `preheat.rs`, `retention.rs`, `dose.rs`, `capture.rs`: hand-built pins, each a shape a generator or a review found, replayed exactly.
+- `milk.rs`: steam time from milk weight (#847): its pins, and a property of its own that weighs milk around steam, hot water, sleep, resets and link drops (I31, I9).
 
 ## The invariants
 
@@ -106,6 +107,12 @@ A completed shot that started on the cup's dose reading spends it if and only if
 ### `NeverBlindWithoutAnomaly` (I30)
 
 The converse of #753 step 2's blind rule, so a trigger that fired on every shot couldn't hide behind it: an espresso the realistic model judges (one scale disturbance at most, the DE1 heard throughout, the session seen from its start) with no scale anomaly the core could see is never refused as blind (`scale-lost` or `scale-disturbed`). The oracle over-counts anomalies, so it never flags a shot that had one: a scale delivery gap of `PRE_GATE_GAP` once flowing, a scale op (a load, a mode, a connect, a link change) from 3 s before first flow on, standing in for a preheat settle still moving then.
+
+### `SteamTimeoutWriteOnlyIdle` (I31)
+
+Every packet that changes the steam timeout the DE1 holds, the first one included, is one the core marked idle-only (`De1ShotSettingsWhenIdle`), whoever asked for the change (milk weight, the user's edit, a connect sweep). The world judges it twice. When the core builds an idle-only packet, the last state it heard is `Idle`. When any packet lands on the sim, an ordinary packet never changes the timeout the sim actually holds; the sim's own settings are read at connect first, so the first packet is judged too. The world's lane plays the shell's guard: an idle-only packet that leaves the queue with the DE1 not `Idle` is held, and the core hears it (`shot_settings_write_result`). A packet queued behind an idle-only one, or reordered, may land on a DE1 holding what its builder didn't know; it is exempt, and the landing check waits for the next idle-only packet or read. So the steam time from milk weight is never written mid-steam, and the DE1's own timer is the stop (#847, A12). `Op::MilkSetup` (a milk jug in the library and a calibration on the DE1) and a jug placed on the cup scale with milk in it drive it; the steam-from-milk property and its pins draw them, with sleep and slow writes, and its coverage test counts packets the guard held.
+
+No eco lift lights steam that is off: I9 (`SteamTempWithinTarget`) holds with a 0 °C target while milk is weighed, and the steam-from-milk pins check it.
 
 ### Not observable yet
 
