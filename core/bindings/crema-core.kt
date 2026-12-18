@@ -11341,7 +11341,8 @@ data class StartShotResult (
 /// One machine's calibration points.
 @Serializable
 data class SteamCalibration (
-	/// Oldest first, at most [`MAX_POINTS`].
+	/// Oldest first, at most [`MAX_POINTS`]. A saved point this build can't
+	/// read is dropped, not the document (#1095).
 	val points: List<CalibrationPoint>
 )
 
