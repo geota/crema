@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import coffee.crema.core.SaverBeanLine
+import coffee.crema.core.SaverFrame
 import coffee.crema.core.SaverFreshness
 import coffee.crema.core.SaverLine
 import coffee.crema.core.SaverTone
@@ -82,7 +83,12 @@ internal fun SaverOverlay(
     val minuteOfDay = remember(wallMs / 60_000) {
         Calendar.getInstance().apply { timeInMillis = wallMs }.let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
     }
-    val forceClock = dimSaverClock(minuteOfDay, elapsedMs - activityAt, p.nightStart, p.nightEnd, p.nightOn)
+    // The core's frame (#1088): night and long-idle dimming, corner swap,
+    // drift and row rotation, as the web saver draws them.
+    val frame = remember(minuteOfDay, wallMs / 60_000, elapsedMs, activityAt, p.nightOn, p.nightStart, p.nightEnd) {
+        saverFrame(minuteOfDay, wallMs / 60_000, elapsedMs - activityAt, elapsedMs - enteredAt, p.nightOn, p.nightStart, p.nightEnd)
+    }
+    val forceClock = frame.dimClock
     val background = if (forceClock) SaverBackground.Clock else p.background
     val timeText = remember(wallMs / 60_000) { saverClockText(wallMs) }
     val snapshot = ui.saverSnapshot(tank)
@@ -110,10 +116,10 @@ internal fun SaverOverlay(
             SaverPhotoBackground(controller, library, p.fit, p.everySeconds * 1000L, !ValueAnimator.areAnimatorsEnabled()) { hasPhoto ->
                 SideEffect { photoVisible = hasPhoto }
                 SaverCard(p, timeText, if (hasPhoto) SaverBackground.Photos else SaverBackground.Clock, !hasPhoto,
-                    machine, bean, lastShot, wallMs, elapsedMs - enteredAt)
+                    machine, bean, lastShot, frame)
             }
         } else {
-            SaverCard(p, timeText, background, forceClock, machine, bean, lastShot, wallMs, elapsedMs - enteredAt)
+            SaverCard(p, timeText, background, forceClock, machine, bean, lastShot, frame)
         }
     }
 }
@@ -175,15 +181,13 @@ private fun SaverCard(
     machine: List<SaverLine>,
     bean: SaverBeanLine?,
     lastShot: String?,
-    wallMs: Long,
-    visibleMs: Long,
+    frame: SaverFrame,
 ) {
     val clock = background == SaverBackground.Clock
     val photo = background == SaverBackground.Photos
-    val minute = wallMs / 60_000
-    val dx = (Math.floorMod(minute * 37, 25L) - 12).toInt().dp
-    val dy = (Math.floorMod(minute * 53, 25L) - 12).toInt().dp
-    val corner = if (oppositeSaverCorner(visibleMs)) opposite(prefs.corner) else prefs.corner
+    val dx = frame.driftX.dp
+    val dy = frame.driftY.dp
+    val corner = if (frame.swapCorner) opposite(prefs.corner) else prefs.corner
     val alignment = if (clock) Alignment.Center else when (corner) {
         SaverCorner.BottomLeft -> Alignment.BottomStart
         SaverCorner.BottomRight -> Alignment.BottomEnd
@@ -196,7 +200,7 @@ private fun SaverCard(
         lastShot?.let { it to null },
     )
     val room = (3 - machine.size).coerceAtLeast(0)
-    val extras = if (optional.size <= room) optional else List(room) { i -> optional[((visibleMs / 20_000) + i).rem(optional.size).toInt()] }
+    val extras = if (optional.size <= room) optional else List(room) { i -> optional[((frame.rotation + i) % optional.size).toInt()] }
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = alignment) {
         Column(horizontalAlignment = if (clock) Alignment.CenterHorizontally else Alignment.Start,
             modifier = Modifier.offset(dx, dy).then(if (photo) Modifier.background(Color(0xB8000000), RoundedCornerShape(16.dp)).padding(16.dp) else Modifier)) {

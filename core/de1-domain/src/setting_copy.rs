@@ -39,12 +39,22 @@ const FLOW_ESTIMATE_STOP: (&str, &str) = (
      Volume stop with scale.",
 );
 
+/// "Wake machine with screensaver" (#1077, #1088): a tap wakes only the
+/// idle timer's sleep ([`crate::SaverPresence::tap_wakes`]).
+const WAKE_MACHINE_WITH_SAVER: (&str, &str) = (
+    "Wake machine with screensaver",
+    "Tapping the screensaver also wakes the DE1 when Crema's idle timer put it to \
+     sleep, and it starts heating. A sleep chosen at the machine, with the power \
+     button or by the schedule stays. Off: a tap only dismisses the screensaver.",
+);
+
 /// The copy for `setting`, or `None` for a setting whose words the shells
 /// still own.
 #[must_use]
 pub fn setting_copy(setting: &str) -> Option<SettingCopy> {
     let (title, sub) = match setting {
         "flowEstimateStop" => FLOW_ESTIMATE_STOP,
+        "wakeMachineWithSaver" => WAKE_MACHINE_WITH_SAVER,
         _ => return None,
     };
     Some(SettingCopy {
@@ -78,6 +88,21 @@ mod tests {
         assert!(
             copy.sub
                 .contains("lower than the real one can still stop early")
+        );
+    }
+
+    #[test]
+    fn the_saver_wake_says_only_the_idle_timers_sleep_wakes() {
+        let copy = setting_copy("wakeMachineWithSaver").expect("copy");
+        assert_eq!(copy.title, "Wake machine with screensaver");
+        assert!(copy.sub.contains("when Crema's idle timer put it to sleep"));
+        assert!(
+            copy.sub
+                .contains("with the power button or by the schedule stays")
+        );
+        assert!(
+            copy.sub
+                .ends_with("Off: a tap only dismisses the screensaver.")
         );
     }
 
