@@ -437,11 +437,13 @@ impl CremaCore {
         {
             return false;
         }
-        let changes_timeout = (self.timeout_in_doubt && idle)
+        let unsure = self.timeout_in_doubt || !self.idle_settings_pending.is_empty();
+        // On an idle DE1 a packet whose timeout may race another goes
+        // idle-only too: the DE1 takes it as it is, in order (#1095).
+        let changes_timeout = ((self.timeout_in_doubt || (pour && unsure)) && idle)
             || self
                 .steam_timeout_on_de1
                 .is_some_and(|held| held != bytes[TIMEOUT_BYTE]);
-        let unsure = self.timeout_in_doubt || !self.idle_settings_pending.is_empty();
         if !changes_timeout && unsure && !pour {
             // The DE1 holds the old timeout or the new one: this packet goes
             // once Crema knows which (#1095).
