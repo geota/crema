@@ -141,6 +141,57 @@ describe('steam / hot-water targets (AC-F5.2)', () => {
 		expect(reported.mock.calls[2][1]).toBe(true);
 	});
 
+	it('after an Idle-to-Idle reconnect a typed steam time reaches the DE1 (#1095)', async () => {
+		const { loadCore } = await import('#lib/core/index.js');
+		const { CremaApp } = await import('#lib/state/app.svelte.js');
+		const { De1Manager } = await import('#lib/ble/index.js');
+		const written: number[] = [];
+		const held: number[] = [];
+		// The guard runs as the GATT queue's head would, at once.
+		vi.spyOn(De1Manager.prototype, 'writeCharacteristic').mockImplementation((async (
+			target: string,
+			data: Uint8Array,
+			guard?: () => boolean
+		) => {
+			if (target === 'De1ShotSettingsWhenIdle' && guard !== undefined && !guard()) {
+				held.push(data[2]);
+				return false;
+			}
+			if (target === 'De1ShotSettings' || target === 'De1ShotSettingsWhenIdle') written.push(data[2]);
+			return true;
+		}) as never);
+		const core = await loadCore();
+		core.reset();
+		const app = new CremaApp(core, null);
+		const internals = app as unknown as {
+			de1: { callbacks: { onState(s: string): void } };
+			applyCoreOutput(o: unknown): void;
+		};
+		const seed = shotSettings([0x40, 160, 30, 90, 200, 45, 220], 88.5);
+		const link = async (at: number) => {
+			internals.applyCoreOutput(await core.onNotification('De1ShotSettings', seed, at));
+			internals.applyCoreOutput(await core.onNotification('De1State', new Uint8Array([2, 0]), at));
+			internals.de1.callbacks.onState('ready');
+		};
+		await link(0);
+		await vi.waitFor(() => expect(written.length).toBeGreaterThan(0));
+		// The link drops and comes back on a DE1 that stayed Idle.
+		internals.applyCoreOutput(await core.de1LinkLost());
+		internals.de1.callbacks.onState('disconnected');
+		written.length = 0;
+		await link(10_000);
+		await vi.waitFor(() => expect(app.state.current.machineStateName).toBe('Idle'));
+		await vi.waitFor(() => expect(written.length).toBeGreaterThan(0));
+		written.length = 0;
+		// What the steppers do, with a time the store doesn't hold already
+		// (the stores outlive a test).
+		const { getSettingsStore } = await import('#lib/settings/index.js');
+		getSettingsStore().set('qcSteamTimeS', 33);
+		await app.setSteamTime(33);
+		await vi.waitFor(() => expect(written).toContain(33));
+		expect(held).toEqual([]);
+	});
+
 	it('settings steam edit keeps the dose', async () => {
 		// AC-HW22: Settings → Steam goes through the app's one push, which
 		// sends the persisted dose — ratio mode stays ratio mode in the core

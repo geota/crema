@@ -378,6 +378,84 @@ fn the_steam_timeout_changes_only_on_an_idle_de1() {
     assert_eq!(idle_only_timeouts(&state(&mut core, 2, 0, 640_000)), [40.0]);
 }
 
+/// The idle-only packets' bytes, for reporting their outcome.
+fn idle_only_bytes(out: &CoreOutput) -> Vec<Vec<u8>> {
+    out.commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::WriteCharacteristic {
+                target: WriteTarget::De1ShotSettingsWhenIdle,
+                data,
+            } => Some(data.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #1095: a time typed at Idle waits in the shell's queue, and steam starts
+/// in eco before the shell reports it. The eco flush waits for that outcome
+/// and then carries what the DE1 holds: the new time if it landed, the old
+/// one if the guard held it. It never puts the old time back behind the new.
+#[test]
+fn an_eco_flush_waits_for_a_timeout_write_in_flight() {
+    for (delivered, timeout) in [(true, 40.0), (false, 12.0)] {
+        let mut core = connected(ratio(3.0));
+        let _ = core.enable_steam_eco_mode(true, 0);
+        let _ = core.on_tick(600_000);
+        let typed = core.set_steam_time(40.0);
+        assert_eq!(idle_only_timeouts(&typed), [40.0]);
+        let flush = state(&mut core, 5, 7, 600_500);
+        assert!(
+            packets(&flush).is_empty(),
+            "the flush waits for the outcome"
+        );
+        assert!(idle_only_timeouts(&flush).is_empty());
+        let out = core.shot_settings_write_result(&idle_only_bytes(&typed)[0], delivered);
+        assert_eq!(
+            packets(&out)
+                .last()
+                .map(|p| (p.steam_temp_c, p.steam_timeout_s)),
+            Some((148.0, timeout)),
+            "delivered {delivered}: the flush restores the target on what the DE1 holds"
+        );
+        assert!(idle_only_timeouts(&out).is_empty());
+    }
+}
+
+/// #1095: the shells forget the DE1's state when the link drops, and their
+/// idle-only guards read it. The first report on the next link reaches them
+/// even when it repeats the state from before the drop; later repeats don't.
+#[test]
+fn the_first_state_on_a_link_is_reported_even_unchanged() {
+    let changed = |out: &CoreOutput| {
+        out.events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Event::MachineStateChanged {
+                        state: MachineState::Idle,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let mut core = connected(ratio(3.0));
+    assert_eq!(
+        changed(&state(&mut core, 2, 0, 1_000)),
+        0,
+        "a repeat on one link"
+    );
+    let _ = core.de1_link_lost();
+    assert_eq!(
+        changed(&state(&mut core, 2, 0, 5_000)),
+        1,
+        "the next link hears Idle"
+    );
+    assert_eq!(changed(&state(&mut core, 2, 0, 5_100)), 0);
+}
+
 /// Validation P3-1: an eco change flushes the packet only in Steam (leaving
 /// eco as a steam session starts). Eco turned off mid-pour writes nothing
 /// until the pour ends.

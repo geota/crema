@@ -7,3 +7,4 @@
 cc 2e3661550dcacfb5d415aa57ecaf0729008579c912450ef5bb64c2f0a420d106 # shrinks to ops = [GroupHead(Sleep), Load { grams: 0.0, ms: None }, Advance { ms: 1500 }, Load { grams: 320.0, ms: None }, Advance { ms: 3000 }, Load { grams: 403.93372, ms: Some(3000) }, Advance { ms: 2000 }]
 cc 27a7f5fc5bb936799aedf057d1cb3c544e5681ceff8746fcfdc0a5c689fa4790 # shrinks to ops = [Load { grams: 0.0, ms: None }, Advance { ms: 1500 }, Load { grams: 320.0, ms: None }, Advance { ms: 3000 }, Load { grams: 438.0837, ms: Some(3000) }, Advance { ms: 2000 }]
 cc 47b8f71eee7ab88cc8ae5f8a61e638f9d1c62793ec6be9c111fdc90b055199cb # shrinks to ops = [Load { grams: 0.0, ms: None }, Advance { ms: 1500 }, Load { grams: 320.0, ms: None }, Advance { ms: 3000 }, Load { grams: 438.68893, ms: Some(3000) }, Advance { ms: 2000 }, GroupHead(Sleep), De1Reset]
+cc 1cc58f6d2d2e7239b9d2de9fca94bffd312babab84aec50e671fc61dab04dff7 # shrinks to ops = [GroupHead(Sleep), SetSteamTarget(0.0)]

@@ -199,9 +199,26 @@ impl CremaCore {
     /// user's own steam time is kept: the targets carry an echo of the
     /// read-back, and the user's edit comes through
     /// [`set_steam_time`](Self::set_steam_time) (#847).
+    /// A time that is neither the user's nor the one from milk is the user's
+    /// new time, though (#1095): a shell still on the bulk setter.
     pub(crate) fn store_steam_hotwater_targets(&mut self, targets: &SteamHotWaterTargets) {
-        let steam_timeout_s = match &self.user_session.steam_hotwater_targets {
-            Some(prev) if self.steam_milk.override_s().is_some() => prev.steam_timeout_s,
+        let prev = self
+            .user_session
+            .steam_hotwater_targets
+            .as_ref()
+            .map(|t| t.steam_timeout_s);
+        let same = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let steam_timeout_s = match (prev, self.steam_milk.override_s()) {
+            (Some(prev), Some(applied))
+                if same(targets.steam_timeout_s, prev)
+                    || same(targets.steam_timeout_s, applied) =>
+            {
+                prev
+            }
+            (Some(_), Some(_)) => {
+                self.steam_milk_typed_over();
+                targets.steam_timeout_s
+            }
             _ => targets.steam_timeout_s,
         };
         self.user_session.steam_hotwater_targets = Some(SteamHotWaterTargets {
@@ -390,6 +407,12 @@ impl CremaCore {
         let changes_timeout = self
             .steam_timeout_on_de1
             .is_some_and(|held| held != bytes[TIMEOUT_BYTE]);
+        if !changes_timeout && !self.idle_settings_pending.is_empty() {
+            // The DE1 holds the old timeout or the new one: this packet goes
+            // once the shell reports which (#1095).
+            self.settings_deferred = Some(self.settings_deferred.unwrap_or(false) || flush);
+            return false;
+        }
         let target = if changes_timeout {
             self.idle_settings_pending.push_back(bytes);
             if self.idle_settings_pending.len() > IDLE_PENDING_MAX {
@@ -419,6 +442,7 @@ impl CremaCore {
         self.shot_settings_written = None;
         self.steam_timeout_on_de1 = None;
         self.idle_settings_pending.clear();
+        self.settings_deferred = None;
         // The steam time set from milk was the old link's machine's (#847).
         self.steam_milk.new_link();
         self.foreign_restore_used = false;
@@ -512,6 +536,12 @@ impl CremaCore {
         }
         // "Set" once the DE1 holds the time from milk (#847).
         self.steam_milk_update(&mut out);
+        // A packet held for this outcome goes now, on what the DE1 holds.
+        if self.idle_settings_pending.is_empty()
+            && let Some(flush) = self.settings_deferred.take()
+        {
+            self.drive_shot_settings(&mut out, flush);
+        }
         out
     }
 }

@@ -3377,6 +3377,16 @@ export class CremaApp {
 	}
 
 	/**
+	 * The user's steam time (the Steam time steppers, which persist it), sent
+	 * as theirs (`set_steam_time`): it wins over a time set from milk weight,
+	 * even an equal one (#847, #1095). The other packet fields go through
+	 * {@link pushSteamHotwater}.
+	 */
+	async setSteamTime(seconds: number): Promise<void> {
+		this.applyCoreOutput(await this.core.setSteamTime(seconds));
+	}
+
+	/**
 	 * Re-read the core's hot-water target after an input change of our own:
 	 * with nothing connected no output carries its `HotWaterTarget` event.
 	 */

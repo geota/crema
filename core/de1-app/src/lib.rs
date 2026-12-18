@@ -794,6 +794,11 @@ pub struct CremaCore {
     /// Idle-only packets ([`WriteTarget::De1ShotSettingsWhenIdle`]) whose
     /// outcome the shell hasn't reported yet, oldest first.
     idle_settings_pending: VecDeque<[u8; 9]>,
+    /// An ordinary packet waits while an idle-only one is unreported, since
+    /// the DE1 may hold either timeout; `Some(flush)` drives it once the
+    /// outcome is in (#1095: an eco flush behind the new time put the old
+    /// one back mid-steam).
+    settings_deferred: Option<bool>,
     /// This generation's one restore after a foreign packet change is used.
     foreign_restore_used: bool,
     /// The hot-water target last sent in [`Event::HotWaterTarget`] this
@@ -1658,6 +1663,7 @@ impl CremaCore {
             shot_settings_written: None,
             steam_timeout_on_de1: None,
             idle_settings_pending: VecDeque::new(),
+            settings_deferred: None,
             foreign_restore_used: false,
             last_hot_water_target: None,
             steam_eco_temp: de1_domain::STEAM_ECO_TEMPERATURE_C,
@@ -4799,6 +4805,15 @@ impl CremaCore {
             }
         }
         let changed = self.last_state != Some(info);
+        // The shells forget the state when the link drops (their idle-only
+        // write guards read it): the first report on each link reaches
+        // them, even one repeating the state from before the drop (#1095).
+        if first_on_link && !changed {
+            out.events.push(Event::MachineStateChanged {
+                state: info.state,
+                substate: info.substate,
+            });
+        }
         let power_prev = (!first_on_link)
             .then_some(self.last_state)
             .flatten()
