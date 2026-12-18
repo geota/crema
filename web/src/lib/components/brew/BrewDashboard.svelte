@@ -656,11 +656,14 @@
 				case // Steam temp/time + the hot-water temperature share the one
 				// cuuid_0B packet with the hot-water dose — persist, then the
 				// app's one push sends them from the settings store (issue 14).
+				// The steam time goes as the user's own, which wins over one
+				// set from milk weight (#1095).
 				'steamTime':
 				case 'steamTemp':
 				case 'waterTemp': {
 						settings.set(QC_SETTING[key as keyof typeof QC_SETTING], value);
-						void app?.pushSteamHotwater();
+						if (key === 'steamTime') void app?.setSteamTime(value);
+						else void app?.pushSteamHotwater();
 						break;
 					}
 				case // Steam flow + flush temp/time are standalone MMR writes.

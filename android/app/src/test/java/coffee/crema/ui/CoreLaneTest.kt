@@ -135,7 +135,7 @@ class CoreLaneTest {
     fun `an idle-only settings packet is held once the DE1 leaves Idle or the link`() = runTest {
         val gate = mutableListOf<CompletableDeferred<Unit>>()
         val landed = mutableListOf<Boolean>()
-        val reported = mutableListOf<Boolean>()
+        val reported = mutableListOf<Boolean?>()
         val lane = CoreLane(
             scope = this,
             json = coreJson,
@@ -176,7 +176,42 @@ class CoreLaneTest {
         gate.removeAt(0).complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf(false, false, true), landed)
-        assertEquals(listOf(false, false, true), reported)
+        assertEquals(listOf<Boolean?>(false, false, true), reported)
+    }
+
+    /** #1095: an idle-only packet that passed its guard and then failed may
+     *  be on the DE1: the core hears "unknown" (null), not "held". */
+    @Test
+    fun `a failed idle-only write is reported as unknown`() = runTest {
+        val reported = mutableListOf<Boolean?>()
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = { log += it },
+            writeDe1 = { _, _, _, _, guard -> if (guard?.invoke() == false) false else false },
+            writeScale = {},
+            profileWriteFailed = { EMPTY },
+            shotSettingsWriteResult = { _, delivered -> reported += delivered; EMPTY },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val packet = CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 148, 32)))
+        lane.applyOutput(
+            CoreOutput(
+                listOf(Event.MachineStateChanged(coffee.crema.core.EventMachineStateChangedInner(coffee.crema.core.MachineState.Idle, coffee.crema.core.SubState.Ready))),
+                emptyList(),
+            ),
+        )
+        lane.applyOutput(packet)
+        advanceUntilIdle()
+        lane.applyOutput(
+            CoreOutput(
+                listOf(Event.MachineStateChanged(coffee.crema.core.EventMachineStateChangedInner(coffee.crema.core.MachineState.Steam, coffee.crema.core.SubState.Ready))),
+                emptyList(),
+            ),
+        )
+        lane.applyOutput(packet)
+        advanceUntilIdle()
+        assertEquals(listOf<Boolean?>(null, false), reported)
     }
 
     /** B1-4 review 2: a wake or sleep the core prepared for admission goes

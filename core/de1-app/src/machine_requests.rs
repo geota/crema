@@ -598,7 +598,7 @@ impl CremaCore {
         // arms nothing: the stop is armed from the state notification, for
         // every initiator.
         if state == MachineState::HotWater {
-            self.drive_shot_settings(out, true);
+            self.drive_shot_settings_for_pour(out);
         }
         push_requested_state(state, out);
         if account {
