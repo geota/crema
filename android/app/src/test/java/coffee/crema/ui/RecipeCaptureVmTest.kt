@@ -1176,6 +1176,52 @@ class RecipeCaptureVmTest {
         assertEquals(4, VmHarness.rows(vm).single().rating)
     }
 
+    /** #1096 review: a quick rating hands the native patch the notes the
+     * list showed. A Save that lands first keeps its notes: the rating
+     * writes only what it changes. */
+    @Test fun `a quick rating never puts back notes a Save landed meanwhile`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val history = controller.historyStoreForTest
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        val row = VmHarness.rows(vm).single()
+        vm.editShot(row.id) { it.copy(notes = "Example first note") }
+        assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("the first save") { vm.saveShotEditsNow(row.id) })
+        // The rating's patch is held until the Save has landed.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        controller.beforeNativeEditForTest = { gate.await() }
+        VmHarness.onMain("a rating from the list") { controller.updateShot(row.id, 4, "Example first note") }
+        controller.beforeNativeEditForTest = {}
+        vm.editShot(row.id) { it.copy(notes = "Example second note") }
+        assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("the Save that lands first") { vm.saveShotEditsNow(row.id) })
+        gate.complete(Unit)
+        VmHarness.idleUntil("the rating's native patch") { controller.recipeWorkForTest?.isCompleted != false }
+        val metadata = obj(assertNotNull(history.truthRowJsonForTest(row.id))).getValue("metadata").jsonObject
+        assertEquals("Example second note", metadata.getValue("notes").jsonPrimitive.content)
+        assertEquals("4", metadata.getValue("rating").jsonPrimitive.content)
+    }
+
+    /** #1096 review: with a capture waiting to be saved, the library is
+     * fenced; a Pin on a recipe shot from a facade session is declined with
+     * a message, never a crash on the UI thread. */
+    @Test fun `a fenced library declines a recipe shot's pin with the route closed`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val history = controller.historyStoreForTest
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        val row = VmHarness.rows(vm).single()
+        val journal = File(VmHarness.app().filesDir, RecipeCaptureJournal.FILE_NAME)
+        SafeFile.beforeRename = { if (it.name == "${journal.name}.tmp") throw IOException("uncertain journal rename") }
+        finish(vm, 20_000uL, 12_000uL, ShotDisposition.Record)
+        assertTrue(controller.recipeLibraryBlockedForTest, "a capture waits: the library is fenced")
+        VmHarness.onMain("close the route") { controller.closeRecipeRoute() }
+        val raw = history.truthRowJsonForTest(row.id)
+        VmHarness.onMain("pin") { controller.setShotPinned(row.id, true) }
+        VmHarness.idle()
+        assertEquals(raw, history.truthRowJsonForTest(row.id), "nothing written")
+        assertTrue(vm.ui.value.userMessages.any { it.contains("still being saved") }, "${vm.ui.value.userMessages}")
+    }
+
     /** #1059: a shot reaches the inbox with too little room left for its
      * delivery. Its delivery fails on space, releases the reserve and lands
      * on the second try, inbox entry kept meanwhile, so nothing fences Free

@@ -55,9 +55,19 @@ internal class SpaceReserve(
 
     /**
      * Delete the reserve: true when it held space and that space is free now.
-     * Never while [ensure] has it open: that write finishes first.
+     * Never while [ensure] has it open: that write finishes first. A write
+     * that then fails (the disk filled under it) deletes its own file, and
+     * the space it took is free just the same: still true, so the capture
+     * waiting on it tries again (#1096 review).
      */
-    fun release(): Boolean = synchronized(LOCK) { file.exists() && file.length() > 0 && file.delete() }
+    fun release(): Boolean {
+        // Before the wait: a file here now is space the capture may get back.
+        val present = file.length() > 0
+        return synchronized(LOCK) {
+            val deleted = file.length() > 0 && file.delete()
+            deleted || present && !file.exists()
+        }
+    }
 
     companion object {
         const val FILE_NAME = "recipeCaptureReserve.bin"

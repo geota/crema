@@ -5704,14 +5704,24 @@ class LibraryController(
         return coffee.crema.history.ShotSaveResult.Saved
     }
 
+    /** Test seam: runs as a list edit's native patch starts, before its write. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var beforeNativeEditForTest: suspend () -> Unit = {}
+
     /** A recipe-captured row's annotation edit, through its native patch: no
      * staged flat row or side file, projection only after the authoritative
      * raw patch succeeds. Whatever the route, as [saveShotEdits] (#1086): the
      * flat update refuses the row. False for any other row. */
     private fun editNativeIfEnabled(id: String, transform: (ShotRow) -> ShotRow, after: () -> Unit = {}): Boolean {
         if (!historyStore.isNativeCaptureRow(id)) return false
-        uiStore.requireLibraryWritable()
+        // A capture waiting to be saved fences the library: declined, as the
+        // sheet's Save is, never a crash on the UI thread (#1096 review).
+        if (uiStore.recipeLibraryBlocked) {
+            notify("A recipe shot is still being saved. Try again in a moment.")
+            return true
+        }
         recipeWorkForTest = scope.launch {
+            beforeNativeEditForTest()
             runCatching { historyStore.editNativeMetadata(id, transform) }
                 .onSuccess { if (it != null) after() }
                 .onFailure { appendLog("Native shot edit blocked: ${it.message}") }
@@ -5722,8 +5732,14 @@ class LibraryController(
     /** Apply a user rating / tasting-notes edit to a logged shot. Persisted.
      *  An already-uploaded shot mirrors the edit to Visualizer (soft). */
     fun updateShot(id: String, rating: Int, notes: String) {
-        if (editNativeIfEnabled(id, { it.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = notes.ifBlank { null }) },
-                { resendDecent(id) })) return
+        // The native patch runs later, off this thread: the notes the caller
+        // read go in only if they are an edit, so a quick rating never puts
+        // back notes a Save landed meanwhile (#1096 review).
+        val shown = findShot(id)?.notes
+        val newNotes = notes.ifBlank { null }
+        if (editNativeIfEnabled(id, { row ->
+                row.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = if (newNotes != shown) newNotes else row.notes)
+            }, { resendDecent(id) })) return
         val marked = markForVisualizer(id, annotations = true)
         historyStore.update(id) { it.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = notes.ifBlank { null }) }
         saveMarkedEdit(marked)

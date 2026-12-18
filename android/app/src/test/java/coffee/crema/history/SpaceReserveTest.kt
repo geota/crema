@@ -50,28 +50,49 @@ class SpaceReserveTest {
      */
     @Test
     fun `a release waits for a write in progress, so the space it frees is free`() {
+        val (file, released) = releaseDuringRefill(fail = false)
+        assertTrue(released)
+        assertFalse(file.exists())
+    }
+
+    /** The refill it waited on fails on space and deletes its own file: that
+     * space is free too, so the capture still tries again (#1096 review). */
+    @Test
+    fun `a release that waited on a failed refill still frees space`() {
+        val (file, released) = releaseDuringRefill(fail = true)
+        assertTrue(released)
+        assertFalse(file.exists())
+    }
+
+    /**
+     * Park a refill after its first block, release from another thread, and
+     * prove the release waited: it is blocked on the reserve's lock (never
+     * finished) before the refill goes on. Then let the refill finish, or
+     * fail as a full disk would.
+     */
+    private fun releaseDuringRefill(fail: Boolean): Pair<java.io.File, Boolean> {
         val writing = java.util.concurrent.CountDownLatch(1)
         val proceed = java.util.concurrent.CountDownLatch(1)
-        val order = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val file = dir.root.resolve(SpaceReserve.FILE_NAME)
         val reserve = SpaceReserve(file, 4 * bytes, afterBlockForTest = {
             if (writing.count > 0) {
                 writing.countDown()
                 proceed.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                if (fail) throw IOException("write failed: ENOSPC (No space left on device)")
             }
         })
-        val refill = Thread { reserve.ensure(Long.MAX_VALUE); order += "written" }.apply { start() }
+        val refill = Thread { reserve.ensure(Long.MAX_VALUE) }.apply { start() }
         assertTrue(writing.await(5, java.util.concurrent.TimeUnit.SECONDS))
         var released = false
-        val capture = Thread { released = reserve.release(); order += "released" }.apply { start() }
-        // Unserialised, the delete lands here, mid-write.
-        capture.join(300)
+        val capture = Thread { released = reserve.release() }.apply { start() }
+        // Unserialised, the release finishes mid-write instead of blocking.
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (capture.state != Thread.State.BLOCKED && capture.state != Thread.State.TERMINATED && System.nanoTime() < deadline) Thread.sleep(1)
+        assertEquals(Thread.State.BLOCKED, capture.state, "the release waits for the write")
         proceed.countDown()
         refill.join(5_000)
         capture.join(5_000)
-        assertEquals(listOf("written", "released"), order.toList())
-        assertTrue(released)
-        assertFalse(file.exists())
+        return file to released
     }
 
     @Test
