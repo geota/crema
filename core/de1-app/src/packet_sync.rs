@@ -71,6 +71,21 @@ const TIMEOUT_BYTE: usize = 2;
 /// Idle-only packets awaiting their outcome, at most: a shell that never
 /// reports keeps no more.
 const IDLE_PENDING_MAX: usize = 8;
+/// How long an idle-only packet's outcome may take before the DE1's
+/// timeout is in doubt: a shell that lost it no longer holds ordinary
+/// packets for the rest of the link (#1095).
+const IDLE_RESULT_DEADLINE: Duration = Duration::from_secs(30);
+
+/// An idle-only packet waiting for its outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IdlePending {
+    bytes: [u8; 9],
+    /// When it was written.
+    at: Duration,
+    /// An ordinary packet was written after it, before its outcome: which
+    /// of the two the DE1 took last is unknown.
+    raced: bool,
+}
 
 /// The DE1 connection the profile sync, the packet sync and the session share:
 /// the link generation (bumped by every drop and teardown, kept across
@@ -385,6 +400,18 @@ impl CremaCore {
     /// change restores the steam target as a steam session starts. Returns
     /// whether it wrote.
     pub(crate) fn drive_shot_settings(&mut self, out: &mut CoreOutput, flush: bool) -> bool {
+        self.drive_packet(out, flush, false)
+    }
+
+    /// The hot-water request's packet, between its Idle bounce and the pour:
+    /// it goes even while an idle-only packet is unreported, so the pour
+    /// gets its dose (#1095). Its timeout is the one Crema believes the DE1
+    /// holds; if that raced a new one, the next idle DE1 is sent it again.
+    pub(crate) fn drive_shot_settings_for_pour(&mut self, out: &mut CoreOutput) -> bool {
+        self.drive_packet(out, true, true)
+    }
+
+    fn drive_packet(&mut self, out: &mut CoreOutput, flush: bool, pour: bool) -> bool {
         self.emit_hot_water_target(out);
         if self.read_only || !self.link.settled || self.firmware_locks_writes() {
             return false;
@@ -401,29 +428,50 @@ impl CremaCore {
             packet.steam_timeout_s = f32::from(held);
         }
         let bytes = packet.encode();
-        if self.shot_settings_written == Some(bytes) || (!flush && self.packet_busy()) {
+        // An idle DE1 whose timeout is in doubt is sent the wanted packet
+        // idle-only, once: its outcome settles the doubt.
+        let settle = self.timeout_in_doubt
+            && idle
+            && !self.idle_settings_pending.iter().any(|p| p.bytes == bytes);
+        if (self.shot_settings_written == Some(bytes) && !settle) || (!flush && self.packet_busy())
+        {
             return false;
         }
-        let changes_timeout = self
-            .steam_timeout_on_de1
-            .is_some_and(|held| held != bytes[TIMEOUT_BYTE]);
-        if !changes_timeout && !self.idle_settings_pending.is_empty() {
+        let unsure = self.timeout_in_doubt || !self.idle_settings_pending.is_empty();
+        // On an idle DE1 a packet whose timeout may race another goes
+        // idle-only too: the DE1 takes it as it is, in order (#1095).
+        let changes_timeout = ((self.timeout_in_doubt || (pour && unsure)) && idle)
+            || self
+                .steam_timeout_on_de1
+                .is_some_and(|held| held != bytes[TIMEOUT_BYTE]);
+        if !changes_timeout && unsure && !pour {
             // The DE1 holds the old timeout or the new one: this packet goes
-            // once the shell reports which (#1095).
+            // once Crema knows which (#1095).
             self.settings_deferred = Some(self.settings_deferred.unwrap_or(false) || flush);
             return false;
         }
         let target = if changes_timeout {
-            self.idle_settings_pending.push_back(bytes);
+            self.idle_settings_pending.push_back(IdlePending {
+                bytes,
+                at: self.clock,
+                raced: false,
+            });
             if self.idle_settings_pending.len() > IDLE_PENDING_MAX {
                 self.idle_settings_pending.pop_front();
             }
             WriteTarget::De1ShotSettingsWhenIdle
         } else {
+            // A pour's packet behind an unreported idle-only one: the DE1
+            // takes the two in an order the shell doesn't promise.
+            for p in &mut self.idle_settings_pending {
+                p.raced = true;
+            }
             self.steam_timeout_on_de1 = Some(bytes[TIMEOUT_BYTE]);
             self.settings_landed = Some(bytes);
             WriteTarget::De1ShotSettings
         };
+        // The packet holds everything wanted: nothing waits behind it.
+        self.settings_deferred = None;
         out.commands.push(Command::WriteCharacteristic {
             target,
             data: bytes.to_vec(),
@@ -445,6 +493,7 @@ impl CremaCore {
         self.idle_settings_pending.clear();
         self.settings_deferred = None;
         self.settings_landed = None;
+        self.timeout_in_doubt = false;
         // The steam time set from milk was the old link's machine's (#847).
         self.steam_milk.new_link();
         self.foreign_restore_used = false;
@@ -506,29 +555,100 @@ impl CremaCore {
         // What the DE1 holds: a timeout change from here is idle-only.
         if let Some(&held) = data.get(TIMEOUT_BYTE) {
             self.steam_timeout_on_de1 = Some(held);
+            self.timeout_in_doubt = false;
         }
         self.settings_landed = <[u8; 9]>::try_from(data).ok();
+        // An idle-only packet the DE1 shows it holds has landed, whatever
+        // its result says later (#1095).
+        if let Ok(bytes) = <[u8; 9]>::try_from(data) {
+            self.idle_settings_pending.retain(|p| p.bytes != bytes);
+        }
         settings.steam_temp_c = shown_steam;
         self.steam_hotwater_settings = Some(settings);
+        self.drive_deferred(out);
+    }
+
+    /// A packet held for idle-only outcomes goes once none is unreported.
+    fn drive_deferred(&mut self, out: &mut CoreOutput) {
+        if self.idle_settings_pending.is_empty()
+            && let Some(flush) = self.settings_deferred.take()
+        {
+            self.drive_shot_settings(out, flush);
+        }
+    }
+
+    /// An idle-only packet's outcome is overdue: the shell lost it, or a
+    /// queue held it that long. The DE1's timeout is in doubt, and nothing
+    /// waits on the outcome any more (#1095).
+    pub(crate) fn expire_idle_settings(&mut self, out: &mut CoreOutput) {
+        let now = self.clock;
+        if self
+            .idle_settings_pending
+            .front()
+            .is_some_and(|p| now.saturating_sub(p.at) >= IDLE_RESULT_DEADLINE)
+        {
+            self.idle_settings_pending.clear();
+            self.timeout_in_doubt = true;
+            self.steam_milk_update(out);
+            self.drive_deferred(out);
+        }
     }
 
     /// The shell's outcome for a [`WriteTarget::De1ShotSettingsWhenIdle`]
-    /// write: `delivered` when it reached the DE1, false when its guard
-    /// held it (the DE1 wasn't idle, or the connection changed) or the
-    /// write failed. Delivered, the DE1 holds its steam timeout; not, the
-    /// next drive on an idle DE1 writes it again. Other bytes are ignored.
+    /// write: `delivered` when it reached the DE1, false when it surely
+    /// didn't (its guard held it: the DE1 wasn't idle, or the connection
+    /// changed). A write that failed or timed out is
+    /// [`shot_settings_write_unknown`](Self::shot_settings_write_unknown).
+    /// Delivered, the DE1 holds its steam timeout; not, the next drive on
+    /// an idle DE1 writes it again. Other bytes are ignored.
     pub fn shot_settings_write_result(&mut self, data: &[u8], delivered: bool) -> CoreOutput {
+        self.idle_settings_outcome(data, Some(delivered))
+    }
+
+    /// The shell's outcome for a [`WriteTarget::De1ShotSettingsWhenIdle`]
+    /// write that failed or timed out: the DE1 may hold it or not, so its
+    /// timeout is in doubt until an idle DE1 is sent the wanted packet
+    /// again, or a read-back shows it (#1095).
+    pub fn shot_settings_write_unknown(&mut self, data: &[u8]) -> CoreOutput {
+        self.idle_settings_outcome(data, None)
+    }
+
+    fn idle_settings_outcome(&mut self, data: &[u8], delivered: Option<bool>) -> CoreOutput {
         let mut out = CoreOutput::default();
         let Ok(bytes) = <[u8; 9]>::try_from(data) else {
             return out;
         };
-        let Some(i) = self.idle_settings_pending.iter().position(|b| *b == bytes) else {
+        // Each outcome is its own packet's: the shell may report them out
+        // of order (#1095).
+        let Some(i) = self
+            .idle_settings_pending
+            .iter()
+            .position(|p| p.bytes == bytes)
+        else {
             return out;
         };
-        self.idle_settings_pending.drain(..=i);
-        if delivered {
+        let Some(pending) = self.idle_settings_pending.remove(i) else {
+            return out;
+        };
+        if pending.raced && delivered != Some(false) {
+            // A pour's packet went after it: which the DE1 took last is
+            // unknown.
+            self.timeout_in_doubt = true;
+        }
+        if delivered == Some(true) {
             self.steam_timeout_on_de1 = Some(bytes[TIMEOUT_BYTE]);
             self.settings_landed = Some(bytes);
+            // An older packet landed after a newer one: the DE1 holds it,
+            // and the wanted one goes again.
+            if self.idle_settings_pending.is_empty()
+                && self.shot_settings_written.is_some_and(|w| w != bytes)
+            {
+                self.shot_settings_written = Some(bytes);
+                self.settings_deferred.get_or_insert(false);
+            }
+        } else if delivered.is_none() {
+            self.timeout_in_doubt = true;
+            self.shot_settings_written = None;
         } else {
             // What the DE1 holds is what it took last: a packet that differs
             // from it goes out again.
@@ -549,16 +669,14 @@ impl CremaCore {
         // A packet held for this outcome goes now, on what the DE1 holds.
         // Refused in Steam, the packet's other fields go too: an eco lift's
         // steam target must reach a DE1 that is steaming (#1095).
-        if self.idle_settings_pending.is_empty() {
-            let steaming = self
+        if delivered == Some(false)
+            && self
                 .last_state
-                .is_some_and(|s| s.state == MachineState::Steam);
-            let flush_refused = !delivered && steaming;
-            let deferred = self.settings_deferred.take();
-            if deferred.is_some() || flush_refused {
-                self.drive_shot_settings(&mut out, deferred.unwrap_or(false) || flush_refused);
-            }
+                .is_some_and(|s| s.state == MachineState::Steam)
+        {
+            self.settings_deferred = Some(true);
         }
+        self.drive_deferred(&mut out);
         out
     }
 }

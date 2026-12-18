@@ -1162,6 +1162,20 @@ fn the_cap_follows_the_build_read_on_this_link() {
     assert_eq!(writes(&out), vec![2000]);
 }
 
+/// #1090: a reset keeps the core's clock, the shells' monotonic time. A
+/// request made before the reset core's next input holds machine writes for
+/// its whole hold from then: rebuilt at zero, the core stamped it from 0, and
+/// on a clock past the hold it had lapsed by the next tick.
+#[test]
+fn a_request_after_a_reset_holds_from_the_shells_clock() {
+    let mut core = CremaCore::new();
+    let _ = core.on_tick(100_000);
+    let _ = core.reset();
+    let _ = core.request_machine_state(MachineState::Steam);
+    let _ = core.on_tick(100_100);
+    assert!(core.state_request_outstanding(), "the hold still runs");
+}
+
 #[test]
 fn a_requested_flow_holds_the_write_until_the_machine_returns_to_idle() {
     for (state, report) in [

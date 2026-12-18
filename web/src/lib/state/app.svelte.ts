@@ -2004,6 +2004,9 @@ export class CremaApp {
 				// the head of the queue; the core hears the outcome below.
 				const idleOnly = command.content.target === WriteTarget.De1ShotSettingsWhenIdle;
 				const idleLink = this.#de1Link;
+				// The guard held it: surely not written (else the outcome is
+				// unknown, #1095).
+				let held = false;
 				const guard =
 					profileBatch !== null
 						? () => {
@@ -2011,8 +2014,11 @@ export class CremaApp {
 								return !skipped;
 							}
 						: idleOnly
-							? () =>
-									this.state.current.machineStateName === 'Idle' && idleLink === this.#de1Link
+							? () => {
+									held =
+										this.state.current.machineStateName !== 'Idle' || idleLink !== this.#de1Link;
+									return !held;
+								}
 							: undefined;
 				// The result is recorded inside the queued step (`settled`), so a
 				// failure stops this batch before its next write checks the guard.
@@ -2039,7 +2045,11 @@ export class CremaApp {
 					this.applyCoreOutput(await this.core.onMmrWriteResult(data, delivered));
 				}
 				if (idleOnly) {
-					this.applyCoreOutput(await this.core.shotSettingsWriteResult(data, delivered));
+					this.applyCoreOutput(
+						delivered || held
+							? await this.core.shotSettingsWriteResult(data, delivered)
+							: await this.core.shotSettingsWriteUnknown(data)
+					);
 				}
 				if (profileBatch !== null) {
 					if (skipped) break;

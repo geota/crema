@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -184,6 +185,9 @@ class DriveSync(
      * tests inject fakes, so they drive a sign-in or refresh without Google.
      */
     private val authorizers: List<DriveAuthorizer>,
+    /** Where Erase all data's revoke runs: the process, not [scope], which
+     *  ends with the ViewModel and would never run it (#964). */
+    private val outlive: CoroutineScope = coffee.crema.ProcessScope.io,
     /** Core `callback_outcome`: what a redirect means for the stored handshake. */
     private val callbackRule: (expectedState: String?, verifier: String?, code: String?, returnedState: String?, error: String?) -> CallbackOutcome =
         ::callbackOutcome,
@@ -568,7 +572,8 @@ class DriveSync(
     /**
      * Erase all data: reset everything this store keeps (the token, a pending
      * handshake, the backup timestamps), delete its file, then revoke the old
-     * grant from the in-memory copy.
+     * grant from the in-memory copy, on [outlive] with a timeout: still if the
+     * ViewModel ends meanwhile (#964).
      */
     suspend fun eraseAll() {
         // The grant to revoke is in the file; a load that never ended only
@@ -582,7 +587,7 @@ class DriveSync(
             t
         }
         fold()
-        tokens?.let { scope.launch { revoke(it) } }
+        tokens?.let { outlive.launch { withTimeoutOrNull(coffee.crema.ProcessScope.REVOKE_TIMEOUT_MS) { revoke(it) } } }
     }
 
     /** A Drive call that couldn't get a token, or whose retry couldn't. */

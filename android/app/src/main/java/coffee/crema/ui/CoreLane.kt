@@ -57,8 +57,10 @@ internal class CoreLane(
     private val mmrWriteResult: ((ByteArray, Boolean) -> String)? = null,
     /** Report a `De1ShotSettingsWhenIdle` write's outcome to the core
      *  (`shot_settings_write_result`, #847): false when its idle guard held
-     *  it, so the core writes it again on the next idle DE1. */
-    private val shotSettingsWriteResult: ((ByteArray, Boolean) -> String)? = null,
+     *  it, so the core writes it again on the next idle DE1; null when the
+     *  write failed or was skipped, and the DE1 may hold it
+     *  (`shot_settings_write_unknown`, #1095). */
+    private val shotSettingsWriteResult: ((ByteArray, Boolean?) -> String)? = null,
     /** The core's final admission of a power write at transport entry
      *  (`accept_power`): an output naming a token ([Event.PowerAdmission])
      *  sends its requested-state write only if this accepts it, just before
@@ -357,14 +359,17 @@ internal class CoreLane(
                 if (profile == null) {
                     // The power write's own admission, with the caller's guard.
                     val idleOnly = c.content.target == WriteTarget.De1ShotSettingsWhenIdle
+                    // The idle guard held it: surely not written.
+                    var held = false
                     val guard = if (powerGuard != null && c.content.target == WriteTarget.De1RequestedState) {
                         { (beforeDe1Write?.invoke() ?: true) && powerGuard() }
                     } else if (idleOnly) {
                         // A steam-timeout change (#847): only to a DE1 still
                         // Idle on this link when the write leaves the queue.
                         {
-                            (beforeDe1Write?.invoke() ?: true) &&
-                                machineState == coffee.crema.core.MachineState.Idle && link == de1Link
+                            ((beforeDe1Write?.invoke() ?: true) &&
+                                machineState == coffee.crema.core.MachineState.Idle && link == de1Link)
+                                .also { held = !it }
                         }
                     } else {
                         beforeDe1Write
@@ -374,7 +379,8 @@ internal class CoreLane(
                     // settings, and the BLE layer writes to whichever DE1 is
                     // connected when its turn comes (#1095). Checked as the
                     // write starts, where the handle is taken.
-                    val delivered = link == de1Link &&
+                    if (link != de1Link) held = true
+                    val delivered = !held &&
                         deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard)
                     if (c.content.target == WriteTarget.De1MmrWrite) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
@@ -382,7 +388,8 @@ internal class CoreLane(
                     }
                     if (idleOnly) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
-                        shotSettingsWriteResult?.let { deliver(it(bytes, delivered)) }
+                        val outcome = if (delivered || held) delivered else null
+                        shotSettingsWriteResult?.let { deliver(it(bytes, outcome)) }
                     }
                     return@executeInOrder
                 }

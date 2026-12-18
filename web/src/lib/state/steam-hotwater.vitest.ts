@@ -192,6 +192,51 @@ describe('steam / hot-water targets (AC-F5.2)', () => {
 		expect(held).toEqual([]);
 	});
 
+	it('a steam-timeout write that fails is reported as unknown, not held (#1095)', async () => {
+		const { loadCore } = await import('#lib/core/index.js');
+		const { CremaApp } = await import('#lib/state/app.svelte.js');
+		const { De1Manager } = await import('#lib/ble/index.js');
+		// The write passes its guard and then fails (a GATT timeout): the DE1
+		// may hold it.
+		let fail = false;
+		vi.spyOn(De1Manager.prototype, 'writeCharacteristic').mockImplementation((async (
+			target: string,
+			_data: Uint8Array,
+			guard?: () => boolean
+		) => {
+			if (target === 'De1ShotSettingsWhenIdle' && guard !== undefined && !guard()) return false;
+			return !fail;
+		}) as never);
+		const core = await loadCore();
+		core.reset();
+		const result = vi.spyOn(core, 'shotSettingsWriteResult');
+		const unknown = vi.spyOn(core, 'shotSettingsWriteUnknown');
+		const app = new CremaApp(core, null);
+		const internals = app as unknown as {
+			de1: { callbacks: { onState(s: string): void } };
+			applyCoreOutput(o: unknown): void;
+		};
+		internals.applyCoreOutput(
+			await core.onNotification(
+				'De1ShotSettings',
+				shotSettings([0x40, 160, 30, 90, 200, 45, 220], 88.5),
+				0
+			)
+		);
+		internals.applyCoreOutput(await core.onNotification('De1State', new Uint8Array([2, 0]), 0));
+		internals.de1.callbacks.onState('ready');
+		await vi.waitFor(() => expect(result).toHaveBeenCalledTimes(1));
+
+		fail = true;
+		const { getSettingsStore } = await import('#lib/settings/index.js');
+		// A time the store doesn't hold already (the stores outlive a test).
+		getSettingsStore().set('qcSteamTimeS', 23);
+		await app.pushSteamHotwater();
+		await vi.waitFor(() => expect(unknown).toHaveBeenCalledTimes(1));
+		expect(unknown.mock.calls[0][0][2]).toBe(23);
+		expect(result).toHaveBeenCalledTimes(1);
+	});
+
 	it('settings steam edit keeps the dose', async () => {
 		// AC-HW22: Settings → Steam goes through the app's one push, which
 		// sends the persisted dose — ratio mode stays ratio mode in the core

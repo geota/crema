@@ -135,7 +135,7 @@ class CoreLaneTest {
     fun `an idle-only settings packet is held once the DE1 leaves Idle or the link`() = runTest {
         val gate = mutableListOf<CompletableDeferred<Unit>>()
         val landed = mutableListOf<Boolean>()
-        val reported = mutableListOf<Boolean>()
+        val reported = mutableListOf<Boolean?>()
         val lane = CoreLane(
             scope = this,
             json = coreJson,
@@ -176,7 +176,42 @@ class CoreLaneTest {
         gate.removeAt(0).complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf(false, false, true), landed)
-        assertEquals(listOf(false, false, true), reported)
+        assertEquals(listOf<Boolean?>(false, false, true), reported)
+    }
+
+    /** #1095: an idle-only packet that passed its guard and then failed may
+     *  be on the DE1: the core hears "unknown" (null), not "held". */
+    @Test
+    fun `a failed idle-only write is reported as unknown`() = runTest {
+        val reported = mutableListOf<Boolean?>()
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = { log += it },
+            writeDe1 = { _, _, _, _, guard -> if (guard?.invoke() == false) false else false },
+            writeScale = {},
+            profileWriteFailed = { EMPTY },
+            shotSettingsWriteResult = { _, delivered -> reported += delivered; EMPTY },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val packet = CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 148, 32)))
+        lane.applyOutput(
+            CoreOutput(
+                listOf(Event.MachineStateChanged(coffee.crema.core.EventMachineStateChangedInner(coffee.crema.core.MachineState.Idle, coffee.crema.core.SubState.Ready))),
+                emptyList(),
+            ),
+        )
+        lane.applyOutput(packet)
+        advanceUntilIdle()
+        lane.applyOutput(
+            CoreOutput(
+                listOf(Event.MachineStateChanged(coffee.crema.core.EventMachineStateChangedInner(coffee.crema.core.MachineState.Steam, coffee.crema.core.SubState.Ready))),
+                emptyList(),
+            ),
+        )
+        lane.applyOutput(packet)
+        advanceUntilIdle()
+        assertEquals(listOf<Boolean?>(null, false), reported)
     }
 
     /** #1095: a batch prepared on one link stalls behind a slow write; the
@@ -186,15 +221,33 @@ class CoreLaneTest {
     @Test
     fun `a batch prepared for one link never reaches the next DE1`() = runTest {
         val gate = CompletableDeferred<Unit>()
-        val lane = lane(writeDe1 = { target, urgent ->
-            if (target == WriteTarget.De1MmrWrite) gate.await()
-            de1 += target to urgent
-            true
-        })
+        val reported = mutableListOf<Boolean?>()
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = { log += it },
+            writeDe1 = { target, _, urgent, _, guard ->
+                if (target == WriteTarget.De1MmrWrite) gate.await()
+                if (guard?.invoke() == false) {
+                    false
+                } else {
+                    de1 += target to urgent
+                    true
+                }
+            },
+            writeScale = {},
+            profileWriteFailed = { EMPTY },
+            shotSettingsWriteResult = { _, delivered -> reported += delivered; EMPTY },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
         lane.applyOutput(
             CoreOutput(
                 emptyList(),
-                listOf(write(WriteTarget.De1MmrWrite, 1), write(WriteTarget.De1ShotSettings, 0, 148, 32)),
+                listOf(
+                    write(WriteTarget.De1MmrWrite, 1),
+                    write(WriteTarget.De1ShotSettings, 0, 148, 32),
+                    write(WriteTarget.De1ShotSettingsWhenIdle, 0, 148, 40),
+                ),
             ),
         )
         runCurrent()
@@ -202,6 +255,7 @@ class CoreLaneTest {
         gate.complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf(WriteTarget.De1MmrWrite to false), de1, "the stalled write was already on its way")
+        assertEquals(listOf<Boolean?>(false), reported, "surely not written")
         de1.clear()
         // A batch for the new link goes out.
         lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettings, 0, 148, 60))))

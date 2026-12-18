@@ -1138,10 +1138,15 @@ export interface CremaCore {
 	/**
 	 * Report one `De1ShotSettingsWhenIdle` write's outcome
 	 * (`CremaCore::shot_settings_write_result`, #847): `delivered` false when
-	 * its idle guard held it or it failed, so the core writes it again on the
-	 * next idle DE1.
+	 * its idle guard held it, so the core writes it again on the next idle
+	 * DE1.
 	 */
 	shotSettingsWriteResult(data: Uint8Array, delivered: boolean): Promise<CoreOutput>;
+	/**
+	 * Report a `De1ShotSettingsWhenIdle` write that failed or was skipped
+	 * (`CremaCore::shot_settings_write_unknown`, #1095): the DE1 may hold it.
+	 */
+	shotSettingsWriteUnknown(data: Uint8Array): Promise<CoreOutput>;
 	/**
 	 * The user typed a steam time (`CremaCore::set_steam_time`, #847): it wins
 	 * over a time set from milk weight.
@@ -1959,6 +1964,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async shotSettingsWriteResult(data, delivered) {
 			return parseOutput(bridge.shot_settings_write_result(data, delivered));
+		},
+		async shotSettingsWriteUnknown(data) {
+			return parseOutput(bridge.shot_settings_write_unknown(data));
 		},
 		async setSteamTime(seconds) {
 			return parseOutput(bridge.set_steam_time(seconds));
