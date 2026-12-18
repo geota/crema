@@ -116,7 +116,15 @@ impl SimDe1 {
             in_mode_ms: 0,
             flowing_ms: 0,
             poured_ml: 0.0,
-            settings: None,
+            // A DE1 always holds a packet: the bounds it used with none
+            // (60 s steam, 250 ml / 60 s hot water), so I31 has a baseline
+            // from the first write (#1095).
+            settings: Some(ShotSettings {
+                steam_timeout_s: 60.0,
+                hot_water_volume_ml: 250.0,
+                hot_water_timeout_s: 60.0,
+                ..ShotSettings::default()
+            }),
             ignored_left: params.idle_ignored,
             winding_down: false,
             group_flow: 0.0,

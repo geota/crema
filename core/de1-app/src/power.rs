@@ -680,6 +680,8 @@ impl CremaCore {
     pub fn set_de1_link_id(&mut self, id: &str) {
         let id = id.trim().to_uppercase();
         self.de1_link_id = (!id.is_empty()).then_some(id);
+        // Steam data of a DE1 with no readable serial is kept under it.
+        self.steam_milk_link_id();
     }
 
     /// The schedule revision the shell committed (B1-4): bumped by every

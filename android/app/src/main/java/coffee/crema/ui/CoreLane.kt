@@ -369,7 +369,13 @@ internal class CoreLane(
                     } else {
                         beforeDe1Write
                     }
-                    val delivered = deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard)
+                    // A write prepared for this link's DE1 never reaches the
+                    // next one: a packet built on A carries A's timeout and
+                    // settings, and the BLE layer writes to whichever DE1 is
+                    // connected when its turn comes (#1095). Checked as the
+                    // write starts, where the handle is taken.
+                    val delivered = link == de1Link &&
+                        deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard)
                     if (c.content.target == WriteTarget.De1MmrWrite) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         mmrWriteResult?.let { deliver(it(bytes, delivered)) }

@@ -421,6 +421,7 @@ impl CremaCore {
             WriteTarget::De1ShotSettingsWhenIdle
         } else {
             self.steam_timeout_on_de1 = Some(bytes[TIMEOUT_BYTE]);
+            self.settings_landed = Some(bytes);
             WriteTarget::De1ShotSettings
         };
         out.commands.push(Command::WriteCharacteristic {
@@ -443,6 +444,7 @@ impl CremaCore {
         self.steam_timeout_on_de1 = None;
         self.idle_settings_pending.clear();
         self.settings_deferred = None;
+        self.settings_landed = None;
         // The steam time set from milk was the old link's machine's (#847).
         self.steam_milk.new_link();
         self.foreign_restore_used = false;
@@ -505,6 +507,7 @@ impl CremaCore {
         if let Some(&held) = data.get(TIMEOUT_BYTE) {
             self.steam_timeout_on_de1 = Some(held);
         }
+        self.settings_landed = <[u8; 9]>::try_from(data).ok();
         settings.steam_temp_c = shown_steam;
         self.steam_hotwater_settings = Some(settings);
     }
@@ -525,8 +528,15 @@ impl CremaCore {
         self.idle_settings_pending.drain(..=i);
         if delivered {
             self.steam_timeout_on_de1 = Some(bytes[TIMEOUT_BYTE]);
+            self.settings_landed = Some(bytes);
         } else {
-            self.shot_settings_written = None;
+            // What the DE1 holds is what it took last: a packet that differs
+            // from it goes out again.
+            self.shot_settings_written = self.settings_landed;
+            // A time from milk the DE1 never took is gone: only a weigh on an
+            // idle DE1 sets one again, not a retry once the jug is gone
+            // (#1095).
+            self.steam_milk_write_refused();
             if let (Some(settings), Some(held)) = (
                 self.steam_hotwater_settings.as_mut(),
                 self.steam_timeout_on_de1,
@@ -537,10 +547,17 @@ impl CremaCore {
         // "Set" once the DE1 holds the time from milk (#847).
         self.steam_milk_update(&mut out);
         // A packet held for this outcome goes now, on what the DE1 holds.
-        if self.idle_settings_pending.is_empty()
-            && let Some(flush) = self.settings_deferred.take()
-        {
-            self.drive_shot_settings(&mut out, flush);
+        // Refused in Steam, the packet's other fields go too: an eco lift's
+        // steam target must reach a DE1 that is steaming (#1095).
+        if self.idle_settings_pending.is_empty() {
+            let steaming = self
+                .last_state
+                .is_some_and(|s| s.state == MachineState::Steam);
+            let flush_refused = !delivered && steaming;
+            let deferred = self.settings_deferred.take();
+            if deferred.is_some() || flush_refused {
+                self.drive_shot_settings(&mut out, deferred.unwrap_or(false) || flush_refused);
+            }
         }
         out
     }

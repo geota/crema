@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 /**
  * BLE manager for a DE1 espresso machine, on top of [BleTransport].
@@ -587,8 +588,10 @@ class De1BleManager(
     suspend fun readState() {
         val d = device ?: return
         if (firmwareExclusive) return
-        val bytes = kotlinx.coroutines.withTimeoutOrNull(SEED_READ_TIMEOUT_MS) {
-            transport.read(d, De1Uuids.SERVICE, De1Uuids.STATE_INFO)
+        val bytes = laned {
+            kotlinx.coroutines.withTimeoutOrNull(SEED_READ_TIMEOUT_MS) {
+                transport.read(d, De1Uuids.SERVICE, De1Uuids.STATE_INFO)
+            }
         } ?: error("state read timed out")
         if (device != d) return
         feedState(bytes)
@@ -609,8 +612,10 @@ class De1BleManager(
         source: NotificationSource,
         label: String,
     ): Result<Unit> = try {
-        val bytes = kotlinx.coroutines.withTimeoutOrNull(SEED_READ_TIMEOUT_MS) {
-            transport.read(device, De1Uuids.SERVICE, char)
+        val bytes = laned {
+            kotlinx.coroutines.withTimeoutOrNull(SEED_READ_TIMEOUT_MS) {
+                transport.read(device, De1Uuids.SERVICE, char)
+            }
         } ?: error("read timed out")
         val tMs = SystemClock.elapsedRealtime()
         recorder.recordInbound(source, bytes, tMs)
@@ -695,6 +700,18 @@ class De1BleManager(
 
     /** Ordinary (non-flash) DE1 writes in flight — a flash waits for zero. */
     private val nonFlashWritesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /**
+     * Every non-urgent DE1 read and write takes its turn here, FIFO, so this
+     * manager knows when an operation reaches the GATT link: Nordic's own
+     * queue has nothing of ours ahead of it then. A write's guard
+     * (`beforeWrite`, e.g. an idle-only steam-timeout packet, #847) is asked
+     * at that turn, not before a slow read ahead of it (#1095). Urgent
+     * writes (a stop) skip the lane, as they skip everything else.
+     */
+    private val gattLane = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun <T> laned(block: suspend () -> T): T = gattLane.withLock { block() }
 
     /**
      * Wait (at most [timeoutMs]) for ordinary writes that passed the gate
@@ -833,14 +850,17 @@ class De1BleManager(
                     UrgentWriteGate.preemptible(coroutineContext[Job], "DE1 $target write") {
                         if (beforeWrite != null) {
                             // The owner could have changed while this coroutine
-                            // was queued. Keep the exact handle and no retry.
-                            if (device !== d || firmwareExclusive || !runCatching { beforeWrite() }.getOrDefault(false)) {
-                                sent = false
-                            } else {
-                                withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, De1Uuids.forWriteTarget(target), bytes) }
+                            // was queued. Keep the exact handle and no retry;
+                            // asked at the write's turn on the link.
+                            laned {
+                                if (device !== d || firmwareExclusive || !runCatching { beforeWrite() }.getOrDefault(false)) {
+                                    sent = false
+                                } else {
+                                    withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, De1Uuids.forWriteTarget(target), bytes) }
+                                }
                             }
                         } else {
-                            writeWithOneRetry(d, De1Uuids.forWriteTarget(target), bytes, retriesAfterTimeout(target))
+                            writeWithOneRetry(d, De1Uuids.forWriteTarget(target), bytes, retriesAfterTimeout(target), inLane = true)
                         }
                     }
                 }
@@ -938,7 +958,7 @@ class De1BleManager(
             paused = { firmwareExclusive },
             // The probe's reply is a state report like any other: it heals one
             // lost while a stop is owed.
-            probe = { feedState(transport.read(device, De1Uuids.SERVICE, De1Uuids.STATE_INFO)) },
+            probe = { feedState(laned { transport.read(device, De1Uuids.SERVICE, De1Uuids.STATE_INFO) }) },
         )
         while (true) {
             delay(De1LivenessCheck.CHECK_INTERVAL_MS)
@@ -981,9 +1001,18 @@ class De1BleManager(
         characteristic: UUID,
         bytes: ByteArray,
         retryOnTimeout: Boolean,
+        /** A non-urgent write: each attempt takes its turn in [gattLane]. */
+        inLane: Boolean = false,
     ) {
+        suspend fun attempt() {
+            if (inLane) {
+                laned { withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, characteristic, bytes) } }
+            } else {
+                withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, characteristic, bytes) }
+            }
+        }
         val first = try {
-            withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, characteristic, bytes) }
+            attempt()
             return
         } catch (t: TimeoutCancellationException) {
             if (!retryOnTimeout) throw t
@@ -997,7 +1026,7 @@ class De1BleManager(
         delay(WRITE_RETRY_DELAY_MS)
         // A firmware flash may have taken the link meanwhile (audit M1).
         if (firmwareExclusive) throw IllegalStateException("firmware update in progress — retry dropped")
-        withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, characteristic, bytes) }
+        attempt()
     }
 
     companion object {

@@ -179,6 +179,36 @@ class CoreLaneTest {
         assertEquals(listOf(false, false, true), reported)
     }
 
+    /** #1095: a batch prepared on one link stalls behind a slow write; the
+     *  link drops and another DE1 connects. Nothing left of that batch is
+     *  written to it: an ordinary settings packet carries the first DE1's
+     *  timeout. */
+    @Test
+    fun `a batch prepared for one link never reaches the next DE1`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val lane = lane(writeDe1 = { target, urgent ->
+            if (target == WriteTarget.De1MmrWrite) gate.await()
+            de1 += target to urgent
+            true
+        })
+        lane.applyOutput(
+            CoreOutput(
+                emptyList(),
+                listOf(write(WriteTarget.De1MmrWrite, 1), write(WriteTarget.De1ShotSettings, 0, 148, 32)),
+            ),
+        )
+        runCurrent()
+        lane.de1LinkLost()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(WriteTarget.De1MmrWrite to false), de1, "the stalled write was already on its way")
+        de1.clear()
+        // A batch for the new link goes out.
+        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettings, 0, 148, 60))))
+        advanceUntilIdle()
+        assertEquals(listOf(WriteTarget.De1ShotSettings to false), de1)
+    }
+
     /** B1-4 review 2: a wake or sleep the core prepared for admission goes
      *  out only if the core accepts its token at the write itself, and only
      *  the requested-state write waits on it. */

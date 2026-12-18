@@ -799,6 +799,10 @@ pub struct CremaCore {
     /// outcome is in (#1095: an eco flush behind the new time put the old
     /// one back mid-steam).
     settings_deferred: Option<bool>,
+    /// The last packet the DE1 took, as far as Crema knows: an ordinary one
+    /// written, or an idle-only one delivered. A held packet's fields are
+    /// compared with it, not sent again blind (#1095).
+    settings_landed: Option<[u8; 9]>,
     /// This generation's one restore after a foreign packet change is used.
     foreign_restore_used: bool,
     /// The hot-water target last sent in [`Event::HotWaterTarget`] this
@@ -1664,6 +1668,7 @@ impl CremaCore {
             steam_timeout_on_de1: None,
             idle_settings_pending: VecDeque::new(),
             settings_deferred: None,
+            settings_landed: None,
             foreign_restore_used: false,
             last_hot_water_target: None,
             steam_eco_temp: de1_domain::STEAM_ECO_TEMPERATURE_C,
