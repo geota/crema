@@ -22,4 +22,15 @@ object ProcessScope {
                 CoroutineExceptionHandler { _, e -> Log.e("ProcessScope", "Uncaught in process scope", e) },
         )
     }
+
+    /** The same, off Main: network calls such as a sign-in's revoke after Erase all data. */
+    val io: CoroutineScope by lazy {
+        CoroutineScope(
+            SupervisorJob() + Dispatchers.IO +
+                CoroutineExceptionHandler { _, e -> Log.e("ProcessScope", "Uncaught in process scope", e) },
+        )
+    }
+
+    /** How long a revoke launched here may take: it never lingers. */
+    const val REVOKE_TIMEOUT_MS = 15_000L
 }
