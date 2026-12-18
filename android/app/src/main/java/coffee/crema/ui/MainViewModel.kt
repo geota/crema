@@ -217,7 +217,9 @@ class MainViewModel @JvmOverloads constructor(
         readState = { ble.readState() },
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
-        shotSettingsWriteResult = { data, delivered -> bridge.shotSettingsWriteResult(data, delivered) },
+        shotSettingsWriteResult = { data, delivered ->
+            if (delivered == null) bridge.shotSettingsWriteUnknown(data) else bridge.shotSettingsWriteResult(data, delivered)
+        },
         acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong()) },
         faults = faults,
         afterOutputApplied = {

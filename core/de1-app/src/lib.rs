@@ -793,7 +793,12 @@ pub struct CremaCore {
     steam_timeout_on_de1: Option<u8>,
     /// Idle-only packets ([`WriteTarget::De1ShotSettingsWhenIdle`]) whose
     /// outcome the shell hasn't reported yet, oldest first.
-    idle_settings_pending: VecDeque<[u8; 9]>,
+    idle_settings_pending: VecDeque<packet_sync::IdlePending>,
+    /// The DE1's steam timeout may not be [`steam_timeout_on_de1`]: a
+    /// write's outcome is unknown, or an ordinary packet raced an idle-only
+    /// one (#1095). A busy DE1 gets no packet built on it; an idle one gets
+    /// the wanted packet idle-only, which settles it.
+    timeout_in_doubt: bool,
     /// An ordinary packet waits while an idle-only one is unreported, since
     /// the DE1 may hold either timeout; `Some(flush)` drives it once the
     /// outcome is in (#1095: an eco flush behind the new time put the old
@@ -1664,6 +1669,7 @@ impl CremaCore {
             steam_timeout_on_de1: None,
             idle_settings_pending: VecDeque::new(),
             settings_deferred: None,
+            timeout_in_doubt: false,
             foreign_restore_used: false,
             last_hot_water_target: None,
             steam_eco_temp: de1_domain::STEAM_ECO_TEMPERATURE_C,
@@ -4370,6 +4376,8 @@ impl CremaCore {
         self.drive_recipe_prepare(&mut out);
         // A due profile-sync retry goes out.
         self.drive_profile_sync(&mut out);
+        // An idle-only packet's overdue outcome stops holding the others.
+        self.expire_idle_settings(&mut out);
         // The packet's backstop: a stale scale, or an input change no
         // notification has carried yet.
         self.drive_shot_settings(&mut out, false);

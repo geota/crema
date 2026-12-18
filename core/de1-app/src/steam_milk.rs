@@ -324,8 +324,10 @@ impl CremaCore {
 
     /// The DE1 holds `seconds` as its steam timeout, as far as Crema knows.
     fn steam_timeout_held(&self, seconds: f32) -> bool {
-        self.steam_timeout_on_de1
-            .is_none_or(|held| f32::from(held) == seconds)
+        !self.timeout_in_doubt
+            && self
+                .steam_timeout_on_de1
+                .is_none_or(|held| f32::from(held) == seconds)
     }
 
     /// The packet can take a steam-timeout change now: this link's DE1 is
