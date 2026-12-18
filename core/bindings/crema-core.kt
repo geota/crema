@@ -4553,7 +4553,14 @@ data class CommandWriteDoseScaleInner (
 @Serializable
 data class CommandWriteGrinderInner (
 	/// The bytes to write.
-	val data: List<UByte>
+	val data: List<UByte>,
+	/// A frame of a bag pick's settings write (or its Undo's). A shell
+	/// whose writes wait in a queue checks, when the message's first
+	/// frame reaches the head, that the apply switch is still on and
+	/// Brew still has the pick's bag; if not, it sends none of the
+	/// message's frames and calls `grinder_write_withheld` (#1099
+	/// review).
+	val apply: Boolean? = null
 )
 
 /// A BLE write the shell should perform on the core's behalf.
@@ -8638,7 +8645,12 @@ data class QuickSaveInput (
 	val recipeOverrides: CupChanges,
 	/// What runs now (a shot, a guided brew here): whether a copy may be made
 	/// active. Required in the shells' types.
-	val lock: BrewPickLockInput
+	val lock: BrewPickLockInput,
+	/// What the active grinder is set to now (the core's
+	/// `grinder_live_settings`), while the connected grinder is linked to
+	/// it; `None` otherwise. Save stores them with the grind, so a change of
+	/// speed or preset alone is a change worth saving (#1099 review).
+	val grinderSettings: GrinderSyncSettings? = null
 )
 
 /// How Save writes the recipe.
@@ -12933,6 +12945,11 @@ sealed class GrinderApplyFailure {
 	@Serializable
 	@SerialName("Disconnected")
 	object Disconnected: GrinderApplyFailure()
+	/// Undo: the grinder connected isn't the one the apply wrote to (its
+	/// serial differs). The Undo stays for that grinder.
+	@Serializable
+	@SerialName("AnotherGrinder")
+	object AnotherGrinder: GrinderApplyFailure()
 	/// The grinder's reading changed mid-apply (another preset, a turned
 	/// speed): the steps left were dropped.
 	@Serializable

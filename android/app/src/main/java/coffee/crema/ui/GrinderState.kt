@@ -270,6 +270,16 @@ fun coffee.crema.core.FollowStatus.collarSetsGrind(): Boolean =
     this == coffee.crema.core.FollowStatus.Following || this == coffee.crema.core.FollowStatus.Waiting
 
 
+/**
+ * What the connected grinder is set to now (the core's live settings) and
+ * the grinder record it is linked to: Brew's Save writes a speed or preset
+ * change alone (#1099 review).
+ */
+data class LinkedGrinderSettings(
+    val grinderId: String,
+    val settings: coffee.crema.core.GrinderSyncSettings,
+)
+
 /** Brew's grind note for an automatic grinder apply (grind-by-weight GW3). */
 data class GrinderApplyNote(
     /** The core's words, verbatim ("Motto 80 set to 1200 rpm"). */

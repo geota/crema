@@ -1788,9 +1788,40 @@ export class CremaApp {
 		// supersedes every earlier upload's queued writes (#2 N2).
 		const batch = this.#profileWrites.begin(output.commands, startedUploadId(output.events));
 		if (this.#profileWrites.unnamed(batch)) this.state.log(UNNAMED_PROFILE_BATCH_LOG);
+		// An apply's grinder frames (one message per output) share one gate.
+		const applyGate = output.commands.some((c) => c.type === 'WriteGrinder' && c.content.apply)
+			? this.#grinderApplyGate()
+			: null;
 		for (const command of output.commands) {
-			void this.executeCommand(command, batch);
+			void this.executeCommand(command, batch, applyGate);
 		}
+	}
+
+	/**
+	 * The gate for one apply message's grinder frames (#1099 review): when
+	 * its first frame reaches the head of the grinder's queue, Devices ›
+	 * Grinder's switch must still be on and Brew must still have the pick's
+	 * bag. It decides once for the whole message; held back, nothing of it
+	 * goes and the core frees the grinder's request slot.
+	 */
+	#grinderApplyGate(): () => boolean {
+		let decided: boolean | null = null;
+		return () => {
+			if (decided !== null) return decided;
+			const target = this.#grinderApplyFor;
+			decided =
+				getSettingsStore().current.grinderApplySettings !== false &&
+				target !== null &&
+				this.shotSelections().bean?.beanId === target.beanId;
+			if (!decided) {
+				this.state.log('Grinder: setting write held back (the switch is off or the bag changed)');
+				void this.core
+					.grinderWriteWithheld()
+					.then((out) => this.applyCoreOutput(out))
+					.catch((e: unknown) => this.state.log(`Grinder: withheld write: ${describeError(e)}`));
+			}
+			return decided;
+		};
 	}
 
 	/**
@@ -1967,7 +1998,8 @@ export class CremaApp {
 
 	private async executeCommand(
 		command: Command,
-		batch: ProfileWriteBatch | null = null
+		batch: ProfileWriteBatch | null = null,
+		applyGate: (() => boolean) | null = null
 	): Promise<void> {
 		switch (command.type) {
 			case 'WriteScale': {
@@ -1989,7 +2021,10 @@ export class CremaApp {
 			case 'WriteGrinder':
 				// The connect program writes the handshake itself; anything else
 				// the core sends goes to the grinder in order.
-				await this.grinder.writeGrinder(new Uint8Array(command.content.data));
+				await this.grinder.writeGrinder(
+					new Uint8Array(command.content.data),
+					command.content.apply ? applyGate : null
+				);
 				break;
 			case 'Stop':
 				// The core says this is a stop: the urgent lane, ahead of the

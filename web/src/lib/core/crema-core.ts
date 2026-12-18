@@ -4433,6 +4433,15 @@ export type Command =
 	| { type: "WriteGrinder", content: {
 	/** The bytes to write. */
 	data: number[];
+	/**
+	 * A frame of a bag pick's settings write (or its Undo's). A shell
+	 * whose writes wait in a queue checks, when the message's first
+	 * frame reaches the head, that the apply switch is still on and
+	 * Brew still has the pick's bag; if not, it sends none of the
+	 * message's frames and calls `grinder_write_withheld` (#1099
+	 * review).
+	 */
+	apply?: boolean;
 }}
 	/**
 	 * Stop the machine: write Idle to the requested-state characteristic
@@ -8332,6 +8341,13 @@ export interface QuickSaveInput {
 	 * active. Required in the shells' types.
 	 */
 	lock: BrewPickLockInput;
+	/**
+	 * What the active grinder is set to now (the core's
+	 * `grinder_live_settings`), while the connected grinder is linked to
+	 * it; `None` otherwise. Save stores them with the grind, so a change of
+	 * speed or preset alone is a change worth saving (#1099 review).
+	 */
+	grinderSettings?: GrinderSyncSettings;
 }
 
 /** How Save writes the recipe. */
@@ -12302,6 +12318,11 @@ export type GrinderApplyFailure =
 	| { type: "Unanswered", content?: undefined }
 	/** The grinder disconnected mid-apply. */
 	| { type: "Disconnected", content?: undefined }
+	/**
+	 * Undo: the grinder connected isn't the one the apply wrote to (its
+	 * serial differs). The Undo stays for that grinder.
+	 */
+	| { type: "AnotherGrinder", content?: undefined }
 	/**
 	 * The grinder's reading changed mid-apply (another preset, a turned
 	 * speed): the steps left were dropped.

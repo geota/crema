@@ -5220,6 +5220,12 @@ impl CremaBridge {
         json(self.state().core.grinder_apply_undo(now_ms as u64))
     }
 
+    /// The shell held back a grinder setting write whole. Returns a
+    /// `CoreOutput` JSON. See `CremaCore::grinder_write_withheld`.
+    pub fn grinder_write_withheld(&self) -> String {
+        json(self.state().core.grinder_write_withheld())
+    }
+
     /// What the connected grinder is set to now, for Brew's Save: a
     /// `GrinderSyncSettings` JSON, or `undefined`. See
     /// `CremaCore::grinder_live_settings`.

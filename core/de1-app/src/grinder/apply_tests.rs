@@ -45,7 +45,7 @@ fn sent(out: &CoreOutput) -> Vec<String> {
     let mut r = FrameReassembler::default();
     let mut msgs = Vec::new();
     for c in &out.commands {
-        if let Command::WriteGrinder { data } = c
+        if let Command::WriteGrinder { data, .. } = c
             && let Some(done) = r.feed(data, 0).expect("valid frame")
         {
             msgs.push(String::from_utf8(done).expect("utf8"));
@@ -684,6 +684,162 @@ fn undo_with_the_grinder_gone_says_so_and_stays() {
     feed(&mut core, PRESETS, 1_200);
     feed(&mut core, &idle(1_200), 1_300);
     assert_eq!(setting_writes(&core.grinder_apply_undo(1_400)).len(), 1);
+}
+
+/// #1099 review: an apply's frames say so, so a shell with a write queue can
+/// recheck the switch and the bag when they reach its head. One it held back
+/// whole frees the grinder's request slot and drops the apply: the next pick
+/// goes, and no reply deadline ends the link.
+#[test]
+fn an_apply_write_the_shell_withholds_frees_the_slot_and_drops_the_apply() {
+    let mut core = ready();
+    let out = core.grinder_apply(target(rpm(Some(1_200), None)), 500);
+    let tags: Vec<bool> = out
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::WriteGrinder { apply, .. } => Some(*apply),
+            _ => None,
+        })
+        .collect();
+    assert!(!tags.is_empty() && tags.iter().all(|a| *a), "{tags:?}");
+    // The handshake and the preset export aren't an apply's.
+    let mut fresh = CremaCore::new();
+    fresh.connect_grinder(NAME, &[]);
+    let handshake = fresh.grinder_subscribed(20, 0);
+    assert!(
+        handshake
+            .commands
+            .iter()
+            .all(|c| !matches!(c, Command::WriteGrinder { apply: true, .. }))
+    );
+    let out = core.grinder_write_withheld();
+    assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Dropped);
+    assert_eq!(core.grinder_apply_hold(), Some(ApplyHold::NothingWaiting));
+    assert_eq!(core.grinder_writes_allowed(), Ok(()), "the slot is free");
+    // Nothing more to withhold.
+    assert!(core.grinder_write_withheld().events.is_empty());
+    // The next pick goes at once, and no deadline kills the link.
+    let out = core.grinder_apply(target(rpm(Some(1_100), None)), 600);
+    assert_eq!(setting_writes(&out).len(), 1);
+    assert!(core.grinder.live);
+}
+
+const OTHER_BASE: &str = r#"{"broadcast":{"baseInfo":{"releaseVer":103111020,"snCode":"SN0000000OTHER00","wifiName":"PLACEHOLDER"}}}"#;
+const NO_SERIAL_BASE: &str =
+    r#"{"broadcast":{"baseInfo":{"releaseVer":103111020,"wifiName":"PLACEHOLDER"}}}"#;
+
+/// Disconnect, then connect a Motto that reports `base`, linked to the same
+/// record, idle at 1200 rpm with its presets read. What it sent.
+fn reconnect(core: &mut CremaCore, base: &str, t0: u64) -> Vec<String> {
+    core.disconnect_grinder();
+    core.connect_grinder(NAME, &[]);
+    core.grinder_subscribed(20, t0);
+    core.set_grinder_link(Some(MOTTO.into()));
+    let idle_1200 = idle(1_200);
+    run(
+        core,
+        &[base, idle_1200.as_str(), PRESETS, idle_1200.as_str()],
+        t0 + 100,
+    )
+}
+
+/// #1099 review: Undo survives a disconnect, but a second Motto linked to
+/// the same record is another physical grinder: Undo never writes the first
+/// one's old speeds to it. It stays for the grinder it wrote to.
+#[test]
+fn undo_goes_only_to_the_grinder_the_apply_wrote_to() {
+    let mut core = applied_1200();
+    let _ = reconnect(&mut core, OTHER_BASE, 1_000);
+    let out = core.grinder_apply_undo(2_000);
+    assert!(setting_writes(&out).is_empty(), "{out:?}");
+    assert_eq!(
+        applies(&out)[0].status,
+        GrinderApplyStatus::Failed {
+            reason: GrinderApplyFailure::AnotherGrinder
+        }
+    );
+    assert_eq!(
+        applies(&out)[0].message,
+        "Couldn't put Motto 80 back: another grinder is connected"
+    );
+    // Nor to one that never says who it is: the last grinder's serial ended
+    // with its link.
+    let mut core = applied_1200();
+    let _ = reconnect(&mut core, NO_SERIAL_BASE, 1_000);
+    let out = core.grinder_apply_undo(2_000);
+    assert!(setting_writes(&out).is_empty(), "{out:?}");
+    assert_eq!(
+        applies(&out)[0].status,
+        GrinderApplyStatus::Failed {
+            reason: GrinderApplyFailure::AnotherGrinder
+        }
+    );
+    // An Undo already waiting when the grinders change waits for its own.
+    let mut core = applied_1200();
+    feed(&mut core, &reading("GRINDING", 1_200, 40, -1), 750);
+    core.grinder_apply_undo(800);
+    let other = reconnect(&mut core, OTHER_BASE, 1_000);
+    assert!(
+        other.iter().all(|m| !m.contains("geneSetting")),
+        "{other:?}"
+    );
+    assert_eq!(core.grinder_apply_hold(), Some(ApplyHold::NotLinked));
+    assert!(setting_writes(&feed(&mut core, &idle(1_200), 1_900)).is_empty());
+    // Its own grinder back: the Undo goes.
+    let own = reconnect(&mut core, BASE, 2_000);
+    let writes: Vec<&String> = own.iter().filter(|m| m.contains("geneSetting")).collect();
+    assert_eq!(
+        writes,
+        [r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":900}}}}"#]
+    );
+}
+
+/// A grinder that never reported a serial can't be told from another one:
+/// its Undo ends with the connection (and a waiting one is dropped).
+#[test]
+fn undo_for_a_grinder_without_a_serial_ends_with_the_connection() {
+    let start = |core: &mut CremaCore| {
+        core.set_grinder_apply_enabled(true);
+        core.set_grinder_link(Some(MOTTO.into()));
+        core.set_shot_selections(selections(BAG, MOTTO));
+        let idle_900 = idle(900);
+        run(
+            core,
+            &[
+                NO_SERIAL_BASE,
+                idle_900.as_str(),
+                PRESETS,
+                idle_900.as_str(),
+            ],
+            100,
+        );
+        core.grinder_apply(target(rpm(Some(1_200), None)), 500);
+        feed(core, &ok_reply("grindRpm", 1_200), 600);
+        feed(core, &idle(1_200), 700);
+    };
+    let mut core = connected();
+    start(&mut core);
+    // On the same connection it still works.
+    assert_eq!(setting_writes(&core.grinder_apply_undo(800)).len(), 1);
+    let mut core = connected();
+    start(&mut core);
+    let _ = reconnect(&mut core, NO_SERIAL_BASE, 1_000);
+    assert!(
+        core.grinder_apply_undo(2_000).events.is_empty(),
+        "no Undo left"
+    );
+    // One tapped while it was grinding is dropped with the link.
+    let mut core = connected();
+    start(&mut core);
+    feed(&mut core, &reading("GRINDING", 1_200, 40, -1), 750);
+    core.grinder_apply_undo(800);
+    let after = reconnect(&mut core, NO_SERIAL_BASE, 1_000);
+    assert!(
+        after.iter().all(|m| !m.contains("geneSetting")),
+        "{after:?}"
+    );
+    assert_eq!(core.grinder_apply_hold(), Some(ApplyHold::NothingWaiting));
 }
 
 // ── Brew's Save ──

@@ -147,6 +147,9 @@ data class MainUiState(
     /** The pick that apply was for: the note shows only while its bag and
      *  grinder are still Brew's. */
     val grinderApplyFor: coffee.crema.core.GrinderApplyTarget? = null,
+    /** What the connected, linked grinder is set to now (null with none):
+     *  Brew's Save plan reads it (#1099 review). */
+    val grinderLiveSettings: LinkedGrinderSettings? = null,
     /** What the scale's own buttons do (persisted, shared): see
      *  [coffee.crema.settings.AppPrefs.scaleButtons]. Empty = the defaults. */
     val scaleButtons: List<coffee.crema.core.ButtonMapEntry> = emptyList(),

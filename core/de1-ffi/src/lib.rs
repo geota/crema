@@ -5530,6 +5530,13 @@ impl CremaBridge {
         self.emit(out)
     }
 
+    /// The shell held back a grinder setting write whole. Returns a
+    /// `CoreOutput` JSON. See [`de1_app::CremaCore::grinder_write_withheld`].
+    pub fn grinder_write_withheld(&self) -> String {
+        let out = self.core().grinder_write_withheld();
+        self.emit(out)
+    }
+
     /// What the connected grinder is set to now, for Brew's Save: a
     /// `GrinderSyncSettings` JSON, or `None`. See
     /// [`de1_app::CremaCore::grinder_live_settings`].

@@ -635,33 +635,53 @@ fn a_line_with_no_kind_is_a_bad_line_not_a_skip() {
     assert_eq!(replace(&bytes), Verdict::Refused);
 }
 
-/// #1091: a bean line whose grinder settings are malformed (a string rpm, a
-/// preset without an index) is a bad line, so a Replace refuses it rather
-/// than stripping a saved value; a well-formed one restores.
+/// #1091, #1099 review: a bean line whose grinder settings are malformed (a
+/// string rpm, a preset with a uid and no index, settings that aren't an
+/// object) still restores, without its `grinds`: the real Replace plan keeps
+/// the device's saved grinds on the bag rather than stripping a saved value,
+/// and a Merge still adds the bag a device lacks. A well-formed one restores
+/// with its grinds.
 #[test]
-fn malformed_grinder_settings_make_a_bad_bean_line() {
-    let with_settings = |settings: Value| {
-        let mut lines = lines_of(WEB);
-        let bean = lines
-            .iter_mut()
-            .find(|l| l["kind"] == "bean")
-            .expect("a bean line");
-        bean["grinds"] = json!([{
-            "grinderId": "grinder:placeholder", "grinderName": "Placeholder Grinder",
-            "grind": "4", "starred": true, "settings": settings
-        }]);
-        to_bytes(&lines)
+fn malformed_grinder_settings_keep_the_devices_saved_grinds() {
+    let bag = |settings: Value| {
+        bean_row(
+            "bean:placeholder",
+            Some(json!([{
+                "grinderId": "grinder:placeholder", "grinderName": "Placeholder Grinder",
+                "grind": "4", "starred": true, "settings": settings
+            }])),
+        )
     };
-    let good = with_settings(json!({"grindRpm": 1200, "burrTemp": 31}));
-    assert_eq!(scan_backup_bytes(&good).bad_lines, 0);
-    assert_ne!(replace(&good), Verdict::Refused);
+    let here = local_with(&["bean:placeholder"], &[], None);
+    let elsewhere = local_with(&[], &[], None);
+    let good = scan_backup_bytes(&grinder_backup(
+        None,
+        &[bag(json!({"grindRpm": 1200, "burrTemp": 31}))],
+    ));
+    assert_eq!(good.bad_lines, 0);
+    assert!(good.beans_without_grinds.is_empty());
+    let plan = plan_restore(&good, &here, RestoreMode::Replace, RestoreOpts::default());
+    assert_ne!(plan.verdict, Verdict::Refused);
+    assert!(
+        plan.beans_keep_grinds.is_empty(),
+        "a good line's grinds restore"
+    );
     for bad in [
         json!({"grindRpm": "1200"}),
         json!({"preset": {"uid": "0123456789abcdef0123456789abcdef"}, "grindRpm": 1200}),
+        json!("1200"),
     ] {
-        let bytes = with_settings(bad.clone());
-        assert_eq!(scan_backup_bytes(&bytes).bad_lines, 1, "{bad}");
-        assert_eq!(replace(&bytes), Verdict::Refused, "{bad}");
+        let m = scan_backup_bytes(&grinder_backup(None, &[bag(bad.clone())]));
+        assert_eq!(m.bad_lines, 0, "{bad}");
+        assert_eq!(m.beans, ["bean:placeholder"], "{bad}");
+        assert_eq!(m.beans_without_grinds, ["bean:placeholder"], "{bad}");
+        let replace = plan_restore(&m, &here, RestoreMode::Replace, RestoreOpts::default());
+        assert_ne!(replace.verdict, Verdict::Refused, "{bad}");
+        assert_eq!(replace.beans.overwrite, ["bean:placeholder"], "{bad}");
+        assert_eq!(replace.beans_keep_grinds, ["bean:placeholder"], "{bad}");
+        let merge = plan_restore(&m, &elsewhere, RestoreMode::Merge, RestoreOpts::default());
+        assert_ne!(merge.verdict, Verdict::Refused, "{bad}");
+        assert_eq!(merge.beans.add, ["bean:placeholder"], "{bad}");
     }
 }
 

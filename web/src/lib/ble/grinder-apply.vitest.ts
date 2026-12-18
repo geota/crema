@@ -19,6 +19,8 @@ import { getGrinderLinkStore } from '#lib/grinder/connected-link.svelte.js';
 import { getGrinderFollow } from '#lib/grinder/follow.svelte.js';
 import { grinderApplyNote } from '#lib/grinder/apply.js';
 import { resetBrewGrindForTest } from '#lib/brew/grind-session.svelte.js';
+import { quickSavePlan, runQuickSave, type QuickSaveDeps } from '#lib/brew/quick-save.js';
+import { effectiveCremaProfile, getProfileStore, newProfileId } from '#lib/profiles/index.js';
 
 const NOTIFY = '4d543830-0003-4b80-8f00-424f4f4b4f4f';
 const MOTTO = 'bookoo-motto-80';
@@ -51,6 +53,8 @@ const ok = (key: string, value: number) =>
 /** A scripted Motto 80 as the transport sees it. */
 function fakeGrinder(id = 'grinder-A') {
 	const written: Uint8Array[] = [];
+	/** While held, queued writes wait here, as behind a slow GATT queue. */
+	let held: (() => void)[] | null = null;
 	let sink: ((n: { characteristic: string; data: Uint8Array; atMs: number }) => void) | null = null;
 	const device = {
 		name: 'BOOKOO MT80 0011aabb',
@@ -70,11 +74,27 @@ function fakeGrinder(id = 'grinder-A') {
 		discoveredServiceUuids: async () => [] as string[],
 		startNotifications: vi.fn(async () => undefined),
 		write: vi.fn(async (_s: string, _c: string, data: Uint8Array) => void written.push(data)),
+		// The guard runs when the write reaches the head of the queue.
+		writeIf: vi.fn(async (_s: string, _c: string, data: Uint8Array, guard: () => boolean) => {
+			if (held) await new Promise<void>((r) => held!.push(r));
+			if (!guard()) return false;
+			written.push(data);
+			return true;
+		}),
 		kick: () => 'ignored-idle',
 		recycle: vi.fn()
 	};
 	return {
 		device,
+		/** Hold the queue: writes wait until {@link release}. */
+		hold() {
+			held = [];
+		},
+		release() {
+			const waiting = held ?? [];
+			held = null;
+			for (const go of waiting) go();
+		},
 		/** The setting writes sent so far, as "key=value". */
 		settingWrites(): string[] {
 			const text = written.map((f) => new TextDecoder().decode(f.slice(8))).join('');
@@ -210,6 +230,47 @@ describe("a bag pick sets the grinder (GW3)", () => {
 		expect(t.grinder.settingWrites()).toEqual([]);
 	});
 
+	it('a queued setting write is held back when the switch goes off before it reaches the head (#1099 review)', async () => {
+		const t = await connectedApp();
+		bag(t.motto, { grindRpm: 1200 });
+		t.grinder.hold();
+		await activateBean('bag-guji');
+		await settle();
+		await t.readings(700, 1);
+		expect(t.grinder.device.writeIf).toHaveBeenCalled();
+		getSettingsStore().set('grinderApplySettings', false);
+		await settle();
+		t.grinder.release();
+		await settle();
+		expect(t.grinder.settingWrites()).toEqual([]);
+		// The core freed the grinder's request slot: the next pick goes.
+		getSettingsStore().set('grinderApplySettings', true);
+		getBeanStore().upsertBean({ ...blankBean('bag-other'), name: 'Other' });
+		await activateBean('bag-other');
+		await settle();
+		await activateBean('bag-guji');
+		await settle();
+		await t.readings(700, 1);
+		expect(t.grinder.settingWrites()).toEqual(['grindRpm=1200']);
+	});
+
+	it('a queued setting write is held back when Brew leaves the bag before it reaches the head (#1099 review)', async () => {
+		const t = await connectedApp();
+		bag(t.motto, { grindRpm: 1200 });
+		getBeanStore().upsertBean({ ...blankBean('bag-other'), name: 'Other' });
+		t.grinder.hold();
+		await activateBean('bag-guji');
+		await settle();
+		await t.readings(700, 1);
+		expect(t.grinder.device.writeIf).toHaveBeenCalled();
+		await activateBean('bag-other');
+		await settle();
+		t.grinder.release();
+		await settle();
+		await t.readings(700, 2);
+		expect(t.grinder.settingWrites()).toEqual([]);
+	});
+
 	it("Brew's Save stores what the linked grinder is set to now; another grinder's record gets none", async () => {
 		const t = await connectedApp();
 		await t.readings(1100, 2, 30);
@@ -218,5 +279,46 @@ describe("a bag pick sets the grinder (GW3)", () => {
 		getBeanStore().upsertBean({ ...blankBean('bag-guji'), name: 'Guji' });
 		getBeanStore().saveBagGrind('bag-guji', t.motto, '450', t.app.grinderSettingsFor(t.motto.id));
 		expect(getBeanStore().getBean('bag-guji')!.grinds![0].settings).toMatchObject({ grindRpm: 1100, feedRpm: 30 });
+	});
+
+	it("Brew's Save writes a speed changed on the grinder alone, the grind unchanged (#1099 review)", async () => {
+		const t = await connectedApp();
+		await t.readings(1100, 2, 30);
+		const lib = getBeanStore();
+		lib.upsertBean({ ...blankBean('bag-guji'), name: 'Guji' });
+		lib.saveBagGrind('bag-guji', t.motto, '450', t.app.grinderSettingsFor(t.motto.id));
+		await activateBean('bag-guji');
+		await settle();
+		const plan = () =>
+			quickSavePlan({
+				bean: lib.getBean('bag-guji'),
+				grinder: t.motto,
+				brewGrind: '450',
+				profile: null,
+				overrides: {},
+				lock: { shotRunning: false, guidedBrewRunning: false },
+				grinderSettings: t.app.grinderSettingsFor(t.motto.id)
+			});
+		expect(plan().enabled).toBe(false);
+		// Turned on the grinder: only the speed differs.
+		await t.readings(1250, 2, 30);
+		const p = plan();
+		expect(p.enabled).toBe(true);
+		expect(p.grind).toBe('450');
+		const deps: QuickSaveDeps = {
+			beans: {
+				getBean: (id) => lib.getBean(id),
+				saveBagGrind: (beanId, grinder, grind) =>
+					lib.saveBagGrind(beanId, grinder, grind, t.app.grinderSettingsFor(grinder?.id)),
+				storeBagFromCore: (bean) => lib.storeBagFromCore(bean)
+			},
+			profiles: getProfileStore(),
+			bake: effectiveCremaProfile,
+			newId: newProfileId
+		};
+		runQuickSave(p, deps, { profile: null, overrides: {}, copyName: null, asNew: false });
+		const row = lib.getBean('bag-guji')!.grinds!.find((g) => g.grinderId === t.motto.id)!;
+		expect(row.grind).toBe('450');
+		expect(row.settings).toMatchObject({ grindRpm: 1250, feedRpm: 30 });
 	});
 });

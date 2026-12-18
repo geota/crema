@@ -5,7 +5,7 @@
 		steam_at_temperature as wasmSteamAtTemperature,
 		group_at_temperature as wasmGroupAtTemperature,
 	} from '#lib/wasm/de1_wasm.js';
-	import type { ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
+	import type { GrinderSyncSettings, ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
 	import { onMount, tick, untrack } from 'svelte';
 	import Icon from '#lib/icons/Icon.svelte';
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
@@ -741,6 +741,16 @@
 		shotRunning: ui.shotInProgress || ui.shotStarting,
 		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase)
 	});
+	/**
+	 * What the active grinder is set to now while the connected grinder is
+	 * linked to it, as JSON: read on each reading (the core's view isn't
+	 * reactive), and only a changed value moves Save's plan.
+	 */
+	const grinderSettingsJson = $derived.by(() => {
+		void ui.grinder.reading;
+		const live = app?.grinderSettingsFor(beanLibrary.activeGrinder?.id) ?? null;
+		return live === null ? null : JSON.stringify(live);
+	});
 	const quickSave = $derived(
 		quickSavePlan({
 			bean: beanLibrary.activeBean,
@@ -748,7 +758,8 @@
 			brewGrind: brewGrind.value,
 			profile: activeProfile ?? null,
 			overrides: activeProfile ? effectiveOverrides() : {},
-			lock: lockInput
+			lock: lockInput,
+			grinderSettings: grinderSettingsJson === null ? null : (JSON.parse(grinderSettingsJson) as GrinderSyncSettings)
 		})
 	);
 	const quickSaveDeps: QuickSaveDeps = {

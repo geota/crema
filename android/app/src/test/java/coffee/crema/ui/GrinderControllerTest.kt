@@ -214,6 +214,34 @@ class GrinderControllerTest {
         assertEquals("grindRpm=900", settingWrites(fake).last())
     }
 
+    /** #1099 review: Brew's Save plan sees a speed changed on the linked
+     *  grinder alone (the grind unchanged) as a change to save. */
+    @Test
+    fun aSpeedChangedOnTheGrinderAloneIsWorthSaving() {
+        val (c, fake) = linkedForApply(on = false)
+        val now = c.liveSettingsFor(motto().id)!!
+        assertEquals(LinkedGrinderSettings(motto().id, now), ui.value.grinderLiveSettings)
+        val bag = coffee.crema.core.Bean(
+            id = "bean:placeholder", name = "Placeholder Blend", metadata = kotlinx.serialization.json.JsonNull,
+            createdAt = 0L, updatedAt = 0L,
+            grinds = listOf(coffee.crema.core.BagGrind(
+                motto().id, motto().name, "450", starred = true,
+                settings = Json.encodeToJsonElement(coffee.crema.core.GrinderSyncSettings.serializer(), now),
+            )),
+        )
+        ui.update { it.copy(beans = rowViewOf(listOf(bag)), qcGrind = "450") }
+        assertNull(ui.value.quickSavePlan().grind, "saved as the grinder is set")
+        assertFalse(ui.value.quickSavePlan().enabled)
+        fake.clock.addAndGet(200)
+        fake.send(FakeGrinder.period("IDLE", 3, rpm = 1250), seq = 4)
+        until("the new speed") { ui.value.grinderLiveSettings?.settings?.grindRpm == 1250u }
+        val plan = ui.value.quickSavePlan()
+        assertEquals("450", plan.grind)
+        assertTrue(plan.enabled)
+        // Another grinder record on Brew: not this grinder's settings.
+        assertNull(ui.value.copy(activeGrinderId = "grinder:other").quickSaveInput().grinderSettings)
+    }
+
     @Test
     fun withTheSwitchOffABagPickWritesNothing() {
         val (c, fake) = linkedForApply(on = false)

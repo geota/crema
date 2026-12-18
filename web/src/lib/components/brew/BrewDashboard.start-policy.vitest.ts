@@ -57,6 +57,7 @@ describe('Brew under the start policy (#653, #808, #811)', () => {
 		const app = {
 			setCupValue: vi.fn(async () => {}),
 		refreshCup: vi.fn(async () => {}),
+		grinderSettingsFor: () => null,
 		setCupGrind: vi.fn(),
 		// Brew's weight tile (#666): one scale, today's tile.
 		weightChip: () => 'Scale',

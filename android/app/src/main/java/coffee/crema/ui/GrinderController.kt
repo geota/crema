@@ -157,6 +157,18 @@ class GrinderController internal constructor(
         if (!newConnection && coreLink == id) return
         coreLink = id
         runCatching { setCoreLink(id) }.onFailure { appendLog("Grinder link not handed to the core: ${it.message}") }
+        refreshLiveSettings()
+    }
+
+    /**
+     * Put what the linked grinder is set to now in the state, when it
+     * changed: Brew's Save plan reads it there (#1099 review). Null with no
+     * link or no live settings.
+     */
+    private fun refreshLiveSettings() {
+        val id = coreLink as? String
+        val next = id?.let { liveSettingsFor(it) }?.let { LinkedGrinderSettings(id, it) }
+        if (uiState().grinderLiveSettings != next) updateUi { it.copy(grinderLiveSettings = next) }
     }
 
     init {
@@ -205,6 +217,7 @@ class GrinderController internal constructor(
         lane.on<Event.GrinderReading> { e ->
             silentReconnects = 0
             updateLive { it.copy(grinderReading = e.content.reading) }
+            refreshLiveSettings()
             if (uiState().connectedGrinder.status != GrinderLinkStatus.LIVE) {
                 updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(status = GrinderLinkStatus.LIVE, message = null)) }
             }
@@ -243,6 +256,7 @@ class GrinderController internal constructor(
             val reason = e.content.reason
             appendLog("Grinder link dead: ${reason.string}")
             updateLive { it.copy(grinderReading = null) }
+            refreshLiveSettings()
             updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(presets = null)) }
             val noFirst = reason == coffee.crema.core.GrinderLinkDeadReason.NoFirstReading
             if (noFirst && everReady) silentReconnects += 1
@@ -269,6 +283,7 @@ class GrinderController internal constructor(
         lane.on<Event.GrinderUnsupported> { e ->
             appendLog("Grinder firmware ${e.content.firmware} is older than ${e.content.minimum}")
             updateLive { it.copy(grinderReading = null) }
+            refreshLiveSettings()
             updateUi { s ->
                 s.copy(connectedGrinder = s.connectedGrinder.copy(
                     status = GrinderLinkStatus.UPDATE_FIRMWARE,
@@ -345,6 +360,7 @@ class GrinderController internal constructor(
         }
         if (s == GrinderBleManager.State.DISCONNECTED || s == GrinderBleManager.State.IDLE) {
             updateLive { it.copy(grinderReading = null) }
+            refreshLiveSettings()
         }
     }
 
@@ -484,6 +500,7 @@ class GrinderController internal constructor(
         scanTimeout?.cancel()
         manager.disconnect()
         updateLive { it.copy(grinderReading = null) }
+        refreshLiveSettings()
         updateUi { s -> s.copy(connectedGrinder = ConnectedGrinderUi(lastGrind = s.connectedGrinder.lastGrind)) }
     }
 

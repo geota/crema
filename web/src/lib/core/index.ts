@@ -634,6 +634,12 @@ export interface CremaCore {
 	/** The grind note's Undo of the last grinder apply. */
 	grinderApplyUndo(): Promise<CoreOutput>;
 	/**
+	 * The shell held back an apply's grinder write whole (its first frame
+	 * reached the queue's head after the switch went off or Brew left the
+	 * bag): the core frees the request slot and drops the apply.
+	 */
+	grinderWriteWithheld(): Promise<CoreOutput>;
+	/**
 	 * What the connected grinder is set to now, for Brew's Save and the bag
 	 * editor's "Use the grinder's current settings"; `null` with none.
 	 * Synchronous.
@@ -1637,6 +1643,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async grinderApplyUndo() {
 			return parseOutput(bridge.grinder_apply_undo(performance.now()));
+		},
+		async grinderWriteWithheld() {
+			return parseOutput(bridge.grinder_write_withheld());
 		},
 		grinderLiveSettings() {
 			const raw = bridge.grinder_live_settings();
