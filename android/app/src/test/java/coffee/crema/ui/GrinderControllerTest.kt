@@ -76,7 +76,11 @@ class GrinderControllerTest {
         bridge.setShotSelections(
             Json.encodeToString(
                 coffee.crema.core.ShotSelections.serializer(),
-                coffee.crema.core.ShotSelections(grinderId = s.activeGrinderId, grind = s.qcGrind),
+                coffee.crema.core.ShotSelections(
+                    bean = s.activeBeanId?.let { coffee.crema.core.ShotBean(beanId = it, name = "Placeholder Blend") },
+                    grinderId = s.activeGrinderId,
+                    grind = s.qcGrind,
+                ),
             ),
         )
     }
@@ -128,9 +132,98 @@ class GrinderControllerTest {
                 ui.update { it.copy(qcGrind = g) }
                 pushSelections()
             },
+            nowMs = { fake.clock.get() },
+            applyBag = { t, now ->
+                lane.deliver(bridge.grinderApply(Json.encodeToString(coffee.crema.core.GrinderApplyTarget.serializer(), t), now.toULong()))
+            },
+            undoApply = { now -> lane.deliver(bridge.grinderApplyUndo(now.toULong())) },
+            coreLiveSettings = { bridge.grinderLiveSettings() },
         )
         controller.start()
         return controller to manager
+    }
+
+    /** The setting writes sent to the grinder so far, as "key=value". */
+    private fun settingWrites(fake: FakeGrinder): List<String> {
+        val text = fake.writes.joinToString("") { String(it, 8, it.size - 8, Charsets.UTF_8) }
+        return Regex(""""geneSetting":\{"op":"set","data":\{"(\w+)":(-?\d+)\}""").findAll(text)
+            .map { "${it.groupValues[1]}=${it.groupValues[2]}" }.toList()
+    }
+
+    /** A live Motto linked to [motto] with Brew on bag `bean:placeholder`, and the apply switch [on]. */
+    private fun linkedForApply(on: Boolean): Pair<GrinderController, FakeGrinder> {
+        val fake = FakeGrinder()
+        val (c, _) = controller(fake)
+        ui.update {
+            it.copy(
+                rememberedGrinderAddress = FakeGrinder.Handle.address,
+                rememberedGrinderName = FakeGrinder.NAME,
+                grinders = rowViewOf(listOf(motto())),
+                activeGrinderId = motto().id,
+                activeBeanId = "bean:placeholder",
+            )
+        }
+        pushSelections()
+        lane.deliver(bridge.setGrinderApplyEnabled(on))
+        c.hydrate()
+        until("the handshake") { fake.writes.size == 4 }
+        fake.send(FakeGrinder.base(), seq = 1)
+        fake.send(FakeGrinder.period("IDLE", 3), seq = 2)
+        until("linked") { ui.value.grinderLinkedId == motto().id && ui.value.connectedGrinder.status == GrinderLinkStatus.LIVE }
+        until("the presets") { ui.value.connectedGrinder.presets != null }
+        fake.clock.addAndGet(200)
+        fake.send(FakeGrinder.period("IDLE", 3), seq = 3)
+        pass(50)
+        return c to fake
+    }
+
+    private fun applyTarget(rpm: Int) = coffee.crema.core.GrinderApplyTarget(
+        beanId = "bean:placeholder",
+        grinderId = motto().id,
+        grinderName = "My Motto",
+        settings = coffee.crema.core.GrinderSyncSettings(grindRpm = rpm.toUInt()),
+    )
+
+    @Test
+    fun aBagPicksSpeedGoesToTheLinkedGrinderWithANoteAndAnUndo() {
+        val (c, fake) = linkedForApply(on = true)
+        assertEquals(900u, c.liveSettingsFor(motto().id)?.grindRpm)
+        assertNull(c.liveSettingsFor("grinder:other"), "another record's grinder is not this one")
+        c.applyBagSettings(applyTarget(1200))
+        fake.clock.addAndGet(200)
+        fake.send(FakeGrinder.period("IDLE", 3), seq = 4)
+        until("the write") { settingWrites(fake).isNotEmpty() }
+        assertEquals(listOf("grindRpm=1200"), settingWrites(fake))
+        fake.send(FakeGrinder.ok("grindRpm", 1200), seq = 5)
+        for (i in 0 until 2) {
+            fake.clock.addAndGet(200)
+            fake.send(FakeGrinder.period("IDLE", 3, rpm = 1200), seq = 6 + i)
+            pass(50)
+        }
+        until("applied") { ui.value.grinderApply?.status is coffee.crema.core.GrinderApplyStatus.Applied }
+        val note = ui.value.grinderApplyNote()!!
+        assertTrue("1200 rpm" in note.message, note.message)
+        assertTrue(note.canUndo)
+        // Another bag on Brew: the note is not this one's.
+        assertNull(ui.value.copy(activeBeanId = "bean:other").grinderApplyNote())
+
+        c.undoApply()
+        fake.clock.addAndGet(200)
+        fake.send(FakeGrinder.period("IDLE", 3, rpm = 1200), seq = 9)
+        until("the Undo's write") { settingWrites(fake).size == 2 }
+        assertEquals("grindRpm=900", settingWrites(fake).last())
+    }
+
+    @Test
+    fun withTheSwitchOffABagPickWritesNothing() {
+        val (c, fake) = linkedForApply(on = false)
+        c.applyBagSettings(applyTarget(1200))
+        for (i in 0 until 3) {
+            fake.clock.addAndGet(200)
+            fake.send(FakeGrinder.period("IDLE", 3), seq = 4 + i)
+            pass(50)
+        }
+        assertEquals(emptyList(), settingWrites(fake))
     }
 
     private fun motto() = Grinder(id = "grinder:motto", name = "My Motto", scale = GrindScale(0f, 999f, 1f, "μm"), presetId = "bookoo-motto-80", updatedAt = 1L)

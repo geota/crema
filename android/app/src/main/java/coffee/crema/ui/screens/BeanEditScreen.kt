@@ -425,6 +425,9 @@ fun BeanEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                         onStage = vm::stageGrinderPick,
                         toFix = grindsToFix,
                     remoteNote = ui.remoteBagGrindsNote(),
+                    connectedRecordId = vm.connectedGrinderRecordId(),
+                    presetsFor = vm::grinderPresetsFor,
+                    liveFor = vm::grinderSettingsFor,
                     )
                     // Linked profile — auto-loads when this bean is activated on
                     // Brew/Beans (web BeanEditPage parity). "(missing profile)"

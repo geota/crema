@@ -401,6 +401,9 @@ fun PhoneBeanEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                     onStage = vm::stageGrinderPick,
                     toFix = grindsToFix,
                     remoteNote = ui.remoteBagGrindsNote(),
+                    connectedRecordId = vm.connectedGrinderRecordId(),
+                    presetsFor = vm::grinderPresetsFor,
+                    liveFor = vm::grinderSettingsFor,
                     compact = true,
                 )
                 // Linked profile — bean → profile auto-load (feature parity with web/tablet).

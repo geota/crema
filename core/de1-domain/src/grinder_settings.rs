@@ -266,8 +266,11 @@ pub struct SettableRange {
 }
 
 /// What the connected grinder accepts (its `GrinderCommands`, as far as
-/// settings go). `None` = it can't set that part.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// settings go), or what a grinder model can be set to
+/// ([`grinder_settable_for`]). `None` = it can't set that part.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct GrinderSettable {
     /// The grinding speed's range.
     pub grind_rpm: Option<SettableRange>,
@@ -275,6 +278,31 @@ pub struct GrinderSettable {
     pub feed_rpm: Option<SettableRange>,
     /// How many presets it holds; selecting one needs this.
     pub presets: Option<u8>,
+}
+
+/// Catalogue entries whose settings Crema can set over Bluetooth, with
+/// what each takes once its firmware is confirmed: the Motto 80's
+/// `grindRpm` 500–1500, `feedingRpm` 10–65 and ten presets (BOOKOO README
+/// §8.1, §10; `de1-grinder`'s `GrinderCommands`, checked by a test there).
+const SETTABLE: &[(&str, GrinderSettable)] = &[(
+    "bookoo-motto-80",
+    GrinderSettable {
+        grind_rpm: Some(SettableRange {
+            min: 500,
+            max: 1_500,
+        }),
+        feed_rpm: Some(SettableRange { min: 10, max: 65 }),
+        presets: Some(10),
+    },
+)];
+
+/// What a grinder record's model can be set to (its catalogue entry,
+/// `Grinder::preset_id`): the bag editor's settings fields, and what Brew's
+/// Save may store. `None` for a grinder Crema can't set.
+#[must_use]
+pub fn grinder_settable_for(preset_id: Option<&str>) -> Option<GrinderSettable> {
+    let id = preset_id?;
+    SETTABLE.iter().find(|(p, _)| *p == id).map(|(_, s)| *s)
 }
 
 /// One preset on the grinder, by its id (from the grinder's preset export).

@@ -212,6 +212,10 @@ class LibraryController(
     private val appendLog: (String) -> Unit,
     /** Send a webhook event (#661): the sender decides whether it goes out. */
     private val fireWebhook: (String, JsonObject) -> Unit = { _, _ -> },
+    /** A bag pick's grinder settings, for the core to send (GW3). */
+    private val applyGrinderSettings: (coffee.crema.core.GrinderApplyTarget) -> Unit = {},
+    /** What a grinder record's grinder is set to now, while connected and linked (GW3). */
+    private val grinderSettingsFor: (String?) -> coffee.crema.core.GrinderSyncSettings? = { null },
     /** The current prefs snapshot (the backup's portable-settings source). */
     private val currentPrefs: () -> AppPrefs,
     /** Persist the learned SAW drip model (bridge + SawModelStore; VM). */
@@ -1920,13 +1924,16 @@ class LibraryController(
         if (grind != null && beanId != null) {
             val grinder = s.activeGrinder()
             val slot = grinder?.id ?: coffee.crema.beans.NO_GRINDER_ID
+            // With the grinder linked and connected, its preset and speeds now
+            // are saved with the grind (grind-by-weight GW3, Brew's Save).
+            val settings = grinderSettingsFor(grinder?.id)
             var saved: coffee.crema.core.GrindSave? = null
             var before: coffee.crema.core.Bean? = null
             editBeans { rows ->
                 rows.mapped { b ->
                     if (b.id != beanId) return@mapped b
                     before = b
-                    val out = runCatching { coffee.crema.beans.saveBagGrind(b, grinder, grind, now) }
+                    val out = runCatching { coffee.crema.beans.saveBagGrind(b, grinder, grind, now, settings) }
                         .onFailure { appendLog("Save grind failed: ${it.message}") }.getOrNull()
                     saved = out
                     out?.bean ?: b
@@ -4539,6 +4546,9 @@ class LibraryController(
             return null
         }
         if (resolved.changed) applySelectionChange(resolved.change)
+        // The bag's grinder settings go to the core, which sends them only
+        // when it may (grind-by-weight GW3, the Off switch included).
+        resolved.grinderApply?.let { applyGrinderSettings(it) }
         val worded = resolved.changed || !resolved.notices.isNullOrEmpty()
         if (relayed) return resolved.takeIf { worded }
         showBagSelection(resolved, relayed = false, grinderNameBefore = null)

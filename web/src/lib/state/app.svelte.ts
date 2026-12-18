@@ -26,7 +26,8 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
-import type { PickRequest, PickVerdict } from '#lib/core/crema-core.js';
+import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickRequest, PickVerdict } from '#lib/core/crema-core.js';
+import { setGrinderApplySink } from '#lib/grinder/apply.js';
 import {
 	FollowStatus,
 	ForgetKind,
@@ -966,7 +967,7 @@ export class CremaApp {
 				// keeps the last reading (shown as not live).
 				const gone = state === 'idle' || state === 'disconnected' || state === 'failed';
 				this.#patchGrinder(
-					gone ? { state, reading: null, info: null, lastRun: null } : { state }
+					gone ? { state, reading: null, info: null, lastRun: null, presets: null } : { state }
 				);
 				this.ticker.onGrinderState(state);
 				if (state === 'ready' && was !== 'ready') {
@@ -1053,6 +1054,7 @@ export class CremaApp {
 		reconnectTimelines.onFinished = (t) => this.state.log(compactLine(t));
 		// The start settings live in the core (it runs the start, the purge
 		// and the group-head banner): keep them current as they change.
+		setGrinderApplySink((target) => void this.grinderApply(target));
 		this.#disposeEffects = $effect.root(() => {
 			$effect(() => {
 				const s = getSettingsStore().current;
@@ -1077,6 +1079,16 @@ export class CremaApp {
 				const linked = this.#linkedGrinderId();
 				if (this.#replaying || linked === this.#pushedGrinderLink) return;
 				this.#pushGrinderLink(linked);
+			});
+			// Devices › Grinder's "Apply bag settings to the grinder" (A16):
+			// the core starts with it off, so it writes nothing until this
+			// passes the stored setting (on by default).
+			$effect(() => {
+				const enabled = getSettingsStore().current.grinderApplySettings !== false;
+				void this.core
+					.setGrinderApplyEnabled(enabled)
+					.then((out) => this.applyCoreOutput(out))
+					.catch((e: unknown) => this.state.log(`Grinder: apply switch failed: ${describeError(e)}`));
 			});
 		});
 		if (this.localRecipe) this.#syncLocalRecipeTick();
@@ -2502,6 +2514,53 @@ export class CremaApp {
 	}
 
 	/**
+	 * A bag pick's grinder settings (`BagSelection.grinderApply`): the core
+	 * sends them once every hold has cleared; its `GrinderApply` events
+	 * drive Brew's grind note.
+	 */
+	async grinderApply(target: GrinderApplyTarget): Promise<void> {
+		this.#grinderApplyFor = target;
+		this.applyCoreOutput(await this.core.grinderApply(target));
+	}
+
+	/** The grind note's Undo: put back what the last apply changed. */
+	async undoGrinderApply(): Promise<void> {
+		this.applyCoreOutput(await this.core.grinderApplyUndo());
+	}
+
+	/**
+	 * What the connected grinder is set to now (Brew's Save, the bag
+	 * editor's "Use the grinder's current settings"), or `null`.
+	 */
+	grinderLiveSettings(): GrinderSyncSettings | null {
+		return this.core.grinderLiveSettings();
+	}
+
+	/**
+	 * What grinder record `grinderId`'s grinder is set to now: the live
+	 * settings while the connected grinder is linked to it, else `null`.
+	 */
+	grinderSettingsFor(grinderId: string | null | undefined): GrinderSyncSettings | null {
+		if (!grinderId || this.#linkedGrinderId() !== grinderId) return null;
+		return this.grinderLiveSettings();
+	}
+
+	/**
+	 * The connected grinder's presets (its export on this connection) while
+	 * it is linked to grinder record `grinderId`, else `null`.
+	 */
+	grinderPresetsFor(grinderId: string | null | undefined): readonly GrinderPreset[] | null {
+		if (!grinderId || this.#linkedGrinderId() !== grinderId) return null;
+		return this.state.current.grinder.presets;
+	}
+
+	/** The pick whose grinder settings the last apply was for, or `null`. */
+	get grinderApplyFor(): GrinderApplyTarget | null {
+		return this.#grinderApplyFor;
+	}
+	#grinderApplyFor = $state.raw<GrinderApplyTarget | null>(null);
+
+	/**
 	 * Following: Brew's grind takes the grinder's steady value (§5.2); a
 	 * reconnect that changed it says so.
 	 */
@@ -3557,6 +3616,7 @@ export class CremaApp {
 	/** Tear the page down: its reactive root, timers and held recipe
 	 * handle, as closing the page does (tests reload over the same storage). */
 	dispose(): void {
+		setGrinderApplySink(null);
 		this.#disposeEffects?.();
 		this.#disposeEffects = null;
 		this.stopBrewTick();

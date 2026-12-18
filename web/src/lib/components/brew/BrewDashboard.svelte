@@ -122,6 +122,7 @@
 	import { selectGrinder } from '#lib/bean/activate.js';
 	import { hasVariableSpeed, isLiveGrinder } from '#lib/bean/grinder.js';
 	import { followDisplay, getGrinderFollow, type FollowCell } from '#lib/grinder/follow.svelte.js';
+	import { grinderApplyNote } from '#lib/grinder/apply.js';
 	import { devicesHref } from '#lib/components/grinders/devices-link.js';
 	import type { GrinderPickRow } from '#lib/components/grinders/GrinderPicker.svelte';
 	import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
@@ -751,7 +752,14 @@
 		})
 	);
 	const quickSaveDeps: QuickSaveDeps = {
-		beans: beanLibrary,
+		beans: {
+			getBean: (id) => beanLibrary.getBean(id),
+			// With the grinder linked and connected, its preset and speeds now
+			// are saved with the grind (grind-by-weight, Brew's Save).
+			saveBagGrind: (beanId, grinder, grind) =>
+				beanLibrary.saveBagGrind(beanId, grinder, grind, app?.grinderSettingsFor(grinder?.id) ?? null),
+			storeBagFromCore: (bean) => beanLibrary.storeBagFromCore(bean)
+		},
 		profiles: profileStore,
 		bake: effectiveCremaProfile,
 		newId: newProfileId,
@@ -867,7 +875,10 @@
 		const bag = beanLibrary.activeBean;
 		const grind = grindInfo.saveGrind;
 		if (!bag || grind === null) return;
-		beanLibrary.saveBagGrind(bag.id, beanLibrary.activeGrinder, grind);
+		// With the grinder linked and connected, its preset and speeds now
+		// are saved with the grind (grind-by-weight, Brew's Save).
+		const settings = app?.grinderSettingsFor(beanLibrary.activeGrinderId) ?? null;
+		beanLibrary.saveBagGrind(bag.id, beanLibrary.activeGrinder, grind, settings);
 		toast.success(`Grind ${grindInfo.value} saved to ${bag.name}`);
 	}
 	/** A ready-card line's button: Save the ended values (they come back as
@@ -1878,8 +1889,17 @@
 		const v = grindView({ bag: beanLibrary.activeBean, grinder: beanLibrary.activeGrinder, brewGrind: brewGrind.value });
 		// "Grind 480 μm · from grinder" in the header and the strip.
 		const label = followCell?.following && v.recorded !== null ? `${v.label} · from grinder` : v.label;
-		return { ...v, label, follow: followCell };
+		return { ...v, label, follow: followCell, apply: applyNote };
 	});
+	/** An automatic grinder apply's note (GW3), while it is the selected bag's and grinder's. */
+	const applyNote = $derived(
+		grinderApplyNote(
+			ui.grinderApply,
+			app?.grinderApplyFor ?? null,
+			{ beanId: beanLibrary.activeBeanId, grinderId: beanLibrary.activeGrinderId },
+			() => void app?.undoGrinderApply()
+		)
+	);
 	/** The selected bag's newest grind per grinder, for the picker rows. */
 	const bagLastGrinds = getHistoryReads().watch(
 		() => (beanLibrary.activeBeanId ? lastGrinds(beanLibrary.activeBeanId) : null),

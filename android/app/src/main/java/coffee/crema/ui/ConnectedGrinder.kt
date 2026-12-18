@@ -62,6 +62,9 @@ data class ConnectedGrinderUi(
     val lastGrind: GrindSession? = null,
     /** Drops within [EARLY_DROP_MS] of connecting, this session (§2.7). */
     val earlyDrops: Int = 0,
+    /** Its presets (the export on this connection), for the bag editor's
+     *  Preset field (GW3); null until the export answers. */
+    val presets: List<coffee.crema.core.GrinderPreset>? = null,
 )
 
 /** After this many `NoFirstReading`s in a row on a grinder that answered

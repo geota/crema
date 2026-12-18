@@ -3823,6 +3823,52 @@ pub fn grinder_has_variable_speed(preset_id: Option<String>) -> bool {
     de1_domain::grinder_catalogue::has_variable_speed(preset_id.as_deref())
 }
 
+/// What a grinder record's model can be set to (the bag editor's grinder
+/// settings fields): a `GrinderSettable` JSON, or `null` for a grinder Crema
+/// can't set. See [`de1_domain::grinder_settable_for`].
+#[uniffi::export]
+pub fn grinder_settable_json(preset_id: Option<String>) -> Option<String> {
+    de1_domain::grinder_settable_for(preset_id.as_deref())
+        .and_then(|s| serde_json::to_string(&s).ok())
+}
+
+/// The bag editor's grinder settings fields for a row (grind-by-weight
+/// GW3): its settings JSON (or `null`) and the connected grinder's presets
+/// JSON (or `null`) in, a `BagGrindSettingsView` JSON out. See
+/// [`de1_domain::bag_grind_settings_view`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn bag_grind_settings_view_json(
+    settings_json: String,
+    presets_json: String,
+) -> Result<String, CremaError> {
+    de1_domain::bag_grind_settings_view_json(&settings_json, &presets_json).map_err(crema_err)
+}
+
+/// An edit in the bag editor's grinder settings: a
+/// `BagGrindSettingsEdited` JSON. See
+/// [`de1_domain::edit_bag_grind_settings`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn edit_bag_grind_settings_json(
+    settings_json: String,
+    edit_json: String,
+    preset_id: Option<String>,
+    presets_json: String,
+) -> Result<String, CremaError> {
+    de1_domain::edit_bag_grind_settings_json(
+        &settings_json,
+        &edit_json,
+        preset_id.as_deref(),
+        &presets_json,
+    )
+    .map_err(crema_err)
+}
+
 /// A grinder's advertised name as a log or the screen may show it: the
 /// model prefix only. See [`de1_app::grinder_shown_name`].
 #[uniffi::export]

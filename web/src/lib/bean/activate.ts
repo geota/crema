@@ -26,6 +26,7 @@ import { getProfileStore } from '#lib/profiles/index.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
 import { getGrinderFollow } from '#lib/grinder/follow.svelte.js';
+import { requestGrinderApply } from '#lib/grinder/apply.js';
 import { getHistoryReads, lastGrinds } from '#lib/history/reads.svelte.js';
 import {
 	bagSelectionUndo,
@@ -142,6 +143,9 @@ export async function activateBean(id: string, origin: PickOrigin = { kind: 'pic
 		);
 	}
 	for (const n of sel.notices ?? []) toast.info(n.text);
+	// The bag's settings for the grinder active after the pick: the core
+	// sends them once every hold has cleared, and Brew's grind note says so.
+	requestGrinderApply(sel.grinderApply);
 }
 
 /**

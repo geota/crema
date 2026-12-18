@@ -11,6 +11,9 @@ import coffee.crema.ble.planKick
 import coffee.crema.ble.toLinkState
 import coffee.crema.core.Event
 import coffee.crema.core.Grinder
+import coffee.crema.core.GrinderApplyStatus
+import coffee.crema.core.GrinderApplyTarget
+import coffee.crema.core.GrinderSyncSettings
 import coffee.crema.core.RunKind
 import coffee.crema.core.deviceScanFilters
 import kotlinx.coroutines.CoroutineScope
@@ -65,6 +68,13 @@ class GrinderController internal constructor(
     private val effectiveState: () -> MainUiState = uiState,
     /** Wall clock, for "last seen 12:03" on a stale follow. */
     private val wallMs: () -> Long = System::currentTimeMillis,
+    /** A bag pick's grinder settings to the core (GW3):
+     *  `CremaBridge.grinderApply`, its output delivered. */
+    private val applyBag: (GrinderApplyTarget, Long) -> Unit = { _, _ -> },
+    /** Brew's grind note's Undo: `CremaBridge.grinderApplyUndo`, delivered. */
+    private val undoApply: (Long) -> Unit = {},
+    /** `CremaBridge.grinderLiveSettings`: the JSON, or null. */
+    private val coreLiveSettings: () -> String? = { null },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -217,12 +227,23 @@ class GrinderController internal constructor(
                 s.copy(connectedGrinder = s.connectedGrinder.copy(unit = caps.setting?.unit, commands = caps.commands))
             }
         }
+        // The connected grinder's presets (its export on this connection):
+        // the bag editor's Preset field lists them (GW3).
+        lane.on<Event.GrinderPresets> { e ->
+            updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(presets = e.content.presets)) }
+        }
+        // A bag pick's grinder apply, as the core words it: Brew's grind note.
+        lane.on<Event.GrinderApply> { e ->
+            val view = e.content.apply.takeIf { it.status !is GrinderApplyStatus.Dropped }
+            updateUi { s -> s.copy(grinderApply = view) }
+        }
         // A refused write, as the core words it.
         lane.on<Event.GrinderWriteFailed> { e -> appendLog(e.content.message) }
         lane.on<Event.GrinderLinkDead> { e ->
             val reason = e.content.reason
             appendLog("Grinder link dead: ${reason.string}")
             updateLive { it.copy(grinderReading = null) }
+            updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(presets = null)) }
             val noFirst = reason == coffee.crema.core.GrinderLinkDeadReason.NoFirstReading
             if (noFirst && everReady) silentReconnects += 1
             // As web #551: a first connect that never answers stops; one that
@@ -425,6 +446,37 @@ class GrinderController internal constructor(
             manager.connect(device, name)
         }
     }
+
+    /**
+     * A bag pick's grinder settings (grind-by-weight GW3): handed to the core,
+     * which sends them when it may (the switch on, this grinder linked on this
+     * connection, Brew's selection still the pick's, the grinder idle).
+     */
+    fun applyBagSettings(target: GrinderApplyTarget) {
+        updateUi { it.copy(grinderApplyFor = target) }
+        runCatching { applyBag(target, nowMs()) }.onFailure { appendLog("Grinder settings not handed to the core: ${it.message}") }
+    }
+
+    /** Brew's grind note's Undo. */
+    fun undoApply() {
+        runCatching { undoApply(nowMs()) }.onFailure { appendLog("Grinder Undo not handed to the core: ${it.message}") }
+    }
+
+    /** What grinder record [grinderId]'s grinder is set to now: the core's
+     *  live settings while the connected grinder is linked to it, else null. */
+    fun liveSettingsFor(grinderId: String?): GrinderSyncSettings? {
+        if (grinderId == null || coreLink != grinderId) return null
+        val raw = runCatching { coreLiveSettings() }.getOrNull() ?: return null
+        return runCatching { json.decodeFromString(GrinderSyncSettings.serializer(), raw) }.getOrNull()
+    }
+
+    /** The record the connected grinder is linked to (as handed to the core) while it is live. */
+    fun linkedRecordWhileLive(): String? =
+        (coreLink as? String)?.takeIf { uiState().connectedGrinder.status == GrinderLinkStatus.LIVE }
+
+    /** The connected grinder's presets while it is linked to [grinderId], else null. */
+    fun presetsFor(grinderId: String?): List<coffee.crema.core.GrinderPreset>? =
+        uiState().connectedGrinder.presets.takeIf { grinderId != null && coreLink == grinderId }
 
     /** Devices → Grinder → Disconnect: drop the link, keep the remembered grinder. */
     fun disconnect() {

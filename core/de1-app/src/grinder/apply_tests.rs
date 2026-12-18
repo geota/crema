@@ -1035,3 +1035,31 @@ fn a_pick_for_another_grind_family_is_dropped() {
     hand.family = Some("pourover".into());
     assert_eq!(setting_writes(&core.grinder_apply(hand, 700)).len(), 1);
 }
+
+#[test]
+fn the_editors_fields_are_the_drivers_commands() {
+    let core = ready();
+    let commands = core
+        .grinder
+        .driver
+        .as_ref()
+        .expect("a driver")
+        .capabilities()
+        .commands;
+    let range = |r: Option<de1_grinder::GrinderRange>| {
+        r.map(|r| de1_domain::SettableRange {
+            min: r.min,
+            max: r.max,
+        })
+    };
+    assert_eq!(
+        de1_domain::grinder_settable_for(Some("bookoo-motto-80")),
+        Some(de1_domain::GrinderSettable {
+            grind_rpm: range(commands.set_grind_rpm),
+            feed_rpm: range(commands.set_feed_rpm),
+            presets: commands.select_preset,
+        })
+    );
+    assert_eq!(de1_domain::grinder_settable_for(Some("niche-zero")), None);
+    assert_eq!(de1_domain::grinder_settable_for(None), None);
+}

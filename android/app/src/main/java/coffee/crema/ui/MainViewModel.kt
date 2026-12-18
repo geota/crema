@@ -649,6 +649,8 @@ class MainViewModel @JvmOverloads constructor(
         notify = { notifyUser(it) },
         appendLog = { appendLog(it) },
         fireWebhook = { type, payload -> webhooks.fire(type, payload) },
+        applyGrinderSettings = { target -> grinderController.applyBagSettings(target) },
+        grinderSettingsFor = { id -> grinderController.liveSettingsFor(id) },
         currentPrefs = { currentPrefs() },
         persistSawModel = {
             runCatching { sawModelStore.save(bridge.sawModelJson()) }
@@ -1596,6 +1598,11 @@ class MainViewModel @JvmOverloads constructor(
         setCoreLink = { id -> lane.deliver(bridge.setGrinderLink(id)) },
         effectiveState = { effectiveState() },
         setCorePaused = { paused -> lane.deliver(bridge.setGrinderFollowPaused(paused)) },
+        applyBag = { target, now ->
+            lane.deliver(bridge.grinderApply(json.encodeToString(coffee.crema.core.GrinderApplyTarget.serializer(), target), now.toULong()))
+        },
+        undoApply = { now -> lane.deliver(bridge.grinderApplyUndo(now.toULong())) },
+        coreLiveSettings = { bridge.grinderLiveSettings() },
         // The collar sets Brew's grind: the typed-grind path, persisted and mirrored.
         applyFollowGrind = { grind -> machine.execute(MachineCommand.SetGrind(grind)) },
     )
@@ -1894,6 +1901,14 @@ class MainViewModel @JvmOverloads constructor(
             ui.map { library.shotSelectionsOf(it) }
                 .distinctUntilChanged()
                 .collect { library.pushShotSelections(it) }
+        }
+        // Devices → Grinder "Apply bag settings to the grinder" goes to the
+        // core as it changes (and once at start): off, a bag pick writes
+        // nothing to the grinder (grind-by-weight GW3).
+        viewModelScope.launch {
+            _ui.state.map { it.grinderApplySettings }
+                .distinctUntilChanged()
+                .collect { on -> lane.deliver(bridge.setGrinderApplyEnabled(on)) }
         }
         // A hub's remotes hold no live copy of its stock or its bags: a change
         // to the active bag's weights, its name or its saved grind for the
@@ -4711,6 +4726,24 @@ class MainViewModel @JvmOverloads constructor(
     /** Devices → Grinder "Show in Devices and the rail" (off by default). */
     fun setGrinderInDevices(enabled: Boolean) = settings.setGrinderInDevices(enabled)
 
+    /** Devices → Grinder "Apply bag settings to the grinder" (on by default, GW3). */
+    fun setGrinderApplySettings(enabled: Boolean) = settings.setGrinderApplySettings(enabled)
+
+    /** Brew's grind note's Undo: put back what the last apply changed (GW3). */
+    fun undoGrinderApply() = grinderController.undoApply()
+
+    /** What grinder record [grinderId]'s grinder is set to now: the live
+     *  settings while the connected grinder is linked to it, else null (GW3). */
+    fun grinderSettingsFor(grinderId: String?): coffee.crema.core.GrinderSyncSettings? =
+        grinderController.liveSettingsFor(grinderId)
+
+    /** The grinder record the connected grinder is linked to while it is live, else null (GW3). */
+    fun connectedGrinderRecordId(): String? = grinderController.linkedRecordWhileLive()
+
+    /** The connected grinder's presets while it is linked to [grinderId] (GW3). */
+    fun grinderPresetsFor(grinderId: String?): List<coffee.crema.core.GrinderPreset>? =
+        grinderController.presetsFor(grinderId)
+
     /**
      * Devices → Scale → Scale buttons: what [button] (long press: [long]) of
      * a [model] scale does in [context]; null removes the entry (the default,
@@ -5715,6 +5748,7 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     brewCueHaptics = brewCueHaptics,
     grindAutoSave = grindAutoSave,
     grinderInDevices = grinderInDevices,
+    grinderApplySettings = grinderApplySettings,
     scaleButtons = scaleButtons,
     showButtonFeedback = showButtonFeedback,
     smoothPressure = smoothPressure,

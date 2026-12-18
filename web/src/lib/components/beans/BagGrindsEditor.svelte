@@ -38,6 +38,7 @@
 		grindScaleRefusal,
 		grindStartFromBlank,
 		grindText,
+		grinderSettable,
 		isLiveGrinder,
 		newBagGrindRow,
 		sameGrind,
@@ -49,6 +50,9 @@
 	import { getHistoryReads, lastGrinds } from '#lib/history/reads.svelte.js';
 	import { methodLabel } from '#lib/brew/methods.js';
 	import GrinderTypeOrPick from '#lib/components/grinders/GrinderTypeOrPick.svelte';
+	import BagGrindSettings from './BagGrindSettings.svelte';
+	import { getCremaAppContext } from '#lib/shell/app-context.js';
+	import type { GrinderSettable } from '#lib/core/crema-core.js';
 
 	let {
 		grinds,
@@ -76,6 +80,14 @@
 
 	const uid = $props.id();
 	const library = getBeanStore();
+	const appCtx = getCremaAppContext();
+	const app = $derived(appCtx?.().app ?? null);
+	/** The connected grinder's reading: the live settings follow it. */
+	const reading = $derived(app?.state.current.grinder.reading ?? null);
+	/** What row grinder `id` is set to now (re-read with each `_reading`), or null. */
+	function liveSettings(id: string, _reading: unknown) {
+		return app?.grinderSettingsFor(id) ?? null;
+	}
 
 	/** The grinders as this draft sees them: stored, with the staged ones over them. */
 	const grinders = $derived(bagEditorGrinders(library.allGrinders, staged));
@@ -103,6 +115,8 @@
 		changed: boolean;
 		outOfRange: boolean;
 		needsGrind: boolean;
+		/** What its grinder's model can set (GW3), or null: no settings fields. */
+		settable: GrinderSettable | null;
 	};
 
 	/** Each draft row's slot, in order: rows are told apart by (grinder, family). */
@@ -143,7 +157,8 @@
 				base,
 				changed: base !== null && !sameGrind(base.grind, row.grind),
 				outOfRange: n !== null && (n < scale.min || n > scale.max),
-				needsGrind: row.grind.trim() === '' && toFix.includes(key)
+				needsGrind: row.grind.trim() === '' && toFix.includes(key),
+				settable: live && grinder !== null ? grinderSettable(grinder) : null
 			};
 		})
 	);
@@ -381,6 +396,17 @@
 				<TrashIcon aria-hidden="true" />
 			</button>
 		</div>
+		{#if r.settable}
+			<BagGrindSettings
+				settings={r.row.settings}
+				settable={r.settable}
+				presetId={grinderById(r.row.grinderId)?.presetId || undefined}
+				presets={app?.grinderPresetsFor(r.row.grinderId) ?? null}
+				live={liveSettings(r.row.grinderId, reading)}
+				label={r.label}
+				onChange={(settings) => update(r.key, { settings })}
+			/>
+		{/if}
 	{/each}
 
 	<div class="bgg-add">
