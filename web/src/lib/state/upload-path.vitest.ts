@@ -7,6 +7,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useCoreFakeTimers, useRealCoreTimers } from '#lib/testing/core-clock.js';
 import type { CremaCore } from '#lib/core/index.js';
 import type { CoreOutput } from '#lib/core/crema-core.js';
 import { cremaProfileFromWire } from '#lib/wasm/de1_wasm.js';
@@ -143,13 +144,11 @@ const failedWith = (h: Harness, kind: string) =>
 	h.log().some((l) => l.includes(`Profile upload failed: ${kind}`));
 
 beforeEach(() => {
-	vi.useFakeTimers({
-		toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance']
-	});
+	useCoreFakeTimers();
 });
 
 afterEach(() => {
-	vi.useRealTimers();
+	useRealCoreTimers();
 	vi.restoreAllMocks();
 });
 
