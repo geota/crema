@@ -338,6 +338,46 @@ fn packet_waits_for_a_scale_reading() {
     assert!(core.scale_operational(), "a fresh reading");
 }
 
+/// The packets that change the steam timeout: idle-only (#847).
+fn idle_only_timeouts(out: &CoreOutput) -> Vec<f32> {
+    out.commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::WriteCharacteristic {
+                target: WriteTarget::De1ShotSettingsWhenIdle,
+                data,
+            } => ShotSettings::decode(data).ok().map(|p| p.steam_timeout_s),
+            _ => None,
+        })
+        .collect()
+}
+
+/// I31 (#847): the steam timeout changes only on an idle DE1. A time typed
+/// before steam starts in eco isn't in the eco flush (it keeps the DE1's
+/// 12 s); asleep a packet keeps it too; the change goes out idle-only once
+/// the DE1 is idle.
+#[test]
+fn the_steam_timeout_changes_only_on_an_idle_de1() {
+    // Typed while asleep with eco engaged; then steam at the group head.
+    let mut core = connected(ratio(3.0));
+    let _ = core.enable_steam_eco_mode(true, 0);
+    let _ = core.on_tick(600_000);
+    let _ = state(&mut core, 0, 0, 600_100);
+    let asleep = core.set_steam_time(40.0);
+    assert!(idle_only_timeouts(&asleep).is_empty());
+    assert!(packets(&asleep).iter().all(|p| p.steam_timeout_s == 12.0));
+    let flush = state(&mut core, 5, 7, 600_500);
+    let p = packets(&flush);
+    assert_eq!(
+        p.last().map(|p| (p.steam_temp_c, p.steam_timeout_s)),
+        Some((148.0, 12.0)),
+        "the flush restores the target, not the time"
+    );
+    assert!(idle_only_timeouts(&flush).is_empty());
+    // Idle: the change goes out, idle-only.
+    assert_eq!(idle_only_timeouts(&state(&mut core, 2, 0, 640_000)), [40.0]);
+}
+
 /// Validation P3-1: an eco change flushes the packet only in Steam (leaving
 /// eco as a steam session starts). Eco turned off mid-pour writes nothing
 /// until the pour ends.

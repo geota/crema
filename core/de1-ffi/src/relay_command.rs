@@ -366,10 +366,10 @@ mod tests {
         assert_eq!(
             relay_command_refusal(RelayCommand::SetQc {
                 field: RelayQcField::SteamTime,
-                value: 61.0
+                value: 121.0
             })
             .as_deref(),
-            Some("steam time out of range: 61.0")
+            Some("steam time out of range: 121.0")
         );
         assert_eq!(relay_command_methods().len(), 14);
         assert_eq!(relay_machine_states().len(), 9);

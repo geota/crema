@@ -364,8 +364,8 @@ fn machine_settings_are_range_checked_and_never_sent() {
         Some("steam temperature out of range: 120.0")
     );
     assert_eq!(
-        qc(QcField::SteamTime, 61.0).as_deref(),
-        Some("steam time out of range: 61.0")
+        qc(QcField::SteamTime, 121.0).as_deref(),
+        Some("steam time out of range: 121.0")
     );
     assert_eq!(
         qc(QcField::HotWaterVolume, 501.0).as_deref(),

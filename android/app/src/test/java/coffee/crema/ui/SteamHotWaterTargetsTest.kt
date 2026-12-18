@@ -83,7 +83,8 @@ class SteamHotWaterTargetsTest {
         val raw = bridge.setSteamHotwaterTargets(coreJson.encodeToString(SteamHotWaterTargets.serializer(), targets))
         val packet = coreJson.decodeFromString(CoreOutput.serializer(), raw).commands
             .filterIsInstance<Command.WriteCharacteristic>()
-            .single { it.content.target == WriteTarget.De1ShotSettings }
+            // A new steam time goes idle-only (#847); the DE1 is idle here.
+            .single { it.content.target == WriteTarget.De1ShotSettings || it.content.target == WriteTarget.De1ShotSettingsWhenIdle }
             .content.data.map { it.toInt() }
         assertEquals(listOf(0x40, 148, 20, 80, 150, 60, 220, 88, 128), packet)
     }

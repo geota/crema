@@ -55,6 +55,10 @@ internal class CoreLane(
     /** The core's output for one MMR write's delivery (a Bengle's
      *  wake-schedule push lands once all its writes did). */
     private val mmrWriteResult: ((ByteArray, Boolean) -> String)? = null,
+    /** Report a `De1ShotSettingsWhenIdle` write's outcome to the core
+     *  (`shot_settings_write_result`, #847): false when its idle guard held
+     *  it, so the core writes it again on the next idle DE1. */
+    private val shotSettingsWriteResult: ((ByteArray, Boolean) -> String)? = null,
     /** The core's final admission of a power write at transport entry
      *  (`accept_power`): an output naming a token ([Event.PowerAdmission])
      *  sends its requested-state write only if this accepts it, just before
@@ -87,6 +91,23 @@ internal class CoreLane(
 
     /** Which profile writes may still go out and be acked (cohort review 2026-10-28, #2 N2). */
     private val profileWrites = ProfileWriteGenerations()
+
+    /** The DE1's last `MachineStateChanged`, null once the link goes: an
+     *  idle-only steam-timeout packet (#847) reaches the DE1 only while it
+     *  is still Idle when it leaves the BLE queue. */
+    @Volatile
+    private var machineState: coffee.crema.core.MachineState? = null
+
+    /** Bumped when the DE1 link goes: an idle-only packet queued on the old
+     *  link never reaches the next one. */
+    @Volatile
+    private var de1Link = 0
+
+    /** The DE1 link dropped: what it last reported is history. */
+    fun de1LinkLost() {
+        de1Link += 1
+        machineState = null
+    }
 
     /**
      * Run [handler] on the lane for every [E] an applied output carries, after
@@ -150,7 +171,10 @@ internal class CoreLane(
     /** Apply [output] now, on the caller — which must already be on the lane. */
     fun applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null) {
         applying = true
-        output.events.forEach { event -> handlers[event::class]?.forEach { it(event) } }
+        output.events.forEach { event ->
+            if (event is Event.MachineStateChanged) machineState = event.content.state
+            handlers[event::class]?.forEach { it(event) }
+        }
         // DE1 writes of one output go out IN ORDER on one coroutine (cohort
         // review 02 P2-2): a write retried after a failure must not land
         // after the writes that followed it — an Idle bounce retried behind
@@ -320,6 +344,7 @@ internal class CoreLane(
         // older upload's remaining writes (cohort review 2026-10-28, #2 N2).
         val profileBatch = profileWrites.begin(batch.map { it.content.target }, uploadId)
         if (profileWrites.unnamed(profileBatch)) log(UNNAMED_PROFILE_BATCH_LOG)
+        val link = de1Link
         scope.launch {
             executeInOrder(batch) { c ->
                 val profile = profileBatch?.takeIf { isProfileWriteTarget(c.content.target) }
@@ -331,8 +356,16 @@ internal class CoreLane(
                 }
                 if (profile == null) {
                     // The power write's own admission, with the caller's guard.
+                    val idleOnly = c.content.target == WriteTarget.De1ShotSettingsWhenIdle
                     val guard = if (powerGuard != null && c.content.target == WriteTarget.De1RequestedState) {
                         { (beforeDe1Write?.invoke() ?: true) && powerGuard() }
+                    } else if (idleOnly) {
+                        // A steam-timeout change (#847): only to a DE1 still
+                        // Idle on this link when the write leaves the queue.
+                        {
+                            (beforeDe1Write?.invoke() ?: true) &&
+                                machineState == coffee.crema.core.MachineState.Idle && link == de1Link
+                        }
                     } else {
                         beforeDe1Write
                     }
@@ -340,6 +373,10 @@ internal class CoreLane(
                     if (c.content.target == WriteTarget.De1MmrWrite) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         mmrWriteResult?.let { deliver(it(bytes, delivered)) }
+                    }
+                    if (idleOnly) {
+                        val bytes = c.content.data.map { it.toByte() }.toByteArray()
+                        shotSettingsWriteResult?.let { deliver(it(bytes, delivered)) }
                     }
                     return@executeInOrder
                 }

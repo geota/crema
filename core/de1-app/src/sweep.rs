@@ -398,7 +398,7 @@ mod tests {
             .iter()
             .find_map(|c| match c {
                 Command::WriteCharacteristic {
-                    target: WriteTarget::De1ShotSettings,
+                    target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
                     data,
                 } => ShotSettings::decode(data).ok(),
                 _ => None,
@@ -418,7 +418,7 @@ mod tests {
             .iter()
             .filter_map(|c| match c {
                 Command::WriteCharacteristic {
-                    target: WriteTarget::De1ShotSettings,
+                    target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
                     data,
                 } => ShotSettings::decode(data).ok(),
                 _ => None,
