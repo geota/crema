@@ -1,0 +1,218 @@
+//! Steam time from milk weight (#847): the core sets the steam timeout from
+//! a milk jug on the cup scale only while the DE1 is idle (I31), and milk on
+//! the scale never lights steam that is off (I9). Pins, and a property over
+//! weighs interleaved with steam, resets, link drops and steam on and off.
+
+use super::*;
+use de1_model::MILK_JUG_G;
+
+/// The scale cleared, the empty jug set on it, then `milk_g` poured into it
+/// and left `hold_ms` before it comes off (a load replaces the one on).
+fn weigh(milk_g: f32, hold_ms: u64) -> Vec<Op> {
+    vec![
+        Op::Load {
+            grams: 0.0,
+            ms: None,
+        },
+        Op::Advance { ms: 1_500 },
+        Op::Load {
+            grams: MILK_JUG_G,
+            ms: None,
+        },
+        Op::Advance { ms: 3_000 },
+        Op::Load {
+            grams: MILK_JUG_G + milk_g,
+            ms: Some(hold_ms),
+        },
+        Op::Advance { ms: 2_000 },
+    ]
+}
+
+/// An idle DE1 with the jug in the library and a calibration of 0.2 s/g at
+/// the sweep's flow.
+fn milk_world() -> World {
+    let mut world = plain_world();
+    world.apply(&Op::MilkSetup);
+    world.apply(&Op::Advance { ms: 2_000 });
+    world
+}
+
+fn run_ops(world: &mut World, ops: &[Op]) {
+    for op in ops {
+        world.apply(op);
+    }
+}
+
+#[test]
+fn a_milk_weigh_sets_the_steam_time_while_idle() {
+    let mut world = milk_world();
+    run_ops(&mut world, &weigh(150.0, 10_000));
+    world.apply(&Op::Advance { ms: 3_000 });
+    // 150 g × 0.2 s/g.
+    assert_eq!(world.steam_timeout_written(), Some(30.0));
+    assert_eq!(world.coverage.milk_times, 1);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    // Steam then runs to the time set.
+    world.apply(&Op::Advance { ms: 8_000 });
+    world.apply(&Op::GroupHead(MachineState::Steam));
+    world.apply(&Op::Advance { ms: 45_000 });
+    assert_eq!(world.de1.state, MachineState::Idle);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// Milk poured once steam has started is set after this one: nothing is
+/// written mid-steam, and the time goes out once the DE1 is idle again.
+#[test]
+fn a_milk_weigh_during_steam_waits_for_idle() {
+    let mut world = milk_world();
+    world.apply(&Op::Load {
+        grams: MILK_JUG_G,
+        ms: None,
+    });
+    world.apply(&Op::Advance { ms: 3_000 });
+    world.apply(&Op::GroupHead(MachineState::Steam));
+    world.apply(&Op::Advance { ms: 500 });
+    world.apply(&Op::Load {
+        grams: MILK_JUG_G + 150.0,
+        ms: None,
+    });
+    world.apply(&Op::Advance { ms: 4_000 });
+    assert_eq!(world.de1.state, MachineState::Steam);
+    assert_eq!(
+        world.steam_from_milk().status,
+        de1_app::SteamMilkStatus::Waiting
+    );
+    assert_ne!(world.steam_timeout_written(), Some(30.0));
+    // The sweep's 12 s timer ends the steam; the next reading sets the time.
+    world.apply(&Op::Advance { ms: 30_000 });
+    assert_eq!(world.de1.state, MachineState::Idle);
+    assert_eq!(world.steam_timeout_written(), Some(30.0));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// Milk weighed while the DE1 sleeps is set once it wakes to Idle.
+#[test]
+fn a_milk_weigh_while_asleep_waits_for_idle() {
+    let mut world = milk_world();
+    world.apply(&Op::GroupHead(MachineState::Sleep));
+    world.apply(&Op::Advance { ms: 1_000 });
+    assert_eq!(world.heard(), Some(MachineState::Sleep));
+    run_ops(&mut world, &weigh(150.0, 20_000));
+    assert_eq!(
+        world.steam_from_milk().status,
+        de1_app::SteamMilkStatus::Waiting
+    );
+    assert_ne!(world.steam_timeout_written(), Some(30.0));
+    // Stop wakes it.
+    world.apply(&Op::UserStop);
+    world.apply(&Op::Advance { ms: 2_000 });
+    assert_eq!(world.heard(), Some(MachineState::Idle));
+    assert_eq!(world.steam_timeout_written(), Some(30.0));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// Milk on the scale lifts eco while steam is on (A9), and never when steam
+/// is off: the packet's steam stays at 0 °C (I9) and eco isn't lifted.
+#[test]
+fn milk_lifts_eco_but_never_lights_steam_that_is_off() {
+    let mut world = milk_world();
+    world.apply(&Op::Advance { ms: 610_000 });
+    let before = world.coverage.eco_lifts;
+    run_ops(&mut world, &weigh(150.0, 10_000));
+    world.apply(&Op::Advance { ms: 3_000 });
+    assert_eq!(world.coverage.eco_lifts, before + 1, "eco lifted");
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+
+    let mut world = milk_world();
+    world.apply(&Op::SetSteamTarget(0.0));
+    world.apply(&Op::Advance { ms: 610_000 });
+    let before = world.coverage.eco_lifts;
+    run_ops(&mut world, &weigh(150.0, 10_000));
+    world.apply(&Op::Advance { ms: 3_000 });
+    assert_eq!(world.coverage.eco_lifts, before, "no lift with steam off");
+    assert_eq!(world.steam_timeout_written(), Some(60.0), "nothing set");
+    assert_eq!(
+        world.steam_from_milk().status,
+        de1_app::SteamMilkStatus::SteamOff
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// One step of the steam-from-milk property.
+fn milk_step() -> impl Strategy<Value = Vec<Op>> {
+    prop_oneof![
+        6 => (40.0_f32..450.0, 3_000_u64..40_000).prop_map(|(g, ms)| weigh(g, ms)),
+        // More milk into a jug that's on (or a jug set down full, which
+        // isn't recognised), at any time: mid-steam too.
+        3 => (40.0_f32..450.0, 3_000_u64..40_000).prop_map(|(g, ms)| vec![
+            Op::Load { grams: MILK_JUG_G + g, ms: Some(ms) },
+            Op::Advance { ms: 1_500 },
+        ]),
+        4 => (100_u64..20_000).prop_map(|ms| vec![Op::Advance { ms }]),
+        // Past the eco delay.
+        2 => Just(vec![Op::Advance { ms: 610_000 }]),
+        2 => Just(vec![Op::GroupHead(MachineState::Steam)]),
+        2 => Just(vec![Op::AppRequest(MachineState::Steam)]),
+        // The DE1 goes to sleep by itself; Stop (an Idle request) wakes it.
+        1 => Just(vec![Op::GroupHead(MachineState::Sleep)]),
+        1 => Just(vec![Op::UserStop]),
+        1 => Just(vec![Op::GroupHead(MachineState::HotWater)]),
+        1 => prop_oneof![Just(0.0_f32), Just(148.0)].prop_map(|c| vec![Op::SetSteamTarget(c)]),
+        1 => (500_u64..8_000).prop_map(|ms| vec![Op::LinkDown { ms }]),
+        1 => Just(vec![Op::De1Reset]),
+        1 => Just(vec![Op::LoseStates(1)]),
+    ]
+}
+
+/// A steam-from-milk case: up to 20 steps after the setup.
+fn milk_case() -> impl Strategy<Value = Vec<Op>> {
+    prop::collection::vec(milk_step(), 1..20).prop_map(|steps| steps.concat())
+}
+
+fn run_milk(ops: &[Op]) -> World {
+    let mut world = milk_world();
+    run_ops(&mut world, ops);
+    world.apply(&Op::Advance { ms: 5_000 });
+    world
+}
+
+proptest! {
+    #![proptest_config(Config { cases: 64, ..Config::default() })]
+
+    /// Every enforced invariant, I31 and I9 among them, with milk weighed
+    /// around steam, hot water, sleep, resets, link drops and steam on and
+    /// off.
+    #[test]
+    fn steam_from_milk_keeps_every_invariant(ops in milk_case()) {
+        let world = run_milk(&ops);
+        let broken: Vec<String> = world
+            .violations
+            .iter()
+            .filter(|v| v.invariant.status() == Status::Enforced)
+            .map(ToString::to_string)
+            .collect();
+        prop_assert!(broken.is_empty(), "{broken:#?}");
+    }
+}
+
+/// The property isn't vacuous: its cases set steam times from milk and lift
+/// eco, and steam around them.
+#[test]
+fn the_milk_property_reaches_what_it_watches() {
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
+    );
+    let (mut times, mut lifts, mut steam) = (0, 0, 0);
+    for _ in 0..128 {
+        let ops = milk_case().new_tree(&mut runner).expect("a case").current();
+        let world = run_milk(&ops);
+        times += world.coverage.milk_times;
+        lifts += world.coverage.eco_lifts;
+        steam += world.coverage.steam;
+    }
+    println!("milk times {times}, eco lifts {lifts}, steam sessions {steam}");
+    assert!(times >= 40, "milk times {times}");
+    assert!(lifts >= 10, "eco lifts {lifts}");
+    assert!(steam >= 30, "steam sessions {steam}");
+}

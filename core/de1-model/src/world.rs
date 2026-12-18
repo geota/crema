@@ -209,7 +209,16 @@ pub enum Op {
         /// The pan's load, grams.
         grams: f32,
     },
+    /// The user keeps a milk jug ([`MILK_JUG_G`] empty, usually holding
+    /// milk) in the container library and calibrates steam from milk weight
+    /// on this DE1 (#847): a jug then placed on the cup scale and filled
+    /// with milk sets the steam time. Only the steam-from-milk property and
+    /// its pins draw it.
+    MilkSetup,
 }
+
+/// The empty milk jug [`Op::MilkSetup`] keeps, grams.
+pub const MILK_JUG_G: f32 = 320.0;
 
 /// The oracle's dose reading (#664): a dose-scale capture in this cup.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -321,6 +330,10 @@ pub struct Coverage {
     /// Cups with dials ended by a kept shot (#659): the next shot's target
     /// is the profile's own.
     pub cups_ended: u32,
+    /// Steam timeouts the core set from a milk weigh (#847).
+    pub milk_times: u32,
+    /// Steam eco lifted (`SteamEcoModeChanged` to off).
+    pub eco_lifts: u32,
     /// Dose-scale captures that became this cup's dose (#664).
     pub dose_captures: u32,
     /// Dose-scale captures made during a shot, held for the next.
@@ -482,6 +495,11 @@ pub struct World {
     unseen: bool,
     reported: Option<[u8; 2]>,
     heard: Option<MachineState>,
+    /// The steam timeout the last packet carried, seconds (#847).
+    steam_timeout_written: Option<f32>,
+    /// The user's own steam timeout, as the world last gave it to the core,
+    /// and whether a packet has carried it since.
+    user_steam_timeout: (f32, bool),
     /// Shot samples the core has received.
     samples_heard: u32,
     /// Scale readings the core has received.
@@ -860,6 +878,8 @@ impl World {
             unseen: false,
             reported: None,
             heard: None,
+            steam_timeout_written: None,
+            user_steam_timeout: (60.0, false),
             samples_heard: 0,
             weights_heard: 0,
             steam_target_c: 148.0,
@@ -1017,6 +1037,7 @@ impl World {
             steam_eco: true,
             ..ConnectSweepSettings::default()
         };
+        self.user_steam_timeout = (sweep.steam_timeout_s, true);
         let out = self.core.connect_sweep(&sweep, self.now);
         self.ingest(out, Who::Core);
         if scale && self.scale.is_some() {
@@ -1436,6 +1457,18 @@ impl World {
     #[must_use]
     pub fn flow_cal_view(&self) -> de1_app::FlowCalView {
         self.core.flow_cal_view()
+    }
+
+    /// The steam timeout the last packet carried, seconds (#847).
+    #[must_use]
+    pub fn steam_timeout_written(&self) -> Option<f32> {
+        self.steam_timeout_written
+    }
+
+    /// The core's Steam card state for steam from milk weight (#847).
+    #[must_use]
+    pub fn steam_from_milk(&self) -> de1_app::SteamMilkView {
+        self.core.steam_from_milk_view()
     }
 
     /// The world's clock, ms.
@@ -2036,6 +2069,7 @@ impl World {
                 }
             }
             Op::FlowEstimateStop(on) => self.set_flow_estimate_stop(on),
+            Op::MilkSetup => self.milk_setup(),
             Op::DoseScaleConnect => {
                 if self.dose_pan.is_none() {
                     self.core.connect_dose_scale("BOOKOO_SC", &[]);
@@ -2246,8 +2280,37 @@ impl World {
         self.ingest(result.output, Who::User);
     }
 
+    /// [`Op::MilkSetup`]: the jug in the library, and 150 g of milk in 30 s
+    /// at the sweep's steam flow (0.2 s/g) on the attached DE1.
+    fn milk_setup(&mut self) {
+        let jug = de1_domain::Container {
+            id: "container:model-jug".to_owned(),
+            name: "Model jug".to_owned(),
+            empty_g: MILK_JUG_G,
+            capacity_g: Some(700.0),
+            shape: de1_domain::ContainerShape::Jug,
+            usual_scale: de1_domain::ContainerShape::Jug.default_usual_scale(),
+            usual_contents: Some(de1_domain::Contents::Milk),
+            ..de1_domain::Container::default()
+        };
+        let out = self.core.set_containers(vec![jug]);
+        self.ingest(out, Who::User);
+        let point = de1_domain::CalibrationPoint {
+            flow_ml_s: ConnectSweepSettings::default().steam_flow_ml_s,
+            milk_g: 150.0,
+            seconds: 30.0,
+            finish_c: de1_domain::DEFAULT_FINISH_C,
+            at_ms: 1,
+            source: de1_domain::CalibrationSource::Guided,
+        };
+        if let Ok(out) = self.core.add_steam_calibration_point(point) {
+            self.ingest(out, Who::User);
+        }
+    }
+
     fn set_steam_target(&mut self, celsius: f32) {
         self.steam_target_c = celsius;
+        self.user_steam_timeout = (60.0, true);
         let targets = de1_app::SteamHotWaterTargets {
             steam_temp_c: celsius,
             steam_timeout_s: 60.0,
@@ -3759,6 +3822,9 @@ impl World {
     }
 
     fn watch_event(&mut self, event: &Event) {
+        if matches!(event, Event::SteamEcoModeChanged { eco: false }) {
+            self.coverage.eco_lifts += 1;
+        }
         if let Event::Telemetry {
             estimated_weight: Some(_),
             ..
@@ -4051,6 +4117,32 @@ impl World {
         }
     }
 
+    /// I31: a packet that changes the steam timeout, other than to the
+    /// user's own new time, goes out only while the core last heard the DE1
+    /// `Idle` (#847: the steam time from milk weight is written only while
+    /// idle, never mid-steam).
+    fn watch_steam_timeout(&mut self, timeout_s: f32) {
+        let (user_s, user_pending) = self.user_steam_timeout;
+        let users = user_pending && (timeout_s - user_s).abs() < 0.5;
+        if let Some(prev) = self.steam_timeout_written
+            && (timeout_s - prev).abs() >= 0.5
+            && !users
+        {
+            self.coverage.milk_times += 1;
+            if self.heard != Some(MachineState::Idle) {
+                let heard = self.heard;
+                self.violate(
+                    Invariant::SteamTimeoutWriteOnlyIdle,
+                    format!("steam timeout {prev} → {timeout_s} s with {heard:?} heard"),
+                );
+            }
+        }
+        if users {
+            self.user_steam_timeout.1 = false;
+        }
+        self.steam_timeout_written = Some(timeout_s);
+    }
+
     fn watch_command(&mut self, command: &Command, who: Who) {
         let Command::WriteCharacteristic { target, data } = command else {
             return;
@@ -4123,6 +4215,9 @@ impl World {
                         Invariant::SteamTempWithinTarget,
                         format!("steam {sent} over target {target}"),
                     );
+                }
+                if let Ok(packet) = ShotSettings::decode(data) {
+                    self.watch_steam_timeout(packet.steam_timeout_s);
                 }
             }
             _ => {}

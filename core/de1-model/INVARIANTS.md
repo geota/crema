@@ -8,6 +8,7 @@ The tests (`tests/model/`):
 - `properties.rs`: every enforced invariant on both generators, the committed seeds, and the coverage that proves the generators reach what the invariants watch.
 - `known.rs`: the known-failure list. Each entry names an invariant, a shape, the cause it is blamed on and a ceiling on the committed sample; a listed shape may get better, never worse.
 - `pins.rs`, `preheat.rs`, `retention.rs`, `dose.rs`, `capture.rs`: hand-built pins, each a shape a generator or a review found, replayed exactly.
+- `milk.rs`: steam time from milk weight (#847): its pins, and a property of its own that weighs milk around steam, hot water, sleep, resets and link drops (I31, I9).
 
 ## The invariants
 
@@ -106,6 +107,12 @@ A completed shot that started on the cup's dose reading spends it if and only if
 ### `NeverBlindWithoutAnomaly` (I30)
 
 The converse of #753 step 2's blind rule, so a trigger that fired on every shot couldn't hide behind it: an espresso the realistic model judges (one scale disturbance at most, the DE1 heard throughout, the session seen from its start) with no scale anomaly the core could see is never refused as blind (`scale-lost` or `scale-disturbed`). The oracle over-counts anomalies, so it never flags a shot that had one: a scale delivery gap of `PRE_GATE_GAP` once flowing, a scale op (a load, a mode, a connect, a link change) from 3 s before first flow on, standing in for a preheat settle still moving then.
+
+### `SteamTimeoutWriteOnlyIdle` (I31)
+
+A packet that changes the steam timeout goes out only while the core last heard the DE1 `Idle`, unless the new timeout is the user's own new time (a Quick Controls edit or a connect sweep, which the packet sync writes at the next non-flow state as before). The steam time from milk weight is written only while idle, never mid-steam, so the DE1's own timer is the stop (#847, A12). `Op::MilkSetup` (a milk jug in the library and a calibration on the DE1) and a jug placed on the cup scale with milk in it drive it; the steam-from-milk property and its pins draw them.
+
+No eco lift lights steam that is off: I9 (`SteamTempWithinTarget`) holds with a 0 °C target while milk is weighed, and the steam-from-milk pins check it.
 
 ### Not observable yet
 

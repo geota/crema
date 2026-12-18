@@ -5256,6 +5256,67 @@ impl CremaBridge {
         ))
     }
 
+    /// Turn "Steam from milk weight" on or off (#847; on by default, inert
+    /// without a calibration). A JSON [`CoreOutput`].
+    pub fn set_steam_from_milk(&self, enabled: bool) -> String {
+        json(self.state().core.set_steam_from_milk(enabled))
+    }
+
+    /// The Steam card's "from milk weight" state now, a `SteamMilkView` JSON
+    /// (#847); changes arrive as `SteamFromMilk` events.
+    pub fn steam_from_milk_view_json(&self) -> String {
+        self.state().core.steam_from_milk_view_json()
+    }
+
+    /// Every DE1's steam calibration and stop records (#847) as a JSON
+    /// blob: the shell saves it on each `SteamCalibrationChanged`
+    /// (device-local, never in a backup) and re-seeds it at startup via
+    /// [`load_steam_calibration_json`](Self::load_steam_calibration_json).
+    /// Always the live core's: a replay's shadow core holds none.
+    pub fn steam_calibration_json(&self) -> String {
+        self.state().live_core().steam_calibration_json()
+    }
+
+    /// Seed the steam calibration from its persisted blob (`undefined` when
+    /// nothing is stored); an unparsable blob loads empty. A JSON
+    /// [`CoreOutput`].
+    pub fn load_steam_calibration_json(&self, json_blob: Option<String>) -> String {
+        json(
+            self.state()
+                .live_core()
+                .load_steam_calibration_json(json_blob.as_deref()),
+        )
+    }
+
+    /// The connected DE1's steam calibration, a `SteamCalibration` JSON
+    /// (empty before its serial is read).
+    pub fn steam_calibration_points_json(&self) -> String {
+        self.state().live_core().steam_calibration_points_json()
+    }
+
+    /// Add a `CalibrationPoint` JSON to the connected DE1's steam
+    /// calibration (#847). A JSON [`CoreOutput`].
+    ///
+    /// # Errors
+    /// Throws on a malformed or refused point.
+    pub fn add_steam_calibration_point(&self, point_json: &str) -> Result<String, String> {
+        Ok(json(
+            self.state()
+                .live_core()
+                .add_steam_calibration_point_json(point_json)?,
+        ))
+    }
+
+    /// Remove the connected DE1's steam calibration points made at `at_ms`
+    /// (#847). A JSON [`CoreOutput`].
+    pub fn remove_steam_calibration_point(&self, at_ms: i64) -> String {
+        json(
+            self.state()
+                .live_core()
+                .remove_steam_calibration_point(at_ms),
+        )
+    }
+
     /// The container active on `role`'s scale (`"cup"` / `"dose"`), or
     /// `undefined` (#925): read it after `disconnect_scale` or
     /// `swap_scale_roles`, which return no events.

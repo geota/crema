@@ -5562,6 +5562,55 @@ impl CremaBridge {
         Ok(self.core().active_vessel(role))
     }
 
+    /// Turn "Steam from milk weight" on or off (#847; on by default, inert
+    /// without a calibration). A JSON [`CoreOutput`].
+    pub fn set_steam_from_milk(&self, enabled: bool) -> String {
+        self.emit(self.core().set_steam_from_milk(enabled))
+    }
+
+    /// The Steam card's "from milk weight" state now, a `SteamMilkView` JSON
+    /// (#847); changes arrive as `SteamFromMilk` events.
+    pub fn steam_from_milk_view_json(&self) -> String {
+        self.core().steam_from_milk_view_json()
+    }
+
+    /// Every DE1's steam calibration and stop records (#847) as a JSON
+    /// blob: the shell saves it on each `SteamCalibrationChanged`
+    /// (device-local, never in a backup) and re-seeds it at startup via
+    /// [`load_steam_calibration_json`](Self::load_steam_calibration_json).
+    pub fn steam_calibration_json(&self) -> String {
+        self.core().steam_calibration_json()
+    }
+
+    /// Seed the steam calibration from its persisted blob (`None` when
+    /// nothing is stored); an unparsable blob loads empty. A JSON
+    /// [`CoreOutput`].
+    pub fn load_steam_calibration_json(&self, json: Option<String>) -> String {
+        self.emit(self.core().load_steam_calibration_json(json.as_deref()))
+    }
+
+    /// The connected DE1's steam calibration, a `SteamCalibration` JSON
+    /// (empty before its serial is read).
+    pub fn steam_calibration_points_json(&self) -> String {
+        self.core().steam_calibration_points_json()
+    }
+
+    /// Add a `CalibrationPoint` JSON to the connected DE1's steam
+    /// calibration (#847). A JSON [`CoreOutput`].
+    pub fn add_steam_calibration_point(&self, point_json: String) -> Result<String, CremaError> {
+        let out = self
+            .core()
+            .add_steam_calibration_point_json(&point_json)
+            .map_err(crema_err)?;
+        Ok(self.emit(out))
+    }
+
+    /// Remove the connected DE1's steam calibration points made at `at_ms`
+    /// (#847). A JSON [`CoreOutput`].
+    pub fn remove_steam_calibration_point(&self, at_ms: i64) -> String {
+        self.emit(self.core().remove_steam_calibration_point(at_ms))
+    }
+
     /// Take the cup scale's steady weight as this cup's dose (#665's
     /// one-scale offer); a no-op when the offer no longer holds. A JSON
     /// [`CoreOutput`]. See [`de1_app::CremaCore::use_cup_weight_as_dose`].

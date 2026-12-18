@@ -555,6 +555,19 @@ pub enum Event {
         /// Which threshold the steam telemetry tripped.
         reason: SteamClogReason,
     },
+    /// Steam time from milk weight (#847): the Steam card's "from milk
+    /// weight" state changed (a weigh, a computed or set time, a status).
+    /// A remote shows the hub's from its snapshot.
+    SteamFromMilk {
+        view: crate::steam_milk::SteamMilkView,
+    },
+    /// The steam calibration or its stop records changed: the shell saves
+    /// [`CremaCore::steam_calibration_json`](crate::CremaCore::steam_calibration_json)
+    /// (device-local, never in a backup).
+    SteamCalibrationChanged,
+    /// A steam session ended (A11, #847): its stop, for the Done card's
+    /// "Use 24 s for 128 g as a calibration point?".
+    SteamStopRecorded { record: de1_domain::SteamStopRecord },
     /// Steam eco mode engaged or disengaged. When it changes, an accompanying
     /// [`Command`] rewrites the DE1's steam target temperature.
     SteamEcoModeChanged {

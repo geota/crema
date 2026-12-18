@@ -76,6 +76,9 @@ pub use schedule::ScheduleTicket;
 pub mod shot_start;
 #[cfg(test)]
 mod start_policy_tests;
+pub mod steam_milk;
+#[cfg(test)]
+mod steam_milk_tests;
 #[cfg(test)]
 mod steam_rinse_tests;
 mod stop_control;
@@ -141,6 +144,7 @@ pub use shot_start::{
     FLOW_ENTRY_TIMEOUT, GROUP_HEAD_PRESS_WAIT, StartCheck, StartEnd, StartNoticeLine, StartPhase,
     StartRefusal, StartShotResult,
 };
+pub use steam_milk::{SteamMilkStatus, SteamMilkView};
 pub use stop_control::AutoStopView;
 use stop_control::{FlowStop, NO_LEGS, StopLegs};
 
@@ -979,6 +983,10 @@ pub struct CremaCore {
     /// (persistent, like `saw_model`; survives [`reset`](Self::reset)). See
     /// [`warmup`].
     warmup: warmup::WarmupTracker,
+    /// Steam time from milk weight (SM1, #847): the tracker, this DE1's
+    /// calibration and its stop records (user data; survives
+    /// [`reset`](Self::reset)). See [`steam_milk`].
+    steam_milk: steam_milk::SteamFromMilk,
     /// The running shot's facts for this cup's end at `ShotCompleted`: its
     /// profile, when it started, and the cup at its stop. See [`cup`].
     shot_cup: Option<cup::ShotCup>,
@@ -1697,6 +1705,7 @@ impl CremaCore {
             auto_stop: None,
             flow_cal: flow_calibration::FlowCal::default(),
             warmup: warmup::WarmupTracker::default(),
+            steam_milk: steam_milk::SteamFromMilk::default(),
             shot_cup: None,
             cup_normalized_away: None,
             cup_ended_at: None,
@@ -2777,12 +2786,17 @@ impl CremaCore {
     /// wrong; the 1-byte clamp prevented valid steam targets from
     /// reaching the firmware.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub fn set_steam_flow(&self, ml_per_s: f32) -> CoreOutput {
+    pub fn set_steam_flow(&mut self, ml_per_s: f32) -> CoreOutput {
         if let Some(out) = self.refuse_if_firmware_locked("set_steam_flow") {
             return out;
         }
         let raw = (ml_per_s * 100.0).round().clamp(0.0, f32::from(u16::MAX)) as u32;
-        mmr_write_command(MmrRegister::SteamFlow, raw, 4)
+        let mut out = mmr_write_command(MmrRegister::SteamFlow, raw, 4);
+        // The steam time from milk follows the flow set (#847).
+        #[allow(clippy::cast_precision_loss)]
+        self.steam_milk_flow(raw as f32 / 100.0);
+        self.steam_milk_update(&mut out);
+        out
     }
 
     /// Set the seconds of high-flow steam at the start of a steam cycle
@@ -4562,6 +4576,11 @@ impl CremaCore {
         // went with the link (#671).
         let mut warmup = std::mem::take(&mut self.warmup);
         warmup.link_lost(duration_to_ms(self.clock), &mut out.events);
+        // The steam calibration, its stops and the time set from milk are
+        // user data too; the serial and an open steam session went with the
+        // link (#847).
+        let mut steam_milk = std::mem::take(&mut self.steam_milk);
+        steam_milk.link_lost();
         // The flow-calibration ledger is user data too, and a finished
         // shot's draft row waits for `take_stored_shot` like `pending_shot`;
         // the multiplier read-back belonged to the link.
@@ -4628,6 +4647,7 @@ impl CremaCore {
         self.wall_offset_ms = wall_offset_ms;
         self.grinder = grinder;
         self.warmup = warmup;
+        self.steam_milk = steam_milk;
         self.flow_cal = flow_cal;
         self.active_beverage_type = active_beverage_type;
         self.step_weight = step_weight;
@@ -4743,6 +4763,8 @@ impl CremaCore {
         if first_on_link {
             self.arm_ghc_read();
         }
+        // A steam session's stop, before this report can close it (#847).
+        self.steam_milk_note_stop();
         let (session, change) = Session::on_state(self.session, info, first_on_link);
         self.session = session;
         if change != SessionChange::Kept {
@@ -4946,6 +4968,8 @@ impl CremaCore {
         for event in events {
             self.map_steam_event(event, out);
         }
+        // A weigh made mid-steam is set once the DE1 is idle again (#847).
+        self.steam_milk_update(out);
         self.enforce_owed_stop(now, out);
         // The power intent: settled by this report, then admitted if it can
         // go now (after everything above has had its say on the state).
@@ -5292,6 +5316,7 @@ impl CremaCore {
         self.cup_tare_landed_now = false;
         self.handle_cup_reading(&reading, now, out);
         self.vessel_after_cup_reading(raw, first_event, now, out);
+        self.steam_milk_update(out);
     }
 
     /// A cup-scale reading through the shot path. The vessel step runs after
@@ -7057,10 +7082,20 @@ impl CremaCore {
                     flash.on_build(value, flash.clock_ms());
                 }
             }
+            // The steam flow read back: the steam time from milk follows it
+            // (#847).
+            if register == MmrRegister::SteamFlow {
+                #[allow(clippy::cast_precision_loss)]
+                self.steam_milk_flow(value as f32 / 100.0);
+                self.steam_milk_update(out);
+            }
             if register == MmrRegister::SerialNumber {
                 self.flow_cal.link_serial = true;
                 // The learned warm-ups are this machine's (#671).
                 self.warmup.on_serial(value);
+                // So is the steam calibration (#847).
+                self.steam_milk_serial(value);
+                self.steam_milk_update(out);
                 if let Some(flash) = self.firmware_flash.as_mut() {
                     flash.on_serial(value, flash.clock_ms());
                 }
@@ -7819,8 +7854,13 @@ impl CremaCore {
     /// change also rewrites the packet's steam target temperature.
     fn map_steam_event(&mut self, event: SteamEvent, out: &mut CoreOutput) {
         match event {
-            SteamEvent::Started => out.events.push(Event::SteamSessionStarted),
+            SteamEvent::Started => {
+                self.steam_milk_started();
+                out.events.push(Event::SteamSessionStarted);
+            }
             SteamEvent::Completed(record) => {
+                // Every stop is recorded (A11, #847).
+                self.steam_milk_completed(record.steaming_duration, out);
                 out.events.push(Event::SteamSessionCompleted {
                     duration: duration_to_u32_ms(record.duration),
                     steaming_duration: duration_to_u32_ms(record.steaming_duration),
@@ -13554,7 +13594,7 @@ mod tests {
         // clamp prevented valid steam targets from reaching the
         // firmware). 7.0 ml/s × 100 = 700; little-endian 4-byte =
         // [0xBC, 0x02, 0x00, 0x00].
-        let core = CremaCore::new();
+        let mut core = CremaCore::new();
         let out = core.set_steam_flow(7.0);
         let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
             panic!("expected a WriteCharacteristic");

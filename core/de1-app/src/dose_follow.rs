@@ -810,6 +810,8 @@ impl CremaCore {
                 *n = net;
             }
         }
+        // A milk jug on the dose scale sets the steam time too (#847).
+        self.steam_milk_update(out);
     }
 
     /// A dose-scale command notification: state only (the Bookoo's serial

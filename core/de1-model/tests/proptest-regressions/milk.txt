@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2e3661550dcacfb5d415aa57ecaf0729008579c912450ef5bb64c2f0a420d106 # shrinks to ops = [GroupHead(Sleep), Load { grams: 0.0, ms: None }, Advance { ms: 1500 }, Load { grams: 320.0, ms: None }, Advance { ms: 3000 }, Load { grams: 403.93372, ms: Some(3000) }, Advance { ms: 2000 }]

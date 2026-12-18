@@ -241,6 +241,8 @@ impl SimDe1 {
                 VecDeque::from([(SubState::Pouring, u64::MAX)])
             }
             MachineState::Steam => VecDeque::from([(SubState::Steaming, u64::MAX)]),
+            // Asleep until an Idle request wakes it (#847's property).
+            MachineState::Sleep => VecDeque::from([(SubState::Ready, u64::MAX)]),
             _ => VecDeque::new(),
         };
         self.sync_sub();
@@ -294,7 +296,10 @@ impl SimDe1 {
                 // ended, and the shot poured on under endless retries.
                 (MachineState::Idle, _) | (_, SubState::Ending) => {}
                 _ if self.winding_down && self.state != MachineState::Steam => {}
-                (MachineState::Sleep, _) => self.state = MachineState::Idle,
+                (MachineState::Sleep, _) => {
+                    self.script.clear();
+                    self.sync_sub();
+                }
                 (MachineState::Steam, SubState::Puffing) => {
                     self.script.clear();
                     self.sync_sub();

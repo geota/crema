@@ -123,6 +123,9 @@ impl CremaCore {
         }
         self.store_steam_hotwater_targets(targets);
         let mut out = CoreOutput::default();
+        // Steam off or on, or a typed-over time, changes the Steam card; a
+        // time it sets goes out in the one write below (#847).
+        self.steam_milk_update(&mut out);
         // The shells' machine snapshot (which outranks the QC dial in
         // `resolve_mode_targets`) follows the core's projection (issue 43):
         // whether the DE1 echoes a host cuuid_0B write is unconfirmed (the
@@ -155,8 +158,11 @@ impl CremaCore {
 
     /// Keep `targets`, the dose clamped.
     pub(crate) fn store_steam_hotwater_targets(&mut self, targets: &SteamHotWaterTargets) {
+        // An echo of the time set from milk keeps the user's own (#847).
+        let steam_timeout_s = self.steam_milk_user_timeout(targets.steam_timeout_s);
         self.user_session.steam_hotwater_targets = Some(SteamHotWaterTargets {
             hot_water: sanitize_hot_water_dose(&targets.hot_water, &HOT_WATER_FIRMWARE),
+            steam_timeout_s,
             ..targets.clone()
         });
     }
@@ -251,7 +257,8 @@ impl CremaCore {
             .unwrap_or(targets.hot_water_temp_c);
         let packet = Self::clamp_shot_settings(ShotSettings {
             steam_temp_c: targets.steam_temp_c,
-            steam_timeout_s: targets.steam_timeout_s,
+            // The time set from milk weight stands in for the user's (#847).
+            steam_timeout_s: self.effective_steam_timeout(targets.steam_timeout_s),
             hot_water_temp_c,
             hot_water_volume_ml: hot_water.wire_volume_ml,
             hot_water_timeout_s: hot_water.wire_timeout_s,

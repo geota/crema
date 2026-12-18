@@ -2121,6 +2121,34 @@ export interface ButtonMapEntry {
 	action: ButtonAction;
 }
 
+/** How a calibration point was made. */
+export enum CalibrationSource {
+	/** The guided calibration: weighed, steamed, stopped when right. */
+	Guided = "guided",
+	/** Typed in by hand. */
+	Typed = "typed",
+	/** From a stop the user made before the timer (A10, off by default). */
+	Learned = "learned",
+}
+
+/** One steaming the user judged right. */
+export interface CalibrationPoint {
+	/** The steam flow it ran at, ml/s. */
+	flowMlS: number;
+	/** The milk steamed, grams. */
+	milkG: number;
+	/** How long steam flowed, seconds. */
+	seconds: number;
+	/** The guessed finish, °C. */
+	finishC: number;
+	/**
+	 * When it was made, Unix ms (0 when unknown). It names the point for
+	 * removal.
+	 */
+	atMs: number;
+	source: CalibrationSource;
+}
+
 /** Why a calibration write or reset was refused. */
 export type CalibrationRefusal = 
 	/** A value was NaN or infinite. */
@@ -3497,6 +3525,27 @@ export type Event =
 	| { type: "SteamClogSuspected", content: {
 	/** Which threshold the steam telemetry tripped. */
 	reason: SteamClogReason;
+}}
+	/**
+	 * Steam time from milk weight (#847): the Steam card's "from milk
+	 * weight" state changed (a weigh, a computed or set time, a status).
+	 * A remote shows the hub's from its snapshot.
+	 */
+	| { type: "SteamFromMilk", content: {
+	view: SteamMilkView;
+}}
+	/**
+	 * The steam calibration or its stop records changed: the shell saves
+	 * [`CremaCore::steam_calibration_json`](crate::CremaCore::steam_calibration_json)
+	 * (device-local, never in a backup).
+	 */
+	| { type: "SteamCalibrationChanged", content?: undefined }
+	/**
+	 * A steam session ended (A11, #847): its stop, for the Done card's
+	 * "Use 24 s for 128 g as a calibration point?".
+	 */
+	| { type: "SteamStopRecorded", content: {
+	record: SteamStopRecord;
 }}
 	/**
 	 * Steam eco mode engaged or disengaged. When it changes, an accompanying
@@ -11006,6 +11055,12 @@ export interface StartShotResult {
 	output: CoreOutput;
 }
 
+/** One machine's calibration points. */
+export interface SteamCalibration {
+	/** Oldest first, at most [`MAX_POINTS`]. */
+	points: CalibrationPoint[];
+}
+
 /**
  * The steam / hot-water targets the shells own in the DE1's combined
  * settings packet (cuuid_0B), the input to
@@ -11027,6 +11082,81 @@ export interface SteamHotWaterTargets {
 	 * [`de1_domain::hot_water`]).
 	 */
 	hotWater: HotWaterDose;
+}
+
+/** Where steam from milk weight stands, for the Steam card. */
+export enum SteamMilkStatus {
+	/** "Steam from milk weight" is off. */
+	Off = "off",
+	/** The steam heater is off (0 °C): nothing is computed. */
+	SteamOff = "steamOff",
+	/** No milk on a scale (or the jug is lifted: the last time stays). */
+	NoMilk = "noMilk",
+	/** Milk is on, not steady yet. */
+	Weighing = "weighing",
+	/** Under [`MILK_MIN_G`]: the timer is left alone. */
+	TooLittle = "tooLittle",
+	/** More milk than the jug holds: no write. */
+	OverCapacity = "overCapacity",
+	/** No calibration on this DE1 (or its serial isn't known yet). */
+	NotCalibrated = "notCalibrated",
+	/** The steam flow set is outside the calibrated ones (or not known). */
+	FlowNotCalibrated = "flowNotCalibrated",
+	/** Computed while the DE1 isn't idle: set after this one. */
+	Waiting = "waiting",
+	/** The steam time is set from the milk weight. */
+	Set = "set",
+	/** The steam time was typed over: manual until the next milk weigh. */
+	Manual = "manual",
+}
+
+/** The Steam card's "from milk weight" state ([`Event::SteamFromMilk`]). */
+export interface SteamMilkView {
+	status: SteamMilkStatus;
+	/** The milk weighed now, grams. */
+	milkG?: number;
+	/** The steam time for it, whole seconds. */
+	seconds?: number;
+	/** The steam flow set, ml/s, when known. */
+	flowMlS?: number;
+	/** The time set from milk on the DE1, seconds. */
+	appliedS?: number;
+	/** The milk it was set for, grams. */
+	appliedMilkG?: number;
+	/** When it was set, core ms: "set for 142 g, 12 min ago". */
+	appliedAtMs?: number;
+}
+
+/** Who ended a steaming (A11). */
+export enum SteamStopBy {
+	/** The DE1's own timer: steam flowed to within a second of the timeout. */
+	Timer = "timer",
+	/** A Stop from Crema (the app, or a remote through it). */
+	App = "app",
+	/** Crema's milk-probe stop. */
+	Probe = "probe",
+	/** Stopped at the machine (the group head, the wand) before the timer. */
+	Machine = "machine",
+}
+
+/**
+ * One steam stop, recorded for the later `a + b × grams` model (A11), and
+ * what a guided or learned point is made from.
+ */
+export interface SteamStopRecord {
+	/** When it ended, Unix ms (0 when unknown). */
+	atMs: number;
+	/** How long steam flowed, seconds: only the flowing substates. */
+	steamingS: number;
+	/** The milk weighed for it, grams, when known. */
+	milkG?: number;
+	/** The steam flow set, ml/s, when known. */
+	flowMlS?: number;
+	/** The steam timeout the machine held, seconds, when known. */
+	timeoutS?: number;
+	/** The timeout was Crema's, from the milk weight. */
+	fromMilk: boolean;
+	by: SteamStopBy;
 }
 
 /** What a load did, for the "Your 3 guided brews are recipes now" notice. */
@@ -13186,6 +13316,16 @@ export enum StartPhase {
 	Flushing = "Flushing",
 	/** Espresso was requested; waiting for the machine to report it. */
 	Requested = "Requested",
+}
+
+/** Why there's no steam time for the milk. */
+export enum SteamCalcError {
+	/** No calibration point on this machine. */
+	NotCalibrated = "notCalibrated",
+	/** The flow is outside the calibrated ones: no extrapolation. */
+	OutOfRange = "outOfRange",
+	/** Less than [`MILK_MIN_G`] of milk. */
+	TooLittle = "tooLittle",
 }
 
 /**
