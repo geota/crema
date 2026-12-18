@@ -1045,13 +1045,13 @@ class MainActivity : ComponentActivity() {
                 }
                 // Hub: a remote asks to pair (relay v4) — type the code it shows.
                 // Modal over any screen; dismiss = Cancel.
-                ui.pendingPairing?.let { prompt ->
+                ui.multiDevice.pendingPairing?.let { prompt ->
                     PairingCodeDialog(prompt = prompt, onPair = viewModel::submitPairingCode, onCancel = viewModel::cancelPairing)
                 }
                 // Remote: the pairing code sheet (relay v4).
-                if (ui.relayPairing !is coffee.crema.ble.proxy.PairingState.Idle) {
+                if (ui.multiDevice.relayPairing !is coffee.crema.ble.proxy.PairingState.Idle) {
                     RemotePairingSheet(
-                        state = ui.relayPairing,
+                        state = ui.multiDevice.relayPairing,
                         onCancel = viewModel::cancelRemotePairing,
                         onTryAgain = viewModel::retryRemotePairing,
                         onDismiss = viewModel::dismissPairing,

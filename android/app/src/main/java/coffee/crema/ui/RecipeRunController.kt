@@ -193,7 +193,7 @@ internal class RecipeRunController(
         library.awaitRows()
         val s = uiFlow.value
         val kind = forcedBoot
-            ?: AppBoot.choose(library.historySupportsRuns, remote = s.proxyRole == "secondary", replay = s.replayPrimary)
+            ?: AppBoot.choose(library.historySupportsRuns, remote = s.multiDevice.proxyRole == "secondary", replay = s.multiDevice.replayPrimary)
         update { it.copy(boot = kind) }
         log("Boot: ${if (kind == AppBootKind.Recipes) "recipes" else "facade"}")
         if (kind != AppBootKind.Recipes) return

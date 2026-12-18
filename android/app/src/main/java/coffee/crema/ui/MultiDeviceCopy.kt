@@ -39,18 +39,18 @@ internal fun remoteStatusLine(
  *  snapshots), else the name it had when this device paired with the hub at
  *  the address it dials, else that address. */
 internal fun MainUiState.remoteHubLabel(): String =
-    mirroringPrimaryName.ifBlank {
-        pairedHubs.firstOrNull { !it.superseded && it.host == proxyPrimaryHost }?.name ?: proxyPrimaryHost.ifBlank { "the hub" }
+    multiDevice.mirroringPrimaryName.ifBlank {
+        multiDevice.pairedHubs.firstOrNull { !it.superseded && it.host == multiDevice.proxyPrimaryHost }?.name ?: multiDevice.proxyPrimaryHost.ifBlank { "the hub" }
     }
 
 /** The status line while this device is a remote, else null. Relay v4: a
  *  remote whose keys couldn't be read, or that must pair again after the
  *  upgrade, doesn't dial and says why (spec §6.3, §6.4). */
 internal fun MainUiState.remoteStatus(): String? = when {
-    proxyRole != "secondary" -> null
-    relayKeysUnavailable -> keysUnavailableCopy(relayKeysDamaged)
-    relayNeedsRepair -> upgradeRemote(remoteHubLabel())
-    else -> remoteStatusLine(remoteHubLabel(), mirrorReconnecting, remoteHubHasMachine, mirrorViewOnly, refindGaveUp, hubStoppedHosting, remoteConnecting)
+    multiDevice.proxyRole != "secondary" -> null
+    multiDevice.relayKeysUnavailable -> keysUnavailableCopy(multiDevice.relayKeysDamaged)
+    multiDevice.relayNeedsRepair -> upgradeRemote(remoteHubLabel())
+    else -> remoteStatusLine(remoteHubLabel(), multiDevice.mirrorReconnecting, multiDevice.remoteHubHasMachine, multiDevice.mirrorViewOnly, multiDevice.refindGaveUp, multiDevice.hubStoppedHosting, multiDevice.remoteConnecting)
 }
 
 /** The phone Brew card's cue beside its readiness badge while this device is
@@ -61,12 +61,12 @@ internal fun MainUiState.remoteBrewCue(): String? = remoteStatus()?.let { "· $i
 /** A remote may connect the machine itself when its hub is unreachable, no
  *  longer holds the DE1, or couldn't be verified. */
 internal fun MainUiState.canConnectDirectly(): Boolean =
-    proxyRole == "secondary" && (mirrorReconnecting || !remoteHubHasMachine || refindGaveUp)
+    multiDevice.proxyRole == "secondary" && (multiDevice.mirrorReconnecting || !multiDevice.remoteHubHasMachine || multiDevice.refindGaveUp)
 
 /** Why Hub mode can't be turned on here, or null: this device is a remote
  *  and its hub, which proved the pairing this device holds, has the DE1. */
 internal fun MainUiState.hubModeBlockedReason(): String? =
-    if (proxyRole == "secondary" && !mirrorReconnecting && remoteHubHasMachine) {
+    if (multiDevice.proxyRole == "secondary" && !multiDevice.mirrorReconnecting && multiDevice.remoteHubHasMachine) {
         "Turn off hub mode on ${remoteHubLabel()} first"
     } else {
         null
@@ -82,7 +82,7 @@ internal fun MainUiState.hubModeBlockedReason(): String? =
  */
 internal fun MainUiState.isVerifiedHub(peer: Peer): Boolean {
     val kid = peer.kid
-    return pairedHubs.any { pin -> !pin.superseded && if (kid != null) pin.id.startsWith(kid) else pin.host == peer.host }
+    return multiDevice.pairedHubs.any { pin -> !pin.superseded && if (kid != null) pin.id.startsWith(kid) else pin.host == peer.host }
 }
 
 /** A hub's picker line: "Paired", or unverified, and "Needs a Crema update"
@@ -96,7 +96,7 @@ internal fun MainUiState.pickerLine(peer: Peer): String = when {
 /** A remote offers Pair again when it must pair before it dials: after the
  *  upgrade, or once its hub couldn't be verified (spec §6.3, §6.4). */
 internal fun MainUiState.canPairAgain(): Boolean =
-    proxyRole == "secondary" && !relayKeysUnavailable && (relayNeedsRepair || (mirrorReconnecting && refindGaveUp))
+    multiDevice.proxyRole == "secondary" && !multiDevice.relayKeysUnavailable && (multiDevice.relayNeedsRepair || (multiDevice.mirrorReconnecting && multiDevice.refindGaveUp))
 
 /**
  * The advice on a normal device while a discovered hub says it holds the DE1,
@@ -105,8 +105,8 @@ internal fun MainUiState.canPairAgain(): Boolean =
  * any other is "a device on this network".
  */
 internal fun MainUiState.discoveredHubWarning(): String? {
-    if (proxyRole != "normal") return null
-    val hub = hubHoldingMachine ?: return null
+    if (multiDevice.proxyRole != "normal") return null
+    val hub = multiDevice.hubHoldingMachine ?: return null
     val who = if (isVerifiedHub(hub)) "${hub.name} is already the hub for this machine" else UNVERIFIED_HUB
     return "$who — turning on Hub mode here will fail to connect while it holds the machine"
 }
@@ -115,7 +115,7 @@ internal fun MainUiState.discoveredHubWarning(): String? {
 internal fun MainUiState.hubModeSubtitle(device: String): String {
     hubModeBlockedReason()?.let { return it }
     discoveredHubWarning()?.let { return it }
-    return if (proxyRole == "primary") {
+    return if (multiDevice.proxyRole == "primary") {
         "This $device will disconnect from the machine so another device can connect."
     } else {
         "Hold the machine on this $device so other devices can connect through it."
@@ -132,7 +132,7 @@ internal fun turnOffHubToConnect(hub: Peer, verified: Boolean): String =
     }
 
 /** [turnOffHubToConnect] for this state's [MainUiState.hubHoldingMachine], or null. */
-internal fun MainUiState.turnOffHubCopy(): String? = hubHoldingMachine?.let { turnOffHubToConnect(it, isVerifiedHub(it)) }
+internal fun MainUiState.turnOffHubCopy(): String? = multiDevice.hubHoldingMachine?.let { turnOffHubToConnect(it, isVerifiedHub(it)) }
 
 /** The action that makes this device a remote of [hub]. An unverified hub
  *  isn't named: connecting to it asks to pair first. */

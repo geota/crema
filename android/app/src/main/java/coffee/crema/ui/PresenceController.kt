@@ -347,7 +347,7 @@ internal class PresenceController(
                 s.machineStateName != MachineState.Sleep &&
                 s.machineStateName != MachineState.GoingToSleep &&
                 !sleepLatchesInRefill(s)
-            val primary = s.proxyRole != "secondary"
+            val primary = s.multiDevice.proxyRole != "secondary"
             // The idle timer may have sent Sleep moments ago (not yet
             // confirmed): don't send a second one.
             val notDoubled = quitSleepAllowed(lastIdleSleepAtMs, SystemClock.elapsedRealtime(), APP_SLEEP_WINDOW_MS)
@@ -359,7 +359,7 @@ internal class PresenceController(
             } else {
                 Log.i(
                     "QuitSleep",
-                    "quit — sleep skipped (on=${s.sleepOnQuit} state=${s.machineStateName} role=${s.proxyRole} idleSleepPending=${!notDoubled})",
+                    "quit — sleep skipped (on=${s.sleepOnQuit} state=${s.machineStateName} role=${s.multiDevice.proxyRole} idleSleepPending=${!notDoubled})",
                 )
                 null
             }
@@ -422,7 +422,7 @@ internal class PresenceController(
     fun setUpNearby(explicit: Boolean) {
         if (!companion.isSupported) return
         val s = uiState()
-        if (!s.keepConnectedScreenOff || s.proxyRole == "secondary" || s.companionRequest != null) return
+        if (!s.keepConnectedScreenOff || s.multiDevice.proxyRole == "secondary" || s.companionRequest != null) return
         val address = connectionState().rememberedDe1Address ?: return
         if (companion.isAssociated(address)) return
         if (!explicit && coffee.crema.ble.companion.normalizeAddress(address) in s.companionDeclined) return
