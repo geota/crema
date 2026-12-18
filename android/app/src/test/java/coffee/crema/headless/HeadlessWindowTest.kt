@@ -837,6 +837,25 @@ class HeadlessWindowTest {
         assertEquals(ceiling + HeadlessWindow.REARM_SLACK_MS, port.wakeLockUntil)
     }
 
+    /** #1029 (1027-12): the ceiling moved on by less than the slack, so the
+     *  armed backstop stayed; when that one fires early it is used up, and
+     *  the window arms one for the deadline it has now. */
+    @Test
+    fun a_backstop_that_fired_early_is_armed_again() {
+        awake()
+        port.due = port.clock + 30 * MIN
+        window.check()
+        val ceiling = port.clock + 30 * MIN + HeadlessWindow.CEILING_SLACK_MS
+        assertEquals(window.windowId to ceiling, port.backstop)
+        port.due = port.due!! + 30_000
+        window.check()
+        assertEquals(window.windowId to ceiling, port.backstop, "a small move keeps the armed one")
+        port.clock = ceiling
+        window.onBackstop(window.windowId)
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase, "the ceiling moved on")
+        assertEquals(window.windowId to ceiling + 30_000, port.backstop, "the used-up backstop is armed again")
+    }
+
     @Test
     fun a_stale_backstop_does_nothing() {
         awake()

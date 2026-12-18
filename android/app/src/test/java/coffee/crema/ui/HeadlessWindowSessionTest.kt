@@ -124,6 +124,36 @@ class HeadlessWindowSessionTest {
         assertEquals(listOf("Crema couldn't wake your DE1: No DE1 is paired with Crema."), notices())
     }
 
+    /** #1029 (1027-11): a window's end posts the session's end; an action
+     *  queued ahead of that post starts a new window on the same session.
+     *  The post doesn't end it: the new window owns the session, and its
+     *  own end ends it. */
+    @Test
+    fun aWindowStartedBeforeTheLastOnesDeferredEndKeepsTheSession() {
+        val vm = startWindow()
+        var restarted = 0
+        vm.afterWindowEndPostedForTest = {
+            vm.afterWindowEndPostedForTest = null
+            android.os.Handler(android.os.Looper.getMainLooper()).postAtFrontOfQueue {
+                restarted++
+                assertTrue(app.startWindow(WindowReason.WidgetWake))
+            }
+        }
+        val first = vm.windowForTest.windowId
+        // No keep-alive service: the first window ends at its start deadline
+        // (checked on the window's 15 s tick).
+        VmHarness.advance(16_000)
+        VmHarness.idle()
+        assertEquals(1, restarted)
+        assertSame(vm, app.liveSession(), "the first window's late end kept the session")
+        assertTrue(vm.windowForTest.live && vm.windowForTest.windowId != first, "the new window runs")
+        // The new window ends the same way, and its end ends the session.
+        VmHarness.advance(16_000)
+        VmHarness.idle()
+        assertFalse(vm.windowForTest.live)
+        assertNull(app.liveSession(), "the new window's end ended the session it took over")
+    }
+
     @Test
     fun backgroundWakeUpdatesOffMeansNoNotice() {
         NotificationSwitches.setBackgroundWake(app, false)

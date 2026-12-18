@@ -5109,9 +5109,22 @@ class MainViewModel @JvmOverloads constructor(
     private fun endWindowSession() {
         val owner = getApplication<Application>() as? coffee.crema.SessionOwner ?: return
         android.os.Handler(android.os.Looper.getMainLooper()).post {
-            if (owner.liveSession() === this) owner.endSession(coffee.crema.SessionEnd.HeadlessDone)
+            if (owner.liveSession() !== this) return@post
+            // A window started on this session after that one ended (an
+            // action queued ahead of this post) keeps it, and owns it now
+            // (#1029 1027-11).
+            if (window.live) {
+                window.adoptSession()
+                return@post
+            }
+            owner.endSession(coffee.crema.SessionEnd.HeadlessDone)
         }
+        afterWindowEndPostedForTest?.invoke()
     }
+
+    /** Test seam: runs right after a window's end posts the session's end. */
+    @androidx.annotation.VisibleForTesting
+    internal var afterWindowEndPostedForTest: (() -> Unit)? = null
 
     /** Run [block] on Main (from the lane). */
     private fun onMain(block: () -> Unit) {
