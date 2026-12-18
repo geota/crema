@@ -768,6 +768,34 @@ impl CremaCore {
         }
     }
 
+    /// The first report on a link (before `last_state` takes it): a machine
+    /// last seen asleep, or never, and awake at the next schedule tick may
+    /// be a Bengle that woke itself for its window while Crema was away.
+    /// That tick, with the local clock and the model, decides
+    /// ([`check_bengle_found_awake`](Self::check_bengle_found_awake)). A
+    /// machine last seen awake (a link that flapped) is not: its wake was
+    /// judged when it was seen, and a reconnect never restarts the cap.
+    pub(crate) fn note_first_report(&mut self) {
+        self.bengle_found_awake = self.last_state.is_none_or(|s| asleep(s.state));
+    }
+
+    /// #1029 (1026-8): a Bengle found awake on a link's first report,
+    /// inside one of its scheduled wake windows, woke itself for it while
+    /// Crema was away (past the schedule's grace, so no intent is left to
+    /// note it). That wake is unattended (X36), as one Crema sees is: the
+    /// window's hold keeps it awake, and the cap sleeps it after, even with
+    /// "Sleep after" Never. Waits for the model; nothing for a classic
+    /// DE1, outside a window, or a machine asleep again by then.
+    pub(crate) fn check_bengle_found_awake(&mut self) {
+        if !self.bengle_found_awake || self.de1_machine_model.is_none() {
+            return;
+        }
+        self.bengle_found_awake = false;
+        if self.schedule_hold && self.last_state.is_some_and(|s| !asleep(s.state)) {
+            self.idle_sleep.note_unattended_wake();
+        }
+    }
+
     /// A state report on this link: settle, then admit.
     pub(crate) fn power_on_report(
         &mut self,

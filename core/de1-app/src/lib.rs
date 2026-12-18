@@ -1398,6 +1398,10 @@ pub struct CremaCore {
     /// The last schedule tick found a Bengle inside its scheduled wake
     /// window: idle sleep holds off (X18, #678).
     schedule_hold: bool,
+    /// This link's first report came after the machine was last seen
+    /// asleep, or never: the next schedule tick checks whether a Bengle woke
+    /// itself for one of its windows meanwhile (#1029 1026-8).
+    bengle_found_awake: bool,
     /// What this link's Bengle holds of the schedule, and a push in flight.
     bengle_schedule: crate::schedule::BengleScheduleSync,
 }
@@ -1811,6 +1815,7 @@ impl CremaCore {
             power_auth: crate::power::PowerAuthority::default(),
             de1_link_id: None,
             schedule_hold: false,
+            bengle_found_awake: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
     }
@@ -4804,6 +4809,9 @@ impl CremaCore {
             }
         }
         let changed = self.last_state != Some(info);
+        if first_on_link {
+            self.note_first_report();
+        }
         let power_prev = (!first_on_link)
             .then_some(self.last_state)
             .flatten()

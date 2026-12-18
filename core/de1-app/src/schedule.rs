@@ -269,6 +269,7 @@ impl CremaCore {
         }
         self.admit_power(Some(local_ms), None, &mut out);
         self.schedule_hold = self.in_bengle_window(local_ms);
+        self.check_bengle_found_awake();
         self.bengle_push_timeout();
         self.maybe_push_bengle_schedule(local_ms, &mut out);
         self.maybe_resync_bengle_clock(local_ms, &mut out);
@@ -948,6 +949,124 @@ mod tests {
             (119..=122).contains(&after_window),
             "slept {after_window} min after the window"
         );
+    }
+
+    /// The link drops at `down` and comes back at `up` with the machine
+    /// reporting `state`; the schedule and idle ticks run all along.
+    fn away(core: &mut CremaCore, down: i64, up: i64, state: u8) -> Vec<i64> {
+        let ms = |t: i64| u64::try_from(t - MONDAY).unwrap();
+        let _ = core.de1_link_lost();
+        core.idle_sleep(IdleSleepInput::Link { ready: false }, ms(down));
+        let (sleeps, _) = run_idle(core, down, up);
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, ms(up));
+        state_at(core, state, up);
+        sleeps
+    }
+
+    /// #1029 (1026-8): a Bengle asleep when the link dropped wakes itself
+    /// for its 07:00-08:00 window while Crema is away, and Crema is back
+    /// only after the schedule's grace, so no wake intent is left to note
+    /// it. Found awake in its window, the wake is unattended all the same:
+    /// with Never the window's hold keeps it awake and the cap sleeps it
+    /// 2 h after the window. Found awake after the window, it is not known
+    /// to be the window's, and Never holds. A model read after the first
+    /// report is waited for.
+    #[test]
+    fn a_bengle_found_awake_in_its_window_after_the_grace_gets_the_cap() {
+        for (back, capped, model_late) in [
+            (7 * H + 20 * 60_000, true, false),
+            (7 * H + 20 * 60_000, true, true),
+            (8 * H + 20 * 60_000, false, false),
+        ] {
+            let mut core = bengle(0);
+            let mut s = wake_only();
+            s.wakes[0].keep_awake_min = Some(60);
+            core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+            core.set_machine_schedule(s, MONDAY);
+            if model_late {
+                // A new link reads the model after its first state report.
+                core.de1_machine_model = None;
+            }
+            let mut sleeps = away(&mut core, MONDAY + 6 * H, MONDAY + back, 2);
+            assert!(sleeps.is_empty(), "nothing sent while away: {sleeps:?}");
+            if model_late {
+                tick_at(&mut core, MONDAY + back + 1_000);
+                core.de1_machine_model = Some(128);
+            }
+            let (later, blocked) = run_idle(&mut core, MONDAY + back + 60_000, MONDAY + 12 * H);
+            sleeps.extend(later);
+            assert_eq!(blocked, 0);
+            if capped {
+                assert_eq!(sleeps.len(), 1, "{sleeps:?}");
+                let after_window = (sleeps[0] - MONDAY - 8 * H) / 60_000;
+                assert!(
+                    (119..=122).contains(&after_window),
+                    "slept {after_window} min after the window"
+                );
+            } else {
+                assert!(
+                    sleeps.is_empty(),
+                    "found awake after its window: {sleeps:?}"
+                );
+            }
+        }
+    }
+
+    /// #1029 (1026-8): a Bengle found awake in its window that sleeps again
+    /// before the next tick (someone slept it) is not left with a cap
+    /// waiting: a wake at the group head soon after is the user's, and
+    /// Never holds.
+    #[test]
+    fn a_bengle_asleep_again_by_the_tick_gets_no_cap() {
+        let mut core = bengle(0);
+        let mut s = wake_only();
+        s.wakes[0].keep_awake_min = Some(60);
+        core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+        core.set_machine_schedule(s, MONDAY);
+        let back = MONDAY + 7 * H + 20 * 60_000;
+        let mut sleeps = away(&mut core, MONDAY + 6 * H, back, 2);
+        state_at(&mut core, 0, back + 20_000);
+        let (later, _) = run_idle(&mut core, back + 60_000, back + 120_000);
+        sleeps.extend(later);
+        // Woken again at the group head a minute later.
+        state_at(&mut core, 2, back + 120_000);
+        let (later, _) = run_idle(&mut core, back + 180_000, MONDAY + 14 * H);
+        sleeps.extend(later);
+        assert!(sleeps.is_empty(), "{sleeps:?}");
+    }
+
+    /// #1029 (1026-8): a link that flaps inside the window, the Bengle
+    /// awake on both sides and in use at Crema's screen, is no new wake:
+    /// Never holds.
+    #[test]
+    fn a_bengle_seen_awake_before_a_drop_in_its_window_keeps_never() {
+        let mut core = bengle(2);
+        let mut s = wake_only();
+        s.wakes[0].keep_awake_min = Some(60);
+        core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+        core.set_machine_schedule(s, MONDAY);
+        run_idle(&mut core, MONDAY + 7 * H, MONDAY + 7 * H + 2 * 60_000);
+        // Used at the screen after the window began: attended (X36a).
+        core.idle_sleep(
+            IdleSleepInput::Activity {
+                kind: IdleActivity::Touch,
+            },
+            u64::try_from(7 * H + 2 * 60_000).unwrap(),
+        );
+        run_idle(
+            &mut core,
+            MONDAY + 7 * H + 2 * 60_000,
+            MONDAY + 7 * H + 5 * 60_000,
+        );
+        let mut sleeps = away(
+            &mut core,
+            MONDAY + 7 * H + 5 * 60_000,
+            MONDAY + 7 * H + 10 * 60_000,
+            2,
+        );
+        let (later, _) = run_idle(&mut core, MONDAY + 7 * H + 11 * 60_000, MONDAY + 12 * H);
+        sleeps.extend(later);
+        assert!(sleeps.is_empty(), "{sleeps:?}");
     }
 
     /// #678 item 2: during a flash, ticks across a due wake report at most
