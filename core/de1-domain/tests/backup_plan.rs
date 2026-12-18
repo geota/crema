@@ -635,6 +635,36 @@ fn a_line_with_no_kind_is_a_bad_line_not_a_skip() {
     assert_eq!(replace(&bytes), Verdict::Refused);
 }
 
+/// #1091: a bean line whose grinder settings are malformed (a string rpm, a
+/// preset without an index) is a bad line, so a Replace refuses it rather
+/// than stripping a saved value; a well-formed one restores.
+#[test]
+fn malformed_grinder_settings_make_a_bad_bean_line() {
+    let with_settings = |settings: Value| {
+        let mut lines = lines_of(WEB);
+        let bean = lines
+            .iter_mut()
+            .find(|l| l["kind"] == "bean")
+            .expect("a bean line");
+        bean["grinds"] = json!([{
+            "grinderId": "grinder:placeholder", "grinderName": "Placeholder Grinder",
+            "grind": "4", "starred": true, "settings": settings
+        }]);
+        to_bytes(&lines)
+    };
+    let good = with_settings(json!({"grindRpm": 1200, "burrTemp": 31}));
+    assert_eq!(scan_backup_bytes(&good).bad_lines, 0);
+    assert_ne!(replace(&good), Verdict::Refused);
+    for bad in [
+        json!({"grindRpm": "1200"}),
+        json!({"preset": {"uid": "0123456789abcdef0123456789abcdef"}, "grindRpm": 1200}),
+    ] {
+        let bytes = with_settings(bad.clone());
+        assert_eq!(scan_backup_bytes(&bytes).bad_lines, 1, "{bad}");
+        assert_eq!(replace(&bytes), Verdict::Refused, "{bad}");
+    }
+}
+
 // ── A line at a time (#310 P2w) ────────────────────────────────────────────
 
 /// What [`BackupImport`] gives for each line of `bytes`, as JSON.

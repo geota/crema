@@ -91,38 +91,107 @@ impl GrinderSyncSettings {
     }
 }
 
-/// A stored row's settings, read leniently (`bean_coerce`): a part with the
-/// wrong type or out of range is left out, unknown keys are kept as extras,
-/// and anything but an object is `None`.
+/// The keys [`GrinderSyncSettings`] reads; anything else is an extra.
+const SETTINGS_KEYS: [&str; 3] = ["preset", "grindRpm", "feedRpm"];
+
+/// `key` is one [`GrinderSyncSettings`] reads (not an extra).
+pub(crate) fn is_settings_key(key: &str) -> bool {
+    SETTINGS_KEYS.contains(&key)
+}
+
+fn read_rpm(v: &Value) -> Option<u32> {
+    v.as_u64().and_then(|n| u32::try_from(n).ok())
+}
+
+fn read_preset(v: &Value) -> Option<PresetRef> {
+    let p = v.as_object()?;
+    let text = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => Some(Some(s.clone())),
+        Some(_) => None,
+    };
+    let index = p.get("index").and_then(Value::as_i64)?;
+    Some(PresetRef {
+        index: i8::try_from(index).ok()?,
+        uid: text("uid")?,
+        name: text("name")?,
+    })
+}
+
+/// A stored row's settings, read leniently (`bean_coerce`, and serde): it
+/// never fails the bag, and never loses what it can't read.
+///
+/// - A part it can read is set; `null` is unset.
+/// - A part it can't read (the wrong type, out of range, a preset without
+///   an index) is unset and kept as stored, with the unknown keys, so the
+///   row round-trips.
+/// - **An unreadable preset withholds the speeds too** (kept as stored,
+///   unset): without the preset they would land on whatever preset the
+///   grinder has selected.
+///
+/// Anything but an object is `None`. A backup line is checked strictly
+/// instead ([`grinder_settings_well_formed`]).
 #[must_use]
 pub fn coerce_grinder_settings(raw: &Value) -> Option<GrinderSyncSettings> {
     let obj = raw.as_object()?;
+    let given = |key: &str| obj.get(key).filter(|v| !v.is_null());
+    let preset = given("preset").map(read_preset);
+    let preset_unreadable = matches!(preset, Some(None));
     let rpm = |key: &str| {
-        obj.get(key)
-            .and_then(Value::as_u64)
-            .and_then(|n| u32::try_from(n).ok())
+        given(key)
+            .map(read_rpm)
+            .filter(|_| !preset_unreadable)
+            .flatten()
     };
-    let text =
-        |o: &Map<String, Value>, key: &str| o.get(key).and_then(Value::as_str).map(str::to_owned);
-    let preset = obj.get("preset").and_then(Value::as_object).and_then(|p| {
-        let index = p.get("index").and_then(Value::as_i64)?;
-        Some(PresetRef {
-            index: i8::try_from(index).ok()?,
-            uid: text(p, "uid"),
-            name: text(p, "name"),
-        })
-    });
-    let extra = obj
-        .iter()
-        .filter(|(k, _)| !matches!(k.as_str(), "preset" | "grindRpm" | "feedRpm"))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    Some(GrinderSyncSettings {
-        preset,
+    let mut settings = GrinderSyncSettings {
+        preset: preset.flatten(),
         grind_rpm: rpm("grindRpm"),
         feed_rpm: rpm("feedRpm"),
-        extra,
-    })
+        extra: Map::new(),
+    };
+    for (k, v) in obj {
+        let read = match k.as_str() {
+            "preset" => settings.preset.is_some(),
+            "grindRpm" => settings.grind_rpm.is_some(),
+            "feedRpm" => settings.feed_rpm.is_some(),
+            _ => false,
+        };
+        if !read && !v.is_null() {
+            settings.extra.insert(k.clone(), v.clone());
+        }
+    }
+    Some(settings)
+}
+
+/// A backup's settings are well formed: an object (or `null`) whose preset
+/// is `null` or has an integer `index` that fits (and string `uid` /
+/// `name` when given), and whose speeds are `null` or whole rpm. A
+/// malformed one makes its bean line a bad line, which a Replace refuses,
+/// so a damaged copy never overwrites a good value with less.
+#[must_use]
+pub fn grinder_settings_well_formed(raw: &Value) -> bool {
+    let Some(obj) = raw.as_object() else {
+        return raw.is_null();
+    };
+    let ok =
+        |key: &str, read: fn(&Value) -> bool| obj.get(key).is_none_or(|v| v.is_null() || read(v));
+    ok("preset", |v| read_preset(v).is_some())
+        && ok("grindRpm", |v| read_rpm(v).is_some())
+        && ok("feedRpm", |v| read_rpm(v).is_some())
+}
+
+/// A backup bean row's grinder settings ([`grinder_settings_well_formed`])
+/// on every saved grind.
+#[must_use]
+pub fn bean_row_settings_well_formed(row: &Value) -> bool {
+    row.get("grinds")
+        .and_then(Value::as_array)
+        .is_none_or(|grinds| {
+            grinds
+                .iter()
+                .filter_map(|g| g.get("settings"))
+                .all(grinder_settings_well_formed)
+        })
 }
 
 /// The settings to send: each part from the recipe when it sets it, else
@@ -401,17 +470,17 @@ pub fn grinder_reading_holds(expected: &LiveGrinderSettings, live: &LiveGrinderS
 /// What an Undo sends back, as a target for the same queue, judged against
 /// the latest reading (`live`): each part goes back to what the grinder had
 /// (`before`) only while it still shows what the apply left (`after`: the
-/// values it wrote, and for a speed a preset brought, the first reading
-/// after it), so a change made on the grinder since stands, preset and
-/// speeds alike.
+/// values it wrote, and for a speed a preset brought, that preset's stored
+/// speed from the export; unknown counts as changed), so a change made on
+/// the grinder since stands, preset and speeds alike.
 ///
 /// - **The preset** must still be the one the apply left, or nothing goes
 ///   back: the speeds belong to the preset selected since.
-/// - **An apply that changed the preset** is undone by selecting the old one again (`before_preset`,
-///   with its id from the export), and not at all without it: the speeds
-///   alone would land on the wrong preset. Selecting it moves both speeds,
-///   so each is then written too: its old value while it still holds, else
-///   the value the grinder shows now, so a turned speed stands.
+/// - **An apply that changed the preset** is undone by selecting the old
+///   one again (`before_preset`, with its id from the export), and not at
+///   all without it: the speeds alone would land on the wrong preset. Each
+///   speed that still holds then gets the old preset's own value back; one
+///   changed since is left to the old preset, never carried onto it.
 /// - **Otherwise** a speed goes back while it holds and the apply changed
 ///   it.
 ///
@@ -434,7 +503,8 @@ pub fn grinder_settings_undo(
         let Some(old) = before_preset.filter(|_| after.preset.is_some()) else {
             return undo;
         };
-        let speed = |b: Option<u32>, a, l: Option<u32>| if held(a, l) { b.or(l) } else { l };
+        // The old preset's own values only, never the applied one's.
+        let speed = |b: Option<u32>, a, l| if held(a, l) { b } else { None };
         undo.preset = Some(old.clone());
         undo.grind_rpm = speed(before.grind_rpm, after.grind_rpm, live.grind_rpm);
         undo.feed_rpm = speed(before.feed_rpm, after.feed_rpm, live.feed_rpm);

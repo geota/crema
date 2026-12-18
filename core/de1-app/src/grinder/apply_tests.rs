@@ -846,7 +846,7 @@ fn undo_checks_the_latest_reading_not_the_echo() {
 }
 
 #[test]
-fn a_preset_undo_keeps_a_speed_turned_on_the_grinder_since() {
+fn a_preset_undo_never_carries_a_speed_onto_the_old_preset() {
     let mut core = ready();
     core.grinder_apply(target(espresso(Some(1_100), None)), 500);
     feed(&mut core, &ok_reply("selectPreset", 2), 600);
@@ -875,9 +875,8 @@ fn a_preset_undo_keeps_a_speed_turned_on_the_grinder_since() {
         [
             r#"{"request":{"geneSetting":{"op":"set","data":{"selectPreset":-1}}}}"#,
             r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":900}}}}"#,
-            r#"{"request":{"geneSetting":{"op":"set","data":{"feedingRpm":50}}}}"#,
         ],
-        "the grind goes back; the turned feed is kept on the old preset"
+        "the grind goes back; Espresso's turned feed (50) isn't written onto manual mode"
     );
 }
 
@@ -969,7 +968,7 @@ fn a_preset_slot_waits_for_this_connections_export_and_a_failed_one_refuses_it()
 }
 
 #[test]
-fn a_stored_preset_without_an_index_is_no_preset() {
+fn a_stored_preset_without_an_index_sends_nothing() {
     let mut core = ready();
     let out = core
         .grinder_apply_json(
@@ -977,10 +976,38 @@ fn a_stored_preset_without_an_index_is_no_preset() {
             500,
         )
         .expect("a target");
+    assert!(
+        setting_writes(&out).is_empty(),
+        "no slot-0 write, and no speed onto whatever preset is selected: {out:?}"
+    );
+}
+
+#[test]
+fn undos_baseline_is_what_the_apply_set_not_the_next_reading() {
+    // A preset-only apply: manual 900/40 to Espresso (stored 1200/30).
+    let mut core = ready();
+    core.grinder_apply(target(espresso(None, None)), 500);
+    feed(&mut core, &ok_reply("selectPreset", 2), 600);
+    // The feed turned to 50 before the first reading after the apply.
+    feed(&mut core, &reading("IDLE", 1_200, 50, 2), 700);
+    let mut writes = setting_writes(&core.grinder_apply_undo(750));
+    writes.extend(run(
+        &mut core,
+        &[
+            &ok_reply("selectPreset", -1),
+            &reading("IDLE", 1_000, 45, -1),
+            &ok_reply("grindRpm", 900),
+            &reading("IDLE", 900, 45, -1),
+        ],
+        800,
+    ));
     assert_eq!(
-        setting_writes(&out),
-        [r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":1200}}}}"#],
-        "no slot-0 write"
+        writes,
+        [
+            r#"{"request":{"geneSetting":{"op":"set","data":{"selectPreset":-1}}}}"#,
+            r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":900}}}}"#,
+        ],
+        "the turned feed isn't overwritten with the old 40"
     );
 }
 

@@ -166,25 +166,10 @@ struct Written {
     before: LiveGrinderSettings,
     /// The preset selected then, with its id from that connection's export.
     before_preset: Option<PresetRef>,
-    /// What the apply set: the values it wrote (a speed a preset brought is
-    /// unknown).
-    set: LiveGrinderSettings,
-    /// The first reading after the apply, for the parts `set` doesn't know.
-    /// `None` until it arrives.
-    seen: Option<LiveGrinderSettings>,
-}
-
-impl Written {
-    /// What the apply left: what it set, the rest as first seen after it
-    /// (or, before that reading, as `live` shows it).
-    fn after(&self, live: &LiveGrinderSettings) -> LiveGrinderSettings {
-        let seen = self.seen.unwrap_or(*live);
-        LiveGrinderSettings {
-            preset: self.set.preset.or(seen.preset),
-            grind_rpm: self.set.grind_rpm.or(seen.grind_rpm),
-            feed_rpm: self.set.feed_rpm.or(seen.feed_rpm),
-        }
-    }
+    /// What the apply left: the values it wrote, and a speed a preset
+    /// brought as that preset's stored speed in the export (`None`: not
+    /// known, so Undo treats it as changed).
+    after: LiveGrinderSettings,
 }
 
 /// An apply that has started.
@@ -735,6 +720,25 @@ impl CremaCore {
         }
     }
 
+    /// What an apply left (`expected`: the values it wrote): a speed a
+    /// preset brought is that preset's stored speed in this connection's
+    /// export, never a reading (a change made on the grinder before the next
+    /// reading would pass for the apply's).
+    fn left_by(
+        mut expected: LiveGrinderSettings,
+        presets: Option<&[GrinderPreset]>,
+    ) -> LiveGrinderSettings {
+        let stored = expected
+            .preset
+            .and_then(|i| u8::try_from(i).ok())
+            .and_then(|i| presets?.iter().find(|p| p.index == i));
+        if let Some(p) = stored {
+            expected.grind_rpm = expected.grind_rpm.or(Some(p.grind_rpm));
+            expected.feed_rpm = expected.feed_rpm.or(Some(p.feed_rpm));
+        }
+        expected
+    }
+
     /// Keep what an apply changed for its Undo (nothing for an Undo, or when
     /// nothing was written).
     fn keep_for_undo(&mut self, job: &Job) {
@@ -746,8 +750,7 @@ impl CremaCore {
                 target: job.target.clone(),
                 before: plan.before,
                 before_preset: plan.before_preset.clone(),
-                set: plan.expected,
-                seen: None,
+                after: Self::left_by(plan.expected, self.grinder.apply.presets()),
             });
         }
     }
@@ -787,17 +790,6 @@ impl CremaCore {
             self.drop_apply(out);
         }
         self.grinder_apply_check_export();
-        // What the last apply left: the first reading after its last reply.
-        if let Some(live) = self.fresh_live().filter(|_| self.grinder.live) {
-            let q = &mut self.grinder.apply;
-            let undo = q.job.as_mut().and_then(|j| match &mut j.goal {
-                Goal::Undo(w) => Some(&mut **w),
-                Goal::Apply => None,
-            });
-            for w in q.last.iter_mut().chain(undo) {
-                w.seen.get_or_insert(live);
-            }
-        }
         match self.grinder_apply_hold() {
             None => {}
             Some(ApplyHold::Off | ApplyHold::ReadOnly | ApplyHold::FamilyDiffers) => {
@@ -874,7 +866,7 @@ impl CremaCore {
         match &job.goal {
             Goal::Apply => job.target.settings.clone(),
             Goal::Undo(w) => {
-                grinder_settings_undo(&w.before, w.before_preset.as_ref(), &w.after(live), live)
+                grinder_settings_undo(&w.before, w.before_preset.as_ref(), &w.after, live)
             }
         }
     }

@@ -370,6 +370,12 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
             let id = read_run_id(raw)?;
             Ok(BackupLine::Run(raw.to_owned(), id))
         }
+        // Grinder settings read leniently in the store; in a backup a
+        // malformed one is a bad line (a Replace refuses it), so a damaged
+        // copy can't strip a saved value.
+        "bean" if !crate::grinder_settings::bean_row_settings_well_formed(&row) => {
+            Err(LineError::BadRow)
+        }
         "bean" => Ok(BackupLine::Bean(Box::new(typed(row)?))),
         "roaster" => Ok(BackupLine::Roaster(Box::new(typed(row)?))),
         "grinder" => crate::bean_coerce::coerce_grinder(&row)
