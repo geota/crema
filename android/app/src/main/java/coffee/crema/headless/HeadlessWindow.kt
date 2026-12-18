@@ -282,6 +282,13 @@ class HeadlessWindow(private val port: WindowPort) {
     /** Awake: the core's sleep time plus the slack, the last one known. */
     private var ceiling = 0L
 
+    /** Awake: the core's sleep time the window last saw. */
+    private var lastDue: Long? = null
+
+    /** Awake: the ceiling once a sleep time passed and the core counted down
+     *  again (its Sleep didn't land): later sleep times don't move it (#1015). */
+    private var firedCeiling: Long? = null
+
     private var startedWallMs = 0L
 
     /** [WINDOW_MAX_MS] after the start, monotonic: the window ends then. */
@@ -480,6 +487,9 @@ class HeadlessWindow(private val port: WindowPort) {
         if (!live || id != windowId || phase != Phase.Awake) return
         if (!forward(WindowReason.WidgetWake, user = true)) return
         port.keepAwake()
+        // The user's own Keep awake: the core's next sleep time counts.
+        lastDue = null
+        firedCeiling = null
         drive()
     }
 
@@ -713,6 +723,8 @@ class HeadlessWindow(private val port: WindowPort) {
         phase = Phase.Awake
         wasAwake = true
         ceiling = port.now() + UNATTENDED_FALLBACK_MS
+        lastDue = null
+        firedCeiling = null
         port.log("Headless window $windowId: the DE1 is awake")
     }
 
@@ -788,7 +800,20 @@ class HeadlessWindow(private val port: WindowPort) {
                 return false
             }
             Phase.Awake -> {
-                port.sleepDueMs()?.let { ceiling = it + CEILING_SLACK_MS }
+                port.sleepDueMs()?.let { due ->
+                    // The core's sleep time passed and it counted down again:
+                    // its Sleep went out and the DE1 stayed awake. The window
+                    // keeps that ceiling, so an unconfirmed Sleep can't rearm
+                    // the window, the wake lock and the backstop again and
+                    // again (#1015). Use before the time passes still moves it.
+                    val previous = lastDue
+                    if (firedCeiling == null && previous != null && now >= previous && due > previous) {
+                        firedCeiling = previous + CEILING_SLACK_MS
+                        port.log("Headless window $windowId: the core's Sleep didn't land")
+                    }
+                    lastDue = due
+                    ceiling = firedCeiling ?: (due + CEILING_SLACK_MS)
+                }
                 if (now >= ceiling) {
                     if (!detached) port.notice(WindowNotice.StillAwake)
                     end()
