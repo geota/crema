@@ -42,6 +42,9 @@ async function harness() {
 	return {
 		loadLedger, loadModel, readLedger, readModel,
 		setBlobs: (nextLedger: string, nextModel: string) => { ledger = nextLedger; model = nextModel; },
+		/** The core says the ledger changed (a measured shot, a merge): the flow-cal store saves it. */
+		ledgerChanged: () => internals.applyCoreOutput({ events: [{ type: 'FlowCalibrationChanged' }], commands: [] }),
+		startFlowCalibration: () => app.startFlowCalibration(),
 		complete: () => internals.applyCoreOutput({
 			events: [{ type: 'ShotCompleted', content: { duration: 1000, sample_count: 0, disposition: ShotDisposition.SkipCleaning } }],
 			commands: []
@@ -89,6 +92,25 @@ describe('app model persistence', () => {
 			expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(learnedLedger);
 			expect(localStorage.getItem(SAW_MODEL_KEY)).toBe(JSON.stringify(learnedModel));
 		});
+	});
+
+	it("a ledger change during a replay never saves; a live one does (the flow-cal store's replay gate)", async () => {
+		const h = await harness();
+		h.startFlowCalibration();
+		const replayLedger = LEDGER.replace('stored', 'replayed');
+		h.setBlobs(replayLedger, EMPTY_MODEL);
+		h.replay(true);
+		try {
+			h.ledgerChanged();
+			await new Promise((r) => setTimeout(r, 0));
+			expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(LEDGER);
+		} finally {
+			h.replay(false);
+		}
+		const liveLedger = LEDGER.replace('stored', 'live');
+		h.setBlobs(liveLedger, EMPTY_MODEL);
+		h.ledgerChanged();
+		await vi.waitFor(() => expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(liveLedger));
 	});
 
 	it('the app recovery watch seeds both models into the fresh core', async () => {
