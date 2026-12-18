@@ -634,6 +634,12 @@ impl CremaCore {
         }
         if delivered == Some(true) {
             self.steam_timeout_on_de1 = Some(bytes[TIMEOUT_BYTE]);
+            // The DE1 confirmed what it holds, unless a pour's packet raced it
+            // (#1098 review 2: a retry that landed was sent again on every
+            // Idle).
+            if !pending.raced {
+                self.timeout_in_doubt = false;
+            }
             // An older packet landed after a newer one: the DE1 holds it,
             // and the wanted one goes again.
             if self.idle_settings_pending.is_empty()
