@@ -3434,9 +3434,12 @@ impl CremaCore {
     }
 
     /// Whether the DE1 is in a hot-water pour, from entering the state until
-    /// it leaves it.
+    /// it leaves it. Not while its link is down: the water session outlives
+    /// the link, so the pour may be long over, and Crema couldn't stop it by
+    /// weight anyway.
     fn hot_water_pouring(&self) -> bool {
-        self.water.session_kind() == Some(de1_domain::WaterSessionKind::HotWater)
+        self.link.state_seen
+            && self.water.session_kind() == Some(de1_domain::WaterSessionKind::HotWater)
     }
 
     /// Append a tare-scale [`Command`] to `out`, if a scale is connected and

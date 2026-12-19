@@ -311,6 +311,23 @@ fn a_manual_tare_is_refused_while_hot_water_pours() {
     assert_eq!(writes(&core.tare_scale()), vec![bookoo::TARE.to_vec()]);
 }
 
+/// The water session outlives a dropped DE1 link: the tare goes out until the
+/// DE1 is back and still pouring.
+#[test]
+fn a_manual_tare_goes_out_while_the_de1_link_is_down() {
+    let mut core = jug_for(HotWaterMode::Volume, true);
+    core.on_notification(Source::De1State, &[6, 5], 1_000);
+    assert_eq!(core.tare_scale().events, [Event::TareRefusedHotWater]);
+    let _ = core.de1_link_lost();
+    let out = core.tare_scale();
+    assert_eq!(writes(&out), vec![bookoo::TARE.to_vec()]);
+    assert!(out.events.is_empty());
+    core.on_notification(Source::De1State, &[6, 5], 5_000);
+    let out = core.tare_scale();
+    assert!(writes(&out).is_empty());
+    assert_eq!(out.events, [Event::TareRefusedHotWater]);
+}
+
 /// #1120: the pour's own tare is unchanged, its fallback included.
 #[test]
 fn the_pours_own_tare_still_goes_out_with_its_fallback() {
