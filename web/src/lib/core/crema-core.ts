@@ -3681,6 +3681,12 @@ export type Event =
 	 * with no vessel on.
 	 */
 	net?: number;
+	/**
+	 * Grams per second, while a recipe run under way weighs on this
+	 * scale (#877); `None` otherwise. The runner's flow, as
+	 * `ScaleReading`'s is on the cup scale.
+	 */
+	flow?: number;
 }}
 	/**
 	 * The vessel on a scale changed (#669): recognised, picked, put back,
@@ -8757,12 +8763,16 @@ export interface ResolvedTarget {
 	storedG: number;
 	/** Whether it follows this cup's dose (ratio mode, a Bloom or Pour total). */
 	scaled: boolean;
-	/** The scale's role, as the step names it. */
+	/**
+	 * The scale's role, as the step names it. Every target of a recipe that
+	 * weighs on the dose scale ([`recipe_weighs_on`]) is on the dose scale.
+	 */
 	on: DeviceRole;
 	/**
 	 * The scale it is weighed on now: its role, else the cup scale; `None`
 	 * = no scale, so the step waits for a tap. Its role when the scales
-	 * aren't known.
+	 * aren't known, or when the recipe weighs on the dose scale: such a run
+	 * waits for that scale and never takes the other one instead.
 	 */
 	weighedOn?: DeviceRole;
 }
@@ -8998,6 +9008,11 @@ export interface RecipeEditorView {
 	icon?: string;
 	chain: ChainLink[];
 	needs: DeviceRole[];
+	/**
+	 * The scale it weighs on, when the recipe may choose one: no step needs
+	 * the machine. `None` = no choice, the cup scale.
+	 */
+	weighOn?: DeviceRole;
 	page: RecipePage;
 	brew?: HandBrewView;
 	steps: StepView[];
@@ -9188,6 +9203,11 @@ export interface RecipeRunView {
 	recipeName: string;
 	phase: RunPhase;
 	page: RecipePage;
+	/**
+	 * The scale the run weighs on ([`recipe_weighs_on`]): whose readings it
+	 * takes, whose weight the runner shows and whose loss it speaks of.
+	 */
+	weighsOn?: DeviceRole;
 	/** The current step's id. */
 	current?: string;
 	steps: StepView[];
@@ -12536,7 +12556,8 @@ export enum EditRefusal {
 	NeedsProfile = "needsProfile",
 	/**
 	 * A number that isn't finite, or below zero; a target of 0 g; settings
-	 * that aren't an object; fields that don't make a recipe.
+	 * that aren't an object; a device that isn't a scale; fields that don't
+	 * make a recipe.
 	 */
 	BadValue = "badValue",
 }
@@ -13297,6 +13318,13 @@ export type RecipeEditOp =
 	| { type: "setUsually", content: {
 	coffee?: UsualCoffee;
 	grinderId?: string;
+}}
+	/**
+	 * The scale a recipe with no machine step weighs on (DECISIONS X48):
+	 * the cup scale or the dose scale.
+	 */
+	| { type: "setWeighOn", content: {
+	on: DeviceRole;
 }}
 	/** One grinder model's settings, a JSON object; `None` removes them. */
 	| { type: "setGrinderSettings", content: {
