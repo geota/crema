@@ -1935,6 +1935,14 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'MilkLeadChanged':
 		case 'ThermometerLinkDead':
 			return snapshot;
+		// The milk probe (#852): the thermometer plumbing and the Steam card
+		// bring these in (#854 and after). No shell feeds the core a probe yet.
+		case 'MilkProbe':
+		case 'MilkProbeRecorded':
+		case 'MilkLeadChanged':
+		case 'ThermometerReady':
+		case 'ThermometerLinkDead':
+			return snapshot;
 		case 'GrinderPresets':
 			return { ...snapshot, grinder: { ...snapshot.grinder, presets: event.content.presets } };
 		// Brew's grind note: the core's view, cleared when dropped.
