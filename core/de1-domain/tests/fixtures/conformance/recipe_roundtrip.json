@@ -1158,7 +1158,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -1482,7 +1483,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {

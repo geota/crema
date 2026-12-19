@@ -3313,7 +3313,11 @@ data class EventDoseScaleReadingInner (
 	val battery: UByte? = null,
 	/// The reading less the active vessel's zero (#669), grams. `None`
 	/// with no vessel on.
-	val net: Float? = null
+	val net: Float? = null,
+	/// Grams per second, while a recipe run under way weighs on this
+	/// scale (#877); `None` otherwise. The runner's flow, as
+	/// `ScaleReading`'s is on the cup scale.
+	val flow: Float? = null
 )
 
 /// Generated type representing the anonymous struct variant `VesselChanged` of the `Event` Rust enum
@@ -8878,11 +8882,13 @@ data class ResolvedTarget (
 	val storedG: Float,
 	/// Whether it follows this cup's dose (ratio mode, a Bloom or Pour total).
 	val scaled: Boolean,
-	/// The scale's role, as the step names it.
+	/// The scale's role, as the step names it. Every target of a recipe that
+	/// weighs on the dose scale ([`recipe_weighs_on`]) is on the dose scale.
 	val on: DeviceRole,
 	/// The scale it is weighed on now: its role, else the cup scale; `None`
 	/// = no scale, so the step waits for a tap. Its role when the scales
-	/// aren't known.
+	/// aren't known, or when the recipe weighs on the dose scale: such a run
+	/// waits for that scale and never takes the other one instead.
 	val weighedOn: DeviceRole? = null
 )
 
@@ -9184,6 +9190,9 @@ data class RecipeEditorView (
 	val icon: String? = null,
 	val chain: List<ChainLink>,
 	val needs: List<DeviceRole>,
+	/// The scale it weighs on, when the recipe may choose one: no step needs
+	/// the machine. `None` = no choice, the cup scale.
+	val weighOn: DeviceRole? = null,
 	val page: RecipePage,
 	val brew: HandBrewView? = null,
 	val steps: List<StepView>,
@@ -9384,6 +9393,9 @@ data class RecipeRunView (
 	val recipeName: String,
 	val phase: RunPhase,
 	val page: RecipePage,
+	/// The scale the run weighs on ([`recipe_weighs_on`]): whose readings it
+	/// takes, whose weight the runner shows and whose loss it speaks of.
+	val weighsOn: DeviceRole? = null,
 	/// The current step's id.
 	val current: String? = null,
 	val steps: List<StepView>,
@@ -12891,7 +12903,8 @@ enum class EditRefusal(val string: String) {
 	@SerialName("needsProfile")
 	NeedsProfile("needsProfile"),
 	/// A number that isn't finite, or below zero; a target of 0 g; settings
-	/// that aren't an object; fields that don't make a recipe.
+	/// that aren't an object; a device that isn't a scale; fields that don't
+	/// make a recipe.
 	@SerialName("badValue")
 	BadValue("badValue"),
 }
@@ -13946,6 +13959,12 @@ data class RecipeEditOpSetUsuallyInner (
 	val grinderId: String? = null
 )
 
+/// Generated type representing the anonymous struct variant `SetWeighOn` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetWeighOnInner (
+	val on: DeviceRole
+)
+
 /// Generated type representing the anonymous struct variant `SetGrinderSettings` of the `RecipeEditOp` Rust enum
 @Serializable
 data class RecipeEditOpSetGrinderSettingsInner (
@@ -14023,6 +14042,11 @@ sealed class RecipeEditOp {
 	@Serializable
 	@SerialName("setUsually")
 	data class SetUsually(val content: RecipeEditOpSetUsuallyInner): RecipeEditOp()
+	/// The scale a recipe with no machine step weighs on (DECISIONS X48):
+	/// the cup scale or the dose scale.
+	@Serializable
+	@SerialName("setWeighOn")
+	data class SetWeighOn(val content: RecipeEditOpSetWeighOnInner): RecipeEditOp()
 	/// One grinder model's settings, a JSON object; `None` removes them.
 	@Serializable
 	@SerialName("setGrinderSettings")

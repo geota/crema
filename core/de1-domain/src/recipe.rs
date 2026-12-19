@@ -1728,6 +1728,12 @@ pub struct RecipeDoc {
     pub steps: Vec<RecipeStep>,
     pub brew: Option<HandBrew>,
     pub usually: Usually,
+    /// The scale the recipe's hand steps weigh on (DECISIONS X48): the cup
+    /// scale, or the dose scale. Only written when it is the dose scale, so
+    /// a recipe without the key reads as the cup scale. A recipe with a
+    /// machine step keeps the cup scale whatever this says: ask
+    /// [`crate::recipe_weighs_on`].
+    pub weigh_on: DeviceRole,
     pub grinder_settings: Vec<GrinderSettingsFor>,
     /// `None` = drawn from the steps or the method's brewer.
     pub icon: Option<RecipeIcon>,
@@ -1747,6 +1753,11 @@ pub struct RecipeDoc {
     pub extra: Map<String, Value>,
 }
 
+/// Whether a role is a scale a recipe can weigh on.
+pub(crate) fn is_scale(role: DeviceRole) -> bool {
+    matches!(role, DeviceRole::CupScale | DeviceRole::DoseScale)
+}
+
 impl RecipeDoc {
     /// Every key the document writes itself.
     pub const KEYS: &[&str] = &[
@@ -1757,6 +1768,7 @@ impl RecipeDoc {
         "steps",
         "brew",
         "usually",
+        "weighOn",
         "grinderSettings",
         "icon",
         "pinRank",
@@ -1820,6 +1832,10 @@ impl RecipeDoc {
                 .collect::<Decoded<_>>()?,
             Some(_) => return Err(DecodeError::new("grinderSettings: not a list")),
         };
+        let weigh_on = o.opt_parse::<DeviceRole>("weighOn")?.unwrap_or_default();
+        if !is_scale(weigh_on) {
+            return Err(DecodeError::new("weighOn: not a scale"));
+        }
         let brew = o.take("brew").map(HandBrew::from_value).transpose()?;
         if brew.as_ref().is_some_and(|b| {
             matches!(b.water.target, HandWaterTarget::VolumeMl(_))
@@ -1841,6 +1857,7 @@ impl RecipeDoc {
                 .map(Usually::from_value)
                 .transpose()?
                 .unwrap_or_default(),
+            weigh_on,
             grinder_settings,
             icon: o.take("icon").map(RecipeIcon::from_value),
             pin_rank: o.opt_u32("pinRank")?,
@@ -1868,6 +1885,9 @@ impl Serialize for RecipeDoc {
         m.serialize_entry("steps", &self.steps)?;
         m.serialize_entry("brew", &self.brew)?;
         m.serialize_entry("usually", &self.usually)?;
+        if self.weigh_on != DeviceRole::CupScale {
+            m.serialize_entry("weighOn", &self.weigh_on)?;
+        }
         m.serialize_entry("grinderSettings", &self.grinder_settings)?;
         m.serialize_entry("icon", &self.icon)?;
         m.serialize_entry("pinRank", &self.pin_rank)?;

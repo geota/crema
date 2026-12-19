@@ -1689,3 +1689,77 @@ fn the_dose_scales_battery_rides_its_reading_and_goes_with_the_link() {
         "a new link reports its own"
     );
 }
+
+// ---- A recipe run on the dose scale (#877, DECISIONS X48) ----------------
+
+/// The flow of each dose-scale reading in `out`.
+fn dose_flows(out: &CoreOutput) -> Vec<Option<f32>> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::DoseScaleReading { flow, .. } => Some(*flow),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `core` with a one-pour recipe under way that weighs on `on`.
+fn run_on(core: &mut CremaCore, on: &str) {
+    let doc = de1_domain::RecipeDoc::from_value(serde_json::json!({
+        "v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1, "weighOn": on,
+        "steps": [{"id": "s_pour0001", "kind": "pour", "target": {"mode": "total", "g": 250}}]
+    }))
+    .unwrap();
+    let at = de1_domain::RunNow {
+        mono_ms: 0,
+        wall_ms: wall(0),
+    };
+    let mut run =
+        de1_domain::RecipeRun::arm(doc, de1_domain::RunArm::default(), "run:1".into(), at);
+    run.action(
+        &de1_domain::RunAction {
+            run_id: "run:1".into(),
+            step_id: None,
+            action: de1_domain::RunActionKind::Start,
+        },
+        at,
+    );
+    core.user_session.recipe_run = Some(run);
+}
+
+#[test]
+fn a_run_on_the_dose_scale_pours_water_not_beans() {
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    run_on(&mut core, "doseScale");
+    // A 20 g bloom held still is in the dose range: no capture.
+    let out = weigh(&mut core, 20.0, 1_000);
+    assert!(follow_doses(&out).is_empty());
+    // A steady pour at 5 g/s has its flow, writes nothing, and asks for no tare.
+    let mut out = CoreOutput::default();
+    for i in 0..=30_u64 {
+        let g = 20.0 + i as f32 * 0.5;
+        let o = core.on_notification(Source::DoseScaleWeight, &bookoo(g), 3_000 + i * 100);
+        out.events.extend(o.events);
+        out.commands.extend(o.commands);
+    }
+    let last = dose_flows(&out).pop().flatten().expect("a flow");
+    assert!((last - 5.0).abs() < 0.3, "{last}");
+    assert!(out.commands.is_empty(), "{:?}", out.commands);
+    weigh(&mut core, 180.0, 8_000);
+    assert!(!core.dose_follow().above_range);
+    // The run over, the next cup's beans fill the dose as before.
+    core.user_session.recipe_run = None;
+    weigh(&mut core, 0.0, 12_000);
+    let out = weigh(&mut core, 18.0, 14_000);
+    assert_eq!(follow_doses(&out), [18.0]);
+    assert!(dose_flows(&out).iter().all(Option::is_none));
+}
+
+#[test]
+fn a_run_on_the_cup_scale_leaves_the_dose_scale_to_the_beans() {
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    run_on(&mut core, "cupScale");
+    let out = weigh(&mut core, 18.0, 1_000);
+    assert_eq!(follow_doses(&out), [18.0]);
+    assert!(dose_flows(&out).iter().all(Option::is_none));
+}

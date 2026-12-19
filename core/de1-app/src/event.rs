@@ -604,6 +604,11 @@ pub enum Event {
         /// with no vessel on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<f32>,
+        /// Grams per second, while a recipe run under way weighs on this
+        /// scale (#877); `None` otherwise. The runner's flow, as
+        /// `ScaleReading`'s is on the cup scale.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flow: Option<f32>,
     },
     /// The vessel on a scale changed (#669): recognised, picked, put back,
     /// gone, or one that matches nothing went on.
