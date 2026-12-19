@@ -36,6 +36,7 @@ class EraseAllDataTest {
         // The unified recipe library (R12) beside the old store it migrated.
         "recipes.json", "recipe-meta.json", "brew-methods.json", "recipe-notice.json",
         "sawModel.json", "sawModel.corrupt.json", "flowCalibration.json", "flowCalibration.corrupt.json",
+        "milkLead.json",
         "visualizer.json", "decent.json", "drive.json",
         "last-shot.txt",
         // The relay key store and the v3 pairing leftovers (SR-3a).
@@ -78,6 +79,9 @@ class EraseAllDataTest {
 
         // A flow-calibration ledger the core holds (#673): erased in memory too.
         vm.bridgeForTest.loadFlowCalibrationJson("""{"machines":{"1790":{"rows":[],"nextSeq":7,"checks":{}}}}""")
+        // A thermometer's learned lead (#853), the same.
+        vm.bridgeForTest.loadMilkLeadJson("""{"devices":{},"clock":7}""")
+        assertTrue("7" in vm.bridgeForTest.milkLeadJson(), "control: loaded")
         val files = app.filesDir
         for (name in stores) {
             File(files, name).writeText(old)
@@ -134,6 +138,7 @@ class EraseAllDataTest {
         assertTrue(!File(files, "relay-lost").exists(), "relay-lost/ left behind")
         assertTrue(VmHarness.rows(vm).isEmpty())
         assertEquals("""{"machines":{}}""", vm.bridgeForTest.flowCalibrationJson(), "the ledger left in memory")
+        assertEquals(coffee.crema.core.CremaBridge().milkLeadJson(), vm.bridgeForTest.milkLeadJson(), "the leads left in memory")
         assertTrue(vm.ui.value.beans.isEmpty())
 
         VmHarness.end(store)

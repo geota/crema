@@ -145,6 +145,14 @@ internal class RemoteFixture(private val store: ViewModelStore) {
         VmHarness.idleUntil("the dose follow update") { VmHarness.ownState(vm).mirror?.doseRev == update.rev }
     }
 
+    /** The hub pushes [milkProbe] on its own (a `Frame.MilkProbe`, #853) with
+     *  its next `rev`; waits until the remote applied it. */
+    fun pushMilkProbe(milkProbe: coffee.crema.core.MilkProbeView?) {
+        val update = coffee.crema.settings.MilkProbeUpdate(rev = revs.incrementAndGet(), milkProbe = milkProbe)
+        hub.pushMilkProbe(coreJson.encodeToString(coffee.crema.settings.MilkProbeUpdate.serializer(), update))
+        VmHarness.idleUntil("the milk probe update") { VmHarness.ownState(vm).mirror?.milkProbeRev == update.rev }
+    }
+
     /** The hub's snapshot counter: the rev of the last snapshot it pushed. */
     private val revs = java.util.concurrent.atomic.AtomicLong(0)
 

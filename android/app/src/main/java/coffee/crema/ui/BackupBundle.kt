@@ -214,6 +214,8 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json): JsonObject {
         grinderAddress = null,
         grinderName = null,
         grinderLinkedAddress = null,
+        thermometerAddress = null,
+        thermometerName = null,
         grinderLinkedId = null,
         proxyRole = "normal",
         proxyPrimaryHost = "",

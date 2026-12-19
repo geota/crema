@@ -130,6 +130,11 @@ data class MainUiState(
      *  name for the scan-free reconnect. */
     val rememberedGrinderAddress: String? = null,
     val rememberedGrinderName: String? = null,
+    /** The remembered milk thermometer (#853; the same rule), its advertised
+     *  name, and its link. No screen shows them yet. */
+    val rememberedThermometerAddress: String? = null,
+    val rememberedThermometerName: String? = null,
+    val thermometer: ThermometerUi = ThermometerUi(),
     /** The owned grinder record linked to the grinder at [grinderLinkedAddress]. */
     val grinderLinkedAddress: String? = null,
     val grinderLinkedId: String? = null,
@@ -312,6 +317,9 @@ data class MainUiState(
      *  the device holding the machine; the hub's, from its snapshot, on a
      *  remote (which never runs dose follow itself). Null = none yet. */
     val doseFollow: coffee.crema.core.DoseFollowView? = null,
+    /** The milk probe (#853, alpha): this device's core's on the device
+     *  holding the machine; the hub's on a remote. Null = none seen yet. */
+    val milkProbe: coffee.crema.core.MilkProbeView? = null,
     /** The next cup as the core resolves it (#659, #662): dose, yield, brew
      *  temperature and pre-infusion, each with its source. What Brew, Quick
      *  Controls and the Scale target show; null until the first read. */
@@ -978,6 +986,13 @@ data class CupScaleUi(
      * Read-only — taken straight from `Event.ScaleConfig.serial`.
      */
     val serial: String? = null,
+)
+
+/** The milk thermometer's slice of [MainUiState] (#853): its link, and what
+ *  it is called ("Decent Temp") once it answered. */
+data class ThermometerUi(
+    val link: coffee.crema.ble.ThermometerBleManager.State = coffee.crema.ble.ThermometerBleManager.State.IDLE,
+    val name: String? = null,
 )
 
 /** The dose scale's slice of [MainUiState] (#665): its link, the remembered

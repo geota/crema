@@ -163,6 +163,9 @@ class ProxyController(
     /** The hub's dose follow on its own (#667), and a remote's apply of it. */
     private val snapshotDoseFollow: () -> String = { "" },
     private val applyDoseFollow: (String) -> Unit = {},
+    /** The hub's milk probe on its own (#853), and a remote's apply of it. */
+    private val snapshotMilkProbe: () -> String = { "" },
+    private val applyMilkProbe: (String) -> Unit = {},
     /** The devices this primary holds (DE1 + scale) for the relay roster. */
     private val roster: () -> List<DeviceInfo>,
     /** Whether (service, char) is snapshot-on-attach vs a counted live stream. */
@@ -1361,6 +1364,7 @@ class ProxyController(
             isSnapshotChar = isSnapshotChar,
             isRelayedService = isRelayedService,
             isRelayedDevice = isRelayedDevice,
+            isRelayedChar = { it != De1Uuids.BENGLE_SAMPLE },
             // Relayed user intent from a secondary → the machine command seam.
             controlHandler = { method, args, originId, originName ->
                 when (val outcome = handleRelayedControl(method, args, originId, originName)) {
@@ -1486,6 +1490,7 @@ class ProxyController(
             // The hub's grinder block between snapshots (grinder-ble §6.2).
             onGrinder = { applyGrinder(it) },
             onDoseFollow = { applyDoseFollow(it) },
+            onMilkProbe = { applyMilkProbe(it) },
             // Reflect the granted scope: view-only remotes can't control. The
             // hub's name labels the status line from now on ("Connected
             // through" only now, on Welcome, spec §2.6).
@@ -1809,6 +1814,11 @@ class ProxyController(
         synchronized(relayPushLock) { relayHub?.pushDoseFollow(snapshotDoseFollow()) }
     }
 
+    /** Push only the hub's milk probe to attached mirrors (#853). No-op off-primary. */
+    fun pushMilkProbe() {
+        synchronized(relayPushLock) { relayHub?.pushMilkProbe(snapshotMilkProbe()) }
+    }
+
     // ── Persisted proxy config ────────────────────────────────────────────────
 
     /** Read just the proxy role/host/port straight off `prefs.json`, synchronously,
@@ -1877,6 +1887,7 @@ class ProxyController(
         "DE1_WATER_LEVELS" -> De1Uuids.SERVICE to De1Uuids.WATER_LEVELS
         "DE1_SHOT_SETTINGS" -> De1Uuids.SERVICE to De1Uuids.SHOT_SETTINGS
         "DE1_MMR_READ" -> De1Uuids.SERVICE to De1Uuids.MMR_READ
+        "DE1_BENGLE_SAMPLE" -> De1Uuids.SERVICE to De1Uuids.BENGLE_SAMPLE
         else -> null
     }
 }

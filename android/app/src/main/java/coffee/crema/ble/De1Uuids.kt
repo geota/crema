@@ -4,6 +4,7 @@ import coffee.crema.core.De1SeedRead
 import coffee.crema.core.De1Subscription
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.WriteTarget
+import coffee.crema.core.de1ModelSubscriptions
 import coffee.crema.core.de1NotificationSource
 import coffee.crema.core.de1SeedReads
 import coffee.crema.core.de1Subscriptions
@@ -43,6 +44,9 @@ object De1Uuids {
     /** `A00D` ShotSample — the ~4–10 Hz telemetry notify stream. */
     val SHOT_SAMPLE: UUID = uuid(map.shotSample)
 
+    /** `A013` BengleShotSample — the Bengle's own sample, with its wired milk probe ([modelSubscriptions]). */
+    val BENGLE_SAMPLE: UUID = uuid(map.bengleSample)
+
     /** `A011` WaterLevels — tank-level notify. */
     val WATER_LEVELS: UUID = uuid(map.waterLevels)
 
@@ -80,6 +84,13 @@ object De1Uuids {
     val SUBSCRIPTIONS: List<De1Subscription> by lazy {
         Json.decodeFromString(ListSerializer(De1Subscription.serializer()), de1Subscriptions())
     }
+
+    /**
+     * What to subscribe to besides [SUBSCRIPTIONS] once the DE1's model is
+     * known — the core's table: a Bengle's own sample, else nothing.
+     */
+    fun modelSubscriptions(model: UInt): List<De1Subscription> =
+        Json.decodeFromString(ListSerializer(De1Subscription.serializer()), de1ModelSubscriptions(model))
 
     /** The connect-time seed reads, in read order — the core's table. */
     val SEED_READS: List<De1SeedRead> by lazy {

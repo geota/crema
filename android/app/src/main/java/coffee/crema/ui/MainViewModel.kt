@@ -443,6 +443,7 @@ class MainViewModel @JvmOverloads constructor(
     private val flowCalibrationStore = FlowCalibrationStore(app)
     /** The learned warm-ups (#671): device-local, never in a backup. */
     private val warmupModelStore = coffee.crema.settings.WarmupModelStore(app)
+    private val milkLeadStore = coffee.crema.settings.MilkLeadStore(app)
     /** This cup (#662), saved until it ends; device-local, never in a backup. */
     private val cupStore = coffee.crema.settings.CupStore(app)
     /** Water accumulation and the maintenance readouts ([MaintenanceController]). */
@@ -1130,6 +1131,7 @@ class MainViewModel @JvmOverloads constructor(
         disconnectDevices = {
             cancelPendingScalePairing()
             ble.disconnect(); connection.disconnectScale(); grinder.disconnect()
+            thermometerController.onRoleSwitch()
         },
         connectScale = { connectScale() },
         scaleAttachWanted = {
@@ -1144,6 +1146,8 @@ class MainViewModel @JvmOverloads constructor(
         applyGrinder = { remoteConfig.applyRemoteGrinder(it) },
         snapshotDoseFollow = { remoteConfig.doseFollowUpdateJson() },
         applyDoseFollow = { remoteConfig.applyRemoteDoseFollow(it) },
+        snapshotMilkProbe = { remoteConfig.milkProbeUpdateJson() },
+        applyMilkProbe = { remoteConfig.applyRemoteMilkProbe(it) },
         // The devices this primary holds: the DE1, plus the scale when one is
         // connected (issue 04) — its advertised name lets a secondary's scale
         // manager scan-match + re-derive the codec via connectScale.
@@ -1159,9 +1163,12 @@ class MainViewModel @JvmOverloads constructor(
         // streams — the DE1 ShotSample and the scale weight — stay live-only or
         // the mirror's core double-counts (issue 04; M1-PROTOCOL §5).
         isSnapshotChar = { _, char -> char != De1Uuids.SHOT_SAMPLE && char != scale.weightNotifyChar },
-        // Remotes see grinder summaries, never its raw GATT (grinder-ble §6.2).
-        isRelayedService = { it !in grinderController.serviceUuids },
-        isRelayedDevice = { address -> !grinderController.isGrinderAddress(address) },
+        // Remotes see grinder summaries, never its raw GATT (grinder-ble
+        // §6.2), and the hub's view of the milk probe, never the thermometer's.
+        isRelayedService = { it !in grinderController.serviceUuids && it !in thermometerController.serviceUuids },
+        isRelayedDevice = { address ->
+            !grinderController.isGrinderAddress(address) && !thermometerController.isThermometerAddress(address)
+        },
         firmwareHoldsLink = { runCatching { bridge.firmwareLocksWrites() }.getOrDefault(false) },
         onRoleStarting = { role, refind ->
             cancelPendingScalePairing()
@@ -1196,6 +1203,7 @@ class MainViewModel @JvmOverloads constructor(
             // Nor the dose link: back off the remote role (its own transport
             // in place now), the remembered dose scale connects again.
             if (role != "secondary") doseConnection.setRemoteRole(false)
+            thermometerController.onRoleApplied()
         },
         // The re-find reattached on a new port of the saved host: that is
         // the remote's target now (same role, same hub, nothing to drop).
@@ -1348,6 +1356,7 @@ class MainViewModel @JvmOverloads constructor(
             connection.setFirmwareFlashActive(active)
             doseConnection.setFirmwareFlashActive(active)
             grinderController.onFirmwareFlash(active)
+            thermometerController.onFirmwareFlash(active)
         },
         afterRelease = { session.afterFirmwareRelease() },
         restoreRunning = { restoreState() == coffee.crema.restore.RestoreState.RUNNING },
@@ -1611,6 +1620,56 @@ class MainViewModel @JvmOverloads constructor(
         applyFollowGrind = { grind -> machine.execute(MachineCommand.SetGrind(grind)) },
     )
 
+    /** The milk thermometer (#853, alpha): its BLE manager, and the controller
+     *  that owns its lifecycle. No screen shows it yet. */
+    private val thermometer = coffee.crema.ble.ThermometerBleManager(
+        transport = proxy.transport,
+        bridge = bridge,
+        recorder = bleRecorder,
+        onCoreOutput = lane::deliver,
+        onStatus = { line -> appendLog(line) },
+    )
+
+    private val thermometerController: ThermometerController = ThermometerController(
+        scope = viewModelScope,
+        lane = lane,
+        manager = thermometer,
+        bleScanner = bleScanner,
+        transport = proxy.transport,
+        uiState = { _ui.value },
+        updateUi = { transform -> _ui.update(transform) },
+        appendLog = { appendLog(it) },
+        persistPrefs = { persistPrefs() },
+    )
+
+    init {
+        // The milk probe's view: what a hub sends its remotes. A remote shows
+        // the hub's instead.
+        lane.on<Event.MilkProbe> { e ->
+            if (_ui.value.mirror == null) _ui.update { it.copy(milkProbe = e.content.view) }
+        }
+        lane.on<Event.MilkLeadChanged> {
+            val document = bridge.milkLeadJson()
+            viewModelScope.launch {
+                runCatching { milkLeadStore.save(document) }
+                    .onFailure { appendLog("Milk thermometer lead save failed: ${it.message}") }
+            }
+        }
+        // A Bengle's own sample, for its wired milk probe (#853). A remote
+        // reads the hub's view, not the sample.
+        lane.on<Event.MmrValue> { e ->
+            if (e.content.register == MmrRegister.MachineModel && _ui.value.multiDevice.proxyRole != "secondary") {
+                ble.onMachineModel(e.content.value)
+            }
+        }
+        // No steam is stopped by a probe until the Steam card can show and
+        // change the target, under its Alpha label (milk-probes spec §3.5):
+        // the core's own default is 60 °C. The probe is read and recorded.
+        // A new core with no DE1 has nothing to send, so the output is empty;
+        // the lane isn't open yet (handlers still register below).
+        bridge.setMilkStopTarget(null)
+    }
+
     /**
      * The device-connection controller (review #43) — DE1/scale connect and
      * disconnect verbs, the manager-state collectors, the Bluetooth-adapter
@@ -1644,6 +1703,7 @@ class MainViewModel @JvmOverloads constructor(
         // Foreground, unlock, Bluetooth back on, presence: the grinder too.
         kickOthers = { trigger ->
             grinderController.kickReconnect(trigger)
+            thermometerController.kickReconnect(trigger)
             doseConnection.kick(trigger)
         },
         onDe1Ready = {
@@ -2317,6 +2377,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch { scale.state.collect { coreTicker.onScaleState(it) } }
         // …and a grinder alone too: its first-reading and silence deadlines.
         viewModelScope.launch { grinder.state.collect { coreTicker.onGrinderState(it) } }
+        viewModelScope.launch { thermometer.state.collect { coreTicker.onThermometerState(it) } }
         // A hub sends its grinder block to its remotes when it changes, at
         // most twice a second (grinder-ble §6.2), on its own: a turning collar
         // doesn't re-send the snapshot and its custom profile. A remote's
@@ -2341,11 +2402,22 @@ class MainViewModel @JvmOverloads constructor(
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
         }
+        // …and its milk probe (#853), at the same pace.
+        viewModelScope.launch {
+            _ui.state.map { it.milkProbe.takeIf { _ -> it.mirror == null } }
+                .distinctUntilChanged()
+                .conflate()
+                .collect {
+                    runCatching { proxy.pushMilkProbe() }
+                    kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
+                }
+        }
         viewModelScope.launch {
             _ui.state.map { brewScaleSnapshot(it).takeIf { _ -> it.mirror == null } }
                 .distinctUntilChanged().collect { if (_ui.value.mirror == null) proxy.pushConfig() }
         }
         grinderController.start()
+        thermometerController.start()
         viewModelScope.launch {
             var scaleWasReady = false
             connection.state.collect { cs ->
@@ -2454,6 +2526,9 @@ class MainViewModel @JvmOverloads constructor(
                 // The learned warm-ups (#671); an unparsable blob loads empty.
                 runCatching { warmupModelStore.load().let { bridge.loadWarmupModelJson(it) } }
                     .onFailure { appendLog("Warm-up model seed failed: ${it.message}") }
+                // The thermometers' learned leads (#853), the same way.
+                runCatching { milkLeadStore.load().let { bridge.loadMilkLeadJson(it) } }
+                    .onFailure { appendLog("Milk thermometer lead load failed: ${it.message}") }
                 library.loadProfileMeta()
                 library.loadCustomProfiles()
                 // Seed the core's stop targets from the profile just restored.
@@ -4905,6 +4980,7 @@ class MainViewModel @JvmOverloads constructor(
         doseConnection.hydrate(p.doseScaleAddress, p.doseScaleName)
         settings.devicesRestored()
         grinderController.hydrate()
+        thermometerController.hydrate()
         // Companion associations: the system's list is the truth (a removal in
         // system settings wins over the stored id); restart presence observation.
         refreshCompanion()
@@ -5330,6 +5406,8 @@ class MainViewModel @JvmOverloads constructor(
         lane.post { runCatching { bridge.loadFlowCalibrationJson(null) } }
         // And no learned warm-ups (#671).
         lane.post { runCatching { bridge.loadWarmupModelJson(null) } }
+        // Nor learned thermometer leads (#853).
+        lane.post { runCatching { bridge.loadMilkLeadJson(null) } }
         // This cup goes with the rest (#662): the core starts an empty one.
         lane.post { runCatching { lane.applyJson(bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong())) } }
         // Every preference back to its default in memory too (barista name,
@@ -5373,6 +5451,7 @@ class MainViewModel @JvmOverloads constructor(
         sawModelStore.erase()
         flowCalibrationStore.erase()
         warmupModelStore.erase()
+        milkLeadStore.erase()
         cupStore.erase()
         // Sign-ins are personal data too (review 05 P2-1), and so are the
         // sync logs, settings and cursors (final review 04 P3-3).
@@ -5461,6 +5540,17 @@ class MainViewModel @JvmOverloads constructor(
 
     /** "Add Motto 80 to your grinders": add it from the catalogue and link it. */
     fun addConnectedGrinder() = grinderController.addAndLink()
+
+    // ── Milk thermometer — see [ThermometerController] ──────────────────────
+
+    /** Scan for a milk thermometer and connect it (#853). No screen calls these yet. */
+    fun connectThermometer() = thermometerController.connect()
+
+    /** Drop the thermometer's link, keeping it remembered. */
+    fun disconnectThermometer() = thermometerController.disconnect()
+
+    /** Forget the thermometer: it stops connecting by itself. */
+    fun forgetThermometer() = thermometerController.forget()
 
     // ── Scale — see [ScaleController] ───────────────────────────────────────
 
@@ -5647,6 +5737,7 @@ class MainViewModel @JvmOverloads constructor(
             connection.close()
             doseConnection.close()
             grinderController.close()
+            thermometerController.close()
             // The recorder is process-scoped: don't let it pin this VM.
             coffee.crema.diag.ReconnectTimelines.recorder.releaseOnFinished(timelineLogHook)
             // Close the transport last — it unregisters the Nordic environment's

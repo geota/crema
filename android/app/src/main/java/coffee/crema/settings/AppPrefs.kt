@@ -360,6 +360,9 @@ data class AppPrefs(
      *  a grinder's identity is stored like a scale's and the DE1's). */
     val grinderAddress: String? = null,
     val grinderName: String? = null,
+    /** The remembered milk thermometer (#853): stored like the grinder's. */
+    val thermometerAddress: String? = null,
+    val thermometerName: String? = null,
     /** The owned grinder record ([coffee.crema.core.Grinder] id) the grinder at
      *  [grinderLinkedAddress] is linked to (SPEC grinder-ble §6.1). Per device,
      *  beside the address it belongs to; not library data. */
@@ -644,6 +647,8 @@ private data class PersistedPrefs(
     val doseScaleFillBrew: Boolean = true,
     val grinderAddress: String? = null,
     val grinderName: String? = null,
+    val thermometerAddress: String? = null,
+    val thermometerName: String? = null,
     val grinderLinkedAddress: String? = null,
     val grinderLinkedId: String? = null,
     val proxyRole: String = "normal",
@@ -686,6 +691,8 @@ private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
     doseScaleFillBrew = doseScaleFillBrew,
     grinderAddress = grinderAddress,
     grinderName = grinderName,
+    thermometerAddress = thermometerAddress,
+    thermometerName = thermometerName,
     grinderLinkedAddress = grinderLinkedAddress,
     grinderLinkedId = grinderLinkedId,
     proxyRole = proxyRole,
@@ -726,6 +733,8 @@ private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSetting
     doseScaleFillBrew = doseScaleFillBrew,
     grinderAddress = grinderAddress,
     grinderName = grinderName,
+    thermometerAddress = thermometerAddress,
+    thermometerName = thermometerName,
     grinderLinkedAddress = grinderLinkedAddress,
     grinderLinkedId = grinderLinkedId,
     proxyRole = proxyRole,
@@ -854,6 +863,10 @@ data class ConfigSnapshot(
      *  Null from a hub without one. Also sent on its own in a
      *  `DoseFollowUpdate`. */
     val doseFollow: coffee.crema.core.DoseFollowView? = null,
+    /** The hub's milk probe (#853, alpha): what its core shows, for display.
+     *  A remote never stops a steam itself. Null from a hub that has seen no
+     *  probe. Also sent on its own in a [MilkProbeUpdate]. */
+    val milkProbe: coffee.crema.core.MilkProbeView? = null,
     /** The hub's dose scale (#667): its link and name; null = none. */
     val doseScale: DoseScaleSnapshot? = null,
     /** Display-only hub Brew scale identity and connection, independent of a remote's attachment. */
@@ -929,6 +942,17 @@ data class DoseFollowUpdate(
     val rev: Long,
     val doseFollow: coffee.crema.core.DoseFollowView? = null,
     val doseScale: DoseScaleSnapshot? = null,
+)
+
+/**
+ * The hub's milk probe on its own, in a `Frame.MilkProbe` (#853): a warming
+ * jug without the rest of the snapshot. [rev] comes from the same counter as
+ * [ConfigSnapshot.rev], so a remote keeps whichever of the two is newer.
+ */
+@Serializable
+data class MilkProbeUpdate(
+    val rev: Long,
+    val milkProbe: coffee.crema.core.MilkProbeView? = null,
 )
 
 /** Decode `prefs.json`'s text: the nested shape, or a pre-unification FLAT

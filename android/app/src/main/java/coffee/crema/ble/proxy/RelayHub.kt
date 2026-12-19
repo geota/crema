@@ -77,6 +77,12 @@ class RelayHub(
      */
     private val isRelayedDevice: (address: String) -> Boolean = { true },
     /**
+     * Whether a notification of `char` may reach a mirror. False for the
+     * Bengle's own sample (`0xA013`, #853): a remote's core ignores it, and
+     * shows the hub's [Frame.MilkProbe] instead.
+     */
+    private val isRelayedChar: (char: UUID) -> Boolean = { true },
+    /**
      * Per-client outbox capacity. Bounded, so a client that stops reading is
      * dropped (its link closes; it resyncs on reconnect) instead of growing the
      * primary's heap. Tests that need a tiny or unlimited outbox pass one.
@@ -143,7 +149,7 @@ class RelayHub(
         atMs: Long,
         src: String? = null,
     ) {
-        if (!isRelayedService(service) || !isRelayedDevice(address)) return
+        if (!isRelayedService(service) || !isRelayedDevice(address) || !isRelayedChar(char)) return
         val frame = Frame.Notify(address, service.toString(), char.toString(), Hex.encode(data), atMs, src)
         val key = cacheKey(address, char)
         val seq = seqGen.incrementAndGet()
@@ -218,6 +224,15 @@ class RelayHub(
     fun pushDoseFollow(json: String) {
         if (json.isEmpty()) return
         val frame = Frame.DoseFollow(json)
+        for (c in clients) if (c.approved) deliver(c, frame)
+    }
+
+    /** Push [json], the hub's milk probe on its own (a `MilkProbeUpdate`), to
+     *  every admitted secondary: a warming jug without the rest of the
+     *  snapshot (#853). */
+    fun pushMilkProbe(json: String) {
+        if (json.isEmpty()) return
+        val frame = Frame.MilkProbe(json)
         for (c in clients) if (c.approved) deliver(c, frame)
     }
 
