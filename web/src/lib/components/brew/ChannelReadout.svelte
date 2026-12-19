@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { longPress } from '#lib/a11y/long-press.js';
 	import Icon from '#lib/icons/Icon.svelte';
 	/**
 	 * `ChannelReadout` — one telemetry-channel tile, ported from the design's
@@ -29,7 +30,10 @@
 		onclick,
 		flash = false,
 		labelExtra,
-		note
+		note,
+		line,
+		onhold,
+		dimmed = false
 	}: {
 		/** Phosphor icon name (e.g. 'gauge', 'drop', 'thermometer', 'scales'). */
 		icon: string;
@@ -63,6 +67,12 @@
 		 * with two scales, #666: "Skale II · weighing…", "↻ now the cup").
 		 */
 		note?: string | null;
+		/** That line as markup, in place of `note` and the target (the vessel line, #670). */
+		line?: Snippet;
+		/** A long press or right click on the tile (the container picker, #670). */
+		onhold?: () => void;
+		/** The value isn't live: greyed (a lifted vessel's). */
+		dimmed?: boolean;
 	} = $props();
 
 	const hasSecondary = $derived(secondaryLabel != null && secondaryValue != null);
@@ -80,6 +90,7 @@
 	role={tappable ? 'button' : undefined}
 	tabindex={tappable ? 0 : undefined}
 	{onclick}
+	{@attach longPress(onhold)}
 	onkeydown={(e) => {
 		if (tappable && (e.key === 'Enter' || e.key === ' ')) {
 			e.preventDefault();
@@ -98,10 +109,12 @@
 			{#if labelExtra}<span class="crema-readout-extra">{@render labelExtra()}</span>{/if}
 		</div>
 		<div class="crema-readout-val">
-			<span class="crema-readout-num" style="color:{color}">{value}</span>
+			<span class="crema-readout-num" style="color:{dimmed ? 'var(--fg-3)' : color}">{value}</span>
 			<span class="crema-readout-unit">{unit}</span>
 		</div>
-		{#if note}
+		{#if line}
+			<div class="crema-readout-target">{@render line()}</div>
+		{:else if note}
 			<div class="crema-readout-target">{note}</div>
 		{:else if target != null}
 			<div class="crema-readout-target">target {target} {unit}</div>
@@ -126,6 +139,7 @@
 
 <style>
 	.crema-readout-extra {
+		min-width: 0;
 		margin-left: auto;
 	}
 	.crema-readout.has-secondary {
