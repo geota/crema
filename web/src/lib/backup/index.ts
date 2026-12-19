@@ -337,16 +337,16 @@ async function backupParts(): Promise<BackupParts | null> {
 		// none may land between the bags' snapshot and the walk's.
 		const before = await captureMark(history);
 		// The same for an ordinary shot (#1015): its row and its bag's debit
-		// land together, in this tab's memory. The rows recorded so far reach
-		// the store the walk reads before the bags are taken, and a shot
-		// finished while the walk begins changes the bags, so the walk then
-		// starts again. Otherwise a backup could carry a shot's debit with its
-		// bag's balance from before it, or the debit without the shot, and a
-		// restore would put that balance back wrong.
-		await getHistoryStore().queuedWritesLanded();
-		const customProfiles = storedCustomProfiles();
+		// land together, in this tab's memory. The bags are taken first, then
+		// the rows recorded so far reach the store the walk reads, so every
+		// debit in the bags has its shot in the walk. A shot finished from here
+		// until the walk has begun changes the bags, and the backup starts
+		// again: it would otherwise carry that shot beside its bag's balance
+		// from before it, and a restore would put the dose back in the bag.
 		// Tombstones too (#488 review S5): a restore keeps a bag deleted here deleted.
 		const beans = beanStore.allBeans;
+		await getHistoryStore().queuedWritesLanded();
+		const customProfiles = storedCustomProfiles();
 		// Tombstones too (#488 review SF1): a roaster deleted here stays deleted.
 		const roasters = beanStore.allRoasters;
 		// Every live shot, the ones past the view too, each whole (#310 P3w), as

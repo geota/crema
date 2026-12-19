@@ -101,3 +101,41 @@ it('the walk begins only once the rows recorded so far are written: none goes ou
 	await building;
 	expect(walk).toHaveBeenCalled();
 });
+
+it('a shot that finishes while the recorded rows are still being written is in the backup with its debit', async () => {
+	const beans = getBeanStore();
+	beans.upsertBean({ ...coerceBean({ id: BAG, name: 'Example bag' })!, bagSize: 250, remaining: 100 });
+	const source = getHistorySource();
+	const exportShots = source.exportShots.bind(source);
+	// As on stage 2: the walk reads the store, which has a row only once the
+	// write queued for it has landed.
+	let landed = 0;
+	const history = getHistoryStore();
+	let waits = 0;
+	vi.spyOn(history, 'queuedWritesLanded').mockImplementation(async () => {
+		const rows = history.shots.length;
+		// The shot completes during the first wait, which doesn't cover its row.
+		if (waits++ === 0) {
+			beans.debitBean(BAG, 18);
+			history.insertPulled(shot('shot:example', 18));
+		}
+		landed = rows;
+	});
+	vi.spyOn(source, 'exportShots').mockImplementation(async () => {
+		const all = await exportShots();
+		const stored = landed;
+		return {
+			...all,
+			total: stored,
+			async *pass() {
+				let n = 0;
+				for await (const s of all.pass()) if (n++ < stored) yield s;
+			}
+		};
+	});
+
+	const built = await buildBackupJsonl('test');
+
+	expect(built?.contents.shots).toBe(1);
+	expect(backedUpRemaining(built!.jsonl)).toBe(82);
+});
