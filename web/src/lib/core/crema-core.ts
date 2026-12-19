@@ -4976,6 +4976,12 @@ export interface De1Uuids {
 	mmrWrite: string;
 	/** `A00D` ShotSample — the ~4–10 Hz telemetry notify stream. */
 	shotSample: string;
+	/**
+	 * `A013` BengleShotSample — the Bengle's own sample (notify), which holds
+	 * its wired milk probe. A classic DE1 doesn't have it: see
+	 * [`de1_model_subscriptions`].
+	 */
+	bengleSample: string;
 	/** `A00E` StateInfo — the 2-byte machine state + substate notify. */
 	stateInfo: string;
 	/**
