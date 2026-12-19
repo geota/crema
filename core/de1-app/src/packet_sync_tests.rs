@@ -740,6 +740,38 @@ fn a_failed_seed_read_changes_no_timeout_mid_steam() {
     assert!(core.on_tick(31_000).commands.is_empty(), "once");
 }
 
+/// #1130 review: with the seed read failed, the user turns the steam heater
+/// off just before steam starts at the group head. The guard holds the
+/// packets, the sweep's and the edit's; the heater still goes off during that
+/// steam, whatever its timer. Any other target waits for the next idle DE1.
+#[test]
+fn steam_off_reaches_a_steaming_de1_whose_timeout_is_unknown() {
+    for (target_c, sent_mid_steam) in [(0.0, true), (100.0, true), (140.0, false)] {
+        let mut core = connected(volume(150.0));
+        let _ = core.de1_link_lost();
+        let _ = state(&mut core, 2, 0, 100);
+        let sweep = core.connect_sweep(&sweep_settings(), 200);
+        let mut edit = targets(volume(150.0));
+        edit.steam_temp_c = target_c;
+        let queued = core.set_steam_hotwater_targets(&edit);
+        let _ = state(&mut core, 5, 7, 300);
+        let mut mid_steam = Vec::new();
+        for data in [idle_only_bytes(&sweep), idle_only_bytes(&queued)].concat() {
+            let out = core.shot_settings_write_result(&data, false);
+            assert!(idle_only_bytes(&out).is_empty());
+            mid_steam.extend(packets(&out).iter().map(|p| p.steam_temp_c));
+        }
+        let expected = if sent_mid_steam { vec![0.0] } else { vec![] };
+        assert_eq!(mid_steam, expected, "target {target_c} °C");
+        let idle = state(&mut core, 2, 0, 30_000);
+        assert_eq!(
+            idle_only_bytes(&idle).is_empty() && packets(&idle).is_empty(),
+            sent_mid_steam,
+            "target {target_c} °C: what waited goes on the idle DE1"
+        );
+    }
+}
+
 /// Validation P3-4: during a firmware flash the packet is neither written
 /// nor recorded, so it goes out once the flash is over.
 #[test]

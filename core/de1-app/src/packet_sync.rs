@@ -505,12 +505,14 @@ impl CremaCore {
             if let Some(held) = self.steam_timeout_on_de1 {
                 packet.steam_timeout_s = f32::from(held);
             } else if !pour
+                && steam_heats(packet.steam_temp_c)
                 && self
                     .last_state
                     .is_some_and(|s| s.state == MachineState::Steam)
             {
                 // Not known (the seed read failed): no packet can keep it, so
-                // none goes mid-steam. The next idle DE1 gets it (#1095).
+                // none goes mid-steam, except one that turns the heater off.
+                // The next idle DE1 gets it (#1095).
                 return false;
             }
         }
