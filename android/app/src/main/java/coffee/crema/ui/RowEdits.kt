@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import coffee.crema.beans.LibraryStore
 import coffee.crema.core.Bean
+import coffee.crema.core.Container
 import coffee.crema.core.Grinder
 import coffee.crema.core.Roaster
 import coffee.crema.history.ShotRow
@@ -44,6 +45,8 @@ typealias RoasterView = RowView<Roaster>
 typealias RoasterRows = Rows<Roaster>
 typealias GrinderView = RowView<Grinder>
 typealias GrinderRows = Rows<Grinder>
+typealias ContainerView = RowView<Container>
+typealias ContainerRows = Rows<Container>
 
 /** [rows], all of them, read as [shown]: a bean view leaves tombstones out. */
 private class ViewOf<T>(val rows: List<T>, private val shown: List<T> = rows) : AbstractList<T>(), RowView<T> {
@@ -80,6 +83,13 @@ fun beanViewOf(rows: List<Bean>): BeanView = ViewOf(rows, rows.filter { it.delet
  */
 fun roasterViewOf(rows: List<Roaster>): RoasterView = ViewOf(rows, rows.filter { it.deletedAt == null })
 
+/**
+ * The containers as the state hands them out (#670): a tombstone (deleted
+ * here, kept so a restore doesn't bring it back) is left out. Edits get every
+ * row, and [withTombstones] reads them all.
+ */
+fun containerViewOf(rows: List<Container>): ContainerView = ViewOf(rows, rows.filter { it.deletedAt == null })
+
 /** Every row, tombstones included: what the sync, the library file, backups and restores take. */
 fun <T> RowView<T>.withTombstones(): List<T> = (this as ViewOf<T>).rows
 
@@ -104,7 +114,7 @@ fun <T> Rows<T>.with(next: List<T>): Rows<T> = EditOf(next)
 fun <T> Rows<T>.with(stale: RowView<T>): Rows<T> = error("unreachable")
 
 /** Everything [UiStore.edit] can change, at once. The shot history isn't here: its rows are the store's (#310 A3b). */
-data class LibraryRows(val beans: BeanRows, val roasters: RoasterRows, val grinders: GrinderRows)
+data class LibraryRows(val beans: BeanRows, val roasters: RoasterRows, val grinders: GrinderRows, val containers: ContainerRows)
 
 /** Change rows in one atomic write: see [UiStore.edit]. */
 typealias EditRows = (rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState) -> Unit
@@ -179,6 +189,7 @@ class UiStore(initial: MainUiState) {
         val lib = snapshot.library
         flow.update {
             it.copy(beans = beanViewOf(lib.beans), roasters = roasterViewOf(lib.roasters), grinders = rowViewOf(lib.grinders),
+                containers = containerViewOf(lib.containers),
                 activeBeanId = lib.activeBeanId, activeGrinderId = lib.activeGrinderId)
         }
         stamp = snapshot
@@ -200,18 +211,19 @@ class UiStore(initial: MainUiState) {
     fun edit(rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState = { it }) = synchronized(libraryGate) {
         requireLibraryWritable()
         flow.update { current ->
-            val edited = rows(LibraryRows(current.beans.forEdit(), current.roasters.forEdit(), current.grinders.forEdit()))
+            val edited = rows(LibraryRows(current.beans.forEdit(), current.roasters.forEdit(), current.grinders.forEdit(), current.containers.forEdit()))
             rest(current).copy(
                 beans = beanViewOf((edited.beans as EditOf<Bean>).rows),
                 roasters = roasterViewOf((edited.roasters as EditOf<Roaster>).rows),
                 grinders = edited.grinders.forState(),
+                containers = containerViewOf((edited.containers as EditOf<Container>).rows),
             )
         }
     }
 
     private fun MainUiState.keepingRowsOf(current: MainUiState): MainUiState =
-        if (beans === current.beans && roasters === current.roasters && grinders === current.grinders) this
-        else copy(beans = current.beans, roasters = current.roasters, grinders = current.grinders)
+        if (beans === current.beans && roasters === current.roasters && grinders === current.grinders && containers === current.containers) this
+        else copy(beans = current.beans, roasters = current.roasters, grinders = current.grinders, containers = current.containers)
 
     private fun <T> RowView<T>.forEdit(): Rows<T> = EditOf((this as ViewOf<T>).rows)
 

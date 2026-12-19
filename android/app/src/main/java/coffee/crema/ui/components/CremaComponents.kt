@@ -1571,6 +1571,8 @@ fun CremaTextField(
     keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default,
     /** Autofill hint (e.g. `ContentType.Username` / `ContentType.Password`), so a password manager can fill it. */
     contentType: androidx.compose.ui.autofill.ContentType? = null,
+    /** The field's name for TalkBack, when its title is in the host row and not in [label]. */
+    fieldName: String? = null,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1595,8 +1597,11 @@ fun CremaTextField(
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier.fillMaxWidth().then(
-                    if (contentType != null) {
-                        Modifier.semantics { this.contentType = contentType }
+                    if (contentType != null || fieldName != null) {
+                        Modifier.semantics {
+                            contentType?.let { this.contentType = it }
+                            fieldName?.let { this.contentDescription = it }
+                        }
                     } else {
                         Modifier
                     },

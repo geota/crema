@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -118,6 +119,8 @@ import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.Bean
 import coffee.crema.core.ExitMetric
 import coffee.crema.core.MachineState
+import coffee.crema.core.ScaleRole
+import coffee.crema.core.VesselReadout
 import coffee.crema.core.ModeTargets
 import coffee.crema.core.StopReason
 import coffee.crema.core.TimeToReadyView
@@ -162,6 +165,12 @@ import coffee.crema.ui.components.MessageAnchorSlot
 import coffee.crema.ui.components.brewStatusOf
 import coffee.crema.ui.components.messageAnchor
 import coffee.crema.ui.components.EmptyBagBanner
+import coffee.crema.ui.components.VesselChip
+import coffee.crema.ui.components.VesselLine
+import coffee.crema.ui.components.VesselSheet
+import coffee.crema.ui.components.VesselSheets
+import coffee.crema.ui.cupScaleBusy
+import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.components.CremaFreshnessChip
 import coffee.crema.ui.components.CremaHeaderBlock
 import coffee.crema.ui.components.HeaderBlockLine
@@ -210,6 +219,18 @@ fun BrewScreen(
     val activeBean = ui.beans.firstOrNull { it.id == ui.activeBeanId }
     val running = ui.shotInProgress
     val espressoActive = ui.machineStateName == MachineState.Espresso
+    // The container on each scale (#670): its picker and ledger. Closed while a
+    // shot or hot water runs, so a sheet is never over Stop.
+    val remote = ui.multiDevice.proxyRole == "secondary"
+    var vesselSheet by remember { mutableStateOf<VesselSheet?>(null) }
+    LaunchedEffect(ui.cupScaleBusy) { if (ui.cupScaleBusy) vesselSheet = null }
+    val openVessel = { kind: VesselSheet.Kind, role: ScaleRole -> if (!ui.cupScaleBusy) vesselSheet = VesselSheet(kind, role) }
+    VesselSheets(
+        vm, ui, vesselSheet,
+        onTare = { role -> if (role == ScaleRole.Dose) vm.tareDoseScale() else vm.tapToTare() },
+        onEdit = { vm.openDevicesTab("scale"); onNav("scale") },
+        onClose = { vesselSheet = null },
+    )
     var quickOpen by remember { mutableStateOf(false) }
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
     val manualRecipe = ui.manualRecipe()
@@ -515,15 +536,18 @@ fun BrewScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     // Tap-to-tare (issue #37): the weight card doubles as a tare
-                    // button while a scale is connected and no shot is pulling
-                    // (a mid-shot tare would corrupt stop-at-weight).
+                    // button while a scale is connected. During a shot nothing is
+                    // sent (it would corrupt stop-at-weight) and the tap says why.
                     LiveReadouts(vm.live) { live ->
                         ChannelsRow(
                             ui = ui,
                             live = live,
                             active = active,
-                            onTareScale = if (scaleConnected && !espressoActive) vm::tareScale else null,
+                            onTareScale = if (scaleConnected) vm::tapToTare else null,
                             onTareDose = vm::tareDoseScale,
+                            onChip = { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, role, vessel) { openVessel(VesselSheet.Kind.PICKER, role) } },
+                            onHold = if (remote) null else { role -> openVessel(VesselSheet.Kind.PICKER, role) },
+                            onLedger = if (espressoActive) null else { role -> openVessel(VesselSheet.Kind.LEDGER, role) },
                             flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = false, onOpen = vm.flowCal::open) },
                         )
                     }
@@ -669,7 +693,7 @@ fun BrewScreen(
                     unsavedGrindExplanation = ui.unsavedGrindExplanation(),
                     onGrind = { vm.setQcGrind(it.toFloat()) },
                     onGrindText = vm::setQcGrindText,
-                    doseLine = ui.doseStepperLine(),
+                    doseLine = ui.doseStepperLine(coffee.crema.ui.rememberDoseVesselLine(ui, vm.live)),
                     onDoseAction = vm::onDoseStepperAction,
                     grinderApplyNote = ui.grinderApplyNote(),
                     onUndoGrinderApply = vm::undoGrinderApply,
@@ -2237,6 +2261,10 @@ private fun ChannelsRow(
     onTareScale: (() -> Unit)? = null,
     /** Tares the dose scale while the weight chip shows it (#665). */
     onTareDose: (() -> Unit)? = null,
+    /** The vessel on the shown scale (#670): its chip, the picker, what's in it. */
+    onChip: (ScaleRole, VesselReadout) -> Unit = { _, _ -> },
+    onHold: ((ScaleRole) -> Unit)? = null,
+    onLedger: ((ScaleRole) -> Unit)? = null,
     /** The flow calibration chip (#674), in the Flow card's label row. */
     flowChip: @Composable () -> Unit = {},
 ) {
@@ -2322,26 +2350,51 @@ private fun ChannelsRow(
     }
     // The one weight chip (#665, Option A): the dose scale until the shot,
     // the cup during it and its result after; today's tile with one scale.
-    val chip = coffee.crema.ui.weightChip(ui.weightChipInput(live, yieldG = ui.resolvedCup?.yieldG?.value ?: active?.yieldOut))
+    val cupVessel = rememberVessel(ui, live, ScaleRole.Cup)
+    val doseVessel = rememberVessel(ui, live, ScaleRole.Dose)
+    val chip = coffee.crema.ui.weightChip(
+        ui.weightChipInput(live, yieldG = ui.resolvedCup?.yieldG?.value ?: active?.yieldOut, noTare = doseVessel?.doseLine != null),
+    )
     val weightCard: @Composable (Modifier) -> Unit = { m ->
         if (chip.scale == coffee.crema.ui.ChipScale.DOSE) {
             val dose = convertWeight(chip.valueG?.coerceAtLeast(0f), ui.weightUnit)
+            // A step's own measure, else the dose as ever; its note already says "no tare needed".
+            val step = doseVessel?.takeIf { it.progress != null }
             ChannelCard(
                 m, primLabel = chip.label, primIcon = "scales", primColor = tel.weight,
-                primValue = dose.value, primUnit = dose.unit,
+                primValue = step?.number ?: dose.value, primUnit = step?.unit ?: dose.unit,
                 secLabel = null, secColor = tel.weight2, secValue = "", secUnit = "",
                 target = chip.sub,
                 onTap = onTareDose,
-                primExtra = { if (chip.weighed) coffee.crema.ui.components.DoseStepperBadge("weighed") },
+                onHold = onHold?.takeIf { ui.doseScale.link == ScaleBleManager.State.READY }?.let { hold -> { hold(ScaleRole.Dose) } },
+                primExtra = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        doseVessel?.let { VesselChip(it, { onChip(ScaleRole.Dose, it) }, Modifier.weight(1f, fill = false)) }
+                        if (chip.weighed) coffee.crema.ui.components.DoseStepperBadge("weighed")
+                    }
+                },
+                line = doseVessel?.takeIf { it.progress != null || it.warns || it.muted }?.let { v ->
+                    { VesselLine(v, onLedger?.let { open -> { open(ScaleRole.Dose) } }, lead = chip.sub) }
+                },
             )
         } else {
+            val running = ui.machineStateName == MachineState.Espresso
+            val target = active?.let { "target ${formatWeight(it.yieldOut, ui.weightUnit)}" }
             ChannelCard(
-                m, primLabel = chip.label, primIcon = "scales", primColor = tel.weight,
-                primValue = weight.value, primUnit = weight.unit,
+                m, primLabel = chip.label, primIcon = "scales",
+                // A lifted vessel's number isn't live.
+                primColor = tel.weight,
+                primValue = cupVessel?.number ?: weight.value, primUnit = cupVessel?.unit ?: weight.unit,
                 secLabel = "Flow", secColor = tel.weight2,
                 secValue = fmt(live.scaleFlowGPerS), secUnit = "g/s",
-                target = chip.sub ?: active?.let { "target ${formatWeight(it.yieldOut, ui.weightUnit)}" },
+                target = chip.sub ?: target,
                 onTap = onTareScale,
+                onHold = onHold?.takeIf { onTareScale != null }?.let { hold -> { hold(ScaleRole.Cup) } },
+                primExtra = { cupVessel?.let { VesselChip(it, { onChip(ScaleRole.Cup, it) }) } },
+                line = cupVessel?.let { v ->
+                    { VesselLine(v, onLedger?.let { open -> { open(ScaleRole.Cup) } }, lead = chip.sub ?: target.takeIf { running }) }
+                },
+                dimmed = cupVessel?.let { it.muted && it.unit.endsWith("held") } == true,
             )
         }
     }
@@ -2385,9 +2438,20 @@ private fun ChannelCard(
     onTap: (() -> Unit)? = null,
     /** At the end of the primary label row (the flow calibration chip). */
     primExtra: @Composable () -> Unit = {},
+    /** A long press on a tappable card (the container picker, #670). */
+    onHold: (() -> Unit)? = null,
+    /** In place of [target] (the vessel line, #670). */
+    line: (@Composable () -> Unit)? = null,
+    /** The value isn't live: greyed (a lifted vessel's). */
+    dimmed: Boolean = false,
 ) {
     // Clip before clickable so the tap ripple honours the card's rounded shape.
-    CremaCard(if (onTap != null) modifier.clip(MaterialTheme.shapes.medium).clickable(onClick = onTap) else modifier) {
+    val tap = if (onTap == null) Modifier else Modifier.clip(MaterialTheme.shapes.medium).combinedClickable(
+        onLongClickLabel = if (onHold != null) "Which container?" else null,
+        onLongClick = onHold,
+        onClick = onTap,
+    )
+    CremaCard(modifier.then(tap)) {
         // proto v2 .brew-channel padding: 9px vertical / 13px horizontal (compact).
         Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // Primary (left).
@@ -2395,14 +2459,19 @@ private fun ChannelCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PhIcon(primIcon, sizeDp = 14, tint = primColor)
                     Eyebrow(primLabel, color = primColor)
-                    Spacer(Modifier.weight(1f))
-                    primExtra()
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { primExtra() }
                 }
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(primValue, style = CremaTheme.readout.readoutSm.copy(fontSize = 24.sp, lineHeight = 26.sp), color = primColor, maxLines = 1, softWrap = false)
+                    Text(
+                        primValue,
+                        style = CremaTheme.readout.readoutSm.copy(fontSize = 24.sp, lineHeight = 26.sp),
+                        color = if (dimmed) MaterialTheme.colorScheme.onSurfaceVariant else primColor, maxLines = 1, softWrap = false,
+                    )
                     Text(" $primUnit", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
                 }
-                if (target != null) {
+                if (line != null) {
+                    line()
+                } else if (target != null) {
                     Text(target, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

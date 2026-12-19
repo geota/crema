@@ -2726,7 +2726,7 @@ class LibraryController(
         val userRecipes = recipeRows()
         // Every row the store holds (#310 A3b), each read whole one at a time by the walk.
         val shots = historyRows()
-        val noData = customs.isEmpty() && s.beans.isEmpty() && s.roasters.isEmpty() && shots.isEmpty() &&
+        val noData = customs.isEmpty() && s.beans.isEmpty() && s.roasters.isEmpty() && s.grinders.isEmpty() && s.containers.isEmpty() && shots.isEmpty() &&
             userRecipes.isEmpty() && s.customMethods.isEmpty() && !hasRuns
         val noProfileOrg = pinnedIds.isEmpty() && hiddenIds.isEmpty() &&
             s.lastRecipeByMethod.isEmpty() && s.hiddenBuiltinRecipes.isEmpty()
@@ -3067,6 +3067,8 @@ class LibraryController(
                 deletedRoasters = s.roasters.withTombstones().filter { it.deletedAt != null }.map { it.id },
                 // #488: grinder records, archived and tombstones included, and the device's pointer.
                 grinders = s.grinders.map { it.id },
+                // #670: every container row, tombstones too, so a Merge keeps one deleted here deleted.
+                containers = s.containers.withTombstones().map { it.id },
                 activeGrinderId = s.activeGrinderId,
                 profiles = customProfilesJson.mapNotNull { profileIdOf(it, json) },
                 // Every stored row, tombstones and opaque rows included.
@@ -3122,6 +3124,7 @@ class LibraryController(
                         beans = rows.beans.with(coffee.crema.restore.nextRows(rows.beans, records.parsed.beans, plan.beans) { it.id }),
                         roasters = rows.roasters.with(coffee.crema.restore.nextRows(rows.roasters, records.parsed.roasters, plan.roasters) { it.id }),
                         grinders = rows.grinders.with(coffee.crema.restore.nextRows(rows.grinders, records.parsed.grinders, plan.grinders) { it.id }),
+                        containers = rows.containers.with(coffee.crema.restore.nextRows(rows.containers, records.parsed.containers, plan.containers) { it.id }),
                     ).let { next -> next.copy(beans = next.beans.with(keepingGrinds(next.beans, rows.beans, plan.beansKeepGrinds))) }
                 },
                 // No bean or grinder is picked for the user: an active one the backup lacks goes, and "none" lasts.
@@ -3577,7 +3580,7 @@ class LibraryController(
         // Gone from every reader at once; the disk half erases the store ([eraseStoredData]).
         historyStore.forget(historyRows().map { it.id })
         editRows(
-            { it.copy(beans = it.beans.with(emptyList()), roasters = it.roasters.with(emptyList()), grinders = it.grinders.with(emptyList())) },
+            { it.copy(beans = it.beans.with(emptyList()), roasters = it.roasters.with(emptyList()), grinders = it.grinders.with(emptyList()), containers = it.containers.with(emptyList())) },
             { it.copy(activeBeanId = null, activeProfileId = null, activeGrinderId = null, profileCleared = false, profileLastUsed = emptyMap()) },
         )
         // Back to a fresh install's selection.
@@ -4454,6 +4457,56 @@ class LibraryController(
         upsertGrinder(merged)
         if (uiState().activeGrinderId == base.id) pushConfig()
         return true
+    }
+
+    // ── Containers (#670) ───────────────────────────────────────────────────
+
+    /**
+     * Save the Containers sheet: over container [id], or as a new one when
+     * [id] is null or gone (deleted since, so nothing typed is lost). Null
+     * when saved, else why it can't be.
+     */
+    fun saveContainer(id: String?, draft: coffee.crema.core.ContainerDraft, now: Long = System.currentTimeMillis()): String? {
+        val existing = id?.let { i -> uiState().containers.firstOrNull { it.id == i } }
+        val out = runCatching {
+            if (existing != null) coffee.crema.beans.editContainer(existing, draft, now) else coffee.crema.beans.addContainer(draft, now)
+        }.getOrElse {
+            appendLog("Save container failed: ${it.message}")
+            return "Couldn't save this container"
+        }
+        return when (out) {
+            is coffee.crema.core.ContainerEdit.Refused -> out.details
+            is coffee.crema.core.ContainerEdit.Saved -> {
+                putContainer(out.details)
+                null
+            }
+        }
+    }
+
+    /** Delete container [id]: its tombstone stays, so a restore can't bring it back. */
+    fun deleteContainer(id: String, now: Long = System.currentTimeMillis()) {
+        val existing = uiState().containers.firstOrNull { it.id == id } ?: return
+        val gone = runCatching { coffee.crema.beans.deleteContainer(existing, now) }.getOrElse {
+            appendLog("Delete container failed: ${it.message}")
+            return
+        }
+        putContainer(gone)
+    }
+
+    /** [container] into the library, replacing the row with its id. */
+    private fun putContainer(container: coffee.crema.core.Container) {
+        editRows(
+            { rows ->
+                val next = if (rows.containers.any { it.id == container.id }) {
+                    rows.containers.map { if (it.id == container.id) container else it }
+                } else {
+                    rows.containers + container
+                }
+                rows.copy(containers = rows.containers.with(next))
+            },
+            { it },
+        )
+        persistLibrary()
     }
 
     /** The bag's newest grind per grinder, from the history this device holds. */
