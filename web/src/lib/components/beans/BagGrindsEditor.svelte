@@ -395,18 +395,18 @@
 			>
 				<TrashIcon aria-hidden="true" />
 			</button>
+			{#if r.settable}
+				<BagGrindSettings
+					settings={r.row.settings}
+					settable={r.settable}
+					presetId={grinderById(r.row.grinderId)?.presetId || undefined}
+					presets={app?.grinderPresetsFor(r.row.grinderId) ?? null}
+					live={liveSettings(r.row.grinderId, reading)}
+					label={r.label}
+					onChange={(settings) => update(r.key, { settings })}
+				/>
+			{/if}
 		</div>
-		{#if r.settable}
-			<BagGrindSettings
-				settings={r.row.settings}
-				settable={r.settable}
-				presetId={grinderById(r.row.grinderId)?.presetId || undefined}
-				presets={app?.grinderPresetsFor(r.row.grinderId) ?? null}
-				live={liveSettings(r.row.grinderId, reading)}
-				label={r.label}
-				onChange={(settings) => update(r.key, { settings })}
-			/>
-		{/if}
 	{/each}
 
 	<div class="bgg-add">
@@ -443,6 +443,8 @@
 	}
 	.bgg-row {
 		display: flex;
+		/* The grinder's settings take a line of their own in the row's box. */
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 10px;
 		min-height: 56px;
@@ -571,7 +573,6 @@
 	}
 	@media (max-width: 680px) {
 		.bgg-row {
-			flex-wrap: wrap;
 			row-gap: 6px;
 		}
 		.bgg-text {
