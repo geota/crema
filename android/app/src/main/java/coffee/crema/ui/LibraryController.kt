@@ -3600,6 +3600,9 @@ class LibraryController(
         val libraryStayed = library.erase()
         if (libraryStayed.isEmpty()) uiStore.resetLibraryStamp(library.loadSnapshot())
         val historyStayed = historyStore.erase()
+        // A lost or unreadable store's banner goes with it, but not when a file stayed:
+        // a restore still refuses then, and the banner says why.
+        if (historyStayed.isEmpty()) updateUi { it.copy(historyHealth = historyStore.health, historyLost = null, historyError = null, historyFlipError = null) }
         customProfileStore.erase()
         pinnedProfileStore.erase()
         hiddenProfileStore.erase()
