@@ -1484,7 +1484,7 @@ mod recipe_overlay {
         let _ = state(&mut core, 6, 5, 60_000);
         let _ = state(&mut core, 2, 0, 70_000);
         assert!(core.pending_recipe_handoffs.is_empty());
-        assert!(core.recipe_water_claim.is_none());
+        assert!(core.recipe_rowless_claim.is_none());
         assert_eq!(ml(&core), 150.0);
     }
 

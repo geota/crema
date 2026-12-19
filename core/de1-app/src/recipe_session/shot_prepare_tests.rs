@@ -502,13 +502,14 @@ fn a_flow_in_flight_holds_the_end_until_it_is_over() {
         &[("s_shot0001", &latte)],
     );
     let _ = core.on_tick(1_000);
-    core.recipe_water_started(Duration::from_millis(2_000));
-    assert!(core.recipe_water_claim.is_some());
+    core.recipe_rowless_started(MachineSession::Water, Duration::from_millis(2_000));
+    assert!(core.recipe_rowless_claim.is_some());
     pick(&mut core, 3_000);
     let _ = core.on_tick(4_000);
     assert_eq!(phase(&core), RunPhase::Running);
     let mut out = CoreOutput::default();
-    core.recipe_water_completed(
+    core.recipe_rowless_completed(
+        MachineSession::Water,
         Duration::from_secs(8),
         Duration::from_millis(5_000),
         &mut out,

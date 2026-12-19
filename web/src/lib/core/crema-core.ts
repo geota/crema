@@ -11091,7 +11091,10 @@ export interface SteamHotWaterTargets {
 export enum SteamMilkStatus {
 	/** "Steam from milk weight" is off. */
 	Off = "off",
-	/** A recipe is armed or running: its Steam step sets the time (#855). */
+	/**
+	 * A recipe is armed or running: its Steam step sets the time, and
+	 * `seconds` is the one it sets from milk (#855).
+	 */
 	Recipe = "recipe",
 	/**
 	 * The steam heater is off (0 °C, or 1–134 °C snapped to it): nothing

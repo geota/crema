@@ -53,12 +53,24 @@
 //!   pending and the drive at the end of that notification, at the first
 //!   non-flow state, writes the user's packet back. A second press pours
 //!   the user's dose.
+//! - **A recipe's Steam step** (§3.6, M1) works the same way, for the step a
+//!   steam would count for ([`de1_domain::RecipeRun::pending_steam`]):
+//!   - Its **time** stands in from the arm on, on the idle rule above, so
+//!     the group head steams for it: by milk, the calibrated time for the
+//!     milk weighed (else the step's grams); else the step's seconds
+//!     ([`crate::steam_milk`]). A time the user types wins.
+//!   - Its **heater temperature** stands in only once the run has started,
+//!     and only over a heater the user has on: it never lights one set to 0.
+//!   - **Eco** is off while it is pending in a started run (M2), so the
+//!     steam is hot by the time the shot is done. Arming a recipe warms
+//!     nothing: an armed recipe is often just the machine's resting state
+//!     (Decenza #1782).
 
 use std::time::Duration;
 
 use de1_domain::{
-    HOT_WATER_FIRMWARE, HotWaterContext, HotWaterDose, HotWaterMode, HotWaterTarget, PendingWater,
-    resolve_hot_water, sanitize_hot_water_dose,
+    HOT_WATER_FIRMWARE, HotWaterContext, HotWaterDose, HotWaterMode, HotWaterTarget, PendingSteam,
+    PendingWater, RecipeRun, STEAM_TEMP_MIN_C, resolve_hot_water, sanitize_hot_water_dose,
 };
 use de1_protocol::{MachineState, ShotSettings};
 
@@ -111,6 +123,12 @@ pub(crate) struct LinkSession {
 /// A finite value above 0: a recipe value the packet may carry.
 fn positive(v: Option<f32>) -> Option<f32> {
     v.filter(|x| x.is_finite() && *x > 0.0)
+}
+
+/// A steam target the heater runs at: the packet's clamp snaps anything
+/// lower to 0, off.
+fn steam_heats(temp_c: f32) -> bool {
+    temp_c >= STEAM_TEMP_MIN_C
 }
 
 /// The states a packet write waits out: water is flowing.
@@ -210,11 +228,11 @@ impl CremaCore {
         }
     }
 
-    /// Keep `targets`, the dose clamped. While a time from milk is set, the
-    /// user's own steam time is kept: the targets carry an echo of the
-    /// read-back, and the user's edit comes through
+    /// Keep `targets`, the dose clamped. While a time from milk or a
+    /// recipe's Steam step is set, the user's own steam time is kept: the
+    /// targets carry an echo of the read-back, and the user's edit comes through
     /// [`set_steam_time`](Self::set_steam_time) (#847).
-    /// A time that is neither the user's nor the one from milk is the user's
+    /// A time that is neither the user's nor the one set is the user's
     /// new time, though (#1095): a shell still on the bulk setter.
     pub(crate) fn store_steam_hotwater_targets(&mut self, targets: &SteamHotWaterTargets) {
         let prev = self
@@ -223,7 +241,7 @@ impl CremaCore {
             .as_ref()
             .map(|t| t.steam_timeout_s);
         let same = |a: f32, b: f32| (a - b).abs() < 0.5;
-        let steam_timeout_s = match (prev, self.steam_milk.override_s()) {
+        let steam_timeout_s = match (prev, self.steam_time_override()) {
             (Some(prev), Some(applied))
                 if same(targets.steam_timeout_s, prev)
                     || same(targets.steam_timeout_s, applied) =>
@@ -274,25 +292,73 @@ impl CremaCore {
         serde_json::to_string(&self.hot_water_target()).unwrap_or_else(|_| "null".to_owned())
     }
 
-    /// `recipe_overlay` (recipes-unified §3.6): the attributed run's
-    /// pending Water step, whose values stand in for the user's in the
-    /// packet until a pour counted for it (or Skip, End, parking) moves the
-    /// run on (see the module docs). A run that doesn't count flows (the
+    /// `recipe_overlay` (recipes-unified §3.6): the attributed run, whose
+    /// pending Water and Steam steps' values stand in for the user's in the
+    /// packet until a flow counted for them (or Skip, End, parking) moves
+    /// the run on (see the module docs). A run that doesn't count flows (the
     /// legacy guided-brew facade) has none.
-    fn recipe_overlay(&self) -> Option<PendingWater> {
+    fn recipe_overlay(&self) -> Option<&RecipeRun> {
         if !self.user_session.recipe_attribution {
             return None;
         }
-        // A pour whose close waits for Mark done has poured: the step is
-        // not pending any more.
+        // A flow whose close waits for Mark done has run: the step is not
+        // pending any more.
         if self.recipe_close_waits() {
             return None;
         }
+        self.user_session.recipe_run.as_ref()
+    }
+
+    /// The pending Water step, if any.
+    fn overlay_water(&self) -> Option<PendingWater> {
         // × the shot falls back to the target yield of the profile it ran.
-        self.user_session
-            .recipe_run
-            .as_ref()?
+        self.recipe_overlay()?
             .pending_water(self.desired_target_yield())
+    }
+
+    /// The pending Steam step, if any.
+    pub(crate) fn overlay_steam(&self) -> Option<PendingSteam> {
+        self.recipe_overlay()?.pending_steam()
+    }
+
+    /// The user's steam temperature, or a pending Steam step's once its run
+    /// has started. A heater the user has off stays off, and a step never
+    /// turns one off.
+    fn overlaid_steam_temp(&self, user_c: f32) -> f32 {
+        if !steam_heats(user_c) {
+            return user_c;
+        }
+        self.overlay_steam()
+            .filter(|s| s.in_progress)
+            .and_then(|s| s.steam_temp_c)
+            .filter(|&c| steam_heats(c))
+            .unwrap_or(user_c)
+    }
+
+    /// Hold steam eco off while a recipe that has started has a Steam step
+    /// pending (M2; see the module docs): each call counts as activity, so
+    /// eco's delay runs from the step's end. Never for a run only armed,
+    /// never with the user's steam off, and never past the run's 20 minutes
+    /// without progress: the runner that closes it may not be open.
+    pub(crate) fn lift_eco_for_recipe(&mut self, out: &mut CoreOutput) {
+        let steam_on = self
+            .user_session
+            .steam_hotwater_targets
+            .as_ref()
+            .is_some_and(|t| steam_heats(t.steam_temp_c));
+        if self.read_only
+            || self.firmware_locks_writes()
+            || !steam_on
+            || !self.overlay_steam().is_some_and(|s| s.in_progress)
+            || self
+                .recipe_overlay()
+                .is_some_and(|run| run.timeout_due(self.recipe_now(self.clock)))
+        {
+            return;
+        }
+        for event in self.steam.on_activity(self.clock) {
+            self.map_steam_event(event, out);
+        }
     }
 
     /// The user's hot-water dose, or a pending Water step's grams poured as
@@ -303,7 +369,7 @@ impl CremaCore {
     /// with no profile at all to take a yield from, and then the user's
     /// volume stands.
     fn overlaid_dose(&self, user: HotWaterDose) -> HotWaterDose {
-        match self.recipe_overlay().and_then(|o| positive(o.water_g)) {
+        match self.overlay_water().and_then(|o| positive(o.water_g)) {
             Some(g) => HotWaterDose {
                 mode: HotWaterMode::Volume,
                 volume_ml: g,
@@ -321,19 +387,20 @@ impl CremaCore {
 
     /// The packet Crema wants on the machine, before the eco and
     /// maintenance steam overrides, or `None` with no targets. A pending
-    /// recipe Water step's temperature and amount stand in for the user's
+    /// recipe Water or Steam step's values stand in for the user's
     /// ([`recipe_overlay`](Self::recipe_overlay)).
     pub(crate) fn shot_settings_intent(&self) -> Option<(ShotSettings, HotWaterTarget)> {
         let targets = self.user_session.steam_hotwater_targets.as_ref()?;
         let hot_water = self.hot_water_target()?;
         let baseline = self.steam_hotwater_settings.clone().unwrap_or_default();
         let hot_water_temp_c = self
-            .recipe_overlay()
+            .overlay_water()
             .and_then(|o| positive(o.temp_c))
             .unwrap_or(targets.hot_water_temp_c);
         let packet = Self::clamp_shot_settings(ShotSettings {
-            steam_temp_c: targets.steam_temp_c,
-            // The time set from milk weight stands in for the user's (#847).
+            steam_temp_c: self.overlaid_steam_temp(targets.steam_temp_c),
+            // A Steam step's time, or one set from milk weight (#847),
+            // stands in for the user's.
             steam_timeout_s: self.effective_steam_timeout(targets.steam_timeout_s),
             hot_water_temp_c,
             hot_water_volume_ml: hot_water.wire_volume_ml,

@@ -806,3 +806,434 @@ fn a_remote_mirror_computes_and_writes_nothing() {
     assert!(milk_times(&out).is_empty());
     assert!(view(&out).is_none());
 }
+
+/// A recipe's Steam step on the DE1 (#855; recipes-unified §3.6, M1, M2).
+mod steam_step {
+    use de1_domain::{
+        RecipeDoc, RecipeRun, RunAction, RunActionKind, RunArm, RunEvent, StepStatus,
+    };
+    use serde_json::{Value, json};
+    use std::time::Duration;
+
+    use super::*;
+
+    const STEP: &str = "s_steam001";
+
+    /// 130 g of milk: 29 s at this DE1's calibration.
+    fn by_milk() -> Value {
+        json!({"id": STEP, "kind": "steam", "milkG": 130, "steamS": 25, "steamTempC": 160})
+    }
+
+    fn for_a_time(id: &str, steam_s: f32) -> Value {
+        json!({"id": id, "kind": "steam", "steamS": steam_s})
+    }
+
+    fn pour() -> Value {
+        json!({"id": "s_pour0001", "kind": "pour", "targetWaterG": 250})
+    }
+
+    /// Arm `steps` as the attributed run `run_id`, the one whose flows count.
+    fn arm_as(core: &mut CremaCore, run_id: &str, steps: Value) {
+        let doc = RecipeDoc::from_value(json!({
+            "v": 1, "id": "recipe:example", "name": "Example drink",
+            "steps": steps, "createdAt": 1, "updatedAt": 1
+        }))
+        .unwrap();
+        let now = core.recipe_now(core.clock);
+        core.user_session.recipe_attribution = true;
+        core.user_session.recipe_run =
+            Some(RecipeRun::arm(doc, RunArm::default(), run_id.into(), now));
+    }
+
+    fn arm(core: &mut CremaCore, steps: Value) {
+        arm_as(core, "run:1", steps);
+    }
+
+    /// A card action on the run, at the core's clock.
+    fn act(core: &mut CremaCore, action: RunActionKind, step_id: Option<&str>) {
+        let now = core.recipe_now(core.clock);
+        let run = core.user_session.recipe_run.as_mut().expect("a run");
+        let events = run.action(
+            &RunAction {
+                run_id: run.run_id().to_owned(),
+                step_id: step_id.map(ToOwned::to_owned),
+                action,
+            },
+            now,
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, RunEvent::Refused { .. })),
+            "{action:?}: {events:?}"
+        );
+    }
+
+    fn start(core: &mut CremaCore) {
+        act(core, RunActionKind::Start, None);
+    }
+
+    /// A tick, its idle-only packets delivered.
+    fn tick(core: &mut CremaCore, at: u64) -> CoreOutput {
+        let mut out = core.on_tick(at);
+        report(core, &mut out, true);
+        out
+    }
+
+    /// The steam (time, temperature) of the packet the DE1 is to hold.
+    fn wanted(core: &CremaCore) -> (f32, f32) {
+        let p = core.desired_shot_settings().unwrap();
+        (p.steam_timeout_s, p.steam_temp_c)
+    }
+
+    fn step_statuses(core: &CremaCore) -> Vec<StepStatus> {
+        let run = core.user_session.recipe_run.as_ref().expect("a run");
+        let now = core.recipe_now(core.clock);
+        run.view(now).steps.iter().map(|s| s.status).collect()
+    }
+
+    fn users(core: &CremaCore) -> Option<SteamHotWaterTargets> {
+        core.user_session.steam_hotwater_targets.clone()
+    }
+
+    /// The time is on the DE1 from the arm on, so the group head steams for
+    /// it; the heater waits for the run to start. The steam counts for the
+    /// step, and the user's values come back at Idle.
+    #[test]
+    fn a_steam_step_sets_its_values_and_the_users_come_back_after_it() {
+        let mut core = ready();
+        let mine = users(&core);
+        arm(&mut core, json!([by_milk(), pour()]));
+        let out = tick(&mut core, 1_000);
+        // 130 g × 0.225 s/g = 29.25 s, on the idle-only path.
+        assert_eq!(timeouts(&out), [29.0]);
+        assert!(plain_timeouts(&out).iter().all(|&t| t == 60.0));
+        assert!(
+            packets(&out).iter().all(|p| p.steam_temp_c == 148.0),
+            "arming warms nothing"
+        );
+        start(&mut core);
+        assert_eq!(packets(&tick(&mut core, 2_000))[0].steam_temp_c, 160.0);
+        assert!(packets(&tick(&mut core, 3_000)).is_empty(), "written once");
+        assert_eq!(users(&core), mine, "nothing is stored");
+
+        let _ = state(&mut core, 5, 7, 10_000);
+        assert!(packets(&core.on_tick(20_000)).is_empty(), "held in Steam");
+        assert_eq!(step_statuses(&core)[0], StepStatus::Current);
+        let mut out = state(&mut core, 2, 0, 39_000);
+        report(&mut core, &mut out, true);
+        assert_eq!(wanted(&core), (60.0, 148.0));
+        assert_eq!(timeouts(&out), [60.0]);
+        assert_eq!(
+            step_statuses(&core),
+            [StepStatus::Done, StepStatus::Current]
+        );
+        assert_eq!(users(&core), mine);
+        let change = core.take_recipe_session_change().expect("a checkpoint");
+        assert!(change.events.iter().any(|e| matches!(e,
+            RunEvent::FlowCounted { run_ref, .. } if run_ref.step_id == STEP)));
+        // A second steam is the user's own and counts for nothing.
+        let _ = state(&mut core, 5, 7, 50_000);
+        assert!(packets(&state(&mut core, 2, 0, 60_000)).is_empty());
+        assert_eq!(
+            step_statuses(&core),
+            [StepStatus::Done, StepStatus::Current]
+        );
+    }
+
+    /// Under 5 s of steam is a purge: the armed run stays armed, its step
+    /// pending and its time on the DE1, and the next steam counts.
+    #[test]
+    fn a_purge_leaves_the_step_pending() {
+        let mut core = ready();
+        arm(&mut core, json!([by_milk(), pour()]));
+        let _ = tick(&mut core, 1_000);
+        let _ = state(&mut core, 5, 7, 2_000);
+        let _ = state(&mut core, 2, 0, 5_000);
+        let run = core.user_session.recipe_run.as_ref().unwrap();
+        assert_eq!(run.phase(), de1_domain::RunPhase::Armed);
+        assert!(core.take_recipe_session_change().is_none());
+        assert_eq!(wanted(&core).0, 29.0);
+        // Its claim is let go: the card's actions are free again.
+        start(&mut core);
+        act(&mut core, RunActionKind::Skip, Some(STEP));
+
+        arm_as(&mut core, "run:2", json!([by_milk(), pour()]));
+        let _ = state(&mut core, 5, 7, 6_000);
+        let _ = state(&mut core, 2, 0, 35_000);
+        assert_eq!(
+            step_statuses(&core),
+            [StepStatus::Done, StepStatus::Current]
+        );
+    }
+
+    #[test]
+    fn skip_end_and_parking_drop_the_step() {
+        for action in [RunActionKind::Skip, RunActionKind::End] {
+            let mut core = ready();
+            arm(&mut core, json!([by_milk(), pour()]));
+            start(&mut core);
+            let _ = tick(&mut core, 1_000);
+            assert_eq!(wanted(&core), (29.0, 160.0));
+            act(&mut core, action, Some(STEP));
+            assert_eq!(timeouts(&tick(&mut core, 2_000)), [60.0], "{action:?}");
+            assert_eq!(wanted(&core), (60.0, 148.0), "{action:?}");
+        }
+        let mut core = ready();
+        arm(&mut core, json!([by_milk()]));
+        let _ = tick(&mut core, 1_000);
+        let _ = state(&mut core, 0, 0, 2_000);
+        assert_eq!(wanted(&core).0, 60.0, "asleep parks an armed run");
+    }
+
+    /// The step's temperature never lights a heater the user has off, and
+    /// never turns one off.
+    #[test]
+    fn a_steam_that_is_off_stays_off() {
+        for off in [0.0, 130.0] {
+            let mut core = eco_engaged(off);
+            arm(&mut core, json!([by_milk()]));
+            start(&mut core);
+            for at in (601_000..620_000).step_by(1_000) {
+                let out = tick(&mut core, at);
+                assert!(packets(&out).iter().all(|p| p.steam_temp_c == 0.0));
+                assert_eq!(eco_lifts(&out), 0, "{off} °C");
+            }
+            assert_eq!(wanted(&core).1, 0.0);
+        }
+        for step_c in [0.0, 134.0, -5.0] {
+            let mut core = ready();
+            let mut step = by_milk();
+            step["steamTempC"] = json!(step_c);
+            arm(&mut core, json!([step]));
+            start(&mut core);
+            assert_eq!(wanted(&core).1, 148.0, "{step_c} °C is no temperature");
+        }
+    }
+
+    /// M2: eco is off while a started run has a Steam step pending, and its
+    /// delay runs from the step's end. Arming lifts nothing.
+    #[test]
+    fn eco_is_off_while_the_step_is_pending_in_a_started_run() {
+        let mut core = eco_engaged(148.0);
+        arm(&mut core, json!([pour(), by_milk()]));
+        let armed = tick(&mut core, 601_000);
+        assert_eq!(eco_lifts(&armed), 0, "armed");
+        assert_eq!(wanted(&core).1, 136.0);
+
+        start(&mut core);
+        let out = tick(&mut core, 602_000);
+        assert_eq!(eco_lifts(&out), 1);
+        assert_eq!(packets(&out).last().unwrap().steam_temp_c, 160.0);
+        // Past eco's delay, the step still pending: it stays hot.
+        for at in (700_000..1_700_000).step_by(100_000) {
+            let _ = tick(&mut core, at);
+            assert_eq!(wanted(&core).1, 160.0, "at {at}");
+        }
+        // Skipped: eco comes back after its own delay, not before.
+        act(&mut core, RunActionKind::Next, Some("s_pour0001"));
+        act(&mut core, RunActionKind::Skip, Some(STEP));
+        let _ = tick(&mut core, 1_700_000);
+        assert_eq!(wanted(&core).1, 148.0);
+        let _ = tick(&mut core, 2_300_000);
+        assert_eq!(wanted(&core).1, 136.0);
+    }
+
+    /// A mirror and a DE1 a firmware update holds write nothing, so eco
+    /// stays shown as it is on the machine.
+    #[test]
+    fn a_core_that_cant_write_lifts_no_eco() {
+        for mirror in [true, false] {
+            let mut core = eco_engaged(148.0);
+            arm(&mut core, json!([by_milk()]));
+            start(&mut core);
+            if mirror {
+                core.set_read_only(true);
+            } else {
+                core.firmware_lock_override = true;
+            }
+            let out = core.on_tick(602_000);
+            assert_eq!(eco_lifts(&out), 0, "mirror {mirror}");
+            assert!(packets(&out).is_empty());
+            core.set_read_only(false);
+            core.firmware_lock_override = false;
+            assert_eq!(eco_lifts(&core.on_tick(603_000)), 1);
+        }
+    }
+
+    /// A run left alone holds the heater for its 20 minutes at most, with no
+    /// runner open to close it: then eco's own 10 minutes run.
+    #[test]
+    fn an_abandoned_run_lets_eco_back() {
+        let mut core = eco_engaged(148.0);
+        arm(&mut core, json!([pour(), by_milk()]));
+        start(&mut core);
+        let mut eco_at = None;
+        for at in (601_000..3_600_000).step_by(1_000) {
+            let _ = core.on_tick(at);
+            if at > 601_000 && wanted(&core).1 == 136.0 {
+                eco_at = eco_at.or(Some(at));
+            }
+        }
+        // Started at 600 s; 1200 s without progress; eco's 600 s.
+        assert_eq!(eco_at, Some(2_399_000));
+    }
+
+    /// By milk: the milk weighed for the step replaces its grams; the jug's
+    /// own standalone time stays out of it.
+    #[test]
+    fn the_milk_weighed_sets_the_steps_time() {
+        let mut core = ready();
+        arm(&mut core, json!([by_milk(), pour()]));
+        let _ = tick(&mut core, 500);
+        let out = weigh(&mut core, 200.0, 1_000);
+        assert_eq!(timeouts(&out), [45.0]);
+        let v = core.steam_from_milk_view();
+        assert_eq!(v.status, SteamMilkStatus::Recipe);
+        assert_eq!((v.seconds, v.applied_s), (Some(45.0), None));
+        assert!((v.milk_g.unwrap() - 200.0).abs() < 0.5);
+        // The jug goes to the wand: the time stays, over a dropped link too.
+        let _ = hold(&mut core, 0.0, 6_000, 8_000);
+        assert_eq!(wanted(&core).0, 45.0);
+        core.steam_milk.new_link();
+        assert_eq!(wanted(&core).0, 25.0, "this link's DE1 isn't known yet");
+        let _ = mmr(&mut core, MmrRegister::SerialNumber, SERIAL, 8_100);
+        assert_eq!(wanted(&core).0, 45.0);
+        // The stop record knows the milk and that it set the time.
+        let _ = tick(&mut core, 8_200);
+        let _ = weigh(&mut core, 200.0, 8_300);
+        let _ = state(&mut core, 5, 7, 14_000);
+        let stop = &stop_records(&state(&mut core, 2, 0, 59_000))[0];
+        assert!(stop.from_milk && (stop.milk_g.unwrap() - 200.0).abs() < 0.5);
+        // The steamed jug back on the scale is no weigh for a later run.
+        assert_eq!(step_statuses(&core)[0], StepStatus::Done);
+    }
+
+    /// Two drinks: the jug steamed for the first is not the second's weigh
+    /// until it changes.
+    #[test]
+    fn a_weigh_belongs_to_its_own_step() {
+        let mut core = ready();
+        let mut second = by_milk();
+        second["id"] = json!("s_steam002");
+        arm(&mut core, json!([by_milk(), second, pour()]));
+        let _ = weigh(&mut core, 200.0, 1_000);
+        assert_eq!(wanted(&core).0, 45.0);
+        let _ = state(&mut core, 5, 7, 6_000);
+        let _ = state(&mut core, 2, 0, 51_000);
+        let _ = hold(&mut core, JUG_G + 200.3, 51_100, 53_000);
+        assert_eq!(wanted(&core).0, 29.0, "the second step's own grams");
+        let _ = hold(&mut core, JUG_G + 160.3, 53_100, 55_000);
+        assert_eq!(wanted(&core).0, 36.0);
+    }
+
+    /// Too little milk, more than the jug holds, or a weigh with "Steam from
+    /// milk weight" off leaves the step's own grams; with no calibration its
+    /// seconds; with neither, the user's time.
+    #[test]
+    fn what_cannot_be_computed_falls_back() {
+        let mut core = ready();
+        core.set_containers(vec![jug(Some(300.0))]);
+        arm(&mut core, json!([by_milk()]));
+        for milk in [30.0, 320.0] {
+            let at = core.clock.as_secs() * 1_000 + 1_000;
+            let _ = weigh(&mut core, milk, at);
+            assert_eq!(wanted(&core).0, 29.0, "{milk} g");
+        }
+        let _ = core.set_steam_from_milk(false);
+        let _ = weigh(&mut core, 200.0, 20_000);
+        assert_eq!(wanted(&core).0, 29.0, "the switch is off");
+
+        let _ = core.remove_steam_calibration_point(1);
+        assert_eq!(wanted(&core).0, 25.0, "uncalibrated");
+        for (steam_s, want) in [(0.0, 60.0), (-3.0, 60.0), (0.4, 1.0), (500.0, 120.0)] {
+            arm(&mut core, json!([for_a_time(STEP, steam_s)]));
+            assert_eq!(wanted(&core).0, want, "{steam_s} s");
+        }
+        arm(
+            &mut core,
+            json!([{"id": STEP, "kind": "steam", "milkG": 130}]),
+        );
+        assert_eq!(wanted(&core).0, 60.0);
+    }
+
+    /// The finish: the step's own, else its milk's (oat 55 °C, dairy 60 °C).
+    #[test]
+    fn the_finish_follows_the_step_and_its_milk() {
+        let mut core = ready();
+        let time = |core: &mut CremaCore, milk: Option<&str>, finish_c: Option<f32>| {
+            let mut step = by_milk();
+            step["milkG"] = json!(200);
+            step["milk"] = json!(milk);
+            step["finishC"] = json!(finish_c);
+            arm(core, json!([step]));
+            wanted(core).0
+        };
+        let dairy = time(&mut core, Some("dairy"), None);
+        assert_eq!(dairy, 45.0);
+        assert_eq!(time(&mut core, None, None), dairy);
+        let oat = time(&mut core, Some("oat"), None);
+        assert!(oat < dairy, "{oat} s");
+        assert_eq!(time(&mut core, Some("dairy"), Some(55.0)), oat);
+    }
+
+    /// A time the user types wins over the step's until the next weigh, for
+    /// this step only.
+    #[test]
+    fn a_typed_time_wins_until_the_next_weigh() {
+        let mut core = ready();
+        arm(
+            &mut core,
+            json!([by_milk(), for_a_time("s_steam002", 20.0)]),
+        );
+        let _ = tick(&mut core, 500);
+        // An echo of the read-back is no edit.
+        let _ = core.set_steam_hotwater_targets(&targets(148.0, 29.0));
+        assert_eq!(wanted(&core).0, 29.0);
+        assert_eq!(users(&core).unwrap().steam_timeout_s, 60.0);
+        let mut typed = core.set_steam_time(40.0);
+        assert_eq!(timeouts(&typed), [40.0]);
+        report(&mut core, &mut typed, true);
+        let _ = weigh(&mut core, 200.0, 1_000);
+        assert_eq!(wanted(&core).0, 45.0, "the next weigh");
+        let _ = core.set_steam_time(40.0);
+        assert_eq!(wanted(&core).0, 40.0);
+        let _ = state(&mut core, 5, 7, 7_000);
+        let _ = state(&mut core, 2, 0, 47_000);
+        assert_eq!(wanted(&core).0, 20.0, "the next step's own time");
+    }
+
+    /// The step's time reaches the DE1 only while it is idle: armed
+    /// mid-steam, it waits, and that steam counts for nothing.
+    #[test]
+    fn a_step_armed_mid_steam_waits_for_idle() {
+        let mut core = ready();
+        let _ = state(&mut core, 5, 7, 1_000);
+        arm(&mut core, json!([by_milk()]));
+        start(&mut core);
+        assert!(packets(&core.on_tick(2_000)).is_empty());
+        let out = state(&mut core, 2, 0, 30_000);
+        assert_eq!(timeouts(&out), [29.0]);
+        assert_eq!(step_statuses(&core), [StepStatus::Current]);
+    }
+
+    /// A run that doesn't count flows, or whose close waits for Mark done,
+    /// asks for nothing; a drop mid-steam leaves the step to do again.
+    #[test]
+    fn only_a_live_attributed_run_has_a_step() {
+        let mut core = ready();
+        arm(&mut core, json!([by_milk()]));
+        start(&mut core);
+        assert_eq!(wanted(&core), (29.0, 160.0));
+        core.user_session.recipe_attribution = false;
+        assert_eq!(wanted(&core), (60.0, 148.0));
+        core.user_session.recipe_attribution = true;
+        core.user_session.recipe_close_pending = Some("run:1".into());
+        assert_eq!(wanted(&core), (60.0, 148.0));
+        core.user_session.recipe_close_pending = None;
+        let _ = state(&mut core, 5, 7, 1_000);
+        assert!(core.recipe_rowless_claim.is_some());
+        let _ = core.reset();
+        assert!(core.recipe_rowless_claim.is_none());
+        assert!(core.overlay_steam().is_some());
+        assert_eq!(core.clock, Duration::from_secs(1));
+    }
+}

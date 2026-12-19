@@ -1,17 +1,21 @@
-//! A hot-water pour counted for a recipe's Water step (§3.9), through the
-//! same flow claim a shot takes: its physical start claims the step
-//! ([`CremaCore::recipe_flow_claim`]), its `WaterSessionCompleted` finishes
-//! that exact claim (`flow_ended_claimed`), and a reset loses it
-//! (`flow_lost_claimed`, the step left Unconfirmed). A pour has no history
-//! row of its own, so its transition queues as a rowless session handoff,
-//! in order with shot captures.
+//! A hot-water pour or a steam counted for a recipe's Water or Steam step
+//! (§3.9), through the same flow claim a shot takes: its physical start
+//! claims the step ([`CremaCore::recipe_flow_claim`]), its
+//! `WaterSessionCompleted` or `SteamSessionCompleted` finishes that exact
+//! claim (`flow_ended_claimed`), and a reset loses it (`flow_lost_claimed`:
+//! a pour's step is left Unconfirmed, a steam's still to do). Neither has a
+//! history row of its own, so its transition queues as a rowless session
+//! handoff, in order with shot captures.
+//!
+//! A steam counts from 5 s of flowing steam: a purge leaves its step pending
+//! and an armed run armed.
 use super::*;
 
 impl CremaCore {
-    /// A hot-water pour began: claim the Water step it counts for. A start
-    /// first seen mid-pour claims nothing, as for a shot.
-    pub(crate) fn recipe_water_started(&mut self, now: Duration) {
-        self.recipe_water_lost();
+    /// A pour or a steam (`kind`) began: claim the step it counts for. A
+    /// start first seen mid-flow claims nothing, as for a shot.
+    pub(crate) fn recipe_rowless_started(&mut self, kind: MachineSession, now: Duration) {
+        self.recipe_rowless_lost();
         if !self.user_session.recipe_attribution
             || self.read_only
             || self.began_unseen()
@@ -19,7 +23,7 @@ impl CremaCore {
         {
             return;
         }
-        self.recipe_water_claim = self.recipe_flow_claim(MachineSession::Water, now);
+        self.recipe_rowless_claim = self.recipe_flow_claim(kind, now).map(|claim| (kind, claim));
     }
 
     /// Leave run `run_id` with only its close waiting for the user's End or
@@ -43,48 +47,56 @@ impl CremaCore {
         self.seal_recipe_handoff(now);
     }
 
-    /// The run's last pour completed and its close waits for Mark done.
+    /// The run's last flow completed and its close waits for Mark done.
     pub(crate) fn recipe_close_waits(&self) -> bool {
         self.user_session.recipe_run.as_ref().is_some_and(|run| {
             self.user_session.recipe_close_pending.as_deref() == Some(run.run_id())
         })
     }
 
-    /// The claimed pour has no completion (a reset, or a start whose end was
-    /// missed): its step is left Unconfirmed, never counted.
-    pub(crate) fn recipe_water_lost(&mut self) {
-        if let Some(claim) = self.recipe_water_claim.take()
+    /// The claimed flow has no completion (a reset, or a start whose end was
+    /// missed): it is never counted.
+    pub(crate) fn recipe_rowless_lost(&mut self) {
+        if let Some((kind, claim)) = self.recipe_rowless_claim.take()
             && let Some(run) = self.user_session.recipe_run.as_mut()
         {
-            run.flow_lost_claimed(&claim, MachineSession::Water);
+            run.flow_lost_claimed(&claim, kind);
         }
     }
 
-    /// The claimed pour completed: its step is done and the run moves on.
-    /// A pour that closes the run records the close the core can prove
+    /// The claimed flow of `kind` completed after `ran` of water or steam:
+    /// its step is done and the run moves on. One that closes the run
+    /// records the close the core can prove
     /// ([`recipe_core_close_row`](Self::recipe_core_close_row)). A close that
-    /// needs what only the shell knows is left pending: the pour has
-    /// poured, so the overlay is off and no later pour counts for the step,
-    /// and Mark done closes the run with those facts.
-    pub(crate) fn recipe_water_completed(
+    /// needs what only the shell knows is left pending: the machine has done
+    /// its part, so the overlay is off and no later flow counts for the
+    /// step, and Mark done closes the run with those facts.
+    pub(crate) fn recipe_rowless_completed(
         &mut self,
+        kind: MachineSession,
         ran: Duration,
         now: Duration,
         out: &mut CoreOutput,
     ) {
-        let Some(claim) = self.recipe_water_claim.take() else {
+        let Some((_, claim)) = self.recipe_rowless_claim.take_if(|(k, _)| *k == kind) else {
             return;
         };
         let at = self.recipe_now(now);
         let Some(run) = self.user_session.recipe_run.as_ref() else {
             return;
         };
+        let was_armed = run.phase() == RunPhase::Armed;
+        let name = match kind {
+            MachineSession::Shot => "shot",
+            MachineSession::Steam => "steam",
+            MachineSession::Water => "water",
+        };
         let mut candidate = run.clone();
         let mut events = candidate.flow_ended_claimed(
             &claim,
             &FlowEnd {
-                kind: MachineSession::Water,
-                id: format!("water:{}", claim.started_ms()),
+                kind,
+                id: format!("{name}:{}", claim.started_ms()),
                 kept: true,
                 ran_s: Some(ran.as_secs_f32()),
                 weighed_g: None,
@@ -94,6 +106,8 @@ impl CremaCore {
             at,
         );
         if events.is_empty() {
+            // A purge counts for nothing: the run only lets its claim go.
+            self.user_session.recipe_run = Some(candidate);
             return;
         }
         let mut summary_row = None;
@@ -103,7 +117,7 @@ impl CremaCore {
             _ => None,
         }) {
             let Some(row) = self.recipe_core_close_row(run, closed) else {
-                // The run keeps the step current, its pour spent.
+                // The run keeps the step current, its flow spent.
                 self.recipe_enter_close_pending(run.run_id().to_owned(), now);
                 return;
             };
@@ -116,6 +130,10 @@ impl CremaCore {
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded));
         self.user_session.recipe_run = Some(candidate);
+        if was_armed && kind == MachineSession::Steam {
+            // A steam begins an armed run at its end, not at its start.
+            self.recipe_take_dose_reading();
+        }
         if ended {
             // The run's close ends its cup, as a hand step's close does.
             self.cup_recipe_end_at(self.user_session.cup.changes, now, out);
