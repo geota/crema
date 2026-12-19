@@ -126,6 +126,7 @@ internal fun omittedRowId(row: OmittedBackupRow, snap: BackupSnapshot): String? 
     "bean" -> snap.state.beans.withTombstones().getOrNull(row.index)?.id
     "roaster" -> snap.state.roasters.withTombstones().getOrNull(row.index)?.id
     "grinder" -> snap.state.grinders.getOrNull(row.index)?.id
+    "container" -> snap.state.containers.withTombstones().getOrNull(row.index)?.id
     "recipe" -> snap.userRecipes.getOrNull(row.index)?.let(::recipeRowId)
     "brewMethod" -> snap.state.customMethods.getOrNull(row.index)?.id
     else -> null
@@ -227,6 +228,8 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json): JsonObject {
     // Grinder records (#488), archived and tombstones included: a `grinder`
     // line each and a `grinderCount`, so a restore on either shell brings them.
     val grinders = rowStrings(s.grinders) { json.encodeToString(coffee.crema.core.Grinder.serializer(), it) }
+    // Containers (#670), tombstones included, by the same rule.
+    val containers = rowStrings(s.containers.withTombstones()) { json.encodeToString(coffee.crema.core.Container.serializer(), it) }
     // Settings line: the shared cross-shell CommonSettings `common` block (both
     // shells emit it identically, so common prefs restore web<->Android) + this
     // shell's `_shell` tag + Android-only `qcGrind` (re-applied only on Android).
@@ -280,6 +283,7 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json): JsonObject {
         put("beans", beans)
         put("roasters", roasters)
         put("grinders", grinders)
+        put("containers", containers)
         put("settings", json.parseToJsonElement(settingsJson))
         put("profileMeta", json.parseToJsonElement(profileMetaJson))
         put("recipes", recipes)
@@ -316,6 +320,8 @@ data class ParsedBackup(
     val shots: List<StoredShot>,
     /** Grinder records (#488); empty in a backup from before them. */
     val grinders: List<coffee.crema.core.Grinder> = emptyList(),
+    /** Containers (#670); empty in a backup from before them. */
+    val containers: List<coffee.crema.core.Container> = emptyList(),
     val prefs: AppPrefs?,
     val common: CommonSettings?,
     /** The backup's `common` block as written, before sanitize: what the
@@ -397,6 +403,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
         beans = typed("beans", Bean.serializer()),
         roasters = typed("roasters", Roaster.serializer()),
         grinders = typed("grinders", coffee.crema.core.Grinder.serializer()),
+        containers = typed("containers", coffee.crema.core.Container.serializer()),
         shots = array("shots").map { row -> storedShotFromBackupJson(row, json) ?: throw BackupDecodeError("shot", idOf(row)) },
         runs = (plan["runs"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content },
         prefs = prefs,

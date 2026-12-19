@@ -18,6 +18,7 @@ class DoseStepperLineTest {
         offer: Float? = null,
         cup: Boolean = true,
         remote: Boolean = false,
+        vessel: String? = null,
     ) = doseStepperLine(
         view = DoseFollowView(status = status, doseG = doseG, liveG = liveG, scaleName = "Skale II", capturedAtMs = at, aboveRange = above, usedAtMs = usedAt, cupOfferG = offer),
         doseName = "Skale II",
@@ -26,7 +27,18 @@ class DoseStepperLineTest {
         remote = remote,
         g = { "%.1f g".format(java.util.Locale.ROOT, it) },
         clock = { if (it == 1L) "7:38" else "7:41" },
+        vesselLine = vessel,
     )
+
+    @Test
+    fun `a container on the dose scale needs no tare, and is named`() {
+        val inCup = "in Example cup (42.6 g) · no tare needed"
+        assertEquals(DoseStepperLine(null, "Skale II · $inCup"), line(DoseFollowStatus.Waiting, vessel = inCup))
+        assertEquals(
+            DoseStepperLine("Weighed", "Skale II · $inCup", DoseStepperAction.Pause),
+            line(DoseFollowStatus.Captured, doseG = 18.1f, at = 1L, vessel = inCup),
+        )
+    }
 
     @Test
     fun `each state's line, as the design`() {

@@ -4285,6 +4285,13 @@ sealed class Event {
 	@Serializable
 	@SerialName("TareRefusedMidShot")
 	object TareRefusedMidShot: Event()
+	/// A manual tare arrived while hot water was pouring and was refused
+	/// (#1120): it would reset the weight the pour is measured by, and the
+	/// DE1 could pour more than was asked for. The automatic tare at the
+	/// pour's start is unaffected.
+	@Serializable
+	@SerialName("TareRefusedHotWater")
+	object TareRefusedHotWater: Event()
 	/// The scale's timer did not follow Crema's timer commands this shot
 	/// (#654): a Bookoo ignores a reset while its timer runs, and a Mini
 	/// outside Timer mode ignores them all. Diagnostic only; the shells log
@@ -12629,6 +12636,10 @@ sealed class ButtonRefusal {
 	@Serializable
 	@SerialName("MidShot")
 	object MidShot: ButtonRefusal()
+	/// Tare while hot water pours (the app's `TareRefusedHotWater`).
+	@Serializable
+	@SerialName("HotWaterPouring")
+	object HotWaterPouring: ButtonRefusal()
 	/// Sleep while the DE1 pours or a start is pending.
 	@Serializable
 	@SerialName("Pouring")

@@ -29,6 +29,7 @@ internal val kindTaggedCoreEnums: SerializersModule = SerializersModule {
     polymorphicDefaultDeserializer(MachineRequestDrop::class) { KindTagged(MachineRequestDrop.serializer()) }
     polymorphicDefaultDeserializer(coffee.crema.core.ButtonOutcome::class) { KindTagged(coffee.crema.core.ButtonOutcome.serializer()) }
     polymorphicDefaultDeserializer(coffee.crema.core.ButtonRefusal::class) { KindTagged(coffee.crema.core.ButtonRefusal.serializer()) }
+    polymorphicDefaultDeserializer(coffee.crema.core.ContainerEdit::class) { KindTagged(coffee.crema.core.ContainerEdit.serializer()) }
     // `YieldTarget` is tagged `mode` (`{"mode":"ratio","value":2}`, #659).
     polymorphicDefaultDeserializer(coffee.crema.core.YieldTarget::class) {
         KindTagged(coffee.crema.core.YieldTarget.serializer(), tag = "mode")
