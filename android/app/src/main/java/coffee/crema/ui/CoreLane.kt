@@ -143,8 +143,11 @@ internal class CoreLane(
      * from killing the lane.
      */
     fun deliver(raw: String, beforeDe1Write: (() -> Boolean)? = null) {
+        // The link the core produced this output on, stamped now: the lane
+        // may run it after the link dropped and another DE1 connected (#1102).
+        val link = de1Link
         scope.launch(dispatcher) {
-            runCatching { applyJson(raw, beforeDe1Write) }
+            runCatching { applyJson(raw, beforeDe1Write, link) }
                 .onFailure { log("Core output application failed: ${failureLabel(it)}") }
         }
     }
@@ -159,22 +162,25 @@ internal class CoreLane(
         deliver(raw)
     }
 
-    /** Apply [raw] now, on the caller — which must already be on the lane. */
-    fun applyJson(raw: String, beforeDe1Write: (() -> Boolean)? = null) {
+    /** Apply [raw] now, on the caller — which must already be on the lane.
+     *  [link]: the DE1 link the core produced it on. */
+    fun applyJson(raw: String, beforeDe1Write: (() -> Boolean)? = null, link: Int = de1Link) {
         val output: CoreOutput = runCatching {
             json.decodeFromString(CoreOutput.serializer(), raw)
         }.getOrElse {
             log("JSON parse error: ${failureLabel(it)}")
             return
         }
-        applyOutput(output, beforeDe1Write)
+        applyOutput(output, beforeDe1Write, link)
     }
 
-    /** Apply [output] now, on the caller — which must already be on the lane. */
-    fun applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null) {
+    /** Apply [output] now, on the caller — which must already be on the lane.
+     *  [link]: the DE1 link the core produced it on; its DE1 writes go only
+     *  to that link, and its state reports say nothing of a later one. */
+    fun applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null, link: Int = de1Link) {
         applying = true
         output.events.forEach { event ->
-            if (event is Event.MachineStateChanged) machineState = event.content.state
+            if (event is Event.MachineStateChanged && link == de1Link) machineState = event.content.state
             handlers[event::class]?.forEach { it(event) }
         }
         // DE1 writes of one output go out IN ORDER on one coroutine (cohort
@@ -211,7 +217,7 @@ internal class CoreLane(
         // the requested-state write goes out only once it accepts it there.
         val powerToken = output.events.firstNotNullOfOrNull { (it as? Event.PowerAdmission)?.content?.token }
         val powerGuard: (() -> Boolean)? = powerToken?.let { token -> { acceptPower?.invoke(token) == true } }
-        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write, powerGuard)
+        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write, powerGuard, link)
         afterOutputApplied()
     }
 
@@ -340,13 +346,14 @@ internal class CoreLane(
         uploadId: UInt? = null,
         beforeDe1Write: (() -> Boolean)? = null,
         powerGuard: (() -> Boolean)? = null,
+        /** The DE1 link the core produced these writes on. */
+        link: Int = de1Link,
     ) {
         val batch = writes
         // The profile writes of this output: a header write supersedes every
         // older upload's remaining writes (cohort review 2026-10-28, #2 N2).
         val profileBatch = profileWrites.begin(batch.map { it.content.target }, uploadId)
         if (profileWrites.unnamed(profileBatch)) log(UNNAMED_PROFILE_BATCH_LOG)
-        val link = de1Link
         scope.launch {
             executeInOrder(batch) { c ->
                 val profile = profileBatch?.takeIf { isProfileWriteTarget(c.content.target) }
@@ -374,7 +381,14 @@ internal class CoreLane(
                     } else {
                         beforeDe1Write
                     }
-                    val delivered = deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard)
+                    // A write prepared for this link's DE1 never reaches the
+                    // next one: a packet built on A carries A's timeout and
+                    // settings, and the BLE layer writes to whichever DE1 is
+                    // connected when its turn comes (#1095). Checked as the
+                    // write starts, where the handle is taken.
+                    if (link != de1Link) held = true
+                    val delivered = !held &&
+                        deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard)
                     if (c.content.target == WriteTarget.De1MmrWrite) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         mmrWriteResult?.let { deliver(it(bytes, delivered)) }

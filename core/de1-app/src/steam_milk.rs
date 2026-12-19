@@ -46,6 +46,7 @@
 //! [`load_steam_calibration_json`](CremaCore::load_steam_calibration_json)
 //! and [`Event::SteamCalibrationChanged`]. The shells save it in SM2 (#848).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use de1_domain::session::ActiveMode;
@@ -164,11 +165,18 @@ pub(crate) struct SteamFromMilk {
     doc: SteamCalibrationDoc,
     /// This link's DE1 serial, once read.
     serial: Option<u32>,
-    /// The calibration and stops of a DE1 whose serial is unreadable: this
-    /// link's only, never persisted.
+    /// The shell's id for this link's DE1 (its Bluetooth address), when it
+    /// said ([`CremaCore::set_de1_link_id`]).
+    link_id: Option<String>,
+    /// The calibration and stops of a DE1 whose serial is unreadable, by its
+    /// link id: kept for the app session, never persisted (#1095).
+    unnamed_by_id: HashMap<String, MachineSteam>,
+    /// The same with no link id: this link's only.
     unnamed: MachineSteam,
-    /// Stops that ended before this link's serial arrived.
-    unfiled: Vec<SteamStopRecord>,
+    /// Stops that ended before their link's serial arrived, with that
+    /// link's id: one with an id waits across a drop for its DE1's serial
+    /// (#1095); one without is this link's only.
+    unfiled: Vec<(Option<String>, SteamStopRecord)>,
     /// The steam flow Crema last set or read, ml/s.
     flow_ml_s: Option<f32>,
     applied: Option<Applied>,
@@ -194,6 +202,8 @@ impl Default for SteamFromMilk {
             enabled: true,
             doc: SteamCalibrationDoc::default(),
             serial: None,
+            link_id: None,
+            unnamed_by_id: HashMap::new(),
             unnamed: MachineSteam::default(),
             unfiled: Vec::new(),
             flow_ml_s: None,
@@ -221,8 +231,10 @@ impl SteamFromMilk {
     /// steam session survives a drop, and its facts with it.
     pub(crate) fn new_link(&mut self) {
         self.serial = None;
+        self.link_id = None;
         self.unnamed = MachineSteam::default();
-        self.unfiled.clear();
+        // A stop with no link id can't be told from another DE1's.
+        self.unfiled.retain(|(id, _)| id.is_some());
         self.applied = None;
         self.manual = false;
         self.last_weigh = None;
@@ -243,7 +255,10 @@ impl SteamFromMilk {
     /// unreadable one. `None` before the serial is read.
     fn machine(&self) -> Option<&MachineSteam> {
         match self.serial? {
-            UNREADABLE_SERIAL => Some(&self.unnamed),
+            UNREADABLE_SERIAL => match &self.link_id {
+                Some(id) => self.unnamed_by_id.get(id),
+                None => Some(&self.unnamed),
+            },
             serial => self.doc.machines.get(&serial.to_string()),
         }
     }
@@ -257,7 +272,13 @@ impl SteamFromMilk {
     /// The connected DE1's data to change, and whether it persists.
     fn machine_mut(&mut self) -> Option<(&mut MachineSteam, bool)> {
         match self.serial? {
-            UNREADABLE_SERIAL => Some((&mut self.unnamed, false)),
+            UNREADABLE_SERIAL => Some((
+                match &self.link_id {
+                    Some(id) => self.unnamed_by_id.entry(id.clone()).or_default(),
+                    None => &mut self.unnamed,
+                },
+                false,
+            )),
             serial => Some((self.doc.machine_mut(serial), true)),
         }
     }
@@ -271,7 +292,7 @@ impl SteamFromMilk {
                 persisted
             }
             None => {
-                self.unfiled.push(record);
+                self.unfiled.push((self.link_id.clone(), record));
                 if self.unfiled.len() > MAX_STOPS {
                     self.unfiled.remove(0);
                 }
@@ -301,10 +322,53 @@ impl CremaCore {
         self.steam_milk.manual = true;
     }
 
+    /// The shell's guard held an idle-only packet: a time from milk the DE1
+    /// doesn't hold was never set (#1095).
+    pub(crate) fn steam_milk_write_refused(&mut self) {
+        if let Some(a) = self.steam_milk.applied
+            && !self.steam_timeout_held(a.seconds)
+        {
+            self.steam_milk.applied = None;
+        }
+    }
+
     /// The steam flow Crema set or read, ml/s.
     pub(crate) fn steam_milk_flow(&mut self, flow_ml_s: f32) {
         if flow_ml_s.is_finite() && flow_ml_s > 0.0 {
             self.steam_milk.flow_ml_s = Some(flow_ml_s);
+        }
+    }
+
+    /// The shell named this link's DE1
+    /// ([`set_de1_link_id`](Self::set_de1_link_id), on every connect). A DE1
+    /// with no readable serial keeps its calibration and stops under the id
+    /// for the app session, and stops that end before the serial arrives
+    /// wait under it across a drop (#1095).
+    pub(crate) fn steam_milk_link_id(&mut self) {
+        let id = self.de1_link_id.clone();
+        let t = &mut self.steam_milk;
+        if t.link_id == id {
+            return;
+        }
+        t.link_id = id;
+        // This link's stops so far are its DE1's.
+        for (owner, _) in &mut t.unfiled {
+            if owner.is_none() {
+                owner.clone_from(&t.link_id);
+            }
+        }
+        if t.serial == Some(UNREADABLE_SERIAL)
+            && let Some(id) = &t.link_id
+        {
+            // What this link gathered before its id joins the DE1's.
+            let this_link = std::mem::take(&mut t.unnamed);
+            let kept = t.unnamed_by_id.entry(id.clone()).or_default();
+            for point in this_link.calibration.points {
+                let _ = kept.calibration.add(point);
+            }
+            for stop in this_link.stops {
+                kept.record_stop(stop);
+            }
         }
     }
 
@@ -314,7 +378,11 @@ impl CremaCore {
         let t = &mut self.steam_milk;
         t.serial = Some(serial);
         let mut changed = false;
-        for record in std::mem::take(&mut t.unfiled) {
+        let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut t.unfiled)
+            .into_iter()
+            .partition(|(id, _)| id.is_none() || *id == t.link_id);
+        t.unfiled = others;
+        for (_, record) in mine {
             changed |= t.file_stop(record);
         }
         if changed {

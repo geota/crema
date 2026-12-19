@@ -467,6 +467,7 @@ impl CremaCore {
                 p.raced = true;
             }
             self.steam_timeout_on_de1 = Some(bytes[TIMEOUT_BYTE]);
+            self.settings_landed = Some(bytes);
             WriteTarget::De1ShotSettings
         };
         // The packet holds everything wanted: nothing waits behind it.
@@ -491,6 +492,7 @@ impl CremaCore {
         self.steam_timeout_on_de1 = None;
         self.idle_settings_pending.clear();
         self.settings_deferred = None;
+        self.settings_landed = None;
         self.timeout_in_doubt = false;
         // The steam time set from milk was the old link's machine's (#847).
         self.steam_milk.new_link();
@@ -555,6 +557,7 @@ impl CremaCore {
             self.steam_timeout_on_de1 = Some(held);
             self.timeout_in_doubt = false;
         }
+        self.settings_landed = <[u8; 9]>::try_from(data).ok();
         // An idle-only packet the DE1 shows it holds has landed, whatever
         // its result says later (#1095).
         if let Ok(bytes) = <[u8; 9]>::try_from(data) {
@@ -634,6 +637,7 @@ impl CremaCore {
         }
         if delivered == Some(true) {
             self.steam_timeout_on_de1 = Some(bytes[TIMEOUT_BYTE]);
+            self.settings_landed = Some(bytes);
             // The DE1 confirmed what it holds, unless a pour's packet raced it
             // (#1098 review 2: a retry that landed was sent again on every
             // Idle).
@@ -652,7 +656,13 @@ impl CremaCore {
             self.timeout_in_doubt = true;
             self.shot_settings_written = None;
         } else {
-            self.shot_settings_written = None;
+            // What the DE1 holds is what it took last: a packet that differs
+            // from it goes out again.
+            self.shot_settings_written = self.settings_landed;
+            // A time from milk the DE1 never took is gone: only a weigh on an
+            // idle DE1 sets one again, not a retry once the jug is gone
+            // (#1095).
+            self.steam_milk_write_refused();
             if let (Some(settings), Some(held)) = (
                 self.steam_hotwater_settings.as_mut(),
                 self.steam_timeout_on_de1,
@@ -663,6 +673,15 @@ impl CremaCore {
         // "Set" once the DE1 holds the time from milk (#847).
         self.steam_milk_update(&mut out);
         // A packet held for this outcome goes now, on what the DE1 holds.
+        // Refused in Steam, the packet's other fields go too: an eco lift's
+        // steam target must reach a DE1 that is steaming (#1095).
+        if delivered == Some(false)
+            && self
+                .last_state
+                .is_some_and(|s| s.state == MachineState::Steam)
+        {
+            self.settings_deferred = Some(true);
+        }
         self.drive_deferred(&mut out);
         out
     }
