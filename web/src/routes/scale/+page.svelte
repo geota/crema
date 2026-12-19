@@ -21,6 +21,9 @@
 	 * - While the brew scale is away, a notice says shots stop by volume and
 	 *   time.
 	 *
+	 * The container on each scale shows in its row, and the Containers card
+	 * under the table keeps the library (#670).
+	 *
 	 * Tare and the scale timer are sent exactly as before: `app.tareScale()`,
 	 * `app.tareDoseScale()`, `app.startTimer()` / `stopTimer()` / `resetTimer()`.
 	 */
@@ -49,7 +52,10 @@
 	import { railStatus } from '#lib/components/rail-status.js';
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
 	import { readLastDevices } from '#lib/ble/launch-reconnect.js';
-	import { DoseFollowStatus } from '#lib/core/crema-core.js';
+	import { DoseFollowStatus, MachineState, ScaleRole as CoreRole, VesselChipTap } from '#lib/core/crema-core.js';
+	import ContainersCard from '#lib/components/containers/ContainersCard.svelte';
+	import VesselSheets, { type VesselSheet } from '#lib/components/containers/VesselSheets.svelte';
+	import { cupScaleBusy, vesselReadout, type VesselReadout } from '#lib/scale/vessel.js';
 	import { shortScaleId } from '#lib/scale/dose-scale.js';
 	import {
 		ROLE_JOB,
@@ -159,6 +165,32 @@
 	const doseRead = $derived(rowGrams('dose-scale', doseStatus, dose.weight, dose.follow?.doseG ?? null));
 	const doseLine = $derived(doseRowStatus(dose.follow, doseStatus, dose.fillBrew, unit));
 
+	// ── The container on each scale (#670) ───────────────────────────────
+	const readoutOf = (role: CoreRole, up: boolean): VesselReadout | null =>
+		snap && up ? vesselReadout(role, snap, beans.allContainers, unit) : null;
+	const brewVessel = $derived(readoutOf(CoreRole.Cup, brewStatus === 'connected'));
+	const doseVessel = $derived(readoutOf(CoreRole.Dose, doseStatus === 'connected'));
+	let vesselSheet = $state.raw<VesselSheet>(null);
+	// Sheets close when a shot or hot water starts (never over Stop), and when
+	// their scale drops: what's on it when it's back isn't known.
+	const brewBusy = $derived(snap != null && cupScaleBusy(snap));
+	const openVesselSheet = $derived.by(() => {
+		if (!vesselSheet || brewBusy) return null;
+		return (vesselSheet.role === CoreRole.Dose ? doseStatus : brewStatus) === 'connected' ? vesselSheet : null;
+	});
+	$effect(() => {
+		// Closed, not hidden: it doesn't come back by itself.
+		if (vesselSheet && !openVesselSheet) vesselSheet = null;
+	});
+	function openVessel(kind: 'picker' | 'ledger', role: CoreRole): void {
+		vesselSheet = { kind, role };
+	}
+	function tapVesselChip(role: CoreRole, vessel: VesselReadout | null): void {
+		const other = snap?.vessels?.[role].others[0];
+		if (vessel?.chipTap === VesselChipTap.Switch && other) void app?.pickContainer(role, other);
+		else openVessel('picker', role);
+	}
+
 	// ── Tare ─────────────────────────────────────────────────────────────
 	/** The row whose number flashes copper after a tare (about 0.5 s). */
 	let pulse = $state<ScaleRole | null>(null);
@@ -171,6 +203,11 @@
 		pulseTimer = setTimeout(() => (pulse = null), 520);
 	}
 	$effect(() => () => clearTimeout(pulseTimer));
+	/** A tap on the brew weight while a shot or hot water runs: no tare goes out, and it says why. */
+	function tapBrewWeight(): void {
+		if (snap && brewBusy) app?.sayTareRefused(snap.machineStateName === MachineState.HotWater);
+		else tare('scale');
+	}
 
 	function retry(role: ScaleRole): void {
 		app?.retryReconnect(role);
@@ -186,9 +223,9 @@
 	const targetDose = $derived(app?.resolvedCup?.dose.value ?? activeProfile?.dose ?? settings.current.defaultDoseG);
 	const targetProfileName = $derived(activeProfile?.name ?? snap?.activeProfileName ?? null);
 	const showDoseBar = $derived(brewStatus === 'connected' && !roles.includes('dose-scale'));
-	const dosePct = $derived(
-		targetDose > 0 ? Math.min(100, Math.max(0, ((snap?.scaleWeight ?? 0) / targetDose) * 100)) : 0
-	);
+	/** What's in the container, when one is on the scale (#670). */
+	const doseBarG = $derived(brewVessel?.grams ?? snap?.scaleWeight ?? 0);
+	const dosePct = $derived(targetDose > 0 ? Math.min(100, Math.max(0, (doseBarG / targetDose) * 100)) : 0);
 
 	// ── Sheets and the settings column ───────────────────────────────────
 	let scalesOpen = $state(false);
@@ -255,7 +292,7 @@
 {/snippet}
 
 {#snippet doseBar()}
-	{@const live = convertWeight(snap?.scaleWeight ?? 0, unit)}
+	{@const live = convertWeight(doseBarG, unit)}
 	<div class="sc-dosebar">
 		<div class="sc-dosebar-row">
 			<span>{targetProfileName ? `Dose for ${targetProfileName}` : 'Dose'}</span>
@@ -283,6 +320,11 @@
 			selected={openSettings === 'scale' && !phoneLayout.current}
 			timer={brewTimer}
 			below={showDoseBar ? doseBar : undefined}
+			vessel={brewVessel}
+			onChip={() => tapVesselChip(CoreRole.Cup, brewVessel)}
+			onLedger={() => openVessel('ledger', CoreRole.Cup)}
+			onPick={() => openVessel('picker', CoreRole.Cup)}
+			onTapWeight={tapBrewWeight}
 			onTare={() => tare('scale')}
 			onRetry={() => retry('scale')}
 			onReconnect={() => reconnect('scale')}
@@ -303,7 +345,12 @@
 			weighing={dose.follow?.status === DoseFollowStatus.Weighing}
 			pulse={pulse === 'dose-scale'}
 			line={doseLine}
+			vessel={doseVessel}
+			onChip={() => tapVesselChip(CoreRole.Dose, doseVessel)}
+			onLedger={() => openVessel('ledger', CoreRole.Dose)}
+			onPick={() => openVessel('picker', CoreRole.Dose)}
 			selected={openSettings === 'dose-scale' && !phoneLayout.current}
+			onTapWeight={() => tare('dose-scale')}
 			onTare={() => tare('dose-scale')}
 			onRetry={() => retry('dose-scale')}
 			onReconnect={() => reconnect('dose-scale')}
@@ -362,7 +409,10 @@
 		{#if tab === 'grinder'}
 			<GrinderTab />
 		{:else}
-			<div class="sc-pbody">{@render scalesTable()}</div>
+			<div class="sc-pbody">
+				{@render scalesTable()}
+				<ContainersCard {app} />
+			</div>
 			<PhoneSheet
 				open={openSettings != null}
 				onClose={() => (settingsFor = null)}
@@ -381,7 +431,10 @@
 		</div>
 		<div class="sc-main">
 			<div class={['sc-grid', { 'has-panel': openSettings != null, 'is-empty': roles.length === 0 }]}>
-				<div class="sc-col">{@render scalesTable()}</div>
+				<div class="sc-col">
+					{@render scalesTable()}
+					<ContainersCard {app} />
+				</div>
 				{#if openSettings}
 					<section class="sc-card sc-panel" aria-label="{ROLE_LABEL[openSettings]} settings">
 						<div class="sc-panel-head">
@@ -400,6 +453,14 @@
 		</div>
 	{/if}
 	{#if tab === 'scale'}
+		<VesselSheets
+			{app}
+			sheet={openVesselSheet}
+			readout={openVesselSheet?.role === CoreRole.Dose ? doseVessel : brewVessel}
+			canTare
+			onTare={(role) => tare(role === CoreRole.Dose ? 'dose-scale' : 'scale')}
+			onClose={() => (vesselSheet = null)}
+		/>
 		<PhoneDevicesSheet {app} open={scalesOpen} onClose={() => (scalesOpen = false)} scalesOnly dialog={!phoneLayout.current} />
 	{/if}
 </div>

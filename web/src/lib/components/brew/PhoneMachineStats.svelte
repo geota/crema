@@ -8,6 +8,9 @@
 	import DropHalfIcon from 'phosphor-svelte/lib/DropHalfIcon';
 	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
 	import ThermometerIcon from 'phosphor-svelte/lib/ThermometerIcon';
+	import { longPress } from '#lib/a11y/long-press.js';
+	import VesselChip from '#lib/components/containers/VesselChip.svelte';
+	import type { VesselReadout } from '#lib/scale/vessel.js';
 
 	type Stat = { value: string; ok: boolean };
 
@@ -19,7 +22,10 @@
 		onTare,
 		tarePulse = false,
 		scaleLabel = 'Scale',
-		scaleNote = null
+		scaleNote = null,
+		vessel = null,
+		onChip,
+		onHold
 	}: {
 		group: Stat;
 		steam: Stat;
@@ -32,6 +38,11 @@
 		scaleLabel?: string;
 		/** A small line under the scale tile's value ("weighing…"), or null. */
 		scaleNote?: string | null;
+		/** The vessel on that scale (#670): its chip takes the line's place. */
+		vessel?: VesselReadout | null;
+		onChip?: () => void;
+		/** A long press on the scale tile: the container picker. */
+		onHold?: () => void;
 	} = $props();
 </script>
 
@@ -48,18 +59,22 @@
 	<div class="pmstat">{@render tile('Group', ThermometerIcon, group)}</div>
 	<div class="pmstat">{@render tile('Steam', CloudIcon, steam)}</div>
 	<div class="pmstat">{@render tile('Tank', DropHalfIcon, tank)}</div>
+	<div class={['pmstat-scale', { 'is-pulse': tarePulse }]}>
 	{#if onTare}
 		<button
 			type="button"
-			class={['pmstat', { 'is-pulse': tarePulse }]}
+			class="pmstat"
+			{@attach longPress(onHold)}
 			aria-label="Tare {scaleLabel === 'Dose' ? 'dose scale' : 'scale'}, {scale.value}"
 			onclick={onTare}
 		>
-			{@render tile(scaleLabel, ScalesIcon, scale, scaleNote)}
+			{@render tile(scaleLabel, ScalesIcon, scale, vessel ? null : scaleNote)}
 		</button>
 	{:else}
-		<div class="pmstat">{@render tile(scaleLabel, ScalesIcon, scale, scaleNote)}</div>
+		<div class="pmstat" {@attach longPress(onHold)}>{@render tile(scaleLabel, ScalesIcon, scale, vessel ? null : scaleNote)}</div>
 	{/if}
+	{#if vessel}<div class="pmstat-chip"><VesselChip {vessel} onTap={onChip} /></div>{/if}
+	</div>
 </div>
 
 <style>
@@ -98,7 +113,30 @@
 		outline: none;
 		box-shadow: var(--shadow-focus);
 	}
-	.pmstat.is-pulse {
+	/* The scale's cell: its tile, and the vessel chip under it. */
+	.pmstat-scale {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		border-radius: 11px;
+		background: var(--bg-surface);
+	}
+	.pmstat-scale .pmstat {
+		flex: 1;
+		width: 100%;
+	}
+	.pmstat-chip {
+		display: flex;
+		justify-content: center;
+		min-width: 0;
+		padding: 0 4px 7px;
+	}
+	.pmstat-chip :global(.vchip) {
+		padding: 2px 7px;
+		overflow: hidden;
+		font-size: 10px;
+	}
+	.pmstat-scale.is-pulse {
 		box-shadow: inset 0 0 0 1.5px var(--copper-500);
 	}
 	.pmstat-l {

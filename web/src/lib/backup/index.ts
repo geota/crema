@@ -414,6 +414,7 @@ async function backupPartsAround(
 		beans.length === 0 &&
 		roasters.length === 0 &&
 		getBeanStore().allGrinders.length === 0 &&
+		getBeanStore().allContainers.length === 0 &&
 		shots.total === 0 &&
 		!runs?.length &&
 		recipes.length === 0 &&
@@ -437,6 +438,9 @@ async function backupPartsAround(
 		// as `grinder` lines with a `grinderCount`, so a restore on either
 		// shell brings them back and a Replace knows the backup carries them.
 		grinders: rowStrings(getBeanStore().allGrinders),
+		// Containers (#670), tombstones included: `container` lines and a
+		// `containerCount`, by the same rule.
+		containers: rowStrings(getBeanStore().allContainers),
 		recipes: rowStrings(recipes),
 		customMethods: rowStrings(customMethods),
 		// Settings line: the shared cross-shell `common` block (CommonSettings —

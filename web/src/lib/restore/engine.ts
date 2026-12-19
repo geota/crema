@@ -39,6 +39,7 @@ import {
 import { getBeanStore } from '#lib/bean/index.js';
 import { coerceBean, coerceRoaster, type Bean, type Roaster } from '#lib/bean/model.js';
 import { coerceGrinder, type Grinder } from '#lib/bean/grinder.js';
+import { coerceContainer, type Container } from '#lib/bean/container.js';
 import { runGrinderMigration } from '#lib/bean/store.svelte.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
 import type { StoredShot } from '#lib/history/index.js';
@@ -422,6 +423,8 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 		roasters: beans.allRoasters.map((r) => r.id),
 		deletedRoasters: beans.allRoasters.filter((r) => r.deletedAt != null).map((r) => r.id),
 		grinders: beans.allGrinders.map((g) => g.id),
+		// Every row, tombstones too: a Merge keeps one deleted here deleted.
+		containers: beans.allContainers.map((c) => c.id),
 		profiles: profiles.customProfiles.map((p) => p.id),
 		recipes: recipes.ownRecipes.map((r) => r.id),
 		customMethods: methods.everything.map((m) => m.id),
@@ -493,6 +496,7 @@ export interface BackupRecords {
 	beans: Bean[];
 	roasters: Roaster[];
 	grinders: Grinder[];
+	containers: Container[];
 	shots: StoredShot[];
 	runs: string[];
 	recipes: (RecipeRow & { id: string })[];
@@ -536,6 +540,7 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 		beans: [],
 		roasters: [],
 		grinders: [],
+		containers: [],
 		shots: [],
 		runs: [],
 		recipes: [],
@@ -584,8 +589,7 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 					out.grinders.push(one(r.grinder, 'grinder', coerceGrinder));
 					break;
 				case 'container':
-					// Containers (#668) have no store on this shell until #670: a
-					// backup's container lines are read past, not refused.
+					out.containers.push(one(r.container, 'container', coerceContainer));
 					break;
 				case 'recipe':
 					out.recipes.push(one(r.recipe, 'recipe', withId<RecipeRow & { id: string }>));
@@ -988,7 +992,7 @@ async function applyPlan(
 		return stopped('recipes');
 	}
 
-	// 5. Roasters, grinders and beans, one blob, and the active bean and
+	// 5. Roasters, grinders, containers and beans, one blob, and the active bean and
 	// grinder. Then the library migration, so bags from an older app get
 	// their saved grinds.
 	if (
@@ -999,7 +1003,8 @@ async function applyPlan(
 				nextRows(beans.allRoasters, records.roasters, plan.roasters),
 				plan.clearActiveBean,
 				nextRows(beans.allGrinders, records.grinders, plan.grinders),
-				plan.clearActiveGrinder
+				plan.clearActiveGrinder,
+				nextRows(beans.allContainers, records.containers, plan.containers)
 			);
 			// The settings grinder the restore brings, when it applies them
 			// (step 8): an older backup's grinder becomes the active one.
