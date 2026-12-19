@@ -39,7 +39,7 @@ import {
 import { De1Liveness } from './de1-liveness';
 import { HOLLOW_LINK_STATUS, stuckLinkHint } from './stuck-link';
 import type { BleConnectionState } from './connection-state';
-import { De1Uuids, de1NotificationSource } from './de1-uuids';
+import { De1Uuids, de1ModelSubscriptions, de1NotificationSource } from './de1-uuids';
 import {
 	advertisingStatus,
 	BleDevice,
@@ -66,6 +66,7 @@ type De1NotificationSource = Extract<
 	| 'De1FrameAck'
 	| 'De1Calibration'
 	| 'De1Version'
+	| 'De1BengleSample'
 >;
 
 /**
@@ -620,6 +621,37 @@ export class De1Manager {
 		this.fwMapListener = listener;
 	}
 
+	/**
+	 * The DE1 answered its `MachineModel` register: subscribe to what the
+	 * core's table adds for `model`. On a Bengle that is its own sample
+	 * (`0xA013`) for the wired milk probe (#854); a classic DE1 adds nothing,
+	 * so nothing is sent to it.
+	 *
+	 * Additive: the connect-time subscriptions stay as they are, and `0xA00D`
+	 * stays the shot sample. Best-effort and once per device: the transport
+	 * replays it after a drop, as it does the others.
+	 */
+	async onMachineModel(model: number): Promise<void> {
+		const device = this.device;
+		if (device === null || this.firmwareExclusive) return;
+		for (const sub of de1ModelSubscriptions(model)) {
+			if (this.modelSubscribed.get(device)?.has(sub.characteristic)) continue;
+			const done = this.modelSubscribed.get(device) ?? new Set<string>();
+			this.modelSubscribed.set(device, done.add(sub.characteristic));
+			try {
+				await device.startNotifications(De1Uuids.SERVICE, sub.characteristic);
+				this.callbacks.onStatus(`DE1 ${sub.name} ${sub.short} subscribed`);
+			} catch (error) {
+				// The next read of the model tries again.
+				done.delete(sub.characteristic);
+				this.callbacks.onStatus(`DE1 ${sub.name} ${sub.short} subscribe failed: ${describeError(error)}`);
+			}
+		}
+	}
+
+	/** What {@link onMachineModel} subscribed to (or is subscribing to) on each device. */
+	private readonly modelSubscribed = new WeakMap<De1Transport, Set<string>>();
+
 	/** Observe link loss (and auto-reconnect recovery); returns the unsubscribe. */
 	addLinkListener(listener: { lost(): void; restored?(): void }): () => void {
 		this.linkListeners.add(listener);
@@ -877,6 +909,7 @@ function freshCounts(): Record<De1NotificationSource, number> {
 		De1ShotSettings: 0,
 		De1FrameAck: 0,
 		De1Calibration: 0,
-		De1Version: 0
+		De1Version: 0,
+		De1BengleSample: 0
 	};
 }

@@ -34,10 +34,12 @@ import type {
 	GrinderPreset,
 	GrinderReading,
 	HotWaterTarget,
+	MilkProbeView,
 	TimeToReadyView
 } from '#lib/core/crema-core.js';
 import type { BleConnectionState } from '#lib/ble/connection-state.js';
 import type { GrinderProblem } from '#lib/ble/grinder.js';
+import type { ThermometerProblem } from '#lib/ble/thermometer.js';
 import { ButtonAction, StartPolicy, StopReason, SubState } from '#lib/core/crema-core.js';
 import { buttonActionLogLine } from '#lib/scale/button-actions.js';
 import { MaintenanceFailure, ScaleLinkDeadReason, ScaleTimerStage } from '#lib/core/crema-core.js';
@@ -530,6 +532,10 @@ export interface UiSnapshot {
 
 	/** The connected grinder (beta, Devices → Grinder). */
 	readonly grinder: ConnectedGrinderView;
+	/** The milk thermometer's link, or {@link NO_THERMOMETER}. */
+	readonly thermometer: ThermometerView;
+	/** The milk probe as the core sees it, wired or BLE; null until there was one. */
+	readonly milkProbe: MilkProbeView | null;
 	/**
 	 * The last automatic grinder apply (grind-by-weight GW3): Brew's grind
 	 * note with its Undo, the core's words verbatim. Null when there is none
@@ -638,6 +644,23 @@ export interface ConnectedGrinderView {
 	/** The grinder's presets from its export on this connection, or null. */
 	readonly presets: readonly GrinderPreset[] | null;
 }
+
+/**
+ * The BLE milk thermometer's link (alpha, #854). What it reads is in
+ * {@link UiSnapshot.milkProbe}, with the Bengle's wired probe. No screen shows
+ * either yet (#857).
+ */
+export interface ThermometerView {
+	/** The link's coarse state. */
+	readonly state: BleConnectionState;
+	/** The model id the core identified, or null. */
+	readonly model: string | null;
+	/** Why the link ended without a retry, or null. */
+	readonly problem: ThermometerProblem | null;
+}
+
+/** No thermometer connected. */
+export const NO_THERMOMETER: ThermometerView = { state: 'idle', model: null, problem: null };
 
 /** No grinder connected. */
 export const NO_GRINDER: ConnectedGrinderView = {
@@ -871,6 +894,8 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	idleSince: null,
 	replay: null,
 	grinder: NO_GRINDER,
+	thermometer: NO_THERMOMETER,
+	milkProbe: null,
 	grinderApply: null,
 	doseScale: NO_DOSE_SCALE,
 	vessels: { [ScaleRole.Cup]: NO_VESSEL, [ScaleRole.Dose]: NO_VESSEL }
@@ -1886,12 +1911,28 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'SteamCalibrationChanged':
 		case 'SteamStopRecorded':
 			return snapshot;
-		// The milk probe (#852): the thermometer plumbing and the Steam card
-		// bring these in (#854 and after). No shell feeds the core a probe yet.
+		// The milk probe (#852, #854). Its readings aren't logged: they come
+		// up to twice a second.
 		case 'MilkProbe':
-		case 'MilkProbeRecorded':
-		case 'MilkLeadChanged':
+			return { ...snapshot, milkProbe: event.content.view };
+		case 'MilkProbeRecorded': {
+			const { stop, reading_at_stop_c: at, peak_after_stop_c: peak } = event.content.record;
+			const milk = at == null ? 'no milk reading at the stop' : `milk ${at.toFixed(1)} °C at the stop`;
+			return {
+				...snapshot,
+				eventLog: appendLog(
+					snapshot.eventLog,
+					`Steam ended (${stop}): ${milk}${peak == null ? '' : `, peak ${peak.toFixed(1)} °C`}`
+				)
+			};
+		}
 		case 'ThermometerReady':
+			return {
+				...snapshot,
+				eventLog: appendLog(snapshot.eventLog, `Thermometer ready: ${event.content.info.name}`)
+			};
+		// The app saves the leads; the manager logs a dead link.
+		case 'MilkLeadChanged':
 		case 'ThermometerLinkDead':
 			return snapshot;
 		case 'GrinderPresets':
