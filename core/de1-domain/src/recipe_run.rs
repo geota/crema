@@ -146,6 +146,26 @@ pub struct PendingWater {
     pub temp_c: Option<f32>,
 }
 
+/// A pending Steam step's values for the DE1 ([`RecipeRun::pending_steam`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingSteam {
+    pub run_id: String,
+    pub step_id: String,
+    /// "By milk": the steam time comes from these grams (or the milk
+    /// weighed) and the DE1's calibration.
+    pub milk_g: Option<f32>,
+    /// "For a time", or by milk with no calibration; `None` = the machine's.
+    pub steam_s: Option<f32>,
+    /// The heater; `None` = the machine's.
+    pub steam_temp_c: Option<f32>,
+    /// The finish the milk is steamed to, °C: the step's, else its milk's.
+    pub finish_c: f32,
+    /// The run has started and not ended. Only then does the step's heater
+    /// temperature apply and eco stay off: an armed recipe is often just the
+    /// machine's resting state (Decenza #1782).
+    pub in_progress: bool,
+}
+
 /// The Shot step a shot would count for now ([`RecipeRun::pending_shot`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingShot {
@@ -1056,6 +1076,32 @@ impl RecipeRun {
         })
     }
 
+    /// The Steam step a steam flow would count for now (§3.9): the first
+    /// one still to do, even before the shot. The core's `recipe_overlay`
+    /// puts its values on the DE1 (§3.6). `None` once no Steam step is
+    /// pending: done, skipped, ended or parked.
+    #[must_use]
+    pub fn pending_steam(&self) -> Option<PendingSteam> {
+        let i = self.match_flow(MachineSession::Steam)?;
+        let StepKind::Steam(step) = &self.doc.steps[i].kind else {
+            return None;
+        };
+        let milk_finish_c = step
+            .milk
+            .as_ref()
+            .unwrap_or(&crate::MilkKind::Dairy)
+            .default_finish_c();
+        Some(PendingSteam {
+            run_id: self.run_id.clone(),
+            step_id: self.step_id(i),
+            milk_g: step.milk_g,
+            steam_s: step.steam_s,
+            steam_temp_c: step.steam_temp_c,
+            finish_c: step.finish_c.unwrap_or(milk_finish_c),
+            in_progress: self.in_progress(),
+        })
+    }
+
     /// The Shot step the next shot would count for (§3.9): the step whose
     /// profile and stop target the core prepares on the DE1 (§3.6). `None`
     /// once no Shot step is open, or the run is not armed or in progress.
@@ -1700,6 +1746,18 @@ impl RecipeRun {
         self.timer_tick(now)
     }
 
+    /// Nothing has moved this run for [`RUN_TIMEOUT_MS`]: its next tick
+    /// closes it. The tick is the runner's, so what a run holds on the
+    /// machine (the steam heater) asks this and never outlasts it.
+    #[must_use]
+    pub fn timeout_due(&self, now: RunNow) -> bool {
+        self.timeout_due_at(self.local(now))
+    }
+
+    fn timeout_due_at(&self, now: RunNow) -> bool {
+        self.in_progress() && now.mono_ms >= self.progress_mono() + RUN_TIMEOUT_MS
+    }
+
     fn tick_at(&mut self, now: RunNow, timeout: &str) -> Vec<RunEvent> {
         if self.done_fades_mono.is_some_and(|at| now.mono_ms >= at) {
             self.done = None;
@@ -1715,7 +1773,7 @@ impl RecipeRun {
         // A timer end that is already due comes first, stamped as progress at
         // the time it ended, so a late tick never turns it into a timeout.
         let mut events = self.timer_tick(now);
-        if self.in_progress() && now.mono_ms >= self.progress_mono() + RUN_TIMEOUT_MS {
+        if self.timeout_due_at(now) {
             events.extend(self.close(now, RunStatus::Partial, timeout));
         }
         events

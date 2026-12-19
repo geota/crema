@@ -650,7 +650,7 @@ struct UserSession {
     recipe_end_requested: bool,
     /// A run whose last step, a pour, completed but whose close needs what
     /// only the shell knows: its overlay is off and no pour counts for it,
-    /// until Mark done closes it (`water_flow`).
+    /// until Mark done closes it (`rowless_flow`).
     recipe_close_pending: Option<String>,
     /// The steam / hot-water targets and the hot-water dose the user set —
     /// the source of every packet write and of the hot-water weight stop.
@@ -1210,9 +1210,10 @@ pub struct CremaCore {
     /// Set only while a recipe's machine Start writes its flow request, so
     /// that attempt's [`Event::FlowNotEntered`] offers no Try again.
     recipe_flow_request: bool,
-    /// A physical hot-water start claimed by the unified runner, the same
-    /// claim a shot takes, finished at its `WaterSessionCompleted`.
-    recipe_water_claim: Option<de1_domain::FlowClaim>,
+    /// A physical hot-water or steam start claimed by the unified runner,
+    /// the same claim a shot takes, finished at its `WaterSessionCompleted`
+    /// or `SteamSessionCompleted`. One flow runs at a time.
+    recipe_rowless_claim: Option<(de1_domain::MachineSession, de1_domain::FlowClaim)>,
     /// Finalized recipe captures own their telemetry, identity and
     /// transition together until taken, ordered with rowless owner releases.
     pending_recipe_handoffs: VecDeque<recipe_session::PendingRecipeHandoff>,
@@ -1784,7 +1785,7 @@ impl CremaCore {
             recipe_shot_binding: None,
             recipe_pour_binding: None,
             recipe_flow_request: false,
-            recipe_water_claim: None,
+            recipe_rowless_claim: None,
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,
             capture_owner: CaptureOwner::Ordinary,
@@ -4224,6 +4225,7 @@ impl CremaCore {
         // Any input may have moved the packet (a scale's recovery, a state
         // leaving a flow, a foreign change); notifications keep arriving when
         // a browser tab is hidden and its timers throttle.
+        self.lift_eco_for_recipe(&mut out);
         self.drive_shot_settings(&mut out, false);
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
@@ -4365,6 +4367,8 @@ impl CremaCore {
         self.refresh_auto_stop_targets();
         // An owed stop is retried on the clock, with no telemetry at all.
         self.enforce_owed_stop(now, &mut out);
+        // Before eco's own clock: a recipe's Steam step holds it off.
+        self.lift_eco_for_recipe(&mut out);
         for event in self.steam.on_tick(now) {
             self.map_steam_event(event, &mut out);
         }
@@ -4544,7 +4548,7 @@ impl CremaCore {
             self.finalize_shot_completed(settle, now, &mut out);
         }
         self.recipe_shot_lost(self.clock);
-        self.recipe_water_lost();
+        self.recipe_rowless_lost();
         let pending_shot = self.pending_shot.take();
         let pending_recipe_handoffs = std::mem::take(&mut self.pending_recipe_handoffs);
         let recipe_capture_seq = self.recipe_capture_seq;
@@ -7863,7 +7867,7 @@ impl CremaCore {
                 if kind == de1_domain::WaterSessionKind::HotWater {
                     // The run claims the Water step this pour counts for
                     // (§3.9), as a shot start claims its Shot step.
-                    self.recipe_water_started(now);
+                    self.recipe_rowless_started(de1_domain::MachineSession::Water, now);
                     if !self.user_session.auto_tare {
                         self.take_users_zero(false);
                     }
@@ -7890,7 +7894,12 @@ impl CremaCore {
                     duration: duration_to_u32_ms(record.duration),
                 });
                 if record.kind == de1_domain::WaterSessionKind::HotWater {
-                    self.recipe_water_completed(record.duration, now, out);
+                    self.recipe_rowless_completed(
+                        de1_domain::MachineSession::Water,
+                        record.duration,
+                        now,
+                        out,
+                    );
                 }
                 if record.kind == de1_domain::WaterSessionKind::Flush {
                     self.start_on_flush_completed(out);
@@ -7905,6 +7914,8 @@ impl CremaCore {
         match event {
             SteamEvent::Started => {
                 self.steam_milk_started();
+                // The run claims the Steam step this counts for (§3.9).
+                self.recipe_rowless_started(de1_domain::MachineSession::Steam, self.clock);
                 out.events.push(Event::SteamSessionStarted);
             }
             SteamEvent::Completed(record) => {
@@ -7915,6 +7926,12 @@ impl CremaCore {
                     steaming_duration: duration_to_u32_ms(record.steaming_duration),
                     sample_count: u32::try_from(record.samples.len()).unwrap_or(u32::MAX),
                 });
+                self.recipe_rowless_completed(
+                    de1_domain::MachineSession::Steam,
+                    record.steaming_duration,
+                    self.clock,
+                    out,
+                );
                 // The post-steam auto-purge (the `steam_purge` setting).
                 self.arm_auto_purge(out);
             }

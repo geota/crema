@@ -18,11 +18,11 @@ license = "GPL-3.0-or-later"
 de1-app = { path = "../de1-app" }
 de1-domain = { path = "../de1-domain" }
 de1-protocol = { path = "../de1-protocol" }
+serde_json = "1"
 
 [dev-dependencies]
 proptest = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 
 # Its own workspace root, so the core workspace's settings don't apply.
 [workspace]

@@ -1,11 +1,13 @@
 //! Steam time from milk weight (#847): the core sets the steam timeout from
 //! a milk jug on the cup scale only while the DE1 is idle, and a packet that
 //! waited in the queue never reaches a DE1 that left Idle (I31); milk on the
-//! scale never lights steam that is off (I9). Pins, and a property over
-//! weighs interleaved with steam, sleep, slow writes, resets, link drops and
-//! steam on and off.
+//! scale never lights steam that is off (I9). A recipe's Steam step (#855)
+//! sets its time and temperature on the same rules, and the user's come back
+//! after it. Pins, and a property over weighs interleaved with a milk drink,
+//! steam, sleep, slow writes, resets, link drops and steam on and off.
 
 use super::*;
+use de1_domain::{RunActionKind, RunPhase};
 use de1_model::MILK_JUG_G;
 
 /// The scale cleared, the empty jug set on it, then `milk_g` poured into it
@@ -179,6 +181,59 @@ fn milk_lifts_eco_but_never_lights_steam_that_is_off() {
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
+/// A milk drink armed: its time is on the DE1, the heater isn't warmed.
+/// Started: the step's temperature. Steamed: the user's values again.
+#[test]
+fn a_steam_step_sets_its_values_and_gives_the_users_back() {
+    let mut world = milk_world();
+    world.apply(&Op::ArmMilkDrink);
+    world.apply(&Op::Advance { ms: 3_000 });
+    assert_eq!(world.steam_step_pending(), Some(RunPhase::Armed));
+    // 110 g × 0.2 s/g.
+    assert_eq!(world.de1_steam_timeout(), Some(22.0));
+    assert_eq!(world.coverage.step_temps, 0, "arming warms nothing");
+    world.apply(&Op::RecipeAct(RunActionKind::Start));
+    world.apply(&Op::Advance { ms: 3_000 });
+    assert!(world.coverage.step_temps >= 1);
+    let hot = world.coverage.step_temps;
+    // The milk weighed for it wins over the step's grams.
+    run_ops(&mut world, &weigh(150.0, 10_000));
+    world.apply(&Op::Advance { ms: 12_000 });
+    assert_eq!(world.de1_steam_timeout(), Some(30.0));
+    world.apply(&Op::GroupHead(MachineState::Steam));
+    world.apply(&Op::Advance { ms: 45_000 });
+    assert_eq!(world.de1.state, MachineState::Idle);
+    assert_eq!(world.steam_step_pending(), None);
+    world.apply(&Op::RecipeAct(RunActionKind::Pause));
+    assert_eq!(world.coverage.steps_steamed, 1);
+    assert!(
+        world.coverage.step_temps > hot,
+        "the weigh's packet kept it"
+    );
+    assert_eq!(world.de1_steam_timeout(), Some(12.0), "the user's time");
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// Eco stays on at the arm, is lifted once the run starts, and never with
+/// the user's steam off (M2).
+#[test]
+fn a_started_steam_step_lifts_eco_and_an_armed_one_does_not() {
+    for (target, lifts) in [(148.0, 1), (0.0, 0)] {
+        let mut world = milk_world();
+        world.apply(&Op::SetSteamTarget(target));
+        world.apply(&Op::Advance { ms: 610_000 });
+        let before = world.coverage.eco_lifts;
+        world.apply(&Op::ArmMilkDrink);
+        world.apply(&Op::Advance { ms: 10_000 });
+        assert_eq!(world.coverage.eco_lifts, before, "armed, {target} °C");
+        world.apply(&Op::RecipeAct(RunActionKind::Start));
+        world.apply(&Op::Advance { ms: 700_000 });
+        assert_eq!(world.coverage.eco_lifts, before + lifts, "{target} °C");
+        assert_eq!(world.coverage.step_temps > 0, lifts > 0);
+        assert!(world.violations.is_empty(), "{:?}", world.violations);
+    }
+}
+
 /// One step of the steam-from-milk property.
 fn milk_step() -> impl Strategy<Value = Vec<Op>> {
     prop_oneof![
@@ -194,6 +249,18 @@ fn milk_step() -> impl Strategy<Value = Vec<Op>> {
         2 => Just(vec![Op::Advance { ms: 610_000 }]),
         2 => Just(vec![Op::GroupHead(MachineState::Steam)]),
         2 => Just(vec![Op::AppRequest(MachineState::Steam)]),
+        // A milk drink, armed and often started (#855).
+        2 => Just(vec![Op::ArmMilkDrink]),
+        3 => Just(vec![Op::ArmMilkDrink, Op::RecipeAct(RunActionKind::Start)]),
+        3 => prop::sample::select(vec![
+            RunActionKind::Start,
+            RunActionKind::Next,
+            RunActionKind::Skip,
+            RunActionKind::Pause,
+            RunActionKind::Resume,
+            RunActionKind::End,
+        ])
+        .prop_map(|a| vec![Op::RecipeAct(a)]),
         // The DE1 goes to sleep by itself; Stop (an Idle request) wakes it.
         1 => Just(vec![Op::GroupHead(MachineState::Sleep)]),
         1 => Just(vec![Op::UserStop]),
@@ -247,6 +314,7 @@ fn the_milk_property_reaches_what_it_watches() {
         TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
     );
     let (mut times, mut lifts, mut steam, mut held) = (0, 0, 0, 0);
+    let (mut step_temps, mut steamed) = (0, 0);
     for _ in 0..128 {
         let ops = milk_case().new_tree(&mut runner).expect("a case").current();
         let world = run_milk(&ops);
@@ -254,10 +322,17 @@ fn the_milk_property_reaches_what_it_watches() {
         lifts += world.coverage.eco_lifts;
         steam += world.coverage.steam;
         held += world.coverage.idle_writes_held;
+        step_temps += world.coverage.step_temps;
+        steamed += world.coverage.steps_steamed;
     }
-    println!("milk times {times}, eco lifts {lifts}, steam sessions {steam}, held {held}");
+    println!(
+        "times {times}, eco lifts {lifts}, steams {steam}, held {held}, \
+         step temps {step_temps}, steps steamed {steamed}"
+    );
     assert!(times >= 40, "milk times {times}");
     assert!(lifts >= 10, "eco lifts {lifts}");
     assert!(steam >= 30, "steam sessions {steam}");
     assert!(held >= 1, "held packets {held}");
+    assert!(step_temps >= 10, "step temperatures {step_temps}");
+    assert!(steamed >= 5, "steps steamed {steamed}");
 }

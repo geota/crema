@@ -42,7 +42,7 @@ At most one `SkipToNext` per frame per fresh sample.
 
 ### `SteamTempWithinTarget` (I9)
 
-Every packet's steam temperature is at most the user's target.
+Every packet's steam temperature is at most the user's target. A recipe's Steam step may raise it to its own (#855), only while the step is pending, its run is in progress (not merely armed) and the user has steam on: with the user's target at 0 °C it stays 0. `Op::ArmMilkDrink` and `Op::RecipeAct` drive it, and the world reads the step from the run view the shells show.
 
 ### `MirrorNeverWrites` (I10)
 
@@ -112,7 +112,7 @@ The converse of #753 step 2's blind rule, so a trigger that fired on every shot 
 
 Every packet that changes the steam timeout the DE1 holds, the first one included, is one the core marked idle-only (`De1ShotSettingsWhenIdle`), whoever asked for the change (milk weight, the user's edit, a connect sweep). The world judges it twice. When the core builds an idle-only packet, the last state it heard is `Idle`. When any packet lands on the sim, an ordinary packet never changes the timeout the sim actually holds; the sim's own settings are read at connect first, so the first packet is judged too. The world's lane plays the shell's guard: an idle-only packet that leaves the queue with the DE1 not `Idle` is held, and the core hears it (`shot_settings_write_result`). The core builds no ordinary packet while an idle-only one is unreported (#1095), so only a reordered packet may land on a DE1 holding what its builder didn't know; it is exempt, and the landing check waits for the next idle-only packet or read. So the steam time from milk weight is never written mid-steam, and the DE1's own timer is the stop (#847, A12). `Op::MilkSetup` (a milk jug in the library and a calibration on the DE1) and a jug placed on the cup scale with milk in it drive it; the steam-from-milk property and its pins draw them, with sleep and slow writes, and its coverage test counts packets the guard held.
 
-No eco lift lights steam that is off: I9 (`SteamTempWithinTarget`) holds with a 0 °C target while milk is weighed, and the steam-from-milk pins check it.
+No eco lift lights steam that is off: I9 (`SteamTempWithinTarget`) holds with a 0 °C target while milk is weighed, and the steam-from-milk pins check it. Nor does a recipe's Steam step (#855): its pins check that arming lifts no eco, that a started run does, and that the user's time and temperature are back on the DE1 after the steam; the property arms, starts, skips and ends a milk drink around everything else it draws.
 
 ### Not observable yet
 

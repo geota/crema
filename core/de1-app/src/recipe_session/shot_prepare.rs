@@ -283,8 +283,8 @@ impl CremaCore {
     }
 
     /// A pick of another profile: end the run as Partial once none of its
-    /// flows is in flight (a shot until it is captured, a pour until it
-    /// completes), so its capture is queued before the close.
+    /// flows is in flight (a shot until it is captured, a pour or a
+    /// steam until it completes), so its capture is queued before the close.
     ///
     /// The close carries the row the core can prove
     /// ([`recipe_core_close_row`](Self::recipe_core_close_row)). When it
@@ -293,7 +293,7 @@ impl CremaCore {
     /// its close waits for the user's End or Mark done with the history's
     /// facts. A parked run stays parked.
     fn end_recipe_on_foreign_pick(&mut self, out: &mut CoreOutput) {
-        if self.recipe_shot_claim.is_some() || self.recipe_water_claim.is_some() {
+        if self.recipe_shot_claim.is_some() || self.recipe_rowless_claim.is_some() {
             return;
         }
         self.user_session.recipe_end_requested = false;
