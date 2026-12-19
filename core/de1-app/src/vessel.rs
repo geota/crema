@@ -97,6 +97,10 @@ pub struct MeasureView {
     pub step_g: f32,
     /// What's in the vessel, grams; `None` when unknown (an unexplained drop).
     pub vessel_total_g: Option<f32>,
+    /// What tares zeroed with the vessel on, grams of gross; 0 untared. The
+    /// scale then reads what went in since.
+    #[serde(default)]
+    pub scale_zero_g: f32,
     pub ledger: Vec<LedgerEntry>,
 }
 
@@ -775,6 +779,7 @@ impl VesselSlot {
             v.contents != view.contents
                 || v.target != view.target
                 || (v.step_g - view.step_g).abs() >= 0.1
+                || (v.scale_zero_g - view.scale_zero_g).abs() >= 0.1
                 || v.vessel_total_g.is_some() != view.vessel_total_g.is_some()
                 || v.ledger.len() != view.ledger.len()
         });
@@ -859,6 +864,7 @@ impl VesselSlot {
             target: open.and_then(|o| o.target),
             step_g: open.map_or(net, |o| o.step_g),
             vessel_total_g: self.active.as_ref().filter(|a| a.total_known).map(|_| net),
+            scale_zero_g: self.active.as_ref().map_or(0.0, |a| a.scale_zero_g),
             ledger: self.ledger.clone(),
         }
     }
@@ -1038,7 +1044,7 @@ impl crate::CremaCore {
         );
         let after = self.vessel_cup.active_id().map(str::to_owned);
         self.note_used(before, after.as_deref(), now);
-        let net = self.vessel_cup.net(raw);
+        let net = self.vessel_cup.shown_net(raw);
         for e in &mut out.events[first_event..] {
             if let crate::Event::ScaleReading { net: n, .. } = e {
                 *n = net;

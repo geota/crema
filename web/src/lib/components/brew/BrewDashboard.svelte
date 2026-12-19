@@ -101,7 +101,11 @@
 	} from '#lib/profiles/index.js';
 	import { formatRatio } from '#lib/utils/ratio.js';
 	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
-	import { PickerLayout, WeightChipShows } from '#lib/core/crema-core.js';
+	import { PickerLayout, ScaleRole, VesselChipTap, WeightChipShows } from '#lib/core/crema-core.js';
+	import { vesselReadout } from '#lib/scale/vessel.js';
+	import VesselChip from '#lib/components/containers/VesselChip.svelte';
+	import VesselLine from '#lib/components/containers/VesselLine.svelte';
+	import VesselSheets, { type VesselSheet } from '#lib/components/containers/VesselSheets.svelte';
 	import { recipeBootPickLock } from '#lib/brew/pick-gate.js';
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
 	import {
@@ -1251,13 +1255,22 @@
 		const m = convertWeight(est, prefs.weightUnit);
 		return { value: `≈ ${m.value}`, unit: `${m.unit} est.` };
 	});
+	/** The container on the cup scale, as its readout shows it (#670). */
+	const cupVessel = $derived(vesselReadout(ScaleRole.Cup, ui, beanLibrary.allContainers, prefs.weightUnit));
 	/**
 	 * The weight feeding the Yield / Ratio cards: live during a shot, then held
 	 * at the last shot's final yield once it completes — so those cards read as
 	 * the shot's result rather than the drifting scale. The 4-up WEIGHT readout
 	 * and the foot keep the live `weight`.
 	 */
-	const shotWeight = $derived(showLastShot && lastShot ? lastShot.yieldOut : weight);
+	const shotWeight = $derived(
+		showLastShot && lastShot
+			? lastShot.yieldOut
+			: // Between shots, what's in the container, as the weight tile reads (#670).
+				!ui.shotInProgress && !running && !pinnedSample && cupVessel
+				? cupVessel.grams
+				: weight
+	);
 	/** Yield / Ratio weight in the chosen weight unit. */
 	const shotWeightM = $derived(convertWeight(shotWeight, prefs.weightUnit));
 	/** Brew-temperature target, in the chosen temperature unit. */
@@ -2375,6 +2388,8 @@
 	/** Tapping the weight card tares — only while a scale is connected and
 	 *  no shot is pulling (a mid-shot tare would corrupt stop-at-weight). */
 	const tareOnTap = $derived(scaleConnected && !running);
+	/** A tap during a shot: no tare goes out, and the tile says why. */
+	const tareRefused = $derived(scaleConnected && running);
 	// ── The dose scale on Brew (#666) ─────────────────────────────────────
 	const doseScale = $derived(ui.doseScale ?? NO_DOSE_SCALE);
 	const doseName = $derived(doseScale.name ?? 'Dose scale');
@@ -2390,20 +2405,47 @@
 		void chipNow;
 		return app?.weightChip(manual) ?? WeightChipShows.Scale;
 	});
+	const doseVessel = $derived(vesselReadout(ScaleRole.Dose, ui, beanLibrary.allContainers, prefs.weightUnit));
 	const chip = $derived(
-		weightChipDisplay(chipShows, { follow: doseScale.follow, doseName, ratio })
+		weightChipDisplay(chipShows, { follow: doseScale.follow, doseName, ratio, noTare: doseVessel?.doseLine != null })
 	);
-	/** The weight tile's value: the dose scale's when it follows the dose, else today's. */
-	const chipWeightM = $derived(
-		chip.scale === 'dose' ? convertWeight(chip.doseG, prefs.weightUnit) : weightM
+	// ── The vessel on the tile's scale (#670) ─────────────────────────────
+	const vessel = $derived(chip.scale === 'dose' ? doseVessel : cupVessel);
+	/**
+	 * The weight tile's value: the dose scale's when it follows the dose, the
+	 * vessel's net or its step's, else today's.
+	 */
+	const chipWeightM = $derived.by(() => {
+		if (vessel && !pinnedSample && (chip.scale === 'cup' || vessel.progress != null)) return { value: vessel.number, unit: vessel.unit };
+		return chip.scale === 'dose' ? convertWeight(chip.doseG, prefs.weightUnit) : weightM;
+	});
+	/** What the tile says under its number before the vessel line. */
+	const vesselLead = $derived(chip.note ?? (running ? `target ${yieldTarget.value} ${weightM.unit}` : null));
+	/** The dose tile's note already says "no tare needed". */
+	const vesselOnLine = $derived(
+		vessel != null && (chip.scale === 'cup' || vessel.progress != null || vessel.warns || vessel.muted)
 	);
+	let vesselSheet = $state.raw<VesselSheet>(null);
+	// Sheets close when a shot starts: never over Stop.
+	const openVesselSheet = $derived(running ? null : vesselSheet);
+	const tileRole = $derived(chip.scale === 'dose' ? ScaleRole.Dose : ScaleRole.Cup);
+	const tileScaleUp = $derived(chip.scale === 'dose' ? doseScale.state === 'ready' : scaleConnected);
+	function openPicker(): void {
+		if (!running) vesselSheet = { kind: 'picker', role: tileRole };
+	}
+	function tapVesselChip(): void {
+		const other = ui.vessels?.[tileRole].others[0];
+		if (vessel?.chipTap === VesselChipTap.Switch && other) void app?.pickContainer(tileRole, other);
+		else openPicker();
+	}
 	/** The Dose stepper's dose-scale extras (badge, line, action). */
 	const doseInfo = $derived(
 		doseStepperView({
 			follow: doseScale.follow,
 			doseName,
 			unit: prefs.weightUnit,
-			ratio
+			ratio,
+			vesselLine: doseVessel?.doseLine ?? null
 		})
 	);
 	function onDoseAction(kind: DoseAction): void {
@@ -2424,7 +2466,7 @@
 		tapTare();
 	}
 	/** The weight tile's tap tares the scale it shows: the dose scale's whenever it's up. */
-	const chipTappable = $derived(chip.scale === 'dose' ? doseScale.state === 'ready' : tareOnTap);
+	const chipTappable = $derived(chip.scale === 'dose' ? doseScale.state === 'ready' : tareOnTap || tareRefused);
 	/** Manual's weight tile tares before the brew (never mid-brew: the targets would shift). */
 	function tapTareManual(): void {
 		if (!app || !scaleConnected || !(run.idle || run.phase === 'armed')) return;
@@ -2434,6 +2476,7 @@
 		tarePulseTimer = setTimeout(() => tarePulse = false, 600);
 	}
 	function tapTare(): void {
+		if (app && tareRefused) app.sayTareRefused();
 		if (!app || !tareOnTap) return;
 		void app.tareScale();
 		tarePulse = true;
@@ -2518,6 +2561,12 @@
 {#snippet cupLines()}
 	<CupLines lines={app?.cupView?.lines ?? []} onAction={(line) => void cupLineAction(line)} />
 {/snippet}
+{#snippet vesselLine()}
+	{#if vessel}
+		<VesselLine {vessel} lead={vesselLead} onLedger={running ? undefined : () => (vesselSheet = { kind: 'ledger', role: tileRole })} />
+	{/if}
+{/snippet}
+
 {#snippet liveChart()}
 	<LiveChart
 		compact={phoneLayout.current}
@@ -2669,6 +2718,15 @@
 		onClose={() => (bagPickerOpen = false)}
 	/>
 {/if}
+
+<VesselSheets
+	app={app ?? null}
+	sheet={openVesselSheet}
+	readout={openVesselSheet?.role === ScaleRole.Dose ? doseVessel : cupVessel}
+	canTare={chipTappable}
+	onTare={tapChip}
+	onClose={() => (vesselSheet = null)}
+/>
 
 <div class="qcontain">
 	{#if phoneLayout.current}
@@ -2848,9 +2906,12 @@
 						}}
 						scale={chip.scale === 'dose'
 							? { value: tileMeasure(chipWeightM), ok: doseScale.state === 'ready' }
-							: { value: scaleConnected ? tileMeasure(weightM) : UNKNOWN_VALUE, ok: scaleConnected }}
+							: { value: scaleConnected ? tileMeasure(vessel ? { value: vessel.number, unit: weightM.unit } : weightM) : UNKNOWN_VALUE, ok: scaleConnected }}
 						scaleLabel={chip.phoneLabel}
 						scaleNote={chip.phoneNote}
+						{vessel}
+						onChip={tapVesselChip}
+						onHold={tileScaleUp ? openPicker : undefined}
 						onTare={chipTappable ? tapChip : undefined}
 						{tarePulse}
 					/>
@@ -3091,9 +3152,13 @@
 							secondaryUnit="g/s"
 							secondaryColor="var(--tel-weight-2)"
 							onclick={chipTappable ? tapChip : undefined}
+							onhold={tileScaleUp ? openPicker : undefined}
+							dimmed={chip.scale === 'cup' && vessel?.muted === true && vessel.unit.endsWith('held')}
 							flash={tarePulse}
+							line={vesselOnLine ? vesselLine : undefined}
 						>
 							{#snippet labelExtra()}
+								{#if vessel}<VesselChip {vessel} onTap={tapVesselChip} />{/if}
 								{#if chip.weighed}<span class="dose-weighed-tag">weighed</span>{/if}
 							{/snippet}
 						</ChannelReadout>

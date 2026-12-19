@@ -3069,7 +3069,8 @@ data class EventScaleReadingInner (
 	/// selector reflect the real current mode.
 	val device_auto_stop: UByte? = null,
 	/// The reading less the active vessel's zero (#669), grams: what's in
-	/// the vessel. `None` with no vessel on. `weight` stays as it was.
+	/// the vessel. `None` with no vessel on, or with it off the scale.
+	/// `weight` stays as it was.
 	val net: Float? = null
 )
 
@@ -7843,6 +7844,9 @@ data class MeasureView (
 	val stepG: Float,
 	/// What's in the vessel, grams; `None` when unknown (an unexplained drop).
 	val vesselTotalG: Float? = null,
+	/// What tares zeroed with the vessel on, grams of gross; 0 untared. The
+	/// scale then reads what went in since.
+	val scaleZeroG: Float? = null,
 	val ledger: List<LedgerEntry>
 )
 
@@ -11840,6 +11844,9 @@ data class VesselReadout (
 	val muted: Boolean,
 	/// The big number: "0.0", "+112".
 	val number: String,
+	/// The grams behind it, for what sits beside the weight (a ratio, a dose
+	/// bar), so they never count the container.
+	val grams: Float,
 	/// What follows it: "g net", "g milk", "/ 150 g milk", "g held".
 	val unit: String,
 	/// The line under it.

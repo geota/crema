@@ -733,8 +733,8 @@ export class CremaApp {
 			void reseedFlowCalibrationAfterReset(core).catch(() => undefined);
 			void reseedSawModelAfterReset(core).catch(() => undefined);
 			// No vessel on either scale, and no library to recognise one with.
-			this.#clearVessel(ScaleRole.Cup);
-			this.#clearVessel(ScaleRole.Dose);
+			this.#syncVessel(ScaleRole.Cup);
+			this.#syncVessel(ScaleRole.Dose);
 			this.#pushContainers();
 			this.coreResetNotice.onReset();
 		});
@@ -874,8 +874,7 @@ export class CremaApp {
 			onState: (scaleState) => {
 				const wasReady = this.state.current.scaleState === 'ready';
 				this.state.patch({ scaleState });
-				// A dropped scale has no vessel, and the core reports none of it.
-				if (wasReady && scaleState !== 'ready') this.#clearVessel(ScaleRole.Cup);
+				this.#syncVessel(ScaleRole.Cup);
 				// The lost-scale watchdog runs on the core clock, so a scale
 				// alone keeps it ticking (a scale-only session).
 				this.ticker.onScaleState(scaleState);
@@ -948,7 +947,7 @@ export class CremaApp {
 				// A link that's gone ends its keep-alive; a recovering one keeps
 				// the clock, which skips writes until it is ready again.
 				if (gone) this.#clearDoseScaleHeartbeat();
-				if (was === 'ready' && state !== 'ready') this.#clearVessel(ScaleRole.Dose);
+				this.#syncVessel(ScaleRole.Dose);
 				if (state === 'ready' && was !== 'ready') this.#rememberConnected('dose-scale');
 			},
 			onScaleIdentified: (advertisedName, label) => {
@@ -1692,9 +1691,7 @@ export class CremaApp {
 				// The core dropped a tare that landed mid-pour rather than
 				// obeying it (geota/crema#50) — otherwise the Tare control just
 				// looks broken.
-				toast.info(
-					"Tare ignored — a shot is running. Taring now would break stop-at-weight."
-				);
+				this.sayTareRefused();
 			}
 			if (event.type === 'MachineStateChanged' && event.content.state === 'Espresso') {
 				// A shot the link-down grace let go, still pulling after the reconnect.
@@ -2811,13 +2808,24 @@ export class CremaApp {
 			.catch((e: unknown) => this.state.log(`Containers: update failed: ${describeError(e)}`));
 	}
 
-	#clearVessel(role: ScaleRole): void {
+	/**
+	 * Drop the vessel shown on `role`'s scale once the core has none: a
+	 * disconnect clears it there and reports nothing. A link that only dropped
+	 * keeps it, for when the scale is back.
+	 */
+	#syncVessel(role: ScaleRole): void {
+		if (this.state.current.vessels[role].source === null || this.core.activeVessel(role) !== null) return;
 		this.state.patch({ vessels: { ...this.state.current.vessels, [role]: NO_VESSEL } });
 	}
 
 	/** Pick the vessel on `role`'s scale by hand, or none with `null` (#670). */
 	async pickContainer(role: ScaleRole, containerId: string | null): Promise<void> {
 		this.applyCoreOutput(await this.core.pickContainer(role, containerId));
+	}
+
+	/** The steady weight on `role`'s scale, or null while it moves (the Containers sheet). */
+	steadyWeightG(role: ScaleRole): number | null {
+		return this.core.steadyWeightG(role);
 	}
 
 	/** Tare the dose scale through the core (`tare_dose_scale`). */
@@ -3718,6 +3726,11 @@ export class CremaApp {
 	 */
 	async lineFrequencyHz(): Promise<number | null> {
 		return this.core.lineFrequencyHz();
+	}
+
+	/** Why a tare during a shot did nothing. */
+	sayTareRefused(): void {
+		toast.info('Tare ignored — a shot is running. Taring now would break stop-at-weight.');
 	}
 
 	/** Tare the connected scale. Routes the core's `WriteScale` to the scale. */

@@ -567,6 +567,8 @@ export interface CremaCore {
 	pickContainer(role: ScaleRole, containerId: string | null): Promise<CoreOutput>;
 	/** The container active on `role`'s scale, or `null`. Synchronous. */
 	activeVessel(role: ScaleRole): string | null;
+	/** The steady weight on `role`'s scale, raw grams, or `null` while it moves. Synchronous. */
+	steadyWeightG(role: ScaleRole): number | null;
 	/** The dose follow now. Synchronous. */
 	doseFollow(): DoseFollowView;
 	/**
@@ -1611,6 +1613,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		activeVessel(role) {
 			return bridge.active_vessel(role) ?? null;
+		},
+		steadyWeightG(role) {
+			return bridge.steady_weight_g(role) ?? null;
 		},
 		doseFollow() {
 			return JSON.parse(bridge.dose_follow()) as DoseFollowView;

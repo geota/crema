@@ -258,6 +258,8 @@ export interface UiSnapshot {
 	readonly telemetry: string | null;
 	/** Latest scale weight in grams, or null before the first reading. */
 	readonly scaleWeight: number | null;
+	/** That reading's net of the vessel on the scale (#670), or null with none on it. */
+	readonly scaleNet: number | null;
 	/**
 	 * The running shot's cup weight estimated from the DE1's flow, grams
 	 * (`Event::Telemetry.estimated_weight`): only while no scale speaks for
@@ -582,6 +584,8 @@ export interface DoseScaleView {
 	readonly remembered: boolean;
 	/** The latest dose-scale weight, grams; null when disconnected or stale. */
 	readonly weight: number | null;
+	/** That reading's net of the vessel on it (#670), or null with none on it. */
+	readonly net: number | null;
 	/** The dose follow as the core last reported it, or null before any. */
 	readonly follow: DoseFollowView | null;
 	/** What the connected dose scale can do (its buttons), or null. */
@@ -601,6 +605,7 @@ export const NO_DOSE_SCALE: DoseScaleView = {
 	model: null,
 	remembered: false,
 	weight: null,
+	net: null,
 	follow: null,
 	capabilities: null,
 	fillBrew: true
@@ -820,6 +825,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	shotPhase: null,
 	telemetry: null,
 	scaleWeight: null,
+	scaleNet: null,
 	estimatedWeight: null,
 	scaleFlow: null,
 	scaleTimer: null,
@@ -1185,6 +1191,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return {
 				...snapshot,
 				scaleWeight: r.weight,
+				scaleNet: r.net ?? null,
 				scaleFlow: r.device_flow ?? r.flow ?? null,
 				scaleTimer: r.device_timer ?? null,
 				scaleVolume: r.device_volume ?? snapshot.scaleVolume,
@@ -1820,7 +1827,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'DoseScaleReading':
 			return {
 				...snapshot,
-				doseScale: { ...snapshot.doseScale, weight: event.content.weight }
+				doseScale: { ...snapshot.doseScale, weight: event.content.weight, net: event.content.net ?? null }
 			};
 		case 'DoseFollowChanged':
 			return {

@@ -3308,7 +3308,8 @@ export type Event =
 	device_auto_stop?: number;
 	/**
 	 * The reading less the active vessel's zero (#669), grams: what's in
-	 * the vessel. `None` with no vessel on. `weight` stays as it was.
+	 * the vessel. `None` with no vessel on, or with it off the scale.
+	 * `weight` stays as it was.
 	 */
 	net?: number;
 }}
@@ -7567,6 +7568,11 @@ export interface MeasureView {
 	stepG: number;
 	/** What's in the vessel, grams; `None` when unknown (an unexplained drop). */
 	vesselTotalG?: number;
+	/**
+	 * What tares zeroed with the vessel on, grams of gross; 0 untared. The
+	 * scale then reads what went in since.
+	 */
+	scaleZeroG?: number;
 	ledger: LedgerEntry[];
 }
 
@@ -11586,6 +11592,11 @@ export interface VesselReadout {
 	muted: boolean;
 	/** The big number: "0.0", "+112". */
 	number: string;
+	/**
+	 * The grams behind it, for what sits beside the weight (a ratio, a dose
+	 * bar), so they never count the container.
+	 */
+	grams: number;
 	/** What follows it: "g net", "g milk", "/ 150 g milk", "g held". */
 	unit: string;
 	/** The line under it. */

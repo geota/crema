@@ -77,6 +77,9 @@ pub struct VesselReadout {
     pub muted: bool,
     /// The big number: "0.0", "+112".
     pub number: String,
+    /// The grams behind it, for what sits beside the weight (a ratio, a dose
+    /// bar), so they never count the container.
+    pub grams: f32,
     /// What follows it: "g net", "g milk", "/ 150 g milk", "g held".
     pub unit: String,
     /// The line under it.
@@ -223,6 +226,7 @@ pub fn vessel_readout(input: &VesselReadoutInput) -> Option<VesselReadout> {
             chip_tap: VesselChipTap::Pick,
             muted: true,
             number: precise(raw, unit),
+            grams: raw,
             unit: word.to_owned(),
             line: "no saved container matches · long-press to pick".to_owned(),
             warns: false,
@@ -246,6 +250,7 @@ pub fn vessel_readout(input: &VesselReadoutInput) -> Option<VesselReadout> {
             chip_tap: VesselChipTap::Pick,
             muted: true,
             number: precise(held, unit),
+            grams: held,
             unit: format!("{word} held"),
             line: "put it back to carry on".to_owned(),
             warns: false,
@@ -260,10 +265,9 @@ pub fn vessel_readout(input: &VesselReadoutInput) -> Option<VesselReadout> {
         .is_none_or(|m| m.vessel_total_g.is_some())
         .then_some(net);
     let contents = measure.and_then(|m| m.contents.as_ref());
-    // What tares zeroed with it on: the gross is net + empty.
-    let tared = (net + c.empty_g - raw).abs() > TARED_MIN_G;
+    let tared = measure.is_some_and(|m| m.scale_zero_g.abs() > TARED_MIN_G);
 
-    let (number, number_unit, progress) = if let (Some(t), Some(m)) = (target, measure) {
+    let (number, grams, number_unit, progress) = if let (Some(t), Some(m)) = (target, measure) {
         let of = [
             Some(format!("/ {}", short_unit(t.g, unit))),
             contents.and_then(contents_word).map(str::to_owned),
@@ -275,17 +279,18 @@ pub fn vessel_readout(input: &VesselReadoutInput) -> Option<VesselReadout> {
         };
         (
             format!("{sign}{}", short(m.step_g, unit)),
+            m.step_g,
             of.into_iter().flatten().collect::<Vec<_>>().join(" "),
             Some((m.step_g / t.g).clamp(0.0, 1.0)),
         )
     } else if tared {
-        (precise(raw, unit), word.to_owned(), None)
+        (precise(raw, unit), raw, word.to_owned(), None)
     } else {
         let after = match contents {
             Some(what) => contents_word(what).map_or(word.to_owned(), |w| format!("{word} {w}")),
             None => format!("{word} net"),
         };
-        (precise(net, unit), after, None)
+        (precise(net, unit), net, after, None)
     };
 
     let ledger = ledger_view(c, measure, total, unit);
@@ -331,6 +336,7 @@ pub fn vessel_readout(input: &VesselReadoutInput) -> Option<VesselReadout> {
         },
         muted: false,
         number,
+        grams,
         unit: number_unit,
         line,
         warns: over.is_some(),
@@ -515,6 +521,7 @@ mod tests {
             }),
             step_g,
             vessel_total_g: total,
+            scale_zero_g: 0.0,
             ledger: ledger
                 .iter()
                 .map(|(contents, grams)| LedgerEntry {
@@ -611,7 +618,10 @@ mod tests {
     #[test]
     fn a_tare_keeps_the_vessel_and_what_it_carries() {
         let mut i = input(Some(glass()), 0.0, Some(102.0));
-        i.measure = Some(measure(None, None, 0.0, Some(102.0), &[]));
+        i.measure = Some(MeasureView {
+            scale_zero_g: 452.0,
+            ..measure(None, None, 0.0, Some(102.0), &[])
+        });
         assert_eq!(
             drawn(&i),
             ["Tall glass", "0.0", "g", "Tared · 102 g in Tall glass"]
@@ -723,6 +733,7 @@ mod tests {
         );
         // Tared anyway: the claim would be wrong.
         (i.raw_g, i.net_g) = (Some(0.0), Some(18.1));
+        i.measure.as_mut().unwrap().scale_zero_g = 60.7;
         assert_eq!(vessel_readout(&i).unwrap().dose_line, None);
     }
 
@@ -804,5 +815,22 @@ mod tests {
             Some("Close to Mug: Crema may mix them up")
         );
         assert_eq!(close_warning(&glass(), &lib), None);
+    }
+
+    /// #670: what sits beside the weight gets the number's own grams, in every
+    /// state: untared, tared and lifted.
+    #[test]
+    fn the_grams_are_the_numbers() {
+        let m = |zero: f32| MeasureView {
+            scale_zero_g: zero,
+            ..measure(None, None, 102.0, Some(102.0), &[])
+        };
+        let mut i = input(Some(glass()), 452.0, Some(102.0));
+        i.measure = Some(m(0.0));
+        assert_eq!(vessel_readout(&i).unwrap().grams, 102.0);
+        (i.raw_g, i.net_g, i.measure) = (Some(18.0), Some(120.0), Some(m(452.0)));
+        assert_eq!(vessel_readout(&i).unwrap().grams, 18.0);
+        (i.raw_g, i.net_g) = (Some(-452.0), None);
+        assert_eq!(vessel_readout(&i).unwrap().grams, 102.0);
     }
 }

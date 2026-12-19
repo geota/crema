@@ -1228,3 +1228,23 @@ fn a_total_chain_commits_once_when_it_ends() {
     let m = last_measure(&out).unwrap();
     assert_eq!(ledger_g(&m), [(Contents::Water, 250.0)]);
 }
+
+/// #670: a lifted cup's reading carries no net, tared or not, and the
+/// measure says what a tare zeroed, so the shells draw both without guessing.
+#[test]
+fn a_lifted_cup_reads_no_net_and_a_tare_is_said() {
+    let mut core = core_with(vec![glass()], true);
+    let placed = place(&mut core, 180.0, 0);
+    assert_eq!(last_measure(&placed).unwrap().scale_zero_g, 0.0);
+    let filled = hold(&mut core, 280.0, 2_800, 4_200);
+    assert_eq!(last_measure(&filled).unwrap().scale_zero_g, 0.0);
+    let _ = core.tare_scale();
+    let tared = hold(&mut core, 0.0, 4_300, 5_700);
+    let m = last_measure(&tared).expect("the tare is reported");
+    assert!((m.scale_zero_g - 280.0).abs() < 0.2, "{m:?}");
+    assert!((m.vessel_total_g.unwrap() - 100.0).abs() < 0.2, "{m:?}");
+    let lifted = hold(&mut core, -280.0, 5_800, 7_200);
+    assert!(nets(&lifted).iter().all(Option::is_none), "{lifted:?}");
+    let back = hold(&mut core, 0.0, 7_300, 8_700);
+    assert!((nets(&back).last().unwrap().unwrap() - 100.0).abs() < 0.2);
+}

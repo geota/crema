@@ -95,10 +95,18 @@ describe('containers in backups', () => {
 		const { jsonl } = (await buildBackupJsonl())!;
 		expect(JSON.parse(jsonl.split('\n')[0]).containerCount).toBe(2);
 		library.clearAll();
-		expect((await restore(jsonl, 'replace')).kind).toBe('done');
+		expect((await restore(jsonl, 'wipe')).kind).toBe('done');
 		expect([...library.allContainers].sort((x, y) => x.id.localeCompare(y.id))).toEqual(
 			before.sort((x, y) => x.id.localeCompare(y.id))
 		);
+		expect(library.containers.map((c) => c.id)).toEqual([jug.id]);
+	});
+
+	it('a Replace takes away a container the backup doesn\'t have', async () => {
+		const jug = add('Example jug', 226);
+		const { jsonl } = (await buildBackupJsonl())!;
+		add('Example mug', 310, ContainerShape.Mug);
+		expect((await restore(jsonl, 'wipe')).kind).toBe('done');
 		expect(library.containers.map((c) => c.id)).toEqual([jug.id]);
 	});
 
