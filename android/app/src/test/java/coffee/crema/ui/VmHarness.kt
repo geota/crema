@@ -228,6 +228,27 @@ internal object VmHarness {
     }
 
     /**
+     * [idleUntil] for a remote's link to come up. The link redials after a
+     * back-off on the main looper's clock, which [idleUntil] never moves: one
+     * failed dial (a busy machine drops a loopback connect now and then) then
+     * waited out the whole timeout (#1015). So a wait past [graceMs] moves that
+     * clock along with real time, as on a device, and the link dials again. A
+     * link that comes up at once moves no clock.
+     */
+    fun idleUntilLinked(what: String, timeoutMs: Long = 10_000, graceMs: Long = 500, done: () -> Boolean) {
+        val start = System.nanoTime()
+        var moved = graceMs
+        idleUntil(what, timeoutMs) {
+            val waited = (System.nanoTime() - start) / 1_000_000
+            if (waited > moved) {
+                advance(waited - moved)
+                moved = waited
+            }
+            done()
+        }
+    }
+
+    /**
      * Idle the main looper until [job] (a VM action's coroutine) has finished:
      * every step of it, not a flag it sets on the way. A store's health turns
      * OK inside a lost store's rebuild, before memory's newer rows merge in and
