@@ -140,7 +140,7 @@ export function listZipEntries(bytes: Uint8Array, limits: ImportLimits = IMPORT_
 	unzipSync(bytes, {
 		filter: (info) => {
 			if (names.length >= maxDirectoryEntries) {
-				throw new ImportTooLargeError(`The archive has more than ${maxDirectoryEntries} files to import.`);
+				throw new ImportTooLargeError(`The archive lists more than ${maxDirectoryEntries} files and folders, too many to import.`);
 			}
 			names.push(info.name);
 			return false;
