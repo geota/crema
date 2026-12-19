@@ -574,8 +574,10 @@ internal class ScaleController(
         }
     }
 
-    /** Why a tare during a shot did nothing (the core's own refusal says it too). */
-    fun sayTareRefused() = notify(TARE_REFUSED)
+    /** Why a tare during a shot, or a tap on the weight during hot water, did nothing. */
+    fun sayTareRefused(hotWater: Boolean) = notify(
+        if (hotWater) "Tare ignored — hot water is pouring. Taring now could make it pour too much." else TARE_REFUSED,
+    )
 
     /**
      * Beep the connected scale (locate / test tone). Capability-gated — the

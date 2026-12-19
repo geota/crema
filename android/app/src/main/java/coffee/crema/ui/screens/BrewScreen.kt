@@ -169,7 +169,8 @@ import coffee.crema.ui.components.VesselChip
 import coffee.crema.ui.components.VesselLine
 import coffee.crema.ui.components.VesselSheet
 import coffee.crema.ui.components.VesselSheets
-import coffee.crema.ui.cupScaleBusy
+import coffee.crema.ui.tileVessel
+import coffee.crema.ui.components.rememberVesselSheet
 import coffee.crema.ui.vesselsHere
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.components.CremaFreshnessChip
@@ -220,16 +221,13 @@ fun BrewScreen(
     val activeBean = ui.beans.firstOrNull { it.id == ui.activeBeanId }
     val running = ui.shotInProgress
     val espressoActive = ui.machineStateName == MachineState.Espresso
-    // The container on each scale (#670): its picker and ledger. Closed while a
-    // shot or hot water runs, so a sheet is never over Stop.
-    var vesselSheet by remember { mutableStateOf<VesselSheet?>(null) }
-    LaunchedEffect(ui.cupScaleBusy) { if (ui.cupScaleBusy) vesselSheet = null }
-    val openVessel = { kind: VesselSheet.Kind, role: ScaleRole -> if (!ui.cupScaleBusy) vesselSheet = VesselSheet(kind, role) }
+    // The container on each scale (#670): its picker and ledger.
+    val vesselSheet = rememberVesselSheet(ui)
     VesselSheets(
-        vm, ui, vesselSheet,
+        vm, ui, vesselSheet.shown,
         onTare = { role -> if (role == ScaleRole.Dose) vm.tareDoseScale() else vm.tapToTare() },
         onEdit = { vm.openDevicesTab("scale"); onNav("scale") },
-        onClose = { vesselSheet = null },
+        onClose = { vesselSheet.sheet = null },
     )
     var quickOpen by remember { mutableStateOf(false) }
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
@@ -545,9 +543,9 @@ fun BrewScreen(
                             active = active,
                             onTareScale = if (scaleConnected) vm::tapToTare else null,
                             onTareDose = vm::tareDoseScale,
-                            onChip = { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, role, vessel) { openVessel(VesselSheet.Kind.PICKER, role) } },
-                            onHold = if (!ui.vesselsHere) null else { role -> openVessel(VesselSheet.Kind.PICKER, role) },
-                            onLedger = if (espressoActive) null else { role -> openVessel(VesselSheet.Kind.LEDGER, role) },
+                            onChip = { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, ui, role, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role) } },
+                            onHold = if (!ui.vesselsHere) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
+                            onLedger = if (espressoActive) null else { role -> vesselSheet.open(VesselSheet.Kind.LEDGER, role) },
                             flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = false, onOpen = vm.flowCal::open) },
                         )
                     }
@@ -2379,12 +2377,11 @@ private fun ChannelsRow(
             )
         } else {
             val running = ui.machineStateName == MachineState.Espresso
+            val tile = ui.tileVessel(cupVessel)
             val target = active?.let { "target ${formatWeight(it.yieldOut, ui.weightUnit)}" }
             ChannelCard(
-                m, primLabel = chip.label, primIcon = "scales",
-                // A lifted vessel's number isn't live.
-                primColor = tel.weight,
-                primValue = cupVessel?.number ?: weight.value, primUnit = cupVessel?.unit ?: weight.unit,
+                m, primLabel = chip.label, primIcon = "scales", primColor = tel.weight,
+                primValue = tile?.number ?: weight.value, primUnit = tile?.unit ?: weight.unit,
                 secLabel = "Flow", secColor = tel.weight2,
                 secValue = fmt(live.scaleFlowGPerS), secUnit = "g/s",
                 target = chip.sub ?: target,
@@ -2394,7 +2391,7 @@ private fun ChannelsRow(
                 line = cupVessel?.let { v ->
                     { VesselLine(v, onLedger?.let { open -> { open(ScaleRole.Cup) } }, lead = chip.sub ?: target.takeIf { running }) }
                 },
-                dimmed = cupVessel?.let { it.muted && it.unit.endsWith("held") } == true,
+                dimmed = tile?.let { it.muted && it.unit.endsWith("held") } == true,
             )
         }
     }

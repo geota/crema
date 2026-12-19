@@ -142,6 +142,8 @@ internal data class RowVesselActions(
     val onLedger: (ScaleRowRole) -> Unit = {},
     /** Null on a remote: the vessels are the hub's. */
     val onPick: ((ScaleRowRole) -> Unit)? = null,
+    /** A tap on the weight: a tare, but for the brew scale not while a shot or hot water runs. */
+    val onTapWeight: (ScaleRowRole) -> Unit = {},
 )
 
 /** The brew scale's own timer on its row (web's `timer` prop): the clock,
@@ -364,6 +366,7 @@ private fun ScaleRowFor(
         onChip = { vesselActions.onChip(role, vessel) },
         onLedger = { vesselActions.onLedger(role) },
         onPick = vesselActions.onPick?.let { pick -> { pick(role) } },
+        onTapWeight = { vesselActions.onTapWeight(role) },
     )
 }
 
@@ -396,6 +399,7 @@ internal fun ScaleInstrumentRow(
     onChip: () -> Unit = {},
     onLedger: () -> Unit = {},
     onPick: (() -> Unit)? = null,
+    onTapWeight: () -> Unit = {},
 ) {
     val live = link == ScaleLink.CONNECTED
     Column(
@@ -442,7 +446,7 @@ internal fun ScaleInstrumentRow(
                         onClickLabel = "Tare ${label.lowercase()}",
                         onLongClickLabel = if (onPick != null) "Which container?" else null,
                         onLongClick = onPick,
-                        onClick = onTare,
+                        onClick = onTapWeight,
                     ),
                 )
                 if (vessel != null) {
@@ -905,14 +909,13 @@ internal fun ScaleTabContent(
         if (role == ScaleRowRole.BREW) vm.tareScale() else vm.tareDoseScale()
     }
     // ── The container on each scale (#670) ──
-    var vesselSheet by remember { mutableStateOf<VesselSheet?>(null) }
-    // Sheets close when a shot or hot water starts: never over Stop.
-    LaunchedEffect(ui.cupScaleBusy) { if (ui.cupScaleBusy) vesselSheet = null }
-    val openVessel = { kind: VesselSheet.Kind, role: ScaleRowRole -> if (!ui.cupScaleBusy) vesselSheet = VesselSheet(kind, role.core) }
+    val vesselSheet = rememberVesselSheet(ui)
     val vesselActions = RowVesselActions(
-        onChip = { role, vessel -> onVesselChip(vm, role.core, vessel) { openVessel(VesselSheet.Kind.PICKER, role) } },
-        onLedger = { role -> openVessel(VesselSheet.Kind.LEDGER, role) },
-        onPick = if (!ui.vesselsHere) null else { role -> openVessel(VesselSheet.Kind.PICKER, role) },
+        onChip = { role, vessel -> onVesselChip(vm, ui, role.core, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role.core) } },
+        onLedger = { role -> vesselSheet.open(VesselSheet.Kind.LEDGER, role.core) },
+        onPick = if (!ui.vesselsHere) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role.core) },
+        // The Tare button is as it was: the core decides.
+        onTapWeight = { role -> if (role == ScaleRowRole.BREW && ui.cupScaleBusy) vm.sayTareRefused() else onTare(role) },
     )
     // The Containers sheet: null closed, else the one to edit (or a new one).
     var containerSheet by remember { mutableStateOf<ContainerToEdit?>(null) }
@@ -967,10 +970,10 @@ internal fun ScaleTabContent(
         open?.let { role -> ScaleSettingsSheet(vm, ui, role, onConnect, onDismiss = { settingsFor = null }) }
     }
     VesselSheets(
-        vm, ui, vesselSheet,
+        vm, ui, vesselSheet.shown,
         onTare = { role -> onTare(if (role == coffee.crema.core.ScaleRole.Dose) ScaleRowRole.DOSE else ScaleRowRole.BREW) },
         onEdit = {}, // Already here: the Containers card is under the table.
-        onClose = { vesselSheet = null },
+        onClose = { vesselSheet.sheet = null },
     )
     containerSheet?.let { open -> ContainerSheet(vm, ui, open.container, wide, onClose = { containerSheet = null }) }
     if (scalesOpen.value) ScalesSheet(vm, ui, wide, onConnect, onDismiss = { scalesOpen.value = false })

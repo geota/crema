@@ -1,14 +1,14 @@
 package coffee.crema.ui.phone
 
 import coffee.crema.ui.rememberVessel
-import coffee.crema.ui.cupScaleBusy
+import coffee.crema.ui.tileVessel
+import coffee.crema.ui.components.rememberVesselSheet
 import coffee.crema.ui.vesselsHere
 import coffee.crema.ui.components.VesselSheets
 import coffee.crema.ui.components.VesselSheet
 import coffee.crema.ui.components.VesselChip
 import coffee.crema.core.VesselReadout
 import coffee.crema.core.ScaleRole
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.combinedClickable
 import coffee.crema.ui.weightChipInput
 import coffee.crema.ui.components.EmptyBagBanner
@@ -150,16 +150,13 @@ fun PhoneBrewScreen(
     val activeBean = ui.beans.firstOrNull { it.id == ui.activeBeanId }
     val running = ui.shotInProgress
     val espressoActive = ui.machineStateName == MachineState.Espresso
-    // The container on each scale (#670): its picker and ledger. Closed while a
-    // shot or hot water runs, so a sheet is never over Stop.
-    var vesselSheet by remember { mutableStateOf<VesselSheet?>(null) }
-    LaunchedEffect(ui.cupScaleBusy) { if (ui.cupScaleBusy) vesselSheet = null }
-    val openVessel = { kind: VesselSheet.Kind, role: ScaleRole -> if (!ui.cupScaleBusy) vesselSheet = VesselSheet(kind, role) }
+    // The container on each scale (#670): its picker and ledger.
+    val vesselSheet = rememberVesselSheet(ui)
     VesselSheets(
-        vm, ui, vesselSheet,
+        vm, ui, vesselSheet.shown,
         onTare = { role -> if (role == ScaleRole.Dose) vm.tareDoseScale() else vm.tapToTare() },
         onEdit = { vm.openDevicesTab("scale"); onNav("scale") },
-        onClose = { vesselSheet = null },
+        onClose = { vesselSheet.sheet = null },
     )
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
     val manualRecipe = ui.manualRecipe()
@@ -333,8 +330,8 @@ fun PhoneBrewScreen(
                     onStartFromShot = { id -> vm.startFromShot(id) },
                     onTareScale = vm::tapToTare,
                     onTareDose = vm::tareDoseScale,
-                    onChip = { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, role, vessel) { openVessel(VesselSheet.Kind.PICKER, role) } },
-                    onHold = if (!ui.vesselsHere) null else { role -> openVessel(VesselSheet.Kind.PICKER, role) },
+                    onChip = { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, ui, role, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role) } },
+                    onHold = if (!ui.vesselsHere) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
                     onConnectThrough = vm::switchToSecondary,
                     loadShot = vm::loadShot,
                     historyRow = vm::historyRow,
@@ -1621,7 +1618,7 @@ private fun RestingBody(
                     // tares; during a shot nothing is sent, and the tap says why.
                     MStat(
                         if (chip.label == "Weight") "Scale" else chip.label, "scales",
-                        if (scaleConnected) "${cupVessel?.number ?: scaleM.value}${scaleM.unit}" else "—", scaleConnected,
+                        if (scaleConnected) "${ui.tileVessel(cupVessel)?.number ?: scaleM.value}${scaleM.unit}" else "—", scaleConnected,
                         Modifier.weight(1f).fillMaxHeight(),
                         onTap = if (scaleConnected) onTareScale else null,
                         sub = chip.phoneSub,

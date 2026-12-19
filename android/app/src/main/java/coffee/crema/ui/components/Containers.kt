@@ -74,6 +74,7 @@ import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.convertWeight
+import coffee.crema.ui.cupScaleBusy
 import coffee.crema.ui.formatWeight
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.theme.JetBrainsMono
@@ -145,8 +146,38 @@ internal data class VesselSheet(val kind: Kind, val role: ScaleRole) {
     enum class Kind { PICKER, LEDGER }
 }
 
-/** A tap on the chip: the one other match, or the picker. */
-internal fun onVesselChip(vm: MainViewModel, role: ScaleRole, vessel: VesselReadout?, openPicker: () -> Unit) {
+private fun MainUiState.scaleUp(role: ScaleRole): Boolean =
+    (if (role == ScaleRole.Dose) doseScale.link else scaleState) == ScaleBleManager.State.READY
+
+/**
+ * A screen's open vessel sheet. It closes when a shot or hot water starts
+ * (never over Stop), and the picker when its scale drops: what's on it when
+ * it's back isn't known. Closed for good: it doesn't come back by itself.
+ */
+@Composable
+internal fun rememberVesselSheet(ui: MainUiState): VesselSheetState {
+    val state = remember { VesselSheetState() }
+    state.allowed = { s -> !ui.cupScaleBusy && (s.kind == VesselSheet.Kind.LEDGER || ui.scaleUp(s.role)) }
+    val sheet = state.sheet
+    if (sheet != null && !state.allowed(sheet)) LaunchedEffect(sheet) { state.sheet = null }
+    return state
+}
+
+internal class VesselSheetState {
+    var sheet by mutableStateOf<VesselSheet?>(null)
+    internal var allowed: (VesselSheet) -> Boolean = { true }
+
+    /** The sheet to draw. */
+    val shown: VesselSheet? get() = sheet?.takeIf(allowed)
+
+    fun open(kind: VesselSheet.Kind, role: ScaleRole) {
+        sheet = VesselSheet(kind, role).takeIf(allowed)
+    }
+}
+
+/** A tap on the chip: the one other match, or the picker. Nothing while its scale is away. */
+internal fun onVesselChip(vm: MainViewModel, ui: MainUiState, role: ScaleRole, vessel: VesselReadout?, openPicker: () -> Unit) {
+    if (!ui.scaleUp(role)) return
     val other = vm.live.value.vessel(role).others.firstOrNull()
     if (vessel?.chipTap == VesselChipTap.Switch && other != null) vm.pickContainer(role, other) else openPicker()
 }
@@ -166,7 +197,6 @@ internal fun VesselSheets(
     onClose: () -> Unit,
 ) {
     val role = sheet?.role ?: return
-    val link = if (role == ScaleRole.Dose) ui.doseScale.link else ui.scaleState
     when (sheet.kind) {
         VesselSheet.Kind.PICKER -> LiveReadouts(vm.live) { live ->
             ContainerBottomSheet(onClose) {
@@ -174,7 +204,7 @@ internal fun VesselSheets(
                     ui = ui,
                     role = role,
                     activeId = live.vessel(role).containerId,
-                    canTare = link == ScaleBleManager.State.READY,
+                    canTare = ui.scaleUp(role),
                     onPick = { vm.pickContainer(role, it); onClose() },
                     onTare = { onTare(role); onClose() },
                     onEdit = { onClose(); onEdit() },
@@ -392,7 +422,7 @@ internal fun ContainerSheet(vm: MainViewModel, ui: MainUiState, start: Container
     }
 }
 
-private val SHAPES = listOf(
+private val CONTAINER_SHAPES = listOf(
     ContainerShape.DoseCup to "Dosing cup", ContainerShape.Portafilter to "Portafilter", ContainerShape.Jug to "Jug",
     ContainerShape.Mug to "Mug", ContainerShape.Cup to "Cup", ContainerShape.Glass to "Glass",
     ContainerShape.Server to "Server", ContainerShape.Bowl to "Bowl", ContainerShape.Other to "Other",
@@ -509,7 +539,7 @@ internal fun ContainerForm(
                 CremaTextField(name, { name = it }, Modifier.width(200.dp), fieldName = "Name")
             }
             FormRow("Shape", "Only the icon. It never changes what Crema does.", stacked = true) {
-                WrapSegment(SHAPES, shape) { shape = it }
+                WrapSegment(CONTAINER_SHAPES, shape) { shape = it }
             }
             FormRow("Usually on", "Where Crema looks for it.", stacked = true) {
                 WrapSegment(USUAL_SCALES, onScale) { usualScale = it }

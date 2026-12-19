@@ -5507,7 +5507,10 @@ class MainViewModel @JvmOverloads constructor(
 
     /** A tap on Brew's weight (#670): [tareScale], but while espresso runs nothing is sent and
      *  the message says why. The core refuses only once the shot has started. */
-    fun tapToTare() = if (ui.value.machineStateName == coffee.crema.core.MachineState.Espresso) scaleController.sayTareRefused() else tareScale()
+    fun tapToTare() = if (ui.value.machineStateName == coffee.crema.core.MachineState.Espresso) sayTareRefused() else tareScale()
+
+    /** Say why a tap on the weight sent no tare: a shot, or hot water. */
+    fun sayTareRefused() = scaleController.sayTareRefused(hotWater = ui.value.machineStateName == coffee.crema.core.MachineState.HotWater)
 
     /** Pick the vessel on [role]'s scale by hand, or none with null (#670). */
     fun pickContainer(role: coffee.crema.core.ScaleRole, containerId: String?) = scaleController.pickContainer(role, containerId)

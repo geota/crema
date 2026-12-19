@@ -63,6 +63,11 @@ fun LiveTelemetry.withVessel(role: ScaleRole, view: VesselView): LiveTelemetry =
 val MainUiState.cupScaleBusy: Boolean
     get() = machineStateName == MachineState.Espresso || machineStateName == MachineState.HotWater
 
+/** The cup tile's vessel for its number: none from a shot's start until it completes, when
+ *  the tile reads the shot's own weight, as Yield and Ratio do. */
+fun MainUiState.tileVessel(cup: VesselReadout?): VesselReadout? =
+    cup.takeUnless { shotInProgress || machineStateName == MachineState.Espresso }
+
 /** Whether this device's core has the vessels. A remote's scales weigh with the hub's
  *  containers, which aren't relayed, so it shows the plain readouts and no Containers card. */
 val MainUiState.vesselsHere: Boolean get() = multiDevice.proxyRole != "secondary"
