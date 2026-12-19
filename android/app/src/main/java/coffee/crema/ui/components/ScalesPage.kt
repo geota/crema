@@ -50,6 +50,7 @@ import coffee.crema.core.VesselReadout
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.TARE_THEN_WEIGH
 import coffee.crema.ui.cupScaleBusy
+import coffee.crema.ui.vesselsHere
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.scaleAssignmentBusy
 import kotlinx.coroutines.delay
@@ -904,7 +905,6 @@ internal fun ScaleTabContent(
         if (role == ScaleRowRole.BREW) vm.tareScale() else vm.tareDoseScale()
     }
     // ── The container on each scale (#670) ──
-    val remote = ui.multiDevice.proxyRole == "secondary"
     var vesselSheet by remember { mutableStateOf<VesselSheet?>(null) }
     // Sheets close when a shot or hot water starts: never over Stop.
     LaunchedEffect(ui.cupScaleBusy) { if (ui.cupScaleBusy) vesselSheet = null }
@@ -912,13 +912,13 @@ internal fun ScaleTabContent(
     val vesselActions = RowVesselActions(
         onChip = { role, vessel -> onVesselChip(vm, role.core, vessel) { openVessel(VesselSheet.Kind.PICKER, role) } },
         onLedger = { role -> openVessel(VesselSheet.Kind.LEDGER, role) },
-        onPick = if (remote) null else { role -> openVessel(VesselSheet.Kind.PICKER, role) },
+        onPick = if (!ui.vesselsHere) null else { role -> openVessel(VesselSheet.Kind.PICKER, role) },
     )
     // The Containers sheet: null closed, else the one to edit (or a new one).
     var containerSheet by remember { mutableStateOf<ContainerToEdit?>(null) }
-    // A remote's scales weigh with the hub's containers, so its own aren't offered.
+    LaunchedEffect(brewing) { if (brewing) containerSheet = null }
     val containers: @Composable () -> Unit = {
-        if (!remote) {
+        if (ui.vesselsHere) {
             Spacer(Modifier.height(12.dp))
             ContainersCard(ui, onAdd = { containerSheet = ContainerToEdit(null) }, onEdit = { containerSheet = ContainerToEdit(it) })
         }

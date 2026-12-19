@@ -170,6 +170,7 @@ import coffee.crema.ui.components.VesselLine
 import coffee.crema.ui.components.VesselSheet
 import coffee.crema.ui.components.VesselSheets
 import coffee.crema.ui.cupScaleBusy
+import coffee.crema.ui.vesselsHere
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.components.CremaFreshnessChip
 import coffee.crema.ui.components.CremaHeaderBlock
@@ -221,7 +222,6 @@ fun BrewScreen(
     val espressoActive = ui.machineStateName == MachineState.Espresso
     // The container on each scale (#670): its picker and ledger. Closed while a
     // shot or hot water runs, so a sheet is never over Stop.
-    val remote = ui.multiDevice.proxyRole == "secondary"
     var vesselSheet by remember { mutableStateOf<VesselSheet?>(null) }
     LaunchedEffect(ui.cupScaleBusy) { if (ui.cupScaleBusy) vesselSheet = null }
     val openVessel = { kind: VesselSheet.Kind, role: ScaleRole -> if (!ui.cupScaleBusy) vesselSheet = VesselSheet(kind, role) }
@@ -546,7 +546,7 @@ fun BrewScreen(
                             onTareScale = if (scaleConnected) vm::tapToTare else null,
                             onTareDose = vm::tareDoseScale,
                             onChip = { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, role, vessel) { openVessel(VesselSheet.Kind.PICKER, role) } },
-                            onHold = if (remote) null else { role -> openVessel(VesselSheet.Kind.PICKER, role) },
+                            onHold = if (!ui.vesselsHere) null else { role -> openVessel(VesselSheet.Kind.PICKER, role) },
                             onLedger = if (espressoActive) null else { role -> openVessel(VesselSheet.Kind.LEDGER, role) },
                             flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = false, onOpen = vm.flowCal::open) },
                         )
@@ -2369,7 +2369,7 @@ private fun ChannelsRow(
                 onHold = onHold?.takeIf { ui.doseScale.link == ScaleBleManager.State.READY }?.let { hold -> { hold(ScaleRole.Dose) } },
                 primExtra = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        doseVessel?.let { VesselChip(it, { onChip(ScaleRole.Dose, it) }, Modifier.weight(1f, fill = false)) }
+                        doseVessel?.let { VesselChip(it, { onChip(ScaleRole.Dose, it) }, Modifier.weight(1f, fill = false), small = true) }
                         if (chip.weighed) coffee.crema.ui.components.DoseStepperBadge("weighed")
                     }
                 },
@@ -2390,7 +2390,7 @@ private fun ChannelsRow(
                 target = chip.sub ?: target,
                 onTap = onTareScale,
                 onHold = onHold?.takeIf { onTareScale != null }?.let { hold -> { hold(ScaleRole.Cup) } },
-                primExtra = { cupVessel?.let { VesselChip(it, { onChip(ScaleRole.Cup, it) }) } },
+                primExtra = { cupVessel?.let { VesselChip(it, { onChip(ScaleRole.Cup, it) }, small = true) } },
                 line = cupVessel?.let { v ->
                     { VesselLine(v, onLedger?.let { open -> { open(ScaleRole.Cup) } }, lead = chip.sub ?: target.takeIf { running }) }
                 },
@@ -2440,7 +2440,8 @@ private fun ChannelCard(
     primExtra: @Composable () -> Unit = {},
     /** A long press on a tappable card (the container picker, #670). */
     onHold: (() -> Unit)? = null,
-    /** In place of [target] (the vessel line, #670). */
+    /** In place of [target], across the card (the vessel line, #670). The card is then one
+     *  column: the label and chip, the numbers, this. */
     line: (@Composable () -> Unit)? = null,
     /** The value isn't live: greyed (a lifted vessel's). */
     dimmed: Boolean = false,
@@ -2453,37 +2454,52 @@ private fun ChannelCard(
     )
     CremaCard(modifier.then(tap)) {
         // proto v2 .brew-channel padding: 9px vertical / 13px horizontal (compact).
+        val primColorNow = if (dimmed) MaterialTheme.colorScheme.onSurfaceVariant else primColor
+        if (line != null) {
+            // 3 dp gaps: a step's progress bar has to fit the row's 94 dp too.
+            Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                ChannelLabel(primLabel, primIcon, primColor, primExtra)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    ChannelValue(primValue, primUnit, primColorNow, Modifier.weight(1f))
+                    // Its unit names it: the chip has the label's row.
+                    if (secLabel != null) ChannelValue(secValue, secUnit, secColor)
+                }
+                line()
+            }
+            return@CremaCard
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // Primary (left).
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PhIcon(primIcon, sizeDp = 14, tint = primColor)
-                    Eyebrow(primLabel, color = primColor)
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { primExtra() }
-                }
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        primValue,
-                        style = CremaTheme.readout.readoutSm.copy(fontSize = 24.sp, lineHeight = 26.sp),
-                        color = if (dimmed) MaterialTheme.colorScheme.onSurfaceVariant else primColor, maxLines = 1, softWrap = false,
-                    )
-                    Text(" $primUnit", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
-                }
-                if (line != null) {
-                    line()
-                } else if (target != null) {
+                ChannelLabel(primLabel, primIcon, primColor, primExtra)
+                ChannelValue(primValue, primUnit, primColorNow)
+                if (target != null) {
                     Text(target, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             // Secondary (right).
             if (secLabel != null) Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Eyebrow(secLabel, color = secColor)
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(secValue, style = CremaTheme.readout.readoutSm.copy(fontSize = 24.sp, lineHeight = 26.sp), color = secColor, maxLines = 1, softWrap = false)
-                    Text(" $secUnit", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
-                }
+                ChannelValue(secValue, secUnit, secColor)
             }
         }
+    }
+}
+
+@Composable
+private fun ChannelLabel(label: String, icon: String, color: Color, extra: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PhIcon(icon, sizeDp = 14, tint = color)
+        Eyebrow(label, color = color)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { extra() }
+    }
+}
+
+@Composable
+private fun ChannelValue(value: String, unit: String, color: Color, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.Bottom) {
+        Text(value, style = CremaTheme.readout.readoutSm.copy(fontSize = 24.sp, lineHeight = 26.sp), color = color, maxLines = 1, softWrap = false)
+        Text(" $unit", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
     }
 }
 

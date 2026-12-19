@@ -2,19 +2,14 @@ package coffee.crema.ui
 
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
-import coffee.crema.core.Command
 import coffee.crema.core.ContainerDraft
 import coffee.crema.core.ContainerShape
-import coffee.crema.core.CoreOutput
-import coffee.crema.core.NotificationSource
 import coffee.crema.core.ScaleRole
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -30,7 +25,9 @@ import kotlin.test.assertTrue
 @Config(application = Application::class, sdk = [35])
 class VesselVmTest {
     private var store = ViewModelStore()
-    private var clock = 0uL
+    private val scales = mutableMapOf<MainViewModel, VesselScale>()
+
+    private fun scale(vm: MainViewModel) = scales.getOrPut(vm) { VesselScale(vm) }
 
     @After fun tearDown() = VmHarness.end(store)
 
@@ -48,35 +45,14 @@ class VesselVmTest {
         val vm = build()
         assertNull(vm.saveContainer(null, glass))
         settle(vm)
-        assertNotNull(VmHarness.bridge(vm).connectScale("BOOKOO_SC", emptyList()))
+        scale(vm)
         return vm
     }
 
     private val glass = ContainerDraft(name = "Example glass", emptyG = 350f, shape = ContainerShape.Glass)
     private val jug = ContainerDraft(name = "Example jug", emptyG = 226f, shape = ContainerShape.Jug)
 
-    private fun bookoo(g: Double): ByteArray {
-        val c = (abs(g) * 100).roundToInt()
-        val p = ByteArray(20)
-        intArrayOf(0x03, 0x0B, 0, 0, 0, 0, if (g < 0) 0x2D else 0x2B, c shr 16 and 0xFF, c shr 8 and 0xFF, c and 0xFF)
-            .forEachIndexed { i, b -> p[i] = b.toByte() }
-        p[19] = p.take(19).fold(0) { a, b -> a xor b.toInt() }.toByte()
-        return p
-    }
-
-    /** [g] on the cup scale for 1.5 s at 10 Hz. A container never sends the scale anything. */
-    private fun hold(vm: MainViewModel, g: Double) {
-        repeat(15) {
-            clock += 100uL
-            val out = VmHarness.bridge(vm).onNotification(NotificationSource.SCALE_WEIGHT, bookoo(g), clock)
-            // A Bookoo's tare is opcode 1 (and 7, tare and start); its settings queries may go out.
-            val tares = coreJson.decodeFromString(CoreOutput.serializer(), out).commands.filterIsInstance<Command.WriteScale>()
-                .map { w -> w.content.data.map { it.toInt() } }.filter { it[2] == 1 || it[2] == 7 }
-            assertEquals(emptyList(), tares, "a container never tares")
-            VmHarness.deliverCoreOutput(vm, out)
-        }
-        settle(vm)
-    }
+    private fun hold(vm: MainViewModel, g: Double) = scale(vm).hold(g)
 
     private fun shown(vm: MainViewModel) = vm.ui.value.vesselReadout(vm.live.value, ScaleRole.Cup)
 

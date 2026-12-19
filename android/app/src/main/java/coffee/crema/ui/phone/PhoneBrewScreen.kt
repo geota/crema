@@ -2,6 +2,7 @@ package coffee.crema.ui.phone
 
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.cupScaleBusy
+import coffee.crema.ui.vesselsHere
 import coffee.crema.ui.components.VesselSheets
 import coffee.crema.ui.components.VesselSheet
 import coffee.crema.ui.components.VesselChip
@@ -151,7 +152,6 @@ fun PhoneBrewScreen(
     val espressoActive = ui.machineStateName == MachineState.Espresso
     // The container on each scale (#670): its picker and ledger. Closed while a
     // shot or hot water runs, so a sheet is never over Stop.
-    val remote = ui.multiDevice.proxyRole == "secondary"
     var vesselSheet by remember { mutableStateOf<VesselSheet?>(null) }
     LaunchedEffect(ui.cupScaleBusy) { if (ui.cupScaleBusy) vesselSheet = null }
     val openVessel = { kind: VesselSheet.Kind, role: ScaleRole -> if (!ui.cupScaleBusy) vesselSheet = VesselSheet(kind, role) }
@@ -334,7 +334,7 @@ fun PhoneBrewScreen(
                     onTareScale = vm::tapToTare,
                     onTareDose = vm::tareDoseScale,
                     onChip = { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, role, vessel) { openVessel(VesselSheet.Kind.PICKER, role) } },
-                    onHold = if (remote) null else { role -> openVessel(VesselSheet.Kind.PICKER, role) },
+                    onHold = if (!ui.vesselsHere) null else { role -> openVessel(VesselSheet.Kind.PICKER, role) },
                     onConnectThrough = vm::switchToSecondary,
                     loadShot = vm::loadShot,
                     historyRow = vm::historyRow,

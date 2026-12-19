@@ -63,11 +63,14 @@ fun LiveTelemetry.withVessel(role: ScaleRole, view: VesselView): LiveTelemetry =
 val MainUiState.cupScaleBusy: Boolean
     get() = machineStateName == MachineState.Espresso || machineStateName == MachineState.HotWater
 
-/** What [role]'s readout draws from, or null when it is the plain scale's: no vessel, or a
- *  remote, whose vessels and library are the hub's and aren't relayed. */
+/** Whether this device's core has the vessels. A remote's scales weigh with the hub's
+ *  containers, which aren't relayed, so it shows the plain readouts and no Containers card. */
+val MainUiState.vesselsHere: Boolean get() = multiDevice.proxyRole != "secondary"
+
+/** What [role]'s readout draws from, or null when it is the plain scale's. */
 internal fun MainUiState.vesselInput(live: LiveTelemetry, role: ScaleRole): VesselReadoutInput? {
     val view = live.vessel(role)
-    if (view.source == null || multiDevice.proxyRole == "secondary") return null
+    if (view.source == null || !vesselsHere) return null
     val dose = role == ScaleRole.Dose
     fun named(id: String?): Container? = containers.firstOrNull { it.id == id }
     return VesselReadoutInput(
