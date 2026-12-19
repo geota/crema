@@ -446,6 +446,16 @@ impl MilkKind {
         }
     }
 
+    /// The finish this milk is steamed to when the step names none, °C
+    /// (`milk/02-design.md` decision 6): plant milks 55, the rest 60.
+    #[must_use]
+    pub fn default_finish_c(&self) -> f32 {
+        match self {
+            Self::Oat | Self::Soy | Self::Almond | Self::Coconut => 55.0,
+            Self::Dairy | Self::DairyLowFat | Self::Other(_) => crate::steam_calc::DEFAULT_FINISH_C,
+        }
+    }
+
     pub(crate) fn from_wire(s: String) -> Self {
         match s.as_str() {
             "dairy" => Self::Dairy,

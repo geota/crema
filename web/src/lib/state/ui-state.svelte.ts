@@ -1824,11 +1824,21 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			const view = snapshot.vessels[measure.scale];
 			return { ...snapshot, vessels: { ...snapshot.vessels, [measure.scale]: { ...view, measure } } };
 		}
-		case 'DoseScaleReading':
+		case 'DoseScaleReading': {
+			const { weight, net = null } = event.content;
+			const { follow } = snapshot.doseScale;
 			return {
 				...snapshot,
-				doseScale: { ...snapshot.doseScale, weight: event.content.weight, net: event.content.net ?? null }
+				doseScale: {
+					...snapshot.doseScale,
+					weight,
+					net,
+					// `DoseFollowChanged` comes only when the status moves: the live
+					// weight it carries moves here, less the container (as the core reads it).
+					follow: follow && { ...follow, liveG: net ?? weight }
+				}
 			};
+		}
 		case 'DoseFollowChanged':
 			return {
 				...snapshot,

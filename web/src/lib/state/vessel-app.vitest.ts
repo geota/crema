@@ -7,7 +7,8 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import type { CremaCore } from '#lib/core/index.js';
-import { ScaleRole } from '#lib/core/crema-core.js';
+import { DoseFollowStatus, ScaleRole, UsualScale, WeightChipShows } from '#lib/core/crema-core.js';
+import { weightChipDisplay } from '#lib/brew/dose-brew.js';
 import { ContainerShape } from '#lib/bean/container.js';
 import { getBeanStore } from '#lib/bean/index.js';
 import { vesselReadout } from '#lib/scale/vessel.js';
@@ -158,4 +159,42 @@ it('a second container on the scale: each reads its own, and the first is itself
 	expect(shown()).toMatchObject({ chip: 'Example glass', number: '0.0', line: 'Tared · 36 g in Example glass' });
 	await hold(60);
 	expect(shown()).toMatchObject({ number: '60.0', line: '96 g in Example glass' });
+});
+
+it('Brew\'s dose tile follows the live weight less the cup, in every status that shows it', async () => {
+	library.addContainer({ name: 'Example dosing cup', emptyG: 42.6, shape: ContainerShape.DoseCup, usualScale: UsualScale.Dose });
+	await settled();
+	await core.connectDoseScale('BOOKOO_SC', []);
+	const feed = async (...readings: number[]) => {
+		for (const g of readings) {
+			clock += 200;
+			internals.applyCoreOutput(await core.onNotification('DoseScaleWeight', bookoo(g), clock));
+		}
+	};
+	const still = (g: number) => feed(...Array.from({ length: 10 }, () => g));
+	const tile = () => {
+		const { follow } = app.state.current.doseScale;
+		const { doseG, weighed } = weightChipDisplay(WeightChipShows.Dose, { follow, doseName: 'Example scale', ratio: null });
+		return { status: follow?.status, doseG: doseG == null ? null : Math.round(doseG * 10) / 10, weighed };
+	};
+	await still(0);
+	await still(42.6);
+	expect(tile()).toEqual({ status: DoseFollowStatus.Waiting, doseG: 0, weighed: false });
+	await feed(45.6);
+	expect(tile()).toEqual({ status: DoseFollowStatus.Waiting, doseG: 3, weighed: false });
+	await feed(54.6, 56.6, 58.6);
+	expect(tile()).toEqual({ status: DoseFollowStatus.Weighing, doseG: 16, weighed: false });
+	await still(60.6);
+	expect(tile()).toEqual({ status: DoseFollowStatus.Captured, doseG: 18, weighed: true });
+	// The cup off: the dose as it was weighed, not what the scale reads now.
+	await still(0);
+	expect(tile()).toEqual({ status: DoseFollowStatus.Captured, doseG: 18, weighed: true });
+	await still(60.6);
+	await app.setDoseFollowPaused(true);
+	await feed(62.6);
+	expect(tile()).toEqual({ status: DoseFollowStatus.Paused, doseG: 20, weighed: false });
+	// The cup off: the scale's own number, as the core reads it.
+	await still(0);
+	expect(tile()).toEqual({ status: DoseFollowStatus.Paused, doseG: 0, weighed: false });
+	await core.disconnectDoseScale();
 });

@@ -54,7 +54,9 @@ pub enum Invariant {
     /// Design I7.
     #[doc(alias = "I7")]
     OneSkipPerFrame,
-    /// Every packet's steam temperature is at most the user's target.
+    /// Every packet's steam temperature is at most the user's target, or a
+    /// pending Steam step's while its recipe run is in progress and the user
+    /// has steam on (#855).
     ///
     /// Design I9.
     #[doc(alias = "I9")]

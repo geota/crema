@@ -32,8 +32,8 @@
 //!     shot waiting on its upload or flush, a pour held behind the guard)
 //!     is checked again before it is sent, and dropped if the run or step
 //!     was replaced or the run deactivated meanwhile.
-//!   - **Steam is refused** until its completion reaches the run (R13,
-//!     R14): a Start would leave the card on Steam.
+//!   - **Steam is refused** until its card ships with it (R14): the user
+//!     starts it on the machine, and it counts for its step (#855).
 //! - **Skip, End, Pause and Resume on a machine step** are the runner's,
 //!   with its contract (a close needs the group's evidence); on a hand step
 //!   they stay the hand input's. A tick reaches the run on any step, so the
@@ -259,8 +259,7 @@ impl CremaCore {
                 }
                 Ok(out)
             }
-            // A steam's end doesn't reach the run until R13/R14 wire it:
-            // a Start would leave the card on Steam.
+            // R14 ships the Steam card, its Start with it.
             MachineSession::Steam => Err("Start the steam on the machine for now".into()),
         }
     }

@@ -11465,7 +11465,8 @@ enum class SteamMilkStatus(val string: String) {
 	/// "Steam from milk weight" is off.
 	@SerialName("off")
 	Off("off"),
-	/// A recipe is armed or running: its Steam step sets the time (#855).
+	/// A recipe is armed or running: its Steam step sets the time, and
+	/// `seconds` is the one it sets from milk (#855).
 	@SerialName("recipe")
 	Recipe("recipe"),
 	/// The steam heater is off (0 °C, or 1–134 °C snapped to it): nothing

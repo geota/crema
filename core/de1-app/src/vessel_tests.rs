@@ -1583,18 +1583,60 @@ fn a_tare_on_its_way_at_the_open_takes_no_vessel_zero() {
     assert!((30.0..=36.5).contains(&coffee), "stopped at {coffee} g");
 }
 
-/// The same with the glass's whole weight still on the scale: refused, as
-/// with no vessel. Late, never early.
+/// Either side of the step the shot path sees (3 g), and either side of zero:
+/// under it the tare's landing goes unseen, so the zero isn't taken; over it
+/// the zero is taken and the landing moves it. A full glass keeps its weight
+/// stop, and every cup stops at its target.
 #[test]
-fn a_tare_on_its_way_with_a_heavy_glass_refuses() {
-    let mut core = core_with(vec![glass()], false);
-    place(&mut core, 180.0, 0);
-    hold(&mut core, 180.0, 2_800, 4_400);
-    core.tare_scale();
-    core.on_notification(Source::De1State, &[2, 0], 4_420);
-    core.on_notification(Source::De1State, &[4, 2], 4_450);
-    assert_eq!(core.saw_zero_offset_g, 0.0);
-    assert_eq!(core.weight_stop_blocked_by(), Some("scale-not-tared"));
+fn a_tare_on_its_way_stops_at_the_target_whatever_the_cup_reads() {
+    for (reads, taken) in [
+        (180.0, true),
+        (3.1, true),
+        (2.9, false),
+        (-2.9, false),
+        (-3.1, true),
+        (-60.0, true),
+    ] {
+        // Over zero: a tared cup with something added. Under it: a lighter
+        // cup in place of the one tared.
+        let tared = if reads > 0.0 { 100.0 } else { 100.0 - reads };
+        let lib = vec![
+            container("container:tared", tared, ContainerShape::Mug, None),
+            container("container:light", 100.0, ContainerShape::Mug, None),
+        ];
+        let mut core = core_with(lib, false);
+        hold(&mut core, 0.0, 0, 1_200);
+        core.pick_container(ScaleRole::Cup, Some("container:tared"));
+        hold(&mut core, tared, 1_300, 2_900);
+        core.tare_scale();
+        hold(&mut core, 0.0, 3_000, 4_400);
+        if reads > 0.0 {
+            core.set_step_measure(ScaleRole::Cup, Some(add(60.0, Contents::Ice)));
+        } else {
+            hold(&mut core, -tared, 4_500, 6_000);
+            core.pick_container(ScaleRole::Cup, Some("container:light"));
+        }
+        hold(&mut core, reads, 6_100, 8_000);
+        core.tare_scale();
+        core.on_notification(Source::De1State, &[2, 0], 8_020);
+        core.on_notification(Source::De1State, &[4, 2], 8_050);
+        let zero = if taken { reads } else { 0.0 };
+        assert!(
+            (core.saw_zero_offset_g - zero).abs() < 0.05,
+            "{reads} g: zero {}",
+            core.saw_zero_offset_g
+        );
+        // The tare lands in preheat.
+        hold(&mut core, reads, 8_100, 8_200);
+        hold(&mut core, 0.0, 8_300, 10_500);
+        core.on_notification(Source::De1State, &[4, 5], 10_550);
+        let (reason, coffee) = pour_until_stop(&mut core, 0.0, 10_600).expect("a stop");
+        assert_eq!(reason, StopReason::Weight, "{reads} g");
+        assert!(
+            (34.0..=36.0).contains(&coffee),
+            "{reads} g: stopped at {coffee} g"
+        );
+    }
 }
 
 /// A lighter dosing cup after another vessel's tare reads below zero. The

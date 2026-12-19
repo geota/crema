@@ -283,8 +283,7 @@ fn start_on_a_headless_machine_starts_the_steps_flow() {
     let _ = core.on_notification(Source::De1State, &[2, 0], 20_000);
     assert_eq!(statuses(&core)[0], StepStatus::Done);
 
-    // Steam is refused until its completion reaches the run (R13/R14):
-    // nothing is sent (Codex #1043 (6)).
+    // Steam is refused until its card ships (R14): nothing is sent (Codex #1043 (6)).
     let mut core = synced(&profile("profile:daily"));
     arm_local(&mut core, json!([steam()]), &latte);
     let r = start(&mut core, "s_milk0001", &ActionOrigin::LocalTap, 2_000);
