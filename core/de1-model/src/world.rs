@@ -215,7 +215,22 @@ pub enum Op {
     /// with milk sets the steam time. Only the steam-from-milk property and
     /// its pins draw it.
     MilkSetup,
+    /// The user arms a milk drink (#855): a tap step, a Steam step for
+    /// [`STEP_MILK_G`] at [`STEP_STEAM_C`], and a tap step that keeps the run
+    /// going after it. Only the steam-from-milk property and its pins draw
+    /// it, and [`Op::RecipeAct`].
+    ArmMilkDrink,
+    /// The user taps Start, Next, Skip, End, Pause or Resume on the run's
+    /// current step; refused when it doesn't apply.
+    RecipeAct(de1_domain::RunActionKind),
 }
+
+/// The milk [`Op::ArmMilkDrink`]'s Steam step asks for, grams.
+pub const STEP_MILK_G: f32 = 110.0;
+/// The heater temperature its Steam step asks for, °C: above the user's.
+pub const STEP_STEAM_C: f32 = 160.0;
+/// Its Steam step.
+const STEP_STEAM_ID: &str = "s_steam001";
 
 /// The empty milk jug [`Op::MilkSetup`] keeps, grams.
 pub const MILK_JUG_G: f32 = 320.0;
@@ -330,8 +345,13 @@ pub struct Coverage {
     /// Cups with dials ended by a kept shot (#659): the next shot's target
     /// is the profile's own.
     pub cups_ended: u32,
-    /// Steam timeouts the core set from a milk weigh (#847).
+    /// Steam timeouts the core set that aren't the user's: from a milk weigh
+    /// (#847) or a recipe's Steam step (#855).
     pub milk_times: u32,
+    /// Packets at a Steam step's heater temperature (#855).
+    pub step_temps: u32,
+    /// Steam steps a steam counted for (#855).
+    pub steps_steamed: u32,
     /// Steam eco lifted (`SteamEcoModeChanged` to off).
     pub eco_lifts: u32,
     /// Idle-only packets the shell's guard held: the DE1 had left Idle while
@@ -2088,6 +2108,8 @@ impl World {
             }
             Op::FlowEstimateStop(on) => self.set_flow_estimate_stop(on),
             Op::MilkSetup => self.milk_setup(),
+            Op::ArmMilkDrink => self.arm_milk_drink(),
+            Op::RecipeAct(action) => self.recipe_act(action),
             Op::DoseScaleConnect => {
                 if self.dose_pan.is_none() {
                     self.core.connect_dose_scale("BOOKOO_SC", &[]);
@@ -2323,6 +2345,106 @@ impl World {
         };
         if let Ok(out) = self.core.add_steam_calibration_point(point) {
             self.ingest(out, Who::User);
+        }
+    }
+
+    fn run_now(&self) -> de1_domain::RunNow {
+        de1_domain::RunNow {
+            mono_ms: self.now,
+            wall_ms: WALL_BASE_MS + self.now,
+        }
+    }
+
+    /// The shell takes the run's checkpoints, as it does live.
+    fn drain_recipe(&mut self) {
+        while let Some(change) = self.core.take_recipe_session_change() {
+            let steamed = change.events.iter().any(|e| {
+                matches!(e, de1_domain::RunEvent::FlowCounted { run_ref, .. }
+                    if run_ref.step_id == STEP_STEAM_ID)
+            });
+            self.coverage.steps_steamed += u32::from(steamed);
+        }
+    }
+
+    /// [`Op::ArmMilkDrink`].
+    fn arm_milk_drink(&mut self) {
+        self.drain_recipe();
+        let doc = de1_domain::RecipeDoc::from_value(serde_json::json!({
+            "v": 1, "id": "recipe:model", "name": "Model drink",
+            "createdAt": 1, "updatedAt": 1,
+            "steps": [
+                {"id": "s_tap00001", "kind": "instruction", "label": "Warm the cup"},
+                {"id": STEP_STEAM_ID, "kind": "steam", "milkG": STEP_MILK_G,
+                 "steamS": 25, "steamTempC": STEP_STEAM_C},
+                {"id": "s_tap00002", "kind": "instruction", "label": "Pour"},
+            ]
+        }))
+        .expect("a recipe");
+        let authority = de1_domain::CaptureAuthority {
+            generation: 1,
+            epoch: "epoch:model".into(),
+        };
+        let at = self.run_now();
+        // Refused while a run is in progress or the machine flows.
+        let _ = self.core.recipe_attributed_arm(
+            doc,
+            de1_domain::RunArm::default(),
+            &de1_domain::RecipeFacts::default(),
+            &authority,
+            at,
+        );
+        self.drain_recipe();
+    }
+
+    /// [`Op::RecipeAct`].
+    fn recipe_act(&mut self, action: de1_domain::RunActionKind) {
+        self.drain_recipe();
+        let Some(view) = self.core.recipe_run_view() else {
+            return;
+        };
+        let Some(run_id) = view.run_id else { return };
+        let action = de1_domain::RunAction {
+            run_id,
+            step_id: view.current,
+            action,
+        };
+        let at = self.run_now();
+        let origin = de1_app::ActionOrigin::LocalTap;
+        if let Ok(change) = self.core.recipe_action(action, &origin, at, None, None) {
+            match change {
+                de1_app::RecipeHandChange::Checkpoint { output, .. }
+                | de1_app::RecipeHandChange::Machine(output) => self.ingest(output, Who::User),
+                de1_app::RecipeHandChange::Observed(_) => {}
+            }
+        }
+        self.drain_recipe();
+    }
+
+    /// The run's phase while its Steam step is still to do, from what the
+    /// runner shows.
+    #[must_use]
+    pub fn steam_step_pending(&self) -> Option<de1_domain::RunPhase> {
+        let view = self.core.recipe_run_view()?;
+        let step = view.steps.iter().find(|s| s.id == STEP_STEAM_ID)?;
+        matches!(
+            step.status,
+            de1_domain::StepStatus::Pending | de1_domain::StepStatus::Current
+        )
+        .then_some(view.phase)
+    }
+
+    /// The hottest steam a packet may ask for (I9): the user's target, or a
+    /// pending Steam step's while its run is in progress and the user has
+    /// steam on.
+    fn steam_ceiling_c(&self) -> f32 {
+        let started = matches!(
+            self.steam_step_pending(),
+            Some(de1_domain::RunPhase::Running | de1_domain::RunPhase::Paused)
+        );
+        if started && self.steam_target_c >= de1_domain::STEAM_TEMP_MIN_C {
+            self.steam_target_c.max(STEP_STEAM_C)
+        } else {
+            self.steam_target_c
         }
     }
 
@@ -4279,14 +4401,20 @@ impl World {
                 }
             }
             WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle => {
+                let ceiling = self.steam_ceiling_c();
                 if let Ok(packet) = ShotSettings::decode(data)
-                    && packet.steam_temp_c > self.steam_target_c
+                    && packet.steam_temp_c > ceiling
                 {
-                    let (sent, target) = (packet.steam_temp_c, self.steam_target_c);
+                    let sent = packet.steam_temp_c;
                     self.violate(
                         Invariant::SteamTempWithinTarget,
-                        format!("steam {sent} over target {target}"),
+                        format!("steam {sent} over target {ceiling}"),
                     );
+                }
+                if let Ok(packet) = ShotSettings::decode(data)
+                    && packet.steam_temp_c == STEP_STEAM_C
+                {
+                    self.coverage.step_temps += 1;
                 }
                 if let Ok(packet) = ShotSettings::decode(data) {
                     self.watch_steam_timeout(

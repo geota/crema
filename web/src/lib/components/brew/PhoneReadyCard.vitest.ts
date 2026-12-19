@@ -116,7 +116,9 @@ describe('the dose scale on the ready card (#666)', () => {
 	it("weighed: the dose with its tag; none: today's card", () => {
 		const t = renderDose({ badge: 'Weighed', line: 'Skale II · 7:38 · ratio 1:2.0' });
 		expect(t.querySelector('.pready-num')!.textContent).toContain('18.0');
-		expect(t.querySelector('.pready-tag')!.textContent).toBe('Weighed');
+		expect(t.querySelector('.pready-dose')!.textContent.replace(/\s+/g, ' ').trim()).toBe('Weighed Skale II · 7:38 · ratio 1:2.0');
+		// Beside the dose it pushed the ratio off a 390 px phone.
+		expect(t.querySelector('.pready-target .pready-tag')).toBeNull();
 		if (cmp) unmount(cmp);
 		document.body.innerHTML = '';
 		const plain = renderDose(null);
