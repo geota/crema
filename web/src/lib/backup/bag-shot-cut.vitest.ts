@@ -113,7 +113,7 @@ it('a shot that finishes while the recorded rows are still being written is in t
 	const history = getHistoryStore();
 	let waits = 0;
 	vi.spyOn(history, 'queuedWritesLanded').mockImplementation(async () => {
-		const rows = history.shots.length;
+		const rows = source.liveCount();
 		// The shot completes during the first wait, which doesn't cover its row.
 		if (waits++ === 0) {
 			beans.debitBean(BAG, 18);
