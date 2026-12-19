@@ -51,7 +51,7 @@ import { noteBackupMade } from './last-backup';
 export { LAST_BACKUP_KEY, lastBackupAt, noteBackupMade, validBackupTime } from './last-backup';
 import { downloadBlob, filenameStamp } from '#lib/utils/download.js';
 import type { Bean, Roaster } from '#lib/bean/model.js';
-import type { StoredShot } from '#lib/history/index.js';
+import { getHistoryStore, type StoredShot } from '#lib/history/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
 import { PlanAction, Verdict, type RestorePlan } from '#lib/core/crema-core.js';
 import {
@@ -329,31 +329,50 @@ async function backupParts(): Promise<BackupParts | null> {
 	if (!(await history.seriesReady())) {
 		throw new Error('Shot data is still loading — try again in a moment.');
 	}
-	// One capture boundary (#1033 D): the bags and the shots come from the
-	// same side of every local recipe capture. None may be pending, and none
-	// may land between the bags' snapshot and the walk's.
-	const before = await captureMark(history);
 	const beanStore = getBeanStore();
 	const settings = getSettingsStore();
-	const customProfiles = storedCustomProfiles();
-	// Tombstones too (#488 review S5): a restore keeps a bag deleted here deleted.
-	const beans = beanStore.allBeans;
-	// Tombstones too (#488 review SF1): a roaster deleted here stays deleted.
-	const roasters = beanStore.allRoasters;
-	// Every live shot, the ones past the view too, each whole (#310 P3w), as
-	// the source reads them: a snapshot, or the walk (R1w).
-	const shots = await history.exportShots();
-	try {
-		if ((await captureMark(history)) !== before) throw new Error(CAPTURE_PENDING);
-		return await backupPartsAround(shots, customProfiles, beans, roasters, settings, await shots.runs?.());
-	} catch (e) {
-		// Nothing of a walk outlives the backup that began it.
-		await shots.close();
-		throw e;
+	for (let attempt = 1; ; attempt++) {
+		// One capture boundary (#1033 D): the bags and the shots come from the
+		// same side of every local recipe capture. None may be pending, and
+		// none may land between the bags' snapshot and the walk's.
+		const before = await captureMark(history);
+		// The same for an ordinary shot (#1015): its row and its bag's debit
+		// land together, in this tab's memory. The bags are taken first, then
+		// the rows recorded so far reach the store the walk reads, so every
+		// debit in the bags has its shot in the walk. A shot finished from here
+		// until the walk has begun changes the bags, and the backup starts
+		// again: it would otherwise carry that shot beside its bag's balance
+		// from before it, and a restore would put the dose back in the bag.
+		// Tombstones too (#488 review S5): a restore keeps a bag deleted here deleted.
+		const beans = beanStore.allBeans;
+		await getHistoryStore().queuedWritesLanded();
+		const customProfiles = storedCustomProfiles();
+		// Tombstones too (#488 review SF1): a roaster deleted here stays deleted.
+		const roasters = beanStore.allRoasters;
+		// Every live shot, the ones past the view too, each whole (#310 P3w), as
+		// the source reads them: a snapshot, or the walk (R1w).
+		const shots = await history.exportShots();
+		try {
+			if ((await captureMark(history)) !== before) throw new Error(CAPTURE_PENDING);
+			// The library is replaced whole on every change: the same array is no change.
+			if (beanStore.allBeans !== beans) {
+				if (attempt >= BAG_CHANGE_TRIES) throw new Error(SHOT_LANDED);
+				await shots.close();
+				continue;
+			}
+			return await backupPartsAround(shots, customProfiles, beans, roasters, settings, await shots.runs?.());
+		} catch (e) {
+			// Nothing of a walk outlives the backup that began it.
+			await shots.close();
+			throw e;
+		}
 	}
 }
 
 const CAPTURE_PENDING = 'A recipe shot is still being saved — try again in a moment.';
+const SHOT_LANDED = 'The bags changed while the backup began — try again in a moment.';
+/** How many times a backup starts over when the bags change under it. */
+const BAG_CHANGE_TRIES = 3;
 
 /** Where local recipe capture stands: its last acknowledged checkpoint.
  * Throws while a capture is pending. */
