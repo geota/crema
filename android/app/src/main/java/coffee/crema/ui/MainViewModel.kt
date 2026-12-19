@@ -5155,6 +5155,12 @@ class MainViewModel @JvmOverloads constructor(
                 window.adoptSession()
                 return@post
             }
+            // Someone opened Crema in the same gap: the session is the
+            // screen's now, so only the window's own leg goes.
+            if (attended) {
+                bgConnection.stopHeadlessLeg()
+                return@post
+            }
             owner.endSession(coffee.crema.SessionEnd.HeadlessDone)
         }
         afterWindowEndPostedForTest?.invoke()
