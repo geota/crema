@@ -26,6 +26,7 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
+import { ScaleRole } from '#lib/core/crema-core.js';
 import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickRequest, PickVerdict } from '#lib/core/crema-core.js';
 import { setGrinderApplySink } from '#lib/grinder/apply.js';
 import {
@@ -200,6 +201,7 @@ import { selectGrinder } from '#lib/bean/activate.js';
 import { getGrinderLinkStore, resolveGrinderLink } from '#lib/grinder/connected-link.svelte.js';
 import {
 	NO_DOSE_SCALE,
+	NO_VESSEL,
 	NO_GRINDER,
 	type ConnectedGrinderView,
 	type DoseScaleView
@@ -730,6 +732,10 @@ export class CremaApp {
 			// model the same way (#697).
 			void reseedFlowCalibrationAfterReset(core).catch(() => undefined);
 			void reseedSawModelAfterReset(core).catch(() => undefined);
+			// No vessel on either scale, and no library to recognise one with.
+			this.#clearVessel(ScaleRole.Cup);
+			this.#clearVessel(ScaleRole.Dose);
+			this.#pushContainers();
 			this.coreResetNotice.onReset();
 		});
 		// Logged once with the bridge's own message as context; the per-call
@@ -868,6 +874,8 @@ export class CremaApp {
 			onState: (scaleState) => {
 				const wasReady = this.state.current.scaleState === 'ready';
 				this.state.patch({ scaleState });
+				// A dropped scale has no vessel, and the core reports none of it.
+				if (wasReady && scaleState !== 'ready') this.#clearVessel(ScaleRole.Cup);
 				// The lost-scale watchdog runs on the core clock, so a scale
 				// alone keeps it ticking (a scale-only session).
 				this.ticker.onScaleState(scaleState);
@@ -940,6 +948,7 @@ export class CremaApp {
 				// A link that's gone ends its keep-alive; a recovering one keeps
 				// the clock, which skips writes until it is ready again.
 				if (gone) this.#clearDoseScaleHeartbeat();
+				if (was === 'ready' && state !== 'ready') this.#clearVessel(ScaleRole.Dose);
 				if (state === 'ready' && was !== 'ready') this.#rememberConnected('dose-scale');
 			},
 			onScaleIdentified: (advertisedName, label) => {
@@ -1094,6 +1103,10 @@ export class CremaApp {
 				const linked = this.#linkedGrinderId();
 				if (this.#replaying || linked === this.#pushedGrinderLink) return;
 				this.#pushGrinderLink(linked);
+			});
+			// The stored containers (#670): the core recognises a vessel by them.
+			$effect(() => {
+				this.#pushContainers();
 			});
 			// Devices › Grinder's "Apply bag settings to the grinder" (A16):
 			// the core starts with it off, so it writes nothing until this
@@ -2788,6 +2801,23 @@ export class CremaApp {
 			this.#clearDoseScaleHeartbeat();
 			await this.doseScale.disconnect();
 		}
+	}
+
+	/** Hand the core the container library, as stored now. */
+	#pushContainers(): void {
+		void this.core
+			.setContainers(getBeanStore().allContainers)
+			.then((out) => this.applyCoreOutput(out))
+			.catch((e: unknown) => this.state.log(`Containers: update failed: ${describeError(e)}`));
+	}
+
+	#clearVessel(role: ScaleRole): void {
+		this.state.patch({ vessels: { ...this.state.current.vessels, [role]: NO_VESSEL } });
+	}
+
+	/** Pick the vessel on `role`'s scale by hand, or none with `null` (#670). */
+	async pickContainer(role: ScaleRole, containerId: string | null): Promise<void> {
+		this.applyCoreOutput(await this.core.pickContainer(role, containerId));
 	}
 
 	/** Tare the dose scale through the core (`tare_dose_scale`). */

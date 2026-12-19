@@ -2901,6 +2901,14 @@ pub fn coerce_grinder(raw_json: &str) -> Option<String> {
     de1_domain::coerce_grinder_json(raw_json)
 }
 
+/// Coerce a stored container row JSON (#670) → a normalised `Container` JSON,
+/// or `null` when it can't be one. See `de1_domain::coerce_container`.
+#[wasm_bindgen(js_name = coerceContainer)]
+#[must_use]
+pub fn coerce_container(raw_json: &str) -> Option<String> {
+    de1_domain::coerce_container_json(raw_json)
+}
+
 /// Coerce a stored roaster row JSON → a normalised `Roaster` JSON (CORE2), or
 /// `null`. See `de1_domain::coerce_roaster`.
 #[wasm_bindgen(js_name = coerceRoaster)]

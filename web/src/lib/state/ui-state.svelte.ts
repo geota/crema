@@ -53,7 +53,8 @@ import {
 	waterConstants as wasmWaterConstants,
 	subStateErrorMessage
 } from '#lib/wasm/de1_wasm.js';
-import type { DoseFollowView, WaterConstants } from '#lib/core/crema-core.js';
+import type { DoseFollowView, MeasureView, WaterConstants } from '#lib/core/crema-core.js';
+import { ScaleRole, VesselSource } from '#lib/core/crema-core.js';
 
 /** Default scale beeper-volume step shown before the first live reading. */
 export const DEFAULT_SCALE_VOLUME = 3;
@@ -536,6 +537,32 @@ export interface UiSnapshot {
 
 	/** The dose scale beside the grinder (#666), or {@link NO_DOSE_SCALE}. */
 	readonly doseScale: DoseScaleView;
+	/** The vessel on each scale (#670), as the core last reported it. */
+	readonly vessels: Readonly<Record<ScaleRole, VesselView>>;
+}
+
+/** The vessel on one scale: which container, how it got there, and what its net weight means. */
+export interface VesselView {
+	/** The active container's id, or null with none (or one that matches nothing). */
+	readonly containerId: string | null;
+	/** How it came to be there; null before any. */
+	readonly source: VesselSource | null;
+	/** Other containers the reading also matched: the chip offers them. */
+	readonly others: readonly string[];
+	/** What the net weight means now, with the ledger; null with no vessel. */
+	readonly measure: MeasureView | null;
+}
+
+/** No vessel on a scale. */
+export const NO_VESSEL: VesselView = { containerId: null, source: null, others: [], measure: null };
+
+/** `view` after the core reports a vessel change. */
+function vesselAfter(view: VesselView, e: Extract<Event, { type: 'VesselChanged' }>['content']): VesselView {
+	if (e.source === VesselSource.Cleared) return NO_VESSEL;
+	const containerId = e.container_id ?? null;
+	// Put back: the same vessel, with what was in it.
+	if (e.source === VesselSource.Returned && containerId === view.containerId) return { ...view, source: e.source };
+	return { containerId, source: e.source, others: e.others, measure: null };
 }
 
 /**
@@ -839,7 +866,8 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	replay: null,
 	grinder: NO_GRINDER,
 	grinderApply: null,
-	doseScale: NO_DOSE_SCALE
+	doseScale: NO_DOSE_SCALE,
+	vessels: { [ScaleRole.Cup]: NO_VESSEL, [ScaleRole.Dose]: NO_VESSEL }
 };
 
 // The DE1 tank-level → ml lookup moved to the core 2026-05-22
@@ -1777,6 +1805,18 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'GrinderWriteFailed':
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, event.content.message) };
 		// The dose scale (#666). High-rate readings are not logged.
+		case 'VesselChanged': {
+			const scale = event.content.scale;
+			return {
+				...snapshot,
+				vessels: { ...snapshot.vessels, [scale]: vesselAfter(snapshot.vessels[scale], event.content) }
+			};
+		}
+		case 'MeasureChanged': {
+			const { measure } = event.content;
+			const view = snapshot.vessels[measure.scale];
+			return { ...snapshot, vessels: { ...snapshot.vessels, [measure.scale]: { ...view, measure } } };
+		}
 		case 'DoseScaleReading':
 			return {
 				...snapshot,
@@ -1809,10 +1849,6 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// `ResolvedCup`. A dose-scale button press has no web action yet (#672).
 		case 'FollowDose':
 		case 'DoseScaleButtonPressed':
-		// Vessels on the scales (#669): the Containers screens and chips come
-		// with #670.
-		case 'VesselChanged':
-		case 'MeasureChanged':
 		// Follow mode (grinder-ble G3): the core API lands first; the web
 		// shell's Brew follow-mode UI and grind application come with G3 shells.
 		case 'GrinderFollowChanged':

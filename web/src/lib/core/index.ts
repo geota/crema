@@ -34,6 +34,7 @@ import type {
 	WeightChipView
 } from './crema-core';
 import type { CalTarget, MmrRegister } from './crema-core';
+import type { Container, ScaleRole } from './crema-core';
 import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine, RetentionView } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
 import type {
@@ -560,6 +561,12 @@ export interface CremaCore {
 	onDoseScaleWriteResult(ok: boolean): Promise<CoreOutput>;
 	/** "Fill Brew's dose" on or off (device-local, re-applied at launch). */
 	setDoseFillEnabled(enabled: boolean): Promise<CoreOutput>;
+	/** The container library (#670), tombstones included: recognition matches against it. */
+	setContainers(containers: readonly Container[]): Promise<CoreOutput>;
+	/** Pick the vessel on `role`'s scale by hand, or none with `null`. */
+	pickContainer(role: ScaleRole, containerId: string | null): Promise<CoreOutput>;
+	/** The container active on `role`'s scale, or `null`. Synchronous. */
+	activeVessel(role: ScaleRole): string | null;
 	/** The dose follow now. Synchronous. */
 	doseFollow(): DoseFollowView;
 	/**
@@ -1595,6 +1602,15 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async setDoseFillEnabled(enabled) {
 			return parseOutput(bridge.set_dose_fill_enabled(enabled));
+		},
+		async setContainers(containers) {
+			return parseOutput(bridge.set_containers(JSON.stringify(containers)));
+		},
+		async pickContainer(role, containerId) {
+			return parseOutput(bridge.pick_container(role, containerId ?? undefined));
+		},
+		activeVessel(role) {
+			return bridge.active_vessel(role) ?? null;
 		},
 		doseFollow() {
 			return JSON.parse(bridge.dose_follow()) as DoseFollowView;

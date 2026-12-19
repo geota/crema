@@ -2566,6 +2566,15 @@ pub fn coerce_grinder(raw_json: String) -> Option<String> {
     de1_domain::coerce_grinder_json(&raw_json)
 }
 
+/// A stored container row (#670) read leniently; `None` when it can't be one.
+/// Mirrors the wasm `coerceContainer`; see
+/// [`de1_domain::coerce_container_json`].
+#[uniffi::export]
+#[must_use]
+pub fn coerce_container(raw_json: String) -> Option<String> {
+    de1_domain::coerce_container_json(&raw_json)
+}
+
 /// Mirrors the wasm `coerceRoaster`; see [`de1_domain::coerce_roaster_json`].
 #[uniffi::export]
 pub fn coerce_roaster(raw_json: String, now_unix_ms: i64) -> Option<String> {
