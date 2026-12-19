@@ -6,6 +6,7 @@ import coffee.crema.core.WriteTarget
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,8 +40,10 @@ class De1SubscriptionTest {
     private class FakeTransport(private val failing: Set<UUID>) : BleTransport {
         val enabled: MutableList<UUID> = Collections.synchronizedList(mutableListOf())
         val tornDown = CountDownLatch(1)
-        /** Each enable of `0xA013` waits here first. */
+        /** Each enable of `0xA013` waits here first, holding [radio]. */
         @Volatile var bengleGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        /** One GATT operation at a time, as the Nordic stack's global mutex has it. */
+        private val radio = kotlinx.coroutines.sync.Mutex()
         /** The characteristics observed, in order. */
         val observed: MutableList<UUID> = Collections.synchronizedList(mutableListOf())
         val samples = kotlinx.coroutines.flow.MutableSharedFlow<BleTransport.Notification>(extraBufferCapacity = 16)
@@ -68,12 +71,12 @@ class De1SubscriptionTest {
         }
         override suspend fun enableNotifications(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID) {
             enabled += characteristic
-            if (characteristic == De1Uuids.BENGLE_SAMPLE) bengleGate?.await()
+            if (characteristic == De1Uuids.BENGLE_SAMPLE) radio.withLock { bengleGate?.await() }
             if (characteristic in failing) error("CCCD write failed")
         }
         override suspend fun write(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray, withoutResponse: Boolean) {
             if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1RequestedState)) {
-                requestedWrites += data.toList()
+                radio.withLock { requestedWrites += data.toList() }
                 if (failRequested) error("state write failed")
             }
             if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1ShotSettingsWhenIdle)) {

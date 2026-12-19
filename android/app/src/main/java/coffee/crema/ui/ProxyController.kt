@@ -1364,7 +1364,6 @@ class ProxyController(
             isSnapshotChar = isSnapshotChar,
             isRelayedService = isRelayedService,
             isRelayedDevice = isRelayedDevice,
-            isRelayedChar = { it != De1Uuids.BENGLE_SAMPLE },
             // Relayed user intent from a secondary → the machine command seam.
             controlHandler = { method, args, originId, originName ->
                 when (val outcome = handleRelayedControl(method, args, originId, originName)) {

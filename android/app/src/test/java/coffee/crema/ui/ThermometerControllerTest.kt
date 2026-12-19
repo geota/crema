@@ -4,6 +4,7 @@ import coffee.crema.ble.BleScanner
 import coffee.crema.ble.BleSessionRecorder
 import coffee.crema.ble.FakeThermometer
 import coffee.crema.ble.FakeThermometer.Companion.DECENT
+import coffee.crema.ble.FakeThermometer.Companion.DECENT_2
 import coffee.crema.ble.FakeThermometer.Companion.MEATER
 import coffee.crema.ble.ReconnectTrigger
 import coffee.crema.ble.ThermometerBleManager
@@ -251,18 +252,18 @@ class ThermometerControllerTest {
         until("the link") { linked() }
         fake.reads(60.0)
         until("the reading") { views.lastOrNull()?.milkC == 60f }
-        fake.advertising += MEATER
+        // The same model, so the core would take the old one's bytes.
+        fake.advertising += DECENT_2
         c.connect()
-        until("the second link") { linked() && manager.connectedAddress == MEATER.address }
+        until("the second link") { linked() && manager.connectedAddress == DECENT_2.address }
         until("the first dropped") { DECENT.address in fake.disconnects }
         views.clear()
         fake.reads(70.0, DECENT)
         pass(100)
         assertTrue(views.none { it.milkC != null }, "$views")
-        fake.reads(5.0, MEATER)
+        fake.reads(5.0, DECENT_2)
         until("the new one's reading") { views.lastOrNull()?.milkC == 5f }
-        assertEquals(ProbeSource.Meater, views.last().source)
-        until("remembered") { ui.value.rememberedThermometerAddress == MEATER.address }
+        until("remembered") { ui.value.rememberedThermometerAddress == DECENT_2.address }
     }
 
     @Test

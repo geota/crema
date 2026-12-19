@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.map
  */
 class FakeThermometer(
     /** The services discovery reports, by device address. */
-    private val services: Map<String, List<String>> = mapOf(DECENT.address to listOf(DECENT_SERVICE), MEATER.address to listOf(MEATER_SERVICE)),
+    private val services: Map<String, List<String>> = mapOf(DECENT.address to listOf(DECENT_SERVICE), DECENT_2.address to listOf(DECENT_SERVICE), MEATER.address to listOf(MEATER_SERVICE)),
 ) : BleTransport {
     class Handle(override val address: String, override val name: String) : BleTransport.DeviceHandle
 
@@ -49,7 +49,7 @@ class FakeThermometer(
         awaitCancellation()
     }
     override fun resolveByAddress(address: String, name: String?): BleTransport.DeviceHandle? =
-        if (resolvesByAddress) listOf(DECENT, MEATER).firstOrNull { it.address == address } else null
+        if (resolvesByAddress) listOf(DECENT, DECENT_2, MEATER).firstOrNull { it.address == address } else null
     override suspend fun connect(device: BleTransport.DeviceHandle) {
         connects += device.address
         state(device.address).value = BleTransport.ConnState.CONNECTED
@@ -76,7 +76,7 @@ class FakeThermometer(
 
     /** The thermometer at [from] reads [tempC] now. */
     fun reads(tempC: Double, from: Handle = DECENT) {
-        val (char, bytes) = if (from === DECENT) {
+        val (char, bytes) = if (from !== MEATER) {
             val raw = kotlin.math.round(tempC * 100).toInt()
             DECENT_NOTIFY to byteArrayOf(raw.toByte(), (raw shr 8).toByte())
         } else {
@@ -93,6 +93,7 @@ class FakeThermometer(
 
     companion object {
         val DECENT = Handle("AA:BB:CC:DD:EE:31", "Decent Temp 01")
+        val DECENT_2 = Handle("AA:BB:CC:DD:EE:33", "Decent Temp 02")
         val MEATER = Handle("AA:BB:CC:DD:EE:32", "MEATER")
         const val DECENT_SERVICE = "0001c155-5f7c-ce0b-3342-a58cf0def2d9"
         const val DECENT_NOTIFY = "0002c155-5f7c-ce0b-3342-a58cf0def2d9"

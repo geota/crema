@@ -2,6 +2,7 @@ package coffee.crema.ble.proxy
 
 import android.util.Log
 import coffee.crema.ble.BleTransport
+import coffee.crema.ble.De1Uuids
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -77,12 +78,6 @@ class RelayHub(
      */
     private val isRelayedDevice: (address: String) -> Boolean = { true },
     /**
-     * Whether a notification of `char` may reach a mirror. False for the
-     * Bengle's own sample (`0xA013`, #853): a remote's core ignores it, and
-     * shows the hub's [Frame.MilkProbe] instead.
-     */
-    private val isRelayedChar: (char: UUID) -> Boolean = { true },
-    /**
      * Per-client outbox capacity. Bounded, so a client that stops reading is
      * dropped (its link closes; it resyncs on reconnect) instead of growing the
      * primary's heap. Tests that need a tiny or unlimited outbox pass one.
@@ -149,7 +144,10 @@ class RelayHub(
         atMs: Long,
         src: String? = null,
     ) {
-        if (!isRelayedService(service) || !isRelayedDevice(address) || !isRelayedChar(char)) return
+        if (!isRelayedService(service) || !isRelayedDevice(address)) return
+        // A remote's core ignores the Bengle's own sample and shows the hub's
+        // [Frame.MilkProbe] instead (#853).
+        if (char == De1Uuids.BENGLE_SAMPLE) return
         val frame = Frame.Notify(address, service.toString(), char.toString(), Hex.encode(data), atMs, src)
         val key = cacheKey(address, char)
         val seq = seqGen.incrementAndGet()

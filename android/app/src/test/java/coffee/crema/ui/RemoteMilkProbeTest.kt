@@ -63,25 +63,114 @@ class RemoteMilkProbeTest {
         assertEquals(42f, m.milkProbeApplied(coffee.crema.settings.MilkProbeUpdate(10, warming)).milkProbe?.milkC)
     }
 
-    /** No approved screen shows the stop yet, so no probe stops a steam:
-     *  the core's own default would (60 °C). */
+    // ── No probe stops a steam until the Alpha opt-in (#857) ──────────────
+
+    private fun out(raw: String) = coreJson.decodeFromString(coffee.crema.core.CoreOutput.serializer(), raw)
+
+    /** A register's reply: 4 bytes, the address, the value (LE). */
+    private fun register(address: Int, value: Int) = ByteArray(20).also {
+        it[0] = 4
+        for (i in 0..2) it[1 + i] = (address shr (16 - 8 * i)).toByte()
+        for (i in 0..3) it[4 + i] = (value shr (8 * i)).toByte()
+    }
+
+    /**
+     * Steam with the milk going from 5 to 75 °C: on a DE1 with a Decent Temp,
+     * or a Bengle with its wired probe. Returns the stops sent, and the
+     * Bengle's milk targets written.
+     */
+    private fun steam(bridge: coffee.crema.core.CremaBridge, bengle: Boolean): Pair<Int, List<Int>> {
+        val commands = mutableListOf<coffee.crema.core.Command>()
+        fun feed(source: coffee.crema.core.NotificationSource, data: ByteArray, atMs: Int) {
+            commands += out(bridge.onNotification(source, data, atMs.toULong())).commands
+        }
+        fun milk(c: Double, atMs: Int) {
+            val raw = kotlin.math.round(c * 100).toInt()
+            if (bengle) {
+                val sample = ByteArray(28).also { it[25] = (raw shr 8).toByte(); it[26] = raw.toByte() }
+                feed(coffee.crema.core.NotificationSource.DE1_BENGLE_SAMPLE, sample, atMs)
+            } else {
+                feed(coffee.crema.core.NotificationSource.THERMOMETER_NOTIFY, byteArrayOf(raw.toByte(), (raw shr 8).toByte()), atMs)
+            }
+        }
+        feed(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0)
+        feed(coffee.crema.core.NotificationSource.DE1_MMR_READ, register(0x80381C, 0), 0) // no group head controller
+        feed(coffee.crema.core.NotificationSource.DE1_MMR_READ, register(0x80000C, if (bengle) 128 else 1), 0)
+        commands += out(bridge.connectSweep("{}", 0uL)).commands
+        if (!bengle) {
+            bridge.connectThermometer("AA:BB:CC:DD:EE:31", listOf("0001c155-5f7c-ce0b-3342-a58cf0def2d9"))
+            bridge.thermometerSubscribed(0uL)
+        }
+        for (t in 100..900 step 200) milk(5.0, t)
+        // The Bengle reads back what it was last told.
+        feed(coffee.crema.core.NotificationSource.DE1_MMR_READ, register(0x8038A8, 0), 950)
+        feed(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(5, 7), 1_000)
+        for (t in 1_500..36_500 step 500) milk(5.0 + 2 * (t - 1_500) / 1_000.0, t)
+        val targets = commands.filterIsInstance<coffee.crema.core.Command.WriteCharacteristic>().map { it.content }
+            .filter { it.target == coffee.crema.core.WriteTarget.De1MmrWrite && it.data.subList(1, 4) == listOf<UByte>(0x80u, 0x38u, 0xA8u) }
+            .map { it.data[4].toInt() or (it.data[5].toInt() shl 8) }
+        return commands.count { it is coffee.crema.core.Command.Stop } to targets
+    }
+
     @Test
-    fun `the probe stop is off at launch`() {
+    fun `no probe reading stops a steam or sets a Bengle's target`() {
+        // Control: the core alone stops at its own 60 °C, both ways.
+        assertEquals(1, steam(coffee.crema.core.CremaBridge(), bengle = false).first)
+        assertEquals(600, steam(coffee.crema.core.CremaBridge(), bengle = true).second.max())
+        // The app's, from its launch.
+        for (bengle in listOf(false, true)) {
+            val own = ViewModelStore()
+            try {
+                val vm = VmHarness.build(own)
+                VmHarness.awaitStartupLoaded(vm)
+                VmHarness.drainCoreLane(vm)
+                val (stops, targets) = steam(vm.bridgeForTest, bengle)
+                assertEquals(0, stops, "bengle=$bengle")
+                assertEquals(if (bengle) setOf(0) else emptySet(), targets.toSet(), "bengle=$bengle")
+                val view = vm.bridgeForTest.milkProbeViewJson()
+                kotlin.test.assertTrue("\"path\":\"Off\"" in view, view)
+            } finally {
+                VmHarness.end(own)
+            }
+        }
+    }
+
+    /** The hub's wiring (as [RemoteDoseFollowTest] reads the roster): neither
+     *  the remembered thermometer nor the thermometers' services are relayed. */
+    @Test
+    fun `the hub never relays a thermometer`() {
+        RemoteFixture.writePrefs(coffee.crema.settings.AppPrefs(thermometerAddress = "AA:BB:CC:DD:EE:31", thermometerName = "Decent Temp 01"))
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
-        VmHarness.drainCoreLane(vm)
-        val bridge = vm.bridgeForTest
-        bridge.connectThermometer("AA:BB:CC:DD:EE:31", listOf("0001c155-5f7c-ce0b-3342-a58cf0def2d9"))
-        bridge.thermometerSubscribed(0uL)
-        // 42.00 °C.
-        VmHarness.deliverCoreOutput(
-            vm,
-            bridge.onNotification(coffee.crema.core.NotificationSource.THERMOMETER_NOTIFY, byteArrayOf(0x68, 0x10), 0uL),
-        )
-        VmHarness.drainCoreLane(vm)
-        VmHarness.idleUntil("the view") { vm.ui.value.milkProbe?.milkC == 42f }
-        val view = vm.ui.value.milkProbe!!
-        assertNull(view.targetC)
-        assertEquals(MilkStopPath.Off, view.path)
+        val proxy = VmHarness.proxyController(vm)
+        fun field(name: String) = ProxyController::class.java.declaredFields.single { it.name == name }.apply { isAccessible = true }.get(proxy)
+        @Suppress("UNCHECKED_CAST") val device = field("isRelayedDevice") as (String) -> Boolean
+        @Suppress("UNCHECKED_CAST") val service = field("isRelayedService") as (java.util.UUID) -> Boolean
+        assertEquals(listOf(false, true), listOf(device("aa:bb:cc:dd:ee:31"), device("AA:BB:CC:DD:EE:FF")))
+        for (s in listOf("0001c155-5f7c-ce0b-3342-a58cf0def2d9", "a75cc7fc-c956-488f-ac2a-2dbc08b63a04")) {
+            assertEquals(false, service(java.util.UUID.fromString(s)), s)
+        }
+        assertEquals(true, service(coffee.crema.ble.De1Uuids.SERVICE))
+    }
+
+    /** Remembered like the grinder: an unrelated save keeps it, and no backup carries it. */
+    @Test
+    fun `the remembered thermometer is kept on this device only`() {
+        RemoteFixture.writePrefs(coffee.crema.settings.AppPrefs(thermometerAddress = "AA:BB:CC:DD:EE:31", thermometerName = "Decent Temp 01"))
+        val vm = VmHarness.build(store)
+        VmHarness.awaitStartupLoaded(vm)
+        assertEquals("AA:BB:CC:DD:EE:31", vm.ui.value.rememberedThermometerAddress)
+        vm.setThemeMode("dark")
+        vm.setMaxShotDuration(37f) // Something to back up.
+        VmHarness.idleUntil("the save") { RemoteFixture.savedPrefs().themeMode == "dark" }
+        val saved = RemoteFixture.savedPrefs()
+        assertEquals("AA:BB:CC:DD:EE:31" to "Decent Temp 01", saved.thermometerAddress to saved.thermometerName)
+        val zip = java.util.zip.ZipInputStream(kotlin.test.assertNotNull(VmHarness.backupBytes(vm)).inputStream())
+        generateSequence { zip.nextEntry }.forEach { entry ->
+            val text = zip.readBytes().toString(Charsets.UTF_8)
+            kotlin.test.assertFalse("AA:BB:CC:DD:EE:31" in text || "Decent Temp 01" in text, entry.name)
+        }
+        vm.forgetThermometer()
+        VmHarness.idleUntil("forgotten") { RemoteFixture.savedPrefs().thermometerAddress == null }
     }
 }

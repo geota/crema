@@ -32,7 +32,7 @@ import kotlinx.serialization.json.Json
  * owns the probe and the stop (milk-probes spec §3.1). Main thread, but for
  * the lane's events.
  */
-internal class ThermometerController(
+class ThermometerController internal constructor(
     private val scope: CoroutineScope,
     private val lane: CoreLane,
     private val manager: ThermometerBleManager,
