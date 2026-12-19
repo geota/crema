@@ -1213,6 +1213,19 @@ impl crate::CremaCore {
         .active_id()
         .map(str::to_owned)
     }
+
+    /// The steady weight on `role`'s scale now, raw grams, or `None` while it
+    /// moves or reads nothing: what the Containers sheet fills "Empty
+    /// weight" with (#670).
+    #[must_use]
+    pub fn steady_weight_g(&self, role: ScaleRole) -> Option<f32> {
+        match role {
+            ScaleRole::Dose => &self.vessel_dose,
+            _ => &self.vessel_cup,
+        }
+        .steady(self.clock)
+        .map(|(_, _, mean)| mean)
+    }
 }
 
 #[cfg(test)]

@@ -2798,6 +2798,36 @@ pub fn close_containers_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::close_containers_json(&input_json).map_err(crema_err)
 }
 
+/// The vessel on a scale as a readout draws it, or null (#670). See
+/// `de1_app::vessel_readout`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn vessel_readout_json(input_json: String) -> Result<String, CremaError> {
+    de1_app::vessel_readout::vessel_readout_json(&input_json).map_err(crema_err)
+}
+
+/// The picker's or the Containers list's rows (#670). See
+/// `de1_app::vessel_readout::container_rows`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn container_rows_json(input_json: String) -> Result<String, CremaError> {
+    de1_app::vessel_readout::container_rows_json(&input_json).map_err(crema_err)
+}
+
+/// The sheet's "Close to …" warning, or `None` (#670). See
+/// `de1_app::vessel_readout::close_warning`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn close_warning_json(input_json: String) -> Result<Option<String>, CremaError> {
+    de1_app::vessel_readout::close_warning_json(&input_json).map_err(crema_err)
+}
+
 /// A new container from the sheet, or why not (#668). See `de1_domain::add_container`.
 ///
 /// # Errors
@@ -5748,6 +5778,13 @@ impl CremaBridge {
     pub fn active_vessel(&self, role: String) -> Result<Option<String>, CremaError> {
         let role = scale_role(&role)?;
         Ok(self.core().active_vessel(role))
+    }
+
+    /// The steady weight on `role`'s scale (`"cup"` / `"dose"`), raw grams, or
+    /// `None` while it moves (#670): the Containers sheet's empty weight.
+    pub fn steady_weight_g(&self, role: String) -> Result<Option<f32>, CremaError> {
+        let role = scale_role(&role)?;
+        Ok(self.core().steady_weight_g(role))
     }
 
     /// The user typed a steam time (#847): it wins over a time set from

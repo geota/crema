@@ -86,6 +86,7 @@ mod sweep;
 #[cfg(test)]
 mod unknown_substate_tests;
 pub mod vessel;
+pub mod vessel_readout;
 #[cfg(test)]
 mod vessel_tests;
 mod warmup;
