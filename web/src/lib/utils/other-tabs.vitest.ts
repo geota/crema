@@ -143,11 +143,47 @@ describe('beans', () => {
 		b.updateBean('kenya', { rating: 4 });
 		expect(storedBean('gesha')).toBeDefined();
 		expect(localStorage.getItem(`${BEANS}.corrupt`)).toBe(JSON.stringify(newer));
-		// Its later writes too, though this tab no longer follows the key.
-		const later = { schemaVersion: 99, shelves: ['one', 'two'] };
-		otherTabWrites(BEANS, later);
+	});
+
+	it("a save that beats the other tab's event keeps its value aside all the same (#1015)", () => {
+		const { b } = twoTabs();
+		const newer = JSON.stringify({ schemaVersion: 99, shelves: ['one'] });
+		// Stored, and this tab hasn't heard of it yet.
+		localStorage.setItem(BEANS, newer);
+		b.updateBean('kenya', { rating: 4 });
+		expect(localStorage.getItem(`${BEANS}.corrupt`)).toBe(newer);
+		expect(storedBean('gesha')).toBeDefined();
+		announce(BEANS);
+		expect(b.getBean('gesha')).not.toBeNull();
+	});
+
+	it('a copy already kept aside is never replaced by a different one: the save waits (#1015)', () => {
+		const { b } = twoTabs();
+		const newer = { schemaVersion: 99, shelves: ['one'] };
+		otherTabWrites(BEANS, newer);
+		b.updateBean('kenya', { rating: 4 });
+		const damaged = '{"schemaVersion":';
+		localStorage.setItem(BEANS, damaged);
 		b.updateBean('kenya', { rating: 5 });
-		expect(localStorage.getItem(`${BEANS}.corrupt`)).toBe(JSON.stringify(later));
+		expect(localStorage.getItem(`${BEANS}.corrupt`), 'the newer library').toBe(JSON.stringify(newer));
+		expect(localStorage.getItem(BEANS)).toBe(damaged);
+		expect(refusedStores().map((s) => s.key)).toEqual([BEANS]);
+	});
+
+	it("a copy whose time doesn't fit still lets the save out (#1015)", () => {
+		const { b } = twoTabs();
+		const newer = { schemaVersion: 99, shelves: ['one'] };
+		otherTabWrites(BEANS, newer);
+		const real = localStorage.setItem.bind(localStorage);
+		const full = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+			if (k.endsWith('.corruptAt')) throw new DOMException('full', 'QuotaExceededError');
+			real(k, v);
+		});
+		b.updateBean('kenya', { rating: 4 });
+		full.mockRestore();
+		expect(localStorage.getItem(`${BEANS}.corrupt`)).toBe(JSON.stringify(newer));
+		expect(storedBean('gesha')).toBeDefined();
+		expect(refusedStores()).toEqual([]);
 	});
 
 	it("while it can't be kept aside the save is refused, and goes out once there is room (#1015)", () => {

@@ -269,16 +269,49 @@ export function readStored(key: string): StoredRead {
 	}
 }
 
+/** The text stored at `key`, or null when there's none or it can't be read. */
+export function storedText(key: string): string | null {
+	try {
+		return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+	} catch {
+		return null;
+	}
+}
+
+/** Copy `raw` to `key`'s recovery copy. Throws when the copy doesn't fit; its time is only a note. */
+function copyAside(key: string, raw: string, at: Date): void {
+	localStorage.setItem(corruptKeyOf(key), raw);
+	try {
+		localStorage.setItem(corruptAtKeyOf(key), at.toISOString());
+	} catch {
+		// The copy is safe without it (#1015).
+	}
+}
+
 /**
  * Keep `raw` aside under {@link corruptKeyOf}, then clear `key` — only once
  * the copy is safe. When the copy fails the key is blocked instead (left in
- * place, writes refused). `what` queues a user notice. Returns whether kept.
+ * place, writes refused). `what` queues a user notice. A caller that judged
+ * `raw` asynchronously passes `judged`, the stored text it started from: when
+ * another tab has saved since, that value stays (#1015). Returns whether the
+ * damaged value was kept and the key cleared.
  */
-export function quarantineStored(key: string, raw: string, error: string, what?: string, at = new Date()): boolean {
+export function quarantineStored(
+	key: string,
+	raw: string,
+	error: string,
+	what?: string,
+	at = new Date(),
+	judged?: string | null
+): boolean {
 	let kept = false;
 	try {
-		localStorage.setItem(corruptKeyOf(key), raw);
-		localStorage.setItem(corruptAtKeyOf(key), at.toISOString());
+		copyAside(key, raw, at);
+		if (judged !== undefined && localStorage.getItem(key) !== judged) {
+			unblock(key);
+			console.warn(`[storage] ${key} unreadable (${error}); kept aside, and another tab's newer value left in place`);
+			return false;
+		}
 		localStorage.removeItem(key);
 		kept = true;
 		// An earlier try may have failed on a full disk (#1015).
@@ -573,18 +606,23 @@ function readableHere(key: string, raw: string): boolean {
 }
 
 /**
- * Before this tab saves over a key it stopped following (#1015): a stored
- * value it can't read is copied aside first, so the save costs nobody the
- * only copy. False when the copy can't be made: the save must not go out, and
- * the next one tries again, as this tab's own copy may be the good one.
+ * Before this tab saves over a value it didn't store or take (#1015): one it
+ * can't read is copied aside first, so the save costs nobody the only copy.
+ * Checked on every save, as another tab's write is in the store before its
+ * event gets here. False when the copy can't be made, or a different one is
+ * already there (a newer library must not give way to damaged data): the save
+ * must not go out, and the next one tries again, as this tab's own copy may be
+ * the good one.
  */
 function keepUnreadableAside(key: string): boolean {
-	if (!unfollowed.has(key)) return true;
 	try {
 		const raw = localStorage.getItem(key);
+		if (!unfollowed.has(key) && (!lastSeen.has(key) || raw === lastSeen.get(key))) return true;
 		if (raw != null && !readableHere(key, raw)) {
-			localStorage.setItem(corruptKeyOf(key), raw);
-			localStorage.setItem(corruptAtKeyOf(key), new Date().toISOString());
+			if (!unfollowed.has(key)) stopFollowing(key, "wrote it in a form this tab can't take");
+			const kept = localStorage.getItem(corruptKeyOf(key));
+			if (kept != null && kept !== raw) throw new Error('another copy is already kept');
+			if (kept == null) copyAside(key, raw, new Date());
 			console.warn(`[storage] ${key}: another tab's unreadable value kept at ${corruptKeyOf(key)}`);
 		}
 	} catch {
@@ -592,7 +630,7 @@ function keepUnreadableAside(key: string): boolean {
 		console.warn(`[storage] ${key}: couldn't keep another tab's unreadable value aside; not saved`);
 		return false;
 	}
-	unblock(key);
+	if (unfollowed.has(key)) unblock(key);
 	return true;
 }
 

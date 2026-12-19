@@ -12,7 +12,7 @@
  * No UI: the bytes are kept for manual recovery and a warning is logged.
  */
 import type { SawModelLoad } from '#lib/core/crema-core.js';
-import { followOtherTabs, quarantineStored, writeJsonChecked } from '#lib/utils/storage.js';
+import { followOtherTabs, quarantineStored, storedText, writeJsonChecked } from '#lib/utils/storage.js';
 
 /** localStorage key for the persisted model blob. */
 export const SAW_MODEL_KEY = 'crema.saw-model.v1';
@@ -114,10 +114,11 @@ export async function seedSawModel(
 ): Promise<SawModelLoad> {
 	seeded = false;
 	followOtherTabsModel(core);
+	const judged = storedText(SAW_MODEL_KEY);
 	const outcome = await core.loadSawModelJson(readSawModelBlob());
 	seededRecoveries = core.panicRecoveries?.() ?? 0;
 	seeded = outcome.type !== 'Corrupt' ||
-		quarantineStored(SAW_MODEL_KEY, outcome.content.raw, outcome.content.error, undefined, now());
+		quarantineStored(SAW_MODEL_KEY, outcome.content.raw, outcome.content.error, undefined, now(), judged);
 	return outcome;
 }
 

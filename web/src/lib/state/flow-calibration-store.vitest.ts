@@ -143,6 +143,27 @@ describe('flow-calibration ledger persistence', () => {
 		expect(await restoreFlowCalibration({ machines: {} })).toBe('applied');
 	});
 
+	it('corrupt: a ledger another tab saved while the core judged stays, and is taken (#1015)', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		const bad = '{"machines":{';
+		localStorage.setItem(FLOW_CALIBRATION_KEY, bad);
+		const core = ledgerCore();
+		const load = core.loadFlowCalibrationJson;
+		core.loadFlowCalibrationJson = async (json) => {
+			if (json !== bad) return load(json);
+			localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+			return { type: 'Corrupt', content: { raw: bad, error: 'EOF' } };
+		};
+		await seedFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+		expect(localStorage.getItem(FLOW_CALIBRATION_QUARANTINE_KEY)).toBe(bad);
+		// Until its event arrives this tab's core is empty: nothing is saved.
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+		window.dispatchEvent(new StorageEvent('storage', { key: FLOW_CALIBRATION_KEY, newValue: ROWS }));
+		await vi.waitFor(() => expect(core.ledger).toBe(ROWS));
+	});
+
 	it('corrupt: quarantines the raw text and clears the store', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 		localStorage.setItem(FLOW_CALIBRATION_KEY, '{"machines":{');
