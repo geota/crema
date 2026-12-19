@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,7 +47,12 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coffee.crema.core.VesselReadout
 import coffee.crema.ui.LiveReadouts
+import coffee.crema.ui.TARE_THEN_WEIGH
+import coffee.crema.ui.cupScaleBusy
+import coffee.crema.ui.vesselsHere
+import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.scaleAssignmentBusy
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
@@ -54,6 +61,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -124,6 +132,19 @@ internal data class ScaleLiveValues(
     val doseG: Float?,
     val flowGs: Float?,
     val timerMs: Long?,
+    /** The vessel on each scale (#670), or null. */
+    val brewVessel: VesselReadout? = null,
+    val doseVessel: VesselReadout? = null,
+)
+
+/** What a row's vessel does (#670): the chip, the ledger line and the weight's long press. */
+internal data class RowVesselActions(
+    val onChip: (ScaleRowRole, VesselReadout?) -> Unit = { _, _ -> },
+    val onLedger: (ScaleRowRole) -> Unit = {},
+    /** Null on a remote: the vessels are the hub's. */
+    val onPick: ((ScaleRowRole) -> Unit)? = null,
+    /** A tap on the weight: a tare, but for the brew scale not while a shot or hot water runs. */
+    val onTapWeight: (ScaleRowRole) -> Unit = {},
 )
 
 /** The brew scale's own timer on its row (web's `timer` prop): the clock,
@@ -150,6 +171,7 @@ internal fun ScalesTab(
     onOpenScales: () -> Unit,
     onConnect: (String) -> Unit,
     modifier: Modifier = Modifier,
+    vesselActions: RowVesselActions = RowVesselActions(),
 ) {
     val roles = ui.assignedScaleRoles()
     // Held here, not in a row, so it survives the brew row moving when a
@@ -188,6 +210,7 @@ internal fun ScalesTab(
                     onTare = { onTare(role) },
                     onSettings = { onSettings(role) },
                     onConnect = onConnect,
+                    vesselActions = vesselActions,
                     modifier = m,
                 )
             }
@@ -271,6 +294,7 @@ private fun ScaleRowFor(
     onTare: () -> Unit,
     onSettings: () -> Unit,
     onConnect: (String) -> Unit,
+    vesselActions: RowVesselActions,
     modifier: Modifier,
 ) {
     val remote = ui.multiDevice.proxyRole == "secondary"
@@ -312,6 +336,7 @@ private fun ScaleRowFor(
     }
     // A brew scale with no dose scale weighs the dose too.
     val doseBar = brew && connected && !ui.scaleAssigned(ScaleRowRole.DOSE)
+    val vessel = (if (brew) live.brewVessel else live.doseVessel).takeIf { connected }
     ScaleInstrumentRow(
         label = role.label,
         link = link,
@@ -333,15 +358,22 @@ private fun ScaleRowFor(
         onSettings = onSettings,
         modifier = modifier,
         below = if (doseBar) {
-            { DoseBar(ui, live.brewG ?: 0f) }
+            // What's in the container, when one is on the scale (#670).
+            { DoseBar(ui, vessel?.grams ?: live.brewG ?: 0f) }
         } else {
             null
         },
+        vessel = vessel,
+        onChip = { vesselActions.onChip(role, vessel) },
+        onLedger = { vesselActions.onLedger(role) },
+        onPick = vesselActions.onPick?.let { pick -> { pick(role) } },
+        onTapWeight = { vesselActions.onTapWeight(role) },
     )
 }
 
 /** One scale in the table: head line, weight, status line, Tare (+ timer
- *  toggle and reset). */
+ *  toggle and reset). A tap on the weight is Tare too, and a long press picks
+ *  the container on the scale (#670), whose chip and line the row then has. */
 @Composable
 internal fun ScaleInstrumentRow(
     label: String,
@@ -364,8 +396,12 @@ internal fun ScaleInstrumentRow(
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
     below: (@Composable () -> Unit)? = null,
+    vessel: VesselReadout? = null,
+    onChip: () -> Unit = {},
+    onLedger: () -> Unit = {},
+    onPick: (() -> Unit)? = null,
+    onTapWeight: () -> Unit = {},
 ) {
-    val tel = CremaTheme.telemetry
     val live = link == ScaleLink.CONNECTED
     Column(
         modifier
@@ -396,10 +432,35 @@ internal fun ScaleInstrumentRow(
             }
         }
         val number: @Composable () -> Unit = {
-            Weight(grams, weightUnit, stale, weighing, pulse, hero, wide)
+            val w = grams?.let { convertWeight(it, weightUnit) }
+            val value = vessel?.number ?: w?.value ?: "--.-"
+            val unit = vessel?.unit ?: w?.unit ?: if (weightUnit == "oz") "oz" else "g"
+            Column(
+                horizontalAlignment = if (hero) Alignment.CenterHorizontally else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Weight(
+                    value, unit, stale || vessel?.muted == true, weighing, pulse, hero, wide,
+                    Modifier.clip(RoundedCornerShape(8.dp)).combinedClickable(
+                        enabled = live,
+                        role = Role.Button,
+                        onClickLabel = "Tare ${label.lowercase()}",
+                        onLongClickLabel = if (onPick != null) "Which container?" else null,
+                        onLongClick = onPick,
+                        onClick = onTapWeight,
+                    ),
+                )
+                if (vessel != null) {
+                    VesselChip(vessel, onChip)
+                    VesselLine(vessel, onLedger, line = vessel.doseLine ?: vessel.line, maxLines = 2)
+                }
+            }
         }
         val status: @Composable () -> Unit = {
-            StatusLine(line, if (hero) TextAlign.Center else TextAlign.Start, Modifier.then(if (hero) Modifier.fillMaxWidth() else Modifier))
+            // "Tare, then weigh" doesn't go with "no tare needed" (#670).
+            if (vessel?.doseLine == null || line.text != TARE_THEN_WEIGH) {
+                StatusLine(line, if (hero) TextAlign.Center else TextAlign.Start, Modifier.then(if (hero) Modifier.fillMaxWidth() else Modifier))
+            }
         }
         val tare: @Composable (Modifier, Boolean) -> Unit = { m, filled ->
             CremaButton(
@@ -511,10 +572,7 @@ private val warningAmber: Color @Composable get() = CremaTheme.telemetry.weight
 
 /** The weight: digits + unit on one baseline. "--.-" with no reading. */
 @Composable
-private fun Weight(grams: Float?, weightUnit: String, stale: Boolean, weighing: Boolean, pulse: Boolean, hero: Boolean, wide: Boolean) {
-    val w = grams?.let { convertWeight(it, weightUnit) }
-    val value = w?.value ?: "--.-"
-    val unit = w?.unit ?: if (weightUnit == "oz") "oz" else "g"
+private fun Weight(value: String, unit: String, stale: Boolean, weighing: Boolean, pulse: Boolean, hero: Boolean, wide: Boolean, modifier: Modifier = Modifier) {
     val base = when {
         stale -> MaterialTheme.colorScheme.outline
         weighing -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
@@ -527,10 +585,20 @@ private fun Weight(grams: Float?, weightUnit: String, stale: Boolean, weighing: 
         hero -> CremaTheme.readout.readoutXl
         else -> CremaTheme.readout.readoutLg
     }
-    Row(verticalAlignment = Alignment.Bottom) {
-        Text(value, style = style, color = color, maxLines = 1, softWrap = false)
+    Row(modifier, verticalAlignment = Alignment.Bottom) {
+        Text(
+            value,
+            // Beside a unit with words ("g milk") on a phone, the number gives way.
+            modifier = Modifier.weight(1f, fill = false),
+            autoSize = TextAutoSize.StepBased(minFontSize = style.fontSize / 2, maxFontSize = style.fontSize, stepSize = 1.sp),
+            style = style,
+            color = color,
+            maxLines = 1,
+        )
         Text(
             unit,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodyLarge.copy(fontSize = if (hero) 22.sp else 16.sp, fontFamily = JetBrainsMono),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp, bottom = if (hero) 12.dp else 6.dp),
@@ -849,13 +917,35 @@ internal fun ScaleTabContent(
         pulse = role
         if (role == ScaleRowRole.BREW) vm.tareScale() else vm.tareDoseScale()
     }
+    // ── The container on each scale (#670) ──
+    val vesselSheet = rememberVesselSheet(ui)
+    val vesselActions = RowVesselActions(
+        onChip = { role, vessel -> onVesselChip(vm, ui, role.core, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role.core) } },
+        onLedger = { role -> vesselSheet.open(VesselSheet.Kind.LEDGER, role.core) },
+        onPick = if (!ui.vesselsHere) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role.core) },
+        // The Tare button is as it was: the core decides.
+        onTapWeight = { role -> if (role == ScaleRowRole.BREW && ui.cupScaleBusy) vm.sayTareRefused() else onTare(role) },
+    )
+    // The Containers sheet: null closed, else the one to edit (or a new one).
+    var containerSheet by remember { mutableStateOf<ContainerToEdit?>(null) }
+    LaunchedEffect(brewing) { if (brewing) containerSheet = null }
+    val containers: @Composable () -> Unit = {
+        if (ui.vesselsHere) {
+            Spacer(Modifier.height(12.dp))
+            ContainersCard(ui, onAdd = { containerSheet = ContainerToEdit(null) }, onEdit = { containerSheet = ContainerToEdit(it) })
+        }
+    }
     val onSettings: (ScaleRowRole) -> Unit = { role -> settingsFor = if (wide && open == role) null else role }
     val table: @Composable (Modifier) -> Unit = { m ->
         LiveReadouts(vm.live) { live ->
             ScalesTab(
                 vm = vm,
                 ui = ui,
-                live = ScaleLiveValues(live.scaleWeightG, live.doseScaleWeightG, live.scaleFlowGPerS, live.scaleTimerMs),
+                live = ScaleLiveValues(
+                    live.scaleWeightG, live.doseScaleWeightG, live.scaleFlowGPerS, live.scaleTimerMs,
+                    brewVessel = rememberVessel(ui, live, coffee.crema.core.ScaleRole.Cup),
+                    doseVessel = rememberVessel(ui, live, coffee.crema.core.ScaleRole.Dose),
+                ),
                 wide = wide,
                 selected = if (wide) open else null,
                 pulse = pulse,
@@ -864,12 +954,16 @@ internal fun ScaleTabContent(
                 onOpenScales = { scalesOpen.value = true },
                 onConnect = onConnect,
                 modifier = m,
+                vesselActions = vesselActions,
             )
         }
     }
     if (wide) {
         Row(modifier, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) { table(Modifier.fillMaxWidth()) }
+            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                table(Modifier.fillMaxWidth())
+                containers()
+            }
             open?.let { role ->
                 CremaCard(Modifier.width(ScaleSettingsColumnWidth).fillMaxHeight(), shape = RoundedCornerShape(20.dp)) {
                     ScaleSettingsColumnContent(vm, ui, role, onClose = { settingsFor = null }, onConnect = onConnect)
@@ -879,12 +973,23 @@ internal fun ScaleTabContent(
     } else {
         Column(modifier.verticalScroll(rememberScrollState())) {
             table(Modifier.fillMaxWidth())
+            containers()
             Spacer(Modifier.height(24.dp))
         }
         open?.let { role -> ScaleSettingsSheet(vm, ui, role, onConnect, onDismiss = { settingsFor = null }) }
     }
+    VesselSheets(
+        vm, ui, vesselSheet.shown,
+        onTare = { role -> onTare(if (role == coffee.crema.core.ScaleRole.Dose) ScaleRowRole.DOSE else ScaleRowRole.BREW) },
+        onEdit = {}, // Already here: the Containers card is under the table.
+        onClose = { vesselSheet.sheet = null },
+    )
+    containerSheet?.let { open -> ContainerSheet(vm, ui, open.container, wide, onClose = { containerSheet = null }) }
     if (scalesOpen.value) ScalesSheet(vm, ui, wide, onConnect, onDismiss = { scalesOpen.value = false })
 }
+
+/** The Containers sheet's subject: a stored container, or null for a new one. */
+private class ContainerToEdit(val container: coffee.crema.core.Container?)
 
 /** The phone's settings sheet for one scale; the live weights stay above it. */
 @OptIn(ExperimentalMaterial3Api::class)
