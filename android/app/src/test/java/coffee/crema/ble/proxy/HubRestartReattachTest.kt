@@ -67,7 +67,7 @@ class HubRestartReattachTest {
         val proxy = VmHarness.proxyController(vm)
         val peers = MutableStateFlow<List<Peer>>(emptyList())
         proxy.overridePeers(peers)
-        VmHarness.idleUntil("the first lifetime's welcome") { firstHub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
+        VmHarness.idleUntilLinked("the first lifetime's welcome") { firstHub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         firstHub.pushConfig(firstConfig)
         VmHarness.idleUntil("the first lifetime's snapshot") { vm.ui.value.qcGrind == "11" }
         vm.setQcGrind(14f) // one relayed edit: the slice's generation becomes 1
@@ -86,7 +86,7 @@ class HubRestartReattachTest {
         peers.value = listOf(Peer("nsd-second-lifetime", "Kitchen tablet", "primary", holdsDe1 = false, host = "127.0.0.1", port = second.port))
 
         advanceStepped(REFIND_DELAY_MS + 500)
-        VmHarness.idleUntil("the second lifetime's welcome") { secondHub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
+        VmHarness.idleUntilLinked("the second lifetime's welcome") { secondHub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         assertEquals("secondary", proxy.state.value.role, "no role change")
         assertEquals(second.port, vm.ui.value.multiDevice.proxyPrimaryPort, "the new port is the target now")
         assertEquals(hubKeys.deviceId(), proxy.relayStore.savedHub, "unattended: the same hub, resumed")
