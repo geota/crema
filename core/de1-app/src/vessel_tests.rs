@@ -1521,3 +1521,18 @@ fn a_step_set_while_the_vessel_is_off_counts_from_its_return() {
     let m = last_measure(&out).unwrap();
     assert!((m.step_g - 150.0).abs() < 0.3, "{m:?}");
 }
+
+/// A scale that drops its link forgets the vessel waiting off it too: its
+/// zero may have changed, so nothing is the same vessel back.
+#[test]
+fn a_disconnect_forgets_the_vessel_waiting_off_the_scale() {
+    let mut core = glass_off_after_its_shot();
+    hold(&mut core, -15.0, 26_100, 27_500);
+    core.disconnect_scale();
+    core.connect_scale("BOOKOO_SC", &[]);
+    hold(&mut core, 0.0, 28_000, 29_500);
+    hold(&mut core, 226.0, 29_600, 31_000);
+    hold(&mut core, 0.0, 31_100, 33_000);
+    let back = hold(&mut core, 277.0, 33_100, 34_500);
+    assert_eq!(vessel_changes(&back), [(None, VesselSource::Unrecognised)]);
+}
