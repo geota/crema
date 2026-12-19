@@ -3728,9 +3728,13 @@ export class CremaApp {
 		return this.core.lineFrequencyHz();
 	}
 
-	/** Why a tare during a shot did nothing. */
-	sayTareRefused(): void {
-		toast.info('Tare ignored — a shot is running. Taring now would break stop-at-weight.');
+	/** Why a tare during a shot, or a tap on the weight during hot water, did nothing. */
+	sayTareRefused(hotWater = false): void {
+		toast.info(
+			hotWater
+				? 'Tare ignored — hot water is pouring. Taring now could make it pour too much.'
+				: 'Tare ignored — a shot is running. Taring now would break stop-at-weight.'
+		);
 	}
 
 	/** Tare the connected scale. Routes the core's `WriteScale` to the scale. */

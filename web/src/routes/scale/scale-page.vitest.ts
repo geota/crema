@@ -21,11 +21,18 @@ import { NO_DOSE_SCALE, NO_VESSEL, type DoseScaleView, type VesselView } from '#
 import { rememberDevice } from '#lib/ble/launch-reconnect.js';
 import type { CremaApp } from '#lib/state/index.js';
 import { getSettingsStore } from '#lib/settings/index.js';
+import { ReactiveBox } from '#lib/testing/reactive-box.svelte.js';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import DevicesPage from './+page.svelte';
 
 // jsdom has no Web Animations, which a sheet's transition starts on open.
-Element.prototype.animate = vi.fn(() => ({ cancel: vi.fn(), finish: vi.fn() }) as unknown as Animation);
+// Each one ends at once, so a closed sheet leaves the page.
+Element.prototype.animate = vi.fn(() => {
+	const animation = { cancel: vi.fn(), finish: vi.fn(), onfinish: null as (() => void) | null };
+	queueMicrotask(() => animation.onfinish?.());
+	return animation as unknown as Animation;
+});
+const settled = () => new Promise((done) => setTimeout(done));
 
 let component: ReturnType<typeof mount> | null = null;
 
@@ -81,11 +88,10 @@ function render(snap: Snap = {}) {
 		resetScalePeaks: vi.fn(async () => {}),
 		setDoseFillBrew: vi.fn(async () => {}),
 		pickContainer: vi.fn(async () => {}),
+		sayTareRefused: vi.fn(),
 		steadyWeightG: () => null
 	};
-	const app = {
-		state: {
-			current: {
+	const box = new ReactiveBox({
 				scaleState: 'idle',
 				scaleWeight: null,
 				scaleName: 'Brew Lunar',
@@ -97,6 +103,11 @@ function render(snap: Snap = {}) {
 				activeProfileName: null,
 				grinder: { state: 'idle' },
 				...snap
+	});
+	const app = {
+		state: {
+			get current() {
+				return box.value;
 			}
 		},
 		scalePairing: null,
@@ -112,7 +123,11 @@ function render(snap: Snap = {}) {
 	const button = (root: ParentNode, name: string) =>
 		[...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === name || b.getAttribute('aria-label') === name) ?? null;
 	const text = (el: Element | null = target) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-	return { target, calls, rows, button, text };
+	const set = (next: Snap) => {
+		box.value = { ...box.value, ...next };
+		flushSync();
+	};
+	return { target, calls, rows, button, text, set };
 }
 
 describe('Devices › Scale (direction C)', () => {
@@ -292,9 +307,42 @@ describe('Devices › Scale: the container on a scale (#670)', () => {
 		expect(p.calls.tareScale).not.toHaveBeenCalled();
 	});
 
-	it('the picker stays shut while a shot runs', () => {
-		const p = render({ scaleState: 'ready', scaleWeight: 20, machineStateName: 'Espresso' });
+	it.each(['Espresso', 'HotWater'])('a long press opens the picker when idle, not during %s', (busy) => {
+		for (const [machineStateName, opens] of [['Idle', true], [busy, false]] as const) {
+			const p = render({ scaleState: 'ready', scaleWeight: 20, machineStateName });
+			hold(p.rows()[0].querySelector('.sir-num')!);
+			expect(p.target.querySelector('.vmenu') != null, machineStateName).toBe(opens);
+			unmount(component!);
+			component = null;
+			document.body.innerHTML = '';
+		}
+	});
+
+	it.each([['Espresso', false], ['HotWater', true]])('a tap on the weight during %s says why, and sends nothing', (machineStateName, hotWater) => {
+		const p = render({ scaleState: 'ready', scaleWeight: 20, machineStateName });
+		p.rows()[0].querySelector<HTMLButtonElement>('.sir-num')!.click();
+		expect(p.calls.tareScale).not.toHaveBeenCalled();
+		expect(p.calls.sayTareRefused).toHaveBeenCalledExactlyOnceWith(hotWater);
+		// The Tare button is as it was: the core decides.
+		p.button(p.rows()[0], 'Tare')!.click();
+		expect(p.calls.tareScale).toHaveBeenCalledOnce();
+	});
+
+	it('the picker closes when its scale drops, and stays closed when it is back', async () => {
+		const p = render({ scaleState: 'ready', scaleWeight: 20 });
 		hold(p.rows()[0].querySelector('.sir-num')!);
+		expect(p.target.querySelector('.vmenu')).not.toBeNull();
+		p.set({ scaleState: 'reconnecting' });
+		await settled();
 		expect(p.target.querySelector('.vmenu')).toBeNull();
+		p.set({ scaleState: 'ready' });
+		await settled();
+		expect(p.target.querySelector('.vmenu')).toBeNull();
+	});
+
+	it('the dose scale\'s weight still tares while the machine is busy', () => {
+		const p = render({ doseScale: DOSE, machineStateName: 'HotWater' });
+		p.rows()[0].querySelector<HTMLButtonElement>('.sir-num')!.click();
+		expect(p.calls.tareDoseScale).toHaveBeenCalledOnce();
 	});
 });

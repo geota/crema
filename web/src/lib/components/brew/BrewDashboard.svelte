@@ -102,7 +102,7 @@
 	import { formatRatio } from '#lib/utils/ratio.js';
 	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
 	import { PickerLayout, ScaleRole, VesselChipTap, WeightChipShows } from '#lib/core/crema-core.js';
-	import { vesselReadout } from '#lib/scale/vessel.js';
+	import { cupScaleBusy, vesselReadout } from '#lib/scale/vessel.js';
 	import VesselChip from '#lib/components/containers/VesselChip.svelte';
 	import VesselLine from '#lib/components/containers/VesselLine.svelte';
 	import VesselSheets, { type VesselSheet } from '#lib/components/containers/VesselSheets.svelte';
@@ -2411,12 +2411,15 @@
 	);
 	// ── The vessel on the tile's scale (#670) ─────────────────────────────
 	const vessel = $derived(chip.scale === 'dose' ? doseVessel : cupVessel);
+	/** The cup tile reads the vessel, but the shot's own weight while one runs, as Yield and Ratio do. */
+	const cupTileVessel = $derived(running || ui.shotInProgress || pinnedSample ? null : cupVessel);
 	/**
 	 * The weight tile's value: the dose scale's when it follows the dose, the
 	 * vessel's net or its step's, else today's.
 	 */
 	const chipWeightM = $derived.by(() => {
-		if (vessel && !pinnedSample && (chip.scale === 'cup' || vessel.progress != null)) return { value: vessel.number, unit: vessel.unit };
+		const v = chip.scale === 'cup' ? cupTileVessel : !pinnedSample && doseVessel?.progress != null ? doseVessel : null;
+		if (v) return { value: v.number, unit: v.unit };
 		return chip.scale === 'dose' ? convertWeight(chip.doseG, prefs.weightUnit) : weightM;
 	});
 	/** What the tile says under its number before the vessel line. */
@@ -2426,14 +2429,23 @@
 		vessel != null && (chip.scale === 'cup' || vessel.progress != null || vessel.warns || vessel.muted)
 	);
 	let vesselSheet = $state.raw<VesselSheet>(null);
-	// Sheets close when a shot starts: never over Stop.
-	const openVesselSheet = $derived(running ? null : vesselSheet);
+	const scaleUp = (role: ScaleRole): boolean => (role === ScaleRole.Dose ? doseScale.state === 'ready' : scaleConnected);
+	// Sheets close when a shot or hot water starts (never over Stop), and the
+	// picker when its scale drops: what's on it when it's back isn't known.
+	const openVesselSheet = $derived(
+		cupScaleBusy(ui) || (vesselSheet?.kind === 'picker' && !scaleUp(vesselSheet.role)) ? null : vesselSheet
+	);
+	$effect(() => {
+		// Closed, not hidden: it doesn't come back by itself.
+		if (vesselSheet && !openVesselSheet) vesselSheet = null;
+	});
 	const tileRole = $derived(chip.scale === 'dose' ? ScaleRole.Dose : ScaleRole.Cup);
-	const tileScaleUp = $derived(chip.scale === 'dose' ? doseScale.state === 'ready' : scaleConnected);
+	const tileScaleUp = $derived(scaleUp(tileRole));
 	function openPicker(): void {
-		if (!running) vesselSheet = { kind: 'picker', role: tileRole };
+		vesselSheet = { kind: 'picker', role: tileRole };
 	}
 	function tapVesselChip(): void {
+		if (!tileScaleUp) return;
 		const other = ui.vessels?.[tileRole].others[0];
 		if (vessel?.chipTap === VesselChipTap.Switch && other) void app?.pickContainer(tileRole, other);
 		else openPicker();
@@ -2453,9 +2465,9 @@
 		if (kind === 'pause' || kind === 'resume') void app.setDoseFollowPaused(kind === 'pause');
 		else if (kind === 'offer') void app.useCupWeightAsDose();
 	}
-	/** Tapping the weight tile tares the scale it shows. */
-	function tapChip(): void {
-		if (chip.scale === 'dose') {
+	/** Tapping the weight tile tares the scale it shows; a sheet's "Tare now", its own. */
+	function tapChip(role: ScaleRole = tileRole): void {
+		if (role === ScaleRole.Dose) {
 			if (!app || doseScale.state !== 'ready') return;
 			void app.tareDoseScale();
 			tarePulse = true;
@@ -2723,7 +2735,7 @@
 	app={app ?? null}
 	sheet={openVesselSheet}
 	readout={openVesselSheet?.role === ScaleRole.Dose ? doseVessel : cupVessel}
-	canTare={chipTappable}
+	canTare={openVesselSheet != null && scaleUp(openVesselSheet.role)}
 	onTare={tapChip}
 	onClose={() => (vesselSheet = null)}
 />
@@ -2906,13 +2918,13 @@
 						}}
 						scale={chip.scale === 'dose'
 							? { value: tileMeasure(chipWeightM), ok: doseScale.state === 'ready' }
-							: { value: scaleConnected ? tileMeasure(vessel ? { value: vessel.number, unit: weightM.unit } : weightM) : UNKNOWN_VALUE, ok: scaleConnected }}
+							: { value: scaleConnected ? tileMeasure(cupTileVessel ? { value: cupTileVessel.number, unit: weightM.unit } : weightM) : UNKNOWN_VALUE, ok: scaleConnected }}
 						scaleLabel={chip.phoneLabel}
 						scaleNote={chip.phoneNote}
 						{vessel}
 						onChip={tapVesselChip}
 						onHold={tileScaleUp ? openPicker : undefined}
-						onTare={chipTappable ? tapChip : undefined}
+						onTare={chipTappable ? () => tapChip() : undefined}
 						{tarePulse}
 					/>
 					{#if showStatusCard && brewStatus}<BrewStatusCard {...brewStatus} />{/if}
@@ -3151,9 +3163,9 @@
 							secondaryValue={chip.scale === 'dose' ? undefined : weightFlowVal}
 							secondaryUnit="g/s"
 							secondaryColor="var(--tel-weight-2)"
-							onclick={chipTappable ? tapChip : undefined}
+							onclick={chipTappable ? () => tapChip() : undefined}
 							onhold={tileScaleUp ? openPicker : undefined}
-							dimmed={chip.scale === 'cup' && vessel?.muted === true && vessel.unit.endsWith('held')}
+							dimmed={chip.scale === 'cup' && cupTileVessel?.muted === true && cupTileVessel.unit.endsWith('held')}
 							flash={tarePulse}
 							line={vesselOnLine ? vesselLine : undefined}
 						>
