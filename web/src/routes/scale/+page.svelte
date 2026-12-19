@@ -52,7 +52,7 @@
 	import { railStatus } from '#lib/components/rail-status.js';
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
 	import { readLastDevices } from '#lib/ble/launch-reconnect.js';
-	import { DoseFollowStatus, ScaleRole as CoreRole, VesselChipTap } from '#lib/core/crema-core.js';
+	import { DoseFollowStatus, MachineState, ScaleRole as CoreRole, VesselChipTap } from '#lib/core/crema-core.js';
 	import ContainersCard from '#lib/components/containers/ContainersCard.svelte';
 	import VesselSheets, { type VesselSheet } from '#lib/components/containers/VesselSheets.svelte';
 	import { cupScaleBusy, vesselReadout, type VesselReadout } from '#lib/scale/vessel.js';
@@ -171,11 +171,19 @@
 	const brewVessel = $derived(readoutOf(CoreRole.Cup, brewStatus === 'connected'));
 	const doseVessel = $derived(readoutOf(CoreRole.Dose, doseStatus === 'connected'));
 	let vesselSheet = $state.raw<VesselSheet>(null);
-	// Sheets close when a shot or hot water starts: never over Stop.
+	// Sheets close when a shot or hot water starts (never over Stop), and when
+	// their scale drops: what's on it when it's back isn't known.
 	const brewBusy = $derived(snap != null && cupScaleBusy(snap));
-	const openVesselSheet = $derived(brewBusy ? null : vesselSheet);
+	const openVesselSheet = $derived.by(() => {
+		if (!vesselSheet || brewBusy) return null;
+		return (vesselSheet.role === CoreRole.Dose ? doseStatus : brewStatus) === 'connected' ? vesselSheet : null;
+	});
+	$effect(() => {
+		// Closed, not hidden: it doesn't come back by itself.
+		if (vesselSheet && !openVesselSheet) vesselSheet = null;
+	});
 	function openVessel(kind: 'picker' | 'ledger', role: CoreRole): void {
-		if (!brewBusy) vesselSheet = { kind, role };
+		vesselSheet = { kind, role };
 	}
 	function tapVesselChip(role: CoreRole, vessel: VesselReadout | null): void {
 		const other = snap?.vessels?.[role].others[0];
@@ -195,6 +203,11 @@
 		pulseTimer = setTimeout(() => (pulse = null), 520);
 	}
 	$effect(() => () => clearTimeout(pulseTimer));
+	/** A tap on the brew weight while a shot or hot water runs: no tare goes out, and it says why. */
+	function tapBrewWeight(): void {
+		if (snap && brewBusy) app?.sayTareRefused(snap.machineStateName === MachineState.HotWater);
+		else tare('scale');
+	}
 
 	function retry(role: ScaleRole): void {
 		app?.retryReconnect(role);
@@ -311,6 +324,7 @@
 			onChip={() => tapVesselChip(CoreRole.Cup, brewVessel)}
 			onLedger={() => openVessel('ledger', CoreRole.Cup)}
 			onPick={() => openVessel('picker', CoreRole.Cup)}
+			onTapWeight={tapBrewWeight}
 			onTare={() => tare('scale')}
 			onRetry={() => retry('scale')}
 			onReconnect={() => reconnect('scale')}
@@ -336,6 +350,7 @@
 			onLedger={() => openVessel('ledger', CoreRole.Dose)}
 			onPick={() => openVessel('picker', CoreRole.Dose)}
 			selected={openSettings === 'dose-scale' && !phoneLayout.current}
+			onTapWeight={() => tare('dose-scale')}
 			onTare={() => tare('dose-scale')}
 			onRetry={() => retry('dose-scale')}
 			onReconnect={() => reconnect('dose-scale')}

@@ -8,8 +8,9 @@
 	 * `hero` is the one-scale case: the row takes the page's full width and
 	 * the large digits, so a lone scale reads as a scale, not a list item.
 	 *
-	 * Tapping the weight is Tare too, and a long press picks the container on
-	 * the scale (#670), whose chip and line the row then carries.
+	 * Tapping the weight tares too (`onTapWeight`, which the page refuses while
+	 * the brew scale is busy), and a long press picks the container on the scale
+	 * (#670), whose chip and line the row then carries.
 	 * Presentational: the page owns the app calls, so Tare and the timer are
 	 * sent exactly as before.
 	 */
@@ -44,6 +45,7 @@
 		onChip,
 		onLedger,
 		onPick,
+		onTapWeight,
 		onTare,
 		onRetry,
 		onReconnect,
@@ -78,6 +80,7 @@
 		onLedger?: () => void;
 		/** A long press on the weight: the container picker. */
 		onPick?: () => void;
+		onTapWeight: () => void;
 		onTare: () => void;
 		onRetry: () => void;
 		onReconnect: () => void;
@@ -124,7 +127,7 @@
 				class={['sir-num', { 'is-stale': stale || vessel?.muted, 'is-weighing': weighing, 'is-pulse': pulse }]}
 				aria-label="Tare {label.toLowerCase()}, {vessel?.number ?? value} {vessel?.unit ?? unit}"
 				disabled={!live}
-				onclick={onTare}
+				onclick={onTapWeight}
 				{@attach longPress(live ? onPick : undefined)}
 			>
 				<span class="sir-n">{vessel?.number ?? value}</span><span class="sir-u">{vessel?.unit ?? unit}</span>
