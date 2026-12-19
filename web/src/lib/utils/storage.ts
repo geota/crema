@@ -47,7 +47,10 @@
  * is left alone, and this tab stops following that key until a reload: the
  * tab that removed it may have quarantined a damaged value and started empty,
  * and this tab's copy may be the only good one, which its next write puts
- * back. True simultaneous edits still go to the last write.
+ * back. A value it can't read is kept aside before that write, as at a load
+ * (#1015): it may be another tab's newer data, or the damaged copy that tab
+ * couldn't keep aside. While it can't be kept, the write is refused, and the
+ * next one tries again. True simultaneous edits still go to the last write.
  */
 
 /** What became of a stored value (the web twin of Android's `SafeLoad`). */
@@ -210,12 +213,17 @@ export function onRefusedStoresChange(listener: () => void): () => void {
 /** Refuse saves to `key`; a named store also shows in the banner. */
 function block(key: string, what: string | undefined): void {
 	blocked.add(key);
+	showRefused(key, what);
+}
+
+/** Show a named store in the banner of refused saves. */
+function showRefused(key: string, what: string | undefined): void {
 	if (what === undefined || refused.has(key)) return;
 	refused.set(key, what);
 	for (const l of refusedListeners) l();
 }
 
-/** Lift `key`'s refusal: it has just been read. */
+/** Lift `key`'s refusal: it has just been read, or its value is safe aside. */
 function unblock(key: string): void {
 	blocked.delete(key);
 	if (refused.delete(key)) for (const l of refusedListeners) l();
@@ -273,6 +281,8 @@ export function quarantineStored(key: string, raw: string, error: string, what?:
 		localStorage.setItem(corruptAtKeyOf(key), at.toISOString());
 		localStorage.removeItem(key);
 		kept = true;
+		// An earlier try may have failed on a full disk (#1015).
+		unblock(key);
 		console.warn(
 			`[storage] ${key} unreadable (${error}); ${raw.length} chars kept at ${corruptKeyOf(key)}`
 		);
@@ -406,7 +416,7 @@ function isQuota(e: unknown): boolean {
  */
 export function writeStore(key: string, value: unknown, notice = true): StoreWrite {
 	if (typeof localStorage === 'undefined') return 'ok';
-	if (blocked.has(key)) return 'blocked';
+	if (blocked.has(key) || !keepUnreadableAside(key)) return 'blocked';
 	try {
 		const raw = JSON.stringify(value);
 		localStorage.setItem(key, raw);
@@ -425,7 +435,7 @@ export function writeStore(key: string, value: unknown, notice = true): StoreWri
  * landed; storage failures are the caller's to retry.
  */
 export function writeRaw(key: string, raw: string): boolean {
-	if (typeof localStorage === 'undefined' || blocked.has(key)) return false;
+	if (typeof localStorage === 'undefined' || blocked.has(key) || !keepUnreadableAside(key)) return false;
 	try {
 		localStorage.setItem(key, raw);
 		lastSeen.set(key, raw);
@@ -550,6 +560,40 @@ function takeFromOtherTab(key: string, fromEvent: boolean): void {
 		return;
 	}
 	for (const f of takers) f.adopt(value);
+}
+
+/** Whether `raw` parses and every follower of `key` can take it. */
+function readableHere(key: string, raw: string): boolean {
+	try {
+		const value: unknown = JSON.parse(raw);
+		return [...(followers.get(key) ?? [])].every((f) => f.valid(value));
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Before this tab saves over a key it stopped following (#1015): a stored
+ * value it can't read is copied aside first, so the save costs nobody the
+ * only copy. False when the copy can't be made: the save must not go out, and
+ * the next one tries again, as this tab's own copy may be the good one.
+ */
+function keepUnreadableAside(key: string): boolean {
+	if (!unfollowed.has(key)) return true;
+	try {
+		const raw = localStorage.getItem(key);
+		if (raw != null && !readableHere(key, raw)) {
+			localStorage.setItem(corruptKeyOf(key), raw);
+			localStorage.setItem(corruptAtKeyOf(key), new Date().toISOString());
+			console.warn(`[storage] ${key}: another tab's unreadable value kept at ${corruptKeyOf(key)}`);
+		}
+	} catch {
+		showRefused(key, whats.get(key));
+		console.warn(`[storage] ${key}: couldn't keep another tab's unreadable value aside; not saved`);
+		return false;
+	}
+	unblock(key);
+	return true;
 }
 
 function stopFollowing(key: string, what: string): void {

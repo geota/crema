@@ -125,6 +125,24 @@ describe('flow-calibration ledger persistence', () => {
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(bad);
 	});
 
+	it('saves again once a later seed keeps the corrupt blob aside (#1015)', async () => {
+		const bad = '{"unreadable":';
+		localStorage.setItem(FLOW_CALIBRATION_KEY, bad);
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		const core = fakeCore(() => ({ type: 'Corrupt', content: { raw: bad, error: 'EOF' } }));
+		const fail = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+			throw new DOMException('full', 'QuotaExceededError');
+		});
+		await seedFlowCalibration(core);
+		fail.mockRestore();
+		// The core was reset after a panic, and there is room now.
+		await reseedFlowCalibrationAfterReset(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_QUARANTINE_KEY)).toBe(bad);
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(EMPTY);
+		expect(await restoreFlowCalibration({ machines: {} })).toBe('applied');
+	});
+
 	it('corrupt: quarantines the raw text and clears the store', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 		localStorage.setItem(FLOW_CALIBRATION_KEY, '{"machines":{');
