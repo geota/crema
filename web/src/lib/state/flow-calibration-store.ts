@@ -10,7 +10,7 @@
  * {@link FLOW_CALIBRATION_QUARANTINE_KEY} before the store is cleared.
  */
 import type { SawModelLoad } from '#lib/core/crema-core.js';
-import { followOtherTabs, isJsonObject, noteStoreHealth, quarantineStored, storeHealth, writeRaw } from '#lib/utils/storage.js';
+import { followOtherTabs, isJsonObject, noteStoreHealth, quarantineStored, storedText, storeHealth, writeRaw } from '#lib/utils/storage.js';
 
 /** localStorage key for the persisted ledger blob. */
 export const FLOW_CALIBRATION_KEY = 'crema.flow-calibration.v1';
@@ -96,11 +96,12 @@ export async function seedFlowCalibration(
 	liveCore = core;
 	seeded = false;
 	followOtherTabsLedger(core);
+	const judged = storedText(FLOW_CALIBRATION_KEY);
 	const outcome = await core.loadFlowCalibrationJson(blob);
 	seededRecoveries = core.panicRecoveries?.() ?? 0;
 	if (outcome.type === 'Corrupt') {
 		noteStoreHealth(FLOW_CALIBRATION_KEY, 'damaged');
-		seeded = quarantineStored(FLOW_CALIBRATION_KEY, outcome.content.raw, outcome.content.error, undefined, now());
+		seeded = quarantineStored(FLOW_CALIBRATION_KEY, outcome.content.raw, outcome.content.error, undefined, now(), judged);
 	} else {
 		seeded = true;
 	}

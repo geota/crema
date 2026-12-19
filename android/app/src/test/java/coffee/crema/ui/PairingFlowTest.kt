@@ -122,6 +122,22 @@ class PairingFlowTest {
         }
     }
 
+    /** AC-56: until the hub welcomes the remote, the status says Connecting
+     *  through, never Connected. A silent hub again, for the same reason. */
+    @Test
+    fun `a hub that hasn't welcomed the remote shows connecting through`() {
+        java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1")).use { silent ->
+            val (relayStore, _) = VmHarness.relayStore()
+            VmHarness.pinHub(relayStore, coffee.crema.core.RelayKeys.generate(), silent.localPort)
+            VmHarness.persistRole("secondary", "127.0.0.1", silent.localPort)
+            val vm = remote()
+            dump = remoteDump(vm)
+            val seen = watch(vm)
+            waitFor("Connecting through") { vm.ui.value.remoteStatus() == "Connecting through Kitchen tablet…" }
+            assertTrue(seen.statuses.none { it.startsWith("Connected through") }, "${seen.statuses}")
+        }
+    }
+
     /** AC-35 and AC-56: no code before AWAITING_CODE, then the code with its
      *  countdown; the hub's dialog names the remote; the right code with View
      *  only pairs; both say so; the remote resumes and says "Connected
@@ -132,7 +148,6 @@ class PairingFlowTest {
         val port = openHub(h)
         val vm = remote()
         dump = remoteDump(vm)
-        val seen = watch(vm)
 
         vm.switchToSecondary("127.0.0.1", port)
         val code = shownCode(vm, attempt = 1)
@@ -150,9 +165,6 @@ class PairingFlowTest {
         assertTrue(hubLines.any { it == "notify: ${pairedRemote(deviceLabel(), canControl = false)}" }, "$hubLines")
         untilClock("connected through the hub") { vm.ui.value.remoteStatus()?.startsWith("Connected through") == true }
         assertEquals("Connected through ${code.hubName} · view-only", vm.ui.value.remoteStatus())
-        val connecting = seen.statuses.indexOfFirst { it.startsWith("Connecting through") }
-        val connected = seen.statuses.indexOfFirst { it.startsWith("Connected through") }
-        assertTrue(connecting in 0 until connected, "Connecting through before the Welcome, then Connected: ${seen.statuses}")
         assertEquals(PairingState.Idle, vm.ui.value.multiDevice.relayPairing)
         assertEquals(listOf(code.hubName), vm.ui.value.multiDevice.pairedHubs.map { it.name })
     }
@@ -211,6 +223,7 @@ class PairingFlowTest {
         VmHarness.persistRole("secondary", "127.0.0.1", port)
         val vm = remote()
         dump = remoteDump(vm)
+        waitFor("the old pin on screen") { vm.ui.value.multiDevice.pairedHubs.isNotEmpty() }
         val oldPin = vm.ui.value.multiDevice.pairedHubs.single().id
         // The hub doesn't hold the pinned key: the re-find gives up, and Pair
         // again is offered (it never pairs by itself).
@@ -225,6 +238,7 @@ class PairingFlowTest {
         } catch (e: IllegalStateException) {
             throw IllegalStateException("${e.message}; messages ${vm.ui.value.userMessages.takeLast(5)}, pairing ${vm.ui.value.multiDevice.relayPairing}, hub ${hubLines.takeLast(5)}", e)
         }
+        waitFor("both pins on screen") { vm.ui.value.multiDevice.pairedHubs.size == 2 }
         val pins = vm.ui.value.multiDevice.pairedHubs
         assertEquals(2, pins.size, "$pins")
         assertTrue(pins.single { it.id == oldPin }.superseded, "the old pin stays, superseded, to forget")
