@@ -73,6 +73,9 @@ mod scale_slot;
 mod scale_trust_tests;
 mod schedule;
 pub use schedule::ScheduleTicket;
+pub mod milk_probe;
+#[cfg(test)]
+mod milk_probe_tests;
 pub mod shot_start;
 #[cfg(test)]
 mod start_policy_tests;
@@ -129,6 +132,7 @@ pub use headless::{HeadlessAnswer, HeadlessOutcome};
 pub use machine_requests::{
     MAX_HOLD, MachineRequestDrop, MachineRequestRefusal, PROFILE_DOWNLOAD_GUARD,
 };
+pub use milk_probe::{MilkProbeStatus, MilkProbeView};
 pub use power::{PowerEnd, PowerStatus};
 pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
@@ -1009,6 +1013,10 @@ pub struct CremaCore {
     /// calibration and its stop records (user data; survives
     /// [`reset`](Self::reset)). See [`steam_milk`].
     steam_milk: steam_milk::SteamFromMilk,
+    /// The milk probe, its steam stop and the learned leads (MP4, #852). A
+    /// device link and user data: survives [`reset`](Self::reset). See
+    /// [`milk_probe`].
+    milk_probe: milk_probe::MilkProbe,
     /// The running shot's facts for this cup's end at `ShotCompleted`: its
     /// profile, when it started, and the cup at its stop. See [`cup`].
     shot_cup: Option<cup::ShotCup>,
@@ -1739,6 +1747,7 @@ impl CremaCore {
             flow_cal: flow_calibration::FlowCal::default(),
             warmup: warmup::WarmupTracker::default(),
             steam_milk: steam_milk::SteamFromMilk::default(),
+            milk_probe: milk_probe::MilkProbe::default(),
             shot_cup: None,
             cup_normalized_away: None,
             cup_ended_at: None,
@@ -4203,6 +4212,9 @@ impl CremaCore {
                 }
             }
             Source::GrinderNotify => self.handle_grinder_notify(data, now_ms, &mut out),
+            Source::De1BengleSample => self.handle_bengle_sample(data, now, &mut out),
+            Source::ThermometerNotify => self.handle_thermometer_notify(data, now, &mut out),
+            Source::ThermometerBattery => self.handle_thermometer_battery(data),
             Source::DoseScaleWeight => self.handle_dose_scale_weight(data, now, &mut out),
             Source::DoseScaleCommand => self.handle_dose_scale_command(data),
             Source::DoseScaleButton => {
@@ -4226,6 +4238,7 @@ impl CremaCore {
         // Any input may have moved the packet (a scale's recovery, a state
         // leaving a flow, a foreign change); notifications keep arriving when
         // a browser tab is hidden and its timers throttle.
+        self.milk_update(&mut out);
         self.lift_eco_for_recipe(&mut out);
         self.drive_shot_settings(&mut out, false);
         // A flow-calibration write waiting for the machine to go quiet.
@@ -4363,6 +4376,10 @@ impl CremaCore {
         // The grinder's first-reading and silence deadlines, and follow mode
         // (Brew's selections may have changed since the last reading).
         self.tick_grinder(now_ms, &mut out);
+        // The milk thermometer's deadlines, the Bengle's target and a finished
+        // steam's record (#852).
+        self.tick_thermometer(now, &mut out);
+        self.milk_update(&mut out);
         self.drive_follow(&mut out);
         // A scale going stale or dead changes the legs with no reading.
         self.refresh_auto_stop_targets();
@@ -4480,6 +4497,7 @@ impl CremaCore {
         out.commands.push(Command::CancelStop);
         // A new connection generation: what was pushed is forgotten.
         self.link_lost_session(&mut out);
+        self.milk_link_lost(&mut out);
         self.stop_scale_timer_for_link_loss(&mut out);
         if self.shot_started.is_some()
             && self.flow_started.is_none()
@@ -4620,6 +4638,10 @@ impl CremaCore {
         // link (#847).
         let mut steam_milk = std::mem::take(&mut self.steam_milk);
         steam_milk.link_lost();
+        // The thermometer is its own link, and a finished steam still waits
+        // for its record; the running one and the wired probe went (#852).
+        let mut milk_probe = std::mem::take(&mut self.milk_probe);
+        milk_probe.reset();
         // The flow-calibration ledger is user data too, and a finished
         // shot's draft row waits for `take_stored_shot` like `pending_shot`;
         // the multiplier read-back belonged to the link.
@@ -4692,6 +4714,7 @@ impl CremaCore {
         self.grinder = grinder;
         self.warmup = warmup;
         self.steam_milk = steam_milk;
+        self.milk_probe = milk_probe;
         self.flow_cal = flow_cal;
         self.active_beverage_type = active_beverage_type;
         self.step_weight = step_weight;
@@ -5022,6 +5045,7 @@ impl CremaCore {
         for event in events {
             self.map_steam_event(event, out);
         }
+        self.milk_steam_state(info, now);
         // A weigh made mid-steam is set once the DE1 is idle again (#847).
         self.steam_milk_update(out);
         self.enforce_owed_stop(now, out);
@@ -5122,6 +5146,7 @@ impl CremaCore {
             self.map_shot_event(event, now, out);
         }
         // Record steam telemetry while a steam session is in progress.
+        self.steam.set_milk_c(self.milk_now_c());
         self.steam.on_sample(&sample, now);
         // Volume integration: observe the line-frequency detector first
         // (its lock is the input to the integrator's dt source), then
@@ -7162,6 +7187,9 @@ impl CremaCore {
             if register == MmrRegister::CalibrationFlowMultiplier {
                 self.flow_cal_on_read(value, out);
             }
+            if register == MmrRegister::TargetMilkTemp {
+                self.milk_firmware_read(value);
+            }
             if matches!(
                 register,
                 MmrRegister::SerialNumber | MmrRegister::MachineModel
@@ -7898,6 +7926,7 @@ impl CremaCore {
                     self.recipe_rowless_completed(
                         de1_domain::MachineSession::Water,
                         record.duration,
+                        None,
                         now,
                         out,
                     );
@@ -7915,11 +7944,14 @@ impl CremaCore {
         match event {
             SteamEvent::Started => {
                 self.steam_milk_started();
+                self.milk_steam_started(out);
                 // The run claims the Steam step this counts for (§3.9).
                 self.recipe_rowless_started(de1_domain::MachineSession::Steam, self.clock);
                 out.events.push(Event::SteamSessionStarted);
             }
             SteamEvent::Completed(record) => {
+                let finish_c = self
+                    .milk_steam_completed(record.steaming_duration, self.steam_milk.stop_cause());
                 // Every stop is recorded (A11, #847).
                 self.steam_milk_completed(record.steaming_duration, out);
                 out.events.push(Event::SteamSessionCompleted {
@@ -7930,6 +7962,7 @@ impl CremaCore {
                 self.recipe_rowless_completed(
                     de1_domain::MachineSession::Steam,
                     record.steaming_duration,
+                    finish_c,
                     self.clock,
                     out,
                 );

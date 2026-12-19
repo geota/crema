@@ -150,10 +150,13 @@ fn scan_filters_per_kind_and_together() {
     assert_eq!(grinders.service_uuids, [bookoo_motto80::SERVICE]);
     let scales = device_scan_filters(Some(DeviceKind::Scale));
     assert_eq!(scales.name_prefixes, Scale::scan_uuids().name_prefixes);
+    let thermometers = device_scan_filters(Some(DeviceKind::Thermometer));
     let all = device_scan_filters(None);
     assert_eq!(
         all.name_prefixes.len(),
-        scales.name_prefixes.len() + grinders.name_prefixes.len()
+        scales.name_prefixes.len()
+            + grinders.name_prefixes.len()
+            + thermometers.name_prefixes.len()
     );
     assert!(all.service_uuids.contains(&bookoo_motto80::SERVICE));
 }

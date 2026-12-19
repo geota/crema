@@ -20,7 +20,7 @@
 
 use std::collections::VecDeque;
 
-use de1_device::{DeviceKind, DeviceMatch, ScanFilters};
+use de1_device::{DeviceKind, DeviceMatch, RegistryRow, ScanFilters};
 use de1_domain::shot_grinder::{
     GRIND_ATTRIBUTION_WINDOW_MS, ObservationSource, ShotGrinderObservation,
 };
@@ -30,6 +30,7 @@ use de1_grinder::{
     UnsupportedReason,
 };
 use de1_scale::Scale;
+use de1_thermometer::{THERMOMETERS, ThermometerDriver};
 
 use crate::CremaCore;
 use crate::event::{Command, CoreOutput, Event, Source};
@@ -98,7 +99,8 @@ struct TakenGrind {
 }
 
 /// What a scanned or connected device is, across every kind: scales first
-/// (their registry order is load-bearing), then grinders.
+/// (their registry order is load-bearing), then grinders, then milk
+/// thermometers.
 #[must_use]
 pub fn identify_device(
     advertised_name: &str,
@@ -110,10 +112,20 @@ pub fn identify_device(
             model: scale.label().to_owned(),
         });
     }
-    GrinderDriver::identify(advertised_name, discovered_services).map(|g| DeviceMatch {
-        kind: DeviceKind::Grinder,
-        model: g.model().to_owned(),
-    })
+    if let Some(grinder) = GrinderDriver::identify(advertised_name, discovered_services) {
+        return Some(DeviceMatch {
+            kind: DeviceKind::Grinder,
+            model: grinder.model().to_owned(),
+        });
+    }
+    // By name before the connect, by service after it.
+    RegistryRow::find(THERMOMETERS, advertised_name)
+        .map(|row| row.model)
+        .or_else(|| ThermometerDriver::identify(discovered_services).map(|t| t.model()))
+        .map(|model| DeviceMatch {
+            kind: DeviceKind::Thermometer,
+            model: model.to_owned(),
+        })
 }
 
 /// A grinder's advertised name as a log, a status line or the screen may
@@ -146,6 +158,10 @@ pub fn device_scan_filters(kind: Option<DeviceKind>) -> ScanFilters {
     if matches!(kind, None | Some(DeviceKind::Grinder)) {
         let grinders = ScanFilters::of(GRINDERS);
         filters.extend(&grinders.name_prefixes, &grinders.service_uuids);
+    }
+    if matches!(kind, None | Some(DeviceKind::Thermometer)) {
+        let thermometers = ScanFilters::of(THERMOMETERS);
+        filters.extend(&thermometers.name_prefixes, &thermometers.service_uuids);
     }
     filters
 }

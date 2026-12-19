@@ -58,8 +58,8 @@ use de1_domain::session::ActiveMode;
 use de1_domain::stop::{StopCause, StopState};
 use de1_domain::{
     AddPointError, CalibrationPoint, DEFAULT_FINISH_C, MAX_STOPS, MILK_MIN_G, MachineSteam,
-    PendingSteam, STEAM_STEP_MIN_S, STEAM_TIME_MAX_S, SteamCalcError, SteamCalibration,
-    SteamCalibrationDoc, SteamStopBy, SteamStopRecord, StopReason, steam_seconds,
+    MilkProbeRecord, PendingSteam, STEAM_STEP_MIN_S, STEAM_TIME_MAX_S, SteamCalcError,
+    SteamCalibration, SteamCalibrationDoc, SteamStopBy, SteamStopRecord, StopReason, steam_seconds,
 };
 use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
@@ -390,6 +390,43 @@ impl SteamFromMilk {
             }
         }
     }
+
+    /// The stop the supervisor held for the steam now ending.
+    pub(crate) fn stop_cause(&self) -> Option<StopCause> {
+        self.steam_stop
+    }
+
+    /// Join what the milk probe measured to the stop that ended at `at_ms`,
+    /// on whichever DE1 it was filed: another may be connected by now.
+    /// Returns whether the persisted document changed.
+    pub(crate) fn attach_probe(&mut self, at_ms: i64, probe: &MilkProbeRecord) -> bool {
+        let persisted = self.doc.machines.values_mut().map(|m| (&mut m.stops, true));
+        let unnamed = self
+            .unnamed_by_id
+            .values_mut()
+            .chain(std::iter::once(&mut self.unnamed))
+            .map(|m| (&mut m.stops, false));
+        for (stops, persisted) in persisted.chain(unnamed) {
+            if let Some(stop) = newest_bare_stop(stops.iter_mut(), at_ms) {
+                stop.milk_probe = Some(probe.clone());
+                return persisted;
+            }
+        }
+        if let Some(stop) = newest_bare_stop(self.unfiled.iter_mut().map(|(_, s)| s), at_ms) {
+            stop.milk_probe = Some(probe.clone());
+        }
+        false
+    }
+}
+
+/// The newest of `stops` that ended at `at_ms` with no probe record yet.
+fn newest_bare_stop<'a>(
+    stops: impl DoubleEndedIterator<Item = &'a mut SteamStopRecord>,
+    at_ms: i64,
+) -> Option<&'a mut SteamStopRecord> {
+    stops
+        .rev()
+        .find(|s| s.at_ms == at_ms && s.milk_probe.is_none())
 }
 
 /// Seconds the way the DE1 holds them: whole.
@@ -399,9 +436,15 @@ fn whole(seconds: f32) -> f32 {
 
 impl CremaCore {
     /// The steam timeout the packet carries: a pending Steam step's, the
-    /// time set from milk, else the user's.
+    /// time set from milk, else the user's. With a milk probe that will stop
+    /// the steam it is the backstop behind it ([`crate::milk_probe`]): only a
+    /// time worked out from milk is stretched, never one somebody chose.
     pub(crate) fn effective_steam_timeout(&self, user_s: f32) -> f32 {
-        self.steam_time_override().unwrap_or(user_s)
+        match self.recipe_steam_time() {
+            Some(step) if step.by_milk => self.milk_backstop(Some(step.seconds), user_s),
+            Some(step) => self.milk_backstop(None, step.seconds),
+            None => self.milk_backstop(self.steam_milk.override_s(), user_s),
+        }
     }
 
     /// The steam time standing in for the user's, if any.
@@ -474,7 +517,7 @@ impl CremaCore {
     /// doesn't hold was never set (#1095).
     pub(crate) fn steam_milk_write_refused(&mut self) {
         if let Some(a) = self.steam_milk.applied
-            && !self.steam_timeout_held(a.seconds)
+            && !self.steam_timeout_held(self.effective_steam_timeout(a.seconds))
         {
             self.steam_milk.applied = None;
         }
@@ -648,7 +691,10 @@ impl CremaCore {
         // Set or not is the DE1's: after this call's write.
         let status = match status {
             SteamMilkStatus::Set | SteamMilkStatus::Waiting => match self.steam_milk.applied {
-                Some(a) if seconds == Some(a.seconds) && self.steam_timeout_held(a.seconds) => {
+                Some(a)
+                    if seconds == Some(a.seconds)
+                        && self.steam_timeout_held(self.effective_steam_timeout(a.seconds)) =>
+                {
                     SteamMilkStatus::Set
                 }
                 _ => SteamMilkStatus::Waiting,
@@ -761,8 +807,10 @@ impl CremaCore {
             milk_g,
             flow_ml_s: t.flow_ml_s,
             applied_s: match self.recipe_steam_time() {
-                Some(step) => step.weighed.then_some(step.seconds),
-                None => t.override_s(),
+                Some(step) => step
+                    .weighed
+                    .then(|| self.effective_steam_timeout(step.seconds)),
+                None => t.override_s().map(|s| self.effective_steam_timeout(s)),
             },
         };
         self.steam_milk.steam_stop = None;
@@ -798,6 +846,7 @@ impl CremaCore {
                 .and_then(|s| s.applied_s)
                 .is_some_and(|a| timeout_s == Some(a)),
             by,
+            milk_probe: None,
         };
         if self.steam_milk.file_stop(record.clone()) {
             out.events.push(Event::SteamCalibrationChanged);

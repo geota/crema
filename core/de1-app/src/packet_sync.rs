@@ -243,10 +243,15 @@ impl CremaCore {
             .as_ref()
             .map(|t| t.steam_timeout_s);
         let same = |a: f32, b: f32| (a - b).abs() < 0.5;
-        let steam_timeout_s = match (prev, self.steam_time_override()) {
-            (Some(prev), Some(applied))
-                if same(targets.steam_timeout_s, prev)
-                    || same(targets.steam_timeout_s, applied) =>
+        // What the read-back shows in the user's place: such a time, or the
+        // backstop behind a milk probe (#852).
+        let standing = prev.and_then(|p| {
+            let shown = self.effective_steam_timeout(p);
+            (self.steam_time_override().is_some() || !same(shown, p)).then_some(shown)
+        });
+        let steam_timeout_s = match (prev, standing) {
+            (Some(prev), Some(shown))
+                if same(targets.steam_timeout_s, prev) || same(targets.steam_timeout_s, shown) =>
             {
                 prev
             }

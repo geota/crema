@@ -323,7 +323,10 @@ export type NotificationSource =
 	| 'GrinderNotify'
 	| 'DoseScaleWeight'
 	| 'DoseScaleCommand'
-	| 'DoseScaleButton';
+	| 'DoseScaleButton'
+	| 'De1BengleSample'
+	| 'ThermometerNotify'
+	| 'ThermometerBattery';
 
 /**
  * The async core facade. One instance owns one `CremaBridge`; obtain it from
@@ -1395,6 +1398,12 @@ async function createCore(): Promise<CremaCore> {
 				return wasm.NotificationSource.DoseScaleCommand;
 			case 'DoseScaleButton':
 				return wasm.NotificationSource.DoseScaleButton;
+			case 'De1BengleSample':
+				return wasm.NotificationSource.De1BengleSample;
+			case 'ThermometerNotify':
+				return wasm.NotificationSource.ThermometerNotify;
+			case 'ThermometerBattery':
+				return wasm.NotificationSource.ThermometerBattery;
 		}
 	};
 

@@ -726,6 +726,7 @@ impl CremaCore {
                 kept: disposition == ShotDisposition::Record,
                 ran_s: Some(shot.record.duration.as_secs_f32()),
                 weighed_g: shot.final_weight,
+                finish_measured_c: None,
                 previous_profile,
                 started_ms: claim.started_ms(),
             },

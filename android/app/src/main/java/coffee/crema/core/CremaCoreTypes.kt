@@ -3287,6 +3287,31 @@ data class EventSteamStopRecordedInner (
 	val record: SteamStopRecord
 )
 
+/// Generated type representing the anonymous struct variant `MilkProbe` of the `Event` Rust enum
+@Serializable
+data class EventMilkProbeInner (
+	val view: MilkProbeView
+)
+
+/// Generated type representing the anonymous struct variant `MilkProbeRecorded` of the `Event` Rust enum
+@Serializable
+data class EventMilkProbeRecordedInner (
+	val at_ms: Long,
+	val record: MilkProbeRecord
+)
+
+/// Generated type representing the anonymous struct variant `ThermometerReady` of the `Event` Rust enum
+@Serializable
+data class EventThermometerReadyInner (
+	val info: ThermometerInfo
+)
+
+/// Generated type representing the anonymous struct variant `ThermometerLinkDead` of the `Event` Rust enum
+@Serializable
+data class EventThermometerLinkDeadInner (
+	val reason: ThermometerLinkDeadReason
+)
+
 /// Generated type representing the anonymous struct variant `SteamEcoModeChanged` of the `Event` Rust enum
 @Serializable
 data class EventSteamEcoModeChangedInner (
@@ -4075,6 +4100,32 @@ sealed class Event {
 	@Serializable
 	@SerialName("SteamStopRecorded")
 	data class SteamStopRecorded(val content: EventSteamStopRecordedInner): Event()
+	/// The milk probe changed: its reading, the target, or where its steam
+	/// stop stands (milk-probes spec §3.5, #852).
+	@Serializable
+	@SerialName("MilkProbe")
+	data class MilkProbe(val content: EventMilkProbeInner): Event()
+	/// What the milk probe measured for the steam that ended at `at_ms`
+	/// ([`SteamStopRecord::at_ms`](de1_domain::SteamStopRecord::at_ms)), ten
+	/// seconds after it stopped. Already filed on that stop.
+	@Serializable
+	@SerialName("MilkProbeRecorded")
+	data class MilkProbeRecorded(val content: EventMilkProbeRecordedInner): Event()
+	/// A thermometer's learned lead changed: the shell replaces its saved
+	/// [`CremaCore::milk_lead_json`](crate::CremaCore::milk_lead_json) as one
+	/// document (device-local, never in a backup).
+	@Serializable
+	@SerialName("MilkLeadChanged")
+	object MilkLeadChanged: Event()
+	/// The connected milk thermometer answered: its first valid reading.
+	@Serializable
+	@SerialName("ThermometerReady")
+	data class ThermometerReady(val content: EventThermometerReadyInner): Event()
+	/// The thermometer link looks dead. The shell drops the link and
+	/// reconnects (a fresh driver); steam stops on its timer.
+	@Serializable
+	@SerialName("ThermometerLinkDead")
+	data class ThermometerLinkDead(val content: EventThermometerLinkDeadInner): Event()
 	/// Steam eco mode engaged or disengaged. When it changes, an accompanying
 	/// [`Command`] rewrites the DE1's steam target temperature.
 	@Serializable
@@ -7873,6 +7924,178 @@ data class MigrationGate (
 	val settingsQuarantined: Boolean? = null
 )
 
+/// Why the probe stop gave up for the rest of the session.
+@Serializable
+enum class MilkDisarmReason(val string: String) {
+	/// The probe's link was lost: "Probe lost · stopping on the timer" (P4).
+	@SerialName("ProbeLost")
+	ProbeLost("ProbeLost"),
+	/// The reading fell [`DROP_DISARM_C`] below its peak while steam flowed:
+	/// "Probe reading dropped · check it's in the milk".
+	@SerialName("ReadingDropped")
+	ReadingDropped("ReadingDropped"),
+}
+
+/// When and why the probe stop disarmed.
+@Serializable
+data class MilkDisarm (
+	/// Why.
+	val reason: MilkDisarmReason,
+	/// On the flowing clock, seconds.
+	val at_s: Float
+)
+
+/// Where the reading comes from (spec §3.1).
+@Serializable
+enum class ProbeSource(val string: String) {
+	/// The Bengle's wired probe, read from the `0xA013` sample.
+	@SerialName("BengleWired")
+	BengleWired("BengleWired"),
+	/// A Decent Temp BLE thermometer.
+	@SerialName("DecentTemp")
+	DecentTemp("DecentTemp"),
+	/// A MEATER BLE thermometer.
+	@SerialName("Meater")
+	Meater("Meater"),
+}
+
+/// Who stops steam on temperature this session (spec §3.2's table).
+@Serializable
+enum class MilkStopPath(val string: String) {
+	/// No probe stop: no probe, or no target. The DE1 timer stops.
+	@SerialName("Off")
+	Off("Off"),
+	/// The Bengle stops by itself on `TargetMilkTemp`; the app only backs it
+	/// up at `target + 2 °C` held 1 s.
+	@SerialName("Firmware")
+	Firmware("Firmware"),
+	/// Crema requests Idle when the probe reaches the target.
+	@SerialName("App")
+	App("App"),
+	/// The app stop isn't verified on this machine (a GHC DE1, P7): Crema
+	/// shows the reading and a Stop now cue, and the timer stops.
+	@SerialName("ObserveOnly")
+	ObserveOnly("ObserveOnly"),
+}
+
+/// Why steam stopped, for the record (spec §3.6).
+@Serializable
+enum class MilkStopCause(val string: String) {
+	/// Crema's probe stop (app path).
+	@SerialName("Probe")
+	Probe("Probe"),
+	/// Crema's backup on the firmware path.
+	@SerialName("ProbeBackup")
+	ProbeBackup("ProbeBackup"),
+	/// Inferred: the session ended by itself on the firmware path with the
+	/// reading within [`FIRMWARE_INFER_C`] of the target, before the timer.
+	@SerialName("Firmware")
+	Firmware("Firmware"),
+	/// The DE1 timer.
+	@SerialName("Timer")
+	Timer("Timer"),
+	/// The user's Stop.
+	@SerialName("User")
+	User("User"),
+	/// The machine, for another reason (its own button, an error).
+	@SerialName("Machine")
+	Machine("Machine"),
+}
+
+/// The probe part of a steam record (spec §3.6).
+@Serializable
+data class MilkProbeRecord (
+	/// The probe.
+	val source: ProbeSource,
+	/// The battery, percent, when the thermometer reports one (MEATER). The
+	/// caller fills it.
+	val battery_pct: UByte? = null,
+	/// The Bengle firmware version, when known. The caller fills it.
+	val firmware_version: String? = null,
+	/// The path the session took.
+	val path: MilkStopPath,
+	/// The target, °C.
+	val target_c: Float? = null,
+	/// The lead the app path used, seconds.
+	val lead_s: Float,
+	/// Why steam stopped.
+	val stop: MilkStopCause,
+	/// What the probe read when steam stopped flowing: the session's Finish
+	/// (P6). Interpolated between the readings around the stop.
+	val reading_at_stop_c: Float? = null,
+	/// The highest reading in the [`PEAK_WINDOW`] after the stop: the
+	/// carryover (P6).
+	val peak_after_stop_c: Float? = null,
+	/// Whether and when the probe stop disarmed.
+	val disarmed: MilkDisarm? = null
+)
+
+/// Where the milk probe stands, for the Steam card (spec §3.5).
+@Serializable
+enum class MilkProbeStatus(val string: String) {
+	/// No probe connected, or it hasn't read anything yet.
+	@SerialName("NoProbe")
+	NoProbe("NoProbe"),
+	/// A probe reads, and no steam session is running.
+	@SerialName("Ready")
+	Ready("Ready"),
+	/// A steam session runs with no probe stop: no target, or a probe that
+	/// came without one.
+	@SerialName("Off")
+	Off("Off"),
+	/// Steam isn't flowing yet, or paused.
+	@SerialName("Waiting")
+	Waiting("Waiting"),
+	/// No two fresh readings agree yet.
+	@SerialName("NoReading")
+	NoReading("NoReading"),
+	/// "Probe reading stale".
+	@SerialName("Stale")
+	Stale("Stale"),
+	/// "Probe already at 58 °C · stopping on the timer".
+	@SerialName("ProbeHot")
+	ProbeHot("ProbeHot"),
+	/// Steam has just begun.
+	@SerialName("Settling")
+	Settling("Settling"),
+	/// The stop is armed.
+	@SerialName("Armed")
+	Armed("Armed"),
+	/// The probe reached the target and Crema asked the DE1 to stop.
+	@SerialName("Stopping")
+	Stopping("Stopping"),
+	/// The target is reached and Crema may not stop this machine: "Stop now".
+	@SerialName("StopNow")
+	StopNow("StopNow"),
+	/// "Probe lost · stopping on the timer".
+	@SerialName("ProbeLost")
+	ProbeLost("ProbeLost"),
+	/// "Probe reading dropped · check it's in the milk".
+	@SerialName("ReadingDropped")
+	ReadingDropped("ReadingDropped"),
+}
+
+/// The milk probe as the Steam card shows it. A remote shows the hub's.
+@Serializable
+data class MilkProbeView (
+	/// Where it stands.
+	val status: MilkProbeStatus,
+	/// The selected probe.
+	val source: ProbeSource? = null,
+	/// Its battery, percent, when it reports one (MEATER).
+	val batteryPct: UByte? = null,
+	/// What it reads now, °C; absent once the reading is old.
+	val milkC: Float? = null,
+	/// Where steam stops, °C: the running session's, else the next one's.
+	val targetC: Float? = null,
+	/// Who stops steam: the running session's path, else what the next one
+	/// would take now.
+	val path: MilkStopPath,
+	/// The Bengle doesn't hold the target yet: "Bengle stops at 60 °C from
+	/// the next steam".
+	val firmwarePending: Boolean
+)
+
 /// One selectable display/behaviour mode a scale exposes.
 /// 
 /// A "first-class" scale (the Bookoo) lets the user switch the active display
@@ -11553,7 +11776,11 @@ data class SteamStopRecord (
 	val timeoutS: Float? = null,
 	/// The timeout was Crema's, from the milk weight.
 	val fromMilk: Boolean,
-	val by: SteamStopBy
+	val by: SteamStopBy,
+	/// What the milk probe measured and did, when one was selected
+	/// (milk-probes spec §3.6). Filled in once the peak after the stop is
+	/// known, [`PEAK_WINDOW`](crate::milk_stop::PEAK_WINDOW) after the stop.
+	val milkProbe: MilkProbeRecord? = null
 )
 
 /// What a load did, for the "Your 3 guided brews are recipes now" notice.

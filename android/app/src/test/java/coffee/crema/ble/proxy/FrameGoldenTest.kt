@@ -62,6 +62,9 @@ class FrameGoldenTest {
         "doseFollow" to Frame.DoseFollow(
             """{"rev":9,"doseFollow":{"status":"Captured","doseG":18.2,"liveG":18.2,"scaleName":"Lunar","capturedAtMs":1796000000000,"aboveRange":false},"doseScale":{"connected":true,"name":"Lunar"}}""",
         ),
+        "milkProbe" to Frame.MilkProbe(
+            """{"rev":10,"milkProbe":{"status":"Armed","source":"DecentTemp","milkC":42.0,"targetC":60.0,"path":"App","firmwarePending":false}}""",
+        ),
         "event" to Frame.Event("Sam's phone started a shot"),
     )
 

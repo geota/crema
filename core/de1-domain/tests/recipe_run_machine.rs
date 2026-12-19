@@ -89,6 +89,7 @@ fn ended(kind: MachineSession, id: &str) -> FlowEnd {
         kept: true,
         ran_s: Some(30.0),
         weighed_g: None,
+        finish_measured_c: None,
         previous_profile: false,
         // At the first run's arm: an end with no start seen counts in it.
         started_ms: WALL0,
@@ -1221,6 +1222,7 @@ fn step_op(
                 kept: r.below(4) != 0,
                 ran_s: [None, Some(4.9), Some(5.0), Some(30.0)][r.pick(4)],
                 weighed_g: (r.below(2) == 0).then_some(36.0),
+                finish_measured_c: None,
                 previous_profile: r.below(5) == 0,
                 started_ms: t.wall_ms.saturating_sub(r.below(90_000)),
             };

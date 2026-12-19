@@ -161,7 +161,7 @@ class FrameCodecCoreParityTest {
 
     private fun devices() = List(random.nextInt(3)) { DeviceInfo(text(), text(), text(), text()) }
 
-    private fun frame(): Frame = when (random.nextInt(21)) {
+    private fun frame(): Frame = when (random.nextInt(22)) {
         0 -> Frame.Welcome(text(), text(), devices(), text())
         1 -> Frame.Roster(devices())
         2 -> Frame.Attach(id(), text())
@@ -182,6 +182,7 @@ class FrameCodecCoreParityTest {
         17 -> Frame.Config(text())
         18 -> Frame.Grinder(text())
         19 -> Frame.DoseFollow(text())
+        20 -> Frame.MilkProbe(text())
         else -> Frame.Event(text())
     }
 

@@ -267,6 +267,9 @@ pub struct SteamMonitor {
     eco_delay: Duration,
     /// Whether eco mode is enabled at all (the legacy `eco_steam` setting).
     eco_enabled: bool,
+    /// The milk probe's fresh reading, for the samples
+    /// ([`set_milk_c`](Self::set_milk_c)).
+    milk_c: Option<f32>,
 }
 
 impl Default for SteamMonitor {
@@ -285,6 +288,7 @@ impl SteamMonitor {
             last_steam: None,
             eco_delay: STEAM_ECO_DELAY,
             eco_enabled: false,
+            milk_c: None,
         }
     }
 
@@ -435,10 +439,16 @@ impl SteamMonitor {
                 session.samples.push(SteamSample {
                     pressure: sample.group_pressure,
                     steam_temp: sample.steam_temp,
-                    milk_c: None,
+                    milk_c: self.milk_c,
                 });
             }
         }
+    }
+
+    /// What the milk probe reads now (`None`: no probe, or no fresh reading):
+    /// the next samples carry it (milk-probes spec §3.6).
+    pub fn set_milk_c(&mut self, milk_c: Option<f32>) {
+        self.milk_c = milk_c;
     }
 
     /// Feed a periodic clock tick. Drives the eco-mode transition: when eco

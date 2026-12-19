@@ -219,6 +219,14 @@ fn samples() -> Vec<(&'static str, Frame)> {
             },
         ),
         (
+            "milkProbe",
+            Frame::MilkProbe {
+                json: s(
+                    r#"{"rev":10,"milkProbe":{"status":"Armed","source":"DecentTemp","milkC":42.0,"targetC":60.0,"path":"App","firmwarePending":false}}"#,
+                ),
+            },
+        ),
+        (
             "event",
             Frame::Event {
                 text: s("Sam's phone started a shot"),
