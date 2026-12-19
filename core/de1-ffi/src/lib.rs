@@ -2670,6 +2670,17 @@ pub fn smooth_pressure_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::smooth_pressure_json(&input_json).map_err(crema_err)
 }
 
+/// About how long a profile's shot takes (#1132): the profile's JSON in, whole
+/// seconds or `null` out. Mirrors the wasm `estimatedShotSecondsJson`; see
+/// [`de1_domain::estimated_shot_seconds`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn estimated_shot_seconds_json(profile_json: String) -> Result<String, CremaError> {
+    de1_domain::estimated_shot_seconds_json(&profile_json).map_err(crema_err)
+}
+
 /// Which profiles "Export all profiles" writes, in order (#634): a
 /// `ProfilesToExportInput` JSON in, the ids JSON out. Mirrors the wasm
 /// `profilesToExportJson`; see [`de1_domain::profiles_to_export`].

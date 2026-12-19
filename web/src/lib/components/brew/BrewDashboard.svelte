@@ -2888,7 +2888,7 @@
 						temp={brewTempTarget}
 						preinfSeconds={p.preinf}
 						pressure={readyPressure}
-						estTime={estimatedShotSeconds(activeProfile?.segments)}
+						estTime={estimatedShotSeconds(activeProfile)}
 					/>
 					{@render cupLines()}
 					{#if showLastShot && lastShot}

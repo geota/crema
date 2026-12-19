@@ -134,6 +134,7 @@ pub mod profile_file;
 pub mod profile_fingerprint;
 pub mod profile_import;
 pub mod profile_roast;
+pub mod profile_time;
 pub mod profile_view;
 pub mod pull_run;
 pub mod quick_save;
@@ -544,6 +545,7 @@ pub use profile_import::{
     import_v2_json, import_v2_json_embedded,
 };
 pub use profile_roast::roast_from_profile;
+pub use profile_time::{ShotTimeProfile, estimated_shot_seconds, estimated_shot_seconds_json};
 pub use profile_view::{
     BEVERAGE_ORDER, CHOOSER_RECENT_MAX, PickerItem, PickerRankInput, ProfileChip,
     ProfileChooserQuery, ProfileChooserView, ProfileLibraryQuery, ProfileLibraryView, ProfileRow,

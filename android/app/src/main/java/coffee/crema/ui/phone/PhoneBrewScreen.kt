@@ -10,6 +10,7 @@ import coffee.crema.ui.components.VesselChip
 import coffee.crema.core.VesselReadout
 import coffee.crema.core.ScaleRole
 import androidx.compose.foundation.combinedClickable
+import coffee.crema.ui.coreJson
 import coffee.crema.ui.weightChipInput
 import coffee.crema.ui.components.EmptyBagBanner
 import coffee.crema.ui.LiveReadouts
@@ -76,6 +77,7 @@ import coffee.crema.core.Pump
 import coffee.crema.core.StopReason
 import coffee.crema.core.Transition
 import coffee.crema.core.celsiusToFahrenheit
+import coffee.crema.core.estimatedShotSecondsJson
 import coffee.crema.ui.modeLabel
 import coffee.crema.ui.modeRunningSub
 import coffee.crema.ui.modeTargetSeconds
@@ -1424,7 +1426,7 @@ private fun RestingBody(
                 }
                 // 4-up param strip.
                 val peakBar = active?.segments?.filter { it.mode != Pump.Flow }?.maxOfOrNull { it.target }
-                val estTime = active?.segments?.sumOf { it.time.toDouble() }?.toInt()
+                val estTime = remember(active) { active?.let { estimatedShotSeconds(it) } }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val readyTemp = convertTemp(ui.effectiveBrew().brewTemp.toFloat(), ui.tempUnit)
                     val readyPress = convertPressure(peakBar?.toFloat(), ui.pressureUnit)
@@ -1653,6 +1655,12 @@ private fun TargetNumber(value: Double, weightUnit: String, known: Boolean = tru
         )
     }
 }
+
+/** The Ready card's EST. TIME stat, seconds, from the core
+ *  (`estimated_shot_seconds`); null when the profile's step times don't say. */
+internal fun estimatedShotSeconds(profile: CremaProfile): Int? = runCatching {
+    coreJson.decodeFromString<Int?>(estimatedShotSecondsJson(coreJson.encodeToString(CremaProfile.serializer(), profile)))
+}.getOrNull()
 
 @Composable
 private fun ReadyParam(
