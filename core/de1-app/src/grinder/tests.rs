@@ -206,6 +206,88 @@ fn the_handshake_goes_out_as_grinder_writes() {
     assert_eq!(core.grinder_subscribed(244, 0).commands.len(), 1);
 }
 
+/// #969: a flash wants the radio quiet. The handshake waits with its
+/// deadline, so the grinder isn't taken for silent, and goes out once the
+/// flash ends, with or without the DE1's own tick.
+#[test]
+fn the_handshake_waits_for_a_firmware_flash() {
+    let mut core = CremaCore::new();
+    core.connect_grinder(NAME, &[]);
+    core.firmware_lock_override = true;
+    let wake = |out: &CoreOutput| {
+        out.events.iter().find_map(|e| match e {
+            Event::WakeAt { at_ms } => Some(*at_ms),
+            _ => None,
+        })
+    };
+    let out = core.grinder_subscribed(20, 1_000);
+    assert!(out.commands.is_empty());
+    assert_eq!(wake(&out), Some(6_000.0), "asks for its own tick");
+    for t in (2_000_u32..120_000).step_by(1_000) {
+        let out = core.on_tick(u64::from(t));
+        assert!(out.commands.is_empty());
+        assert!(wake(&out).is_some_and(|at| at > f64::from(t)));
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| matches!(e, Event::GrinderLinkDead { .. })),
+            "dead at {t}"
+        );
+    }
+    core.firmware_lock_override = false;
+    assert_eq!(grinder_writes(&core.on_tick(120_000)).len(), 4);
+    assert!(
+        grinder_writes(&core.on_tick(121_000)).is_empty(),
+        "sent once"
+    );
+    // Its first-reading deadline runs from there.
+    assert!(core.on_tick(124_000).events.is_empty());
+    let events = feed(&mut core, &period("IDLE", 1), 124_500);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::GrinderReady { .. }))
+    );
+
+    // Gone before the flash ended: nothing is owed to it.
+    let mut core = CremaCore::new();
+    core.connect_grinder(NAME, &[]);
+    core.firmware_lock_override = true;
+    let _ = core.grinder_subscribed(20, 1_000);
+    let _ = core.disconnect_grinder();
+    core.firmware_lock_override = false;
+    let out = core.on_tick(2_000);
+    assert!(out.commands.is_empty() && wake(&out).is_none());
+}
+
+/// #1123 review: the flash ends while this core is a read-only mirror. The
+/// handshake stays owed, and goes out when the core takes over again.
+#[test]
+fn a_handshake_held_by_a_flash_survives_a_read_only_spell() {
+    let mut core = CremaCore::new();
+    core.connect_grinder(NAME, &[]);
+    core.firmware_lock_override = true;
+    let _ = core.grinder_subscribed(20, 1_000);
+    core.set_read_only(true);
+    core.firmware_lock_override = false;
+    for t in (2_000_u32..60_000).step_by(1_000) {
+        let out = core.on_tick(u64::from(t));
+        assert!(out.commands.is_empty());
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| matches!(e, Event::GrinderLinkDead { .. })),
+            "dead at {t}"
+        );
+    }
+    core.set_read_only(false);
+    assert_eq!(grinder_writes(&core.on_tick(60_000)).len(), 4);
+    assert!(
+        grinder_writes(&core.on_tick(61_000)).is_empty(),
+        "sent once"
+    );
+}
+
 #[test]
 fn a_read_only_mirror_writes_nothing_to_the_grinder() {
     let mut core = CremaCore::new();
@@ -862,6 +944,51 @@ fn the_shells_get_the_write_commands_once_the_firmware_is_confirmed() {
     assert!(caps[0].commands.set_grind_rpm.is_some());
 }
 
+/// #969: a mirror's gate refuses every write, so its shell is never offered
+/// one; taking over offers them, and handing over takes them back.
+#[test]
+fn a_read_only_mirror_is_offered_no_commands() {
+    let mut core = CremaCore::new();
+    core.set_read_only(true);
+    core.connect_grinder(NAME, &[]);
+    let _ = core.grinder_subscribed(20, 0);
+    feed(&mut core, &base(), 100);
+    let events = feed(&mut core, &period("IDLE", 1), 200);
+    assert!(pushed_caps(&events).is_empty());
+    let none = de1_grinder::GrinderCommands::default();
+    assert_eq!(core.grinder_capabilities().expect("caps").commands, none);
+
+    core.set_read_only(false);
+    let out = core.on_tick(300);
+    assert!(pushed_caps(&out.events)[0].commands.set_grind_rpm.is_some());
+    assert!(pushed_caps(&core.on_tick(400).events).is_empty(), "once");
+    core.set_read_only(true);
+    assert_eq!(pushed_caps(&core.on_tick(500).events)[0].commands, none);
+}
+
+/// #969: a session that stopped takes no writes, so it offers none.
+#[test]
+fn a_stopped_session_offers_no_commands() {
+    let none = de1_grinder::GrinderCommands::default();
+    // Silent.
+    let mut core = ready_for_writes();
+    let out = core.on_tick(60_000);
+    assert!(
+        out.events
+            .iter()
+            .any(|e| matches!(e, Event::GrinderLinkDead { .. }))
+    );
+    assert_eq!(pushed_caps(&out.events).len(), 1);
+    assert_eq!(pushed_caps(&out.events)[0].commands, none);
+    // A firmware below the minimum reported mid-session.
+    let mut core = ready_for_writes();
+    let old = base().replace("103111020", "102040416");
+    let events = feed(&mut core, &old, 400);
+    assert!(matches!(events[0], Event::GrinderUnsupported { .. }));
+    assert_eq!(pushed_caps(&events)[0].commands, none);
+    assert_eq!(core.grinder_capabilities().expect("caps").commands, none);
+}
+
 type Setter = fn(&mut CremaCore, u64) -> Result<CoreOutput, GrinderWriteRefused>;
 
 /// Every core setter, by name, with a value in range.
@@ -966,9 +1093,31 @@ fn every_setter_sends_nothing_before_the_firmware_is_confirmed() {
 
 #[test]
 fn the_gate_names_the_first_hold() {
+    assert_eq!(
+        CremaCore::new().grinder_writes_allowed(),
+        Err(GrinderWriteRefused::SessionEnded),
+        "no grinder"
+    );
+    let mut unconfirmed = connected();
+    feed(&mut unconfirmed, &period("IDLE", 1), 100);
+    assert_eq!(
+        unconfirmed.grinder_writes_allowed(),
+        Err(GrinderWriteRefused::FirmwareUnconfirmed)
+    );
+    let mut busy = ready_for_writes();
+    assert!(busy.set_grinder_grind_rpm(1_200, 400).is_ok());
+    assert_eq!(
+        busy.grinder_writes_allowed(),
+        Err(GrinderWriteRefused::Busy)
+    );
+
     let mut core = ready_for_writes();
     assert_eq!(core.grinder_writes_allowed(), Ok(()));
     feed(&mut core, &period("GRINDING", 2), 400);
+    assert_eq!(
+        core.grinder_writes_allowed(),
+        Err(GrinderWriteRefused::NotIdle)
+    );
     core.firmware_lock_override = true;
     assert_eq!(
         core.grinder_writes_allowed(),
