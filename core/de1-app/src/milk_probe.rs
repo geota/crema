@@ -360,11 +360,11 @@ impl CremaCore {
     // ── What applies now ─────────────────────────────────────────────────
 
     /// Where the next steam stops, °C: the pending recipe step's finish, else
-    /// the Steam card's "Stop at".
+    /// the Steam card's "Stop at". With that off no probe stops a steam, a
+    /// step's included: the shells keep it off until the Alpha opt-in (#857).
     fn milk_target(&self) -> Option<MilkTarget> {
-        self.overlay_steam()
-            .map_or(self.milk_probe.target_c, |step| Some(step.finish_c))
-            .and_then(MilkTarget::new)
+        let card_c = self.milk_probe.target_c?;
+        MilkTarget::new(self.overlay_steam().map_or(card_c, |step| step.finish_c))
     }
 
     /// An app Idle request is known to stop steam on this DE1: no Group Head
@@ -481,7 +481,8 @@ impl CremaCore {
         self.milk_probe.ble.as_ref().map(|b| b.driver.uuids())
     }
 
-    /// Set the Steam card's "Stop at", °C; `None` turns the probe stop off.
+    /// Set the Steam card's "Stop at", °C; `None` turns the probe stop off,
+    /// for a recipe's Steam step too.
     /// A running steam takes it at once; the Bengle and the timer get it on
     /// the next Idle.
     pub fn set_milk_stop_target(&mut self, target_c: Option<f32>) -> CoreOutput {
@@ -1063,7 +1064,7 @@ impl CremaCore {
     }
 
     /// Emit [`Event::MilkProbe`] when the view changed.
-    fn milk_show(&mut self, out: &mut CoreOutput) {
+    pub(crate) fn milk_show(&mut self, out: &mut CoreOutput) {
         let now_ms = duration_to_ms(self.clock);
         let config = self.milk_config();
         let probe = self.milk_probe.selected;
