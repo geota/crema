@@ -557,8 +557,10 @@ class De1BleManager(
      *
      * Additive (decaid `bengle.dart` `onConnect`, de1app `bluetooth.tcl:2398`):
      * [SUBSCRIPTIONS][De1Uuids.SUBSCRIPTIONS] stay as they are, and `0xA00D`
-     * stays the shot sample. Best-effort: a failure is logged and never
-     * touches the link. Once per link: the register is read more than once.
+     * stays the shot sample. It waits until the DE1 is idle or asleep, so it
+     * never shares the link with a steam or a shot. Best-effort: a failure is
+     * logged and never touches the link. Once per link: the register is read
+     * more than once.
      */
     fun onMachineModel(model: UInt) {
         val d = device ?: return
@@ -578,8 +580,9 @@ class De1BleManager(
     /** Enable [sub], then stream it for as long as the link lasts. */
     private suspend fun observeForModel(d: BleTransport.DeviceHandle, sub: De1Subscription) {
         val char = UUID.fromString(sub.characteristic)
-        repeat(MODEL_SUBSCRIBE_ATTEMPTS) { attempt ->
-            if (attempt > 0) delay(MODEL_SUBSCRIBE_RETRY_MS)
+        var tries = 0
+        while (tries < MODEL_SUBSCRIBE_ATTEMPTS) {
+            reportedStates.first { atRest(it) }
             val on = try {
                 enableInLane(d, char)
             } catch (p: UrgentWriteGate.WritePreempted) {
@@ -594,7 +597,12 @@ class De1BleManager(
                 onStatus("DE1 ${sub.name} ${sub.short} subscribe failed: ${e.message}")
                 false
             }
-            if (!on) return@repeat
+            if (on != true) {
+                // Not its turn (null: a steam began, a flash runs) is no failed try.
+                if (on == false) tries++
+                delay(MODEL_SUBSCRIBE_RETRY_MS)
+                continue
+            }
             onStatus("DE1 ${sub.name} ${sub.short} subscribed")
             // The CCCD is on, so this collection writes nothing to the link.
             transport.observe(d, De1Uuids.SERVICE, char)
@@ -604,19 +612,22 @@ class De1BleManager(
         }
     }
 
+    /** Idle or asleep: nothing runs that a stop could be needed for. */
+    private fun atRest(state: Int?): Boolean = state == DE1_IDLE || state == DE1_SLEEP
+
     /**
      * One CCCD write on a link in use: an ordinary write's manners. It takes
      * its turn in [gattLane], a stop preempts it, and a firmware flash
-     * neither meets it nor starts under it. False when a flash holds the
-     * link.
+     * neither meets it nor starts under it. Null when it isn't its turn: a
+     * flash holds the link, or the DE1 is no longer at rest.
      */
-    private suspend fun enableInLane(d: BleTransport.DeviceHandle, char: UUID): Boolean {
+    private suspend fun enableInLane(d: BleTransport.DeviceHandle, char: UUID): Boolean? {
         // Counted before the gate is checked, as writeCharacteristic does.
         nonFlashWritesInFlight.incrementAndGet()
         try {
             return UrgentWriteGate.preemptible(coroutineContext[Job], "DE1 subscribe") {
                 laned {
-                    if (device !== d || firmwareExclusive) return@laned false
+                    if (device !== d || firmwareExclusive || !atRest(reportedState)) return@laned null
                     withTimeout(WRITE_TIMEOUT_MS) { transport.enableNotifications(d, De1Uuids.SERVICE, char) }
                     true
                 }
@@ -820,8 +831,10 @@ class De1BleManager(
      * at the head of the lane checks this too, so it never takes a Steam
      * still on its way to the core as Idle (#1102). Null until one arrives.
      */
-    @Volatile
-    private var reportedState: Int? = null
+    private var reportedState: Int?
+        get() = reportedStates.value
+        set(value) { reportedStates.value = value }
+    private val reportedStates = MutableStateFlow<Int?>(null)
 
     private fun noteState(bytes: ByteArray) {
         bytes.firstOrNull()?.let { reportedState = it.toInt() and 0xFF }
@@ -1167,6 +1180,9 @@ class De1BleManager(
 
         /** StateInfo's Idle state byte. */
         private const val DE1_IDLE = 0x02
+
+        /** StateInfo's Sleep (the core's `MachineState::Sleep`). */
+        private const val DE1_SLEEP = 0x00
 
         /** Ceiling on one GATT write before it counts as a dead-link signal —
          *  Decenza uses the same 5 s write timeout. */

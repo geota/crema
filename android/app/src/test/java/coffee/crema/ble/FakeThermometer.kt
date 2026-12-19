@@ -36,6 +36,8 @@ class FakeThermometer(
     /** The battery read never answers. */
     @Volatile var batteryHangs = false
     @Volatile var resolvesByAddress = true
+    /** While set, a connect waits on it: a thermometer that is slow to answer. */
+    @Volatile var connectGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     /** Who advertises, in order. */
     val advertising = CopyOnWriteArrayList<Handle>()
 
@@ -52,6 +54,7 @@ class FakeThermometer(
         if (resolvesByAddress) listOf(DECENT, DECENT_2, MEATER).firstOrNull { it.address == address } else null
     override suspend fun connect(device: BleTransport.DeviceHandle) {
         connects += device.address
+        connectGate?.await()
         state(device.address).value = BleTransport.ConnState.CONNECTED
     }
     override suspend fun disconnect(device: BleTransport.DeviceHandle) {

@@ -858,34 +858,6 @@ fn a_recipe_steps_finish_is_the_target_and_is_measured() {
     assert!((finish - 50.0).abs() < 2.0, "{finish}");
 }
 
-/// "Stop at" off is off for a step's finish too: no stop, and nothing but 0
-/// in a Bengle.
-#[test]
-fn with_the_stop_off_a_recipe_steps_finish_stops_nothing() {
-    let step =
-        || serde_json::json!({"id": "s_milk0001", "kind": "steam", "steamS": 50, "finishC": 50});
-    let mut core = ready();
-    let _ = core.set_milk_stop_target(None);
-    arm_step(&mut core, step());
-    let _ = core.on_tick(900);
-    assert_eq!(core.milk_probe_view().target_c, None);
-    let _ = state(&mut core, STEAM, 1_000);
-    let (_, at) = heat(&mut core, ble, (5.0, 2.0), (1_500, 50_000));
-    assert_eq!(at, None);
-
-    let mut core = machine(Some(0));
-    let _ = core.set_milk_stop_target(None);
-    let mut out = mmr(&mut core, MmrRegister::MachineModel, BENGLE, 100);
-    add(&mut out, wired(&mut core, 5.0, 500));
-    arm_step(&mut core, step());
-    add(&mut out, core.on_tick(900));
-    add(
-        &mut out,
-        mmr(&mut core, MmrRegister::TargetMilkTemp, 0, 1_000),
-    );
-    assert_eq!(targets(&out), [0], "the connect's clear alone");
-}
-
 // ── What a session leaves (spec §3.6) ────────────────────────────────────
 
 /// A whole steam the probe stops, from `t0`: 5 °C up 2 °C/s, honoured 1 s

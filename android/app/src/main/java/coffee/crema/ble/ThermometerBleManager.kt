@@ -12,6 +12,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,8 +86,16 @@ class ThermometerBleManager(
     /** The connected thermometer's Bluetooth address, or null. */
     val connectedAddress: String? get() = device?.address
 
-    /** The connected thermometer's advertised name, or null. */
-    val connectedName: String? get() = device?.let { advertisedName }
+    /** The address and advertised name of the thermometer that has sent a
+     *  reading on this session; null before one, and once the user drops it or
+     *  another takes over. What a late event of an old one may not remember. */
+    @Volatile
+    var answering: Pair<String, String>? = null
+        private set
+
+    /** Orders a session's calls into the core and its [streams] against the
+     *  end of that session on another thread: none may land after it. */
+    private val linkLock = Any()
 
     /** This link's notification streams (temperature, battery). */
     @Volatile
@@ -140,13 +150,16 @@ class ThermometerBleManager(
             return
         }
         val replaced = this.device?.takeIf { !it.address.equals(device.address, ignoreCase = true) }
-        sessionJob?.cancel()
-        val gen = ++sessionGen
-        streams?.cancel()
+        val gen = synchronized(linkLock) {
+            sessionJob?.cancel()
+            streams?.cancel()
+            if (replaced != null) dropCoreThermometer()
+            ++sessionGen
+        }
         if (replaced != null) {
-            dropCoreThermometer()
             scope.launch { runCatching { transport.disconnect(replaced) } }
         }
+        answering = null
         this.device = device
         this.advertisedName = advertisedName
         userInitiated = false
@@ -244,7 +257,12 @@ class ThermometerBleManager(
         // late reading never reaches it.
         streams?.cancelAndJoin()
         val services = runCatching { transport.discoveredServices(device) }.getOrDefault(emptyList())
-        if (bridge.connectThermometer(device.address, services) == null) {
+        val session = currentCoroutineContext()
+        val model = synchronized(linkLock) {
+            session.ensureActive()
+            bridge.connectThermometer(device.address, services)
+        }
+        if (model == null) {
             check(services.isNotEmpty()) { "no services discovered" }
             // Retrying can't help: stop the session (off this coroutine, which
             // the stop cancels).
@@ -265,7 +283,10 @@ class ThermometerBleManager(
         val service = UUID.fromString(u.service)
         val notify = UUID.fromString(u.notify)
         val link = Job(scope.coroutineContext[Job])
-        streams = link
+        synchronized(linkLock) {
+            session.ensureActive()
+            streams = link
+        }
         val linkScope = CoroutineScope(scope.coroutineContext + link)
         stream(linkScope, device, service, notify, NotificationSource.THERMOMETER_NOTIFY)
         transport.enableNotifications(device, service, notify)
@@ -278,7 +299,13 @@ class ThermometerBleManager(
     /** Feed one characteristic's notifications to the core while the link lasts. */
     private fun stream(link: CoroutineScope, device: BleTransport.DeviceHandle, service: UUID, char: UUID, source: NotificationSource) {
         transport.observe(device, service, char)
-            .onEach { feedCore(source, it.data, it.atMs) }
+            .onEach {
+                val name = advertisedName
+                if (source == NotificationSource.THERMOMETER_NOTIFY && this.device === device && name != null) {
+                    answering = device.address to name
+                }
+                feedCore(source, it.data, it.atMs)
+            }
             .catch { Log.w(TAG, "Thermometer ${source.name} stream ended", it) }
             .launchIn(link)
     }
@@ -313,13 +340,16 @@ class ThermometerBleManager(
     /** The user disconnected: no reconnect. */
     fun disconnect() {
         userInitiated = true
-        sessionJob?.cancel()
-        sessionJob = null
         val d = device
-        streams?.cancel()
+        synchronized(linkLock) {
+            sessionJob?.cancel()
+            sessionJob = null
+            streams?.cancel()
+            device = null
+            answering = null
+            dropCoreThermometer()
+        }
         leaveRecording()
-        device = null
-        dropCoreThermometer()
         if (d != null) scope.launch { transport.disconnect(d) }
         _state.value = State.DISCONNECTED
     }

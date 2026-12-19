@@ -327,6 +327,107 @@ class ThermometerControllerTest {
         until("back") { fake.connects.size == 2 && linked() }
     }
 
+    /** #854's review: Disconnect or Forget while the connect is still out. */
+    @Test
+    fun `ending it during a pending connect leaves no link and remembers nothing`() {
+        for (end in listOf(ThermometerController::disconnect, ThermometerController::forget)) {
+            val t = FakeThermometer()
+            val c = controller(t)
+            t.advertising += DECENT
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            t.connectGate = gate
+            c.connect()
+            until("the connect out") { t.connects.size == 1 }
+            end(c)
+            gate.complete(Unit)
+            t.reads(20.0)
+            pass(120_000)
+            assertEquals(1, t.connects.size)
+            assertEquals(ThermometerBleManager.State.DISCONNECTED, manager.state.value)
+            assertTrue(t.enabled.isEmpty())
+            assertTrue(DECENT.address in t.disconnects)
+            assertNull(ui.value.rememberedThermometerAddress)
+        }
+    }
+
+    /** A reading still on its way to the app when the user forgets it. */
+    @Test
+    fun `a late first reading never brings a forgotten one back`() {
+        val c = controller()
+        fake.advertising += DECENT
+        c.connect()
+        until("the link") { linked() }
+        c.forget()
+        // The core's answer to a reading from just before the Forget.
+        val ready = """{"events":[{"type":"ThermometerReady","content":{"info":{"model":"decent-temp","name":"Decent Temp"}}}],"commands":[]}"""
+        lane.deliver(ready)
+        pass(60_000)
+        assertTrue("Thermometer ready: Decent Temp" in log, "control: it landed")
+        assertNull(ui.value.rememberedThermometerAddress)
+        // Nor does it pass for the next one's, before that one has answered.
+        fake.advertising.clear()
+        fake.advertising += MEATER
+        c.connect()
+        until("the next link") { linked() }
+        lane.deliver(ready)
+        pass(100)
+        assertNull(ui.value.rememberedThermometerAddress)
+    }
+
+    @Test
+    fun `one ended during a firmware flash stays off after it`() {
+        val c = controller()
+        remembered()
+        c.hydrate()
+        until("the link") { linked() }
+        c.onFirmwareFlash(true)
+        c.forget()
+        fake.advertising += DECENT
+        c.onFirmwareFlash(false)
+        pass(60_000)
+        assertEquals(1, fake.connects.size)
+    }
+
+    /** A DE1 disconnect resets the core; the thermometer's link and driver live on. */
+    @Test
+    fun `a core reset keeps the thermometer reading`() {
+        val c = controller()
+        remembered()
+        c.hydrate()
+        until("the link") { linked() }
+        fake.reads(40.0)
+        until("the reading") { views.lastOrNull()?.milkC == 40f }
+        lane.deliver(bridge.reset())
+        fake.reads(41.0)
+        until("the next reading") { views.last().milkC == 41f }
+        assertEquals(1, fake.connects.size)
+        // Its deadlines live on too.
+        tickAfter(5_100)
+        until("silence still noticed") { fake.connects.size == 2 && linked() }
+    }
+
+    @Test
+    fun `closing the session ends the link, the scan and every retry`() {
+        val c = controller()
+        remembered()
+        c.hydrate()
+        until("the link") { linked() }
+        fake.reads(40.0)
+        until("the reading") { views.lastOrNull()?.milkC == 40f }
+        c.close()
+        dispatcher.scheduler.runCurrent()
+        assertNull(views.last().milkC, "gone from the core")
+        views.clear()
+        fake.drop()
+        fake.reads(50.0)
+        fake.advertising += DECENT
+        c.kickReconnect(ReconnectTrigger.FOREGROUND)
+        c.connect()
+        pass(120_000)
+        assertEquals(1, fake.connects.size)
+        assertTrue(views.isEmpty(), "$views")
+    }
+
     /** Spec §3.1: the hub owns the probe and the stop. */
     @Test
     fun `a remote never connects one, and it comes back when the role ends`() {

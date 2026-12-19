@@ -387,6 +387,36 @@ class De1SubscriptionTest {
         m.close()
     }
 
+    /** #854's review: nothing shares the link with a steam or a shot. */
+    @Test
+    fun `the Bengle's subscribe waits until the DE1 is at rest`() {
+        val t = FakeTransport(failing = emptySet())
+        t.stateByte = 5 // Steam
+        val m = linked(t)
+        m.onMachineModel(BENGLE)
+        Thread.sleep(300)
+        assertEquals(0, t.bengleEnables())
+        t.stateByte = 2
+        runBlocking { m.readState() }
+        await("the subscription") { De1Uuids.BENGLE_SAMPLE in t.observed }
+        assertEquals(1, t.bengleEnables())
+        m.close()
+    }
+
+    /** One that never answers costs the link nothing: its drop reconnects as ever. */
+    @Test
+    fun `a Bengle's subscribe that hangs doesn't hold up a reconnect`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = linked(t)
+        t.bengleGate = kotlinx.coroutines.CompletableDeferred()
+        m.onMachineModel(BENGLE)
+        await("the try") { t.bengleEnables() == 1 }
+        t.enabled.clear()
+        t.drop()
+        await("the reconnect", 30_000) { t.enabled.toList() == table && m.state.value == De1BleManager.State.READY }
+        m.close()
+    }
+
     /** A stop goes first: the waiting subscribe gives the link up and is tried again. */
     @Test
     fun `a stop preempts the Bengle's subscribe, which is retried`() {

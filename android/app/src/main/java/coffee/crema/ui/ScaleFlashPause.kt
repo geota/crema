@@ -67,6 +67,12 @@ internal class ScaleFlashPause(
         }
     }
 
+    /** The user ended the device while paused (Disconnect, Forget): the end of
+     *  the flash doesn't bring it back. */
+    fun dropHeld() {
+        bringBack = false
+    }
+
     /**
      * A scale connect was asked for. While paused it is held for the end of
      * the flash and this answers true (the caller does nothing now).

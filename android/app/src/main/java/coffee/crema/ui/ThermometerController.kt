@@ -75,6 +75,10 @@ class ThermometerController internal constructor(
     }, label = "Thermometer", quietWhenUnwanted = true)
 
     private var scanTimeout: Job? = null
+
+    /** The scan under way. A match the scanner delivered just before a cancel
+     *  belongs to an older one, and is dropped. */
+    private var scanToken: Any? = null
     private var scanSinceMs: Long? = null
     private val kickDebouncer = KickDebouncer(nowMs)
 
@@ -121,8 +125,7 @@ class ThermometerController internal constructor(
 
     /** It answered: it connects by itself from now on. */
     private fun remember() {
-        val address = manager.connectedAddress ?: return
-        val name = manager.connectedName
+        val (address, name) = manager.answering ?: return
         manager.autoReconnectEnabled = true
         val st = uiState()
         if (st.rememberedThermometerAddress == address && st.rememberedThermometerName == name) return
@@ -145,6 +148,7 @@ class ThermometerController internal constructor(
         if (!allowed() || flashPause.holdConnect()) return
         freshSession()
         val prefixes = filters.name_prefixes
+        val token = Any().also { scanToken = it }
         manager.markScanning()
         scanSinceMs = nowMs()
         scanTimeout?.cancel()
@@ -164,7 +168,7 @@ class ThermometerController internal constructor(
         ) { device, name ->
             scope.launch {
                 // A cancel can land between the scanner's delivery and here.
-                if (!scanning() || !allowed() || flashPause.paused) return@launch
+                if (scanToken !== token || !scanning() || !allowed() || flashPause.paused) return@launch
                 scanTimeout?.cancel()
                 manager.connect(device, name)
             }
@@ -174,6 +178,7 @@ class ThermometerController internal constructor(
     /** Drop the link and keep the remembered thermometer. */
     fun disconnect() {
         resumeAfterRole = false
+        flashPause.dropHeld()
         drop()
     }
 
@@ -186,6 +191,7 @@ class ThermometerController internal constructor(
     }
 
     private fun drop() {
+        scanToken = null
         bleScanner.cancel(SCAN_LABEL)
         scanTimeout?.cancel()
         if (manager.state.value == ThermometerBleManager.State.IDLE) return
