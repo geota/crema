@@ -282,6 +282,13 @@ class HeadlessWindow(private val port: WindowPort) {
     /** Awake: the core's sleep time plus the slack, the last one known. */
     private var ceiling = 0L
 
+    /** Awake: the core's sleep time the window last saw. */
+    private var lastDue: Long? = null
+
+    /** Awake: the ceiling once a sleep time passed and the core counted down
+     *  again (its Sleep didn't land): later sleep times don't move it (#1015). */
+    private var firedCeiling: Long? = null
+
     private var startedWallMs = 0L
 
     /** [WINDOW_MAX_MS] after the start, monotonic: the window ends then. */
@@ -290,6 +297,10 @@ class HeadlessWindow(private val port: WindowPort) {
     /** What [update] last showed and armed. */
     private var shownView: WindowView? = null
     private var shownUntil = Long.MIN_VALUE / 2
+    /** A backstop alarm is armed and hasn't fired: one that fired is used
+     *  up, so the next [update] arms one again however little the deadline
+     *  moved (#1029 1027-12). */
+    private var backstopArmed = false
     private var readyInMin: Int? = null
 
     /** A window is running. */
@@ -357,6 +368,7 @@ class HeadlessWindow(private val port: WindowPort) {
         readyInMin = null
         shownView = null
         shownUntil = Long.MIN_VALUE / 2
+        backstopArmed = false
         startedWallMs = port.wallNow()
         phase = Phase.Starting
         windowEnd = port.now() + WINDOW_MAX_MS
@@ -480,6 +492,9 @@ class HeadlessWindow(private val port: WindowPort) {
         if (!live || id != windowId || phase != Phase.Awake) return
         if (!forward(WindowReason.WidgetWake, user = true)) return
         port.keepAwake()
+        // The user's own Keep awake: the core's next sleep time counts.
+        lastDue = null
+        firedCeiling = null
         drive()
     }
 
@@ -685,9 +700,20 @@ class HeadlessWindow(private val port: WindowPort) {
         return true
     }
 
+    /**
+     * The window that built the session ended, and its end is still on its
+     * way to the session owner while this newer window runs on the same
+     * session (a queued action started it): this window owns the session
+     * now, so its own end ends it (#1029 1027-11).
+     */
+    fun adoptSession() {
+        if (live) builtSession = true
+    }
+
     /** The backstop alarm for window [id] fired. */
     fun onBackstop(id: Int) {
         if (!live || id != windowId) return
+        backstopArmed = false
         drive()
     }
 
@@ -713,6 +739,8 @@ class HeadlessWindow(private val port: WindowPort) {
         phase = Phase.Awake
         wasAwake = true
         ceiling = port.now() + UNATTENDED_FALLBACK_MS
+        lastDue = null
+        firedCeiling = null
         port.log("Headless window $windowId: the DE1 is awake")
     }
 
@@ -788,7 +816,20 @@ class HeadlessWindow(private val port: WindowPort) {
                 return false
             }
             Phase.Awake -> {
-                port.sleepDueMs()?.let { ceiling = it + CEILING_SLACK_MS }
+                port.sleepDueMs()?.let { due ->
+                    // The core's sleep time passed and it counted down again:
+                    // its Sleep went out and the DE1 stayed awake. The window
+                    // keeps that ceiling, so an unconfirmed Sleep can't rearm
+                    // the window, the wake lock and the backstop again and
+                    // again (#1015). Use before the time passes still moves it.
+                    val previous = lastDue
+                    if (firedCeiling == null && previous != null && now >= previous && due > previous) {
+                        firedCeiling = previous + CEILING_SLACK_MS
+                        port.log("Headless window $windowId: the core's Sleep didn't land")
+                    }
+                    lastDue = due
+                    ceiling = firedCeiling ?: (due + CEILING_SLACK_MS)
+                }
                 if (now >= ceiling) {
                     if (!detached) port.notice(WindowNotice.StillAwake)
                     end()
@@ -807,14 +848,17 @@ class HeadlessWindow(private val port: WindowPort) {
         val current = phase ?: return
         val until = nextDeadline()
         val view = view(current)
-        val moved = kotlin.math.abs(until - shownUntil) > REARM_SLACK_MS
+        val moved = kotlin.math.abs(until - shownUntil) > REARM_SLACK_MS || !backstopArmed
         if (view == shownView && !moved) return
         shownView = view
         if (moved) shownUntil = until
         // The lock outlasts the deadline by the slack, so a deadline that
         // moved on by less than it is still covered.
         port.show(view, shownUntil + REARM_SLACK_MS)
-        if (moved) port.armBackstop(windowId, shownUntil)
+        if (moved) {
+            port.armBackstop(windowId, shownUntil)
+            backstopArmed = true
+        }
     }
 
     private fun view(current: Phase): WindowView {

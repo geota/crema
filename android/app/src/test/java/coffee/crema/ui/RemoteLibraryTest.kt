@@ -35,7 +35,7 @@ class RemoteLibraryTest {
     )
 
     /** This device as a remote of "Kitchen tablet", whose Brew has bag [bagId] named [bagName]. */
-    private fun remote(bagId: String?, bagName: String?): MainUiState = own().copy(
+    private fun remote(bagId: String?, bagName: String?): MainUiState = own().run { copy(
         mirror = MirroredSettings(
             snapshot = v4Snapshot().copy(
                 activeBeanId = bagId, activeBagName = bagName,
@@ -45,8 +45,10 @@ class RemoteLibraryTest {
             ),
             hubName = "Kitchen tablet",
         ),
-        mirroringPrimaryName = "Kitchen tablet",
-    ).effective()
+        multiDevice = multiDevice.copy(
+            mirroringPrimaryName = "Kitchen tablet",
+        ),
+    ) }.effective()
 
     @Test
     fun `a remote's shot names the hub's bag, never its own copy`() {

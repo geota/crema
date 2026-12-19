@@ -250,7 +250,7 @@ class GrinderControllerTest {
     fun aRemoteNeverConnects() {
         val fake = FakeGrinder()
         val (c, _) = controller(fake)
-        ui.update { it.copy(proxyRole = "secondary", rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
+        ui.update { it.copy(multiDevice = it.multiDevice.copy(proxyRole = "secondary"), rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
         c.hydrate()
         c.connect()
         pass(200)
@@ -371,10 +371,10 @@ class GrinderControllerTest {
         c.pauseFollowing(false)
         until("resumed") { ui.value.qcGrind == "490" }
         // A switch to remote drops the link from the core; back, it returns (review #555).
-        ui.update { it.copy(proxyRole = "secondary") }
+        ui.update { it.copy(multiDevice = it.multiDevice.copy(proxyRole = "secondary")) }
         c.syncCoreLink()
         assertEquals(null, links.last())
-        ui.update { it.copy(proxyRole = "normal") }
+        ui.update { it.copy(multiDevice = it.multiDevice.copy(proxyRole = "normal")) }
         c.syncCoreLink()
         assertEquals("grinder:motto", links.last())
     }

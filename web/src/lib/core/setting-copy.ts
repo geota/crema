@@ -11,7 +11,7 @@ import { settingCopyJson } from '#lib/wasm/de1_wasm.js';
 const cache = new Map<string, SettingCopy>();
 
 /** The core's words for `setting` (its `CommonSettings` JSON key). */
-export function settingCopy(setting: 'flowEstimateStop'): SettingCopy {
+export function settingCopy(setting: 'flowEstimateStop' | 'wakeMachineWithSaver'): SettingCopy {
 	let copy = cache.get(setting);
 	if (!copy) {
 		copy = JSON.parse(settingCopyJson(JSON.stringify({ setting }))) as SettingCopy;

@@ -333,7 +333,7 @@ class RelayedVerbPrimaryDispatchTest {
     @Test
     fun `the paired remote is listed under Remotes connected`() {
         VmHarness.idle()
-        assertEquals(listOf(RemoteClient("phone-1", "Phone", canControl = true)), vm.ui.value.remotes)
+        assertEquals(listOf(RemoteClient("phone-1", "Phone", canControl = true)), vm.ui.value.multiDevice.remotes)
     }
 
     /** AC-43 (relay v4 R4), the hub half: a relayed steam, hot-water or

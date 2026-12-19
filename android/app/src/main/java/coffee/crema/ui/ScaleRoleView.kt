@@ -24,7 +24,7 @@ internal data class ScaleRoleView(
 internal fun MainUiState.scaleRoleView(role: ScaleRole): ScaleRoleView {
     val cup = role == ScaleRole.Cup
     val kind = if (cup) "Brew scale" else "Dose scale"
-    val remote = proxyRole == "secondary"
+    val remote = multiDevice.proxyRole == "secondary"
     val link = if (cup) scaleState else doseScale.link
     val reconnecting = if (cup) scaleReconnecting else doseScale.reconnecting
     val address = if (remote) null else if (cup) rememberedScaleAddress else doseScale.rememberedAddress

@@ -273,7 +273,7 @@ private fun ScaleRowFor(
     onConnect: (String) -> Unit,
     modifier: Modifier,
 ) {
-    val remote = ui.proxyRole == "secondary"
+    val remote = ui.multiDevice.proxyRole == "secondary"
     val link = ui.scaleLink(role)
     val connected = link == ScaleLink.CONNECTED
     val brew = role == ScaleRowRole.BREW
@@ -595,7 +595,7 @@ internal fun ScaleSettingsBody(
     phone: Boolean,
     onConnect: (String) -> Unit,
 ) {
-    val remote = ui.proxyRole == "secondary"
+    val remote = ui.multiDevice.proxyRole == "secondary"
     val brew = role == ScaleRowRole.BREW
     val link = ui.scaleLink(role)
     val connected = link == ScaleLink.CONNECTED

@@ -393,6 +393,27 @@ fn the_users_edit_wins_and_an_echo_is_not_one() {
     );
 }
 
+/// #1095: a shell still on the bulk setter sends a typed time with the
+/// targets. With 60 s the user's and 32 s from milk, 45 s is neither: it is
+/// the user's new time, not swallowed; an echo of either stays none.
+#[test]
+fn a_distinct_time_through_the_targets_is_the_users() {
+    let mut core = ready();
+    let _ = weigh(&mut core, 142.0, 1_000);
+    assert!(timeouts(&core.set_steam_hotwater_targets(&targets(148.0, 60.0))).is_empty());
+    assert_eq!(status(&core), SteamMilkStatus::Set);
+    let mut typed = core.set_steam_hotwater_targets(&targets(148.0, 45.0));
+    assert_eq!(timeouts(&typed), [45.0]);
+    report(&mut core, &mut typed, true);
+    assert_eq!(status(&core), SteamMilkStatus::Manual);
+    let kept = core
+        .user_session
+        .steam_hotwater_targets
+        .as_ref()
+        .map(|t| t.steam_timeout_s);
+    assert_eq!(kept, Some(45.0), "the user's time now");
+}
+
 #[test]
 fn turning_it_off_restores_the_users_time_on_the_idle_rule() {
     let mut core = ready();

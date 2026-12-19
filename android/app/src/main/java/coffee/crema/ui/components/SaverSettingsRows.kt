@@ -97,7 +97,7 @@ internal fun SaverSettingsRows(controller: SaverController, style: CremaStepperS
             FolderListing.NotChosen -> "Choose a folder under Pictures. New photos appear by themselves."
             FolderListing.Missing -> "Folder not found · Choose again"
             is FolderListing.Ready -> {
-                val total = if (listing.total > FOLDER_PHOTO_CAP) "Showing the newest ${listing.photos.size} of ${listing.total}" else "$count photos"
+                val total = if (listing.total > folderPhotoCap) "Showing the newest ${listing.photos.size} of ${listing.total}" else "$count photos"
                 "${if (count == 0) "No photos in ${listing.name}" else total} · stays in sync · checked ${saverClockText(listing.checkedAtMs)}"
             }
         }

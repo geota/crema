@@ -426,7 +426,7 @@ class LibraryController(
     ): T = coffee.crema.persist.StoreLock.mutex.withLock {
         val owner = synchronized(recipeRouteLock) {
             val state = uiState()
-            check((!route || recipeRouteOpen && !recipeRouteClosing) && !restoreRunning() && state.mirror == null && !state.replayPrimary)
+            check((!route || recipeRouteOpen && !recipeRouteClosing) && !restoreRunning() && state.mirror == null && !state.multiDevice.replayPrimary)
             preflight()
             uiStore.beginRecipeCut()
         }
@@ -475,7 +475,7 @@ class LibraryController(
         atMs: Long = System.currentTimeMillis(),
     ) {
         awaitRows()
-        check(historyStore.supportsRuns && uiState().mirror == null && !uiState().replayPrimary)
+        check(historyStore.supportsRuns && uiState().mirror == null && !uiState().multiDevice.replayPrimary)
         synchronized(recipeRouteLock) {
             check(!recipeRouteClosing && !recipeRouteReady && !recipeResumeUncertain)
             recipeRouteOpen = true
@@ -733,7 +733,7 @@ class LibraryController(
     internal fun afterCoreOutputApplied() {
         if (!recipeRouteOpen || !recipeRouteReady) return
         val state = uiState()
-        if (state.mirror == null && !state.replayPrimary && bridge.recipePendingKind() == "session") {
+        if (state.mirror == null && !state.multiDevice.replayPrimary && bridge.recipePendingKind() == "session") {
             signalRecipeDrain()
         }
     }
@@ -4964,7 +4964,7 @@ class LibraryController(
         // too, so none waits in the core's one-shot ordinary slot. No
         // identity: nothing recordable was queued (a cleaning run, no
         // telemetry, or no route), and the ordinary take below applies.
-        if (recipeCapture != null && recipeRouteOpen && s.mirror == null && !s.replayPrimary) {
+        if (recipeCapture != null && recipeRouteOpen && s.mirror == null && !s.multiDevice.replayPrimary) {
             val ctx = ShotCaptureContext(completedAt = now, id = shotId, barista = s.baristaName.trim().ifEmpty { null },
                 machine = liveMachine(), replay = false, mirrorCopy = false)
             val fallback = s.profiles.firstOrNull { it.id == s.activeProfileId }?.dose
@@ -4972,7 +4972,7 @@ class LibraryController(
             queueRecipeCompletion(recipeCapture, RecipePhysicalContext(ctx, fallback, facts))
             return
         }
-        val effects = shotEffects(disposition, recordedHere = s.mirror == null, replay = s.replayPrimary)
+        val effects = shotEffects(disposition, recordedHere = s.mirror == null, replay = s.multiDevice.replayPrimary)
         // SkipCleaning: machine maintenance runs in the DE1's Espresso state, so a
         // cleaning/backflush profile would be recorded as a shot — skip the
         // capture entirely (no history row, no Visualizer, no bean debit;
@@ -4983,7 +4983,7 @@ class LibraryController(
             // completion (web takes it whatever the disposition too). Nothing
             // was ground for it: the grind before it goes back (review #554 S2).
             runCatching {
-                val taken = bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ShotCaptureContext(completedAt = now, replay = s.replayPrimary)))
+                val taken = bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ShotCaptureContext(completedAt = now, replay = s.multiDevice.replayPrimary)))
                 ((json.parseToJsonElement(taken) as? JsonObject)?.get("id") as? JsonPrimitive)
                     ?.takeIf { it.isString }?.content?.let { bridge.releaseShotGrind(it) }
             }
@@ -5006,7 +5006,7 @@ class LibraryController(
             // carries the serial the server verifies.
             machine = liveMachine(),
             // A replay's row carries the replay mark (#488 batch 6).
-            replay = s.replayPrimary,
+            replay = s.multiDevice.replayPrimary,
             // A remote's copy of the hub's shot carries the mirror-copy mark
             // (#488 follow-up 51): a History move of it then moves nothing.
             mirrorCopy = s.mirror != null,
@@ -5100,7 +5100,7 @@ class LibraryController(
             keptSave = scope.launch { persistHistory() }
             cut.say()
             kept(row, effects)
-            if (s.mirror == null && !s.replayPrimary) onShotKept(shot)
+            if (s.mirror == null && !s.multiDevice.replayPrimary) onShotKept(shot)
         }
         // Persist the learned SAW drip model — a weight-stopped shot just
         // added a training sample in the core.
@@ -5130,7 +5130,7 @@ class LibraryController(
         val s = uiState()
         val recorded = captureShot?.takeIf { it.first == id }?.second
         captureShot = null
-        if (jsonl.isBlank() || s.bleSessionsKeep == coffee.crema.ble.BleSessionRecorder.SESSIONS_OFF || s.replayPrimary || s.mirror != null) return
+        if (jsonl.isBlank() || s.bleSessionsKeep == coffee.crema.ble.BleSessionRecorder.SESSIONS_OFF || s.multiDevice.replayPrimary || s.mirror != null) return
         // The shot-context line after the core's prelude (#872): the line web
         // writes too, so a replay restores the shot's selections on both.
         val line = if (recorded != null && toMs != null) captureContextLine(recorded, atStart, toMs) else null
@@ -5535,8 +5535,11 @@ class LibraryController(
         }
         val target = draft.applyTo(shot, freshBean)
         if (target == shot) return unchanged
-        // A recipe-captured row has its own writer (#1034): never the flat update below.
-        if (recipeRouteOpen && historyStore.isNativeCaptureRow(id)) return saveNativeShotEdits(id, shot, target, draft, freshBean)
+        // A recipe-captured row has its own writer (#1034): never the flat
+        // update below, which refuses it. Whatever the route: a session that
+        // boots the facade on a history with recipe shots (a remote, the
+        // build switch off) still saves their notes (#1086).
+        if (historyStore.isNativeCaptureRow(id)) return saveNativeShotEdits(id, shot, target, draft, freshBean)
         if (shot.isManualLog && target.completedAtMs != shot.completedAtMs &&
             brewDateError(target.completedAtMs, nowMs) != null
         ) return refusal
@@ -5701,12 +5704,24 @@ class LibraryController(
         return coffee.crema.history.ShotSaveResult.Saved
     }
 
-    /** Test-enabled native annotation route: no staged flat row or side file,
-     * projection only after the authoritative raw patch succeeds. */
+    /** Test seam: runs as a list edit's native patch starts, before its write. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var beforeNativeEditForTest: suspend () -> Unit = {}
+
+    /** A recipe-captured row's annotation edit, through its native patch: no
+     * staged flat row or side file, projection only after the authoritative
+     * raw patch succeeds. Whatever the route, as [saveShotEdits] (#1086): the
+     * flat update refuses the row. False for any other row. */
     private fun editNativeIfEnabled(id: String, transform: (ShotRow) -> ShotRow, after: () -> Unit = {}): Boolean {
-        if (!recipeRouteOpen || !historyStore.isNativeCaptureRow(id)) return false
-        uiStore.requireLibraryWritable()
+        if (!historyStore.isNativeCaptureRow(id)) return false
+        // A capture waiting to be saved fences the library: declined, as the
+        // sheet's Save is, never a crash on the UI thread (#1096 review).
+        if (uiStore.recipeLibraryBlocked) {
+            notify("A recipe shot is still being saved. Try again in a moment.")
+            return true
+        }
         recipeWorkForTest = scope.launch {
+            beforeNativeEditForTest()
             runCatching { historyStore.editNativeMetadata(id, transform) }
                 .onSuccess { if (it != null) after() }
                 .onFailure { appendLog("Native shot edit blocked: ${it.message}") }
@@ -5717,8 +5732,14 @@ class LibraryController(
     /** Apply a user rating / tasting-notes edit to a logged shot. Persisted.
      *  An already-uploaded shot mirrors the edit to Visualizer (soft). */
     fun updateShot(id: String, rating: Int, notes: String) {
-        if (editNativeIfEnabled(id, { it.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = notes.ifBlank { null }) },
-                { resendDecent(id) })) return
+        // The native patch runs later, off this thread: the notes the caller
+        // read go in only if they are an edit, so a quick rating never puts
+        // back notes a Save landed meanwhile (#1096 review).
+        val shown = findShot(id)?.notes
+        val newNotes = notes.ifBlank { null }
+        if (editNativeIfEnabled(id, { row ->
+                row.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = if (newNotes != shown) newNotes else row.notes)
+            }, { resendDecent(id) })) return
         val marked = markForVisualizer(id, annotations = true)
         historyStore.update(id) { it.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = notes.ifBlank { null }) }
         saveMarkedEdit(marked)

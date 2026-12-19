@@ -105,7 +105,7 @@ fun MainUiState.doseStepperLine(): DoseStepperLine {
         doseName = doseName,
         yieldG = resolvedCup?.yieldG?.value,
         cupScaleHere = scaleState == coffee.crema.ble.ScaleBleManager.State.READY,
-        remote = proxyRole == "secondary",
+        remote = multiDevice.proxyRole == "secondary",
         g = { v -> convertWeight(v, weightUnit).let { "${it.value} ${it.unit}" } },
         clock = ::shortClock,
     )

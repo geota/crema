@@ -273,7 +273,7 @@ internal class RemoteConfigController(
             when {
                 role != "secondary" -> s.copy(mirror = null, adoptPrompt = null)
                 refind && s.mirror != null -> s.copy(mirror = s.mirror.reconnectingNow().copy(frozen = false), adoptPrompt = null)
-                else -> s.copy(mirror = MirroredSettings(hubName = s.mirroringPrimaryName), adoptPrompt = null)
+                else -> s.copy(mirror = MirroredSettings(hubName = s.multiDevice.mirroringPrimaryName), adoptPrompt = null)
             }
         }
         if (cancelled) {

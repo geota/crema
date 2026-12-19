@@ -175,7 +175,7 @@ val BLUETOOTH_GRINDER_MODELS: Set<String> = setOf(GrinderController.GRINDER_MODE
  * rail" switch: someone with only a Niche Zero never sees it.
  */
 val MainUiState.hasBluetoothGrinder: Boolean
-    get() = proxyRole != "secondary" &&
+    get() = multiDevice.proxyRole != "secondary" &&
         grinders.any { it.isLive && (it.presetId in BLUETOOTH_GRINDER_MODELS || it.id == grinderLinkedId) }
 
 /** The Devices sheet's grinder row and the rail's grinder dot show: the switch

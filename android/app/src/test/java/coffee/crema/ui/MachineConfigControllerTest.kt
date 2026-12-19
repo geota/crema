@@ -29,6 +29,20 @@ class MachineConfigControllerTest {
     private val state = MutableStateFlow(MainUiState())
     private var refusing: Setting? = null
 
+    /** The bridge's steam setters, in order, around the host core. */
+    private val steamCalls = mutableListOf<String>()
+    private val bridge = object : CremaBridge() {
+        override fun setSteamTime(seconds: Float): String {
+            steamCalls += "setSteamTime($seconds)"
+            return super.setSteamTime(seconds)
+        }
+
+        override fun setSteamHotwaterTargets(targetsJson: String): String {
+            steamCalls += "setSteamHotwaterTargets"
+            return super.setSteamHotwaterTargets(targetsJson)
+        }
+    }
+
     /** The state the stop targets were last pushed from. */
     private var pushed: MainUiState? = null
 
@@ -49,7 +63,7 @@ class MachineConfigControllerTest {
             profileWriteFailed = { "" },
             dispatcher = laneDispatcher,
         ),
-        bridge = CremaBridge(), // the host build of the core
+        bridge = bridge, // the host build of the core
         json = coreJson,
         uiState = { state.value },
         updateUi = { transform -> state.update(transform) },
@@ -70,6 +84,16 @@ class MachineConfigControllerTest {
 
     @AfterTest
     fun tearDown() = scope.coroutineContext[Job]!!.cancel()
+
+    /** #1095: a steam time edit is the user's own (`set_steam_time`), which
+     *  wins over a time set from milk weight; the other packet fields still
+     *  go in the targets. */
+    @Test
+    fun `a steam time edit goes as the user's, the steam temperature in the targets`() {
+        controller.commitConfig(MachineCommand.SetQc(QcField.STEAM_TIME, 33f))
+        controller.commitConfig(MachineCommand.SetQc(QcField.STEAM_TEMP, 150f))
+        assertEquals(listOf("setSteamTime(33.0)", "setSteamHotwaterTargets"), steamCalls)
+    }
 
     @Test
     fun `a new active profile persists, then its recipe becomes the stop targets`() {

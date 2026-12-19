@@ -67,6 +67,8 @@ impl CremaCore {
                 ) {
                     self.idle_sleep.note_attended();
                     self.power_attended();
+                    // A Bengle found awake is someone's now (#1104 review 2).
+                    self.bengle_found_awake = false;
                 }
                 // No presence poke into a DE1 a firmware flash holds (its
                 // transfer, erase hold or reboot window): the activity still

@@ -14,12 +14,15 @@
 	import StSelect from './StSelect.svelte';
 	import StStepper from './StStepper.svelte';
 	import SaverPhotoRows from './SaverPhotoRows.svelte';
+	import { settingCopy } from '#lib/core/setting-copy.js';
 
 	const settings = getSettingsStore();
 	const saverPrefs = getSaverPrefs();
 	const prefs = $derived(settings.current);
 	const p = $derived(saverPrefs.current);
 	const saverMin = $derived(prefs.screensaverAfterMin);
+	// The words both shells show (#1088).
+	const wakeCopy = settingCopy('wakeMachineWithSaver');
 
 	const CORNERS: { value: SaverCorner; label: string }[] = [
 		{ value: 'bottomLeft', label: 'Bottom left' },
@@ -74,15 +77,12 @@
 		</div>
 	{/snippet}
 </StRow>
-<StRow
-	title="Wake machine with screensaver"
-	sub="Tapping the screensaver also wakes the DE1 when Crema's idle timer put it to sleep, and it starts heating. A sleep chosen at the machine, with the power button or by the schedule stays. Off: a tap only dismisses the screensaver."
->
+<StRow title={wakeCopy.title} sub={wakeCopy.sub}>
 	{#snippet control()}
 		<StToggle
 			on={prefs.wakeMachineWithSaver}
 			onChange={(v) => settings.set('wakeMachineWithSaver', v)}
-			label="Wake machine with screensaver"
+			label={wakeCopy.title}
 		/>
 	{/snippet}
 </StRow>

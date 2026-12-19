@@ -158,8 +158,12 @@ internal class MachineConfigController(
             is MachineCommand.SetQc -> {
                 persistPrefs()
                 when (cmd.field) {
+                    // The user's steam time wins over one set from milk weight,
+                    // even an equal one: it goes as theirs, not in the targets
+                    // (#847, #1095).
+                    QcField.STEAM_TIME -> lane.route("Set steam time") { bridge.setSteamTime(cmd.value) }
                     // One read-modify-write packet carries these and the dose.
-                    QcField.STEAM_TIME, QcField.STEAM_TEMP, QcField.HOT_WATER_TEMP -> applySteamHotWater()
+                    QcField.STEAM_TEMP, QcField.HOT_WATER_TEMP -> applySteamHotWater()
                     QcField.HOT_WATER_VOLUME -> {
                         // A bare volume edit (no remote sends one since relay v4):
                         // it switched the dose to volume mode (`applyTo`).

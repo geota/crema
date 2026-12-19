@@ -322,6 +322,21 @@ const CLEARED_DE1_READOUT = {
  */
 const SCALE_LOW_BATTERY_PCT = 25;
 
+/** The RequestedState byte for Sleep (`de1_protocol::requested_state`). */
+const REQUESTED_SLEEP = 0;
+
+/**
+ * States a Sleep goes out from: resting (as the core's power fence admits
+ * it) or already asleep.
+ */
+const SLEEP_FROM: ReadonlySet<string> = new Set([
+	'Idle',
+	'SchedIdle',
+	'Refill',
+	'Sleep',
+	'GoingToSleep'
+]);
+
 /** The question a user Disconnect asks while the machine pours (#320). */
 export const DISCONNECT_WHILE_POURING = {
 	title: 'Disconnect while pouring?',
@@ -2004,6 +2019,20 @@ export class CremaApp {
 				// the head of the queue; the core hears the outcome below.
 				const idleOnly = command.content.target === WriteTarget.De1ShotSettingsWhenIdle;
 				const idleLink = this.#de1Link;
+				// A Sleep queued while the DE1 rested or slept (the idle timer,
+				// the schedule, the button) goes out only if it still does on
+				// this connection when the Sleep reaches the head of the queue:
+				// a shot started at the group head while it waited behind
+				// another write is never slept (#1104 review 1). One asked
+				// while the machine works is the user's own, and goes as asked.
+				const sleep =
+					command.content.target === WriteTarget.De1RequestedState &&
+					command.content.data.length === 1 &&
+					command.content.data[0] === REQUESTED_SLEEP &&
+					SLEEP_FROM.has(this.state.current.machineStateName ?? '');
+				// The guard held it: surely not written (else the outcome is
+				// unknown, #1095).
+				let held = false;
 				const guard =
 					profileBatch !== null
 						? () => {
@@ -2011,9 +2040,20 @@ export class CremaApp {
 								return !skipped;
 							}
 						: idleOnly
-							? () =>
-									this.state.current.machineStateName === 'Idle' && idleLink === this.#de1Link
-							: undefined;
+							? () => {
+									held =
+										this.state.current.machineStateName !== 'Idle' || idleLink !== this.#de1Link;
+									return !held;
+								}
+							: sleep
+								? () => {
+										const ok =
+											SLEEP_FROM.has(this.state.current.machineStateName ?? '') &&
+											idleLink === this.#de1Link;
+										if (!ok) this.state.log('Sleep not sent: the DE1 is busy now');
+										return ok;
+									}
+								: undefined;
 				// The result is recorded inside the queued step (`settled`), so a
 				// failure stops this batch before its next write checks the guard.
 				let outcome: ProfileWriteOutcome | null = null;
@@ -2039,7 +2079,11 @@ export class CremaApp {
 					this.applyCoreOutput(await this.core.onMmrWriteResult(data, delivered));
 				}
 				if (idleOnly) {
-					this.applyCoreOutput(await this.core.shotSettingsWriteResult(data, delivered));
+					this.applyCoreOutput(
+						delivered || held
+							? await this.core.shotSettingsWriteResult(data, delivered)
+							: await this.core.shotSettingsWriteUnknown(data)
+					);
 				}
 				if (profileBatch !== null) {
 					if (skipped) break;
@@ -3374,6 +3418,16 @@ export class CremaApp {
 			})
 		);
 		await this.refreshHotWaterTarget();
+	}
+
+	/**
+	 * The user's steam time (the Steam time steppers, which persist it), sent
+	 * as theirs (`set_steam_time`): it wins over a time set from milk weight,
+	 * even an equal one (#847, #1095). The other packet fields go through
+	 * {@link pushSteamHotwater}.
+	 */
+	async setSteamTime(seconds: number): Promise<void> {
+		this.applyCoreOutput(await this.core.setSteamTime(seconds));
 	}
 
 	/**

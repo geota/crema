@@ -134,7 +134,7 @@ class RemoteEditFlowTest {
     fun `view-only sends nothing`() {
         fixture.viewOnly = true
         val vm = fixture.start()
-        VmHarness.idleUntil("view-only") { vm.ui.value.mirrorViewOnly }
+        VmHarness.idleUntil("view-only") { vm.ui.value.multiDevice.mirrorViewOnly }
         vm.stopShot()
         vm.setStopOnWeight(true)
         vm.setQcGrind(14f)
@@ -255,12 +255,12 @@ class RemoteEditFlowTest {
         fixture.holdReplies = false
         fixture.hubConfig = coreJson.encodeToString(ConfigSnapshot.serializer(), base.copy(rev = 0))
         fixture.restart()
-        VmHarness.idleUntil("the remote to notice") { vm.ui.value.mirrorReconnecting }
+        VmHarness.idleUntil("the remote to notice") { vm.ui.value.multiDevice.mirrorReconnecting }
         val slice = assertNotNull(VmHarness.ownState(vm).mirror)
         assertEquals(setOf(Setting.STOP_ON_WEIGHT), slice.unconfirmed, "pending became unconfirmed")
         assertEquals(true, vm.ui.value.stopOnWeight, "kept on screen")
         assertEquals(SettingAvailability.OFFLINE, availability(vm, Setting.STOP_ON_WEIGHT))
-        untilClock("the reattach") { fixture.hub.remotes().isNotEmpty() && !vm.ui.value.mirrorReconnecting }
+        untilClock("the reattach") { fixture.hub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         VmHarness.idleUntil("the attach snapshot") { VmHarness.ownState(vm).mirror?.unconfirmed?.isEmpty() == true }
         assertEquals(false, vm.ui.value.stopOnWeight, "the restarted hub's value")
         assertEquals(SettingAvailability.VIA_HUB, availability(vm, Setting.STOP_ON_WEIGHT))

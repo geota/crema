@@ -108,6 +108,8 @@ class VisualizerOwnStateTest {
         historyRefused: () -> Boolean = { false },
         awaitRows: suspend () -> Unit = {},
         onSignedIn: () -> Unit = {},
+        revoke: suspend (String) -> Unit = {},
+        outlive: CoroutineScope = CoroutineScope(job + Dispatchers.Default),
     ) = VisualizerSync(
         store = store,
         client = client,
@@ -129,6 +131,8 @@ class VisualizerOwnStateTest {
         historyRefused = historyRefused,
         awaitRows = awaitRows,
         onSignedIn = onSignedIn,
+        revoke = revoke,
+        outlive = outlive,
     )
 
     @After
@@ -422,6 +426,22 @@ class VisualizerOwnStateTest {
         runBlocking { s.load() }
         // The raw file: a store load purges a save's temp file, so it can't poll mid-save.
         waitFor("signed out") { "accessToken" !in file.readText() }
+    }
+
+    /** #964: an erase whose ViewModel ended meanwhile still revokes the
+     * token on the server: the revoke runs on the process, not the ended scope. */
+    @Test
+    fun `erase revokes the token even when the ViewModel's scope has ended`() {
+        seed(saved)
+        val revoked = CopyOnWriteArrayList<String>()
+        val vm = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val s = sync(scope = vm, revoke = { revoked += it })
+        runBlocking { s.load() }
+        vm.cancel()
+        runBlocking { s.eraseAll() }
+        settle()
+        waitFor("the revoke") { revoked.isNotEmpty() }
+        assertEquals(listOf("old-token"), revoked.toList())
     }
 
     @Test
