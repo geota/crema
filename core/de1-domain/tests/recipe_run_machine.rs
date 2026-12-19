@@ -360,6 +360,55 @@ fn steam_under_5_s_is_a_purge_and_changes_nothing() {
     assert!(flow(&mut run, &f, 0, 9_000).1.is_empty());
 }
 
+/// The step whose values go to the DE1 (§3.6) is the one a steam counts
+/// for, and `in_progress` says when its heater may warm.
+#[test]
+fn the_pending_steam_is_the_step_a_steam_counts_for() {
+    let mut second = steam("s_milk0002");
+    second["milk"] = json!("oat");
+    second["steamS"] = json!(30);
+    second["steamTempC"] = json!(150);
+    let mut run = armed(doc(
+        json!([shot("s_shot0001"), steam("s_milk0001"), second]),
+        Value::Null,
+    ));
+    let first = run.pending_steam().expect("before the shot");
+    assert_eq!(first.step_id, "s_milk0001");
+    assert_eq!((first.milk_g, first.steam_s), (Some(130.0), None));
+    assert_eq!(first.finish_c, 60.0, "no milk named: 60 °C");
+    assert!(!first.in_progress, "only armed");
+
+    let _ = flow(
+        &mut run,
+        &ended(MachineSession::Steam, "steam:a"),
+        1_000,
+        20_000,
+    );
+    let next = run.pending_steam().expect("the second");
+    assert_eq!(next.step_id, "s_milk0002");
+    assert_eq!((next.steam_s, next.steam_temp_c), (Some(30.0), Some(150.0)));
+    assert_eq!(next.finish_c, 55.0, "oat");
+    assert!(next.in_progress);
+
+    let _ = act(&mut run, RunActionKind::Pause, 40_000);
+    assert!(run.pending_steam().is_some_and(|s| s.in_progress), "paused");
+    let _ = act(&mut run, RunActionKind::End, 41_000);
+    assert!(run.pending_steam().is_none());
+}
+
+/// What a run holds on the machine asks this, with no tick to close it.
+#[test]
+fn a_run_left_alone_is_due_to_time_out_before_its_tick() {
+    let mut run = armed(flat_white());
+    let limit = de1_domain::RUN_TIMEOUT_MS;
+    assert!(!run.timeout_due(now(limit * 2)), "armed never times out");
+    let _ = act(&mut run, RunActionKind::Start, 1_000);
+    assert!(!run.timeout_due(now(limit + 999)));
+    assert!(run.timeout_due(now(limit + 1_000)));
+    assert!(closed(&run.tick(now(limit + 1_000))).is_some());
+    assert!(!run.timeout_due(now(limit * 3)), "closed");
+}
+
 #[test]
 fn a_discarded_shot_leaves_its_step_to_do_until_it_is_kept() {
     let mut run = armed(flat_white());

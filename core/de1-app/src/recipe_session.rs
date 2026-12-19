@@ -6,8 +6,8 @@ use std::time::Duration;
 
 mod capture_wire;
 mod origins;
+mod rowless_flow;
 mod shot_prepare;
-mod water_flow;
 
 pub use capture_wire::{
     RecipeShotHandoff, recipe_entry_session_capture_json, recipe_entry_unowned_json,
@@ -580,7 +580,7 @@ impl CremaCore {
 
     /// A physical start of a `kind` flow claims the step it counts for
     /// (§3.9). A start that begins an armed run takes the cup's dose
-    /// reading as the run's. Shot and hot-water starts both come here.
+    /// reading as the run's. Shot, hot-water and steam starts all come here.
     pub(crate) fn recipe_flow_claim(
         &mut self,
         kind: MachineSession,
@@ -594,15 +594,21 @@ impl CremaCore {
         let run = self.user_session.recipe_run.as_mut()?;
         let was_armed = run.phase() == RunPhase::Armed;
         let (claim, _) = run.flow_started_claim(kind, at);
-        if claim.is_some() && was_armed {
-            self.user_session.recipe_reading_seq = self
-                .user_session
-                .cup
-                .dose_reading
-                .filter(|r| !r.spent)
-                .map(|r| r.seq);
+        // A steam that may be a purge hasn't begun the run yet.
+        if claim.is_some() && was_armed && run.phase() != RunPhase::Armed {
+            self.recipe_take_dose_reading();
         }
         claim
+    }
+
+    /// The run begins: the cup's unspent dose reading is its own.
+    pub(crate) fn recipe_take_dose_reading(&mut self) {
+        self.user_session.recipe_reading_seq = self
+            .user_session
+            .cup
+            .dose_reading
+            .filter(|r| !r.spent)
+            .map(|r| r.seq);
     }
 
     pub(crate) fn recipe_shot_lost(&mut self, now: Duration) {
@@ -1749,12 +1755,7 @@ impl CremaCore {
             .iter()
             .any(|event| matches!(event, RunEvent::Started))
         {
-            self.user_session.recipe_reading_seq = self
-                .user_session
-                .cup
-                .dose_reading
-                .filter(|r| !r.spent)
-                .map(|r| r.seq);
+            self.recipe_take_dose_reading();
         }
         self.user_session.recipe_run = Some(candidate);
         if !session_only {

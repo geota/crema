@@ -870,8 +870,11 @@ impl VesselSlot {
     /// unexplained re-zero), the milk the ledger and the open measure
     /// counted.
     ///
+    /// A recipe's Steam step reads it too (#855), until its card opens a
+    /// measure of its own.
+    ///
     /// `None` with no such vessel, with it off the scale, or under a step's
-    /// measure: a recipe's Steam step is #855's.
+    /// measure.
     pub(crate) fn milk_weigh(&self, now: Duration, library: &[Container]) -> Option<MilkWeigh> {
         let a = self.active.as_ref().filter(|a| a.lifted_at.is_none())?;
         let net = self.net(self.last_raw?)?;
