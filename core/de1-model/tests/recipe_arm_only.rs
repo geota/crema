@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use de1_app::{
-    Command, CoreOutput, CremaCore, HeadlessArm, Source, SteamHotWaterTargets, WriteTarget,
+    Command, CoreOutput, CremaCore, Event, HeadlessArm, Source, SteamHotWaterTargets, WriteTarget,
 };
 use de1_domain::{
     BrewDefaults, CaptureAuthority, ConnectSweepSettings, CremaProfile, CupChanges, HeadlessSource,
@@ -64,7 +64,7 @@ fn shot(id: &str) -> Value {
 fn recipe(i: usize) -> Value {
     let water = json!({"id": "s_water001", "kind": "water",
                        "amount": {"mode": "timesShot", "value": 3}, "tempC": 85});
-    let steam = json!({"id": "s_milk0001", "kind": "steam", "milkG": 130});
+    let steam = json!({"id": "s_milk0001", "kind": "steam", "milkG": 130, "steamS": 30});
     let tap = json!({"id": "s_tap00001", "kind": "instruction", "label": "Add ice"});
     match i {
         0 => json!([shot("s_shot0001"), water]),
@@ -125,7 +125,7 @@ fn forbidden(out: &CoreOutput) -> Option<String> {
         }
         Command::WriteGrinder { .. } => Some("a grinder write".to_owned()),
         Command::WriteCharacteristic {
-            target: WriteTarget::De1ShotSettings,
+            target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
             data,
         } => ShotSettings::decode(data)
             .ok()
@@ -217,5 +217,60 @@ fn the_check_sees_a_start_and_every_recipe_arms() {
         core.recipe_arm_headless(arm(i, i % 3), &RecipeFacts::default(), &authority, at)
             .expect("armed");
         assert!(core.recipe_run_view().and_then(|v| v.armed_by).is_some());
+    }
+}
+
+/// The user's steam is on and eco has cooled it: no headless arm, a milk
+/// drink's included, lifts eco or warms the heater (M5, #855).
+#[test]
+fn a_headless_arm_never_lifts_eco() {
+    for i in 0..RECIPES {
+        let mut core = core();
+        let _ = core.set_steam_hotwater_targets(&SteamHotWaterTargets {
+            steam_temp_c: 148.0,
+            steam_timeout_s: 12.0,
+            hot_water_temp_c: 80.0,
+            hot_water: HotWaterDose::default(),
+        });
+        let _ = core.enable_steam_eco_mode(true, 1_000);
+        let eco = |out: &CoreOutput| {
+            out.events.iter().find_map(|e| match e {
+                Event::SteamEcoModeChanged { eco } => Some(*eco),
+                _ => None,
+            })
+        };
+        assert_eq!(eco(&core.on_tick(700_000)), Some(true), "eco is on");
+        let at = RunNow {
+            mono_ms: 701_000,
+            wall_ms: WALL0 + 701_000,
+        };
+        let authority = CaptureAuthority {
+            generation: 1,
+            epoch: "epoch:model".into(),
+        };
+        core.recipe_arm_headless(arm(i, i % 3), &RecipeFacts::default(), &authority, at)
+            .expect("armed");
+        let mut times = Vec::new();
+        for t in (702_000..1_000_000).step_by(1_000) {
+            let out = core.on_tick(t);
+            assert_eq!(eco(&out), None, "recipe {i} lifted eco");
+            for c in &out.commands {
+                if let Command::WriteCharacteristic {
+                    target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
+                    data,
+                } = c
+                {
+                    let packet = ShotSettings::decode(data).expect("a packet");
+                    times.push(packet.steam_timeout_s);
+                    assert!(packet.steam_temp_c <= 136.0, "recipe {i}: {packet:?}");
+                }
+            }
+        }
+        // The packets are watched at all: the armed Steam step's time, and
+        // only its, reaches the DE1.
+        let steams = recipe(i)
+            .as_array()
+            .is_some_and(|a| a.iter().any(|s| s["kind"] == "steam"));
+        assert_eq!(times.contains(&30.0), steams, "recipe {i}: {times:?}");
     }
 }
