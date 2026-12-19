@@ -3023,6 +3023,16 @@ export interface ContainerDraft {
 	usualContents?: Contents;
 }
 
+/** One container in the picker or the Containers list. */
+export interface ContainerRow {
+	id: string;
+	name: string;
+	/** "226.0 g". */
+	weight: string;
+	/** "cup scale · usually milk · holds 350 g". */
+	sub: string;
+}
+
 /**
  * Something the core observed that the UI may want to react to.
  * 
@@ -3298,7 +3308,8 @@ export type Event =
 	device_auto_stop?: number;
 	/**
 	 * The reading less the active vessel's zero (#669), grams: what's in
-	 * the vessel. `None` with no vessel on. `weight` stays as it was.
+	 * the vessel. `None` with no vessel on, or with it off the scale.
+	 * `weight` stays as it was.
 	 */
 	net?: number;
 }}
@@ -3844,6 +3855,13 @@ export type Event =
 	 * start goes through the shared command helper and is unaffected.
 	 */
 	| { type: "TareRefusedMidShot", content?: undefined }
+	/**
+	 * A manual tare arrived while hot water was pouring and was refused
+	 * (#1120): it would reset the weight the pour is measured by, and the
+	 * DE1 could pour more than was asked for. The automatic tare at the
+	 * pour's start is unaffected.
+	 */
+	| { type: "TareRefusedHotWater", content?: undefined }
 	/**
 	 * The scale's timer did not follow Crema's timer commands this shot
 	 * (#654): a Bookoo ignores a reset while its timer runs, and a Mini
@@ -7559,6 +7577,12 @@ export interface MeasureView {
 	stepG: number;
 	/** What's in the vessel, grams; `None` when unknown (an unexplained drop). */
 	vesselTotalG?: number;
+	/**
+	 * What a tare zeroed with this vessel on, grams of gross; 0 untared. The
+	 * scale then reads what went in since. A tare with another vessel on
+	 * doesn't count: the scale's own number means nothing for this one.
+	 */
+	scaleZeroG?: number;
 	ledger: LedgerEntry[];
 }
 
@@ -11538,6 +11562,97 @@ export interface UsualCoffee {
 	roaster?: string;
 }
 
+/** One addition. */
+export interface VesselLedgerRow {
+	contents: Contents;
+	/** "Ice". */
+	label: string;
+	/** "102 g". */
+	weight: string;
+	/** Its part of what's listed, 0 to 1. */
+	share: number;
+}
+
+/** The ledger popover. */
+export interface VesselLedgerView {
+	/** The container's name. */
+	title: string;
+	/** "288 g in it"; absent when the total isn't known. */
+	total?: string;
+	/** One row per addition, oldest first. */
+	rows: VesselLedgerRow[];
+	/** "empty weight 350.0 g". */
+	empty: string;
+}
+
+/** What a tap on the chip does. */
+export enum VesselChipTap {
+	/** Pick the one other container that matched. */
+	Switch = "switch",
+	/** Open the picker. */
+	Pick = "pick",
+}
+
+/** The vessel on a weight readout, as it is drawn. */
+export interface VesselReadout {
+	/**
+	 * "Tall glass", "Small jug · milk", "Mug · or Cortado glass?",
+	 * "Cortado glass · off the scale", "Which container?".
+	 */
+	chip: string;
+	chipTap: VesselChipTap;
+	/** The chip is quiet: off the scale, or not recognised. */
+	muted: boolean;
+	/** The big number: "0.0", "+112". */
+	number: string;
+	/**
+	 * The grams behind it, for what sits beside the weight (a ratio, a dose
+	 * bar), so they never count the container.
+	 */
+	grams: number;
+	/** What follows it: "g net", "g milk", "/ 150 g milk", "g held". */
+	unit: string;
+	/** The line under it. */
+	line: string;
+	/** The line is the over-capacity warning. */
+	warns: boolean;
+	/** How far a step with a target is, 0 to 1. */
+	progress?: number;
+	/**
+	 * The dose readouts' line, for a vessel on the dose scale: "in Dosing
+	 * cup (42.6 g) · no tare needed".
+	 */
+	doseLine?: string;
+	/** What's in it; absent with nothing to list. */
+	ledger?: VesselLedgerView;
+}
+
+/** What [`vessel_readout`] draws from. */
+export interface VesselReadoutInput {
+	scale: ScaleRole;
+	/** The active container; `None` with none, or when its row is gone. */
+	container?: Container;
+	/** The names of the other containers the reading matched. */
+	otherNames?: string[];
+	/** The last `VesselChanged` was `Unrecognised`. */
+	unrecognised?: boolean;
+	/** The library has a container: with none, nothing is asked. */
+	anySaved?: boolean;
+	/** The last `MeasureChanged` of this vessel. */
+	measure?: MeasureView;
+	/** The scale's live reading, grams. */
+	rawG?: number;
+	/**
+	 * The reading's net, grams: absent with no vessel, or with it off the
+	 * scale.
+	 */
+	netG?: number;
+	/** A shot or hot water runs on this scale: no tare, and nothing is asked. */
+	busy?: boolean;
+	/** The weight unit setting: `grams` or `ounces`. */
+	unit?: string;
+}
+
 /**
  * The units the words are in: the user's weight (`g` or `oz`) and
  * temperature (`C` or `F`).
@@ -11920,6 +12035,8 @@ export type ButtonRefusal =
 	| { kind: "NotConnected", details?: undefined }
 	/** Tare while a shot pours (the app's `TareRefusedMidShot`). */
 	| { kind: "MidShot", details?: undefined }
+	/** Tare while hot water pours (the app's `TareRefusedHotWater`). */
+	| { kind: "HotWaterPouring", details?: undefined }
 	/** Sleep while the DE1 pours or a start is pending. */
 	| { kind: "Pouring", details?: undefined }
 	/** Start: the machine isn't Idle. */

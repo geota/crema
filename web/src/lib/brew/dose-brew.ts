@@ -45,6 +45,8 @@ export interface WeightChipInput {
 	readonly doseName: string;
 	/** The yield target over the weighed dose, "1:2.2", or null. */
 	readonly ratio: string | null;
+	/** A container is on the dose scale untared (#670): nothing to tare. */
+	readonly noTare?: boolean;
 }
 
 /** Brew's one weight tile for the core's `shows` (the brew-chip mock's Option A). */
@@ -72,7 +74,7 @@ export function weightChipDisplay(shows: WeightChipShows, input: WeightChipInput
 	}
 }
 
-function doseTile({ follow, doseName, ratio }: WeightChipInput): WeightChipDisplay {
+function doseTile({ follow, doseName, ratio, noTare = false }: WeightChipInput): WeightChipDisplay {
 	const live = follow?.liveG ?? null;
 	const base = { label: 'Dose', phoneLabel: 'Dose', scale: 'dose' as const, weighed: false };
 	switch (follow?.status) {
@@ -87,7 +89,7 @@ function doseTile({ follow, doseName, ratio }: WeightChipInput): WeightChipDispl
 			};
 		}
 		case DoseFollowStatus.Weighing:
-			return { ...base, doseG: live, note: `${doseName} · weighing…`, phoneNote: 'weighing…' };
+			return { ...base, doseG: live, note: `${doseName} · weighing…${noTare ? ' · no tare needed' : ''}`, phoneNote: 'weighing…' };
 		case DoseFollowStatus.Paused:
 			return { ...base, doseG: live, note: `${doseName} · following paused`, phoneNote: 'paused' };
 		case DoseFollowStatus.Used:
@@ -98,7 +100,7 @@ function doseTile({ follow, doseName, ratio }: WeightChipInput): WeightChipDispl
 				phoneNote: 'weigh again'
 			};
 		default:
-			return { ...base, doseG: live, note: `${doseName} · tare, then weigh`, phoneNote: doseName };
+			return { ...base, doseG: live, note: `${doseName} · ${noTare ? 'no tare needed' : 'tare, then weigh'}`, phoneNote: doseName };
 	}
 }
 
@@ -125,6 +127,8 @@ export interface DoseStepperInput {
 	readonly unit: WeightUnit;
 	/** The yield target over the weighed dose, "1:2.2", or null. */
 	readonly ratio: string | null;
+	/** "in Dosing cup (42.6 g) · no tare needed" (#670), or null. */
+	readonly vesselLine?: string | null;
 }
 
 /** No dose scale and no offer: today's card. */
@@ -139,7 +143,7 @@ function badgeOf(status: DoseFollowStatus | undefined): DoseStepperView['badge']
 
 /** The Dose stepper's badge, line and action for the dose follow. */
 export function doseStepperView(input: DoseStepperInput): DoseStepperView {
-	const { follow, doseName, unit, ratio } = input;
+	const { follow, doseName, unit, ratio, vesselLine = null } = input;
 	if (follow === null) return TODAY;
 	switch (follow.status) {
 		case DoseFollowStatus.Off:
@@ -156,7 +160,7 @@ export function doseStepperView(input: DoseStepperInput): DoseStepperView {
 				line:
 					follow.aboveRange === true && follow.liveG != null
 						? `${grams(follow.liveG, unit)} on the scale · tare with the cup on`
-						: `${doseName} · tare, then weigh`,
+						: `${doseName} · ${vesselLine ?? 'tare, then weigh'}`,
 				action: null
 			};
 		case DoseFollowStatus.Weighing: {
@@ -169,7 +173,7 @@ export function doseStepperView(input: DoseStepperInput): DoseStepperView {
 		}
 		case DoseFollowStatus.Captured: {
 			const at = follow.capturedAtMs != null ? clock(follow.capturedAtMs) : null;
-			const parts = [doseName, at, ratio != null ? `ratio ${ratio}` : null];
+			const parts = vesselLine != null ? [doseName, vesselLine] : [doseName, at, ratio != null ? `ratio ${ratio}` : null];
 			return {
 				badge: 'Weighed',
 				line: parts.filter((p) => p != null).join(' · '),

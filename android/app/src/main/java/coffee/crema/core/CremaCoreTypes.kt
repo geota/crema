@@ -2867,6 +2867,17 @@ data class ContainerDraft (
 	val usualContents: Contents? = null
 )
 
+/// One container in the picker or the Containers list.
+@Serializable
+data class ContainerRow (
+	val id: String,
+	val name: String,
+	/// "226.0 g".
+	val weight: String,
+	/// "cup scale · usually milk · holds 350 g".
+	val sub: String
+)
+
 /// Generated type representing the anonymous struct variant `MachineStateChanged` of the `Event` Rust enum
 @Serializable
 data class EventMachineStateChangedInner (
@@ -3058,7 +3069,8 @@ data class EventScaleReadingInner (
 	/// selector reflect the real current mode.
 	val device_auto_stop: UByte? = null,
 	/// The reading less the active vessel's zero (#669), grams: what's in
-	/// the vessel. `None` with no vessel on. `weight` stays as it was.
+	/// the vessel. `None` with no vessel on, or with it off the scale.
+	/// `weight` stays as it was.
 	val net: Float? = null
 )
 
@@ -4224,6 +4236,13 @@ sealed class Event {
 	@Serializable
 	@SerialName("TareRefusedMidShot")
 	object TareRefusedMidShot: Event()
+	/// A manual tare arrived while hot water was pouring and was refused
+	/// (#1120): it would reset the weight the pour is measured by, and the
+	/// DE1 could pour more than was asked for. The automatic tare at the
+	/// pour's start is unaffected.
+	@Serializable
+	@SerialName("TareRefusedHotWater")
+	object TareRefusedHotWater: Event()
 	/// The scale's timer did not follow Crema's timer commands this shot
 	/// (#654): a Bookoo ignores a reset while its timer runs, and a Mini
 	/// outside Timer mode ignores them all. Diagnostic only; the shells log
@@ -7834,6 +7853,10 @@ data class MeasureView (
 	val stepG: Float,
 	/// What's in the vessel, grams; `None` when unknown (an unexplained drop).
 	val vesselTotalG: Float? = null,
+	/// What a tare zeroed with this vessel on, grams of gross; 0 untared. The
+	/// scale then reads what went in since. A tare with another vessel on
+	/// doesn't count: the scale's own number means nothing for this one.
+	val scaleZeroG: Float? = null,
 	val ledger: List<LedgerEntry>
 )
 
@@ -11785,6 +11808,96 @@ data class UsualCoffee (
 	val roaster: String? = null
 )
 
+/// One addition.
+@Serializable
+data class VesselLedgerRow (
+	val contents: Contents,
+	/// "Ice".
+	val label: String,
+	/// "102 g".
+	val weight: String,
+	/// Its part of what's listed, 0 to 1.
+	val share: Float
+)
+
+/// The ledger popover.
+@Serializable
+data class VesselLedgerView (
+	/// The container's name.
+	val title: String,
+	/// "288 g in it"; absent when the total isn't known.
+	val total: String? = null,
+	/// One row per addition, oldest first.
+	val rows: List<VesselLedgerRow>,
+	/// "empty weight 350.0 g".
+	val empty: String
+)
+
+/// What a tap on the chip does.
+@Serializable
+enum class VesselChipTap(val string: String) {
+	/// Pick the one other container that matched.
+	@SerialName("switch")
+	Switch("switch"),
+	/// Open the picker.
+	@SerialName("pick")
+	Pick("pick"),
+}
+
+/// The vessel on a weight readout, as it is drawn.
+@Serializable
+data class VesselReadout (
+	/// "Tall glass", "Small jug · milk", "Mug · or Cortado glass?",
+	/// "Cortado glass · off the scale", "Which container?".
+	val chip: String,
+	val chipTap: VesselChipTap,
+	/// The chip is quiet: off the scale, or not recognised.
+	val muted: Boolean,
+	/// The big number: "0.0", "+112".
+	val number: String,
+	/// The grams behind it, for what sits beside the weight (a ratio, a dose
+	/// bar), so they never count the container.
+	val grams: Float,
+	/// What follows it: "g net", "g milk", "/ 150 g milk", "g held".
+	val unit: String,
+	/// The line under it.
+	val line: String,
+	/// The line is the over-capacity warning.
+	val warns: Boolean,
+	/// How far a step with a target is, 0 to 1.
+	val progress: Float? = null,
+	/// The dose readouts' line, for a vessel on the dose scale: "in Dosing
+	/// cup (42.6 g) · no tare needed".
+	val doseLine: String? = null,
+	/// What's in it; absent with nothing to list.
+	val ledger: VesselLedgerView? = null
+)
+
+/// What [`vessel_readout`] draws from.
+@Serializable
+data class VesselReadoutInput (
+	val scale: ScaleRole,
+	/// The active container; `None` with none, or when its row is gone.
+	val container: Container? = null,
+	/// The names of the other containers the reading matched.
+	val otherNames: List<String>? = null,
+	/// The last `VesselChanged` was `Unrecognised`.
+	val unrecognised: Boolean? = null,
+	/// The library has a container: with none, nothing is asked.
+	val anySaved: Boolean? = null,
+	/// The last `MeasureChanged` of this vessel.
+	val measure: MeasureView? = null,
+	/// The scale's live reading, grams.
+	val rawG: Float? = null,
+	/// The reading's net, grams: absent with no vessel, or with it off the
+	/// scale.
+	val netG: Float? = null,
+	/// A shot or hot water runs on this scale: no tare, and nothing is asked.
+	val busy: Boolean? = null,
+	/// The weight unit setting: `grams` or `ounces`.
+	val unit: String? = null
+)
+
 /// The units the words are in: the user's weight (`g` or `oz`) and
 /// temperature (`C` or `F`).
 @Serializable
@@ -12298,6 +12411,10 @@ sealed class ButtonRefusal {
 	@Serializable
 	@SerialName("MidShot")
 	object MidShot: ButtonRefusal()
+	/// Tare while hot water pours (the app's `TareRefusedHotWater`).
+	@Serializable
+	@SerialName("HotWaterPouring")
+	object HotWaterPouring: ButtonRefusal()
 	/// Sleep while the DE1 pours or a start is pending.
 	@Serializable
 	@SerialName("Pouring")

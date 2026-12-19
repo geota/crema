@@ -19,6 +19,7 @@ class WeightChipTest {
         doseG: Float? = null,
         liveG: Float? = 14.2f,
         at: Long? = null,
+        noTare: Boolean = false,
     ) = WeightChipInput(
         shows = shows,
         doseFollow = status?.let { DoseFollowView(status = it, doseG = doseG, liveG = liveG, scaleName = "Skale II", capturedAtMs = at) },
@@ -27,7 +28,14 @@ class WeightChipTest {
         cupLiveG = 24.6f,
         yieldG = 40f,
         clock = { "7:38" },
+        noTare = noTare,
     )
+
+    @Test
+    fun `a container on the dose scale needs no tare`() {
+        assertEquals("Skale II · no tare needed", weightChip(input(WeightChipShows.Dose, DoseFollowStatus.Waiting, noTare = true)).sub)
+        assertEquals("Skale II · weighing… · no tare needed", weightChip(input(WeightChipShows.Dose, DoseFollowStatus.Weighing, noTare = true)).sub)
+    }
 
     @Test
     fun `Scale, and no answer yet, are today's Weight tile`() {

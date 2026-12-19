@@ -46,6 +46,8 @@ fun doseStepperLine(
     remote: Boolean,
     g: (Float) -> String,
     clock: (Long) -> String,
+    /** "in Dosing cup (42.6 g) · no tare needed" (#670), or null. */
+    vesselLine: String? = null,
 ): DoseStepperLine {
     val v = view ?: return DoseStepperLine(null, null)
     val act = { a: DoseStepperAction -> a.takeUnless { remote } }
@@ -67,14 +69,15 @@ fun doseStepperLine(
             if (v.aboveRange == true && live != null) {
                 DoseStepperLine(null, "${g(live)} on the scale · tare with the cup on")
             } else {
-                DoseStepperLine(null, "$doseName · tare, then weigh")
+                DoseStepperLine(null, "$doseName · ${vesselLine ?: "tare, then weigh"}")
             }
         }
         DoseFollowStatus.Weighing ->
             DoseStepperLine(null, listOfNotNull("weighing…", v.liveG?.let(g), "holds when steady").joinToString(" · "))
         DoseFollowStatus.Captured -> {
             val ratio = v.doseG?.let { d -> yieldG?.let { y -> "ratio ${formatRatio(d, y)}" } }
-            DoseStepperLine("Weighed", listOfNotNull(doseName, v.capturedAtMs?.let(clock), ratio).joinToString(" · "), act(DoseStepperAction.Pause))
+            val parts = if (vesselLine != null) listOf(doseName, vesselLine) else listOfNotNull(doseName, v.capturedAtMs?.let(clock), ratio)
+            DoseStepperLine("Weighed", parts.joinToString(" · "), act(DoseStepperAction.Pause))
         }
         DoseFollowStatus.Typed -> DoseStepperLine("Typed", "the next steady weigh replaces it")
         DoseFollowStatus.Held -> DoseStepperLine("Weighed", v.doseG?.let { "next shot: ${g(it)} weighed" } ?: "held for the next shot")
@@ -97,7 +100,7 @@ fun shortClock(ms: Long): String =
     java.text.SimpleDateFormat("H:mm", java.util.Locale.getDefault()).format(java.util.Date(ms))
 
 /** The Dose stepper's line for this state (both shells' Brew sheets). */
-fun MainUiState.doseStepperLine(): DoseStepperLine {
+fun MainUiState.doseStepperLine(vesselLine: String? = null): DoseStepperLine {
     // The dose scale's name: the core's (the hub's on a remote), else the remembered one.
     val doseName = doseFollow?.scaleName ?: doseScale.rememberedName ?: "Dose scale"
     return doseStepperLine(
@@ -108,5 +111,6 @@ fun MainUiState.doseStepperLine(): DoseStepperLine {
         remote = multiDevice.proxyRole == "secondary",
         g = { v -> convertWeight(v, weightUnit).let { "${it.value} ${it.unit}" } },
         clock = ::shortClock,
+        vesselLine = vesselLine,
     )
 }

@@ -56,6 +56,16 @@ import {
 	saveBagGrind as coreSaveBagGrind,
 	stagedGrindersOnSave
 } from './grinder';
+import {
+	type Container,
+	type ContainerDraft,
+	type ContainerEdit,
+	addContainer as coreAddContainer,
+	coerceContainer,
+	deleteContainer as coreDeleteContainer,
+	editContainer as coreEditContainer,
+	isLiveContainer
+} from './container';
 import type {
 	BagWeight,
 	GrinderSyncSettings,
@@ -152,6 +162,9 @@ function dedupById<T extends { id: string }>(rows: T[]): T[] {
 	return out;
 }
 
+/** One empty list, so a library with no containers reads as unchanged. */
+const NO_CONTAINERS: Container[] = [];
+
 interface LibraryEnvelope {
 	/** Local-only receipt marker: never copied into a portable backup. */
 	recipeEffect?: CaptureMarker;
@@ -164,6 +177,12 @@ interface LibraryEnvelope {
 	 * grinds name them. Absent in an envelope written before #488.
 	 */
 	grinders?: Grinder[];
+	/**
+	 * The stored containers (#670), tombstones included, so a restore's merge
+	 * keeps one deleted here deleted. Never purged: a purged tombstone could
+	 * come back with an older backup. Absent in an envelope from before #670.
+	 */
+	containers?: Container[];
 }
 
 /** How the library's stored value read at load: only a readable (or absent) one may be migrated. */
@@ -192,7 +211,7 @@ function readLibrary(): { env: LibraryEnvelope; read: LibraryRead } {
 }
 
 function emptyLibrary(): LibraryEnvelope {
-	return { schemaVersion: LIBRARY_SCHEMA, beans: [], roasters: [], grinders: [] };
+	return { schemaVersion: LIBRARY_SCHEMA, beans: [], roasters: [], grinders: [], containers: [] };
 }
 
 /** First load: the legacy single-bean migration, else an empty library. */
@@ -204,7 +223,8 @@ function firstLibrary(): LibraryEnvelope {
 			schemaVersion: LIBRARY_SCHEMA,
 			beans: [migrated.bean],
 			roasters: migrated.roaster ? [migrated.roaster] : [],
-			grinders: []
+			grinders: [],
+			containers: []
 		};
 	}
 	return emptyLibrary();
@@ -222,8 +242,9 @@ function libraryOf(env: LibraryEnvelope): LibraryEnvelope {
 	const beans = dedupById(coerced(env.beans, coerceBean));
 	const roasters = dedupById(coerced(env.roasters, coerceRoaster));
 	const grinders = dedupById(coerced(Array.isArray(env.grinders) ? env.grinders : [], coerceGrinder));
+	const containers = dedupById(coerced(Array.isArray(env.containers) ? env.containers : [], coerceContainer));
 	keepSkippedRows(LIBRARY_KEY, skipped, LIBRARY_WHAT);
-	return { schemaVersion: LIBRARY_SCHEMA, beans, roasters, grinders, recipeEffect: env.recipeEffect };
+	return { schemaVersion: LIBRARY_SCHEMA, beans, roasters, grinders, containers, recipeEffect: env.recipeEffect };
 }
 
 // ── BeanLibraryStore ───────────────────────────────────────────────────
@@ -319,6 +340,16 @@ export class BeanLibraryStore {
 	/** Every grinder record: owned, archived and tombstones (#488). */
 	get allGrinders(): Grinder[] {
 		return this.envelope.grinders ?? [];
+	}
+
+	/** Every container row (#670), tombstones included: backups, restores and the core's library read it. */
+	get allContainers(): Container[] {
+		return this.envelope.containers ?? NO_CONTAINERS;
+	}
+
+	/** The containers Devices lists. */
+	get containers(): Container[] {
+		return this.allContainers.filter(isLiveContainer);
 	}
 
 	/** The owned grinders: what the pickers and Devices list. */
@@ -484,10 +515,11 @@ export class BeanLibraryStore {
 		roasters: Roaster[],
 		clearActive: boolean,
 		grinders: Grinder[] = this.allGrinders,
-		clearActiveGrinder = false
+		clearActiveGrinder = false,
+		containers: Container[] = this.allContainers
 	): boolean {
 		assertOrdinaryLibraryWriter();
-		this.envelope = { ...this.envelope, beans, roasters, grinders };
+		this.envelope = { ...this.envelope, beans, roasters, grinders, containers };
 		let stored = writeJsonChecked(LIBRARY_KEY, this.envelope);
 		if (clearActive && this.activeId !== null) {
 			this.activeId = null;
@@ -1042,6 +1074,38 @@ export class BeanLibraryStore {
 		this.upsertBean(bean);
 		this.setActiveBean(bean.id);
 		return { bean, previousActiveId };
+	}
+
+	// ── Containers (#670) ────────────────────────────────────────────
+
+	/** Save the sheet as a new container, or say why it can't be saved. */
+	addContainer(draft: ContainerDraft): ContainerEdit {
+		assertOrdinaryLibraryWriter();
+		const out = coreAddContainer(draft);
+		if (out.kind === 'saved') this.putContainers([...this.allContainers, out.details]);
+		return out;
+	}
+
+	/** Save the sheet over container `id`; `null` when it's gone. */
+	editContainer(id: string, draft: ContainerDraft): ContainerEdit | null {
+		assertOrdinaryLibraryWriter();
+		const existing = this.containers.find((c) => c.id === id);
+		if (!existing) return null;
+		const out = coreEditContainer(existing, draft);
+		if (out.kind === 'saved') this.putContainers(this.allContainers.map((c) => (c.id === id ? out.details : c)));
+		return out;
+	}
+
+	/** Delete container `id`: its tombstone stays, so a restore can't bring it back. */
+	deleteContainer(id: string): void {
+		assertOrdinaryLibraryWriter();
+		if (!this.containers.some((c) => c.id === id)) return;
+		this.putContainers(this.allContainers.map((c) => (c.id === id ? coreDeleteContainer(c) : c)));
+	}
+
+	private putContainers(containers: Container[]): void {
+		this.envelope = { ...this.envelope, containers };
+		this.persist();
 	}
 
 	// ── Grinders (#488) ──────────────────────────────────────────────

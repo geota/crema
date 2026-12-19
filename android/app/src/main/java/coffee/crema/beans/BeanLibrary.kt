@@ -3,6 +3,7 @@ package coffee.crema.beans
 import android.content.Context
 import coffee.crema.core.Bean
 import coffee.crema.core.BlankBeanInput
+import coffee.crema.core.Container
 import coffee.crema.core.Grinder
 import coffee.crema.core.Roaster
 import coffee.crema.core.beanTombstoneJson
@@ -52,7 +53,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 
 /** The persisted library — beans + the roaster directory + the grinder
- *  records (#488, review F3), and this device's active bag and grinder. */
+ *  records (#488, review F3) + the containers (#670), and this device's active bag and grinder. */
 @Serializable
 data class BeanLibrary(
     val beans: List<Bean> = emptyList(),
@@ -63,6 +64,10 @@ data class BeanLibrary(
     val grinders: List<Grinder> = emptyList(),
     /** This device's active grinder, a pointer like [activeBeanId]; null = none. */
     val activeGrinderId: String? = null,
+    /** The stored containers (#670), tombstones included, so a restore's merge
+     *  keeps one deleted here deleted. Never purged: a purged tombstone could
+     *  come back with an older backup. Absent in files from before #670. */
+    val containers: List<Container> = emptyList(),
 )
 
 /** File-backed JSON persistence for [BeanLibrary] (`filesDir/beanLibrary.json`). */
