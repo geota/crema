@@ -26,7 +26,10 @@ class RemoteDoseFollowTest {
     private val store = ViewModelStore()
     private val fixture = RemoteFixture(store)
 
-    @After fun tearDown() = VmHarness.end(store)
+    @After fun tearDown() {
+        VmHarness.end(store)
+        fixture.kill()
+    }
 
     private val captured = DoseFollowView(
         status = DoseFollowStatus.Captured, doseG = 18.2f, liveG = 18.2f, scaleName = "Lunar",
