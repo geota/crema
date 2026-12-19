@@ -3403,13 +3403,21 @@ impl CremaCore {
     /// has one extra path to the same accident, since the LAN-proxy mirror
     /// relays tare from a secondary device (geota/crema#50).
     ///
+    /// **Refused while hot water pours** too, in every mode
+    /// ([`Event::TareRefusedHotWater`], #1120): the pour is measured by the
+    /// weight the tare would reset, so the DE1 could pour more than asked.
+    ///
     /// The guard sits here, on the manual/relayed entry point, and NOT in
-    /// [`push_tare_command`](Self::push_tare_command) — the automatic tare at
-    /// shot start shares that helper and must keep working.
+    /// [`push_tare_command`](Self::push_tare_command) — the automatic tares at
+    /// a shot's and a pour's start share that helper and must keep working.
     pub fn tare_scale(&mut self) -> CoreOutput {
         let mut out = CoreOutput::default();
         if self.shot_started.is_some() {
             out.events.push(Event::TareRefusedMidShot);
+            return out;
+        }
+        if self.hot_water_pouring() {
+            out.events.push(Event::TareRefusedHotWater);
             return out;
         }
         self.push_tare_command(&mut out);
@@ -3422,6 +3430,12 @@ impl CremaCore {
             });
         }
         out
+    }
+
+    /// Whether the DE1 is in a hot-water pour, from entering the state until
+    /// it leaves it.
+    fn hot_water_pouring(&self) -> bool {
+        self.water.session_kind() == Some(de1_domain::WaterSessionKind::HotWater)
     }
 
     /// Append a tare-scale [`Command`] to `out`, if a scale is connected and
@@ -3468,7 +3482,8 @@ impl CremaCore {
 
     /// Follow a manual tare's watch on a reading (#654): a reading near zero
     /// ends it; a timeout without one sends the scale's fallback tare once and
-    /// watches one more window, or ends it.
+    /// watches one more window, or ends it. No fallback while hot water pours
+    /// (#1120): it would zero the pour.
     fn watch_manual_tare(&mut self, weight_g: f32, now: Duration, out: &mut CoreOutput) {
         let Some(watch) = self.tare_watch else {
             return;
@@ -3478,11 +3493,12 @@ impl CremaCore {
             // Seen landing: a vessel on the scale carries what was in it (#669).
             self.cup_tare_landed_now = true;
         } else if now.saturating_sub(watch.sent) >= TARE_SETTLE_TIMEOUT {
-            self.tare_watch =
-                (!watch.fallback_sent && self.push_tare_fallback(out)).then_some(TareWatch {
-                    sent: now,
-                    fallback_sent: true,
-                });
+            let fallback_sent =
+                !watch.fallback_sent && !self.hot_water_pouring() && self.push_tare_fallback(out);
+            self.tare_watch = fallback_sent.then_some(TareWatch {
+                sent: now,
+                fallback_sent: true,
+            });
         }
     }
 

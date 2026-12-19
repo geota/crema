@@ -121,6 +121,13 @@ internal class ScaleController(
             // A scale button's tare says so in its own pill.
             if (!buttonPressInFlight) notify("Tare ignored — a shot is running. Taring now would break stop-at-weight.")
         }
+        // The same, while hot water pours (#1120).
+        lane.on<Event.TareRefusedHotWater> {
+            appendLog("Tare refused — hot water is pouring")
+            if (!buttonPressInFlight) {
+                notify("Tare ignored — hot water is pouring. Taring now would lose the weight poured so far.")
+            }
+        }
         lane.on<Event.ScaleStale> {
             updateLive { it.copy(scaleWeightG = null) }
             appendLog("Scale stale")
