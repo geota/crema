@@ -390,7 +390,7 @@ class GrinderController internal constructor(
 
     private fun allowed(): Boolean {
         val st = uiState()
-        return st.proxyRole != "secondary"
+        return st.multiDevice.proxyRole != "secondary"
     }
 
     /** Scan for and connect to a grinder (Devices → Grinder → Connect). */

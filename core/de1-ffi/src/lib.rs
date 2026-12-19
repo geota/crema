@@ -1615,6 +1615,132 @@ pub fn saver_bean_line_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::saver_bean_line_json(&input_json).map_err(crema_err)
 }
 
+/// The newest photos a screensaver slideshow keeps from a folder (SS2, #841).
+#[uniffi::export]
+#[must_use]
+pub fn saver_photo_cap() -> u32 {
+    de1_domain::SAVER_PHOTO_CAP
+}
+
+/// The size cap, in bytes, of the screensaver's downscaled-photo cache.
+#[uniffi::export]
+#[must_use]
+pub fn saver_cache_bytes() -> u64 {
+    de1_domain::SAVER_CACHE_BYTES
+}
+
+/// Whether the idle screensaver waits (SS3, #841): a `SaverBusyInput` JSON
+/// in, a JSON boolean out. See [`de1_domain::saver_busy`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_busy_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_busy_json(&input_json).map_err(crema_err)
+}
+
+/// The saver's night fallback, corner swap, drift and row rotation (SS3,
+/// #841): a `SaverFrameInput` JSON in, a `SaverFrame` JSON out. See
+/// [`de1_domain::saver_frame`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_frame_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_frame_json(&input_json).map_err(crema_err)
+}
+
+/// A machine state name (`"Sleep"`, `"Idle"`, …) as the core's enum; an
+/// unknown name is none.
+fn machine_state_named(name: Option<String>) -> Option<MachineState> {
+    serde_json::from_value(serde_json::Value::String(name?)).ok()
+}
+
+/// When the screensaver shows, goes, and when a tap wakes the DE1 (SS3,
+/// #841, #1077), one per display. See [`de1_domain::SaverPresence`]. Times
+/// are the shell's monotonic clock (`SystemClock.elapsedRealtime`), in ms;
+/// machine states cross as their names (`"Sleep"`, `"Idle"`, …).
+#[derive(uniffi::Object, Default)]
+pub struct SaverPresence {
+    inner: Mutex<de1_domain::SaverPresence>,
+}
+
+impl SaverPresence {
+    /// The marks. A poisoned lock still holds plain marks, so keep using them.
+    fn lock(&self) -> MutexGuard<'_, de1_domain::SaverPresence> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[uniffi::export]
+impl SaverPresence {
+    /// A new display: no marks.
+    #[uniffi::constructor]
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// The app asked the DE1 to sleep (the power button, a mirrored peer,
+    /// the schedule, sleep-on-quit).
+    pub fn app_sleep_requested(&self, now_ms: u64) {
+        self.lock().app_sleep_requested(now_ms);
+    }
+
+    /// The idle timer sent Sleep (`IdleSleepRequested`).
+    pub fn idle_sleep_sent(&self, now_ms: u64) {
+        self.lock().idle_sleep_sent(now_ms);
+    }
+
+    /// The schedule woke the DE1 (`ScheduleWoke`).
+    pub fn schedule_woke(&self, now_ms: u64) {
+        self.lock().schedule_woke(now_ms);
+    }
+
+    /// The sleep the machine is in now is the idle timer's.
+    #[must_use]
+    pub fn sleep_is_idle_timers(&self) -> bool {
+        self.lock().sleep_is_idle_timers()
+    }
+
+    /// A machine state report: `"keep"`, `"raise"` or `"dismiss"` (a
+    /// `SaverChange`). `prev` is the state shown until now, if any; an
+    /// unknown `next` keeps.
+    #[must_use]
+    pub fn machine_state(
+        &self,
+        prev: Option<String>,
+        next: String,
+        now_ms: u64,
+        flash_holds: bool,
+        saver_showing: bool,
+    ) -> String {
+        let Some(next) = machine_state_named(Some(next)) else {
+            return "keep".to_owned();
+        };
+        let change = self.lock().machine_state(
+            machine_state_named(prev),
+            next,
+            now_ms,
+            flash_holds,
+            saver_showing,
+        );
+        serde_json::to_value(change)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "keep".to_owned())
+    }
+
+    /// Whether a tap on the saver also wakes the DE1.
+    #[must_use]
+    pub fn tap_wakes(&self, wake_with_saver: bool, de1_ready: bool, state: Option<String>) -> bool {
+        self.lock()
+            .tap_wakes(wake_with_saver, de1_ready, machine_state_named(state))
+    }
+}
+
 /// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
 /// JSON in, a JSON boolean out; it waits while a shot, steam, hot water or a
 /// flush runs. See [`de1_domain::bag_prompt_shows`].
@@ -8238,6 +8364,54 @@ mod tests {
         .unwrap();
         assert!(check.contains(r#""error":"duplicate""#), "{check}");
         assert!(brew_method_presets_with_custom_json("nope".to_owned()).is_err());
+    }
+
+    #[test]
+    fn saver_presence_crosses_by_state_name() {
+        let s = |name: &str| Some(name.to_owned());
+        let p = SaverPresence::new();
+        assert_eq!(
+            p.machine_state(None, "Sleep".into(), 1, false, false),
+            "keep"
+        );
+        assert_eq!(
+            p.machine_state(s("Sleep"), "Idle".into(), 2, false, false),
+            "keep"
+        );
+        p.idle_sleep_sent(10);
+        assert_eq!(
+            p.machine_state(s("Idle"), "Sleep".into(), 20, false, false),
+            "raise"
+        );
+        assert!(p.sleep_is_idle_timers());
+        assert!(p.tap_wakes(true, true, s("Sleep")));
+        assert!(!p.tap_wakes(true, true, s("GoingToSleep")));
+        assert!(!p.tap_wakes(true, true, s("Nonsense")));
+        assert_eq!(
+            p.machine_state(s("Sleep"), "Idle".into(), 30, false, true),
+            "dismiss"
+        );
+        assert_eq!(
+            p.machine_state(s("Idle"), "Nonsense".into(), 40, false, false),
+            "keep"
+        );
+        p.app_sleep_requested(50);
+        assert_eq!(
+            p.machine_state(s("Idle"), "GoingToSleep".into(), 60, false, false),
+            "keep"
+        );
+        p.schedule_woke(70);
+        assert_eq!(
+            p.machine_state(s("Sleep"), "Idle".into(), 80, false, true),
+            "keep"
+        );
+        assert_eq!(saver_photo_cap(), 500);
+        assert_eq!(saver_cache_bytes(), 150 * 1024 * 1024);
+        assert_eq!(
+            saver_busy_json(r#"{"machineState":"Steam"}"#.into()).unwrap(),
+            "true"
+        );
+        assert!(saver_frame_json("{}".into()).is_err());
     }
 }
 

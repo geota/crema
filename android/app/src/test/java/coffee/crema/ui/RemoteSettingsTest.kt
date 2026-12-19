@@ -431,7 +431,7 @@ class RemoteSettingsTest {
         val after = S.copy(stopOnWeight = false, qcGrind = "9", rev = 0)
         fixture.hubConfig = coreJson.encodeToString(coffee.crema.settings.ConfigSnapshot.serializer(), after)
         fixture.restart()
-        VmHarness.idleUntil("the remote to notice") { vm.ui.value.mirrorReconnecting }
+        VmHarness.idleUntil("the remote to notice") { vm.ui.value.multiDevice.mirrorReconnecting }
         assertEquals(shown, abOfUi(vm.ui.value), "the last values stay")
         assertTrue(VmHarness.ownState(vm).mirror!!.reconnecting)
         for (setting in Setting.entries.filter { it.group != SettingGroup.C_PERSONAL && vm.ui.value.knownOnRemote(it) }) {
@@ -439,7 +439,7 @@ class RemoteSettingsTest {
             assertEquals(expected, vm.ui.value.availability(setting), "$setting while the hub is down")
         }
         assertEquals(abOf(P), abOf(savedPrefs()))
-        untilClock("the reattach") { fixture.hub.remotes().isNotEmpty() && !vm.ui.value.mirrorReconnecting }
+        untilClock("the reattach") { fixture.hub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         VmHarness.idleUntil("the restarted hub's snapshot") { vm.ui.value.qcGrind == "9" }
         assertEquals("9", vm.ui.value.qcGrind)
         assertEquals(false, vm.ui.value.stopOnWeight)

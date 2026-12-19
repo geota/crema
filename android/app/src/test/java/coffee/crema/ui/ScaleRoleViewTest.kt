@@ -62,7 +62,7 @@ class ScaleRoleViewTest {
 
     @Test
     fun `a remote shows the hub's scale and offers no local actions`() {
-        val v = cup(ScaleBleManager.State.CONNECTING).copy(proxyRole = "secondary").scaleRoleView(ScaleRole.Cup)
+        val v = cup(ScaleBleManager.State.CONNECTING).run { copy(multiDevice = multiDevice.copy(proxyRole = "secondary")) }.scaleRoleView(ScaleRole.Cup)
         assertFalse(v.showRetry)
         assertFalse(v.showAssignmentActions)
     }

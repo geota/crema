@@ -112,7 +112,7 @@ fun PhoneNavHost(
     val activeTab = if (route == "settings") "" else route
 
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val secondary = ui.proxyRole == "secondary"
+    val secondary = ui.multiDevice.proxyRole == "secondary"
     var devicesOpen by rememberDevicesSheetOpen(ui)
 
     // Like the tablet, all ways out of an open editor ask before navigating.

@@ -86,7 +86,7 @@ internal class RemoteFixture(private val store: ViewModelStore) {
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         try {
-            VmHarness.idleUntil("the hub's Welcome") { hub.remotes().isNotEmpty() && !vm.ui.value.mirrorReconnecting }
+            VmHarness.idleUntil("the hub's Welcome") { hub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         } catch (e: IllegalStateException) {
             // Timed out under load in PR-6's validation: say where it stuck.
             val ps = VmHarness.proxyController(vm).state.value

@@ -54,17 +54,17 @@ class HubKeyChangedTest {
         VmHarness.persistRole("secondary", "127.0.0.1", p.port)
         val vm = VmHarness.build(store)
         val pairing = CopyOnWriteArrayList<PairingState>()
-        watchScope.launch { vm.ui.collect { if (it.relayPairing != PairingState.Idle) pairing += it.relayPairing } }
+        watchScope.launch { vm.ui.collect { if (it.multiDevice.relayPairing != PairingState.Idle) pairing += it.multiDevice.relayPairing } }
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
 
         val unverified = hubUnverified("Kitchen tablet")
         untilClock("the first refusal") { unverified in vm.ui.value.userMessages }
-        untilClock("the re-find's give-up") { vm.ui.value.refindGaveUp }
+        untilClock("the re-find's give-up") { vm.ui.value.multiDevice.refindGaveUp }
         assertEquals(unverified, vm.ui.value.remoteStatus())
         assertTrue(vm.ui.value.canPairAgain(), "Pair again is offered")
         assertTrue(vm.ui.value.canConnectDirectly(), "and Connect directly")
-        assertEquals("secondary", vm.ui.value.proxyRole, "an unverified hub keeps the role")
+        assertEquals("secondary", vm.ui.value.multiDevice.proxyRole, "an unverified hub keeps the role")
 
         val fromRemote = p.captured.filter { it.toHub }
         assertTrue(fromRemote.any { it.text }, "the remote dialed")
@@ -72,7 +72,7 @@ class HubKeyChangedTest {
         assertTrue(r.trust.admitted.isEmpty())
         assertTrue(r.trust.requests.isEmpty(), "no pairing request")
         assertTrue(pairing.isEmpty(), "pairing never started: $pairing")
-        assertEquals(listOf("Kitchen tablet"), vm.ui.value.pairedHubs.map { it.name }, "the old pin stays until the user acts")
+        assertEquals(listOf("Kitchen tablet"), vm.ui.value.multiDevice.pairedHubs.map { it.name }, "the old pin stays until the user acts")
     }
 
     private fun untilClock(what: String, done: () -> Boolean) {

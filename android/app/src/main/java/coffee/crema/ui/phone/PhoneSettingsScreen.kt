@@ -864,7 +864,7 @@ private fun DisplaySection(
     SettingsGroup("Screensaver") {
         DisplayIdleRows(screensaverAfterMin, vm::setScreensaverAfterMin, keepScreenAwake, vm::setKeepScreenAwake, CremaStepperStyle.BareCompact)
         coffee.crema.ui.components.SaverSettingsRows(vm.saver, CremaStepperStyle.BareCompact)
-        CremaSettingsRow("Wake machine with screensaver", WAKE_WITH_SAVER_HINT) { CremaSwitch(wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
+        CremaSettingsRow(coffee.crema.ui.CoreCopy.wakeMachineWithSaver.title, coffee.crema.ui.CoreCopy.wakeMachineWithSaver.sub) { CremaSwitch(wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
         CremaSettingsRow("Keep screen on during brewing", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(keepScreenOnBrew, vm::setKeepScreenOnBrew) }
     }
     SettingsGroup("Guided brew cues") {
@@ -1337,16 +1337,16 @@ private fun AdvancedSection(
         // connect through it. Becoming a remote is "Connect through" in the
         // Devices sheet.
         HubModeRow(ui, device = "phone", onHubMode = vm::setHubMode)
-        if (ui.proxyRole == "primary") {
+        if (ui.multiDevice.proxyRole == "primary") {
             CremaSettingsRow("Replay capture as DE1", "Emulator only: replay the newest recorded shot as a fake DE1 instead of live Bluetooth. Restart to apply.") {
-                CremaSwitch(ui.replayPrimary, vm::setReplayPrimary)
+                CremaSwitch(ui.multiDevice.replayPrimary, vm::setReplayPrimary)
             }
         }
         // The manual hub address, in every role: it feeds the Devices sheet's
         // manual row on an emulator or a network without NSD.
         CremaSettingsRow("Hub host", "An IP, or 10.0.2.2 for an adb-forwarded emulator.") {
             CremaTextField(
-                value = ui.proxyPrimaryHost,
+                value = ui.multiDevice.proxyPrimaryHost,
                 onValueChange = vm::setProxyPrimaryHost,
                 placeholder = "10.0.2.2",
                 singleLine = true,
@@ -1355,7 +1355,7 @@ private fun AdvancedSection(
         }
         CremaSettingsRow("Hub port", "The relay port — see the hub's log line.", last = true) {
             CremaTextField(
-                value = if (ui.proxyPrimaryPort > 0) ui.proxyPrimaryPort.toString() else "",
+                value = if (ui.multiDevice.proxyPrimaryPort > 0) ui.multiDevice.proxyPrimaryPort.toString() else "",
                 onValueChange = { vm.setProxyPrimaryPort(it.filter(Char::isDigit).take(5).toIntOrNull() ?: 0) },
                 placeholder = "8080",
                 singleLine = true,

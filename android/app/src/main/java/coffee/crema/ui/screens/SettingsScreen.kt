@@ -103,7 +103,6 @@ import coffee.crema.settings.Setting
 import coffee.crema.ui.gate
 import coffee.crema.ui.resetPreferencesTitle
 import coffee.crema.ui.components.DisplayIdleRows
-import coffee.crema.ui.components.WAKE_WITH_SAVER_HINT
 import coffee.crema.ui.components.CremaSwitch
 import coffee.crema.ui.components.CremaValueUnit
 import coffee.crema.ui.components.Eyebrow
@@ -776,7 +775,7 @@ fun SettingsScreen(
                         SetGroup("Screensaver") {
                             DisplayIdleRows(ui.screensaverAfterMin, vm::setScreensaverAfterMin, ui.keepScreenAwake, vm::setKeepScreenAwake, CremaStepperStyle.Bare)
                             coffee.crema.ui.components.SaverSettingsRows(vm.saver, CremaStepperStyle.Bare)
-                            CremaSettingsRow("Wake machine with screensaver", WAKE_WITH_SAVER_HINT) { CremaSwitch(ui.wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
+                            CremaSettingsRow(coffee.crema.ui.CoreCopy.wakeMachineWithSaver.title, coffee.crema.ui.CoreCopy.wakeMachineWithSaver.sub) { CremaSwitch(ui.wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
                             CremaSettingsRow("Keep screen on during brewing", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(ui.keepScreenOnBrew, vm::setKeepScreenOnBrew) }
                         }
                         SetGroup("Guided brew cues") {
@@ -1257,25 +1256,25 @@ fun SettingsScreen(
                             // without NSD.
                             CremaSettingsRow("Hub host", "An IP, or 10.0.2.2 for an adb-forwarded emulator.") {
                                 CremaTextField(
-                                    value = ui.proxyPrimaryHost,
+                                    value = ui.multiDevice.proxyPrimaryHost,
                                     onValueChange = vm::setProxyPrimaryHost,
                                     placeholder = "10.0.2.2",
                                     singleLine = true,
                                     modifier = Modifier.width(200.dp),
                                 )
                             }
-                            CremaSettingsRow("Hub port", "The relay port — see the hub's log line.", last = ui.proxyRole != "primary") {
+                            CremaSettingsRow("Hub port", "The relay port — see the hub's log line.", last = ui.multiDevice.proxyRole != "primary") {
                                 CremaTextField(
-                                    value = if (ui.proxyPrimaryPort > 0) ui.proxyPrimaryPort.toString() else "",
+                                    value = if (ui.multiDevice.proxyPrimaryPort > 0) ui.multiDevice.proxyPrimaryPort.toString() else "",
                                     onValueChange = { vm.setProxyPrimaryPort(it.filter(Char::isDigit).take(5).toIntOrNull() ?: 0) },
                                     placeholder = "8080",
                                     singleLine = true,
                                     modifier = Modifier.width(120.dp),
                                 )
                             }
-                            if (ui.proxyRole == "primary") {
+                            if (ui.multiDevice.proxyRole == "primary") {
                                 CremaSettingsRow("Replay capture as DE1", "Emulator only: replay the newest recorded shot as a fake DE1 instead of live Bluetooth. Restart to apply.", last = true) {
-                                    CremaSwitch(ui.replayPrimary, vm::setReplayPrimary)
+                                    CremaSwitch(ui.multiDevice.replayPrimary, vm::setReplayPrimary)
                                 }
                             }
                         }

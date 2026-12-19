@@ -574,8 +574,12 @@ class GrinderLibraryVmTest {
             writeBytes(File("../../core/de1-domain/tests/fixtures/archives/web-beanconqueror.zip").readBytes())
         }
         vm.importBeanconquerorUri(Uri.fromFile(zip))
-        VmHarness.idleUntil("the brews and photos") {
-            VmHarness.rows(vm).size == 2 && coffee.crema.beans.BeanImageStore.exists(app, "bean:b")
+        // The whole import, not just its files: a photo file lands before its
+        // bag's ref, and closing the view model in between cancels the ref's
+        // edit, so the next import binds the photos again (#1015 flake).
+        VmHarness.idleUntil("the import") {
+            vm.ui.value.status.startsWith("Imported") &&
+                VmHarness.rows(vm).size == 2 && coffee.crema.beans.BeanImageStore.exists(app, "bean:b")
         }
         val again = reopen()
         VmHarness.idleUntil("the brews, saved") { again.ui.value.historyLoaded && VmHarness.rows(again).size == 2 }

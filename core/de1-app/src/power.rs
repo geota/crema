@@ -770,6 +770,42 @@ impl CremaCore {
         }
     }
 
+    /// A state report (before `last_state` takes it). The first on a link
+    /// that finds the machine awake, last seen asleep or never, may be a
+    /// Bengle that woke itself for its window while Crema was away; the
+    /// next schedule tick, with the local clock and the model, decides
+    /// ([`check_bengle_found_awake`](Self::check_bengle_found_awake)). It
+    /// is decided from the state found then: a machine found asleep and
+    /// woken after is someone's wake, and one that sleeps before the tick
+    /// is no longer that wake (#1104 review 2). A machine last seen awake
+    /// (a link that flapped) is not one either: its wake was judged when it
+    /// was seen, and a reconnect never restarts the cap.
+    pub(crate) fn note_report_for_found_wake(&mut self, first_on_link: bool, state: MachineState) {
+        if first_on_link {
+            self.bengle_found_awake =
+                !asleep(state) && self.last_state.is_none_or(|s| asleep(s.state));
+        } else if asleep(state) {
+            self.bengle_found_awake = false;
+        }
+    }
+
+    /// #1029 (1026-8): a Bengle found awake on a link's first report,
+    /// inside one of its scheduled wake windows, woke itself for it while
+    /// Crema was away (past the schedule's grace, so no intent is left to
+    /// note it). That wake is unattended (X36), as one Crema sees is: the
+    /// window's hold keeps it awake, and the cap sleeps it after, even with
+    /// "Sleep after" Never. Waits for the model; nothing for a classic
+    /// DE1 or outside a window.
+    pub(crate) fn check_bengle_found_awake(&mut self) {
+        if !self.bengle_found_awake || self.de1_machine_model.is_none() {
+            return;
+        }
+        self.bengle_found_awake = false;
+        if self.schedule_hold {
+            self.idle_sleep.note_unattended_wake();
+        }
+    }
+
     /// A state report on this link: settle, then admit.
     pub(crate) fn power_on_report(
         &mut self,

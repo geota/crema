@@ -72,7 +72,7 @@ class DoseScaleRemoteTest {
 
         vm.switchToNormal()
         VmHarness.advance(MODE_SWITCH_SETTLE_MS)
-        VmHarness.idleUntil("the normal role") { vm.ui.value.proxyRole == "normal" }
+        VmHarness.idleUntil("the normal role") { vm.ui.value.multiDevice.proxyRole == "normal" }
         assertNotEquals(ScaleBleManager.State.IDLE, dose.state.value, "off the remote role it connects again")
     }
 
@@ -89,7 +89,7 @@ class DoseScaleRemoteTest {
 
         vm.switchToSecondary("127.0.0.1", endpoint.port)
         VmHarness.advance(MODE_SWITCH_SETTLE_MS)
-        VmHarness.idleUntil("the remote role") { vm.ui.value.proxyRole == "secondary" }
+        VmHarness.idleUntil("the remote role") { vm.ui.value.multiDevice.proxyRole == "secondary" }
         assertFalse(linkUp(dose.state.value), "dropped on entering the remote role: ${dose.state.value}")
         assertFalse(dose.autoReconnectEnabled)
         assertEquals(ADDRESS, vm.ui.value.doseScale.rememberedAddress)

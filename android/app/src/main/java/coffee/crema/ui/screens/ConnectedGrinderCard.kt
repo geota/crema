@@ -83,7 +83,7 @@ internal fun grinderReadout(r: GrinderReading, unit: String?): List<Pair<String,
 fun ConnectedGrinderCard(vm: MainViewModel, ui: MainUiState, modifier: Modifier = Modifier) {
     val g = ui.connectedGrinder
     val modelName = grinderModelName(g.model ?: coffee.crema.ui.GrinderController.GRINDER_MODEL_FALLBACK)
-    val remote = ui.proxyRole == "secondary"
+    val remote = ui.multiDevice.proxyRole == "secondary"
     val action = grinderLinkAction(g.status, ui.connectedGrinderAddress)
     Surface(
         shape = RoundedCornerShape(12.dp),

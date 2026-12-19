@@ -111,9 +111,9 @@ class ShotCaptureVmTest {
         VmHarness.idle()
         lib.saveShotCapture("a", slice)
         vm.setBleSessionsKeep(coffee.crema.ble.BleSessionRecorder.SESSIONS_ALL)
-        setUi(vm) { it.copy(replayPrimary = true) }
+        setUi(vm) { it.copy(multiDevice = it.multiDevice.copy(replayPrimary = true)) }
         lib.saveShotCapture("a", slice)
-        setUi(vm) { it.copy(replayPrimary = false, mirror = coffee.crema.settings.MirroredSettings(hubName = "Kitchen tablet")) }
+        setUi(vm) { it.copy(multiDevice = it.multiDevice.copy(replayPrimary = false), mirror = coffee.crema.settings.MirroredSettings(hubName = "Kitchen tablet")) }
         lib.saveShotCapture("a", slice)
         setUi(vm) { it.copy(mirror = null) }
         // Not in the history (deleted, or Erase all, before this write ran): no file.
