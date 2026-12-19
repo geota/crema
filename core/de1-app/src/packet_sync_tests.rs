@@ -53,6 +53,8 @@ fn connected(dose: HotWaterDose) -> CremaCore {
     core.set_ghc_info_for_test(Some(0));
     core.link.settled = true;
     let _ = state(&mut core, 2, 0, 0);
+    // The shells' seed read of the packet.
+    core.steam_timeout_on_de1 = Some(12);
     let _ = core.set_steam_hotwater_targets(&targets(dose));
     core
 }
@@ -507,6 +509,7 @@ fn packet_deferred_in_flow_and_unknown_states() {
     // Unknown state.
     let mut core = CremaCore::new();
     core.link.settled = true;
+    core.steam_timeout_on_de1 = Some(12);
     assert!(packets(&core.set_steam_hotwater_targets(&targets(volume(150.0)))).is_empty());
     assert!(packets(&core.on_tick(100)).is_empty());
     assert_eq!(packets(&state(&mut core, 2, 0, 200)).len(), 1);
@@ -697,7 +700,9 @@ fn failed_seed_read_doesnt_swallow_a_foreign_change() {
     let _ = state(&mut core, 2, 0, 100);
     // No seed reply this generation.
     let sweep = core.connect_sweep(&sweep_settings(), 200);
-    let mine = packets(&sweep).pop().expect("the sweep writes");
+    let sent = idle_only_bytes(&sweep);
+    let mine = ShotSettings::decode(&sent[0]).expect("the sweep writes");
+    let _ = core.shot_settings_write_result(&sent[0], true);
     let foreign = ShotSettings {
         hot_water_volume_ml: 60.0,
         ..mine.clone()
@@ -709,6 +714,62 @@ fn failed_seed_read_doesnt_swallow_a_foreign_change() {
             .contains(&Event::ShotSettingsForeignChange { restored: true })
     );
     assert_eq!(packets(&out), vec![mine]);
+}
+
+/// #1095: with the seed read failed, Crema doesn't know the DE1's steam
+/// timeout, so the sweep's packet may change it: it goes idle-only. Steam
+/// started at the group head before it left the queue keeps the machine's
+/// own timer, and the next idle DE1 gets the packet.
+#[test]
+fn a_failed_seed_read_changes_no_timeout_mid_steam() {
+    let mut core = connected(volume(150.0));
+    let _ = core.de1_link_lost();
+    let _ = state(&mut core, 2, 0, 100);
+    let sweep = core.connect_sweep(&sweep_settings(), 200);
+    assert!(packets(&sweep).is_empty(), "no ordinary packet");
+    let sent = idle_only_bytes(&sweep);
+    assert_eq!(sent.len(), 1);
+    let steaming = state(&mut core, 5, 7, 300);
+    assert!(packets(&steaming).is_empty());
+    let held = core.shot_settings_write_result(&sent[0], false);
+    assert!(packets(&held).is_empty() && idle_only_bytes(&held).is_empty());
+    let idle = state(&mut core, 2, 0, 30_000);
+    assert_eq!(idle_only_bytes(&idle), sent, "the next idle DE1 gets it");
+    let landed = core.shot_settings_write_result(&sent[0], true);
+    assert!(packets(&landed).is_empty() && idle_only_bytes(&landed).is_empty());
+    assert!(core.on_tick(31_000).commands.is_empty(), "once");
+}
+
+/// #1130 review: with the seed read failed, the user turns the steam heater
+/// off just before steam starts at the group head. The guard holds the
+/// packets, the sweep's and the edit's; the heater still goes off during that
+/// steam, whatever its timer. Any other target waits for the next idle DE1.
+#[test]
+fn steam_off_reaches_a_steaming_de1_whose_timeout_is_unknown() {
+    for (target_c, sent_mid_steam) in [(0.0, true), (100.0, true), (140.0, false)] {
+        let mut core = connected(volume(150.0));
+        let _ = core.de1_link_lost();
+        let _ = state(&mut core, 2, 0, 100);
+        let sweep = core.connect_sweep(&sweep_settings(), 200);
+        let mut edit = targets(volume(150.0));
+        edit.steam_temp_c = target_c;
+        let queued = core.set_steam_hotwater_targets(&edit);
+        let _ = state(&mut core, 5, 7, 300);
+        let mut mid_steam = Vec::new();
+        for data in [idle_only_bytes(&sweep), idle_only_bytes(&queued)].concat() {
+            let out = core.shot_settings_write_result(&data, false);
+            assert!(idle_only_bytes(&out).is_empty());
+            mid_steam.extend(packets(&out).iter().map(|p| p.steam_temp_c));
+        }
+        let expected = if sent_mid_steam { vec![0.0] } else { vec![] };
+        assert_eq!(mid_steam, expected, "target {target_c} °C");
+        let idle = state(&mut core, 2, 0, 30_000);
+        assert_eq!(
+            idle_only_bytes(&idle).is_empty() && packets(&idle).is_empty(),
+            sent_mid_steam,
+            "target {target_c} °C: what waited goes on the idle DE1"
+        );
+    }
 }
 
 /// Validation P3-4: during a firmware flash the packet is neither written
@@ -783,6 +844,7 @@ fn reconnect_retells_the_target() {
 fn hot_water_target_event_matches_packet() {
     let mut core = CremaCore::new();
     core.link.settled = true;
+    core.steam_timeout_on_de1 = Some(12);
     let _ = state(&mut core, 2, 0, 0);
     core.set_test_profile_yield(Some(50.0));
     let out = core.set_steam_hotwater_targets(&targets(ratio(3.0)));
@@ -1567,6 +1629,7 @@ mod recipe_overlay {
         let _ = core.reset();
         assert_eq!(statuses(&core)[0], StepStatus::Unconfirmed);
         core.link.settled = true;
+        core.steam_timeout_on_de1 = Some(12);
         // The rest of that pour, first seen mid-flow, claims nothing.
         let _ = state(&mut core, 6, 5, 2_500);
         let out = state(&mut core, 2, 0, 3_000);

@@ -186,6 +186,16 @@ struct SteamStart {
     applied_s: Option<f32>,
 }
 
+/// The link an open steam session lost: its DE1 gets the stop, whichever
+/// DE1 is connected when the session closes (#848).
+#[derive(Debug, Clone, PartialEq)]
+struct LostLink {
+    serial: Option<u32>,
+    link_id: Option<String>,
+    /// The steam timeout that DE1 held.
+    timeout_s: Option<f32>,
+}
+
 /// The tracker (see the module docs). The switch and the persisted
 /// document are user data and survive [`CremaCore::reset`]; everything
 /// bound to the connected DE1 goes with its link.
@@ -227,6 +237,8 @@ pub(crate) struct SteamFromMilk {
     /// The open steam session's stop, as last seen before it closed.
     steam_stop: Option<StopCause>,
     steam_start: Option<SteamStart>,
+    /// The open steam session's own link, once that dropped.
+    steam_link: Option<LostLink>,
 }
 
 impl Default for SteamFromMilk {
@@ -250,6 +262,7 @@ impl Default for SteamFromMilk {
             last_view: None,
             steam_stop: None,
             steam_start: None,
+            steam_link: None,
         }
     }
 }
@@ -262,8 +275,16 @@ impl SteamFromMilk {
 
     /// A new link generation (a drop or a teardown): everything bound to the
     /// DE1 goes, so the next link, maybe another machine, starts clean. A
-    /// steam session survives a drop, and its facts with it.
-    pub(crate) fn new_link(&mut self) {
+    /// steam session survives a drop, and its facts with it: whose it was,
+    /// and the steam timeout that DE1 `held`.
+    pub(crate) fn new_link(&mut self, held: Option<f32>) {
+        if self.steam_start.is_some() && self.steam_link.is_none() {
+            self.steam_link = Some(LostLink {
+                serial: self.serial,
+                link_id: self.link_id.clone(),
+                timeout_s: held,
+            });
+        }
         self.serial = None;
         self.link_id = None;
         self.unnamed = MachineSteam::default();
@@ -280,9 +301,16 @@ impl SteamFromMilk {
 
     /// [`CremaCore::reset`]: a new link, and no steam session either.
     pub(crate) fn link_lost(&mut self) {
-        self.new_link();
+        self.new_link(None);
         self.steam_stop = None;
         self.steam_start = None;
+        self.steam_link = None;
+    }
+
+    /// The stops kept for the DE1 with no readable serial at `id`.
+    #[cfg(test)]
+    pub(crate) fn stops_by_id(&self, id: &str) -> usize {
+        self.unnamed_by_id.get(id).map_or(0, |m| m.stops.len())
     }
 
     /// The connected DE1's data: by serial, or this link's own for an
@@ -382,12 +410,44 @@ impl SteamFromMilk {
                 persisted
             }
             None => {
-                self.unfiled.push((self.link_id.clone(), record));
-                if self.unfiled.len() > MAX_STOPS {
-                    self.unfiled.remove(0);
-                }
+                self.hold_stop(self.link_id.clone(), record);
                 false
             }
+        }
+    }
+
+    /// Keep `record` until the serial of the DE1 at `link_id` is read.
+    fn hold_stop(&mut self, link_id: Option<String>, record: SteamStopRecord) {
+        self.unfiled.push((link_id, record));
+        if self.unfiled.len() > MAX_STOPS {
+            self.unfiled.remove(0);
+        }
+    }
+
+    /// File `record` of a steam session whose link dropped on that link's
+    /// DE1: by its serial, else its link id. With neither it can't be told
+    /// from the connected DE1's, and it goes. Returns as
+    /// [`file_stop`](Self::file_stop).
+    fn file_stop_of(&mut self, link: LostLink, record: SteamStopRecord) -> bool {
+        match (link.serial, link.link_id) {
+            (Some(serial), _) if serial != UNREADABLE_SERIAL => {
+                self.doc.machine_mut(serial).record_stop(record);
+                true
+            }
+            // That DE1 is back.
+            (_, Some(id)) if self.link_id.as_ref() == Some(&id) => self.file_stop(record),
+            (Some(_), Some(id)) => {
+                self.unnamed_by_id
+                    .entry(id)
+                    .or_default()
+                    .record_stop(record);
+                false
+            }
+            (None, Some(id)) => {
+                self.hold_stop(Some(id), record);
+                false
+            }
+            (_, None) => false,
         }
     }
 }
@@ -543,7 +603,7 @@ impl CremaCore {
         !self.timeout_in_doubt
             && self
                 .steam_timeout_on_de1
-                .is_none_or(|held| f32::from(held) == seconds)
+                .is_some_and(|held| f32::from(held) == seconds)
     }
 
     /// The packet can take a steam-timeout change now: this link's DE1 is
@@ -766,11 +826,12 @@ impl CremaCore {
             },
         };
         self.steam_milk.steam_stop = None;
+        self.steam_milk.steam_link = None;
         self.steam_milk.steam_start = Some(start);
     }
 
     /// A steam session ended after `steaming` of flowing steam: record the
-    /// stop (A11), on this DE1 or held until its serial is read.
+    /// stop (A11), on the DE1 it ran on or held until its serial is read.
     pub(crate) fn steam_milk_completed(&mut self, steaming: Duration, out: &mut CoreOutput) {
         if self.read_only {
             return;
@@ -782,12 +843,16 @@ impl CremaCore {
             Some(_) => SteamStopBy::App,
             None => SteamStopBy::Machine,
         };
+        let lost = self.steam_milk.steam_link.take();
         // The timeout the DE1 held: it never changes mid-steam.
-        let timeout_s = self.steam_timeout_on_de1.map(f32::from).or_else(|| {
-            self.steam_hotwater_settings
-                .as_ref()
-                .map(|p| p.steam_timeout_s)
-        });
+        let timeout_s = match &lost {
+            Some(link) => link.timeout_s,
+            None => self.steam_timeout_on_de1.map(f32::from).or_else(|| {
+                self.steam_hotwater_settings
+                    .as_ref()
+                    .map(|p| p.steam_timeout_s)
+            }),
+        };
         let record = SteamStopRecord {
             at_ms: i64::try_from(self.wall_ms_at(self.clock)).unwrap_or(0),
             steaming_s: steaming.as_secs_f32(),
@@ -799,7 +864,11 @@ impl CremaCore {
                 .is_some_and(|a| timeout_s == Some(a)),
             by,
         };
-        if self.steam_milk.file_stop(record.clone()) {
+        let persisted = match lost {
+            Some(link) => self.steam_milk.file_stop_of(link, record.clone()),
+            None => self.steam_milk.file_stop(record.clone()),
+        };
+        if persisted {
             out.events.push(Event::SteamCalibrationChanged);
         }
         out.events.push(Event::SteamStopRecorded { record });

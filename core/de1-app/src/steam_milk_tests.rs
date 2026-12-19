@@ -69,6 +69,8 @@ fn ready() -> CremaCore {
     core.set_ghc_info_for_test(Some(0));
     core.link.settled = true;
     let _ = state(&mut core, 2, 0, 0);
+    // The shells' seed read of the packet.
+    core.steam_timeout_on_de1 = Some(60);
     let _ = core.set_steam_hotwater_targets(&targets(148.0, 60.0));
     let _ = mmr(&mut core, MmrRegister::SerialNumber, SERIAL, 0);
     let _ = core.set_steam_flow(1.5);
@@ -677,6 +679,142 @@ fn a_stop_before_the_serial_waits_across_a_drop_for_its_de1() {
     assert!(!other.events.contains(&Event::SteamCalibrationChanged));
 }
 
+/// #848: the link drops mid-steam and another DE1 answers next (Android
+/// connects to a picked DE1 while the old one is still being redialled, with
+/// no reset). The stop, its milk and its timeout are the first DE1's: filed
+/// on it by serial, or kept for its link id, and never on the second.
+#[test]
+fn a_steam_cut_off_by_a_drop_is_filed_on_its_own_de1() {
+    const A: &str = "AA:BB:CC:DD:EE:01";
+    const B: &str = "AA:BB:CC:DD:EE:02";
+    let stops = |core: &CremaCore, serial: u32| {
+        de1_domain::SteamCalibrationDoc::load_json(Some(&core.steam_calibration_json()))
+            .machines
+            .get(&serial.to_string())
+            .map_or_else(Vec::new, |m| m.stops.clone())
+    };
+    let next_de1 = |core: &mut CremaCore, id: &str, serial: u32| {
+        let _ = core.de1_link_lost();
+        core.set_de1_link_id(id);
+        core.link.settled = true;
+        core.steam_timeout_on_de1 = Some(90);
+        let _ = mmr(core, MmrRegister::SerialNumber, serial, 12_000);
+        state(core, 2, 0, 12_100)
+    };
+    // A's serial is known: filed on A, with A's 60 s timeout.
+    let mut core = ready();
+    core.set_de1_link_id(A);
+    let _ = state(&mut core, 5, 7, 1_000);
+    let out = next_de1(&mut core, B, SERIAL + 1);
+    assert_eq!(stop_records(&out).len(), 1);
+    assert!(out.events.contains(&Event::SteamCalibrationChanged));
+    assert_eq!(stops(&core, SERIAL).len(), 1);
+    assert_eq!(stops(&core, SERIAL)[0].timeout_s, Some(60.0));
+    assert!(stops(&core, SERIAL + 1).is_empty());
+    // The next steam is B's own.
+    let _ = state(&mut core, 5, 7, 20_000);
+    let _ = state(&mut core, 2, 0, 29_000);
+    assert_eq!(stops(&core, SERIAL).len(), 1);
+    assert_eq!(stops(&core, SERIAL + 1).len(), 1);
+    assert_eq!(stops(&core, SERIAL + 1)[0].timeout_s, Some(90.0));
+
+    // A dropped before its serial reply: kept for A's link id until it is
+    // back.
+    let mut core = ready();
+    let _ = core.reset();
+    core.set_de1_link_id(A);
+    core.link.settled = true;
+    let _ = state(&mut core, 5, 7, 1_000);
+    let _ = next_de1(&mut core, B, SERIAL + 1);
+    assert!(stops(&core, SERIAL + 1).is_empty());
+    let _ = next_de1(&mut core, A, SERIAL);
+    assert_eq!(stops(&core, SERIAL).len(), 1);
+
+    // The same DE1 back after a brief drop, its serial read before or after
+    // the steam ends.
+    for serial_first in [true, false] {
+        let mut core = ready();
+        let _ = core.reset();
+        core.set_de1_link_id(A);
+        core.link.settled = true;
+        let _ = state(&mut core, 5, 7, 1_000);
+        let _ = core.de1_link_lost();
+        core.set_de1_link_id(A);
+        core.link.settled = true;
+        if serial_first {
+            let _ = mmr(&mut core, MmrRegister::SerialNumber, SERIAL, 4_000);
+        }
+        let _ = state(&mut core, 2, 0, 9_000);
+        let _ = mmr(&mut core, MmrRegister::SerialNumber, SERIAL, 9_500);
+        assert_eq!(stops(&core, SERIAL).len(), 1, "serial first {serial_first}");
+    }
+
+    // An unreadable serial: under A's id for the session, never B's.
+    let mut core = ready();
+    core.set_de1_link_id(A);
+    let _ = mmr(&mut core, MmrRegister::SerialNumber, 0, 500);
+    let _ = state(&mut core, 5, 7, 1_000);
+    let _ = next_de1(&mut core, B, 0);
+    assert_eq!(core.steam_milk.stops_by_id(A), 1);
+    assert_eq!(core.steam_milk.stops_by_id(B), 0);
+}
+
+/// #1095: with the seed read failed the DE1's time is unknown: a time from
+/// milk is "set" only once its write is confirmed.
+#[test]
+fn a_time_is_not_shown_set_while_the_de1s_is_unknown() {
+    let mut core = ready();
+    core.steam_timeout_on_de1 = None;
+    let queued = weigh_queued(&mut core, 142.0, 1_000);
+    assert_eq!(timeouts(&queued).last(), Some(&32.0));
+    assert_eq!(status(&core), SteamMilkStatus::Waiting);
+    for data in idle_only(&queued) {
+        let _ = core.shot_settings_write_result(&data, true);
+    }
+    assert_eq!(status(&core), SteamMilkStatus::Set);
+}
+
+/// #848: a time from milk, queued twice because a read-back of the old
+/// packet came between. The guard holds both once steam starts, and the jug
+/// is gone when the DE1 is idle again: the user's time stays.
+#[test]
+fn a_held_time_queued_behind_a_read_is_not_set_later() {
+    let mut core = ready();
+    let queued = weigh_queued(&mut core, 142.0, 1_000);
+    let mut sent = idle_only(&queued);
+    assert_eq!(timeouts(&queued), [32.0]);
+    let mut old = packets(&queued)[0].clone();
+    old.steam_timeout_s = 60.0;
+    let read = core.on_notification(Source::De1ShotSettings, &old.encode(), 5_600);
+    sent.extend(idle_only(&read));
+    let _ = state(&mut core, 5, 7, 6_000);
+    for data in &sent {
+        let _ = core.shot_settings_write_result(data, false);
+    }
+    let _ = hold(&mut core, 0.0, 6_100, 9_000);
+    let idle = state(&mut core, 2, 0, 40_000);
+    assert!(timeouts(&idle).iter().all(|&t| t == 60.0), "not the milk's");
+    assert_eq!(core.effective_steam_timeout(60.0), 60.0);
+}
+
+/// #848: milk lifts eco, and the DE1 falls asleep before the packet leaves
+/// the queue. The guard holds it; the steam target goes out when the DE1 is
+/// next idle, so it doesn't stay at the eco target with eco off.
+#[test]
+fn an_eco_lift_held_by_sleep_reaches_the_next_idle_de1() {
+    let mut core = eco_engaged(148.0);
+    let queued = weigh_queued(&mut core, 142.0, 601_000);
+    assert_eq!(eco_lifts(&queued), 1);
+    let _ = state(&mut core, 0, 0, 606_000);
+    let mut after = Vec::new();
+    for data in idle_only(&queued) {
+        after.extend(packets(&core.shot_settings_write_result(&data, false)));
+    }
+    let _ = hold(&mut core, 0.0, 606_100, 609_000);
+    after.extend(packets(&state(&mut core, 2, 0, 700_000)));
+    assert_eq!(after.last().map(|p| p.steam_temp_c), Some(148.0));
+}
+
 /// #1095: a DE1 with no readable serial keeps its calibration and stops
 /// for the app session under its link id, through a brief drop; another
 /// DE1, or one with no link id, gets none of them.
@@ -737,6 +875,7 @@ fn an_unreadable_serial_shares_nothing() {
     let mut core = ready();
     let _ = core.reset();
     core.link.settled = true;
+    core.steam_timeout_on_de1 = Some(60);
     let _ = state(&mut core, 2, 0, 1_000);
     let _ = mmr(&mut core, MmrRegister::SerialNumber, 0, 1_000);
     let out = core.add_steam_calibration_point(point()).unwrap();
@@ -1098,7 +1237,7 @@ mod steam_step {
         // The jug goes to the wand: the time stays, over a dropped link too.
         let _ = hold(&mut core, 0.0, 6_000, 8_000);
         assert_eq!(wanted(&core).0, 45.0);
-        core.steam_milk.new_link();
+        core.steam_milk.new_link(None);
         assert_eq!(wanted(&core).0, 25.0, "this link's DE1 isn't known yet");
         let _ = mmr(&mut core, MmrRegister::SerialNumber, SERIAL, 8_100);
         assert_eq!(wanted(&core).0, 45.0);
