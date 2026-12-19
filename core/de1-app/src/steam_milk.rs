@@ -58,7 +58,7 @@ use de1_domain::session::ActiveMode;
 use de1_domain::stop::{StopCause, StopState};
 use de1_domain::{
     AddPointError, CalibrationPoint, DEFAULT_FINISH_C, MAX_STOPS, MILK_MIN_G, MachineSteam,
-    PendingSteam, STEAM_TIME_MAX_S, STEAM_TIME_MIN_S, SteamCalcError, SteamCalibration,
+    PendingSteam, STEAM_STEP_MIN_S, STEAM_TIME_MAX_S, SteamCalcError, SteamCalibration,
     SteamCalibrationDoc, SteamStopBy, SteamStopRecord, StopReason, steam_seconds,
 };
 use de1_protocol::MachineState;
@@ -320,14 +320,19 @@ impl SteamFromMilk {
     }
 
     /// The time `pending` asks for: the calibrated one for the milk weighed
-    /// for it, else for its grams; else its own seconds. `None` leaves the
-    /// machine's: the step names no usable time, or the user typed one.
+    /// for it (with the feature on), else for its grams; else its own
+    /// seconds. Never shorter than a steam that counts for the step. `None`
+    /// leaves the machine's: the step names no usable time, or the user
+    /// typed one.
     fn step_time(&self, pending: &PendingSteam) -> Option<StepTime> {
         let user = self.step_milk(pending);
         if user.is_some_and(|u| u.typed) {
             return None;
         }
-        let weighed_g = user.and_then(|u| u.milk_g);
+        let weighed_g = user.and_then(|u| u.milk_g).filter(|_| self.enabled);
+        #[allow(clippy::cast_precision_loss)] // seconds
+        let min_s = STEAM_STEP_MIN_S as f32;
+        let held = |s: f32| whole(s.clamp(min_s, STEAM_TIME_MAX_S));
         let by_milk = pending.milk_g.and_then(|planned_g| {
             let set = &self.machine()?.calibration;
             let milk_g = weighed_g.unwrap_or(planned_g);
@@ -335,14 +340,14 @@ impl SteamFromMilk {
         });
         if let Some(seconds) = by_milk {
             return Some(StepTime {
-                seconds: whole(seconds),
+                seconds: held(seconds),
                 by_milk: true,
                 weighed: weighed_g.is_some(),
             });
         }
         let seconds = pending.steam_s.filter(|s| s.is_finite() && *s > 0.0)?;
         Some(StepTime {
-            seconds: whole(seconds.clamp(STEAM_TIME_MIN_S, STEAM_TIME_MAX_S)),
+            seconds: held(seconds),
             by_milk: false,
             weighed: false,
         })
@@ -809,6 +814,8 @@ impl CremaCore {
         let mut out = CoreOutput::default();
         self.steam_milk.enabled = enabled;
         self.steam_milk_update(&mut out);
+        // A recipe step's weigh counts only with the feature on.
+        self.drive_shot_settings(&mut out, false);
         out
     }
 

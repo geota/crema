@@ -61,6 +61,8 @@
 //!     ([`crate::steam_milk`]). A time the user types wins.
 //!   - Its **heater temperature** stands in only once the run has started,
 //!     and only over a heater the user has on: it never lights one set to 0.
+//!     It goes back to the user's after the run's 20 minutes without
+//!     progress, as eco's hold below ends.
 //!   - **Eco** is off while it is pending in a started run (M2), so the
 //!     steam is hot by the time the shot is done. Arming a recipe warms
 //!     nothing: an armed recipe is often just the machine's resting state
@@ -321,25 +323,35 @@ impl CremaCore {
         self.recipe_overlay()?.pending_steam()
     }
 
-    /// The user's steam temperature, or a pending Steam step's once its run
-    /// has started. A heater the user has off stays off, and a step never
-    /// turns one off.
+    /// The pending Steam step the heater may warm for: its run has started
+    /// and moved within its 20 minutes. Only the runner's tick closes a run
+    /// left alone, and the runner may not be open, so the step's temperature
+    /// and the eco hold both end here.
+    fn warming_steam(&self) -> Option<PendingSteam> {
+        let run = self.recipe_overlay()?;
+        if run.timeout_due(self.recipe_now(self.clock)) {
+            return None;
+        }
+        run.pending_steam().filter(|s| s.in_progress)
+    }
+
+    /// The user's steam temperature, or the step's the heater may warm for
+    /// ([`warming_steam`](Self::warming_steam)). A heater the user has off
+    /// stays off, and a step never turns one off.
     fn overlaid_steam_temp(&self, user_c: f32) -> f32 {
         if !steam_heats(user_c) {
             return user_c;
         }
-        self.overlay_steam()
-            .filter(|s| s.in_progress)
+        self.warming_steam()
             .and_then(|s| s.steam_temp_c)
             .filter(|&c| steam_heats(c))
             .unwrap_or(user_c)
     }
 
-    /// Hold steam eco off while a recipe that has started has a Steam step
-    /// pending (M2; see the module docs): each call counts as activity, so
-    /// eco's delay runs from the step's end. Never for a run only armed,
-    /// never with the user's steam off, and never past the run's 20 minutes
-    /// without progress: the runner that closes it may not be open.
+    /// Hold steam eco off while the heater may warm for a Steam step (M2;
+    /// [`warming_steam`](Self::warming_steam)): each call counts as activity,
+    /// so eco's delay runs from the step's end. Never for a run only armed,
+    /// and never with the user's steam off.
     pub(crate) fn lift_eco_for_recipe(&mut self, out: &mut CoreOutput) {
         let steam_on = self
             .user_session
@@ -349,10 +361,7 @@ impl CremaCore {
         if self.read_only
             || self.firmware_locks_writes()
             || !steam_on
-            || !self.overlay_steam().is_some_and(|s| s.in_progress)
-            || self
-                .recipe_overlay()
-                .is_some_and(|run| run.timeout_due(self.recipe_now(self.clock)))
+            || self.warming_steam().is_none()
         {
             return;
         }

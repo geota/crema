@@ -64,7 +64,7 @@ fn shot(id: &str) -> Value {
 fn recipe(i: usize) -> Value {
     let water = json!({"id": "s_water001", "kind": "water",
                        "amount": {"mode": "timesShot", "value": 3}, "tempC": 85});
-    let steam = json!({"id": "s_milk0001", "kind": "steam", "milkG": 130});
+    let steam = json!({"id": "s_milk0001", "kind": "steam", "milkG": 130, "steamS": 30});
     let tap = json!({"id": "s_tap00001", "kind": "instruction", "label": "Add ice"});
     match i {
         0 => json!([shot("s_shot0001"), water]),
@@ -250,6 +250,7 @@ fn a_headless_arm_never_lifts_eco() {
         };
         core.recipe_arm_headless(arm(i, i % 3), &RecipeFacts::default(), &authority, at)
             .expect("armed");
+        let mut times = Vec::new();
         for t in (702_000..1_000_000).step_by(1_000) {
             let out = core.on_tick(t);
             assert_eq!(eco(&out), None, "recipe {i} lifted eco");
@@ -260,9 +261,16 @@ fn a_headless_arm_never_lifts_eco() {
                 } = c
                 {
                     let packet = ShotSettings::decode(data).expect("a packet");
+                    times.push(packet.steam_timeout_s);
                     assert!(packet.steam_temp_c <= 136.0, "recipe {i}: {packet:?}");
                 }
             }
         }
+        // The packets are watched at all: the armed Steam step's time, and
+        // only its, reaches the DE1.
+        let steams = recipe(i)
+            .as_array()
+            .is_some_and(|a| a.iter().any(|s| s["kind"] == "steam"));
+        assert_eq!(times.contains(&30.0), steams, "recipe {i}: {times:?}");
     }
 }

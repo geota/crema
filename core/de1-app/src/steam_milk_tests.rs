@@ -1066,15 +1066,20 @@ mod steam_step {
         let mut core = eco_engaged(148.0);
         arm(&mut core, json!([pour(), by_milk()]));
         start(&mut core);
-        let mut eco_at = None;
+        let mut temps: Vec<(u64, f32)> = Vec::new();
         for at in (601_000..3_600_000).step_by(1_000) {
-            let _ = core.on_tick(at);
-            if at > 601_000 && wanted(&core).1 == 136.0 {
-                eco_at = eco_at.or(Some(at));
+            for p in packets(&tick(&mut core, at)) {
+                if temps.last().is_none_or(|&(_, c)| c != p.steam_temp_c) {
+                    temps.push((at, p.steam_temp_c));
+                }
             }
         }
-        // Started at 600 s; 1200 s without progress; eco's 600 s.
-        assert_eq!(eco_at, Some(2_399_000));
+        // Started at 600 s: the step's temperature for 1200 s without
+        // progress, the user's, then eco's after its own 600 s.
+        assert_eq!(
+            temps,
+            [(601_000, 160.0), (1_800_000, 148.0), (2_399_000, 136.0)]
+        );
     }
 
     /// By milk: the milk weighed for the step replaces its grams; the jug's
@@ -1144,7 +1149,13 @@ mod steam_step {
 
         let _ = core.remove_steam_calibration_point(1);
         assert_eq!(wanted(&core).0, 25.0, "uncalibrated");
-        for (steam_s, want) in [(0.0, 60.0), (-3.0, 60.0), (0.4, 1.0), (500.0, 120.0)] {
+        for (steam_s, want) in [
+            (0.0, 60.0),
+            (-3.0, 60.0),
+            (0.4, 5.0),
+            (3.0, 5.0),
+            (500.0, 120.0),
+        ] {
             arm(&mut core, json!([for_a_time(STEP, steam_s)]));
             assert_eq!(wanted(&core).0, want, "{steam_s} s");
         }
@@ -1153,6 +1164,35 @@ mod steam_step {
             json!([{"id": STEP, "kind": "steam", "milkG": 130}]),
         );
         assert_eq!(wanted(&core).0, 60.0);
+    }
+
+    /// "Steam from milk weight" turned off after the weigh: the step's own
+    /// grams set the time again, and the weigh's once it is back on.
+    #[test]
+    fn turning_the_feature_off_drops_the_steps_weigh() {
+        let mut core = ready();
+        arm(&mut core, json!([by_milk()]));
+        let _ = weigh(&mut core, 200.0, 1_000);
+        assert_eq!(wanted(&core).0, 45.0);
+        let mut off = core.set_steam_from_milk(false);
+        assert_eq!(timeouts(&off), [29.0]);
+        report(&mut core, &mut off, true);
+        assert_eq!(timeouts(&core.set_steam_from_milk(true)), [45.0]);
+    }
+
+    /// A step's time always lets the runner count its steam: one run to the
+    /// DE1's timer finishes even a step of 3 s.
+    #[test]
+    fn a_short_step_can_finish() {
+        let mut core = ready();
+        arm(&mut core, json!([for_a_time(STEP, 3.0), pour()]));
+        let _ = tick(&mut core, 1_000);
+        let s = wanted(&core).0;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let ms = s as u64 * 1_000;
+        let _ = state(&mut core, 5, 7, 2_000);
+        let _ = state(&mut core, 2, 0, 2_000 + ms);
+        assert_eq!(step_statuses(&core)[0], StepStatus::Done);
     }
 
     /// The finish: the step's own, else its milk's (oat 55 °C, dairy 60 °C).
