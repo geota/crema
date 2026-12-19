@@ -135,6 +135,13 @@ pub enum Frame {
     DoseFollow {
         json: String,
     },
+    /// The hub's milk probe on its own (#852): its `MilkProbeView`, an
+    /// app-level JSON blob numbered from the snapshots' counter like
+    /// [`Frame::Grinder`], so a warming jug doesn't re-send the snapshot. A
+    /// remote that doesn't know it skips it.
+    MilkProbe {
+        json: String,
+    },
     /// A display-only "who drove the machine" notice.
     Event {
         text: String,
@@ -142,7 +149,7 @@ pub enum Frame {
 }
 
 /// Every frame `type` this codec knows.
-pub const FRAME_TYPES: [&str; 21] = [
+pub const FRAME_TYPES: [&str; 22] = [
     "welcome",
     "roster",
     "attach",
@@ -163,6 +170,7 @@ pub const FRAME_TYPES: [&str; 21] = [
     "config",
     "grinder",
     "doseFollow",
+    "milkProbe",
     "event",
 ];
 
@@ -224,6 +232,7 @@ impl Frame {
             Self::Config { .. } => "config",
             Self::Grinder { .. } => "grinder",
             Self::DoseFollow { .. } => "doseFollow",
+            Self::MilkProbe { .. } => "milkProbe",
             Self::Event { .. } => "event",
         }
     }
@@ -365,9 +374,10 @@ pub fn encode_frame(frame: &Frame) -> String {
             .long("t", *t)
             .opt("src", src.as_deref()),
         Frame::State { address, state } => w.str("address", address).str("state", state),
-        Frame::Config { json } | Frame::Grinder { json } | Frame::DoseFollow { json } => {
-            w.str("json", json)
-        }
+        Frame::Config { json }
+        | Frame::Grinder { json }
+        | Frame::DoseFollow { json }
+        | Frame::MilkProbe { json } => w.str("json", json),
         Frame::Event { text } => w.str("text", text),
     }
     .done()
@@ -574,6 +584,9 @@ pub fn decode_frame(text: &str) -> Result<Decoded, FrameError> {
             json: f.str("json")?,
         },
         "doseFollow" => Frame::DoseFollow {
+            json: f.str("json")?,
+        },
+        "milkProbe" => Frame::MilkProbe {
             json: f.str("json")?,
         },
         "event" => Frame::Event {

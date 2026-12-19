@@ -123,6 +123,15 @@ pub enum NotificationSource {
     /// The dose scale's button characteristic — mirrors
     /// `de1_app::Source::DoseScaleButton`.
     DoseScaleButton,
+    /// The Bengle's `0xA013` sample, for its wired milk probe — mirrors
+    /// `de1_app::Source::De1BengleSample` (#852).
+    De1BengleSample,
+    /// The milk thermometer's notify characteristic — mirrors
+    /// `de1_app::Source::ThermometerNotify`.
+    ThermometerNotify,
+    /// The milk thermometer's battery characteristic — mirrors
+    /// `de1_app::Source::ThermometerBattery`.
+    ThermometerBattery,
 }
 
 impl From<NotificationSource> for Source {
@@ -145,6 +154,9 @@ impl From<NotificationSource> for Source {
             NotificationSource::DoseScaleWeight => Source::DoseScaleWeight,
             NotificationSource::DoseScaleCommand => Source::DoseScaleCommand,
             NotificationSource::DoseScaleButton => Source::DoseScaleButton,
+            NotificationSource::De1BengleSample => Source::De1BengleSample,
+            NotificationSource::ThermometerNotify => Source::ThermometerNotify,
+            NotificationSource::ThermometerBattery => Source::ThermometerBattery,
         }
     }
 }
@@ -4043,7 +4055,7 @@ pub fn grinder_shown_name(advertised_name: String) -> String {
 }
 
 /// The pre-connect scan filters for one device kind (`"Scale"`,
-/// `"Grinder"`) or, for `None`, every kind (Android's one scanner) — as JSON
+/// `"Grinder"`, `"Thermometer"`) or, for `None`, every kind (Android's one scanner) — as JSON
 /// `{"name_prefixes":[…],"service_uuids":[…]}`. An unknown kind gets empty
 /// filters. See [`de1_app::device_scan_filters`].
 #[uniffi::export]
@@ -4052,6 +4064,7 @@ pub fn device_scan_filters(kind: Option<String>) -> String {
         None => None,
         Some("Scale") => Some(DeviceKind::Scale),
         Some("Grinder") => Some(DeviceKind::Grinder),
+        Some("Thermometer") => Some(DeviceKind::Thermometer),
         Some(_) => return r#"{"name_prefixes":[],"service_uuids":[]}"#.to_owned(),
     };
     serde_json::to_string(&de1_app::device_scan_filters(kind))
@@ -5785,6 +5798,63 @@ impl CremaBridge {
     pub fn steady_weight_g(&self, role: String) -> Result<Option<f32>, CremaError> {
         let role = scale_role(&role)?;
         Ok(self.core().steady_weight_g(role))
+    }
+
+    /// Connect a BLE milk thermometer (#852) from its discovered GATT
+    /// `service_uuids`. Returns its model id, or `None` when none is known.
+    /// `device_id` is the shell's stable id for it: its learned lead is kept
+    /// under it. A second connect replaces the first. See
+    /// `CremaCore::connect_thermometer`.
+    pub fn connect_thermometer(
+        &self,
+        device_id: String,
+        service_uuids: Vec<String>,
+    ) -> Option<String> {
+        self.core().connect_thermometer(&device_id, &service_uuids)
+    }
+
+    /// The shell subscribed to the thermometer's notify characteristic: its
+    /// first-reading deadline runs from here. Feed each notification as
+    /// `NotificationSource::ThermometerNotify`.
+    pub fn thermometer_subscribed(&self, now_ms: u64) {
+        self.core().thermometer_subscribed(now_ms);
+    }
+
+    /// The thermometer link dropped or the user disconnected it. A running
+    /// probe stop disarms; steam stops on its timer. A JSON [`CoreOutput`].
+    pub fn disconnect_thermometer(&self) -> String {
+        self.emit(self.core().disconnect_thermometer())
+    }
+
+    /// The connected thermometer's GATT UUIDs, a `ThermometerUuids` JSON, or
+    /// `None` with none.
+    pub fn thermometer_uuids(&self) -> Option<String> {
+        self.core()
+            .thermometer_uuids()
+            .and_then(|uuids| serde_json::to_string(&uuids).ok())
+    }
+
+    /// Set the Steam card's "Stop at", °C; `None` turns the probe stop off. A
+    /// JSON [`CoreOutput`]. See `CremaCore::set_milk_stop_target`.
+    pub fn set_milk_stop_target(&self, target_c: Option<f32>) -> String {
+        self.emit(self.core().set_milk_stop_target(target_c))
+    }
+
+    /// The milk probe now, a `MilkProbeView` JSON; changes arrive as
+    /// `MilkProbe` events. A hub relays it to its remotes.
+    pub fn milk_probe_view_json(&self) -> String {
+        self.core().milk_probe_view_json()
+    }
+
+    /// Every thermometer's learned lead, one document to save whole on each
+    /// `MilkLeadChanged` (device-local).
+    pub fn milk_lead_json(&self) -> String {
+        self.core().milk_lead_json()
+    }
+
+    /// Load the saved `milk_lead_json` document at start-up.
+    pub fn load_milk_lead_json(&self, json: Option<String>) {
+        self.core().load_milk_lead_json(json.as_deref());
     }
 
     /// The user typed a steam time (#847): it wins over a time set from

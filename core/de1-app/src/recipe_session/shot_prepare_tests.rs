@@ -198,6 +198,7 @@ fn counted(core: &mut CremaCore, at: u64) {
             kept: true,
             ran_s: Some(25.0),
             weighed_g: Some(45.0),
+            finish_measured_c: None,
             previous_profile: false,
             started_ms: now(at).wall_ms,
         },
@@ -468,6 +469,7 @@ fn a_flow_in_flight_holds_the_end_until_it_is_over() {
             kept: true,
             ran_s: Some(25.0),
             weighed_g: Some(45.0),
+            finish_measured_c: None,
             previous_profile: false,
             started_ms: claim.started_ms(),
         },
@@ -511,6 +513,7 @@ fn a_flow_in_flight_holds_the_end_until_it_is_over() {
     core.recipe_rowless_completed(
         MachineSession::Water,
         Duration::from_secs(8),
+        None,
         Duration::from_millis(5_000),
         &mut out,
     );

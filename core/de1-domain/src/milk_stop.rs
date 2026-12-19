@@ -72,6 +72,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use typeshare::typeshare;
 
 use crate::milk_lead::MAX_IMPLIED_LEAD_S;
 
@@ -165,6 +166,7 @@ pub const BACKSTOP_FACTOR: f32 = 1.3;
 pub const BACKSTOP_MIN_EXTRA_S: f32 = 10.0;
 
 /// Where the reading comes from (spec §3.1).
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProbeSource {
     /// The Bengle's wired probe, read from the `0xA013` sample.
@@ -226,6 +228,7 @@ impl MilkTarget {
 }
 
 /// Who stops steam on temperature this session (spec §3.2's table).
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MilkStopPath {
     /// No probe stop: no probe, or no target. The DE1 timer stops.
@@ -298,6 +301,7 @@ pub enum MilkStopWait {
 }
 
 /// Why the probe stop gave up for the rest of the session.
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MilkDisarmReason {
     /// The probe's link was lost: "Probe lost · stopping on the timer" (P4).
@@ -357,6 +361,7 @@ pub enum SteamEnd {
 }
 
 /// Why steam stopped, for the record (spec §3.6).
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MilkStopCause {
     /// Crema's probe stop (app path).
@@ -375,6 +380,7 @@ pub enum MilkStopCause {
 }
 
 /// When and why the probe stop disarmed.
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MilkDisarm {
     /// Why.
@@ -384,6 +390,7 @@ pub struct MilkDisarm {
 }
 
 /// The probe part of a steam record (spec §3.6).
+#[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MilkProbeRecord {
     /// The probe.
@@ -651,6 +658,17 @@ impl MilkStop {
         self.cfg.firmware_confirmed = false;
         self.over_since_ms = None;
         self.path = choose_path(&self.cfg);
+    }
+
+    /// Crema may no longer stop this machine (its Group Head Controller was
+    /// read, or changed, after the steam began): from now on the session only
+    /// cues, and a stop that fired but wasn't carried out becomes the cue.
+    pub fn observe_only(&mut self) {
+        self.cfg.app_stop_verified = false;
+        self.path = choose_path(&self.cfg);
+        if let Some(Terminal::Fired(f)) = &mut self.terminal {
+            f.kind = MilkStopFire::Cue;
+        }
     }
 
     /// Where the probe stop stands at `now_ms`.

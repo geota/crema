@@ -388,6 +388,7 @@ dependencies = [
  "de1-history",
  "de1-protocol",
  "de1-scale",
+ "de1-thermometer",
  "serde",
  "serde_json",
  "tempfile",

@@ -64,7 +64,8 @@ impl CremaCore {
         }
     }
 
-    /// The claimed flow of `kind` completed after `ran` of water or steam:
+    /// The claimed flow of `kind` completed after `ran` of water or steam
+    /// (its milk measured at `finish_measured_c` by a probe):
     /// its step is done and the run moves on. One that closes the run
     /// records the close the core can prove
     /// ([`recipe_core_close_row`](Self::recipe_core_close_row)). A close that
@@ -75,6 +76,7 @@ impl CremaCore {
         &mut self,
         kind: MachineSession,
         ran: Duration,
+        finish_measured_c: Option<f32>,
         now: Duration,
         out: &mut CoreOutput,
     ) {
@@ -100,6 +102,7 @@ impl CremaCore {
                 kept: true,
                 ran_s: Some(ran.as_secs_f32()),
                 weighed_g: None,
+                finish_measured_c,
                 previous_profile: false,
                 started_ms: claim.started_ms(),
             },

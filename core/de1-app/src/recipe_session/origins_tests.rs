@@ -476,6 +476,7 @@ fn shot_done(core: &mut CremaCore, at: u64) {
             kept: true,
             ran_s: Some(25.0),
             weighed_g: Some(45.0),
+            finish_measured_c: None,
             previous_profile: false,
             started_ms: at,
         },

@@ -220,6 +220,9 @@ fn source_from_name(name: &str) -> Option<Source> {
         "DOSE_SCALE_WEIGHT" => Some(Source::DoseScaleWeight),
         "DOSE_SCALE_COMMAND" => Some(Source::DoseScaleCommand),
         "DOSE_SCALE_BUTTON" => Some(Source::DoseScaleButton),
+        "DE1_BENGLE_SAMPLE" => Some(Source::De1BengleSample),
+        "THERMOMETER" => Some(Source::ThermometerNotify),
+        "THERMOMETER_BATTERY" => Some(Source::ThermometerBattery),
         _ => None,
     }
 }

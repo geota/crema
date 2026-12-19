@@ -244,6 +244,8 @@ pub struct FlowEnd {
     /// What the cup scale weighed: a shot's yield (a Water step's × shot
     /// target follows it), or the water poured.
     pub weighed_g: Option<f32>,
+    /// What the milk probe read when steam stopped, °C (milk-probes P6).
+    pub finish_measured_c: Option<f32>,
     /// A shot that ran on a profile other than the step's (an early press
     /// during the upload): recorded and tagged, and the run carries on.
     pub previous_profile: bool,
@@ -720,6 +722,8 @@ struct StepRun {
     ran_s: Option<f32>,
     /// What the cup scale weighed for its flow.
     weighed_g: Option<f32>,
+    /// What the milk probe read when its steam stopped.
+    finish_measured_c: Option<f32>,
     /// Redone: a Redo, or a new flow over a recorded one, replaced its
     /// result.
     redo: bool,
@@ -1405,6 +1409,7 @@ impl RecipeRun {
         s.previous_profile = false;
         s.ran_s = None;
         s.weighed_g = None;
+        s.finish_measured_c = None;
         let id = self.step_id(i);
         if self.arm.cup.poured.remove(&id).is_some() {
             self.resolve();
@@ -2178,6 +2183,7 @@ impl RecipeRun {
         s.previous_profile = shot && flow.previous_profile;
         s.ran_s = flow.ran_s;
         s.weighed_g = flow.weighed_g;
+        s.finish_measured_c = flow.finish_measured_c;
         s.held = None;
         self.last_progress_mono = now.mono_ms;
         // A counted flow is no Undo target any more, even once its hold
@@ -2561,7 +2567,7 @@ impl RecipeRun {
                         time_source: None,
                         milk: None,
                         finish_c: None,
-                        finish_measured_c: None,
+                        finish_measured_c: run.finish_measured_c,
                         vessel_id: None,
                     },
                     StepKind::Water(_) => PartDetail::Water {
