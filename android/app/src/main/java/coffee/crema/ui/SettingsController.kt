@@ -143,6 +143,7 @@ internal class SettingsController(
             grinderLinkedAddress = p.grinderLinkedAddress,
             grinderLinkedId = p.grinderLinkedId,
             grinderInDevices = p.grinderInDevices,
+            grinderApplySettings = p.grinderApplySettings,
             scaleButtons = p.scaleButtons,
             showButtonFeedback = p.showButtonFeedback,
             smoothPressure = p.smoothPressure,
@@ -187,6 +188,7 @@ internal class SettingsController(
             brewCueHaptics = p.brewCueHaptics,
             grindAutoSave = p.grindAutoSave,
             grinderInDevices = p.grinderInDevices,
+            grinderApplySettings = p.grinderApplySettings,
             scaleButtons = p.scaleButtons,
             showButtonFeedback = p.showButtonFeedback,
             smoothPressure = p.smoothPressure,
@@ -300,6 +302,7 @@ internal class SettingsController(
         grinderLinkedAddress = uiState().grinderLinkedAddress,
         grinderLinkedId = uiState().grinderLinkedId,
         grinderInDevices = uiState().grinderInDevices,
+        grinderApplySettings = uiState().grinderApplySettings,
         scaleButtons = uiState().scaleButtons,
         showButtonFeedback = uiState().showButtonFeedback,
         smoothPressure = uiState().smoothPressure,
@@ -409,6 +412,13 @@ internal class SettingsController(
     /** Devices → Grinder "Show in Devices and the rail". Personal, per device. */
     fun setGrinderInDevices(enabled: Boolean) {
         updateUi { it.copy(grinderInDevices = enabled) }
+        persistPrefs()
+    }
+
+    /** Devices → Grinder "Apply bag settings to the grinder" (GW3). The
+     *  caller pushes it to the core. */
+    fun setGrinderApplySettings(enabled: Boolean) {
+        updateUi { it.copy(grinderApplySettings = enabled) }
         persistPrefs()
     }
 

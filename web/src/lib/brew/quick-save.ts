@@ -38,6 +38,7 @@ import {
 	QuickSaveProfileWrite,
 	QuickSaveUndoOutcome,
 	type BrewPickLockInput,
+	type GrinderSyncSettings,
 	type QuickSavePlan as CorePlan,
 	type QuickSaveUndo as CoreUndo,
 	type QuickSaveUndoPlan
@@ -70,6 +71,10 @@ export function quickSavePlan(input: {
 	profile: CremaProfile | null;
 	overrides: ProfileFingerprintOverrides;
 	lock: BrewPickLockInput;
+	/** What `grinder` is set to now while the connected grinder is linked to
+	 *  it (`app.grinderSettingsFor`): a speed or preset change alone is a
+	 *  change Save writes (#1099 review). */
+	grinderSettings?: GrinderSyncSettings | null;
 }): QuickSavePlan {
 	const { bean, grinder, brewGrind, profile, lock } = input;
 	const core = JSON.parse(
@@ -86,7 +91,8 @@ export function quickSavePlan(input: {
 						}
 					: undefined,
 				recipeOverrides: profile ? input.overrides : {},
-				lock
+				lock,
+				grinderSettings: input.grinderSettings ?? undefined
 			})
 		)
 	) as CorePlan;

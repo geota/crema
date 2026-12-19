@@ -139,6 +139,17 @@ data class MainUiState(
     val connectedGrinder: ConnectedGrinderUi = ConnectedGrinderUi(),
     /** "Show in Devices and the rail" (persisted, default off): see [showGrinderDevice]. */
     val grinderInDevices: Boolean = false,
+    /** "Apply bag settings to the grinder" (persisted, default on, GW3). */
+    val grinderApplySettings: Boolean = true,
+    /** The last automatic grinder apply as the core words it (Brew's grind
+     *  note, with Undo); null when there is none or it was dropped. */
+    val grinderApply: coffee.crema.core.GrinderApplyView? = null,
+    /** The pick that apply was for: the note shows only while its bag and
+     *  grinder are still Brew's. */
+    val grinderApplyFor: coffee.crema.core.GrinderApplyTarget? = null,
+    /** What the connected, linked grinder is set to now (null with none):
+     *  Brew's Save plan reads it (#1099 review). */
+    val grinderLiveSettings: LinkedGrinderSettings? = null,
     /** What the scale's own buttons do (persisted, shared): see
      *  [coffee.crema.settings.AppPrefs.scaleButtons]. Empty = the defaults. */
     val scaleButtons: List<coffee.crema.core.ButtonMapEntry> = emptyList(),

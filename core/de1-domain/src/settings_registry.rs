@@ -849,6 +849,17 @@ pub const SETTINGS: &[SettingSpec] = &[
     .common("grinderInDevices")
     .web(Real),
     row(
+        "GRINDER_APPLY_SETTINGS",
+        Personal,
+        Local,
+        AppPrefs,
+        NotMirrored,
+        None,
+        &[],
+    )
+    .common("grinderApplySettings")
+    .web(Real),
+    row(
         "SCALE_BUTTONS",
         Personal,
         Local,

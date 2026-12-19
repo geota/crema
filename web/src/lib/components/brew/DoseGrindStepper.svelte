@@ -80,6 +80,8 @@
 	const setGrindText = (t: string): void => brewGrind.set(t);
 	/** Follow mode (a connected grinder, spec grinder-ble §5): the collar sets the grind. */
 	const follow = $derived(grind?.follow ?? null);
+	/** An automatic grinder apply's note (GW3): it takes the side slot while shown. */
+	const apply = $derived(grind?.apply ?? null);
 </script>
 
 {#snippet rangeWarning()}
@@ -99,13 +101,20 @@
 		{#if p.doseGrindMode === 'dose' && dose?.badge}
 			<span class={['qdg-badge', { 'is-typed': dose.badge === 'Typed' }]}>{dose.badge}</span>
 		{/if}
-		{#if !follow?.suggest && !follow?.note}
+		{#if !follow?.suggest && !follow?.note && !apply}
 			{#if p.doseGrindMode === 'grind' && grind?.marker}
 				<span class="qcs-sup qdg-marker"><GrindMarker text={grind.marker} title={grind.markerTitle} /></span>
 			{/if}
 		{:else}
 			<span class="qdg-side">
-				{#if follow?.suggest}
+				{#if apply}
+					<span class={['qdg-note', { 'qdg-warn': apply.failed }]} role="status" title={apply.message}
+						>{apply.message}{apply.pending ? '\u2026' : ''}</span
+					>
+					{#if apply.onUndo}
+						<button type="button" class="qdg-follow-btn" onclick={apply.onUndo}>Undo</button>
+					{/if}
+				{:else if follow?.suggest}
 					{@const s = follow.suggest}
 					<button
 						type="button"

@@ -49,6 +49,7 @@ it('a picked machine-step recipe heads Brew, is listed, offers Start and opens i
 		weightChip: () => 'Scale',
 		setCupValue: vi.fn(async () => {}),
 		refreshCup: vi.fn(async () => {}),
+		grinderSettingsFor: () => null,
 		setCupGrind: vi.fn(),
 		localRecipesEnabled: true,
 		localRecipeStopped: false,

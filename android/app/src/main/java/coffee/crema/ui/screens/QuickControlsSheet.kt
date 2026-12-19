@@ -169,6 +169,9 @@ fun QuickControlsSheet(
     /** What a scale adds to the Dose stepper (#665): badge, line, action. */
     doseLine: coffee.crema.ui.DoseStepperLine = coffee.crema.ui.DoseStepperLine(null, null),
     onDoseAction: (coffee.crema.ui.DoseStepperAction) -> Unit = {},
+    /** A bag pick's grinder apply (GW3): its note and Undo, on either side. */
+    grinderApplyNote: coffee.crema.ui.GrinderApplyNote? = null,
+    onUndoGrinderApply: () -> Unit = {},
     unsavedGrindExplanation: String? = null,
     onToggleChannel: (String, Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -346,6 +349,7 @@ fun QuickControlsSheet(
                         },
                     )
                     if (doseGrindMode == DoseGrindMode.Dose) coffee.crema.ui.components.DoseStepperFooter(doseLine, onDoseAction)
+                    coffee.crema.ui.components.GrinderApplyFooter(grinderApplyNote, onUndoGrinderApply)
                   }
                 },
                 // 2 — Yield (+ live ratio). The dot toggles the weight target

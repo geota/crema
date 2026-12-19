@@ -413,6 +413,13 @@ export interface Settings {
 	 */
 	grinderInDevices: boolean;
 	/**
+	 * Devices → Grinder's "Apply bag settings to the grinder" (A16): a bag
+	 * pick sets the grinder's preset and speeds, with an Undo on Brew. On by
+	 * default. Shared with Android (`CommonSettings.grinderApplySettings`,
+	 * unset when on), so a backup restores it on either shell.
+	 */
+	grinderApplySettings: boolean;
+	/**
 	 * Devices → Scale → "Scale buttons" (`scale-buttons.md`, #672): what the
 	 * scale's own buttons do, per model. Empty = the defaults (circle / O =
 	 * Tare, square / [] = Nothing). Shared with Android
@@ -483,6 +490,7 @@ const COMMON_KEYS = [
 	'brewCueSound',
 	'grindAutoSave',
 	'grinderInDevices',
+	'grinderApplySettings',
 	'scaleButtons',
 	'showButtonFeedback',
 	'smoothPressure',
@@ -606,6 +614,8 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		brewCueSound: s.brewCueSound ?? undefined,
 		grindAutoSave: s.grindAutoSave ?? undefined,
 		grinderInDevices: s.grinderInDevices ? true : undefined,
+		// Unset when on, like a setting never chosen.
+		grinderApplySettings: s.grinderApplySettings === false ? false : undefined,
 		scaleButtons: Array.isArray(s.scaleButtons) ? s.scaleButtons : [],
 		// Unset when on, like a setting never chosen.
 		showButtonFeedback: s.showButtonFeedback === false ? false : undefined,
@@ -747,6 +757,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		brewCueSound: c.brewCueSound ?? null,
 		grindAutoSave: c.grindAutoSave ?? null,
 		grinderInDevices: c.grinderInDevices === true,
+		grinderApplySettings: c.grinderApplySettings !== false,
 		scaleButtons: c.scaleButtons ?? [],
 		showButtonFeedback: c.showButtonFeedback !== false,
 		smoothPressure: c.smoothPressure !== false,

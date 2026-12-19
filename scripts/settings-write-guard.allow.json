@@ -8,7 +8,7 @@
 	"android/app/src/main/java/coffee/crema/ui/components/StorageBackupsRows.kt": 4,
 	"android/app/src/main/java/coffee/crema/ui/phone/PhoneBrewSheets.kt": 5,
 	"android/app/src/main/java/coffee/crema/ui/screens/BrewScreen.kt": 5,
-	"android/app/src/main/java/coffee/crema/ui/screens/DevicesGrinder.kt": 2,
+	"android/app/src/main/java/coffee/crema/ui/screens/DevicesGrinder.kt": 3,
 	"web/src/lib/components/brew/BrewDashboard.svelte": 7,
 	"web/src/lib/components/brew/PhoneQuickSheet.svelte": 4,
 	"web/src/lib/components/brew/QuickSheet.svelte": 4,

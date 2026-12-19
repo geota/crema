@@ -58,6 +58,7 @@ import {
 } from './grinder';
 import type {
 	BagWeight,
+	GrinderSyncSettings,
 	RoasterDeletePlan,
 	ShotBagMove,
 	ShotBagMoveInput,
@@ -1182,11 +1183,16 @@ export class BeanLibraryStore {
 	 * through the core rule: the row takes the value or is added (not
 	 * starred); the star never changes. Stored only when the value changed.
 	 */
-	saveBagGrind(beanId: string, grinder: Grinder | null, grind: string): GrindSave | null {
+	saveBagGrind(
+		beanId: string,
+		grinder: Grinder | null,
+		grind: string,
+		settings: GrinderSyncSettings | null = null
+	): GrindSave | null {
 		assertOrdinaryLibraryWriter();
 		const bean = this.getBean(beanId);
 		if (!bean) return null;
-		const out = coreSaveBagGrind(bean, grinder, grind);
+		const out = coreSaveBagGrind(bean, grinder, grind, Date.now(), settings);
 		if (out.changed) this.replaceBean(out.bean);
 		return out;
 	}

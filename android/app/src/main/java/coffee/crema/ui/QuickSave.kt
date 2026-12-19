@@ -71,6 +71,12 @@ internal fun MainUiState.quickSaveInput(): QuickSaveInput {
         },
         // Whether a copy may be made active (#611): the core decides.
         lock = brewPickLockInput(),
+        // What the active grinder is set to now, while the connected grinder
+        // is linked to it: a speed or preset change alone is worth saving
+        // (#1099 review). A remote's hub saves; it has none here.
+        grinderSettings = grinderLiveSettings
+            ?.takeIf { mirror == null && it.grinderId == activeGrinder()?.id }
+            ?.settings,
     )
 }
 

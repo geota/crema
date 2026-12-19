@@ -642,6 +642,40 @@ data class BagCounts (
 	val remove: UInt
 )
 
+/// What an edit made of the row's settings.
+@Serializable
+data class BagGrindSettingsEdited (
+	/// The row's settings now; `None` when nothing is left (the row
+	/// stores none).
+	val settings: kotlinx.serialization.json.JsonElement? = null,
+	/// The edit changed them. `false` for text that isn't a speed (the
+	/// field goes back to what the row holds) or a value already held.
+	val changed: Boolean
+)
+
+/// One choice in the Preset field.
+@Serializable
+data class PresetChoice (
+	/// The choice's key: `""` no preset, `"manual"`, a preset's uid, or
+	/// `"slot:N"` for a stored preset without one.
+	val value: String,
+	/// What the field shows ("Espresso", "Preset 3", "Filter (saved)").
+	val label: String
+)
+
+/// What the bag editor shows for a row's grinder settings.
+@Serializable
+data class BagGrindSettingsView (
+	/// The Preset field's choices, in order.
+	val choices: List<PresetChoice>,
+	/// The choice the row holds.
+	val selected: String,
+	/// The Grind rpm field, empty when unset or unreadable.
+	val grindRpm: UInt? = null,
+	/// The Feed rpm field, likewise.
+	val feedRpm: UInt? = null
+)
+
 /// A bag grind row as the bag editors key it (#936): one per (grinder id,
 /// family), so two families' rows for one grinder are edited, starred and
 /// removed apart.
@@ -2576,6 +2610,11 @@ data class CommonSettings (
 	/// and a dot on the tablet/web rail. `None` = never set, read as off.
 	/// Shared so a backup restores it on either shell, off as well as on.
 	val grinderInDevices: Boolean? = null,
+	/// "Apply bag settings to the grinder" (grind-by-weight A16, Devices →
+	/// Grinder): a bag pick sets the grinder's preset and speeds, with an
+	/// Undo on Brew. `None` = never set, read as **on**. Shared so a backup
+	/// restores it on either shell, off as well as on.
+	val grinderApplySettings: Boolean? = null,
 	/// Default barista name, stamped on each new shot's
 	/// [`ShotMetadata::barista`](crate::ShotMetadata::barista). `None` (or
 	/// blank) = no default; `Option` so an older `prefs.json` / backup still
@@ -4514,7 +4553,14 @@ data class CommandWriteDoseScaleInner (
 @Serializable
 data class CommandWriteGrinderInner (
 	/// The bytes to write.
-	val data: List<UByte>
+	val data: List<UByte>,
+	/// A frame of a bag pick's settings write (or its Undo's). A shell
+	/// whose writes wait in a queue checks, when the message's first
+	/// frame reaches the head, that the apply switch is still on and
+	/// Brew still has the pick's bag; if not, it sends none of the
+	/// message's frames and calls `grinder_write_withheld` (#1099
+	/// review).
+	val apply: Boolean? = null
 )
 
 /// A BLE write the shell should perform on the core's behalf.
@@ -5445,6 +5491,19 @@ data class DuplicateRoasterInput (
 	val existingNames: List<String>,
 	val newId: String,
 	val nowMs: Long
+)
+
+/// A preset in the connected grinder's export, as the editor lists it (the
+/// shells pass the `GrinderPreset`s their `GrinderPresets` event carried;
+/// the other fields are ignored).
+@Serializable
+data class ExportedPreset (
+	/// The preset's id on the grinder.
+	val uid: String,
+	/// Its name.
+	val name: String,
+	/// Its slot, 0-based.
+	val index: UByte
 )
 
 /// A row that failed this run and may hold the cursor.
@@ -7078,6 +7137,28 @@ data class GrinderReading (
 	val settings: GrinderSettings
 )
 
+/// A settable range, inclusive.
+@Serializable
+data class SettableRange (
+	/// Smallest value.
+	val min: UInt,
+	/// Largest value.
+	val max: UInt
+)
+
+/// What the connected grinder accepts (its `GrinderCommands`, as far as
+/// settings go), or what a grinder model can be set to
+/// ([`grinder_settable_for`]). `None` = it can't set that part.
+@Serializable
+data class GrinderSettable (
+	/// The grinding speed's range.
+	val grindRpm: SettableRange? = null,
+	/// The feeder speed's range.
+	val feedRpm: SettableRange? = null,
+	/// How many presets it holds; selecting one needs this.
+	val presets: UByte? = null
+)
+
 /// What [`resolve_grinder_switch`] reads.
 @Serializable
 data class GrinderSwitchInput (
@@ -8564,7 +8645,12 @@ data class QuickSaveInput (
 	val recipeOverrides: CupChanges,
 	/// What runs now (a shot, a guided brew here): whether a copy may be made
 	/// active. Required in the shells' types.
-	val lock: BrewPickLockInput
+	val lock: BrewPickLockInput,
+	/// What the active grinder is set to now (the core's
+	/// `grinder_live_settings`), while the connected grinder is linked to
+	/// it; `None` otherwise. Save stores them with the grind, so a change of
+	/// speed or preset alone is a change worth saving (#1099 review).
+	val grinderSettings: GrinderSyncSettings? = null
 )
 
 /// How Save writes the recipe.
@@ -10405,15 +10491,6 @@ data class SeriesPoint (
 	val v: Double
 )
 
-/// A settable range, inclusive.
-@Serializable
-data class SettableRange (
-	/// Smallest value.
-	val min: UInt,
-	/// Largest value.
-	val max: UInt
-)
-
 /// A setting row's title and the line under it.
 @Serializable
 data class SettingCopy (
@@ -11964,6 +12041,55 @@ enum class BackupDestination(val string: String) {
 	File("file"),
 }
 
+/// Generated type representing the anonymous struct variant `Preset` of the `BagGrindSettingsEdit` Rust enum
+@Serializable
+data class BagGrindSettingsEditPresetInner (
+	/// The choice picked.
+	val value: String
+)
+
+/// Generated type representing the anonymous struct variant `GrindRpm` of the `BagGrindSettingsEdit` Rust enum
+@Serializable
+data class BagGrindSettingsEditGrindRpmInner (
+	/// The text.
+	val text: String
+)
+
+/// Generated type representing the anonymous struct variant `FeedRpm` of the `BagGrindSettingsEdit` Rust enum
+@Serializable
+data class BagGrindSettingsEditFeedRpmInner (
+	/// The text.
+	val text: String
+)
+
+/// Generated type representing the anonymous struct variant `Live` of the `BagGrindSettingsEdit` Rust enum
+@Serializable
+data class BagGrindSettingsEditLiveInner (
+	/// What the grinder is set to now.
+	val settings: GrinderSyncSettings
+)
+
+/// An edit in the bag editor's grinder settings.
+@Serializable
+sealed class BagGrindSettingsEdit {
+	/// A Preset choice, by its [`PresetChoice::value`].
+	@Serializable
+	@SerialName("Preset")
+	data class Preset(val content: BagGrindSettingsEditPresetInner): BagGrindSettingsEdit()
+	/// The Grind rpm field as typed.
+	@Serializable
+	@SerialName("GrindRpm")
+	data class GrindRpm(val content: BagGrindSettingsEditGrindRpmInner): BagGrindSettingsEdit()
+	/// The Feed rpm field as typed.
+	@Serializable
+	@SerialName("FeedRpm")
+	data class FeedRpm(val content: BagGrindSettingsEditFeedRpmInner): BagGrindSettingsEdit()
+	/// "Use the grinder's current settings": its parts over the row's.
+	@Serializable
+	@SerialName("Live")
+	data class Live(val content: BagGrindSettingsEditLiveInner): BagGrindSettingsEdit()
+}
+
 /// Generated type representing the anonymous struct variant `Low` of the `BagStock` Rust enum
 @Serializable
 data class BagStockLowInner (
@@ -12820,6 +12946,11 @@ sealed class GrinderApplyFailure {
 	@Serializable
 	@SerialName("Disconnected")
 	object Disconnected: GrinderApplyFailure()
+	/// Undo: the grinder connected isn't the one the apply wrote to (its
+	/// serial differs). The Undo stays for that grinder.
+	@Serializable
+	@SerialName("AnotherGrinder")
+	object AnotherGrinder: GrinderApplyFailure()
 	/// The grinder's reading changed mid-apply (another preset, a turned
 	/// speed): the steps left were dropped.
 	@Serializable

@@ -66,10 +66,11 @@ class SettingsRegistryTest {
         // 113: temperature and pressure calibration became real rows (A, #631).
         // 116: the dose scale's device and "Fill Brew's dose" (C, #665).
         // 119: the webhooks became shared session settings (B, #661).
-        assertEquals(120, Setting.entries.size)
+        // 121: "Apply bag settings to the grinder" (C, grind-by-weight GW3).
+        assertEquals(121, Setting.entries.size)
         assertEquals(27, Setting.entries.count { it.group == SettingGroup.A_MACHINE })
         assertEquals(18, Setting.entries.count { it.group == SettingGroup.B_SESSION })
-        assertEquals(75, Setting.entries.count { it.group == SettingGroup.C_PERSONAL })
+        assertEquals(76, Setting.entries.count { it.group == SettingGroup.C_PERSONAL })
         for (s in Setting.entries) {
             if (s.group == SettingGroup.C_PERSONAL) {
                 assertEquals(OnRemote.LOCAL, s.onRemote, "$s")

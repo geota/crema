@@ -66,7 +66,7 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::CremaCore;
-use crate::event::{CoreOutput, Event};
+use crate::event::{Command, CoreOutput, Event};
 
 /// Why a waiting apply doesn't take its next step now, in the order checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +132,9 @@ pub enum GrinderApplyFailure {
     Unanswered,
     /// The grinder disconnected mid-apply.
     Disconnected,
+    /// Undo: the grinder connected isn't the one the apply wrote to (its
+    /// serial differs). The Undo stays for that grinder.
+    AnotherGrinder,
     /// The grinder's reading changed mid-apply (another preset, a turned
     /// speed): the steps left were dropped.
     ChangedOnGrinder,
@@ -166,30 +169,21 @@ struct Written {
     before: LiveGrinderSettings,
     /// The preset selected then, with its id from that connection's export.
     before_preset: Option<PresetRef>,
-    /// What the apply set: the values it wrote (a speed a preset brought is
-    /// unknown).
-    set: LiveGrinderSettings,
-    /// The first reading after the apply, for the parts `set` doesn't know.
-    /// `None` until it arrives.
-    seen: Option<LiveGrinderSettings>,
-}
-
-impl Written {
-    /// What the apply left: what it set, the rest as first seen after it
-    /// (or, before that reading, as `live` shows it).
-    fn after(&self, live: &LiveGrinderSettings) -> LiveGrinderSettings {
-        let seen = self.seen.unwrap_or(*live);
-        LiveGrinderSettings {
-            preset: self.set.preset.or(seen.preset),
-            grind_rpm: self.set.grind_rpm.or(seen.grind_rpm),
-            feed_rpm: self.set.feed_rpm.or(seen.feed_rpm),
-        }
-    }
+    /// What the apply left: the values it wrote, and a speed a preset
+    /// brought as that preset's stored speed in the export (`None`: not
+    /// known, so Undo treats it as changed).
+    after: LiveGrinderSettings,
+    /// The physical grinder written to: its serial, as it reported it. An
+    /// Undo goes only to that grinder. `None` (it never reported one): the
+    /// Undo ends with the connection.
+    device: Option<String>,
 }
 
 /// An apply that has started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Plan {
+    /// The connected grinder's serial when the plan started.
+    device: Option<String>,
     before: LiveGrinderSettings,
     before_preset: Option<PresetRef>,
     /// What the grinder should show once the steps so far landed.
@@ -256,6 +250,9 @@ pub(crate) struct ApplyQueue {
     /// The shell set the link on this connection: cleared whenever the
     /// link ends (a drop, a dead link, a new connect).
     linked_here: bool,
+    /// The serial the grinder on this connection reported (cleared with the
+    /// link): binds an Undo to the physical grinder its apply wrote to.
+    device: Option<String>,
     /// This connection's preset export.
     pub(crate) export: PresetExport,
 }
@@ -270,6 +267,19 @@ impl ApplyQueue {
     /// The shell set (or cleared) the link on this connection.
     pub(crate) fn linked(&mut self, linked: bool) {
         self.linked_here = linked;
+    }
+
+    /// The grinder on this connection reported its serial.
+    pub(crate) fn device_reported(&mut self, serial: Option<&str>) {
+        if let Some(serial) = serial.filter(|s| !s.is_empty()) {
+            self.device = Some(serial.to_owned());
+        }
+    }
+
+    /// An Undo of `written` would go to another physical grinder than the
+    /// one connected (or to one not known to be it yet).
+    fn other_grinder(&self, written: &Written) -> bool {
+        written.device.is_some() && written.device != self.device
     }
 
     fn presets(&self) -> Option<&[GrinderPreset]> {
@@ -371,6 +381,7 @@ impl std::fmt::Display for GrinderApplyFailure {
             GrinderApplyFailure::Rejected { error } => error.fmt(f),
             GrinderApplyFailure::Unanswered => f.write_str("it didn't answer"),
             GrinderApplyFailure::Disconnected => f.write_str("it disconnected"),
+            GrinderApplyFailure::AnotherGrinder => f.write_str("another grinder is connected"),
             GrinderApplyFailure::ChangedOnGrinder => f.write_str("it was changed on the grinder"),
             GrinderApplyFailure::NotSent { reason } => f.write_str(reason),
         }
@@ -438,7 +449,13 @@ impl CremaCore {
         let Some(last) = &self.grinder.apply.last else {
             return out;
         };
-        if !self.grinder.live {
+        let other = self.grinder.live && self.grinder.apply.other_grinder(last);
+        if !self.grinder.live || other {
+            let reason = if other {
+                GrinderApplyFailure::AnotherGrinder
+            } else {
+                GrinderApplyFailure::Disconnected
+            };
             let job = Job {
                 target: last.target.clone(),
                 goal: Goal::Undo(Box::new(last.clone())),
@@ -446,13 +463,7 @@ impl CremaCore {
                 plan: None,
             };
             out.events.push(Event::GrinderApply {
-                apply: Self::apply_view(
-                    &job,
-                    GrinderApplyStatus::Failed {
-                        reason: GrinderApplyFailure::Disconnected,
-                    },
-                    &[],
-                ),
+                apply: Self::apply_view(&job, GrinderApplyStatus::Failed { reason }, &[]),
             });
             return out;
         }
@@ -465,6 +476,23 @@ impl CremaCore {
         };
         self.replace_apply(target, Goal::Undo(Box::new(last)), &mut out);
         self.pump_grinder_apply(now_ms, &mut out);
+        out
+    }
+
+    /// The shell held back the in-flight setting write whole (the switch
+    /// went off, or Brew left the pick's bag, while it waited in the
+    /// shell's queue): nothing reached the grinder. The request slot is
+    /// freed and the apply dropped; what it wrote before stays (#1099
+    /// review).
+    pub fn grinder_write_withheld(&mut self) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        if self.grinder.apply.in_flight.take().is_none() {
+            return out;
+        }
+        if let Some(driver) = &mut self.grinder.driver {
+            driver.withdraw_write();
+        }
+        self.drop_apply(&mut out);
         out
     }
 
@@ -525,6 +553,12 @@ impl CremaCore {
         // may name another physical grinder. (It ends with the link, so it
         // also covers a dead link's stale last reading.)
         if !q.linked_here || self.grinder.linked.as_deref() != Some(job.target.grinder_id.as_str())
+        {
+            return Some(ApplyHold::NotLinked);
+        }
+        // An Undo goes only to the physical grinder its apply wrote to.
+        if let Goal::Undo(w) = &job.goal
+            && q.other_grinder(w)
         {
             return Some(ApplyHold::NotLinked);
         }
@@ -685,6 +719,7 @@ impl CremaCore {
         // A new connection may be another grinder: the shell links it
         // again; its presets are unread.
         q.linked_here = false;
+        q.device = None;
         q.export = PresetExport::NotYet;
         if q.job.as_ref().is_some_and(|j| j.plan.is_some()) {
             let failure = if unanswered {
@@ -693,6 +728,18 @@ impl CremaCore {
                 GrinderApplyFailure::Disconnected
             };
             self.fail_apply(failure, out);
+        }
+        // An Undo for a grinder that never said who it is can't be told
+        // from another one on the next connection: it ends here.
+        let q = &mut self.grinder.apply;
+        if q.last.as_ref().is_some_and(|w| w.device.is_none()) {
+            q.last = None;
+        }
+        if q.job
+            .as_ref()
+            .is_some_and(|j| matches!(&j.goal, Goal::Undo(w) if w.device.is_none()))
+        {
+            self.drop_apply(out);
         }
     }
 
@@ -735,6 +782,25 @@ impl CremaCore {
         }
     }
 
+    /// What an apply left (`expected`: the values it wrote): a speed a
+    /// preset brought is that preset's stored speed in this connection's
+    /// export, never a reading (a change made on the grinder before the next
+    /// reading would pass for the apply's).
+    fn left_by(
+        mut expected: LiveGrinderSettings,
+        presets: Option<&[GrinderPreset]>,
+    ) -> LiveGrinderSettings {
+        let stored = expected
+            .preset
+            .and_then(|i| u8::try_from(i).ok())
+            .and_then(|i| presets?.iter().find(|p| p.index == i));
+        if let Some(p) = stored {
+            expected.grind_rpm = expected.grind_rpm.or(Some(p.grind_rpm));
+            expected.feed_rpm = expected.feed_rpm.or(Some(p.feed_rpm));
+        }
+        expected
+    }
+
     /// Keep what an apply changed for its Undo (nothing for an Undo, or when
     /// nothing was written).
     fn keep_for_undo(&mut self, job: &Job) {
@@ -746,8 +812,8 @@ impl CremaCore {
                 target: job.target.clone(),
                 before: plan.before,
                 before_preset: plan.before_preset.clone(),
-                set: plan.expected,
-                seen: None,
+                after: Self::left_by(plan.expected, self.grinder.apply.presets()),
+                device: plan.device.clone(),
             });
         }
     }
@@ -787,17 +853,6 @@ impl CremaCore {
             self.drop_apply(out);
         }
         self.grinder_apply_check_export();
-        // What the last apply left: the first reading after its last reply.
-        if let Some(live) = self.fresh_live().filter(|_| self.grinder.live) {
-            let q = &mut self.grinder.apply;
-            let undo = q.job.as_mut().and_then(|j| match &mut j.goal {
-                Goal::Undo(w) => Some(&mut **w),
-                Goal::Apply => None,
-            });
-            for w in q.last.iter_mut().chain(undo) {
-                w.seen.get_or_insert(live);
-            }
-        }
         match self.grinder_apply_hold() {
             None => {}
             Some(ApplyHold::Off | ApplyHold::ReadOnly | ApplyHold::FamilyDiffers) => {
@@ -855,7 +910,13 @@ impl CremaCore {
         };
         match sent {
             Ok(frames) => {
-                out.commands.extend(frames.commands);
+                out.commands
+                    .extend(frames.commands.into_iter().map(|c| match c {
+                        Command::WriteGrinder { data, .. } => {
+                            Command::WriteGrinder { data, apply: true }
+                        }
+                        other => other,
+                    }));
                 self.grinder.apply.in_flight = Some(next);
             }
             Err(refused) => self.fail_apply(
@@ -874,7 +935,7 @@ impl CremaCore {
         match &job.goal {
             Goal::Apply => job.target.settings.clone(),
             Goal::Undo(w) => {
-                grinder_settings_undo(&w.before, w.before_preset.as_ref(), &w.after(live), live)
+                grinder_settings_undo(&w.before, w.before_preset.as_ref(), &w.after, live)
             }
         }
     }
@@ -928,6 +989,7 @@ impl CremaCore {
             return false;
         }
         let before_preset = live.preset.map(|i| preset_ref(i, presets));
+        let device = self.grinder.apply.device.clone();
         let Some(job) = self.grinder.apply.job.as_mut() else {
             return false;
         };
@@ -939,6 +1001,7 @@ impl CremaCore {
         }
         if start {
             job.plan = Some(Plan {
+                device,
                 before: live,
                 before_preset,
                 expected: live,
