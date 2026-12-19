@@ -653,6 +653,90 @@ fn the_editor_merges_settings_and_grind_apart() {
     assert_eq!(out[0].settings, None);
 }
 
+/// #1100: a part changed elsewhere while the editor was open stays, unless
+/// the editor changed that part, or the preset the speeds belong to.
+#[test]
+fn the_editor_merges_settings_a_part_at_a_time() {
+    let merge = |base: Value, edited: Value, current: Value| {
+        let rows = |v: Value| vec![row(coerce_grinder_settings(&v))];
+        let out = merge_bag_grinds(Some(&rows(base)), Some(&rows(edited)), Some(&rows(current)));
+        serde_json::to_value(&out.unwrap()[0].settings).unwrap()
+    };
+    let j = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+    assert_eq!(
+        merge(
+            j(r#"{"grindRpm":900,"feedRpm":30}"#),
+            j(r#"{"grindRpm":1200,"feedRpm":30}"#),
+            j(r#"{"grindRpm":900,"feedRpm":45,"burrTemp":31}"#),
+        ),
+        j(r#"{"grindRpm":1200,"feedRpm":45,"burrTemp":31}"#),
+        "the feed saved meanwhile stays"
+    );
+    assert_eq!(
+        merge(
+            j(r#"{"grindRpm":900,"feedRpm":30}"#),
+            j(r#"{"feedRpm":30}"#),
+            j(r#"{"grindRpm":1000,"feedRpm":45}"#),
+        ),
+        j(r#"{"feedRpm":45}"#),
+        "a part cleared in the editor goes"
+    );
+    assert_eq!(
+        merge(
+            j(r#"{"feedRpm":30}"#),
+            j(r#"{"preset":{"index":3,"uid":"u-3"},"feedRpm":30}"#),
+            j(r#"{"preset":{"index":1,"uid":"u-1"},"grindRpm":1000,"feedRpm":45}"#),
+        ),
+        j(r#"{"preset":{"index":3,"uid":"u-3"},"feedRpm":30}"#),
+        "a changed preset comes with the editor's speeds"
+    );
+    assert_eq!(
+        merge(
+            j(r#"{"grindRpm":900,"feedRpm":"fast"}"#),
+            j(r#"{"grindRpm":1200,"feedRpm":"fast"}"#),
+            j(r#"{"grindRpm":900,"feedRpm":"fast"}"#),
+        ),
+        j(r#"{"grindRpm":1200,"feedRpm":"fast"}"#),
+        "an unreadable part is kept"
+    );
+}
+
+/// #1100: with the presets unread, Brew's Save keeps the bag's own preset
+/// when it is in the selected slot, and never stores a slot alone, which
+/// would refuse every later pick.
+#[test]
+fn brews_save_never_stores_a_slot_with_no_id() {
+    let slot = |index, uid: Option<&str>| PresetRef {
+        index,
+        uid: uid.map(str::to_owned),
+        name: None,
+    };
+    let with = |preset, grind| GrinderSyncSettings {
+        preset: Some(preset),
+        ..rpm(grind, None)
+    };
+    let save = |rows, live: &GrinderSyncSettings| {
+        save_bag_grind_with_settings(&bag(rows), Some(&motto()), None, "480", Some(live), NOW)
+    };
+    let live = with(slot(2, None), Some(1_200));
+    let settings = |out: crate::bag_grind::GrindSave| out.bean.grinds.unwrap()[0].settings.clone();
+
+    let same_slot = row(Some(with(slot(2, Some("u-2")), Some(900))));
+    let out = settings(save(vec![same_slot], &live));
+    assert_eq!(out, Some(with(slot(2, Some("u-2")), Some(1_200))));
+    let other_slot = row(Some(with(slot(3, Some("u-3")), Some(900))));
+    let out = settings(save(vec![other_slot.clone()], &live));
+    assert_eq!(out, Some(rpm(Some(1_200), None)), "the speeds only");
+    assert_eq!(settings(save(vec![], &live)), Some(rpm(Some(1_200), None)));
+    // Nothing but the unnamed slot: nothing to save.
+    let bare = with(slot(2, None), None);
+    assert!(!save(vec![other_slot], &bare).changed);
+    assert_eq!(settings(save(vec![], &bare)), None);
+    // Manual mode has no id and is stored.
+    let manual = with(slot(MANUAL_PRESET, None), Some(1_200));
+    assert_eq!(settings(save(vec![row(None)], &manual)), Some(manual));
+}
+
 #[test]
 fn a_stored_row_is_read_leniently() {
     let raw = serde_json::json!({

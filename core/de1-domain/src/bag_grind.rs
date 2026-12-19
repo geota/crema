@@ -55,7 +55,9 @@ use crate::grinder::{
     Grinder, GrinderAddKind, GrinderMatchKind, active_grinder, add_grinder, grinder_named,
     grinders_for_names, restore_grinder, shot_names_grinder,
 };
-use crate::grinder_settings::{GrinderApplyTarget, GrinderSyncSettings};
+use crate::grinder_settings::{
+    GrinderApplyTarget, GrinderSyncSettings, merge_grinder_settings, settings_to_keep,
+};
 #[cfg(doc)]
 use crate::history::StoredShot;
 
@@ -270,7 +272,10 @@ pub fn save_bag_grind_with_settings(
     let rows = bean.grinds.get_or_insert_with(Vec::new);
     match rows.iter_mut().find(|r| r.is_for(id, family)) {
         Some(row) => {
-            let new_settings = settings.map(|s| with_kept_extras(s, row.settings.as_ref()));
+            let new_settings = settings
+                .map(|s| settings_to_keep(s, row.settings.as_ref()))
+                .filter(|s| !s.is_empty())
+                .map(|s| with_kept_extras(&s, row.settings.as_ref()));
             let settings_same = new_settings.is_none() || new_settings == row.settings;
             if same_grind(&row.grind, grind) && settings_same {
                 return unchanged();
@@ -291,7 +296,9 @@ pub fn save_bag_grind_with_settings(
             grind: grind.to_owned(),
             starred: false,
             family: grind_family(family),
-            settings: settings.cloned(),
+            settings: settings
+                .map(|s| settings_to_keep(s, None))
+                .filter(|s| !s.is_empty()),
         }),
     }
     bean.updated_at = now_ms.max(bag.updated_at);
@@ -381,7 +388,8 @@ pub fn bag_grinds_to_fix(bag: &Bean) -> Vec<String> {
 /// The bag editor's grind rows (`edited` against `base`, the rows the editor
 /// opened on) applied onto `current`, the rows as stored now, row by row by
 /// (grinder id, family): an edited or added row takes the editor's grind and
-/// name and its grinder settings, each only when the editor changed it, a
+/// name and its grinder settings (a part at a time,
+/// [`merge_grinder_settings`]), each only when the editor changed it, a
 /// removed row goes, and a changed star moves to the editor's starred
 /// row (or off). Rows the editor didn't touch, and rows added elsewhere
 /// meanwhile (auto-save, another family's save), keep `current`'s values. At
@@ -423,7 +431,11 @@ pub(crate) fn merge_bag_grinds(
                     r.grinder_name.clone_from(&row.grinder_name);
                 }
                 if was.is_none_or(|b| b.settings != row.settings) {
-                    r.settings.clone_from(&row.settings);
+                    r.settings = merge_grinder_settings(
+                        was.and_then(|b| b.settings.as_ref()),
+                        row.settings.as_ref(),
+                        r.settings.as_ref().filter(|_| was.is_some()),
+                    );
                 }
             }
             None => out.push(BagGrind {
