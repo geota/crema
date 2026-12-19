@@ -23,7 +23,7 @@ import { setHistoryStoreDefaultsForTest, HistoryStore } from '#lib/history/store
 
 // The legacy backend: the old copy and its series database, as before #310 P3w.
 setHistoryStoreDefaultsForTest({ backend: 'legacy' });
-import { readStored, resetStorageStateForTest } from './storage';
+import { readStored, refusedStores, resetStorageStateForTest } from './storage';
 import { resetTabSafetyForTest, shotFinished, shotStarted } from '#lib/restore/tab-safety.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
 import { p3RowsOf } from '#lib/history/p3-rows.js';
@@ -134,6 +134,41 @@ describe('beans', () => {
 		expect(a.getBean('gesha'), 'this tab kept the good copy').not.toBeNull();
 		a.updateBean('kenya', { rating: 5 });
 		expect(storedBean('gesha'), 'and its next write puts it back').toBeDefined();
+	});
+
+	it("another tab's value this tab can't read is kept aside before a save goes over it (#1015)", () => {
+		const { b } = twoTabs();
+		const newer = { schemaVersion: 99, shelves: ['one'] };
+		otherTabWrites(BEANS, newer);
+		b.updateBean('kenya', { rating: 4 });
+		expect(storedBean('gesha')).toBeDefined();
+		expect(localStorage.getItem(`${BEANS}.corrupt`)).toBe(JSON.stringify(newer));
+		// Its later writes too, though this tab no longer follows the key.
+		const later = { schemaVersion: 99, shelves: ['one', 'two'] };
+		otherTabWrites(BEANS, later);
+		b.updateBean('kenya', { rating: 5 });
+		expect(localStorage.getItem(`${BEANS}.corrupt`)).toBe(JSON.stringify(later));
+	});
+
+	it("while it can't be kept aside the save is refused, and goes out once there is room (#1015)", () => {
+		const { b } = twoTabs();
+		const damaged = '{"schemaVersion":';
+		localStorage.setItem(BEANS, damaged);
+		announce(BEANS);
+		const real = localStorage.setItem.bind(localStorage);
+		const full = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+			if (k.endsWith('.corrupt')) throw new DOMException('full', 'QuotaExceededError');
+			real(k, v);
+		});
+		b.updateBean('kenya', { rating: 4 });
+		expect(localStorage.getItem(BEANS)).toBe(damaged);
+		expect(refusedStores().map((s) => s.key)).toEqual([BEANS]);
+
+		full.mockRestore();
+		b.updateBean('kenya', { rating: 5 });
+		expect(storedBean('gesha'), 'the good copy is back').toBeDefined();
+		expect(localStorage.getItem(`${BEANS}.corrupt`)).toBe(damaged);
+		expect(refusedStores()).toEqual([]);
 	});
 
 	it('a removed key leaves this tab its copy, which may be the good one', () => {
