@@ -1519,6 +1519,10 @@ class MainViewModel @JvmOverloads constructor(
         onCupReading = { refreshWeightChip() },
         broadcastEvent = { proxy.broadcastEvent(it) },
         persistPrefs = { persistPrefs() },
+        scaleReady = { role ->
+            val link = if (role == coffee.crema.core.ScaleRole.Dose) doseScale else scale
+            link.state.value == ScaleBleManager.State.READY
+        },
     )
 
     /**
@@ -1913,6 +1917,18 @@ class MainViewModel @JvmOverloads constructor(
             _ui.state.map { it.grinderApplySettings }
                 .distinctUntilChanged()
                 .collect { on -> lane.deliver(bridge.setGrinderApplyEnabled(on)) }
+        }
+        // The stored containers (#670): the core recognises a vessel by them.
+        viewModelScope.launch {
+            _ui.state.map { it.containers }
+                .distinctUntilChanged { a, b -> a === b }
+                .collect { scaleController.pushContainers(it.withTombstones()) }
+        }
+        // A scale that's gone took its vessel with it, unreported (#670).
+        viewModelScope.launch {
+            _ui.state.map { it.scaleState to it.doseScale.link }
+                .distinctUntilChanged()
+                .collect { scaleController.syncVessels() }
         }
         // A hub's remotes hold no live copy of its stock or its bags: a change
         // to the active bag's weights, its name or its saved grind for the
@@ -5498,6 +5514,25 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Tare the dose scale (#667): this device's core, or the hub's from a remote. */
     fun tareDoseScale() = machine.execute(MachineCommand.TareDoseScale)
+
+    /** A tap on Brew's weight (#670): [tareScale], but while espresso runs nothing is sent and
+     *  the message says why. The core refuses only once the shot has started. */
+    fun tapToTare() = if (ui.value.machineStateName == coffee.crema.core.MachineState.Espresso) sayTareRefused() else tareScale()
+
+    /** Say why a tap on the weight sent no tare: a shot, or hot water. */
+    fun sayTareRefused() = scaleController.sayTareRefused(hotWater = ui.value.machineStateName == coffee.crema.core.MachineState.HotWater)
+
+    /** Pick the vessel on [role]'s scale by hand, or none with null (#670). */
+    fun pickContainer(role: coffee.crema.core.ScaleRole, containerId: String?) = scaleController.pickContainer(role, containerId)
+
+    /** The steady weight on [role]'s scale, grams, or null while it moves (#670). */
+    fun steadyWeightG(role: coffee.crema.core.ScaleRole): Float? = scaleController.steadyWeightG(role)
+
+    /** Save the Containers sheet over container [id], or as a new one; null when saved, else why not. */
+    fun saveContainer(id: String?, draft: coffee.crema.core.ContainerDraft): String? = library.saveContainer(id, draft)
+
+    /** Delete a container; one on a scale now clears. */
+    fun deleteContainer(id: String) = library.deleteContainer(id)
 
     /** Brew's "Pause following" / "Resume following" (#665): the dose
      *  scale's steady weight stops filling the dose for today. This

@@ -97,6 +97,9 @@ private fun clockTime(ms: Long): String =
 
 /** The dose row: the dose follow's states in a row's few words (web's
  *  scale-rows.ts). A dropped scale keeps its last weigh. */
+/** The dose row before a weigh. */
+internal const val TARE_THEN_WEIGH = "Tare, then weigh"
+
 internal fun doseRowStatus(view: DoseFollowView?, link: ScaleLink, fillBrew: Boolean, unit: String): RowStatus {
     val g = { v: Float -> convertWeight(v, unit).let { "${it.value} ${it.unit}" } }
     if (link == ScaleLink.CONNECTING) return RowStatus("Connecting…")
@@ -106,13 +109,13 @@ internal fun doseRowStatus(view: DoseFollowView?, link: ScaleLink, fillBrew: Boo
     if (link == ScaleLink.DISCONNECTED) {
         return RowStatus(view?.capturedAtMs?.let { "Disconnected · last weigh ${clockTime(it.toLong())}" } ?: "Disconnected for this session.")
     }
-    val v = view ?: return RowStatus("Tare, then weigh")
+    val v = view ?: return RowStatus(TARE_THEN_WEIGH)
     return when (v.status) {
-        DoseFollowStatus.Off -> RowStatus(if (fillBrew) "Tare, then weigh" else "Shows a weight · doesn't fill Brew's dose")
+        DoseFollowStatus.Off -> RowStatus(if (fillBrew) TARE_THEN_WEIGH else "Shows a weight · doesn't fill Brew's dose")
         DoseFollowStatus.Waiting -> if (v.aboveRange == true && v.liveG != null) {
             RowStatus("${g(v.liveG!!)} on the scale · tare with the cup on")
         } else {
-            RowStatus("Tare, then weigh")
+            RowStatus(TARE_THEN_WEIGH)
         }
         DoseFollowStatus.Weighing -> RowStatus("Weighing… holds when steady")
         DoseFollowStatus.Captured -> RowStatus("Steady · fills Brew's dose", RowStatus.Tone.OK, "Steady")

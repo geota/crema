@@ -249,7 +249,15 @@ class HistoryStore(
 
     /** How the store is, this session. */
     @Volatile var health: HistoryHealth = HistoryHealth.LOADING
-        private set
+        private set(value) {
+            // Opened or being rebuilt since the erase: it's no longer known to be gone.
+            erased = false
+            field = value
+        }
+
+    /** [erase] took everything, and nothing has opened the store since: there's none, rather
+     *  than one still to be read, so a restore may go ahead. */
+    @Volatile private var erased = false
 
     /** Why the last migration failed, or the store wouldn't open: Settings shows it. */
     @Volatile var lastError: String? = null
@@ -377,7 +385,7 @@ class HistoryStore(
     /** The rows' load, as the restore and the backups read it. */
     val storeHealth: StoreHealth
         get() = when (health) {
-            HistoryHealth.LOADING -> StoreHealth.LOADING
+            HistoryHealth.LOADING -> if (erased) StoreHealth.ABSENT else StoreHealth.LOADING
             HistoryHealth.OK -> StoreHealth.OK
             HistoryHealth.LEGACY -> Stores.health(file)
             HistoryHealth.UNAVAILABLE -> StoreHealth.UNAVAILABLE
@@ -3137,6 +3145,7 @@ class HistoryStore(
         // The next save starts a new, empty store.
         mode = Mode.UNOPENED
         health = HistoryHealth.LOADING
+        erased = stayed.isEmpty()
         return stayed
     }
 

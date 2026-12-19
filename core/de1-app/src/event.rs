@@ -767,6 +767,11 @@ pub enum Event {
     /// Only the MANUAL entry point is guarded. The automatic tare at shot
     /// start goes through the shared command helper and is unaffected.
     TareRefusedMidShot,
+    /// A manual tare arrived while hot water was pouring and was refused
+    /// (#1120): it would reset the weight the pour is measured by, and the
+    /// DE1 could pour more than was asked for. The automatic tare at the
+    /// pour's start is unaffected.
+    TareRefusedHotWater,
     /// The scale's timer did not follow Crema's timer commands this shot
     /// (#654): a Bookoo ignores a reset while its timer runs, and a Mini
     /// outside Timer mode ignores them all. Diagnostic only; the shells log

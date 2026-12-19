@@ -48,6 +48,8 @@ internal class ScaleController(
     private val broadcastEvent: (String) -> Unit = {},
     /** Save the prefs (the "Set up" nudge is remembered per device). */
     private val persistPrefs: () -> Unit = {},
+    /** Whether the scale in a role has a live link now. */
+    private val scaleReady: (coffee.crema.core.ScaleRole) -> Boolean = { true },
 ) {
     /** Whether the low-battery snackbar fired for the current scale
      *  connection (issue #29) — reset in [clearScaleSessionUi] so the next
@@ -67,7 +69,7 @@ internal class ScaleController(
     init {
         // The dose scale's live weight (#665), for its Devices card and the role sheet.
         lane.on<Event.DoseScaleReading> { event ->
-            updateLive { it.copy(doseScaleWeightG = event.content.weight) }
+            updateLive { it.copy(doseScaleWeightG = event.content.weight, doseScaleNetG = event.content.net) }
             // Its battery for the Devices card (#665 a4): only on a change.
             val battery = event.content.battery?.toInt()
             if (uiState().doseScale.battery != battery) updateUi { it.copy(doseScale = it.doseScale.copy(battery = battery)) }
@@ -76,6 +78,7 @@ internal class ScaleController(
             val r = event.content
             updateLive { it.copy(
                 scaleWeightG = r.weight,
+                scaleNetG = r.net,
                 // Native per-packet flow when the scale reports one (Bookoo),
                 // else the core's derived estimate (FlowEstimator) — web
                 // parity (`device_flow ?? flow`). Binding only device_flow
@@ -119,7 +122,22 @@ internal class ScaleController(
         lane.on<Event.TareRefusedMidShot> {
             appendLog("Tare refused — a shot is pouring")
             // A scale button's tare says so in its own pill.
-            if (!buttonPressInFlight) notify("Tare ignored — a shot is running. Taring now would break stop-at-weight.")
+            if (!buttonPressInFlight) notify(TARE_REFUSED)
+        }
+        // The vessels on the scales (#670): drawn by [vesselReadout].
+        lane.on<Event.VesselChanged> { event ->
+            updateLive { it.withVessel(event.content.scale, it.vessel(event.content.scale).after(event.content)) }
+        }
+        lane.on<Event.MeasureChanged> { event ->
+            val m = event.content.measure
+            updateLive { it.withVessel(m.scale, it.vessel(m.scale).copy(measure = m)) }
+        }
+        // The same, while hot water pours (#1120).
+        lane.on<Event.TareRefusedHotWater> {
+            appendLog("Tare refused — hot water is pouring")
+            if (!buttonPressInFlight) {
+                notify("Tare ignored — hot water is pouring. Taring now would lose the weight poured so far.")
+            }
         }
         lane.on<Event.ScaleStale> {
             updateLive { it.copy(scaleWeightG = null) }
@@ -542,6 +560,37 @@ internal class ScaleController(
         lane.deliver(raw)
     }
 
+    /** Hand the core the container library, tombstones included (#670). */
+    fun pushContainers(containers: List<coffee.crema.core.Container>) =
+        lane.route("Containers") { bridge.setContainers(coffee.crema.beans.containersJson(containers)) }
+
+    /** Pick the vessel on [role]'s scale by hand, or none with null (#670). Sends nothing to the scale. */
+    fun pickContainer(role: coffee.crema.core.ScaleRole, containerId: String?) {
+        // The link itself, not the screen's state: that hears of a drop a moment later.
+        if (!scaleReady(role)) return
+        lane.route("Pick container") { bridge.pickContainer(role.string, containerId) }
+    }
+
+    /** The steady weight on [role]'s scale, or null while it moves: the Containers sheet's empty weight. */
+    fun steadyWeightG(role: coffee.crema.core.ScaleRole): Float? = runCatching { bridge.steadyWeightG(role.string) }.getOrNull()
+
+    /**
+     * Drop the vessel shown on a scale once the core has none: a disconnect
+     * clears it there and reports nothing. A link that only dropped keeps it,
+     * for when the scale is back. On the lane, after the events before it.
+     */
+    fun syncVessels() = lane.post {
+        for (role in coffee.crema.core.ScaleRole.entries) {
+            if (runCatching { bridge.activeVessel(role.string) }.getOrNull() != null) continue
+            updateLive { if (it.vessel(role).source == null) it else it.withVessel(role, VesselView.NONE) }
+        }
+    }
+
+    /** Why a tare during a shot, or a tap on the weight during hot water, did nothing. */
+    fun sayTareRefused(hotWater: Boolean) = notify(
+        if (hotWater) "Tare ignored — hot water is pouring. Taring now could make it pour too much." else TARE_REFUSED,
+    )
+
     /**
      * Beep the connected scale (locate / test tone). Capability-gated — the
      * core only emits a command for a scale that supports it; it throws
@@ -600,3 +649,6 @@ internal class ScaleController(
         lane.deliver(raw)
     }
 }
+
+/** A tare during a shot, refused. */
+private const val TARE_REFUSED = "Tare ignored — a shot is running. Taring now would break stop-at-weight."

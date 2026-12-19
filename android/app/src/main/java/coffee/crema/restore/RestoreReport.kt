@@ -149,7 +149,7 @@ fun writtenStores(plan: RestorePlan, singletonsSkipped: Boolean): Set<String> {
     fun coffee.crema.core.StorePlan.changed() = add.isNotEmpty() || overwrite.isNotEmpty() || remove.isNotEmpty()
     val apply = coffee.crema.core.PlanAction.Apply
     return buildSet {
-        if (plan.beans.changed() || plan.roasters.changed()) add("beanLibrary.json")
+        if (plan.beans.changed() || plan.roasters.changed() || plan.containers.changed()) add("beanLibrary.json")
         if (plan.profiles.changed()) add("customProfiles.json")
         if (plan.recipes.changed() || plan.recipeMeta.action == apply) add(coffee.crema.brew.RecipeLibraryStore.LIBRARY_FILE)
         if (plan.customMethods.changed()) add(coffee.crema.brew.RecipeLibraryStore.METHODS_FILE)
