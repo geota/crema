@@ -758,7 +758,9 @@ summary:focus-visible,
    column actually gets (rail + timer column vary), not on the viewport. */
 .crema-readouts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .crema-dash-chartcol { container-type: inline-size; container-name: brew-chartcol; }
-@container brew-chartcol (max-width: 760px) {
+/* Four across needs tiles about 280px wide: a narrower one cuts off its second
+   value ("12.34 bar·s²/ml²", or the flow beside a container's chip, #1133). */
+@container brew-chartcol (max-width: 1160px) {
   .crema-readouts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .crema-readout { padding: 10px 14px; }
 }
