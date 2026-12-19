@@ -8,6 +8,8 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -33,6 +35,17 @@ internal class SeriesFiles(val dir: File, private val json: Json) {
 
     private val serializer = ListSerializer(TelemetrySample.serializer())
 
+    /** Each shot's series writes, counted when one starts and again when it ends, so odd while one is under
+     *  way. Kept for the store's life, an erase included: a number never comes back (#1015). */
+    private val writes = ConcurrentHashMap<String, AtomicLong>()
+
+    /** [id]'s count of series writes, to take before a read and give to [unwrittenSince] after it. */
+    fun writeCount(id: String): Long = writes[id]?.get() ?: 0L
+
+    /** Whether no write of [id]'s series was under way at [count], or has started since: only then does
+     *  what a read found still describe the file. A row edit doesn't count. */
+    fun unwrittenSince(id: String, count: Long): Boolean = count % 2 == 0L && writeCount(id) == count
+
     /** The new name: [HistoryStore.seriesFileName] with `.series.gz`. */
     fun gzFile(id: String): File = File(dir, HistoryStore.seriesFileName(id).removeSuffix(".json") + GZ)
 
@@ -45,7 +58,7 @@ internal class SeriesFiles(val dir: File, private val json: Json) {
     /** [id]'s series, in read order: `.series.gz`, then `.json`, then the pre-rename name. */
     fun read(id: String): SeriesRead {
         seriesReadsForTest.incrementAndGet()
-        when (val gz = readGz(gzFile(id))) {
+        when (val gz = readGz(id)) {
             SeriesRead.Absent -> Unit
             else -> return gz
         }
@@ -67,20 +80,31 @@ internal class SeriesFiles(val dir: File, private val json: Json) {
     /** Whether any file names [id]'s series. */
     fun exists(id: String): Boolean = gzFile(id).exists() || jsonFile(id).exists() || legacyFile(id).exists()
 
-    private fun readGz(f: File): SeriesRead {
-        val bytes = try {
-            if (!f.exists()) return SeriesRead.Absent
-            f.readBytes()
-        } catch (e: java.io.IOException) {
-            return SeriesRead.Unavailable(e.message ?: "read failed")
-        }
-        return try {
-            val text = GZIPInputStream(bytes.inputStream()).use { it.readBytes() }.toString(Charsets.UTF_8)
-            SeriesRead.Found(json.decodeFromString(serializer, text), f)
-        } catch (_: Exception) {
-            // Kept aside, never deleted: the file may still be recovered by hand.
-            runCatching { f.renameTo(File(f.path + ".corrupt-" + System.currentTimeMillis())) }
-            SeriesRead.Corrupt
+    private fun readGz(id: String): SeriesRead {
+        val f = gzFile(id)
+        while (true) {
+            val count = writeCount(id)
+            val bytes = try {
+                if (!f.exists()) return SeriesRead.Absent
+                f.readBytes()
+            } catch (e: java.io.IOException) {
+                return SeriesRead.Unavailable(e.message ?: "read failed")
+            }
+            try {
+                val text = GZIPInputStream(bytes.inputStream()).use { it.readBytes() }.toString(Charsets.UTF_8)
+                return SeriesRead.Found(json.decodeFromString(serializer, text), f)
+            } catch (_: Exception) {
+                beforeSetAside(id)
+                // Under the write's lock, and only the file that was read: a write that landed since
+                // put a good one there (#1015), which is read instead.
+                synchronized(writes.computeIfAbsent(id) { AtomicLong() }) {
+                    if (unwrittenSince(id, count)) {
+                        // Kept aside, never deleted: the file may still be recovered by hand.
+                        runCatching { f.renameTo(File(f.path + ".corrupt-" + System.currentTimeMillis())) }
+                        return SeriesRead.Corrupt
+                    }
+                }
+            }
         }
     }
 
@@ -91,7 +115,15 @@ internal class SeriesFiles(val dir: File, private val json: Json) {
         val out = ByteArrayOutputStream(raw.size / 4 + 64)
         GZIPOutputStream(out).use { it.write(raw) }
         beforeWrite(id)
-        SafeFile.writeBytes(gzFile(id), out.toByteArray())
+        val count = writes.computeIfAbsent(id) { AtomicLong() }
+        synchronized(count) {
+            count.incrementAndGet()
+            try {
+                SafeFile.writeBytes(gzFile(id), out.toByteArray())
+            } finally {
+                count.incrementAndGet()
+            }
+        }
         true
     }.getOrDefault(false)
 
@@ -111,6 +143,10 @@ internal class SeriesFiles(val dir: File, private val json: Json) {
         /** Test seam: runs before a series write, and may throw to fail it. */
         @androidx.annotation.VisibleForTesting
         @Volatile internal var beforeWrite: (String) -> Unit = {}
+
+        /** Test seam: runs between a series that wouldn't decode and its setting aside, where a write can land. */
+        @androidx.annotation.VisibleForTesting
+        @Volatile internal var beforeSetAside: (String) -> Unit = {}
     }
 }
 

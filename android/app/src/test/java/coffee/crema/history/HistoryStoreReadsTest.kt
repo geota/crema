@@ -72,6 +72,19 @@ class HistoryStoreReadsTest {
         SafeFile.resetForTest()
     }
 
+    /** Make [id]'s stored summary say "no curve", as an older build could. */
+    private fun zeroStoredCount(id: String) {
+        val db = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READWRITE)
+        db.rawQuery("SELECT row_json FROM shots WHERE id = ?", arrayOf(id)).use { c ->
+            c.moveToFirst()
+            val obj = coreJson.parseToJsonElement(c.getString(0)).jsonObject
+            val summary = obj.getValue("summary").jsonObject
+            val zeroed = JsonObject(obj + ("summary" to JsonObject(summary + ("sampleCount" to JsonPrimitive(0)))))
+            db.execSQL("UPDATE shots SET row_json = ? WHERE id = ?", arrayOf(zeroed.toString(), id))
+        }
+        db.close()
+    }
+
     /** A reader reads [target] whole in a loop while [reload] runs; how many reads came back without the curve or profile. */
     private fun raceReads(s: HistoryStore, target: ShotRow, wantProfile: Boolean, reload: suspend () -> Unit): Pair<Int, Int> = runBlocking {
         val stop = AtomicBoolean(false)
@@ -168,15 +181,7 @@ class HistoryStoreReadsTest {
     fun `a zero count next to a series file reads the file and corrects the summary`() = runBlocking {
         val shot = HistoryFixtures.rows(1, samplesPer = 20).first()
         store().save(listOf(shot))
-        val db = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READWRITE)
-        db.rawQuery("SELECT row_json FROM shots WHERE id = ?", arrayOf(shot.id)).use { c ->
-            c.moveToFirst()
-            val obj = coreJson.parseToJsonElement(c.getString(0)).jsonObject
-            val summary = obj.getValue("summary").jsonObject
-            val zeroed = JsonObject(obj + ("summary" to JsonObject(summary + ("sampleCount" to JsonPrimitive(0)))))
-            db.execSQL("UPDATE shots SET row_json = ? WHERE id = ?", arrayOf(zeroed.toString(), shot.id))
-        }
-        db.close()
+        zeroStoredCount(shot.id)
         val s = store()
         val row = s.loadRows().single()
         assertEquals(0u, row.summary.sampleCount)
@@ -197,7 +202,6 @@ class HistoryStoreReadsTest {
         // While the detail reads the shot (no curve yet), a pull backfills it.
         HistoryStore.beforeCacheForTest = { id ->
             HistoryStore.beforeCacheForTest = null
-        HistoryStore.afterSeriesReadForTest = null
             runBlocking {
                 val row = assertNotNull(s.storedRow(id))
                 s.save(listOf(s.stage(row.withHeavy(pulled, null, null))))
@@ -234,6 +238,75 @@ class HistoryStoreReadsTest {
         s.loadAll()
         assertTrue(assertNotNull(s.loadShot(base.id)).samples.isEmpty())
         assertEquals(null, assertNotNull(s.storedRow(base.id)).summary.sampleCount)
+    }
+
+    /** #1113 review: only a curve written since the read stops it. A rating edit in between leaves the read
+     *  right, both about a curve that's gone and about one a stored 0 hides. */
+    @Test
+    fun `a rating edit during a read doesn't keep a stale summary`() = runBlocking {
+        val (gone, zeroed) = HistoryFixtures.rows(2, samplesPer = 12)
+        store().save(listOf(gone, zeroed))
+        zeroStoredCount(zeroed.id)
+        val s = store()
+        s.loadAll()
+        assertTrue(SeriesFiles(seriesDir, coreJson).gzFile(gone.id).delete())
+        assertEquals(0u, assertNotNull(s.storedRow(zeroed.id)).summary.sampleCount)
+        val edited = HashSet<String>()
+        HistoryStore.afterSeriesReadForTest = { id ->
+            if (edited.add(id)) runBlocking { s.save(listOf(assertNotNull(s.storedRow(id)).copy(rating = 4))) }
+        }
+        assertTrue(assertNotNull(s.loadShot(gone.id)).samples.isEmpty())
+        assertEquals(zeroed.samples, assertNotNull(s.loadShot(zeroed.id)).samples)
+        assertEquals(setOf(gone.id, zeroed.id), edited, "an edit landed in each read")
+        val goneRow = assertNotNull(s.storedRow(gone.id))
+        assertEquals(4, goneRow.rating)
+        assertEquals(null, goneRow.summary.sampleCount, "the curve is gone, so a pull may put one back")
+        val zeroedRow = assertNotNull(s.storedRow(zeroed.id))
+        assertEquals(4, zeroedRow.rating)
+        assertEquals(12u, zeroedRow.summary.sampleCount, "the good file's count")
+        assertTrue(s.hasCurve(zeroed.id), "so no pull fills over it")
+    }
+
+    /** #1113 review: the legacy backend writes curves too. */
+    @Test
+    fun `a legacy save during a read keeps its own curve's summary`() = runBlocking {
+        HistoryStore.legacyOnlyForTest = true
+        val base = HistoryFixtures.rows(1, samplesPer = 12).first()
+        val s = store()
+        s.loadAll()
+        s.save(listOf(base))
+        val row = s.loadAll().view.single()
+        assertTrue(SeriesFiles(seriesDir, coreJson).gzFile(base.id).delete())
+        val pulled = HistoryFixtures.samples(3, 99)
+        HistoryStore.afterSeriesReadForTest = { _ ->
+            HistoryStore.afterSeriesReadForTest = null
+            runBlocking { s.save(listOf(s.stage(row.withHeavy(pulled, null, null)))) }
+        }
+        assertTrue(s.loadFull(row).samples.isEmpty(), "the read from before the write")
+        assertTrue(s.hasCurve(base.id), "its curve is there: nothing may fill over it")
+        assertEquals(pulled, s.loadFull(row).samples)
+    }
+
+    /** #1113 review: a damaged file is set aside only while it's still the one at that name. */
+    @Test
+    fun `a curve written while a damaged one is read isn't set aside`() {
+        val files = SeriesFiles(seriesDir, coreJson)
+        seriesDir.mkdirs()
+        val good = HistoryFixtures.samples(3, 99)
+        files.gzFile("shot-a").writeText("not gzip")
+        SeriesFiles.beforeSetAside = { id ->
+            SeriesFiles.beforeSetAside = {}
+            assertTrue(files.write(id, good))
+        }
+        try {
+            assertEquals(good, (files.read("shot-a") as SeriesRead.Found).samples)
+            assertTrue(files.gzFile("shot-a").exists())
+            files.gzFile("shot-a").writeText("not gzip")
+            assertEquals(SeriesRead.Corrupt, files.read("shot-a"))
+            assertEquals(false, files.gzFile("shot-a").exists(), "with no write in between it is set aside")
+        } finally {
+            SeriesFiles.beforeSetAside = {}
+        }
     }
 
     /** SPEC P4w (applies to P4a): a legacy-mode edit keeps profile, brew series and samples, through a reload and a third launch. */
