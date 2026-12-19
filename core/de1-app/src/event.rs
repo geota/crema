@@ -331,7 +331,8 @@ pub enum Event {
         /// selector reflect the real current mode.
         device_auto_stop: Option<u8>,
         /// The reading less the active vessel's zero (#669), grams: what's in
-        /// the vessel. `None` with no vessel on. `weight` stays as it was.
+        /// the vessel. `None` with no vessel on, or with it off the scale.
+        /// `weight` stays as it was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<f32>,
     },

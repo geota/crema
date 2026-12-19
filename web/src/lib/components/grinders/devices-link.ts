@@ -13,6 +13,12 @@ export function devicesHref(tab: DevicesTab = 'scale'): string {
 	return tab === 'grinder' ? `${base}?tab=grinder` : base;
 }
 
+/** Devices › Scale's Containers card (#670). */
+export const CONTAINERS_ID = 'containers';
+export function containersHref(): string {
+	return `${devicesHref()}#${CONTAINERS_ID}`;
+}
+
 /** The tab a Devices URL names: `?tab=grinder`, else Scale. */
 export function devicesTabOf(params: { get(name: string): string | null }): DevicesTab {
 	return params.get('tab') === 'grinder' ? 'grinder' : 'scale';

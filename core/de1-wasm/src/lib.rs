@@ -2901,6 +2901,14 @@ pub fn coerce_grinder(raw_json: &str) -> Option<String> {
     de1_domain::coerce_grinder_json(raw_json)
 }
 
+/// Coerce a stored container row JSON (#670) → a normalised `Container` JSON,
+/// or `null` when it can't be one. See `de1_domain::coerce_container`.
+#[wasm_bindgen(js_name = coerceContainer)]
+#[must_use]
+pub fn coerce_container(raw_json: &str) -> Option<String> {
+    de1_domain::coerce_container_json(raw_json)
+}
+
 /// Coerce a stored roaster row JSON → a normalised `Roaster` JSON (CORE2), or
 /// `null`. See `de1_domain::coerce_roaster`.
 #[wasm_bindgen(js_name = coerceRoaster)]
@@ -3106,6 +3114,36 @@ pub fn match_container_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = closeContainersJson)]
 pub fn close_containers_json(input_json: &str) -> Result<String, String> {
     de1_domain::close_containers_json(input_json)
+}
+
+/// The vessel on a scale as a readout draws it, or `null` (#670). See
+/// `de1_app::vessel_readout`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = vesselReadoutJson)]
+pub fn vessel_readout_json(input_json: &str) -> Result<String, String> {
+    de1_app::vessel_readout::vessel_readout_json(input_json)
+}
+
+/// The picker's or the Containers list's rows (#670). See
+/// `de1_app::vessel_readout::container_rows`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = containerRowsJson)]
+pub fn container_rows_json(input_json: &str) -> Result<String, String> {
+    de1_app::vessel_readout::container_rows_json(input_json)
+}
+
+/// The sheet's "Close to …" warning, or `undefined` (#670). See
+/// `de1_app::vessel_readout::close_warning`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = closeWarningJson)]
+pub fn close_warning_json(input_json: &str) -> Result<Option<String>, String> {
+    de1_app::vessel_readout::close_warning_json(input_json)
 }
 
 /// A new container from the sheet, or why not (#668). See `de1_domain::add_container`.
@@ -5402,6 +5440,16 @@ impl CremaBridge {
     pub fn active_vessel(&self, role: &str) -> Result<Option<String>, String> {
         let role = scale_role(role)?;
         Ok(self.state().core.active_vessel(role))
+    }
+
+    /// The steady weight on `role`'s scale (`"cup"` / `"dose"`), raw grams, or
+    /// `undefined` while it moves (#670): the Containers sheet's empty weight.
+    ///
+    /// # Errors
+    /// Throws on an unknown role.
+    pub fn steady_weight_g(&self, role: &str) -> Result<Option<f32>, String> {
+        let role = scale_role(role)?;
+        Ok(self.state().core.steady_weight_g(role))
     }
 
     /// Take the cup scale's steady weight as this cup's dose (#665's
