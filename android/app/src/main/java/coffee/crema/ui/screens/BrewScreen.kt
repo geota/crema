@@ -2,6 +2,7 @@ package coffee.crema.ui.screens
 
 import coffee.crema.ui.weightChipInput
 import coffee.crema.ui.doseStepperLine
+import coffee.crema.ui.grinderApplyNote
 
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.LiveReadouts
@@ -670,6 +671,8 @@ fun BrewScreen(
                     onGrindText = vm::setQcGrindText,
                     doseLine = ui.doseStepperLine(),
                     onDoseAction = vm::onDoseStepperAction,
+                    grinderApplyNote = ui.grinderApplyNote(),
+                    onUndoGrinderApply = vm::undoGrinderApply,
                     onToggleChannel = vm::toggleChartChannel,
                     onDismiss = { quickOpen = false },
                     gate = ui::gate,

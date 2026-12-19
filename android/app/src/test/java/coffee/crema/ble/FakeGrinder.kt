@@ -120,6 +120,10 @@ class FakeGrinder(
         const val TX = "4d543830-0003-4b80-8f00-424f4f4b4f4f"
         const val SERIAL = "SN0000000MT12355"
         const val SSID = "BK-WIFI"
+        /** A setting write's success reply (official §8.1). */
+        fun ok(key: String, value: Int) =
+            """{"response":{"geneSetting":{"result":"success","data":{"$key":$value}}}}"""
+
         /** The answer to the preset export: no presets stored. */
         const val PRESETS_NONE = """{"response":{"grindPreset":{"result":"success","data":[]}}}"""
 
@@ -137,7 +141,7 @@ class FakeGrinder(
         fun base(release: Long = 103_111_020) =
             """{"broadcast":{"baseInfo":{"releaseVer":$release,"snCode":"$SERIAL","wifiName":"$SSID"}}}"""
 
-        fun period(state: String, total: Int, gap: Int = 480) =
-            """{"broadcast":{"periodInfo":{"feedingRpm":40,"bladeGap":$gap,"grindRpm":900,"humidity":30,"devState":"$state","netState":"CONNECTED","totalGrinds":$total,"cupDetect":true,"autoStop":true,"fastClean":true,"brightness":5,"standbySec":60,"selectPreset":-1}}}"""
+        fun period(state: String, total: Int, gap: Int = 480, rpm: Int = 900) =
+            """{"broadcast":{"periodInfo":{"feedingRpm":40,"bladeGap":$gap,"grindRpm":$rpm,"humidity":30,"devState":"$state","netState":"CONNECTED","totalGrinds":$total,"cupDetect":true,"autoStop":true,"fastClean":true,"brightness":5,"standbySec":60,"selectPreset":-1}}}"""
     }
 }

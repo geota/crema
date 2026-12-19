@@ -41,6 +41,8 @@
 	/** The Devices / rail toggle shows only for a grinder that connects over Bluetooth. */
 	const offerInDevices = $derived(hasBluetoothGrinder());
 	const inDevices = $derived(settings.current.grinderInDevices === true);
+	/** A16: on unless turned off. */
+	const applySettings = $derived(settings.current.grinderApplySettings !== false);
 
 	const view = $derived(app?.state.current.grinder ?? NO_GRINDER);
 	const entry = $derived(catalogueFor(view.model));
@@ -208,6 +210,25 @@
 				onclick={() => settings.set('grinderInDevices', !inDevices)}
 			>
 				<span class={['qmini-tog', { on: inDevices }]} aria-hidden="true"></span>
+			</button>
+		</div>
+		<div class="cgc-toggle">
+			<span class="cgc-toggle-text">
+				<span class="cgc-toggle-title" id="{uid}-apply">Apply bag settings to the grinder</span>
+				<span class="cgc-muted" id="{uid}-apply-help">
+					Sets the preset and speeds when you pick a bag. Undo on Brew.
+				</span>
+			</span>
+			<button
+				type="button"
+				role="switch"
+				class="cgc-switch"
+				aria-checked={applySettings}
+				aria-labelledby="{uid}-apply"
+				aria-describedby="{uid}-apply-help"
+				onclick={() => settings.set('grinderApplySettings', !applySettings)}
+			>
+				<span class={['qmini-tog', { on: applySettings }]} aria-hidden="true"></span>
 			</button>
 		</div>
 	{/if}

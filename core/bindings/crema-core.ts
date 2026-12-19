@@ -676,6 +676,43 @@ export interface BagCounts {
 	remove: number;
 }
 
+/** What an edit made of the row's settings. */
+export interface BagGrindSettingsEdited {
+	/**
+	 * The row's settings now; `None` when nothing is left (the row
+	 * stores none).
+	 */
+	settings?: unknown;
+	/**
+	 * The edit changed them. `false` for text that isn't a speed (the
+	 * field goes back to what the row holds) or a value already held.
+	 */
+	changed: boolean;
+}
+
+/** One choice in the Preset field. */
+export interface PresetChoice {
+	/**
+	 * The choice's key: `""` no preset, `"manual"`, a preset's uid, or
+	 * `"slot:N"` for a stored preset without one.
+	 */
+	value: string;
+	/** What the field shows ("Espresso", "Preset 3", "Filter (saved)"). */
+	label: string;
+}
+
+/** What the bag editor shows for a row's grinder settings. */
+export interface BagGrindSettingsView {
+	/** The Preset field's choices, in order. */
+	choices: PresetChoice[];
+	/** The choice the row holds. */
+	selected: string;
+	/** The Grind rpm field, empty when unset or unreadable. */
+	grindRpm?: number;
+	/** The Feed rpm field, likewise. */
+	feedRpm?: number;
+}
+
 /**
  * A bag grind row as the bag editors key it (#936): one per (grinder id,
  * family), so two families' rows for one grinder are edited, starred and
@@ -2717,6 +2754,13 @@ export interface CommonSettings {
 	 */
 	grinderInDevices?: boolean;
 	/**
+	 * "Apply bag settings to the grinder" (grind-by-weight A16, Devices →
+	 * Grinder): a bag pick sets the grinder's preset and speeds, with an
+	 * Undo on Brew. `None` = never set, read as **on**. Shared so a backup
+	 * restores it on either shell, off as well as on.
+	 */
+	grinderApplySettings?: boolean;
+	/**
 	 * Default barista name, stamped on each new shot's
 	 * [`ShotMetadata::barista`](crate::ShotMetadata::barista). `None` (or
 	 * blank) = no default; `Option` so an older `prefs.json` / backup still
@@ -4389,6 +4433,15 @@ export type Command =
 	| { type: "WriteGrinder", content: {
 	/** The bytes to write. */
 	data: number[];
+	/**
+	 * A frame of a bag pick's settings write (or its Undo's). A shell
+	 * whose writes wait in a queue checks, when the message's first
+	 * frame reaches the head, that the apply switch is still on and
+	 * Brew still has the pick's bag; if not, it sends none of the
+	 * message's frames and calls `grinder_write_withheld` (#1099
+	 * review).
+	 */
+	apply?: boolean;
 }}
 	/**
 	 * Stop the machine: write Idle to the requested-state characteristic
@@ -5321,6 +5374,20 @@ export interface DuplicateRoasterInput {
 	existingNames: string[];
 	newId: string;
 	nowMs: number;
+}
+
+/**
+ * A preset in the connected grinder's export, as the editor lists it (the
+ * shells pass the `GrinderPreset`s their `GrinderPresets` event carried;
+ * the other fields are ignored).
+ */
+export interface ExportedPreset {
+	/** The preset's id on the grinder. */
+	uid: string;
+	/** Its name. */
+	name: string;
+	/** Its slot, 0-based. */
+	index: number;
 }
 
 /** A row that failed this run and may hold the cursor. */
@@ -6739,6 +6806,28 @@ export interface GrinderReading {
 	preset?: PresetSlot;
 	/** Device configuration (Devices page only). */
 	settings: GrinderSettings;
+}
+
+/** A settable range, inclusive. */
+export interface SettableRange {
+	/** Smallest value. */
+	min: number;
+	/** Largest value. */
+	max: number;
+}
+
+/**
+ * What the connected grinder accepts (its `GrinderCommands`, as far as
+ * settings go), or what a grinder model can be set to
+ * ([`grinder_settable_for`]). `None` = it can't set that part.
+ */
+export interface GrinderSettable {
+	/** The grinding speed's range. */
+	grindRpm?: SettableRange;
+	/** The feeder speed's range. */
+	feedRpm?: SettableRange;
+	/** How many presets it holds; selecting one needs this. */
+	presets?: number;
 }
 
 /** What [`resolve_grinder_switch`] reads. */
@@ -8252,6 +8341,13 @@ export interface QuickSaveInput {
 	 * active. Required in the shells' types.
 	 */
 	lock: BrewPickLockInput;
+	/**
+	 * What the active grinder is set to now (the core's
+	 * `grinder_live_settings`), while the connected grinder is linked to
+	 * it; `None` otherwise. Save stores them with the grind, so a change of
+	 * speed or preset alone is a change worth saving (#1099 review).
+	 */
+	grinderSettings?: GrinderSyncSettings;
 }
 
 /** How Save writes the recipe. */
@@ -10042,14 +10138,6 @@ export interface SeriesPoint {
 	v: number;
 }
 
-/** A settable range, inclusive. */
-export interface SettableRange {
-	/** Smallest value. */
-	min: number;
-	/** Largest value. */
-	max: number;
-}
-
 /** A setting row's title and the line under it. */
 export interface SettingCopy {
 	/** The row's title. */
@@ -11681,6 +11769,29 @@ export enum BackupDestination {
 	File = "file",
 }
 
+/** An edit in the bag editor's grinder settings. */
+export type BagGrindSettingsEdit = 
+	/** A Preset choice, by its [`PresetChoice::value`]. */
+	| { type: "Preset", content: {
+	/** The choice picked. */
+	value: string;
+}}
+	/** The Grind rpm field as typed. */
+	| { type: "GrindRpm", content: {
+	/** The text. */
+	text: string;
+}}
+	/** The Feed rpm field as typed. */
+	| { type: "FeedRpm", content: {
+	/** The text. */
+	text: string;
+}}
+	/** "Use the grinder's current settings": its parts over the row's. */
+	| { type: "Live", content: {
+	/** What the grinder is set to now. */
+	settings: GrinderSyncSettings;
+}};
+
 /** How much is left in a bag, for the shells to warn on. */
 export type BagStock = 
 	/** No weight to track: no declared size and nothing remaining. */
@@ -12213,6 +12324,11 @@ export type GrinderApplyFailure =
 	| { type: "Unanswered", content?: undefined }
 	/** The grinder disconnected mid-apply. */
 	| { type: "Disconnected", content?: undefined }
+	/**
+	 * Undo: the grinder connected isn't the one the apply wrote to (its
+	 * serial differs). The Undo stays for that grinder.
+	 */
+	| { type: "AnotherGrinder", content?: undefined }
 	/**
 	 * The grinder's reading changed mid-apply (another preset, a turned
 	 * speed): the steps left were dropped.

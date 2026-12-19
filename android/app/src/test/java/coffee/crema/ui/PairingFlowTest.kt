@@ -104,6 +104,24 @@ class PairingFlowTest {
         return vm.ui.value.multiDevice.relayPairing as PairingState.ShowCode
     }
 
+    /** AC-35: until the hub answers, the sheet says Waiting and shows no code.
+     *  The hub here accepts and never answers: the UI state keeps only the
+     *  latest value, so against a live hub a busy main thread can go from Idle
+     *  to the code with the Waiting between never seen (#1015). */
+    @Test
+    fun `a hub that hasn't answered shows waiting and no code`() {
+        java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1")).use { silent ->
+            val vm = remote()
+            dump = remoteDump(vm)
+            val seen = watch(vm)
+            vm.switchToSecondary("127.0.0.1", silent.localPort)
+            waitFor("Waiting") { vm.ui.value.multiDevice.relayPairing is PairingState.Waiting }
+            assertTrue(seen.states.none { it is PairingState.ShowCode }, "${seen.states}")
+            vm.cancelRemotePairing()
+            waitFor("the cancel") { vm.ui.value.multiDevice.relayPairing == PairingState.Idle }
+        }
+    }
+
     /** AC-35 and AC-56: no code before AWAITING_CODE, then the code with its
      *  countdown; the hub's dialog names the remote; the right code with View
      *  only pairs; both say so; the remote resumes and says "Connected
@@ -118,8 +136,6 @@ class PairingFlowTest {
 
         vm.switchToSecondary("127.0.0.1", port)
         val code = shownCode(vm, attempt = 1)
-        val firstShown = seen.states.indexOfFirst { it is PairingState.ShowCode }
-        assertTrue(seen.states.take(firstShown).any { it is PairingState.Waiting }, "Waiting (no code) before the code: ${seen.states}")
         assertEquals(6, code.code.length)
         val left = code.expiresAtMs - System.currentTimeMillis()
         assertTrue(left in 1..120_000, "a countdown of at most 2 minutes: $left")

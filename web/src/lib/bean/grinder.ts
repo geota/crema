@@ -33,6 +33,8 @@ import type {
 	StagedGrinderPick,
 	StagedGrindersSave,
 	GrindSave,
+	GrinderSettable,
+	GrinderSyncSettings,
 	GrindScale,
 	GrinderSwitchInput,
 	GrindChip,
@@ -57,6 +59,7 @@ import {
 	formatGrindJson,
 	grinderCatalogueJson,
 	grinderHasVariableSpeed,
+	grinderSettableJson,
 	grinderNamedJson,
 	grindChipsJson,
 	grinderPickRowsJson,
@@ -77,6 +80,7 @@ import {
 	restoreGrinderJson,
 	sameGrind as wasmSameGrind,
 	saveBagGrindJson,
+	saveBagGrindWithSettingsJson,
 	stageGrinderPickJson,
 	stagedGrindersOnSaveJson
 } from '#lib/wasm/de1_wasm.js';
@@ -94,6 +98,7 @@ export type {
 	GrinderPickRow,
 	GrindChip,
 	GrindSave,
+	GrinderSyncSettings,
 	GrindScale,
 	LastGrind
 };
@@ -204,11 +209,23 @@ export function migrateGrinderLibrary(
 	) as GrinderLibraryMigration;
 }
 
-/** Brew's Save of `grind` to the (bag, grinder) row; `grinder` `null` = the "no grinder" slot. */
-export function saveBagGrind(bean: Bean, grinder: Grinder | null, grind: string, nowMs = Date.now()): GrindSave & { bean: Bean } {
-	return JSON.parse(
-		saveBagGrindJson(JSON.stringify(bean), grinder ? JSON.stringify(grinder) : 'null', grind, nowMs)
-	) as GrindSave & { bean: Bean };
+/**
+ * Brew's Save of `grind` to the (bag, grinder) row; `grinder` `null` = the
+ * "no grinder" slot. With `settings` (what the connected grinder is set to
+ * now, GW3) the row's grinder settings are saved with it.
+ */
+export function saveBagGrind(
+	bean: Bean,
+	grinder: Grinder | null,
+	grind: string,
+	nowMs = Date.now(),
+	settings: GrinderSyncSettings | null = null
+): GrindSave & { bean: Bean } {
+	const g = grinder ? JSON.stringify(grinder) : 'null';
+	const raw = settings
+		? saveBagGrindWithSettingsJson(JSON.stringify(bean), g, grind, JSON.stringify(settings), nowMs)
+		: saveBagGrindJson(JSON.stringify(bean), g, grind, nowMs);
+	return JSON.parse(raw) as GrindSave & { bean: Bean };
 }
 
 /**
@@ -366,6 +383,16 @@ export function sameGrind(a: string, b: string): boolean {
  */
 export function hasVariableSpeed(grinder: Pick<Grinder, 'presetId'> | null | undefined): boolean {
 	return grinderHasVariableSpeed(grinder?.presetId || undefined);
+}
+
+/**
+ * What `grinder`'s model can be set to over Bluetooth (the bag editor's
+ * grinder settings fields, grind-by-weight GW3), or `null` for a grinder
+ * Crema can't set. The core's `grinder_settable_for`.
+ */
+export function grinderSettable(grinder: Pick<Grinder, 'presetId'> | null | undefined): GrinderSettable | null {
+	const raw = grinderSettableJson(grinder?.presetId || undefined);
+	return raw === undefined ? null : (JSON.parse(raw) as GrinderSettable);
 }
 
 /**

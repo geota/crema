@@ -23,7 +23,9 @@
 
 import type {
 	CoreOutput,
+	GrinderApplyTarget,
 	GrinderCapabilities,
+	GrinderSyncSettings,
 	GrinderUuids,
 	ScaleCapabilities,
 	ScaleUuids,
@@ -617,6 +619,32 @@ export interface CremaCore {
 	setGrinderLink(grinderId: string | null): Promise<CoreOutput>;
 	/** "Pause following" for this session, or resume (which takes the grinder's value again). */
 	setGrinderFollowPaused(paused: boolean): Promise<CoreOutput>;
+	/**
+	 * Devices › Grinder's switch for automatic grinder settings (A16). The
+	 * core starts off: pass the stored setting (on by default) at start.
+	 * Off drops a waiting apply and the Undo.
+	 */
+	setGrinderApplyEnabled(enabled: boolean): Promise<CoreOutput>;
+	/**
+	 * A bag pick's grinder settings (`BagSelection.grinderApply`): sent once
+	 * every hold has cleared. The output may carry `GrinderApply` and the
+	 * grinder writes.
+	 */
+	grinderApply(target: GrinderApplyTarget): Promise<CoreOutput>;
+	/** The grind note's Undo of the last grinder apply. */
+	grinderApplyUndo(): Promise<CoreOutput>;
+	/**
+	 * The shell held back an apply's grinder write whole (its first frame
+	 * reached the queue's head after the switch went off or Brew left the
+	 * bag): the core frees the request slot and drops the apply.
+	 */
+	grinderWriteWithheld(): Promise<CoreOutput>;
+	/**
+	 * What the connected grinder is set to now, for Brew's Save and the bag
+	 * editor's "Use the grinder's current settings"; `null` with none.
+	 * Synchronous.
+	 */
+	grinderLiveSettings(): GrinderSyncSettings | null;
 	/**
 	 * The grinder record whose grind the collar sets now (a bag pick's and a
 	 * grinder switch's `followedGrinderId`), or `null`. Synchronous.
@@ -1611,6 +1639,22 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async setGrinderFollowPaused(paused) {
 			return parseOutput(bridge.set_grinder_follow_paused(paused));
+		},
+		async setGrinderApplyEnabled(enabled) {
+			return parseOutput(bridge.set_grinder_apply_enabled(enabled));
+		},
+		async grinderApply(target) {
+			return parseOutput(bridge.grinder_apply(JSON.stringify(target), performance.now()));
+		},
+		async grinderApplyUndo() {
+			return parseOutput(bridge.grinder_apply_undo(performance.now()));
+		},
+		async grinderWriteWithheld() {
+			return parseOutput(bridge.grinder_write_withheld());
+		},
+		grinderLiveSettings() {
+			const raw = bridge.grinder_live_settings();
+			return raw === undefined ? null : (JSON.parse(raw) as GrinderSyncSettings);
 		},
 		followedGrinderId() {
 			return bridge.followed_grinder_id() ?? null;
