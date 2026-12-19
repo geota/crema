@@ -239,7 +239,7 @@ describe('archive directory limits', () => {
 		for (let i = 0; i < count; i++) entries[`unused/${i}.txt`] = new Uint8Array();
 		const zip = file(zipSync(entries, { level: 0 }), 'crema-library.crema.zip');
 		await expect(readArchiveFiles([zip], lib().nowMs)).rejects.toThrow(
-			'The archive has more than 20000 files to import.'
+			'The archive lists more than 20000 files and folders, too many to import.'
 		);
 	});
 });
