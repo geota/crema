@@ -127,10 +127,19 @@ class HeadlessWindowSessionTest {
     /** #1029 (1027-11): a window's end posts the session's end; an action
      *  queued ahead of that post starts a new window on the same session.
      *  The post doesn't end it: the new window owns the session, and its
-     *  own end ends it. */
+     *  own end ends it. A DE1 is paired and loaded: without one the new
+     *  window's own preflight ends it, and the session, once the devices
+     *  hydrate (the CI failure on #1118, #1015). */
     @Test
     fun aWindowStartedBeforeTheLastOnesDeferredEndKeepsTheSession() {
+        coffee.crema.persist.SafeFile.openAllForTest()
+        kotlinx.coroutines.runBlocking {
+            val prefs = coffee.crema.settings.SettingsStore(app, coreJson)
+            prefs.load()
+            assertTrue(prefs.save(coffee.crema.settings.AppPrefs(de1Address = "02:00:00:00:00:01")))
+        }
         val vm = startWindow()
+        VmHarness.awaitStartupLoaded(vm)
         var restarted = 0
         vm.afterWindowEndPostedForTest = {
             vm.afterWindowEndPostedForTest = null

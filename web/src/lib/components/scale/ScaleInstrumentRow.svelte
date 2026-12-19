@@ -7,6 +7,10 @@
 	 *
 	 * `hero` is the one-scale case: the row takes the page's full width and
 	 * the large digits, so a lone scale reads as a scale, not a list item.
+	 *
+	 * Tapping the weight tares too (`onTapWeight`, which the page refuses while
+	 * the brew scale is busy), and a long press picks the container on the scale
+	 * (#670), whose chip and line the row then carries.
 	 * Presentational: the page owns the app calls, so Tare and the timer are
 	 * sent exactly as before.
 	 */
@@ -14,7 +18,11 @@
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
 	import GearSixIcon from 'phosphor-svelte/lib/GearSixIcon';
 	import TimerIcon from 'phosphor-svelte/lib/TimerIcon';
+	import { longPress } from '#lib/a11y/long-press.js';
+	import VesselChip from '#lib/components/containers/VesselChip.svelte';
+	import VesselLine from '#lib/components/containers/VesselLine.svelte';
 	import type { RailStatus } from '#lib/components/rail-status.js';
+	import type { VesselReadout } from '#lib/scale/vessel.js';
 	import { ROLE_LABEL, rowLinkAction, type RowStatus, type ScaleRole } from '#lib/scale/scale-rows.js';
 
 	let {
@@ -33,6 +41,11 @@
 		selected = false,
 		timer = null,
 		below,
+		vessel = null,
+		onChip,
+		onLedger,
+		onPick,
+		onTapWeight,
 		onTare,
 		onRetry,
 		onReconnect,
@@ -61,6 +74,13 @@
 		timer?: { label: string; running: boolean; onToggle: () => void; onReset: () => void } | null;
 		/** Under the status line: the brew scale's dose bar. */
 		below?: Snippet;
+		/** The container on this scale, or null. */
+		vessel?: VesselReadout | null;
+		onChip?: () => void;
+		onLedger?: () => void;
+		/** A long press on the weight: the container picker. */
+		onPick?: () => void;
+		onTapWeight: () => void;
 		onTare: () => void;
 		onRetry: () => void;
 		onReconnect: () => void;
@@ -102,9 +122,22 @@
 	</div>
 	<div class="sir-body">
 		<div class="sir-reading">
-			<div class={['sir-num', { 'is-stale': stale, 'is-weighing': weighing, 'is-pulse': pulse }]}>
-				<span class="sir-n">{value}</span><span class="sir-u">{unit}</span>
-			</div>
+			<button
+				type="button"
+				class={['sir-num', { 'is-stale': stale || vessel?.muted, 'is-weighing': weighing, 'is-pulse': pulse }]}
+				aria-label="Tare {label.toLowerCase()}, {vessel?.number ?? value} {vessel?.unit ?? unit}"
+				disabled={!live}
+				onclick={onTapWeight}
+				{@attach longPress(live ? onPick : undefined)}
+			>
+				<span class="sir-n">{vessel?.number ?? value}</span><span class="sir-u">{vessel?.unit ?? unit}</span>
+			</button>
+			{#if vessel}
+				<div class="sir-vessel">
+					<VesselChip {vessel} onTap={onChip} />
+					<div class="sir-line"><VesselLine {vessel} line={vessel.doseLine ?? vessel.line} {onLedger} /></div>
+				</div>
+			{/if}
 			<div class="sir-line" role="status">
 				{#if lead}<span class={['sir-lead', line.tone && `is-${line.tone}`]}>{lead}</span>{line.text.slice(lead.length)}{:else}{line.text}{/if}
 			</div>
@@ -243,7 +276,23 @@
 		flex-direction: column;
 		gap: 6px;
 	}
+	.sir-vessel {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 6px;
+		min-width: 0;
+		max-width: 100%;
+	}
+	.is-hero .sir-vessel {
+		align-items: center;
+	}
 	.sir-num {
+		padding: 0;
+		border: 0;
+		border-radius: 8px;
+		background: transparent;
+		cursor: pointer;
 		display: flex;
 		align-items: baseline;
 		gap: 4px;
@@ -262,6 +311,9 @@
 	.sir-u {
 		font-size: 18px;
 		color: var(--fg-3);
+	}
+	.sir-num:disabled {
+		cursor: default;
 	}
 	.sir-num.is-stale {
 		color: var(--fg-disabled, rgba(var(--tint-rgb), 0.3));
