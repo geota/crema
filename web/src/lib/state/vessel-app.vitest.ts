@@ -138,3 +138,24 @@ it('a link that drops keeps the vessel for when it is back; a disconnect drops i
 	expect(app.state.current.vessels[ScaleRole.Cup].containerId).toBeNull();
 	expect(shown()).toBeNull();
 });
+
+it('a second container on the scale: each reads its own, and the first is itself when it is back', async () => {
+	library.addContainer({ name: 'Example jug', emptyG: 226, shape: ContainerShape.Jug });
+	await settled();
+	await hold(0);
+	await hold(350);
+	await hold(386);
+	await app.tareScale();
+	await hold(0);
+	// The glass comes off and the jug goes on, over the glass's tare.
+	await hold(-386);
+	await hold(226 - 386);
+	expect(shown()).toMatchObject({ chip: 'Example jug', number: '0.0', line: 'gross 226.0 g · tap to tare' });
+	await hold(326 - 386);
+	expect(shown()).toMatchObject({ chip: 'Example jug', number: '100.0' });
+	await hold(-386);
+	await hold(0);
+	expect(shown()).toMatchObject({ chip: 'Example glass', number: '0.0', line: 'Tared · 36 g in Example glass' });
+	await hold(60);
+	expect(shown()).toMatchObject({ number: '60.0', line: '96 g in Example glass' });
+});
