@@ -678,6 +678,9 @@ impl CremaCore {
     /// [`STOP_ALERT_AFTER`] a state read so a lost report heals, with
     /// [`Event::StopNotHonoured`] the first time.
     fn retry_stop(&mut self, now: Duration, out: &mut CoreOutput) {
+        if self.milk_withdraw_unverified(out) {
+            return;
+        }
         let Some(session) = self.session.as_mut() else {
             return;
         };

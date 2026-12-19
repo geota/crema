@@ -278,6 +278,67 @@ fn a_ghc_de1_gets_a_cue_and_no_stop() {
     }
 }
 
+/// P7 holds on every send: a Group Head Controller read after steam began
+/// turns an armed stop, and one already owed, into the cue.
+#[test]
+fn a_ghc_read_mid_steam_withdraws_the_stop() {
+    let cue_only = |core: &mut CremaCore, all: &CoreOutput| {
+        assert_eq!(stops(all), 0);
+        assert_eq!(status(core), MilkProbeStatus::StopNow);
+        assert_eq!(core.milk_probe_view().path, MilkStopPath::ObserveOnly);
+    };
+    // Armed.
+    let mut core = ready();
+    let _ = state(&mut core, STEAM, 1_000);
+    let _ = heat(&mut core, ble, (5.0, 2.0), (1_500, 20_000));
+    let _ = mmr(&mut core, MmrRegister::GhcInfo, 3, 20_200);
+    let (out, _) = heat(&mut core, ble, (43.0, 2.0), (20_500, 40_000));
+    cue_only(&mut core, &out);
+
+    // Owed: no retry, and a write the shell still holds is cancelled.
+    let mut core = ready();
+    let at = steam_to_stop(&mut core, ble);
+    let mut all = mmr(&mut core, MmrRegister::GhcInfo, 3, at + 100);
+    for t in (at + 500..at + 12_000).step_by(500) {
+        add(&mut all, core.on_tick(t));
+        add(&mut all, ble(&mut core, 62.0, t + 100));
+    }
+    assert!(all.commands.contains(&Command::CancelStop));
+    cue_only(&mut core, &all);
+    let mut end = state(&mut core, IDLE, at + 13_000);
+    add(&mut end, core.on_tick(at + 24_000));
+    assert_ne!(records(&end)[0].1.stop, MilkStopCause::Probe);
+    assert_eq!(lead_changes(&end), 0);
+
+    // Owed, with no further reading: the retry itself checks.
+    let mut core = ready();
+    let at = steam_to_stop(&mut core, ble);
+    let mut all = mmr(&mut core, MmrRegister::GhcInfo, 3, at + 100);
+    for t in (at + 500..at + 12_000).step_by(500) {
+        add(&mut all, core.on_tick(t));
+    }
+    cue_only(&mut core, &all);
+
+    // Owed across a dropped link, the controller read after the return.
+    let mut core = ready();
+    let at = steam_to_stop(&mut core, ble);
+    let _ = core.de1_link_lost();
+    let mut all = state(&mut core, STEAM, at + 3_000);
+    add(
+        &mut all,
+        mmr(&mut core, MmrRegister::GhcInfo, 3, at + 3_200),
+    );
+    add(&mut all, ble(&mut core, 64.0, at + 3_500));
+    add(&mut all, core.on_tick(at + 9_000));
+    cue_only(&mut core, &all);
+
+    // The user's Stop is theirs on any machine.
+    let mut core = ready();
+    let _ = state(&mut core, STEAM, 1_000);
+    let _ = mmr(&mut core, MmrRegister::GhcInfo, 3, 1_200);
+    assert_eq!(stops(&core.request_machine_state(MachineState::Idle)), 1);
+}
+
 /// On the firmware path the Bengle stops; the app only backs it up 2 °C over
 /// the target, and on a group-head Bengle not even that.
 #[test]
@@ -449,6 +510,12 @@ fn a_stop_that_comes_due_while_the_link_is_down_goes_out_on_return() {
     }
     // Back, still steaming inside the timer: the next reading proves it.
     let back = state(&mut core, STEAM, 36_000);
+    assert!(
+        !back
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::StopRetried { .. } | Event::StopTriggered { .. }))
+    );
     assert_eq!(stops(&back), 0, "not on the outage alone");
     assert_eq!(stops(&core.on_tick(36_200)), 0);
     assert_eq!(stops(&ble(&mut core, 68.0, 36_500)), 1);
@@ -718,6 +785,22 @@ fn a_time_from_milk_is_stretched_behind_a_probe() {
     // A time somebody chose is kept.
     let timed = serde_json::json!({"id": "s_milk0001", "kind": "steam", "steamS": 30});
     assert_eq!(stretch(&mut ready(), timed), [30.0]);
+}
+
+/// A probe too hot to arm won't stop the steam, so the time isn't stretched
+/// until it reads cold milk; while steam runs the first judgement holds.
+#[test]
+fn a_hot_probe_doesnt_stretch_the_time() {
+    let mut core = ready();
+    calibrate(&mut core);
+    let _ = ble(&mut core, 59.0, 800);
+    arm_step(&mut core, by_milk());
+    assert_eq!(timeouts(&core.on_tick(1_000)), [45.0]);
+    assert!(timeouts(&ble(&mut core, 55.0, 1_500)).is_empty());
+    assert_eq!(timeouts(&ble(&mut core, 54.9, 2_000)), [58.0]);
+    let _ = state(&mut core, STEAM, 3_000);
+    let _ = heat(&mut core, ble, (20.0, 2.0), (3_500, 22_000));
+    assert_eq!(core.effective_steam_timeout(60.0), 58.0, "57 °C by now");
 }
 
 /// The stretch goes with the probe, on the idle rule.

@@ -65,7 +65,9 @@ use de1_thermometer::{ThermometerDriver, ThermometerEvent, ThermometerUuids};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
-use crate::{CoreOutput, CremaCore, Event, STEAM_TIMEOUT_MAX_S, duration_to_ms, mmr_write_command};
+use crate::{
+    Command, CoreOutput, CremaCore, Event, STEAM_TIMEOUT_MAX_S, duration_to_ms, mmr_write_command,
+};
 
 /// Samples in a row with no wired reading before the probe counts as
 /// unplugged: one bad sample must not end a session's stop (Crema's own).
@@ -220,6 +222,9 @@ struct MilkSession {
     user_stopped: bool,
     /// The DE1 link dropped during it: when it really ended isn't known.
     link_dropped: bool,
+    /// The probe was too hot to arm when it began, so its timer wasn't
+    /// stretched.
+    began_hot: bool,
 }
 
 /// A steam session that ended, until its carryover peak is in.
@@ -396,18 +401,35 @@ impl CremaCore {
     /// The steam timeout to hold while idle (P3). `estimate_s` is the time
     /// from milk weight, if any, and `user_s` the user's own. Stretched only
     /// when the probe will stop the steam; where Crema can only show "Stop
-    /// now" the timer stays the stop.
+    /// now", or the probe is too hot to arm, the timer stays the stop.
     pub(crate) fn milk_backstop(&self, estimate_s: Option<f32>, user_s: f32) -> f32 {
         let stops = matches!(
             choose_path(&self.milk_config()),
             MilkStopPath::Firmware | MilkStopPath::App
         );
-        if self.read_only || !stops {
+        // The packet is fixed while steam runs, so its first judgement holds.
+        let hot = self
+            .milk_probe
+            .session
+            .as_ref()
+            .map_or_else(|| self.milk_probe_hot(), |s| s.began_hot);
+        if self.read_only || !stops || hot {
             return estimate_s.unwrap_or(user_s);
         }
         // A user time over the calibration's own bound is the user's to keep.
         let bound = STEAM_TIME_MAX_S.max(user_s).min(STEAM_TIMEOUT_MAX_S);
         probe_backstop_s(estimate_s, user_s, bound).round()
+    }
+
+    /// The selected probe last read within [`HOT_PROBE_MARGIN_C`] of the next
+    /// steam's target: not cold milk, so the stop won't arm on it.
+    fn milk_probe_hot(&self) -> bool {
+        self.milk_target()
+            .zip(self.milk_probe.last)
+            .is_some_and(|(target, last)| {
+                self.milk_probe.selected == Some(last.probe)
+                    && last.celsius >= target.celsius() - HOT_PROBE_MARGIN_C
+            })
     }
 
     // ── The probe ────────────────────────────────────────────────────────
@@ -669,6 +691,7 @@ impl CremaCore {
             // Its stop is settled: only the readings count.
             let _ = finished.session.stop.on_reading(probe, reading, at_ms);
         }
+        self.milk_withdraw_unverified(out);
         self.milk_prove_return(probe, celsius, now, out);
         let fired = self
             .milk_probe
@@ -700,6 +723,7 @@ impl CremaCore {
         let (device, _, battery_pct) = config
             .probe
             .map_or((None, Duration::ZERO, None), |p| self.milk_probe.device(p));
+        let began_hot = self.milk_probe_hot();
         self.milk_probe.return_check = false;
         self.milk_probe.session = Some(MilkSession {
             stop: MilkStop::new(MilkStopConfig {
@@ -712,6 +736,7 @@ impl CremaCore {
             seen,
             user_stopped: false,
             link_dropped: false,
+            began_hot,
         });
     }
 
@@ -826,6 +851,28 @@ impl CremaCore {
                     }
                 )
         })
+    }
+
+    /// P7 on every send, not only when steam began: `GhcInfo` may have been
+    /// read, or changed, since. On a DE1 not known to take the app's stop the
+    /// session only cues from here, and a stop it owes is withdrawn, the write
+    /// a shell may still hold included. Returns whether one was.
+    pub(crate) fn milk_withdraw_unverified(&mut self, out: &mut CoreOutput) -> bool {
+        if self.milk_app_stop_verified() {
+            return false;
+        }
+        if let Some(session) = &mut self.milk_probe.session {
+            session.stop.observe_only();
+        }
+        if !self.milk_stop_owed() {
+            return false;
+        }
+        self.milk_probe.return_check = false;
+        if let Some(session) = &mut self.session {
+            session.stop = StopState::Armed;
+        }
+        out.commands.push(Command::CancelStop);
+        true
     }
 
     /// The DE1's own timer would have ended this steam by now: what flows is
