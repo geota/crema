@@ -1766,11 +1766,14 @@ class HistoryStore(
     }
 
     /** [id]'s stored summary says a curve its series read didn't find: unknown now, so a restore's fill
-     *  or a pull's backfill may put one back, and the next save writes it so (S4). */
-    private fun curveNotFound(id: String, unreadable: Boolean = false) {
+     *  or a pull's backfill may put one back, and the next save writes it so (S4). [gen] is [id]'s
+     *  [writeGen] from before the read: a write that landed since brought its own curve and summary,
+     *  which the old read says nothing about (#1015). */
+    private fun curveNotFound(id: String, gen: Long?, unreadable: Boolean = false) {
         var changed = false
         // In place: a write landing meanwhile keeps its fields (#419 N3).
         stored.computeIfPresent(id) { _, prev ->
+            if (writeGen[id] != gen) return@computeIfPresent prev
             // A file that won't decode is unknown even under a "no curve" summary: it's there.
             if (!prev.summarisedCurve && !(unreadable && prev.summary.sampleCount == 0u)) prev
             else prev.copy(summary = prev.summary.copy(sampleCount = null)).also { changed = true }
@@ -2123,7 +2126,10 @@ class HistoryStore(
     private fun readSamples(row: ShotRow, missingCurves: MutableSet<String>?): List<TelemetrySample> {
         // "No curve" with a file there is a summary to correct, not to trust (#419 S1): one stat.
         if (row.summary.sampleCount == 0u && !series.exists(row.id)) return emptyList()
-        return when (val read = series.read(row.id)) {
+        val gen = writeGen[row.id]
+        val read = series.read(row.id)
+        afterSeriesReadForTest?.invoke(row.id)
+        return when (read) {
             is SeriesRead.Found -> {
                 onDisk += row.id
                 written += read.file.name
@@ -2132,6 +2138,8 @@ class HistoryStore(
                     val heavyBrew = legacyHeavy[row.id]?.second
                     var changed = false
                     stored.computeIfPresent(row.id) { _, prev ->
+                        // As in [curveNotFound]: a write since the read has its own summary.
+                        if (writeGen[row.id] != gen) return@computeIfPresent prev
                         changed = true
                         prev.copy(summary = summaryOf(prev.withHeavy(read.samples, null, heavyBrew), json).let { s ->
                             if (heavyBrew == null) s.copy(brewSampleCount = prev.summary.brewSampleCount) else s
@@ -2151,12 +2159,12 @@ class HistoryStore(
             SeriesRead.Corrupt -> {
                 unreadableSeries = unreadableSeries + row.id
                 missingCurves?.add(row.id)
-                curveNotFound(row.id, unreadable = true)
+                curveNotFound(row.id, gen, unreadable = true)
                 emptyList()
             }
             SeriesRead.Absent -> {
                 if (row.summarisedCurve) missingCurves?.add(row.id)
-                curveNotFound(row.id)
+                curveNotFound(row.id, gen)
                 emptyList()
             }
         }
@@ -3259,6 +3267,10 @@ class HistoryStore(
         /** Test seam: runs between a shot's reads and their cache put, where a write can land (#419 S2). */
         @androidx.annotation.VisibleForTesting
         @Volatile internal var beforeCacheForTest: ((String) -> Unit)? = null
+
+        /** Test seam: runs between a series read and what the store makes of it, where a write can land (#1015). */
+        @androidx.annotation.VisibleForTesting
+        @Volatile internal var afterSeriesReadForTest: ((String) -> Unit)? = null
 
         /** Shots [loadShot] keeps whole in memory (SPEC §4: Android keeps the last 8). */
         const val RECENT_SHOTS = 8

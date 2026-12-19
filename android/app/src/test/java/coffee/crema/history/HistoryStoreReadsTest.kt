@@ -57,6 +57,7 @@ class HistoryStoreReadsTest {
         HistoryStore.freeSpaceForTest = null
         HistoryStore.holdOpen = null
         HistoryStore.beforeCacheForTest = null
+        HistoryStore.afterSeriesReadForTest = null
         runBlocking { store().erase() }
         seriesDir.deleteRecursively()
         File(app.filesDir, HistoryStore.FILE_NAME).delete()
@@ -67,6 +68,7 @@ class HistoryStoreReadsTest {
         HistoryStore.faults.clear()
         HistoryStore.legacyOnlyForTest = false
         HistoryStore.beforeCacheForTest = null
+        HistoryStore.afterSeriesReadForTest = null
         SafeFile.resetForTest()
     }
 
@@ -195,6 +197,7 @@ class HistoryStoreReadsTest {
         // While the detail reads the shot (no curve yet), a pull backfills it.
         HistoryStore.beforeCacheForTest = { id ->
             HistoryStore.beforeCacheForTest = null
+        HistoryStore.afterSeriesReadForTest = null
             runBlocking {
                 val row = assertNotNull(s.storedRow(id))
                 s.save(listOf(s.stage(row.withHeavy(pulled, null, null))))
@@ -202,6 +205,35 @@ class HistoryStoreReadsTest {
         }
         assertTrue(assertNotNull(s.loadShot(base.id)).samples.isEmpty(), "the read from before the write")
         assertEquals(pulled, assertNotNull(s.loadShot(base.id)).samples, "the next read sees the write, not a stale cache")
+    }
+
+    /** #1015: a read that found no curve file, with a backfill landing before it said so, marked the
+     *  backfilled curve unknown: the row lost its sample count, and a later pull could replace the curve. */
+    @Test
+    fun `a read from before a backfill doesn't mark the new curve unknown`() = runBlocking {
+        val base = HistoryFixtures.rows(1, samplesPer = 12).first()
+        val s = store()
+        s.loadAll()
+        s.save(listOf(base))
+        s.loadAll()
+        assertTrue(SeriesFiles(seriesDir, coreJson).gzFile(base.id).delete())
+        val pulled = HistoryFixtures.samples(3, 99)
+        HistoryStore.afterSeriesReadForTest = { id ->
+            HistoryStore.afterSeriesReadForTest = null
+            runBlocking {
+                val row = assertNotNull(s.storedRow(id))
+                s.save(listOf(s.stage(row.withHeavy(pulled, null, null))))
+            }
+        }
+        assertTrue(assertNotNull(s.loadShot(base.id)).samples.isEmpty(), "the read from before the write")
+        assertEquals(3u, assertNotNull(s.storedRow(base.id)).summary.sampleCount, "the backfill's own summary")
+        assertTrue(s.hasCurve(base.id), "its curve is there: nothing may fill over it")
+        assertEquals(pulled, assertNotNull(s.loadShot(base.id)).samples)
+        // With no write in between, a missing curve still turns the summary unknown (S4).
+        assertTrue(SeriesFiles(seriesDir, coreJson).gzFile(base.id).delete())
+        s.loadAll()
+        assertTrue(assertNotNull(s.loadShot(base.id)).samples.isEmpty())
+        assertEquals(null, assertNotNull(s.storedRow(base.id)).summary.sampleCount)
     }
 
     /** SPEC P4w (applies to P4a): a legacy-mode edit keeps profile, brew series and samples, through a reload and a third launch. */
