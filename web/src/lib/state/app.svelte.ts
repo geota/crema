@@ -551,6 +551,7 @@ export class CremaApp {
 			bringBack: () => {
 				const device = this.#thermometerBeforeFlash;
 				this.#thermometerBeforeFlash = null;
+				if (this.#disposed) return;
 				const reconnect =
 					device !== null
 						? this.thermometer.connectKnown(device)
@@ -771,9 +772,9 @@ export class CremaApp {
 			// model the same way (#697).
 			void reseedFlowCalibrationAfterReset(core).catch(() => undefined);
 			void reseedSawModelAfterReset(core).catch(() => undefined);
-			// Its milk stop is back at the core's default, and its leads are gone.
-			this.#milkStopOff();
+			// The thermometer's driver and the learned leads went with it.
 			void seedMilkLead(core).catch(() => undefined);
+			this.thermometer.onCoreReset();
 			// No vessel on either scale, and no library to recognise one with.
 			this.#syncVessel(ScaleRole.Cup);
 			this.#syncVessel(ScaleRole.Dose);
@@ -830,6 +831,8 @@ export class CremaApp {
 				this.state.patch({ status: line });
 				this.state.log(line);
 			},
+			idleAndReady: () =>
+				this.state.current.de1State === 'ready' && this.state.current.machineStateName === 'Idle',
 			onState: (de1State) => {
 				const wasReady = this.state.current.de1State === 'ready';
 				this.state.patch({ de1State });
@@ -888,6 +891,7 @@ export class CremaApp {
 				// The core's watchdogs (upload acks, machine-model wait, re-upload
 				// repeat, lost scale, steam eco) run on this clock.
 				this.ticker.onDe1State(de1State);
+				if (de1State === 'ready') void this.de1.subscribeForModel();
 				// The connect sweep: every machine setting Crema owns a
 				// preference for, re-asserted because the DE1 forgets them
 				// across a power cycle. The list is core-owned
@@ -1060,8 +1064,6 @@ export class CremaApp {
 					.catch(() => undefined);
 			}
 		}, runtime);
-		// Before any link: a Bengle's own sample needs no connect of its own.
-		this.#milkStopOff();
 		this.thermometer = new ThermometerManager(
 			core,
 			{
@@ -1559,6 +1561,9 @@ export class CremaApp {
 					toast.info(event.content.message, 8000);
 				}
 			}
+			if (event.type === 'MachineStateChanged' && event.content.state === 'Idle' && !this.#replaying) {
+				void this.de1.subscribeForModel();
+			}
 			if (event.type === 'MachineStateChanged' && isAppStartedFlow(event.content.state)) {
 				// #653: a flow began (a late entry, or one at the group head):
 				// a Try again now would bounce it through Idle — take it down.
@@ -1594,7 +1599,7 @@ export class CremaApp {
 				!this.#replaying
 			) {
 				// A Bengle's own sample, for its wired milk probe (#854).
-				void this.de1.onMachineModel(event.content.value);
+				this.de1.onMachineModel(event.content.value);
 			}
 			// The firmware is confirmed: what it accepts replaces what was read
 			// at identify, before the firmware was known (#687).
@@ -2622,18 +2627,9 @@ export class CremaApp {
 	}
 
 	// ---- Milk thermometer (alpha, #854) --------------------------------------
-
-	/**
-	 * No probe stops a steam until the Steam card can show and change the
-	 * target, under its Alpha label (#857; milk-probes spec §3.5): the core's
-	 * own default is 60 °C. The probe is read and recorded all the same.
-	 */
-	#milkStopOff(): void {
-		void this.core
-			.setMilkStopTarget(null)
-			.then((out) => this.applyCoreOutput(out))
-			.catch(() => undefined);
-	}
+	//
+	// It is read and recorded only: the core's milk stop is off until the Steam
+	// card turns it on (#857).
 
 	#patchThermometer(patch: Partial<ThermometerView>): void {
 		this.state.patch({ thermometer: { ...this.state.current.thermometer, ...patch } });
@@ -3911,6 +3907,8 @@ export class CremaApp {
 		// must not connect, or arm a new retry, for a page that is gone.
 		this.#disposed = true;
 		for (const kind of DEVICE_KINDS) this.#launch.cancel(kind);
+		// Its link and its clock go with the page's app.
+		this.thermometer.disconnect();
 		this.#clearScaleRetry('scale');
 		this.#clearScaleRetry('dose-scale');
 		this.localRecipe?.dispose();

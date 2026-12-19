@@ -3,9 +3,9 @@
  * milk-probes spec §3): a scripted fake thermometer drives the real
  * `CremaApp` → `ThermometerManager` → connect program → the real wasm core.
  *
- * The rule under test above all: until the Steam card can show the target
- * (#857) a probe is read and recorded, and never stops a steam or sets the
- * Bengle's own target.
+ * The rule under test above all: until the Steam card turns the core's milk
+ * stop on (#857) a probe is read and recorded, and never stops a steam or sets
+ * the Bengle's own target.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Effect } from 'effect';
@@ -13,6 +13,7 @@ import { initTestWasm } from '#lib/testing/test-init.js';
 import { GHC_INFO, mmrReply } from '#lib/testing/mmr-replies.js';
 import { useCoreFakeTimers, useRealCoreTimers } from '#lib/testing/core-clock.js';
 import { ThermometerLinkDeadReason, type CoreOutput, type CremaCore } from '#lib/core/index.js';
+import type { CremaApp } from '#lib/state/app.svelte.js';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import { MILK_LEAD_KEY } from '#lib/state/milk-lead-store.js';
 import type { BleDevice } from './transport';
@@ -124,26 +125,33 @@ async function settle() {
 	await vi.advanceTimersByTimeAsync(0);
 }
 
+const runtime = {
+	runPromiseExit: (effect: Effect.Effect<unknown, unknown>) => Effect.runPromiseExit(effect),
+	runPromise: async () => undefined,
+	runFork: () => undefined
+};
+
+/** One core per module: leave it as a page load finds it. */
+async function freshCore(core: CremaCore) {
+	await core.disconnectThermometer();
+	await core.reset();
+}
+
 async function harness() {
 	const { loadCore } = await import('#lib/core/index.js');
 	const { CremaApp } = await import('#lib/state/app.svelte.js');
-	// One core per module: start it as a fresh page would, its target at the
-	// core's own default.
 	const core: CremaCore = await loadCore();
-	await core.disconnectThermometer();
-	await core.reset();
-	await core.setMilkStopTarget(60);
+	await freshCore(core);
 	// The bridge's panic-reset count, read by the app from its construction.
 	let resets = 0;
 	vi.spyOn(core, 'panicRecoveries').mockImplementation(() => resets);
-	const runtime = {
-		runPromiseExit: (effect: Effect.Effect<unknown, unknown>) => Effect.runPromiseExit(effect),
-		runPromise: async () => undefined,
-		runFork: () => undefined
-	};
-	const app = new CremaApp(core, runtime as never);
+	return drive(new CremaApp(core, runtime as never), core, () => (resets += 1));
+}
+
+/** Drive `app` on `core`; `panic` counts one more reset of the bridge's core. */
+function drive(app: CremaApp, core: CremaCore, panic: () => void) {
 	const internals = app as unknown as {
-		thermometer: Pick<ThermometerManager, 'presumeDead' | 'heldForFirmwareFlash'> & {
+		thermometer: Pick<ThermometerManager, 'connect' | 'presumeDead' | 'heldForFirmwareFlash'> & {
 			attach(d: BleDevice): Promise<void>;
 		};
 		de1: Pick<De1Manager, 'setFirmwareExclusive'> & {
@@ -167,7 +175,7 @@ async function harness() {
 		tick: (nowMs: number) => apply(core.onTick(nowMs)),
 		/** The bridge reset its core after a panic. */
 		async coreReset() {
-			resets += 1;
+			panic();
 			internals.applyCoreOutput({ events: [], commands: [] });
 			await settle();
 		},
@@ -181,6 +189,10 @@ async function harness() {
 			internals.de1.callbacks.onState('ready');
 			await apply(core.onNotification('De1State', new Uint8Array([2, 0]), performance.now()));
 			await apply(core.onNotification('De1MmrRead', mmrReply(MACHINE_MODEL, model), performance.now()));
+			// A Bengle answers the read-back of its cleared target.
+			if (model === BENGLE) {
+				await apply(core.onNotification('De1MmrRead', mmrReply(TARGET_MILK_TEMP, 0), performance.now()));
+			}
 			await apply(core.onNotification('De1MmrRead', mmrReply(GHC_INFO, 0), performance.now()));
 			await vi.advanceTimersByTimeAsync(5_000);
 		},
@@ -196,13 +208,12 @@ async function harness() {
 }
 type Harness = Awaited<ReturnType<typeof harness>>;
 
-/** The nonzero `TargetMilkTemp` values written. */
+/** The `TargetMilkTemp` values written, in order. */
 const milkTargets = () =>
 	writes
 		.filter((w) => w.target === 'De1MmrWrite')
 		.filter((w) => ((w.data[1] << 16) | (w.data[2] << 8) | w.data[3]) === TARGET_MILK_TEMP)
-		.map((w) => new DataView(w.data.buffer).getUint32(4, true))
-		.filter((v) => v !== 0);
+		.map((w) => new DataView(w.data.buffer).getUint32(4, true));
 
 const overBle = async (t: Harness) => {
 	const probe = await t.attach();
@@ -221,18 +232,37 @@ const overTheWire = async (t: Harness) => {
 };
 
 describe('a milk probe never stops a steam before its controls ship (#857)', () => {
-	for (const [name, model, probe] of [
-		['a BLE thermometer', CLASSIC, overBle],
-		["the Bengle's wired probe", BENGLE, overTheWire]
+	for (const [name, model, probe, onConnect] of [
+		['a BLE thermometer', CLASSIC, overBle, []],
+		// An old target in the Bengle is cleared as it connects (#852).
+		["the Bengle's wired probe", BENGLE, overTheWire, [0]]
 	] as const) {
-		it(`${name}: milk past 60 °C is read and sends no stop`, async () => {
-			const t = await harness();
+		const readsAndStopsNothing = async (t: Harness) => {
 			await t.machine(model);
 			await t.steam(await probe(t));
 			expect(t.ui().milkProbe?.milkC).toBeGreaterThan(70);
 			expect(stops).toBe(0);
 			expect(writes.filter((w) => w.target === 'De1RequestedState')).toEqual([]);
-			expect(milkTargets()).toEqual([]);
+			expect(milkTargets()).toEqual(onConnect);
+		};
+
+		it(`${name}: milk past 60 °C is read and sends no stop, from the production boot`, async () => {
+			await freshCore(await (await import('#lib/core/index.js')).loadCore());
+			const { createCremaApp } = await import('#lib/state/app.svelte.js');
+			const { loadCore } = await import('#lib/core/index.js');
+			const app = await createCremaApp(runtime as never);
+			try {
+				await readsAndStopsNothing(drive(app, await loadCore(), () => undefined));
+			} finally {
+				app.dispose();
+			}
+		});
+
+		it(`${name}: none after a disconnect either, whatever the target was`, async () => {
+			const t = await harness();
+			await t.core.setMilkStopTarget(60);
+			await t.core.reset();
+			await readsAndStopsNothing(t);
 		});
 
 		it(`${name}: the same steam does stop once a target is set (the control)`, async () => {
@@ -241,30 +271,9 @@ describe('a milk probe never stops a steam before its controls ship (#857)', () 
 			await t.apply(t.core.setMilkStopTarget(60));
 			await t.steam(await probe(t));
 			expect(stops).toBeGreaterThan(0);
-			expect(milkTargets()).toEqual(model === BENGLE ? [600] : []);
-		});
-
-		it(`${name}: no stop after a core reset either, whose own default is 60 °C`, async () => {
-			const t = await harness();
-			// The fresh core a panic leaves, at its default target.
-			await t.core.setMilkStopTarget(60);
-			await t.coreReset();
-			await t.machine(model);
-			await t.steam(await probe(t));
-			expect(stops).toBe(0);
-			expect(writes.filter((w) => w.target === 'De1RequestedState')).toEqual([]);
-			expect(milkTargets()).toEqual([]);
+			expect(milkTargets()).toEqual(model === BENGLE ? [0, 600] : []);
 		});
 	}
-
-	it('the target is cleared before anything can subscribe', async () => {
-		const { loadCore } = await import('#lib/core/index.js');
-		const { CremaApp } = await import('#lib/state/app.svelte.js');
-		const core = await loadCore();
-		const set = vi.spyOn(core, 'setMilkStopTarget');
-		new CremaApp(core, null as never);
-		expect(set.mock.calls).toEqual([[null]]);
-	});
 
 	it('the steam is recorded with what the milk read', async () => {
 		const t = await harness();
@@ -280,49 +289,73 @@ describe('a milk probe never stops a steam before its controls ship (#857)', () 
 });
 
 describe("the Bengle's own sample (0xA013)", () => {
-	function linked(t: Harness, startNotifications: () => Promise<void>) {
-		const device = { startNotifications: vi.fn(startNotifications) };
-		t.internals.de1.device = device;
-		return device.startNotifications;
+	/** A ready, idle DE1 whose optional subscribe is `answer`, refused when its guard says so. */
+	async function linked(t: Harness, answer: () => Promise<boolean> = async () => true) {
+		const asked: string[] = [];
+		t.internals.de1.device = {
+			startNotifications: vi.fn(async () => expect.unreachable('never as a required subscription')),
+			startOptionalNotifications: async (_service: string, characteristic: string, guard: () => boolean) => {
+				if (!guard()) return false;
+				asked.push(characteristic);
+				return answer();
+			}
+		};
+		t.internals.de1.callbacks.onState('ready');
+		await machineState(t, 2);
+		return asked;
 	}
+	const machineState = (t: Harness, state: number) =>
+		t.apply(t.core.onNotification('De1State', new Uint8Array([state, 0]), performance.now()));
 	const model = (t: Harness, value: number) =>
 		t.apply(t.core.onNotification('De1MmrRead', mmrReply(MACHINE_MODEL, value), performance.now()));
 
-	it('is subscribed once a Bengle says so, and once per link object', async () => {
+	it('is subscribed once on a link, when a Bengle says so', async () => {
 		const t = await harness();
-		const start = linked(t, async () => undefined);
+		const asked = await linked(t);
 		await model(t, BENGLE);
-		// The model is read again on a reconnect; the transport replays by itself.
 		await model(t, BENGLE);
-		expect(start.mock.calls).toEqual([[expect.stringContaining('a000'), A013]]);
+		await machineState(t, 0);
+		await machineState(t, 2);
+		expect(asked).toEqual([A013]);
 	});
 
 	it('is never asked of a classic DE1', async () => {
 		const t = await harness();
-		const start = linked(t, async () => undefined);
+		const asked = await linked(t);
 		await model(t, CLASSIC);
-		expect(start).not.toHaveBeenCalled();
+		expect(asked).toEqual([]);
 	});
 
-	it('a failed subscribe is logged, leaves the link alone and is tried at the next read', async () => {
+	it('waits for the machine to be idle', async () => {
 		const t = await harness();
-		const before = t.ui().de1State;
-		const start = linked(t, async () => {
-			throw new Error('not supported');
-		});
+		const asked = await linked(t);
+		await machineState(t, 5);
 		await model(t, BENGLE);
-		expect(t.log()).toContain('A013 subscribe failed');
-		expect(t.ui().de1State).toBe(before);
-		await model(t, BENGLE);
-		expect(start).toHaveBeenCalledTimes(2);
+		expect(asked).toEqual([]);
+		await machineState(t, 2);
+		expect(asked).toEqual([A013]);
 	});
 
 	it('waits out a firmware flash', async () => {
 		const t = await harness();
-		const start = linked(t, async () => undefined);
+		const asked = await linked(t);
 		t.internals.de1.setFirmwareExclusive(true);
 		await model(t, BENGLE);
-		expect(start).not.toHaveBeenCalled();
+		expect(asked).toEqual([]);
+	});
+
+	it('a failed subscribe is logged and leaves the link ready; it is not tried again on that link', async () => {
+		const t = await harness();
+		let tries = 0;
+		await linked(t, async () => {
+			tries += 1;
+			throw new Error('not supported');
+		});
+		await model(t, BENGLE);
+		expect(t.log()).toContain('A013 subscribe failed');
+		expect(t.ui().de1State).toBe('ready');
+		await model(t, BENGLE);
+		expect(tries).toBe(1);
 	});
 });
 
@@ -450,19 +483,85 @@ describe('the milk thermometer over Web Bluetooth', () => {
 		expect(known).toHaveBeenCalledWith(probe.device.device);
 	});
 
-	it('its learned leads are loaded at boot, saved on a change, and loaded again after a core reset', async () => {
-		const { seedMilkLead } = await import('#lib/state/milk-lead-store.js');
+	it('a Disconnect or Forget while the chooser is open cancels that request', async () => {
+		for (const leave of ['disconnectThermometer', 'forgetThermometer'] as const) {
+			const t = await harness();
+			let pick!: (d: BluetoothDevice) => void;
+			const gatt = { connect: vi.fn() };
+			vi.stubGlobal('navigator', {
+				bluetooth: { requestDevice: () => new Promise<BluetoothDevice>((resolve) => (pick = resolve)) }
+			});
+			try {
+				const asked = t.internals.thermometer.connect();
+				await t.app[leave]();
+				pick(Object.assign(new EventTarget(), { id: 'thermometer-a', name: 'Decent Temp', gatt }) as never);
+				await asked;
+			} finally {
+				vi.unstubAllGlobals();
+			}
+			expect(gatt.connect).not.toHaveBeenCalled();
+			expect(t.ui().thermometer).toEqual({ state: 'disconnected', model: null, problem: null });
+		}
+	});
+
+	it('a launch never takes another thermometer of the same name', async () => {
+		rememberDevice('thermometer', { id: 'thermometer-b', name: 'Decent Temp' });
+		expect(await wouldReconnect(await harness())).toBe(false);
+	});
+
+	it('gets a new driver after a core reset, and reads on', async () => {
 		const t = await harness();
-		const load = vi.spyOn(t.core, 'loadMilkLeadJson');
-		vi.spyOn(t.core, 'milkLeadJson').mockResolvedValue('{"learned":1}');
-		t.internals.applyCoreOutput({ events: [{ type: 'MilkLeadChanged' }], commands: [] } as unknown as CoreOutput);
+		const probe = await t.attach();
+		probe.send(reading(20), performance.now());
 		await settle();
-		expect(localStorage.getItem(MILK_LEAD_KEY)).toBe('{"learned":1}');
-		await seedMilkLead(t.core);
-		expect(load).toHaveBeenLastCalledWith('{"learned":1}');
-		load.mockClear();
+		// The fresh core a panic leaves knows no thermometer.
+		await t.core.disconnectThermometer();
+		const connect = vi.spyOn(t.core, 'connectThermometer');
 		await t.coreReset();
-		expect(load).toHaveBeenCalledWith('{"learned":1}');
+		expect(connect).toHaveBeenCalledWith('thermometer-a', [DECENT.service]);
+		probe.send(reading(30), performance.now() + 500);
+		probe.send(reading(30), performance.now() + 1_000);
+		await settle();
+		expect(t.ui().thermometer.state).toBe('ready');
+		expect(t.ui().milkProbe?.milkC).toBe(30);
+		expect(probe.device.disconnect).not.toHaveBeenCalled();
+	});
+
+	it('disposing the app disconnects it and stops its clock', async () => {
+		const t = await harness();
+		const probe = await t.attach();
+		const ticks = vi.spyOn(t.core, 'onTick');
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(ticks).toHaveBeenCalled();
+		t.app.dispose();
+		await settle();
+		ticks.mockClear();
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(probe.device.disconnect).toHaveBeenCalled();
+		expect(ticks).not.toHaveBeenCalled();
+	});
+
+	it('its learned leads are loaded by the production boot, saved on a change, and loaded again after a core reset', async () => {
+		const { loadCore } = await import('#lib/core/index.js');
+		const { createCremaApp } = await import('#lib/state/app.svelte.js');
+		const core = await loadCore();
+		await freshCore(core);
+		let resets = 0;
+		vi.spyOn(core, 'panicRecoveries').mockImplementation(() => resets);
+		const load = vi.spyOn(core, 'loadMilkLeadJson');
+		localStorage.setItem(MILK_LEAD_KEY, '{"learned":1}');
+		const t = drive(await createCremaApp(runtime as never), core, () => (resets += 1));
+		try {
+			expect(load).toHaveBeenCalledWith('{"learned":1}');
+			vi.spyOn(core, 'milkLeadJson').mockResolvedValue('{"learned":2}');
+			t.internals.applyCoreOutput({ events: [{ type: 'MilkLeadChanged' }], commands: [] } as unknown as CoreOutput);
+			await settle();
+			expect(localStorage.getItem(MILK_LEAD_KEY)).toBe('{"learned":2}');
+			await t.coreReset();
+			expect(load).toHaveBeenLastCalledWith('{"learned":2}');
+		} finally {
+			t.app.dispose();
+		}
 	});
 });
 

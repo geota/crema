@@ -66,6 +66,8 @@ export class ThermometerManager {
 	/** `NoFirstReading`s in a row since the last reading. */
 	private silentReconnects = 0;
 	private state: BleConnectionState = 'idle';
+	/** Bumped by every connect and disconnect: a chooser still open then is void. */
+	private request = 0;
 
 	/**
 	 * A DE1 firmware flash runs: connects are refused and kicks ignored. Set
@@ -83,6 +85,7 @@ export class ThermometerManager {
 	/** Pick a thermometer in the chooser and connect it. Call from a click. */
 	async connect(): Promise<void> {
 		if (!this.#start('Requesting a milk thermometer…')) return;
+		const request = this.request;
 		let device: BleDevice;
 		try {
 			// From the core's registry. A free wasm fn: synchronous, so the
@@ -96,6 +99,7 @@ export class ThermometerManager {
 				optionalServices: scan.service_uuids
 			});
 		} catch (error) {
+			if (request !== this.request) return;
 			if (isChooserCancelled(error)) {
 				this.setState('idle');
 				this.callbacks.onProblem({ kind: 'not-found' });
@@ -105,6 +109,8 @@ export class ThermometerManager {
 			}
 			return;
 		}
+		// Disconnected, forgotten or replaced while the chooser was open.
+		if (request !== this.request) return;
 		if (this.#refuseForFlash()) {
 			this.setState('idle');
 			return;
@@ -121,6 +127,7 @@ export class ThermometerManager {
 	/** A new connect: drop what there was. False while a flash holds connects. */
 	#start(status: string): boolean {
 		if (this.#refuseForFlash()) return false;
+		this.request += 1;
 		this.silentReconnects = 0;
 		this.setState('connecting');
 		this.callbacks.onProblem(null);
@@ -330,6 +337,17 @@ export class ThermometerManager {
 		device.recycle();
 	}
 
+	/**
+	 * The bridge reset its core after a panic: the fresh one has no driver, so
+	 * it would drop every reading and never call the link dead. Build it
+	 * again. A connect or reconnect under way makes its own.
+	 */
+	onCoreReset(): void {
+		const device = this.device;
+		if (device === null || this.services.length === 0) return;
+		if (this.state === 'ready' || this.state === 'subscribing') void this.resume(device);
+	}
+
 	/** Attempt a pending reconnect now (the tab is back in view, "Retry now"). */
 	kick(trigger: ReconnectTrigger): KickResult {
 		if (this.heldForFirmwareFlash) return 'ignored-idle';
@@ -338,6 +356,7 @@ export class ThermometerManager {
 
 	/** Disconnect the thermometer (the user, a flash). */
 	disconnect(): void {
+		this.request += 1;
 		this.dropDevice();
 		this.setState('disconnected');
 		this.callbacks.onStatus('Thermometer disconnected');

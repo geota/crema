@@ -135,6 +135,8 @@ export interface De1ManagerCallbacks {
 	onState: (state: De1State) => void;
 	/** The connection-diagnostics snapshot changed — fold it into UI state. */
 	onDiagnostics: (diagnostics: De1Diagnostics) => void;
+	/** Whether the link is ready and the machine idle now ({@link De1Manager.subscribeForModel}). */
+	idleAndReady?: () => boolean;
 }
 
 /**
@@ -299,6 +301,7 @@ export class De1Manager {
 	/** Wire a chosen device and run the connect program (both connect paths). */
 	private async attach(device: De1Transport): Promise<void> {
 		this.device = device;
+		this.modelTried = new Set();
 		if (device instanceof BleDevice) device.prioritizeConnect();
 		// Reconnect episodes are recorded as "DE1"; READY waits for the
 		// post-connect profile sync (CremaApp marks it).
@@ -320,6 +323,7 @@ export class De1Manager {
 		});
 		device.onReconnectAttempt((attempt) => {
 			if (this.device !== device) return;
+			this.modelTried = new Set();
 			this.stopLiveness();
 			// The link is gone; the core keeps the session for a resume but
 			// stops the scale's timer if a shot had it running (once per
@@ -621,36 +625,58 @@ export class De1Manager {
 		this.fwMapListener = listener;
 	}
 
+	/** The DE1 answered its `MachineModel` register: see {@link subscribeForModel}. */
+	onMachineModel(model: number): void {
+		const device = this.device;
+		if (device === null) return;
+		this.machineModel = { device, model };
+		void this.subscribeForModel();
+	}
+
 	/**
-	 * The DE1 answered its `MachineModel` register: subscribe to what the
-	 * core's table adds for `model`. On a Bengle that is its own sample
-	 * (`0xA013`) for the wired milk probe (#854); a classic DE1 adds nothing,
-	 * so nothing is sent to it.
+	 * Subscribe to what the core's table adds for this DE1's model. On a
+	 * Bengle that is its own sample (`0xA013`) for the wired milk probe
+	 * (#854); a classic DE1 adds nothing, so nothing is sent to it.
 	 *
 	 * Additive: the connect-time subscriptions stay as they are, and `0xA00D`
-	 * stays the shot sample. Best-effort and once per device: the transport
-	 * replays it after a drop, as it does the others.
+	 * stays the shot sample. It never costs the link, so it waits for an idle
+	 * machine on a ready link and is tried once per link: the app calls this
+	 * on each of those, after a reconnect too (the transport doesn't replay
+	 * it).
 	 */
-	async onMachineModel(model: number): Promise<void> {
-		const device = this.device;
-		if (device === null || this.firmwareExclusive) return;
+	async subscribeForModel(): Promise<void> {
+		const known = this.machineModel;
+		if (known === null || known.device !== this.device) return;
+		const { device, model } = known;
+		const tried = this.modelTried;
+		const guard = () =>
+			this.device === device &&
+			this.modelTried === tried &&
+			!this.firmwareExclusive &&
+			this.callbacks.idleAndReady?.() === true;
 		for (const sub of de1ModelSubscriptions(model)) {
-			if (this.modelSubscribed.get(device)?.has(sub.characteristic)) continue;
-			const done = this.modelSubscribed.get(device) ?? new Set<string>();
-			this.modelSubscribed.set(device, done.add(sub.characteristic));
+			if (tried.has(sub.characteristic) || !guard()) continue;
+			tried.add(sub.characteristic);
 			try {
-				await device.startNotifications(De1Uuids.SERVICE, sub.characteristic);
-				this.callbacks.onStatus(`DE1 ${sub.name} ${sub.short} subscribed`);
+				const on = await device.startOptionalNotifications?.(
+					De1Uuids.SERVICE,
+					sub.characteristic,
+					guard
+				);
+				if (on) this.callbacks.onStatus(`DE1 ${sub.name} ${sub.short} subscribed`);
+				// Held back at its turn: the next idle asks again.
+				else if (on === false) tried.delete(sub.characteristic);
 			} catch (error) {
-				// The next read of the model tries again.
-				done.delete(sub.characteristic);
 				this.callbacks.onStatus(`DE1 ${sub.name} ${sub.short} subscribe failed: ${describeError(error)}`);
 			}
 		}
 	}
 
-	/** What {@link onMachineModel} subscribed to (or is subscribing to) on each device. */
-	private readonly modelSubscribed = new WeakMap<De1Transport, Set<string>>();
+	/** The connected DE1's model, kept over its reconnects. */
+	private machineModel: { device: De1Transport; model: number } | null = null;
+
+	/** What {@link subscribeForModel} asked for on this link; a new set for each link. */
+	private modelTried = new Set<string>();
 
 	/** Observe link loss (and auto-reconnect recovery); returns the unsubscribe. */
 	addLinkListener(listener: { lost(): void; restored?(): void }): () => void {

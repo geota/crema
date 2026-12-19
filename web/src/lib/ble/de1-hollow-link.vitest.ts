@@ -35,7 +35,9 @@ vi.mock('./de1-uuids', () => ({
 		'SerialNumber',
 		'HeaterVoltage'
 	],
-	de1NotificationSource: () => null
+	de1NotificationSource: () => null,
+	de1ModelSubscriptions: (model: number) =>
+		model >= 128 ? [{ characteristic: 'a013', name: 'BengleShotSample', short: 'A013', required: false }] : []
 }));
 
 import { De1Manager } from './de1';
@@ -54,6 +56,7 @@ function fakeDevice(releaseResult = false) {
 		onReconnectAttempt: (l: (n: number) => void) => (cbs.attempt = l),
 		onReconnected: (l: () => void) => (cbs.reconnected = l),
 		readCharacteristic: vi.fn(async () => new Uint8Array()),
+		startOptionalNotifications: vi.fn(async (_s: string, _c: string, guard: () => boolean) => guard()),
 		holdReconnect: vi.fn(),
 		releaseReconnect: vi.fn((_healthy: boolean) => releaseResult),
 		recycle: vi.fn()
@@ -91,7 +94,8 @@ function setup(exits: Exit.Exit<void, unknown>[]) {
 				states.push(s);
 				timeline.push(`state ${s}`);
 			},
-			onDiagnostics: () => undefined
+			onDiagnostics: () => undefined,
+			idleAndReady: () => states[states.length - 1] === 'ready'
 		},
 		runtime
 	);
@@ -186,6 +190,40 @@ describe('De1Manager re-seed after a reconnect', () => {
 		await vi.waitFor(() => expect(f.device.releaseReconnect).toHaveBeenCalledWith(false));
 		expect(f.device.recycle).not.toHaveBeenCalled();
 		expect(states[states.length - 1]).not.toBe('ready');
+		await manager.disconnect();
+	});
+});
+
+describe("De1Manager and the Bengle's own sample (#854)", () => {
+	it('asks for it again after a reconnect, once the link is ready', async () => {
+		const { attach, manager, states } = setup([Exit.void, Exit.void]);
+		const f = fakeDevice(true);
+		await attach(f.transport);
+		manager.onMachineModel(128);
+		await manager.subscribeForModel();
+		expect(f.device.startOptionalNotifications).toHaveBeenCalledOnce();
+
+		f.cbs.attempt?.(1);
+		await manager.subscribeForModel();
+		expect(f.device.startOptionalNotifications, 'the link is down').toHaveBeenCalledOnce();
+
+		// The re-seed doesn't read the model again: it is the same DE1.
+		f.cbs.reconnected?.();
+		await vi.waitFor(() => expect(states.at(-1)).toBe('ready'));
+		await manager.subscribeForModel();
+		await manager.subscribeForModel();
+		expect(f.device.startOptionalNotifications).toHaveBeenCalledTimes(2);
+		await manager.disconnect();
+	});
+
+	it("another DE1 doesn't inherit the model", async () => {
+		const { attach, manager } = setup([Exit.void, Exit.void]);
+		await attach(fakeDevice(true).transport);
+		manager.onMachineModel(128);
+		const next = fakeDevice(true);
+		await attach(next.transport);
+		await manager.subscribeForModel();
+		expect(next.device.startOptionalNotifications).not.toHaveBeenCalled();
 		await manager.disconnect();
 	});
 });

@@ -300,7 +300,7 @@ export class LaunchReconnect {
 			return await reconnectOnLaunch({
 				bluetooth,
 				remembered,
-				allowNameFallback: kind !== 'scale' && kind !== 'dose-scale',
+				allowNameFallback: kind === 'de1' || kind === 'grinder',
 				signal: abort.signal,
 				timeoutMs:
 					opts.timeoutMs ??
