@@ -1248,3 +1248,276 @@ fn a_lifted_cup_reads_no_net_and_a_tare_is_said() {
     let back = hold(&mut core, 0.0, 7_300, 8_700);
     assert!((nets(&back).last().unwrap().unwrap() - 100.0).abs() < 0.2);
 }
+
+// ── Two vessels, and the last #925 leftovers (#670) ─────────────────────────
+
+fn steamed_milk() -> Contents {
+    Contents::Other("steamed milk".into())
+}
+
+/// The shot's glass (61 g of ice cream, 36 g of coffee, its tare still the
+/// scale's zero) lifted off a core that also knows the jug: the scale reads
+/// the empty pan, -241 g, at 26 s.
+fn glass_off_after_its_shot() -> CremaCore {
+    let mut core = shot_to_idle_at_35g();
+    core.set_containers(vec![glass(), jug()]);
+    finish_shot(&mut core, 36.0, 17_200);
+    hold(&mut core, 36.0, 22_300, 23_900);
+    hold(&mut core, -241.0, 24_000, 26_000);
+    core
+}
+
+/// The spec's cortado: the glass comes off with the shot in it, the jug gets
+/// its milk, and the glass is the same glass when it's back. Each keeps its
+/// own ledger, each step counts in its own vessel, and the shot's tare,
+/// which zeroed the glass, never shows as the jug's.
+#[test]
+fn two_vessels_keep_their_own_ledgers() {
+    let mut core = glass_off_after_its_shot();
+    // The milk step begins with nothing on the scale.
+    core.set_step_measure(ScaleRole::Cup, Some(add(100.0, Contents::Milk)));
+    let on = hold(&mut core, 226.0 - 241.0, 26_100, 27_500);
+    assert_eq!(
+        vessel_changes(&on),
+        [(Some("container:jug".into()), VesselSource::Recognised)]
+    );
+    let m = last_measure(&on).expect("the jug's measure");
+    assert!(m.step_g.abs() < 0.2 && m.ledger.is_empty(), "{m:?}");
+    assert_eq!(m.scale_zero_g, 0.0, "the tare was the glass's");
+    let milk = hold(&mut core, 326.0 - 241.0, 27_600, 29_000);
+    let m = last_measure(&milk).unwrap();
+    assert!((m.step_g - 100.0).abs() < 0.2, "{m:?}");
+
+    // Off to steam; the glass goes back on for the pour.
+    hold(&mut core, -241.0, 29_100, 60_000);
+    core.set_step_measure(ScaleRole::Cup, Some(add(60.0, steamed_milk())));
+    let back = hold(&mut core, 36.0, 60_100, 61_500);
+    assert_eq!(
+        vessel_changes(&back),
+        [(Some("container:glass".into()), VesselSource::Returned)]
+    );
+    let m = last_measure(&back).expect("the glass's measure");
+    let glass_holds = [
+        (Contents::Other("ice cream".into()), 61.0),
+        (Contents::Beverage, 36.0),
+    ];
+    assert_eq!(ledger_g(&m), glass_holds);
+    assert!(m.step_g.abs() < 0.2, "the pour starts at 0: {m:?}");
+    assert!(
+        (m.scale_zero_g - 241.0).abs() < 0.2,
+        "its own tare still stands: {m:?}"
+    );
+    let poured = hold(&mut core, 96.0, 61_600, 63_000);
+    let m = last_measure(&poured).unwrap();
+    assert!((m.step_g - 60.0).abs() < 0.2, "{m:?}");
+    assert!((m.vessel_total_g.unwrap() - 157.0).abs() < 0.3, "{m:?}");
+
+    // And the jug is still the jug.
+    core.set_step_measure(ScaleRole::Cup, None);
+    hold(&mut core, -241.0, 63_100, 65_000);
+    let jug_back = hold(&mut core, 326.0 - 241.0, 65_100, 66_500);
+    assert_eq!(
+        vessel_changes(&jug_back),
+        [(Some("container:jug".into()), VesselSource::Returned)]
+    );
+    assert_eq!(
+        ledger_g(&last_measure(&jug_back).unwrap()),
+        [(Contents::Milk, 100.0)]
+    );
+}
+
+/// A tare with the jug on isn't the glass's: back on, the glass reads its
+/// own net, and its measure says nothing of it was zeroed.
+#[test]
+fn a_tare_with_the_other_vessel_on_is_not_this_ones() {
+    let mut core = glass_off_after_its_shot();
+    hold(&mut core, -15.0, 26_100, 27_500);
+    core.tare_scale();
+    hold(&mut core, 0.0, 27_600, 29_000);
+    hold(&mut core, -226.0, 29_100, 31_000);
+    let back = hold(&mut core, 277.0 - 226.0, 31_100, 32_500);
+    assert_eq!(
+        vessel_changes(&back),
+        [(Some("container:glass".into()), VesselSource::Returned)]
+    );
+    assert!((nets(&back).last().unwrap().unwrap() - 97.0).abs() < 0.2);
+    assert_eq!(last_measure(&back).unwrap().scale_zero_g, 0.0);
+}
+
+/// The lifted vessel waits its two minutes from its own lift, and goes with
+/// its container.
+#[test]
+fn a_replaced_vessel_is_forgotten_after_two_minutes_or_when_deleted() {
+    for deleted in [false, true] {
+        let mut core = glass_off_after_its_shot();
+        hold(&mut core, -15.0, 26_100, 27_500);
+        let off = if deleted {
+            core.set_containers(vec![jug()]);
+            30_000
+        } else {
+            hold(&mut core, -15.0, 27_600, 143_000);
+            145_000
+        };
+        hold(&mut core, -241.0, off - 1_900, off);
+        let back = hold(&mut core, 36.0, off + 100, off + 1_500);
+        assert!(
+            !vessel_changes(&back)
+                .iter()
+                .any(|(id, _)| id.as_deref() == Some("container:glass")),
+            "deleted {deleted}: {:?}",
+            vessel_changes(&back)
+        );
+    }
+}
+
+/// With auto-tare off, a second shot into a glass that came back takes the
+/// gross it stands at: the first shot is in it, and isn't counted again.
+#[test]
+fn the_zero_at_an_open_holds_for_a_vessel_that_came_back() {
+    let mut core = core_with(vec![glass(), jug()], false);
+    place(&mut core, 180.0, 0);
+    core.set_step_measure(ScaleRole::Cup, Some(add(60.0, Contents::Ice)));
+    hold(&mut core, 241.0, 2_800, 4_400);
+    core.set_step_measure(ScaleRole::Cup, None);
+    hold(&mut core, 0.0, 4_500, 6_500);
+    hold(&mut core, 226.0, 6_600, 8_000);
+    hold(&mut core, 0.0, 8_100, 10_000);
+    hold(&mut core, 241.0, 10_100, 13_000);
+    core.on_notification(Source::De1State, &[2, 0], 13_050);
+    core.on_notification(Source::De1State, &[4, 5], 13_100);
+    assert_eq!(core.weight_stop_blocked_by(), None);
+    assert!(
+        (core.saw_zero_offset_g - 241.0).abs() < 0.05,
+        "zero {}",
+        core.saw_zero_offset_g
+    );
+}
+
+/// A full jug can't be recognised. Picked by hand after a shot's tare, it
+/// reads what's in it: the glass's tare still stands on the scale.
+#[test]
+fn a_full_jug_picked_after_a_tare_reads_its_milk() {
+    let mut core = glass_off_after_its_shot();
+    let on = hold(&mut core, 426.0 - 241.0, 26_100, 27_500);
+    assert_eq!(vessel_changes(&on), [(None, VesselSource::Unrecognised)]);
+    core.pick_container(ScaleRole::Cup, Some("container:jug"));
+    let out = hold(&mut core, 426.0 - 241.0, 27_600, 29_000);
+    assert!((nets(&out).last().unwrap().unwrap() - 200.0).abs() < 0.2);
+    assert_eq!(last_measure(&out).unwrap().scale_zero_g, 0.0);
+}
+
+/// "Tall glass, or Mug?" answered after a tare: only the name changes, so
+/// the net moves by the two empty weights' difference and no more.
+#[test]
+fn a_wrong_name_corrected_after_a_tare_keeps_the_zero() {
+    let a = container("container:a", 300.0, ContainerShape::Mug, None);
+    let b = container("container:b", 300.6, ContainerShape::Mug, None);
+    let mut core = core_with(vec![a, b], true);
+    place(&mut core, 300.0, 0);
+    hold(&mut core, 400.0, 2_800, 4_200);
+    core.tare_scale();
+    hold(&mut core, 0.0, 4_300, 5_700);
+    core.pick_container(ScaleRole::Cup, Some("container:b"));
+    let out = hold(&mut core, 0.0, 5_800, 7_200);
+    assert!((nets(&out).last().unwrap().unwrap() - 99.4).abs() < 0.2);
+    assert!((last_measure(&out).unwrap().scale_zero_g - 400.0).abs() < 0.2);
+}
+
+/// Picked before it's on: off the scale until it goes on, not "put back"
+/// every second by the empty pan.
+#[test]
+fn a_container_picked_before_it_goes_on_waits_for_it() {
+    let mut core = core_with(vec![jug()], true);
+    hold(&mut core, 0.0, 0, 1_200);
+    core.pick_container(ScaleRole::Cup, Some("container:jug"));
+    let empty = hold(&mut core, 0.0, 1_300, 6_000);
+    assert!(
+        vessel_changes(&empty).is_empty(),
+        "{:?}",
+        vessel_changes(&empty)
+    );
+    assert!(nets(&empty).iter().all(Option::is_none));
+    let on = hold(&mut core, 226.0, 6_100, 7_500);
+    assert_eq!(
+        vessel_changes(&on),
+        [(Some("container:jug".into()), VesselSource::Returned)]
+    );
+    assert!(nets(&on).last().unwrap().unwrap().abs() < 0.2);
+}
+
+/// #925: one stray reading at zero under a tared vessel isn't a re-zero: the
+/// net and the known total stand. (Two in a row are one:
+/// `unexplained_drop_marks_total_unknown`.)
+#[test]
+fn one_reading_at_zero_is_not_a_re_zero() {
+    let mut core = core_with(vec![jug()], true);
+    place(&mut core, 226.0, 0);
+    hold(&mut core, 326.0, 2_800, 4_200);
+    core.tare_scale();
+    hold(&mut core, 0.0, 4_300, 5_700);
+    hold(&mut core, 30.0, 5_800, 7_200);
+    hold(&mut core, 0.0, 7_300, 7_300);
+    let out = hold(&mut core, 30.0, 7_400, 8_800);
+    assert!((nets(&out).last().unwrap().unwrap() - 130.0).abs() < 0.2);
+    let m = last_measure(&out).expect("the reading after it");
+    assert!((m.vessel_total_g.expect("known") - 130.0).abs() < 0.2);
+}
+
+/// #925: the lift-reference guard. A session's tare lands and the cup comes
+/// off at once; the session ends before a second has passed. All the scale
+/// has read since the tare is the empty pan, which must not become what the
+/// cup left with, or the empty pan would read as the cup put back.
+#[test]
+fn an_empty_pan_is_never_what_a_vessel_left_with() {
+    let mut slot = crate::vessel::VesselSlot::new(ScaleRole::Cup);
+    let lib = [glass()];
+    let mut feed = |g: f32, from: u64, to: u64, tare: bool, session: bool| {
+        let mut out = CoreOutput::default();
+        for t in (from..=to).step_by(100) {
+            slot.push(
+                g,
+                Duration::from_millis(t),
+                tare && t == from,
+                session,
+                &lib,
+                &std::collections::HashMap::new(),
+                crate::vessel::MeasureCtx {
+                    session,
+                    ..Default::default()
+                },
+                &mut out.events,
+            );
+        }
+        out
+    };
+    feed(0.0, 0, 1_200, false, false);
+    feed(180.0, 1_300, 2_700, false, false);
+    feed(0.0, 2_800, 2_800, true, true);
+    feed(-180.0, 2_900, 3_100, false, true);
+    let empty = feed(-180.0, 3_200, 6_000, false, false);
+    assert!(
+        vessel_changes(&empty).is_empty(),
+        "{:?}",
+        vessel_changes(&empty)
+    );
+    let back = feed(0.0, 6_100, 7_500, false, false);
+    assert_eq!(
+        vessel_changes(&back),
+        [(Some("container:glass".into()), VesselSource::Returned)]
+    );
+}
+
+/// A step that begins while its vessel is off the scale counts from what the
+/// vessel is back with, not from the empty pan.
+#[test]
+fn a_step_set_while_the_vessel_is_off_counts_from_its_return() {
+    let mut core = core_with(vec![glass()], true);
+    place(&mut core, 180.0, 0);
+    hold(&mut core, 280.0, 2_800, 4_200);
+    hold(&mut core, 0.0, 4_300, 6_000);
+    core.set_step_measure(ScaleRole::Cup, Some(add(150.0, Contents::Milk)));
+    hold(&mut core, 280.0, 6_100, 7_500);
+    let out = hold(&mut core, 430.0, 7_600, 9_000);
+    let m = last_measure(&out).unwrap();
+    assert!((m.step_g - 150.0).abs() < 0.3, "{m:?}");
+}
