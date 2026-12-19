@@ -22,7 +22,8 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use typeshare::typeshare;
 
 /// The milk's starting temperature the model assumes, °C: fridge-cold.
@@ -130,7 +131,9 @@ pub enum AddPointError {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SteamCalibration {
-    /// Oldest first, at most [`MAX_POINTS`].
+    /// Oldest first, at most [`MAX_POINTS`]. A saved point this build can't
+    /// read is dropped, not the document (#1095).
+    #[serde(deserialize_with = "lenient_vec")]
     pub points: Vec<CalibrationPoint>,
 }
 
@@ -298,8 +301,38 @@ pub struct SteamStopRecord {
 #[serde(rename_all = "camelCase", default)]
 pub struct MachineSteam {
     pub calibration: SteamCalibration,
-    /// Oldest first, at most [`MAX_STOPS`].
+    /// Oldest first, at most [`MAX_STOPS`]: the 501st drops the oldest, so
+    /// a list of them says it keeps the newest 500. A saved stop this build
+    /// can't read (a removed cause, say) is dropped, not the document
+    /// (#1095).
+    #[serde(deserialize_with = "lenient_vec")]
     pub stops: Vec<SteamStopRecord>,
+}
+
+/// A list whose entries this build can't read are dropped, one by one.
+fn lenient_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let raw = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
+}
+
+/// A map whose entries this build can't read are dropped, one by one.
+fn lenient_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let raw = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(k, v)| serde_json::from_value(v).ok().map(|t| (k, t)))
+        .collect())
 }
 
 impl MachineSteam {
@@ -320,6 +353,8 @@ impl MachineSteam {
 pub struct SteamCalibrationDoc {
     /// [`DOC_VERSION`].
     pub v: u32,
+    /// A machine this build can't read is dropped, not the others.
+    #[serde(deserialize_with = "lenient_map")]
     pub machines: BTreeMap<String, MachineSteam>,
 }
 
@@ -591,5 +626,31 @@ mod tests {
             SteamCalibrationDoc::load_json(Some("not json")),
             SteamCalibrationDoc::default()
         );
+    }
+
+    /// #1095: a stop with a cause this build doesn't know (round one's
+    /// `"timer"`), a bad point or an unreadable machine is dropped alone;
+    /// the rest of the document, other DE1s included, loads.
+    #[test]
+    fn an_entry_this_build_cannot_read_drops_alone() {
+        let blob = r#"{"v":1,"machines":{
+            "1":{"calibration":{"points":[
+                {"flowMlS":1.5,"milkG":200.0,"seconds":45.0,"finishC":60.0,"atMs":1,"source":"guided"},
+                {"flowMlS":"fast"}]},
+              "stops":[
+                {"atMs":1,"steamingS":30.0,"fromMilk":true,"by":"timer"},
+                {"atMs":2,"steamingS":31.0,"fromMilk":false,"by":"app"}]},
+            "2":"garbled",
+            "3":{"stops":[{"atMs":5,"steamingS":20.0,"fromMilk":false,"by":"machine"}]}}}"#;
+        let doc = SteamCalibrationDoc::load_json(Some(blob));
+        assert_eq!(doc.calibration(1).points.len(), 1);
+        let one: Vec<_> = doc.machines["1"]
+            .stops
+            .iter()
+            .map(|s| (s.at_ms, s.by))
+            .collect();
+        assert_eq!(one, [(2, SteamStopBy::App)]);
+        assert!(!doc.machines.contains_key("2"));
+        assert_eq!(doc.machines["3"].stops.len(), 1);
     }
 }

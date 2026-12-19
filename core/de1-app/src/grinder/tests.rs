@@ -47,7 +47,7 @@ fn grinder_writes(out: &CoreOutput) -> Vec<&[u8]> {
     out.commands
         .iter()
         .filter_map(|c| match c {
-            Command::WriteGrinder { data } => Some(data.as_slice()),
+            Command::WriteGrinder { data, .. } => Some(data.as_slice()),
             _ => None,
         })
         .collect()
@@ -191,7 +191,7 @@ fn the_handshake_goes_out_as_grinder_writes() {
         .commands
         .iter()
         .map(|c| match c {
-            Command::WriteGrinder { data } => data.as_slice(),
+            Command::WriteGrinder { data, .. } => data.as_slice(),
             other => panic!("{other:?}"),
         })
         .collect();

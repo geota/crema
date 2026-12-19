@@ -3,6 +3,8 @@ package coffee.crema.ble
 import android.content.ContextWrapper
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.WriteTarget
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +41,12 @@ class De1SubscriptionTest {
         val tornDown = CountDownLatch(1)
         val requestedWrites = Collections.synchronizedList(mutableListOf<List<Byte>>())
         var failRequested = false
+        val settingsWrites = Collections.synchronizedList(mutableListOf<List<Byte>>())
+        /** While set, a read waits on it: a slow read on the link. */
+        @Volatile var readGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        val readStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        /** StateInfo's state byte a read returns: Idle. */
+        @Volatile var stateByte: Byte = 2
         private val state = MutableStateFlow(BleTransport.ConnState.CONNECTED)
         override fun scan(matches: (name: String) -> Boolean): Flow<BleTransport.ScanMatch> = emptyFlow()
         override suspend fun connect(device: BleTransport.DeviceHandle) {
@@ -59,10 +67,15 @@ class De1SubscriptionTest {
                 requestedWrites += data.toList()
                 if (failRequested) error("state write failed")
             }
+            if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1ShotSettingsWhenIdle)) {
+                settingsWrites += data.toList()
+            }
         }
         // StateInfo: Idle, Ready — the required seed read answers.
-        override suspend fun read(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): ByteArray =
-            byteArrayOf(2, 0)
+        override suspend fun read(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): ByteArray {
+            readGate?.let { readStarted.complete(Unit); it.await() }
+            return byteArrayOf(stateByte, 0)
+        }
     }
 
     private fun manager(transport: BleTransport, status: MutableList<String>) = De1BleManager(
@@ -108,6 +121,72 @@ class De1SubscriptionTest {
                     m.writeCharacteristic(WriteTarget.De1RequestedState, byteArrayOf(0x13), beforeWrite = { true })
                 }
                 assertEquals(listOf(listOf<Byte>(0x13)), t.requestedWrites.toList())
+            }
+        } finally { m.close() }
+    }
+
+    /** #1095: a guarded write queued behind a slow read is asked at its turn
+     *  on the link, not when it was queued: the DE1 left Idle meanwhile, so
+     *  the idle-only packet never goes. */
+    @Test
+    fun `a guarded write behind a slow read is checked at its turn`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = manager(t, Collections.synchronizedList(mutableListOf()))
+        m.connect(Handle())
+        try {
+            assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            t.readGate = gate
+            val idle = java.util.concurrent.atomic.AtomicBoolean(true)
+            runBlocking {
+                val read = launch(kotlinx.coroutines.Dispatchers.Default) { m.readState() }
+                t.readStarted.await()
+                val write = async(kotlinx.coroutines.Dispatchers.Default) {
+                    m.writeCharacteristic(WriteTarget.De1ShotSettingsWhenIdle, ByteArray(9), beforeWrite = { idle.get() })
+                }
+                kotlinx.coroutines.delay(200)
+                assertTrue(t.settingsWrites.isEmpty(), "waits behind the read")
+                idle.set(false) // steam starts while the read is on the link
+                t.readGate = null
+                gate.complete(Unit)
+                read.join()
+                assertFalse(write.await(), "held: not Idle at its turn")
+                assertTrue(t.settingsWrites.isEmpty())
+            }
+        } finally { m.close() }
+    }
+
+    /** #1102 review 1: a state read returns Steam, and the core lane hasn't
+     *  heard it yet when an idle-only write gets its turn: the write is
+     *  held on the read's own result, not the lane's stale Idle. */
+    @Test
+    fun `an idle-only write after a read of Steam is held`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = manager(t, Collections.synchronizedList(mutableListOf()))
+        m.connect(Handle())
+        try {
+            assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            t.stateByte = 5 // Steam
+            t.readGate = gate
+            runBlocking {
+                val read = launch(kotlinx.coroutines.Dispatchers.Default) { m.readState() }
+                t.readStarted.await()
+                val write = async(kotlinx.coroutines.Dispatchers.Default) {
+                    // The core lane still says Idle.
+                    m.writeCharacteristic(WriteTarget.De1ShotSettingsWhenIdle, ByteArray(9), beforeWrite = { true })
+                }
+                kotlinx.coroutines.delay(200)
+                t.readGate = null
+                gate.complete(Unit)
+                read.join()
+                assertFalse(write.await(), "held: the DE1 reported Steam")
+                assertTrue(t.settingsWrites.isEmpty())
+                // Idle again: it goes.
+                t.stateByte = 2
+                m.readState()
+                assertTrue(m.writeCharacteristic(WriteTarget.De1ShotSettingsWhenIdle, ByteArray(9), beforeWrite = { true }))
+                assertEquals(1, t.settingsWrites.size)
             }
         } finally { m.close() }
     }

@@ -53,3 +53,30 @@ fun DoseStepperFooter(line: DoseStepperLine, onAction: (DoseStepperAction) -> Un
         }
     }
 }
+
+/**
+ * Under Brew's Dose | Grind cell: a bag pick's grinder apply in the core's
+ * words (grind-by-weight GW3), "…" while pending, the warning colour when it
+ * failed, and Undo when the core offers it. Nothing without a note.
+ */
+@Composable
+fun GrinderApplyFooter(note: coffee.crema.ui.GrinderApplyNote?, onUndo: () -> Unit, modifier: Modifier = Modifier) {
+    note ?: return
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            note.message + if (note.pending) "…" else "",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (note.failed) warningColor() else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("grinder-apply-line"),
+        )
+        if (note.canUndo) {
+            Text(
+                "Undo",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onUndo)
+                    .padding(vertical = 4.dp).testTag("grinder-apply-undo"),
+            )
+        }
+    }
+}

@@ -47,7 +47,7 @@ class WaterRulesTest {
     @Test
     fun `water is counted only for espresso and hot water`() {
         val vm = VmHarness.build(store)
-        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
         val bridge = VmHarness.bridge(vm)
         var clock = 1_000uL
         // Machine-state codes: Steam 5, Descale 10, SteamRinse 16, Clean 18,

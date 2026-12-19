@@ -191,7 +191,8 @@ impl CremaCore {
         if let Some(driver) = &mut self.grinder.driver {
             let max_packet = usize::try_from(max_packet).unwrap_or(usize::MAX);
             for data in driver.connect_writes(max_packet, now_ms) {
-                out.commands.push(Command::WriteGrinder { data });
+                out.commands
+                    .push(Command::WriteGrinder { data, apply: false });
             }
         }
         self.gate_read_only(out)
@@ -510,7 +511,7 @@ impl CremaCore {
         out.commands.extend(
             frames
                 .into_iter()
-                .map(|data| Command::WriteGrinder { data }),
+                .map(|data| Command::WriteGrinder { data, apply: false }),
         );
         self.grinder_apply_export_asked();
     }
@@ -597,7 +598,8 @@ impl CremaCore {
             .ok_or(GrinderWriteRefused::SessionEnded)?;
         let mut out = CoreOutput::default();
         for data in build(driver)? {
-            out.commands.push(Command::WriteGrinder { data });
+            out.commands
+                .push(Command::WriteGrinder { data, apply: false });
         }
         Ok(out)
     }
@@ -647,6 +649,7 @@ impl CremaCore {
                     self.grinder.live = true;
                     self.grinder.seen = true;
                     self.grinder.asked = None;
+                    self.grinder.apply.device_reported(info.serial.as_deref());
                     self.grinder.info = Some(info.clone());
                     out.events.push(Event::GrinderReady { info });
                     self.refresh_grinder_capabilities(out);
@@ -664,6 +667,7 @@ impl CremaCore {
                     self.drive_follow(out);
                 }
                 GrinderEvent::Info(info) => {
+                    self.grinder.apply.device_reported(info.serial.as_deref());
                     self.grinder.info = Some(info.clone());
                     out.events.push(Event::GrinderInfoChanged { info });
                     self.refresh_grinder_capabilities(out);

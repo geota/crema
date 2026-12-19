@@ -455,12 +455,17 @@ fn a_preset_apply_is_undone_while_its_preset_holds_keeping_turned_speeds() {
         ])
     );
     // The grind turned to 1000 on preset 5 since: the old preset comes back
-    // with the turned grind on it, and the old feed.
+    // with its own feed; the grind is left to it, never 1000 carried over.
     let turned = live(Some(5), Some(1_000), Some(55));
     let undo = grinder_settings_undo(&before, Some(&old), &after, &turned);
     assert_eq!(undo.preset, Some(old.clone()));
-    assert_eq!(undo.grind_rpm, Some(1_000));
+    assert_eq!(undo.grind_rpm, None, "preset 5's grind isn't carried to 2");
     assert_eq!(undo.feed_rpm, Some(40));
+    // A speed the apply left unknown counts as changed: left to the old
+    // preset.
+    let unknown = live(Some(5), Some(1_200), None);
+    let undo = grinder_settings_undo(&before, Some(&old), &unknown, &after);
+    assert_eq!((undo.grind_rpm, undo.feed_rpm), (Some(900), None));
     // Another preset picked on the grinder since: nothing.
     assert!(
         grinder_settings_undo(
@@ -671,13 +676,45 @@ fn a_stored_row_is_read_leniently() {
     let bad = serde_json::json!({"preset": {"index": 300}, "grindRpm": -5});
     let s = coerce_grinder_settings(&bad).unwrap();
     assert!(s.is_empty());
-    // A preset with no index is no preset, never slot 0.
-    let no_index = serde_json::json!({"preset": {"name": "French Press", "uid": "u-1"}});
-    assert_eq!(coerce_grinder_settings(&no_index).unwrap().preset, None);
+    // A preset with no index is no preset, never slot 0; and its speeds are
+    // withheld, else they'd land on whatever preset is selected. All of it
+    // is kept as stored.
+    let no_index = serde_json::json!({
+        "preset": {"name": "French Press", "uid": "u-1"},
+        "grindRpm": 1200,
+        "feedRpm": 30
+    });
+    let s = coerce_grinder_settings(&no_index).unwrap();
+    assert!(s.is_empty(), "{s:?}");
+    assert_eq!(serde_json::to_value(&s).unwrap(), no_index, "round-trips");
     let typed: GrinderSyncSettings =
         serde_json::from_str(r#"{"preset":{"name":"French Press"},"feedRpm":30}"#).unwrap();
     assert_eq!(typed.preset, None, "serde reads it the same way");
-    assert_eq!(typed.feed_rpm, Some(30));
+    assert_eq!(typed.feed_rpm, None);
+    // A speed of the wrong type is unset and kept as stored; null is unset.
+    let text = serde_json::json!({"grindRpm": "1200", "feedRpm": null});
+    let s = coerce_grinder_settings(&text).unwrap();
+    assert!(s.is_empty());
+    assert_eq!(
+        serde_json::to_value(&s).unwrap(),
+        serde_json::json!({"grindRpm": "1200"})
+    );
+    // A save replaces what it sets, an unreadable stored part included,
+    // and keeps the unknown keys.
+    let stored = coerce_grinder_settings(&serde_json::json!({"grindRpm": "1200", "burrTemp": 31}));
+    let saved = crate::bag_grind::save_bag_grind_with_settings(
+        &bag(vec![BagGrind {
+            settings: stored,
+            ..row(None)
+        }]),
+        Some(&motto()),
+        None,
+        "480",
+        Some(&rpm(Some(1_100), None)),
+        NOW,
+    );
+    let json = serde_json::to_value(saved.bean.grinds.unwrap()[0].settings.clone()).unwrap();
+    assert_eq!(json, serde_json::json!({"grindRpm": 1100, "burrTemp": 31}));
     let row: BagGrind = serde_json::from_str(
         r#"{"grinderId":"g","grind":"4","settings":{"preset":{"name":"French Press"}}}"#,
     )
@@ -795,4 +832,44 @@ fn a_bag_pick_names_the_settings_for_the_grinder_active_after_it() {
     let mut again = pick_input(bag(vec![row(Some(s))]), Some("grinder:motto"));
     again.active_bean_id = Some("bean:placeholder".into());
     assert!(resolve_bag_selection(&again).grinder_apply.is_none());
+}
+
+#[test]
+fn a_backups_settings_must_be_well_formed() {
+    use serde_json::json;
+    for ok in [
+        json!(null),
+        json!({}),
+        json!({"grindRpm": 1200, "feedRpm": null, "burrTemp": "x"}),
+        json!({"preset": {"index": -1}}),
+        json!({"preset": {"index": 2, "uid": "u", "name": null}}),
+        json!({"preset": null}),
+    ] {
+        assert!(grinder_settings_well_formed(&ok), "{ok}");
+    }
+    for bad in [
+        json!("1200"),
+        json!({"grindRpm": "1200"}),
+        json!({"feedRpm": -5}),
+        json!({"grindRpm": 1.5}),
+        json!({"preset": {"name": "French Press", "uid": "u-1"}}),
+        json!({"preset": {"index": 300}}),
+        json!({"preset": {"index": 2, "uid": 7}}),
+        json!({"preset": 2}),
+    ] {
+        assert!(!grinder_settings_well_formed(&bad), "{bad}");
+    }
+    let row = |settings: Value| {
+        json!({"id": "bean:x", "grinds": [
+            {"grinderId": "a", "grind": "4"},
+            {"grinderId": "b", "grind": "5", "settings": settings}
+        ]})
+    };
+    assert!(bean_row_settings_well_formed(&row(
+        json!({"grindRpm": 1200})
+    )));
+    assert!(!bean_row_settings_well_formed(&row(
+        json!({"grindRpm": "1200"})
+    )));
+    assert!(bean_row_settings_well_formed(&json!({"id": "bean:x"})));
 }

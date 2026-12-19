@@ -60,6 +60,7 @@ pub mod backup_due;
 pub mod backup_plan;
 pub mod backup_retention;
 pub mod bag_grind;
+pub mod bag_grind_settings;
 pub mod bag_prompt;
 pub mod bean;
 pub mod bean_coerce;
@@ -245,6 +246,11 @@ pub use bag_grind::{
     save_bag_grind, save_bag_grind_json, save_bag_grind_with_settings,
     save_bag_grind_with_settings_json, stage_grinder_pick, stage_grinder_pick_json,
     staged_grinders_on_save, staged_grinders_on_save_json,
+};
+pub use bag_grind_settings::{
+    BagGrindSettingsEdit, BagGrindSettingsEdited, BagGrindSettingsView, ExportedPreset,
+    PresetChoice, bag_grind_settings_view, bag_grind_settings_view_json, edit_bag_grind_settings,
+    edit_bag_grind_settings_json,
 };
 pub use bag_prompt::{BagPromptInput, PROMPT_ARM_MS, bag_prompt_shows, bag_prompt_shows_json};
 pub use bean::{
@@ -470,8 +476,8 @@ pub use grinder_catalogue::{
 pub use grinder_settings::{
     GrinderApplyTarget, GrinderSettable, GrinderSettingWrite, GrinderSyncSettings, KnownPreset,
     LiveGrinderSettings, MANUAL_PRESET, PresetRef, SettableRange, SettingsRefusal,
-    grinder_expected_after, grinder_reading_holds, grinder_settings_undo, grinder_settings_writes,
-    grinder_writes_summary, resolve_grinder_settings,
+    grinder_expected_after, grinder_reading_holds, grinder_settable_for, grinder_settings_undo,
+    grinder_settings_writes, grinder_writes_summary, resolve_grinder_settings,
 };
 pub use history::{
     DoseSource, DoseWeighed, HistoryStats, STORED_SHOT_FORMAT_VERSION, ShotMachine, ShotMetadata,

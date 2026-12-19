@@ -30,12 +30,13 @@
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
-use crate::bag_grind::{BagGrind, saved_grind};
+use crate::bag_grind::{BagGrind, save_bag_grind_with_settings, saved_grind};
 use crate::bean::Bean;
 use crate::brew_selection::BrewPickLockInput;
 use crate::effective_profile::CupChanges;
 use crate::grind_value::{BrewGrindInput, brew_grind_view};
 use crate::grinder::Grinder;
+use crate::grinder_settings::GrinderSyncSettings;
 use crate::load_verdict::{SaveLoadInput, SaveOrigin, save_load_plan};
 
 /// The kind of profile Save would write to.
@@ -86,6 +87,12 @@ pub struct QuickSaveInput {
     /// What runs now (a shot, a guided brew here): whether a copy may be made
     /// active. Required in the shells' types.
     pub lock: BrewPickLockInput,
+    /// What the active grinder is set to now (the core's
+    /// `grinder_live_settings`), while the connected grinder is linked to
+    /// it; `None` otherwise. Save stores them with the grind, so a change of
+    /// speed or preset alone is a change worth saving (#1099 review).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grinder_settings: Option<GrinderSyncSettings>,
 }
 
 /// How Save writes the recipe.
@@ -171,7 +178,16 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
     let profile_kind = profile.map_or(QuickSaveProfileKind::None, |p| p.kind);
     let recipe_changed = profile.is_some() && !input.recipe_overrides.is_empty();
     let writes_recipe = recipe_changed;
-    let grind = view.save_grind;
+    // Brew's grind as it stands, when only the grinder's settings differ
+    // from the row's: Save writes them with it (#1099 review).
+    let grind = view.save_grind.or_else(|| {
+        let value = view.value.as_deref()?;
+        let bag = input.bag.as_ref()?;
+        let settings = input.grinder_settings.as_ref()?;
+        save_bag_grind_with_settings(bag, input.grinder.as_ref(), None, value, Some(settings), 0)
+            .changed
+            .then(|| value.to_owned())
+    });
     let enabled = grind.is_some() || writes_recipe;
     let copy_load = save_load_plan(SaveLoadInput {
         origin: SaveOrigin::QuickControls,
@@ -462,7 +478,44 @@ mod tests {
             profile,
             recipe_overrides: qc,
             lock: BrewPickLockInput::default(),
+            grinder_settings: None,
         }
+    }
+
+    /// #1099 review: with the grind unchanged, a speed changed on the
+    /// grinder alone is still a change Save writes (with Brew's grind); the
+    /// same settings as saved are none.
+    #[test]
+    fn a_settings_only_change_is_saved_with_the_grind() {
+        let rpm = |n: u32| GrinderSyncSettings {
+            grind_rpm: Some(n),
+            ..GrinderSyncSettings::default()
+        };
+        let mut i = input(Some("8"), None, CupChanges::default());
+        i.grinder_settings = Some(rpm(1_200));
+        let p = quick_save_plan(&i);
+        assert_eq!(p.grind.as_deref(), Some("8"));
+        assert!(p.enabled && p.includes_grind);
+        // Saved as it says, then the same again is no change.
+        let saved = save_bag_grind_with_settings(
+            i.bag.as_ref().unwrap(),
+            i.grinder.as_ref(),
+            None,
+            "8",
+            i.grinder_settings.as_ref(),
+            NOW,
+        );
+        assert!(saved.changed);
+        i.bag = Some(saved.bean);
+        let same = quick_save_plan(&i);
+        assert_eq!(same.grind, None);
+        assert!(!same.enabled);
+        // Another speed on the grinder: a change again.
+        i.grinder_settings = Some(rpm(1_100));
+        assert_eq!(quick_save_plan(&i).grind.as_deref(), Some("8"));
+        // No grind on Brew: nothing to save the settings with.
+        i.brew_grind = None;
+        assert_eq!(quick_save_plan(&i).grind, None);
     }
 
     /// #611: a copy is made active only with no lock; an in-place update never
