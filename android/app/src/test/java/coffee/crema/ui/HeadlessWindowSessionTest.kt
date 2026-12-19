@@ -154,6 +154,32 @@ class HeadlessWindowSessionTest {
         assertNull(app.liveSession(), "the new window's end ended the session it took over")
     }
 
+    /** Crema opened between a window's end and the session's posted end:
+     *  the open screen keeps its session, and a later swipe still quits it. */
+    @Test
+    fun openingCremaBeforeAWindowsDeferredEndKeepsTheSession() {
+        val vm = startWindow()
+        lateinit var activity: MainActivity
+        vm.afterWindowEndPostedForTest = {
+            vm.afterWindowEndPostedForTest = null
+            android.os.Handler(android.os.Looper.getMainLooper()).postAtFrontOfQueue {
+                activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+            }
+        }
+        // The window ends at its start deadline, with the load done or not.
+        VmHarness.advance(16_000)
+        VmHarness.idle()
+        assertFalse(vm.windowForTest.live)
+        assertSame(vm, activity.viewModel)
+        assertSame(vm, app.liveSession(), "the window's late end kept the screen's session")
+        assertTrue(vm.viewModelScope.isActive, "the open screen's session runs")
+        val keepAlive = MainViewModel::class.java.getDeclaredField("bgConnection").apply { isAccessible = true }.get(vm)
+        val leg = keepAlive.javaClass.getDeclaredField("headlessActive").apply { isAccessible = true }
+        assertFalse(leg.getBoolean(keepAlive), "the window's own hold on the keep-alive is gone")
+        assertTrue(app.taskRemoved(), "a swipe is a quit")
+        assertNull(app.liveSession())
+    }
+
     @Test
     fun backgroundWakeUpdatesOffMeansNoNotice() {
         NotificationSwitches.setBackgroundWake(app, false)
