@@ -10462,6 +10462,8 @@ mod tests {
         if core.last_state.is_none() {
             let _ = core.on_notification(Source::De1State, &[2, 0], 0);
         }
+        // The shells' seed read: the DE1 holds this steam time already.
+        core.steam_timeout_on_de1.get_or_insert(s.encode()[2]);
         core.set_steam_hotwater_targets(&targets_of(&s))
     }
 
