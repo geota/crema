@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -585,7 +586,15 @@ private fun Weight(value: String, unit: String, stale: Boolean, weighing: Boolea
         else -> CremaTheme.readout.readoutLg
     }
     Row(modifier, verticalAlignment = Alignment.Bottom) {
-        Text(value, style = style, color = color, maxLines = 1, softWrap = false)
+        Text(
+            value,
+            // Beside a unit with words ("g milk") on a phone, the number gives way.
+            modifier = Modifier.weight(1f, fill = false),
+            autoSize = TextAutoSize.StepBased(minFontSize = style.fontSize / 2, maxFontSize = style.fontSize, stepSize = 1.sp),
+            style = style,
+            color = color,
+            maxLines = 1,
+        )
         Text(
             unit,
             maxLines = 1,

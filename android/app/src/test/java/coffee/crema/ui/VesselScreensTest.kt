@@ -17,10 +17,14 @@ import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.ContainerDraft
 import coffee.crema.core.ContainerShape
 import coffee.crema.core.MachineState
+import coffee.crema.core.ScaleRole
+import coffee.crema.core.WeightChipShows
 import coffee.crema.ui.components.ScaleTabContent
 import coffee.crema.ui.phone.PhoneBrewScreen
 import coffee.crema.ui.screens.BrewScreen
 import coffee.crema.ui.theme.CremaTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -30,6 +34,7 @@ import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -79,7 +84,7 @@ class VesselScreensTest {
     /** The net and the chip, the picker by a long press on the number, and a pick of none. */
     private fun chipNetAndPicker(vm: MainViewModel) {
         compose.onNodeWithText("Example glass").assertExists()
-        compose.onNodeWithText("102.0", substring = true).performTouchInput { longClick() }
+        tile("102.0").performTouchInput { longClick() }
         compose.onNodeWithText("Which container?").assertExists()
         compose.onNodeWithText("No container").performClick()
         VmHarness.settleCup(vm)
@@ -107,7 +112,9 @@ class VesselScreensTest {
         machine(vm, MachineState.Espresso, shot = tileStays)
         tile("102.0").assertDoesNotExist()
         tile("452.0").performClick()
+        VmHarness.settleCup(vm)
         assertEquals(1, tareRefusals(vm))
+        assertEquals(emptyList(), scale!!.tares.toList())
         tile("452.0").performTouchInput { longClick() }
         assertFalse(pickerIsOpen())
         if (tileStays) {
@@ -215,6 +222,36 @@ class VesselScreensTest {
     }
 
     @Test
+    fun `Tare now tares the picker's scale, though the tile moved to the dose scale`() {
+        val vm = build()
+        assertNotNull(VmHarness.bridge(vm).connectDoseScale("BOOKOO_SC", emptyList()))
+        show { BrewScreen(vm, onNav = {}, onConnect = {}) }
+        tile("102.0").performTouchInput { longClick() }
+        edit(vm) { it.copy(doseScale = it.doseScale.copy(link = ScaleBleManager.State.READY)) }
+        val live = MainViewModel::class.java.getDeclaredField("_live").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (live.get(vm) as MutableStateFlow<LiveTelemetry>).update { it.copy(weightChip = WeightChipShows.Dose, doseScaleWeightG = 5f) }
+        compose.waitForIdle()
+        tile("102.0").assertDoesNotExist() // The tile moved.
+        compose.onNodeWithText("Tare now").performClick()
+        VmHarness.settleCup(vm)
+        assertEquals(listOf(ScaleRole.Cup), scale!!.tares.toList())
+    }
+
+    @Test
+    fun `Yield and Ratio leave out the container between shots, and read the scale during one`() {
+        val vm = build()
+        edit(vm) { it.copy(stopTargets = StopTargetsView(weightG = 36f)) }
+        show { BrewScreen(vm, onNav = {}, onConnect = {}) }
+        val dose = vm.ui.value.activeProfile()!!.dose
+        compose.onNodeWithText(formatRatio(dose, 102f)).assertExists()
+        compose.onNodeWithText("102.0 / 36.0").assertExists()
+        machine(vm, MachineState.Espresso)
+        compose.onNodeWithText(formatRatio(dose, 452f)).assertExists()
+        compose.onNodeWithText("452.0 / 36.0").assertExists()
+    }
+
+    @Test
     fun `the chip picks nothing while its scale is away`() {
         val vm = build()
         vm.saveContainer(null, ContainerDraft(name = "Example mug", emptyG = 351f, shape = ContainerShape.Mug))
@@ -246,6 +283,8 @@ class VesselScreensTest {
         tile("102.0").performClick()
         machine(vm, MachineState.Espresso)
         tile("102.0").performClick()
+        VmHarness.settleCup(vm)
+        assertEquals(emptyList(), scale!!.tares.toList())
         assertEquals(
             listOf("Tare ignored — hot water is pouring", "Tare ignored — a shot is running"),
             vm.ui.value.userMessages.filter { it.startsWith("Tare ignored") }.map { it.substringBefore(".") },
@@ -253,9 +292,7 @@ class VesselScreensTest {
         machine(vm, MachineState.Idle)
         tile("102.0").performClick()
         VmHarness.settleCup(vm)
-        scale!!.hold(0.0)
-        compose.waitForIdle()
-        compose.onNodeWithText("Tared · 102 g in Example glass", substring = true).assertExists()
+        assertEquals(listOf(ScaleRole.Cup), scale!!.tares.toList())
         assertEquals(2, tareRefusals(vm))
     }
 }

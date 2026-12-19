@@ -173,6 +173,7 @@ import coffee.crema.ui.tileVessel
 import coffee.crema.ui.components.rememberVesselSheet
 import coffee.crema.ui.vesselsHere
 import coffee.crema.ui.rememberVessel
+import coffee.crema.ui.restingWeightG
 import coffee.crema.ui.components.CremaFreshnessChip
 import coffee.crema.ui.components.CremaHeaderBlock
 import coffee.crema.ui.components.HeaderBlockLine
@@ -393,7 +394,7 @@ fun BrewScreen(
                             ttr = ui.timeToReady,
                             tempUnit = ui.tempUnit,
                         )
-                        RatioCard(active = active, weightG = ratioWeight(ui.lastShot?.yieldG, live.scaleWeightG, running))
+                        RatioCard(active = active, weightG = ratioWeight(ui.lastShot?.yieldG, ui.restingWeightG(rememberVessel(ui, live, ScaleRole.Cup), live.scaleWeightG), running))
                     }
                     // Steam / hot water / flush run no profile, so the phase
                     // list has nothing to say — this slot otherwise sits on
@@ -472,7 +473,7 @@ fun BrewScreen(
                             // active-yield re-derivation (geota/crema#56).
                             stopTargets = ui.stopTargets,
                             targetsKnown = !ui.awaitingHubValues,
-                            scaleWeightG = live.scaleWeightG,
+                            scaleWeightG = ui.restingWeightG(rememberVessel(ui, live, ScaleRole.Cup), live.scaleWeightG),
                             dispensedVolume = live.dispensedVolume,
                             shotElapsedMs = live.shotElapsedMs,
                             weightUnit = ui.weightUnit,

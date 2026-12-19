@@ -76,6 +76,7 @@ class VesselVmTest {
         assertEquals("102.0", shown(vm)?.number)
         vm.tapToTare()
         settle(vm)
+        assertEquals(listOf(ScaleRole.Cup), scale(vm).tares.toList(), "the scale's own tare, once")
         hold(vm, 0.0)
         assertEquals("Example glass", shown(vm)?.chip)
         assertEquals("0.0", shown(vm)?.number)
@@ -102,6 +103,7 @@ class VesselVmTest {
         vm.tapToTare()
         settle(vm)
         assertEquals(1, tareRefusals(vm))
+        assertEquals(emptyList(), scale(vm).tares.toList())
     }
 
     @Test
