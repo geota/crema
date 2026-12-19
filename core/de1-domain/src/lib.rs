@@ -378,8 +378,8 @@ pub use connect_sweep::{
 pub use container::{
     Container, ContainerDraft, ContainerEdit, ContainerMatch, ContainerShape, Contents, DeviceRole,
     Target, TargetMode, UsualScale, add_container, add_container_json, close_containers,
-    close_containers_json, coerce_container, container_tolerance_g, delete_container,
-    delete_container_json, edit_container, edit_container_json, match_container,
+    close_containers_json, coerce_container, coerce_container_json, container_tolerance_g,
+    delete_container, delete_container_json, edit_container, edit_container_json, match_container,
     match_container_json,
 };
 pub use crema_jsonl::{
