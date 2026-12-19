@@ -69,9 +69,12 @@ fun MainUiState.tileVessel(cup: VesselReadout?): VesselReadout? =
     cup.takeUnless { shotInProgress || machineStateName == MachineState.Espresso }
 
 /** The weight Yield and Ratio read between shots: what's in the container, as the tile
- *  shows it, or the scale's own with none on. A shot's is always the scale's own. */
-fun MainUiState.restingWeightG(cup: VesselReadout?, scaleG: Float?): Float? =
-    tileVessel(cup).let { if (it != null) it.grams else scaleG }
+ *  shows it, or the scale's own with none on. Milk isn't coffee: it counts as an empty
+ *  scale (#1131). A shot's is always the scale's own. */
+fun MainUiState.restingWeightG(cup: VesselReadout?, live: LiveTelemetry): Float? {
+    val vessel = tileVessel(cup) ?: return live.scaleWeightG
+    return if (live.cupVessel.measure?.contents == "milk") 0f else vessel.grams
+}
 
 /** Whether this device's core has the vessels. A remote's scales weigh with the hub's
  *  containers, which aren't relayed, so it shows the plain readouts and no Containers card. */
