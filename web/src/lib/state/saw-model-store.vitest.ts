@@ -69,6 +69,20 @@ describe('SAW model seed', () => {
 		expect(localStorage.getItem(SAW_MODEL_KEY)).toBe(JSON.stringify(bad));
 	});
 
+	it('corrupt: a model another tab saved while the core judged stays (#1015)', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		const bad = '{"pairHistory":';
+		const theirs = JSON.stringify('{"pairHistory":{}}');
+		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(bad));
+		const core = fakeCore(() => {
+			localStorage.setItem(SAW_MODEL_KEY, theirs);
+			return { type: 'Corrupt', content: { raw: bad, error: 'EOF' } };
+		});
+		await seedSawModel(core);
+		expect(localStorage.getItem(SAW_MODEL_KEY)).toBe(theirs);
+		expect(localStorage.getItem(SAW_MODEL_QUARANTINE_KEY)).toBe(bad);
+	});
+
 	it('corrupt: quarantines the raw text with a timestamp, clears the store, warns', async () => {
 		const bad = '{"pairHistory":{"p::s":[{"drip":1.35,';
 		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(bad));

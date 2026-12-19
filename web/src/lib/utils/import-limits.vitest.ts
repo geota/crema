@@ -63,7 +63,7 @@ describe('import limits', () => {
 		entries['unused/extra.txt'] = new Uint8Array();
 		const oversized = zipSync(entries);
 		expect(() => listZipEntries(oversized)).toThrow(ImportTooLargeError);
-		expect(() => listZipEntries(oversized)).toThrow('The archive has more than 20000 files to import.');
+		expect(() => listZipEntries(oversized)).toThrow('The archive lists more than 20000 files and folders, too many to import.');
 	});
 
 	it('never inflates past a declared size that understates the content', () => {

@@ -189,14 +189,19 @@ describe('the restoring tab and the others (PR7w rules)', () => {
 		const prepared = await backupOf(['b1'], ['s1']);
 		const locks = new FakeLocks();
 		let shotOver: (() => void) | null = null;
+		// Step 8 queues for the machine: only the posts made while it waits count.
+		const waiting = async () => (await locks.query()).pending.some((l) => l.name === MACHINE_BUSY_LOCK);
+		let during = 0;
+		let enough!: () => void;
+		const threePosts = new Promise<void>((r) => (enough = r));
 		const posts = captureMessages(locks, (m) => {
 			// A shot starts in another tab just as the restore begins.
 			if (m.type === 'started') void locks.hold(MACHINE_BUSY_LOCK, 'shared').then((r) => (shotOver = r));
+			if (m.type === 'progress') void waiting().then((w) => w && ++during === 3 && enough());
 		});
 		const running = runRestore(prepared, 'merge', {}, deps(locks, { machineWaitMs: 5_000 }));
-		await settle(60);
-		const during = posts.filter((p) => p.message.type === 'progress').length;
-		expect(during).toBeGreaterThan(2);
+		// The posts themselves, not a time they should fit in: a busy machine is slower (#1015).
+		await threePosts;
 		expect(posts.some((p) => p.message.type === 'done')).toBe(false);
 		shotOver!();
 		await running;

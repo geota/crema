@@ -296,7 +296,7 @@ internal fun readArchive(
         val names = try {
             archiveZipNames(file, maxZipEntries)
         } catch (e: BackupEntryLimitException) {
-            throw ImportTooLargeException("The archive has more than ${e.maxEntries} files to import.")
+            throw ImportTooLargeException("The archive lists more than ${e.maxEntries} files and folders, too many to import.")
         } catch (e: Exception) {
             throw ArchiveRefused("\"$name\" isn't a readable zip archive; nothing was imported.")
         }
