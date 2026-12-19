@@ -203,7 +203,8 @@ class ThermometerController internal constructor(
     fun hydrate() {
         val remembered = uiState().rememberedThermometerAddress != null
         manager.autoReconnectEnabled = remembered
-        if (remembered) directOrScan()
+        val idle = manager.state.value.let { it == ThermometerBleManager.State.IDLE || it == ThermometerBleManager.State.DISCONNECTED }
+        if (remembered && idle) directOrScan()
     }
 
     /** Foreground, Bluetooth back on: reconnect the remembered thermometer now. */

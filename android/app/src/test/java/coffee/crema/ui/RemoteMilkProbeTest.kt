@@ -76,10 +76,11 @@ class RemoteMilkProbeTest {
 
     /**
      * Steam with the milk going from 5 to 75 °C: on a DE1 with a Decent Temp,
-     * or a Bengle with its wired probe. Returns the stops sent, and the
+     * or a Bengle with its wired probe; with [recipe], for the Steam step of
+     * an armed recipe that finishes at 60 °C. Returns the stops sent, and the
      * Bengle's milk targets written.
      */
-    private fun steam(bridge: coffee.crema.core.CremaBridge, bengle: Boolean): Pair<Int, List<Int>> {
+    private fun steam(bridge: coffee.crema.core.CremaBridge, bengle: Boolean, recipe: Boolean): Pair<Int, List<Int>> {
         val commands = mutableListOf<coffee.crema.core.Command>()
         fun feed(source: coffee.crema.core.NotificationSource, data: ByteArray, atMs: Int) {
             commands += out(bridge.onNotification(source, data, atMs.toULong())).commands
@@ -101,6 +102,15 @@ class RemoteMilkProbeTest {
             bridge.connectThermometer("AA:BB:CC:DD:EE:31", listOf("0001c155-5f7c-ce0b-3342-a58cf0def2d9"))
             bridge.thermometerSubscribed(0uL)
         }
+        if (recipe) {
+            bridge.setWallClock(0uL, 100_000uL)
+            bridge.recipeArmLocalJson(
+                """{"facts":{"authority":{"generation":1,"epoch":"epoch:example"},"expected":null,"marker":null,"bags":[],"fallbackDoseG":18},
+                "at":{"monoMs":0,"wallMs":100000},"recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
+                {"id":"s_milk0001","kind":"steam","steamS":50,"finishC":60},{"id":"s_pour0001","kind":"pour","targetWaterG":50}],
+                "createdAt":1,"updatedAt":1},"arm":{},"validation":{}}""",
+            )
+        }
         for (t in 100..900 step 200) milk(5.0, t)
         // The Bengle reads back what it was last told.
         feed(coffee.crema.core.NotificationSource.DE1_MMR_READ, register(0x8038A8, 0), 950)
@@ -114,19 +124,22 @@ class RemoteMilkProbeTest {
 
     @Test
     fun `no probe reading stops a steam or sets a Bengle's target`() {
-        // Control: the core alone stops at its own 60 °C, both ways.
-        assertEquals(1, steam(coffee.crema.core.CremaBridge(), bengle = false).first)
-        assertEquals(600, steam(coffee.crema.core.CremaBridge(), bengle = true).second.max())
+        // Control: with a target the core stops, both ways.
+        fun on() = coffee.crema.core.CremaBridge().also { it.setMilkStopTarget(55f) }
+        for (recipe in listOf(false, true)) {
+            assertEquals(1, steam(on(), bengle = false, recipe).first, "recipe=$recipe")
+            assertEquals(if (recipe) 600 else 550, steam(on(), bengle = true, recipe).second.max())
+        }
         // The app's, from its launch.
-        for (bengle in listOf(false, true)) {
+        for ((bengle, recipe) in listOf(false to false, true to false, false to true, true to true)) {
             val own = ViewModelStore()
             try {
                 val vm = VmHarness.build(own)
                 VmHarness.awaitStartupLoaded(vm)
                 VmHarness.drainCoreLane(vm)
-                val (stops, targets) = steam(vm.bridgeForTest, bengle)
-                assertEquals(0, stops, "bengle=$bengle")
-                assertEquals(if (bengle) setOf(0) else emptySet(), targets.toSet(), "bengle=$bengle")
+                val (stops, targets) = steam(vm.bridgeForTest, bengle, recipe)
+                assertEquals(0, stops, "bengle=$bengle recipe=$recipe")
+                assertEquals(if (bengle) setOf(0) else emptySet(), targets.toSet(), "bengle=$bengle recipe=$recipe")
                 val view = vm.bridgeForTest.milkProbeViewJson()
                 kotlin.test.assertTrue("\"path\":\"Off\"" in view, view)
             } finally {
