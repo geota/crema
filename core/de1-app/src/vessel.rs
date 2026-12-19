@@ -14,6 +14,8 @@
 //!   shot or hot water runs on the cup scale.
 //! - **Lift-off** keeps the vessel for two minutes; a steady reading back
 //!   within its tolerance of its last steady gross is the same vessel.
+//!   Another vessel on meanwhile doesn't end it: the lifted one waits out its
+//!   two minutes with its ledger ([`Parked`], the cortado's two vessels).
 //! - **Attributed weight:** what's carried by tares, the ledger's committed
 //!   entries, and the open measure's grams. Weight on the vessel that isn't
 //!   attributed (nothing measured it) makes the vessel zero refuse.
@@ -97,8 +99,9 @@ pub struct MeasureView {
     pub step_g: f32,
     /// What's in the vessel, grams; `None` when unknown (an unexplained drop).
     pub vessel_total_g: Option<f32>,
-    /// What tares zeroed with the vessel on, grams of gross; 0 untared. The
-    /// scale then reads what went in since.
+    /// What a tare zeroed with this vessel on, grams of gross; 0 untared. The
+    /// scale then reads what went in since. A tare with another vessel on
+    /// doesn't count: the scale's own number means nothing for this one.
     #[serde(default)]
     pub scale_zero_g: f32,
     pub ledger: Vec<LedgerEntry>,
@@ -147,8 +150,11 @@ struct Active {
     empty_g: f32,
     tolerance_g: f32,
     usual_contents: Option<Contents>,
-    /// What tares seen landing with it on zeroed, grams of gross.
+    /// What the scale's zero stands at, grams of gross: what tares seen
+    /// landing zeroed, with it or the vessel before it on.
     scale_zero_g: f32,
+    /// The last of those tares landed with this vessel on.
+    tared: bool,
     /// What's in it is known (no unexplained drop since it went on).
     total_known: bool,
     /// The last steady gross, grams: what a return must match.
@@ -159,6 +165,18 @@ struct Active {
     attributed_g: f32,
     /// Lifted at, if it's off the scale now.
     lifted_at: Option<Duration>,
+    /// An unexplained zero read once, and the reading before it: a second
+    /// in a row makes it a re-zero (#925).
+    zero_from: Option<f32>,
+}
+
+/// A vessel lifted off when another one went on: it keeps its ledger until
+/// its two minutes are up, and is the same vessel when the gross it left with
+/// is back (the spec's cortado flow, #925).
+#[derive(Debug, Clone, PartialEq)]
+struct Parked {
+    vessel: Active,
+    ledger: Vec<LedgerEntry>,
 }
 
 /// What a slot's measure is decided from, besides itself.
@@ -198,6 +216,8 @@ pub(crate) struct VesselSlot {
     /// "Which container?" already asked for this load.
     unrecognised_sent: bool,
     active: Option<Active>,
+    /// Lifted vessels that others replaced on the scale.
+    parked: Vec<Parked>,
     step: Option<StepMeasure>,
     open: Option<OpenMeasure>,
     /// The net when the machine path's measure began.
@@ -222,6 +242,7 @@ impl VesselSlot {
             placing: false,
             unrecognised_sent: false,
             active: None,
+            parked: Vec::new(),
             step: None,
             open: None,
             ledger: Vec::new(),
@@ -341,13 +362,16 @@ impl VesselSlot {
     fn on_tare_landed(&mut self, now: Duration) {
         let peak = self.peak_before(now);
         if let Some(a) = self.active.as_mut() {
+            a.zero_from = None;
             if a.lifted_at.is_none() {
                 a.scale_zero_g = a.last_steady_gross;
+                a.tared = true;
             } else if let Some(g) = peak {
                 // Marked off the scale (back on unseen, in a session): the
                 // tare zeroed what stood there just before, the vessel or
                 // nothing (#925 item 0).
                 a.scale_zero_g += g;
+                a.tared = (a.scale_zero_g - a.last_steady_gross).abs() <= a.tolerance_g;
             }
         }
         self.reset_window(now);
@@ -382,20 +406,15 @@ impl VesselSlot {
             let gross_now = mean + a.scale_zero_g;
             if (gross_now - a.last_steady_gross).abs() <= a.tolerance_g {
                 self.mark_returned(now, out);
+            } else if self.unpark(gross_now, now, out) {
+                // The vessel before this one is back.
             } else if gross_now.abs() <= ZERO_BAND_G {
                 self.zero_ready = true;
             } else if self.zero_ready && gross_now >= PLACEMENT_JUMP_G {
                 // Off, back to zero, and something else went on: switch. It
-                // matches on the gross, and keeps the scale's zero: a tare
-                // with the old vessel on still stands (#925).
+                // matches on the gross (#925).
                 self.zero_ready = false;
-                let zero = a.scale_zero_g;
-                if self.recognise(gross_now, now, library, last_used, out)
-                    && let Some(n) = self.active.as_mut()
-                {
-                    n.scale_zero_g = zero;
-                    n.last_steady_gross += zero;
-                }
+                self.recognise(gross_now, now, library, last_used, out);
             } else if gross_now >= PLACEMENT_JUMP_G && !self.unrecognised_sent {
                 self.unrecognised_sent = true;
                 out.push(crate::Event::VesselChanged {
@@ -411,6 +430,7 @@ impl VesselSlot {
             // Off the scale (an untared vessel reads about 0; a tared one
             // reads its own weight below 0).
             a.lifted_at = Some(now);
+            a.zero_from = None;
             // A return matches what stood there just before, even if it
             // wasn't steady (a drip still landing, review-cw2).
             if let Some(g) = peak.map(|g| g + a.scale_zero_g)
@@ -425,14 +445,16 @@ impl VesselSlot {
         }
         // A tared vessel back at the scale's zero with no tare seen: the
         // scale zeroed by itself. Carried, so the step measures stay right;
-        // the total is unknown from now.
-        if a.scale_zero_g > 0.0
-            && raw.abs() <= AT_ZERO_G
-            && prev_raw.is_some_and(|p| p > ZERO_BAND_G)
-        {
-            a.scale_zero_g += prev_raw.unwrap_or(0.0);
+        // the total is unknown from now. One reading at zero is a knock or a
+        // dropped value: it takes two in a row (#925).
+        let at_zero = raw.abs() <= AT_ZERO_G;
+        if let Some(from) = a.zero_from.take().filter(|_| at_zero) {
+            a.scale_zero_g += from;
+            a.tared = true;
             a.total_known = false;
             self.floor = now;
+        } else if a.scale_zero_g > 0.0 && at_zero {
+            a.zero_from = prev_raw.filter(|p| *p > ZERO_BAND_G);
         }
     }
 
@@ -493,7 +515,7 @@ impl VesselSlot {
             && let Some((_, _, mean)) = steady
         {
             self.placing = false;
-            let _ = self.recognise(mean, now, library, last_used, out);
+            self.recognise(mean, now, library, last_used, out);
         }
     }
 
@@ -505,7 +527,7 @@ impl VesselSlot {
         library: &[Container],
         last_used: &HashMap<String, Duration>,
         out: &mut Vec<crate::Event>,
-    ) -> bool {
+    ) {
         let mut candidates: Vec<Container> = library.to_vec();
         // Most recently used first.
         candidates.sort_by_key(|c| std::cmp::Reverse(last_used.get(&c.id).copied()));
@@ -521,21 +543,21 @@ impl VesselSlot {
                         others: Vec::new(),
                     });
                 }
-                false
             }
             ContainerMatch::One(id) => {
                 self.activate(&id, library, VesselSource::Recognised, Vec::new(), now, out);
-                true
             }
             ContainerMatch::Many(mut ids) => {
                 let first = ids.remove(0);
                 self.activate(&first, library, VesselSource::Recognised, ids, now, out);
-                true
             }
         }
     }
 
-    /// Make `id` the active vessel, untared (its empty weight is the zero).
+    /// Make `id` the active vessel, with nothing measured in it yet. The
+    /// scale's zero stays where the vessel before it left it: a tare with that
+    /// one on still stands. A lifted one is parked with its ledger; one still
+    /// on the scale was the wrong name for this vessel, and is dropped.
     pub(crate) fn activate(
         &mut self,
         id: &str,
@@ -548,22 +570,34 @@ impl VesselSlot {
         let Some(c) = library.iter().find(|c| c.id == id && c.is_live()) else {
             return;
         };
-        self.commit_open(now);
-        self.ledger.clear();
-        let gross = self.last_raw.unwrap_or(c.empty_g);
+        let before = self.park(now);
+        self.parked.retain(|p| p.vessel.id != c.id);
+        let zero = before.as_ref().map_or(0.0, |b| b.scale_zero_g);
+        // Picked before it's put on: the empty pan isn't what it weighs.
+        let gross = self
+            .last_raw
+            .map(|raw| raw + zero)
+            .filter(|g| *g >= ZERO_BAND_G)
+            .unwrap_or(c.empty_g);
         self.active = Some(Active {
             id: c.id.clone(),
             empty_g: c.empty_g,
             tolerance_g: container_tolerance_g(c.empty_g),
             usual_contents: c.usual_contents.clone(),
-            scale_zero_g: 0.0,
-            total_known: true,
+            scale_zero_g: zero,
+            // A wrong name corrected: the tare landed with this vessel on.
+            tared: before
+                .as_ref()
+                .is_some_and(|b| b.tared && b.lifted_at.is_none()),
+            // A match proves the scale's zero; a pick takes it as it was.
+            total_known: source == VesselSource::Recognised
+                || before.as_ref().is_none_or(|b| b.total_known),
             last_steady_gross: gross,
             steady_gross_at: now,
             attributed_g: 0.0,
             lifted_at: None,
+            zero_from: None,
         });
-        self.open = None;
         self.unrecognised_sent = false;
         self.reset_window(now);
         out.push(crate::Event::VesselChanged {
@@ -574,8 +608,58 @@ impl VesselSlot {
         });
     }
 
+    /// The active vessel gives way to another: its open measure commits, and
+    /// if it's off the scale it's kept, with its ledger. Returns it.
+    fn park(&mut self, now: Duration) -> Option<Active> {
+        self.commit_open(now);
+        // The next vessel's first view is always reported, and its step
+        // counts from its own net.
+        self.last_view = None;
+        self.step_set_net = None;
+        let vessel = self.active.take()?;
+        let ledger = std::mem::take(&mut self.ledger);
+        if vessel.lifted_at.is_some() {
+            self.parked.push(Parked {
+                vessel: vessel.clone(),
+                ledger,
+            });
+        }
+        Some(vessel)
+    }
+
+    /// A parked vessel is back: a steady `gross` within its tolerance of what
+    /// it left with, inside its two minutes. The last one lifted wins.
+    fn unpark(&mut self, gross: f32, now: Duration, out: &mut Vec<crate::Event>) -> bool {
+        self.parked.retain(|p| {
+            p.vessel
+                .lifted_at
+                .is_some_and(|at| now.saturating_sub(at) < LIFT_HOLD)
+        });
+        let Some(i) = self
+            .parked
+            .iter()
+            .rposition(|p| (gross - p.vessel.last_steady_gross).abs() <= p.vessel.tolerance_g)
+        else {
+            return false;
+        };
+        let Parked { mut vessel, ledger } = self.parked.remove(i);
+        if let Some(before) = self.park(now) {
+            // Still its own tare, if none landed since it came off.
+            #[allow(clippy::float_cmp)]
+            let untouched = vessel.scale_zero_g == before.scale_zero_g;
+            vessel.tared &= untouched;
+            vessel.scale_zero_g = before.scale_zero_g;
+        }
+        self.active = Some(vessel);
+        self.ledger = ledger;
+        self.unrecognised_sent = false;
+        self.mark_returned(now, out);
+        true
+    }
+
     /// No vessel any more.
     pub(crate) fn clear(&mut self, now: Duration, out: &mut Vec<crate::Event>) {
+        self.parked.clear();
         if self.active.take().is_none() {
             return;
         }
@@ -600,6 +684,8 @@ impl VesselSlot {
         now: Duration,
         out: &mut Vec<crate::Event>,
     ) {
+        self.parked
+            .retain(|p| library.iter().any(|c| c.id == p.vessel.id && c.is_live()));
         if let Some(a) = self.active.as_ref()
             && !library.iter().any(|c| c.id == a.id && c.is_live())
         {
@@ -611,7 +697,8 @@ impl VesselSlot {
     pub(crate) fn set_step(&mut self, step: Option<StepMeasure>) {
         self.step_fresh = step.is_some();
         self.step = step;
-        self.step_set_net = self.last_raw.and_then(|r| self.net(r));
+        // Off the scale, it counts from the net the vessel is back with.
+        self.step_set_net = self.last_raw.and_then(|r| self.shown_net(r));
     }
 
     /// The shot completed (`ShotCompleted`, after the drip settle): its
@@ -864,7 +951,11 @@ impl VesselSlot {
             target: open.and_then(|o| o.target),
             step_g: open.map_or(net, |o| o.step_g),
             vessel_total_g: self.active.as_ref().filter(|a| a.total_known).map(|_| net),
-            scale_zero_g: self.active.as_ref().map_or(0.0, |a| a.scale_zero_g),
+            scale_zero_g: self
+                .active
+                .as_ref()
+                .filter(|a| a.tared)
+                .map_or(0.0, |a| a.scale_zero_g),
             ledger: self.ledger.clone(),
         }
     }

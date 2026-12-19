@@ -125,6 +125,45 @@ describe('flow-calibration ledger persistence', () => {
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(bad);
 	});
 
+	it('saves again once a later seed keeps the corrupt blob aside (#1015)', async () => {
+		const bad = '{"unreadable":';
+		localStorage.setItem(FLOW_CALIBRATION_KEY, bad);
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		const core = fakeCore(() => ({ type: 'Corrupt', content: { raw: bad, error: 'EOF' } }));
+		const fail = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+			throw new DOMException('full', 'QuotaExceededError');
+		});
+		await seedFlowCalibration(core);
+		fail.mockRestore();
+		// The core was reset after a panic, and there is room now.
+		await reseedFlowCalibrationAfterReset(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_QUARANTINE_KEY)).toBe(bad);
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(EMPTY);
+		expect(await restoreFlowCalibration({ machines: {} })).toBe('applied');
+	});
+
+	it('corrupt: a ledger another tab saved while the core judged stays, and is taken (#1015)', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		const bad = '{"machines":{';
+		localStorage.setItem(FLOW_CALIBRATION_KEY, bad);
+		const core = ledgerCore();
+		const load = core.loadFlowCalibrationJson;
+		core.loadFlowCalibrationJson = async (json) => {
+			if (json !== bad) return load(json);
+			localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+			return { type: 'Corrupt', content: { raw: bad, error: 'EOF' } };
+		};
+		await seedFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+		expect(localStorage.getItem(FLOW_CALIBRATION_QUARANTINE_KEY)).toBe(bad);
+		// Until its event arrives this tab's core is empty: nothing is saved.
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+		window.dispatchEvent(new StorageEvent('storage', { key: FLOW_CALIBRATION_KEY, newValue: ROWS }));
+		await vi.waitFor(() => expect(core.ledger).toBe(ROWS));
+	});
+
 	it('corrupt: quarantines the raw text and clears the store', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 		localStorage.setItem(FLOW_CALIBRATION_KEY, '{"machines":{');

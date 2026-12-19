@@ -23,7 +23,7 @@ import { setHistoryStoreDefaultsForTest, HistoryStore } from '#lib/history/store
 
 // The legacy backend: the old copy and its series database, as before #310 P3w.
 setHistoryStoreDefaultsForTest({ backend: 'legacy' });
-import { readStored, resetStorageStateForTest } from './storage';
+import { readStored, refusedStores, resetStorageStateForTest } from './storage';
 import { resetTabSafetyForTest, shotFinished, shotStarted } from '#lib/restore/tab-safety.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
 import { p3RowsOf } from '#lib/history/p3-rows.js';
@@ -134,6 +134,77 @@ describe('beans', () => {
 		expect(a.getBean('gesha'), 'this tab kept the good copy').not.toBeNull();
 		a.updateBean('kenya', { rating: 5 });
 		expect(storedBean('gesha'), 'and its next write puts it back').toBeDefined();
+	});
+
+	it("another tab's value this tab can't read is kept aside before a save goes over it (#1015)", () => {
+		const { b } = twoTabs();
+		const newer = { schemaVersion: 99, shelves: ['one'] };
+		otherTabWrites(BEANS, newer);
+		b.updateBean('kenya', { rating: 4 });
+		expect(storedBean('gesha')).toBeDefined();
+		expect(localStorage.getItem(`${BEANS}.corrupt`)).toBe(JSON.stringify(newer));
+	});
+
+	it("a save that beats the other tab's event keeps its value aside all the same (#1015)", () => {
+		const { b } = twoTabs();
+		const newer = JSON.stringify({ schemaVersion: 99, shelves: ['one'] });
+		// Stored, and this tab hasn't heard of it yet.
+		localStorage.setItem(BEANS, newer);
+		b.updateBean('kenya', { rating: 4 });
+		expect(localStorage.getItem(`${BEANS}.corrupt`)).toBe(newer);
+		expect(storedBean('gesha')).toBeDefined();
+		announce(BEANS);
+		expect(b.getBean('gesha')).not.toBeNull();
+	});
+
+	it('a copy already kept aside is never replaced by a different one: the save waits (#1015)', () => {
+		const { b } = twoTabs();
+		const newer = { schemaVersion: 99, shelves: ['one'] };
+		otherTabWrites(BEANS, newer);
+		b.updateBean('kenya', { rating: 4 });
+		const damaged = '{"schemaVersion":';
+		localStorage.setItem(BEANS, damaged);
+		b.updateBean('kenya', { rating: 5 });
+		expect(localStorage.getItem(`${BEANS}.corrupt`), 'the newer library').toBe(JSON.stringify(newer));
+		expect(localStorage.getItem(BEANS)).toBe(damaged);
+		expect(refusedStores().map((s) => s.key)).toEqual([BEANS]);
+	});
+
+	it("a copy whose time doesn't fit still lets the save out (#1015)", () => {
+		const { b } = twoTabs();
+		const newer = { schemaVersion: 99, shelves: ['one'] };
+		otherTabWrites(BEANS, newer);
+		const real = localStorage.setItem.bind(localStorage);
+		const full = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+			if (k.endsWith('.corruptAt')) throw new DOMException('full', 'QuotaExceededError');
+			real(k, v);
+		});
+		b.updateBean('kenya', { rating: 4 });
+		full.mockRestore();
+		expect(localStorage.getItem(`${BEANS}.corrupt`)).toBe(JSON.stringify(newer));
+		expect(storedBean('gesha')).toBeDefined();
+		expect(refusedStores()).toEqual([]);
+	});
+
+	it("while it can't be kept aside the save is refused, and goes out once there is room (#1015)", () => {
+		const { b } = twoTabs();
+		const damaged = '{"schemaVersion":';
+		localStorage.setItem(BEANS, damaged);
+		announce(BEANS);
+		const real = localStorage.setItem.bind(localStorage);
+		const full = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+			if (k.endsWith('.corrupt')) throw new DOMException('full', 'QuotaExceededError');
+			real(k, v);
+		});
+		b.updateBean('kenya', { rating: 4 });
+		expect(localStorage.getItem(BEANS)).toBe(damaged);
+		expect(refusedStores().map((s) => s.key)).toEqual([BEANS]);
+
+		full.mockRestore();
+		b.updateBean('kenya', { rating: 5 });
+		expect(storedBean('gesha'), 'the good copy is back').toBeDefined();
+		expect(localStorage.getItem(`${BEANS}.corrupt`)).toBe(damaged);
+		expect(refusedStores()).toEqual([]);
 	});
 
 	it('a removed key leaves this tab its copy, which may be the good one', () => {

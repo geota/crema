@@ -7844,8 +7844,9 @@ data class MeasureView (
 	val stepG: Float,
 	/// What's in the vessel, grams; `None` when unknown (an unexplained drop).
 	val vesselTotalG: Float? = null,
-	/// What tares zeroed with the vessel on, grams of gross; 0 untared. The
-	/// scale then reads what went in since.
+	/// What a tare zeroed with this vessel on, grams of gross; 0 untared. The
+	/// scale then reads what went in since. A tare with another vessel on
+	/// doesn't count: the scale's own number means nothing for this one.
 	val scaleZeroG: Float? = null,
 	val ledger: List<LedgerEntry>
 )

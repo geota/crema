@@ -47,6 +47,15 @@ internal class SettingsController(
      *  devices are known. */
     val ready = CompletableDeferred<Unit>()
 
+    /**
+     * The loaded prefs while the remembered devices in them haven't reached
+     * their controllers yet: those come back after [markLoaded], once the
+     * core's state has. A save in between reads no devices there, so
+     * [currentPrefs] keeps these (#1015). Null once [devicesRestored].
+     */
+    @Volatile
+    private var devicesHeld: AppPrefs? = null
+
     /** The last [persistPrefs] snapshot's number (Main only). */
     private var prefsGeneration = 0L
 
@@ -59,6 +68,7 @@ internal class SettingsController(
 
     /** Fill the UI state from [p] at startup. */
     fun hydratePrefs(p: AppPrefs) {
+        devicesHeld = p
         // The load stored the migrated dose; read it through the core's rule.
         val hwDose = p.hotWaterDose()
         updateUi { it.withHotWaterDose(hwDose).copy(
@@ -152,6 +162,11 @@ internal class SettingsController(
         ) }
     }
 
+    /** The remembered devices are back in their controllers: saves read them there from now on. */
+    fun devicesRestored() {
+        devicesHeld = null
+    }
+
     /** The load is done: saves may go out, and [ready] completes. */
     fun markLoaded() {
         loaded = true
@@ -222,7 +237,8 @@ internal class SettingsController(
     suspend fun erase() = store.erase()
 
     /** Build a full AppPrefs from the current UI state so each setter persists
-     *  without clobbering the other fields. */
+     *  without clobbering the other fields. Until the remembered devices are
+     *  restored, theirs are the loaded ones ([devicesHeld]). */
     fun currentPrefs() = AppPrefs(
         themeMode = uiState().themeMode,
         maxShotDurationS = uiState().maxShotDurationS,
@@ -317,7 +333,22 @@ internal class SettingsController(
         proxyPrimaryHost = uiState().multiDevice.proxyPrimaryHost,
         proxyPrimaryPort = uiState().multiDevice.proxyPrimaryPort,
         replayPrimary = uiState().multiDevice.replayPrimary,
-    )
+    ).withHeldDevices()
+
+    /** These prefs with the remembered devices as loaded, until [devicesRestored]. */
+    private fun AppPrefs.withHeldDevices(): AppPrefs {
+        val held = devicesHeld ?: return this
+        return copy(
+            de1Address = held.de1Address,
+            scaleAddress = held.scaleAddress,
+            scaleName = held.scaleName,
+            doseScaleAddress = held.doseScaleAddress,
+            doseScaleName = held.doseScaleName,
+            doseScaleFillBrew = held.doseScaleFillBrew,
+            de1CompanionId = held.de1CompanionId,
+            scaleCompanionId = held.scaleCompanionId,
+        )
+    }
 
     /** [persistPrefs], awaited: the T6 commit saves the adopted values before
      *  the role switch starts (I3). Numbered like every save, so an earlier

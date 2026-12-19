@@ -4915,6 +4915,7 @@ class MainViewModel @JvmOverloads constructor(
         _ui.update { it.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew)) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(p.doseScaleFillBrew) }
         doseConnection.hydrate(p.doseScaleAddress, p.doseScaleName)
+        settings.devicesRestored()
         grinderController.hydrate()
         // Companion associations: the system's list is the truth (a removal in
         // system settings wins over the stored id); restart presence observation.

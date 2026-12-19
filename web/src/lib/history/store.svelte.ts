@@ -1933,6 +1933,15 @@ export class HistoryStore {
 		});
 	}
 
+	/**
+	 * The writes queued so far have landed (or failed). Unlike {@link flushed},
+	 * never waits for one queued later: a store that keeps writing can't hold
+	 * the caller.
+	 */
+	async queuedWritesLanded(): Promise<void> {
+		await this.writeChain.catch(() => {});
+	}
+
 	/** Every write queued so far has landed (or failed). */
 	async flushed(): Promise<void> {
 		let chain: Promise<void>;
