@@ -324,6 +324,8 @@ mod tests {
     fn idle_core() -> CremaCore {
         let mut core = CremaCore::new();
         let _ = core.on_notification(Source::De1State, &[2, 0], 0);
+        // The shells' seed read: the DE1 holds `snapshot`'s steam time.
+        core.steam_timeout_on_de1 = Some(90);
         core
     }
 
@@ -520,6 +522,7 @@ mod tests {
     fn on_ready_order_settle_writes_then_f7() {
         let mut core = CremaCore::new_with_model(1);
         let _ = core.on_notification(Source::De1State, &[2, 0], 0);
+        core.steam_timeout_on_de1 = Some(90);
         let profile = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
         let _ = core.set_desired_profile_settled(
             Some(&profile),

@@ -119,6 +119,48 @@ describe('Brew\'s weight tile with a container', () => {
 		expect(ratio(await render({ scaleWeight: 350, scaleNet: null }))).not.toBe('1:0');
 	});
 
+	it('milk is no yield and no ratio between shots (#1131)', async () => {
+		const stopTargets = { weightG: 36 } as UiSnapshot['stopTargets'];
+		const cards = async (contents: string) => {
+			const p = await render({
+				scaleWeight: 492,
+				scaleNet: 142,
+				stopTargets,
+				vessels: glassOn({ measure: measure({ stepG: 142, vesselTotalG: 142, contents }) })
+			});
+			const card = (name: RegExp) => [...p.target.querySelectorAll('.crema-target')].find((c) => name.test(p.text(c)))!;
+			const read = {
+				tile: p.text(p.tile().querySelector('.crema-readout-val')),
+				live: p.text(card(/^Stop conditions/).querySelector('.crema-stopcond-live')),
+				bar: card(/^Stop conditions/).querySelector<HTMLElement>('.crema-stopcond-bar span')!.style.width,
+				ratio: p.text(card(/^Ratio/).querySelector('.crema-target-val span'))
+			};
+			unmount(component!);
+			component = null;
+			document.body.innerHTML = '';
+			library.clearAll();
+			return read;
+		};
+		expect(await cards('milk'), 'as an empty scale; the tile keeps the milk').toEqual({ tile: '142.0 g milk', live: '0.0', bar: '0%', ratio: '1:0' });
+		const coffee = await cards('beverage');
+		expect(coffee.live).toBe('142.0');
+		expect(coffee.bar).toBe('100%');
+		expect(coffee.ratio).not.toBe('1:0');
+	});
+
+	it('a shot into a container of milk still shows its own yield (#1131)', async () => {
+		const vessels = glassOn({ measure: measure({ stepG: 20, vesselTotalG: 120, contents: 'milk' }) });
+		const p = await render({
+			scaleWeight: 20,
+			scaleNet: 120,
+			vessels,
+			stopTargets: { weightG: 36 } as UiSnapshot['stopTargets'],
+			machineStateName: MachineState.Espresso,
+			shotInProgress: true
+		});
+		expect(p.text(p.target.querySelector('.crema-stopcond-live'))).toBe('20.0');
+	});
+
 	it('a step counts to its target, and the line opens what went in', async () => {
 		const vessels = glassOn({
 			measure: measure({

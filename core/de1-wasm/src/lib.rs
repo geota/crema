@@ -5443,6 +5443,15 @@ impl CremaBridge {
         json(self.state().core.shot_settings_write_unknown(data))
     }
 
+    /// The DE1 this link is to: the shell's own id for it, the same on every
+    /// connect to that machine. Call it on each connect, before the sweep. A
+    /// DE1 with no readable serial keeps its steam calibration and stops
+    /// under it (#1095).
+    /// See `CremaCore::set_de1_link_id`.
+    pub fn set_de1_link_id(&self, id: &str) {
+        self.state().core.set_de1_link_id(id);
+    }
+
     /// Turn "Steam from milk weight" on or off (#847; on by default, inert
     /// without a calibration). A JSON [`CoreOutput`].
     pub fn set_steam_from_milk(&self, enabled: bool) -> String {
