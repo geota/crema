@@ -27,7 +27,10 @@ class RemoteCupRelayTest {
     private val store = ViewModelStore()
     private val fixture = RemoteFixture(store)
 
-    @After fun tearDown() = VmHarness.end(store)
+    @After fun tearDown() {
+        VmHarness.end(store)
+        fixture.kill()
+    }
 
     private fun brewSends(n: Int): List<Pair<String, String>> {
         VmHarness.idleUntil("$n brew controls at the hub") {
