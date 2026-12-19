@@ -260,6 +260,34 @@ fn the_handshake_waits_for_a_firmware_flash() {
     assert!(out.commands.is_empty() && wake(&out).is_none());
 }
 
+/// #1123 review: the flash ends while this core is a read-only mirror. The
+/// handshake stays owed, and goes out when the core takes over again.
+#[test]
+fn a_handshake_held_by_a_flash_survives_a_read_only_spell() {
+    let mut core = CremaCore::new();
+    core.connect_grinder(NAME, &[]);
+    core.firmware_lock_override = true;
+    let _ = core.grinder_subscribed(20, 1_000);
+    core.set_read_only(true);
+    core.firmware_lock_override = false;
+    for t in (2_000_u32..60_000).step_by(1_000) {
+        let out = core.on_tick(u64::from(t));
+        assert!(out.commands.is_empty());
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| matches!(e, Event::GrinderLinkDead { .. })),
+            "dead at {t}"
+        );
+    }
+    core.set_read_only(false);
+    assert_eq!(grinder_writes(&core.on_tick(60_000)).len(), 4);
+    assert!(
+        grinder_writes(&core.on_tick(61_000)).is_empty(),
+        "sent once"
+    );
+}
+
 #[test]
 fn a_read_only_mirror_writes_nothing_to_the_grinder() {
     let mut core = CremaCore::new();

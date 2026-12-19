@@ -55,6 +55,9 @@ struct HeldHandshake {
     max_packet: u32,
     /// When to look again.
     retry_at: Duration,
+    /// A flash has held it once, so it is still owed on a read-only mirror:
+    /// the gate would drop the writes, and they are sent only once.
+    waited: bool,
 }
 
 /// The connected grinder's state in the core.
@@ -213,6 +216,7 @@ impl CremaCore {
         self.grinder.held_handshake = self.grinder.driver.as_ref().map(|_| HeldHandshake {
             max_packet,
             retry_at: crate::ms_to_duration(now_ms),
+            waited: false,
         });
         self.send_handshake(now_ms, &mut out);
         self.emit_wake(&mut out);
@@ -220,17 +224,19 @@ impl CremaCore {
     }
 
     /// Send the handshake owed, or keep it while a firmware flash holds the
-    /// radio ([`held_handshake_deadline`](Self::held_handshake_deadline) asks
-    /// for the tick to look again).
+    /// radio, or, once one has, while this core is a read-only mirror
+    /// ([`held_handshake_deadline`](Self::held_handshake_deadline) asks for
+    /// the tick to look again).
     fn send_handshake(&mut self, now_ms: u64, out: &mut CoreOutput) {
         let Some(held) = self.grinder.held_handshake else {
             return;
         };
-        if self.firmware_locks_writes() {
+        if self.firmware_locks_writes() || (held.waited && self.is_read_only()) {
             let now = crate::ms_to_duration(now_ms);
             if now >= held.retry_at {
                 self.grinder.held_handshake = Some(HeldHandshake {
                     retry_at: now + HELD_HANDSHAKE_RETRY,
+                    waited: true,
                     ..held
                 });
             }
