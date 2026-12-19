@@ -3597,6 +3597,8 @@ class LibraryController(
         val libraryStayed = library.erase()
         if (libraryStayed.isEmpty()) uiStore.resetLibraryStamp(library.loadSnapshot())
         val historyStayed = historyStore.erase()
+        // A lost or unreadable store went with it, and so does its banner.
+        updateUi { it.copy(historyHealth = historyStore.health, historyLost = null, historyError = null, historyFlipError = null) }
         customProfileStore.erase()
         pinnedProfileStore.erase()
         hiddenProfileStore.erase()
