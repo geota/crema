@@ -3754,7 +3754,9 @@ export type Event =
 	/**
 	 * What the connected grinder accepts changed: its firmware was
 	 * confirmed (at `GrinderReady` or `GrinderInfoChanged`), which fills
-	 * `commands`. Replaces what `grinder_capabilities` said at identify.
+	 * `commands`; its session stopped (`GrinderUnsupported`,
+	 * `GrinderLinkDead`), or this core became a read-only mirror, which
+	 * empties them. Replaces what `grinder_capabilities` said at identify.
 	 */
 	| { type: "GrinderCapabilitiesChanged", content: {
 	/** What it reports and accepts now. */
