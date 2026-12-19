@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use de1_domain::{
     Container, ContainerMatch, Contents, ScaleRole, Target, TargetMode, container_tolerance_g,
-    match_container, scale_trust::SLOW_INTERVAL,
+    match_container, scale_trust::SLOW_INTERVAL, weight_gate::DISTURB_STEP_G,
 };
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -1305,11 +1305,18 @@ impl crate::CremaCore {
     /// With auto-tare off, the zero an espresso takes at its open from the
     /// vessel on the cup scale (review-750's design check), or `None`.
     ///
-    /// Never while a tare is on its way: it moves the zero after the open,
-    /// and by too little to see when the vessel reads near 0 (one lighter
-    /// than the last one tared). The stop would then be off by that much.
+    /// With a tare on its way, only when its landing is a step the shot path
+    /// sees in preheat ([`DISTURB_STEP_G`]): the settle then moves the zero
+    /// with it, so a full glass keeps its weight stop. A smaller one would
+    /// go unseen, and leave the stop off by the reading; the user's own zero
+    /// is right once it lands.
     pub(crate) fn vessel_zero_at_open(&self) -> Option<f32> {
-        if self.tare_watch.is_some() {
+        let landing_seen = || {
+            self.scale
+                .last_reading_g
+                .is_some_and(|g| g.abs() > DISTURB_STEP_G)
+        };
+        if self.tare_watch.is_some() && !landing_seen() {
             return None;
         }
         self.vessel_cup.zero_at_open(self.clock)
