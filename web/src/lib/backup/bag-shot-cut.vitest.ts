@@ -86,6 +86,23 @@ it('bags that keep changing as the walk begins refuse the backup rather than wri
 	await expect(buildBackupJsonl('test')).rejects.toThrow(/bags changed/);
 });
 
+it("bags edited without a balance changing, as a photo import does, don't refuse the backup", async () => {
+	const beans = getBeanStore();
+	beans.upsertBean({ ...coerceBean({ id: BAG, name: 'Example bag' })!, bagSize: 250, remaining: 100 });
+	const source = getHistorySource();
+	const exportShots = source.exportShots.bind(source);
+	let n = 0;
+	const walk = vi.spyOn(source, 'exportShots').mockImplementation(async () => {
+		beans.updateBean(BAG, { notes: `edit ${++n}` });
+		return exportShots();
+	});
+
+	const built = await buildBackupJsonl('test');
+
+	expect(walk).toHaveBeenCalledOnce();
+	expect(backedUpRemaining(built!.jsonl)).toBe(100);
+});
+
 it('the walk begins only once the rows recorded so far are written: none goes out debited but missing', async () => {
 	// On stage 2 the walk reads `history.db`, which a recorded row reaches
 	// only when its write lands; its bag's debit is already in the library.

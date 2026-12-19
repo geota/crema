@@ -354,8 +354,9 @@ async function backupParts(): Promise<BackupParts | null> {
 		const shots = await history.exportShots();
 		try {
 			if ((await captureMark(history)) !== before) throw new Error(CAPTURE_PENDING);
-			// The library is replaced whole on every change: the same array is no change.
-			if (beanStore.allBeans !== beans) {
+			// A shot moves its bag's balance. Any other edit (a photo, a note)
+			// doesn't touch what the shots have to match, so it starts nothing over.
+			if (bagBalances(beanStore.allBeans) !== bagBalances(beans)) {
 				if (attempt >= BAG_CHANGE_TRIES) throw new Error(SHOT_LANDED);
 				await shots.close();
 				continue;
@@ -373,6 +374,11 @@ const CAPTURE_PENDING = 'A recipe shot is still being saved — try again in a m
 const SHOT_LANDED = 'The bags changed while the backup began — try again in a moment.';
 /** How many times a backup starts over when the bags change under it. */
 const BAG_CHANGE_TRIES = 3;
+
+/** What a shot changes in the bags: which there are, and what's left in each. */
+function bagBalances(beans: readonly Bean[]): string {
+	return JSON.stringify(beans.map((b) => [b.id, b.remaining]));
+}
 
 /** Where local recipe capture stands: its last acknowledged checkpoint.
  * Throws while a capture is pending. */
