@@ -177,6 +177,40 @@ class StandaloneSettingsTest {
         assertEquals(revs.size, revs.toSet().size)
     }
 
+    /** #1015: the remembered devices come back a little after the prefs load. A
+     *  save in between wrote them as none, and a kill before the next save
+     *  made the app forget the DE1 and both scales. */
+    @Test
+    fun `a save before the remembered devices are restored keeps them`() = VmHarness.holdingStartupLoad { release ->
+        writePrefs(
+            AppPrefs(
+                themeMode = "light", de1Address = "AA:BB:CC:DD:EE:01", scaleAddress = "AA:BB:CC:DD:EE:02", scaleName = "Bookoo",
+                doseScaleAddress = "AA:BB:CC:DD:EE:03", doseScaleName = "Lunar", doseScaleFillBrew = !AppPrefs().doseScaleFillBrew,
+            ),
+        )
+        val vm = VmHarness.build(store)
+        // Runs inside the load, as the saves are let through and before the devices are back.
+        var snapshot: AppPrefs? = null
+        VmHarness.settings(vm).ready.invokeOnCompletion {
+            vm.setThemeMode("dark")
+            snapshot = VmHarness.settings(vm).currentPrefs()
+        }
+        release.complete(Unit)
+        VmHarness.idle()
+        VmHarness.awaitStartupLoaded(vm)
+        fun devices(p: AppPrefs) = listOf(p.de1Address, p.scaleAddress, p.scaleName, p.doseScaleAddress, p.doseScaleName, p.doseScaleFillBrew)
+        val want = listOf("AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02", "Bookoo", "AA:BB:CC:DD:EE:03", "Lunar", !AppPrefs().doseScaleFillBrew)
+        assertEquals("dark", assertNotNull(snapshot).themeMode)
+        assertEquals(want, devices(snapshot!!), "what the save in between wrote")
+        VmHarness.idleUntil("the save") { savedPrefs().themeMode == "dark" }
+        assertEquals(want, devices(savedPrefs()))
+        // Restored: a device forgotten from here on is saved as forgotten.
+        vm.forgetDe1()
+        vm.answerForget(true)
+        VmHarness.idleUntil("the DE1 forgotten") { savedPrefs().de1Address == null }
+        assertEquals("AA:BB:CC:DD:EE:02", savedPrefs().scaleAddress)
+    }
+
     /** AC-32 (review-v2 6): a reset restores the preferences, not the role,
      *  the hub target, the paired devices or the DE1 / scale bindings. */
     @Test
