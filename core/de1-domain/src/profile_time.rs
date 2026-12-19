@@ -32,12 +32,15 @@ const LONG_POUR_S: f32 = 60.0;
 
 /// What [`estimated_shot_seconds`] reads of a
 /// [`CremaProfile`](crate::crema_profile::CremaProfile). Each shell passes its
-/// own profile JSON, so every field may be missing and the rest is ignored.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+/// own profile JSON; the fields not named here are ignored. The yield is
+/// required: a shell that leaves out default values must not read as "no yield".
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ShotTimeProfile {
+    #[serde(default)]
     segments: Vec<ShotTimeSegment>,
     yield_out: f32,
+    #[serde(default)]
     beverage_type: BeverageType,
 }
 
@@ -136,6 +139,11 @@ mod tests {
         ] {
             assert_eq!(builtin(title), Some(seconds), "{title}");
         }
+    }
+
+    #[test]
+    fn a_profile_without_its_yield_is_refused() {
+        assert!(estimated_shot_seconds_json(r#"{"segments":[]}"#).is_err());
     }
 
     /// No built-in coffee shows a shot of more than two and a half minutes.

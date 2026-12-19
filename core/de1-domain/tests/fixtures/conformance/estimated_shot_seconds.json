@@ -332,14 +332,15 @@
 			"expected": 11
 		},
 		{
-			"name": "missing fields are unset",
+			"name": "a step's missing fields are unset",
 			"input": {
 				"segments": [
 					{
 						"time": 12,
 						"target": 2
 					}
-				]
+				],
+				"yieldOut": 36
 			},
 			"expected": 12
 		}

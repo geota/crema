@@ -88,6 +88,7 @@ import coffee.crema.ui.hotWaterRunning
 import coffee.crema.ui.rememberModeTargets
 import coffee.crema.profiles.CremaProfile
 import coffee.crema.profiles.rankProfilesForPicker
+import kotlinx.serialization.json.Json
 import coffee.crema.beans.rankBeansForPicker
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.hasCupChanges
@@ -1656,10 +1657,13 @@ private fun TargetNumber(value: Double, weightUnit: String, known: Boolean = tru
     }
 }
 
+/** Writes default values too: a 36 g yield is the model's default, and the core needs it. */
+private val shotTimeJson = Json { encodeDefaults = true; explicitNulls = false }
+
 /** The Ready card's EST. TIME stat, seconds, from the core
  *  (`estimated_shot_seconds`); null when the profile's step times don't say. */
 internal fun estimatedShotSeconds(profile: CremaProfile): Int? = runCatching {
-    coreJson.decodeFromString<Int?>(estimatedShotSecondsJson(coreJson.encodeToString(CremaProfile.serializer(), profile)))
+    coreJson.decodeFromString<Int?>(estimatedShotSecondsJson(shotTimeJson.encodeToString(CremaProfile.serializer(), profile)))
 }.getOrNull()
 
 @Composable
