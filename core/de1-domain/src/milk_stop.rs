@@ -660,6 +660,17 @@ impl MilkStop {
         self.path = choose_path(&self.cfg);
     }
 
+    /// Crema may no longer stop this machine (its Group Head Controller was
+    /// read, or changed, after the steam began): from now on the session only
+    /// cues, and a stop that fired but wasn't carried out becomes the cue.
+    pub fn observe_only(&mut self) {
+        self.cfg.app_stop_verified = false;
+        self.path = choose_path(&self.cfg);
+        if let Some(Terminal::Fired(f)) = &mut self.terminal {
+            f.kind = MilkStopFire::Cue;
+        }
+    }
+
     /// Where the probe stop stands at `now_ms`.
     #[must_use]
     pub fn state(&self, now_ms: u64) -> MilkStopState {

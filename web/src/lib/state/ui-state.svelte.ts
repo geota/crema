@@ -1443,6 +1443,11 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				...snapshot,
 				eventLog: appendLog(snapshot.eventLog, 'Tare refused — a shot is pouring')
 			};
+		case 'TareRefusedHotWater':
+			return {
+				...snapshot,
+				eventLog: appendLog(snapshot.eventLog, 'Tare refused — hot water is pouring')
+			};
 		case 'ScaleTimerUnresponsive':
 			// Diagnostic (#654): the scale's timer didn't follow the shot.
 			return {

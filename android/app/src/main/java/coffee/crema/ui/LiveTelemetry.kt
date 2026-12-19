@@ -54,6 +54,14 @@ data class LiveTelemetry(
     val scaleWeightG: Float? = null,
     /** The dose scale's live weight, grams (#665); null with no dose scale. */
     val doseScaleWeightG: Float? = null,
+    /** [scaleWeightG]'s net of the vessel on the scale (#670); null with none on it. */
+    val scaleNetG: Float? = null,
+    /** [doseScaleWeightG]'s net of the vessel on the dose scale (#670). */
+    val doseScaleNetG: Float? = null,
+    /** The vessel on the cup scale (#670), as the core last reported it. */
+    val cupVessel: VesselView = VesselView.NONE,
+    /** The vessel on the dose scale (#670). */
+    val doseVessel: VesselView = VesselView.NONE,
     /** Which scale Brew's one weight chip follows (#665, the core's
      *  `weight_chip`), refreshed on the core tick; null before the first. */
     val weightChip: coffee.crema.core.WeightChipShows? = null,

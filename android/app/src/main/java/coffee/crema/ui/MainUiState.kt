@@ -523,6 +523,9 @@ data class MainUiState(
     /** This device's active grinder (a per-device pointer like [activeBeanId],
      *  never in backups); null, or an id no live grinder has, = no grinder. */
     val activeGrinderId: String? = null,
+    /** The stored containers (#670): what Devices lists. Reads leave tombstones
+     *  out ([containerViewOf]); [withTombstones] has every row. */
+    val containers: ContainerView = rowViewOf(),
     /** The bean currently open in the editor (`bean-edit` route), or null. */
     val editingBeanId: String? = null,
     /** The roaster open in the pushed `roaster-edit` route (phone), or null =

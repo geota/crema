@@ -42,7 +42,7 @@ data class WeightChipInput(
      *  before the first answer: today's tile. */
     val shows: WeightChipShows?,
     val doseFollow: DoseFollowView?,
-    /** The dose scale's live weight, grams. */
+    /** The dose scale's live weight, grams: net of a container on it (#670). */
     val doseLiveG: Float?,
     /** The dose scale's name ("Skale II"). */
     val doseName: String,
@@ -52,6 +52,8 @@ data class WeightChipInput(
     val yieldG: Float?,
     /** The weighed dose's time ("7:38"), from its capture's wall clock. */
     val clock: (Long) -> String,
+    /** A container is on the dose scale untared (#670): nothing to tare. */
+    val noTare: Boolean = false,
 )
 
 /** The chip for [i]: the core picks the scale; the words are the shell's. */
@@ -77,20 +79,21 @@ fun weightChip(i: WeightChipInput): WeightChip {
                 weighed = true,
             )
         }
-        DoseFollowStatus.Weighing -> dose("${i.doseName} · weighing…", "weighing…")
+        DoseFollowStatus.Weighing -> dose("${i.doseName} · weighing…${if (i.noTare) " · no tare needed" else ""}", "weighing…")
         DoseFollowStatus.Paused -> dose("${i.doseName} · following paused", "paused")
         DoseFollowStatus.Used -> dose("${i.doseName} · used · weigh again", "weigh again")
-        else -> dose("${i.doseName} · tare, then weigh", i.doseName)
+        else -> dose("${i.doseName} · ${if (i.noTare) "no tare needed" else "tare, then weigh"}", i.doseName)
     }
 }
 
 /** The chip's input from this state and the live readouts. */
-fun MainUiState.weightChipInput(live: LiveTelemetry, yieldG: Float?): WeightChipInput = WeightChipInput(
+fun MainUiState.weightChipInput(live: LiveTelemetry, yieldG: Float?, noTare: Boolean = false): WeightChipInput = WeightChipInput(
     shows = live.weightChip,
     doseFollow = doseFollow,
-    doseLiveG = live.doseScaleWeightG,
+    doseLiveG = live.doseScaleWeightG?.let { live.doseScaleNetG ?: it },
     doseName = doseFollow?.scaleName ?: doseScale.rememberedName ?: "Dose scale",
     cupLiveG = live.scaleWeightG,
     yieldG = yieldG,
     clock = ::shortClock,
+    noTare = noTare,
 )

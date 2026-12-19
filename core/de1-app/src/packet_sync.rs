@@ -31,7 +31,8 @@
 //!   [`WriteTarget::De1ShotSettingsWhenIdle`]: the shell writes it only if
 //!   the DE1 is still idle when it leaves the queue, and reports the outcome
 //!   ([`CremaCore::shot_settings_write_result`]); one not delivered is
-//!   written again at the next drive.
+//!   written again at the next drive. With the timeout unknown (the seed read
+//!   failed), any packet for an idle DE1 may change it, so it goes there too.
 //! - **Foreign changes.** A cuuid_0B notification that differs from the
 //!   recorded write clears the record once per generation, so the next drive
 //!   restores Crema's packet; a second one is reported and left alone. The
@@ -505,8 +506,20 @@ impl CremaCore {
         let idle = self
             .last_state
             .is_some_and(|s| s.state == MachineState::Idle);
-        if !idle && let Some(held) = self.steam_timeout_on_de1 {
-            packet.steam_timeout_s = f32::from(held);
+        if !idle {
+            if let Some(held) = self.steam_timeout_on_de1 {
+                packet.steam_timeout_s = f32::from(held);
+            } else if !pour
+                && steam_heats(packet.steam_temp_c)
+                && self
+                    .last_state
+                    .is_some_and(|s| s.state == MachineState::Steam)
+            {
+                // Not known (the seed read failed): no packet can keep it, so
+                // none goes mid-steam, except one that turns the heater off.
+                // The next idle DE1 gets it (#1095).
+                return false;
+            }
         }
         let bytes = packet.encode();
         // An idle DE1 whose timeout is in doubt is sent the wanted packet
@@ -522,9 +535,11 @@ impl CremaCore {
         // On an idle DE1 a packet whose timeout may race another goes
         // idle-only too: the DE1 takes it as it is, in order (#1095).
         let changes_timeout = ((self.timeout_in_doubt || (pour && unsure)) && idle)
-            || self
-                .steam_timeout_on_de1
-                .is_some_and(|held| held != bytes[TIMEOUT_BYTE]);
+            || match self.steam_timeout_on_de1 {
+                Some(held) => held != bytes[TIMEOUT_BYTE],
+                // The seed read failed (#1095): the packet may change it.
+                None => idle,
+            };
         if !changes_timeout && unsure && !pour {
             // The DE1 holds the old timeout or the new one: this packet goes
             // once Crema knows which (#1095).
@@ -570,13 +585,13 @@ impl CremaCore {
     /// foreign-restore budget is back, and the target is told afresh.
     pub(crate) fn packet_sync_new_generation(&mut self) {
         self.shot_settings_written = None;
-        self.steam_timeout_on_de1 = None;
+        let held = self.steam_timeout_on_de1.take().map(f32::from);
         self.idle_settings_pending.clear();
         self.settings_deferred = None;
         self.settings_landed = None;
         self.timeout_in_doubt = false;
         // The steam time set from milk was the old link's machine's (#847).
-        self.steam_milk.new_link();
+        self.steam_milk.new_link(held);
         self.foreign_restore_used = false;
         self.last_hot_water_target = None;
     }

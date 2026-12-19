@@ -1257,6 +1257,7 @@
 	});
 	/** The container on the cup scale, as its readout shows it (#670). */
 	const cupVessel = $derived(vesselReadout(ScaleRole.Cup, ui, beanLibrary.allContainers, prefs.weightUnit));
+	const cupHoldsMilk = $derived(ui.vessels?.[ScaleRole.Cup].measure?.contents === 'milk');
 	/**
 	 * The weight feeding the Yield / Ratio cards: live during a shot, then held
 	 * at the last shot's final yield once it completes — so those cards read as
@@ -1267,8 +1268,9 @@
 		showLastShot && lastShot
 			? lastShot.yieldOut
 			: // Between shots, what's in the container, as the weight tile reads (#670).
+				// Milk isn't coffee: it counts as an empty scale (#1131).
 				!ui.shotInProgress && !running && !pinnedSample && cupVessel
-				? cupVessel.grams
+				? cupHoldsMilk ? 0 : cupVessel.grams
 				: weight
 	);
 	/** Yield / Ratio weight in the chosen weight unit. */

@@ -78,9 +78,10 @@ object Stores {
      *  load settles it, as [SafeFile] still holds it. */
     internal fun forgetHealth() = health.clear()
 
-    /** [target] has gone (Erase all data): nothing is left to refuse. */
+    /** [target] has gone (Erase all data): nothing is left to refuse. A store this session had
+     *  loaded is absent now, as on a new install, not one still to load: a restore may follow. */
     internal fun forget(target: File) {
-        health.remove(target.path)
+        health.computeIfPresent(target.path) { _, _ -> StoreHealth.ABSENT }
         whats.remove(target.path)
         _refused.update { list -> list.filterNot { it.file == target } }
     }

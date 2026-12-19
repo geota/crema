@@ -1693,6 +1693,12 @@ export class CremaApp {
 				// looks broken.
 				this.sayTareRefused();
 			}
+			if (event.type === 'TareRefusedHotWater') {
+				// The same, while hot water pours (#1120).
+				toast.info(
+					'Tare ignored — hot water is pouring. Taring now would lose the weight poured so far.'
+				);
+			}
 			if (event.type === 'MachineStateChanged' && event.content.state === 'Espresso') {
 				// A shot the link-down grace let go, still pulling after the reconnect.
 				machineInEspresso();

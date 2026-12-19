@@ -207,7 +207,7 @@ fun PhoneQuickSheet(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             // Dose | Grind. In Dose, a scale's badge and the
                             // line under it (#665).
-                            val doseLine = ui.doseStepperLine()
+                            val doseLine = ui.doseStepperLine(coffee.crema.ui.rememberDoseVesselLine(ui, vm.live))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             QcCell(
                                 modifier = Modifier.fillMaxWidth(),
