@@ -1854,3 +1854,24 @@ fn an_older_packet_landing_last_is_followed_by_the_wanted_one() {
     let b = core.shot_settings_write_result(&idle_only_bytes(&stepper)[0], true);
     assert!(idle_only_bytes(&a).is_empty() && idle_only_bytes(&b).is_empty());
 }
+
+/// An edit made while the shell still sends the sweep's writes is a separate,
+/// later output: its packet is the one to land last (#1143). The sweep's own
+/// writes of the same settings must land before it, so a shell keeps the
+/// order of the outputs per setting; the core can't see the link's queue.
+#[test]
+fn an_edit_after_the_sweep_is_a_later_output_with_the_newer_packet() {
+    let mut core = connected(volume(150.0));
+    let sweep = core.connect_sweep(&sweep_settings(), 100);
+    let edit = core.set_steam_hotwater_targets(&SteamHotWaterTargets {
+        hot_water_temp_c: 90.0,
+        ..targets(volume(150.0))
+    });
+    assert_eq!(packets(&sweep).len(), 1);
+    let edited = packets(&edit);
+    assert_eq!(edited.len(), 1);
+    assert!((edited[0].hot_water_temp_c - 90.0).abs() < 0.01);
+    // Recorded as written: nothing would send it again if the sweep's older
+    // packet landed on top of it.
+    assert!(packets(&core.on_tick(1_000)).is_empty());
+}

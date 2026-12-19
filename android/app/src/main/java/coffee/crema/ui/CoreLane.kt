@@ -94,6 +94,9 @@ internal class CoreLane(
     /** Which profile writes may still go out and be acked (cohort review 2026-10-28, #2 N2). */
     private val profileWrites = ProfileWriteGenerations()
 
+    /** An older write of a setting never lands after a newer one (#1143). */
+    private val settingOrder = SettingWriteOrder()
+
     /** The DE1's last `MachineStateChanged`, null once the link goes: an
      *  idle-only steam-timeout packet (#847) reaches the DE1 only while it
      *  is still Idle when it leaves the BLE queue. */
@@ -340,6 +343,9 @@ internal class CoreLane(
      * and the rest still go out, as before. The BLE manager maps each target
      * to a UUID and writes; a profile header / frame write also gets its
      * synthesized ack. This is the machine-control path (AND5).
+     *
+     * A write of a setting also waits for an older output's write of the same
+     * one ([SettingWriteOrder]), so call this in the order of the outputs.
      */
     private fun executeDe1Writes(
         writes: List<Command.WriteCharacteristic>,
@@ -354,67 +360,81 @@ internal class CoreLane(
         // older upload's remaining writes (cohort review 2026-10-28, #2 N2).
         val profileBatch = profileWrites.begin(batch.map { it.content.target }, uploadId)
         if (profileWrites.unnamed(profileBatch)) log(UNNAMED_PROFILE_BATCH_LOG)
+        val turns = settingOrder.issue(batch)
         scope.launch {
-            executeInOrder(batch) { c ->
-                val profile = profileBatch?.takeIf { isProfileWriteTarget(c.content.target) }
-                // A debug build's armed fault drops a plain requested-state
-                // write here, as a lost write (logged). A Stop never comes
-                // this way: it has its own lane above.
-                if (c.content.target == WriteTarget.De1RequestedState && faults.dropRequestedState()) {
-                    return@executeInOrder
-                }
-                if (profile == null) {
-                    // The power write's own admission, with the caller's guard.
-                    val idleOnly = c.content.target == WriteTarget.De1ShotSettingsWhenIdle
-                    // The idle guard held it: surely not written.
-                    var held = false
-                    val guard = if (powerGuard != null && c.content.target == WriteTarget.De1RequestedState) {
-                        { (beforeDe1Write?.invoke() ?: true) && powerGuard() }
-                    } else if (idleOnly) {
-                        // A steam-timeout change (#847): only to a DE1 still
-                        // Idle on this link when the write leaves the queue.
-                        {
-                            ((beforeDe1Write?.invoke() ?: true) &&
-                                machineState == coffee.crema.core.MachineState.Idle && link == de1Link)
-                                .also { held = !it }
-                        }
-                    } else {
-                        beforeDe1Write
-                    }
-                    // A write prepared for this link's DE1 never reaches the
-                    // next one: a packet built on A carries A's timeout and
-                    // settings, and the BLE layer writes to whichever DE1 is
-                    // connected when its turn comes (#1095). Checked as the
-                    // write starts, where the handle is taken.
-                    if (link != de1Link) held = true
-                    val delivered = !held &&
-                        deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard)
-                    if (c.content.target == WriteTarget.De1MmrWrite) {
-                        val bytes = c.content.data.map { it.toByte() }.toByteArray()
-                        mmrWriteResult?.let { deliver(it(bytes, delivered)) }
-                    }
-                    if (idleOnly) {
-                        val bytes = c.content.data.map { it.toByte() }.toByteArray()
-                        val outcome = if (delivered || held) delivered else null
-                        shotSettingsWriteResult?.let { deliver(it(bytes, outcome)) }
-                    }
-                    return@executeInOrder
-                }
-                // Superseded, or an earlier write of this upload failed:
-                // nothing more of it reaches the DE1.
-                if (!profileWrites.mayWrite(profile)) return@executeInOrder
-                val delivered = deliverDe1Write(c, stopWrite = false) {
-                    profile.uploadId.takeIf { profileWrites.mayWrite(profile) }
-                }
-                if (profileWrites.settle(profile, delivered) == ProfileWriteGenerations.Outcome.FAILED) {
-                    // Fail the upload now rather than on the ack watchdog.
-                    log("Profile write failed — stopping this upload")
-                    // Named by its upload: this runs on Main, so a shot start
-                    // on the core lane may already have begun a newer upload,
-                    // which the core must leave alone (round-2 V3 #1).
-                    profile.uploadId?.let { id -> deliver(profileWriteFailed(id)) }
-                }
+            executeInOrder(batch.zip(turns)) { (c, turn) ->
+                turn.await()
+                executeDe1Write(c, profileBatch, beforeDe1Write, powerGuard, link)
+                turn.finish()
             }
+        }.invokeOnCompletion { turns.forEach { it.finish() } }
+    }
+
+    /** One write of [executeDe1Writes]'s batch, with its guards and its report to the core. */
+    private suspend fun executeDe1Write(
+        c: Command.WriteCharacteristic,
+        profileBatch: ProfileWriteGenerations.Batch?,
+        beforeDe1Write: (() -> Boolean)?,
+        powerGuard: (() -> Boolean)?,
+        link: Int,
+    ) {
+        val profile = profileBatch?.takeIf { isProfileWriteTarget(c.content.target) }
+        // A debug build's armed fault drops a plain requested-state
+        // write here, as a lost write (logged). A Stop never comes
+        // this way: it has its own lane above.
+        if (c.content.target == WriteTarget.De1RequestedState && faults.dropRequestedState()) {
+            return
+        }
+        if (profile == null) {
+            // The power write's own admission, with the caller's guard.
+            val idleOnly = c.content.target == WriteTarget.De1ShotSettingsWhenIdle
+            // The idle guard held it: surely not written.
+            var held = false
+            val guard = if (powerGuard != null && c.content.target == WriteTarget.De1RequestedState) {
+                { (beforeDe1Write?.invoke() ?: true) && powerGuard() }
+            } else if (idleOnly) {
+                // A steam-timeout change (#847): only to a DE1 still
+                // Idle on this link when the write leaves the queue.
+                {
+                    ((beforeDe1Write?.invoke() ?: true) &&
+                        machineState == coffee.crema.core.MachineState.Idle && link == de1Link)
+                        .also { held = !it }
+                }
+            } else {
+                beforeDe1Write
+            }
+            // A write prepared for this link's DE1 never reaches the
+            // next one: a packet built on A carries A's timeout and
+            // settings, and the BLE layer writes to whichever DE1 is
+            // connected when its turn comes (#1095). Checked as the
+            // write starts, where the handle is taken.
+            if (link != de1Link) held = true
+            val delivered = !held &&
+                deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard)
+            if (c.content.target == WriteTarget.De1MmrWrite) {
+                val bytes = c.content.data.map { it.toByte() }.toByteArray()
+                mmrWriteResult?.let { deliver(it(bytes, delivered)) }
+            }
+            if (idleOnly) {
+                val bytes = c.content.data.map { it.toByte() }.toByteArray()
+                val outcome = if (delivered || held) delivered else null
+                shotSettingsWriteResult?.let { deliver(it(bytes, outcome)) }
+            }
+            return
+        }
+        // Superseded, or an earlier write of this upload failed:
+        // nothing more of it reaches the DE1.
+        if (!profileWrites.mayWrite(profile)) return
+        val delivered = deliverDe1Write(c, stopWrite = false) {
+            profile.uploadId.takeIf { profileWrites.mayWrite(profile) }
+        }
+        if (profileWrites.settle(profile, delivered) == ProfileWriteGenerations.Outcome.FAILED) {
+            // Fail the upload now rather than on the ack watchdog.
+            log("Profile write failed — stopping this upload")
+            // Named by its upload: this runs on Main, so a shot start
+            // on the core lane may already have begun a newer upload,
+            // which the core must leave alone (round-2 V3 #1).
+            profile.uploadId?.let { id -> deliver(profileWriteFailed(id)) }
         }
     }
 
