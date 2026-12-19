@@ -61,11 +61,11 @@ class VesselScreensTest {
     }
 
     /** A glass holding 102 g on a connected cup scale. */
-    private fun build(): MainViewModel {
+    private fun build(contents: String? = null): MainViewModel {
         val vm = VmHarness.build(store)
         VmHarness.idle()
         VmHarness.awaitStartupLoaded(vm)
-        vm.saveContainer(null, ContainerDraft(name = "Example glass", emptyG = 350f, shape = ContainerShape.Glass, capacityG = 400f))
+        vm.saveContainer(null, ContainerDraft(name = "Example glass", emptyG = 350f, shape = ContainerShape.Glass, capacityG = 400f, usualContents = contents))
         VmHarness.settleCup(vm)
         val scale = VesselScale(vm).also { scale = it }
         edit(vm) { it.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY)) }
@@ -285,6 +285,22 @@ class VesselScreensTest {
         val dose = vm.ui.value.activeProfile()!!.dose
         compose.onNodeWithText(formatRatio(dose, 102f)).assertExists()
         compose.onNodeWithText("102.0 / 36.0").assertExists()
+        machine(vm, MachineState.Espresso)
+        compose.onNodeWithText(formatRatio(dose, 452f)).assertExists()
+        compose.onNodeWithText("452.0 / 36.0").assertExists()
+    }
+
+    /** #1131: between shots it counts as an empty scale; the tile still shows it. */
+    @Test
+    fun `milk is no yield and no ratio between shots`() {
+        val vm = build(contents = "milk")
+        edit(vm) { it.copy(stopTargets = StopTargetsView(weightG = 36f)) }
+        show { BrewScreen(vm, onNav = {}, onConnect = {}) }
+        val dose = vm.ui.value.activeProfile()!!.dose
+        tile("102.0").assertExists()
+        compose.onNodeWithText(formatRatio(dose, 0f)).assertExists()
+        compose.onNodeWithText("0.0 / 36.0").assertExists()
+        // A shot into it still shows its own yield.
         machine(vm, MachineState.Espresso)
         compose.onNodeWithText(formatRatio(dose, 452f)).assertExists()
         compose.onNodeWithText("452.0 / 36.0").assertExists()

@@ -51,6 +51,10 @@ class De1SubscriptionTest {
         val requestedWrites = Collections.synchronizedList(mutableListOf<List<Byte>>())
         var failRequested = false
         val settingsWrites = Collections.synchronizedList(mutableListOf<List<Byte>>())
+        val mmrWrites = Collections.synchronizedList(mutableListOf<List<Byte>>())
+        /** The next write of these bytes fails, once; [failed] then completes. */
+        @Volatile var failOnce: List<Byte>? = null
+        val failed = kotlinx.coroutines.CompletableDeferred<Unit>()
         /** While set, a read waits on it: a slow read on the link. */
         @Volatile var readGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         val readStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -81,6 +85,12 @@ class De1SubscriptionTest {
             }
             if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1ShotSettingsWhenIdle)) {
                 settingsWrites += data.toList()
+            }
+            if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1MmrWrite)) mmrWrites += data.toList()
+            if (data.toList() == failOnce) {
+                failOnce = null
+                failed.complete(Unit)
+                error("write failed")
             }
         }
         // StateInfo: Idle, Ready — the required seed read answers.
@@ -201,6 +211,88 @@ class De1SubscriptionTest {
                 assertEquals(1, t.settingsWrites.size)
             }
         } finally { m.close() }
+    }
+
+    private val old = ByteArray(9) { 60 }
+    private val new = ByteArray(9) { 32 }
+
+    /** Write [old] to [target]; its first attempt fails, and [meanwhile] runs
+     *  before the retry is due. Returns the write's own result. */
+    private fun failedWrite(
+        target: WriteTarget,
+        status: MutableList<String> = Collections.synchronizedList(mutableListOf()),
+        meanwhile: suspend kotlinx.coroutines.CoroutineScope.(De1BleManager, FakeTransport) -> Unit,
+    ): Pair<Boolean, FakeTransport> {
+        val t = FakeTransport(failing = emptySet())
+        val m = manager(t, status)
+        m.connect(Handle())
+        try {
+            assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
+            t.failOnce = old.toList()
+            return runBlocking {
+                val write = async(kotlinx.coroutines.Dispatchers.Default) { m.writeCharacteristic(target, old) }
+                t.failed.await()
+                meanwhile(m, t)
+                write.await() to t
+            }
+        } finally { m.close() }
+    }
+
+    /** #848: the retry of an older settings packet (60 s of steam) landed
+     *  after a newer one (32 s), and the core went on showing 32 s. */
+    @Test
+    fun `a failed settings packet isn't retried after a newer one`() {
+        for (newer in listOf(WriteTarget.De1ShotSettingsWhenIdle, WriteTarget.De1ShotSettings)) {
+            val status = Collections.synchronizedList(mutableListOf<String>())
+            val (written, t) = failedWrite(WriteTarget.De1ShotSettings, status) { m, _ ->
+                val guard = if (newer == WriteTarget.De1ShotSettingsWhenIdle) ({ true }) else null
+                assertTrue(m.writeCharacteristic(newer, new, beforeWrite = guard))
+            }
+            assertFalse(written, "the older packet wasn't written")
+            assertEquals(listOf(old.toList(), new.toList()), t.settingsWrites.toList(), "$newer is the DE1's last packet")
+            assertTrue(status.any { "retry dropped" in it }, "$status")
+        }
+    }
+
+    /** The newer packet is ahead of the retry in the queue, not yet sent, as the retry comes due. */
+    @Test
+    fun `a settings retry is checked at its turn on the link`() {
+        val (written, t) = failedWrite(WriteTarget.De1ShotSettings) { m, t ->
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            t.readGate = gate
+            launch(kotlinx.coroutines.Dispatchers.Default) { m.readState() }
+            t.readStarted.await()
+            launch(kotlinx.coroutines.Dispatchers.Default) { m.writeCharacteristic(WriteTarget.De1ShotSettings, new) }
+            kotlinx.coroutines.delay(1_000) // past the retry's 500 ms
+            assertEquals(1, t.settingsWrites.size, "both wait behind the read")
+            t.readGate = null
+            gate.complete(Unit)
+        }
+        assertFalse(written)
+        assertEquals(listOf(old.toList(), new.toList()), t.settingsWrites.toList())
+    }
+
+    @Test
+    fun `a failed settings packet is retried when no newer one reached the link`() {
+        val (alone, t) = failedWrite(WriteTarget.De1ShotSettings) { _, _ -> }
+        assertTrue(alone)
+        assertEquals(listOf(old.toList(), old.toList()), t.settingsWrites.toList())
+        // A newer idle-only packet that was held (the DE1 left Idle) replaces nothing.
+        val (behindHeld, u) = failedWrite(WriteTarget.De1ShotSettings) { m, _ ->
+            assertFalse(m.writeCharacteristic(WriteTarget.De1ShotSettingsWhenIdle, new, beforeWrite = { false }))
+        }
+        assertTrue(behindHeld)
+        assertEquals(listOf(old.toList(), old.toList()), u.settingsWrites.toList())
+    }
+
+    @Test
+    fun `any other failed write is still retried after a newer one`() {
+        val (written, t) = failedWrite(WriteTarget.De1MmrWrite) { m, _ ->
+            assertTrue(m.writeCharacteristic(WriteTarget.De1MmrWrite, new))
+            assertTrue(m.writeCharacteristic(WriteTarget.De1ShotSettings, new))
+        }
+        assertTrue(written)
+        assertEquals(listOf(old.toList(), new.toList(), old.toList()), t.mmrWrites.toList())
     }
 
     @Test

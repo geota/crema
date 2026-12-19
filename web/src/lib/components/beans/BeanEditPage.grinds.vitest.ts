@@ -143,6 +143,7 @@ describe('Grind per grinder', () => {
 		const field = (name: string) => root.querySelector<HTMLInputElement>(`[aria-label="${label} ${name}"]`);
 		expect(field('preset')).not.toBeNull();
 		expect(field('feed rpm')!.value).toBe('40');
+		expect(field('feed rpm')!.closest('.bgg-row')?.textContent, "in its grinder's box").toContain(label);
 		expect(root.querySelector('[aria-label="Hand grind rpm"]'), 'a grinder Crema cannot set has no fields').toBeNull();
 		const use = button(root, "Use the grinder's current settings");
 		expect(use.disabled, 'no grinder connected').toBe(true);
