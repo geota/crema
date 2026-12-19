@@ -130,28 +130,31 @@ class HeadlessWindowSessionTest {
      *  own end ends it. */
     @Test
     fun aWindowStartedBeforeTheLastOnesDeferredEndKeepsTheSession() {
-        val vm = startWindow()
-        var restarted = 0
-        vm.afterWindowEndPostedForTest = {
-            vm.afterWindowEndPostedForTest = null
-            android.os.Handler(android.os.Looper.getMainLooper()).postAtFrontOfQueue {
-                restarted++
-                assertTrue(app.startWindow(WindowReason.WidgetWake))
+        // Held for the whole test: with no DE1 paired, a window that starts after
+        // the remembered devices loaded ends inside its own start.
+        startWindow { vm ->
+            var restarted = 0
+            vm.afterWindowEndPostedForTest = {
+                vm.afterWindowEndPostedForTest = null
+                android.os.Handler(android.os.Looper.getMainLooper()).postAtFrontOfQueue {
+                    restarted++
+                    assertTrue(app.startWindow(WindowReason.WidgetWake))
+                }
             }
+            val first = vm.windowForTest.windowId
+            // No keep-alive service: the first window ends at its start deadline
+            // (checked on the window's 15 s tick).
+            VmHarness.advance(16_000)
+            VmHarness.idle()
+            assertEquals(1, restarted)
+            assertSame(vm, app.liveSession(), "the first window's late end kept the session")
+            assertTrue(vm.windowForTest.live && vm.windowForTest.windowId != first, "the new window runs")
+            // The new window ends the same way, and its end ends the session.
+            VmHarness.advance(16_000)
+            VmHarness.idle()
+            assertFalse(vm.windowForTest.live)
+            assertNull(app.liveSession(), "the new window's end ended the session it took over")
         }
-        val first = vm.windowForTest.windowId
-        // No keep-alive service: the first window ends at its start deadline
-        // (checked on the window's 15 s tick).
-        VmHarness.advance(16_000)
-        VmHarness.idle()
-        assertEquals(1, restarted)
-        assertSame(vm, app.liveSession(), "the first window's late end kept the session")
-        assertTrue(vm.windowForTest.live && vm.windowForTest.windowId != first, "the new window runs")
-        // The new window ends the same way, and its end ends the session.
-        VmHarness.advance(16_000)
-        VmHarness.idle()
-        assertFalse(vm.windowForTest.live)
-        assertNull(app.liveSession(), "the new window's end ended the session it took over")
     }
 
     @Test
