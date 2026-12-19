@@ -880,12 +880,13 @@ export class BleDevice implements De1Transport {
 		characteristicUuid: string,
 		data: Uint8Array,
 		guard: () => boolean,
-		settled?: (written: boolean) => void
+		settled?: (written: boolean) => void,
+		withResponse = true
 	): Promise<boolean> {
 		return this.gattQueue.enqueue(async () => {
 			if (!guard()) return false;
 			try {
-				await this.writeNow(serviceUuid, characteristicUuid, data, true);
+				await this.writeNow(serviceUuid, characteristicUuid, data, withResponse);
 			} catch (error) {
 				settled?.(false);
 				throw error;

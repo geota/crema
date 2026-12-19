@@ -182,6 +182,10 @@ data class AppPrefs(
      *  Default OFF. Shared ([CommonSettings.grinderInDevices]), so a backup
      *  restores it on either shell, off as well as on. */
     val grinderInDevices: Boolean = false,
+    /** "Apply bag settings to the grinder" (Devices → Grinder, grind-by-weight
+     *  GW3): a bag pick sets the grinder's preset and speeds, with Undo on
+     *  Brew. Default ON. Shared ([CommonSettings.grinderApplySettings]). */
+    val grinderApplySettings: Boolean = true,
     // ── Scale buttons (scale-buttons.md, #672) ──────────────────────────────
     /** What the scale's own buttons do: entries keyed by model, role, button,
      *  long press and context; empty = the core's defaults (circle / O =
@@ -460,6 +464,8 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     grindAutoSave = grindAutoSave,
     // Unset when off, like a setting never chosen.
     grinderInDevices = grinderInDevices.takeIf { it },
+    // Unset when on (the default), like a setting never chosen.
+    grinderApplySettings = grinderApplySettings.takeIf { !it },
     scaleButtons = scaleButtons,
     showButtonFeedback = showButtonFeedback,
     // Unset when on, like a setting never chosen.
@@ -520,6 +526,7 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     brewCueHaptics = c.brewCueHaptics,
     grindAutoSave = c.grindAutoSave,
     grinderInDevices = c.grinderInDevices == true,
+    grinderApplySettings = c.grinderApplySettings != false,
     scaleButtons = c.scaleButtons,
     showButtonFeedback = c.showButtonFeedback,
     smoothPressure = c.smoothPressure,

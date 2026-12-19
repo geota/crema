@@ -395,6 +395,15 @@ impl GrinderDriver {
         }
     }
 
+    /// The shell sent none of the in-flight setting write's frames: free
+    /// the request slot, as if it had never been built. A no-op for any
+    /// other request (the preset export) or with nothing in flight.
+    pub fn withdraw_write(&mut self) {
+        match &mut self.model {
+            Model::Motto80(m) => m.withdraw_write(),
+        }
+    }
+
     /// The preset export's frames, once per session: `Some` the first time
     /// the grinder is idle on confirmed firmware with nothing in flight, then
     /// `None` for good. It takes the single request slot like a write; its

@@ -309,8 +309,12 @@ fn with_kept_extras(
 ) -> GrinderSyncSettings {
     let mut out = new.clone();
     if let Some(stored) = stored {
+        // The new settings replace every part they read, an unreadable
+        // stored one included.
         for (k, v) in &stored.extra {
-            out.extra.entry(k.clone()).or_insert_with(|| v.clone());
+            if !crate::grinder_settings::is_settings_key(k) {
+                out.extra.entry(k.clone()).or_insert_with(|| v.clone());
+            }
         }
     }
     out

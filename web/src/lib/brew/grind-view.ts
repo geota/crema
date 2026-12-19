@@ -8,6 +8,7 @@
  * nothing is saved yet; no bag or no grind, no marker. The shell keeps only
  * the tooltip's wording.
  */
+import type { GrinderApplyNote } from '#lib/grinder/apply.js';
 import type { Bean } from '#lib/bean/model.js';
 import type { FollowCell } from '#lib/grinder/follow.svelte.js';
 import {
@@ -42,6 +43,8 @@ export interface GrindView {
 	readonly saveGrind: string | null;
 	/** Follow mode (a connected grinder, spec grinder-ble §5), when it has anything to show. */
 	readonly follow?: FollowCell | null;
+	/** An automatic grinder apply's note with its Undo (grind-by-weight GW3). */
+	readonly apply?: GrinderApplyNote | null;
 }
 
 export function grindView(input: { bag: Bean | null; grinder: Grinder | null; brewGrind: string | null }): GrindView {

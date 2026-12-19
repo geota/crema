@@ -1406,6 +1406,14 @@ pub enum Command {
     WriteGrinder {
         /// The bytes to write.
         data: Vec<u8>,
+        /// A frame of a bag pick's settings write (or its Undo's). A shell
+        /// whose writes wait in a queue checks, when the message's first
+        /// frame reaches the head, that the apply switch is still on and
+        /// Brew still has the pick's bag; if not, it sends none of the
+        /// message's frames and calls `grinder_write_withheld` (#1099
+        /// review).
+        #[serde(default)]
+        apply: bool,
     },
     /// Stop the machine: write Idle to the requested-state characteristic
     /// (`0x02`) now, on the urgent lane, ahead of anything queued. Only the

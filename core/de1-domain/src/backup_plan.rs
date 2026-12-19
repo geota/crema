@@ -370,7 +370,21 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
             let id = read_run_id(raw)?;
             Ok(BackupLine::Run(raw.to_owned(), id))
         }
-        "bean" => Ok(BackupLine::Bean(Box::new(typed(row)?))),
+        // Grinder settings read leniently in the store; in a backup, a bag
+        // whose saved grinds hold a malformed one (a string rpm, a preset
+        // without an index) restores without its `grinds`, as a row from
+        // before #488 does: a Replace keeps the device's saved grinds on it
+        // (`beans_keep_grinds`), so a damaged copy never strips a saved
+        // value, and the rest of the backup still restores (#1099 review).
+        "bean" => {
+            let mut row = row;
+            if !crate::grinder_settings::bean_row_settings_well_formed(&row)
+                && let Some(map) = row.as_object_mut()
+            {
+                map.remove("grinds");
+            }
+            Ok(BackupLine::Bean(Box::new(typed(row)?)))
+        }
         "roaster" => Ok(BackupLine::Roaster(Box::new(typed(row)?))),
         "grinder" => crate::bean_coerce::coerce_grinder(&row)
             .map(|g| BackupLine::Grinder(Box::new(g)))
@@ -642,7 +656,8 @@ pub struct BackupManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<String>,
     /// Bean ids whose row has no `grinds` (written by an app from before
-    /// #488): a Replace keeps the device's saved grinds on them (review F7).
+    /// #488, or read without them because a grind's settings are malformed):
+    /// a Replace keeps the device's saved grinds on them (review F7).
     #[serde(default)]
     pub beans_without_grinds: Vec<String>,
     /// Bean ids whose row is a tombstone (`deletedAt` set: a bag deleted on
