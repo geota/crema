@@ -68,6 +68,20 @@ abstract class RestoreAfterErase(stage2: Boolean) {
         assertEquals(emptyList(), ids(vm))
     }
 
+    /** Run [block] with a history file no erase can delete: one in a read-only directory. */
+    protected fun holdingAFile(block: () -> Unit) {
+        val held = File(File(app.filesDir, HistoryStore.SQLITE_DIR), "held").apply { mkdirs() }
+        val probe = File(held, "probe").apply { writeText("x") }
+        File(held, "history.db").writeText("x")
+        held.setWritable(false)
+        try {
+            org.junit.Assume.assumeFalse("a read-only directory's files can't be deleted here (not root)", probe.delete())
+            block()
+        } finally {
+            held.setWritable(true)
+        }
+    }
+
     private fun eraseThenRestore(mode: MainViewModel.RestoreMode) {
         val planted = plant()
         val vm = launch()
@@ -90,16 +104,9 @@ abstract class RestoreAfterErase(stage2: Boolean) {
         runBlocking { assertEquals(emptyList(), history.erase()) }
         assertEquals(StoreHealth.ABSENT, history.storeHealth)
 
-        val held = File(File(app.filesDir, HistoryStore.SQLITE_DIR), "held").apply { mkdirs() }
-        val probe = File(held, "probe").apply { writeText("x") }
-        File(held, "history.db").writeText("x")
-        held.setWritable(false)
-        try {
-            org.junit.Assume.assumeFalse("a read-only directory's files can't be deleted here (not root)", probe.delete())
+        holdingAFile {
             runBlocking { assertTrue(history.erase().isNotEmpty()) }
             assertEquals(StoreHealth.LOADING, history.storeHealth, "what stayed may still hold shots")
-        } finally {
-            held.setWritable(true)
         }
         runBlocking {
             assertEquals(emptyList(), history.erase())
@@ -112,6 +119,41 @@ abstract class RestoreAfterErase(stage2: Boolean) {
 class RestoreAfterEraseStage2Test : RestoreAfterErase(stage2 = true)
 
 class RestoreAfterEraseStage1Test : RestoreAfterErase(stage2 = false) {
+    @Test
+    fun `an erase that leaves a file keeps the lost history's banner, and a restore still refuses`() {
+        plant()
+        val backup = assertNotNull(VmHarness.backupBytes(launch()))
+        VmHarness.end(store)
+        app.deleteDatabase(HistoryStore.NEXT_DB_NAME)
+        val vm = launch()
+        assertEquals(HistoryHealth.LOST, vm.ui.value.historyHealth)
+        holdingAFile {
+            vm.eraseAll()
+            VmHarness.idleUntil("the erase", 20_000) { vm.ui.value.userMessages.any { it.startsWith("Erase all data couldn't delete") } }
+            assertEquals(HistoryHealth.LOST, vm.ui.value.historyHealth, "the banner stays")
+            runBlocking { vm.restoreBackupBytes(backup, MainViewModel.RestoreMode.MERGE) }
+            VmHarness.idle()
+            assertTrue(vm.ui.value.userMessages.last().startsWith("Couldn't read your shot history just now"), "${vm.ui.value.userMessages}")
+        }
+    }
+
+    @Test
+    fun `a store being rebuilt after an erase is loading, not absent`() {
+        val history = HistoryStore(app, coreJson)
+        runBlocking { assertEquals(emptyList(), history.erase()) }
+        val rows = List(2) { i -> StoredShot(id = "o$i", completedAtMs = 1_790_000_000_000L - i * 60_000L, durationMs = 28_000) }
+        coffee.crema.history.HistoryFixtures.plantOldBuild(app, rows)
+        val during = mutableListOf<StoreHealth>()
+        HistoryStore.freeSpaceForTest = { during += history.storeHealth; Long.MAX_VALUE }
+        try {
+            runBlocking { assertEquals(HistoryHealth.OK, history.recoverOldCopy().health) }
+        } finally {
+            HistoryStore.freeSpaceForTest = null
+        }
+        assertEquals(setOf(StoreHealth.LOADING), during.toSet())
+        assertEquals(StoreHealth.OK, history.storeHealth)
+    }
+
     @Test
     fun `a lost history still refuses a restore, until it's erased`() {
         val planted = plant()

@@ -249,7 +249,11 @@ class HistoryStore(
 
     /** How the store is, this session. */
     @Volatile var health: HistoryHealth = HistoryHealth.LOADING
-        private set
+        private set(value) {
+            // Opened or being rebuilt since the erase: it's no longer known to be gone.
+            erased = false
+            field = value
+        }
 
     /** [erase] took everything, and nothing has opened the store since: there's none, rather
      *  than one still to be read, so a restore may go ahead. */
