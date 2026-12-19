@@ -132,6 +132,13 @@ internal class ScaleController(
             val m = event.content.measure
             updateLive { it.withVessel(m.scale, it.vessel(m.scale).copy(measure = m)) }
         }
+        // The same, while hot water pours (#1120).
+        lane.on<Event.TareRefusedHotWater> {
+            appendLog("Tare refused — hot water is pouring")
+            if (!buttonPressInFlight) {
+                notify("Tare ignored — hot water is pouring. Taring now would lose the weight poured so far.")
+            }
+        }
         lane.on<Event.ScaleStale> {
             updateLive { it.copy(scaleWeightG = null) }
             appendLog("Scale stale")

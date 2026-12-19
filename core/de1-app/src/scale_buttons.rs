@@ -81,6 +81,8 @@ pub enum ButtonRefusal {
     NotConnected,
     /// Tare while a shot pours (the app's `TareRefusedMidShot`).
     MidShot,
+    /// Tare while hot water pours (the app's `TareRefusedHotWater`).
+    HotWaterPouring,
     /// Sleep while the DE1 pours or a start is pending.
     Pouring,
     /// Start: the machine isn't Idle.
@@ -123,6 +125,7 @@ impl ButtonRefusal {
             Self::Asleep => "The DE1 is asleep".to_owned(),
             Self::NotConnected => "The DE1 isn’t connected".to_owned(),
             Self::MidShot => "Can’t tare while a shot pours".to_owned(),
+            Self::HotWaterPouring => "Can’t tare while hot water pours".to_owned(),
             Self::Pouring => "Can’t sleep while the DE1 pours".to_owned(),
             Self::NotIdle => "Can’t start shot · the DE1 isn’t ready".to_owned(),
             Self::UploadingProfile => "Can’t start shot · Uploading profile…".to_owned(),
@@ -396,16 +399,17 @@ impl CremaCore {
         if self.brew_session_live() {
             return Err(ButtonRefusal::TareInRecipe);
         }
-        // `tare_scale` refuses it mid-shot too, with `TareRefusedMidShot`.
-        let mid_shot = self.shot_started.is_some();
+        // `tare_scale` refuses it mid-shot and while hot water pours, with
+        // its own event.
         let tare = self.tare_scale();
+        let refusal = tare.events.iter().find_map(|e| match e {
+            Event::TareRefusedMidShot => Some(ButtonRefusal::MidShot),
+            Event::TareRefusedHotWater => Some(ButtonRefusal::HotWaterPouring),
+            _ => None,
+        });
         out.events.extend(tare.events);
         out.commands.extend(tare.commands);
-        if mid_shot {
-            Err(ButtonRefusal::MidShot)
-        } else {
-            Ok("Tared")
-        }
+        refusal.map_or(Ok("Tared"), Err)
     }
 
     fn button_start_stop(&mut self, out: &mut CoreOutput) -> Result<&'static str, ButtonRefusal> {
@@ -1365,6 +1369,28 @@ mod tests {
             assert!(out.commands.is_empty(), "button {button}");
         }
         assert!(!core.shot_starting());
+    }
+
+    #[test]
+    fn tare_refused_while_hot_water_pours() {
+        let mut core = core();
+        let _ = report(&mut core, [6, 5], 2_000);
+        let out = press(&mut core, 1, 3_000);
+        assert_eq!(
+            actions(&out),
+            refused(ButtonAction::Tare, ButtonRefusal::HotWaterPouring)
+        );
+        assert!(out.events.contains(&Event::TareRefusedHotWater));
+        assert!(scale_writes(&out).is_empty(), "never reaches the scale");
+        assert_eq!(
+            message(&out).as_deref(),
+            Some("Can’t tare while hot water pours")
+        );
+        let _ = report(&mut core, [2, 0], 4_000);
+        assert_eq!(
+            actions(&press(&mut core, 1, 5_000)),
+            done(ButtonAction::Tare)
+        );
     }
 
     #[test]
