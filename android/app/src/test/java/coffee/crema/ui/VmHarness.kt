@@ -417,11 +417,14 @@ internal object VmHarness {
     }
 
     /** Whether the VM's startup prefs load has hydrated the UI ([SettingsController.loaded]). */
-    fun prefsLoaded(vm: MainViewModel): Boolean {
+    fun prefsLoaded(vm: MainViewModel): Boolean = settings(vm).loaded
+
+    /** The VM's [SettingsController], found by type. */
+    fun settings(vm: MainViewModel): SettingsController {
         val field = MainViewModel::class.java.declaredFields.singleOrNull { it.type == SettingsController::class.java }
-            ?: error("MainViewModel no longer holds exactly one SettingsController field: update VmHarness.prefsLoaded")
+            ?: error("MainViewModel no longer holds exactly one SettingsController field: update VmHarness.settings")
         field.isAccessible = true
-        return (field.get(vm) as SettingsController).loaded
+        return field.get(vm) as SettingsController
     }
 
     /** Wait for the whole startup load (library, prefs, custom profiles, …):
