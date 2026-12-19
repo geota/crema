@@ -103,9 +103,10 @@ pub use de1_device::{DeviceKind, DeviceMatch, ScanFilters};
 pub use de1_domain::{FirmwareBuildReport, FirmwareBuildStatus};
 pub use de1_uuids::{
     De1SeedRead, De1Subscription, De1Uuids, connect_identity_registers,
-    connect_identity_registers_json, de1_notification_source, de1_notification_source_name,
-    de1_seed_reads, de1_seed_reads_json, de1_subscriptions, de1_subscriptions_json, de1_uuids,
-    de1_uuids_json, de1_write_target_uuid, de1_write_target_uuid_by_name,
+    connect_identity_registers_json, de1_model_subscriptions, de1_model_subscriptions_json,
+    de1_notification_source, de1_notification_source_name, de1_seed_reads, de1_seed_reads_json,
+    de1_subscriptions, de1_subscriptions_json, de1_uuids, de1_uuids_json, de1_write_target_uuid,
+    de1_write_target_uuid_by_name,
 };
 pub use dose_follow::{
     DOSE_CHANGE_G, DOSE_READING_EVENT_MS, DOSE_STEADY_BAND_G, DOSE_STEADY_MIN_READINGS,

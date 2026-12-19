@@ -5084,6 +5084,14 @@ pub fn de1_subscriptions() -> String {
     de1_app::de1_subscriptions_json()
 }
 
+/// What to subscribe to besides `de1_subscriptions` once the DE1's model is
+/// known (`De1Subscription[]` JSON): a Bengle's own sample, else nothing. See
+/// `de1_app::de1_model_subscriptions`.
+#[uniffi::export]
+pub fn de1_model_subscriptions(model: u32) -> String {
+    de1_app::de1_model_subscriptions_json(model)
+}
+
 /// The connect-time seed reads (`De1SeedRead[]` JSON), in read order. See
 /// `de1_app::de1_seed_reads`.
 #[uniffi::export]
@@ -5114,6 +5122,7 @@ pub fn de1_notification_source(characteristic: String) -> Option<NotificationSou
         Source::De1ShotSettings => NotificationSource::De1ShotSettings,
         Source::De1Calibration => NotificationSource::De1Calibration,
         Source::De1Version => NotificationSource::De1Version,
+        Source::De1BengleSample => NotificationSource::De1BengleSample,
         _ => return None,
     })
 }
@@ -7644,7 +7653,10 @@ mod tests {
         );
         let subs: Vec<de1_app::De1Subscription> =
             serde_json::from_str(&de1_subscriptions()).unwrap();
-        for s in subs {
+        let bengle: Vec<de1_app::De1Subscription> =
+            serde_json::from_str(&de1_model_subscriptions(128)).unwrap();
+        assert_eq!(bengle.len(), 1);
+        for s in subs.into_iter().chain(bengle) {
             assert!(de1_notification_source(s.characteristic).is_some());
         }
     }
