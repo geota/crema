@@ -1282,6 +1282,15 @@
   .qchip-unit { display: none; }
 }
 
+/* "STEAM TIME | FLOW | TEMP" is about 180px wide: where the columns are
+   narrower it ran into "HOT WATER" (#1133), so the headings are set tighter.
+   Six columns up to 1279px, four up to 880px. */
+@media (min-width: 1025px) and (max-width: 1279px), (min-width: 821px) and (max-width: 880px) {
+  .qsheet-g-grid.is-six .qsplit-prefix,
+  .qsheet-g-grid.is-six .qsplit-toggle { font-size: 10px; letter-spacing: 0.02em; }
+  .qsheet-g-grid.is-six .qsplit-toggle { gap: 4px; }
+}
+
 /* ── Hot water: the amount mode lives in the label (spec §2.7) ────────────
    "HOT WATER  TEMP | RATIO ▾": the second option names the persisted mode;
    tapping it again opens a three-item menu. The resolved amount or caveat is

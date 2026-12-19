@@ -394,7 +394,7 @@ fun BrewScreen(
                             ttr = ui.timeToReady,
                             tempUnit = ui.tempUnit,
                         )
-                        RatioCard(active = active, weightG = ratioWeight(ui.lastShot?.yieldG, ui.restingWeightG(rememberVessel(ui, live, ScaleRole.Cup), live.scaleWeightG), running))
+                        RatioCard(active = active, weightG = ratioWeight(ui.lastShot?.yieldG, ui.restingWeightG(rememberVessel(ui, live, ScaleRole.Cup), live), running))
                     }
                     // Steam / hot water / flush run no profile, so the phase
                     // list has nothing to say — this slot otherwise sits on
@@ -473,7 +473,7 @@ fun BrewScreen(
                             // active-yield re-derivation (geota/crema#56).
                             stopTargets = ui.stopTargets,
                             targetsKnown = !ui.awaitingHubValues,
-                            scaleWeightG = ui.restingWeightG(rememberVessel(ui, live, ScaleRole.Cup), live.scaleWeightG),
+                            scaleWeightG = ui.restingWeightG(rememberVessel(ui, live, ScaleRole.Cup), live),
                             dispensedVolume = live.dispensedVolume,
                             shotElapsedMs = live.shotElapsedMs,
                             weightUnit = ui.weightUnit,

@@ -682,6 +682,11 @@ impl CremaCore {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        // A grinder's handshake held by a firmware flash (#969).
+        let guard = match (guard, self.held_handshake_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         // A session's silent scale link turns dead on time (#706).
         match (guard, self.scale_dead_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),

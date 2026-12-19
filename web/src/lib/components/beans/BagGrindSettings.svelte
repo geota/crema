@@ -131,7 +131,17 @@
 		flex-wrap: wrap;
 		align-items: flex-end;
 		gap: 6px 10px;
-		padding: 0 0 4px 34px;
+		/* A full line in the grinder row, under its name. */
+		flex: 1 1 100%;
+		order: 5;
+		min-width: 0;
+		box-sizing: border-box;
+		padding: 0 4px 6px 54px;
+	}
+	@media (max-width: 680px) {
+		.bgs {
+			padding-left: 4px;
+		}
 	}
 	.bgs-field {
 		display: flex;

@@ -247,8 +247,11 @@ class ConnectionController(
         // The lurk tier follows companion presence: idle while an associated
         // device is reported away, a pending (autoConnect) connect otherwise.
         companion?.let { c ->
-            ble.lurkPolicy = { c.lurkPolicy(_state.value.rememberedDe1Address, transport.supportsPendingConnect) }
-            scale.lurkPolicy = { c.lurkPolicy(_state.value.rememberedScaleAddress, transport.supportsPendingConnect) }
+            // Not on a remote: its links are the hub's devices, wherever this
+            // device's own are.
+            fun own(address: String?) = address.takeUnless { isRemote() }
+            ble.lurkPolicy = { c.lurkPolicy(own(_state.value.rememberedDe1Address), transport.supportsPendingConnect) }
+            scale.lurkPolicy = { c.lurkPolicy(own(_state.value.rememberedScaleAddress), transport.supportsPendingConnect) }
         }
         scope.launch {
             presenceEvents.collect { e ->
@@ -261,7 +264,7 @@ class ConnectionController(
         scope.launch {
             combine(ble.state, ble.reconnectPhaseFlow) { s, p -> s to p }.collect { (s, p) ->
                 if (s != De1BleManager.State.SCANNING) de1ScanSinceMs = null
-                val r = showsReconnecting(_state.value.rememberedDe1Address != null, ble.isUserDisconnected, p, s.toLinkState())
+                val r = showsReconnecting(wantsDe1(), ble.isUserDisconnected, p, s.toLinkState())
                 _state.update { it.copy(de1Reconnecting = r) }
             }
         }
@@ -286,9 +289,11 @@ class ConnectionController(
                         wasReady = true
                         onDe1Ready()
                         // Connecting auto-remembers the DE1 → its Auto-connect turns ON.
+                        // A remote's DE1 is its hub's: it reconnects too, but this
+                        // device keeps its own remembered one (#1116).
                         ble.connectedAddress?.let { addr ->
                             ble.autoReconnectEnabled = true
-                            if (_state.value.rememberedDe1Address != addr) {
+                            if (!isRemote() && _state.value.rememberedDe1Address != addr) {
                                 _state.update { it.copy(rememberedDe1Address = addr) }
                                 persistPrefs()
                                 onDeviceRemembered(CompanionDevice.DE1, addr)
@@ -317,6 +322,10 @@ class ConnectionController(
         ble.close()
         cupLink.close()
     }
+
+    /** Whether the DE1 link reconnects by itself: this device remembers a DE1,
+     *  or it is a remote, which follows its hub's without remembering it. */
+    private fun wantsDe1(): Boolean = _state.value.rememberedDe1Address != null || isRemote()
 
     // ── Connect / disconnect verbs ────────────────────────────────────────────
 
@@ -418,9 +427,9 @@ class ConnectionController(
         _state.update { it.copy(rememberedDe1Address = de1Address) }
         // Per-device auto-connect = a remembered address: arm each manager's
         // link-drop loop only for a device whose Auto-connect is ON.
-        ble.autoReconnectEnabled = de1Address != null
+        ble.autoReconnectEnabled = wantsDe1()
         runCatching {
-            if (de1Address != null && ble.state.value == De1BleManager.State.IDLE) {
+            if (wantsDe1() && ble.state.value == De1BleManager.State.IDLE) {
                 timeline?.begin(De1BleManager.TIMELINE_DEVICE, ReconnectTrigger.LAUNCH)
                 timeline?.mark(De1BleManager.TIMELINE_DEVICE, ReconnectPhase.SCAN)
                 connect()
@@ -489,8 +498,7 @@ class ConnectionController(
     }
 
     private fun kickDe1(trigger: ReconnectTrigger) {
-        val st = _state.value
-        val remembered = st.rememberedDe1Address ?: return
+        if (!wantsDe1()) return
         val action = planKick(
             remembered = true,
             userDisconnected = ble.isUserDisconnected,
@@ -508,7 +516,9 @@ class ConnectionController(
                 if (!kickDebouncer.tryAcquire(De1BleManager.TIMELINE_DEVICE)) return
                 appendLog("DE1: connecting now (${trigger.label})")
                 timeline?.begin(De1BleManager.TIMELINE_DEVICE, trigger)
-                val direct = transport.resolveByAddress(remembered, "DE1")
+                // A remote scans its hub's roster, never for its own DE1.
+                val own = _state.value.rememberedDe1Address.takeUnless { isRemote() }
+                val direct = own?.let { transport.resolveByAddress(it, "DE1") }
                 if (direct != null) {
                     // Drop any parked cold-start scan want first: a scan that
                     // heals later must not deliver a match that fires a second,
