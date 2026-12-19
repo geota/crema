@@ -124,7 +124,9 @@ pub(crate) fn settings_to_keep(
 /// The bag editor's settings (`edited` against `base`, what it opened on)
 /// onto `current`, the row's now: each part the editor changed, so a speed
 /// saved meanwhile stays (#1100). A changed preset brings the editor's
-/// speeds with it: they override that preset's own.
+/// speeds with it: they override that preset's own. When another preset was
+/// stored meanwhile, the editor's settings are taken whole: a speed typed
+/// for one preset never lands on another.
 pub(crate) fn merge_grinder_settings(
     base: Option<&GrinderSyncSettings>,
     edited: Option<&GrinderSyncSettings>,
@@ -135,7 +137,11 @@ pub(crate) fn merge_grinder_settings(
         Some(Ok(Value::Object(m))) => m,
         _ => Map::new(),
     };
+    let whole = edited;
     let (base, edited, mut out) = (parts(base), parts(edited), parts(current));
+    if base.get("preset") != out.get("preset") {
+        return whole.cloned();
+    }
     let preset_changed = base.get("preset") != edited.get("preset");
     let changed = |k: &str| base.get(k) != edited.get(k) || (preset_changed && is_settings_key(k));
     out.retain(|k, _| edited.contains_key(k) || !changed(k));

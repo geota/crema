@@ -685,10 +685,19 @@ fn the_editor_merges_settings_a_part_at_a_time() {
         merge(
             j(r#"{"feedRpm":30}"#),
             j(r#"{"preset":{"index":3,"uid":"u-3"},"feedRpm":30}"#),
-            j(r#"{"preset":{"index":1,"uid":"u-1"},"grindRpm":1000,"feedRpm":45}"#),
+            j(r#"{"grindRpm":1000,"feedRpm":45}"#),
         ),
         j(r#"{"preset":{"index":3,"uid":"u-3"},"feedRpm":30}"#),
         "a changed preset comes with the editor's speeds"
+    );
+    assert_eq!(
+        merge(
+            j(r#"{"preset":{"index":1,"uid":"u-1"},"grindRpm":900,"feedRpm":30}"#),
+            j(r#"{"preset":{"index":1,"uid":"u-1"},"grindRpm":1200,"feedRpm":30}"#),
+            j(r#"{"preset":{"index":3,"uid":"u-3"},"grindRpm":700,"feedRpm":45}"#),
+        ),
+        j(r#"{"preset":{"index":1,"uid":"u-1"},"grindRpm":1200,"feedRpm":30}"#),
+        "a speed typed for one preset never lands on one saved meanwhile"
     );
     assert_eq!(
         merge(
