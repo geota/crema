@@ -48,6 +48,8 @@ internal class ScaleController(
     private val broadcastEvent: (String) -> Unit = {},
     /** Save the prefs (the "Set up" nudge is remembered per device). */
     private val persistPrefs: () -> Unit = {},
+    /** Whether the scale in a role has a live link now. */
+    private val scaleReady: (coffee.crema.core.ScaleRole) -> Boolean = { true },
 ) {
     /** Whether the low-battery snackbar fired for the current scale
      *  connection (issue #29) — reset in [clearScaleSessionUi] so the next
@@ -556,8 +558,11 @@ internal class ScaleController(
         lane.route("Containers") { bridge.setContainers(coffee.crema.beans.containersJson(containers)) }
 
     /** Pick the vessel on [role]'s scale by hand, or none with null (#670). Sends nothing to the scale. */
-    fun pickContainer(role: coffee.crema.core.ScaleRole, containerId: String?) =
+    fun pickContainer(role: coffee.crema.core.ScaleRole, containerId: String?) {
+        // The link itself, not the screen's state: that hears of a drop a moment later.
+        if (!scaleReady(role)) return
         lane.route("Pick container") { bridge.pickContainer(role.string, containerId) }
+    }
 
     /** The steady weight on [role]'s scale, or null while it moves: the Containers sheet's empty weight. */
     fun steadyWeightG(role: coffee.crema.core.ScaleRole): Float? = runCatching { bridge.steadyWeightG(role.string) }.getOrNull()

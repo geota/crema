@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
+import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.ContainerDraft
 import coffee.crema.core.ContainerShape
 import coffee.crema.core.ScaleRole
@@ -150,6 +151,22 @@ class VesselVmTest {
         vm.pickContainer(ScaleRole.Cup, null)
         settle(vm)
         assertNull(shown(vm))
+    }
+
+    @Test
+    fun `a pick is ignored once the scale has dropped, though the screen still shows it connected`() {
+        val vm = withGlass()
+        hold(vm, 0.0)
+        hold(vm, 500.0)
+        settle(vm)
+        scale(vm).link(ScaleRole.Cup, ScaleBleManager.State.CONNECTING)
+        // The tap lands before the screen hears of it.
+        val ui = MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore
+        ui.update { it.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY)) }
+        vm.pickContainer(ScaleRole.Cup, vm.ui.value.containers.single().id)
+        settle(vm)
+        assertNull(VmHarness.bridge(vm).activeVessel(ScaleRole.Cup.string))
+        assertNull(vm.live.value.cupVessel.containerId)
     }
 
     @Test

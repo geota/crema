@@ -42,7 +42,7 @@ data class WeightChipInput(
      *  before the first answer: today's tile. */
     val shows: WeightChipShows?,
     val doseFollow: DoseFollowView?,
-    /** The dose scale's live weight, grams. */
+    /** The dose scale's live weight, grams: net of a container on it (#670). */
     val doseLiveG: Float?,
     /** The dose scale's name ("Skale II"). */
     val doseName: String,
@@ -90,7 +90,7 @@ fun weightChip(i: WeightChipInput): WeightChip {
 fun MainUiState.weightChipInput(live: LiveTelemetry, yieldG: Float?, noTare: Boolean = false): WeightChipInput = WeightChipInput(
     shows = live.weightChip,
     doseFollow = doseFollow,
-    doseLiveG = live.doseScaleWeightG,
+    doseLiveG = live.doseScaleWeightG?.let { live.doseScaleNetG ?: it },
     doseName = doseFollow?.scaleName ?: doseScale.rememberedName ?: "Dose scale",
     cupLiveG = live.scaleWeightG,
     yieldG = yieldG,

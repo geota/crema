@@ -16,6 +16,8 @@ import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.ContainerDraft
 import coffee.crema.core.ContainerShape
+import coffee.crema.core.DoseFollowStatus
+import coffee.crema.core.DoseFollowView
 import coffee.crema.core.MachineState
 import coffee.crema.core.ScaleRole
 import coffee.crema.core.WeightChipShows
@@ -107,6 +109,7 @@ class VesselScreensTest {
 
     /** The shot's own weight until it completes; a tap then says why, and no sheet opens over Stop. */
     private fun duringAShot(vm: MainViewModel, tileStays: Boolean) {
+        // Only the shell hears the shot, so a refusal is its own and not the core's.
         tile("102.0").assertExists()
         // The phone's live view takes the tile's place once the shot itself starts.
         machine(vm, MachineState.Espresso, shot = tileStays)
@@ -120,6 +123,9 @@ class VesselScreensTest {
         if (tileStays) {
             machine(vm, MachineState.Idle, shot = true)
             tile("452.0").assertExists()
+        } else {
+            machine(vm, MachineState.Espresso)
+            tile("452.0").assertDoesNotExist() // The live view's weight has nothing to tap.
         }
         machine(vm, MachineState.Idle)
         tile("102.0").performTouchInput { longClick() }
@@ -236,6 +242,39 @@ class VesselScreensTest {
         compose.onNodeWithText("Tare now").performClick()
         VmHarness.settleCup(vm)
         assertEquals(listOf(ScaleRole.Cup), scale!!.tares.toList())
+    }
+
+    /** Beans in a known cup nobody tared: their weight, not the cup's too, whatever the follow is doing. */
+    private fun doseTileIsNet(vm: MainViewModel) {
+        val live = MainViewModel::class.java.getDeclaredField("_live").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (live.get(vm) as MutableStateFlow<LiveTelemetry>).update {
+            it.copy(weightChip = WeightChipShows.Dose, doseScaleWeightG = 60.6f, doseScaleNetG = 18f)
+        }
+        for (status in DoseFollowStatus.entries) {
+            val captured = status == DoseFollowStatus.Captured
+            edit(vm) {
+                it.copy(doseFollow = DoseFollowView(status = status, doseG = 17.5f.takeIf { captured }, liveG = 18f))
+            }
+            compose.waitForIdle()
+            assertTrue(compose.onAllNodes(hasText(if (captured) "17.5" else "18.0", substring = true) and hasClickAction()).fetchSemanticsNodes().isNotEmpty(), "$status")
+            compose.onAllNodesWithText("60.6", substring = true).assertCountEquals(0)
+        }
+    }
+
+    @Test
+    fun `tablet Brew's dose tile leaves out the container's weight`() {
+        val vm = build()
+        show { BrewScreen(vm, onNav = {}, onConnect = {}) }
+        doseTileIsNet(vm)
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h860dp")
+    fun `phone Brew's dose tile leaves out the container's weight`() {
+        val vm = build()
+        show { PhoneBrewScreen(vm, onNav = {}, onConnect = {}) }
+        doseTileIsNet(vm)
     }
 
     @Test

@@ -1519,6 +1519,10 @@ class MainViewModel @JvmOverloads constructor(
         onCupReading = { refreshWeightChip() },
         broadcastEvent = { proxy.broadcastEvent(it) },
         persistPrefs = { persistPrefs() },
+        scaleReady = { role ->
+            val link = if (role == coffee.crema.core.ScaleRole.Dose) doseScale else scale
+            link.state.value == ScaleBleManager.State.READY
+        },
     )
 
     /**

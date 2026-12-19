@@ -1,9 +1,11 @@
 package coffee.crema.ui
 
+import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.Command
 import coffee.crema.core.CoreOutput
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.ScaleRole
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.test.assertEquals
@@ -18,10 +20,20 @@ internal class VesselScale(private val vm: MainViewModel) {
 
     init {
         assertNotNull(VmHarness.bridge(vm).connectScale("BOOKOO_SC", emptyList()))
+        link(ScaleRole.Cup, ScaleBleManager.State.READY)
         val cup: suspend (ByteArray) -> Unit = { wrote(ScaleRole.Cup, it) }
         val dose: suspend (ByteArray) -> Boolean = { wrote(ScaleRole.Dose, it); true }
         record("writeScale", cup)
         record("writeDoseScale", dose)
+    }
+
+    /** [role]'s link state, as its manager has it. */
+    fun link(role: ScaleRole, state: ScaleBleManager.State) {
+        val manager = MainViewModel::class.java.getDeclaredField(if (role == ScaleRole.Dose) "doseScale" else "scale")
+            .apply { isAccessible = true }.get(vm)
+        @Suppress("UNCHECKED_CAST")
+        (ScaleBleManager::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(manager) as MutableStateFlow<ScaleBleManager.State>)
+            .value = state
     }
 
     /** Put [writer] in the lane in place of the radio. */
