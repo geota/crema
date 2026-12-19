@@ -1536,3 +1536,157 @@ fn a_disconnect_forgets_the_vessel_waiting_off_the_scale() {
     let back = hold(&mut core, 277.0, 33_100, 34_500);
     assert_eq!(vessel_changes(&back), [(None, VesselSource::Unrecognised)]);
 }
+
+// ── The review of #1117 ─────────────────────────────────────────────────────
+
+/// A 62.8 g mug tared and lifted, and a 60 g cup picked by hand in its
+/// place: the cup reads -2.8 g, steady, with auto-tare off.
+fn a_lighter_cup_after_a_tare() -> CremaCore {
+    let mug = container("container:mug", 62.8, ContainerShape::Mug, None);
+    let cup = container("container:small", 60.0, ContainerShape::Mug, None);
+    let mut core = core_with(vec![mug, cup], false);
+    hold(&mut core, 0.0, 0, 1_200);
+    core.pick_container(ScaleRole::Cup, Some("container:mug"));
+    hold(&mut core, 62.8, 1_300, 2_900);
+    core.tare_scale();
+    hold(&mut core, 0.0, 3_000, 4_400);
+    hold(&mut core, -62.8, 4_500, 6_000);
+    core.pick_container(ScaleRole::Cup, Some("container:small"));
+    hold(&mut core, -2.8, 6_100, 8_000);
+    core
+}
+
+/// A tare still on its way at the open: it lands after it, too small a step
+/// to read as a disturbance, so the zero isn't taken from the cup. The user's
+/// own stands, and the stop is right once the tare is in.
+#[test]
+fn a_tare_on_its_way_at_the_open_takes_no_vessel_zero() {
+    // With none on its way, the cup's reading is the zero.
+    let mut core = a_lighter_cup_after_a_tare();
+    core.on_notification(Source::De1State, &[2, 0], 8_020);
+    core.on_notification(Source::De1State, &[4, 2], 8_050);
+    assert!((core.saw_zero_offset_g + 2.8).abs() < 0.05);
+
+    let mut core = a_lighter_cup_after_a_tare();
+    core.tare_scale();
+    core.on_notification(Source::De1State, &[2, 0], 8_020);
+    core.on_notification(Source::De1State, &[4, 2], 8_050);
+    assert_eq!(core.saw_zero_offset_g, 0.0);
+    // The tare lands in preheat.
+    hold(&mut core, -2.8, 8_100, 8_200);
+    hold(&mut core, 0.0, 8_300, 10_000);
+    core.on_notification(Source::De1State, &[4, 5], 10_050);
+    assert_eq!(core.saw_zero_offset_g, 0.0);
+    assert_eq!(core.weight_stop_blocked_by(), None);
+    let (reason, coffee) = pour_until_stop(&mut core, 0.0, 10_100).expect("a stop");
+    assert_eq!(reason, StopReason::Weight);
+    assert!((30.0..=36.5).contains(&coffee), "stopped at {coffee} g");
+}
+
+/// The same with the glass's whole weight still on the scale: refused, as
+/// with no vessel. Late, never early.
+#[test]
+fn a_tare_on_its_way_with_a_heavy_glass_refuses() {
+    let mut core = core_with(vec![glass()], false);
+    place(&mut core, 180.0, 0);
+    hold(&mut core, 180.0, 2_800, 4_400);
+    core.tare_scale();
+    core.on_notification(Source::De1State, &[2, 0], 4_420);
+    core.on_notification(Source::De1State, &[4, 2], 4_450);
+    assert_eq!(core.saw_zero_offset_g, 0.0);
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-not-tared"));
+}
+
+/// A lighter dosing cup after another vessel's tare reads below zero. The
+/// scale's own button then zeroes it: the beans capture as they weigh.
+#[test]
+fn a_button_tare_from_below_zero_is_a_re_zero() {
+    let mut core = dose_core();
+    let tin = container("container:tin", 60.0, ContainerShape::DoseCup, None);
+    let cup = container("container:cup", 48.0, ContainerShape::DoseCup, None);
+    core.set_containers(vec![tin, cup]);
+    dose_hold(&mut core, 0.0, 0, 1_200);
+    dose_hold(&mut core, 60.0, 1_300, 2_700);
+    core.tare_dose_scale();
+    dose_hold(&mut core, 0.0, 2_800, 4_000);
+    dose_hold(&mut core, -60.0, 4_100, 5_500);
+    core.pick_container(ScaleRole::Dose, Some("container:cup"));
+    dose_hold(&mut core, -12.0, 5_600, 7_000);
+    // The button, with nothing sent.
+    dose_hold(&mut core, 0.0, 7_100, 8_500);
+    let out = dose_hold(&mut core, 15.0, 8_600, 10_200);
+    assert_eq!(follow_dose(&out), Some(15.0));
+}
+
+/// The glass picked as it goes back on, before a second of steady readings
+/// says it's back: the same glass, with its ledger and its tare. Emptied
+/// meanwhile, it starts again.
+#[test]
+fn a_vessel_picked_as_it_comes_back_keeps_its_ledger() {
+    let picked = |gross: f32| {
+        let mut core = glass_off_after_its_shot();
+        hold(&mut core, -15.0, 26_100, 27_500);
+        hold(&mut core, -241.0, 27_600, 29_500);
+        hold(&mut core, gross - 241.0, 29_600, 29_800);
+        let out = core.pick_container(ScaleRole::Cup, Some("container:glass"));
+        assert_eq!(
+            vessel_changes(&out),
+            [(Some("container:glass".into()), VesselSource::Picked)]
+        );
+        let on = hold(&mut core, gross - 241.0, 29_900, 31_300);
+        assert!(vessel_changes(&on).is_empty(), "{:?}", vessel_changes(&on));
+        last_measure(&on).expect("its measure")
+    };
+    let m = picked(277.0);
+    assert_eq!(
+        ledger_g(&m),
+        [
+            (Contents::Other("ice cream".into()), 61.0),
+            (Contents::Beverage, 36.0),
+        ]
+    );
+    assert!((m.vessel_total_g.expect("known") - 97.0).abs() < 0.2);
+    assert!((m.scale_zero_g - 241.0).abs() < 0.2);
+
+    let m = picked(180.0);
+    assert!(m.ledger.is_empty(), "{m:?}");
+    assert!(m.vessel_total_g.expect("known").abs() < 0.2);
+}
+
+/// A scale that went has no steady weight, with a vessel on it or not.
+#[test]
+fn a_scale_that_went_has_no_steady_weight() {
+    for swap in [false, true] {
+        let mut core = core_with(Vec::new(), true);
+        core.connect_dose_scale("BOOKOO_SC", &[]);
+        hold(&mut core, 120.0, 0, 1_500);
+        dose_hold(&mut core, 80.0, 0, 1_500);
+        assert!(core.steady_weight_g(ScaleRole::Cup).is_some());
+        assert!(core.steady_weight_g(ScaleRole::Dose).is_some());
+        if swap {
+            assert!(core.swap_scale_roles());
+        } else {
+            core.disconnect_scale();
+            core.disconnect_dose_scale();
+        }
+        assert_eq!(core.steady_weight_g(ScaleRole::Cup), None, "swap {swap}");
+        assert_eq!(core.steady_weight_g(ScaleRole::Dose), None, "swap {swap}");
+    }
+}
+
+/// Nor does its last reading say what a container picked on the next scale
+/// weighs: put on after the pick, the jug is the jug.
+#[test]
+fn a_pick_after_a_reconnect_ignores_the_old_scales_reading() {
+    let mut core = core_with(vec![jug()], true);
+    hold(&mut core, 326.0, 0, 1_500);
+    core.disconnect_scale();
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.pick_container(ScaleRole::Cup, Some("container:jug"));
+    hold(&mut core, 0.0, 1_600, 3_000);
+    let on = hold(&mut core, 226.0, 3_100, 4_500);
+    assert_eq!(
+        vessel_changes(&on),
+        [(Some("container:jug".into()), VesselSource::Returned)]
+    );
+}
