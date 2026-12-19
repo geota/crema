@@ -10,6 +10,7 @@ import coffee.crema.settings.AppPrefs
 import coffee.crema.settings.ConfigSnapshot
 import coffee.crema.ble.proxy.Peer
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.robolectric.shadows.ShadowLog
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -86,13 +87,17 @@ internal class RemoteFixture(private val store: ViewModelStore) {
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         try {
-            VmHarness.idleUntil("the hub's Welcome") { hub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
+            VmHarness.idleUntilLinked("the hub's Welcome") { hub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         } catch (e: IllegalStateException) {
             // Timed out under load in PR-6's validation: say where it stuck.
             val ps = VmHarness.proxyController(vm).state.value
             throw IllegalStateException(
                 "${e.message}; hub remotes ${hub.remotes().size}, role ${ps.role}, reconnecting ${ps.mirrorReconnecting}, " +
-                    "dials ${endpoint.dials}\nlog:\n${VmHarness.log(vm).take(20).joinToString("\n")}",
+                    "dials ${endpoint.dials}\nlog:\n${VmHarness.log(vm).take(20).joinToString("\n")}" +
+                    "\nlink:\n" + ShadowLog.getLogs()
+                        .filter { it.tag.contains("Relay") || it.tag.contains("Proxy") || it.tag.contains("Link") }
+                        .takeLast(20)
+                        .joinToString("\n") { "${it.tag}: ${it.msg} ${it.throwable ?: ""}" },
                 e,
             )
         }

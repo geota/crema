@@ -73,6 +73,12 @@ fun BagGrindsEditor(
     compact: Boolean = false,
     /** On a remote, that Brew reads the hub's saved grinds, not these (REVIEW-FINAL-2 N4). */
     remoteNote: String? = null,
+    /** The grinder record the connected grinder is linked to while live, or null (GW3). */
+    connectedRecordId: String? = null,
+    /** The connected grinder's presets while linked to that record (GW3). */
+    presetsFor: (String) -> List<coffee.crema.core.GrinderPreset>? = { null },
+    /** What that record's grinder is set to now (GW3). */
+    liveFor: (String) -> coffee.crema.core.GrinderSyncSettings? = { null },
 ) {
     // The rows and the box read the stored grinders with the staged ones over them.
     val stagedNow = staged.toList()
@@ -158,6 +164,20 @@ fun BagGrindsEditor(
                     }
                     // The phone puts the stepper on its own line under the name.
                     if (compact && onDevices) GrindStepper(row, scale, Modifier.fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 4.dp)) { update(row.copy(grind = it)) }
+                    // The grinder's settings for this bag, by what its model can set (GW3).
+                    val settable = remember(grinder?.presetId) { if (onDevices && grinder != null) coffee.crema.beans.grinderSettable(grinder.presetId) else null }
+                    if (settable != null) {
+                        BagGrindSettings(
+                            settings = row.settings,
+                            settable = settable,
+                            presetId = grinder?.presetId,
+                            label = label,
+                            onChange = { next -> keysNow().indexOf(slot.key).takeIf { it >= 0 }?.let { rows[it] = rows[it].copy(settings = next) } },
+                            presets = presetsFor(row.grinderId),
+                            canUseLive = connectedRecordId == row.grinderId,
+                            live = { liveFor(row.grinderId) },
+                        )
+                    }
                 }
             }
         } }

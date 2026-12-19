@@ -174,6 +174,12 @@ pub struct CommonSettings {
     /// Shared so a backup restores it on either shell, off as well as on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grinder_in_devices: Option<bool>,
+    /// "Apply bag settings to the grinder" (grind-by-weight A16, Devices →
+    /// Grinder): a bag pick sets the grinder's preset and speeds, with an
+    /// Undo on Brew. `None` = never set, read as **on**. Shared so a backup
+    /// restores it on either shell, off as well as on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grinder_apply_settings: Option<bool>,
     /// Default barista name, stamped on each new shot's
     /// [`ShotMetadata::barista`](crate::ShotMetadata::barista). `None` (or
     /// blank) = no default; `Option` so an older `prefs.json` / backup still
@@ -291,6 +297,7 @@ impl Default for CommonSettings {
             grinder_model: String::new(),
             grind_auto_save: None,
             grinder_in_devices: None,
+            grinder_apply_settings: None,
             barista_name: None,
             idle_sleep_min: None,
             qc_steam_time_s: 12.0,
@@ -723,6 +730,26 @@ mod tests {
             let back: CommonSettings =
                 serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
             assert_eq!(back.grinder_in_devices, Some(on));
+        }
+    }
+
+    #[test]
+    fn grinder_apply_settings_is_unset_until_chosen_and_travels_both_ways() {
+        let c: CommonSettings = serde_json::from_str(r#"{"themeMode":"light"}"#).unwrap();
+        assert_eq!(c.grinder_apply_settings, None);
+        assert!(
+            !serde_json::to_string(&c)
+                .unwrap()
+                .contains("grinderApplySettings")
+        );
+        for on in [true, false] {
+            let c = CommonSettings {
+                grinder_apply_settings: Some(on),
+                ..CommonSettings::default()
+            };
+            let back: CommonSettings =
+                serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+            assert_eq!(back.grinder_apply_settings, Some(on));
         }
     }
 

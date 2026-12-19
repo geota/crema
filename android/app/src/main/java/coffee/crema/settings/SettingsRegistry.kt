@@ -171,6 +171,7 @@ enum class Setting(
     BREW_CUE_HAPTICS(C, LOC, AP, "brewCueHaptics", NONE, null, false, listOf("$VM.setBrewCueHaptics(Boolean)")),
     GRIND_AUTO_SAVE(C, LOC, AP, "grindAutoSave", NONE, null, false, listOf("$VM.setGrindAutoSave(Boolean)")),
     GRINDER_IN_DEVICES(C, LOC, AP, "grinderInDevices", NONE, null, false, listOf("$VM.setGrinderInDevices(Boolean)")),
+    GRINDER_APPLY_SETTINGS(C, LOC, AP, "grinderApplySettings", NONE, null, false, listOf("$VM.setGrinderApplySettings(Boolean)")),
     /** What the scale's own buttons do (#672). Only the hub's core dispatches
      *  presses; a remote keeps its own map for when it stands alone. */
     SCALE_BUTTONS(C, LOC, AP, "scaleButtons", NONE, null, false, listOf(

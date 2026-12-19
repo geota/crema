@@ -1,6 +1,7 @@
 package coffee.crema.ui.phone
 
 import coffee.crema.ui.doseStepperLine
+import coffee.crema.ui.grinderApplyNote
 
 import coffee.crema.ui.fmt
 import coffee.crema.ui.formatRatio
@@ -242,6 +243,8 @@ fun PhoneQuickSheet(
                                 gate = if (doseGrindMode == DoseGrindMode.Dose) brewGate else ui.gate(Setting.QC_GRIND),
                             )
                             if (doseGrindMode == DoseGrindMode.Dose) coffee.crema.ui.components.DoseStepperFooter(doseLine, onAction = vm::onDoseStepperAction)
+                            // A bag pick's grinder apply (GW3), on either side.
+                            coffee.crema.ui.components.GrinderApplyFooter(ui.grinderApplyNote(), onUndo = vm::undoGrinderApply)
                             }
                             // Yield, g | 1:x: the toggle sets this cup's mode in the
                             // core, keeping the number.

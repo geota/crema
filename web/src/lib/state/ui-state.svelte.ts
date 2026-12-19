@@ -29,7 +29,9 @@ import type {
 import type {
 	GrindSession,
 	GrinderCapabilities,
+	GrinderApplyView,
 	GrinderInfo,
+	GrinderPreset,
 	GrinderReading,
 	HotWaterTarget,
 	TimeToReadyView
@@ -525,6 +527,12 @@ export interface UiSnapshot {
 
 	/** The connected grinder (beta, Devices → Grinder). */
 	readonly grinder: ConnectedGrinderView;
+	/**
+	 * The last automatic grinder apply (grind-by-weight GW3): Brew's grind
+	 * note with its Undo, the core's words verbatim. Null when there is none
+	 * or it was dropped. Kept across a drop, which it may report.
+	 */
+	readonly grinderApply: GrinderApplyView | null;
 
 	/** The dose scale beside the grinder (#666), or {@link NO_DOSE_SCALE}. */
 	readonly doseScale: DoseScaleView;
@@ -595,6 +603,8 @@ export interface ConnectedGrinderView {
 	readonly lastRun: GrindSession | null;
 	/** Why the link ended without a retry, or null. */
 	readonly problem: GrinderProblem | null;
+	/** The grinder's presets from its export on this connection, or null. */
+	readonly presets: readonly GrinderPreset[] | null;
 }
 
 /** No grinder connected. */
@@ -607,7 +617,8 @@ export const NO_GRINDER: ConnectedGrinderView = {
 	info: null,
 	reading: null,
 	lastRun: null,
-	problem: null
+	problem: null,
+	presets: null
 };
 
 /**
@@ -827,6 +838,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	idleSince: null,
 	replay: null,
 	grinder: NO_GRINDER,
+	grinderApply: null,
 	doseScale: NO_DOSE_SCALE
 };
 
@@ -1805,15 +1817,10 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// shell's Brew follow-mode UI and grind application come with G3 shells.
 		case 'GrinderFollowChanged':
 		case 'FollowGrind':
-		// Write successes and presets: no screen shows them yet, and preset
-		// names (the user's own) stay out of the log. The capabilities land
-		// in the app's grinder view.
+		// Write successes: no screen shows them. The capabilities land in the
+		// app's grinder view.
 		case 'GrinderWriteDone':
-		case 'GrinderPresets':
 		case 'GrinderCapabilitiesChanged':
-		// Grinder settings sync (GW2): the core API lands first; Brew's grind
-		// chip with its Undo comes with GW3.
-		case 'GrinderApply':
 		// Steam time from milk weight (SM1, #847): the core lands first; the
 		// Steam card's "from milk weight" state, the calibration sheet and its
 		// persistence come with the shells' phase.
@@ -1821,6 +1828,13 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'SteamCalibrationChanged':
 		case 'SteamStopRecorded':
 			return snapshot;
+		case 'GrinderPresets':
+			return { ...snapshot, grinder: { ...snapshot.grinder, presets: event.content.presets } };
+		// Brew's grind note: the core's view, cleared when dropped.
+		case 'GrinderApply': {
+			const apply = event.content.apply;
+			return { ...snapshot, grinderApply: apply.status.type === 'Dropped' ? null : apply };
+		}
 		case 'UnknownMachineByte':
 			return {
 				...snapshot,

@@ -641,6 +641,16 @@ impl Motto80 {
         Ok(self.send(&set_request(key, value), Request::Write(write), now_ms))
     }
 
+    /// The shell withheld the pending write whole: the slot is free.
+    pub(crate) fn withdraw_write(&mut self) {
+        if self
+            .pending
+            .is_some_and(|p| matches!(p.request, Request::Write(_)))
+        {
+            self.pending = None;
+        }
+    }
+
     /// One of the pending request's frames went out: its reply deadline
     /// starts again from here, so it runs from the last frame written.
     pub(crate) fn frame_written(&mut self, now_ms: u64) {

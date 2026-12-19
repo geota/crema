@@ -3536,6 +3536,50 @@ pub fn grinder_has_variable_speed(preset_id: Option<String>) -> bool {
     de1_domain::grinder_catalogue::has_variable_speed(preset_id.as_deref())
 }
 
+/// What a grinder record's model can be set to (the bag editor's grinder
+/// settings fields): a `GrinderSettable` JSON, or `undefined` for a grinder
+/// Crema can't set. See `de1_domain::grinder_settable_for`.
+#[wasm_bindgen(js_name = grinderSettableJson)]
+#[must_use]
+pub fn grinder_settable_json(preset_id: Option<String>) -> Option<String> {
+    de1_domain::grinder_settable_for(preset_id.as_deref())
+        .and_then(|s| serde_json::to_string(&s).ok())
+}
+
+/// The bag editor's grinder settings fields for a row (grind-by-weight
+/// GW3): a `BagGrindSettingsView` JSON. See
+/// `de1_domain::bag_grind_settings_view`.
+///
+/// # Errors
+/// The error string on malformed input.
+#[wasm_bindgen(js_name = bagGrindSettingsViewJson)]
+pub fn bag_grind_settings_view_json(
+    settings_json: &str,
+    presets_json: &str,
+) -> Result<String, String> {
+    de1_domain::bag_grind_settings_view_json(settings_json, presets_json)
+}
+
+/// An edit in the bag editor's grinder settings: a
+/// `BagGrindSettingsEdited` JSON. See `de1_domain::edit_bag_grind_settings`.
+///
+/// # Errors
+/// The error string on malformed input.
+#[wasm_bindgen(js_name = editBagGrindSettingsJson)]
+pub fn edit_bag_grind_settings_json(
+    settings_json: &str,
+    edit_json: &str,
+    preset_id: Option<String>,
+    presets_json: &str,
+) -> Result<String, String> {
+    de1_domain::edit_bag_grind_settings_json(
+        settings_json,
+        edit_json,
+        preset_id.as_deref(),
+        presets_json,
+    )
+}
+
 /// A grinder's advertised name as a log or the screen may show it: the
 /// model prefix only. See `de1_app::grinder_shown_name`.
 #[wasm_bindgen(js_name = grinderShownName)]
@@ -5174,6 +5218,12 @@ impl CremaBridge {
     /// `CoreOutput` JSON. See `CremaCore::grinder_apply_undo`.
     pub fn grinder_apply_undo(&self, now_ms: f64) -> String {
         json(self.state().core.grinder_apply_undo(now_ms as u64))
+    }
+
+    /// The shell held back a grinder setting write whole. Returns a
+    /// `CoreOutput` JSON. See `CremaCore::grinder_write_withheld`.
+    pub fn grinder_write_withheld(&self) -> String {
+        json(self.state().core.grinder_write_withheld())
     }
 
     /// What the connected grinder is set to now, for Brew's Save: a

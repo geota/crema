@@ -334,22 +334,30 @@ val grinderCatalogue: List<CatalogueGrinderInfo> by lazy {
     }.getOrDefault(emptyList())
 }
 
-/** Brew's Save of [grind] to [bean]'s row for [grinder] (null = the "no grinder" slot). Never changes the star. */
+/**
+ * Brew's Save of [grind] to [bean]'s row for [grinder] (null = the "no
+ * grinder" slot). Never changes the star. With [settings] (what the connected
+ * grinder is set to now, GW3) the row's grinder settings are saved with it.
+ */
 fun saveBagGrind(
     bean: Bean,
     grinder: Grinder?,
     grind: String,
     nowMs: Long,
+    settings: coffee.crema.core.GrinderSyncSettings? = null,
     core: (String, String, String, Long) -> String = ::saveBagGrindJson,
-): GrindSave = grinderJson.decodeFromString(
-    GrindSave.serializer(),
-    core(
-        grinderJson.encodeToString(Bean.serializer(), bean),
-        grinder?.let { grinderJson.encodeToString(Grinder.serializer(), it) } ?: JsonNull.toString(),
-        grind,
-        nowMs,
-    ),
-)
+): GrindSave {
+    val beanJson = grinderJson.encodeToString(Bean.serializer(), bean)
+    val g = grinder?.let { grinderJson.encodeToString(Grinder.serializer(), it) } ?: JsonNull.toString()
+    val raw = if (settings == null) {
+        core(beanJson, g, grind, nowMs)
+    } else {
+        coffee.crema.core.saveBagGrindWithSettingsJson(
+            beanJson, g, grind, grinderJson.encodeToString(coffee.crema.core.GrinderSyncSettings.serializer(), settings), nowMs,
+        )
+    }
+    return grinderJson.decodeFromString(GrindSave.serializer(), raw)
+}
 
 /**
  * Each of [rows]' slot, in order (core `bag_grind_slots`, #936): its key, one
