@@ -114,7 +114,9 @@ export const READS = [
 	'migrationSourceIds',
 	'lateIds',
 	'existing',
-	'runsAfter'
+	'runsAfter',
+	// One recipe run's record (#863), as its JSON text, or null.
+	'getRun'
 ] as const;
 export type ReadName = (typeof READS)[number];
 
