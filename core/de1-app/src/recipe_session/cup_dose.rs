@@ -2,7 +2,8 @@
 //! this cup go to the armed recipe's hand brew, and lock when its hand steps
 //! begin. Only a ratio brew's water and its Bloom and Pour totals scale with
 //! it (`resolve_steps`). Nothing here writes to a scale or the DE1.
-use de1_domain::{DoseReading, RecipeDoc, ResolveCup, RunPhase, StepKind, ViewUnits, cup_dose,
+use de1_domain::{
+    CupDoseFrom, DoseReading, RecipeDoc, ResolveCup, RunPhase, StepKind, ViewUnits, cup_dose,
     recipe_armed_view, recipe_brew_dose_step,
 };
 
@@ -27,10 +28,9 @@ impl CremaCore {
     pub fn recipe_ready_view_json(&self, request: &str) -> Result<String, String> {
         let r: ReadyRequest = serde_json::from_str(request).map_err(|e| e.to_string())?;
         let doc = RecipeDoc::from_value(r.doc).map_err(|e| e.to_string())?;
-        let dose = recipe_brew_dose_step(&doc).and_then(|_| self.cup_brew_dose());
         let cup = ResolveCup {
-            dose_g: dose.map(|(g, _)| g),
-            dose_from: dose.map_or(CupDoseFrom::Recipe, |(_, from)| from),
+            dose_g: recipe_brew_dose_step(&doc).and_then(|_| self.cup_brew_dose()),
+            dose_from: CupDoseFrom::Scale,
             ..ResolveCup::default()
         };
         serde_json::to_string(&recipe_armed_view(&doc, &cup, &r.units, None))
