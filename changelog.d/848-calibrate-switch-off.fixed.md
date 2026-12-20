@@ -1,0 +1,1 @@
+- **Calibrate steam** takes the milk from the scale with "Steam from milk weight" off too. No steam time is set from it. (#848)

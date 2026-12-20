@@ -317,6 +317,25 @@ describe('the calibration sheet', () => {
 		expect(steam.view?.calibrating ?? null).toBeNull();
 	});
 
+	it('weighs the milk with "Steam from milk weight" off, and sets no time from it', async () => {
+		await load(SERIAL);
+		await steam.addPoint(POINT);
+		getSettingsStore().set('steamFromMilk', false);
+		flushSync();
+		await settle();
+		await steam.openSheet();
+		await weigh(150);
+		expect(steam.view).toMatchObject({ status: SteamMilkStatus.Off, containerId: 'container:jug' });
+		expect(steam.view?.appliedS ?? null).toBeNull();
+		expect(steam.draft?.milkWeighedG).toBeCloseTo(150, 0);
+		// Lifted to steam it: the sheet keeps the milk.
+		await hold(0, 1_500);
+		await steamFor(36_000);
+		expect(steam.draft?.milkWeighedG).toBeCloseTo(150, 0);
+		expect(steam.draft?.timeSteamedS).toBe(36);
+		expect(steam.lastStop?.milkG).toBeCloseTo(150, 0);
+	});
+
 	it('asks the next DE1 for the 120 s again when it is still open', async () => {
 		await load(SERIAL);
 		await steam.openSheet();
