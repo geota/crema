@@ -944,10 +944,14 @@ export interface SelectionNotice {
  * What a pick asks the grinder to be set to (grind-by-weight GW2): the
  * resolved settings and the selection they belong to. The core's apply
  * queue sends them only to the grinder linked to `grinder_id` on this
- * connection, while Brew still has this bag, grinder and family selected.
+ * connection, while Brew still has this bag, grinder and family selected
+ * (a recipe pick's: this recipe, and the bag when it filled something in).
  */
 export interface GrinderApplyTarget {
-	/** The bag picked. */
+	/**
+	 * The bag picked. For a recipe pick, the bag that filled in what the
+	 * recipe leaves out; empty when none did.
+	 */
 	beanId: string;
 	/**
 	 * The grinder record the settings are for (the active grinder after the
@@ -962,6 +966,11 @@ export interface GrinderApplyTarget {
 	 * still brew in it when they go out.
 	 */
 	family?: string;
+	/**
+	 * The recipe picked ([`crate::recipe_grinder`]), or `None` for a bag
+	 * pick.
+	 */
+	recipeId?: string;
 	/** What to set. */
 	settings: GrinderSyncSettings;
 }

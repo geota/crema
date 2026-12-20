@@ -902,10 +902,12 @@ data class SelectionNotice (
 /// What a pick asks the grinder to be set to (grind-by-weight GW2): the
 /// resolved settings and the selection they belong to. The core's apply
 /// queue sends them only to the grinder linked to `grinder_id` on this
-/// connection, while Brew still has this bag, grinder and family selected.
+/// connection, while Brew still has this bag, grinder and family selected
+/// (a recipe pick's: this recipe, and the bag when it filled something in).
 @Serializable
 data class GrinderApplyTarget (
-	/// The bag picked.
+	/// The bag picked. For a recipe pick, the bag that filled in what the
+	/// recipe leaves out; empty when none did.
 	val beanId: String,
 	/// The grinder record the settings are for (the active grinder after the
 	/// pick).
@@ -916,6 +918,9 @@ data class GrinderApplyTarget (
 	/// ([`crate::bag_grind::grind_family`]; `None` is espresso): Brew must
 	/// still brew in it when they go out.
 	val family: String? = null,
+	/// The recipe picked ([`crate::recipe_grinder`]), or `None` for a bag
+	/// pick.
+	val recipeId: String? = null,
 	/// What to set.
 	val settings: GrinderSyncSettings
 )

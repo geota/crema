@@ -4913,6 +4913,13 @@ impl CremaBridge {
         self.state().core.set_shot_selections_json(selections_json)
     }
 
+    /// Brew's selected recipe (`undefined` in Espresso): call it whenever it
+    /// changes. A recipe pick's grinder settings go out only while it is
+    /// selected. See `CremaCore::set_brew_recipe`.
+    pub fn set_brew_recipe(&self, recipe_id: Option<String>) {
+        self.state().core.set_brew_recipe(recipe_id);
+    }
+
     /// The last finished shot as a `StoredShot` JSON (or `null`), assembled by
     /// the core from its own record, the selections it froze at the shot's
     /// start and the shell's `ShotCaptureContext` JSON. Call it on
@@ -5292,7 +5299,8 @@ impl CremaBridge {
         json(self.state().core.set_grinder_apply_enabled(enabled))
     }
 
-    /// A bag pick's grinder settings (`BagSelection.grinderApply`, a
+    /// A pick's grinder settings (`BagSelection.grinderApply`, or the
+    /// `recipe_grinder_apply` call's answer for a recipe; a
     /// `GrinderApplyTarget` JSON), sent automatically once every hold has
     /// cleared. Returns a `CoreOutput` JSON. See `CremaCore::grinder_apply`.
     ///

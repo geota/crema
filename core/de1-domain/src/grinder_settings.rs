@@ -289,12 +289,14 @@ pub fn resolve_grinder_settings(
 /// What a pick asks the grinder to be set to (grind-by-weight GW2): the
 /// resolved settings and the selection they belong to. The core's apply
 /// queue sends them only to the grinder linked to `grinder_id` on this
-/// connection, while Brew still has this bag, grinder and family selected.
+/// connection, while Brew still has this bag, grinder and family selected
+/// (a recipe pick's: this recipe, and the bag when it filled something in).
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GrinderApplyTarget {
-    /// The bag picked.
+    /// The bag picked. For a recipe pick, the bag that filled in what the
+    /// recipe leaves out; empty when none did.
     pub bean_id: String,
     /// The grinder record the settings are for (the active grinder after the
     /// pick).
@@ -306,6 +308,10 @@ pub struct GrinderApplyTarget {
     /// still brew in it when they go out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,
+    /// The recipe picked ([`crate::recipe_grinder`]), or `None` for a bag
+    /// pick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe_id: Option<String>,
     /// What to set.
     pub settings: GrinderSyncSettings,
 }
