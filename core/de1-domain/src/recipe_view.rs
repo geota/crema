@@ -31,10 +31,6 @@ use crate::recipe_validate::{
 };
 use crate::yield_target::YieldTarget;
 
-/// Steam steps are offered in Add a step from release 2 (§11). Until then a
-/// recipe that has one (a template, an import) keeps and shows it.
-pub const STEAM_STEPS_OFFERED: bool = false;
-
 /// The units the words are in: the user's weight (`g` or `oz`) and
 /// temperature (`C` or `F`).
 #[typeshare]
@@ -142,6 +138,8 @@ pub enum StepDetail {
         /// The milk kind's wire name; `None` = dairy.
         milk: Option<String>,
         finish_c: Option<f32>,
+        /// The milk's own finish, °C: the step's while it names none.
+        milk_finish_c: f32,
         texture: Option<Texture>,
         vessel_id: Option<String>,
     },
@@ -252,6 +250,7 @@ fn detail(step: &RecipeStep) -> Option<StepDetail> {
             steam_temp_c: s.steam_temp_c,
             milk: s.milk.as_ref().map(|m| m.wire().to_owned()),
             finish_c: s.finish_c,
+            milk_finish_c: s.milk_finish_c(),
             texture: s.texture,
             vessel_id: s.vessel_id.clone(),
         },
@@ -641,7 +640,6 @@ pub fn recipe_editor_view(
     let at_cap = doc.steps.len() >= RECIPE_STEP_CAP;
     let (machine, hand): (Vec<StepKindInfo>, Vec<StepKindInfo>) = step_kind_table()
         .into_iter()
-        .filter(|i| i.kind != StepKindName::Steam || STEAM_STEPS_OFFERED)
         .partition(|i| i.needs.contains(&DeviceRole::De1));
     let brew = doc
         .brew

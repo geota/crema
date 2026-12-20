@@ -15,6 +15,7 @@
 		elapsedSec,
 		unit,
 		phone = false,
+		bare = false,
 		onSooner,
 		onStop
 	}: {
@@ -23,6 +24,8 @@
 		elapsedSec: number;
 		unit: WeightUnit;
 		phone?: boolean;
+		/** Inside the recipe runner's step card (#856). */
+		bare?: boolean;
 		onSooner: () => void;
 		onStop: () => void;
 	} = $props();
@@ -55,7 +58,7 @@
 		children={lines}
 	/>
 {:else}
-	<ModeCard label="Steam" icon="cloud" color="var(--mc-steam)" {elapsedSec} targetSec={stopsAt} {pct}>
+	<ModeCard label="Steam" icon="cloud" color="var(--mc-steam)" {elapsedSec} targetSec={stopsAt} {pct} {bare}>
 		<div class="wide">
 			{@render lines()}
 			{#if run.appStop}

@@ -24,6 +24,8 @@ import { getToasts, dismissToast } from '#lib/components/shared/toast.svelte.js'
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { blankRecipeDoc, editRecipe, mintRecipeId, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
 import { DeviceRole, StepKindName } from '#lib/core/crema-core.js';
+import { getBeanStore } from '#lib/bean/index.js';
+import { ContainerShape, UsualScale } from '#lib/bean/container.js';
 import RecipeDocEditor from './RecipeDocEditor.svelte';
 
 beforeAll(async () => {
@@ -67,6 +69,37 @@ afterEach(() => {
 });
 
 describe('RecipeDocEditor', () => {
+	it('a Steam step: by milk with its type and jug, or for a time (#856)', async () => {
+		getBeanStore().clearAll();
+		getBeanStore().addContainer({ name: 'Small jug', emptyG: 226, capacityG: 350, shape: ContainerShape.Jug, usualScale: UsualScale.Any, usualContents: 'milk' });
+		const root = open(editRecipe(blankRecipeDoc(mintRecipeId(), 1), { type: 'addStep', content: { kind: StepKindName.Steam } }).doc);
+		const sheet = () => root.querySelector<HTMLElement>('.ss')!;
+		const press = async (name: string) => {
+			[...sheet().querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(name))!.click();
+			flushSync();
+			await tick();
+		};
+		const rows = () => [...sheet().querySelectorAll('.ss-l')].map((l) => l.textContent?.trim());
+		steps(root)[0].querySelector<HTMLButtonElement>('.rde-step-main')!.click();
+		flushSync();
+		await press('By milk');
+		expect(rows()).toEqual(expect.arrayContaining(['Milk', 'Milk type', 'Finish', 'Jug', 'Steam time', 'Steam heater']));
+		const type = sheet().querySelector('select')!;
+		type.value = 'oat';
+		type.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+		// Oat scorches sooner: its own finish.
+		expect(sheet().textContent).toMatch(/55\s*°C/);
+		sheet().querySelector<HTMLButtonElement>('[data-testid="recipe-step-jug"]')!.click();
+		flushSync();
+		await press('Small jug');
+		expect(sheet().querySelector('[data-testid="recipe-step-jug"]')?.textContent).toContain('Small jug');
+		expect(steps(root)[0].textContent).toContain('Oat · Small jug');
+		await press('For a time');
+		expect(rows()).not.toContain('Milk');
+		expect(steps(root)[0].textContent).not.toContain('Oat');
+	});
+
 	it('draws the hand brew and one row per step from the core view', () => {
 		const root = open(v60());
 		expect(root.textContent).toContain('Hand brew');
