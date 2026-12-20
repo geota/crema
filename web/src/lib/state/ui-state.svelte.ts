@@ -358,6 +358,12 @@ export interface UiSnapshot {
 	 */
 	readonly dispensedVolume: number;
 	/**
+	 * The running or last shot's own volume, ml: {@link dispensedVolume} while
+	 * the DE1 is in Espresso, then held. Steam, hot water and a flush count
+	 * into that one, so what the shot's volume stop is shown against is this.
+	 */
+	readonly shotVolume: number;
+	/**
 	 * Zero-based index of the profile frame the DE1 is currently executing,
 	 * from `Event::ShotFrameChanged`. Reset to `0` on `ShotStarted`; drives the
 	 * brew dashboard's phase indicator against the active profile's segments.
@@ -877,6 +883,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	shotInProgress: false,
 	shotElapsed: 0,
 	dispensedVolume: 0,
+	shotVolume: 0,
 	shotFrame: 0,
 	completedShot: null,
 	de1Diagnostics: EMPTY_DE1_DIAGNOSTICS,
@@ -1128,6 +1135,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				shotInProgress: true,
 				shotElapsed: 0,
 				dispensedVolume: 0,
+				shotVolume: 0,
 				shotFrame: 0,
 				estimatedWeight: null,
 				// Fresh shot — the previous stop attribution no longer applies.
@@ -1197,6 +1205,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				shotTelemetry: series,
 				shotElapsed: t.elapsed,
 				dispensedVolume: t.dispensed_volume,
+				shotVolume:
+					snapshot.machineStateName === 'Espresso' ? t.dispensed_volume : snapshot.shotVolume,
 				// Held between samples outside a shot, like the last shot's curve.
 				estimatedWeight: snapshot.shotInProgress
 					? (t.estimated_weight ?? null)

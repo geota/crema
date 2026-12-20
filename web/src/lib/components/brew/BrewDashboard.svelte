@@ -1446,7 +1446,7 @@
 	const maxVolumePct = $derived.by(() => {
 		const cap = stopTargets?.volumeMl ?? 0;
 		if (cap <= 0) return 0;
-		return Math.min(100, (ui.dispensedVolume ?? 0) / cap * 100);
+		return Math.min(100, ui.shotVolume / cap * 100);
 	});
 	/** Whether to render the Max Duration target card. */
 	const maxDurationCardVisible = $derived(stopTargets?.maxTimeS != null);
@@ -1498,7 +1498,7 @@
 				label: 'Volume',
 				icon: 'drop-half',
 				color: 'var(--tel-flow)',
-				live: (ui.dispensedVolume ?? 0).toFixed(0),
+				live: ui.shotVolume.toFixed(0),
 				target: String(stopTargets?.volumeMl ?? ''),
 				unit: 'ml',
 				pct: maxVolumePct

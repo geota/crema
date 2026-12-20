@@ -510,7 +510,7 @@ fun BrewScreen(
                             stopTargets = ui.stopTargets,
                             targetsKnown = !ui.awaitingHubValues,
                             scaleWeightG = ui.restingWeightG(rememberVessel(ui, live, ScaleRole.Cup), live),
-                            dispensedVolume = live.dispensedVolume,
+                            shotVolume = live.shotVolume,
                             shotElapsedMs = live.shotElapsedMs,
                             weightUnit = ui.weightUnit,
                             volumeUnit = ui.volumeUnit,
@@ -2029,7 +2029,7 @@ private fun LimitsCard(
     // while idle; with only the fields it renders, Compose skips it unless
     // one of THESE changed.
     scaleWeightG: Float?,
-    dispensedVolume: Float?,
+    shotVolume: Float?,
     shotElapsedMs: Long,
     weightUnit: String,
     volumeUnit: String,
@@ -2079,9 +2079,9 @@ private fun LimitsCard(
             )
         }
         stopTargets?.volumeMl?.let { target ->
-            val liveV = convertVolume(dispensedVolume ?: 0f, volumeUnit)
+            val liveV = convertVolume(shotVolume ?: 0f, volumeUnit)
             val targetV = convertVolume(target, volumeUnit)
-            add(LimitRow("Volume", "drop-half", tel.flow, dispensedVolume ?: 0f, target, liveV.value, targetV.value, targetV.unit))
+            add(LimitRow("Volume", "drop-half", tel.flow, shotVolume ?: 0f, target, liveV.value, targetV.value, targetV.unit))
         }
         stopTargets?.maxTimeS?.let { target ->
             val liveS = fmt("%.0f", shotElapsedMs / 1000f)

@@ -1,4 +1,4 @@
-- **Stop conditions are the shot's** — while steam, hot water or a flush ran,
-  the tablet's Stop conditions card counted its water toward the shot's
-  volume stop. The card now leaves the page until the flow ends. Android and
-  web.
+- **Stop conditions are the shot's** — the tablet's Stop conditions card
+  counted the water from steam, hot water or a flush toward the shot's volume
+  stop, during the flow and after it. The card now leaves the page while one
+  of them runs, and comes back with the last shot's volume. Android and web.
