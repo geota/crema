@@ -1073,6 +1073,11 @@ impl CremaCore {
         (typed, typed_seq, reading)
     }
 
+    /// The reading `seq` is past its window: its value is a typed dose now.
+    pub(crate) fn dose_expired(&self, seq: u64) -> bool {
+        self.dose_follow.expired_seq == Some(seq)
+    }
+
     fn capture_used(&self, c: &Capture) -> bool {
         let f = &self.dose_follow;
         let reading = self.user_session.cup.dose_reading;
@@ -1127,6 +1132,7 @@ impl CremaCore {
         if self.shot_running_for_dose()
             || f.claimed_seq == Some(r.seq)
             || f.expired_seq == Some(r.seq)
+            || self.recipe_run_holds_reading(r.seq)
         {
             return;
         }
@@ -1142,7 +1148,9 @@ impl CremaCore {
         if age_ms < DOSE_WINDOW_MS {
             return;
         }
+        let brew_dose = self.cup_brew_dose();
         self.dose_follow.expired_seq = Some(r.seq);
+        self.recipe_follow_brew_dose(brew_dose);
         let typed_newer = self.user_session.cup.changes.dose.is_some()
             && self
                 .user_session

@@ -9588,6 +9588,38 @@ data class RunScaleNote (
 	val body: String? = null
 )
 
+/// Where this cup's dose came from.
+@Serializable
+enum class CupDoseFrom(val string: String) {
+	/// The recipe's `brew.dose_g` (nothing weighed or typed).
+	@SerialName("recipe")
+	Recipe("recipe"),
+	/// Weighed on a scale this cup.
+	@SerialName("scale")
+	Scale("scale"),
+	/// Typed for this cup.
+	@SerialName("typed")
+	Typed("typed"),
+}
+
+/// The hand brew for this cup.
+@Serializable
+data class ResolvedBrew (
+	val method: String,
+	/// The dose this cup uses.
+	val doseG: Float,
+	val doseFrom: CupDoseFrom,
+	/// The water for this cup, grams: as stored in grams mode, dose × ratio
+	/// rounded to the gram in ratio mode.
+	val waterG: Float,
+	/// The ratio, in ratio mode.
+	val ratio: Float? = null,
+	/// What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
+	/// recipe's in ratio mode, else 1.
+	val factor: Float,
+	val tempC: Float? = null
+)
+
 /// A clock as an anchor (§3.2): the shell's only arithmetic is
 /// `elapsed_ms + (now − at_ms)` while `running`.
 @Serializable
@@ -9664,6 +9696,9 @@ data class RecipeRunView (
 	/// What became of that scale mid-run, when it is the dose scale: lost,
 	/// back, or back with another zero (#877). `None` otherwise.
 	val scaleNote: RunScaleNote? = null,
+	/// The hand brew for this cup: its dose and where that came from, its
+	/// water. `None` for a recipe without one.
+	val brew: ResolvedBrew? = null,
 	/// The current step's id.
 	val current: String? = null,
 	val steps: List<StepView>,
@@ -9853,38 +9888,6 @@ data class ReplayMeta (
 	/// `grind` key; a capture from before it carries the grind only in the
 	/// bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
 	val grind: String? = null
-)
-
-/// Where this cup's dose came from.
-@Serializable
-enum class CupDoseFrom(val string: String) {
-	/// The recipe's `brew.dose_g` (nothing weighed or typed).
-	@SerialName("recipe")
-	Recipe("recipe"),
-	/// Weighed on a scale this cup.
-	@SerialName("scale")
-	Scale("scale"),
-	/// Typed for this cup.
-	@SerialName("typed")
-	Typed("typed"),
-}
-
-/// The hand brew for this cup.
-@Serializable
-data class ResolvedBrew (
-	val method: String,
-	/// The dose this cup uses.
-	val doseG: Float,
-	val doseFrom: CupDoseFrom,
-	/// The water for this cup, grams: as stored in grams mode, dose × ratio
-	/// rounded to the gram in ratio mode.
-	val waterG: Float,
-	/// The ratio, in ratio mode.
-	val ratio: Float? = null,
-	/// What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
-	/// recipe's in ratio mode, else 1.
-	val factor: Float,
-	val tempC: Float? = null
 )
 
 /// One step for this cup.

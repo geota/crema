@@ -23,6 +23,11 @@ impl RunSlot {
         self.0.is_some()
     }
 
+    /// The run for its cup's dose only (`cup_dose`), which can't leave a Start.
+    pub(super) const fn for_dose(&mut self) -> Option<&mut RecipeRun> {
+        self.0.as_mut()
+    }
+
     /// Set a run up directly, past the rule above.
     #[cfg(test)]
     pub(crate) const fn for_test(&mut self) -> &mut Option<RecipeRun> {
@@ -34,6 +39,7 @@ impl CremaCore {
     /// Replace the recipe run, or clear it.
     pub(crate) fn set_recipe_run(&mut self, run: Option<RecipeRun>) {
         self.user_session.recipe_run.0 = run;
+        self.recipe_fill_brew_dose();
         self.drop_left_start();
     }
 
@@ -43,6 +49,7 @@ impl CremaCore {
         change: impl FnOnce(&mut RecipeRun) -> R,
     ) -> Option<R> {
         let changed = self.user_session.recipe_run.0.as_mut().map(change)?;
+        self.recipe_fill_brew_dose();
         self.drop_left_start();
         Some(changed)
     }

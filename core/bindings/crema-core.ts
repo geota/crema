@@ -9183,6 +9183,37 @@ export interface RunScaleNote {
 	body?: string;
 }
 
+/** Where this cup's dose came from. */
+export enum CupDoseFrom {
+	/** The recipe's `brew.dose_g` (nothing weighed or typed). */
+	Recipe = "recipe",
+	/** Weighed on a scale this cup. */
+	Scale = "scale",
+	/** Typed for this cup. */
+	Typed = "typed",
+}
+
+/** The hand brew for this cup. */
+export interface ResolvedBrew {
+	method: string;
+	/** The dose this cup uses. */
+	doseG: number;
+	doseFrom: CupDoseFrom;
+	/**
+	 * The water for this cup, grams: as stored in grams mode, dose × ratio
+	 * rounded to the gram in ratio mode.
+	 */
+	waterG: number;
+	/** The ratio, in ratio mode. */
+	ratio?: number;
+	/**
+	 * What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
+	 * recipe's in ratio mode, else 1.
+	 */
+	factor: number;
+	tempC?: number;
+}
+
 /**
  * A clock as an anchor (§3.2): the shell's only arithmetic is
  * `elapsed_ms + (now − at_ms)` while `running`.
@@ -9256,6 +9287,11 @@ export interface RecipeRunView {
 	 * back, or back with another zero (#877). `None` otherwise.
 	 */
 	scaleNote?: RunScaleNote;
+	/**
+	 * The hand brew for this cup: its dose and where that came from, its
+	 * water. `None` for a recipe without one.
+	 */
+	brew?: ResolvedBrew;
 	/** The current step's id. */
 	current?: string;
 	steps: StepView[];
@@ -9457,37 +9493,6 @@ export interface ReplayMeta {
 	 * bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
 	 */
 	grind?: string;
-}
-
-/** Where this cup's dose came from. */
-export enum CupDoseFrom {
-	/** The recipe's `brew.dose_g` (nothing weighed or typed). */
-	Recipe = "recipe",
-	/** Weighed on a scale this cup. */
-	Scale = "scale",
-	/** Typed for this cup. */
-	Typed = "typed",
-}
-
-/** The hand brew for this cup. */
-export interface ResolvedBrew {
-	method: string;
-	/** The dose this cup uses. */
-	doseG: number;
-	doseFrom: CupDoseFrom;
-	/**
-	 * The water for this cup, grams: as stored in grams mode, dose × ratio
-	 * rounded to the gram in ratio mode.
-	 */
-	waterG: number;
-	/** The ratio, in ratio mode. */
-	ratio?: number;
-	/**
-	 * What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
-	 * recipe's in ratio mode, else 1.
-	 */
-	factor: number;
-	tempC?: number;
 }
 
 /** One step for this cup. */

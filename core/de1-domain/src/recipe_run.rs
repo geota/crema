@@ -53,7 +53,8 @@ use crate::cup_lines::weight;
 use crate::ids::new_run_id;
 use crate::recipe::{RecipeDoc, RecipeEntry, ShotStep, StepGroup, StepKind, WaterAmountKind};
 use crate::recipe_rules::{
-    EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule, resolve_steps,
+    CupDoseFrom, EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule,
+    resolve_steps,
 };
 use crate::recipe_view::{
     ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, RunScaleNote,
@@ -1003,6 +1004,49 @@ impl RecipeRun {
             .into_iter()
             .map(|v| v.label)
             .collect();
+    }
+
+    /// This cup's dose as the run holds it, grams; `None` = the recipe's.
+    #[must_use]
+    pub const fn cup_dose_g(&self) -> Option<f32> {
+        self.arm.cup.dose_g
+    }
+
+    /// The hand brew's first step, when this cup's dose is the hand brew's:
+    /// after a Shot step it was that shot's.
+    #[must_use]
+    pub fn brew_dose_step(&self) -> Option<usize> {
+        self.doc.brew.as_ref()?;
+        self.doc
+            .steps
+            .iter()
+            .position(|s| s.group() == StepGroup::Hand || matches!(s.kind, StepKind::Shot(_)))
+            .filter(|i| self.is_hand(*i))
+    }
+
+    /// Whether this cup's dose still goes to the hand brew (dual-scale.md
+    /// flow E): until its first hand step begins, by a tap or the first pour.
+    #[must_use]
+    pub fn brew_dose_open(&self) -> bool {
+        self.brew_dose_step().is_some_and(|i| {
+            self.phase == RunPhase::Armed
+                || (self.in_progress()
+                    && self.current < i
+                    && self.steps[i].status == StepStatus::Pending)
+        })
+    }
+
+    /// Sets this cup's dose while [`Self::brew_dose_open`]; `None` = the
+    /// recipe's. The targets still to come follow.
+    pub fn set_brew_dose(&mut self, dose: Option<(f32, CupDoseFrom)>) {
+        if !self.brew_dose_open() {
+            return;
+        }
+        let (dose_g, dose_from) =
+            dose.map_or((None, CupDoseFrom::Recipe), |(g, from)| (Some(g), from));
+        self.arm.cup.dose_g = dose_g;
+        self.arm.cup.dose_from = dose_from;
+        self.resolve();
     }
 
     // ── State ──
@@ -2529,7 +2573,11 @@ impl RecipeRun {
             if self.phase == RunPhase::Ended {
                 // That cup ended with the run (`CupEnded`): its shots are
                 // spent, so the next pull's target is the recipe's again.
-                arm.cup.poured.clear();
+                // Its dose went with it too.
+                arm.cup = ResolveCup {
+                    scales: arm.cup.scales.take(),
+                    ..ResolveCup::default()
+                };
             }
             *self = Self::arm(self.doc.clone(), arm, new_run_id(), now);
             self.carry_weights(weights);
@@ -2771,6 +2819,7 @@ impl RecipeRun {
             page: recipe_page(&self.doc),
             weighs_on: recipe_weighs_on(&self.doc),
             scale_note: None,
+            brew: self.resolved.brew.clone(),
             current: match self.phase {
                 RunPhase::Armed => steps.get(self.first_runnable()).map(|s| s.id.clone()),
                 RunPhase::Running | RunPhase::Paused => Some(self.step_id(self.current)),
