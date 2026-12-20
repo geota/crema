@@ -7,6 +7,10 @@
 //! whose time isn't from its weighed milk, and a steam across a dropped link
 //! don't.
 //!
+//! A quarter needs something to weigh against: only a flow with a guided or
+//! typed point learns. At any other, one early stop would be its whole
+//! calibration, or replace the estimate between its neighbours.
+//!
 //! One milk weigh gives one point at most. Milk steamed again wasn't done at
 //! the first stop, so that takes the point back; a purge of the wand counts
 //! for nothing. The user deletes one in the flow's list of points.
@@ -89,8 +93,7 @@ impl CremaCore {
             (Milk::Learned(at_ms), _) => machine.calibration.remove(at_ms),
             (_, Some(point)) => {
                 let at_ms = point.at_ms;
-                // At a fifth flow, or with no learned point to make room,
-                // there is nowhere to put it.
+                // Full, with no learned point to make room, it is refused.
                 let added = machine.calibration.add(point).is_ok();
                 if added {
                     self.steam_milk.learn.milk = Milk::Learned(at_ms);
@@ -118,8 +121,11 @@ impl CremaCore {
             return None;
         }
         let set = &t.machine()?.calibration;
-        let usual_s = steam_time(milk_g, flow_ml_s, DEFAULT_FINISH_C, set).map(|s| s.seconds);
-        if usual_s.is_ok_and(|s| record.steaming_s < s * MIN_SHARE) {
+        if !set.has_own_point_at(flow_ml_s) {
+            return None;
+        }
+        let usual = steam_time(milk_g, flow_ml_s, DEFAULT_FINISH_C, set).ok()?;
+        if record.steaming_s < usual.seconds * MIN_SHARE {
             return None;
         }
         Some(CalibrationPoint {
