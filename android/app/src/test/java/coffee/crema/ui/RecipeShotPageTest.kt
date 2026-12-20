@@ -101,7 +101,8 @@ class RecipeShotPageTest {
     }
 
     private fun arm() {
-        assertTrue(VmHarness.onMain("armed") { vm.recipeRun.arm(id) })
+        // The core refuses it while the last shot settles.
+        VmHarness.idleUntil("armed") { VmHarness.onMain("arm") { vm.recipeRun.arm(id) } }
         compose.waitForIdle()
     }
 
@@ -207,7 +208,24 @@ class RecipeShotPageTest {
 
     /** The curve is the run's own shot's, whatever its step says. */
     @Test
-    fun `a Shot step marked done, or a start cancelled, shows no earlier shot's curve`() {
+    fun `a Shot step skipped shows no earlier shot's curve`() {
+        brew(phone = false) { shot -> listOf(hand("s_one00001", "Warm"), shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
+        pour()
+        de1(2, 0)
+        arm()
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("running") { run.live }
+        vm.recipeAct(RunActionKind.Next)
+        VmHarness.idleUntil("at the shot") { run.view?.current == "s_shot0001" }
+        vm.recipeAct(RunActionKind.Skip)
+        VmHarness.idleUntil("skipped") { run.view?.current == "s_serve001" }
+        compose.waitForIdle()
+        assertTrue(run.live && vm.live.value.shotTelemetry.isNotEmpty())
+        stepPage("skipped", curve = false)
+    }
+
+    @Test
+    fun `a start cancelled shows no earlier shot's curve, and keeps the run's own`() {
         brew(phone = false) { shot -> listOf(shot("s_shot0001", 31), shot("s_shot0002", 40), hand("s_serve001", "Serve")) }
         // Before any run: not the recipe's shot, so its page stays.
         pour()
