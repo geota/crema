@@ -34,6 +34,7 @@ class FrameGoldenTest {
     private val samples: Map<String, Frame> = linkedMapOf(
         "welcome" to Frame.Welcome("Kitchen tablet", "primary", roster, scope = SCOPE_CONTROL),
         "welcome.mirror" to Frame.Welcome("Kitchen tablet", "primary", emptyList(), scope = SCOPE_MIRROR),
+        "welcome.hub-time" to Frame.Welcome("Kitchen tablet", "primary", emptyList(), scope = SCOPE_CONTROL, t = 123456789),
         "roster" to Frame.Roster(roster),
         "attach" to Frame.Attach(7, addr),
         "attached" to Frame.Attached(7, addr, "CONNECTED"),

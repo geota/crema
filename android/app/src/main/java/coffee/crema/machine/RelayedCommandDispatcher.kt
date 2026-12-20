@@ -134,7 +134,7 @@ class RelayedCommandDispatcher(
         MachineCommand.TareDoseScale -> "tared the dose scale"
         MachineCommand.StartDescale, MachineCommand.StartClean, MachineCommand.CancelMaintenance -> null
         // Its own message reaches the hub's user; the snapshot shows the rest.
-        is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe -> null
+        is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe, is MachineCommand.RecipeStep, is MachineCommand.EndRecipe -> null
         is MachineCommand.Config -> null
     }
 

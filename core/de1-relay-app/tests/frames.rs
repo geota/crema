@@ -41,15 +41,20 @@ fn samples() -> Vec<(&'static str, Frame)> {
             state: s("CONNECTED"),
         },
     ];
-    let welcome = |roster, scope: &str| Frame::Welcome {
+    let welcome = |roster, scope: &str, t| Frame::Welcome {
         primary_name: s("Kitchen tablet"),
         authority: s("primary"),
         roster,
         scope: s(scope),
+        t,
     };
     vec![
-        ("welcome", welcome(roster.clone(), "control")),
-        ("welcome.mirror", welcome(vec![], "mirror")),
+        ("welcome", welcome(roster.clone(), "control", None)),
+        ("welcome.mirror", welcome(vec![], "mirror", None)),
+        (
+            "welcome.hub-time",
+            welcome(vec![], "control", Some(123_456_789)),
+        ),
         ("roster", Frame::Roster { devices: roster }),
         (
             "attach",

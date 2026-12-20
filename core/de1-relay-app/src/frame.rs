@@ -41,6 +41,11 @@ pub enum Frame {
         /// `"control"` or `"mirror"`; required, and anything but
         /// `"control"` is view-only.
         scope: String,
+        /// The hub's monotonic clock as it sent this, ms, as a
+        /// [`Frame::Notify`]'s `t`: the remote can tell the hub's time (a
+        /// recipe tap carries it) before the DE1 has sent anything. `None`
+        /// from a hub before it.
+        t: Option<i64>,
     },
     /// The devices the hub holds, pushed when they change.
     Roster {
@@ -273,6 +278,13 @@ impl Writer {
         self
     }
 
+    fn opt_long(&mut self, key: &str, value: Option<i64>) -> &mut Self {
+        if let Some(v) = value {
+            self.long(key, v);
+        }
+        self
+    }
+
     fn devices(&mut self, key: &str, devices: &[DeviceInfo]) -> &mut Self {
         self.key(key);
         self.0.push('[');
@@ -310,11 +322,13 @@ pub fn encode_frame(frame: &Frame) -> String {
             authority,
             roster,
             scope,
+            t,
         } => w
             .str("primaryName", primary_name)
             .str("authority", authority)
             .devices("roster", roster)
-            .str("scope", scope),
+            .str("scope", scope)
+            .opt_long("t", *t),
         Frame::Roster { devices } => w.devices("devices", devices),
         Frame::Attach { id, address }
         | Frame::Detach { id, address }
@@ -438,6 +452,13 @@ impl Fields<'_> {
         json::parse_long(content).or_else(|e| bad(format!("{}: '{key}': {e}", self.type_name)))
     }
 
+    fn opt_long(&self, key: &str) -> Result<Option<i64>, FrameError> {
+        match self.field(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => self.long(key).map(Some),
+        }
+    }
+
     fn devices(&self, key: &str) -> Result<Vec<DeviceInfo>, FrameError> {
         let Some(v) = self.field(key) else {
             return self.missing(key);
@@ -505,6 +526,7 @@ pub fn decode_frame(text: &str) -> Result<Decoded, FrameError> {
             authority: f.str("authority")?,
             roster: f.devices("roster")?,
             scope: f.str("scope")?,
+            t: f.opt_long("t")?,
         },
         "roster" => Frame::Roster {
             devices: f.devices("devices")?,

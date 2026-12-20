@@ -2,6 +2,7 @@ package coffee.crema.machine
 
 import coffee.crema.core.HotWaterDose
 import coffee.crema.core.MachineRequest
+import coffee.crema.core.RelayRecipeStepAction
 import coffee.crema.profiles.ProfileBounds
 
 /**
@@ -115,6 +116,18 @@ sealed interface MachineCommand {
      * machine or a step.
      */
     data class SetActiveRecipe(val id: String) : Control
+
+    /**
+     * A remote's tap on the hub's recipe run (recipes-unified §7.1): what it
+     * asks of [step] of [run], the ones it showed, at [tappedMs] on the hub's
+     * clock. The hub's core decodes and applies the frame as it came
+     * (`hub_apply_relay_command`), and refuses one on a step since left or
+     * one the link held back.
+     */
+    data class RecipeStep(val run: String, val step: String, val action: RelayRecipeStepAction, val tappedMs: ULong) : Control
+
+    /** End the hub's recipe run, from the [step] shown: as [RecipeStep]. */
+    data class EndRecipe(val run: String, val step: String, val tappedMs: ULong) : Control
 
     /** Select the active profile. A primary refuses an id its library lacks. */
     data class SetActiveProfile(val id: String) : Config

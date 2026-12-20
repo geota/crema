@@ -52,6 +52,7 @@ pub enum RelayFrame {
         authority: String,
         roster: Vec<RelayDeviceInfo>,
         scope: String,
+        t: Option<i64>,
     },
     /// The hub's devices.
     Roster { devices: Vec<RelayDeviceInfo> },
@@ -131,11 +132,13 @@ impl From<RelayFrame> for app::Frame {
                 authority,
                 roster,
                 scope,
+                t,
             } => Self::Welcome {
                 primary_name,
                 authority,
                 roster: roster.into_iter().map(Into::into).collect(),
                 scope,
+                t,
             },
             RelayFrame::Roster { devices } => Self::Roster {
                 devices: devices.into_iter().map(Into::into).collect(),
@@ -208,11 +211,13 @@ impl From<app::Frame> for RelayFrame {
                 authority,
                 roster,
                 scope,
+                t,
             } => Self::Welcome {
                 primary_name,
                 authority,
                 roster: roster.into_iter().map(Into::into).collect(),
                 scope,
+                t,
             },
             app::Frame::Roster { devices } => Self::Roster {
                 devices: devices.into_iter().map(Into::into).collect(),

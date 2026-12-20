@@ -5544,6 +5544,12 @@ impl CremaBridge {
     pub fn recipe_action_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_action_json(&request)))
     }
+    /// A remote's `recipeStep` or `endRecipe` on this hub (§7.1): the
+    /// `control` frame's method and args as they came, with this cut's
+    /// facts. The only way a remote's tap reaches the run.
+    pub fn hub_apply_relay_command_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.hub_apply_relay_command_json(&request)))
+    }
     /// [`Self::recipe_action_json`] with an expected refusal as an ordinary
     /// result, `{"refused": message}`: it changed nothing and sent nothing.
     pub fn recipe_action_outcome_json(&self, request: String) -> Result<String, CremaError> {

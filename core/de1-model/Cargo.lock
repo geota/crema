@@ -140,6 +140,7 @@ dependencies = [
  "de1-grinder",
  "de1-history",
  "de1-protocol",
+ "de1-relay-app",
  "de1-scale",
  "de1-thermometer",
  "serde",
@@ -211,6 +212,14 @@ dependencies = [
  "serde",
  "thiserror",
  "typeshare-annotation",
+]
+
+[[package]]
+name = "de1-relay-app"
+version = "0.1.0"
+dependencies = [
+ "de1-domain",
+ "serde_json",
 ]
 
 [[package]]
