@@ -90,13 +90,22 @@ class RecipePicksVmTest {
     private fun act(vm: MainViewModel, kind: RunActionKind) =
         assertTrue(VmHarness.onMain("$kind") { vm.recipeRun.act(kind) }, "$kind")
 
-    private fun <T> tap(vm: MainViewModel, block: () -> T): T =
-        VmHarness.onMain("the pick") { block() }.also { VmHarness.drainCoreLane(vm); VmHarness.idle() }
+    /** An arm once the route takes input: what a run just ended may still be landing (a busy refusal). */
+    private fun arm(vm: MainViewModel, id: String, startOnPour: Boolean = true): Boolean {
+        VmHarness.idleUntil("the route takes input") { VmHarness.library(vm).recipeInputSettled }
+        return VmHarness.onMain("arm") { vm.recipeRun.arm(id, startOnPour) }
+    }
+
+    /** A pick, as a person makes it: after what the last action cut has landed in the library. */
+    private fun <T> tap(vm: MainViewModel, block: () -> T): T {
+        VmHarness.idleUntil("the library takes writes") { !VmHarness.library(vm).recipeLibraryBlockedForTest }
+        return VmHarness.onMain("the pick") { block() }.also { VmHarness.drainCoreLane(vm); VmHarness.idle() }
+    }
 
     /** Recipe "first" picked and armed: a hand step, then a shot. */
     private fun armed(vm: MainViewModel): String = store(vm, "first", instruction, shot(vm)).also { id ->
         tap(vm) { vm.pickRecipe(id) }
-        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(id, startOnPour = false) })
+        assertTrue(arm(vm, id, startOnPour = false))
         VmHarness.idle()
         assertEquals(RunPhase.Armed, run(vm)?.phase)
     }
@@ -215,7 +224,7 @@ class RecipePicksVmTest {
         undo(vm)
         assertEquals(third, state(vm).activeRecipeId)
 
-        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(third, startOnPour = false) })
+        assertTrue(arm(vm, third, startOnPour = false))
         tap(vm) { vm.pickRecipe(second) }
         de1(vm, 5)
         undo(vm)
@@ -234,7 +243,7 @@ class RecipePicksVmTest {
             VmHarness.idleUntil("fed") { VmHarness.library(vm).recipeInputSettled }
         }
         tap(vm) { vm.pickRecipe(left) }
-        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(left) })
+        assertTrue(arm(vm, left))
         assertTrue(tap(vm) { vm.pickRecipe(other) })
         assertEquals(other, state(vm).activeRecipeId)
         assertNotNull(state(vm).recipePickUndo)
@@ -284,7 +293,7 @@ class RecipePicksVmTest {
         assertNull(state(vm).recipePickUndo)
 
         tap(vm) { vm.setActiveBean("a") }
-        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm("recipe:first", startOnPour = false) })
+        assertTrue(arm(vm, "recipe:first", startOnPour = false))
         act(vm, RunActionKind.Start)
         act(vm, RunActionKind.Next)
         val live = run(vm)?.runId
@@ -302,7 +311,7 @@ class RecipePicksVmTest {
         val id = store(vm, "house", instruction,
             """{"id":"s_shot0000","kind":"shot","profile":{"type":"beanProfile","fallbackId":"${state(vm).profiles.first().id}","fallbackName":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}""")
         tap(vm) { vm.pickRecipe(id) }
-        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(id, startOnPour = false) })
+        assertTrue(arm(vm, id, startOnPour = false))
         act(vm, RunActionKind.Start)
         act(vm, RunActionKind.Next)
         val runId = run(vm)!!.runId!!
