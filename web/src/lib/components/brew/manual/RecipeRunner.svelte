@@ -17,6 +17,10 @@
 	 * - Before the run moves (no run, or armed): one card, the recipe and its
 	 *   steps, nothing else (Android's ready card, #1060): no clock at 0:00, no
 	 *   second card saying the same.
+	 * - A recipe that weighs on the dose scale (#877): the ready card shows that
+	 *   scale's live weight and a Tare button (Crema never tares it by itself),
+	 *   the tile its weight and flow, and the step card the core's note when it
+	 *   drops or comes back.
 	 * - A finished run's Done card in place of the runner: its recipe, total
 	 *   time, step lines, the History row's rating and Notes in History, with
 	 *   a close button. The next cup the core arms under it isn't shown; the
@@ -26,9 +30,12 @@
 	 */
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
-	import { ClockCounts, RunActionKind, RunPhase, StepKindName, StepStatus, type StepView } from '#lib/core/crema-core.js';
+	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
+	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
+	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, StepStatus, type StepView } from '#lib/core/crema-core.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
-	import { previewSteps, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { previewSteps, recipeWeighsOn, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 	import { methodLabel } from '#lib/brew/methods.js';
 	import type { ShotRow } from '#lib/history/model.js';
 	import StarRating from '#lib/components/common/StarRating.svelte';
@@ -48,7 +55,8 @@
 		weightG,
 		flowGs,
 		onTare,
-		tareFlash = false
+		tareFlash = false,
+		dose = null
 	}: {
 		run: RecipeRun;
 		/** Brew's selected recipe: the ready card's, before a run of it is armed. */
@@ -58,20 +66,27 @@
 		onRate?: (id: string, rating: number) => void;
 		/** Open the row in History, for its notes. */
 		onNotes?: (id: string) => void;
+		/** The brew scale: whether it is connected, and what it reads. */
 		connected: boolean;
-		/** Live net weight, grams, from the scale the recipe weighs on. */
 		weightG: number | null;
 		flowGs: number | null;
 		onTare?: () => void;
 		tareFlash?: boolean;
+		/** The dose scale, for a recipe that weighs on it. */
+		dose?: { connected: boolean; weightG: number | null; flowGs: number | null; onTare: () => void } | null;
 	} = $props();
 
 	const prefs = $derived(getSettingsStore().current);
 	const view = $derived(run.view);
 	const current = $derived(run.current);
-	const weightM = $derived(convertWeight(connected ? weightG : null, prefs.weightUnit));
+	/** The run weighs on the dose scale: the tile is that scale's. */
+	const runOnDose = $derived(runWeighsOn(view) === DeviceRole.DoseScale);
+	const doseG = $derived(dose?.connected && dose.weightG != null ? Math.max(0, dose.weightG) : null);
+	const doseM = $derived(convertWeight(doseG, prefs.weightUnit));
+	const weightM = $derived(runOnDose ? doseM : convertWeight(connected ? weightG : null, prefs.weightUnit));
 	const targetM = $derived(convertWeight(current?.target?.g ?? null, prefs.weightUnit));
-	const flowVal = $derived(connected && flowGs != null && Number.isFinite(flowGs) ? flowGs.toFixed(1) : '—');
+	const liveFlow = $derived(runOnDose ? (dose?.connected ? dose.flowGs : null) : connected ? flowGs : null);
+	const flowVal = $derived(liveFlow != null && Number.isFinite(liveFlow) ? liveFlow.toFixed(1) : '—');
 
 	/** The run that just finished, in place of the runner. */
 	const finished = $derived(run.finished);
@@ -87,6 +102,8 @@
 		const k = view?.steps?.[0]?.kind;
 		return k === StepKindName.Bloom || k === StepKindName.Pour;
 	});
+	/** The ready card's recipe weighs on the dose scale: only Start starts it, armed or not. */
+	const readyOnDose = $derived((recipe ? recipeWeighsOn(recipe.id) : runWeighsOn(view)) === DeviceRole.DoseScale);
 	const readySteps = $derived<StepView[]>(armedHere ? (view?.steps ?? []) : recipe ? previewSteps(recipe.id) : []);
 	const readyName = $derived(recipe?.name ?? view?.recipeName ?? 'Recipe');
 	// A recipe of mixed steps has no method: no label, never "Steps".
@@ -113,6 +130,10 @@
 	function mss(s: number): string {
 		return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 	}
+	/** The core's word on the run's scale: lost, back, or back with another zero (#877). */
+	const scaleNote = $derived(view?.scaleNote ?? null);
+	/** While that scale's weight says nothing, neither does the step's target: only a time left is shown. */
+	const blind = $derived(scaleNote != null && scaleNote.kind !== RunScaleNoteKind.Back);
 	const stepCountsDown = $derived(view?.stepClock?.counts === ClockCounts.Down);
 
 	const STATUS_LABEL: Partial<Record<StepStatus, string>> = {
@@ -190,7 +211,19 @@
 			<section class="rr-sheet" data-testid="recipe-run-ready">
 				{#if readyMethod}<div class="t-eyebrow rr-accent">{readyMethod}</div>{/if}
 				<h2 class="rr-title">{readyName}</h2>
-				{#if armedHere && startsOnPour}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
+				{#if readyOnDose}
+					<p class="rr-note">Tap Start when you pour</p>
+					<div class="rr-scale" data-testid="recipe-ready-dose">
+						<span class="rr-dot" class:is-on={dose?.connected} aria-hidden="true"></span>
+						{#if dose?.connected}
+							<span>Dose scale</span>
+							<span class="rr-scale-g">{doseM.value} {doseM.unit}</span>
+							<button type="button" class="rr-btn rr-scale-tare" onclick={dose.onTare}>Tare</button>
+						{:else}
+							<span class="rr-scale-off">The dose scale isn’t connected. Connect it, or start now and tap Next yourself.</span>
+						{/if}
+					</div>
+				{:else if armedHere && startsOnPour}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
 				{#if readySteps.length > 0}
 					<ol class="rr-ready-steps">
 						{#each readySteps as s (s.id)}
@@ -217,7 +250,7 @@
 		<div class="crema-readouts mb-tiles">
 			<ChannelReadout
 				icon="scales"
-				label="WEIGHT"
+				label={runOnDose ? 'DOSE SCALE' : 'WEIGHT'}
 				value={weightM.value}
 				unit={weightM.unit}
 				color="var(--tel-weight)"
@@ -237,12 +270,18 @@
 						{#if current.body}<p class="rr-body">{current.body}</p>{/if}
 						<!-- The time left on a timed step, else the step's target: never a second
 						     elapsed clock, the big clock is the run's (Android's stepFigure). -->
+						{#if scaleNote}
+							<p class="rr-scale-note" data-kind={scaleNote.kind} data-testid="recipe-scale-note">
+								{#if scaleNote.kind === RunScaleNoteKind.Back}<CheckIcon aria-hidden="true" />{:else}<WarningIcon aria-hidden="true" />{/if}
+								<span><b>{scaleNote.title}</b>{#if scaleNote.body}{' '}{scaleNote.body}{/if}</span>
+							</p>
+						{/if}
 						{#if stepCountsDown && run.stepClockMs != null}
 							<div class="rr-clock">{countdown(run.stepClockMs)} <span class="rr-clock-unit">left</span></div>
-						{:else if current.primary}
+						{:else if current.primary && !blind}
 							<div class="rr-clock">{current.primary}</div>
 						{/if}
-						{#if current.progress != null}
+						{#if current.progress != null && (!blind || stepCountsDown)}
 							<div class="rr-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(current.progress * 100)}>
 								<span style="width:{Math.min(100, Math.max(0, current.progress * 100))}%"></span>
 							</div>
@@ -395,6 +434,52 @@
 	}
 	.rr-body {
 		color: var(--fg-2);
+	}
+	.rr-scale {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		min-height: 32px;
+		font-size: 14px;
+		color: var(--fg-1);
+	}
+	.rr-dot {
+		flex: none;
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--warning);
+	}
+	.rr-dot.is-on {
+		background: var(--success);
+	}
+	.rr-scale-g {
+		font-family: var(--font-mono);
+		font-size: 16px;
+		font-variant-numeric: tabular-nums;
+		color: var(--tel-weight);
+	}
+	.rr-scale-tare {
+		margin-left: auto;
+	}
+	.rr-scale-off {
+		color: var(--warning);
+	}
+	.rr-scale-note {
+		margin: 0;
+		display: flex;
+		gap: 8px;
+		font-size: 14px;
+		color: var(--fg-1);
+	}
+	.rr-scale-note :global(svg) {
+		flex: none;
+		margin-top: 2px;
+		font-size: 18px;
+		color: var(--warning);
+	}
+	.rr-scale-note[data-kind='back'] :global(svg) {
+		color: var(--success);
 	}
 	.rr-progress {
 		height: 4px;

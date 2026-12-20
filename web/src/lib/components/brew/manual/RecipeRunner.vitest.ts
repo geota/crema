@@ -5,15 +5,16 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { ClockCounts, RunActionKind, RunPhase, StepGroup, StepKindName, StepStatus, type BrewRecipe, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepGroup, StepKindName, StepStatus, type BrewRecipe, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
 import type { FinishedRun, RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import type { ShotRow } from '#lib/history/model.js';
 import RecipeRunner from './RecipeRunner.svelte';
 
-const preview = vi.hoisted(() => ({ steps: [] as unknown[] }));
+const preview = vi.hoisted(() => ({ steps: [] as unknown[], weighsOn: 'cupScale' }));
 vi.mock('#lib/brew/recipe-run.svelte.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/brew/recipe-run.svelte.js')>()),
-	previewSteps: () => preview.steps
+	previewSteps: () => preview.steps,
+	recipeWeighsOn: () => preview.weighsOn
 }));
 
 function step(id: string, n: number, status: StepStatus, extra: Partial<StepView> = {}): StepView {
@@ -206,6 +207,67 @@ describe('RecipeRunner', () => {
 		} finally {
 			preview.steps = [];
 		}
+	});
+
+	describe('a recipe on the dose scale (#877)', () => {
+		const pour = step('s1', 1, StepStatus.Current, { primary: 'to 150 g', progress: 0.6, target: { mode: 'total', g: 150 } as never });
+		const dose = (extra = {}) => ({ connected: true, weightG: 96, flowGs: 4.2, onTare: vi.fn(), ...extra });
+		const text = (t: HTMLElement, id: string) => t.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim();
+		const tile = (t: HTMLElement) => t.querySelector('.crema-readout')!.textContent!.replace(/\s+/g, ' ').trim();
+		const onDose = (view: Partial<RecipeRunView> = {}, extra = {}) =>
+			fakeRun({ weighsOn: DeviceRole.DoseScale, current: 's1', steps: [pour], ...view }, extra).run;
+
+		afterEach(() => (preview.weighsOn = 'cupScale'));
+
+		it("the ready card shows that scale's weight and a Tare button, armed or not", () => {
+			preview.weighsOn = DeviceRole.DoseScale;
+			const { run } = fakeRun({ steps: [] }, { view: null, live: false });
+			const d = dose({ weightG: 0 });
+			const t = render(run, { recipe: RECIPE, dose: d });
+			expect(t.querySelector('[data-testid="recipe-run-ready"] .rr-note')?.textContent).toBe('Tap Start when you pour');
+			expect(text(t, 'recipe-ready-dose')).toBe('Dose scale 0.0 g Tare');
+			expect(d.onTare).not.toHaveBeenCalled();
+			t.querySelector<HTMLButtonElement>('[data-testid="recipe-ready-dose"] button')!.click();
+			expect(d.onTare).toHaveBeenCalledOnce();
+		});
+
+		it('the ready card says when that scale is not connected, whatever the brew scale does', () => {
+			preview.weighsOn = DeviceRole.DoseScale;
+			const { run } = fakeRun({ steps: [] }, { view: null, live: false });
+			const t = render(run, { recipe: RECIPE, dose: dose({ connected: false, weightG: null }) });
+			expect(text(t, 'recipe-ready-dose')).toBe('The dose scale isn’t connected. Connect it, or start now and tap Next yourself.');
+			expect(t.querySelector('[data-testid="recipe-ready-dose"] button')).toBeNull();
+		});
+
+		it("the tile is the dose scale's, with no reading while it is gone", () => {
+			const t = render(onDose(), { dose: dose() });
+			expect(tile(t)).toBe('DOSE SCALE 96.0 g target 150.0 g FLOW 4.2 g/s');
+			unmount(component!);
+			document.body.innerHTML = '';
+			// The brew scale (12 g) never stands in.
+			expect(tile(render(onDose(), { dose: dose({ connected: false }) }))).toBe('DOSE SCALE — g target 150.0 g FLOW — g/s');
+		});
+
+		it('a lost scale hides the weight figure and bar, and keeps a countdown', () => {
+			const scaleNote = { kind: RunScaleNoteKind.Lost, title: 'Dose scale lost at 96 g.', body: 'The brew goes on.' };
+			const t = render(onDose({ scaleNote }), { dose: dose({ connected: false }) });
+			expect(text(t, 'recipe-scale-note')).toBe('Dose scale lost at 96 g. The brew goes on.');
+			expect(t.querySelector('.rr-clock')).toBeNull();
+			expect(t.querySelector('.rr-progress')).toBeNull();
+			unmount(component!);
+			document.body.innerHTML = '';
+			const stepClock = { remainingMs: 30_000, atMs: 0, running: true, counts: ClockCounts.Down };
+			const timed = render(onDose({ scaleNote, stepClock }), { dose: dose({ connected: false }) });
+			expect(timed.querySelector('.rr-clock')?.textContent).toContain('0:30');
+			expect(timed.querySelector('.rr-progress')).not.toBeNull();
+		});
+
+		it('back, the note sits above the usual figure and bar', () => {
+			const t = render(onDose({ scaleNote: { kind: RunScaleNoteKind.Back, title: 'The dose scale is back.' } }), { dose: dose() });
+			expect(text(t, 'recipe-scale-note')).toBe('The dose scale is back.');
+			expect(t.querySelector('.rr-clock')?.textContent).toBe('to 150 g');
+			expect(t.querySelector('.rr-progress')).not.toBeNull();
+		});
 	});
 
 	it('says when recipe input stopped and needs a reload', () => {

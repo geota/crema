@@ -67,7 +67,7 @@ test('StoreSelection stores the keys only, and a Skip queued behind it never end
 	const { RecipeRun } = await import('./recipe-run.svelte');
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app, weighScaleConnected: () => false });
+		run = new RecipeRun({ app: () => app, scaleConnected: () => false });
 	});
 	try {
 		const core = (app as unknown as { core: import('#lib/core/index.js').CremaCore }).core;

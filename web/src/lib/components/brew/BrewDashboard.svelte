@@ -157,7 +157,7 @@
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import { docPickerRow, docRecipeLine, RecipeRun, samePress, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
-	import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
+	import { DeviceRole, RunActionKind, RunPhase } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import LogBrewDialog from '#lib/components/brewlog/LogBrewDialog.svelte';
@@ -1518,7 +1518,7 @@
 	 */
 	const recipeRun = new RecipeRun({
 		app: () => app,
-		weighScaleConnected: () => scaleConnected,
+		scaleConnected: (role) => (role === DeviceRole.DoseScale ? doseScale.state === 'ready' : scaleConnected),
 		recipeId: () => selection.runnerRecipe?.id ?? null
 	});
 	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
@@ -2479,6 +2479,13 @@
 		}
 		tapTare();
 	}
+	/** The dose scale as the recipe runner shows it, for a recipe that weighs on it (#877). */
+	const runnerDose = $derived({
+		connected: doseScale.state === 'ready',
+		weightG: doseScale.weight,
+		flowGs: doseScale.flow,
+		onTare: () => tapChip(ScaleRole.Dose)
+	});
 	/** The weight tile's tap tares the scale it shows: the dose scale's whenever it's up. */
 	const chipTappable = $derived(chip.scale === 'dose' ? doseScale.state === 'ready' : tareOnTap || tareRefused);
 	/** Manual's weight tile tares before the brew (never mid-brew: the targets would shift). */
@@ -2802,6 +2809,7 @@
 							weightG={ui.scaleWeight}
 							flowGs={ui.scaleFlow}
 							onTare={tapTareManual}
+							dose={runnerDose}
 						/>
 					{:else}
 						<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
@@ -3037,6 +3045,7 @@
 					flowGs={ui.scaleFlow}
 					onTare={tapTareManual}
 					tareFlash={tarePulse}
+					dose={runnerDose}
 				/>
 				{:else}
 				<ManualBrew
