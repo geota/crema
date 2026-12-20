@@ -11423,7 +11423,7 @@ export interface SteamCalibrationFlow {
 
 /** The connected DE1's steam calibration as Settings shows it. */
 export interface SteamCalibrationSummary {
-	/** The calibrated flows, lowest first. */
+	/** The calibrated flows, highest first. */
 	flows: SteamCalibrationFlow[];
 	/** The stops recorded, at most 500. */
 	stops: number;
