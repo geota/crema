@@ -63,11 +63,11 @@ test('a tap waiting behind device input and ticks is taken, and only on the step
 	const stop = $effect.root(() => { run = new RecipeRun({ app: () => app, scaleConnected: () => false, recipeId: () => RECIPE.id }); });
 	const told = () => getToasts().map((t) => t.message).filter((m) => !m.startsWith('Scale battery'));
 	const at = () => app.localRecipeView!.current;
-	/** The store busy while `during` queues input, 200 ms apart; then everything settles. */
-	const whileSaving = async (during: (() => Promise<unknown>)[]) => {
+	/** The store busy for `ms`, then while `during` queues input, 200 ms apart; then everything settles. */
+	const whileSaving = async (during: (() => Promise<unknown>)[], ms = 1) => {
 		let free!: () => void;
 		const held = recipe.exclusive(() => new Promise<void>((r) => (free = r)));
-		await vi.advanceTimersByTimeAsync(1);
+		await vi.advanceTimersByTimeAsync(ms);
 		const queued: Promise<unknown>[] = [];
 		for (const input of during) {
 			queued.push(input());
@@ -97,6 +97,13 @@ test('a tap waiting behind device input and ticks is taken, and only on the step
 		expect(app.localRecipeView!.phase).toBe(RunPhase.Paused);
 		await whileSaving([tick, () => run.act(RunActionKind.Resume), tick]);
 		expect(app.localRecipeView!.phase).toBe(RunPhase.Running);
+		// The core's clock already past the tap's own time: the tap counts as now.
+		for (const [action, then] of [[RunActionKind.Next, 's_hand0003'], [RunActionKind.Back, 's_hand0002']] as const) {
+			await drive(core.onTick(performance.now() + 5_000));
+			await drive(run.act(action));
+			expect(at(), action).toBe(then);
+			await vi.advanceTimersByTimeAsync(5_000);
+		}
 		expect(told()).toEqual([]);
 
 		// The timed step ends by itself before the tap's turn: the tap was on that step.
@@ -109,8 +116,7 @@ test('a tap waiting behind device input and ticks is taken, and only on the step
 					? app.localRecipeRunnerAction({ runId, action: RunActionKind.Back, stepId: 's_hand0004' })
 					: app.localRecipeHandAction({ runId, action: RunActionKind.Next, stepId: at()! }))).toBeNull();
 			}
-			await vi.advanceTimersByTimeAsync(31_000);
-			await whileSaving([tick, () => run.act(action)]);
+			await whileSaving([tick, () => run.act(action)], 31_000);
 			expect(at(), action).toBe('s_hand0004');
 			expect(app.localRecipeView!.phase, action).toBe(RunPhase.Running);
 			// The last one's message has gone by now.
