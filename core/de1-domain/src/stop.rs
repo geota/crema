@@ -935,12 +935,13 @@ mod tests {
     const LEAD_S: f32 = 0.75;
 
     /// What the cup held when a stop on `target`, with a 0.75 s look-ahead,
-    /// fired on `readings`: when each was weighed and when it arrived, ms.
+    /// fired on `readings`, and whether a return cleared the history first.
+    /// Each reading is when it was weighed and when it arrived, ms.
     fn cup_at_stop(
         target: f32,
         readings: impl Iterator<Item = (u64, u64)>,
         cup: impl Fn(u64) -> f32,
-    ) -> f32 {
+    ) -> (f32, bool) {
         let targets = StopTargets {
             weight: Some(target),
             volume: None,
@@ -951,14 +952,15 @@ mod tests {
             ..immediate_config()
         };
         let mut stop = AutoStop::new(targets, config, Duration::ZERO);
-        let mut last = None;
+        let (mut last, mut cleared) = (None, false);
         for (weighed, arrives) in readings {
             if last.is_some_and(|last| arrives - last > 1_000) {
                 stop.on_return(cup(weighed), ms(arrives));
+                cleared |= stop.flow.newest().is_none();
             }
             last = Some(arrives);
             if stop.on_weight(cup(weighed), ms(arrives)).is_some() {
-                return cup(arrives);
+                return (cup(arrives), cleared);
             }
         }
         panic!("no stop on {target} g");
@@ -967,31 +969,37 @@ mod tests {
     /// A scale's readings every `own` ms, quiet from 10 s for `gap` ms, then
     /// the readings it queued `spacing` ms apart until they come live.
     fn with_backlog(own: u64, gap: u64, spacing: u64) -> impl Iterator<Item = (u64, u64)> {
-        (8_000_u64..40_000)
-            .step_by(usize::try_from(own).unwrap())
-            .map(move |weighed| match weighed.checked_sub(10_000 + own) {
+        (0..160).map(move |n| {
+            let weighed = 10_000 + own * n - own * 20;
+            match weighed.checked_sub(10_000 + own) {
                 Some(after) => (weighed, weighed.max(10_000 + gap + after / own * spacing)),
                 None => (weighed, weighed),
-            })
+            }
+        })
     }
 
-    /// #1111: a return that starts the estimate again can open on the gap's
-    /// backlog. Its readings, weighed over the whole gap and sent 1 to 60 ms
-    /// apart, read as a burst of flow on the empty window (1.6 g in 70 ms),
-    /// and the lead stopped the shot 8 g early. Whatever the pour's flow, the
+    /// #1111: a return that clears the history can open on the gap's backlog.
+    /// Its readings, weighed over the whole gap and sent 1 to 60 ms apart,
+    /// read as a burst of flow on the empty window (1.6 g in 70 ms), and the
+    /// lead stopped the shot up to 8 g early. Whatever the pour's flow, the
     /// gap and the spacing, the stop now comes at most 1.5 g early, and at
     /// most 0.5 g after the first reading that shows the target less the
-    /// pour's own lead: a backlog never holds the stop back either.
+    /// pour's own lead.
     #[test]
-    fn a_gaps_backlog_stops_the_shot_neither_early_nor_late() {
-        for flow in [1.0_f32, 2.0, 2.5, 3.0, 4.0] {
+    fn a_backlog_on_a_cleared_history_stops_the_shot_in_time() {
+        let mut checked = 0;
+        for flow in [2.0_f32, 2.5, 3.0, 4.0] {
             let cup = |t: u64| 28.0 + flow * (ms(t).as_secs_f32() - 10.0);
             for spacing in [1, 5, 15, 20, 30, 45, 60] {
-                for gap in (300..=3_000).step_by(300) {
+                for gap in (1_200..=3_000).step_by(300) {
                     for over in (1..40_u8).step_by(3) {
                         let due = 28.2 + f32::from(over) * 0.3;
-                        let at =
+                        let (at, cleared) =
                             cup_at_stop(due + flow * LEAD_S, with_backlog(100, gap, spacing), cup);
+                        if !cleared {
+                            continue;
+                        }
+                        checked += 1;
                         let shown = with_backlog(100, gap, spacing)
                             .find(|&(weighed, _)| cup(weighed) >= due)
                             .map(|(_, arrives)| cup(arrives))
@@ -1003,30 +1011,46 @@ mod tests {
                 }
             }
         }
+        assert!(checked > 1_000, "{checked} returns cleared the history");
     }
 
     /// #1111: a pour that starts during the stall. The cup was flat at 30 g,
     /// so the backlog alone says the target is near, and each of its readings
-    /// counts: dropping them stopped a 36 g shot at 46 g.
+    /// counts. Passes on the version before #1111 too: it pins that no
+    /// reading is dropped, which stopped a 36 g shot at 46 g.
     #[test]
     fn a_backlog_already_over_the_target_stops_the_shot() {
         let cup = |t: u64| 30.0 + 4.0 * (ms(t).as_secs_f32() - 10.0).max(0.0);
-        let at = cup_at_stop(36.0, with_backlog(100, 1_500, 60), cup);
+        let (at, _) = cup_at_stop(36.0, with_backlog(100, 1_500, 60), cup);
         assert!(at < 38.5, "{at} g");
     }
 
     /// #1111: a 5 Hz scale that comes back at a faster pace, its readings
-    /// live. They count from the first: ignored as a backlog, they let a 36 g
-    /// shot run to 41 g after a 610 ms gap, and to over 50 g after 2 s.
+    /// live. Passes on the version before #1111 too: it pins that they count
+    /// from the first. Ignored as a backlog, they let a 36 g shot run to 41 g
+    /// after a 610 ms gap, and to over 50 g after 2 s.
     #[test]
     fn live_readings_at_a_new_pace_stop_the_shot_in_time() {
         for (gap, starts) in [(610, 10_000), (2_000, 12_000)] {
             let cup = |t: u64| 30.0 + 4.0 * ms(t.saturating_sub(starts)).as_secs_f32();
             let before = (8_000..=10_000).step_by(200);
             let after = (10_000 + gap..40_000).step_by(145);
-            let at = cup_at_stop(36.0, before.chain(after).map(|t| (t, t)), cup);
+            let readings = before.chain(after).map(|t| (t, t));
+            let (at, _) = cup_at_stop(36.0, readings, cup);
             assert!((34.0..37.0).contains(&at), "{at} g after a {gap} ms gap");
         }
+    }
+
+    /// #1111: a 250 ms scale quiet for 800 ms keeps its history, so its
+    /// backlog isn't spaced. Passes on the version before #1111 too: it pins
+    /// the rule's scope, as spacing there stopped the shot 2.2 g early.
+    #[test]
+    fn a_short_stall_keeps_its_history_and_its_stop() {
+        let cup = |t: u64| 26.0 + 5.0 * (ms(t).as_secs_f32() - 10.0);
+        let (at, cleared) = cup_at_stop(36.0, with_backlog(250, 800, 1), cup);
+        assert!(!cleared);
+        // The target less the pour's 3.75 g of look-ahead.
+        assert!((at - 32.25).abs() < 0.05, "{at} g");
     }
 
     #[test]
