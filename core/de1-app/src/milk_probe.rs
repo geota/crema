@@ -54,8 +54,8 @@ use de1_domain::session::ActiveMode;
 use de1_domain::start_policy::ghc_byte;
 use de1_domain::stop::{StopCause, StopState};
 use de1_domain::{
-    DEFAULT_FINISH_C, MilkDisarmReason, MilkLeadModel, STEAM_TIME_MAX_S, StopReason,
-    probe_backstop_s, steam_is_flowing,
+    MilkDisarmReason, MilkLeadModel, STEAM_TIME_MAX_S, StopReason, probe_backstop_s,
+    steam_is_flowing,
 };
 use de1_protocol::{
     BengleShotSample, MachineState, MmrRegister, StateInfo, TARGET_MILK_TEMP_MAX_RAW,
@@ -240,10 +240,10 @@ struct FinishedMilk {
 }
 
 /// The milk probe's state. Survives a DE1 reset but for what the DE1 link
-/// owned ([`MilkProbe::link_lost`]).
-#[derive(Debug)]
+/// owned ([`MilkProbe::link_lost`]) and the target.
+#[derive(Debug, Default)]
 pub(crate) struct MilkProbe {
-    /// The Steam card's "Stop at", °C. `None`: no stop.
+    /// The Steam card's "Stop at", °C. `None`, as it starts: no stop.
     target_c: Option<f32>,
     ble: Option<BleProbe>,
     wired: Option<WiredProbe>,
@@ -260,25 +260,6 @@ pub(crate) struct MilkProbe {
     finished: Option<FinishedMilk>,
     leads: MilkLeadModel,
     view: Option<MilkProbeView>,
-}
-
-impl Default for MilkProbe {
-    fn default() -> Self {
-        Self {
-            target_c: Some(DEFAULT_FINISH_C),
-            ble: None,
-            wired: None,
-            generation: 0,
-            selected: None,
-            last: None,
-            firmware: FirmwareTarget::default(),
-            session: None,
-            return_check: false,
-            finished: None,
-            leads: MilkLeadModel::default(),
-            view: None,
-        }
-    }
 }
 
 impl MilkProbe {
@@ -339,9 +320,10 @@ impl MilkProbe {
     }
 
     /// [`CremaCore::reset`]: no steam session survives. A finished one waits
-    /// on for its record.
+    /// on for its record. The stop is off again until a shell turns it on.
     pub(crate) fn reset(&mut self) {
         self.link_lost();
+        self.target_c = None;
         self.session = None;
         self.return_check = false;
         self.selected = self.choose();
@@ -360,11 +342,12 @@ impl CremaCore {
     // ── What applies now ─────────────────────────────────────────────────
 
     /// Where the next steam stops, °C: the pending recipe step's finish, else
-    /// the Steam card's "Stop at".
+    /// the Steam card's "Stop at". With that off no probe stops a steam, a
+    /// step's included. It starts off, and is off again after a reset, until a
+    /// shell turns it on (the Alpha opt-in, #857).
     fn milk_target(&self) -> Option<MilkTarget> {
-        self.overlay_steam()
-            .map_or(self.milk_probe.target_c, |step| Some(step.finish_c))
-            .and_then(MilkTarget::new)
+        let card_c = self.milk_probe.target_c?;
+        MilkTarget::new(self.overlay_steam().map_or(card_c, |step| step.finish_c))
     }
 
     /// An app Idle request is known to stop steam on this DE1: no Group Head
@@ -481,7 +464,9 @@ impl CremaCore {
         self.milk_probe.ble.as_ref().map(|b| b.driver.uuids())
     }
 
-    /// Set the Steam card's "Stop at", °C; `None` turns the probe stop off.
+    /// Set the Steam card's "Stop at", °C; `None` turns the probe stop off,
+    /// for a recipe's Steam step too. It is off until a shell sets one, and
+    /// again after [`reset`](Self::reset), so set it on every connect.
     /// A running steam takes it at once; the Bengle and the timer get it on
     /// the next Idle.
     pub fn set_milk_stop_target(&mut self, target_c: Option<f32>) -> CoreOutput {
@@ -1063,7 +1048,7 @@ impl CremaCore {
     }
 
     /// Emit [`Event::MilkProbe`] when the view changed.
-    fn milk_show(&mut self, out: &mut CoreOutput) {
+    pub(crate) fn milk_show(&mut self, out: &mut CoreOutput) {
         let now_ms = duration_to_ms(self.clock);
         let config = self.milk_config();
         let probe = self.milk_probe.selected;

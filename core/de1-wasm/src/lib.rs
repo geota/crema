@@ -2408,6 +2408,14 @@ pub fn de1_subscriptions() -> String {
     de1_app::de1_subscriptions_json()
 }
 
+/// What to subscribe to besides `de1_subscriptions` once the DE1's model is
+/// known (`De1Subscription[]` JSON): a Bengle's own sample, else nothing. See
+/// `de1_app::de1_model_subscriptions`.
+#[wasm_bindgen(js_name = de1ModelSubscriptions)]
+pub fn de1_model_subscriptions(model: u32) -> String {
+    de1_app::de1_model_subscriptions_json(model)
+}
+
 /// The connect-time seed reads (`De1SeedRead[]` JSON), in read order. See
 /// `de1_app::de1_seed_reads`.
 #[wasm_bindgen(js_name = de1SeedReads)]
