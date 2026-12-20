@@ -5,6 +5,7 @@ import coffee.crema.machine.MachineCommand
 import coffee.crema.machine.QcField
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MultiDeviceUi
+import coffee.crema.ui.ScalesUi
 import coffee.crema.ui.SettingAvailability
 import coffee.crema.ui.SettingAvailability.EDITABLE
 import coffee.crema.ui.SettingAvailability.OFFLINE
@@ -47,7 +48,7 @@ class SettingsAvailabilityTest {
         multiDevice = MultiDeviceUi(
             proxyRole = "secondary",
  mirroringPrimaryName = "Kitchen tablet",
-        ), scaleEchoed = scale,
+        ), scales = ScalesUi(scaleEchoed = scale),
         mirror = MirroredSettings(snapshot = snapshot, hubName = "Kitchen tablet"),
     )
 

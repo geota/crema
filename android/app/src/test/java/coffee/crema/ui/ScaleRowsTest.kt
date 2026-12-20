@@ -22,9 +22,9 @@ class ScaleRowsTest {
     fun `a role is assigned when remembered or its link is up or coming up`() {
         val none = MainUiState()
         assertEquals(emptyList(), none.assignedScaleRoles())
-        val remembered = MainUiState(rememberedScaleAddress = "AA:BB:CC:DD:EE:01")
+        val remembered = MainUiState(scales = ScalesUi(rememberedScaleAddress = "AA:BB:CC:DD:EE:01"))
         assertEquals(listOf(ScaleRowRole.BREW), remembered.assignedScaleRoles())
-        val connecting = MainUiState(doseScale = DoseScaleUi(link = ScaleBleManager.State.CONNECTING))
+        val connecting = MainUiState(scales = ScalesUi(doseScale = DoseScaleUi(link = ScaleBleManager.State.CONNECTING)))
         assertEquals(listOf(ScaleRowRole.DOSE), connecting.assignedScaleRoles())
     }
 
