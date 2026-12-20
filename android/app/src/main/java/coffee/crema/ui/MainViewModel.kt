@@ -784,7 +784,10 @@ class MainViewModel @JvmOverloads constructor(
     fun previewRecipeImport(uri: android.net.Uri) {
         viewModelScope.launch {
             val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }?.decodeToString() }.getOrNull()
+                runCatching {
+                    getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?.use { coffee.crema.ui.recipes.RecipeShare.readFile({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, it) }
+                }.getOrNull()
             }
             if (text.isNullOrBlank()) { notifyUser("Couldn’t read that file."); return@launch }
             val lib = _ui.value.brewLibrary

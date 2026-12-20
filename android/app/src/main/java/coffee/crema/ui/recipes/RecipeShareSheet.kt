@@ -214,12 +214,15 @@ private fun ItemRow(item: ShareItem, ui: MainUiState, method: String?) {
                 ShareItemKind.Container ->
                     ContainerIcon(ui.containers.firstOrNull { it.id == item.id }?.shape ?: ContainerShape.Cup, 20.dp, scheme.onSurfaceVariant)
                 ShareItemKind.Grinder -> PhIcon("funnel", sizeDp = 18, tint = scheme.onSurfaceVariant)
+                ShareItemKind.LeftOut -> PhIcon("minus-circle", sizeDp = 18, tint = scheme.onSurfaceVariant)
             }
         }
-        Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
+        // What is left out can be a long list: there the words get the room.
+        val out = item.kind == ShareItemKind.LeftOut
+        Text(item.title, if (out) Modifier else Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
         Text(
             item.detail,
-            Modifier.widthIn(max = 150.dp),
+            if (out) Modifier.weight(1f) else Modifier.widthIn(max = 150.dp),
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
             textAlign = TextAlign.End,

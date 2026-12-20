@@ -128,6 +128,26 @@ class RecipeShareSaveAsTest {
             """"pump":"pressure","transition":"fast","pressure":9,"seconds":25,"volume":0}]}"""
 
     @Test
+    fun `a file past the cap is read one byte further and refused as too large`() {
+        var read = 0L
+        val endless = object : java.io.InputStream() {
+            override fun read(): Int = ' '.code.also { read++ }
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                // As a content provider does: a piece at a time.
+                val n = minOf(len, 8192)
+                b.fill(' '.code.toByte(), off, off + n)
+                read += n
+                return n
+            }
+        }
+        val text = RecipeShare.readFile(core, endless)
+        assertEquals(1024L * 1024 + 1, read)
+        val refused = RecipeShare.preview(core, text, emptyList(), emptyList(), emptyList()).exceptionOrNull()
+        assertTrue(refused!!.message!!.contains("This file is too large to be a recipe"), refused.message)
+        assertEquals("{\"é\":1}", RecipeShare.readFile(core, "{\"é\":1}".byteInputStream()))
+    }
+
+    @Test
     fun `a file that isn't a recipe fails the preview with the core's reason`() {
         assertTrue(RecipeShare.preview(core, "not a recipe", emptyList(), emptyList(), emptyList()).isFailure)
     }

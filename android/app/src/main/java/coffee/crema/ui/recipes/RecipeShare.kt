@@ -1,6 +1,7 @@
 package coffee.crema.ui.recipes
 
 import coffee.crema.brew.CoreJson
+import coffee.crema.core.RecipeFileLimits
 import coffee.crema.core.Container
 import coffee.crema.core.Grinder
 import coffee.crema.core.RecipeShareSheet
@@ -19,6 +20,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import java.io.InputStream
 
 /*
  * Crema's share file and import (recipes-unified §7.3, R11). All mapping is
@@ -83,6 +85,22 @@ object RecipeShare {
             sheet = coreJson.decodeFromString(RecipeShareSheet.serializer(), core("recipe_share_formats", input.toString())),
         )
     }.getOrNull()
+
+    /**
+     * A recipe file's text, read no further than one byte past the core's cap:
+     * enough for [preview] to say it is too large, whatever its size.
+     */
+    fun readFile(core: (String, String) -> String, file: InputStream): String {
+        val limits = CoreJson.decodeFromString<RecipeFileLimits>(core("recipe_file_limits", "{}"))
+        val bytes = ByteArray(limits.maxBytes.toInt() + 1)
+        var size = 0
+        while (size < bytes.size) {
+            val n = file.read(bytes, size, bytes.size - size)
+            if (n < 0) break
+            size += n
+        }
+        return bytes.decodeToString(0, size)
+    }
 
     /**
      * The preview of importing [text] into a library with [recipeNames],

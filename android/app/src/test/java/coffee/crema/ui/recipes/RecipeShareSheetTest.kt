@@ -5,12 +5,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -94,6 +96,8 @@ class RecipeShareSheetTest {
 
         tap("recipe-share-format-decenza")
         compose.onNodeWithTag("recipe-share-file", useUnmergedTree = true).assertTextEquals("Example flat white.decenza.json")
+        compose.onNodeWithText("Left out").assertIsDisplayed()
+        compose.onNodeWithText("pitcher").assertIsDisplayed()
         tap("recipe-share-copy")
         val clip = (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip!!.getItemAt(0).text.toString()
         assertEquals("decenza", RecipeShare.preview(::coreCall, clip, emptyList(), emptyList(), emptyList()).getOrThrow().format)
