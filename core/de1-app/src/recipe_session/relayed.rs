@@ -15,16 +15,22 @@
 //! - **Its age.** A stalled link can hold a frame for longer than the remote
 //!   waits for an answer, with the same step still current at the end of it.
 //!   Each tap carries the time it was made on this hub's clock, and one older
-//!   than [`RELAY_TAP_MAX_AGE_MS`] is refused.
+//!   than [`RELAY_TAP_MAX_AGE_MS`] is refused, as is one from further ahead
+//!   than [`RELAY_TAP_MAX_AHEAD_MS`].
 //!
 //! A tap within that age counts as made now: the clock moves on with every
 //! notification while the tap waits for the store.
 //!
 //! What it may ask is what the hub's own runner offers, under the same
-//! refusals: a Start follows the Coffee button (#808), never runs while a
-//! flow does, and is dropped if the run moves on while it waits
-//! ([`super::origins`]). Pause, Resume and "Not part of this recipe" have no
-//! wire form.
+//! refusals: a Start never runs while a flow does, and is dropped if the run
+//! moves on while it waits ([`super::origins`]). Nobody may be standing at
+//! the machine, so a remote's Start has rules of its own on top:
+//! - only on a DE1 known to start from the app: it never arms the group head;
+//! - only on the running recipe's current step. `start` begins the recipe,
+//!   whatever its first step, and asks the DE1 for nothing;
+//! - one at a time, and never longer than its tap is fresh.
+//!
+//! Pause, Resume and "Not part of this recipe" have no wire form.
 use de1_domain::{BrewDebitBag, MOVED_ON, RunAction, RunActionKind, RunNow, needs_de1};
 use de1_relay_app::command::{RecipeStepAction, RecipeTap};
 use de1_relay_app::{Decoded, RelayCommand, decode_command};
@@ -34,9 +40,12 @@ use crate::{CremaCore, duration_to_ms};
 
 /// The oldest a remote's tap may be when the hub applies it. Less than the
 /// 5 s a remote waits for an answer, so one it has given up on never acts.
-/// It also bounds how far ahead of the hub a remote's reading of its clock
-/// may be.
+/// A Start it makes wait is dropped at the same age ([`super::origins`]).
 pub const RELAY_TAP_MAX_AGE_MS: u64 = 3_000;
+
+/// How far ahead of the hub's clock a tap may be: what a remote's reading of
+/// that clock can be off by. Further ahead, its age means nothing.
+pub const RELAY_TAP_MAX_AHEAD_MS: u64 = 1_000;
 
 impl CremaCore {
     /// Decode a remote's `recipeStep` or `endRecipe` and apply it to this
@@ -73,7 +82,9 @@ impl CremaCore {
                 at.wall_ms + late_ms
             },
         };
-        if now.mono_ms.abs_diff(tap.tapped_ms) > RELAY_TAP_MAX_AGE_MS {
+        if now.mono_ms.saturating_sub(tap.tapped_ms) > RELAY_TAP_MAX_AGE_MS
+            || tap.tapped_ms.saturating_sub(now.mono_ms) > RELAY_TAP_MAX_AHEAD_MS
+        {
             return Err(RecipeActionError::refused("That tap came too late"));
         }
         self.relay_tap_is_current(&tap, kind)?;
@@ -82,7 +93,12 @@ impl CremaCore {
             step_id: Some(tap.step),
             action: kind,
         };
-        let origin = ActionOrigin::Relayed(RelayToken::mint());
+        // One read ahead of this clock counts from now.
+        let fresh_until = tap
+            .tapped_ms
+            .min(now.mono_ms)
+            .saturating_add(RELAY_TAP_MAX_AGE_MS);
+        let origin = ActionOrigin::Relayed(RelayToken::mint(fresh_until));
         self.recipe_action(action, &origin, now, bag, group_evidence)
     }
 

@@ -465,13 +465,15 @@ fn recipe_tap(args: &str) -> Option<RecipeTap> {
     tap_at(place, tapped)
 }
 
-/// `<run>,<step>` and the time, in digits only.
+/// The digits of the largest `u64`.
+const MAX_TAPPED_DIGITS: usize = 20;
+
+/// `<run>,<step>` and the time, in digits only and no more than a `u64` has.
 fn tap_at(place: &str, tapped: &str) -> Option<RecipeTap> {
     let (run, step) = place.split_once(TAP_FIELD)?;
-    let tapped_ms = tapped
-        .bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| tapped.parse().ok())??;
+    let tapped_ms = (tapped.len() <= MAX_TAPPED_DIGITS
+        && tapped.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| tapped.parse().ok())??;
     Some(RecipeTap {
         run: run.to_owned(),
         step: step.to_owned(),

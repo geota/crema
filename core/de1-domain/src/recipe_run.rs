@@ -1228,6 +1228,12 @@ impl RecipeRun {
         matches!(self.phase, RunPhase::Running | RunPhase::Paused).then_some(self.current)
     }
 
+    /// Step `i`'s status.
+    #[must_use]
+    pub fn step_status(&self, i: usize) -> Option<StepStatus> {
+        self.steps.get(i).map(|step| step.status)
+    }
+
     /// Where the run is while it is open: the current step, or before it
     /// starts the first step that runs here (the one Start begins).
     #[must_use]

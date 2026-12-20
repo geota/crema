@@ -242,7 +242,6 @@ fun PhoneBrewScreen(
                     freshColor = freshnessColor(frozen, activeBean?.roastLevel?.toInt(), daysOff),
                     onClick = { swapOpen = true },
                 )
-                if (!manual && hubPage == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                 if (swapOpen) {
                     val recentRecipes = remember(ui.brewRecipes, ui.builtinRecipes, ui.hiddenBuiltinRecipes, ui.lastRecipeByMethod, manualRecipe?.id) {
                         coffee.crema.ui.brewlog.recentBrewRecipes(ui, manualRecipe?.id)
@@ -277,6 +276,8 @@ fun PhoneBrewScreen(
                     )
                 }
             }
+            // Under the strip, as on the tablet: over it, it hid the profile's name.
+            if (!manual && hubPage == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
 
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(vertical = 4.dp))
 
@@ -1048,7 +1049,7 @@ internal fun DdRow(active: Boolean, onClick: () -> Unit, enabled: Boolean = true
  * The active row tints everything primary (the proto's active treatment).
  */
 @Composable
-private fun MiniProfileSpark(profile: CremaProfile, active: Boolean, modifier: Modifier = Modifier) {
+internal fun MiniProfileSpark(profile: CremaProfile, active: Boolean, modifier: Modifier = Modifier) {
     val tel = CremaTheme.telemetry
     val primary = MaterialTheme.colorScheme.primary
     Canvas(modifier) {

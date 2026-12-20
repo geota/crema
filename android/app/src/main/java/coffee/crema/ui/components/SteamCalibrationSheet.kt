@@ -76,14 +76,25 @@ private fun unbroken(text: String) = text.replace(' ', '\u00A0')
 /** A bottom sheet on the phone, a dialog of [title] and a close button on the tablet. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SteamSheetFrame(title: String, wide: Boolean, tag: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun SheetFrame(
+    title: String,
+    wide: Boolean,
+    tag: String,
+    onClose: () -> Unit,
+    /** Stays under the scrolling content. */
+    foot: @Composable () -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val body: @Composable () -> Unit = {
-        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).testTag(tag)) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = if (wide) 12.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-                CremaIconButton("x", onClose)
+        Column(Modifier.fillMaxWidth().imePadding().testTag(tag)) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = if (wide) 12.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                    CremaIconButton("x", onClose)
+                }
+                content()
             }
-            content()
+            foot()
         }
     }
     if (wide) Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -157,7 +168,7 @@ fun CalibrateSteamSheet(
     var refused by remember { mutableStateOf<String?>(null) }
     val view = steam.view
     val point = if (liveS != null) null else draft.point(view?.flowMlS, unit, nowMs = System.currentTimeMillis())
-    SteamSheetFrame("Calibrate steam", wide, "calibrate-steam", onClose) {
+    SheetFrame("Calibrate steam", wide, "calibrate-steam", onClose) {
         CremaSettingsRow("Steam flow", "What the DE1 is set to now.") {
             CremaMonoReadout(view?.flowMlS?.let { fmt("%.1f ml/s", it) } ?: "—")
         }
@@ -242,7 +253,7 @@ private fun NumberField(value: String, unit: String, name: String, tag: String, 
 @Composable
 fun SteamPointsSheet(row: SteamCalibrationFlow, unit: String, tempUnit: String, wide: Boolean, onDelete: (Long) -> Unit, onClose: () -> Unit) {
     val date = { ms: Long -> shotRowDateFormat().format(Date(ms)) }
-    SteamSheetFrame(fmt("%.1f ml/s", row.flowMlS), wide, "steam-points", onClose) {
+    SheetFrame(fmt("%.1f ml/s", row.flowMlS), wide, "steam-points", onClose) {
         row.points.forEachIndexed { i, point ->
             CremaSettingsRow(
                 "${milkText(point.milkG, unit)} in ${steamSeconds(point.seconds)}", pointSub(point, tempUnit, date),

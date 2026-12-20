@@ -20,7 +20,6 @@
 		editRecipe,
 		editorView,
 		recipeDirty,
-		recipeExportPlan,
 		recipeFacts,
 		refusalText,
 		suggestionText,
@@ -35,7 +34,6 @@
 	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { deleteRecipeText } from '#lib/components/shared/confirm-copy.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
-	import { downloadBlob } from '#lib/utils/download.js';
 	import StGroup from '#lib/components/settings/StGroup.svelte';
 	import StRow from '#lib/components/settings/StRow.svelte';
 	import StStepper from '#lib/components/settings/StStepper.svelte';
@@ -47,6 +45,7 @@
 	import { stepEditLine } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
+	import RecipeShareSheet from './RecipeShareSheet.svelte';
 	import RecipeStepSheet from './RecipeStepSheet.svelte';
 	import { stepIcon } from './step-glyph.js';
 
@@ -205,14 +204,8 @@
 		onClose();
 	}
 
-	function share(): void {
-		try {
-			const plan = recipeExportPlan(saved);
-			downloadBlob(plan.fileName, new Blob([plan.text], { type: 'application/json' }));
-		} catch (e) {
-			toast.error(`Couldn't share it: ${e instanceof Error ? e.message : String(e)}`);
-		}
-	}
+	/** The share sheet is open, on the recipe as it is stored. */
+	let sharing = $state(false);
 
 	async function remove_recipe(): Promise<void> {
 		if (!(await confirmAction({ type: 'deleteRecipe' }, deleteRecipeText(title)))) return;
@@ -236,7 +229,7 @@
 
 	function onKey(e: KeyboardEvent): void {
 		// A sheet on top takes its own Escape first.
-		if (e.key !== 'Escape' || e.defaultPrevented || openStep) return;
+		if (e.key !== 'Escape' || e.defaultPrevented || openStep || sharing) return;
 		e.preventDefault();
 		if (adding) adding = false;
 		else void requestClose();
@@ -461,7 +454,7 @@
 
 		<footer class="rde-foot">
 			{#if !isNew}
-				<button class="rde-btn" onclick={share} data-testid="recipe-share">Share… <span class="rde-sub">Crema format</span></button>
+				<button class="rde-btn" onclick={() => (sharing = true)} data-testid="recipe-share">Share…</button>
 			{/if}
 			{#if !isNew && !view.readOnly}
 				<button class="rde-btn rde-danger" onclick={() => void remove_recipe()}>Delete</button>
@@ -502,6 +495,10 @@
 		onLabel={(label) => openView && apply({ type: 'setStepLabel', content: { id: openView.id, label } })}
 		onClose={() => (openStep = null)}
 	/>
+{/if}
+
+{#if sharing}
+	<RecipeShareSheet doc={saved} onClose={() => (sharing = false)} />
 {/if}
 
 <style>
@@ -575,10 +572,6 @@
 	}
 	.rde-danger {
 		color: var(--danger);
-	}
-	.rde-sub {
-		color: var(--fg-3);
-		font-size: 12px;
 	}
 	.rde-body {
 		flex: 1;

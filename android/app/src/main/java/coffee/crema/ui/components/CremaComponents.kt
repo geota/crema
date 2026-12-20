@@ -130,6 +130,7 @@ import com.adamglin.phosphoricons.regular.Copy
 import com.adamglin.phosphoricons.regular.GearSix
 import com.adamglin.phosphoricons.regular.LinkBreak
 import com.adamglin.phosphoricons.regular.Minus
+import com.adamglin.phosphoricons.regular.MinusCircle
 import com.adamglin.phosphoricons.regular.PencilSimple
 import com.adamglin.phosphoricons.regular.Plus
 import com.adamglin.phosphoricons.regular.Power
@@ -296,6 +297,7 @@ internal fun phIconVector(name: String): ImageVector? {
         "gear-six" -> PhosphorIcons.Regular.GearSix
         "link-break" -> PhosphorIcons.Regular.LinkBreak
         "minus" -> PhosphorIcons.Regular.Minus
+        "minus-circle" -> PhosphorIcons.Regular.MinusCircle
         "pencil-simple" -> PhosphorIcons.Regular.PencilSimple
         "plus" -> PhosphorIcons.Regular.Plus
         "power" -> PhosphorIcons.Regular.Power

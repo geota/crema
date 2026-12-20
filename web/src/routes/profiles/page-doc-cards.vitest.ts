@@ -58,3 +58,29 @@ it('a machine-step recipe has the common card, with Make it now and no "Steps" l
 	expect(getBrewSelectionStore().runnerRecipe?.id).toBe(DOC.id);
 	expect(goto).toHaveBeenCalled();
 });
+
+it('a recipe file over the cap is turned away without being read', async () => {
+	page.url = new URL('http://localhost/profiles?filter=recipes');
+	const target = document.body.appendChild(document.createElement('div'));
+	component = mount(WithAppContext, { target, props: { app: null, component: ProfilesPage } });
+	flushSync();
+	await tick();
+	const input = target.querySelector<HTMLInputElement>('input[type="file"]')!;
+	const choose = async (size: number) => {
+		const file = new File(['{}'], 'Example cup.crema-recipe.json');
+		const text = vi.fn(async () => '{}');
+		Object.defineProperties(file, { size: { value: size }, text: { value: text } });
+		Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+		input.dispatchEvent(new Event('change', { bubbles: true }));
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.querySelector('.pp-import-banner-err, [data-testid="recipe-import"]')).not.toBeNull();
+		});
+		return text;
+	};
+	const unread = await choose(1024 * 1024 + 1);
+	expect(unread).not.toHaveBeenCalled();
+	expect(target.querySelector('.pp-import-banner-err')?.textContent).toContain(
+		'Example cup.crema-recipe.json: This file is too large to be a recipe'
+	);
+});

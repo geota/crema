@@ -451,6 +451,8 @@ fn a_recipe_tap_with_anything_missing_is_refused() {
         "run:r,s_a,next,1.5",
         "run:r,s_a,next, 1",
         "run:r,s_a,next,18446744073709551616",
+        // A time, but longer than any u64.
+        "run:r,s_a,next,000000000000000000042",
         "run:r,s_a,Next,1",
         "run:r,s_a,pause,1",
         "run:r,s_a,end,1",
@@ -462,7 +464,14 @@ fn a_recipe_tap_with_anything_missing_is_refused() {
             "{bad:?}"
         );
     }
-    for bad in ["", "run:r", "run:r,1", "run:r,s_a,", "run:r,s_a,x"] {
+    for bad in [
+        "",
+        "run:r",
+        "run:r,1",
+        "run:r,s_a,",
+        "run:r,s_a,x",
+        "run:r,s_a,000000000000000000042",
+    ] {
         assert_eq!(
             refused("endRecipe", bad),
             "endRecipe takes <run>,<step>,<tapped ms>",
