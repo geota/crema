@@ -1775,6 +1775,7 @@ impl CremaCore {
         }
         self.refresh_armed_recipe_brew_selections();
         let mut output = CoreOutput::default();
+        self.drop_left_shot_start(&mut output);
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded))

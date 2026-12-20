@@ -413,6 +413,123 @@ fn a_held_start_does_not_outlive_a_skip_and_a_back() {
     }
 }
 
+/// A shot's Start waiting for its profile goes with its step too: after Skip,
+/// Pause or End it ends, and Back or Resume takes a new tap, which goes.
+#[test]
+fn a_pending_shot_start_does_not_outlive_its_step() {
+    let latte = profile("profile:latte");
+    let hand = json!({"id": "s_hand0001", "kind": "instruction", "body": "Wipe"});
+    let espresso = vec![requested_state(MachineState::Espresso)];
+    for (leave, back) in [
+        (
+            RunActionKind::Skip,
+            Some((RunActionKind::Back, Some("s_water002"))),
+        ),
+        (RunActionKind::Pause, Some((RunActionKind::Resume, None))),
+        (RunActionKind::End, None),
+    ] {
+        let mut core = synced(&profile("profile:daily"));
+        arm_local(&mut core, json!([hand, shot(), water2()]), &latte);
+        let act = |core: &mut CremaCore, action, step_id: Option<&str>, at| {
+            let action = RunAction {
+                run_id: run_id(core),
+                step_id: step_id.map(str::to_owned),
+                action,
+            };
+            let evidence = de1_history::capture::RecipeCaptureGroupEvidence {
+                stamp: de1_domain::CaptureRevision {
+                    authority: authority(),
+                    lineage: "local-test".into(),
+                    revision: 1,
+                },
+                run_id: run_id(core),
+                has_linked_rows: false,
+            };
+            let evidence = (action.action == RunActionKind::End).then_some(&evidence);
+            let change = core
+                .recipe_action(action, &ActionOrigin::LocalTap, now(at), None, evidence)
+                .unwrap();
+            core.pending_recipe_handoffs.clear();
+            change
+        };
+        act(&mut core, RunActionKind::Start, None, 1_000);
+        act(&mut core, RunActionKind::Next, Some("s_hand0001"), 2_000);
+        let upload = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 21_100).unwrap();
+        assert!(core.shot_starting(), "{leave:?}");
+        let step = (leave == RunActionKind::Skip).then_some("s_shot0001");
+        let left = act(&mut core, leave, step, 21_200);
+        assert!(!core.shot_starting(), "{leave:?}");
+        // The shells hear of it: their "Starting" ends.
+        let RecipeHandChange::Checkpoint { output, .. } = left else {
+            panic!("{leave:?}: {left:?}");
+        };
+        assert!(
+            output.events.iter().any(|e| matches!(
+                e,
+                Event::ShotStartEnded {
+                    end: crate::StartEnd::Cancelled,
+                    ..
+                }
+            )),
+            "{leave:?}"
+        );
+        if let Some((action, step)) = back {
+            act(&mut core, action, step, 21_300);
+        }
+        let mut outs = ack_out(&mut core, &upload, 21_500);
+        outs.extend((22..30).map(|s| core.on_tick(s * 1_000)));
+        let sent: Vec<u8> = outs.iter().flat_map(flow_requests).collect();
+        assert!(sent.is_empty(), "{leave:?}: {sent:?}");
+        if back.is_some() {
+            let out = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 31_000).unwrap();
+            let mut outs = vec![out.clone()];
+            outs.extend(ack_out(&mut core, &out, 31_500));
+            outs.push(core.on_tick(32_000));
+            let sent: Vec<u8> = outs.iter().flat_map(flow_requests).collect();
+            assert_eq!(sent, espresso, "{leave:?}: the new tap goes");
+        }
+    }
+}
+
+/// A plain Start on Brew isn't the recipe's: it goes whatever the run does.
+#[test]
+fn a_plain_start_outlives_a_skip() {
+    let latte = profile("profile:latte");
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(
+        &mut core,
+        json!([
+            {"id": "s_hand0001", "kind": "instruction", "body": "Wipe"},
+            {"id": "s_hand0002", "kind": "instruction", "body": "Stir"},
+            water2()
+        ]),
+        &latte,
+    );
+    let act = |core: &mut CremaCore, action, step_id: Option<&str>, at| {
+        let action = RunAction {
+            run_id: run_id(core),
+            step_id: step_id.map(str::to_owned),
+            action,
+        };
+        core.recipe_action(action, &ActionOrigin::LocalTap, now(at), None, None)
+            .unwrap();
+        core.pending_recipe_handoffs.clear();
+    };
+    act(&mut core, RunActionKind::Start, None, 1_000);
+    let started = core.start_shot(
+        &profile("profile:other"),
+        &CupChanges::default(),
+        Duration::from_millis(2_000),
+    );
+    assert!(started.accepted);
+    act(&mut core, RunActionKind::Skip, Some("s_hand0001"), 2_100);
+    assert!(core.shot_starting());
+    let mut outs = ack_out(&mut core, &started.output, 2_500);
+    outs.push(core.on_tick(3_500));
+    let sent: Vec<u8> = outs.iter().flat_map(flow_requests).collect();
+    assert_eq!(sent, vec![requested_state(MachineState::Espresso)]);
+}
+
 /// Start is the app's own button (#808): it goes on a group-head machine
 /// and before the start mode is known, as Coffee does. It is refused,
 /// sending nothing, for a step a flow wouldn't count for, while the

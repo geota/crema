@@ -697,6 +697,15 @@ impl CremaCore {
         false
     }
 
+    /// The recipe run just changed: a runner's shot start still waiting for
+    /// its profile goes with the step it was tapped on (Skip, Back, Pause,
+    /// End), so coming back to that step takes a new tap. The same rule as
+    /// [`drop_left_start`](Self::drop_left_start) for a pour and a steam.
+    /// Nothing is bound for a plain Start, or once Espresso was asked for.
+    pub(crate) fn drop_left_shot_start(&mut self, out: &mut CoreOutput) {
+        let _ = self.recipe_start_still_bound(out);
+    }
+
     /// A start is running, at any stage.
     pub(crate) fn start_running(&self) -> bool {
         self.starter.start.is_some()
