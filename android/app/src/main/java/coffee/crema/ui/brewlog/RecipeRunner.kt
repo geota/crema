@@ -82,6 +82,7 @@ import coffee.crema.ui.activeStep
 import coffee.crema.ui.milkOnDose
 import coffee.crema.ui.recipeShot
 import coffee.crema.ui.remoteHubLabel
+import coffee.crema.ui.remoteStatus
 import coffee.crema.ui.rememberModeTargets
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.startsWithRun
@@ -353,7 +354,7 @@ internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
     }
 }
 
-/** "Kitchen tablet is making this." */
+/** "Kitchen tablet is making this.", or why this remote can't tell any more. */
 @Composable
 private fun HubRunBanner(ui: MainUiState) {
     Row(
@@ -363,7 +364,7 @@ private fun HubRunBanner(ui: MainUiState) {
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         PhIcon("devices", sizeDp = 16, tint = MaterialTheme.colorScheme.onSurfaceVariant, contentDescription = null)
-        Text("${ui.remoteHubLabel()} is making this.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+        Text(ui.remoteStatus().takeIf { ui.mirror?.reconnecting == true } ?: "${ui.remoteHubLabel()} is making this.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -381,6 +382,7 @@ internal fun hubRunWaitsFor(run: RecipeRunView): String? = when (run.activeStep(
  */
 @Composable
 internal fun HubRunFoot(ui: MainUiState, run: RecipeRunView, modifier: Modifier = Modifier) {
+    if (ui.mirror?.reconnecting == true) return
     val flow = hubRunWaitsFor(run) ?: return
     val hub = ui.remoteHubLabel()
     val groupHead = ui.startPolicy == StartPolicy.GroupHeadOnly

@@ -157,7 +157,7 @@ internal val RecipeRunView.press: RunPress get() = RunPress(runId, activeStep()?
 
 /** The run holds the saver back: the hub's on a remote (§3.15), `holds.saver` on the recipe boot, else the guided brew. */
 fun MainUiState.runHoldsSaver(): Boolean =
-    if (hubLiveRun()?.holds?.saver == true) true
+    if (hubRunHolds()?.saver == true) true
     else if (recipeRun.onRecipes) recipeRun.view?.holds?.saver == true else guidedBrew.live
 
 /** A firmware flash waits: `holds.flashBlocked` on the recipe boot, else the guided brew. */
@@ -166,7 +166,7 @@ fun MainUiState.runBlocksFlash(): Boolean =
 
 /** The run holds the screen on: the hub's on a remote, the core's answer on the recipe boot, else the guided brew's (#636). */
 fun MainUiState.runHoldsScreen(): Boolean =
-    if (hubLiveRun()?.holds?.screen == true) true
+    if (hubRunHolds()?.screen == true) true
     else if (recipeRun.onRecipes) recipeRun.holdsScreen
     else guidedBrew.live && coffee.crema.ui.brewlog.GuidedSetupRules.holdsScreenOn(guidedBrew.recipe, guidedBrew.stepIndex)
 

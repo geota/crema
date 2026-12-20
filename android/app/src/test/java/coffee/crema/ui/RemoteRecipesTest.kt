@@ -153,6 +153,22 @@ class RemoteRecipesTest {
         compose.waitForIdle()
     }
 
+    /** The last snapshot's run may be long over: it keeps no screen on, and no start is asked for. */
+    @Test
+    fun `a lost link releases the run's holds and says so`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        show(phone = false, vm)
+        assertTrue(vm.ui.value.runHoldsSaver() && vm.ui.value.runHoldsScreen())
+        compose.onNodeWithTag("hub-run-foot").assertExists()
+        fixture.kill()
+        VmHarness.idleUntil("the remote to notice") { VmHarness.ownState(vm).mirror?.reconnecting == true }
+        compose.waitForIdle()
+        assertFalse(vm.ui.value.runHoldsSaver() || vm.ui.value.runHoldsScreen())
+        compose.onNodeWithText("$hub is making this.", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("hub-run-foot").assertDoesNotExist()
+    }
+
     private fun picksFromTheHub(phone: Boolean) {
         val (vm, own) = remote()
         val ownName = coffee.crema.brew.BUILTIN_BREW_RECIPES.first { it.id == own }.name

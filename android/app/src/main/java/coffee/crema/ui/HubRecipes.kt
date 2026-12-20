@@ -8,6 +8,7 @@ import coffee.crema.core.RecipeRelayFields
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RelayRecipePick
 import coffee.crema.core.RunEffect
+import coffee.crema.core.RunHolds
 import coffee.crema.core.RunPhase
 import coffee.crema.core.StepKindName
 import coffee.crema.core.recipeCall
@@ -95,6 +96,12 @@ fun MainUiState.hubRecipeRows(): List<DocRecipe> = mirror?.recipes?.recipeMenu.o
 /** The hub's run in progress on this remote, or null. A phase this build doesn't know is one. */
 internal fun MainUiState.hubLiveRun(): RecipeRunView? =
     mirror?.recipes?.recipeRun?.takeIf { runLive(it) || it.phase == RunPhase.Unknown }
+
+/**
+ * What the hub's run holds on this remote (its screen on, its saver off), or
+ * null. Nothing while the link is down: the hub may be done, or gone.
+ */
+internal fun MainUiState.hubRunHolds(): RunHolds? = hubLiveRun()?.holds?.takeIf { mirror?.reconnecting != true }
 
 /**
  * The hub's run Brew shows on this remote: the one in progress, else the
