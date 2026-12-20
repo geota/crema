@@ -69,6 +69,11 @@ class RecipeCaptureRefusedVmTest {
         repeat(ms / 250) { VmHarness.advance(250); feed(vm, NotificationSource.SCALE_WEIGHT, packet(top)) }
         repeat(20) { VmHarness.idle(); Thread.sleep(20) }
     }
+    /** Wait until history shows [n] shots: the save runs on its own thread, and a busy machine takes its time. */
+    private fun kept(vm: MainViewModel, n: Int, why: String = "") {
+        VmHarness.idleUntil("$n shots in history $why") { VmHarness.rows(vm).size >= n }
+        assertEquals(why, n, VmHarness.rows(vm).size)
+    }
     private fun armed(vm: MainViewModel, p: String = VmHarness.ownState(vm).profiles.first().id, next: Boolean = true) {
         val doc = """{"v":1,"id":"recipe:example","name":"Example","steps":[{"id":"s_wait0000","kind":"wait","durationS":30,"advance":"manual"},{"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"$p","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1}"""
         vm.recipeRun.recipeDocJson = { doc }
@@ -91,7 +96,7 @@ class RecipeCaptureRefusedVmTest {
             assertTrue("shot $n stopped at its weight: $seen", seen.any { "StopTriggered" in it && "Weight" in it })
             seen.clear()
             settle(vm, 0.0, 1000)
-            assertEquals(n + 1, VmHarness.rows(vm).size)
+            kept(vm, n + 1)
         }
         assertTrue(VmHarness.rows(vm).all { it.run == null })
         assertFalse(run(vm).stopped)
@@ -120,7 +125,7 @@ class RecipeCaptureRefusedVmTest {
         stuck()
         RecipeCaptureCut.refuseForTest = { null }
         val vm = session(); settle(vm, 0.0, 1000)
-        assertEquals(2, VmHarness.rows(vm).size)
+        kept(vm, 2)
         assertFalse(run(vm).stopped)
         assertFalse(journal.exists())
     }
@@ -130,12 +135,12 @@ class RecipeCaptureRefusedVmTest {
         var first = true
         RecipeCaptureCut.refuseForTest = { if (first) "Example refusal".also { first = false } else null }
         val vm = session(); settle(vm, 0.0, 1000)
-        assertEquals(2, VmHarness.rows(vm).size)
+        kept(vm, 2)
         assertFalse(run(vm).stopped)
         assertFalse(journal.exists())
         assertTrue(aside.exists())
         shot(vm, 12, 20.0); settle(vm, 20.0)
-        assertEquals(3, VmHarness.rows(vm).size)
+        kept(vm, 3)
     }
 
     /** The app dies at each step in turn: from then on nothing reaches the disk or the store. */
@@ -157,7 +162,7 @@ class RecipeCaptureRefusedVmTest {
             SafeFile.beforeRename = {}
             RecipeCaptureCut.refuseForTest = { "Example refusal" }
             val vm = session(); settle(vm, 0.0, 1000)
-            assertEquals("after a kill at step $at", 2, VmHarness.rows(vm).size)
+            kept(vm, 2, "after a kill at step $at")
             assertEquals("each its own shot, at $at", 2, VmHarness.rows(vm).map { it.completedAtMs }.distinct().size)
             assertTrue("plain, at $at", VmHarness.rows(vm).all { it.run == null })
             assertFalse(run(vm).stopped)
@@ -220,7 +225,7 @@ class RecipeCaptureRefusedVmTest {
         val commands = answer.getValue("output").jsonObject.getValue("commands").jsonArray
         assertEquals("the dose goes back to the scale: $commands", 1, commands.count { "WriteScale" in it.toString() })
         assertFalse(journal.exists())
-        assertEquals(before + 1, VmHarness.rows(vm).size)
+        kept(vm, before + 1)
         assertFalse(run(vm).stopped)
     }
 }
