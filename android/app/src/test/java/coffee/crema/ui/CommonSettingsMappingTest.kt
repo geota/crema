@@ -85,7 +85,11 @@ class CommonSettingsMappingTest {
         // The scale-button settings ride in the scales group (#880).
         val scales = ctor.parameters.first { it.name == "scales" } to
             ScalesUi(scaleButtons = nonDefault.scaleButtons, showButtonFeedback = nonDefault.showButtonFeedback)
-        val ui = ctor.callBy(args + webhooks + scales)
+        // The grinder's two settings ride in the connected grinder's group (#880).
+        val grinderDevice = ctor.parameters.first { it.name == "grinderDevice" } to GrinderDeviceUi(
+            grinderInDevices = nonDefault.grinderInDevices!!, grinderApplySettings = nonDefault.grinderApplySettings!!,
+        )
+        val ui = ctor.callBy(args + webhooks + scales + grinderDevice)
         assertEquals(nonDefault, ui.commonSettings())
     }
 }
