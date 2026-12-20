@@ -54,6 +54,8 @@ data class LiveTelemetry(
     val scaleWeightG: Float? = null,
     /** The dose scale's live weight, grams (#665); null with no dose scale. */
     val doseScaleWeightG: Float? = null,
+    /** The flow onto the dose scale, g/s, while a recipe run weighs on it (#877); else null. */
+    val doseScaleFlowGPerS: Float? = null,
     /** [scaleWeightG]'s net of the vessel on the scale (#670); null with none on it. */
     val scaleNetG: Float? = null,
     /** [doseScaleWeightG]'s net of the vessel on the dose scale (#670). */

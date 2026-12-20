@@ -9562,6 +9562,30 @@ enum class RunPhase(val string: String) {
 	Parked("parked"),
 }
 
+/// What a [`RunScaleNote`] says of the run's scale.
+@Serializable
+enum class RunScaleNoteKind(val string: String) {
+	/// Its link is gone: the weight's end of a step waits for it, or for Next.
+	@SerialName("lost")
+	Lost("lost"),
+	/// It reads on where it was.
+	@SerialName("back")
+	Back("back"),
+	/// It came back with another zero, so its weights are off for this run.
+	@SerialName("rezeroed")
+	Rezeroed("rezeroed"),
+}
+
+/// The runner's note on a scale that dropped mid-run (#877).
+@Serializable
+data class RunScaleNote (
+	val kind: RunScaleNoteKind,
+	/// "Dose scale lost at 96 g."
+	val title: String,
+	/// What it means for the brew; `None` once it is back.
+	val body: String? = null
+)
+
 /// A clock as an anchor (§3.2): the shell's only arithmetic is
 /// `elapsed_ms + (now − at_ms)` while `running`.
 @Serializable
@@ -9635,6 +9659,9 @@ data class RecipeRunView (
 	/// The scale the run weighs on ([`recipe_weighs_on`]): whose readings it
 	/// takes, whose weight the runner shows and whose loss it speaks of.
 	val weighsOn: DeviceRole? = null,
+	/// What became of that scale mid-run, when it is the dose scale: lost,
+	/// back, or back with another zero (#877). `None` otherwise.
+	val scaleNote: RunScaleNote? = null,
 	/// The current step's id.
 	val current: String? = null,
 	val steps: List<StepView>,
