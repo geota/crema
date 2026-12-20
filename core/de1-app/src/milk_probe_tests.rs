@@ -37,22 +37,34 @@ fn mmr(core: &mut CremaCore, register: MmrRegister, value: u32, t: u64) -> CoreO
     core.on_notification(Source::De1MmrRead, &data, t)
 }
 
-/// A settled, idle DE1 whose `GhcInfo` word is `ghc`, steam at 148 °C for the
-/// user's 60 s.
+/// [`machine_off`] with the probe stop on at 60 °C.
 fn machine(ghc: Option<u32>) -> CremaCore {
+    let mut core = machine_off(ghc);
+    let _ = core.set_milk_stop_target(Some(60.0));
+    core
+}
+
+/// A settled, idle DE1 whose `GhcInfo` word is `ghc`, steam at 148 °C for the
+/// user's 60 s, the probe stop as a new core has it: off.
+fn machine_off(ghc: Option<u32>) -> CremaCore {
     let mut core = CremaCore::new();
+    settle(&mut core, ghc);
+    core
+}
+
+/// The DE1 of [`machine_off`] linked to `core`.
+fn settle(core: &mut CremaCore, ghc: Option<u32>) {
     core.set_ghc_info_for_test(ghc);
     core.set_wall_clock(0, 1_700_000_000_000);
     core.link.settled = true;
-    let _ = state(&mut core, IDLE, 0);
+    let _ = state(core, IDLE, 0);
     let _ = core.set_steam_hotwater_targets(&SteamHotWaterTargets {
         steam_temp_c: 148.0,
         steam_timeout_s: 60.0,
         hot_water_temp_c: 80.0,
         hot_water: de1_domain::HotWaterDose::default(),
     });
-    let _ = mmr(&mut core, MmrRegister::SerialNumber, SERIAL, 0);
-    core
+    let _ = mmr(core, MmrRegister::SerialNumber, SERIAL, 0);
 }
 
 /// A Decent Temp connected and reading 5 °C at `t`.
@@ -613,6 +625,8 @@ fn a_steam_the_app_didnt_see_begin_gets_no_stop() {
         let _ = core.reset();
         core.set_ghc_info_for_test(Some(0));
         core.link.settled = true;
+        // The reset turned the stop off: on again, as a shell does on connect.
+        let _ = core.set_milk_stop_target(Some(60.0));
         let _ = state(&mut core, STEAM, 12_000);
         let (_, at) = heat(&mut core, feed, (26.0, 2.0), (12_500, 50_000));
         assert_eq!(at, None);
@@ -856,6 +870,95 @@ fn a_recipe_steps_finish_is_the_target_and_is_measured() {
         .as_f64()
         .expect("measured");
     assert!((finish - 50.0).abs() < 2.0, "{finish}");
+}
+
+/// Nothing a probe reads stops or changes a steam until a shell turns the
+/// stop on, a recipe's Steam step with its own finish included: no stop, no
+/// "Stop now", no target in a Bengle and no stretched time. The same with the
+/// stop turned off, and after a reset of a core that had it on.
+#[test]
+fn until_it_is_turned_on_the_stop_is_off_for_a_recipe_step_too() {
+    let by_default = |ghc| machine_off(Some(ghc));
+    let turned_off = |ghc| {
+        let mut core = machine(Some(ghc));
+        let _ = core.set_milk_stop_target(None);
+        core
+    };
+    let after_reset = |ghc| {
+        let mut core = machine(Some(ghc));
+        let _ = core.reset();
+        settle(&mut core, Some(ghc));
+        core
+    };
+    let starts: [(&str, &dyn Fn(u32) -> CremaCore); 3] = [
+        ("new", &by_default),
+        ("off", &turned_off),
+        ("reset", &after_reset),
+    ];
+    for (start, core_for) in starts {
+        // With no Group Head Controller the app could stop; with one it
+        // would show "Stop now".
+        for ghc in [0, 3] {
+            for over_ble in [true, false] {
+                let case = format!("{start}, ghc {ghc}, ble {over_ble}");
+                let mut core = core_for(ghc);
+                calibrate(&mut core);
+                let mut all = CoreOutput::default();
+                let feed: Feed = if over_ble {
+                    add(&mut all, with_ble(&mut core, PROBE_ID, 500));
+                    ble
+                } else {
+                    add(
+                        &mut all,
+                        mmr(&mut core, MmrRegister::MachineModel, BENGLE, 100),
+                    );
+                    add(&mut all, wired(&mut core, 5.0, 500));
+                    wired
+                };
+                arm_step(
+                    &mut core,
+                    serde_json::json!({
+                        "id": "s_milk0001", "kind": "steam", "milkG": 200, "finishC": 50
+                    }),
+                );
+                add(&mut all, core.on_tick(900));
+                let set = timeouts(&all).last().copied().expect("a time from milk");
+                assert!(set < 45.1, "{case}: {set} s is stretched");
+                if !over_ble {
+                    add(
+                        &mut all,
+                        mmr(&mut core, MmrRegister::TargetMilkTemp, 0, 1_000),
+                    );
+                }
+                add(&mut all, state(&mut core, STEAM, 1_100));
+                let (out, at) = heat(&mut core, feed, (5.0, 2.0), (1_500, 41_500));
+                add(&mut all, out);
+                assert_eq!(at, None, "{case}");
+                assert_eq!(stops(&all), 0, "{case}");
+                let cleared: &[u32] = if over_ble { &[] } else { &[0] };
+                assert_eq!(targets(&all), cleared, "{case}: the connect's clear alone");
+                for event in &all.events {
+                    if let Event::MilkProbe { view } = event {
+                        assert_eq!(view.target_c, None, "{case}");
+                        assert!(
+                            !matches!(
+                                view.status,
+                                MilkProbeStatus::Armed
+                                    | MilkProbeStatus::Stopping
+                                    | MilkProbeStatus::StopNow
+                            ),
+                            "{case}: {:?}",
+                            view.status
+                        );
+                    }
+                }
+                assert!(
+                    core.milk_probe_view().milk_c > Some(80.0),
+                    "{case}: it reads"
+                );
+            }
+        }
+    }
 }
 
 // ── What a session leaves (spec §3.6) ────────────────────────────────────

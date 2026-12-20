@@ -61,7 +61,8 @@ describe('device memory', () => {
 			de1: { id: 'de1-id', name: 'DE1' },
 			scale: { id: 'sc-id', name: 'BOOKOO_SC' },
 			'dose-scale': { id: 'dose-id', name: 'Skale' },
-			grinder: null
+			grinder: null,
+			thermometer: null
 		});
 	});
 
@@ -75,7 +76,7 @@ describe('device memory', () => {
 
 	it('reads a malformed entry as nothing remembered', () => {
 		localStorage.setItem(LAST_DEVICES_KEY, JSON.stringify({ de1: { id: 3 }, scale: 'x' }));
-		expect(readLastDevices()).toEqual({ de1: null, scale: null, 'dose-scale': null, grinder: null });
+		expect(readLastDevices()).toEqual({ de1: null, scale: null, 'dose-scale': null, grinder: null, thermometer: null });
 	});
 });
 
@@ -87,14 +88,16 @@ describe('LaunchReconnect', () => {
 			de1: 'unsupported',
 			scale: 'unsupported',
 			'dose-scale': 'unsupported',
-			grinder: 'unsupported'
+			grinder: 'unsupported',
+			thermometer: 'unsupported'
 		});
 		const b = runner(new LaunchReconnect(), {} as Bluetooth);
 		expect(await b.done).toEqual({
 			de1: 'unsupported',
 			scale: 'unsupported',
 			'dose-scale': 'unsupported',
-			grinder: 'unsupported'
+			grinder: 'unsupported',
+			thermometer: 'unsupported'
 		});
 		expect(a.connect).not.toHaveBeenCalled();
 		expect(b.connect).not.toHaveBeenCalled();
@@ -110,7 +113,8 @@ describe('LaunchReconnect', () => {
 			de1: 'connecting',
 			scale: 'connecting',
 			'dose-scale': 'not-remembered',
-			grinder: 'not-remembered'
+			grinder: 'not-remembered',
+			thermometer: 'not-remembered'
 		});
 		expect(r.connect).toHaveBeenCalledWith('de1', de1);
 		expect(r.connect).toHaveBeenCalledWith('scale', scale);
@@ -160,7 +164,8 @@ describe('LaunchReconnect', () => {
 			de1: 'not-found',
 			scale: 'not-remembered',
 			'dose-scale': 'not-remembered',
-			grinder: 'not-remembered'
+			grinder: 'not-remembered',
+			thermometer: 'not-remembered'
 		});
 		expect(r.connect).not.toHaveBeenCalled();
 	});

@@ -57,7 +57,7 @@ use crate::recipe_rules::{
 };
 use crate::recipe_view::{
     ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, StepClock,
-    StepStatus, ViewUnits, recipe_needs, recipe_page, step_views,
+    StepStatus, ViewUnits, recipe_needs, recipe_page, recipe_weighs_on, step_views,
 };
 use crate::run_record::{
     PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterSource,
@@ -129,7 +129,9 @@ pub struct RunArm {
     /// This cup: its dose and the scales connected.
     pub cup: ResolveCup,
     pub units: ViewUnits,
-    /// A hand brew starts its clock on the first pour on the cup scale.
+    /// A hand brew starts its clock on the first pour on the cup scale. A
+    /// recipe that weighs on the dose scale starts on a tap instead: beans
+    /// are weighed there between cups, and would start it.
     pub start_on_pour: bool,
     /// The cup scale's settle lag, which leads weight-target cues.
     pub sensor_lag_ms: u64,
@@ -872,8 +874,9 @@ pub struct RecipeRun {
     stage_marks: Vec<StageMark>,
     last_sample_at: Option<u64>,
     weights: Vec<(DeviceRole, f32)>,
-    /// The cup scale's last weight for the record: as `BrewSessionMonitor`
-    /// keeps it, every reading but those waiting for the first pour.
+    /// The last weight for the record, from the scale the run weighs on
+    /// ([`recipe_weighs_on`]): as `BrewSessionMonitor` keeps it, every reading
+    /// but those waiting for the first pour.
     final_weight: Option<f32>,
     pour_hits: u8,
     /// After a re-arm with the last cup still on the scale: first-pour
@@ -1219,6 +1222,12 @@ impl RecipeRun {
 
     fn is_hand(&self, i: usize) -> bool {
         self.doc.steps[i].group() == StepGroup::Hand
+    }
+
+    /// Whether the first pour starts the clock: never on the dose scale,
+    /// where the next cup's beans are weighed.
+    fn starts_on_pour(&self) -> bool {
+        self.arm.start_on_pour && recipe_weighs_on(&self.doc) == DeviceRole::CupScale
     }
 
     fn weight_on(&self, role: DeviceRole) -> Option<f32> {
@@ -1667,10 +1676,11 @@ impl RecipeRun {
             Some(slot) => slot.1 = r.weight_g,
             None => self.weights.push((r.role, r.weight_g)),
         }
-        let cup = r.role == DeviceRole::CupScale;
+        // The scale the run weighs on: the cup scale, or the dose scale.
+        let ours = r.role == recipe_weighs_on(&self.doc);
         let mut events = Vec::new();
         match self.phase {
-            RunPhase::Armed if self.arm.start_on_pour && cup => {
+            RunPhase::Armed if self.starts_on_pour() && ours => {
                 // Not the record's final weight (as the monitor).
                 if self.await_low {
                     if r.weight_g < START_ON_POUR_THRESHOLD_G {
@@ -1689,10 +1699,10 @@ impl RecipeRun {
                 }
             }
             RunPhase::Running => {
-                if cup {
+                if ours {
                     self.final_weight = Some(r.weight_g);
                 }
-                if cup && let Some(sample) = self.record(now.mono_ms, r.weight_g, r.flow_g_s) {
+                if ours && let Some(sample) = self.record(now.mono_ms, r.weight_g, r.flow_g_s) {
                     events.push(RunEvent::Sample(sample));
                 }
                 if self.steps[self.current].baseline_g.is_none()
@@ -1706,7 +1716,7 @@ impl RecipeRun {
                 events.extend(self.check_target(r, now));
             }
             _ => {
-                if cup {
+                if ours {
                     self.final_weight = Some(r.weight_g);
                 }
             }
@@ -2668,7 +2678,7 @@ impl RecipeRun {
         // hold; Done's re-arm for the next cup holds nothing (#940 F5).
         let screen_until_ms = (self.phase == RunPhase::Armed
             && self.armed_by == ArmedBy::Person
-            && self.arm.start_on_pour
+            && self.starts_on_pour()
             && self.doc.brew.is_some())
         .then(|| self.armed_at.wall_ms + ARMED_SCREEN_HOLD_MS);
         RunHolds {
@@ -2734,6 +2744,7 @@ impl RecipeRun {
             recipe_name: self.doc.name.trim().to_owned(),
             phase: self.phase,
             page: recipe_page(&self.doc),
+            weighs_on: recipe_weighs_on(&self.doc),
             current: match self.phase {
                 RunPhase::Armed => steps.get(self.first_runnable()).map(|s| s.id.clone()),
                 RunPhase::Running | RunPhase::Paused => Some(self.step_id(self.current)),
@@ -2750,8 +2761,14 @@ impl RecipeRun {
             next_wake_ms: self.next_wake_ms(),
             done: self.done.clone(),
             detach_offer: self.detach.as_ref().map(|d| d.offer.clone()),
-            start_note: (self.phase == RunPhase::Armed && self.arm.start_on_pour && self.await_low)
-                .then(|| "Lift the cup or tare to start on the pour".to_owned()),
+            start_note: if self.phase != RunPhase::Armed || !self.arm.start_on_pour {
+                None
+            } else if !self.starts_on_pour() {
+                Some("Tap Start when you pour".to_owned())
+            } else {
+                self.await_low
+                    .then(|| "Lift the cup or tare to start on the pour".to_owned())
+            },
             armed_by: None,
         }
     }

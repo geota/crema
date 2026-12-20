@@ -8,7 +8,7 @@ import {
 	relativeAgo,
 	type ModeChipSubInputs
 } from './phone-brew';
-import type { ProfileSegment } from '#lib/profiles/index.js';
+import type { CremaProfile, ProfileSegment } from '#lib/profiles/index.js';
 
 const targets = {
 	steamTempC: 148,
@@ -90,9 +90,17 @@ describe('the Ready card stats', () => {
 		expect(peakPressureBar(undefined)).toBeNull();
 	});
 
-	it('estimated time sums the segments', () => {
-		expect(estimatedShotSeconds([seg('pressure', 7, 10.5), seg('flow', 2, 14)])).toBe(24);
-		expect(estimatedShotSeconds([])).toBeNull();
+	it("estimated time is the core's, and null when the steps' limits don't say", () => {
+		const profile = (...segments: ProfileSegment[]) =>
+			({ segments, yieldOut: 36, beverageType: 'espresso' }) as CremaProfile;
+		const limit = {
+			...seg('flow', 3, 127),
+			exit: { metric: 'flow', compare: 'under', threshold: 2.9 }
+		} as ProfileSegment;
+		expect(estimatedShotSeconds(profile(seg('pressure', 7, 10), seg('flow', 2, 14)))).toBe(24);
+		expect(estimatedShotSeconds(profile(seg('pressure', 7, 10), limit))).toBeNull();
+		expect(estimatedShotSeconds(profile())).toBeNull();
+		expect(estimatedShotSeconds(undefined)).toBeNull();
 	});
 });
 

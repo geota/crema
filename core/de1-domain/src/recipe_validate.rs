@@ -15,6 +15,7 @@ use crate::recipe::{
     HandWaterTarget, ManualKind, ProfileChoice, RecipeDoc, StepGroup, StepKind, WaterAmountKind,
 };
 use crate::recipe_rules::{RECIPE_MAX_SHOTS, RECIPE_MAX_WATER_STEP_G, RECIPE_STEP_CAP};
+use crate::recipe_view::recipe_weighs_on;
 use crate::yield_target::YieldTarget;
 
 /// How much an issue stops.
@@ -232,6 +233,7 @@ pub fn validate_recipe(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeIssue>
         _ => None,
     });
     let mut shots = 0usize;
+    let on_dose = recipe_weighs_on(doc) == DeviceRole::DoseScale;
     // The last Total target on each scale.
     let mut last_total: Vec<(DeviceRole, f32)> = Vec::new();
     for step in &doc.steps {
@@ -323,8 +325,9 @@ pub fn validate_recipe(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeIssue>
                 let Some(t) = m.target.as_ref().map(|t| t.target).filter(|t| t.is_valid()) else {
                     continue;
                 };
+                let on = if on_dose { DeviceRole::DoseScale } else { t.on };
                 if t.mode == TargetMode::Total {
-                    if let Some(&(_, prev)) = last_total.iter().find(|(r, _)| *r == t.on)
+                    if let Some(&(_, prev)) = last_total.iter().find(|(r, _)| *r == on)
                         && t.g < prev
                     {
                         out.push(issue(
@@ -334,8 +337,8 @@ pub fn validate_recipe(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeIssue>
                             format!("Lower than the total before it ({})", grams(prev)),
                         ));
                     }
-                    last_total.retain(|(r, _)| *r != t.on);
-                    last_total.push((t.on, t.g));
+                    last_total.retain(|(r, _)| *r != on);
+                    last_total.push((on, t.g));
                     let water_onto_coffee = matches!(m.kind, ManualKind::Bloom | ManualKind::Pour)
                         && m.contents.as_ref().is_none_or(|c| *c == Contents::Water);
                     if water_onto_coffee
@@ -352,15 +355,16 @@ pub fn validate_recipe(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeIssue>
                 }
                 if let Some(dev) = &facts.device {
                     let has = |r: DeviceRole| dev.scales.contains(&r);
-                    if !has(t.on) && !has(DeviceRole::CupScale) {
+                    // A recipe that weighs on the dose scale takes no other.
+                    if !has(on) && (on_dose || !has(DeviceRole::CupScale)) {
                         out.push(issue(
                             T::Info,
                             C::NoScaleForTarget,
                             id,
-                            if t.on == DeviceRole::CupScale {
-                                "No cup scale: it waits for a tap".to_owned()
+                            if on_dose || on == DeviceRole::CupScale {
+                                format!("No {}: it waits for a tap", role_words(on))
                             } else {
-                                format!("No {} or cup scale: it waits for a tap", role_words(t.on))
+                                format!("No {} or cup scale: it waits for a tap", role_words(on))
                             },
                         ));
                     }

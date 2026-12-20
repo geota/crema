@@ -1666,14 +1666,6 @@ class MainViewModel @JvmOverloads constructor(
                 ble.onMachineModel(e.content.value)
             }
         }
-        // No steam is stopped by a probe until people can opt in: the Alpha
-        // chip, its first-use sheet and "Stop at" (#857, whose PR removes
-        // this line; milk-probes spec §3.5). Before any link is made, so
-        // before anything subscribes to `0xA013`:
-        // the core's own default is 60 °C. The probe is read and recorded.
-        // A new core with no DE1 has nothing to send, so the output is empty;
-        // the lane isn't open yet (handlers still register below).
-        bridge.setMilkStopTarget(null)
     }
 
     /**

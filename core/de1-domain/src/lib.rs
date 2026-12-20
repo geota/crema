@@ -134,6 +134,7 @@ pub mod profile_file;
 pub mod profile_fingerprint;
 pub mod profile_import;
 pub mod profile_roast;
+pub mod profile_time;
 pub mod profile_view;
 pub mod pull_run;
 pub mod quick_save;
@@ -544,6 +545,7 @@ pub use profile_import::{
     import_v2_json, import_v2_json_embedded,
 };
 pub use profile_roast::roast_from_profile;
+pub use profile_time::{ShotTimeProfile, estimated_shot_seconds, estimated_shot_seconds_json};
 pub use profile_view::{
     BEVERAGE_ORDER, CHOOSER_RECENT_MAX, PickerItem, PickerRankInput, ProfileChip,
     ProfileChooserQuery, ProfileChooserView, ProfileLibraryQuery, ProfileLibraryView, ProfileRow,
@@ -631,7 +633,8 @@ pub use recipe_view::{
     RecipeEditorView, RecipePage, RecipeRunView, RunClock, RunHolds, RunPhase, STEAM_STEPS_OFFERED,
     StepActions, StepClock, StepDetail, StepStatus, StepView, UsuallyView, ViewUnits, WaterMode,
     recipe_armed_view, recipe_armed_view_json, recipe_chain, recipe_doc_summary,
-    recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page, step_views,
+    recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page, recipe_weighs_on,
+    step_views,
 };
 pub use replay::{
     ReplayMeta, ReplayMetaBean, ShotStartContext, fold_meta_jsonl, fold_meta_jsonl_json,

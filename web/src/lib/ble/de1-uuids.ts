@@ -23,6 +23,7 @@
  */
 
 import {
+	de1ModelSubscriptions as wasmDe1ModelSubscriptions,
 	connectIdentityRegisters as wasmConnectIdentityRegisters,
 	de1NotificationSource as wasmDe1NotificationSource,
 	de1SeedReads as wasmDe1SeedReads,
@@ -139,6 +140,15 @@ let identityRegisters: readonly MmrRegister[] | null = null;
 /** The connect-time notify subscriptions, in subscribe order (required first). */
 export function de1Subscriptions(): readonly De1Subscription[] {
 	return (subscriptions ??= JSON.parse(wasmDe1Subscriptions()) as De1Subscription[]);
+}
+
+/**
+ * What to subscribe to besides {@link de1Subscriptions} once the DE1 has
+ * reported `model`: a Bengle's own sample (`0xA013`, its milk probe), nothing
+ * on a classic DE1.
+ */
+export function de1ModelSubscriptions(model: number): readonly De1Subscription[] {
+	return JSON.parse(wasmDe1ModelSubscriptions(model)) as De1Subscription[];
 }
 
 /** The connect-time seed reads, in read order (only `machine state` required). */

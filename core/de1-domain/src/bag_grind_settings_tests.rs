@@ -169,6 +169,39 @@ fn the_grinders_current_settings_go_over_the_rows() {
     );
 }
 
+/// #1100: a slot the grinder's presets didn't name is never stored; the
+/// row's own preset stays when it is that slot's.
+#[test]
+fn a_slot_with_no_id_is_not_taken_from_the_grinder() {
+    let live = GrinderSyncSettings {
+        preset: Some(PresetRef {
+            index: 2,
+            uid: None,
+            name: None,
+        }),
+        grind_rpm: Some(1100),
+        ..GrinderSyncSettings::default()
+    };
+    let take = |row| {
+        edit(
+            row,
+            BagGrindSettingsEdit::Live {
+                settings: live.clone(),
+            },
+        )
+        .settings
+    };
+    assert_eq!(take(None), Some(json!({"grindRpm": 1100})));
+    assert_eq!(
+        take(Some(json!({"preset": {"index": 2, "uid": U}}))),
+        Some(json!({"preset": {"index": 2, "uid": U}, "grindRpm": 1100}))
+    );
+    assert_eq!(
+        take(Some(json!({"preset": {"index": 3, "uid": U}}))),
+        Some(json!({"grindRpm": 1100}))
+    );
+}
+
 #[test]
 fn a_grinder_crema_cannot_set_gets_nothing_written() {
     let none = GrinderSettable::default();

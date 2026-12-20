@@ -720,7 +720,6 @@ impl CremaCore {
         // again; its presets are unread.
         q.linked_here = false;
         q.device = None;
-        q.export = PresetExport::NotYet;
         if q.job.as_ref().is_some_and(|j| j.plan.is_some()) {
             let failure = if unanswered {
                 GrinderApplyFailure::Unanswered
@@ -729,6 +728,9 @@ impl CremaCore {
             };
             self.fail_apply(failure, out);
         }
+        // After the failed job: its Undo reads the speeds the preset it
+        // selected brought from this connection's export (#1100).
+        self.grinder.apply.export = PresetExport::NotYet;
         // An Undo for a grinder that never said who it is can't be told
         // from another one on the next connection: it ends here.
         let q = &mut self.grinder.apply;

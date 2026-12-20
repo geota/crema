@@ -133,6 +133,9 @@ data class ProfileSegment(
     val exit: SegmentExit? = null,
     /** Per-segment max limiter `{value, range}` on the non-priority quantity, or null. */
     val limiter: SegmentLimiter? = null,
+    /** Per-step exit weight, grams, or null. Read-only here: the editor's Save
+     *  keeps the stored one. */
+    val weight: Float? = null,
 )
 
 /*

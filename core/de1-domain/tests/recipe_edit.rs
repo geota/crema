@@ -3,8 +3,8 @@
 //! through `recipe_call`.
 
 use de1_domain::{
-    EditRefusal, RecipeDoc, RecipeEditOp, RecipeFacts, StepKindName, ViewUnits, json_value_eq,
-    recipe_call, recipe_dirty, recipe_edit,
+    DeviceRole, EditRefusal, RecipeDoc, RecipeEditOp, RecipeFacts, StepKindName, ViewUnits,
+    json_value_eq, recipe_call, recipe_dirty, recipe_edit,
 };
 use serde_json::{Value, json};
 
@@ -361,4 +361,74 @@ fn the_roundtrip_vectors_change_only_the_name() {
         want["name"] = c["input"]["op"]["content"]["name"].clone();
         assert!(json_value_eq(&c["expected"]["doc"], &want), "{}", c["name"]);
     }
+}
+
+// ── The scale a recipe weighs on (#877, DECISIONS X48) ──
+
+#[test]
+fn a_recipe_without_the_key_weighs_on_the_cup_scale_and_gains_none() {
+    let d = empty();
+    assert_eq!(d.weigh_on, DeviceRole::CupScale);
+    assert!(written(&d).get("weighOn").is_none());
+    let mut v = written(&d);
+    v["weighOn"] = json!("doseScale");
+    let dose = RecipeDoc::from_value(v.clone()).unwrap();
+    assert_eq!(dose.weigh_on, DeviceRole::DoseScale);
+    assert!(json_value_eq(&written(&dose), &v), "kept as stored");
+    // A device that isn't a scale, or one from a newer Crema: kept opaque.
+    for odd in ["de1", "kettleScale"] {
+        v["weighOn"] = json!(odd);
+        assert!(RecipeDoc::from_value(v.clone()).is_err(), "{odd}");
+    }
+}
+
+#[test]
+fn the_scale_is_set_undone_and_offered_without_machine_steps_only() {
+    let set = |on| RecipeEditOp::SetWeighOn { on };
+    let start = edit(empty(), add(StepKindName::Pour)).doc;
+    let r = edit(start.clone(), set(DeviceRole::DoseScale));
+    assert_eq!(r.view.weigh_on, Some(DeviceRole::DoseScale));
+    assert_eq!(r.view.needs, [DeviceRole::DoseScale]);
+    assert!(recipe_dirty(written(&start), written(&r.doc)));
+    let back = undo(r.doc.clone(), &r);
+    assert!(json_value_eq(&written(&back), &written(&start)));
+    // A machine step takes the choice away; removing it brings it back.
+    let wet = edit(r.doc, add(StepKindName::Water));
+    assert_eq!(wet.view.weigh_on, None);
+    assert_eq!(de1_domain::recipe_weighs_on(&wet.doc), DeviceRole::CupScale);
+    let dry = undo(wet.doc.clone(), &wet);
+    assert_eq!(de1_domain::recipe_weighs_on(&dry), DeviceRole::DoseScale);
+    let no = edit(dry, set(DeviceRole::Grinder));
+    assert_eq!(no.refused, Some(EditRefusal::BadValue));
+}
+
+#[test]
+fn a_dose_scale_recipe_without_that_scale_says_it_waits() {
+    let mut d = empty();
+    d = edit(d, add(StepKindName::Pour)).doc;
+    let id = d.steps[0].id.clone();
+    let target = Some(de1_domain::Target {
+        mode: de1_domain::TargetMode::Total,
+        g: 100.0,
+        on: DeviceRole::CupScale,
+    });
+    let field = de1_domain::StepField::Target { target };
+    d = edit(d, RecipeEditOp::SetStepField { id, field }).doc;
+    d.weigh_on = DeviceRole::DoseScale;
+    let texts = |scales: &[DeviceRole]| {
+        let facts = RecipeFacts {
+            device: Some(de1_domain::RecipeDeviceFacts {
+                scales: scales.to_vec(),
+                ..de1_domain::RecipeDeviceFacts::default()
+            }),
+            ..RecipeFacts::default()
+        };
+        de1_domain::validate_recipe(&d, &facts)
+            .into_iter()
+            .map(|i| i.text)
+            .collect::<Vec<_>>()
+    };
+    let waits = "No dose scale: it waits for a tap".to_owned();
+    assert!(texts(&[DeviceRole::CupScale]).contains(&waits));
+    assert!(!texts(&[DeviceRole::DoseScale]).contains(&waits));
 }

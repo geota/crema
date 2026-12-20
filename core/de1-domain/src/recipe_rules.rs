@@ -27,6 +27,7 @@ use crate::recipe::{
     HandWaterTarget, ManualKind, ManualStep, RecipeDoc, RecipeStep, StepGroup, StepKind,
     StepKindName, WaterAmountKind,
 };
+use crate::recipe_view::recipe_weighs_on;
 use crate::yield_target::YieldTarget;
 
 /// The most steps the editor adds (§2.11). Migration and import never
@@ -265,11 +266,13 @@ pub struct ResolvedTarget {
     pub stored_g: f32,
     /// Whether it follows this cup's dose (ratio mode, a Bloom or Pour total).
     pub scaled: bool,
-    /// The scale's role, as the step names it.
+    /// The scale's role, as the step names it. Every target of a recipe that
+    /// weighs on the dose scale ([`recipe_weighs_on`]) is on the dose scale.
     pub on: DeviceRole,
     /// The scale it is weighed on now: its role, else the cup scale; `None`
     /// = no scale, so the step waits for a tap. Its role when the scales
-    /// aren't known.
+    /// aren't known, or when the recipe weighs on the dose scale: such a run
+    /// waits for that scale and never takes the other one instead.
     pub weighed_on: Option<DeviceRole>,
 }
 
@@ -354,6 +357,7 @@ pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
     let ratio_mode = brew.as_ref().is_some_and(|b| b.ratio.is_some());
     let factor = brew.as_ref().map_or(1.0, |b| b.factor);
     let scales = cup.scales.as_deref();
+    let on_dose = recipe_weighs_on(doc) == DeviceRole::DoseScale;
     let mut last_shot_out: Option<Option<f32>> = None;
     let mut steps = Vec::with_capacity(doc.steps.len());
     for step in &doc.steps {
@@ -394,8 +398,12 @@ pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
                         g,
                         stored_g: t.g,
                         scaled,
-                        on: t.on,
-                        weighed_on: weighed_on(t.on, scales),
+                        on: if on_dose { DeviceRole::DoseScale } else { t.on },
+                        weighed_on: if on_dose {
+                            Some(DeviceRole::DoseScale)
+                        } else {
+                            weighed_on(t.on, scales)
+                        },
                     }
                 });
             }

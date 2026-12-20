@@ -660,6 +660,58 @@ describe('BleDevice GATT time limits', () => {
 	});
 });
 
+describe('BleDevice optional subscriptions (#854)', () => {
+	async function connected() {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		return t;
+	}
+
+	it('one that never answers is given up: the link stays and the next write goes', async () => {
+		const t = await connected();
+		t.characteristic.startNotifications.mockImplementationOnce(() => new Promise(() => undefined));
+		const hung = t.ble.startOptionalNotifications('a000', 'a013', () => true).catch((e: unknown) => e);
+		const write = t.ble.write('a000', 'a00d', new Uint8Array([1]));
+		await vi.advanceTimersByTimeAsync(GATT_TIMEOUTS.optionalMs);
+		expect(await hung).toBeInstanceOf(GattTimeoutError);
+		await write;
+		expect(t.gatt.disconnect).not.toHaveBeenCalled();
+		expect(t.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
+	});
+
+	it('one that worked is not replayed by a reconnect, which needs only the recorded ones', async () => {
+		const t = await connected();
+		await t.ble.startNotifications('a000', 'a00d');
+		expect(await t.ble.startOptionalNotifications('a000', 'a013', () => true)).toBe(true);
+		expect(t.characteristic.startNotifications).toHaveBeenCalledTimes(2);
+		t.drop();
+		await vi.advanceTimersByTimeAsync(reconnectDelayMs(1));
+		expect(t.ble.connectionState).toBe('connected');
+		expect(t.characteristic.startNotifications).toHaveBeenCalledTimes(3);
+		t.ble.disconnect();
+	});
+
+	it('its guard is asked at its turn in the queue', async () => {
+		const t = await connected();
+		let idle = true;
+		let finish!: () => void;
+		t.characteristic.writeValueWithResponse.mockImplementationOnce(
+			() => new Promise<undefined>((r) => (finish = () => r(undefined)))
+		);
+		const write = t.ble.write('a000', 'a00d', new Uint8Array([1]));
+		const asked = t.ble.startOptionalNotifications('a000', 'a013', () => idle);
+		await vi.advanceTimersByTimeAsync(0);
+		idle = false;
+		finish();
+		await write;
+		expect(await asked).toBe(false);
+		expect(t.characteristic.startNotifications).not.toHaveBeenCalled();
+		t.ble.disconnect();
+	});
+});
+
 describe('BleDevice reconnect hold (hollow links, #167 follow-up)', () => {
 	it('a drop while the owner holds the link starts no loop until release, then exactly one', async () => {
 		const t = watchingSetup();

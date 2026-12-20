@@ -107,6 +107,19 @@ export interface De1Transport {
 	 */
 	startNotifications(serviceUuid: string, characteristicUuid: string): Promise<void>;
 
+	/**
+	 * Subscribe to a characteristic the link works without, only if `guard()`
+	 * still holds at the head of the queue. Resolves `false` when it refused.
+	 * Never costs the link: a subscribe that doesn't answer is given up, and
+	 * a reconnect doesn't replay it (the caller asks again once the link is
+	 * back). Optional: without it the characteristic is done without.
+	 */
+	startOptionalNotifications?(
+		serviceUuid: string,
+		characteristicUuid: string,
+		guard: () => boolean
+	): Promise<boolean>;
+
 	/** Write `data` to `(serviceUuid, characteristicUuid)`. */
 	write(serviceUuid: string, characteristicUuid: string, data: Uint8Array): Promise<void>;
 

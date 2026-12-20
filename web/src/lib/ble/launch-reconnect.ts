@@ -36,10 +36,10 @@ import { waitForAdvertisement } from './advertisements';
  * The devices the app connects (the grinder only with the beta on). `scale`
  * is the cup scale; `dose-scale` the second scale beside the grinder (#666).
  */
-export type DeviceKind = 'de1' | 'scale' | 'dose-scale' | 'grinder';
+export type DeviceKind = 'de1' | 'scale' | 'dose-scale' | 'grinder' | 'thermometer';
 
 /** Every {@link DeviceKind}, in launch order. */
-export const DEVICE_KINDS: readonly DeviceKind[] = ['de1', 'scale', 'dose-scale', 'grinder'];
+export const DEVICE_KINDS: readonly DeviceKind[] = ['de1', 'scale', 'dose-scale', 'grinder', 'thermometer'];
 
 /**
  * The kinds whose launch connect goes out before the dose scale's: it never
@@ -97,7 +97,8 @@ export function readLastDevices(): LastDevices {
 		de1: raw ? asRemembered(raw.de1) : null,
 		scale: raw ? asRemembered(raw.scale) : null,
 		'dose-scale': raw ? asRemembered(raw['dose-scale']) : null,
-		grinder: raw ? asRemembered(raw.grinder) : null
+		grinder: raw ? asRemembered(raw.grinder) : null,
+		thermometer: raw ? asRemembered(raw.thermometer) : null
 	};
 }
 
@@ -215,7 +216,8 @@ export class LaunchReconnect {
 		de1: null,
 		scale: null,
 		'dose-scale': null,
-		grinder: null
+		grinder: null,
+		thermometer: null
 	};
 
 	/** Stop a pending launch reconnect for `kind` (the user took over). */
@@ -249,7 +251,8 @@ export class LaunchReconnect {
 				de1: 'unsupported',
 				scale: 'unsupported',
 				'dose-scale': 'unsupported',
-				grinder: 'unsupported'
+				grinder: 'unsupported',
+				thermometer: 'unsupported'
 			};
 		}
 		const last = readLastDevices();
@@ -260,7 +263,7 @@ export class LaunchReconnect {
 			(kind) => new Promise<void>((resolve) => opened.set(kind, resolve))
 		);
 		const open = (kind: DeviceKind): void => opened.get(kind)?.();
-		const [de1, scale, doseScale, grinder] = await Promise.all(
+		const [de1, scale, doseScale, grinder, thermometer] = await Promise.all(
 			DEVICE_KINDS.map(async (kind): Promise<LaunchOutcome> => {
 				try {
 					return await this.#runOne(kind, last[kind], opts, open, gates);
@@ -269,7 +272,7 @@ export class LaunchReconnect {
 				}
 			})
 		);
-		return { de1: de1!, scale: scale!, 'dose-scale': doseScale!, grinder: grinder! };
+		return { de1: de1!, scale: scale!, 'dose-scale': doseScale!, grinder: grinder!, thermometer: thermometer! };
 	}
 
 	/** One kind's launch pass (see {@link run}). */
@@ -297,7 +300,7 @@ export class LaunchReconnect {
 			return await reconnectOnLaunch({
 				bluetooth,
 				remembered,
-				allowNameFallback: kind !== 'scale' && kind !== 'dose-scale',
+				allowNameFallback: kind === 'de1' || kind === 'grinder',
 				signal: abort.signal,
 				timeoutMs:
 					opts.timeoutMs ??
