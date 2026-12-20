@@ -123,7 +123,7 @@ import { isAppStartedFlow } from './start-policy';
 import { forgetDeviceText } from '#lib/ble/device-copy.js';
 import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
-import { runLive } from '#lib/brew/recipe-run.svelte.js';
+import { runArmedOrLive, runLive } from '#lib/brew/recipe-run.svelte.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
 import { canReloadNow, reloadInputsOf } from '#lib/pwa/update-gate.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
@@ -704,6 +704,12 @@ export class CremaApp {
 	static recipeLeaseRetryMs = 50;
 	/** Bumped after every recipe input, so screens re-read `localRecipeView`. */
 	#recipeRev = $state(0);
+	/**
+	 * The recipe run the last shot began in, so whose curve `shotTelemetry`
+	 * holds; `null` for a shot outside a recipe. Kept here, not on Brew: a
+	 * shot can begin at the machine while another page is open.
+	 */
+	shotRecipeRun = $state<string | null>(null);
 	#lastRecipeOutage: string | null = null;
 	#recipeOutputs = new WeakSet<CoreOutput>();
 	#lastRecipeSelections: string | null = null;
@@ -1847,6 +1853,8 @@ export class CremaApp {
 				machineInEspresso();
 			}
 			if (event.type === 'ShotStarted') {
+				const run = this.localRecipeView;
+				this.shotRecipeRun = runArmedOrLive(run) ? (run?.runId ?? null) : null;
 				// Until its completion is committed, a reload would lose it.
 				shotStarted();
 				// The last shot's scale-button stop mark goes with it.

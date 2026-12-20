@@ -12,8 +12,8 @@
 	 *   progress, and the actions the core allows on it. Its label and numbers
 	 *   are its highlighted row, so the card doesn't repeat them.
 	 * - The big clock is the run's elapsed time; the card's is the step's.
-	 * - No chart area: the page takes its content's height until this path
-	 *   has a live series to draw.
+	 * - While its shot runs Brew shows the espresso page instead (#856, X56);
+	 *   after it, `chart` is that shot's curve, under the step card.
 	 * - Before the run moves (no run, or armed): one card, the recipe and its
 	 *   steps, nothing else (Android's ready card, #1060): no clock at 0:00, no
 	 *   second card saying the same.
@@ -28,6 +28,7 @@
 	 *
 	 * The foot (Start / Pause / End) stays in `BrewDashboard`.
 	 */
+	import type { Snippet } from 'svelte';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
@@ -43,7 +44,8 @@
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 	import ExtractionTimer from '../ExtractionTimer.svelte';
 	import ChannelReadout from '../ChannelReadout.svelte';
-	import ManualSteps, { type StepRow } from './ManualSteps.svelte';
+	import ManualSteps from './ManualSteps.svelte';
+	import { currentRow, stepRows } from './step-rows.js';
 
 	let {
 		run,
@@ -56,7 +58,8 @@
 		flowGs,
 		onTare,
 		tareFlash = false,
-		dose = null
+		dose = null,
+		chart
 	}: {
 		run: RecipeRun;
 		/** Brew's selected recipe: the ready card's, before a run of it is armed. */
@@ -74,6 +77,8 @@
 		tareFlash?: boolean;
 		/** The dose scale, for a recipe that weighs on it. */
 		dose?: { connected: boolean; weightG: number | null; flowGs: number | null; onTare: () => void } | null;
+		/** The curve of the shot this run has made. */
+		chart?: Snippet;
 	} = $props();
 
 	const prefs = $derived(getSettingsStore().current);
@@ -136,25 +141,8 @@
 	const blind = $derived(scaleNote != null && scaleNote.kind !== RunScaleNoteKind.Back);
 	const stepCountsDown = $derived(view?.stepClock?.counts === ClockCounts.Down);
 
-	const STATUS_LABEL: Partial<Record<StepStatus, string>> = {
-		[StepStatus.Done]: 'Done',
-		[StepStatus.Skipped]: 'Skipped',
-		[StepStatus.Redone]: 'Redone',
-		[StepStatus.Unconfirmed]: 'Not confirmed',
-		[StepStatus.NotRun]: 'Not run'
-	};
-
-	/** The steps as Manual's list draws them: the core's label, key numbers and outcome. */
-	const rows = $derived<StepRow[]>(
-		(view?.steps ?? []).map((s) => ({
-			label: s.label,
-			spec: s.primary ?? '',
-			note: s.secondary ?? null,
-			tap: s.ends.holdsForTap,
-			status: STATUS_LABEL[s.status] ?? null
-		}))
-	);
-	const currentIndex = $derived(view?.steps.findIndex((s) => s.id === view.current) ?? -1);
+	const rows = $derived(stepRows(view));
+	const currentIndex = $derived(currentRow(view));
 
 	/** The current step's actions, as the core allows them. */
 	const stepActions = $derived.by(() => {
@@ -297,6 +285,7 @@
 				</div>
 			</div>
 		</div>
+		{@render chart?.()}
 		{#if run.stopped}
 			<p class="rr-stopped" role="alert">The recipe is waiting to be saved. Reload to finish it.</p>
 		{/if}
