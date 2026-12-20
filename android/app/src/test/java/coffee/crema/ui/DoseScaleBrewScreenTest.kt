@@ -89,15 +89,15 @@ class DoseScaleBrewScreenTest {
         settle(vm)
     }
 
-    /** The dose scale reads [g] grams for half a second. */
-    private fun weigh(vm: MainViewModel, g: Double) {
+    /** The dose scale, or [source]'s, reads [g] grams for half a second. */
+    private fun weigh(vm: MainViewModel, g: Double, source: NotificationSource = NotificationSource.DOSE_SCALE_WEIGHT) {
         val c = (g * 100).toInt()
         val p = ByteArray(20)
         intArrayOf(0x03, 0x0B, 0, 0, 0, 0, '+'.code, c shr 16 and 0xFF, c shr 8 and 0xFF, c and 0xFF).forEachIndexed { i, b -> p[i] = b.toByte() }
         p[19] = p.take(19).fold(0) { a, b -> a xor b.toInt() }.toByte()
         repeat(5) {
             clock += 100uL
-            VmHarness.applyCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DOSE_SCALE_WEIGHT, p, clock))
+            VmHarness.applyCoreOutput(vm, VmHarness.bridge(vm).onNotification(source, p, clock))
             VmHarness.advance(100)
         }
         settle(vm)
@@ -116,7 +116,7 @@ class DoseScaleBrewScreenTest {
     private fun shown(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
 
     /** How many of the tile's figures (weight, flow) read "no reading". */
-    private fun dashes(n: Int) = compose.onAllNodes(hasText("—") and hasAnyAncestor(hasTestTag("recipe-run-dose")), useUnmergedTree = true).assertCountEquals(n)
+    private fun dashes(n: Int, tag: String = "recipe-run-dose") = compose.onAllNodes(hasText("—") and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true).assertCountEquals(n)
 
     /** The ready card, the pour, the drop, and both ways back. */
     private fun brews(vm: MainViewModel) {
@@ -182,20 +182,58 @@ class DoseScaleBrewScreenTest {
         brews(vm)
     }
 
-    @Test
-    fun `a recipe on the brew scale has none of it`() {
-        val vm = session()
-        recipe(vm, "cupScale")
-        compose.setContent { CremaTheme { BrewScreen(vm, onNav = {}, onConnect = {}) } }
+    /** The Weight tile is the brew scale's, whatever the dose scale does; nothing here speaks of that one. */
+    private fun brewsOnTheBrewScale(vm: MainViewModel) {
+        val bridge = VmHarness.bridge(vm)
+        assertNotNull(bridge.connectScale("BOOKOO_SC", emptyList()))
+        cupLink(vm, ScaleBleManager.State.READY)
         link(vm, up = true)
         shown("recipe-run-ready").assertExists()
         shown("recipe-ready-dose").assertDoesNotExist()
+        weigh(vm, 0.0, NotificationSource.SCALE_WEIGHT)
         compose.onNodeWithTag("recipe-main").performClick()
         VmHarness.idleUntil("the run started") { VmHarness.ownState(vm).recipeRun.view?.phase == RunPhase.Running }
-        weigh(vm, 30.0)
+        weigh(vm, 90.0)
+        // The core smooths this scale's weight: let it settle.
+        repeat(4) { weigh(vm, 30.0, NotificationSource.SCALE_WEIGHT) }
+        inside("recipe-run-weight", "WEIGHT").assertExists()
+        inside("recipe-run-weight", "30.0").assertExists()
+        inside("recipe-run-weight", "target 50.0 g").assertExists()
+        dashes(0, "recipe-run-weight")
         link(vm, up = false)
         shown("recipe-run-dose").assertDoesNotExist()
         shown("recipe-scale-note").assertDoesNotExist()
+        inside("recipe-run-weight", "30.0").assertExists()
+        // Quiet, then gone: no weight and no flow.
+        VmHarness.applyCoreOutput(vm, """{"events":[{"type":"ScaleStale"}],"commands":[]}""")
+        compose.waitForIdle()
+        dashes(2, "recipe-run-weight")
+        weigh(vm, 31.0, NotificationSource.SCALE_WEIGHT)
+        dashes(0, "recipe-run-weight")
+        cupLink(vm, ScaleBleManager.State.DISCONNECTED)
+        dashes(2, "recipe-run-weight")
+    }
+
+    private fun cupLink(vm: MainViewModel, state: ScaleBleManager.State) {
+        edit(vm) { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(state = state))) }
+        settle(vm)
+    }
+
+    @Test
+    fun `tablet Brew shows the brew scale's weight during its run`() {
+        val vm = session()
+        recipe(vm, "cupScale")
+        compose.setContent { CremaTheme { BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        brewsOnTheBrewScale(vm)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h1200dp")
+    fun `phone Brew shows the brew scale's weight during its run`() {
+        val vm = session()
+        recipe(vm, "cupScale")
+        compose.setContent { CremaTheme { PhoneBrewScreen(vm, onNav = {}, onConnect = {}) } }
+        brewsOnTheBrewScale(vm)
     }
 
     @Test

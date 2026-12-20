@@ -2,7 +2,7 @@
  * The recipe runner on the real local recipe app (R10): a built-in recipe is
  * armed through `RecipeRun`, in the unified shape the store hands the core,
  * and Start, Next, Back and End reach the core's run. The scale it reports is
- * the seam's (#877, Option A: the cup scale).
+ * the recipe's own (#877).
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
@@ -12,7 +12,7 @@ import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
 import { drive, explicitTicks, journalFile } from '#lib/state/local-recipe-kit.js';
-import { armScales, handWeighRole } from './recipe-scale';
+import { armScales, runWeighsOn } from './recipe-scale';
 import { runArmedOrLive, runClockAt, runLive, stepClockAt } from './recipe-run.svelte';
 
 const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
@@ -25,10 +25,12 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-test('the scale seam is the cup scale today (#877, Option A)', () => {
-	expect(handWeighRole()).toBe(DeviceRole.CupScale);
-	expect(armScales(true)).toEqual([DeviceRole.CupScale]);
-	expect(armScales(false)).toEqual([]);
+test("an arm reports the recipe's own scale, when it is connected (#877)", () => {
+	expect(runWeighsOn(null)).toBe(DeviceRole.CupScale);
+	for (const role of [DeviceRole.CupScale, DeviceRole.DoseScale]) {
+		expect(armScales(role, () => true)).toEqual([role]);
+		expect(armScales(role, (r) => r !== role)).toEqual([]);
+	}
 });
 
 test('a built-in arms, starts, steps, goes back and ends on the real local recipe app', async () => {
@@ -59,7 +61,7 @@ test('a built-in arms, starts, steps, goes back and ends on the real local recip
 	const arm = vi.spyOn(app, 'armLocalRecipe');
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app, weighScaleConnected: () => true });
+		run = new RecipeRun({ app: () => app, scaleConnected: () => true });
 	});
 	try {
 		expect(await drive(run.arm('builtin:kasuya-4-6', false))).toBe(true);
@@ -170,7 +172,7 @@ test('the main button acts on what it showed: a press begun on End never starts 
 	};
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app as never, weighScaleConnected: () => false });
+		run = new RecipeRun({ app: () => app as never, scaleConnected: () => false });
 	});
 	try {
 		const pressed = run.press;

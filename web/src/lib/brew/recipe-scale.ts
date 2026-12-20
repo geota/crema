@@ -1,16 +1,16 @@
-import { DeviceRole } from '#lib/core/crema-core.js';
+import { DeviceRole, type RecipeRunView } from '#lib/core/crema-core.js';
 
 /**
- * Which scale a recipe that doesn't need the machine weighs on: the one seam
- * for the open owner question in #877. Today's rule (Option A) is the cup
- * scale, as guided brews always have. Whatever the answer, it changes here:
- * the readings the runner is fed and the scales an arm reports both read it.
+ * The scale a run weighs on (#877, Android's `RecipeScale`): the core's
+ * `weighsOn`, the brew scale with no run. The dose scale only for a recipe
+ * with no machine step that chose it; its run never falls back to the brew
+ * scale.
  */
-export function handWeighRole(): DeviceRole {
-	return DeviceRole.CupScale;
+export function runWeighsOn(view: RecipeRunView | null | undefined): DeviceRole {
+	return view?.weighsOn ?? DeviceRole.CupScale;
 }
 
-/** The scale roles an arm reports as connected (`ResolveCup.scales`). */
-export function armScales(weighScaleConnected: boolean): DeviceRole[] {
-	return weighScaleConnected ? [handWeighRole()] : [];
+/** The scale roles an arm reports as connected (`ResolveCup.scales`): the recipe's own. */
+export function armScales(weighsOn: DeviceRole, connected: (role: DeviceRole) => boolean): DeviceRole[] {
+	return connected(weighsOn) ? [weighsOn] : [];
 }

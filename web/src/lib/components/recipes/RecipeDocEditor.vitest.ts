@@ -8,6 +8,8 @@ import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 
+const shell = vi.hoisted(() => ({ doseScale: { remembered: false, state: 'idle' } }));
+vi.mock('#lib/shell/app-context.js', () => ({ getCremaAppContext: () => () => ({ app: { state: { current: shell } } }) }));
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn(async () => {}),
 	afterNavigate: () => {},
@@ -21,7 +23,7 @@ import { resetRecipeStoreForTest } from '#lib/brew/recipes.svelte.js';
 import { getToasts, dismissToast } from '#lib/components/shared/toast.svelte.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { blankRecipeDoc, editRecipe, mintRecipeId, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
-import { StepKindName } from '#lib/core/crema-core.js';
+import { DeviceRole, StepKindName } from '#lib/core/crema-core.js';
 import RecipeDocEditor from './RecipeDocEditor.svelte';
 
 beforeAll(async () => {
@@ -84,6 +86,44 @@ describe('RecipeDocEditor', () => {
 		flushSync();
 		expect(steps(root)).toHaveLength(2);
 		expect(saveBtn(root).disabled).toBe(true);
+	});
+
+	it('"Weigh on" shows where there is a choice: a dose scale, and no machine step (#877)', () => {
+		const row = () => [...document.querySelectorAll('.st-row')].find((r) => r.textContent?.includes('Weigh on'));
+		const pick = (label: string) => [...row()!.querySelectorAll('button')].find((b) => b.textContent === label)!;
+		const doc = v60();
+		open(doc);
+		expect(row(), 'no dose scale: nothing to choose').toBeUndefined();
+		unmount(component!);
+		document.body.innerHTML = '';
+
+		shell.doseScale.remembered = true;
+		try {
+			const root = open(doc);
+			expect(pick('Brew scale').getAttribute('aria-pressed')).toBe('true');
+			expect(root.textContent).toContain('with its cup scale');
+			pick('Dose scale').click();
+			flushSync();
+			expect(pick('Dose scale').getAttribute('aria-pressed')).toBe('true');
+			expect(root.textContent).toContain('with its dose scale');
+			saveBtn(root).click();
+			flushSync();
+		} finally {
+			shell.doseScale.remembered = false;
+		}
+		const stored = getRecipeStore().doc(doc.id)!;
+		expect(stored.weighOn).toBe(DeviceRole.DoseScale);
+		unmount(component!);
+		document.body.innerHTML = '';
+
+		// The recipe uses it, so the row stays without one set up, until a step needs the machine.
+		const root = open(stored);
+		expect(pick('Dose scale').getAttribute('aria-pressed')).toBe('true');
+		root.querySelector<HTMLButtonElement>('[data-testid="recipe-add-step"]')!.click();
+		flushSync();
+		[...root.querySelectorAll<HTMLButtonElement>('[data-testid="recipe-add-sheet"] button')].find((b) => b.textContent?.trim() === 'Hot water')!.click();
+		flushSync();
+		expect(row()).toBeUndefined();
 	});
 
 	it('moves a step down, keeping its id', () => {

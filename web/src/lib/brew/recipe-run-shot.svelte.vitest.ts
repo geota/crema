@@ -56,7 +56,7 @@ test('a Shot step arms with its profile frozen from the library, and the core ho
 	const arm = vi.spyOn(app, 'armLocalRecipe');
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app, weighScaleConnected: () => true });
+		run = new RecipeRun({ app: () => app, scaleConnected: () => true });
 	});
 	try {
 		expect(await drive(run.arm(RECIPE.id))).toBe(true);

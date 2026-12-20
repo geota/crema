@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coffee.crema.brew.formatClock
 import coffee.crema.brew.methodIcon
+import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.ClockCounts
 import coffee.crema.core.DeviceRole
 import coffee.crema.core.RecipeRunView
@@ -86,8 +87,8 @@ import coffee.crema.ui.theme.JetBrainsMono
  *   steps, nothing else (no clock at 0:00, no second card saying the same).
  * - A recipe that weighs on the dose scale (#877): the ready card shows that
  *   scale's live weight and a Tare button (Crema never tares it by itself),
- *   the run a tile of its weight and flow, and the step card the core's note
- *   when the scale drops or comes back.
+ *   the run's weight tile is that scale's, and the step card has the core's
+ *   note when it drops or comes back.
  * - The big clock is the run's elapsed time; the steps list is as tall as its
  *   steps.
  * - A finished run's Done card in place of the runner (name, total time,
@@ -234,22 +235,18 @@ internal fun RecipeRunnerBody(
                 RunStepsCard(run, Modifier.weight(1f, fill = false).fillMaxWidth(), scroll = true)
             }
             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (run.view.onDose) {
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        if (maxWidth >= TILE_BESIDE_MIN) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                                RunDoseTile(vm, ui, Modifier.weight(1f))
-                                RunStepCard(vm, run, now, Modifier.weight(1.6f))
-                            }
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                RunDoseTile(vm, ui, Modifier.fillMaxWidth())
-                                RunStepCard(vm, run, now, Modifier.fillMaxWidth())
-                            }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    if (maxWidth >= TILE_BESIDE_MIN) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            RunWeightTile(vm, ui, Modifier.weight(1f))
+                            RunStepCard(vm, run, now, Modifier.weight(1.6f))
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RunWeightTile(vm, ui, Modifier.fillMaxWidth())
+                            RunStepCard(vm, run, now, Modifier.fillMaxWidth())
                         }
                     }
-                } else {
-                    RunStepCard(vm, run, now, Modifier.fillMaxWidth())
                 }
                 StoppedLine(run)
             }
@@ -260,7 +257,7 @@ internal fun RecipeRunnerBody(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             RunClockCard(run, now)
-            if (run.view.onDose) RunDoseTile(vm, ui, Modifier.fillMaxWidth())
+            RunWeightTile(vm, ui, Modifier.fillMaxWidth())
             RunStepCard(vm, run, now, Modifier.fillMaxWidth())
             StoppedLine(run)
             RunStepsCard(run, Modifier.fillMaxWidth(), scroll = false)
@@ -271,23 +268,25 @@ internal fun RecipeRunnerBody(
 /** The run weighs on the dose scale (#877). */
 private val RecipeRunView?.onDose: Boolean get() = this?.weighsOn == DeviceRole.DoseScale
 
-/** From this width the dose tile sits beside the step card. */
+/** From this width the weight tile sits beside the step card. */
 private val TILE_BESIDE_MIN = 560.dp
 
-/** The dose scale's weight and flow during a run that weighs on it: the Weight tile under its name. */
+/** The weight and flow on the scale the run weighs on, against the step's target (web's WEIGHT tile). */
 @Composable
-private fun RunDoseTile(vm: MainViewModel, ui: MainUiState, modifier: Modifier) {
+private fun RunWeightTile(vm: MainViewModel, ui: MainUiState, modifier: Modifier) {
+    val onDose = ui.recipeRun.view.onDose
     val target = ui.recipeRun.current?.target?.g
     LiveReadouts(vm.live) { live ->
-        // A dropped scale's last reading isn't the weight now.
-        val connected = ui.doseScale.connected
-        val weight = convertWeight(live.doseScaleWeightG?.takeIf { connected }?.coerceAtLeast(0f), ui.weightUnit)
+        // A dropped or quiet scale's last reading isn't the weight now, nor is its flow.
+        val g = if (onDose) live.doseScaleWeightG.takeIf { ui.doseScale.connected } else live.scaleWeightG.takeIf { ui.scaleState == ScaleBleManager.State.READY }
+        val flow = (if (onDose) live.doseScaleFlowGPerS else live.scaleFlowGPerS).takeIf { g != null }
+        val weight = convertWeight(g?.coerceAtLeast(0f), ui.weightUnit)
         ChannelCard(
-            modifier.testTag("recipe-run-dose"),
-            primLabel = "Dose scale", primIcon = "scales", primColor = CremaTheme.telemetry.weight,
+            modifier.testTag(if (onDose) "recipe-run-dose" else "recipe-run-weight"),
+            primLabel = if (onDose) "Dose scale" else "Weight", primIcon = "scales", primColor = CremaTheme.telemetry.weight,
             primValue = weight.value, primUnit = weight.unit,
             secLabel = "Flow", secColor = CremaTheme.telemetry.weight2,
-            secValue = live.doseScaleFlowGPerS?.takeIf { connected }?.let { fmt("%.1f", it) } ?: "—", secUnit = "g/s",
+            secValue = flow?.let { fmt("%.1f", it) } ?: "—", secUnit = "g/s",
             target = target?.let { "target ${formatWeight(it, ui.weightUnit)}" },
         )
     }

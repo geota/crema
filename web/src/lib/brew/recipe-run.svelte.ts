@@ -9,7 +9,7 @@
  * (`startMachine`, R9 §3.7, #808), Back, Redo and Mark done to the runner's,
  * everything else as a hand input.
  */
-import { ClockCounts, RunActionKind, RunPhase, StepGroup, StepStatus, type DoneCard, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, DeviceRole, RunActionKind, RunPhase, StepGroup, StepStatus, type DoneCard, type RecipeEditorView, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
 import { untrack } from 'svelte';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
@@ -81,19 +81,25 @@ export function footPress(view: RecipeRunView | null | undefined, recipeId?: str
 	return { foot: runFoot(view, recipeId), runId: view?.runId ?? null, stepId: activeStep(view)?.id ?? null };
 }
 
-/**
- * Recipe `id`'s steps as the core draws them, before a run is armed
- * (Android's `previewSteps`): the ready card lists them. Empty when the
- * recipe can't be read.
- */
-export function previewSteps(id: string): StepView[] {
+/** Recipe `id` as the core draws it, before a run is armed; null when it can't be read. */
+function recipePreview(id: string): RecipeEditorView | null {
 	const doc = getRecipeStore().docJson(id);
-	if (!doc) return [];
+	if (!doc) return null;
 	try {
-		return editorView(JSON.parse(doc)).steps;
+		return editorView(JSON.parse(doc));
 	} catch {
-		return [];
+		return null;
 	}
+}
+
+/** Recipe `id`'s steps (Android's `previewSteps`): the ready card lists them. Empty when it can't be read. */
+export function previewSteps(id: string): StepView[] {
+	return recipePreview(id)?.steps ?? [];
+}
+
+/** The scale recipe `id` weighs on (#877): the brew scale unless it chose the dose scale. */
+export function recipeWeighsOn(id: string): DeviceRole {
+	return recipePreview(id)?.weighOn ?? DeviceRole.CupScale;
 }
 
 /**
@@ -216,8 +222,8 @@ export interface RecipeRunInputs {
 	app: () => CremaApp | null;
 	/** Brew's selected recipe: an armed run of another is re-armed by Start. */
 	recipeId?: () => string | null;
-	/** Whether the scale the recipe weighs on is connected (see `recipe-scale.ts`). */
-	weighScaleConnected: () => boolean;
+	/** Whether the scale in a role is connected (see `recipe-scale.ts`). */
+	scaleConnected: (role: DeviceRole) => boolean;
 }
 
 export class RecipeRun {
@@ -303,7 +309,7 @@ export class RecipeRun {
 		if (!app?.localRecipesEnabled || !doc) return false;
 		const prefs = getSettingsStore().current;
 		const arm = {
-			cup: { scales: armScales(this.#in.weighScaleConnected()) },
+			cup: { scales: armScales(recipeWeighsOn(recipeId), this.#in.scaleConnected) },
 			units: { weight: prefs.weightUnit, temp: prefs.tempUnit },
 			startOnPour,
 			sensorLagMs: 0
