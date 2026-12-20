@@ -218,12 +218,15 @@ struct SteamInProgress {
     steamed: Duration,
     /// When the current flowing span began, while steam flows.
     flowing_since: Option<Duration>,
+    /// The link dropped in this span, and nothing has been heard since.
+    lost_at: Option<Duration>,
 }
 
 impl SteamInProgress {
     /// Follow the substate: open a flowing span on entering a flowing
     /// substate, bank it on leaving one.
     fn on_substate(&mut self, substate: SubState, now: Duration) {
+        self.link_back(steam_is_flowing(substate));
         match (self.flowing_since, steam_is_flowing(substate)) {
             (None, true) => self.flowing_since = Some(now),
             (Some(since), false) => {
@@ -231,6 +234,18 @@ impl SteamInProgress {
                 self.flowing_since = None;
             }
             _ => {}
+        }
+    }
+
+    /// The first report after a dropped link. Steam still `flowing` ran
+    /// through the gap; otherwise the span ended somewhere in it, and only
+    /// what was seen counts, so a purge can't pass for a steam.
+    fn link_back(&mut self, flowing: bool) {
+        if let Some(lost) = self.lost_at.take()
+            && !flowing
+            && let Some(since) = self.flowing_since.take()
+        {
+            self.steamed += lost.saturating_sub(since);
         }
     }
 
@@ -339,6 +354,16 @@ impl SteamMonitor {
         self
     }
 
+    /// The DE1's link dropped at `now`: whether steam flowed through the gap
+    /// is known from the next report.
+    pub fn link_lost(&mut self, now: Duration) {
+        if let Some(session) = &mut self.session
+            && session.flowing_since.is_some()
+        {
+            session.lost_at.get_or_insert(now);
+        }
+    }
+
     /// Whether a steam session is currently in progress.
     pub fn is_session_in_progress(&self) -> bool {
         self.session.is_some()
@@ -392,6 +417,7 @@ impl SteamMonitor {
 
         // A session ends when the machine leaves the Steam state.
         if !in_steam && let Some(mut session) = self.session.take() {
+            session.link_back(false);
             let steaming_duration = session.steaming_elapsed(now);
             let record = SteamRecord {
                 duration: session.timer.finish(now).unwrap_or(Duration::ZERO),
@@ -582,6 +608,29 @@ mod tests {
         let record = completed_record(&done);
         assert_eq!(record.steaming_duration, ms(7_000));
         assert_eq!(record.duration, ms(12_000));
+    }
+
+    /// A link that drops mid-steam: steam heard flowing again ran through
+    /// the gap; otherwise only what was seen counts, so a purge stays one.
+    #[test]
+    fn a_dropped_links_gap_counts_only_when_steam_still_flows_after_it() {
+        for (after, counted) in [
+            (state(MachineState::Idle, SubState::Ready), 2_000),
+            (state(MachineState::Steam, SubState::Puffing), 2_000),
+            (state(MachineState::Steam, SubState::Steaming), 30_000),
+        ] {
+            let mut monitor = SteamMonitor::new();
+            monitor.on_state_info(state(MachineState::Steam, SubState::Steaming), ms(0));
+            monitor.link_lost(ms(2_000));
+            monitor.link_lost(ms(9_000));
+            let mut done = monitor.on_state_info(after, ms(30_000));
+            if monitor.is_session_in_progress() {
+                let idle = state(MachineState::Idle, SubState::Ready);
+                done = monitor.on_state_info(idle, ms(30_000));
+            }
+            let record = completed_record(&done);
+            assert_eq!(record.steaming_duration, ms(counted), "{after:?}");
+        }
     }
 
     #[test]

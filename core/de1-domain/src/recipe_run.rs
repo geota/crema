@@ -163,6 +163,8 @@ pub struct PendingSteam {
     pub steam_temp_c: Option<f32>,
     /// The finish the milk is steamed to, °C: the step's, else its milk's.
     pub finish_c: f32,
+    /// The jug the step names; `None` = any.
+    pub vessel_id: Option<String>,
     /// The run has started and not ended. Only then does the step's heater
     /// temperature apply and eco stay off: an armed recipe is often just the
     /// machine's resting state (Decenza #1782).
@@ -257,7 +259,7 @@ pub struct FlowEnd {
     /// Seconds it ran: Steam counts from 5 s.
     pub ran_s: Option<f32>,
     /// What the cup scale weighed: a shot's yield (a Water step's × shot
-    /// target follows it), or the water poured.
+    /// target follows it), the water poured, or the milk steamed.
     pub weighed_g: Option<f32>,
     /// What the milk probe read when steam stopped, °C (milk-probes P6).
     pub finish_measured_c: Option<f32>,
@@ -1106,18 +1108,14 @@ impl RecipeRun {
         let StepKind::Steam(step) = &self.doc.steps[i].kind else {
             return None;
         };
-        let milk_finish_c = step
-            .milk
-            .as_ref()
-            .unwrap_or(&crate::MilkKind::Dairy)
-            .default_finish_c();
         Some(PendingSteam {
             run_id: self.run_id.clone(),
             step_id: self.step_id(i),
             milk_g: step.milk_g,
             steam_s: step.steam_s,
             steam_temp_c: step.steam_temp_c,
-            finish_c: step.finish_c.unwrap_or(milk_finish_c),
+            finish_c: step.finish_or_default_c(),
+            vessel_id: step.vessel_id.clone(),
             in_progress: self.in_progress(),
         })
     }
@@ -1339,7 +1337,7 @@ impl RecipeRun {
     /// The flow a Start on `action`'s step begins (§3.7): the step must be
     /// the current one (the first, while armed), a machine step its flow
     /// would count for (§3.9), with nothing flowing, in an armed or running
-    /// run. A compare-and-set like every
+    /// run (a steam only in a running one). A compare-and-set like every
     /// action: a stale Start is refused and starts nothing.
     ///
     /// # Errors
@@ -1361,6 +1359,11 @@ impl RecipeRun {
         // The step the card shows, and the one its flow would count for.
         if i != self.cursor() || self.match_flow(kind) != Some(i) {
             return Err("That has already moved on".to_owned());
+        }
+        // Steam has a tap of its own (the wand must be in the milk): never
+        // the one that starts the recipe.
+        if kind == MachineSession::Steam && self.phase == RunPhase::Armed {
+            return Err("Start the recipe first, then the steam".to_owned());
         }
         Ok(kind)
     }
@@ -2548,9 +2551,18 @@ impl RecipeRun {
                     StepStatus::Done => {
                         let mut parts = vec![label];
                         if let Some(g) = s.reached_g.or(s.weighed_g) {
-                            parts.push(weight(g, unit));
+                            // Milk is whole grams everywhere.
+                            let steam = self.flow_kind(i) == Some(MachineSession::Steam);
+                            parts.push(weight(if steam { g.round() } else { g }, unit));
                         }
-                        if let (Some(a), Some(b)) = (s.began_ms, s.ended_ms) {
+                        // A machine flow's own time: a steam takes its step
+                        // only as it ends.
+                        let took = s
+                            .ran_s
+                            .and_then(|r| std::time::Duration::try_from_secs_f32(r).ok());
+                        if let Some(t) = took {
+                            parts.push(clock_text(u64::try_from(t.as_millis()).unwrap_or(0)));
+                        } else if let (Some(a), Some(b)) = (s.began_ms, s.ended_ms) {
                             parts.push(clock_text(b.saturating_sub(a)));
                         }
                         Some(parts.join(" \u{b7} "))
@@ -2584,7 +2596,7 @@ impl RecipeRun {
                     },
                     StepKind::Steam(_) => PartDetail::Steam {
                         target_g: None,
-                        weighed_g: None,
+                        weighed_g: run.weighed_g,
                         set_s: None,
                         ran_s: run.ran_s,
                         time_source: None,
