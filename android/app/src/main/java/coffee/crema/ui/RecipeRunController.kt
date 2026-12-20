@@ -407,6 +407,18 @@ internal class RecipeRunController(
         }
     }
 
+    /** Recipe [recipeId] as it would start now, with this cup's dose; null when the core can't say. */
+    fun readyView(recipeId: String): RecipeRunView? {
+        val s = uiFlow.value
+        return runCatching {
+            val request = buildJsonObject {
+                put("doc", kotlinx.serialization.json.Json.parseToJsonElement(recipeDocJson(recipeId) ?: return null))
+                putJsonObject("units") { put("weight", s.weightUnit); put("temp", s.tempUnit) }
+            }
+            coreJson.decodeFromString(RecipeRunView.serializer(), bridge.recipeReadyViewJson(request.toString()))
+        }.getOrElse { e -> log("Recipe unreadable: ${e.message}"); null }
+    }
+
     /** The arm's plan: the recipe's scale when it is connected, the units, start on the first pour. */
     internal fun armJson(s: MainUiState, startOnPour: Boolean, weighsOn: DeviceRole): JsonObject = buildJsonObject {
         putJsonObject("cup") {
