@@ -6,8 +6,15 @@ import coffee.crema.core.ButtonAction
 import coffee.crema.core.ButtonContext
 import coffee.crema.core.ButtonMapEntry
 import coffee.crema.core.CustomBrewMethod
+import coffee.crema.core.FollowStatus
+import coffee.crema.core.GrinderApplyStatus
+import coffee.crema.core.GrinderApplyTarget
+import coffee.crema.core.GrinderApplyView
+import coffee.crema.core.GrinderFollowView
+import coffee.crema.core.GrinderSyncSettings
 import coffee.crema.settings.Setting
 import coffee.crema.ui.brewlog.SaveMethodPrompt
+import kotlin.reflect.KClass
 import kotlin.reflect.full.memberProperties
 import kotlin.reflect.full.primaryConstructor
 import kotlin.test.Test
@@ -57,11 +64,25 @@ class MainUiStateGroupsTest {
         assertEquals(null, d.scaleName)
     }
 
-    /** Every field of the scales group, read through [MainUiState]'s getter of
-     *  the same name. */
-    private fun scalesValues(ui: MainUiState): Map<String, Any?> {
+    /** A group read through [MainUiState]'s getters, one of the same name for
+     *  each of its fields: the old fields' [defaults], then [values]. */
+    private fun <G : Any> checkGroup(group: KClass<G>, defaults: Map<String, Any?>, values: Map<String, Any?>, put: (MainUiState, G) -> MainUiState) {
+        val make = group.primaryConstructor!!
         val getters = MainUiState::class.memberProperties.associateBy { it.name }
-        return ScalesUi::class.primaryConstructor!!.parameters.associate { it.name!! to getters.getValue(it.name!!).get(ui) }
+        fun read(ui: MainUiState) = make.parameters.associate { it.name!! to getters.getValue(it.name!!).get(ui) }
+        fun of(v: Map<String, Any?>) = make.callBy(make.parameters.associateWith { v.getValue(it.name!!) })
+        assertEquals(defaults, read(MainUiState()))
+
+        val ui = put(MainUiState(activeProfileId = "profile:example"), of(values))
+        assertEquals(values, read(ui))
+        assertEquals(ui, put(ui, of(values)))
+        // Each field on its own: only it changes, and the state is a new one.
+        for ((field, default) in defaults) {
+            val next = put(ui, of(values + (field to default)))
+            assertEquals(values + (field to default), read(next), field)
+            assertNotEquals(ui, next, field)
+            assertEquals("profile:example", next.activeProfileId)
+        }
     }
 
     @Test
@@ -76,8 +97,6 @@ class MainUiStateGroupsTest {
             "scaleFlowSmoothing" to false, "scaleAutoStop" to null,
             "scaleAutoStopFor" to emptyMap<Int, Int>(), "scaleAntiMistouch" to false, "scaleActiveMode" to null,
         )
-        assertEquals(defaults, scalesValues(MainUiState()))
-
         val values = mapOf(
             "rememberedScaleAddress" to "AA:BB:CC:DD:EE:01", "rememberedScaleName" to "Example scale",
             "scaleButtons" to listOf(ButtonMapEntry(model = "Example", button = 1u, long = false, context = ButtonContext.Any, action = ButtonAction.Tare)),
@@ -88,18 +107,32 @@ class MainUiStateGroupsTest {
             "scaleFlowSmoothing" to true, "scaleAutoStop" to 1,
             "scaleAutoStopFor" to mapOf(2 to 1), "scaleAntiMistouch" to true, "scaleActiveMode" to 2,
         )
-        val make = ScalesUi::class.primaryConstructor!!
-        fun group(v: Map<String, Any?>) = make.callBy(make.parameters.associateWith { v.getValue(it.name!!) })
-        val ui = MainUiState(scales = group(values), activeProfileId = "profile:example")
-        assertEquals(values, scalesValues(ui))
-        assertEquals(ui, ui.copy(scales = group(values)))
-        // Each field on its own: only it changes, and the state is a new one.
-        for ((field, default) in defaults) {
-            val next = ui.copy(scales = group(values + (field to default)))
-            assertEquals(values + (field to default), scalesValues(next), field)
-            assertNotEquals(ui, next, field)
-            assertEquals("profile:example", next.activeProfileId)
-        }
+        checkGroup(ScalesUi::class, defaults, values) { ui, g -> ui.copy(scales = g) }
+    }
+
+    @Test
+    fun `the connected grinder's getters keep the old flat values and defaults`() {
+        // The old fields' defaults.
+        val defaults = mapOf(
+            "rememberedGrinderAddress" to null, "rememberedGrinderName" to null,
+            "grinderLinkedAddress" to null, "grinderLinkedId" to null,
+            "connectedGrinderAddress" to null, "connectedGrinder" to ConnectedGrinderUi(),
+            "grinderInDevices" to false, "grinderApplySettings" to true,
+            "grinderApply" to null, "grinderApplyFor" to null, "grinderLiveSettings" to null,
+            "grinderFollow" to GrinderFollowView(status = FollowStatus.Off), "grinderFollowStaleSince" to null,
+        )
+        val settings = GrinderSyncSettings(grindRpm = 1200u)
+        val values = mapOf(
+            "rememberedGrinderAddress" to "AA:BB:CC:DD:EE:01", "rememberedGrinderName" to "Example grinder",
+            "grinderLinkedAddress" to "AA:BB:CC:DD:EE:02", "grinderLinkedId" to "grinder:example",
+            "connectedGrinderAddress" to "AA:BB:CC:DD:EE:03", "connectedGrinder" to ConnectedGrinderUi(status = GrinderLinkStatus.LIVE),
+            "grinderInDevices" to true, "grinderApplySettings" to false,
+            "grinderApply" to GrinderApplyView(GrinderApplyStatus.Applied, "Example set", undo = false, canUndo = true),
+            "grinderApplyFor" to GrinderApplyTarget("bean:example", "grinder:example", "Example grinder", settings = settings),
+            "grinderLiveSettings" to LinkedGrinderSettings("grinder:example", settings),
+            "grinderFollow" to GrinderFollowView(status = FollowStatus.Following, grind = "480"), "grinderFollowStaleSince" to 7L,
+        )
+        checkGroup(GrinderDeviceUi::class, defaults, values) { ui, g -> ui.copy(grinderDevice = g) }
     }
 
     private fun brewLibraryValues(ui: MainUiState): List<Any?> = listOf(

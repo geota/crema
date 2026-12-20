@@ -677,6 +677,8 @@ impl CremaCore {
         settings.steam_temp_c = shown_steam;
         self.steam_hotwater_settings = Some(settings);
         self.drive_deferred(out);
+        // The Steam card shows the timer the DE1 holds (#848).
+        self.steam_milk_update(out);
     }
 
     /// A packet held for idle-only outcomes goes once none is unreported.

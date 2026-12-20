@@ -150,14 +150,16 @@ internal class SettingsController(
                 replayPrimary = p.replayPrimary,
             ),
             companionDeclined = p.companionDeclined,
-            rememberedGrinderAddress = p.grinderAddress,
-            rememberedGrinderName = p.grinderName,
             rememberedThermometerAddress = p.thermometerAddress,
             rememberedThermometerName = p.thermometerName,
-            grinderLinkedAddress = p.grinderLinkedAddress,
-            grinderLinkedId = p.grinderLinkedId,
-            grinderInDevices = p.grinderInDevices,
-            grinderApplySettings = p.grinderApplySettings,
+            grinderDevice = it.grinderDevice.copy(
+                rememberedGrinderAddress = p.grinderAddress,
+                rememberedGrinderName = p.grinderName,
+                grinderLinkedAddress = p.grinderLinkedAddress,
+                grinderLinkedId = p.grinderLinkedId,
+                grinderInDevices = p.grinderInDevices,
+                grinderApplySettings = p.grinderApplySettings,
+            ),
             scales = it.scales.copy(
                 scaleButtons = p.scaleButtons,
                 showButtonFeedback = p.showButtonFeedback,
@@ -210,8 +212,10 @@ internal class SettingsController(
             brewCueSound = p.brewCueSound,
             brewCueHaptics = p.brewCueHaptics,
             grindAutoSave = p.grindAutoSave,
-            grinderInDevices = p.grinderInDevices,
-            grinderApplySettings = p.grinderApplySettings,
+            grinderDevice = it.grinderDevice.copy(
+                grinderInDevices = p.grinderInDevices,
+                grinderApplySettings = p.grinderApplySettings,
+            ),
             scales = it.scales.copy(
                 scaleButtons = p.scaleButtons,
                 showButtonFeedback = p.showButtonFeedback,
@@ -261,8 +265,10 @@ internal class SettingsController(
                     doseScale = it.doseScale.copy(fillBrew = fresh.doseScaleFillBrew),
                     scaleButtonsNudged = fresh.scaleButtonsNudged,
                 ),
-                grinderLinkedAddress = fresh.grinderLinkedAddress,
-                grinderLinkedId = fresh.grinderLinkedId,
+                grinderDevice = it.grinderDevice.copy(
+                    grinderLinkedAddress = fresh.grinderLinkedAddress,
+                    grinderLinkedId = fresh.grinderLinkedId,
+                ),
                 companionDeclined = fresh.companionDeclined,
             )
         }
@@ -479,14 +485,14 @@ internal class SettingsController(
 
     /** Devices → Grinder "Show in Devices and the rail". Personal, per device. */
     fun setGrinderInDevices(enabled: Boolean) {
-        updateUi { it.copy(grinderInDevices = enabled) }
+        updateUi { it.copy(grinderDevice = it.grinderDevice.copy(grinderInDevices = enabled)) }
         persistPrefs()
     }
 
     /** Devices → Grinder "Apply bag settings to the grinder" (GW3). The
      *  caller pushes it to the core. */
     fun setGrinderApplySettings(enabled: Boolean) {
-        updateUi { it.copy(grinderApplySettings = enabled) }
+        updateUi { it.copy(grinderDevice = it.grinderDevice.copy(grinderApplySettings = enabled)) }
         persistPrefs()
     }
 

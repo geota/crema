@@ -150,31 +150,70 @@ fn a_mirror_asks_for_nothing() {
     assert_eq!(stops(&core.on_tick(69_000)), 0);
 }
 
-/// The link drops after −5 s: nothing is written into the void. Back with the
-/// same steam it stops then; back with another, it runs on.
+/// Crema is back on the DE1 at `A_DE1`, which holds 60 s.
+fn relink(core: &mut CremaCore) {
+    core.set_de1_link_id(A_DE1);
+    core.link.settled = true;
+    core.steam_timeout_on_de1 = Some(60);
+    core.set_ghc_info_for_test(Some(0));
+}
+
+/// −5 s goes with the link: the steam flowing after even a short drop may be
+/// another one, so the DE1's timer ends it.
 #[test]
-fn a_sooner_stop_waits_out_a_drop_and_never_hits_another_steam() {
-    for (back_at, stopped) in [(62_000, 1), (200_000, 0)] {
+fn a_sooner_stop_goes_with_the_link() {
+    for back_at in [31_000, 62_000, 200_000] {
         let mut core = ready();
         core.set_de1_link_id(A_DE1);
         let _ = steam(&mut core, 10_000);
+        let _ = core.on_tick(30_000);
         let _ = core.steam_stop_sooner();
         let _ = core.steam_stop_sooner();
-        let _ = core.de1_link_lost();
-        assert_eq!(stops(&core.on_tick(60_500)), 0, "no link");
-        core.set_de1_link_id(A_DE1);
-        core.link.settled = true;
-        core.steam_timeout_on_de1 = Some(60);
-        core.set_ghc_info_for_test(Some(0));
-        assert_eq!(stops(&core.on_tick(61_000)), 0, "no state yet");
+        let lost = core.de1_link_lost();
+        let run = view(&lost).expect("the card hears").running.unwrap();
+        assert_eq!((run.stops_at_s, run.can_stop_sooner), (None, false));
+        assert_eq!(stops(&core.on_tick(30_500)), 0, "no link");
+        relink(&mut core);
         let back = steam(&mut core, back_at);
-        let sent = stops(&back) + stops(&core.on_tick(back_at + 1_000));
-        assert_eq!(sent, stopped, "back at {back_at}");
+        let mut sent = stops(&back);
+        for t in (back_at + 1_000..back_at + 50_000).step_by(1_000) {
+            sent += stops(&core.on_tick(t));
+        }
+        assert_eq!(sent, 0, "back at {back_at}");
+        assert_eq!(running(&core).stops_at_s, Some(60.0));
     }
 }
 
+/// The user's 60 s went out after a top-up and its reply was lost: the DE1
+/// may hold either. −5 s from the 5 s would stop the steam at once.
+#[test]
+fn no_sooner_stop_from_a_timer_crema_is_not_sure_of() {
+    let mut core = ready();
+    let _ = steam(&mut core, 10_000);
+    let _ = idle(&mut core, 30_000);
+    let _ = top_up(&mut core);
+    let _ = steam(&mut core, 40_000);
+    let back = state(&mut core, 2, 0, 45_000);
+    assert_eq!(timeouts(&back), [60.0]);
+    // On its way: not known yet either.
+    let _ = steam(&mut core, 46_000);
+    assert_eq!(running(&core).stops_at_s, None);
+    let _ = core.shot_settings_write_unknown(&idle_only(&back)[0]);
+    let _ = core.on_tick(56_000);
+    let run = running(&core);
+    assert_eq!((run.stops_at_s, run.can_stop_sooner), (None, false));
+    assert!(run.app_stop, "Stop is still there");
+    assert_eq!(stops(&core.steam_stop_sooner()), 0);
+    assert_eq!(stops(&core.on_tick(57_000)), 0);
+    // The read-back says which: the button is there.
+    let held = ShotSettings::decode(&idle_only(&back)[0]).unwrap();
+    let _ = core.on_notification(Source::De1ShotSettings, &held.encode(), 58_000);
+    let run = running(&core);
+    assert_eq!((run.stops_at_s, run.can_stop_sooner), (Some(60.0), true));
+}
+
 /// The wand paused at the machine ends the request: a steam resumed there
-/// runs to the DE1's own timer.
+/// runs to the DE1's own timer, and a new tap counts from it.
 #[test]
 fn a_steam_resumed_at_the_machine_runs_on() {
     let mut core = ready();
@@ -183,7 +222,10 @@ fn a_steam_resumed_at_the_machine_runs_on() {
     let _ = state(&mut core, 5, 20, 40_000);
     assert!(running(&core).puffing);
     let _ = steam(&mut core, 42_000);
+    assert_eq!(running(&core).stops_at_s, Some(60.0));
     assert_eq!(stops(&core.on_tick(69_000)), 0);
+    let _ = core.steam_stop_sooner();
+    assert_eq!(running(&core).stops_at_s, Some(55.0));
 }
 
 // ── Top up 5 s ───────────────────────────────────────────────────────────
@@ -319,6 +361,24 @@ fn a_refused_top_up_keeps_the_milks_time() {
     );
 }
 
+/// The link drops mid-steam and the user connects another DE1: the shell
+/// resets the core, and the steam before isn't that machine's to top up.
+#[test]
+fn no_top_up_on_another_de1() {
+    let mut core = ready();
+    core.set_de1_link_id(A_DE1);
+    let _ = steam(&mut core, 10_000);
+    let _ = core.de1_link_lost();
+    let _ = core.reset();
+    core.set_de1_link_id("AA:BB:CC:DD:EE:02");
+    core.link.settled = true;
+    core.steam_timeout_on_de1 = Some(60);
+    let _ = idle(&mut core, 20_000);
+    let _ = mmr(&mut core, MmrRegister::SerialNumber, SERIAL + 1, 20_100);
+    assert_eq!(core.steam_from_milk_view().top_up, None);
+    assert!(top_up(&mut core).commands.is_empty());
+}
+
 #[test]
 fn no_top_up_is_offered_for_no_steam() {
     let mut core = ready();
@@ -386,8 +446,52 @@ fn a_forgotten_calibration_sheet_lets_the_timer_go() {
 fn the_calibration_timer_outlives_a_drop() {
     let mut core = ready();
     let _ = calibrating(&mut core, true);
-    let _ = core.reset();
+    let _ = core.de1_link_lost();
     assert_eq!(core.effective_steam_timeout(60.0), 120.0);
+}
+
+/// Disconnected, or another DE1 connected: that one isn't given 120 s, and an
+/// open sheet hears that it has to ask again.
+#[test]
+fn a_reset_lets_the_calibration_timer_go() {
+    let mut core = ready();
+    let _ = calibrating(&mut core, true);
+    let out = core.reset();
+    assert_eq!(view(&out).expect("the sheet hears").calibrating, None);
+    assert_eq!(core.effective_steam_timeout(60.0), 60.0);
+    let _ = core.set_steam_calibrating(true);
+    assert_eq!(core.effective_steam_timeout(60.0), 120.0);
+}
+
+/// Behind the sheet's 120 s or a top-up's 5 s the DE1 doesn't hold the time
+/// from milk: refused once those are over, with the jug gone, it was never
+/// set.
+#[test]
+fn a_time_behind_a_stand_in_has_not_landed() {
+    let behind_sheet = || {
+        let mut core = ready();
+        let _ = calibrating(&mut core, true);
+        let _ = weigh(&mut core, 200.0, 1_000);
+        let _ = hold(&mut core, 0.0, 5_600, 7_000);
+        let out = core.set_steam_calibrating(false);
+        (core, out)
+    };
+    let behind_top_up = || {
+        let mut core = ready();
+        let _ = steam(&mut core, 1_000);
+        let _ = idle(&mut core, 11_000);
+        let _ = top_up(&mut core);
+        let _ = weigh(&mut core, 200.0, 12_000);
+        let _ = hold(&mut core, 0.0, 16_600, 18_000);
+        let out = core.on_tick(80_000);
+        (core, out)
+    };
+    for (what, (mut core, mut out)) in [("sheet", behind_sheet()), ("top-up", behind_top_up())] {
+        assert_eq!(core.steam_from_milk_view().applied_s, Some(45.0), "{what}");
+        assert_eq!(timeouts(&out), [45.0], "{what}");
+        report(&mut core, &mut out, false);
+        assert_eq!(core.steam_from_milk_view().applied_s, None, "{what}");
+    }
 }
 
 #[test]
