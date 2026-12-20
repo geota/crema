@@ -1,0 +1,969 @@
+{
+	"cases": [
+		{
+			"expected": {
+				"note": "Nothing was changed on purpose this cup, so nothing is ticked.",
+				"rows": [
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"g": 18.1
+									},
+									"type": "shotDoseG"
+								},
+								"id": "s_shot0001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": false,
+						"from": "the profile’s",
+						"label": "Dose",
+						"note": "weighed",
+						"stepId": "s_shot0001",
+						"to": "18.1 g"
+					},
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"yieldTarget": {
+											"mode": "grams",
+											"value": 36.4
+										}
+									},
+									"type": "shotYield"
+								},
+								"id": "s_shot0001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": false,
+						"from": "36 g",
+						"label": "Yield",
+						"note": "as poured; the target was 36 g",
+						"stepId": "s_shot0001",
+						"to": "36.4 g"
+					},
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"g": 150.0
+									},
+									"type": "milkG"
+								},
+								"id": "s_steam001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": false,
+						"from": "130 g",
+						"label": "Milk",
+						"note": "weighed",
+						"stepId": "s_steam001",
+						"to": "150 g"
+					}
+				]
+			},
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1700000000000,
+					"id": "recipe:example",
+					"name": "Flat white",
+					"steps": [
+						{
+							"doseG": null,
+							"id": "s_shot0001",
+							"kind": "shot",
+							"profile": {
+								"id": "p-1",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"yieldTarget": {
+								"mode": "grams",
+								"value": 36
+							}
+						},
+						{
+							"id": "s_steam001",
+							"kind": "steam",
+							"milkG": 130
+						}
+					],
+					"updatedAt": 1700000000000,
+					"v": 1
+				},
+				"run": {
+					"endedAt": 1700000200000,
+					"id": "run:example",
+					"parts": [
+						{
+							"kind": "shot",
+							"shotId": "shot:1",
+							"status": "done",
+							"stepId": "s_shot0001"
+						},
+						{
+							"kind": "steam",
+							"ranS": 30,
+							"status": "done",
+							"stepId": "s_steam001",
+							"weighedG": 150.2
+						}
+					],
+					"recipe": {
+						"brew": null,
+						"createdAt": 1700000000000,
+						"id": "recipe:example",
+						"name": "Flat white",
+						"steps": [
+							{
+								"doseG": null,
+								"id": "s_shot0001",
+								"kind": "shot",
+								"profile": {
+									"id": "p-1",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"yieldTarget": {
+									"mode": "grams",
+									"value": 36
+								}
+							},
+							{
+								"id": "s_steam001",
+								"kind": "steam",
+								"milkG": 130
+							}
+						],
+						"updatedAt": 1700000000000,
+						"v": 1
+					},
+					"recipeId": "recipe:example",
+					"recipeName": "Flat white",
+					"startedAt": 1700000000000,
+					"status": "complete"
+				},
+				"shots": [
+					{
+						"completedAt": 1700000000000,
+						"id": "shot:1",
+						"metadata": {
+							"dose": 18.1,
+							"doseSource": "scale",
+							"yieldOut": 36.4
+						},
+						"yieldTarget": 36
+					}
+				]
+			},
+			"name": "a flat white as poured: nothing is ticked"
+		},
+		{
+			"expected": {
+				"note": "Grind isn’t on a recipe: it stays on the bag. Nothing is written until you tap Update recipe.",
+				"rows": [
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"g": 18.1
+									},
+									"type": "shotDoseG"
+								},
+								"id": "s_shot0001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": false,
+						"from": "the profile’s",
+						"label": "Dose",
+						"note": "weighed",
+						"stepId": "s_shot0001",
+						"to": "18.1 g"
+					},
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"yieldTarget": {
+											"mode": "ratio",
+											"value": 2.5
+										}
+									},
+									"type": "shotYield"
+								},
+								"id": "s_shot0001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": true,
+						"from": "36 g",
+						"label": "Yield",
+						"note": "you set it for this cup",
+						"stepId": "s_shot0001",
+						"to": "1:2.5"
+					},
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"g": 150.0
+									},
+									"type": "milkG"
+								},
+								"id": "s_steam001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": false,
+						"from": "130 g",
+						"label": "Milk",
+						"note": "weighed",
+						"stepId": "s_steam001",
+						"to": "150 g"
+					}
+				]
+			},
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1700000000000,
+					"id": "recipe:example",
+					"name": "Flat white",
+					"steps": [
+						{
+							"doseG": null,
+							"id": "s_shot0001",
+							"kind": "shot",
+							"profile": {
+								"id": "p-1",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"yieldTarget": {
+								"mode": "grams",
+								"value": 36
+							}
+						},
+						{
+							"id": "s_steam001",
+							"kind": "steam",
+							"milkG": 130
+						}
+					],
+					"updatedAt": 1700000000000,
+					"v": 1
+				},
+				"run": {
+					"endedAt": 1700000200000,
+					"id": "run:example",
+					"parts": [
+						{
+							"kind": "shot",
+							"shotId": "shot:1",
+							"status": "done",
+							"stepId": "s_shot0001"
+						},
+						{
+							"kind": "steam",
+							"ranS": 30,
+							"status": "done",
+							"stepId": "s_steam001",
+							"weighedG": 150.2
+						}
+					],
+					"recipe": {
+						"brew": null,
+						"createdAt": 1700000000000,
+						"id": "recipe:example",
+						"name": "Flat white",
+						"steps": [
+							{
+								"doseG": null,
+								"id": "s_shot0001",
+								"kind": "shot",
+								"profile": {
+									"id": "p-1",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"yieldTarget": {
+									"mode": "grams",
+									"value": 36
+								}
+							},
+							{
+								"id": "s_steam001",
+								"kind": "steam",
+								"milkG": 130
+							}
+						],
+						"updatedAt": 1700000000000,
+						"v": 1
+					},
+					"recipeId": "recipe:example",
+					"recipeName": "Flat white",
+					"startedAt": 1700000000000,
+					"status": "complete"
+				},
+				"shots": [
+					{
+						"completedAt": 1700000000000,
+						"id": "shot:1",
+						"metadata": {
+							"dose": 18.1,
+							"doseSource": "scale",
+							"targetRatio": 2.5,
+							"yieldMode": "ratio",
+							"yieldOut": 36.4
+						},
+						"yieldTarget": 45.3
+					}
+				]
+			},
+			"name": "a yield set for this cup is ticked"
+		},
+		{
+			"expected": {
+				"note": "Grind isn’t on a recipe: it stays on the bag. Nothing is written until you tap Update recipe.",
+				"rows": [
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"g": 18.1
+									},
+									"type": "shotDoseG"
+								},
+								"id": "s_shot0001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": false,
+						"from": "the profile’s",
+						"label": "Dose",
+						"note": "weighed",
+						"stepId": "s_shot0001",
+						"to": "0.64 oz"
+					},
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"yieldTarget": {
+											"mode": "grams",
+											"value": 40.0
+										}
+									},
+									"type": "shotYield"
+								},
+								"id": "s_shot0001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": true,
+						"from": "1.27 oz",
+						"label": "Yield",
+						"note": "you set it for this cup",
+						"stepId": "s_shot0001",
+						"to": "1.41 oz"
+					},
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"g": 150.0
+									},
+									"type": "milkG"
+								},
+								"id": "s_steam001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": false,
+						"from": "4.59 oz",
+						"label": "Milk",
+						"note": "weighed",
+						"stepId": "s_steam001",
+						"to": "5.29 oz"
+					}
+				]
+			},
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1700000000000,
+					"id": "recipe:example",
+					"name": "Flat white",
+					"steps": [
+						{
+							"doseG": null,
+							"id": "s_shot0001",
+							"kind": "shot",
+							"profile": {
+								"id": "p-1",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"yieldTarget": {
+								"mode": "grams",
+								"value": 36
+							}
+						},
+						{
+							"id": "s_steam001",
+							"kind": "steam",
+							"milkG": 130
+						}
+					],
+					"updatedAt": 1700000000000,
+					"v": 1
+				},
+				"run": {
+					"endedAt": 1700000200000,
+					"id": "run:example",
+					"parts": [
+						{
+							"kind": "shot",
+							"shotId": "shot:1",
+							"status": "done",
+							"stepId": "s_shot0001"
+						},
+						{
+							"kind": "steam",
+							"ranS": 30,
+							"status": "done",
+							"stepId": "s_steam001",
+							"weighedG": 150.2
+						}
+					],
+					"recipe": {
+						"brew": null,
+						"createdAt": 1700000000000,
+						"id": "recipe:example",
+						"name": "Flat white",
+						"steps": [
+							{
+								"doseG": null,
+								"id": "s_shot0001",
+								"kind": "shot",
+								"profile": {
+									"id": "p-1",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"yieldTarget": {
+									"mode": "grams",
+									"value": 36
+								}
+							},
+							{
+								"id": "s_steam001",
+								"kind": "steam",
+								"milkG": 130
+							}
+						],
+						"updatedAt": 1700000000000,
+						"v": 1
+					},
+					"recipeId": "recipe:example",
+					"recipeName": "Flat white",
+					"startedAt": 1700000000000,
+					"status": "complete"
+				},
+				"shots": [
+					{
+						"completedAt": 1700000000000,
+						"id": "shot:1",
+						"metadata": {
+							"dose": 18.1,
+							"doseSource": "scale",
+							"yieldOut": 36.4
+						},
+						"yieldTarget": 40
+					}
+				],
+				"units": {
+					"temp": "F",
+					"weight": "oz"
+				}
+			},
+			"name": "in ounces"
+		},
+		{
+			"expected": {
+				"note": "Grind isn’t on a recipe: it stays on the bag. Nothing is written until you tap Update recipe.",
+				"rows": [
+					{
+						"change": {
+							"content": {
+								"change": {
+									"content": {
+										"g": 16.2
+									},
+									"type": "doseG"
+								}
+							},
+							"type": "setBrew"
+						},
+						"defaultTicked": true,
+						"from": "15 g",
+						"label": "Coffee",
+						"note": "you set it for this cup; the pours already follow it in ratio mode",
+						"stepId": null,
+						"to": "16.2 g"
+					},
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"target": {
+											"g": 47.0,
+											"mode": "total",
+											"on": "cupScale"
+										}
+									},
+									"type": "target"
+								},
+								"id": "s_bloom001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": false,
+						"from": "45 g",
+						"label": "Bloom",
+						"note": "reached 51 g ÷ 1.08",
+						"stepId": "s_bloom001",
+						"to": "47 g"
+					},
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"s": 109
+									},
+									"type": "durationS"
+								},
+								"id": "s_draw0001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": false,
+						"from": "about 1:45",
+						"label": "Drawdown",
+						"note": "as it ran",
+						"stepId": "s_draw0001",
+						"to": "about 1:49"
+					}
+				]
+			},
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"water": {
+							"mode": "ratio",
+							"value": 16
+						}
+					},
+					"createdAt": 1700000000000,
+					"id": "recipe:example",
+					"name": "Example V60",
+					"steps": [
+						{
+							"durationS": 45,
+							"id": "s_bloom001",
+							"kind": "bloom",
+							"target": {
+								"g": 45,
+								"mode": "total"
+							}
+						},
+						{
+							"id": "s_pour0001",
+							"kind": "pour",
+							"target": {
+								"g": 240,
+								"mode": "total"
+							}
+						},
+						{
+							"advance": "manual",
+							"durationS": 105,
+							"id": "s_draw0001",
+							"kind": "drawdown"
+						}
+					],
+					"updatedAt": 1700000000000,
+					"v": 1
+				},
+				"run": {
+					"endedAt": 1700000200000,
+					"id": "run:example",
+					"parts": [
+						{
+							"kind": "manual",
+							"reachedG": 51,
+							"status": "done",
+							"stepId": "s_bloom001",
+							"tookS": 45
+						},
+						{
+							"kind": "manual",
+							"reachedG": 259,
+							"status": "done",
+							"stepId": "s_pour0001",
+							"tookS": 60
+						},
+						{
+							"kind": "manual",
+							"status": "done",
+							"stepId": "s_draw0001",
+							"tookS": 109
+						}
+					],
+					"recipe": {
+						"brew": {
+							"doseG": 15,
+							"method": "pourover",
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"createdAt": 1700000000000,
+						"id": "recipe:example",
+						"name": "Example V60",
+						"steps": [
+							{
+								"durationS": 45,
+								"id": "s_bloom001",
+								"kind": "bloom",
+								"target": {
+									"g": 45,
+									"mode": "total"
+								}
+							},
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"g": 240,
+									"mode": "total"
+								}
+							},
+							{
+								"advance": "manual",
+								"durationS": 105,
+								"id": "s_draw0001",
+								"kind": "drawdown"
+							}
+						],
+						"updatedAt": 1700000000000,
+						"v": 1
+					},
+					"recipeId": "recipe:example",
+					"recipeName": "Example V60",
+					"resolvedBrew": {
+						"doseFrom": "typed",
+						"doseG": 16.2,
+						"factor": 1.08,
+						"method": "pourover",
+						"ratio": 16,
+						"tempC": null,
+						"waterG": 259
+					},
+					"startedAt": 1700000000000,
+					"status": "complete"
+				}
+			},
+			"name": "a hand brew with a typed dose"
+		},
+		{
+			"expected": {
+				"note": "Nothing was changed on purpose this cup, so nothing is ticked.",
+				"rows": [
+					{
+						"change": {
+							"content": {
+								"change": {
+									"content": {
+										"g": 16.2
+									},
+									"type": "doseG"
+								}
+							},
+							"type": "setBrew"
+						},
+						"defaultTicked": false,
+						"from": "15 g",
+						"label": "Coffee",
+						"note": "weighed; the pours already follow it in ratio mode",
+						"stepId": null,
+						"to": "16.2 g"
+					},
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"target": {
+											"g": 47.0,
+											"mode": "total",
+											"on": "cupScale"
+										}
+									},
+									"type": "target"
+								},
+								"id": "s_bloom001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": false,
+						"from": "45 g",
+						"label": "Bloom",
+						"note": "reached 51 g ÷ 1.08",
+						"stepId": "s_bloom001",
+						"to": "47 g"
+					},
+					{
+						"change": {
+							"content": {
+								"field": {
+									"content": {
+										"s": 109
+									},
+									"type": "durationS"
+								},
+								"id": "s_draw0001"
+							},
+							"type": "setStepField"
+						},
+						"defaultTicked": false,
+						"from": "about 1:45",
+						"label": "Drawdown",
+						"note": "as it ran",
+						"stepId": "s_draw0001",
+						"to": "about 1:49"
+					}
+				]
+			},
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"water": {
+							"mode": "ratio",
+							"value": 16
+						}
+					},
+					"createdAt": 1700000000000,
+					"id": "recipe:example",
+					"name": "Example V60",
+					"steps": [
+						{
+							"durationS": 45,
+							"id": "s_bloom001",
+							"kind": "bloom",
+							"target": {
+								"g": 45,
+								"mode": "total"
+							}
+						},
+						{
+							"id": "s_pour0001",
+							"kind": "pour",
+							"target": {
+								"g": 240,
+								"mode": "total"
+							}
+						},
+						{
+							"advance": "manual",
+							"durationS": 105,
+							"id": "s_draw0001",
+							"kind": "drawdown"
+						}
+					],
+					"updatedAt": 1700000000000,
+					"v": 1
+				},
+				"run": {
+					"endedAt": 1700000200000,
+					"id": "run:example",
+					"parts": [
+						{
+							"kind": "manual",
+							"reachedG": 51,
+							"status": "done",
+							"stepId": "s_bloom001",
+							"tookS": 45
+						},
+						{
+							"kind": "manual",
+							"reachedG": 259,
+							"status": "done",
+							"stepId": "s_pour0001",
+							"tookS": 60
+						},
+						{
+							"kind": "manual",
+							"status": "done",
+							"stepId": "s_draw0001",
+							"tookS": 109
+						}
+					],
+					"recipe": {
+						"brew": {
+							"doseG": 15,
+							"method": "pourover",
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"createdAt": 1700000000000,
+						"id": "recipe:example",
+						"name": "Example V60",
+						"steps": [
+							{
+								"durationS": 45,
+								"id": "s_bloom001",
+								"kind": "bloom",
+								"target": {
+									"g": 45,
+									"mode": "total"
+								}
+							},
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"g": 240,
+									"mode": "total"
+								}
+							},
+							{
+								"advance": "manual",
+								"durationS": 105,
+								"id": "s_draw0001",
+								"kind": "drawdown"
+							}
+						],
+						"updatedAt": 1700000000000,
+						"v": 1
+					},
+					"recipeId": "recipe:example",
+					"recipeName": "Example V60",
+					"resolvedBrew": {
+						"doseFrom": "scale",
+						"doseG": 16.2,
+						"factor": 1.08,
+						"method": "pourover",
+						"ratio": 16,
+						"tempC": null,
+						"waterG": 259
+					},
+					"startedAt": 1700000000000,
+					"status": "complete"
+				}
+			},
+			"name": "a hand brew with a weighed dose"
+		},
+		{
+			"expected": {
+				"note": null,
+				"rows": []
+			},
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1700000000000,
+					"id": "recipe:example",
+					"name": "Flat white",
+					"steps": [
+						{
+							"doseG": null,
+							"id": "s_shot0001",
+							"kind": "shot",
+							"profile": {
+								"id": "p-1",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"yieldTarget": {
+								"mode": "grams",
+								"value": 36
+							}
+						},
+						{
+							"id": "s_steam001",
+							"kind": "steam",
+							"milkG": 130
+						}
+					],
+					"updatedAt": 1700000000000,
+					"v": 1
+				},
+				"run": {
+					"endedAt": 1700000200000,
+					"id": "run:example",
+					"parts": [],
+					"recipe": {
+						"brew": null,
+						"createdAt": 1700000000000,
+						"id": "recipe:example",
+						"name": "Flat white",
+						"steps": [
+							{
+								"doseG": null,
+								"id": "s_shot0001",
+								"kind": "shot",
+								"profile": {
+									"id": "p-1",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"yieldTarget": {
+									"mode": "grams",
+									"value": 36
+								}
+							},
+							{
+								"id": "s_steam001",
+								"kind": "steam",
+								"milkG": 130
+							}
+						],
+						"updatedAt": 1700000000000,
+						"v": 1
+					},
+					"recipeId": "recipe:example",
+					"recipeName": "Flat white",
+					"startedAt": 1700000000000,
+					"status": "complete"
+				}
+			},
+			"name": "no difference"
+		}
+	],
+	"fn": "recipe_update_diff"
+}

@@ -219,7 +219,7 @@ pub struct ChainLink {
 /// The glyph of a step made on a newer Crema (designs/recipes `K.STEP.unknown`).
 pub const UNKNOWN_GLYPH: &str = "unknown";
 
-fn mmss(s: u32) -> String {
+pub(crate) fn mmss(s: u32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
