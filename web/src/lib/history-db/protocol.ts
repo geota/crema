@@ -132,11 +132,20 @@ export const ONCE = ['exportBegin', 'portableExportBegin', 'portableExportRunsAf
 	'recipeCaptureEffects', 'recipeCaptureAckGround', 'recipeCaptureGroupEvidence', 'recipeUnownedRow'] as const;
 export type OnceName = (typeof ONCE)[number];
 
+/**
+ * "Not part of a recipe" (#1225): the shot out of its closed run, and its
+ * Undo. The core changes the row and the run in one transaction, or neither.
+ */
+export type RunEdit =
+	| { kind: 'detachFromRun'; shotId: string }
+	| { kind: 'reattachToRun'; runId: string; shotId: string };
+
 /** A client's write (C4's `WriteJson`), applied through `apply` in its tab's seq order. */
 export type Write =
 	| { kind: 'upsert'; rows: { rowJson: string; pulled?: boolean }[] }
 	| { kind: 'mergeRuns'; records: string[] }
 	| { kind: 'delete'; ids: string[] }
+	| RunEdit
 	| { kind: 'setLive'; live: unknown }
 	/** Stage 2: the P3 store's own late-row record, kept in `history.db` (S13). */
 	| { kind: 'p3Migration'; text: string };

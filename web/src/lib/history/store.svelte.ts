@@ -155,6 +155,7 @@ import { HistoryDbTooNew, SqliteRows, sqliteJournal, type RowJournal, type Sqlit
 import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
 import type { DetailsStore } from '#lib/history-source/details.js';
 import type { JournalStorage } from '#lib/history-db/pending.js';
+import type { RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
 import { dbFileName, readMarker as readSqliteMarker } from '#lib/history-db/marker.js';
 import { MARKER_KEY } from '#lib/history-db/names.js';
@@ -1598,6 +1599,25 @@ export class HistoryStore {
 		return typeof run?.recipeId === 'string' ? (run as RunRecordJson) : null;
 	}
 
+	/** Moves when a write to the history may have changed a run's record. */
+	private runTick = $state(0);
+	get runsVersion(): number {
+		return this.runTick;
+	}
+
+	/**
+	 * "Not part of a recipe" (recipes-unified §4.3), and its Undo: the core
+	 * changes the shot's row and the run's record together, or throws with
+	 * neither changed. This tab's own edits land first.
+	 */
+	async editRun(edit: RunEdit): Promise<void> {
+		await this.whenReady();
+		await this.flushed();
+		if (!this.sqlite || this.mode !== 'idb' || this.deletesPaused > 0) throw new Error('The history can’t be changed now');
+		await this.refreshRows(await this.sqlite.editRun(edit));
+		this.runTick += 1;
+	}
+
 	/**
 	 * {@link loadShot} for many, in order; ids not in the history are left
 	 * out. A read that fails is tried once more, then throws: the caller
@@ -1662,6 +1682,7 @@ export class HistoryStore {
 		const offChange = s2.client.onChange((c) => {
 			if (this.stage2 !== s2) return;
 			for (const id of [...c.upserted, ...c.deleted]) this.heard.add(id);
+			this.runTick += 1;
 			if (this.loadedFlag && this.mode === 'idb' && this.deletesPaused === 0) this.applyHeard();
 		});
 		// Another tab's recovery moved the history to a new file: follow it (REVIEW-476 B1).
@@ -1795,8 +1816,12 @@ export class HistoryStore {
 	 * `recordCaptured`. Refresh only these rows; never upsert them again. */
 	async adoptRecipeCaptureRows(ids: readonly string[]): Promise<void> {
 		if (!this.sqlite || !this.db || this.mode !== 'idb') throw new Error('Local recipe capture requires stage 2');
-		const found = await this.db.rowsOf(ids);
-		this.adoptRecords(found, ids);
+		await this.refreshRows(ids);
+	}
+
+	/** Take the rows the core itself wrote or removed, as they are stored. */
+	private async refreshRows(ids: readonly string[]): Promise<void> {
+		if (this.db) this.adoptRecords(await this.db.rowsOf(ids), ids);
 	}
 
 	private applyHeard(): void {
