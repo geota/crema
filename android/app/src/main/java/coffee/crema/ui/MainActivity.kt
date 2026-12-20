@@ -496,6 +496,8 @@ class MainActivity : ComponentActivity() {
                 coffee.crema.ui.components.CalibrateSteamSheet(ui, viewModel, wide = windowContentDpSize().width.value >= 840)
                 // Share a recipe (#862), opened from the editor and a recipe's menu.
                 coffee.crema.ui.recipes.RecipeShareSheet(ui, viewModel, wide = windowContentDpSize().width.value >= 840)
+                // Import a recipe (#862), opened from the Library.
+                coffee.crema.ui.recipes.RecipeImportSheet(viewModel, wide = windowContentDpSize().width.value >= 840)
                 // The profile flow sheet and its confirms, opened from
                 // Settings, the Brew chip and shot detail.
                 coffee.crema.ui.components.FlowCalSheet(

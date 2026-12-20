@@ -393,6 +393,9 @@ fun ProfilesScreen(
                                 onShare = { vm.shareRecipe(r.id) },
                             ) { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) }
                         }
+                        items(ui.brewLibrary.unusableRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
+                            coffee.crema.ui.recipes.UnusableRecipeCard(r, onDelete = { vm.deleteBrewRecipe(r.id) })
+                        }
                     }
                     if (hiddenRecipeCount > 0) {
                         item(key = "recipes-hidden-toggle", span = { GridItemSpan(maxLineSpan) }) {
@@ -461,7 +464,6 @@ fun ProfilesScreen(
 
     coffee.crema.ui.brewlog.RecipeEditorSheet(vm, owner = coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES)
     coffee.crema.ui.recipes.RecipeDocEditorSheet(vm, owner = coffee.crema.ui.recipes.RecipeDocOwner.PROFILES)
-    coffee.crema.ui.recipes.RecipeImportSheet(vm)
     if (newRecipe) coffee.crema.ui.recipes.NewRecipeSheet(vm, coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, onClose = { newRecipe = false })
 }
 
