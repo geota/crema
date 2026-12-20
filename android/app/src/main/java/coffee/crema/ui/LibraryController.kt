@@ -636,8 +636,9 @@ class LibraryController(
         }
     }
 
-    /** The runner's own actions (Back, Redo, Mark done); no physical command
-     * is sent. Terminal MarkDone uses native proof from the exact held
+    /** The runner's own actions (Back, Redo, Mark done). Closing the run ends
+     * this cup, so the answer may carry a command (a Bookoo Ultra gets the
+     * profile's dose back): it goes out with the rest of the answer. Terminal MarkDone uses native proof from the exact held
      * authority, not the display cache, visible row count, or an inferred
      * open group. The core's refusal ("Finish steaming first") comes back as
      * `{"refused": message}`: it changed nothing, and the route goes on. */
@@ -646,7 +647,6 @@ class LibraryController(
         val key = "runner:$runId:$stepId:$action"
         return recipeTransition(key, atMs, captureOf@{ result ->
             if (result["refused"] != null) return@captureOf null
-            check(result.getValue("output").jsonObject.getValue("commands").jsonArray.isEmpty()) { "Runner action emitted a physical command" }
             result.getValue("capture").jsonObject
         }, request = { cut ->
             buildJsonObject {

@@ -159,4 +159,36 @@ class RecipeCaptureRefusedVmTest {
         assertNull("a retry only saves", retried["output"])
         assertEquals(1, answers.size)
     }
+
+    /** A Bookoo Ultra's serial reply: from this firmware on it takes the shot's dose. */
+    private fun ultra(): ByteArray = ByteArray(20).also { b ->
+        byteArrayOf(3, 0x0c, 1, 0x90.toByte()).copyInto(b)
+        "SN0000000000ff".toByteArray().copyInto(b, 4)
+        b[19] = b.take(19).fold(0) { x, v -> x xor v.toInt() }.toByte()
+    }
+
+    /** Closing the run ends this cup's one-off dose, and the scale gets the profile's again. */
+    @Test fun `Mark done after a lost flow is saved, and the commands it answers with are passed on`() {
+        val vm = session()
+        feed(vm, NotificationSource.SCALE_COMMAND, ultra())
+        armed(vm)
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick(SystemClock.elapsedRealtime().toULong())) // prepares the shot step
+        VmHarness.settleCup(vm)
+        vm.setCupValue(CupField.Dose, 21.0); VmHarness.settleCup(vm)
+        val run = run(vm).view!!
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(4, 5))
+        VmHarness.advance(500)
+        VmHarness.bridge(vm).reset()
+        repeat(2) { feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0)) }
+        VmHarness.onMain("the loss") { VmHarness.library(vm).recipeCheckpoint(SystemClock.elapsedRealtime(), System.currentTimeMillis()) }
+        val before = VmHarness.rows(vm).size
+        val answer = VmHarness.onMain("Mark done") {
+            VmHarness.library(vm).recipeRunnerAction(run.runId!!, "s_shot0000", "markDone", SystemClock.elapsedRealtime(), System.currentTimeMillis())
+        }
+        val commands = answer.getValue("output").jsonObject.getValue("commands").jsonArray
+        assertEquals("the dose goes back to the scale: $commands", 1, commands.count { "WriteScale" in it.toString() })
+        assertFalse(journal.exists())
+        assertEquals(before + 1, VmHarness.rows(vm).size)
+        assertFalse(run(vm).stopped)
+    }
 }
