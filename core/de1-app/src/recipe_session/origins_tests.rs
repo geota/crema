@@ -668,6 +668,24 @@ fn every_change_of_the_run_takes_its_waiting_shot_start_along() {
     gone(&mut core, &kept, 4_000, "undo");
 }
 
+/// A runner tick that changes nothing has no output of its own, so a start
+/// dropped by the arm before it is told in the next one.
+#[test]
+fn a_dropped_start_outlasts_a_tick_with_no_output() {
+    let latte = profile("profile:latte");
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(&mut core, json!([shot(), water()]), &latte);
+    let _ = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_000).unwrap();
+    arm_headless(&mut core, json!([water()]), &latte);
+    let tick = core
+        .recipe_live_hand_input(crate::RecipeHandInput::Tick, now(1_200), None)
+        .unwrap();
+    assert!(matches!(tick, RecipeHandChange::Observed(_)), "{tick:?}");
+    let told = start_ends(&core.on_tick(1_500));
+    assert_eq!(told, vec![crate::StartEnd::Cancelled]);
+    assert!(start_ends(&core.on_tick(2_500)).is_empty(), "told once");
+}
+
 /// A shot pulled at the group head from `from` to `to`, as its capture.
 fn pull(core: &mut CremaCore, from: u64, to: u64) -> crate::RecipeCapturedShot {
     const SAMPLE: [u8; 19] = [

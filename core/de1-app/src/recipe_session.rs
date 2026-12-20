@@ -1785,7 +1785,6 @@ impl CremaCore {
         }
         self.refresh_armed_recipe_brew_selections();
         let mut output = CoreOutput::default();
-        self.report_left_start(&mut output);
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded))
@@ -1794,8 +1793,11 @@ impl CremaCore {
             self.cup_recipe_end_at(self.user_session.cup.changes, now, &mut output);
         }
         if !checkpoint {
+            // No output goes with it: a start's end not told yet stays for
+            // the next one.
             return Ok(RecipeHandChange::Observed(events));
         }
+        self.report_left_start(&mut output);
         Ok(RecipeHandChange::Checkpoint {
             change: Box::new(RecipeSessionChange {
                 run_id,
