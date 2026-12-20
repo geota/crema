@@ -44,6 +44,10 @@ pub const RECIPE_FIELDS_MAX_BYTES: usize = 256 * 1024;
 /// What a text is cut to once the fields are over the limit, in characters.
 const CUT_TEXT_CHARS: usize = 300;
 
+/// The last moment a date can name (JavaScript's `Date`): an end past it
+/// isn't a time.
+const MAX_ENDED_AT_MS: u64 = 8_640_000_000_000_000;
+
 /// The hub's last closed run.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,6 +57,12 @@ pub struct RecipeLastRun {
     pub id: String,
     /// Its view as it closed: phase `Done`, or `Ended` for a partial run.
     pub view: RecipeRunView,
+    /// When it closed, the hub's wall-clock ms: a relayed clock that stands
+    /// still has no anchor. `None` from a hub before it, or one that doesn't
+    /// know the time or sends none a date can name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[typeshare(serialized_as = "Option<I64>")]
+    pub ended_at_ms: Option<u64>,
 }
 
 /// The recipe fields of the hub's config snapshot. The hub embeds them as
@@ -305,6 +315,7 @@ pub fn recipe_relay_read(fields: &Value) -> RecipeRelayFields {
             Some(RecipeLastRun {
                 id: text(l, "id")?,
                 view: read_run(l.get("view")?)?,
+                ended_at_ms: soft(l, "endedAtMs").filter(|ms| (1..=MAX_ENDED_AT_MS).contains(ms)),
             })
         }),
         pick_lock: fields
@@ -480,6 +491,29 @@ mod tests {
         assert_eq!(recipe_relay_read(&null), RecipeRelayFields::default());
         let empty = recipe_relay_read(&json!({"recipeMenu": []}));
         assert_eq!(empty.recipe_menu, Some(vec![]));
+    }
+
+    /// An end no date can name is one the hub doesn't know; the run stays.
+    #[test]
+    fn a_last_runs_end_is_a_time_or_unknown() {
+        for (sent, read) in [
+            (json!(1), Some(1)),
+            (
+                json!(8_640_000_000_000_000_u64),
+                Some(8_640_000_000_000_000),
+            ),
+            (json!(8_640_000_000_000_001_u64), None),
+            (json!(u64::MAX), None),
+            (json!(0), None),
+            (json!(-5), None),
+            (json!("5"), None),
+            (json!(null), None),
+        ] {
+            let mut f = fields();
+            f["lastRun"]["endedAtMs"] = sent.clone();
+            let last = recipe_relay_read(&f).last_run.expect("the run stays");
+            assert_eq!(last.ended_at_ms, read, "{sent}");
+        }
     }
 
     /// Ext F6: what a newer hub adds costs that value, not the run.

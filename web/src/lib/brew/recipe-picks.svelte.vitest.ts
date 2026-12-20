@@ -1,0 +1,175 @@
+/**
+ * Picks while a recipe is armed or between its steps (recipes-unified §3.4,
+ * #1226), on the real core and store, as Android's `RecipePicks`: the core's
+ * gate says the pick ends the run; a live run is ended, then the pick is made,
+ * with an Undo of the selection; an armed run is left, and its pour no longer
+ * starts it. Its own file: the local recipe session is one per module load.
+ */
+import { vi } from 'vitest';
+vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
+const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
+vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('#lib/history-db/start.js')>()),
+	bootHistoryDb,
+	stagedBootActive: () => false
+}));
+
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
+import type { CremaCore } from '#lib/core/index.js';
+import { recipeJournal } from '#lib/history-db/recipe-capture.js';
+import { Env, openTab } from '#lib/history-db/test-kit.js';
+import { freshStorage } from '#lib/history/idb-test-kit.js';
+import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
+import { RECIPE_FIXTURE, bookoo, drive, explicitTicks, journalFile } from '#lib/state/local-recipe-kit.js';
+import { getProfileStore } from '#lib/profiles/index.js';
+import { blankProfile } from '#lib/profiles/model.js';
+import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+import { RecipeRun, runLive } from '#lib/brew/recipe-run.svelte.js';
+import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
+import { brewRecipe, loadProfile, pickBrewProfile, pickBrewRecipe } from '#lib/brew/load-verdict.js';
+import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
+
+/** A hand step, then a shot: between them, the shot step is current and not started. */
+const EXAMPLE = RECIPE_FIXTURE;
+/** The recipe picked instead. */
+const OTHER = { ...RECIPE_FIXTURE, id: 'recipe:other', name: 'Other', steps: [
+	{ id: 's_hand0001', kind: 'instruction', body: 'Prepare the cup' },
+	{ id: 's_hand0002', kind: 'instruction', body: 'Serve' }
+] };
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+test('a pick between steps ends the run with Undo, and a pick away from an armed run leaves it', async () => {
+	journalFile();
+	const disk = memoryDisk();
+	const env = new Env({ engine: (ctx) => disk.engine(ctx), onKill: (ctx) => disk.kill(ctx), recipeJournal: () => recipeJournal.read() });
+	const file = freshFile();
+	await drive(disk.plant(file));
+	const expectFile = { role: 'authority' as const, file, generation: 0 };
+	const target = { pool: 'db' as const, generation: 0, file, role: 'authority' as const, create: false, journal: 'truncate' as const };
+	const tab = openTab(env, { stage: 2, expect: expectFile, target });
+	await drive(tab.client.read('writeSeq'));
+	Object.defineProperty(navigator, 'locks', { configurable: true, value: env.locks.forCtx(tab.ctx) });
+	freshStorage({ stage2: async () => ({ client: tab.client, details: memoryDetails(), storage: localStorage }) });
+	bootHistoryDb.mockResolvedValue({ client: tab.client, choice: { stage: 2, target, expect: expectFile } });
+
+	const profiles = getProfileStore();
+	await drive(profiles.ensureLoaded());
+	profiles.save({ ...blankProfile(), id: 'profile:example', name: 'Example', dose: 18, yieldOut: 36 });
+	profiles.save({ ...blankProfile(), id: 'profile:other', name: 'Other profile', dose: 18, yieldOut: 40 });
+	const { createBootedApp } = await import('#lib/state/app-boot.svelte.js');
+	const apps = await import('#lib/state/app.svelte.js');
+	const app = await drive(
+		createBootedApp(null, { enabled: true, history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
+	);
+	explicitTicks(app);
+	const core = (app as unknown as { core: CremaCore }).core;
+	const recipes = getRecipeStore();
+	recipes.putDoc(EXAMPLE);
+	recipes.putDoc(OTHER);
+	const selection = getBrewSelectionStore();
+	profiles.setActive('profile:example');
+
+	let run!: RecipeRun;
+	const stop = $effect.root(() => {
+		run = new RecipeRun({ app: () => app, scaleConnected: () => true, recipeId: () => selection.recipeId });
+	});
+	const settle = (ms = 500) => drive(new Promise<void>((r) => setTimeout(r, ms)));
+	const view = () => app.localRecipeView;
+	const told = () => getToasts().filter((t) => !t.message.startsWith('Scale battery'));
+	const clearToasts = () => getToasts().forEach((t) => dismissToast(t.id));
+	const undo = () => {
+		const t = told().find((t) => t.action?.label === 'Undo');
+		expect(t, 'an Undo is offered').toBeDefined();
+		t!.action!.run();
+	};
+	/** `EXAMPLE` picked and started, its hand step done: the shot step is next. */
+	const betweenSteps = async () => {
+		// Whatever an earlier case left running ends first, as the runner's End does.
+		if (runLive(view())) await drive(run.act(RunActionKind.End));
+		selection.pickRecipe(EXAMPLE.id);
+		expect(await drive(run.armAndStart(EXAMPLE.id))).toBe(true);
+		expect(await drive(app.localRecipeHandAction({ runId: view()!.runId!, action: RunActionKind.Next, stepId: 's_setup001' }))).toBeNull();
+		await settle();
+		expect(view()?.current).toBe('s_shot0001');
+		expect(view()?.phase).toBe(RunPhase.Running);
+		clearToasts();
+	};
+	try {
+		app.state.patch({ de1State: 'ready' });
+		await drive(core.connectScale('BOOKOO_SC', []));
+		await drive(core.onNotification('De1State', new Uint8Array([2, 0]), performance.now()));
+		await settle();
+
+		// Armed, to start on the first pour: a pick away leaves it, with Undo,
+		// and the pour no longer starts it. The next arm replaces it.
+		selection.pickRecipe(EXAMPLE.id);
+		expect(await drive(run.arm(EXAMPLE.id, true))).toBe(true);
+		expect(view()?.phase).toBe(RunPhase.Armed);
+		const armed = view()!.runId;
+		expect(brewRecipe(OTHER.id)).toBe(true);
+		await settle();
+		expect(selection.recipeId).toBe(OTHER.id);
+		expect(told().map((t) => t.message)).toEqual([`Picked “${OTHER.name}”`]);
+		for (let i = 0; i < 4; i++) {
+			await vi.advanceTimersByTimeAsync(250);
+			await drive(core.onNotification('ScaleWeight', bookoo(20 + i), performance.now()));
+		}
+		await settle();
+		expect(view()?.runId).toBe(armed);
+		expect(view()?.phase, 'the pour did not start the run left').toBe(RunPhase.Armed);
+		expect(await drive(run.armAndStart(OTHER.id))).toBe(true);
+		expect(view()?.recipeId).toBe(OTHER.id);
+		expect(view()?.phase).toBe(RunPhase.Running);
+		expect(await drive(app.localRecipeHandAction({ runId: view()!.runId!, action: RunActionKind.End }))).toBeNull();
+		clearToasts();
+
+		// A library load between steps: the core's gate says it ends the run.
+		// It is ended on its shot step (not through the hand entry, which the
+		// core refuses there), the profile loads, and Undo puts it back.
+		await betweenSteps();
+		const profileBefore = profiles.activeId;
+		expect(profileBefore).not.toBe('profile:other');
+		expect(loadProfile('profile:other')).toBe(true);
+		await settle();
+		expect(told().map((t) => t.message)).not.toContain('This is not an active hand step');
+		expect(runLive(view()), 'the run ended').toBe(false);
+		expect(profiles.activeId).toBe('profile:other');
+		expect(told().map((t) => t.message)).toEqual([`Ended “${EXAMPLE.name}”`]);
+		undo();
+		await settle();
+		expect(profiles.activeId).toBe(profileBefore);
+		expect(selection.recipeId, 'the recipe stays').toBe(EXAMPLE.id);
+		expect(runLive(view()), 'Undo starts nothing').toBe(false);
+		clearToasts();
+
+		// Brew's picker between steps: the same, and Undo picks the recipe back.
+		await betweenSteps();
+		pickBrewRecipe(OTHER.id);
+		await settle();
+		expect(runLive(view()), 'the run ended').toBe(false);
+		expect(selection.recipeId).toBe(OTHER.id);
+		expect(told().map((t) => t.message)).toEqual([`Ended “${EXAMPLE.name}”`]);
+		undo();
+		await settle();
+		expect(selection.recipeId).toBe(EXAMPLE.id);
+		clearToasts();
+
+		// A profile in Brew's picker between steps: Espresso, and Undo puts the recipe and profile back.
+		await betweenSteps();
+		const profileThen = profiles.activeId;
+		expect(pickBrewProfile('profile:other')).toBe(true);
+		await settle();
+		expect(runLive(view()), 'the run ended').toBe(false);
+		expect([selection.recipeId, profiles.activeId]).toEqual([null, 'profile:other']);
+		expect(told().map((t) => t.message)).toEqual([`Ended “${EXAMPLE.name}”`]);
+		undo();
+		await settle();
+		expect([selection.recipeId, profiles.activeId]).toEqual([EXAMPLE.id, profileThen]);
+	} finally {
+		stop();
+		app.dispose();
+	}
+});

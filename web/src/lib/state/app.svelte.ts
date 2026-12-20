@@ -1505,6 +1505,12 @@ export class CremaApp {
 		return this.localRecipe?.view ?? null;
 	}
 	/**
+	 * An armed run whose recipe was left for another pick (#1226, as Android's
+	 * `leaveArmed`). The core keeps it until the next arm replaces it, so its
+	 * pour must not start it. Null: none is.
+	 */
+	recipeLeftRunId: string | null = null;
+	/**
 	 * The pick gate (§3.4) on the core's own lock and run. Reactive to recipe
 	 * input; `null` when the core can't answer (callers refuse then).
 	 */
@@ -1547,6 +1553,8 @@ export class CremaApp {
 		const role = runWeighsOn(view);
 		const dose = role === DeviceRole.DoseScale;
 		if (dose && view?.phase === RunPhase.Armed) return null;
+		// An armed run left for another pick takes no reading: a pour would start it.
+		if (view?.phase === RunPhase.Armed && view.runId === this.recipeLeftRunId) return null;
 		const e = output.events.find((e) => e.type === (dose ? 'DoseScaleReading' : 'ScaleReading'));
 		if (e?.type !== 'DoseScaleReading' && e?.type !== 'ScaleReading') return null;
 		return { kind: 'reading', role, weightG: e.content.weight, flowGS: e.content.flow };

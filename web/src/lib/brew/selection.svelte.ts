@@ -128,6 +128,11 @@ export class BrewSelectionStore {
 		this.store(this.pick({ kind: BrewSelectionKind.Recipe, id }));
 	}
 
+	/** No recipe: Espresso, the profile as it is (an Undo back to it, #1226). */
+	clearRecipe(): void {
+		this.store({ activeProfileId: this.profiles.activeId ?? undefined, activeRecipeId: undefined });
+	}
+
 	/**
 	 * The core's own selection (`Event::StoreSelection`, recipes-unified
 	 * §3.6): a run's prepared Shot step stores its profile key and the run's
