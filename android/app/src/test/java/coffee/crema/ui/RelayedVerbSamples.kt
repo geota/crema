@@ -52,6 +52,9 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     RelayedVerbSample("tareDoseScale", "tareDoseScale", "") { it.tareDoseScale() },
     // Session config (MachineCommand.Config): applied locally, reverted on refusal.
     RelayedVerbSample("setActiveProfile", "setActiveProfile", SAMPLE_PROFILE_ID) { it.setActiveProfile(SAMPLE_PROFILE_ID) },
+    // #859: one of the hub's recipes. No screen sends it yet: the remote's
+    // picker comes with the shell half.
+    RelayedVerbSample("setActiveRecipe", "setActiveRecipe", "recipe:0190a1b2-0000-7000-8000-000000000001", send = null),
     RelayedVerbSample("setActiveBean", "setActiveBean", "bean-1") { it.setActiveBean("bean-1") },
     RelayedVerbSample("setActiveBean.none", "setActiveBean", "") { it.setActiveBean(null) },
     // #488: the grinder pick, relayed like the bag pick.

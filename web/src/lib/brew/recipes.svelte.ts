@@ -430,6 +430,11 @@ export class RecipeStore {
 		return json ? (JSON.parse(json) as RecipeRow & { id: string }) : null;
 	}
 
+	/** Whether no recipe has this id any more: deleted, and not a built-in. */
+	isGone(id: string): boolean {
+		return !isBuiltinRecipe(id) && !this.rows.some((r) => r.id === id && r.deletedAt == null);
+	}
+
 	/**
 	 * The live stored recipes today's screens can't show (a Shot, Water or
 	 * mixed recipe), by name: the one editor lists them on the recipe boot.

@@ -115,6 +115,47 @@ impl PickRefusal {
     }
 }
 
+/// The actual state that refuses a pick, not a lock supplied by a shell.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PickLockReason {
+    Shot,
+    Steam,
+    Water,
+    Flush,
+    Brew,
+}
+
+impl PickLockReason {
+    /// What to finish, as the lock's note says it.
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        PickRefusal::from(self).message()
+    }
+}
+
+impl From<PickLockReason> for PickRefusal {
+    fn from(reason: PickLockReason) -> Self {
+        match reason {
+            PickLockReason::Shot => Self::Shot,
+            PickLockReason::Steam => Self::Steam,
+            PickLockReason::Water => Self::Water,
+            PickLockReason::Flush => Self::Flush,
+            PickLockReason::Brew => Self::Brew,
+        }
+    }
+}
+
+/// Why every pick is refused now, and what to finish.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickLock {
+    pub reason: PickLockReason,
+    pub note: String,
+}
+
 /// What an allowed pick does to the run.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

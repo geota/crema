@@ -832,8 +832,7 @@ class MainViewModel @JvmOverloads constructor(
     fun startSaveAsRecipe(owner: String, id: String, onOpened: () -> Unit = {}) {
         viewModelScope.launch {
             val shot = library.loadShotOrNull(id) ?: run { notifyUser("Couldn’t read that shot just now."); return@launch }
-            val runId = (shot.run as? kotlinx.serialization.json.JsonObject)?.get("runId")
-                ?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+            val runId = coffee.crema.ui.recipes.runIdOf(shot.run)
             val source = when {
                 runId != null -> {
                     val run = library.runJson(runId)?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) }.getOrNull() }
@@ -851,6 +850,34 @@ class MainViewModel @JvmOverloads constructor(
                     if (plan.rows.size <= 1 && confirmSaveAsRecipe(plan.rows.map { true })) onOpened()
                 }
                 .onFailure { notifyUser(it.message ?: "Couldn’t save that as a recipe.") }
+        }
+    }
+
+    /** "Update … from this" (recipes-unified §4.6, #863): its sheet and its Undo. */
+    val recipeUpdates: coffee.crema.ui.recipes.RecipeUpdates get() = guided.docUpdates
+
+    /** The name of the recipe [row]'s run can update; null when none was kept or read, or it is gone or a built-in. */
+    suspend fun updatableRecipe(row: coffee.crema.history.ShotRow): String? = try {
+        coffee.crema.ui.recipes.runIdOf(row.run)?.let { library.runJson(it) }?.let { recipeUpdates.nameOf(it) }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Open what row [id]'s run did differently from its recipe. Nothing is written here. */
+    fun startRecipeUpdate(id: String) {
+        viewModelScope.launch {
+            val row = library.findShot(id) ?: return@launch
+            runCatching {
+                val run = coffee.crema.ui.recipes.runIdOf(row.run)?.let { library.runJson(it) } ?: error("Couldn’t read that run just now.")
+                // A shot deleted since only leaves its own differences out.
+                val shots = coffee.crema.ui.recipes.runShotIds(run).mapNotNull { library.coreShotRow(it) }
+                recipeUpdates.open(run, shots, row.completedAtMs)
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                notifyUser(it.message ?: "Couldn’t read that run just now.")
+            }
         }
     }
 

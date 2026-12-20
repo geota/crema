@@ -148,7 +148,9 @@
 	import { COFFEE_FILTER_PREFIX as COFFEE_PREFIX } from '#lib/history/search.js';
 	import { RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 	import SaveAsRecipeSheet from '#lib/components/recipes/SaveAsRecipeSheet.svelte';
-	import { mintRecipeId, recipeFromPlan, saveAsRecipePlan, type RecipeDocJson, type SaveSource } from '#lib/brew/recipe-doc.js';
+	import UpdateRecipeSheet from '#lib/components/recipes/UpdateRecipeSheet.svelte';
+	import { mintRecipeId, recipeFromPlan, runShotIds, saveAsRecipePlan, type RecipeDocJson, type RunRecordJson, type SaveSource } from '#lib/brew/recipe-doc.js';
+	import { getRecipeStore, isBuiltinRecipe } from '#lib/brew/recipes.svelte.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import { passesChip, type HistoryChip } from '#lib/history/list-filter.js';
 
@@ -729,13 +731,23 @@
 	 * Save row `id` as a recipe: the Includes sheet for a shot, or a hand brew
 	 * with its marks. With one part only (a lone shot) there is nothing to
 	 * choose, so the recipe opens in the editor straight away (as Android).
+	 * A run whose recipe was deleted saves the copy the run kept (§4.6).
 	 */
 	async function saveAsRecipeById(id: string): Promise<void> {
 		const shot = await store.loadShot(id);
 		if (!shot) return;
 		const brew = methodOf(shot) != null;
 		const time = new Date(shot.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-		const source: SaveSource = brew ? { kind: 'handBrew', shot } : { kind: 'shot', shot };
+		let source: SaveSource = brew ? { kind: 'handBrew', shot } : { kind: 'shot', shot };
+		const run = shot.run ? await store.loadRun(shot.run.runId) : null;
+		if (run && recipes.isGone(run.recipeId)) {
+			try {
+				saveAsRecipePlan({ kind: 'run', run });
+				source = { kind: 'run', run };
+			} catch {
+				// A copy this build can't read: the row itself still saves.
+			}
+		}
 		try {
 			const plan = saveAsRecipePlan(source);
 			if (plan.rows.length === 1) {
@@ -746,6 +758,32 @@
 			// The sheet says why it can't.
 		}
 		saveFrom = { source, from: brew ? `the brew at ${time}` : `the shot at ${time}` };
+	}
+
+	// ── Update … from this (recipes-unified §4.6, #863) ─────────────────
+	const recipes = getRecipeStore();
+	/** The selected row's run, once read. */
+	let runOfRow = $state.raw<{ runId: string; run: RunRecordJson | null } | null>(null);
+	let updateFrom = $state.raw<{ rowId: string; run: RunRecordJson; shots: unknown[]; from: string } | null>(null);
+
+	async function openUpdate(row: Row): Promise<void> {
+		if (!row.run) return;
+		try {
+			const run = await store.loadRun(row.run.runId);
+			if (!run) throw new Error("This run's record couldn't be read");
+			// A shot deleted since only leaves its own differences out.
+			const shots = (await store.loadMany(runShotIds(run))).filter((s) => s.deletedAt == null);
+			if (selected?.id !== row.id) return;
+			updateFrom = {
+				rowId: row.id,
+				run,
+				// The numbers, not the curves.
+				shots: shots.map(({ id, yieldTarget, preinfuseTarget, metadata }) => ({ id, yieldTarget, preinfuseTarget, metadata })),
+				from: new Date(row.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+			};
+		} catch (e) {
+			toast.error(e instanceof Error ? e.message : String(e));
+		}
 	}
 	/**
 	 * The active bean filter — `all` or a bean id, matched against the
@@ -1320,6 +1358,27 @@
 	});
 	/** {@link selectedRow} as it is now: the detail shows an edit at once. */
 	const selected = $derived(selectedRow ? current(selectedRow) : undefined);
+	const selectedRunId = $derived(RECIPE_BOOT_ENABLED ? (selected?.run?.runId ?? null) : null);
+	$effect(() => {
+		const runId = selectedRunId;
+		if (!runId) return;
+		let stale = false;
+		void store.loadRun(runId).then((run) => {
+			if (!stale) runOfRow = { runId, run };
+		});
+		return () => (stale = true);
+	});
+	/** The recipe the selected row can update: its run's, live and the person's own. */
+	const updatable = $derived.by(() => {
+		const run = runOfRow && runOfRow.runId === selectedRunId ? runOfRow.run : null;
+		if (!run || isBuiltinRecipe(run.recipeId)) return null;
+		const doc = recipes.doc(run.recipeId);
+		return doc ? { name: String(doc.name || run.recipeName || 'recipe') } : null;
+	});
+	// Another row (or Back on a phone) closes the sheet: nothing was written.
+	$effect(() => {
+		if (updateFrom && selected?.id !== updateFrom.rowId) updateFrom = null;
+	});
 	/** Showing the detail screen: false when the entry's shot no longer exists. */
 	const phoneDetail = $derived(phoneShot !== null && selected?.id === phoneShot);
 	// Leaving the detail screen hands focus back to the row it opened from,
@@ -2200,6 +2259,7 @@
 						onUpload={uploadShotTo}
 						onLogAgain={logAgainById}
 						onSaveAsRecipe={RECIPE_BOOT_ENABLED ? (id) => void saveAsRecipeById(id) : null}
+						updateRecipe={updatable && { name: updatable.name, open: () => selected && void openUpdate(selected) }}
 						onUnsavedChange={(unsaved, id, saveable) => hold.report(unsaved, id, saveable)}
 					/>
 				{/key}
@@ -2271,6 +2331,9 @@
 
 {#if saveFrom}
 	<SaveAsRecipeSheet source={saveFrom.source} from={saveFrom.from} onClose={() => (saveFrom = null)} />
+{/if}
+{#if updateFrom}
+	<UpdateRecipeSheet run={updateFrom.run} shots={updateFrom.shots} from={updateFrom.from} onClose={() => (updateFrom = null)} />
 {/if}
 {#if saveEditing}
 	{#key saveEditing.id}

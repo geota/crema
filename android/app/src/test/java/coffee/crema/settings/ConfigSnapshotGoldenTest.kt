@@ -13,10 +13,14 @@ import coffee.crema.ui.MainUiState
 import coffee.crema.ui.coreJson
 import coffee.crema.ui.knownOnRemote
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -86,6 +90,11 @@ class ConfigSnapshotGoldenTest {
             wakes = listOf(coffee.crema.core.WakeTime(hour = 7u, minute = 0u, days = listOf(1u, 2u, 3u, 4u, 5u), enabled = true)),
             sleeps = listOf(coffee.crema.core.SleepTime(hour = 22u, minute = 0u, days = emptyList(), enabled = true)),
         ),
+        // #859: the core's recipe fields, as its own golden has them.
+        recipeMenu = RECIPE_FIELDS["recipeMenu"],
+        recipeRun = RECIPE_FIELDS["recipeRun"],
+        lastRun = RECIPE_FIELDS["lastRun"],
+        pickLock = RECIPE_FIELDS["pickLock"],
     )
 
     /** #747: the hub's weight estimate model rides the snapshot; an older hub's has none. */
@@ -137,6 +146,60 @@ class ConfigSnapshotGoldenTest {
             assertTrue(gone !in keys, "$gone is not sent")
         }
     }
+
+    /** #859: the core's recipe fields ride the snapshot under the names it
+     *  gives them, value for value, and the core reads them back. */
+    @Test
+    fun `the hub's recipe fields are the core's, embedded as they are`() {
+        assertEquals(setOf("recipeMenu", "recipeRun", "lastRun", "pickLock"), RECIPE_FIELDS.keys)
+        val sent = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        assertEquals<Map<String, JsonElement>>(RECIPE_FIELDS, sent.filterKeys { it in RECIPE_FIELDS.keys })
+        val read = readRecipes(JsonObject(sent))
+        assertEquals(listOf("recipe:white"), read.recipeMenu?.map { it.id })
+        assertEquals("run:two", read.recipeRun?.runId)
+        assertEquals("run:one", read.lastRun?.id)
+        assertEquals("Finish the current brew first", read.pickLock?.note)
+    }
+
+    /** #859: an older hub's snapshot has none of them, which is not "no
+     *  recipes": the remote then has nothing to offer. */
+    @Test
+    fun `an older hub's snapshot has no recipe fields`() {
+        val full = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        val old = coreJson.decodeFromString(ConfigSnapshot.serializer(), JsonObject(full - RECIPE_FIELDS.keys).toString())
+        assertEquals(listOf(null, null, null, null), listOf(old.recipeMenu, old.recipeRun, old.lastRun, old.pickLock))
+        assertEquals(coffee.crema.core.RecipeRelayFields(), readRecipes(JsonObject(full - RECIPE_FIELDS.keys)))
+        // What this build's hub sends until it fills them: the older form.
+        val unsent = coreJson.encodeToString(ConfigSnapshot.serializer(), old)
+        assertEquals(full.keys - RECIPE_FIELDS.keys, coreJson.parseToJsonElement(unsent).jsonObject.keys)
+    }
+
+    /** #859: a step kind, phase or lock this build doesn't know never costs
+     *  the remote the rest of the hub's snapshot. */
+    @Test
+    fun `a newer hub's recipe values don't fail the snapshot`() {
+        val full = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        val newer = JsonObject(
+            full + mapOf(
+                "recipeRun" to coreJson.parseToJsonElement(full["recipeRun"].toString().replace("\"kind\":\"steam\"", "\"kind\":\"froth\"")),
+                "lastRun" to JsonPrimitive("gone"),
+                "pickLock" to coreJson.parseToJsonElement("""{"reason":"frothing","note":"Finish frothing first"}"""),
+            ),
+        )
+        val decoded = coreJson.decodeFromString(ConfigSnapshot.serializer(), newer.toString())
+        assertEquals(snapshot.copy(recipeRun = newer["recipeRun"], lastRun = newer["lastRun"], pickLock = newer["pickLock"]), decoded)
+        val read = readRecipes(newer)
+        assertEquals(listOf("unknown"), read.recipeRun?.steps?.filter { it.kind == null }?.map { it.glyph })
+        assertEquals(3, read.recipeRun?.steps?.size)
+        assertNull(read.lastRun)
+        assertEquals("Finish frothing first", read.pickLock?.note)
+    }
+
+    private fun readRecipes(snapshot: JsonObject): coffee.crema.core.RecipeRelayFields =
+        coreJson.decodeFromString(
+            coffee.crema.core.RecipeRelayFields.serializer(),
+            coffee.crema.core.recipeCall("recipe_relay_read", snapshot.toString()),
+        )
 
     /** #488 round 2: the hub's Brew grind is text ("2.1.3" too); an older hub's number reads as its digits. */
     @Test
@@ -290,6 +353,11 @@ class ConfigSnapshotGoldenTest {
     }
 
     companion object {
+        /** `recipe_relay_fields` as the core's test pins it (#859). */
+        private val RECIPE_FIELDS: JsonObject by lazy {
+            coreJson.parseToJsonElement(Golden.require("config-snapshot/recipe-fields.json")).jsonObject
+        }
+
         /** A hub that learned 9 g from 12 weighed shots (#747). */
         val HUB_RETENTION = coffee.crema.core.RetentionView(
             machine = coffee.crema.core.FlowCalMachine.Ready, useDefaults = false,
