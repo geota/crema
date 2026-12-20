@@ -62,13 +62,17 @@ import coffee.crema.core.RecipeEditOpSetWeighOnInner
 import coffee.crema.core.RecipeEditorView
 import coffee.crema.core.RecipeIssue
 import coffee.crema.core.ShotProfile
+import coffee.crema.core.StepDetail
 import coffee.crema.core.StepKindInfo
 import coffee.crema.core.StepKindName
 import coffee.crema.core.StepView
+import coffee.crema.core.SteamStepTime
 import coffee.crema.core.SuggestedName
 import coffee.crema.core.YieldMode
 import coffee.crema.core.YieldTarget
+import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
+import coffee.crema.ui.stepEditLine
 import coffee.crema.ui.activeProfile
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
@@ -111,6 +115,7 @@ internal fun issuesOn(view: RecipeEditorView, stepId: String?): List<RecipeIssue
 
 @Composable
 fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier = Modifier) {
+    val ui by vm.ui.collectAsStateWithLifecycle()
     val edits = vm.recipeDocEdits
     val view = d.view
     val ro = view.readOnly
@@ -185,15 +190,19 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
         // For every weight below, so it comes first (#877). The core offers it
         // only with no step that needs the machine.
         view.weighOn?.let { on ->
-            val state by vm.ui.collectAsStateWithLifecycle()
-            if (on == DeviceRole.DoseScale || state.doseScale.setUp) {
+            if (on == DeviceRole.DoseScale || ui.doseScale.setUp) {
                 WeighOnRow(on, enabled = !ro) { edits.apply(RecipeEditOp.SetWeighOn(RecipeEditOpSetWeighOnInner(it))) }
             }
         }
         if (view.steps.isEmpty()) Note("No steps yet. Add the first one below.")
+        val times = rememberSteamStepTimes(vm, ui)
         view.steps.forEachIndexed { i, s ->
             StepRow(
                 s = s,
+                // The core leaves a Steam step's milk, jug and time to the shell's words.
+                second = (s.detail as? StepDetail.Steam)?.content?.let { steam ->
+                    stepEditLine(steam, times[s.id], ui.containers.firstOrNull { it.id == steam.vesselId }?.name, ui.tempUnit)
+                } ?: s.secondary,
                 issues = issuesOn(view, s.id),
                 readOnly = ro,
                 first = i == 0,
@@ -275,6 +284,16 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
     }
 }
 
+/** What each Steam step of the open recipe would steam for on this DE1, by step id (#856). */
+@Composable
+internal fun rememberSteamStepTimes(vm: MainViewModel, ui: MainUiState): Map<String, SteamStepTime> {
+    val draft by vm.recipeDocEdit.collectAsStateWithLifecycle()
+    // The calibration, the flow, the jugs and the machine's own time change it.
+    return remember(draft?.doc, ui.steamMilk.view, ui.steamMilk.calibration, ui.containers, ui.qcSteamTimeS) {
+        draft?.steamSteps().orEmpty().mapNotNull { (id, json) -> vm.steamMilk.stepPreview(json)?.let { id to it } }.toMap()
+    }
+}
+
 private fun setBrew(change: BrewChange) = RecipeEditOp.SetBrew(RecipeEditOpSetBrewInner(change))
 
 /** "Weigh on": the brew scale or the dose scale, for a recipe with no machine step. */
@@ -303,6 +322,8 @@ private fun WeighOnRow(on: DeviceRole, enabled: Boolean, onChange: (DeviceRole) 
 @Composable
 private fun StepRow(
     s: StepView,
+    /** The line under the label, after its key number. */
+    second: String?,
     issues: List<RecipeIssue>,
     readOnly: Boolean,
     first: Boolean,
@@ -320,7 +341,7 @@ private fun StepRow(
         Text("${s.number}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         Column(Modifier.weight(1f)) {
             Text(s.label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            listOfNotNull(s.primary, s.secondary).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
+            listOfNotNull(s.primary, second).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             s.prep?.let { Note(it) }
@@ -361,8 +382,7 @@ private fun AddStepGroups(view: RecipeEditorView, onAdd: (StepKindName) -> Unit)
                 }
             }
         }
-        // Steam waits for its rows in the step sheet and its card on Brew (#856).
-        group("The machine", add.machine.filter { it.kind != StepKindName.Steam })
+        group("The machine", add.machine)
         group("By hand", add.hand)
     }
 }

@@ -734,6 +734,21 @@ class MainViewModel @JvmOverloads constructor(
     /** A new, blank recipe in the editor. */
     fun newRecipeDoc(owner: String): Boolean = guided.docEdits.openNew(owner)
 
+    /** The drink [template] in the editor (#856): the bag's own profile for its shot, else Brew's. Only a drink with a shot needs one. */
+    fun newRecipeFromTemplate(owner: String, template: coffee.crema.core.RecipeTemplateInfo): Boolean {
+        val s = _ui.value
+        val profile = s.activeProfile() ?: s.profiles.firstOrNull()
+        if (profile == null && coffee.crema.core.StepKindName.Shot.string in template.kinds) {
+            notifyUser("Add a profile first: a drink needs one for its shot")
+            return false
+        }
+        val ctx = coffee.crema.core.TemplateCtx(
+            bagProfileLink = s.activeBag()?.linkedProfileId != null,
+            currentProfile = profile?.let { coffee.crema.core.ShotProfile(id = it.id, name = it.name, beanProfile = false) },
+        )
+        return guided.docEdits.openTemplate(owner, template.slug, ctx)
+    }
+
     /** Save the editor's recipe and close it. */
     fun saveRecipeDoc(): String? = guided.docEdits.save()
 

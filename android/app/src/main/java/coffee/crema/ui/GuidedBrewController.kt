@@ -113,7 +113,8 @@ internal class GuidedBrewController(
             ),
             device = coffee.crema.core.RecipeDeviceFacts(
                 scales = RecipeScale.connectedScales(recipeScaleConnected),
-                steamCalibrated = false,
+                // Its own row says when the milk can't set the time, and why (SteamStepRows).
+                steamCalibrated = true,
             ),
         )
     }
