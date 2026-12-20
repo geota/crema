@@ -12066,8 +12066,9 @@ data class TemplateCtx (
 	/// The active bag links a profile: the Shot takes "the bean's profile",
 	/// with Brew's current profile as its fallback.
 	val bagProfileLink: Boolean,
-	/// Brew's current profile.
-	val currentProfile: ShotProfile
+	/// Brew's current profile; `None` with no profile at all, which only a
+	/// drink with no Shot (a hot chocolate) does without.
+	val currentProfile: ShotProfile? = null
 )
 
 /// What a thermometer has said about itself.

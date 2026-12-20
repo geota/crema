@@ -7,7 +7,7 @@
 	 * profile.
 	 */
 	import XIcon from 'phosphor-svelte/lib/XIcon';
-	import { StepKindName } from '#lib/core/crema-core.js';
+	import { StepKindName, type RecipeTemplateInfo } from '#lib/core/crema-core.js';
 	import {
 		blankRecipeDoc,
 		editRecipe,
@@ -38,10 +38,10 @@
 		}
 	}
 
-	function fromTemplate(slug: string): void {
+	function fromTemplate({ slug, kinds }: RecipeTemplateInfo): void {
 		const profiles = getProfileStore();
 		const current = profiles.activeId ? profiles.get(profiles.activeId) : profiles.all[0];
-		if (!current) {
+		if (!current && kinds.includes(StepKindName.Shot)) {
 			toast.error('Add a profile first: a drink needs one for its shot');
 			return;
 		}
@@ -51,7 +51,7 @@
 				slug,
 				{
 					bagProfileLink: !!bag?.linkedProfileId,
-					currentProfile: { id: current.id, name: current.name, beanProfile: false }
+					currentProfile: current && { id: current.id, name: current.name, beanProfile: false }
 				},
 				mintRecipeId(),
 				Date.now()
@@ -88,7 +88,7 @@
 		<div class="nr-eyebrow">Drinks <span>they open the editor with your profile in the Shot step</span></div>
 		<div class="nr-grid">
 			{#each templates as t (t.slug)}
-				<button class="nr-tile" onclick={() => fromTemplate(t.slug)}>{t.name}</button>
+				<button class="nr-tile" onclick={() => fromTemplate(t)}>{t.name}</button>
 			{/each}
 		</div>
 		<div class="nr-eyebrow">Blank</div>

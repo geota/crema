@@ -11764,8 +11764,11 @@ export interface TemplateCtx {
 	 * with Brew's current profile as its fallback.
 	 */
 	bagProfileLink: boolean;
-	/** Brew's current profile. */
-	currentProfile: ShotProfile;
+	/**
+	 * Brew's current profile; `None` with no profile at all, which only a
+	 * drink with no Shot (a hot chocolate) does without.
+	 */
+	currentProfile?: ShotProfile;
 }
 
 /** What a thermometer has said about itself. */

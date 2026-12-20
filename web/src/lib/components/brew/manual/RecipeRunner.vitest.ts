@@ -277,7 +277,7 @@ describe('RecipeRunner', () => {
 		const detail = { type: 'steam', content: { milkG: 130, milk: 'oat', milkFinishC: 55 } } as unknown as StepView['detail'];
 		const all = { next: false, skip: true, back: true, redo: false, markDone: false };
 		const onSteam = { current: 's2', steps: [step('s1', 1, StepStatus.Done), step('s2', 2, StepStatus.Current, { group: StepGroup.Machine, kind: StepKindName.Steam, detail, actions: all })] };
-		const bundle = (extra: Record<string, unknown> = {}) => ({ run: null, elapsedSec: 0, heater: null, groupHead: false, vessel: null, onStart: vi.fn(), onStop: vi.fn(), ...extra });
+		const bundle = (extra: Record<string, unknown> = {}) => ({ run: null, elapsedSec: 0, rest: true, onDose: false, heater: null, groupHead: false, vessel: null, onStart: vi.fn(), onStop: vi.fn(), ...extra });
 		const running = { stopsAtS: 28, milkG: 128, appStop: true, canStopSooner: true, puffing: false };
 		const seen = (v: Record<string, unknown>) => (getSteamMilkStore().view = { status: SteamMilkStatus.Recipe, ...v } as unknown as SteamMilkView);
 		const set = { stepId: 's2', milkG: 128, onDe1: true, time: { seconds: 28, source: SteamTimeSource.Weighed, finishC: 55 } };
@@ -296,7 +296,7 @@ describe('RecipeRunner', () => {
 
 		it('steaming, the card is the steam: −5 s and Stop, and nothing that moves the recipe', () => {
 			seen({ step: set, running });
-			const steam = bundle({ run: running, elapsedSec: 12 });
+			const steam = bundle({ run: running, elapsedSec: 12, rest: false });
 			const t = render(fakeRun(onSteam).run, { steam });
 			expect(names(t)).toEqual(expect.arrayContaining(['−5 s', 'Stop']));
 			expect(text(t)).not.toContain('Steam set');
@@ -305,12 +305,32 @@ describe('RecipeRunner', () => {
 			expect(steam.onStop).toHaveBeenCalledOnce();
 		});
 
+		it('the tile is the scale the jug is on, and either scale weighs the milk', () => {
+			seen({ step: { ...set, milkG: undefined, time: { ...set.time, source: SteamTimeSource.Planned } } });
+			const dose = { connected: true, weightG: 322, flowGs: 0, onTare: vi.fn() };
+			const vessel = { number: '96.0', muted: false };
+			const t = render(fakeRun(onSteam).run, { connected: false, weightG: null, dose, steam: bundle({ onDose: true, vessel }) });
+			expect(text(t)).toContain('DOSE SCALE');
+			expect(text(t)).toContain('96.0');
+			expect(text(t)).toContain('Add 130 g milk');
+			expect(text(t)).not.toContain('No scale');
+		});
+
 		it('after it, Top up waits under the next step and on the Done card, then Start steam', () => {
 			const steps = [step('s2', 1, StepStatus.Done), step('s3', 2, StepStatus.Current)];
 			getSteamMilkStore().lastStop = { steamingS: 28 } as never;
 			const card = { recipeName: 'Sample brew', durationMs: 60_000, lines: [], rating: null };
 			const finished = { runId: 'run:1', recipeId: 'recipe:a', card, row: null, rowId: null, stored: true } as unknown as FinishedRun;
-			for (const run of [fakeRun({ current: 's3', steps }).run, fakeRun({ phase: RunPhase.Armed }, { finished }).run]) {
+			for (const make of [() => fakeRun({ current: 's3', steps }).run, () => fakeRun({ phase: RunPhase.Armed }, { finished }).run]) {
+				// Hot water or a shot runs: a tap here would end it and start the wand.
+				for (const topUp of [SteamTopUp.Offered, SteamTopUp.Set]) {
+					seen({ topUp });
+					const busy = render(make(), { steam: bundle({ rest: false }) });
+					expect(names(busy)).not.toContain('Top up 5 s');
+					expect(names(busy)).not.toContain('Start steam');
+					unmount(component!);
+				}
+				const run = make();
 				seen({ topUp: SteamTopUp.Offered });
 				const steam = bundle();
 				const t = render(run, { steam });

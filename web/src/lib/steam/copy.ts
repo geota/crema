@@ -181,6 +181,7 @@ export interface StepCard {
 export interface StepCardFacts {
 	/** The jug the milk was weighed in, else the step's. */
 	jug: string | null;
+	/** A scale is connected: milk is weighed on either. */
 	scale: boolean;
 	/** "Steam from milk weight": off, no milk is weighed. */
 	fromMilk: boolean;
@@ -214,8 +215,7 @@ export function stepCard(step: SteamStepView, d: SteamStepDetail, f: StepCardFac
 	const sub =
 		time.neededS != null ? `${milk} needs ${secondsText(time.neededS)}. 120 s is the most.`
 			: step.milkG != null ? (f.jug ? `${milk} in ${f.jug}` : milk)
-			: !f.scale ? `No scale, so it’s set for the recipe’s ${planned} milk.`
-			: `Steam from milk weight is off, so it’s set for the recipe’s ${planned} milk.`;
+			: `${f.scale ? 'Steam from milk weight is off' : 'No scale'}, so ${step.onDe1 ? 'it’s set' : 'this is'} for the recipe’s ${planned} milk.`;
 	// "Set" only once the DE1 holds it.
 	return { kind: step.onDe1 ? 'set' : 'time', title: step.onDe1 ? `Steam set · ${seconds}` : `Steam for ${seconds}`, sub, calibrate: false, ready: true };
 }

@@ -91,12 +91,14 @@ pub struct TemplateCtx {
     /// The active bag links a profile: the Shot takes "the bean's profile",
     /// with Brew's current profile as its fallback.
     pub bag_profile_link: bool,
-    /// Brew's current profile.
-    pub current_profile: ShotProfile,
+    /// Brew's current profile; `None` with no profile at all, which only a
+    /// drink with no Shot (a hot chocolate) does without.
+    #[serde(default)]
+    pub current_profile: Option<ShotProfile>,
 }
 
 /// A new recipe from the template `slug`, with id `id`, made at `now_ms`.
-/// `None` for a slug this build doesn't have.
+/// `None` for a slug this build doesn't have, or a Shot with no profile.
 #[must_use]
 pub fn recipe_from_template(
     slug: &str,
@@ -105,12 +107,14 @@ pub fn recipe_from_template(
     now_ms: i64,
 ) -> Option<RecipeDoc> {
     let t = templates().iter().find(|t| t.slug == slug)?;
-    let profile = if ctx.bag_profile_link {
-        json!({"type": "beanProfile", "fallbackId": ctx.current_profile.id, "fallbackName": ctx.current_profile.name})
-    } else {
-        json!({"type": "profile", "id": ctx.current_profile.id, "name": ctx.current_profile.name})
-    };
-    let steps: Vec<Value> = t
+    let profile = ctx.current_profile.as_ref().map(|p| {
+        if ctx.bag_profile_link {
+            json!({"type": "beanProfile", "fallbackId": p.id, "fallbackName": p.name})
+        } else {
+            json!({"type": "profile", "id": p.id, "name": p.name})
+        }
+    });
+    let steps: Option<Vec<Value>> = t
         .steps
         .iter()
         .enumerate()
@@ -118,13 +122,13 @@ pub fn recipe_from_template(
             let mut s = s.as_object().cloned().unwrap_or_else(Map::new);
             s.insert("id".into(), json!(migrated_step_id(id, i)));
             if s.get("kind").and_then(Value::as_str) == Some("shot") {
-                s.insert("profile".into(), profile.clone());
+                s.insert("profile".into(), profile.clone()?);
             }
-            Value::Object(s)
+            Some(Value::Object(s))
         })
         .collect();
     let doc = json!({
-        "v": RECIPE_DOC_V, "requires": [], "id": id, "name": t.name, "steps": steps,
+        "v": RECIPE_DOC_V, "requires": [], "id": id, "name": t.name, "steps": steps?,
         "brew": null, "usually": {"coffee": null, "grinderId": null}, "grinderSettings": [],
         "icon": t.icon.as_ref().map(|g| json!({"type": "glyph", "name": g})),
         "pinRank": null, "drinker": null, "notes": null, "credit": null, "sourceUrl": null,
@@ -147,11 +151,11 @@ struct FromTemplateInput {
 /// recipe document out.
 ///
 /// # Errors
-/// On malformed input or an unknown slug.
+/// On malformed input, an unknown slug, or a Shot with no profile.
 pub fn recipe_from_template_json(input_json: &str) -> Result<String, String> {
     let input: FromTemplateInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
     let doc = recipe_from_template(&input.slug, &input.ctx, &input.id, input.now_ms)
-        .ok_or_else(|| format!("no template {:?}", input.slug))?;
+        .ok_or_else(|| format!("no recipe from template {:?}", input.slug))?;
     serde_json::to_string(&doc).map_err(|e| e.to_string())
 }
 
@@ -164,11 +168,28 @@ mod tests {
     fn ctx(link: bool) -> TemplateCtx {
         TemplateCtx {
             bag_profile_link: link,
-            current_profile: ShotProfile {
+            current_profile: Some(ShotProfile {
                 id: "p-1".into(),
                 name: "Adaptive".into(),
                 bean_profile: false,
-            },
+            }),
+        }
+    }
+
+    /// Only a drink with a Shot needs a profile.
+    #[test]
+    fn a_drink_with_no_shot_needs_no_profile() {
+        let none = TemplateCtx {
+            bag_profile_link: true,
+            current_profile: None,
+        };
+        for t in recipe_templates() {
+            assert_eq!(
+                recipe_from_template(&t.slug, &none, "recipe:x", 1).is_some(),
+                !t.kinds.iter().any(|k| k == "shot"),
+                "{}",
+                t.slug
+            );
         }
     }
 

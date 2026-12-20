@@ -118,7 +118,7 @@ export function recipeTemplates(): RecipeTemplateInfo[] {
 
 export function recipeFromTemplate(
 	slug: string,
-	ctx: { bagProfileLink: boolean; currentProfile: ShotProfile },
+	ctx: { bagProfileLink: boolean; currentProfile?: ShotProfile },
 	id: string,
 	nowMs: number
 ): RecipeDocJson | null {

@@ -106,6 +106,22 @@ describe('New recipe', () => {
 		expect(doc.steps).toHaveLength(1);
 	});
 
+	it('asks for a profile only for a drink with a shot', () => {
+		const profiles = vi.spyOn(getProfileStore(), 'all', 'get').mockReturnValue([]);
+		const active = vi.spyOn(getProfileStore(), 'activeId', 'get').mockReturnValue(null);
+		const onPick = vi.fn<(d: RecipeDocJson) => void>();
+		const root = render(NewRecipeSheet, { onPick });
+		const pick = (name: string) => [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!.click();
+		pick('Hot chocolate');
+		pick('Babyccino');
+		expect(onPick).toHaveBeenCalledTimes(2);
+		pick('Flat white');
+		expect(onPick).toHaveBeenCalledTimes(2);
+		expect(getToasts().at(-1)?.message).toContain('Add a profile first');
+		profiles.mockRestore();
+		active.mockRestore();
+	});
+
 	it('a milk drink opens with its Steam step (#856)', () => {
 		getProfileStore().save({ ...blankProfile(), id: 'profile:example', name: 'Example', dose: 18, yieldOut: 36 });
 		const onPick = vi.fn<(d: RecipeDocJson) => void>();

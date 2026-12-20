@@ -106,6 +106,7 @@
 	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
 	import { PickerLayout, ScaleRole, VesselChipTap, WeightChipShows } from '#lib/core/crema-core.js';
 	import { cupScaleBusy, vesselReadout } from '#lib/scale/vessel.js';
+	import { ContainerShape } from '#lib/bean/container.js';
 	import VesselChip from '#lib/components/containers/VesselChip.svelte';
 	import VesselLine from '#lib/components/containers/VesselLine.svelte';
 	import VesselSheets, { type VesselSheet } from '#lib/components/containers/VesselSheets.svelte';
@@ -2521,13 +2522,28 @@
 		}
 		tapTare();
 	}
+	/**
+	 * A recipe's milk is on the dose scale: the core weighs the jug on either.
+	 * The jug weighed, else any jug; the cup scale's wins while it stands there.
+	 */
+	const milkOnDose = $derived.by(() => {
+		if (!scaleConnected && doseScale.state === 'ready') return true;
+		const weighed = steam.view?.containerId ?? steam.view?.step?.containerId;
+		const jugOn = (role: ScaleRole) => {
+			const id = ui.vessels[role].containerId;
+			return id !== null && (weighed ? id === weighed : beanLibrary.allContainers.find((c) => c.id === id)?.shape === ContainerShape.Jug);
+		};
+		return jugOn(ScaleRole.Dose) && (!jugOn(ScaleRole.Cup) || cupVessel?.muted === true);
+	});
 	/** What the recipe runner needs of Brew for a Steam step (#856). */
 	const runnerSteam = $derived({
 		run: ui.shotInProgress ? null : steamRun,
+		rest: modeState === 'idle' && !ui.shotInProgress,
 		elapsedSec: modeElapsedSec,
 		heater: ui.latestTelemetry && !steamHot ? { c: ui.latestTelemetry.steamTemp, targetC: modeTargets.steamTempC } : null,
 		groupHead: ui.startPolicy === StartPolicy.GroupHeadOnly,
-		vessel: cupTileVessel,
+		onDose: milkOnDose,
+		vessel: milkOnDose ? doseVessel : cupTileVessel,
 		onStart: tapSteam,
 		onStop: cancelMode
 	});

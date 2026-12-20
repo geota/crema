@@ -20,6 +20,8 @@ describe('the runner’s card', () => {
 		['over 120 s', step(time(Weighed, { seconds: 120, neededS: 125 }), { milkG: 520 }), oat, facts(), 'set', 'Steam set · 120 s', '520 g milk needs 125 s. 120 s is the most.'],
 		['no scale', step(time(Planned), none), oat, facts({ scale: false }), 'set', 'Steam set · 28 s', 'No scale, so it’s set for the recipe’s 130 g milk.'],
 		['steam from milk off', step(time(Planned), none), oat, facts({ fromMilk: false }), 'set', 'Steam set · 28 s', 'Steam from milk weight is off, so it’s set for the recipe’s 130 g milk.'],
+		['no scale, not on the DE1 yet', step(time(Planned), { ...none, onDe1: false }), oat, facts({ scale: false }), 'time', 'Steam for 28 s', 'No scale, so this is for the recipe’s 130 g milk.'],
+		['from milk off, not on the DE1 yet', step(time(Planned), { ...none, onDe1: false }), oat, facts({ fromMilk: false }), 'time', 'Steam for 28 s', 'Steam from milk weight is off, so this is for the recipe’s 130 g milk.'],
 		['too little', step(time(Machine, { notSet: SteamNotSet.TooLittle }), { milkG: 30 }), oat, facts(), 'notSet', 'Steam time not set', '30 g milk is too little. It stops at 28 s, the machine’s time.'],
 		['over the jug', step(time(Step, { notSet: SteamNotSet.OverCapacity }), { milkG: 400 }), oat, facts(), 'notSet', 'Steam time not set', '400 g is more than Small jug holds. It stops at 28 s, this recipe’s time.'],
 		['steam off', step(time(Machine, { notSet: SteamNotSet.SteamOff }), none), oat, facts(), 'notSet', 'Steam time not set', 'Steam is off.'],

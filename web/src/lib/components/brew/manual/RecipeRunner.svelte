@@ -90,11 +90,15 @@
 			/** The steam running now, and for how long. */
 			run: SteamRunView | null;
 			elapsedSec: number;
+			/** Nothing flows: the DE1 could steam again (Brew's steam card shows then). */
+			rest: boolean;
 			/** The steam heater while it is still warming, °C. */
 			heater: { c: number; targetC: number } | null;
 			/** This DE1 starts steam only at its group head. */
 			groupHead: boolean;
-			/** The jug on the brew scale, as Brew's weight tile reads it. */
+			/** The milk is on the dose scale, so the tile is that scale's. */
+			onDose: boolean;
+			/** The jug on that scale, as Brew's weight tile reads it. */
 			vessel: VesselReadout | null;
 			onStart: () => void;
 			onStop: () => void;
@@ -110,7 +114,9 @@
 	const runOnDose = $derived(runWeighsOn(view) === DeviceRole.DoseScale);
 	const doseG = $derived(dose?.connected && dose.weightG != null ? Math.max(0, dose.weightG) : null);
 	const doseM = $derived(convertWeight(doseG, prefs.weightUnit));
-	const weightM = $derived(runOnDose ? doseM : convertWeight(connected ? weightG : null, prefs.weightUnit));
+	/** The scale the tile shows: on a Steam step the one the milk is on. */
+	const tileOnDose = $derived(steamDetail && steam ? steam.onDose : runOnDose);
+	const weightM = $derived(tileOnDose ? doseM : convertWeight(connected ? weightG : null, prefs.weightUnit));
 	const targetM = $derived(convertWeight(current?.target?.g ?? steamDetail?.milkG ?? null, prefs.weightUnit));
 	const steamMilk = getSteamMilkStore();
 	const steamCard = $derived.by(() => {
@@ -118,7 +124,7 @@
 		if (!steamDetail || !step || step.stepId !== current?.id) return null;
 		return stepCard(step, steamDetail, {
 			jug: jugName(step.containerId ?? steamDetail.vesselId),
-			scale: connected,
+			scale: connected || dose?.connected === true,
 			fromMilk: prefs.steamFromMilk,
 			heater: steam?.heater ?? null,
 			flowMlS: steamMilk.view?.flowMlS,
@@ -128,7 +134,7 @@
 	});
 	/** The weight tile on a Steam step: the milk in the jug, against the step's. */
 	const jugTile = $derived(steamDetail ? (steam?.vessel ?? null) : null);
-	const liveFlow = $derived(runOnDose ? (dose?.connected ? dose.flowGs : null) : connected ? flowGs : null);
+	const liveFlow = $derived(tileOnDose ? (dose?.connected ? dose.flowGs : null) : connected ? flowGs : null);
 	const flowVal = $derived(liveFlow != null && Number.isFinite(liveFlow) ? liveFlow.toFixed(1) : '—');
 
 	/** The run that just finished, in place of the runner. */
@@ -228,7 +234,7 @@
 {#snippet steamAfter()}
 	{#if steam?.run && !steamDetail}
 		<div class="rr-after">{@render steaming()}</div>
-	{:else if steam && !steam.run && steamMilk.view?.topUp}
+	{:else if steam?.rest && steamMilk.view?.topUp}
 		<div class="rr-after"><SteamAfter topUp={steamMilk.view.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} /></div>
 	{/if}
 {/snippet}
@@ -309,7 +315,7 @@
 		<div class="crema-readouts mb-tiles">
 			<ChannelReadout
 				icon="scales"
-				label={runOnDose ? 'DOSE SCALE' : 'WEIGHT'}
+				label={tileOnDose ? 'DOSE SCALE' : 'WEIGHT'}
 				value={jugTile?.number ?? weightM.value}
 				unit={weightM.unit}
 				color="var(--tel-weight)"

@@ -19,7 +19,8 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import BrewDashboard from './BrewDashboard.svelte';
-import { CalibrationSource, RunPhase } from '#lib/core/crema-core.js';
+import { NO_DOSE_SCALE, NO_VESSEL } from '#lib/state/ui-state.svelte.js';
+import { CalibrationSource, RunPhase, ScaleRole, VesselSource } from '#lib/core/crema-core.js';
 import type { CoreOutput, CremaCore } from '#lib/core/index.js';
 import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
@@ -137,6 +138,14 @@ test('a flat white: the milk sets the steam time, Start steam starts it, Top up 
 		expect(label()).toBe('Start steam');
 		expect(big().classList.contains('running')).toBe(false);
 
+		// The jug on the dose scale: the tile is that scale's, till it's moved over.
+		const { vessels, doseScale } = app.state.current;
+		const jug = { ...NO_VESSEL, containerId: beans.containers[0].id, source: VesselSource.Recognised };
+		app.state.patch({ doseScale: { ...NO_DOSE_SCALE, state: 'ready', weight: 322, net: 96 }, vessels: { ...vessels, [ScaleRole.Dose]: jug } });
+		expect(text()).toContain('DOSE SCALE');
+		app.state.patch({ doseScale, vessels });
+		expect(text()).not.toContain('DOSE SCALE');
+
 		await hold(0, 1_500);
 		await hold(JUG_G, 1_500);
 		expect(text()).toContain('Add 130 g milk');
@@ -156,6 +165,17 @@ test('a flat white: the milk sets the steam time, Start steam starts it, Top up 
 		// The last step: the run is done, its card says what was steamed.
 		expect(view().phase).not.toBe(RunPhase.Running);
 		expect(text()).toMatch(/Steam · 128 g · 0:2[89]/);
+		// Hot water, then a shot, begun meanwhile: Start steam would end them.
+		const offered = () => (flushSync(), [...host.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Top up 5 s'));
+		expect(offered()).toBe(true);
+		await machine(6, 5);
+		expect(offered()).toBe(false);
+		await machine(2, 0);
+		expect(offered()).toBe(true);
+		app.state.patch({ shotInProgress: true });
+		expect(offered()).toBe(false);
+		app.state.patch({ shotInProgress: false });
+		expect(offered()).toBe(true);
 		const topUp = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Top up 5 s')!;
 		const toppedUp = vi.spyOn(core, 'steamTopUp');
 		topUp.click();
