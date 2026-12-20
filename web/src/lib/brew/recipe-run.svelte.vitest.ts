@@ -140,13 +140,40 @@ test('the main button follows Android: a machine step\'s Start, and who may take
 
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', true)).toBeNull();
 	expect(machineStartRefusal(view(RunPhase.Armed, [shot]), undefined, true)).toBeNull();
+	// Steam (#856): its own Start while it is current, and never by the recipe's Start.
 	const steam = { ...shot, id: 's_steam', kind: StepKindName.Steam } as StepView;
-	expect(machineStartRefusal(view(RunPhase.Running, [pour, steam], 's_steam'), 's_steam', true)).toBe('Start the steam on the machine for now');
+	const onSteam = view(RunPhase.Running, [pour, steam], 's_steam');
+	expect(runFoot(onSteam)).toBe('startSteam');
+	expect(runFoot(view(RunPhase.Armed, [steam, pour]))).toBe('start');
+	expect(runFoot(view(RunPhase.Running, [{ ...steam, status: StepStatus.Unconfirmed } as StepView], 's_steam'))).toBe('end');
+	// Steaming: Stop, or End where only the group head stops it.
+	expect(runFoot(onSteam, null, 'stop')).toBe('stop');
+	expect(runFoot(onSteam, null, 'end')).toBe('end');
+	expect(runFoot(view(RunPhase.Armed, [shot]), null, 'end')).toBe('startMachine');
+	expect(machineStartRefusal(onSteam, 's_steam', true)).toBeNull();
+	expect(machineStartRefusal(onSteam, 's_steam', false)).toBe('Start it on the device running the recipe');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', false)).toBe('Start it on the device running the recipe');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_pour', true)).toBe('Not on this step');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_pour'), undefined, true)).toBe('Not on this step');
 	for (const phase of [RunPhase.Paused, RunPhase.Parked]) {
 		expect(machineStartRefusal(view(phase, [pour, shot], 's_shot'), 's_shot', true)).toBe('Not on this step');
+	}
+});
+
+test('a flow makes the main button its Stop or Purge, another button than Start or End', async () => {
+	const { footPress, runFoot, samePress } = await import('./recipe-run.svelte');
+	const step = (id: string, group: StepGroup, status = StepStatus.Current) => ({ id, group, status }) as unknown as StepView;
+	const view = (phase: RunPhase, steps: StepView[], current?: string) =>
+		({ runId: 'run:1', recipeId: 'recipe:a', phase, steps, current, clock: { elapsedMs: 0, atMs: 0, running: false }, holds: {} }) as unknown as RecipeRunView;
+	const shot = step('s_shot', StepGroup.Machine);
+	const onShot = view(RunPhase.Running, [shot], 's_shot');
+	// Its first step starting, the run paused, a second flow on a step that waits for
+	// the person's word, a hand step, an armed run of another recipe, and no run.
+	for (const v of [onShot, view(RunPhase.Armed, [shot]), view(RunPhase.Paused, [shot], 's_shot'), view(RunPhase.Running, [step('s_shot', StepGroup.Machine, StepStatus.Unconfirmed)], 's_shot'), view(RunPhase.Running, [step('s_pour', StepGroup.Hand)], 's_pour'), { ...view(RunPhase.Armed, [shot]), recipeId: 'recipe:b' }, null]) {
+		expect(runFoot(v, 'recipe:a', 'stop')).toBe('stop');
+		expect(runFoot(v, 'recipe:a', 'purge')).toBe('purge');
+		expect(samePress(footPress(v, 'recipe:a', 'stop'), footPress(v, 'recipe:a'))).toBe(false);
+		expect(samePress(footPress(v, 'recipe:a', 'stop'), footPress(v, 'recipe:a', 'purge'))).toBe(false);
 	}
 });
 

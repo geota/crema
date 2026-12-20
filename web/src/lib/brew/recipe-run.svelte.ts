@@ -37,17 +37,23 @@ const MACHINE_STEP_ACTIONS: ReadonlySet<RunActionKind> = new Set([RunActionKind.
 /** Phases a machine step's Start is taken in: never a paused or parked run (§3.7). */
 const START_PHASES: ReadonlySet<RunPhase> = new Set([RunPhase.Armed, RunPhase.Running]);
 
-/** The runner's main button (Android's `RunFoot`): arm, Start, a machine step's Start, a flow's Stop or Purge, End. */
-export type RunFoot = 'arm' | 'start' | 'startMachine' | 'stop' | 'purge' | 'end';
+/** The runner's main button (Android's `RunFoot`): arm, Start, a machine step's Start, Start steam, a flow's Stop or Purge, End. */
+export type RunFoot = 'arm' | 'start' | 'startMachine' | 'startSteam' | 'stop' | 'purge' | 'end';
 
-/** What Brew's own Stop would do now: stop a flow, purge a puffing wand, or nothing to stop. */
-export type FlowStop = 'stop' | 'purge' | null;
+/** What Brew's own Stop would do now: stop a flow, purge a puffing wand, nothing to a steam only the group head ends (`end`), or no flow. */
+export type FlowStop = 'stop' | 'purge' | 'end' | null;
 
 /** The step a Start is for: the current one, or the first while armed. */
 export function activeStep(view: RecipeRunView | null | undefined): StepView | undefined {
 	if (!view) return undefined;
 	return view.current ? view.steps.find((s) => s.id === view.current) : view.phase === RunPhase.Armed ? view.steps[0] : undefined;
 }
+
+/**
+ * Whether the tap that starts a recipe on `step` starts the machine too. A
+ * Steam step waits for its own Start steam, with the wand in the milk (#856).
+ */
+const startsMachine = (step: StepView | undefined): boolean => step?.group === StepGroup.Machine && step.kind !== StepKindName.Steam;
 
 /**
  * The main button for `view` (Android's `runFoot`). Armed, it follows the
@@ -59,6 +65,7 @@ export function activeStep(view: RecipeRunView | null | undefined): StepView | u
  * shot begun at the group head): Brew's own is hidden wherever this shows.
  */
 export function runFoot(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null): RunFoot {
+	if (flow === 'end') return runLive(view) ? 'end' : restFoot(view, recipeId);
 	return flow ?? restFoot(view, recipeId);
 }
 
@@ -67,11 +74,12 @@ function restFoot(view: RecipeRunView | null | undefined, recipeId?: string | nu
 	if (!view?.runId) return 'arm';
 	if (view.phase === RunPhase.Armed) {
 		if (recipeId != null && view.recipeId !== recipeId) return 'arm';
-		return activeStep(view)?.group === StepGroup.Machine ? 'startMachine' : 'start';
+		return startsMachine(activeStep(view)) ? 'startMachine' : 'start';
 	}
 	if (runLive(view)) {
 		const c = activeStep(view);
-		return c?.group === StepGroup.Machine && c.status === StepStatus.Current ? 'startMachine' : 'end';
+		if (c?.group !== StepGroup.Machine || c.status !== StepStatus.Current) return 'end';
+		return c.kind === StepKindName.Steam ? 'startSteam' : 'startMachine';
 	}
 	return 'arm';
 }
@@ -172,8 +180,6 @@ export function machineStartRefusal(view: RecipeRunView | null | undefined, step
 	if (!step || step.group !== StepGroup.Machine || (stepId != null && stepId !== step.id) || !START_PHASES.has(view.phase)) {
 		return 'Not on this step';
 	}
-	// Until the runner has its Steam card (#856).
-	if (step.kind === StepKindName.Steam) return 'Start the steam on the machine for now';
 	return null;
 }
 
@@ -353,7 +359,7 @@ export class RecipeRun {
 		const runId = this.view?.runId;
 		if (!app || !runId) return;
 		// Start on a machine step is the core's start for its flow (as Android).
-		if (action === RunActionKind.StartMachine || (action === RunActionKind.Start && activeStep(this.view)?.group === StepGroup.Machine)) {
+		if (action === RunActionKind.StartMachine || (action === RunActionKind.Start && startsMachine(activeStep(this.view)))) {
 			await this.startMachine(stepId);
 			return;
 		}
@@ -395,13 +401,13 @@ export class RecipeRun {
 		// Not an action on the run: it goes on when the flow ends, as for any end.
 		if (press.foot === 'stop' || press.foot === 'purge') await this.#in.stopFlow?.();
 		else if (press.foot === 'start') await this.act(RunActionKind.Start);
-		else if (press.foot === 'startMachine') await this.startMachine(press.stepId ?? undefined);
+		else if (press.foot === 'startMachine' || press.foot === 'startSteam') await this.startMachine(press.stepId ?? undefined);
 		else await this.act(RunActionKind.End);
 	}
 
 	/**
 	 * Start the machine step `stepId` (else the active one): the core starts
-	 * its Shot on the step's frozen profile, or its Hot water. False, with a
+	 * its Shot on the step's frozen profile, its Steam or its Hot water. False, with a
 	 * message, when it can't here or the core refuses; a refusal changes
 	 * nothing.
 	 */
