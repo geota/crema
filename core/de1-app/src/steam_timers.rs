@@ -132,6 +132,11 @@ impl SteamTimers {
         }
     }
 
+    /// The calibration sheet is open.
+    pub(crate) fn is_calibrating(&self) -> bool {
+        self.calibrating.is_some()
+    }
+
     /// The next steam is a top-up.
     pub(crate) fn topping_up(&self) -> bool {
         matches!(self.top_up, Some(TopUp::Asked(_)))
