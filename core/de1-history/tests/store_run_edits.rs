@@ -647,9 +647,20 @@ fn backup(store: &Store) -> (Vec<String>, Vec<String>) {
     )
 }
 
+/// Read a row at a time, so a page with a kept row in it is still followed.
+fn ids_before(store: &Store, begin: u64) -> Vec<String> {
+    let (mut out, mut after) = (Vec::new(), 0);
+    loop {
+        let page = store.ids_created_before(begin, after, 1).unwrap();
+        let Some(last) = page.last() else { return out };
+        after = last.rid;
+        out.extend(page.into_iter().map(|r| r.id));
+    }
+}
+
 /// What both apps do: the runs, then the rows. Replace takes the backup's
-/// rows over the local ones and removes the others; Merge adds only those
-/// that aren't here.
+/// rows over the local ones and then wipes the others that were here when it
+/// began; Merge adds only those that aren't here.
 fn restore(store: &mut Store, (rows, runs): &(Vec<String>, Vec<String>), replace: bool) {
     let id = |r: &String| {
         serde_json::from_str::<Value>(r).unwrap()["id"]
@@ -660,13 +671,17 @@ fn restore(store: &mut Store, (rows, runs): &(Vec<String>, Vec<String>), replace
     let theirs: Vec<String> = rows.iter().map(id).collect();
     let mine: Vec<String> = backup(store).0.iter().map(id).collect();
     store.merge_runs(runs).unwrap();
+    let begin = store.restore_begin().unwrap();
     for row in rows {
         if replace || !mine.contains(&id(row)) {
             store.upsert(&[RowIn::new(row.clone())]).unwrap();
         }
     }
     if replace {
-        let gone: Vec<String> = mine.into_iter().filter(|m| !theirs.contains(m)).collect();
+        let gone: Vec<String> = ids_before(store, begin)
+            .into_iter()
+            .filter(|m| !theirs.contains(m))
+            .collect();
         store.delete(&gone).unwrap();
     }
 }
@@ -981,4 +996,90 @@ fn taking_a_shot_out_moves_the_recipes_chip() {
         .unwrap()
         .change;
     assert!(!back.kinds.set && back.kinds.moves_list(&recipes));
+}
+
+#[test]
+fn a_restored_run_only_row_keeps_what_was_written_in_either_shape() {
+    let flat = |extra: &Value| {
+        let mut row = json!({"id":"shot:left","completedAtMs":126_000,"durationMs":125_000,"runOnly":true,
+            "recipeName":"Example drink","run":{"runId":"run:example","stepId":"s_steam","stepNo":2,"stepCount":2}});
+        for (k, v) in extra.as_object().unwrap() {
+            row[k] = v.clone();
+        }
+        row
+    };
+    for (extra, kept) in [
+        (json!({"notes":"Too hot"}), true),
+        (json!({"nextPlan":"Less milk"}), true),
+        (json!({"rating":4}), true),
+        (json!({"tags":["guest"]}), true),
+        (json!({"pinned":true}), true),
+        (json!({"metadata":{"notes":"Too hot"}}), true),
+        (json!({"metadata":{"nextPlan":"Less milk"}}), true),
+        (json!({"metadata":{"rating":4}}), true),
+        (json!({}), false),
+        (
+            json!({"notes":" ","rating":null,"tags":[],"pinned":false}),
+            false,
+        ),
+    ] {
+        let d = dir();
+        let mut store = create(&file(&d, "test.db"));
+        seed(&mut store, &flat_white());
+        let left = flat(&extra);
+        store
+            .restore_batch(&[RowIn::new(left.to_string())])
+            .unwrap();
+        let expected = if kept { vec![left] } else { vec![] };
+        assert_eq!(run_only_rows(&store), expected, "{extra}");
+    }
+}
+
+#[test]
+fn replace_from_before_the_shot_was_out_keeps_the_rest_of_the_run() {
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    seed(&mut store, &flat_white());
+    let before = backup(&store);
+    store.detach_from_run("shot:example", 130_000).unwrap();
+    let left = run_only_rows(&store);
+    let run = stored_run(&mut store);
+    restore(&mut store, &before, true);
+    assert_eq!(stored_run(&mut store), run);
+    assert!(row(&store).get("run").is_none());
+    assert_eq!(run_only_rows(&store), left);
+    // Every row is still listed when it isn't a restore that asks.
+    let id = left[0]["id"].as_str().unwrap().to_owned();
+    assert!(ids_before(&store, u64::MAX).contains(&id));
+    // And the person can delete it.
+    store.delete(&[id]).unwrap();
+    assert!(run_only_rows(&store).is_empty());
+}
+
+#[test]
+fn replace_still_wipes_the_other_run_only_rows() {
+    // A hot chocolate: no shot was ever taken out of it.
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    let mut run = flat_white();
+    run["parts"].as_array_mut().unwrap().remove(0);
+    store.put_run(&run.to_string()).unwrap();
+    let only = json!({"id":"shot:left","completedAt":126_000,"runOnly":true,
+        "run":{"runId":"run:example","stepId":"s_steam","stepNo":1,"stepCount":1}});
+    store.upsert(&[RowIn::new(only.to_string())]).unwrap();
+    restore(&mut store, &(vec![], vec![]), true);
+    assert!(run_only_rows(&store).is_empty());
+
+    // A run with another shot still in it has its row in History.
+    let mut store = create(&file(&d, "other.db"));
+    let (_, rows) = two_shots(&mut store);
+    store.detach_from_run("shot:example", 30).unwrap();
+    let second = rows[1].clone();
+    let mut noted = only;
+    noted["completedAt"] = json!(20);
+    noted["metadata"] = json!({"notes":"Too hot"});
+    store.upsert(&[RowIn::new(noted.to_string())]).unwrap();
+    restore(&mut store, &(vec![second.to_string()], vec![]), true);
+    assert!(run_only_rows(&store).is_empty());
+    assert_eq!(row_of(&mut store, "shot:second"), second);
 }

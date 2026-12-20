@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
 use super::error::{Fail, Result, StoreError};
@@ -174,8 +174,8 @@ pub(super) fn guard_shot_ref(
         .is_some_and(|record| de1_domain::clear_detached_run_ref(shot, &record)))
 }
 
-fn readable_run(tx: &Transaction<'_>, id: &str) -> std::result::Result<Option<Value>, Fail> {
-    let raw: Option<String> = tx
+fn readable_run(conn: &Connection, id: &str) -> rusqlite::Result<Option<Value>> {
+    let raw: Option<String> = conn
         .prepare_cached("SELECT row_json FROM run WHERE id = ?1")?
         .query_row([id], |r| r.get(0))
         .optional()?;
@@ -276,7 +276,7 @@ pub(super) fn drop_run_only_in(
         .iter()
         .filter(|raw| link_of(raw).is_some_and(|l| l.run_id == run_id))
         .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
-        .filter(|row| !written_on(row))
+        .filter(|row| !crate::derive::written_on(row))
         .filter_map(|row| crate::derive::row_id(&row).map(str::to_owned))
         .collect();
     if ids.is_empty() {
@@ -299,35 +299,46 @@ pub(super) fn drop_run_only_in(
     Ok(Outcome::default())
 }
 
-/// Whether a run-only row holds anything the person put there.
-fn written_on(row: &Value) -> bool {
-    let said = |path: &str| {
-        row.pointer(path)
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-    };
-    said("/metadata/notes")
-        || said("/metadata/nextPlan")
-        || row
-            .pointer("/metadata/rating")
-            .is_some_and(|v| !v.is_null())
-        || row["tags"].as_array().is_some_and(|t| !t.is_empty())
-        || row["pinned"] == Value::Bool(true)
-}
-
-/// Whether History still lists a row of `run_id`: a shot, a hand brew, or
-/// the run's own.
-fn has_live_row(tx: &Transaction<'_>, run_id: &str) -> std::result::Result<bool, Fail> {
-    let mut stmt = tx.prepare(
-        "SELECT row_json FROM shot WHERE in_recipe = 1 AND hold_delete = 0 AND deleted_at IS NULL",
+/// Whether History still lists a row of `run_id`: a shot or a hand brew, or
+/// with `or_run_only` the run's own.
+fn has_live_row(conn: &Connection, run_id: &str, or_run_only: bool) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(
+        "SELECT row_json FROM shot WHERE in_recipe = 1 AND run_only <= ?1 \
+         AND hold_delete = 0 AND deleted_at IS NULL",
     )?;
-    let mut rows = stmt.query([])?;
+    let mut rows = stmt.query([or_run_only])?;
     while let Some(row) = rows.next()? {
         if link_of(&row.get::<_, String>(0)?).is_some_and(|l| l.run_id == run_id) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The run-only rows a Replace leaves, by `rid`: a backup from before a run's
+/// last shot was taken out has no such row, but the newer run stays, and
+/// without it nothing in History would show what else ran.
+pub(super) fn kept_by_replace(conn: &Connection) -> rusqlite::Result<BTreeSet<i64>> {
+    let rows = conn
+        .prepare(
+            "SELECT rid, row_json FROM shot WHERE run_only = 1 \
+             AND hold_delete = 0 AND deleted_at IS NULL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    let mut out = BTreeSet::new();
+    for (rid, raw) in rows {
+        let Some(link) = link_of(&raw) else { continue };
+        let shot_out = readable_run(conn, &link.run_id)?.is_some_and(|run| {
+            run["parts"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|p| p["detachedShotId"].is_string()))
+        });
+        if shot_out && !has_live_row(conn, &link.run_id, false)? {
+            out.insert(rid);
+        }
+    }
+    Ok(out)
 }
 
 fn refused(why: impl Into<String>) -> Fail {
@@ -390,7 +401,7 @@ pub(super) fn detach_in(
     let plan = de1_domain::detach_run_shot(shot, record, now_ms).map_err(refused)?;
     let mut out = write_pair(tx, st, f, &plan)?;
     // That was the run's last row: what else ran gets one of its own.
-    if !has_live_row(tx, &link.run_id)?
+    if !has_live_row(tx, &link.run_id, true)?
         && let Some(left) = de1_domain::RunRecord::from_value(plan.run)
             .map_err(|e| refused(e.to_string()))?
             .row_for_what_is_left(de1_domain::new_shot_id())
