@@ -5403,7 +5403,9 @@ class MainViewModel @JvmOverloads constructor(
      * user data); the active profile reseeds to the first built-in via
      * [refreshProfiles]. Irreversible.
      *
-     * Refused, with nothing erased, while [eraseRefusal] has a reason.
+     * Refused, with nothing erased, while [eraseRefusal] has a reason. Waits
+     * for the startup load, which would otherwise put what it read before the
+     * erase back in memory, pairings included.
      *
      * Memory first, so nothing can save the old values again; then, in one
      * coroutine, every store file is DELETED with all its copies (`.bak`,
@@ -5417,6 +5419,7 @@ class MainViewModel @JvmOverloads constructor(
             notifyUser(why)
             return kotlinx.coroutines.CompletableDeferred(Unit)
         }
+        if (!startupLoad.isCompleted) return eraseOnceLoaded()
         _ui.requireLibraryWritable()
         saver.beginErase()
         // Before the settings go back to their defaults: none of those are
@@ -5451,6 +5454,22 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** [eraseAll] once the startup load, and the capture recovery it starts,
+     *  are done. It runs though the user leaves meanwhile: the load ends with
+     *  the ViewModel, so only what is stored is left to erase. */
+    private fun eraseOnceLoaded(): Job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            startupLoad.join()
+            recipeBootRecovery?.join()
+            if (viewModelScope.coroutineContext[Job]?.isActive == true) {
+                eraseAll().join()
+            } else {
+                companion.removeAll()
+                eraseStored(maintenance.erase())
+            }
+        }
+    }
+
     /**
      * Why Erase can't run now, or null (#1152). It disconnects the DE1:
      * Crema's stops need that link while espresso, steam, water or a flush
@@ -5458,10 +5477,16 @@ class MainViewModel @JvmOverloads constructor(
      */
     private fun eraseRefusal(): String? = when {
         firmwareHolds() -> ERASE_WHILE_UPDATING
-        _ui.value.machineStateName?.isAppStartedFlow() == true ||
-            runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(false) -> ERASE_WHILE_RUNNING
+        holdsDe1Link() && (_ui.value.machineStateName?.isAppStartedFlow() == true ||
+            runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(false)) -> ERASE_WHILE_RUNNING
         else -> null
     }
+
+    /** This device itself is linked to the DE1 now. Not after a drop (the core
+     *  keeps the shot open for a reconnect), nor on a remote, whose DE1 is its
+     *  hub's and stays connected there. */
+    private fun holdsDe1Link(): Boolean =
+        _ui.value.multiDevice.proxyRole != "secondary" && ble.state.value == De1BleManager.State.READY
 
     /**
      * Erase's share of the paired devices (#1152): the DE1, both scales, the
@@ -5470,6 +5495,7 @@ class MainViewModel @JvmOverloads constructor(
      * association goes, and so does what Crema remembers having asked.
      */
     private fun forgetAllDevices() {
+        presence.cancelNearbySetup()
         settings.eraseDeviceValues()
         lane.route("Dose fill") { bridge.setDoseFillEnabled(_ui.value.doseScale.fillBrew) }
         scalePairing.cancel()

@@ -63,9 +63,11 @@ class WeightUnitPushTest {
         VmHarness.idle()
         assertEquals("oz", lcdUnit(bridge), "restore defaults keeps the weight unit (F15)")
 
-        vm.eraseAll()
+        // It waits for the startup load (#1152).
+        VmHarness.awaitJob("the erase", vm.eraseAll())
         VmHarness.idle()
         // The erase forgot the scale (#1152): the next one paired gets the default.
+        assertEquals(emptyList(), coreJson.decodeFromString(CoreOutput.serializer(), bridge.queryScaleSettings()).commands, "disconnected")
         assertNotNull(bridge.connectScale("Decent Scale", emptyList()), "paired again")
         assertEquals("g", lcdUnit(bridge), "erase-all's default reaches the core")
     }

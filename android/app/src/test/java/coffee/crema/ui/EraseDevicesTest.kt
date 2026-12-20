@@ -7,8 +7,10 @@ import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.GrinderBleManager
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.ble.companion.CompanionCoordinator
+import coffee.crema.ble.companion.CompanionDevice
 import coffee.crema.core.NotificationSource
 import coffee.crema.settings.AppPrefs
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,6 +67,16 @@ class EraseDevicesTest {
             VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), substate.toByte()), clock),
         )
         clock += 100uL
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+    }
+
+    /** The DE1 link's state, as its manager has it. */
+    @Suppress("UNCHECKED_CAST")
+    private fun link(vm: MainViewModel, state: De1BleManager.State) {
+        (De1BleManager::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(field<De1BleManager>(vm))
+            as MutableStateFlow<De1BleManager.State>).value = state
+        VmHarness.idle()
         VmHarness.drainCoreLane(vm)
         VmHarness.idle()
     }
@@ -126,17 +138,21 @@ class EraseDevicesTest {
         val vm = build()
         val companion = field<CompanionCoordinator>(vm)
         val cdm = VmHarness.app().getSystemService(android.companion.CompanionDeviceManager::class.java)
-        // The DE1's, and one left by a device no longer remembered.
-        shadowOf(cdm).addAssociation(DE1)
-        shadowOf(cdm).addAssociation(GONE)
+        // The DE1's, and two left by one device no longer remembered: the
+        // system keeps each by its id.
+        for ((id, address) in listOf(11 to DE1, 12 to GONE, 13 to GONE)) {
+            shadowOf(cdm).addAssociation(
+                org.robolectric.shadows.AssociationInfoBuilder.newBuilder().setId(id).setDeviceMacAddress(address).build(),
+            )
+        }
         vm.refreshCompanion()
         assertTrue(companion.isAssociated(DE1), "control: the association is there")
+        assertEquals(listOf(11, 12, 13), cdm.myAssociations.map { it.id }.sorted())
 
         VmHarness.awaitJob("the erase", vm.eraseAll())
         VmHarness.idle()
 
-        @Suppress("DEPRECATION")
-        assertEquals(emptyList(), cdm.associations)
+        assertEquals(emptyList(), cdm.myAssociations.map { it.id })
         assertEquals(emptyMap(), companion.associated.value)
     }
 
@@ -160,6 +176,7 @@ class EraseDevicesTest {
 
     private fun refusedIn(state: Int, substate: Int) {
         val vm = build()
+        link(vm, De1BleManager.State.READY)
         state(vm, IDLE, 0)
         state(vm, state, substate)
         assertRefused(vm, MainViewModel.ERASE_WHILE_RUNNING)
@@ -180,6 +197,7 @@ class EraseDevicesTest {
     @Test
     fun `once the DE1 is done, erase runs`() {
         val vm = build()
+        link(vm, De1BleManager.State.READY)
         state(vm, IDLE, 0)
         state(vm, STEAM, POURING)
         vm.eraseAll()
@@ -189,6 +207,142 @@ class EraseDevicesTest {
         VmHarness.idle()
         assertTrue(MainViewModel.ERASED in vm.ui.value.userMessages)
         assertNull(vm.ui.value.rememberedDe1Address)
+    }
+
+    private fun awaitErased(vm: MainViewModel) {
+        VmHarness.awaitJob("the erase", vm.eraseAll())
+        VmHarness.idle()
+        assertTrue(MainViewModel.ERASED in vm.ui.value.userMessages, "${vm.ui.value.userMessages}")
+        assertNull(vm.ui.value.rememberedDe1Address)
+    }
+
+    /** The core keeps the shot open for a reconnect, which may never come. */
+    @Test
+    fun `a link lost while pouring doesn't hold erase back`() {
+        val vm = build()
+        link(vm, De1BleManager.State.READY)
+        state(vm, IDLE, 0)
+        state(vm, ESPRESSO, POURING)
+        link(vm, De1BleManager.State.CONNECTING)
+        assertTrue(VmHarness.bridge(vm).disconnectNeedsConfirm(), "control: the core still has the shot")
+        awaitErased(vm)
+    }
+
+    /** The steam is the hub's: erasing a remote only detaches it. */
+    @Test
+    fun `a remote erases its own data while its hub steams`() {
+        val remoteStore = ViewModelStore()
+        val fixture = RemoteFixture(remoteStore)
+        try {
+            val vm = fixture.start(own = paired)
+            VmHarness.idleUntilLinked("the hub's DE1") { vm.ui.value.bleState == De1BleManager.State.READY }
+            state(vm, STEAM, POURING)
+            assertEquals(coffee.crema.core.MachineState.Steam, vm.ui.value.machineStateName, "control: the hub steams")
+            awaitErased(vm)
+        } finally {
+            VmHarness.end(remoteStore)
+            fixture.kill()
+        }
+    }
+
+    /** The load had read the old settings when Erase was tapped, and put
+     *  them back in memory after it: the next save stored them again. */
+    @Test
+    fun `an erase during the startup load waits for it`() {
+        RemoteFixture.writePrefs(paired)
+        val prefs = java.io.File(VmHarness.app().filesDir, "prefs.json")
+        val read = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val safeFile = coffee.crema.persist.SafeFile
+        val previous = safeFile.afterLoad
+        safeFile.afterLoad = { file ->
+            previous(file)
+            if (file == prefs) {
+                read.countDown()
+                release.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        try {
+            val vm = VmHarness.build(store)
+            VmHarness.idleUntil("the old settings read") { read.count == 0L }
+            val erased = vm.eraseAll()
+            VmHarness.idle()
+            assertFalse(vm.startupLoad.isCompleted, "control: the load is still running")
+            release.countDown()
+            VmHarness.awaitJob("the erase", erased)
+            VmHarness.awaitStartupLoaded(vm)
+            assertTrue(MainViewModel.ERASED in vm.ui.value.userMessages)
+            assertNull(vm.ui.value.rememberedDe1Address)
+            assertEquals("", vm.ui.value.baristaName)
+            assertEquals(AppPrefs().devices(), devicesSavedAfter(vm, "Sam Placeholder").devices())
+        } finally {
+            release.countDown()
+            safeFile.afterLoad = previous
+        }
+    }
+
+    @Test
+    fun `leaving before the startup load ends doesn't drop the erase`() = VmHarness.holdingStartupLoad { _ ->
+        RemoteFixture.writePrefs(paired)
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        val erased = vm.eraseAll()
+        store.clear()
+        VmHarness.awaitJob("the erase", erased)
+        assertFalse(java.io.File(VmHarness.app().filesDir, "prefs.json").exists(), "the stored settings and pairings are gone")
+    }
+
+    /** The system's "nearby" dialog is open, the DE1's link paused for it. */
+    private fun withNearbySetupOpen(): MainViewModel {
+        val vm = build()
+        vm.setKeepConnectedScreenOff(true)
+        link(vm, De1BleManager.State.READY)
+        state(vm, IDLE, 0)
+        field<PresenceController>(vm).setUpNearby(explicit = true)
+        assertNotNull(vm.ui.value.companionRequest, "control: the setup is open")
+        return vm
+    }
+
+    @Test
+    fun `a nearby setup confirmed after the erase registers nothing`() {
+        val vm = withNearbySetupOpen()
+        awaitErased(vm)
+        assertNull(vm.ui.value.companionRequest)
+        val cdm = VmHarness.app().getSystemService(android.companion.CompanionDeviceManager::class.java)
+        shadowOf(cdm).addAssociation(DE1)
+        vm.onCompanionAssociated(CompanionDevice.DE1, DE1, cdm.myAssociations.single().id)
+        VmHarness.idle()
+        assertEquals(0, cdm.myAssociations.size)
+        assertFalse(field<CompanionCoordinator>(vm).isAssociated(DE1))
+        assertEquals(De1BleManager.State.DISCONNECTED, field<ConnectionController>(vm).state.value.de1, "not reconnected")
+    }
+
+    @Test
+    fun `a nearby setup cancelled after the erase doesn't reconnect the DE1`() {
+        val vm = withNearbySetupOpen()
+        awaitErased(vm)
+        vm.onCompanionSetupEnded("declined or cancelled")
+        VmHarness.idle()
+        assertEquals(De1BleManager.State.DISCONNECTED, field<ConnectionController>(vm).state.value.de1)
+        assertEquals(emptyList(), vm.ui.value.companionDeclined)
+    }
+
+    /** The scanner had dropped the want and was about to hand its match over. */
+    @Test
+    fun `a DE1 found just before the erase isn't connected after it`() {
+        val vm = build()
+        val connection = field<ConnectionController>(vm)
+        val scan = connection.de1Scan
+        val found = object : coffee.crema.ble.BleTransport.DeviceHandle {
+            override val name = "DE1"
+            override val address = DE1
+        }
+        awaitErased(vm)
+        connection.onDe1Found(scan, found)
+        assertEquals(De1BleManager.State.DISCONNECTED, field<De1BleManager>(vm).state.value)
+        // Control: the scan that is wanted connects.
+        connection.onDe1Found(connection.de1Scan, found)
+        assertEquals(De1BleManager.State.CONNECTING, field<De1BleManager>(vm).state.value)
     }
 
     /** The update is written over the link an erase would drop. */
