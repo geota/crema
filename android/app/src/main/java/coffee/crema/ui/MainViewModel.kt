@@ -5432,9 +5432,7 @@ class MainViewModel @JvmOverloads constructor(
         lane.post { runCatching { bridge.loadFlowCalibrationJson(null) } }
         // And no learned warm-ups (#671).
         lane.post { runCatching { bridge.loadWarmupModelJson(null) } }
-        // Nor learned thermometer leads (#853), nor the thermometer itself: a
-        // later save would write its address back.
-        thermometerController.forget()
+        // Nor learned thermometer leads (#853).
         lane.post { runCatching { bridge.loadMilkLeadJson(null) } }
         // This cup goes with the rest (#662): the core starts an empty one.
         lane.post { runCatching { lane.applyJson(bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong())) } }
@@ -5466,9 +5464,10 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Erase's share of the paired devices (#1152): the DE1, both scales and
-     * the grinder are forgotten and disconnected, every companion association
-     * goes, and so does what Crema remembers having asked about them.
+     * Erase's share of the paired devices (#1152): the DE1, both scales, the
+     * grinder and the milk thermometer are forgotten and disconnected, or a
+     * later save would write their addresses back. Every companion
+     * association goes, and so does what Crema remembers having asked.
      */
     private fun forgetAllDevices() {
         settings.eraseDeviceValues()
@@ -5477,6 +5476,7 @@ class MainViewModel @JvmOverloads constructor(
         connection.forgetScale()
         doseConnection.disconnect(forget = true)
         grinderController.forget()
+        thermometerController.forget()
         forgetDe1Now()
         companion.removeAll()
         refreshCompanion()

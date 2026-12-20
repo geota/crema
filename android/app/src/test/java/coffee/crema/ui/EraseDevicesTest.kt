@@ -42,6 +42,7 @@ class EraseDevicesTest {
         doseScaleAddress = DOSE, doseScaleName = "BOOKOO_SC 0002", doseScaleFillBrew = false,
         grinderAddress = GRINDER, grinderName = "Test grinder",
         grinderLinkedAddress = GRINDER, grinderLinkedId = "grinder-1",
+        thermometerAddress = THERMOMETER, thermometerName = "Test thermometer",
         scaleButtonsNudged = listOf("test-scale"),
         companionDeclined = listOf(DE1),
     )
@@ -112,6 +113,8 @@ class EraseDevicesTest {
         assertNull(saved.grinderName)
         assertNull(saved.grinderLinkedAddress)
         assertNull(saved.grinderLinkedId)
+        assertNull(saved.thermometerAddress)
+        assertNull(saved.thermometerName)
         assertEquals(emptyList(), saved.scaleButtonsNudged)
         assertEquals(emptyList(), saved.companionDeclined)
         assertNull(saved.de1CompanionId)
@@ -151,7 +154,8 @@ class EraseDevicesTest {
 
     private fun AppPrefs.devices() = listOf(
         de1Address, scaleAddress, scaleName, doseScaleAddress, doseScaleName, doseScaleFillBrew,
-        grinderAddress, grinderName, grinderLinkedAddress, grinderLinkedId, scaleButtonsNudged, companionDeclined,
+        grinderAddress, grinderName, grinderLinkedAddress, grinderLinkedId,
+        thermometerAddress, thermometerName, scaleButtonsNudged, companionDeclined,
     )
 
     private fun refusedIn(state: Int, substate: Int) {
@@ -202,6 +206,7 @@ class EraseDevicesTest {
         const val DOSE = "AA:BB:CC:DD:EE:03"
         const val GRINDER = "AA:BB:CC:DD:EE:04"
         const val GONE = "AA:BB:CC:DD:EE:05"
+        const val THERMOMETER = "AA:BB:CC:DD:EE:06"
         const val IDLE = 2
         const val ESPRESSO = 4
         const val STEAM = 5
