@@ -108,6 +108,14 @@ sealed interface MachineCommand {
      *  device or relayed from a remote, the same writes either way. */
     data object TareDoseScale : Control
 
+    /**
+     * Pick one of the hub's recipes by its id (recipes-unified §7.1): the hub
+     * arms it through the core's pick gate. Like [QuickSave], a remote shows
+     * nothing until the hub's snapshot arrives. A pick never starts the
+     * machine or a step.
+     */
+    data class SetActiveRecipe(val id: String) : Control
+
     /** Select the active profile. A primary refuses an id its library lacks. */
     data class SetActiveProfile(val id: String) : Config
 

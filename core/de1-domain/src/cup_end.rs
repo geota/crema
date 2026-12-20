@@ -232,8 +232,8 @@ pub enum CupEvent {
         #[serde(default = "yes")]
         reading_before_start: bool,
     },
-    /// The owning recipe run ended. Its component shots do not spend the
-    /// cup: the runner's one close does. Use the state at the run's actual
+    /// The owning recipe run ended. Its component shots use up only the
+    /// weigh they ran with (#861), not the cup: the runner's one close does. Use the state at the run's actual
     /// ending boundary, even if its final shot was assembled after settling.
     RecipeEnded {
         /// Changes to end; a newer edit stays for the next cup.

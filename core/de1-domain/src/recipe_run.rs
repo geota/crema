@@ -40,6 +40,8 @@
 //! close the run as Partial and end the cup too; the run then stays ended
 //! until it is armed again.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use typeshare::typeshare;
@@ -52,8 +54,10 @@ use crate::container::{DeviceRole, TargetMode};
 use crate::cup_lines::weight;
 use crate::ids::new_run_id;
 use crate::recipe::{RecipeDoc, RecipeEntry, ShotStep, StepGroup, StepKind, WaterAmountKind};
+use crate::recipe_relay::{RecipeLastRun, needs_de1, relayed_run_view};
 use crate::recipe_rules::{
-    EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule, resolve_steps,
+    CupDoseFrom, EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule,
+    resolve_steps,
 };
 use crate::recipe_view::{
     ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, RunScaleNote,
@@ -925,6 +929,10 @@ pub struct RecipeRun {
     /// proven): its close ends the recipe, never arms the next cup.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rearm_held: bool,
+    /// The last run this recipe closed, for a remote (§7.1). Not in a
+    /// snapshot: a restarted hub has none until the next close.
+    #[serde(skip)]
+    last_run: Option<Arc<RecipeLastRun>>,
 }
 
 fn ms_u64(d: std::time::Duration) -> u64 {
@@ -983,6 +991,7 @@ impl RecipeRun {
             discarded: Vec::new(),
             detach: None,
             rearm_held: false,
+            last_run: None,
         }
     }
 
@@ -1009,6 +1018,47 @@ impl RecipeRun {
             .into_iter()
             .map(|v| v.label)
             .collect();
+    }
+
+    /// This cup's dose as the run holds it, grams; `None` = the recipe's.
+    #[must_use]
+    pub const fn cup_dose_g(&self) -> Option<f32> {
+        self.arm.cup.dose_g
+    }
+
+    /// The hand brew's first step, when this cup's dose is the hand brew's:
+    /// after a Shot step it was that shot's.
+    #[must_use]
+    pub fn brew_dose_step(&self) -> Option<usize> {
+        self.doc.brew.as_ref()?;
+        self.doc
+            .steps
+            .iter()
+            .position(|s| s.group() == StepGroup::Hand || matches!(s.kind, StepKind::Shot(_)))
+            .filter(|i| self.is_hand(*i))
+    }
+
+    /// Whether this cup's dose still goes to the hand brew (dual-scale.md
+    /// flow E): until its first hand step begins, by a tap or the first pour.
+    #[must_use]
+    pub fn brew_dose_open(&self) -> bool {
+        self.brew_dose_step().is_some_and(|i| {
+            self.phase == RunPhase::Armed
+                || (self.in_progress()
+                    && self.current < i
+                    && self.steps[i].status == StepStatus::Pending)
+        })
+    }
+
+    /// Sets this cup's weighed dose while [`Self::brew_dose_open`]; `None` =
+    /// the recipe's. The targets still to come follow.
+    pub fn set_weighed_dose(&mut self, dose_g: Option<f32>) {
+        if !self.brew_dose_open() {
+            return;
+        }
+        self.arm.cup.dose_g = dose_g;
+        self.arm.cup.dose_from = dose_g.map_or(CupDoseFrom::Recipe, |_| CupDoseFrom::Scale);
+        self.resolve();
     }
 
     // ── State ──
@@ -2480,12 +2530,25 @@ impl RecipeRun {
             final_weight_g: self.final_weight,
         };
         let events = vec![RunEvent::Closed(Box::new(closed)), RunEvent::CupEnded];
+        self.phase = if status == RunStatus::Complete {
+            RunPhase::Done
+        } else {
+            RunPhase::Ended
+        };
+        // A remote shows only runs that use the DE1 (O1).
+        let last_run = needs_de1(&self.doc).then(|| {
+            Arc::new(RecipeLastRun {
+                id: self.run_id.clone(),
+                view: relayed_run_view(self.view_local(now), None),
+            })
+        });
         if status == RunStatus::Complete && !self.rearm_held {
             self.rearm(now, at);
         } else {
             self.phase = RunPhase::Ended;
             self.end_reason = Some(reason.to_owned());
         }
+        self.last_run = last_run;
         events
     }
 
@@ -2552,9 +2615,15 @@ impl RecipeRun {
             if self.phase == RunPhase::Ended {
                 // That cup ended with the run (`CupEnded`): its shots are
                 // spent, so the next pull's target is the recipe's again.
-                arm.cup.poured.clear();
+                // Its dose went with it too.
+                arm.cup = ResolveCup {
+                    scales: arm.cup.scales.take(),
+                    ..ResolveCup::default()
+                };
             }
+            let last_run = self.last_run.take();
             *self = Self::arm(self.doc.clone(), arm, new_run_id(), now);
+            self.last_run = last_run;
             self.carry_weights(weights);
         }
     }
@@ -2681,6 +2750,12 @@ impl RecipeRun {
 
     // ── The view ──
 
+    /// The last run this recipe closed, Done or partial, as it closed.
+    #[must_use]
+    pub fn last_run(&self) -> Option<Arc<RecipeLastRun>> {
+        self.last_run.clone()
+    }
+
     /// When the run wants its next tick, on the monotonic clock: a step
     /// timer's approach or end, the timeout, or the Done card's fade.
     #[must_use]
@@ -2743,7 +2818,10 @@ impl RecipeRun {
     /// The whole view (§3.2), anchored at `now`.
     #[must_use]
     pub fn view(&self, now: RunNow) -> RecipeRunView {
-        let now = self.local(now);
+        self.view_local(self.local(now))
+    }
+
+    fn view_local(&self, now: RunNow) -> RecipeRunView {
         let live = self.in_progress();
         let mut steps = step_views(&self.doc, &self.resolved, &[], &self.arm.units);
         for (i, v) in steps.iter_mut().enumerate() {
@@ -2794,10 +2872,11 @@ impl RecipeRun {
             page: recipe_page(&self.doc),
             weighs_on: recipe_weighs_on(&self.doc),
             scale_note: None,
+            brew: self.resolved.brew.clone(),
             current: match self.phase {
                 RunPhase::Armed => steps.get(self.first_runnable()).map(|s| s.id.clone()),
                 RunPhase::Running | RunPhase::Paused => Some(self.step_id(self.current)),
-                RunPhase::Done | RunPhase::Ended | RunPhase::Parked => None,
+                RunPhase::Done | RunPhase::Ended | RunPhase::Parked | RunPhase::Unknown => None,
             },
             steps,
             clock: RunClock {

@@ -7,8 +7,9 @@
 //! - [`recipe_picker_view`]: the picker's Recipes section. Pinned, then
 //!   recent; three rows on the phone with "All recipes ›"; collapsed to
 //!   "+ New recipe" with neither. A paired remote lists the hub's menu.
-//! - [`recipe_menu`]: the hub's menu for a remote and Home Assistant: the
-//!   pinned recipes that need the DE1, in pin order, at most 20.
+//! - [`recipe_menu`]: the hub's menu for Home Assistant: the pinned recipes
+//!   that need the DE1, in pin order, at most 20. [`recipe_hub_menu`] is a
+//!   paired remote's: those, then the recent ones.
 //!
 //! Every view takes the stored rows as they are (opaque JSON, §2.1). A
 //! tombstoned row is never listed; an opaque row is listed by the library
@@ -292,10 +293,20 @@ pub fn recipe_picker_view(
 /// The hub's menu: see the module docs.
 #[must_use]
 pub fn recipe_menu(records: &[Value]) -> Vec<RecipeSummary> {
-    let mut rows: Vec<Row> = live_rows(records)
-        .into_iter()
-        .filter(|r| r.pin().is_some())
-        .collect();
+    machine_rows(records, |r| r.pin().is_some())
+}
+
+/// The hub's menu on a paired remote (§7.1): its pinned and recent recipes
+/// that need the DE1, in the picker's order, at most [`RECIPE_MENU_MAX`].
+#[must_use]
+pub fn recipe_hub_menu(records: &[Value]) -> Vec<RecipeSummary> {
+    machine_rows(records, |r| r.pin().is_some() || r.last_used().is_some())
+}
+
+/// The summaries of the rows `listed` that need the DE1, in the one order,
+/// at most [`RECIPE_MENU_MAX`].
+fn machine_rows(records: &[Value], listed: impl Fn(&Row) -> bool) -> Vec<RecipeSummary> {
+    let mut rows: Vec<Row> = live_rows(records).into_iter().filter(listed).collect();
     rows.sort_by(library_order);
     rows.iter()
         .filter_map(Row::doc)
@@ -618,6 +629,31 @@ mod tests {
         assert_eq!(menu[0].id, "recipe:d24");
         assert_eq!(menu[19].id, "recipe:d05");
         assert!(menu.iter().all(|s| s.needs.contains(&DeviceRole::De1)));
+    }
+
+    #[test]
+    fn a_remotes_menu_adds_the_recent_recipes_that_need_the_de1_after_the_pinned() {
+        let recent = |id: &str, at: i64| {
+            let mut v = drink(id, None);
+            v["lastUsedAt"] = json!(at);
+            v
+        };
+        let mut records = vec![
+            drink("recipe:never", None),
+            recent("recipe:older", 10),
+            recent("recipe:newer", 20),
+            brew("recipe:hand", "Hand", "pourover", Some(0), Some(30)),
+            drink("recipe:pinned", Some(1)),
+            opaque("recipe:new"),
+        ];
+        let ids = |m: Vec<RecipeSummary>| m.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(recipe_hub_menu(&records)),
+            ["recipe:pinned", "recipe:newer", "recipe:older"]
+        );
+        records.extend((0..25).map(|i| recent(&format!("recipe:r{i}"), 100 + i)));
+        assert_eq!(recipe_hub_menu(&records).len(), RECIPE_MENU_MAX);
+        assert_eq!(recipe_hub_menu(&records)[0].id, "recipe:pinned");
     }
 
     #[test]

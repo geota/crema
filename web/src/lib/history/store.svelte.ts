@@ -152,6 +152,7 @@ import {
 } from './migrate';
 import { clearLight, heldSampleCount, lightSummary, markLight, markLoaded } from './light-rows';
 import { HistoryDbTooNew, SqliteRows, sqliteJournal, type RowJournal, type SqliteClient } from './sqlite-rows';
+import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
 import type { DetailsStore } from '#lib/history-source/details.js';
 import type { JournalStorage } from '#lib/history-db/pending.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
@@ -1583,6 +1584,18 @@ export class HistoryStore {
 	 */
 	async loadShot(id: string): Promise<StoredShot | undefined> {
 		return (await this.loadMany([id]))[0];
+	}
+
+	/**
+	 * A recipe run's record as stored, or null: none was kept (a run still
+	 * going, or a row from before runs), or the history can't be read now.
+	 */
+	async loadRun(runId: string): Promise<RunRecordJson | null> {
+		await this.whenReady();
+		const text = await this.stage2?.client.read<unknown>('getRun', runId).catch(() => null);
+		if (typeof text !== 'string') return null;
+		const run = JSON.parse(text) as Partial<RunRecordJson> | null;
+		return typeof run?.recipeId === 'string' ? (run as RunRecordJson) : null;
 	}
 
 	/**

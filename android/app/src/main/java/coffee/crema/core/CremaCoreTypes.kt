@@ -8301,6 +8301,7 @@ enum class PickLockReason(val string: String) {
 	Brew("brew"),
 }
 
+/// Why every pick is refused now, and what to finish.
 @Serializable
 data class PickLock (
 	val reason: PickLockReason,
@@ -9479,77 +9480,6 @@ data class RecipeFacts (
 	val device: RecipeDeviceFacts? = null
 )
 
-/// A shell's stored recipe library: its recipes plus the per-method
-/// default pointer (web `lastUsed`, Android `lastUsedByMethod`).
-@Serializable
-data class RecipeLibrary (
-	val recipes: List<BrewRecipe>,
-	/// Method → the id of the recipe the Brew setup opens on.
-	val defaultByMethod: HashMap<String, String>
-)
-
-/// [`migrate_recipe_library`]'s result.
-@Serializable
-data class RecipeLibraryMigration (
-	/// The recipes to keep, in their stored order.
-	val recipes: List<BrewRecipe>,
-	/// The pointers, with any pointer at a dropped recipe moved to the
-	/// method's default built-in (or removed when it has none).
-	val defaultByMethod: HashMap<String, String>,
-	/// The ids that were dropped — empty means nothing changed and the
-	/// shell need not rewrite its store.
-	val droppedIds: List<String>
-)
-
-/// The library's selections. Every field is required.
-@Serializable
-data class RecipeLibraryQuery (
-	/// The search text; blank is no search.
-	val text: String,
-	/// A method chip's id, narrowing the list to that method's hand brews.
-	val method: String? = null,
-	/// The Built-in chip: list the built-ins.
-	val showBuiltins: Boolean,
-	/// List hidden built-ins too ("Show hidden").
-	val showHidden: Boolean
-)
-
-/// Library › Recipes as the shells draw it.
-@Serializable
-data class RecipeLibraryView (
-	/// The rows to show, in order.
-	val ids: List<String>,
-	/// One chip per method with recipes, in list order. The shells label
-	/// each method as they do elsewhere.
-	val methodChips: List<RecipeChip>,
-	/// The Built-in chip.
-	val builtinChip: RecipeChip,
-	/// Hidden built-ins ("Show hidden (n)").
-	val hiddenCount: UInt
-)
-
-/// Recipe organisation after the restore, when it changes.
-@Serializable
-data class RecipeMetaPlan (
-	val action: PlanAction,
-	/// Written in order, as [`RecipeMeta::defaults`].
-	val defaults: HashMap<String, String>,
-	val hiddenBuiltins: List<String>
-)
-
-/// The picker's Recipes section.
-@Serializable
-data class RecipePickerView (
-	/// The rows, in order: library ids, or the hub menu's on a paired remote.
-	val ids: List<String>,
-	/// "All recipes ›": the library holds more than the rows show.
-	val more: Boolean,
-	/// No pinned or recent recipe: one "+ New recipe" line instead of rows.
-	val collapsed: Boolean,
-	/// The rows are the hub's menu.
-	val fromHub: Boolean
-)
-
 /// A run's phase.
 @Serializable
 enum class RunPhase(val string: String) {
@@ -9570,6 +9500,10 @@ enum class RunPhase(val string: String) {
 	/// (§3.12), so no flow counts for it until it is armed again.
 	@SerialName("parked")
 	Parked("parked"),
+	/// On a remote only: a phase of a newer hub's, which this build doesn't
+	/// know (`recipe_relay_read`). The run shows; nothing can be done on it.
+	@SerialName("unknown")
+	Unknown("unknown"),
 }
 
 /// What a [`RunScaleNote`] says of the run's scale.
@@ -9594,6 +9528,38 @@ data class RunScaleNote (
 	val title: String,
 	/// What it means for the brew; `None` once it is back.
 	val body: String? = null
+)
+
+/// Where this cup's dose came from.
+@Serializable
+enum class CupDoseFrom(val string: String) {
+	/// The recipe's `brew.dose_g` (nothing weighed or typed).
+	@SerialName("recipe")
+	Recipe("recipe"),
+	/// Weighed on a scale this cup.
+	@SerialName("scale")
+	Scale("scale"),
+	/// Typed for this cup.
+	@SerialName("typed")
+	Typed("typed"),
+}
+
+/// The hand brew for this cup.
+@Serializable
+data class ResolvedBrew (
+	val method: String,
+	/// The dose this cup uses.
+	val doseG: Float,
+	val doseFrom: CupDoseFrom,
+	/// The water for this cup, grams: as stored in grams mode, dose × ratio
+	/// rounded to the gram in ratio mode.
+	val waterG: Float,
+	/// The ratio, in ratio mode.
+	val ratio: Float? = null,
+	/// What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
+	/// recipe's in ratio mode, else 1.
+	val factor: Float,
+	val tempC: Float? = null
 )
 
 /// A clock as an anchor (§3.2): the shell's only arithmetic is
@@ -9672,6 +9638,9 @@ data class RecipeRunView (
 	/// What became of that scale mid-run, when it is the dose scale: lost,
 	/// back, or back with another zero (#877). `None` otherwise.
 	val scaleNote: RunScaleNote? = null,
+	/// The hand brew for this cup: its dose and where that came from, its
+	/// water. `None` for a recipe without one.
+	val brew: ResolvedBrew? = null,
 	/// The current step's id.
 	val current: String? = null,
 	val steps: List<StepView>,
@@ -9691,6 +9660,86 @@ data class RecipeRunView (
 	/// What armed this run when it wasn't a tap here (§3.8): the card says
 	/// "Armed by Home Assistant · Undo". `None` for a local arm.
 	val armedBy: HeadlessSource? = null
+)
+
+/// The hub's last closed run.
+@Serializable
+data class RecipeLastRun (
+	/// `run:<uuid-v7>`.
+	val id: String,
+	/// Its view as it closed: phase `Done`, or `Ended` for a partial run.
+	val view: RecipeRunView
+)
+
+/// A shell's stored recipe library: its recipes plus the per-method
+/// default pointer (web `lastUsed`, Android `lastUsedByMethod`).
+@Serializable
+data class RecipeLibrary (
+	val recipes: List<BrewRecipe>,
+	/// Method → the id of the recipe the Brew setup opens on.
+	val defaultByMethod: HashMap<String, String>
+)
+
+/// [`migrate_recipe_library`]'s result.
+@Serializable
+data class RecipeLibraryMigration (
+	/// The recipes to keep, in their stored order.
+	val recipes: List<BrewRecipe>,
+	/// The pointers, with any pointer at a dropped recipe moved to the
+	/// method's default built-in (or removed when it has none).
+	val defaultByMethod: HashMap<String, String>,
+	/// The ids that were dropped — empty means nothing changed and the
+	/// shell need not rewrite its store.
+	val droppedIds: List<String>
+)
+
+/// The library's selections. Every field is required.
+@Serializable
+data class RecipeLibraryQuery (
+	/// The search text; blank is no search.
+	val text: String,
+	/// A method chip's id, narrowing the list to that method's hand brews.
+	val method: String? = null,
+	/// The Built-in chip: list the built-ins.
+	val showBuiltins: Boolean,
+	/// List hidden built-ins too ("Show hidden").
+	val showHidden: Boolean
+)
+
+/// Library › Recipes as the shells draw it.
+@Serializable
+data class RecipeLibraryView (
+	/// The rows to show, in order.
+	val ids: List<String>,
+	/// One chip per method with recipes, in list order. The shells label
+	/// each method as they do elsewhere.
+	val methodChips: List<RecipeChip>,
+	/// The Built-in chip.
+	val builtinChip: RecipeChip,
+	/// Hidden built-ins ("Show hidden (n)").
+	val hiddenCount: UInt
+)
+
+/// Recipe organisation after the restore, when it changes.
+@Serializable
+data class RecipeMetaPlan (
+	val action: PlanAction,
+	/// Written in order, as [`RecipeMeta::defaults`].
+	val defaults: HashMap<String, String>,
+	val hiddenBuiltins: List<String>
+)
+
+/// The picker's Recipes section.
+@Serializable
+data class RecipePickerView (
+	/// The rows, in order: library ids, or the hub menu's on a paired remote.
+	val ids: List<String>,
+	/// "All recipes ›": the library holds more than the rows show.
+	val more: Boolean,
+	/// No pinned or recent recipe: one "+ New recipe" line instead of rows.
+	val collapsed: Boolean,
+	/// The rows are the hub's menu.
+	val fromHub: Boolean
 )
 
 /// A recipe's estimated run time ([`BrewRecipe::estimated_duration`]).
@@ -9725,6 +9774,23 @@ data class RecipeSummary (
 	val chain: List<ChainLink>? = null,
 	/// The devices it needs (§2.5).
 	val needs: List<DeviceRole>? = null
+)
+
+/// The recipe fields of the hub's config snapshot. The hub embeds them as
+/// they are, under these names.
+@Serializable
+data class RecipeRelayFields (
+	/// The hub's pinned and recent recipes that need the DE1, at most
+	/// [`RECIPE_MENU_MAX`]. `None` = a hub from before relayed recipes: it
+	/// doesn't know `setActiveRecipe` either, so a remote offers none.
+	val recipeMenu: List<RecipeSummary>? = null,
+	/// The hub's run, armed or in progress.
+	val recipeRun: RecipeRunView? = null,
+	/// The last run that closed, kept until the next one closes, so a remote
+	/// that was away still gets it.
+	val lastRun: RecipeLastRun? = null,
+	/// Why the hub refuses every pick now.
+	val pickLock: PickLock? = null
 )
 
 /// A template in the New recipe sheet: its slug, name, cup and chain.
@@ -10045,38 +10111,6 @@ data class ReplayMeta (
 	/// `grind` key; a capture from before it carries the grind only in the
 	/// bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
 	val grind: String? = null
-)
-
-/// Where this cup's dose came from.
-@Serializable
-enum class CupDoseFrom(val string: String) {
-	/// The recipe's `brew.dose_g` (nothing weighed or typed).
-	@SerialName("recipe")
-	Recipe("recipe"),
-	/// Weighed on a scale this cup.
-	@SerialName("scale")
-	Scale("scale"),
-	/// Typed for this cup.
-	@SerialName("typed")
-	Typed("typed"),
-}
-
-/// The hand brew for this cup.
-@Serializable
-data class ResolvedBrew (
-	val method: String,
-	/// The dose this cup uses.
-	val doseG: Float,
-	val doseFrom: CupDoseFrom,
-	/// The water for this cup, grams: as stored in grams mode, dose × ratio
-	/// rounded to the gram in ratio mode.
-	val waterG: Float,
-	/// The ratio, in ratio mode.
-	val ratio: Float? = null,
-	/// What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
-	/// recipe's in ratio mode, else 1.
-	val factor: Float,
-	val tempC: Float? = null
 )
 
 /// One step for this cup.
@@ -14761,6 +14795,32 @@ sealed class RelayEvent {
 	@Serializable
 	@SerialName("Failed")
 	data class Failed(val content: RelayEventFailedInner): RelayEvent()
+}
+
+/// Generated type representing the anonymous struct variant `Refused` of the `RelayRecipePick` Rust enum
+@Serializable
+data class RelayRecipePickRefusedInner (
+	val message: String
+)
+
+/// Generated type representing the anonymous struct variant `Allowed` of the `RelayRecipePick` Rust enum
+@Serializable
+data class RelayRecipePickAllowedInner (
+	val runEffect: RunEffect,
+	val offerUndo: Boolean
+)
+
+/// What the hub answers a remote's recipe pick.
+@Serializable
+sealed class RelayRecipePick {
+	/// Nothing changed; `message` is for the remote's user.
+	@Serializable
+	@SerialName("refused")
+	data class Refused(val content: RelayRecipePickRefusedInner): RelayRecipePick()
+	/// The hub picks it, as its own picker would.
+	@Serializable
+	@SerialName("allowed")
+	data class Allowed(val content: RelayRecipePickAllowedInner): RelayRecipePick()
 }
 
 /// Generated type representing the anonymous struct variant `Wait` of the `RowAction` Rust enum

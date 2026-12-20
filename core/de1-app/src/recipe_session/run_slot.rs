@@ -23,6 +23,11 @@ impl RunSlot {
         self.0.is_some()
     }
 
+    /// The run for its cup's dose only (`cup_dose`), which can't leave a Start.
+    pub(super) const fn for_dose(&mut self) -> Option<&mut RecipeRun> {
+        self.0.as_mut()
+    }
+
     /// Set a run up directly, past the rule above.
     #[cfg(test)]
     pub(crate) const fn for_test(&mut self) -> &mut Option<RecipeRun> {
@@ -31,9 +36,14 @@ impl RunSlot {
 }
 
 impl CremaCore {
-    /// Replace the recipe run, or clear it.
+    /// Replace the recipe run, or clear it. The last run the old one closed
+    /// stays for the remotes ([`recipe_relay_fields`](Self::recipe_relay_fields)).
     pub(crate) fn set_recipe_run(&mut self, run: Option<RecipeRun>) {
-        self.user_session.recipe_run.0 = run;
+        let old = std::mem::replace(&mut self.user_session.recipe_run.0, run);
+        if let Some(last) = old.and_then(|old| old.last_run()) {
+            self.user_session.recipe_last_run = Some(last);
+        }
+        self.recipe_fill_brew_dose();
         self.drop_left_start();
     }
 
@@ -43,6 +53,7 @@ impl CremaCore {
         change: impl FnOnce(&mut RecipeRun) -> R,
     ) -> Option<R> {
         let changed = self.user_session.recipe_run.0.as_mut().map(change)?;
+        self.recipe_fill_brew_dose();
         self.drop_left_start();
         Some(changed)
     }

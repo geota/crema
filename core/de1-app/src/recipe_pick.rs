@@ -5,24 +5,9 @@
 //!
 //! The gate decides and writes nothing. The shells apply an allowed pick as
 //! they do today and show a refusal's message.
-use de1_domain::recipe_pick::{
-    PickFacts, PickRefusal, PickRequest, PickRunFacts, PickVerdict, pick_verdict,
-};
+use de1_domain::recipe_pick::{PickFacts, PickRequest, PickRunFacts, PickVerdict, pick_verdict};
 
 use crate::CremaCore;
-use crate::recipe_session::PickLockReason;
-
-impl From<PickLockReason> for PickRefusal {
-    fn from(reason: PickLockReason) -> Self {
-        match reason {
-            PickLockReason::Shot => Self::Shot,
-            PickLockReason::Steam => Self::Steam,
-            PickLockReason::Water => Self::Water,
-            PickLockReason::Flush => Self::Flush,
-            PickLockReason::Brew => Self::Brew,
-        }
-    }
-}
 
 impl CremaCore {
     /// What the gate reads now.
@@ -59,7 +44,7 @@ impl CremaCore {
 
 #[cfg(test)]
 mod tests {
-    use de1_domain::recipe_pick::{PickOrigin, PickTarget, RunEffect};
+    use de1_domain::recipe_pick::{PickOrigin, PickRefusal, PickTarget, RunEffect};
 
     use super::*;
 

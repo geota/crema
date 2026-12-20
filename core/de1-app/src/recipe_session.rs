@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 mod capture_wire;
+mod cup_dose;
+#[cfg(test)]
+mod cup_dose_tests;
 mod origins;
 mod rowless_flow;
 mod run_slot;
@@ -22,14 +25,13 @@ use de1_domain::{
     AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, BrewRecipe, BrewSessionSummary,
     CaptureAuthority, CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, CupChanges, CupEvent,
     CupState, DeviceRole, FlowEnd, IssueTier, LiveBrewSummaryDraft, MachineSession, MigrateCtx,
-    OpenRunProjection, OwnedShot, OwnerRelease, ProfileChoice, RecipeDoc, RecipeEntry, RecipeFacts,
-    RecipeRun, RecipeRunView, ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds,
-    RunNow, RunPhase, RunReading, ShotCaptureContext, ShotDisposition, StepGroup, StepKind,
-    StoredShot, migrate_recipe, new_run_id, validate_recipe,
+    OpenRunProjection, OwnedShot, OwnerRelease, PickLock, PickLockReason, ProfileChoice, RecipeDoc,
+    RecipeEntry, RecipeFacts, RecipeRun, RecipeRunView, ResumeFacts, RunAction, RunActionKind,
+    RunArm, RunEvent, RunHolds, RunNow, RunPhase, RunReading, ShotCaptureContext, ShotDisposition,
+    StepGroup, StepKind, StoredShot, migrate_recipe, new_run_id, validate_recipe,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use typeshare::typeshare;
 
 use de1_domain::session::ActiveMode;
 
@@ -38,26 +40,6 @@ use crate::{CaptureOwner, CoreOutput, CremaCore, Event, duration_to_ms, ms_to_du
 /// The refusal of a terminal recipe transition that needs the exact durable
 /// linked-group evidence of its cut; the shell fetches it and retries.
 pub const GROUP_EVIDENCE_REQUIRED: &str = "Exact durable linked group evidence is required";
-
-/// The actual state that refuses a pick, not a lock supplied by a shell.
-#[typeshare]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PickLockReason {
-    Shot,
-    Steam,
-    Water,
-    Flush,
-    Brew,
-}
-
-#[typeshare]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PickLock {
-    pub reason: PickLockReason,
-    pub note: String,
-}
 
 /// A finalized attributed shot and its transition at that physical end.
 /// This Rust-only handoff is not yet bound to either shell. Consumers must
@@ -478,6 +460,9 @@ struct DiscardedRecipeShot {
     id: String,
     run_id: String,
     at_stop: CupChanges,
+    /// The weigh the shot began with: keeping the shot uses it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reading_seq: Option<u64>,
 }
 
 const SESSION_VERSION: u32 = 1;
@@ -694,13 +679,13 @@ impl CremaCore {
                     )
                 });
             if owns_cup {
-                self.cup_recipe_shot_completed(false, now, out);
+                self.cup_recipe_shot_completed(false, None, now, out);
             }
             return owns_cup;
         };
         let Some(shot) = self.pending_shot.as_ref() else {
             self.recipe_lose_claim(&claim);
-            self.cup_recipe_shot_completed(false, now, out);
+            self.cup_recipe_shot_completed(false, None, now, out);
             return true;
         };
         let at = self.recipe_now(now);
@@ -709,7 +694,7 @@ impl CremaCore {
         };
         if shot.record.samples.is_empty() || disposition == ShotDisposition::SkipCleaning {
             self.recipe_lose_claim(&claim);
-            self.cup_recipe_shot_completed(false, now, out);
+            self.cup_recipe_shot_completed(false, None, now, out);
             return true;
         }
         let Some(shot) = self.pending_shot.take() else {
@@ -742,11 +727,13 @@ impl CremaCore {
             &mut events,
             self.user_session.recipe_brew_selections.as_ref(),
         );
+        let reading_seq = self.recipe_shot_reading();
         let discard_at_stop =
             (disposition == ShotDisposition::DiscardAborted).then(|| DiscardedRecipeShot {
                 id: id.clone(),
                 run_id: claim.run_ref().run_id.clone(),
                 at_stop: self.recipe_cup_at_stop(),
+                reading_seq,
             });
         let ended = events
             .iter()
@@ -764,7 +751,8 @@ impl CremaCore {
             out.events.extend(release.events);
             out.commands.extend(release.commands);
         }
-        self.cup_recipe_shot_completed(ended, now, out);
+        let spent = reading_seq.filter(|_| disposition == ShotDisposition::Record);
+        self.cup_recipe_shot_completed(ended, spent, now, out);
         self.refresh_armed_recipe_brew_selections();
         let flow_cal_draft = self.take_flow_cal_shot_draft();
         let capture_id = self.next_recipe_capture_id();
@@ -1270,7 +1258,7 @@ impl CremaCore {
             }
             _ => None,
         });
-        let at_stop = discard.at_stop;
+        let (at_stop, reading_seq) = (discard.at_stop, discard.reading_seq);
         capture.pending_brew_summary = live_brew_summary(
             &mut events,
             self.user_session.recipe_brew_selections.as_ref(),
@@ -1283,6 +1271,11 @@ impl CremaCore {
             capture.shot.run = Some(link);
             capture.shot.recipe_name = recipe_name;
             self.clock = now;
+            if let Some(seq) = reading_seq {
+                let o = self.cup_spend_reading(seq, now);
+                out.events.extend(o.events);
+                out.commands.extend(o.commands);
+            }
             if capture
                 .events
                 .iter()
@@ -1334,15 +1327,13 @@ impl CremaCore {
         let machine_mode = self
             .last_state
             .and_then(|state| ActiveMode::of(state.state));
-        let (reason, note) = match machine_mode {
-            Some(ActiveMode::Espresso) => (PickLockReason::Shot, "Finish the current shot first"),
-            Some(ActiveMode::Steam | ActiveMode::SteamRinse) => {
-                (PickLockReason::Steam, "Finish steaming first")
-            }
-            Some(ActiveMode::HotWater) => (PickLockReason::Water, "Finish the hot water first"),
-            Some(ActiveMode::Flush) => (PickLockReason::Flush, "Finish flushing first"),
+        let reason = match machine_mode {
+            Some(ActiveMode::Espresso) => PickLockReason::Shot,
+            Some(ActiveMode::Steam | ActiveMode::SteamRinse) => PickLockReason::Steam,
+            Some(ActiveMode::HotWater) => PickLockReason::Water,
+            Some(ActiveMode::Flush) => PickLockReason::Flush,
             None if self.shot_started.is_some() || self.post_shot_settle.is_some() => {
-                (PickLockReason::Shot, "Finish the current shot first")
+                PickLockReason::Shot
             }
             None if !self.recipe_close_waits()
                 && self.user_session.recipe_run.as_ref().is_some_and(|run| {
@@ -1351,13 +1342,13 @@ impl CremaCore {
                         .is_some_and(|step| step.group() == StepGroup::Hand)
                 }) =>
             {
-                (PickLockReason::Brew, "Finish the current brew first")
+                PickLockReason::Brew
             }
             None => return None,
         };
         Some(PickLock {
             reason,
-            note: note.to_owned(),
+            note: reason.message().to_owned(),
         })
     }
 
@@ -1828,6 +1819,12 @@ impl CremaCore {
         }
         self.refresh_armed_recipe_brew_selections();
         let mut output = CoreOutput::default();
+        if events
+            .iter()
+            .any(|event| matches!(event, RunEvent::Started))
+        {
+            self.recipe_brew_began(&mut output);
+        }
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded))
@@ -5078,7 +5075,8 @@ mod tests {
         assert_eq!(first.shot.id, "shot:actual-first");
         assert!(first.events.iter().any(|e| matches!(e, RunEvent::FlowCounted { flow_id, run_ref } if flow_id == &first.shot.id && run_ref == first_link)));
         assert_eq!(core.user_session.cup.changes.yield_g, Some(40.0));
-        assert!(!core.user_session.cup.dose_reading.unwrap().spent);
+        // The weigh was the first shot's alone (#861).
+        assert!(core.user_session.cup.dose_reading.unwrap().spent);
         core.recipe_shot_mint = || "shot:actual-second".into();
         let second_end = kept_shot(&mut core, 14_000);
         assert_eq!(

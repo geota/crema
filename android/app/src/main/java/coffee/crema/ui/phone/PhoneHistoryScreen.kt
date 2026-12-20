@@ -235,6 +235,8 @@ fun PhoneHistoryScreen(
     // (with one part only, the VM opens it without the sheet).
     val openRecipeEditor = { onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE) }
     coffee.crema.ui.recipes.SaveAsRecipeSheet(vm, onOpened = openRecipeEditor)
+    coffee.crema.ui.recipes.UpdateRecipeSheet(vm.recipeUpdates)
+    val updatable = coffee.crema.ui.recipes.rememberUpdatableRecipe(vm, detail, ui)
     if (detail != null) {
         BackHandler { detailId = null }
         PhoneShotDetail(
@@ -260,6 +262,8 @@ fun PhoneHistoryScreen(
             onDownloadCapture = { exportScope.launch { vm.shotCaptureFile(detail.id)?.let { (name, text) -> launchSave(name, text) } } },
             onLogAgain = { openLogBrew(detail) },
             onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, detail.id, openRecipeEditor) }.takeIf { ui.recipeRun.onRecipes },
+            updateRecipe = updatable,
+            onUpdateRecipe = { vm.startRecipeUpdate(detail.id) },
         )
         return
     }
@@ -833,6 +837,9 @@ private fun PhoneShotDetail(
     onLogAgain: (() -> Unit)? = null,
     /** Save as recipe (recipes-unified §6.1): the Includes sheet; null without the recipe boot. */
     onSaveAsRecipe: (() -> Unit)? = null,
+    /** "Update … from this" (recipes-unified §4.6): the name of the recipe this row's run can update; null = not offered. */
+    updateRecipe: String? = null,
+    onUpdateRecipe: () -> Unit = {},
 ) {
     val tel = CremaTheme.telemetry
     // Brew Log rows (issue #10).
@@ -1330,6 +1337,7 @@ private fun PhoneShotDetail(
                     // Brew rows (issue #10): the machine + Visualizer actions
                     // don't apply — logged brews are local-only.
                     add(SheetItem("download-simple", "Download brew", sub = "Community v2 (.shot.json)") { onExport() })
+                    updateRecipe?.let { add(SheetItem("arrow-right", "Update $it from this", sub = "Choose what this cup should change") { onUpdateRecipe() }) }
                     onSaveAsRecipe?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its method, dose, water and pours") { it() }) }
                     add(pinSheetItem(shot) { vm.setShotPinned(shot.id, it) })
                     add(SheetItem(divider = true))
@@ -1338,6 +1346,7 @@ private fun PhoneShotDetail(
                     return@buildList
                 }
                 add(SheetItem("arrow-counter-clockwise", "Load profile only", sub = "Just this shot’s recipe, nothing else") { onLoadOnBrew() })
+                updateRecipe?.let { add(SheetItem("arrow-right", "Update $it from this", sub = "Choose what this cup should change") { onUpdateRecipe() }) }
                 onSaveAsRecipe?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its profile, dose and yield") { it() }) }
                 add(SheetItem("download-simple", "Download shot", sub = "Community v2 (.shot.json)") { onExport() })
                 // #645: the shot's raw BLE bytes, as web offers; greyed out without one.

@@ -26,6 +26,7 @@ class MachineCommandCodecTest {
         MachineCommand.SetGrind("14.5"),
         MachineCommand.SetGrind("2.1.3"),
         MachineCommand.SetGrind("4⅓"),
+        MachineCommand.SetActiveRecipe("recipe:r"),
         MachineCommand.QuickSave(null, asNew = false),
         MachineCommand.QuickSave("Blooming 2", asNew = false),
         MachineCommand.QuickSave("Blooming 2", asNew = true),
