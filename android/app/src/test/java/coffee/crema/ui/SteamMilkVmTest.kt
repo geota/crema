@@ -256,7 +256,8 @@ class SteamMilkVmTest {
         val vm = launch()
         serial(vm, SERIAL)
         fun calibrating() = settle(vm).let { vm.ui.value.steamMilk.view?.calibrating }
-        fun reset() = VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).reset())
+        // The drop comes after the timer's routed call has had its turn on the lane.
+        fun reset() = settle(vm).also { VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).reset()) }
         vm.steamMilk.openCalibration()
         reset()
         assertNull(calibrating())

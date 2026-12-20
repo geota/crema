@@ -4959,13 +4959,8 @@ class MainViewModel @JvmOverloads constructor(
         editOwnSetting(Setting.STEAM_ECO) {
             _ui.update { it.copy(machineSettings = it.machineSettings.copy(steamEco = enabled)) }
             persistPrefs()
-            val raw = runCatching {
-                bridge.enableSteamEcoMode(enabled, SystemClock.elapsedRealtime().toULong())
-            }.getOrElse {
-                appendLog("Set steam eco failed: ${it.message}")
-                return
-            }
-            lane.deliver(raw)
+            val at = SystemClock.elapsedRealtime().toULong()
+            lane.route("Set steam eco") { bridge.enableSteamEcoMode(enabled, at) }
         }
     }
 
@@ -5727,12 +5722,8 @@ class MainViewModel @JvmOverloads constructor(
      *  register so the UI reflects what the machine accepted. */
     fun setCupWarmerTemp(tempC: Int) {
         editOwnSetting(Setting.CUP_WARMER_TEMP) {
-            val raw = runCatching { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }.getOrElse {
-                appendLog("Set cup warmer temp failed: ${it.message}")
-                return
-            }
-            lane.deliver(raw)
-            runCatching { bridge.readMmr(MmrReg.CUP_WARMER_TEMP) }.getOrNull()?.let(lane::deliver)
+            lane.route("Set cup warmer temp") { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }
+            lane.route("Read cup warmer temp") { bridge.readMmr(MmrReg.CUP_WARMER_TEMP) }
         }
     }
 
@@ -6142,9 +6133,10 @@ class MainViewModel @JvmOverloads constructor(
      *  weight, as the core offers it, becomes this cup's dose. */
     fun useCupWeightAsDose() {
         if (_ui.value.multiDevice.proxyRole == "secondary") return
-        lane.route("Use cup weight as dose") {
-            bridge.useCupWeightAsDose(android.os.SystemClock.elapsedRealtime().toULong(), System.currentTimeMillis().toULong())
-        }
+        // When it was tapped, not when its turn on the lane comes.
+        val at = android.os.SystemClock.elapsedRealtime().toULong()
+        val wall = System.currentTimeMillis().toULong()
+        lane.route("Use cup weight as dose") { bridge.useCupWeightAsDose(at, wall) }
     }
 
     /** Connect a dose scale beside the cup scale (#665): a scan that passes
