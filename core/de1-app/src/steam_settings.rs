@@ -26,7 +26,7 @@ pub struct SteamCalibrationFlow {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SteamCalibrationSummary {
-    /// The calibrated flows, lowest first.
+    /// The calibrated flows, highest first.
     pub flows: Vec<SteamCalibrationFlow>,
     /// The stops recorded, at most 500.
     pub stops: u32,
@@ -51,6 +51,7 @@ impl CremaCore {
             flows: set
                 .points_by_flow()
                 .into_iter()
+                .rev()
                 .map(|(flow_ml_s, points)| SteamCalibrationFlow {
                     flow_ml_s,
                     seconds: seconds(flow_ml_s),
@@ -129,7 +130,7 @@ mod tests {
             .collect();
         assert_eq!(
             rows,
-            [(0.8, Some(48.0), vec![2]), (1.2, Some(34.0), vec![1, 3])]
+            [(1.2, Some(34.0), vec![1, 3]), (0.8, Some(48.0), vec![2])]
         );
         // No amount, or too little to steam: no time, the same rows.
         for milk_g in [None, Some(20.0), Some(f32::NAN)] {

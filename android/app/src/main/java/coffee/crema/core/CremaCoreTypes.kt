@@ -11711,7 +11711,7 @@ data class SteamCalibrationFlow (
 /// The connected DE1's steam calibration as Settings shows it.
 @Serializable
 data class SteamCalibrationSummary (
-	/// The calibrated flows, lowest first.
+	/// The calibrated flows, highest first.
 	val flows: List<SteamCalibrationFlow>,
 	/// The stops recorded, at most 500.
 	val stops: UInt
