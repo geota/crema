@@ -2790,7 +2790,14 @@ impl RecipeRun {
     /// The runner's note on the dose scale, as `state` has it (#877).
     #[must_use]
     pub fn dose_scale_note(&self, state: RunScaleState) -> RunScaleNote {
-        let whole = |g: f32| weight(g.round().max(0.0), &self.arm.units.weight);
+        // Just under zero is 0 g: rounded it is -0.0, and whether `max` then
+        // drops the sign depends on the platform.
+        let whole = |g: f32| {
+            weight(
+                if g < 0.5 { 0.0 } else { g.round() },
+                &self.arm.units.weight,
+            )
+        };
         match state {
             RunScaleState::Lost { last_g } => {
                 let end = &self.end_of(self.current).rule;
