@@ -20,6 +20,7 @@
 	import type { DoseAction, DoseStepperView } from '#lib/brew/dose-brew.js';
 	import PreinfFlushStepper from './PreinfFlushStepper.svelte';
 	import SteamStepper from './SteamStepper.svelte';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import WaterStepper from './WaterStepper.svelte';
 	import YieldRatioStepper from './YieldRatioStepper.svelte';
 	import type { BrewParamState } from './brew-params.svelte';
@@ -92,6 +93,12 @@
 		},
 		{ label: 'Steam eco mode', on: prefs.steamEcoMode, flip: onToggleSteamEco }
 	]);
+
+	/** Quick Controls makes way for the calibration sheet (#848). */
+	function calibrateSteam(): void {
+		onClose();
+		void getSteamMilkStore().openSheet();
+	}
 </script>
 
 {#snippet toggle(label: string, on: boolean, color: string, flip: () => void)}
@@ -127,7 +134,7 @@
 				</div>
 				<div class="pqs-cell"><BrewTempStepper {params} /></div>
 				<div class="pqs-cell"><PreinfFlushStepper {params} /></div>
-				<div class="pqs-cell is-wide"><SteamStepper {params} /></div>
+				<div class="pqs-cell is-wide"><SteamStepper {params} onCalibrate={calibrateSteam} /></div>
 				<div class="pqs-cell is-wide"><WaterStepper {params} /></div>
 			</div>
 		{:else if tab === 'chart'}

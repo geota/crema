@@ -9,12 +9,17 @@
 	import QuickSplitLabel from './QuickSplitLabel.svelte';
 	import QuickStepper from './QuickStepper.svelte';
 	import QuickChipRow from './QuickChipRow.svelte';
+	import SteamCardLine from '#lib/components/steam/SteamCardLine.svelte';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 
-	let { params }: { params: BrewParamState } = $props();
+	let { params, onCalibrate }: { params: BrewParamState; onCalibrate?: () => void } = $props();
 	/** The steppers' ranges, from the core's table (F8). */
 	const b = quickControlBounds();
 
 	const p = $derived(params.current);
+	const steam = getSteamMilkStore();
+	/** The time set from milk while there is one, else the user's own (#848). */
+	const time = $derived(steam.view?.appliedS ?? p.steamTime);
 </script>
 
 <div>
@@ -33,7 +38,7 @@
 	/>
 	{#if p.steamMode === 'time'}
 		<QuickStepper
-			value={p.steamTime}
+			value={time}
 			name="Steam time"
 			unit="s"
 			min={b.steamTimeS.min}
@@ -45,7 +50,7 @@
 		<div style="height:6px"></div>
 		<QuickChipRow
 			options={[5, 10, 15, 20, 30]}
-			value={p.steamTime}
+			value={time}
 			name="Steam time"
 			unit="s"
 			onChange={(v) => params.set('steamTime', v)}
@@ -94,6 +99,7 @@
 			/>
 		</div>
 	{/if}
+	<SteamCardLine {onCalibrate} />
 </div>
 
 <style>

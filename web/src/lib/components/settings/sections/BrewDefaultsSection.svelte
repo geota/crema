@@ -16,6 +16,8 @@
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 	import { steamEcoSub } from '#lib/settings/steam-eco.js';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
+	import SteamFromMilkRows from '#lib/components/steam/SteamFromMilkRows.svelte';
 	import StSectionHead from '../StSectionHead.svelte';
 	import StGroup from '../StGroup.svelte';
 	import StRow from '../StRow.svelte';
@@ -28,6 +30,9 @@
 	/** The weight estimate's model row (#675): the core's words and button. */
 	const flowCal = getFlowCalStore();
 	const retention = $derived(flowCal.retention);
+
+	/** The connected DE1's steam calibration and stops (#848). */
+	const steam = getSteamMilkStore();
 
 	/** The CremaApp accessor — `null` until the orchestrator boots. */
 	const app = $derived(appCtx().app);
@@ -363,6 +368,19 @@
 		{/snippet}
 	</StRow>
 </StGroup>
+
+<SteamFromMilkRows
+	on={prefs.steamFromMilk}
+	onToggle={(on) => settings.set('steamFromMilk', on)}
+	flows={steam.summary.flows}
+	exampleG={steam.exampleMilkG}
+	unit={prefs.weightUnit}
+	learn={prefs.steamLearnFromStops}
+	onLearn={(on) => settings.set('steamLearnFromStops', on)}
+	stops={steam.summary.stops}
+	onCalibrate={steam.openSheet}
+	onDeletePoint={(atMs) => void steam.removePoint(atMs)}
+/>
 
 <style>
 	/* Same metrics as the grinder-model field in Settings → Machine. */
