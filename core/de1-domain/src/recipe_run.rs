@@ -56,8 +56,9 @@ use crate::recipe_rules::{
     EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule, resolve_steps,
 };
 use crate::recipe_view::{
-    ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, StepClock,
-    StepStatus, ViewUnits, recipe_needs, recipe_page, recipe_weighs_on, step_views,
+    ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, RunScaleNote,
+    RunScaleNoteKind, StepClock, StepStatus, ViewUnits, recipe_needs, recipe_page,
+    recipe_weighs_on, step_views,
 };
 use crate::run_record::{
     PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterSource,
@@ -219,6 +220,18 @@ pub struct RunAction {
     /// for Detach. Run actions (Start, Pause, Resume, End) don't need one.
     pub step_id: Option<String>,
     pub action: RunActionKind,
+}
+
+/// What became of the dose scale under a run that weighs on it (#877), for
+/// [`RecipeRun::dose_scale_note`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RunScaleState {
+    /// Its link is gone, after it read `last_g`.
+    Lost { last_g: Option<f32> },
+    /// It reads on.
+    Back,
+    /// It came back reading `at_g`, when it had read `was_g`.
+    Rezeroed { at_g: f32, was_g: f32 },
 }
 
 /// One scale reading, tagged with the scale's role (Ext E3).
@@ -2745,6 +2758,7 @@ impl RecipeRun {
             phase: self.phase,
             page: recipe_page(&self.doc),
             weighs_on: recipe_weighs_on(&self.doc),
+            scale_note: None,
             current: match self.phase {
                 RunPhase::Armed => steps.get(self.first_runnable()).map(|s| s.id.clone()),
                 RunPhase::Running | RunPhase::Paused => Some(self.step_id(self.current)),
@@ -2770,6 +2784,51 @@ impl RecipeRun {
                     .then(|| "Lift the cup or tare to start on the pour".to_owned())
             },
             armed_by: None,
+        }
+    }
+
+    /// The runner's note on the dose scale, as `state` has it (#877).
+    #[must_use]
+    pub fn dose_scale_note(&self, state: RunScaleState) -> RunScaleNote {
+        let whole = |g: f32| weight(g.round().max(0.0), &self.arm.units.weight);
+        match state {
+            RunScaleState::Lost { last_g } => {
+                let end = &self.end_of(self.current).rule;
+                let wait = match end {
+                    EndRule::Weight { weight } if weight.mode == TargetMode::Total => {
+                        format!(" If it isn\u{2019}t back by {}, tap Next.", whole(weight.g))
+                    }
+                    EndRule::Weight { .. } => {
+                        " If it isn\u{2019}t back when you\u{2019}ve poured enough, tap Next."
+                            .to_owned()
+                    }
+                    _ => String::new(),
+                };
+                RunScaleNote {
+                    kind: RunScaleNoteKind::Lost,
+                    title: last_g.map_or_else(
+                        || "Dose scale lost.".to_owned(),
+                        |g| format!("Dose scale lost at {}.", whole(g)),
+                    ),
+                    body: Some(format!(
+                        "The brew goes on, and Crema keeps trying to reconnect.{wait}"
+                    )),
+                }
+            }
+            RunScaleState::Back => RunScaleNote {
+                kind: RunScaleNoteKind::Back,
+                title: "The dose scale is back.".to_owned(),
+                body: None,
+            },
+            RunScaleState::Rezeroed { at_g, was_g } => RunScaleNote {
+                kind: RunScaleNoteKind::Rezeroed,
+                title: format!("The dose scale came back at {}.", whole(at_g)),
+                body: Some(format!(
+                    "It read {} before, so its weights are off for this brew. \
+                     Tap Next yourself at each step.",
+                    whole(was_g)
+                )),
+            },
         }
     }
 

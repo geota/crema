@@ -69,7 +69,7 @@ internal class ScaleController(
     init {
         // The dose scale's live weight (#665), for its Devices card and the role sheet.
         lane.on<Event.DoseScaleReading> { event ->
-            updateLive { it.copy(doseScaleWeightG = event.content.weight, doseScaleNetG = event.content.net) }
+            updateLive { it.copy(doseScaleWeightG = event.content.weight, doseScaleNetG = event.content.net, doseScaleFlowGPerS = event.content.flow) }
             // Its battery for the Devices card (#665 a4): only on a change.
             val battery = event.content.battery?.toInt()
             if (uiState().doseScale.battery != battery) updateUi { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(battery = battery))) }

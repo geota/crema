@@ -3,18 +3,17 @@ package coffee.crema.ui
 import coffee.crema.core.DeviceRole
 
 /**
- * Which scale a recipe that doesn't need the machine weighs on: the one seam
- * for the open owner question in #877 (web's `recipe-scale.ts`). Today's rule
- * (Option A) is the cup scale, as guided brews always have. Whatever the
- * answer, it changes here: the readings the runner is fed
- * ([RecipeRunController.onReading]) and the scales an arm reports
- * ([armScales]) both read it.
+ * The scales recipes weigh on (#877, web's `recipe-scale.ts`). Which one is
+ * the core's to say: the run view's `weighsOn`, or the editor view's
+ * `weighOn` before a run. The dose scale only for a recipe with no machine
+ * step that chose it; its run never falls back to the brew scale.
  */
 internal object RecipeScale {
-    /** The role the hand steps weigh on. */
-    fun handWeighRole(): DeviceRole = DeviceRole.CupScale
+    /** The scale roles an arm reports as connected (`ResolveCup.scales`): the recipe's own. */
+    fun armScales(weighsOn: DeviceRole, connected: (DeviceRole) -> Boolean): List<DeviceRole> =
+        listOf(weighsOn).filter(connected)
 
-    /** The scale roles an arm reports as connected (`ResolveCup.scales`). */
-    fun armScales(connected: (DeviceRole) -> Boolean): List<DeviceRole> =
-        listOf(handWeighRole()).filter(connected)
+    /** The scale roles connected now, for the editor's checks: the recipe open in it may weigh on either. */
+    fun connectedScales(connected: (DeviceRole) -> Boolean): List<DeviceRole> =
+        listOf(DeviceRole.CupScale, DeviceRole.DoseScale).filter(connected)
 }

@@ -884,6 +884,7 @@ class MainViewModel @JvmOverloads constructor(
         // The unified store's row as the core runs it (a built-in converted
         // by the core); null for a row this build can't read.
         recipeDocJson = { id -> guided.recipeDocJson(id) },
+        recipeWeighsOn = ::recipeWeighsOn,
         scaleConnected = { role ->
             when (role) {
                 coffee.crema.core.DeviceRole.CupScale -> _ui.value.scaleState == coffee.crema.ble.ScaleBleManager.State.READY
@@ -903,7 +904,7 @@ class MainViewModel @JvmOverloads constructor(
         log = { appendLog(it) },
     ).also { run ->
         lane.on<coffee.crema.core.Event.ScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.CupScale, e.content.weight, e.content.flow) }
-        lane.on<coffee.crema.core.Event.DoseScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.DoseScale, e.content.weight, null) }
+        lane.on<coffee.crema.core.Event.DoseScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.DoseScale, e.content.weight, e.content.flow) }
         // A cup change on an attributed run is checkpointed with the run.
         lane.on<coffee.crema.core.Event.CupChanged> { run.checkpointSoon() }
         lane.on<coffee.crema.core.Event.CupEnded> { run.checkpointSoon() }
@@ -917,6 +918,10 @@ class MainViewModel @JvmOverloads constructor(
     /** Arm the selected recipe on the runner (the big button's first press). */
     /** Recipe [recipeId]'s steps, for the runner before it is armed (null: none to show). */
     fun recipePreviewSteps(recipeId: String): List<coffee.crema.core.StepView>? = guided.docEdits.previewSteps(recipeId)
+
+    /** The scale recipe [recipeId] weighs on (#877): the brew scale unless it chose the dose scale. */
+    fun recipeWeighsOn(recipeId: String): coffee.crema.core.DeviceRole =
+        guided.docEdits.preview(recipeId)?.weighOn ?: coffee.crema.core.DeviceRole.CupScale
 
     fun recipeArm(recipeId: String) {
         viewModelScope.launch { recipeRun.arm(recipeId) }
