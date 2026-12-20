@@ -614,10 +614,16 @@ fn a_start_is_for_the_machine_step_a_flow_would_count_for() {
     // before the shot isn't started from the shot's card.
     let run = armed(flat_white());
     assert!(start(&run, "s_milk0001").is_err());
-    let run = armed(doc(
+    // Steam takes a tap of its own, once the recipe has started (#856).
+    let mut run = armed(doc(
         json!([steam("s_milk0001"), shot("s_shot0001")]),
         Value::Null,
     ));
+    assert_eq!(
+        start(&run, "s_milk0001").unwrap_err(),
+        "Start the recipe first, then the steam"
+    );
+    act(&mut run, RunActionKind::Start, 500);
     assert_eq!(start(&run, "s_milk0001"), Ok(MachineSession::Steam));
     // A parked run starts nothing.
     let mut run = armed(flat_white());
