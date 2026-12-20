@@ -893,8 +893,8 @@ export class CremaApp {
 				// only to the same one (#1029). Before the link is ready.
 				if (de1State === 'ready' && !wasReady) {
 					void this.core.setDe1LinkId(this.state.current.de1Diagnostics.deviceId ?? '');
-					void getSteamMilkStore().connected().catch(() => undefined);
 				}
+				if ((de1State === 'ready') !== wasReady) void getSteamMilkStore().linkChanged(!wasReady).catch(() => undefined);
 				// The idle-sleep timer learns the link state (a reconnect is not
 				// presence: no poke here — the core pokes on real activity only).
 				this.idleSleep.onDe1State(de1State);

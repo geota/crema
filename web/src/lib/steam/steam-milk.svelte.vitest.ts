@@ -138,6 +138,30 @@ describe('the steam calibration and the recorded stops', () => {
 		expect(steam.points).toEqual([]);
 	});
 
+	it('follow the DE1 that connects, with no milk weighed', async () => {
+		await load(SERIAL);
+		await steam.addPoint(POINT);
+		const { onState } = (app as unknown as { de1: { callbacks: { onState(s: string): void } } }).de1.callbacks;
+		app.applyCoreOutput(await core.reset());
+		onState('disconnected');
+		await settle();
+		expect(steam.points).toEqual([]);
+		expect(steam.summary.flows).toEqual([]);
+
+		const serialOnly = async (serial: number) => {
+			onState('ready');
+			await de1(IDLE);
+			await settle();
+			await feed('De1MmrRead', mmr(0x803830, serial));
+			await settle();
+		};
+		await serialOnly(SERIAL);
+		expect(steam.points).toEqual([POINT]);
+		app.applyCoreOutput(await core.reset());
+		await serialOnly(777);
+		expect(steam.points).toEqual([]);
+	});
+
 	it('of a DE1 whose serial reads 0 are never saved', async () => {
 		await load(0);
 		expect(await steam.addPoint(POINT)).toBeNull();

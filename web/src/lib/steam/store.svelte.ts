@@ -7,6 +7,7 @@
  * calibration sheet's draft lives here too, so Brew's note, Quick Controls
  * and Settings open the one sheet.
  */
+import { MmrRegister } from '#lib/core/crema-core.js';
 import type { CalibrationPoint, CoreOutput, Event, SteamCalibration, SteamCalibrationSummary, SteamMilkView, SteamStopRecord } from '#lib/core/crema-core.js';
 import { saveSteamCalibration, type SteamCalibrationCore } from './calibration-store.js';
 import { newDraft, steamed, weighed, type SteamCalibrationDraft } from './draft.js';
@@ -67,7 +68,10 @@ export class SteamMilkStore {
 		if (event.type === 'SteamFromMilk') {
 			this.view = event.content.view;
 			if (this.draft) this.draft = weighed(this.draft, this.view);
-			// The first view after a connect follows the DE1's serial.
+			// The example milk is the view's.
+			void this.#refresh();
+		} else if (event.type === 'MmrValue' && event.content.register === MmrRegister.SerialNumber) {
+			// Which DE1 this is. The view may not change with it.
 			void this.#refresh();
 		} else if (event.type === 'SteamStopRecorded') {
 			this.lastStop = event.content.record;
@@ -104,11 +108,13 @@ export class SteamMilkStore {
 		await this.#run((core) => core.setSteamCalibrating(true));
 	};
 	/**
-	 * A DE1 connected. Disconnect ended the core's calibration timer; a dropped
-	 * link doesn't. With the sheet still open, ask for it again.
+	 * The DE1's link came up or went: the points shown are the connected DE1's,
+	 * so they go with it. Disconnect also ends the core's calibration timer,
+	 * which a dropped link doesn't: with the sheet still open, ask for it again.
 	 */
-	async connected(): Promise<void> {
-		if (this.draft && !this.view?.calibrating) await this.#run((core) => core.setSteamCalibrating(true));
+	async linkChanged(up: boolean): Promise<void> {
+		if (up && this.draft && !this.view?.calibrating) await this.#run((core) => core.setSteamCalibrating(true));
+		await this.#refresh();
 	}
 	closeSheet = async (): Promise<void> => {
 		if (!this.draft) return;
