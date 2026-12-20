@@ -9092,6 +9092,14 @@ export interface RecipeFacts {
 	device?: RecipeDeviceFacts;
 }
 
+/** What a shell needs to turn a file away before it reads it whole. */
+export interface RecipeFileLimits {
+	/** The largest file a recipe import reads, bytes. */
+	maxBytes: number;
+	/** What to say of a larger one. */
+	tooLarge: string;
+}
+
 /** A run's phase. */
 export enum RunPhase {
 	/** Selected and ready; nothing has run. */
@@ -9422,9 +9430,11 @@ export enum ShareItemKind {
 	Coffee = "coffee",
 	Container = "container",
 	Grinder = "grinder",
+	/** What the file leaves out. */
+	LeftOut = "leftOut",
 }
 
-/** One thing a share file holds. */
+/** One thing a share file holds, or (last) what it leaves out. */
 export interface ShareItem {
 	kind: ShareItemKind;
 	title: string;

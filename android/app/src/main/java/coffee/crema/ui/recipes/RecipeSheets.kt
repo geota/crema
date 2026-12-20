@@ -85,7 +85,8 @@ fun RecipeImportSheet(vm: MainViewModel) {
                 },
             )
         }
-        if (p.unknownParts.isNotEmpty()) Note("Not brought over: " + p.unknownParts.joinToString(", "))
+        p.skipNote?.let { Note(it) }
+        if (p.unknownParts.isNotEmpty()) Note("Not used: " + p.unknownParts.joinToString(", ") + ".")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
             CremaButton(onClick = vm::cancelRecipeImport, variant = CremaButtonVariant.Outlined, label = "Cancel")
             CremaButton(

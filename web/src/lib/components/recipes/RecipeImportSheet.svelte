@@ -13,6 +13,7 @@
 		importApply,
 		importLibrary,
 		importPreview,
+		isProfileMatch,
 		mintProfileId,
 		mintRecipeId,
 		type ImportMatch,
@@ -65,20 +66,20 @@
 	);
 
 	function labelFor(m: ImportMatch): string {
-		if (m.key === 'profile') return 'Profile';
+		if (isProfileMatch(m)) return 'Profile';
 		if (m.key === 'coffee') return 'Coffee';
 		if (m.key === 'grinder') return 'Grinder';
 		return 'Vessel';
 	}
 
 	function candidateName(m: ImportMatch, id: string): string {
-		if (m.key === 'profile') return profiles.get(id)?.name ?? id;
+		if (isProfileMatch(m)) return profiles.get(id)?.name ?? id;
 		if (m.key === 'grinder') return beans.allGrinders.find((g) => g.id === id)?.name ?? id;
 		return beans.containers.find((c) => c.id === id)?.name ?? id;
 	}
 
 	function noneLabel(m: ImportMatch): string {
-		return m.key === 'profile' ? 'Its own profile (a copy when the file has one)' : 'None';
+		return isProfileMatch(m) ? 'Its own profile (a copy when the file has one)' : 'None';
 	}
 
 	function apply(): void {
@@ -87,7 +88,7 @@
 			const result = importApply(preview.preview, {
 				recipeId: mintRecipeId(),
 				nowMs: Date.now(),
-				newProfileId: mintProfileId(),
+				newProfileIds: preview.preview.matches.filter(isProfileMatch).map(() => mintProfileId()),
 				references: Object.fromEntries(Object.entries(picks).map(([k, v]) => [k, v === '' ? null : v]))
 			});
 			for (const p of result.profiles) profiles.save(p as CremaProfile);
@@ -131,8 +132,11 @@
 			{#if p.needsNewerCrema}
 				<p class="im-warn">Needs a newer Crema to run. It is kept whole and listed, but can't be picked yet.</p>
 			{/if}
+			{#if p.skipNote}
+				<p class="im-warn" data-testid="import-skips">{p.skipNote}</p>
+			{/if}
 			{#if p.unknownParts.length}
-				<p class="im-note">Kept as they are: {p.unknownParts.join(', ')}.</p>
+				<p class="im-note">Not used: {p.unknownParts.join(', ')}.</p>
 			{/if}
 			{#if p.matches.length}
 				<div class="im-eyebrow">Match to yours</div>

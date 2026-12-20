@@ -11,7 +11,7 @@
 	import NewRecipeSheet from '#lib/components/recipes/NewRecipeSheet.svelte';
 	import RecipeImportSheet from '#lib/components/recipes/RecipeImportSheet.svelte';
 	import RecipeShareSheet from '#lib/components/recipes/RecipeShareSheet.svelte';
-	import { importLibrary, importPreview, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
+	import { importLibrary, importPreview, recipeFileLimits, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -540,9 +540,17 @@
 		if (files.length === 0) return;
 		// On the recipe boot a recipe file opens the recipe import (R11).
 		if (RECIPE_BOOT_ENABLED && files.length === 1) {
-			const text = await files[0].text();
-			if (isRecipeFile(files[0].name, text)) {
-				recipeImport = { text, fileName: files[0].name };
+			const [file] = files;
+			const { maxBytes, tooLarge } = recipeFileLimits();
+			if (file.size <= maxBytes) {
+				const text = await file.text();
+				if (isRecipeFile(file.name, text)) {
+					recipeImport = { text, fileName: file.name };
+					return;
+				}
+			} else if (isRecipeName(file.name)) {
+				// Turned away unread. Another large file may hold profiles.
+				importBanner = { kind: 'error', message: `${file.name}: ${tooLarge}` };
 				return;
 			}
 		}
@@ -665,8 +673,9 @@
 	}
 
 	/** A Crema share file by name, else anything the recipe importer reads. */
+	const isRecipeName = (name: string): boolean => name.toLowerCase().endsWith('.crema-recipe.json');
 	function isRecipeFile(name: string, text: string): boolean {
-		if (name.toLowerCase().endsWith('.crema-recipe.json')) return true;
+		if (isRecipeName(name)) return true;
 		try {
 			importPreview(text, importLibrary([], []));
 			return true;

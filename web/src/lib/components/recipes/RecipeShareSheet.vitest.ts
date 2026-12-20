@@ -99,6 +99,8 @@ describe('the share sheet', () => {
 		open(flatWhite());
 		pick('decenza');
 		expect(texts('file')).toEqual(['Example flat white.decenza.json']);
+		expect(texts('item').at(-1)).toBe('Left out pitcher');
+		expect(texts('format')[2]).toContain('back in Crema, it says “Needs a newer Crema”');
 		button('save')!.click();
 		const [name, blob] = downloadBlob.mock.calls[0];
 		expect(name).toBe('Example flat white.decenza.json');

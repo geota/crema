@@ -586,8 +586,9 @@ pub use recipe_edit::{
 };
 pub use recipe_import::{
     ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts, ImportMatch,
-    ImportPreview, ImportResult, ImportWrite, import_profile_fingerprint, recipe_import_apply,
-    recipe_import_apply_json, recipe_import_preview, recipe_import_preview_json,
+    ImportPreview, ImportResult, ImportWrite, RecipeFileLimits, import_profile_fingerprint,
+    recipe_file_limits_json, recipe_import_apply, recipe_import_apply_json, recipe_import_preview,
+    recipe_import_preview_json,
 };
 pub use recipe_lists::{
     PHONE_PICKER_ROWS, PickerLayout, PickerRole, RECIPE_MENU_MAX, RecipeChip, RecipeLibraryQuery,

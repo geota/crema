@@ -10,6 +10,7 @@
 	import CopyIcon from 'phosphor-svelte/lib/CopyIcon';
 	import FunnelIcon from 'phosphor-svelte/lib/FunnelIcon';
 	import InfoIcon from 'phosphor-svelte/lib/InfoIcon';
+	import MinusCircleIcon from 'phosphor-svelte/lib/MinusCircleIcon';
 	import ShareNetworkIcon from 'phosphor-svelte/lib/ShareNetworkIcon';
 	import { getBeanStore } from '#lib/bean/store.svelte.js';
 	import { recipeShareFormats, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
@@ -127,7 +128,7 @@
 				<div class="sh-head">In the file <span class="sh-file" data-testid="share-file">{file.fileName}</span></div>
 				<ul class="sh-rows">
 					{#each chosen.contents as item, i (i)}
-						<li class="sh-row sh-item" data-testid="share-item">
+						<li class={['sh-row sh-item', item.kind === ShareItemKind.LeftOut && 'is-out']} data-testid="share-item">
 							<span class="sh-icon">
 								{#if item.kind === ShareItemKind.Recipe}
 									<MethodMark {method} size={18} />
@@ -137,6 +138,8 @@
 									<CoffeeBeanIcon aria-hidden="true" />
 								{:else if item.kind === ShareItemKind.Container}
 									<ContainerIcon shape={shape(item)} />
+								{:else if item.kind === ShareItemKind.LeftOut}
+									<MinusCircleIcon aria-hidden="true" />
 								{:else}
 									<FunnelIcon aria-hidden="true" />
 								{/if}
@@ -257,6 +260,13 @@
 		font-size: 11.5px;
 		text-align: right;
 		color: var(--fg-3);
+	}
+	/* What is left out can be a long list. */
+	.sh-item.is-out {
+		grid-template-columns: 30px auto 1fr;
+	}
+	.is-out .sh-how {
+		max-width: none;
 	}
 	.sh-note {
 		display: flex;
