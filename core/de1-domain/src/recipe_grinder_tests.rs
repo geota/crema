@@ -93,20 +93,40 @@ fn only_a_matching_model_crema_can_set_gets_a_target() {
         let got = answer(&input(&d, &Value::Null, &picker(), active));
         assert_eq!(got, json!({"otherModel": "BOOKOO Motto 80"}), "{active:?}");
     }
-    // Nothing to set, or nothing readable: none, the bag's included.
+    // Nothing to set: none, the bag's included.
     let bag = bag(json!([
         {"grinderId": "grinder:motto", "grind": "480", "settings": {"grindRpm": 900}}
     ]));
-    for settings in [
-        json!([]),
-        motto(json!({})),
-        motto(json!({"grindRpm": "fast"})),
-        motto(json!({"preset": {"name": "No slot"}, "grindRpm": 1200})),
-    ] {
+    for settings in [json!([]), motto(json!({}))] {
         let d = doc(Value::Null, settings);
         let got = answer(&input(&d, &bag, &picker(), Some("grinder:motto")));
         assert_eq!(got, json!({}));
     }
+}
+
+#[test]
+fn a_value_it_cant_read_skips_the_whole_set_and_says_so() {
+    let bag = bag(json!([
+        {"grinderId": "grinder:motto", "grind": "480", "settings": {"grindRpm": 900}}
+    ]));
+    for settings in [
+        json!({"grindRpm": -1, "feedRpm": 30}),
+        json!({"grindRpm": "fast"}),
+        json!({"grindRpm": 1200.5}),
+        json!({"preset": {"name": "No slot"}, "grindRpm": 1200}),
+    ] {
+        let d = doc(Value::Null, motto(settings.clone()));
+        let got = answer(&input(&d, &bag, &picker(), Some("grinder:motto")));
+        assert_eq!(got, json!({"unreadable": "BOOKOO Motto 80"}), "{settings}");
+    }
+    // Only the active model's entry counts.
+    let d = doc(
+        Value::Null,
+        json!([{"grinderModel": "niche-zero", "settings": {"grindRpm": -1}},
+               {"grinderModel": MOTTO, "settings": {"grindRpm": 1200}}]),
+    );
+    let got = run(&input(&d, &bag, &picker(), Some("grinder:motto")));
+    assert_eq!(got["settings"], json!({"grindRpm": 1200}));
 }
 
 #[test]

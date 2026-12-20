@@ -185,6 +185,27 @@ pub(super) fn decaid_settings(v: &Value, units: &ViewUnits) -> Vec<ImportRow> {
     .collect()
 }
 
+/// The file's grinder settings for a model Crema sets, when one of their
+/// values can't be read: picking the recipe sends none of them
+/// ([`crate::recipe_grinder_apply`]).
+fn unreadable_grinder_settings(d: &Draft) -> Vec<ImportRow> {
+    d.grinder_settings
+        .iter()
+        .filter(|g| !crate::grinder_settings::grinder_settings_well_formed(&g["settings"]))
+        .filter_map(|g| {
+            let model = g["grinderModel"].as_str()?;
+            crate::grinder_settings::grinder_settable_for(Some(model))?;
+            let name = crate::grinder_catalogue::catalogue_entry(model)?.name();
+            Some(ImportRow::new(
+                Warn,
+                "Grinder settings",
+                name,
+                "a value Crema can\u{2019}t read: none of them is sent",
+            ))
+        })
+        .collect()
+}
+
 /// What a tag in `requires` stands for, in words.
 fn required(tag: &str) -> &str {
     match tag {
@@ -412,6 +433,7 @@ pub(super) fn import_rows(
             },
         );
     }
+    rows.extend(unreadable_grinder_settings(d));
     if let Some(grind) = &d.grind {
         let on = d.grinder.as_ref().and_then(|g| g.name.as_ref());
         rows.push(ImportRow::new(

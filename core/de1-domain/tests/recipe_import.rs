@@ -1255,3 +1255,36 @@ fn a_container_matches_within_five_grams() {
         "Drop | Container | Small jug · 340 g | not in your containers: none"
     );
 }
+
+/// Review of #1252, finding 6: a grinder value the file can't have is said
+/// in the preview; the recipe comes in as it is, and its pick sends none of
+/// that grinder's settings.
+#[test]
+fn an_unreadable_grinder_setting_is_said() {
+    let stir = json!({"id": "s_1", "kind": "stir", "advance": "manual"});
+    let file = |settings: Value| {
+        let mut v: Value = serde_json::from_str(&crema_file(json!([stir]))).unwrap();
+        v["recipe"]["grinderSettings"] = json!([
+            {"grinderModel": "bookoo-motto-80", "settings": settings},
+            {"grinderModel": "example-model", "settings": {"grindRpm": -1}}
+        ]);
+        v.to_string()
+    };
+    let warned = |settings: Value| {
+        let p = recipe_import_preview(file(settings).as_bytes(), &ImportLibraryFacts::default())
+            .unwrap();
+        p.rows
+            .iter()
+            .filter(|r| r.what == "Grinder settings")
+            .map(|r| (r.theirs.clone(), r.ours.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        warned(json!({"grindRpm": -1, "feedRpm": 30})),
+        [(
+            "BOOKOO Motto 80".to_owned(),
+            "a value Crema can\u{2019}t read: none of them is sent".to_owned()
+        )]
+    );
+    assert!(warned(json!({"grindRpm": 1200, "feedRpm": 30})).is_empty());
+}
