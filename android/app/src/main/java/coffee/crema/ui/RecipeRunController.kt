@@ -62,6 +62,8 @@ data class RecipeRunUi(
     val shotCup: coffee.crema.core.ResolvedCup? = null,
     /** The run whose shot the live chart's samples are from; null when no run's. */
     val shotRunId: String? = null,
+    /** Why the core's gate refuses every pick now ([gatePickLock]), or null. */
+    val pickLock: coffee.crema.core.BrewPickLock? = null,
 ) {
     val onRecipes: Boolean get() = boot == AppBootKind.Recipes
     val live: Boolean get() = runLive(view)
@@ -293,6 +295,9 @@ internal class RecipeRunController(
         if (!state().onRecipes) return
         val raw = runCatching { bridge.recipeRunViewJson() }.getOrElse { return }
         val stopped = bootFailed || library.recipeRouteStopped
+        // Before the run's own change: a machine flow moves the lock alone.
+        val lock = gatePickLock(bridge::pickJson)
+        if (lock != state().pickLock) update { it.copy(pickLock = lock) }
         val view = synchronized(viewLock) {
             if (raw == lastViewRaw && stopped == lastStopped) return
             lastViewRaw = raw
@@ -635,6 +640,16 @@ internal class RecipeRunController(
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var pumpJob: Job? = null
     private var lastFedWeight: Float? = null
+
+    /** An armed run whose recipe was left for another pick (#1226). The core
+     *  keeps it until the next arm replaces it, so its pour must not start it. */
+    @Volatile private var leftRunId: String? = null
+
+    /** [runId]'s armed run is left for another pick; null: none is. */
+    fun leaveArmed(runId: String?) { leftRunId = runId }
+
+    /** [view] is the armed run [leaveArmed] left. */
+    fun hasLeft(view: RecipeRunView): Boolean = view.phase == RunPhase.Armed && view.runId == leftRunId
     /** Readings over the pour threshold fed in a row while armed. */
     private var armedOverFed = 0
 
@@ -672,7 +687,7 @@ internal class RecipeRunController(
         // both, changing nothing (#1064).
         if (!ready() || !library.recipeInputSettled) return false
         val mono = mono()
-        val reading = pendingReading.getAndSet(null)?.takeIf { step.group == StepGroup.Hand && it.role == weighsOn(view) }
+        val reading = pendingReading.getAndSet(null)?.takeIf { !hasLeft(view) && step.group == StepGroup.Hand && it.role == weighsOn(view) }
         val input = when {
             reading != null && wantsReading(view, reading) -> buildJsonObject {
                 put("kind", "reading")

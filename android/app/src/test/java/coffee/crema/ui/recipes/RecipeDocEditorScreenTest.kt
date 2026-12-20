@@ -16,6 +16,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelStore
@@ -40,6 +41,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -97,6 +99,33 @@ class RecipeDocEditorScreenTest {
         VmHarness.idle()
         assertNull(vm.recipeDocEdit.value, "Save closes the editor")
         assertEquals(listOf("Sample shot recipe"), vm.ui.value.brewLibrary.docRecipes.map { it.name })
+    }
+
+    /** #861: with a Motto 80 in Devices, a recipe keeps a preset and speeds for it. */
+    @Test
+    fun `a recipe keeps grinder settings for a Motto 80 in Devices`() {
+        val vm = vm()
+        vm.setActiveProfile(VmHarness.ownState(vm).profiles.first().id)
+        assertTrue(vm.newRecipeDoc(RecipeDocOwner.PROFILES))
+        compose.setContent { CremaTheme { RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES) } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-grinder-settings").assertDoesNotExist()
+        assertNotNull(vm.addGrinder("", "bookoo-motto-80"))
+        VmHarness.idle()
+        // The facts are read at the next edit.
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("recipe-doc-name")), useUnmergedTree = true)
+            .performScrollTo().performTextInput("Sample")
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-grinder-settings", useUnmergedTree = true).performScrollTo().assertExists()
+        compose.onNodeWithText("Not connected", useUnmergedTree = true).assertExists()
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("BOOKOO Motto 80 grind rpm")), useUnmergedTree = true)
+            .performScrollTo().performTextInput("1200")
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("BOOKOO Motto 80 grind rpm")), useUnmergedTree = true)
+            .performImeAction()
+        compose.waitForIdle()
+        val stored = vm.recipeDocEdit.value!!.doc.toString()
+        assertTrue(""""grinderModel":"bookoo-motto-80"""" in stored && """"grindRpm":1200""" in stored, stored)
+        assertEquals(listOf("bookoo-motto-80"), vm.recipeDocEdit.value!!.grinderModels())
     }
 
     /** #856: a milk drink opens with its Steam step, whose sheet sets its milk, jug and time. */

@@ -188,7 +188,7 @@ describe('Show in Devices and the rail', () => {
 	});
 });
 
-describe('Apply bag settings to the grinder', () => {
+describe('Apply bag and recipe settings to the grinder', () => {
 	const toggle = (target: HTMLElement) =>
 		[...target.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find((b) =>
 			b.getAttribute('aria-labelledby')?.endsWith('-apply')
@@ -199,7 +199,7 @@ describe('Apply bag settings to the grinder', () => {
 		links.link('dev-1', motto.id);
 		const { target } = render(live());
 		const sw = toggle(target)!;
-		expect(target.textContent).toContain('Apply bag settings to the grinder');
+		expect(target.textContent).toContain('Apply bag and recipe settings to the grinder');
 		expect(sw.getAttribute('aria-checked')).toBe('true');
 		sw.click();
 		flushSync();

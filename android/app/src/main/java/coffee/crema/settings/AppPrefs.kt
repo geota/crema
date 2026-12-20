@@ -188,7 +188,7 @@ data class AppPrefs(
      *  Default OFF. Shared ([CommonSettings.grinderInDevices]), so a backup
      *  restores it on either shell, off as well as on. */
     val grinderInDevices: Boolean = false,
-    /** "Apply bag settings to the grinder" (Devices → Grinder, grind-by-weight
+    /** "Apply bag and recipe settings to the grinder" (Devices → Grinder, grind-by-weight
      *  GW3): a bag pick sets the grinder's preset and speeds, with Undo on
      *  Brew. Default ON. Shared ([CommonSettings.grinderApplySettings]). */
     val grinderApplySettings: Boolean = true,

@@ -260,6 +260,64 @@ describe.runIf(historyWasmBuilt)('cross-shell backup restore on history.db (F11a
 		expect(Math.max(row!.record.samples.length, restored?.samples.length ?? 0)).toBe(1);
 	});
 
+	/** A row the core captured, in its own shape, with its note set. */
+	async function capturedRow(notes: string): Promise<StoredShot> {
+		const { CremaBridge, NotificationSource, recipeEntryUnownedJson } = await import('#lib/wasm/de1_wasm.js');
+		const core = new CremaBridge();
+		try {
+			core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+			core.recipe_set_local_capture(true);
+			core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 1000);
+			core.on_notification(NotificationSource.De1ShotSample, SAMPLE, 1250);
+			const out = JSON.parse(core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 13_000)) as { events: { type: string; content?: { recipe_capture?: number } }[] };
+			const capture = out.events.find((e) => e.type === 'ShotCompleted')?.content?.recipe_capture;
+			const row = JSON.parse(recipeEntryUnownedJson(core.recipe_head_entry_json(capture, JSON.stringify({ completedAt: 1_790_000_000_000 })))) as StoredShot;
+			return { ...row, metadata: { ...row.metadata, notes } };
+		} finally {
+			core.free();
+		}
+	}
+
+	it('Replace brings back the backup’s note on a recipe’s rows, whichever shape history.db holds them in', async () => {
+		const { port } = await emptySqlite();
+		const source = getHistorySource();
+		// A captured recipe shot in the core's shape, a shot of a run, and the run's own row.
+		const captured = await capturedRow('In the backup');
+		const runId = 'run:example';
+		const run = {
+			id: runId, recipeId: 'recipe:example', recipeName: 'Example drink', recipe: { v: 1, id: 'recipe:example', name: 'Example drink', createdAt: 1, updatedAt: 1, steps: [] },
+			startedAt: 1_790_000_100_000, endedAt: 1_790_000_200_000, updatedAt: 1_790_000_200_000, status: 'complete',
+			parts: [{ kind: 'shot', stepId: 's_shot0001', status: 'done', shotId: 'shot:run-1' }]
+		};
+		const inRun: StoredShot = {
+			...captured, id: 'shot:run-1', completedAt: 1_790_000_150_000, recipeName: run.recipeName,
+			run: { runId, stepId: 's_shot0001', stepNo: 1, stepCount: 2 }
+		} as StoredShot;
+		const own = { ...captured, id: 'shot:run-own', completedAt: 1_790_000_200_000, recipeName: run.recipeName, runOnly: true, record: { duration: 0, samples: [] }, run: { runId, stepCount: 2 } } as unknown as StoredShot;
+		await source.mergeRuns!([JSON.stringify(run)]);
+		await port.write({ kind: 'upsert', rows: [captured, inRun, own].map((r) => ({ rowJson: JSON.stringify(r) })) });
+		const jsonl = (await buildBackupJsonl('test'))!.jsonl;
+		const ids = [captured.id, inRun.id, own.id];
+		for (const id of ids) expect(jsonl).toContain(id);
+
+		// Their notes change here after the backup.
+		const now = await rowsOf(port);
+		await port.write({
+			kind: 'upsert',
+			rows: ids.map((id) => {
+				const r = now.get(id) as StoredShot;
+				return { rowJson: JSON.stringify({ ...r, metadata: { ...r.metadata, notes: 'Changed here' } }) };
+			})
+		});
+		const changed = await rowsOf(port);
+		expect(ids.map((id) => (changed.get(id) as StoredShot | undefined)?.metadata.notes)).toEqual(['Changed here', 'Changed here', 'Changed here']);
+
+		const summary = await restoreBackup(jsonl, 'wipe');
+		expect(summary.outcome.kind, JSON.stringify(summary.outcome).slice(0, 400)).toBe('done');
+		const after = await rowsOf(port);
+		expect(ids.map((id) => (after.get(id) as StoredShot | undefined)?.metadata.notes)).toEqual(['In the backup', 'In the backup', 'In the backup']);
+	});
+
 	it('takes a backup only at a capture boundary (#1033 D)', async () => {
 		await emptySqlite();
 		seed();

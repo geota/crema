@@ -34,6 +34,8 @@ fun nextShots(
     backup: List<StoredShot>,
     plan: ShotPlan,
     replace: Boolean = false,
+    /** Rows the restore's run merge removed here: one the backup holds is added instead, in either mode (#1262). */
+    gone: Collection<String> = emptyList(),
     /** Whether a local row has its curve: a row holds none in memory, so the store says (#310 P4a). */
     hasCurve: (ShotRow) -> Boolean,
     rowOf: (StoredShot) -> ShotRow,
@@ -67,7 +69,7 @@ fun nextShots(
         }
     }
     // Android keeps no row for a shot deleted here: a revived one is added.
-    val added = (plan.add + plan.revive.filterNot { it in here }).filterNot { it in here }.distinct().mapNotNull { theirs[it] }
+    val added = (plan.add + plan.revive.filterNot { it in here } + gone.filter { it in theirs }).filterNot { it in here }.distinct().mapNotNull { theirs[it] }
         .map { if (it.id in zero) it.copy(bagDebitG = 0f) else it }
     series += added
     return NextShots((added.map(rowOf) + kept).sortedByDescending { it.completedAtMs }, series)

@@ -6,10 +6,12 @@
  */
 import type {
 	ImportRow,
+	PickOrigin,
 	RecipeEditOp,
 	RecipeEditorView,
 	RecipeFacts,
 	RecipeFileLimits,
+	RecipeGrinderPick,
 	RecipeShareSheet,
 	RecipeSummary,
 	RecipeTemplateInfo,
@@ -22,6 +24,8 @@ import type {
 } from '#lib/core/crema-core.js';
 import { EditRefusal } from '#lib/core/crema-core.js';
 import { newProfileId, newRecipeId, recipeCall } from '#lib/wasm/de1_wasm.js';
+import type { Bean } from '#lib/bean/model.js';
+import type { Grinder } from '#lib/bean/grinder.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { getProfileStore } from '#lib/profiles/store.svelte.js';
 import { coffeeKey } from '#lib/history/search.js';
@@ -40,6 +44,17 @@ export interface RecipeEditResult {
 	/** The op that puts it back; absent when nothing changed. */
 	undo?: RecipeEditOp | null;
 	refused?: EditRefusal | null;
+}
+
+/** What picking a recipe does to the grinder (the core's `recipe_grinder_apply`). */
+export function recipeGrinderPick(input: {
+	doc: RecipeDocJson;
+	origin: PickOrigin;
+	bag: Bean | null;
+	grinders: readonly Grinder[];
+	activeGrinderId: string | null;
+}): RecipeGrinderPick {
+	return call('recipe_grinder_apply', input);
 }
 
 /** A fresh `recipe:` UUID v7, as the core's save and import ask. */

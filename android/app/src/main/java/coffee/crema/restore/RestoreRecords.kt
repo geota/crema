@@ -86,7 +86,9 @@ class RestoreRecords(val parsed: ParsedBackup) {
             val shot = o["shot"] as? JsonObject
             val id = (shot?.get("id") as? JsonPrimitive)?.content
             if (shot == null || storedShotFromBackupJson(shot, json) == null) throw BackupDecodeError("shot", id)
-            return shots == null || id in shots
+            // A run's own row too: the run merge may take the one here away,
+            // and then the backup's comes back in either mode (#1262). It holds no curve.
+            return shots == null || id in shots || (shot["runOnly"] as? JsonPrimitive)?.content == "true"
         }
 
         /** The backup shots a plan's step 7 can write, bring-back included, so one read serves either answer. */

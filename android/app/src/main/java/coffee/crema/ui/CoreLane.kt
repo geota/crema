@@ -48,6 +48,12 @@ internal class CoreLane(
     /** One grinder write ([coffee.crema.ble.GrinderBleManager.writeCommand]);
      *  false when it failed (the rest of that output's writes are dropped). */
     private val writeGrinder: suspend (ByteArray) -> Boolean = { false },
+    /** Whether an automatic apply's setting may still be written, asked just
+     *  before its first frame: the switch is on and Brew has the pick. */
+    private val mayWriteGrinderSettings: () -> Boolean = { true },
+    /** It wasn't: the core frees the grinder's request slot
+     *  (`grinder_write_withheld`). */
+    private val grinderWriteWithheld: (() -> String)? = null,
     /** A dose-scale write (#665), on the dose scale's own link. */
     private val writeDoseScale: suspend (ByteArray) -> Boolean = { false },
     /** `Command.ReadState`: read StateInfo and feed it to the core
@@ -231,6 +237,11 @@ internal class CoreLane(
     /** `Command.WriteGrinder`s, in order on one coroutine. */
     private fun executeGrinderWrites(writes: List<Command.WriteGrinder>) {
         scope.launch {
+            if (writes.any { it.content.apply == true } && !mayWriteGrinderSettings()) {
+                log("Grinder: setting write held back (the switch is off or the pick changed)")
+                grinderWriteWithheld?.let { deliver(it()) }
+                return@launch
+            }
             for (w in writes) {
                 val bytes = w.content.data.map { it.toByte() }.toByteArray()
                 val ok = try {

@@ -146,7 +146,7 @@
 		type QuickSaveDeps,
 		type QuickSaveUndo
 	} from '#lib/brew/quick-save.js';
-	import { loadProfile, profileLoadVerdict } from '#lib/brew/load-verdict.js';
+	import { loadProfile, pickBrewProfile, pickBrewRecipe, profileLoadVerdict } from '#lib/brew/load-verdict.js';
 	import { keepToastsAbove } from '#lib/components/shared/toast-inset.svelte.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { getActiveShotStore, getBrewContext, getMachineReadout } from '#lib/state/index.js';
@@ -2005,7 +2005,7 @@
 		grinderApplyNote(
 			ui.grinderApply,
 			app?.grinderApplyFor ?? null,
-			{ beanId: beanLibrary.activeBeanId, grinderId: beanLibrary.activeGrinderId },
+			{ beanId: beanLibrary.activeBeanId, grinderId: beanLibrary.activeGrinderId, recipeId: selection.runnerRecipe?.id ?? null },
 			() => void app?.undoGrinderApply()
 		)
 	);
@@ -2297,7 +2297,7 @@
 			toast.info(verdict.message ?? "Couldn't load the profile");
 			return;
 		}
-		selection.pickProfile(profile.id);
+		if (!pickBrewProfile(profile.id)) return;
 		// Picking a profile resolves the "Select a profile first" blocker
 		// (and any sync-failed banner — the user's natural next move is
 		// to tap Coffee again, which retries the upload).
@@ -2896,7 +2896,7 @@
 				allBeans={allStripBeans}
 				activeRecipeId={manual ? (run.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
 				onSelectRecipe={(id) => {
-					if (!pickLock?.recipesLocked) selection.pickRecipe(id);
+					if (!pickLock?.recipesLocked) pickBrewRecipe(id, { kind: 'favourite' });
 				}}
 				onAllRecipes={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
 				recipesCollapsed={stripPicker?.collapsed ?? false}
@@ -2906,8 +2906,7 @@
 				activeProfileId={profileStore.activeId}
 				activeBeanId={beanLibrary.activeBeanId}
 				onSelectProfile={(id) => {
-					if (pickLock) return;
-					selection.pickProfile(id);
+					if (pickLock || !pickBrewProfile(id)) return;
 					shotStartError = null;
 				}}
 				onSelectBean={(id) => activateBean(id)}
@@ -3141,15 +3140,14 @@
 				quickSheetOpen={quickSheetOpen}
 				onEditProfile={editActiveProfile}
 				onSelectProfile={(id) => {
-					if (pickLock) return;
-					selection.pickProfile(id);
+					if (pickLock || !pickBrewProfile(id)) return;
 					shotStartError = null;
 				}}
 				recipe={recipeHeader}
 				{recipeItems}
 				activeRecipeId={manual ? (run.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
 				{pickLock}
-				onSelectRecipe={(id) => selection.pickRecipe(id)}
+				onSelectRecipe={(id) => pickBrewRecipe(id)}
 				onAddRecipe={() => openRecipeEditor(newRecipeFor(run.recipe?.method ?? 'pourover'), true)}
 				onRecipeLibrary={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
 				onEditRecipe={pickLock?.recipesLocked ? undefined : editSelectedRecipe}

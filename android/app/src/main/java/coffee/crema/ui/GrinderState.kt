@@ -280,7 +280,7 @@ data class LinkedGrinderSettings(
     val settings: coffee.crema.core.GrinderSyncSettings,
 )
 
-/** Brew's grind note for an automatic grinder apply (grind-by-weight GW3). */
+/** Brew's grind note for a bag pick's grinder apply (grind-by-weight GW3). */
 data class GrinderApplyNote(
     /** The core's words, verbatim ("Motto 80 set to 1200 rpm"). */
     val message: String,
@@ -295,12 +295,12 @@ data class GrinderApplyNote(
 /**
  * The note while the apply belongs to what Brew has selected: the pick's bag
  * and grinder. Another bag or grinder since: nothing (the core dropped it
- * and its Undo). Null with no apply.
+ * and its Undo). Null with no apply, or a recipe's ([recipeGrinderNote]).
  */
 fun MainUiState.grinderApplyNote(): GrinderApplyNote? {
     val view = grinderApply ?: return null
     val pick = grinderApplyFor ?: return null
-    if (view.message.isEmpty() || pick.beanId != activeBeanId || pick.grinderId != activeGrinderId) return null
+    if (view.message.isEmpty() || pick.recipeId != null || !hasPick(pick)) return null
     return GrinderApplyNote(
         message = view.message,
         pending = view.status is coffee.crema.core.GrinderApplyStatus.Pending,
