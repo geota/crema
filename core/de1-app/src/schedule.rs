@@ -2737,6 +2737,63 @@ mod tests {
         assert!(!core.accept_power(&token, secs(7 * 3_600 + 4)));
     }
 
+    /// #1029 (1027-5): the scheduled wake binds to the first link that
+    /// reports, and waits there for the DE1's model (the alarm's) or the
+    /// next tick (the tick's). That link dropping meanwhile keeps it: it
+    /// goes out on the next link, once, inside the grace, and not to a
+    /// machine found awake there.
+    #[test]
+    fn a_scheduled_wake_not_out_yet_survives_a_link_drop() {
+        let due = MONDAY + 7 * H;
+        for alarm in [true, false] {
+            for (back, found, expected) in [
+                (due + 60_000, 0, 1),
+                (due + 60_000, 2, 0),
+                (due + SCHEDULE_GRACE_MS + 60_000, 0, 0),
+            ] {
+                let mut core = armed(0);
+                core.set_machine_schedule(wake_only(), due - 60_000);
+                drop_link(&mut core, due - 30_000);
+                if alarm {
+                    alarm_at(&mut core, due, due, due + 1_000);
+                } else {
+                    tick_at(&mut core, due + 1_000);
+                }
+                // A link that reports Sleep and drops before the wake.
+                core.de1_machine_model = None;
+                link_up(&mut core, due + 5_000);
+                let out = report_at(&mut core, 0, due + 6_000);
+                assert!(state_writes(&out).is_empty());
+                drop_link(&mut core, due + 7_000);
+                core.de1_machine_model = Some(1);
+                link_up(&mut core, back);
+                let mut sent = state_writes(&report_at(&mut core, found, back + 1_000)).len();
+                for at in [2_000, 3_000, 40_000] {
+                    sent += state_writes(&tick_at(&mut core, back + at)).len();
+                }
+                assert_eq!(
+                    sent,
+                    expected,
+                    "alarm={alarm} back={} found={found}",
+                    back - due
+                );
+            }
+        }
+    }
+
+    fn drop_link(core: &mut CremaCore, local: i64) {
+        let since = u64::try_from(local - MONDAY).unwrap();
+        let _ = core.on_tick(since);
+        let _ = core.de1_link_lost();
+        core.idle_sleep(IdleSleepInput::Link { ready: false }, since);
+    }
+
+    fn link_up(core: &mut CremaCore, local: i64) {
+        let since = u64::try_from(local - MONDAY).unwrap();
+        let _ = core.on_tick(since);
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, since);
+    }
+
     /// The same for the tick's own wake and the idle timer's sleep: every
     /// write the fence admits, one mechanism.
     #[test]

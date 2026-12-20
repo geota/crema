@@ -48,8 +48,8 @@
 //! profile upload's guard, and a guarded sleep's prepared command. An
 //! intent binds to the link that is up when it is asked (or, asked with no
 //! link, to the next one), state report or not (#1027b review 8): that link
-//! dropping drops it unless its write went out and may be the one lost
-//! (#1027 review 3). Someone at Crema's screen drops a pending sleep:
+//! dropping drops a sleep, and leaves a wake to the next link within its
+//! deadline (#1027 review 3, #1029). Someone at Crema's screen drops a pending sleep:
 //! presence vetoes sleeping the machine, as it restarts the idle countdown.
 //! While an intent stands, the idle-sleep countdown is pinned, so the timer
 //! never doubles a sleep or undoes a wake, and the timer's own Sleep is an
@@ -122,7 +122,7 @@ pub enum PowerEnd {
     /// A newer ask replaced it, or a schedule edit removed it.
     Superseded,
     /// Its link dropped before the machine showed it: a sleep, sent or
-    /// not, or a wake not sent (a sent wake gets one more try).
+    /// not, or a wake already sent twice.
     LinkLost,
     /// Someone at Crema's screen (a sleep only).
     Attended,
@@ -818,9 +818,11 @@ impl CremaCore {
     }
 
     /// The link is going: the command on its way with it is forgotten, and
-    /// an intent bound to it is dropped, unless it is a wake whose command
-    /// went out on it and may be the one lost, which waits for the next
-    /// link (once), going out only to a machine seen asleep there. A sleep
+    /// a sleep bound to it is dropped. A wake waits for the next link, inside
+    /// its deadline, going out only to a machine seen asleep there: one not
+    /// out yet (#1029 1027-5: a sleep's report, the DE1's model or the next
+    /// tick was still due) as it stands, and one whose command went out, and
+    /// may be the one lost, once more ([`POWER_MAX_SENDS`]). A sleep
     /// is never sent again: one that went out unseen could undo a wake at
     /// the machine's button during the drop (decaid wakes only a machine it
     /// sees asleep, and never resends a sleep). Call before the generation
@@ -837,10 +839,7 @@ impl CremaCore {
         if intent.link != Some(link) {
             return;
         }
-        if intent.action == PowerAction::Wake
-            && intent.sent_on == Some(link)
-            && intent.sends < POWER_MAX_SENDS
-        {
+        if intent.action == PowerAction::Wake && intent.sends < POWER_MAX_SENDS {
             intent.link = None;
         } else {
             self.end_power(PowerEnd::LinkLost);
@@ -1518,5 +1517,82 @@ mod tests {
         );
         let out = report(&mut core, IDLE, 3_000);
         assert_eq!(sleeps(&out), 0);
+    }
+
+    /// #1029 (1027-10): with transport admission on, the idle timer's own
+    /// Sleep is prepared like any other, and refused at transport entry once
+    /// a shot started, or someone touched the screen, while it was queued.
+    #[test]
+    fn a_queued_idle_sleep_is_checked_again_at_transport() {
+        let due = 1_000 + 30 * MIN;
+        for (change, accepted) in [("none", true), ("shot", false), ("touch", false)] {
+            let mut core = linked(IDLE);
+            core.set_power_transport_admission(true);
+            assert_eq!(idle_ticks(&mut core, 1_000, due), 0);
+            let _ = core.on_tick(due);
+            let out = core.idle_sleep(IdleSleepInput::Tick, due);
+            assert_eq!(sleeps(&out), 1);
+            let token = out
+                .events
+                .iter()
+                .find_map(|e| match e {
+                    crate::Event::PowerAdmission { token } => Some(token.clone()),
+                    _ => None,
+                })
+                .expect("prepared");
+            match change {
+                "shot" => {
+                    report(&mut core, ESPRESSO, due + 500);
+                }
+                "touch" => {
+                    core.idle_sleep(
+                        IdleSleepInput::Activity {
+                            kind: IdleActivity::Touch,
+                        },
+                        due + 500,
+                    );
+                }
+                _ => {}
+            }
+            let at = Duration::from_millis(due + 1_000);
+            assert_eq!(core.accept_power(&token, at), accepted, "{change}");
+        }
+    }
+
+    /// #1029 (1027-5): a Wake asked while a Sleep is on its way waits for
+    /// the Sleep's report. The link dropping first keeps it: the reconnect
+    /// finds the machine asleep and wakes it, or awake (the Sleep was the one
+    /// lost) and sends nothing. Past its deadline it is gone.
+    #[test]
+    fn a_wake_waiting_on_a_sleep_survives_the_link() {
+        for (found, back_ms, expected) in [(SLEEP, 4_000, 1), (IDLE, 4_000, 0), (SLEEP, 70_000, 0)]
+        {
+            let mut core = linked(IDLE);
+            assert_eq!(core.headless_sleep(secs(1)).0, HeadlessOutcome::Sent);
+            let ask = core.headless_wake_until(secs(2), false, None);
+            assert_eq!(ask.outcome, HeadlessOutcome::NotReady);
+            drop_and_return(&mut core, 3_000);
+            let id = ask.intent.expect("it stands");
+            assert_eq!(core.power_status(id), PowerStatus::Waiting);
+            let _ = core.on_tick(back_ms);
+            let out = report(&mut core, found, back_ms);
+            assert_eq!(wakes(&out), expected, "{found:?} at {back_ms}");
+            assert_eq!(sleeps(&out), 0);
+            // Once: the report that follows sends no second one.
+            assert_eq!(wakes(&report(&mut core, [0, 1], back_ms + 500)), 0);
+        }
+    }
+
+    /// The resend is still one: a wake that went out on two links is dropped
+    /// with the second.
+    #[test]
+    fn a_wake_sent_twice_is_not_sent_on_a_third_link() {
+        let mut core = linked(SLEEP);
+        assert_eq!(wakes(&core.headless_wake(secs(2), false).1), 1);
+        drop_and_return(&mut core, 3_000);
+        assert_eq!(wakes(&report(&mut core, SLEEP, 4_000)), 1);
+        drop_and_return(&mut core, 5_000);
+        assert_eq!(wakes(&report(&mut core, SLEEP, 6_000)), 0);
+        assert!(core.power_intent().is_none());
     }
 }

@@ -452,14 +452,31 @@ class HeadlessWindow(private val port: WindowPort) {
                 deadline = port.now() + WAKING_TIMEOUT_MS
             }
             Phase.Awake -> if (asleep) {
-                port.log("Headless window $windowId: the DE1 is asleep")
-                end()
-                return
+                if (!wakeStands()) {
+                    port.log("Headless window $windowId: the DE1 is asleep")
+                    end()
+                    return
+                }
+                // Keep awake, asked as the core's Sleep was landing: this is
+                // that Sleep's report, not the end. The core wakes the DE1
+                // again (drive sees it go out).
+                port.log("Headless window $windowId: the DE1 fell asleep before Keep awake, waking it")
+                phase = Phase.Connecting
+                deadline = port.now() + WAKING_TIMEOUT_MS
             }
             else -> Unit
         }
         drive()
     }
+
+    /** The window's newest ask is a wake the DE1 hasn't answered yet, as the
+     *  core has it now (#1029 1027b-10). */
+    private fun wakeStands(): Boolean = !reason.sleep && intent?.let {
+        when (port.status(it)) {
+            PowerStatus.Waiting, PowerStatus.Sent -> true
+            else -> false
+        }
+    } == true
 
     /** The core's time to ready, whole minutes, null when not heating. */
     fun onTimeToReady(minutes: Int?) {

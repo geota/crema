@@ -237,8 +237,15 @@ class HeadlessWindowTest {
             admit(prepared = false)
         }
 
-        /** The core's side of the link: a drop ends an intent bound to it,
-         *  but a sent wake, which may go out once more on the next. */
+        /** The idle timer ran out: the core's own Sleep is on its way. */
+        fun idleSleep() {
+            inFlight = true
+            flight = true
+            writes += "sleep"
+        }
+
+        /** The core's side of the link: a drop ends a sleep bound to it; a
+         *  wake waits for the next (a sent one goes out once more). */
         fun link(ready: Boolean) {
             linkReady = ready
             if (ready) return
@@ -247,7 +254,7 @@ class HeadlessWindowTest {
             flight = null
             val i = intent ?: return
             if (!i.bound) return
-            if (i.sentOnLink && !i.sleep) {
+            if (!i.sleep) {
                 i.sentOnLink = false
                 i.bound = false
             } else {
@@ -1147,6 +1154,41 @@ class HeadlessWindowTest {
         assertEquals(HeadlessWindow.Phase.Waking, window.phase)
         report(asleep = false)
         assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+    }
+
+    /** #1029 (1027b-10): Keep awake as the idle timer's Sleep is landing.
+     *  The Sleep's report doesn't end the window: the core wakes the DE1
+     *  again and the window follows it. [late]: the core had that report, and
+     *  sent the wake, before the window heard it. */
+    @Test
+    fun keep_awake_as_the_idle_sleep_lands_wakes_the_de1_again() {
+        for (late in listOf(false, true)) {
+            val port = FakePort()
+            val window = HeadlessWindow(port)
+            fun report(asleep: Boolean) {
+                port.report(asleep)
+                window.onMachineState(asleep)
+            }
+            window.start(WindowReason.WidgetWake, builtSession = true, appInFront = false)
+            port.link(true)
+            window.onLink(true)
+            report(true)
+            report(false)
+            port.idleSleep()
+            if (late) port.report(true)
+            window.keepAwake(window.windowId)
+            if (late) window.onMachineState(true) else report(true)
+            assertEquals(listOf("wake", "sleep", "wake"), port.writes, "late=$late")
+            assertEquals(HeadlessWindow.Phase.Waking, window.phase, "late=$late")
+            assertEquals(0, port.calls.count { it == "endSession" }, "late=$late")
+            report(false)
+            assertEquals(HeadlessWindow.Phase.Awake, window.phase, "late=$late")
+            // Answered: the next Sleep ends the window as before.
+            port.idleSleep()
+            report(true)
+            assertNull(window.phase, "late=$late")
+            assertEquals(1, port.calls.count { it == "endSession" }, "late=$late")
+        }
     }
 
     /** Sleep now the core can't take yet (a profile upload's guard) waits in
