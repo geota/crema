@@ -1,0 +1,96 @@
+package coffee.crema.ui
+
+import android.os.SystemClock
+import coffee.crema.core.CalibrationPoint
+import coffee.crema.core.CremaBridge
+import coffee.crema.core.Event
+import coffee.crema.core.SteamCalibration
+import coffee.crema.settings.SteamCalibrationStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+/**
+ * Steam from milk weight on this device (#848). The core weighs, computes and
+ * writes the steam time; this keeps its view in [MainUiState.steamMilk], saves
+ * the calibration and the recorded stops on each change, and turns the
+ * calibration sheet's taps into core calls. A remote's own core says nothing
+ * here: it shows the hub's view and changes nothing.
+ */
+internal class SteamMilkController(
+    private val scope: CoroutineScope,
+    private val lane: CoreLane,
+    private val bridge: CremaBridge,
+    private val store: SteamCalibrationStore,
+    private val uiState: () -> MainUiState,
+    private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
+    private val log: (String) -> Unit,
+    private val elapsedMs: () -> Long = SystemClock::elapsedRealtime,
+    private val wallMs: () -> Long = System::currentTimeMillis,
+) {
+    init {
+        lane.on<Event.SteamFromMilk> { e ->
+            if (remote()) return@on
+            val view = e.content.view
+            val appliedAt = view.appliedAtMs?.let { wallMs() - (elapsedMs() - it) }
+            update { it.copy(view = view, appliedAtWallMs = appliedAt) }
+            // The first view after a connect follows the DE1's serial.
+            refreshPoints()
+        }
+        lane.on<Event.SteamStopRecorded> { e ->
+            if (!remote()) update { it.copy(lastStop = e.content.record) }
+        }
+        lane.on<Event.SteamCalibrationChanged> {
+            if (remote()) return@on
+            refreshPoints()
+            scope.launch {
+                runCatching { store.save(bridge::steamCalibrationJson) }
+                    .onFailure { log("Steam calibration save failed: ${it.message}") }
+            }
+        }
+    }
+
+    private fun remote() = uiState().mirror != null
+
+    private fun update(edit: (SteamMilkUi) -> SteamMilkUi) = updateUi { it.copy(steamMilk = edit(it.steamMilk)) }
+
+    /** The stored calibration into the core, at startup. */
+    suspend fun seed() = store.seed { document -> lane.deliver(bridge.loadSteamCalibrationJson(document)) }
+
+    /** Read the connected DE1's points again. */
+    fun refreshPoints() {
+        val points = runCatching {
+            coreJson.decodeFromString(SteamCalibration.serializer(), bridge.steamCalibrationPointsJson()).points
+        }.getOrElse {
+            log("Steam calibration read failed: ${it.message}")
+            return
+        }
+        update { it.copy(points = points) }
+    }
+
+    /** Save [point] to the connected DE1's calibration. The core's reason when it refuses, else null. */
+    fun addPoint(point: CalibrationPoint): String? {
+        if (remote()) return null
+        val output = runCatching { bridge.addSteamCalibrationPoint(coreJson.encodeToString(CalibrationPoint.serializer(), point)) }
+            .getOrElse {
+                log("Steam calibration point refused: ${it.message}")
+                return it.message ?: "Couldn't save this point."
+            }
+        lane.deliver(output)
+        // A DE1 whose serial reads 0 changes without an event.
+        refreshPoints()
+        return null
+    }
+
+    /** Remove the connected DE1's point made at [atMs]. */
+    fun removePoint(atMs: Long) {
+        if (remote()) return
+        lane.route("Remove steam calibration point") { bridge.removeSteamCalibrationPoint(atMs) }
+        refreshPoints()
+    }
+
+    /** Erase all data, the memory half: an empty document in the core. */
+    fun eraseInMemory() {
+        lane.route("Clear steam calibration") { bridge.loadSteamCalibrationJson(null) }
+        update { SteamMilkUi(view = it.view, appliedAtWallMs = it.appliedAtWallMs) }
+    }
+}

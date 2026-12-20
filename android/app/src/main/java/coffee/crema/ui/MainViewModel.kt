@@ -444,6 +444,7 @@ class MainViewModel @JvmOverloads constructor(
     /** The learned warm-ups (#671): device-local, never in a backup. */
     private val warmupModelStore = coffee.crema.settings.WarmupModelStore(app)
     private val milkLeadStore = coffee.crema.settings.MilkLeadStore(app)
+    private val steamCalibrationStore = coffee.crema.settings.SteamCalibrationStore(app)
     /** This cup (#662), saved until it ends; device-local, never in a backup. */
     private val cupStore = coffee.crema.settings.CupStore(app)
     /** Water accumulation and the maintenance readouts ([MaintenanceController]). */
@@ -1634,6 +1635,17 @@ class MainViewModel @JvmOverloads constructor(
         onStatus = { line -> appendLog(line) },
     )
 
+    /** Steam from milk weight (#848): the view, the calibration and its store. */
+    internal val steamMilk = SteamMilkController(
+        scope = viewModelScope,
+        lane = lane,
+        bridge = bridge,
+        store = steamCalibrationStore,
+        uiState = { _ui.value },
+        updateUi = { transform -> _ui.update(transform) },
+        log = { appendLog(it) },
+    )
+
     private val thermometerController: ThermometerController = ThermometerController(
         scope = viewModelScope,
         lane = lane,
@@ -2521,6 +2533,10 @@ class MainViewModel @JvmOverloads constructor(
                 if (!coffee.crema.saver.SaverFolder(app).cleanupAtLoad()) {
                     notifyUser("Couldn't clear temporary screensaver photos; cleanup will be retried")
                 }
+                // The steam calibration (#848) before the settings, whose load
+                // starts the DE1's connect.
+                runCatching { steamMilk.seed() }
+                    .onFailure { appendLog("Steam calibration load failed: ${it.message}") }
                 library.loadLibrary()
                 loadPrefs()
                 // Grinder records and bag grinds (#488): once the library and the
@@ -5428,6 +5444,8 @@ class MainViewModel @JvmOverloads constructor(
         // later save would write its address back.
         thermometerController.forget()
         lane.post { runCatching { bridge.loadMilkLeadJson(null) } }
+        // Nor the steam calibration and its stops (#848).
+        steamMilk.eraseInMemory()
         // This cup goes with the rest (#662): the core starts an empty one.
         lane.post { runCatching { lane.applyJson(bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong())) } }
         // Every preference back to its default in memory too (barista name,
@@ -5472,6 +5490,7 @@ class MainViewModel @JvmOverloads constructor(
         flowCalibrationStore.erase()
         warmupModelStore.erase()
         milkLeadStore.erase()
+        steamCalibrationStore.erase()
         cupStore.erase()
         // Sign-ins are personal data too (review 05 P2-1), and so are the
         // sync logs, settings and cursors (final review 04 P3-3).

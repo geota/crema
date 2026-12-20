@@ -1,0 +1,164 @@
+package coffee.crema.ui
+
+import android.app.Application
+import androidx.lifecycle.ViewModelStore
+import coffee.crema.core.CalibrationPoint
+import coffee.crema.core.CalibrationSource
+import coffee.crema.core.NotificationSource
+import coffee.crema.core.SteamMilkStatus
+import coffee.crema.core.SteamMilkView
+import coffee.crema.settings.SteamCalibrationStore
+import java.io.File
+import org.junit.After
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The steam calibration on the device that holds the DE1 (#848): kept per
+ * serial across a relaunch, never for a DE1 whose serial reads 0, and gone
+ * with Erase all data.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class SteamMilkVmTest {
+    private var store = ViewModelStore()
+
+    @After fun tearDown() = VmHarness.end(store)
+
+    private fun launch(): MainViewModel = VmHarness.build(store).also {
+        VmHarness.awaitStartupLoaded(it)
+        settle(it)
+    }
+
+    private fun relaunch(): MainViewModel {
+        VmHarness.end(store)
+        store = ViewModelStore()
+        return launch()
+    }
+
+    private fun settle(vm: MainViewModel) {
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+    }
+
+    private fun feed(vm: MainViewModel, source: NotificationSource, data: ByteArray, atMs: Int) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(source, data, atMs.toULong()))
+        settle(vm)
+    }
+
+    /** The DE1 reports [serial]: 4 bytes of length and address, the value (LE). */
+    private fun serial(vm: MainViewModel, serial: Int, atMs: Int = 0) {
+        val reply = ByteArray(20).also {
+            it[0] = 4
+            it[1] = 0x80.toByte(); it[2] = 0x38; it[3] = 0x30
+            for (i in 0..3) it[4 + i] = (serial shr (8 * i)).toByte()
+        }
+        feed(vm, NotificationSource.DE1_MMR_READ, reply, atMs)
+        vm.steamMilk.refreshPoints()
+        settle(vm)
+    }
+
+    private fun steam(vm: MainViewModel, fromMs: Int) {
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0), fromMs)
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(5, 7), fromMs + 1_000)
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0), fromMs + 21_000)
+    }
+
+    private val point = CalibrationPoint(flowMlS = 1.2f, milkG = 150f, seconds = 36f, finishC = 60f, atMs = 7, source = CalibrationSource.Guided)
+    private val file get() = File(VmHarness.app().filesDir, SteamCalibrationStore.FILE_NAME)
+    private fun saved() = file.takeIf { it.exists() }?.readText().orEmpty()
+
+    @Test
+    fun `a point and a stop come back after a relaunch, for their own DE1 only`() {
+        val vm = launch()
+        serial(vm, SERIAL)
+        assertNull(vm.steamMilk.addPoint(point))
+        steam(vm, 1_000)
+        assertNotNull(vm.ui.value.steamMilk.lastStop, "the stop was recorded")
+        VmHarness.idleUntil("both saved") { "\"milkG\":150" in saved() && "steamingS" in saved() }
+
+        val again = relaunch()
+        assertEquals(emptyList(), again.ui.value.steamMilk.points, "no DE1 yet")
+        serial(again, SERIAL)
+        assertEquals(listOf(point), again.ui.value.steamMilk.points)
+        assertTrue("steamingS" in again.bridgeForTest.steamCalibrationJson(), "its stop too")
+
+        val other = relaunch()
+        serial(other, SERIAL + 1)
+        assertEquals(emptyList(), other.ui.value.steamMilk.points, "another DE1 starts with none")
+    }
+
+    @Test
+    fun `a DE1 whose serial reads 0 is never saved`() {
+        val vm = launch()
+        serial(vm, 0)
+        assertNull(vm.steamMilk.addPoint(point))
+        steam(vm, 1_000)
+        assertEquals(listOf(point), vm.ui.value.steamMilk.points, "it works for this link")
+        // A save that is made holds nothing of it.
+        assertFalse("\"0\"" in vm.bridgeForTest.steamCalibrationJson())
+        assertFalse("milkG" in saved() || "steamingS" in saved())
+        val again = relaunch()
+        serial(again, 0)
+        assertEquals(emptyList(), again.ui.value.steamMilk.points)
+    }
+
+    @Test
+    fun `a removed point stays removed`() {
+        val vm = launch()
+        serial(vm, SERIAL)
+        vm.steamMilk.addPoint(point)
+        vm.steamMilk.addPoint(point.copy(atMs = 8, milkG = 200f, seconds = 48f))
+        vm.steamMilk.removePoint(7)
+        settle(vm)
+        VmHarness.idleUntil("saved") { "200" in saved() && "\"milkG\":150" !in saved() }
+        val again = relaunch()
+        serial(again, SERIAL)
+        assertEquals(listOf(8L), again.ui.value.steamMilk.points.map { it.atMs })
+    }
+
+    @Test
+    fun `a point the core refuses comes back with its reason`() {
+        val vm = launch()
+        assertNotNull(vm.steamMilk.addPoint(point), "no DE1")
+        serial(vm, SERIAL)
+        for (i in 1..4) assertNull(vm.steamMilk.addPoint(point.copy(flowMlS = 0.5f + 0.3f * i, atMs = i.toLong())))
+        assertTrue("four flows" in vm.steamMilk.addPoint(point.copy(flowMlS = 2.4f, atMs = 9))!!)
+    }
+
+    @Test
+    fun `Erase all data forgets the calibration, in memory and on disk`() {
+        val vm = launch()
+        serial(vm, SERIAL)
+        vm.steamMilk.addPoint(point)
+        VmHarness.idleUntil("saved") { "\"milkG\":150" in saved() }
+        val erased = vm.eraseAll()
+        VmHarness.onMain("the erase finished") { erased.join() }
+        settle(vm)
+        assertEquals(emptyList(), vm.ui.value.steamMilk.points)
+        assertFalse("milkG" in vm.bridgeForTest.steamCalibrationJson())
+        assertFalse("milkG" in saved())
+    }
+
+    @Test
+    fun `the view's time is kept in wall-clock time`() {
+        val vm = launch()
+        val view = SteamMilkView(status = SteamMilkStatus.Set, milkG = 142f, seconds = 34f, appliedS = 34f, appliedMilkG = 142f, appliedAtMs = android.os.SystemClock.elapsedRealtime() - 60_000)
+        val json = coreJson.encodeToString(SteamMilkView.serializer(), view)
+        val before = System.currentTimeMillis()
+        VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"SteamFromMilk","content":{"view":$json}}],"commands":[]}""")
+        settle(vm)
+        assertEquals(view, vm.ui.value.steamMilk.view)
+        val ago = before - vm.ui.value.steamMilk.appliedAtWallMs!!
+        assertTrue(ago in 55_000..61_000, "applied $ago ms ago")
+    }
+
+    private companion object { const val SERIAL = 4242 }
+}
