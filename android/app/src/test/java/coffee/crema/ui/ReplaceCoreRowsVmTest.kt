@@ -160,4 +160,126 @@ class ReplaceCoreRowsVmTest {
         VmHarness.restore(vm, backup, MainViewModel.RestoreMode.MERGE)
         coreNote(vm, id)
     }
+
+    /** [zip] with each backup line passed through [line]. */
+    private fun rewrite(zip: ByteArray, line: (String) -> List<String>): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipInputStream(zip.inputStream()).use { zin ->
+            java.util.zip.ZipOutputStream(out).use { zout ->
+                while (true) {
+                    val e = zin.nextEntry ?: break
+                    var bytes = zin.readBytes()
+                    if (e.name.endsWith(".jsonl")) bytes = bytes.toString(Charsets.UTF_8).lines().flatMap(line).joinToString("\n").toByteArray()
+                    zout.putNextEntry(java.util.zip.ZipEntry(e.name))
+                    zout.write(bytes)
+                    zout.closeEntry()
+                }
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun obj(line: String) = Json.parseToJsonElement(line).jsonObject
+
+    /** A shot from before the recipe boot: a flat row. */
+    private fun flatShot(vm: MainViewModel, id: String, at: Long) {
+        val history = VmHarness.library(vm).historyStoreForTest
+        val shot = coffee.crema.history.StoredShot(
+            id = id, completedAtMs = at, durationMs = 29_400, profileId = "p-1", profileName = "Example profile",
+            doseG = 18f, doseSource = "scale", yieldG = 36f, yieldTargetG = 36f,
+        )
+        assertTrue(kotlinx.coroutines.runBlocking { history.save(listOf(shot)) }, "the flat shot")
+        VmHarness.idleUntil("the flat row") { vm.ui.value.history[id] != null }
+    }
+
+    @Test fun `a Replace that changes a recipe shot's note also brings back an older flat shot missing here`() {
+        val vm = session()
+        val id = recipeShot(vm)
+        flatShot(vm, "shot-old", 1_600_000_000_000)
+        val library = VmHarness.library(vm)
+        VmHarness.onMain("note") { library.updateShot(id, 0, "In the backup") }
+        VmHarness.idleUntil("the note") { coreNote(vm, id) == "In the backup" }
+        // The backup also holds an older flat shot this device never had.
+        val backup = rewrite(assertNotNull(VmHarness.backupBytes(vm))) { line ->
+            when {
+                "\"id\":\"shot-old\"" in line -> listOf(line, line.replace("shot-old", "shot-older").replace("1600000000000", "1590000000000"))
+                line.startsWith("{\"kind\":\"crema-backup/v1\"") -> listOf(Regex("\"shotCount\":(\\d+)").replace(line) { "\"shotCount\":${it.groupValues[1].toInt() + 1}" })
+                else -> listOf(line)
+            }
+        }
+        VmHarness.onMain("note") { library.updateShot(id, 0, "Changed here") }
+        VmHarness.idleUntil("the note") { coreNote(vm, id) == "Changed here" }
+
+        VmHarness.restore(vm, backup, MainViewModel.RestoreMode.WIPE)
+        assertEquals("In the backup", coreNote(vm, id))
+        assertNotNull(VmHarness.wholeOrNull(vm, "shot-older"), "the older shot is restored")
+        assertNotNull(VmHarness.wholeOrNull(vm, "shot-old"))
+    }
+
+    @Test fun `a Replace from a backup with no curve keeps the recipe shot's curve here`() {
+        val vm = session()
+        val id = recipeShot(vm)
+        val library = VmHarness.library(vm)
+        VmHarness.onMain("note") { library.updateShot(id, 0, "In the backup") }
+        VmHarness.idleUntil("the note") { coreNote(vm, id) == "In the backup" }
+        val backup = rewrite(assertNotNull(VmHarness.backupBytes(vm))) { line ->
+            if ("\"id\":\"$id\"" !in line || "\"record\"" !in line) listOf(line)
+            else {
+                val o = obj(line)
+                val noCurve = kotlinx.serialization.json.JsonObject(o.getValue("record").jsonObject + ("samples" to kotlinx.serialization.json.JsonArray(emptyList())))
+                listOf(kotlinx.serialization.json.JsonObject(o + ("record" to noCurve)).toString())
+            }
+        }
+        VmHarness.onMain("note") { library.updateShot(id, 0, "Changed here") }
+        VmHarness.idleUntil("the note") { coreNote(vm, id) == "Changed here" }
+
+        VmHarness.restore(vm, backup, MainViewModel.RestoreMode.WIPE)
+        // coreNote checks the curve is still inline.
+        assertEquals("In the backup", coreNote(vm, id))
+        assertEquals(1, VmHarness.whole(vm, id).samples.size)
+    }
+
+    @Test fun `a restore waits for a recipe shot still being saved, before it changes anything`() {
+        val vm = session()
+        // From before the recipe's shot: the Replace only removes its row, and overwrites none in the core's shape.
+        flatShot(vm, "shot-old", 1_600_000_000_000)
+        val empty = assertNotNull(VmHarness.backupBytes(vm))
+        recipeShot(vm)
+        val library = VmHarness.library(vm)
+        val before = VmHarness.rows(vm).map { it.id }
+        library.historyStoreForTest.recipeHeadPending = { true }
+        try {
+            VmHarness.onMain("the restore's plan") { vm.restoreBackupBytes(empty, MainViewModel.RestoreMode.WIPE) }
+            runCatching { VmHarness.idleUntil("the restore stops") { vm.ui.value.userMessages.any { it.startsWith("Restore stopped") } } }
+                .onFailure { throw AssertionError("said ${vm.ui.value.userMessages.takeLast(4)}, report ${vm.ui.value.restoreReport}", it) }
+        } finally {
+            library.historyStoreForTest.recipeHeadPending = { false }
+        }
+        val said = vm.ui.value.userMessages.last { it.startsWith("Restore stopped") }
+        assertEquals("Restore stopped at shots: a recipe shot is still being saved; try again in a moment. Nothing was changed.", said)
+        assertEquals(before, VmHarness.rows(vm).map { it.id })
+    }
+
+    @Test fun `a flat row the history refuses at step 7 stops the restore and says why`() {
+        val vm = session()
+        flatShot(vm, "shot-old", 1_600_000_000_000)
+        val library = VmHarness.library(vm)
+        VmHarness.onMain("note") { library.updateShot("shot-old", 0, "In the backup") }
+        VmHarness.idleUntil("the note") { library.findShot("shot-old")!!.notes == "In the backup" }
+        val backup = assertNotNull(VmHarness.backupBytes(vm))
+        VmHarness.onMain("note") { library.updateShot("shot-old", 0, "Changed here") }
+        VmHarness.idleUntil("the note") { library.findShot("shot-old")!!.notes == "Changed here" }
+        // A capture turns up after the check before step 1: the store refuses the flat edit.
+        val history = library.historyStoreForTest
+        library.afterRestoreSeries = { history.recipeHeadPending = { true } }
+        try {
+            VmHarness.onMain("the restore's plan") { vm.restoreBackupBytes(backup, MainViewModel.RestoreMode.WIPE) }
+            VmHarness.idleUntil("the restore stops") { vm.ui.value.userMessages.any { it.startsWith("Restore stopped") } }
+        } finally {
+            library.afterRestoreSeries = null
+            history.recipeHeadPending = { false }
+        }
+        val said = vm.ui.value.userMessages.last { it.startsWith("Restore stopped") }
+        assertTrue(said.startsWith("Restore stopped at shots: the history refused the backup’s shots (Recipe capture is pending)"), said)
+    }
 }
