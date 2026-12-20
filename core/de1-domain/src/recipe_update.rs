@@ -115,6 +115,17 @@ fn same_yield(a: YieldTarget, b: YieldTarget) -> bool {
     }
 }
 
+/// Whether `cup` is only the grams of the recipe's ratio: a row from a build
+/// that doesn't keep the mode. Without a dose it can't be told, so it counts.
+fn is_ratio_in_grams(recipe: YieldTarget, cup: YieldTarget, dose: Option<f32>) -> bool {
+    match (recipe, cup) {
+        (YieldTarget::Ratio(r), YieldTarget::Grams(g)) => {
+            usable(dose).is_none_or(|d| (r * d - g).abs() < 0.5)
+        }
+        _ => false,
+    }
+}
+
 /// A linked shot row's numbers, read leniently: a row may be from any build.
 struct Shot {
     /// Grams in, and `scale`, `typed` or `profile`.
@@ -233,6 +244,7 @@ impl Rows<'_> {
         // The recipe asked for one target and the cup ran with another.
         if let (Some(r), Some(cup)) = (recipe_y, shot.asked)
             && !same_yield(r, cup)
+            && !is_ratio_in_grams(r, cup, shot.dose.or(asked.dose_g))
         {
             if now_y.is_some_and(|n| same_yield(n, cup)) {
                 return;

@@ -204,6 +204,23 @@ fn a_weighed_dose_ticks_nothing() {
     }
 }
 
+/// Not every build keeps the yield's mode on a row: the grams of the recipe's
+/// own ratio aren't the person's change.
+#[test]
+fn a_ratio_stored_as_grams_is_not_a_change() {
+    let recipe = drink(ratio(2.0));
+    let run = run_of(&recipe, json!([shot_part()]));
+    for (dose, asked, ticked) in [
+        (json!(18.2), 36.4, false),
+        (json!(null), 36.0, false),
+        (json!(18.2), 45.0, true),
+    ] {
+        let shot = json!({"id": "shot:1", "yieldTarget": asked, "metadata": {"dose": dose, "yieldOut": 45.0}});
+        let d = diff(&recipe, &run, &[shot]);
+        assert_eq!(d.rows.iter().any(|r| r.default_ticked), ticked, "{d:?}");
+    }
+}
+
 /// The recipe follows its profile's yield: the record can't say whether the
 /// cup's target is the profile's or the person's.
 #[test]

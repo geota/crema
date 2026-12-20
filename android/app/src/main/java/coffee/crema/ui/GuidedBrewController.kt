@@ -101,6 +101,18 @@ internal class GuidedBrewController(
         clock = System::currentTimeMillis,
     )
 
+    /** "Update … from this" (#863), over the same store as the editor. */
+    val docUpdates = coffee.crema.ui.recipes.RecipeUpdates(
+        core = { f: String, j: String -> coffee.crema.core.recipeCall(f, j) },
+        facts = ::recipeFacts,
+        units = { coffee.crema.core.ViewUnits(weight = uiState().weightUnit, temp = uiState().tempUnit) },
+        // A built-in is read-only: never offered.
+        docOf = { id -> if (recipes.isBuiltin(id)) null else recipes.docJson(id) },
+        putDoc = { json -> recipes.putDoc(json).also { ok -> if (ok) syncLibrary() } },
+        notify = notify,
+        clock = System::currentTimeMillis,
+    )
+
     /** What the editor checks a recipe against: the library's ids and the scales connected now. */
     private fun recipeFacts(): coffee.crema.core.RecipeFacts {
         val s = uiState()
