@@ -6,10 +6,14 @@ import coffee.crema.core.HistoryRowIn
 import coffee.crema.core.shotSummary
 import coffee.crema.persist.SafeFile
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.float
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -171,23 +175,68 @@ internal class RecipeCaptureJournal(private val file: File) {
             return existing
         }
         // Durable before the rename can fail: never delete this copy on error.
-        FileOutputStream(staged).use { out ->
-            out.write(item.raw.toByteArray(Charsets.UTF_8))
-            out.flush()
-            out.fd.sync()
-        }
+        writeStaged(item)
         promote()
         return item
     }
 
+    /** The store refused [item] (#1187): its plain shot takes its place in
+     * one rename, so a kill leaves one or the other, never neither. */
+    fun replace(item: Item, payload: JsonObject): Item {
+        check(!item.unowned && read()?.raw == item.raw) { "Recipe journal changed before its replacement" }
+        val next = Item(buildJsonObject {
+            put("tab", "$RECIPE_UNOWNED_TAB${item.sourceId}")
+            put("seq", 1)
+            put("atMs", item.envelope.getValue("atMs"))
+            put("unowned", payload)
+        }.toString())
+        writeStaged(next)
+        promote()
+        return next
+    }
+
+    private val aside = File(file.parentFile, REFUSED_NAME)
+
+    /**
+     * Keep a refused entry as it was, for a report (#1187): nothing reads it
+     * back or waits on it. One that held only the session's state replaces
+     * the last such one: a refused state can be refused again at every cup
+     * change.
+     */
+    fun setAside(id: String, atMs: Long, reason: String, entry: JsonElement, stateOnly: Boolean) {
+        val kept = runCatching { Json.parseToJsonElement(aside.readText()).jsonArray }.getOrNull().orEmpty().filter {
+            val o = it as? JsonObject
+            o?.get("id") != JsonPrimitive(id) && !(stateOnly && o?.get("stateOnly") == JsonPrimitive(true))
+        }
+        val added = buildJsonObject {
+            put("id", id)
+            put("at", atMs)
+            put("reason", reason)
+            put("stateOnly", stateOnly)
+            put("entry", entry)
+        }
+        SafeFile.writeBytes(aside, JsonArray(kept + added).toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun writeStaged(item: Item) = FileOutputStream(staged).use { out ->
+        out.write(item.raw.toByteArray(Charsets.UTF_8))
+        out.flush()
+        out.fd.sync()
+    }
+
     fun retire(item: Item) {
         check(read()?.raw == item.raw) { "Recipe journal changed before retirement" }
+        // First a replacement whose rename failed: promoted later, it would
+        // deliver the retired shot again.
+        Files.deleteIfExists(staged.toPath())
         Files.delete(file.toPath())
         check(read() == null) { "Recipe journal could not be retired" }
     }
 
     companion object {
         const val FILE_NAME = "recipeCapturePending.json"
+        /** The refused entries set aside. */
+        const val REFUSED_NAME = "recipeCaptureRefused.json"
     }
 }
 
@@ -204,7 +253,14 @@ internal class RecipeCaptureCut(
     private val library: LibraryStore.RecipeCut,
     private val onReceipt: (Receipt) -> Unit = {},
     private val onOrdinaryRow: (String) -> Unit = {},
+    private val onRefused: (String) -> Unit = {},
 ) {
+    companion object {
+        /** Test seam: the store's refusal of the next apply, with this reason. */
+        @androidx.annotation.VisibleForTesting
+        @Volatile internal var refuseForTest: () -> String? = { null }
+    }
+
     private fun decode(raw: String) = Json.parseToJsonElement(raw)
     private fun state(raw: String): JsonObject = decode(raw).jsonObject
     private fun JsonObject.kind() = getValue("state").jsonPrimitive.content
@@ -212,8 +268,13 @@ internal class RecipeCaptureCut(
         "Recipe capture blocked: ${result["reason"]?.jsonPrimitive?.content ?: "unknown result"}",
     )
 
-    /** A durable acknowledgement, including exact proof to retain with an abort handle. */
-    data class Receipt(val item: RecipeCaptureJournal.Item, val abortProof: JsonObject?)
+    /**
+     * A durable acknowledgement, including exact proof to retain with an abort
+     * handle. [refused]: the store refused the capture (#1187). It is set
+     * aside, the old checkpoint stands, and [item] is its plain shot's
+     * delivery when it held one. Either keeps the capture's `sourceId`.
+     */
+    data class Receipt(val item: RecipeCaptureJournal.Item, val abortProof: JsonObject?, val refused: String? = null)
 
     /** Recovery always uses the original stored RPC identity and the current
      * durable library cut, and the same steps as [commit]: [onDurable] (the
@@ -313,6 +374,48 @@ internal class RecipeCaptureCut(
         return Receipt(item, null).also(onReceipt)
     }
 
+    /** An entry no capture can be made of, kept as it was. */
+    fun setAside(id: String, atMs: Long, reason: String, entry: JsonElement, stateOnly: Boolean) {
+        journal.setAside(id, atMs, reason, entry, stateOnly)
+        onRefused("Recipe capture refused: $reason")
+    }
+
+    /**
+     * The store's definite no (#1187): the capture is set aside, never
+     * deleted, and its shot lands as a plain one, through the unowned
+     * envelope that replaces it in the journal. Waiting on it would keep
+     * every later shot out of history.
+     */
+    private fun setAside(item: RecipeCaptureJournal.Item, reason: String): Receipt {
+        val plain = state(db.now { it.recipeCapturePlain(item.raw) })
+        val row = unownedRow(plain)
+        // The journal fences the bag since the capture was frozen; one that
+        // changed all the same keeps its weight, and the shot still lands.
+        val debit = (plain["debit"] as? JsonObject)?.takeIf { runCatching { library.checkUnownedDebit(it) }.isSuccess }
+        val aborted = (item.capture["aborted_ground"] as? JsonObject)?.get("shotJson")?.jsonPrimitive?.content
+        setAside(item.envelope.getValue("tab").jsonPrimitive.content, item.envelope.getValue("atMs").jsonPrimitive.content.toLong(),
+            reason, item.envelope, stateOnly = row == null && debit == null && aborted == null)
+        if (row == null && debit == null && aborted == null) {
+            journal.retire(item)
+            return Receipt(item, null, reason)
+        }
+        // A hand brew's own screen has shown it; a shot presents as any plain one.
+        val shot = row?.takeIf { state(it)["brewMethod"].let { m -> m == null || m == JsonNull } } ?: aborted
+        val next = journal.replace(item, buildJsonObject {
+            put("rowJson", row?.let(::JsonPrimitive) ?: JsonNull)
+            put("debit", debit ?: JsonNull)
+            put("present", shot?.let {
+                buildJsonObject {
+                    put("shotJson", it)
+                    put("disposition", if (row == null) "DiscardAborted" else "Record")
+                    put("doseG", (item.capture["component_debit"] as? JsonObject ?: (item.capture["aborted_ground"] as? JsonObject)?.get("plan") as? JsonObject)?.get("doseG") ?: JsonNull)
+                    put("emptied", debit != null && debit.getValue("before").jsonPrimitive.float > 0f && debit.getValue("remaining").jsonPrimitive.float <= 0f)
+                }
+            } ?: JsonNull)
+        })
+        return finishUnowned(next).copy(refused = reason)
+    }
+
     private fun finish(item: RecipeCaptureJournal.Item): Receipt {
         if (item.unowned) return finishUnowned(item)
         fun delivery() = state(db.now { it.recipeCaptureDelivery(item.raw) })
@@ -323,10 +426,11 @@ internal class RecipeCaptureCut(
         if (result.kind() == "ready") {
             // A lost reply or a refusal is not evidence of commit. Leave the
             // item intact on exception; recovery queries delivery again.
-            val applied = db.now { it.recipeCaptureApply(item.raw) }
-            if (applied is HistoryApplied.Refused) error("Recipe capture refused: ${applied.reason}")
+            val applied = refuseForTest()?.let { HistoryApplied.Refused(it) } ?: db.now { it.recipeCaptureApply(item.raw) }
+            if (applied is HistoryApplied.Refused) return setAside(item, applied.reason)
             result = delivery()
         }
+        if (result.kind() == "refused") return setAside(item, result.getValue("reason").jsonPrimitive.content)
         if (result.kind() != "committed") blocked(result)
 
         val effects = buildJsonObject {

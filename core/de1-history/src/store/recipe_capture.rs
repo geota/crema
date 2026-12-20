@@ -25,6 +25,7 @@ use crate::capture::{
     CaptureAuthority, CaptureCheckpoint, OpenRunProjection, OwnedShot, OwnerRelease,
     RecipeCaptureBagUpdate, RecipeCaptureCommit, RecipeCaptureDelivery, RecipeCaptureEffectMarker,
     RecipeCaptureGroupEvidence, RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
+    RecipeCapturePlain, RecipePlainDebit,
 };
 
 /// The RPC that actually landed the immutable payload. A later payload-only
@@ -1349,6 +1350,71 @@ impl Store {
         .map(|(given_back, _)| given_back)
     }
 
+    /// What to keep of a capture this store refuses (#1187): the new shot
+    /// without its recipe, so a refusal never costs a shot. A row already in
+    /// history is left as it is. A closing run's own summary is kept only
+    /// when the capture has no shot and it is a hand brew.
+    ///
+    /// # Errors
+    /// The capture landed, an unreadable row, or a store failure.
+    pub fn plain_recipe_capture(
+        &mut self,
+        item: &RecipeCaptureJournalItem,
+    ) -> Result<RecipeCapturePlain> {
+        self.require_recipe_capture_compatibility()?;
+        let c = &item.capture;
+        self.read(|conn, _, _| {
+            if read_receipt(conn)?.is_some_and(|r| r.checkpoint.stamp == c.checkpoint.stamp) {
+                return Err(refused("Capture already landed"));
+            }
+            if let Some(ground) = &c.aborted_ground {
+                return Ok(RecipeCapturePlain {
+                    row_json: None,
+                    debit: RecipePlainDebit::new(ground.plan.bag.as_ref(), &ground.plan.debit),
+                });
+            }
+            let mut shot = None;
+            let mut brew = None;
+            for row in &c.rows {
+                let mut row: Value = serde_json::from_str(&row.row_json)
+                    .map_err(|_| refused("Unreadable captured shot"))?;
+                let id = crate::derive::row_id(&row)
+                    .ok_or_else(|| refused("Unreadable captured shot"))?
+                    .to_owned();
+                let known = conn
+                    .query_row("SELECT 1 FROM shot WHERE id = ?1", [&id], |_| Ok(()))
+                    .optional()?
+                    .is_some();
+                let run_only = row.get("runOnly").and_then(Value::as_bool) == Some(true);
+                if known || run_only {
+                    continue;
+                }
+                let hand = row.get("brewMethod").is_some_and(|m| !m.is_null());
+                if let Some(obj) = row.as_object_mut() {
+                    obj.remove("run");
+                    obj.remove("recipeName");
+                }
+                let slot = if hand { &mut brew } else { &mut shot };
+                slot.get_or_insert((id, row.to_string()));
+            }
+            let Some((id, row_json)) = shot.or(brew) else {
+                return Ok(RecipeCapturePlain {
+                    row_json: None,
+                    debit: None,
+                });
+            };
+            let component = c.component_debit.as_ref().filter(|d| d.row_id == id);
+            let hand = c.brew_debit.as_ref().filter(|d| d.row_id == id);
+            let debit = component
+                .and_then(|d| RecipePlainDebit::new(d.bag.as_ref(), &d.debit))
+                .or_else(|| hand.and_then(|d| RecipePlainDebit::new(d.bag.as_ref(), &d.debit)));
+            Ok(RecipeCapturePlain {
+                row_json: Some(row_json),
+                debit,
+            })
+        })
+    }
+
     /// Obtain the authority epoch before constructing a pending commit.
     /// Lazily initialized, and renewed when the authority is rebuilt. An
     /// erased/recreated file has no epoch, even if its generation is reused.
@@ -1384,7 +1450,7 @@ impl Store {
         &mut self,
         item: &RecipeCaptureJournalItem,
     ) -> Result<RecipeCaptureDelivery> {
-        use RecipeCaptureDelivery::{Blocked, Committed, Ready};
+        use RecipeCaptureDelivery::{Blocked, Committed, Ready, Refused};
         let blocked = |reason: &str| Blocked {
             reason: reason.into(),
         };
@@ -1415,7 +1481,7 @@ impl Store {
             }
             if let Err(err) = validate_stamp(c, receipt.as_ref()) {
                 return match err {
-                    Fail::Store(StoreError::Refused(reason)) => Ok(Blocked { reason }),
+                    Fail::Store(StoreError::Refused(reason)) => Ok(Refused { reason }),
                     other => Err(other),
                 };
             }

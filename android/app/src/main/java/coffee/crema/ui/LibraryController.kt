@@ -149,6 +149,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import coffee.crema.core.ShotMachine
 
@@ -274,6 +275,7 @@ class LibraryController(
     private val historyStore = HistoryStore(app, json).also { store ->
         // The core's held heads are part of the one recipe fence (#1047 R2).
         store.recipeHeadPending = { bridge.recipePendingKind() != null }
+        store.recipeRefused = { appendLog(it) }
     }
 
     // The local recipe route (recipes-unified R12): opened by the stage-2
@@ -319,7 +321,9 @@ class LibraryController(
     private var pendingRecipeArm: RecipeArm? = null
     private var recipeArmUncertain = false
     private data class RecipeTransition(val key: String, val raw: String, val atMs: Long,
-        var item: RecipeCaptureJournal.Item? = null)
+        var item: RecipeCaptureJournal.Item? = null, var answered: Boolean = false)
+    /** Takes what the core answered to a transition whose save failed. */
+    internal var recipeAnswered: (JsonObject) -> Unit = {}
     private var pendingRecipeTransition: RecipeTransition? = null
     private var recipeTransitionUncertain = false
     @androidx.annotation.VisibleForTesting
@@ -487,7 +491,7 @@ class LibraryController(
         recipeCut(spaceRetry = { !recipeResumeUncertain }) { cut, recovered ->
             val held = pendingRecipeResume
             if (held != null) {
-                if (recovered != null) check(held.item?.raw == recovered.item.raw)
+                if (recovered != null) check(held.item?.sourceId == recovered.item.sourceId)
                 else {
                     val item = held.item ?: cut.prepare(json.parseToJsonElement(held.raw).jsonObject, held.atMs).also { held.item = it }
                     cut.commit(item)
@@ -571,7 +575,7 @@ class LibraryController(
                 }
                 RecipeArm(raw, atMs).also { pendingRecipeArm = it }
             }
-            if (recovered != null) check(arm.item?.raw == recovered.item.raw)
+            if (recovered != null) check(arm.item?.sourceId == recovered.item.sourceId)
             else {
                 val item = arm.item ?: cut.prepare(json.parseToJsonElement(arm.raw).jsonObject, arm.atMs).also { arm.item = it }
                 cut.commit(item)
@@ -594,7 +598,7 @@ class LibraryController(
          * refusal): reported as `{"refused": message}`, the route goes on. */
         refused: (Exception) -> Boolean = { false },
     ): JsonObject {
-        return recipeCut(preflight = {
+        return try { recipeCut(preflight = {
             check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && !recipeTransitionUncertain)
             check(recipeFifo.inputSettled && recipeContexts.isEmpty())
             check(pendingRecipeTransition?.key.let { it == null || it == key }) { "An earlier recipe transition is awaiting acknowledgement" }
@@ -613,13 +617,22 @@ class LibraryController(
             // An observed input (a reading, a tick) changes no durable
             // checkpoint: there is nothing to commit.
             val capture = captureOf(result)
-            if (recovered != null) check(held.item?.raw == recovered.item.raw)
+            if (recovered != null) check(held.item?.sourceId == recovered.item.sourceId)
             else if (capture != null) {
                 val item = held.item ?: cut.prepare(capture, held.atMs).also { held.item = it }
                 cut.commit(item)
             }
             pendingRecipeTransition = null
-            result
+            // A retry of a failed save: the app has had the answer.
+            if (held.answered) JsonObject(result - "output" - "events") else result
+        } } catch (e: Exception) {
+            // The core changed even though the save failed (#1187): its
+            // answer reaches the app now, once; a retry only saves.
+            pendingRecipeTransition?.takeIf { it.key == key && !it.answered }?.let {
+                it.answered = true
+                recipeAnswered(json.parseToJsonElement(it.raw).jsonObject)
+            }
+            throw e
         }
     }
 
@@ -977,17 +990,19 @@ class LibraryController(
 
     /** An unowned shot's kept-shot effects, after its row and debit landed. */
     private fun presentUnownedReceipt(receipt: RecipeCaptureCut.Receipt) {
-        val p = receipt.item.ordinary.getValue("present").jsonObject
+        // A refused capture with no shot to show (#1187).
+        val p = receipt.item.ordinary["present"] as? JsonObject ?: return
         fun num(k: String) = (p[k] as? JsonPrimitive)?.floatOrNull
         val disposition = json.decodeFromJsonElement(ShotDisposition.serializer(), p.getValue("disposition"))
         val effects = shotEffects(disposition, recordedHere = true, replay = false)
         val shotJson = p.getValue("shotJson").jsonPrimitive.content
         val captured = storedShotFromBackupJson(json.parseToJsonElement(shotJson).jsonObject, json) ?: return
-        val shot = captured.copy(peakPressure = num("peakPressure"), peakTemp = num("peakTemp"), peakWeightG = num("peakWeightG"),
+        val shot = captured.copy(peakPressure = num("peakPressure") ?: captured.peakPressure, peakTemp = num("peakTemp") ?: captured.peakTemp,
+            peakWeightG = num("peakWeightG") ?: captured.peakWeightG,
             bagDebitG = (json.parseToJsonElement(shotJson).jsonObject["bagDebit"] as? JsonPrimitive)?.floatOrNull)
         val dose = num("doseG")
-        val durationMs = p.getValue("durationMs").jsonPrimitive.content.toLong()
-        val yieldG = num("yieldG")
+        val durationMs = (p["durationMs"] as? JsonPrimitive)?.longOrNull ?: shot.durationMs
+        val yieldG = num("yieldG") ?: shot.yieldG
         if (!effects.record && !effects.offerUndo) {
             runCatching { bridge.releaseShotGrind(shot.id) }
             appendLog("Cleaning run finished — not recorded as a shot")
@@ -1017,6 +1032,7 @@ class LibraryController(
 
     private fun presentRecipeReceipt(receipt: RecipeCaptureCut.Receipt) {
         if (receipt.item.unowned) return presentUnownedReceipt(receipt)
+        if (receipt.refused != null) return
         val capture = receipt.item.capture
         val ground = capture["aborted_ground"] as? JsonObject
         val physical = capture["component_debit"] as? JsonObject ?: ground?.get("plan") as? JsonObject
@@ -3596,7 +3612,10 @@ class LibraryController(
     suspend fun eraseStoredData(): List<String> {
         // Every completion the recipe route stored ([eraseAll] closed it):
         // none outlives the data it would land in (#1033 D).
-        withContext(Dispatchers.IO) { recipeInbox.clear() }
+        withContext(Dispatchers.IO) {
+            recipeInbox.clear()
+            coffee.crema.persist.SafeFile.erase(java.io.File(app.filesDir, RecipeCaptureJournal.REFUSED_NAME))
+        }
         val libraryStayed = library.erase()
         if (libraryStayed.isEmpty()) uiStore.resetLibraryStamp(library.loadSnapshot())
         val historyStayed = historyStore.erase()
@@ -6111,7 +6130,10 @@ class LibraryController(
                 }) { cut, recovered ->
                     recipeFifo.keepDiscard(cut, recovered, android.os.SystemClock.elapsedRealtime(), now)
                 } }.onSuccess { result ->
-                    val id = result.ordinaryId ?: (result.receipt?.item?.capture?.get("rows") as? JsonArray)
+                    // A refused keep (#1187) lands its shot as a plain row.
+                    val plain = result.receipt?.item?.takeIf { it.unowned }?.let { coffee.crema.history.unownedRow(it.ordinary) }
+                    val id = result.ordinaryId ?: plain?.let { json.parseToJsonElement(it).jsonObject.getValue("id").jsonPrimitive.content }
+                        ?: (result.receipt?.item?.takeUnless { it.unowned }?.capture?.get("rows") as? JsonArray)
                         ?.firstOrNull()?.jsonObject?.get("row_json")?.jsonPrimitive?.content
                         ?.let { json.parseToJsonElement(it).jsonObject.getValue("id").jsonPrimitive.content }
                     val row = id?.let(::findShot)

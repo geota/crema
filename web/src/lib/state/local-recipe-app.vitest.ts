@@ -295,8 +295,9 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 			expect(await checkpoint()).toEqual(predecessor);
 			const ingress = vi.spyOn(raw, 'onNotification');
 			try {
-				await expect(drive(core.onNotification('De1State', new Uint8Array([4, 5]), await advance(100)))).rejects.toThrow('Local recipe input stopped');
-				expect(ingress).not.toHaveBeenCalled();
+				// The DE1 and the scales still reach the core (#1187); nothing is delivered.
+				await drive(core.onNotification('De1State', new Uint8Array([4, 5]), await advance(100)));
+				expect(ingress).toHaveBeenCalledTimes(1);
 				expect(await drive(recipeJournal.read())).toEqual(pending);
 				expect(library.getBean('bean:example')?.remaining).toBe(remainingBeforeFault);
 			} finally { ingress.mockRestore(); }

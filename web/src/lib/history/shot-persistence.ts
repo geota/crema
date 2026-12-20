@@ -77,7 +77,7 @@ import {
 import { freezeOverlay } from '#lib/restore/freeze-overlay.svelte.js';
 import { isBrewLog } from './model';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
-import type { RecipeCaptureCoordinator, RecipeCaptureLease } from './recipe-capture.js';
+import { RecipeInputUnsaved, type RecipeCaptureCoordinator, type RecipeCaptureLease } from './recipe-capture.js';
 import type { UnownedDelivery } from '#lib/history-db/recipe-capture.js';
 import { ordinaryLibraryWritable, whenOrdinaryLibraryWritable } from '#lib/history-db/recipe-capture.js';
 import type { CoreOutput } from '#lib/core/crema-core.js';
@@ -367,7 +367,11 @@ export async function commitAttributedShotCompletion(
 		toast.action(`Aborted shot discarded (${(shotEvent.content.duration / 1000).toFixed(1)} s)`, 'Undo', () => {
 			keeping = true;
 			void queue(async () => {
-				const result = await coordinator.exclusive((lease) => lease.keepDiscard(undo, { monoMs: Math.floor(performance.now()), wallMs: Date.now() }, fallback));
+				const result = await coordinator.exclusive((lease) => lease.keepDiscard(undo, { monoMs: Math.floor(performance.now()), wallMs: Date.now() }, fallback)).catch((e) => {
+					// The core took the Undo even if its save failed: the app still hears it.
+					if (e instanceof RecipeInputUnsaved) applyOutput((e.output as { output: CoreOutput }).output);
+					throw e;
+				});
 				const kept = result.capture?.rows.map((r) => JSON.parse(r.row_json) as Record<string, unknown>) ??
 					(result.ordinaryRowJson ? [JSON.parse(result.ordinaryRowJson) as Record<string, unknown>] : []);
 				if (kept.length) await getHistoryStore().adoptRecipeCaptureRows(kept.map((r) => String(r.id)));
@@ -566,7 +570,7 @@ function recordedDose(
  * and the machine. The bag, profile, grinder and grind are the core's own,
  * frozen at shot start from `setShotSelections` (REVIEW-CORE H3).
  */
-function captureContext(activeShot: ActiveShotData | null): ShotCaptureContext {
+export function captureContext(activeShot: ActiveShotData | null): ShotCaptureContext {
 	const bean = activeShot?.bean ?? null;
 	const liveBean = bean?.beanId ? getBeanStore().getBean(bean.beanId) : null;
 	const settings = getSettingsStore().current;

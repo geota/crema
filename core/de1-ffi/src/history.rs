@@ -1554,6 +1554,14 @@ impl HistoryDb {
         self.with(|s| s.give_back_refused_recipe_capture(&item))
     }
 
+    /// What to keep of a capture the store refused, as JSON
+    /// (`{"rowJson","debit"}`, the unowned delivery's shape): its shot with no
+    /// recipe, so a refusal never costs a shot (#1187).
+    pub fn recipe_capture_plain(&self, item_json: String) -> HResult<String> {
+        let item: RecipeCaptureJournalItem = capture_input(&item_json)?;
+        self.with(|s| capture_json(&s.plain_recipe_capture(&item)?))
+    }
+
     /// Exact library effects JSON, under the shell's exclusive local gate.
     pub fn recipe_capture_effects(&self, input_json: String) -> HResult<String> {
         let a: RecipeCaptureEffectsInput = capture_input(&input_json)?;
@@ -2401,7 +2409,7 @@ mod tests {
         let bridge = CremaBridge::new();
         bridge.on_notification(NotificationSource::De1State, vec![2, 0], 0);
         bridge.set_wall_clock(0, 100000);
-        bridge.recipe_set_local_capture(true);
+        let _ = bridge.recipe_set_local_capture(true);
         let mut facts = json!({"authority":decode(db.recipe_capture_authority().unwrap()),"expected":null,"marker":null,"bags":[],"fallbackDoseG":18});
         let commit = |tab: &str, capture: &Value, facts: &mut Value| {
             let item = json!({"tab":tab,"seq":1,"atMs":100000,"capture":capture});

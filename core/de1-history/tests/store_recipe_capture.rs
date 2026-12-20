@@ -684,10 +684,13 @@ fn journal_recovery_distinguishes_an_exact_receipt_from_a_consumed_or_stale_sequ
         s.recipe_capture_library_effects(&close, None, &[]).unwrap(),
         RecipeCaptureLibraryEffects::NoChange
     );
+    // Behind a later one it can never land again; its shot is already there.
     assert!(matches!(
         s.recipe_capture_delivery(&recovered).unwrap(),
-        Blocked { .. }
+        RecipeCaptureDelivery::Refused { .. }
     ));
+    let plain = s.plain_recipe_capture(&recovered).unwrap();
+    assert_eq!((plain.row_json, plain.debit), (None, None));
     let mut other = close;
     other.capture.checkpoint.stamp.authority.epoch = "other-example-epoch".into();
     assert!(matches!(
@@ -755,6 +758,57 @@ fn a_refused_captures_sequence_is_given_back_only_when_it_never_landed() {
         s.apply_recipe_capture_journal(&item).unwrap(),
         Applied::AlreadyApplied { .. }
     ));
+}
+
+/// #1187: the shot of a capture the store refuses is kept without its
+/// recipe. Nothing is offered for a capture that landed, nor a row history
+/// already holds.
+#[test]
+fn a_refused_captures_shot_is_kept_without_its_recipe() {
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let item = |c: RecipeCaptureCommit| RecipeCaptureJournalItem {
+        tab: "recipe:example".into(),
+        seq: 1,
+        at_ms: 100,
+        capture: c,
+    };
+    let first = item(bind(&mut s, active()));
+    let plain = s.plain_recipe_capture(&first).unwrap();
+    assert_eq!(plain.debit, None);
+    let row: Value = serde_json::from_str(plain.row_json.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        row,
+        json!({"id":SHOT,"completedAt":12,"record":{"duration":1000},"future":{"keep":[1,2]}}),
+        "every other field stays"
+    );
+    // A whole-run row says nothing without its run; a hand brew does.
+    let mut summary = first.clone();
+    summary.capture.rows[0].row_json =
+        json!({"id":SHOT,"runOnly":true,"record":{"duration":0}}).to_string();
+    assert_eq!(s.plain_recipe_capture(&summary).unwrap().row_json, None);
+    summary.capture.rows[0].row_json =
+        json!({"id":"brew:example","brewMethod":"v60","run":link(),"record":{"duration":0}})
+            .to_string();
+    let brew = s.plain_recipe_capture(&summary).unwrap().row_json.unwrap();
+    assert!(brew.contains("brew:example") && !brew.contains("run"));
+    // With a shot beside it, the shot is the one kept, whatever the order.
+    summary.capture.rows.push(capture_row());
+    let both = s.plain_recipe_capture(&summary).unwrap().row_json.unwrap();
+    assert!(both.contains(SHOT));
+
+    // Already in history: left as it is.
+    s.upsert(&[RowIn::new(plain.row_json.unwrap())]).unwrap();
+    assert_eq!(s.plain_recipe_capture(&first).unwrap().row_json, None);
+
+    // Landed: never offered as a plain shot too.
+    let mut s = create(&file(&d, "landed.db"));
+    let landed = item(bind(&mut s, active()));
+    assert!(matches!(
+        s.apply_recipe_capture_journal(&landed).unwrap(),
+        Applied::Done(_)
+    ));
+    assert!(s.plain_recipe_capture(&landed).is_err());
 }
 
 #[test]
