@@ -315,15 +315,14 @@ impl CremaCore {
             // Deactivated: its close ends the recipe and arms no next cup,
             // so nothing prepares over the profile just picked.
             let run_id = run.run_id().to_owned();
-            if let Some(run) = self.user_session.recipe_run.as_mut() {
-                run.hold_rearm();
-            }
+            self.change_recipe_run(RecipeRun::hold_rearm);
             self.recipe_enter_close_pending(run_id, now);
+            self.report_left_start(out);
             return;
         };
         let closed_id = closed.record.id.clone();
-        self.user_session.recipe_run = Some(candidate);
-        self.drop_left_start();
+        self.set_recipe_run(Some(candidate));
+        self.report_left_start(out);
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded))

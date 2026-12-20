@@ -240,7 +240,7 @@ fn arm_recipe(core: &mut CremaCore) {
     }))
     .unwrap();
     let now = core.recipe_now(std::time::Duration::from_millis(10));
-    core.user_session.recipe_run = Some(de1_domain::RecipeRun::arm(
+    *core.user_session.recipe_run.for_test() = Some(de1_domain::RecipeRun::arm(
         doc,
         de1_domain::RunArm::default(),
         "run:example".into(),
@@ -1130,7 +1130,7 @@ mod steam_step {
         .unwrap();
         let now = core.recipe_now(core.clock);
         core.user_session.recipe_attribution = true;
-        core.user_session.recipe_run =
+        *core.user_session.recipe_run.for_test() =
             Some(RecipeRun::arm(doc, RunArm::default(), run_id.into(), now));
     }
 
@@ -1141,7 +1141,12 @@ mod steam_step {
     /// A card action on the run, at the core's clock.
     fn act(core: &mut CremaCore, action: RunActionKind, step_id: Option<&str>) {
         let now = core.recipe_now(core.clock);
-        let run = core.user_session.recipe_run.as_mut().expect("a run");
+        let run = core
+            .user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .expect("a run");
         let events = run.action(
             &RunAction {
                 run_id: run.run_id().to_owned(),

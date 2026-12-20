@@ -31,6 +31,8 @@ impl CremaCore {
     /// session-only checkpoint, so a restart finds it close-pending.
     pub(crate) fn recipe_enter_close_pending(&mut self, run_id: String, now: Duration) {
         self.user_session.recipe_close_pending = Some(run_id.clone());
+        // The run counts no flow from here: a Start it holds goes with it.
+        self.drop_left_start();
         if self.read_only || !self.user_session.recipe_attribution {
             return;
         }
@@ -57,10 +59,8 @@ impl CremaCore {
     /// The claimed flow has no completion (a reset, or a start whose end was
     /// missed): it is never counted.
     pub(crate) fn recipe_rowless_lost(&mut self) {
-        if let Some((kind, claim)) = self.recipe_rowless_claim.take()
-            && let Some(run) = self.user_session.recipe_run.as_mut()
-        {
-            run.flow_lost_claimed(&claim, kind);
+        if let Some((kind, claim)) = self.recipe_rowless_claim.take() {
+            self.change_recipe_run(|run| run.flow_lost_claimed(&claim, kind));
         }
     }
 
@@ -114,7 +114,7 @@ impl CremaCore {
         );
         if events.is_empty() {
             // A purge counts for nothing: the run only lets its claim go.
-            self.user_session.recipe_run = Some(candidate);
+            self.set_recipe_run(Some(candidate));
             return;
         }
         let mut summary_row = None;
@@ -136,7 +136,7 @@ impl CremaCore {
         let ended = events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded));
-        self.user_session.recipe_run = Some(candidate);
+        self.set_recipe_run(Some(candidate));
         if was_armed && kind == MachineSession::Steam {
             // A steam begins an armed run at its end, not at its start.
             self.recipe_take_dose_reading();
@@ -202,14 +202,14 @@ impl CremaCore {
         if self.read_only {
             return;
         }
-        let Some(run) = self.user_session.recipe_run.as_mut() else {
+        let Some((run_id, events)) =
+            self.change_recipe_run(|run| (run.run_id().to_owned(), run.de1_slept()))
+        else {
             return;
         };
-        let events = run.de1_slept();
         if events.is_empty() || !self.user_session.recipe_attribution {
             return;
         }
-        let run_id = run.run_id().to_owned();
         self.queue_session_handoff(RecipeSessionChange {
             run_id,
             events,
