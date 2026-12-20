@@ -162,7 +162,7 @@ class VesselVmTest {
         scale(vm).link(ScaleRole.Cup, ScaleBleManager.State.CONNECTING)
         // The tap lands before the screen hears of it.
         val ui = MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore
-        ui.update { it.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY)) }
+        ui.update { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY))) }
         vm.pickContainer(ScaleRole.Cup, vm.ui.value.containers.single().id)
         settle(vm)
         assertNull(VmHarness.bridge(vm).activeVessel(ScaleRole.Cup.string))

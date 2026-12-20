@@ -228,7 +228,8 @@ class OwnStateReadsTest {
      * (member, field, line) for every A/B field read off [root] or an alias of
      * it: a `val x = root`, a `root.let { x -> … }` block (or `it`), and the
      * state a [block] (`_ui.update { s -> … }`) receives. A call of a reading
-     * helper on any of them reads `helper()`.
+     * helper on any of them reads `helper()`. A read through the scales group
+     * (`scales.scaleVolume`, #880) is the same read as through its getter.
      */
     private fun reads(text: String, root: String, block: String, helpers: Set<String>): List<Triple<String, String, Int>> {
         val out = mutableListOf<Triple<String, String, Int>>()
@@ -253,7 +254,7 @@ class OwnStateReadsTest {
             }
             val names = aliases + scoped.map { it.first } + opened.map { it.first }
             fun scan(target: String) {
-                Regex("""(?:$target)\s*\??\.\s*(\w+)(\()?""").findAll(line).forEach { m ->
+                Regex("""(?:$target)\s*\??\.\s*(?:scales\s*\.\s*)?(\w+)(\()?""").findAll(line).forEach { m ->
                     val name = m.groupValues[1]
                     when {
                         m.groupValues[2].isEmpty() && name in fields -> out += Triple(member, name, i + 1)
