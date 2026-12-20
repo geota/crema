@@ -259,7 +259,7 @@ pub struct FlowEnd {
     /// Seconds it ran: Steam counts from 5 s.
     pub ran_s: Option<f32>,
     /// What the cup scale weighed: a shot's yield (a Water step's × shot
-    /// target follows it), or the water poured.
+    /// target follows it), the water poured, or the milk steamed.
     pub weighed_g: Option<f32>,
     /// What the milk probe read when steam stopped, °C (milk-probes P6).
     pub finish_measured_c: Option<f32>,
@@ -2551,9 +2551,18 @@ impl RecipeRun {
                     StepStatus::Done => {
                         let mut parts = vec![label];
                         if let Some(g) = s.reached_g.or(s.weighed_g) {
-                            parts.push(weight(g, unit));
+                            // Milk is whole grams everywhere.
+                            let steam = self.flow_kind(i) == Some(MachineSession::Steam);
+                            parts.push(weight(if steam { g.round() } else { g }, unit));
                         }
-                        if let (Some(a), Some(b)) = (s.began_ms, s.ended_ms) {
+                        // A machine flow's own time: a steam takes its step
+                        // only as it ends.
+                        let took = s
+                            .ran_s
+                            .and_then(|r| std::time::Duration::try_from_secs_f32(r).ok());
+                        if let Some(t) = took {
+                            parts.push(clock_text(u64::try_from(t.as_millis()).unwrap_or(0)));
+                        } else if let (Some(a), Some(b)) = (s.began_ms, s.ended_ms) {
                             parts.push(clock_text(b.saturating_sub(a)));
                         }
                         Some(parts.join(" \u{b7} "))
@@ -2587,7 +2596,7 @@ impl RecipeRun {
                     },
                     StepKind::Steam(_) => PartDetail::Steam {
                         target_g: None,
-                        weighed_g: None,
+                        weighed_g: run.weighed_g,
                         set_s: None,
                         ran_s: run.ran_s,
                         time_source: None,

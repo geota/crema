@@ -1427,6 +1427,37 @@ mod steam_step {
         assert_eq!(step_statuses(&core)[0], StepStatus::Done);
     }
 
+    /// The finished run says what was steamed, and for how long: the milk
+    /// weighed for the step, none without a weigh.
+    #[test]
+    fn the_done_card_and_the_record_say_what_was_steamed() {
+        for (milk, line) in [
+            (Some(200.0), "Steam \u{b7} 200 g \u{b7} 0:45"),
+            (None, "Steam \u{b7} 0:45"),
+        ] {
+            let mut core = ready();
+            arm(&mut core, json!([by_milk()]));
+            start(&mut core);
+            if let Some(g) = milk {
+                let _ = weigh(&mut core, g, 1_000);
+            }
+            let _ = state(&mut core, 5, 7, 20_000);
+            let _ = state(&mut core, 2, 0, 65_000);
+            let change = core.take_recipe_session_change().expect("the run closed");
+            let closed = change.events.iter().find_map(|e| match e {
+                RunEvent::Closed(c) => Some(c),
+                _ => None,
+            });
+            let part = serde_json::to_value(&closed.unwrap().record.parts[0]).unwrap();
+            assert_eq!(part["ranS"], 45.0, "{part}");
+            let g = part["weighedG"].as_f64();
+            assert_eq!(g.map(f64::round), milk.map(f64::from));
+            let now = core.recipe_now(core.clock);
+            let run = core.user_session.recipe_run.as_ref().unwrap();
+            assert_eq!(run.view(now).done.unwrap().lines[0], line);
+        }
+    }
+
     /// Two drinks: the jug steamed for the first is not the second's weigh
     /// until it changes.
     #[test]
