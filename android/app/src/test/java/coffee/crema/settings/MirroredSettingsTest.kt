@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 /** The mirror slice and the effective projection, pure (spec §7.2, AC-33). */
 class MirroredSettingsTest {
 
-    private val own = MainUiState(stopOnWeight = false, qcGrind = "10", qcSteamTempC = 140f, deviceSettings = coffee.crema.ui.DeviceSettingsUi(weightUnit = "oz", themeMode = "light"))
+    private val own = MainUiState(qcGrind = "10", machineSettings = coffee.crema.ui.MachineSettingsUi(stopOnWeight = false, qcSteamTempC = 140f), deviceSettings = coffee.crema.ui.DeviceSettingsUi(weightUnit = "oz", themeMode = "light"))
     private val snap = v4Snapshot(own).copy(stopOnWeight = true, qcGrind = "15", qcSteamTempC = 150f)
 
     @Test

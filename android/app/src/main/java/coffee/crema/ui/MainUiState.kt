@@ -27,7 +27,7 @@ import coffee.crema.core.MachineState
 import coffee.crema.decent.DecentSync
 
 /** The default preferences ([AppPrefs], built from the core's default
- *  bundle): the settings fields of [MainUiState] and [DeviceSettingsUi] start from these. */
+ *  bundle): the settings fields of [MainUiState] and its groups start from these. */
 internal val DefaultPrefs = AppPrefs()
 
 /** A snapshot of what the screens show, except the high-rate readouts:
@@ -261,81 +261,12 @@ data class MainUiState(
     val flowRetryOffer: FlowRetryOffer? = null,
     /** Upload progress as `"received/total"` acks while uploading, or null. */
     val profileUploadProgress: String? = null,
-    /**
-     * Shot-behaviour toggles surfaced in Quick Controls. Shell-managed and
-     * optimistic — the core applies them via its setters but does not echo them
-     * back as events, so these hold the last user choice (the same pattern the
-     * scale config toggles use).
-     */
-    // Default ON to match [AppPrefs.autoTare] / [AppPrefs.stopOnWeight], the
-    // core's own defaults, and the web shell — loadPrefs() overwrites these with
-    // the persisted value at startup, but the pre-load default must not diverge.
-    val autoTare: Boolean = DefaultPrefs.autoTare,
-    val stopOnWeight: Boolean = DefaultPrefs.stopOnWeight,
-    /** Opt-in: arm the profile's max-volume stop even while a scale is
-     *  connected (Settings → Shot behaviour). Default off — volume is a
-     *  no-scale fallback, never a competitor to stop-at-weight. */
-    val volumeStopWithScale: Boolean = DefaultPrefs.volumeStopWithScale,
-    /** Opt-in: with no scale, stop at the weight target on the core's flow
-     *  estimate (Settings → Shot behaviour). Default off. */
-    val flowEstimateStop: Boolean = DefaultPrefs.flowEstimateStop,
-    /** "Steam from milk weight" and "Learn from my stops" (#848). */
-    val steamFromMilk: Boolean = DefaultPrefs.steamFromMilk,
-    val steamLearnFromStops: Boolean = DefaultPrefs.steamLearnFromStops,
-    /** Opt-in: refuse to start a shot with a weight target while no scale is
-     *  connected (geota/crema#29 — de1app/reaprime's block pattern). */
-    val requireScale: Boolean = DefaultPrefs.requireScale,
-    val steamEco: Boolean = DefaultPrefs.steamEco,
-    /** DE1 firmware two-tap steam stop (MMR `SteamTwoTapStop`): first stop tap
-     *  ends steam without the wand auto-purge; a second tap purges. Written on
-     *  change + re-seeded on connect (geota/crema#34). */
-    val steamTwoTap: Boolean = DefaultPrefs.steamTwoTap,
-    /** Fan-on temperature threshold, °C (MMR `FanThreshold`, 0..=60). Re-seeded
-     *  on every connect (geota/crema#31). */
-    val fanThresholdC: Float = DefaultPrefs.fanThresholdC,
-    /** Tablet charging from the DE1's USB port (`"alwaysOn"`, the default as
-     *  in decaid / `"smart"` / `"smartHigh"`, Decenza `BatteryManager`'s
-     *  modes). Persisted; asserted on connect and every minute after by the
-     *  core's USB-charger check. */
-    val usbChargingMode: String = DefaultPrefs.usbChargingMode,
-    /** Persisted pre-shot flush / post-steam purge preferences (not yet consumed
-     *  by the shot sequence — Settings rows carry the pill until then). */
-    val preFlush: Boolean = DefaultPrefs.preFlush,
-    val steamPurge: Boolean = DefaultPrefs.steamPurge,
     // ── Machine sleep & screensaver (Settings → Display) ─────────────────────
-    /** "Sleep after": idle minutes before Crema puts the DE1 to sleep, 0 =
-     *  Never. The core's idle-sleep timer owns the decision (see [IdleSleepRunner]);
-     *  the same setting on phone, tablet and web (default 30). */
-    val idleSleepMin: Int = DEFAULT_IDLE_SLEEP_MIN,
-    /** The scheduled wake / sleep (Settings → Machine sleep); null = off. */
-    val machineSchedule: coffee.crema.core.MachineSchedule? = null,
     /** Device-local display idle preferences (#961, #880). */
     val displayIdle: DisplayIdleUi = DisplayIdleUi(),
     /** Whether the screensaver overlay is currently shown. Set by the idle
      *  checker or a live machine-sleep transition; cleared by tap-to-wake. */
     val saverVisible: Boolean = false,
-    /** Brew defaults (Settings → Brew defaults) — seed new profiles + QC fallbacks.
-     *  Seeded from the core's default settings bundle so web + Android share one source. */
-    val defaultDoseG: Float = DefaultPrefs.defaultDoseG,
-    val defaultRatio: Float = DefaultPrefs.defaultRatio,
-    val defaultBrewTempC: Float = DefaultPrefs.defaultBrewTempC,
-    val defaultPreinfuseS: Float = DefaultPrefs.defaultPreinfuseS,
-    /** Persisted Quick-Controls steam / hot-water / flush overrides (issue 14) —
-     *  seed the QC steppers + applied to the machine on change (read-modify-write). */
-    val qcSteamTimeS: Float = DefaultPrefs.qcSteamTimeS,
-    val qcSteamFlowMlS: Float = DefaultPrefs.qcSteamFlowMlS,
-    val qcSteamTempC: Float = DefaultPrefs.qcSteamTempC,
-    val qcHotWaterTempC: Float = DefaultPrefs.qcHotWaterTempC,
-    val qcHotWaterVolumeMl: Float = DefaultPrefs.qcHotWaterVolumeMl,
-    /** The hot-water dose's mode and the time / No limit / ratio values (the
-     *  volume is [qcHotWaterVolumeMl]); the load stores them, so these are
-     *  always set. Read the dose with [hotWaterDose]. */
-    val qcHotWaterMode: coffee.crema.core.HotWaterMode = HotWaterUi.defaults.mode,
-    val qcHotWaterTimeS: Float = HotWaterUi.defaults.timeS,
-    val qcHotWaterTimeNoLimit: Boolean = HotWaterUi.defaults.timeNoLimit,
-    val qcHotWaterRatio: Float = HotWaterUi.defaults.ratio,
-    val qcFlushTimeS: Float = DefaultPrefs.qcFlushTimeS,
-    val qcFlushTempC: Float = DefaultPrefs.qcFlushTempC,
     /** Brew's grind (issue 15, #488 round 2), as text: "15", "2.25", or a
      *  grind that isn't a plain number ("2.1.3"). Null = not set: Brew shows
      *  it blank and a shot records none. Read it through [brewGrindView]. */
@@ -360,16 +291,6 @@ data class MainUiState(
     val updateInfo: coffee.crema.update.UpdateInfo? = null,
     /** True while a release check is in flight. */
     val updateCheckBusy: Boolean = false,
-    /** Max shot duration cap, seconds (persisted in AppPrefs; `0` = none —
-     *  the default, the profile dictates shot length). Shown as a Time
-     *  stop-condition on Brew + edited in Settings → Brew defaults. */
-    val maxShotDurationS: Float = DefaultPrefs.maxShotDurationS,
-    /** The DE1's own refill threshold, raw sensor mm — pushed to the machine at
-     *  connect. Null = unset → core's 5 mm default. See [refillPointMm]. */
-    val waterRefillPointMm: Float? = null,
-    /** Low-water warning threshold, canonical ml (#33 follow-up). Null =
-     *  unset → [WATER_WARN_DEFAULT_ML]; 0 disables. See [waterWarnThresholdMl]. */
-    val waterWarnMl: Float? = null,
     /** The bean library — user bean bags, persisted via [LibraryStore]. */
     val beans: BeanView = rowViewOf(),
     /** The roaster directory (FK target for [beans]). Reads leave tombstones out
@@ -510,6 +431,9 @@ data class MainUiState(
     /** The history store, storage, backup and restore state (#880: grouped),
      *  read through the same-named getters below. */
     val storedData: StoredDataUi = StoredDataUi(),
+    /** How the machine and a shot run (#880: grouped), read through the
+     *  same-named getters below. */
+    val machineSettings: MachineSettingsUi = MachineSettingsUi(),
     /** This device's own settings (#880: grouped), read through the same-named
      *  getters below. */
     val deviceSettings: DeviceSettingsUi = DeviceSettingsUi(),
@@ -585,6 +509,41 @@ data class MainUiState(
     val restoreSave get() = storedData.restoreSave
     val freeUpRunning get() = storedData.freeUpRunning
     val backupProgress get() = storedData.backupProgress
+
+    // ── The machine and shot settings, read as before (#880) ──
+    val autoTare get() = machineSettings.autoTare
+    val stopOnWeight get() = machineSettings.stopOnWeight
+    val volumeStopWithScale get() = machineSettings.volumeStopWithScale
+    val flowEstimateStop get() = machineSettings.flowEstimateStop
+    val steamFromMilk get() = machineSettings.steamFromMilk
+    val steamLearnFromStops get() = machineSettings.steamLearnFromStops
+    val requireScale get() = machineSettings.requireScale
+    val steamEco get() = machineSettings.steamEco
+    val steamTwoTap get() = machineSettings.steamTwoTap
+    val fanThresholdC get() = machineSettings.fanThresholdC
+    val usbChargingMode get() = machineSettings.usbChargingMode
+    val preFlush get() = machineSettings.preFlush
+    val steamPurge get() = machineSettings.steamPurge
+    val idleSleepMin get() = machineSettings.idleSleepMin
+    val machineSchedule get() = machineSettings.machineSchedule
+    val defaultDoseG get() = machineSettings.defaultDoseG
+    val defaultRatio get() = machineSettings.defaultRatio
+    val defaultBrewTempC get() = machineSettings.defaultBrewTempC
+    val defaultPreinfuseS get() = machineSettings.defaultPreinfuseS
+    val qcSteamTimeS get() = machineSettings.qcSteamTimeS
+    val qcSteamFlowMlS get() = machineSettings.qcSteamFlowMlS
+    val qcSteamTempC get() = machineSettings.qcSteamTempC
+    val qcHotWaterTempC get() = machineSettings.qcHotWaterTempC
+    val qcHotWaterVolumeMl get() = machineSettings.qcHotWaterVolumeMl
+    val qcHotWaterMode get() = machineSettings.qcHotWaterMode
+    val qcHotWaterTimeS get() = machineSettings.qcHotWaterTimeS
+    val qcHotWaterTimeNoLimit get() = machineSettings.qcHotWaterTimeNoLimit
+    val qcHotWaterRatio get() = machineSettings.qcHotWaterRatio
+    val qcFlushTimeS get() = machineSettings.qcFlushTimeS
+    val qcFlushTempC get() = machineSettings.qcFlushTempC
+    val maxShotDurationS get() = machineSettings.maxShotDurationS
+    val waterRefillPointMm get() = machineSettings.waterRefillPointMm
+    val waterWarnMl get() = machineSettings.waterWarnMl
 
     // ── This device's own settings, read as before (#880) ──
     val themeMode get() = deviceSettings.themeMode
