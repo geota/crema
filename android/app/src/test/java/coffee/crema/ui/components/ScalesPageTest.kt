@@ -18,6 +18,7 @@ import coffee.crema.ui.CupScaleUi
 import coffee.crema.ui.DoseScaleUi
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.ScalePairing
+import coffee.crema.ui.ScalesUi
 import coffee.crema.ui.VmHarness
 import coffee.crema.ui.theme.CremaTheme
 import org.junit.After
@@ -48,9 +49,11 @@ class ScalesPageTest {
     }
 
     private val brewReady = MainUiState(
-        rememberedScaleAddress = "AA:BB:CC:DD:4F:21",
-        rememberedScaleName = "Acaia Lunar",
-        cupScale = CupScaleUi(state = ScaleBleManager.State.READY),
+        scales = ScalesUi(
+            rememberedScaleAddress = "AA:BB:CC:DD:4F:21",
+            rememberedScaleName = "Acaia Lunar",
+            cupScale = CupScaleUi(state = ScaleBleManager.State.READY),
+        ),
     )
 
     private fun show(ui: MainUiState, wide: Boolean = false, live: ScaleLiveValues = ScaleLiveValues(12.6f, 18.1f, null, null)) {
@@ -95,7 +98,7 @@ class ScalesPageTest {
             can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false,
             buttons = null,
         )
-        show(brewReady.copy(cupScale = brewReady.cupScale.copy(capabilities = caps)))
+        show(brewReady.copy(scales = brewReady.scales.copy(cupScale = brewReady.cupScale.copy(capabilities = caps))))
         compose.onNodeWithContentDescription("Start scale timer").assertIsNotSelected().performClick()
         compose.onNodeWithContentDescription("Stop scale timer").assertIsSelected().performClick()
         compose.onNodeWithContentDescription("Start scale timer").performClick()
@@ -113,8 +116,10 @@ class ScalesPageTest {
     @Test
     fun `two scales are two rows, Dose before Brew, and a brew drop says so`() {
         val both = brewReady.copy(
-            cupScale = CupScaleUi(state = ScaleBleManager.State.SCANNING, reconnecting = true),
-            doseScale = DoseScaleUi(link = ScaleBleManager.State.READY, rememberedAddress = "AA:BB:CC:DD:9C:07", rememberedName = "Bookoo Mini"),
+            scales = brewReady.scales.copy(
+                cupScale = CupScaleUi(state = ScaleBleManager.State.SCANNING, reconnecting = true),
+                doseScale = DoseScaleUi(link = ScaleBleManager.State.READY, rememberedAddress = "AA:BB:CC:DD:9C:07", rememberedName = "Bookoo Mini"),
+            ),
         )
         show(both)
         compose.onNodeWithText("Brew scale is reconnecting. Shots stop by volume and time until it's back.").assertExists()
@@ -131,7 +136,7 @@ class ScalesPageTest {
     @Test
     fun `on the tablet two scales sit side by side, Dose on the left`() {
         val both = brewReady.copy(
-            doseScale = DoseScaleUi(link = ScaleBleManager.State.READY, rememberedAddress = "AA:BB:CC:DD:9C:07", rememberedName = "Bookoo Mini"),
+            scales = brewReady.scales.copy(doseScale = DoseScaleUi(link = ScaleBleManager.State.READY, rememberedAddress = "AA:BB:CC:DD:9C:07", rememberedName = "Bookoo Mini")),
         )
         show(both, wide = true)
         val dose = compose.onNodeWithText("Dose scale").getBoundsInRoot()

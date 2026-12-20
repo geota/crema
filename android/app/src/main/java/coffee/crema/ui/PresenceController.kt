@@ -387,7 +387,7 @@ internal class PresenceController(
             it.copy(
                 companionSupported = companion.isSupported,
                 de1Companion = companion.isAssociated(cs.rememberedDe1Address),
-                cupScale = it.cupScale.copy(companion = companion.isAssociated(cs.rememberedScaleAddress)),
+                scales = it.scales.copy(cupScale = it.cupScale.copy(companion = companion.isAssociated(cs.rememberedScaleAddress))),
             )
         }
         // The CDM background-FGS-start exemption applies once an association exists.

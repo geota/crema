@@ -1419,7 +1419,7 @@ class MainViewModel @JvmOverloads constructor(
             bridge.doseScaleCapabilities()?.let { json.decodeFromString(coffee.crema.core.ScaleCapabilities.serializer(), it) }
         }.getOrNull()
         doseScaleHeartbeatMs = caps?.heartbeat_interval_ms?.toLong()
-        _ui.update { it.copy(doseScale = it.doseScale.copy(caps = caps, model = model)) }
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(caps = caps, model = model))) }
     }
 
     /** The dose scale's link (#665): the same [ScaleRoleLink] as the cup
@@ -2356,7 +2356,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             doseConnection.state.collect { ds ->
                 _ui.update {
-                    it.copy(doseScale = it.doseScale.copy(link = ds.link, reconnecting = ds.reconnecting, rememberedAddress = ds.rememberedAddress, rememberedName = ds.rememberedName))
+                    it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(link = ds.link, reconnecting = ds.reconnecting, rememberedAddress = ds.rememberedAddress, rememberedName = ds.rememberedName)))
                 }
             }
         }
@@ -2441,12 +2441,14 @@ class MainViewModel @JvmOverloads constructor(
                 _ui.update {
                     it.copy(
                         bleState = cs.de1,
-                        cupScale = it.cupScale.copy(state = cs.scale, reconnecting = cs.scaleReconnecting),
+                        scales = it.scales.copy(
+                            cupScale = it.cupScale.copy(state = cs.scale, reconnecting = cs.scaleReconnecting),
+                            rememberedScaleAddress = cs.rememberedScaleAddress,
+                            rememberedScaleName = cs.rememberedScaleName,
+                        ),
                         de1BluetoothAddress = cs.de1Address,
                         bluetoothOn = cs.bluetoothOn,
                         rememberedDe1Address = cs.rememberedDe1Address,
-                        rememberedScaleAddress = cs.rememberedScaleAddress,
-                        rememberedScaleName = cs.rememberedScaleName,
                         de1Reconnecting = cs.de1Reconnecting,
                     )
                 }
@@ -4985,7 +4987,7 @@ class MainViewModel @JvmOverloads constructor(
         coffee.crema.MachineNotices.revokeIfMachineChanged(getApplication(), noticeMachine())
         window.check()
         // The dose scale (#665): "Fill Brew's dose" to the core, then its link.
-        _ui.update { it.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew)) }
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew))) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(p.doseScaleFillBrew) }
         doseConnection.hydrate(p.doseScaleAddress, p.doseScaleName)
         settings.devicesRestored()
@@ -5749,13 +5751,13 @@ class MainViewModel @JvmOverloads constructor(
     fun disconnectDoseScale() {
         if (_ui.value.multiDevice.proxyRole == "secondary") return
         scalePairing.cancelRole(ScaleRole.Dose)
-        _ui.update { it.copy(doseScale = it.doseScale.copy(caps = null, battery = null, model = null, lastPress = null)) }
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(caps = null, battery = null, model = null, lastPress = null))) }
         doseConnection.disconnect(forget = false)
     }
 
     /** "Fill Brew's dose" on the Dose card: off, the dose scale only shows a weight. */
     fun setDoseScaleFillBrew(on: Boolean) {
-        _ui.update { it.copy(doseScale = it.doseScale.copy(fillBrew = on)) }
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = on))) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(on) }
         persistPrefs()
     }
