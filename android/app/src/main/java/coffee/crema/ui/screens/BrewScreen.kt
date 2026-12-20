@@ -2426,7 +2426,7 @@ private fun ChannelsRow(
 }
 
 @Composable
-private fun ChannelCard(
+internal fun ChannelCard(
     modifier: Modifier,
     primLabel: String, primIcon: String, primColor: Color, primValue: String, primUnit: String,
     /** Null: no secondary reading (the weight chip on the dose scale, #665). */

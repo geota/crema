@@ -74,7 +74,7 @@ test('one Start arms and starts; Done shows its card until it is closed', async 
 	let selected: string | null = 'builtin:kasuya-4-6';
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app, weighScaleConnected: () => true, recipeId: () => selected });
+		run = new RecipeRun({ app: () => app, scaleConnected: () => true, recipeId: () => selected });
 	});
 	try {
 		expect(run.foot).toBe('arm');

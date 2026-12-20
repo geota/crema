@@ -64,7 +64,7 @@ test('a recipe pour that never began offers no Try again; Pause while the machin
 	const direct = vi.spyOn(app, 'requestMachineState');
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app, weighScaleConnected: () => false });
+		run = new RecipeRun({ app: () => app, scaleConnected: () => false });
 	});
 	/** The machine never enters the pour: past the core's 5 s, its #653 notice. */
 	const neverEntered = async () => {

@@ -48,6 +48,7 @@ import coffee.crema.core.BrewChangeMethodInner
 import coffee.crema.core.BrewChangeTempCInner
 import coffee.crema.core.BrewChangeWaterInner
 import coffee.crema.core.BrewChangeWaterModeInner
+import coffee.crema.core.DeviceRole
 import coffee.crema.core.IssueTier
 import coffee.crema.core.RecipeEditOp
 import coffee.crema.core.RecipeEditOpAddStepInner
@@ -57,6 +58,7 @@ import coffee.crema.core.RecipeEditOpSetBrewInner
 import coffee.crema.core.RecipeEditOpSetDetailsInner
 import coffee.crema.core.RecipeEditOpSetNameInner
 import coffee.crema.core.RecipeEditOpSetPinnedInner
+import coffee.crema.core.RecipeEditOpSetWeighOnInner
 import coffee.crema.core.RecipeEditorView
 import coffee.crema.core.RecipeIssue
 import coffee.crema.core.ShotProfile
@@ -180,6 +182,14 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
         }
         // ── Steps.
         Eyebrow("Steps")
+        // For every weight below, so it comes first (#877). The core offers it
+        // only with no step that needs the machine.
+        view.weighOn?.let { on ->
+            val state by vm.ui.collectAsStateWithLifecycle()
+            if (on == DeviceRole.DoseScale || state.doseScale.setUp) {
+                WeighOnRow(on, enabled = !ro) { edits.apply(RecipeEditOp.SetWeighOn(RecipeEditOpSetWeighOnInner(it))) }
+            }
+        }
         if (view.steps.isEmpty()) Note("No steps yet. Add the first one below.")
         view.steps.forEachIndexed { i, s ->
             StepRow(
@@ -266,6 +276,29 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
 }
 
 private fun setBrew(change: BrewChange) = RecipeEditOp.SetBrew(RecipeEditOpSetBrewInner(change))
+
+/** "Weigh on": the brew scale or the dose scale, for a recipe with no machine step. */
+@Composable
+private fun WeighOnRow(on: DeviceRole, enabled: Boolean, onChange: (DeviceRole) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().testTag("recipe-doc-weigh-on"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Weigh on", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+            Note("For every weight in these steps")
+        }
+        CremaSegmentedButton(
+            options = listOf(SegOption(DeviceRole.CupScale.string, "Brew scale"), SegOption(DeviceRole.DoseScale.string, "Dose scale")),
+            value = on.string,
+            onChange = { id -> onChange(if (id == DeviceRole.DoseScale.string) DeviceRole.DoseScale else DeviceRole.CupScale) },
+            modifier = Modifier.width(208.dp),
+            compact = true,
+            enabled = enabled,
+        )
+    }
+}
 
 @Composable
 private fun StepRow(

@@ -3,13 +3,18 @@ package coffee.crema.ui.brewlog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -26,22 +31,30 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coffee.crema.brew.formatClock
 import coffee.crema.brew.methodIcon
+import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.ClockCounts
+import coffee.crema.core.DeviceRole
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunClock
 import coffee.crema.core.RunPhase
+import coffee.crema.core.RunScaleNote
+import coffee.crema.core.RunScaleNoteKind
 import coffee.crema.core.StepClock
 import coffee.crema.core.StepGroup
 import coffee.crema.core.StepStatus
 import coffee.crema.core.StepView
+import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.RecipeRunUi
@@ -49,6 +62,13 @@ import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaCard
 import coffee.crema.ui.components.Eyebrow
+import coffee.crema.ui.components.PhIcon
+import coffee.crema.ui.components.warningColor
+import coffee.crema.ui.convertWeight
+import coffee.crema.ui.fmt
+import coffee.crema.ui.formatWeight
+import coffee.crema.ui.screens.ChannelCard
+import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.theme.JetBrainsMono
 
 /*
@@ -65,6 +85,10 @@ import coffee.crema.ui.theme.JetBrainsMono
  *   are its highlighted row, so the card doesn't repeat them.
  * - Before the run moves (no run, or armed): one card, the recipe and its
  *   steps, nothing else (no clock at 0:00, no second card saying the same).
+ * - A recipe that weighs on the dose scale (#877): the ready card shows that
+ *   scale's live weight and a Tare button (Crema never tares it by itself),
+ *   the run's weight tile is that scale's, and the step card has the core's
+ *   note when it drops or comes back.
  * - The big clock is the run's elapsed time; the steps list is as tall as its
  *   steps.
  * - A finished run's Done card in place of the runner (name, total time,
@@ -165,8 +189,12 @@ internal fun readySteps(run: RecipeRunUi, recipeId: String, preview: () -> List<
     else preview().orEmpty()
 }
 
-/** The ready card's line: how an armed run starts, else nothing. */
-internal fun readyNote(run: RecipeRunUi, recipeId: String): String? {
+/**
+ * The ready card's line: how an armed run starts, else nothing. On the dose
+ * scale only a tap starts it, armed or not.
+ */
+internal fun readyNote(run: RecipeRunUi, recipeId: String, onDose: Boolean = false): String? {
+    if (onDose) return "Tap Start when you pour"
     val view = run.view ?: return null
     if (view.runId == null || view.recipeId != recipeId || view.phase != RunPhase.Armed) return null
     return view.startNote ?: "Pour to start, or tap Start"
@@ -207,7 +235,19 @@ internal fun RecipeRunnerBody(
                 RunStepsCard(run, Modifier.weight(1f, fill = false).fillMaxWidth(), scroll = true)
             }
             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RunStepCard(vm, run, now, Modifier.fillMaxWidth())
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    if (maxWidth >= TILE_BESIDE_MIN) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            RunWeightTile(vm, ui, Modifier.weight(1f))
+                            RunStepCard(vm, run, now, Modifier.weight(1.6f))
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RunWeightTile(vm, ui, Modifier.fillMaxWidth())
+                            RunStepCard(vm, run, now, Modifier.fillMaxWidth())
+                        }
+                    }
+                }
                 StoppedLine(run)
             }
         }
@@ -217,10 +257,91 @@ internal fun RecipeRunnerBody(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             RunClockCard(run, now)
+            RunWeightTile(vm, ui, Modifier.fillMaxWidth())
             RunStepCard(vm, run, now, Modifier.fillMaxWidth())
             StoppedLine(run)
             RunStepsCard(run, Modifier.fillMaxWidth(), scroll = false)
         }
+    }
+}
+
+/** The run weighs on the dose scale (#877). */
+private val RecipeRunView?.onDose: Boolean get() = this?.weighsOn == DeviceRole.DoseScale
+
+/** From this width the weight tile sits beside the step card. */
+private val TILE_BESIDE_MIN = 560.dp
+
+/** The weight and flow on the scale the run weighs on, against the step's target (web's WEIGHT tile). */
+@Composable
+private fun RunWeightTile(vm: MainViewModel, ui: MainUiState, modifier: Modifier) {
+    val onDose = ui.recipeRun.view.onDose
+    val target = ui.recipeRun.current?.target?.g
+    LiveReadouts(vm.live) { live ->
+        // A dropped or quiet scale's last reading isn't the weight now, nor is its flow.
+        val g = if (onDose) live.doseScaleWeightG.takeIf { ui.doseScale.connected } else live.scaleWeightG.takeIf { ui.scaleState == ScaleBleManager.State.READY }
+        val flow = (if (onDose) live.doseScaleFlowGPerS else live.scaleFlowGPerS).takeIf { g != null }
+        val weight = convertWeight(g?.coerceAtLeast(0f), ui.weightUnit)
+        ChannelCard(
+            modifier.testTag(if (onDose) "recipe-run-dose" else "recipe-run-weight"),
+            primLabel = if (onDose) "Dose scale" else "Weight", primIcon = "scales", primColor = CremaTheme.telemetry.weight,
+            primValue = weight.value, primUnit = weight.unit,
+            secLabel = "Flow", secColor = CremaTheme.telemetry.weight2,
+            secValue = flow?.let { fmt("%.1f", it) } ?: "—", secUnit = "g/s",
+            target = target?.let { "target ${formatWeight(it, ui.weightUnit)}" },
+        )
+    }
+}
+
+/** The ready card's dose scale: its live weight and Tare, or that it isn't connected. */
+@Composable
+private fun ReadyDoseScale(vm: MainViewModel, ui: MainUiState) {
+    val connected = ui.doseScale.connected
+    Row(
+        Modifier.fillMaxWidth().padding(top = 4.dp).testTag("recipe-ready-dose"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(8.dp).background(if (connected) CremaTheme.telemetry.success else warningColor(), CircleShape))
+        if (connected) {
+            Text("Dose scale", style = MaterialTheme.typography.bodyMedium)
+            LiveReadouts(vm.live) { live ->
+                Text(
+                    formatWeight(live.doseScaleWeightG?.coerceAtLeast(0f), ui.weightUnit),
+                    style = TextStyle(fontFamily = JetBrainsMono, fontSize = 16.sp, fontFeatureSettings = "tnum"),
+                    color = CremaTheme.telemetry.weight,
+                    modifier = Modifier.testTag("recipe-ready-dose-weight"),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            CremaButton(onClick = vm::tareDoseScale, variant = CremaButtonVariant.Outlined, label = "Tare", modifier = Modifier.testTag("recipe-ready-dose-tare"))
+        } else {
+            Text(
+                "The dose scale isn\u2019t connected. Connect it, or start now and tap Next yourself.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = warningColor(),
+            )
+        }
+    }
+}
+
+/** The core's note on the run's scale: lost, back, or back with another zero (#877). */
+@Composable
+private fun ScaleNote(note: RunScaleNote) {
+    val back = note.kind == RunScaleNoteKind.Back
+    Row(Modifier.testTag("recipe-scale-note"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PhIcon(
+            if (back) "check" else "warning",
+            sizeDp = 18,
+            tint = if (back) CremaTheme.telemetry.success else warningColor(),
+            contentDescription = null,
+        )
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(note.title) }
+                note.body?.let { append(" $it") }
+            },
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 
@@ -280,13 +401,15 @@ private fun RunDoneCard(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.F
 private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe) {
     val run = ui.recipeRun
     val preview = remember(recipe.id, ui.brewLibrary) { vm.recipePreviewSteps(recipe.id) }
+    val onDose = remember(recipe.id, ui.brewLibrary) { vm.recipeWeighsOn(recipe.id) } == DeviceRole.DoseScale
     val steps = readySteps(run, recipe.id) { preview }
     CremaCard(Modifier.fillMaxWidth().testTag("recipe-run-ready")) {
         Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Eyebrow(recipe.methodName ?: "Recipe", color = MaterialTheme.colorScheme.primary)
                 Text(recipe.name.ifBlank { "Untitled recipe" }, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                readyNote(run, recipe.id)?.let { Note(it) }
+                readyNote(run, recipe.id, onDose)?.let { Note(it) }
+                if (onDose) ReadyDoseScale(vm, ui)
             }
             if (steps.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
@@ -368,14 +491,20 @@ private fun RunStepCard(vm: MainViewModel, run: RecipeRunUi, now: Long, modifier
                     current.prep?.let { Note(it) }
                     current.body?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     current.refusalNote?.let { Note(it) }
-                    stepFigure(view?.stepClock, current.primary, now)?.let {
+                    val note = view?.scaleNote
+                    note?.let { ScaleNote(it) }
+                    // While the scale's weight says nothing, neither does the
+                    // step's target: only a time left is shown.
+                    val blind = note != null && note.kind != RunScaleNoteKind.Back
+                    val timed = view?.stepClock?.counts == ClockCounts.Down
+                    if (!blind || timed) stepFigure(view?.stepClock, current.primary, now)?.let {
                         Text(
                             it,
                             style = TextStyle(fontFamily = JetBrainsMono, fontSize = 28.sp, fontFeatureSettings = "tnum"),
                             modifier = Modifier.testTag("recipe-step-clock"),
                         )
                     }
-                    current.progress?.let { ProgressTrack(it.coerceIn(0f, 1f)) }
+                    if (!blind || timed) current.progress?.let { ProgressTrack(it.coerceIn(0f, 1f)) }
                     val actions = stepActions(run)
                     if (actions.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

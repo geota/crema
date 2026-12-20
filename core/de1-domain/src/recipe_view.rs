@@ -818,6 +818,31 @@ pub struct DoneCard {
     pub fades_at_ms: u64,
 }
 
+/// What a [`RunScaleNote`] says of the run's scale.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunScaleNoteKind {
+    /// Its link is gone: the weight's end of a step waits for it, or for Next.
+    Lost,
+    /// It reads on where it was.
+    Back,
+    /// It came back with another zero, so its weights are off for this run.
+    Rezeroed,
+}
+
+/// The runner's note on a scale that dropped mid-run (#877).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunScaleNote {
+    pub kind: RunScaleNoteKind,
+    /// "Dose scale lost at 96 g."
+    pub title: String,
+    /// What it means for the brew; `None` once it is back.
+    pub body: Option<String>,
+}
+
 /// A run as both shells and the relay draw it (§3.2). The runner
 /// (`recipe_run`) fills it; before a run it is the armed view of the recipe,
 /// from [`recipe_armed_view`]. The detach offer comes with the machine steps.
@@ -835,6 +860,10 @@ pub struct RecipeRunView {
     /// takes, whose weight the runner shows and whose loss it speaks of.
     #[serde(default)]
     pub weighs_on: DeviceRole,
+    /// What became of that scale mid-run, when it is the dose scale: lost,
+    /// back, or back with another zero (#877). `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_note: Option<RunScaleNote>,
     /// The current step's id.
     pub current: Option<String>,
     pub steps: Vec<StepView>,
@@ -896,6 +925,7 @@ pub fn recipe_armed_view(
         phase: RunPhase::Armed,
         page: recipe_page(doc),
         weighs_on: recipe_weighs_on(doc),
+        scale_note: None,
         current: steps.first().map(|s| s.id.clone()),
         steps,
         clock: RunClock::default(),
