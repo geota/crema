@@ -1,9 +1,12 @@
 package coffee.crema.ui
 
 import coffee.crema.core.CalibrationPoint
+import coffee.crema.core.MachineState
+import coffee.crema.core.StartPolicy
 import coffee.crema.core.SteamCalibrationSummary
 import coffee.crema.core.SteamMilkStatus
 import coffee.crema.core.SteamMilkView
+import coffee.crema.core.SteamRunView
 import coffee.crema.core.SteamStopRecord
 import coffee.crema.settings.SteamMilkSnapshot
 import kotlin.math.roundToInt
@@ -71,6 +74,20 @@ fun MainUiState.steamDone(): SteamDone? {
     val topUp = steamMilk.view?.topUp ?: return null
     val stop = steamMilk.lastStop ?: return null
     return SteamDone(stop.steamingS, stop.milkG, topUp)
+}
+
+/** The steam running now; null once the DE1 says anything else, or is gone. */
+fun MainUiState.steamRun(): SteamRunView? = steamMilk.view?.running.takeIf { machineStateName == MachineState.Steam }
+
+/** What the calibration sheet's button does now. [Steam] starts; the others are Brew's Stop. */
+enum class SheetSteam { Steam, Stop, Purge }
+
+/** The calibration sheet's button, or null on a DE1 the app isn't known to start and stop. */
+fun MainUiState.sheetSteam(): SheetSteam? = when {
+    startPolicy != StartPolicy.AppStart -> null
+    machineStateName != MachineState.Steam -> SheetSteam.Steam
+    steamRun()?.puffing == true -> SheetSteam.Purge
+    else -> SheetSteam.Stop
 }
 
 /** The steam time Quick Controls shows: the one set from milk, else the user's own. */

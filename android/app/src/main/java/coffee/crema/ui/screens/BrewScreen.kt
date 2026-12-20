@@ -1,5 +1,6 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.ui.steamRun
 import coffee.crema.ui.weightChipInput
 import coffee.crema.ui.doseStepperLine
 import coffee.crema.ui.grinderApplyNote
@@ -421,7 +422,7 @@ fun BrewScreen(
                             remember(ui.history.version, bid) { vm.lastMachineShotOf(bid) }
                         }
                     } else null
-                    val steamRun = ui.steamMilk.view?.running.takeIf { ui.machineStateName == MachineState.Steam }
+                    val steamRun = ui.steamRun()
                     if (mode != null && steamRun != null) {
                         // Steam from milk weight (#848): when it stops, −5 s and Stop.
                         LiveReadouts(vm.live) { live ->

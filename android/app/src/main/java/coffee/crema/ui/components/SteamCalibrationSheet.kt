@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coffee.crema.ble.De1BleManager
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.SteamCalibrating
 import coffee.crema.core.SteamCalibrationFlow
@@ -42,6 +43,7 @@ import coffee.crema.core.SteamMilkStatus
 import coffee.crema.ui.CoreCopy
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
+import coffee.crema.ui.SheetSteam
 import coffee.crema.ui.SteamCalibrationDraft
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.addFlowSub
@@ -51,8 +53,10 @@ import coffee.crema.ui.finishText
 import coffee.crema.ui.fmt
 import coffee.crema.ui.milkText
 import coffee.crema.ui.pointSub
+import coffee.crema.ui.sheetSteam
 import coffee.crema.ui.steamFlowSub
 import coffee.crema.ui.steamJug
+import coffee.crema.ui.steamRun
 import coffee.crema.ui.steamSeconds
 import coffee.crema.ui.theme.CremaTheme
 import java.util.Date
@@ -105,7 +109,7 @@ fun CalibrateSteamSheet(ui: MainUiState, vm: MainViewModel, wide: Boolean) {
         steam = ui.steamMilk,
         draft = draft,
         edit = vm.steamMilk::editCalibration,
-        liveS = if (ui.steamMilk.view?.running != null) (live.modeElapsedMs / 1000).toInt() else null,
+        liveS = if (ui.steamRun() != null) (live.modeElapsedMs / 1000).toInt() else null,
         jug = ui.steamJug(),
         unit = ui.weightUnit,
         tempUnit = ui.tempUnit,
@@ -115,6 +119,10 @@ fun CalibrateSteamSheet(ui: MainUiState, vm: MainViewModel, wide: Boolean) {
         preview = vm.steamMilk::preview,
         save = vm.steamMilk::addPoint,
         onClose = vm.steamMilk::closeCalibration,
+        button = ui.sheetSteam(),
+        connected = ui.bleState == De1BleManager.State.READY,
+        // Brew's Steam chip and Stop.
+        onButton = { if (it == SheetSteam.Steam) vm.steam() else vm.stopShot() },
     )
 }
 
@@ -141,6 +149,10 @@ fun CalibrateSteamSheet(
     preview: (CalibrationPoint, Float) -> Float?,
     save: (CalibrationPoint) -> String?,
     onClose: () -> Unit,
+    /** Starts and stops the steam, as the sheet covers Brew's own buttons (X55); null where the app can't. */
+    button: SheetSteam? = null,
+    connected: Boolean = true,
+    onButton: (SheetSteam) -> Unit = {},
 ) {
     var refused by remember { mutableStateOf<String?>(null) }
     val view = steam.view
@@ -166,10 +178,16 @@ fun CalibrateSteamSheet(
             if (liveS == null && draft.timeSteamedS != null && draft.timeTyped == null) "From the steam you just stopped. Type over it, or steam again."
             else "Steam it, and stop when it’s right. Crema counts only while steam flows.",
         ) {
-            NumberField(
-                liveS?.toString() ?: draft.timeTyped ?: draft.timeSteamedS?.let { it.roundToInt().toString() }.orEmpty(),
-                "s", "Time", "steam-time", live = liveS != null,
-            ) { typed -> edit { it.copy(timeTyped = typed) }; refused = null }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (button != null) CremaButton(
+                    { onButton(button) }, Modifier.testTag("calibrate-steam-button"), CremaButtonVariant.Tonal,
+                    enabled = connected || button != SheetSteam.Steam, label = button.name,
+                )
+                NumberField(
+                    liveS?.toString() ?: draft.timeTyped ?: draft.timeSteamedS?.let { it.roundToInt().toString() }.orEmpty(),
+                    "s", "Time", "steam-time", live = liveS != null,
+                ) { typed -> edit { it.copy(timeTyped = typed) }; refused = null }
+            }
         }
         CremaSettingsRow(
             "About how hot was it?",
