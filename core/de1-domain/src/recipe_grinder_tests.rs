@@ -34,8 +34,13 @@ fn input(doc: &Value, bag: &Value, origin: &Value, active: Option<&str>) -> Valu
                {"id": "grinder:own", "name": "My grinder"}]})
 }
 
-fn run(v: &Value) -> Value {
+fn answer(v: &Value) -> Value {
     serde_json::from_str(&recipe_grinder_apply_json(&v.to_string()).unwrap()).unwrap()
+}
+
+/// The target only.
+fn run(v: &Value) -> Value {
+    answer(v)["target"].clone()
 }
 
 fn picker() -> Value {
@@ -51,7 +56,7 @@ fn the_recipe_wins_over_the_bag_field_by_field() {
     assert_eq!(
         run(&input(&d, &bag, &picker(), Some("grinder:motto"))),
         json!({"beanId": "bean:placeholder", "grinderId": "grinder:motto",
-               "grinderName": "Motto 80", "recipeId": "recipe:placeholder",
+               "grinderName": "Motto 80", "recipeId": "recipe:placeholder", "model": MOTTO,
                "settings": {"grindRpm": 1200, "feedRpm": 30}})
     );
     // The bag fills nothing in: the target doesn't hang on it.
@@ -85,8 +90,8 @@ fn only_a_matching_model_crema_can_set_gets_a_target() {
         Some("grinder:gone"),
         None,
     ] {
-        let got = run(&input(&d, &Value::Null, &picker(), active));
-        assert!(got.is_null(), "{active:?}: {got}");
+        let got = answer(&input(&d, &Value::Null, &picker(), active));
+        assert_eq!(got, json!({"otherModel": "BOOKOO Motto 80"}), "{active:?}");
     }
     // Nothing to set, or nothing readable: none, the bag's included.
     let bag = bag(json!([
@@ -99,13 +104,13 @@ fn only_a_matching_model_crema_can_set_gets_a_target() {
         motto(json!({"preset": {"name": "No slot"}, "grindRpm": 1200})),
     ] {
         let d = doc(Value::Null, settings);
-        let got = run(&input(&d, &bag, &picker(), Some("grinder:motto")));
-        assert!(got.is_null(), "{got}");
+        let got = answer(&input(&d, &bag, &picker(), Some("grinder:motto")));
+        assert_eq!(got, json!({}));
     }
 }
 
 #[test]
-fn only_a_pick_made_here_gets_a_target() {
+fn only_a_persons_pick_gets_a_target() {
     let d = doc(Value::Null, motto(json!({"grindRpm": 1200})));
     let ask = |origin: Value| run(&input(&d, &Value::Null, &origin, Some("grinder:motto")));
     for here in ["picker", "favourite", "makeAgain", "saveAsNew"] {
@@ -114,7 +119,8 @@ fn only_a_pick_made_here_gets_a_target() {
     for source in ["mqtt", "homeAssistant", "widget"] {
         assert!(ask(json!({"kind": "headless", "content": source})).is_null());
     }
-    assert!(ask(json!({"kind": "relay", "content": "token"})).is_null());
+    // A paired remote is the hub's remote control.
+    assert!(!ask(json!({"kind": "relay", "content": "token"})).is_null());
     // Who asks is required.
     let mut v = input(&d, &Value::Null, &picker(), Some("grinder:motto"));
     v.as_object_mut().unwrap().remove("origin");

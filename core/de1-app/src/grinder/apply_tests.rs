@@ -91,6 +91,7 @@ fn target(settings: GrinderSyncSettings) -> GrinderApplyTarget {
         grinder_name: "Motto 80".into(),
         family: None,
         recipe_id: None,
+        model: None,
         settings,
     }
 }
@@ -102,14 +103,33 @@ fn recipe_target(settings: GrinderSyncSettings) -> GrinderApplyTarget {
     GrinderApplyTarget {
         bean_id: String::new(),
         recipe_id: Some(RECIPE.into()),
+        model: Some(MODEL.into()),
         ..target(settings)
     }
+}
+
+const MODEL: &str = "bookoo-motto-80";
+
+/// The recipe's one submission, as the shells make it.
+fn pick(core: &mut CremaCore, target: GrinderApplyTarget, now: u64) -> CoreOutput {
+    core.grinder_pick_recipe(
+        RecipeGrinderPick {
+            target: Some(target),
+            other_model: None,
+        },
+        now,
+    )
+}
+
+/// Brew has `recipe` selected, with a Motto 80 active.
+fn select(core: &mut CremaCore, recipe: Option<&str>) {
+    core.set_brew_recipe(recipe.map(str::to_owned), Some(MODEL.into()));
 }
 
 /// [`ready`], with the recipe selected on Brew.
 fn recipe_ready() -> CremaCore {
     let mut core = ready();
-    core.set_brew_recipe(Some(RECIPE.into()));
+    select(&mut core, Some(RECIPE));
     core
 }
 
@@ -1288,7 +1308,7 @@ fn a_recipe_pick_sends_one_set_and_undo_puts_it_back_once() {
     let mut hand = recipe_target(rpm(Some(1_200), None));
     // Picked, not armed: its family needs no armed run.
     hand.family = Some("pourover".into());
-    let mut writes = setting_writes(&core.grinder_apply(hand, 500));
+    let mut writes = setting_writes(&pick(&mut core, hand, 500));
     let out = feed(&mut core, &ok_reply("grindRpm", 1_200), 600);
     assert_eq!(applies(&out)[0].message, "Motto 80 set to 1200 rpm");
     assert!(applies(&out)[0].can_undo);
@@ -1320,21 +1340,21 @@ fn a_recipe_pick_sends_one_set_and_undo_puts_it_back_once() {
 fn a_recipe_set_goes_only_while_the_recipe_is_selected() {
     // Never told of a selected recipe: nothing goes.
     let mut core = ready();
-    core.grinder_apply(recipe_target(rpm(Some(1_200), None)), 500);
+    pick(&mut core, recipe_target(rpm(Some(1_200), None)), 500);
     assert_eq!(core.grinder_apply_hold(), Some(ApplyHold::SelectionDiffers));
     assert!(setting_writes(&feed(&mut core, &idle(900), 600)).is_empty());
     // The selection lands after the pick.
-    core.set_brew_recipe(Some(RECIPE.into()));
+    select(&mut core, Some(RECIPE));
     assert_eq!(setting_writes(&feed(&mut core, &idle(900), 700)).len(), 1);
 
     // Another recipe, or a profile, before it went: gone for good.
-    for next in [Some("recipe:another".to_owned()), None] {
+    for next in [Some("recipe:another"), None] {
         let mut core = recipe_ready();
         feed(&mut core, &reading("GRINDING", 900, 40, -1), 450);
-        let out = core.grinder_apply(recipe_target(rpm(Some(1_200), None)), 500);
+        let out = pick(&mut core, recipe_target(rpm(Some(1_200), None)), 500);
         assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Pending);
-        core.set_brew_recipe(next);
-        core.set_brew_recipe(Some(RECIPE.into()));
+        select(&mut core, next);
+        select(&mut core, Some(RECIPE));
         let out = feed(&mut core, &idle(900), 600);
         assert!(setting_writes(&out).is_empty());
         assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Dropped);
@@ -1344,11 +1364,11 @@ fn a_recipe_set_goes_only_while_the_recipe_is_selected() {
 #[test]
 fn leaving_the_recipe_ends_its_undo_and_selecting_it_sends_nothing() {
     let mut core = recipe_ready();
-    core.grinder_apply(recipe_target(rpm(Some(1_200), None)), 500);
+    pick(&mut core, recipe_target(rpm(Some(1_200), None)), 500);
     feed(&mut core, &ok_reply("grindRpm", 1_200), 600);
     feed(&mut core, &idle(1_200), 700);
-    core.set_brew_recipe(None);
-    core.set_brew_recipe(Some(RECIPE.into()));
+    select(&mut core, None);
+    select(&mut core, Some(RECIPE));
     assert_eq!(core.grinder_apply_undo(800), CoreOutput::default());
     assert!(setting_writes(&feed(&mut core, &idle(1_200), 900)).is_empty());
 }
@@ -1357,7 +1377,7 @@ fn leaving_the_recipe_ends_its_undo_and_selecting_it_sends_nothing() {
 fn a_bag_pick_with_a_recipe_waiting_leaves_one_set() {
     let mut core = recipe_ready();
     feed(&mut core, &reading("GRINDING", 900, 40, -1), 450);
-    core.grinder_apply(recipe_target(rpm(Some(1_200), None)), 500);
+    pick(&mut core, recipe_target(rpm(Some(1_200), None)), 500);
     // A bag with no settings of its own leaves the recipe's waiting.
     core.set_shot_selections(selections("bean:plain", MOTTO));
     assert!(core.grinder.apply.job.is_some());
@@ -1387,7 +1407,7 @@ fn a_bag_pick_with_a_recipe_waiting_leaves_one_set() {
         bean_id: BAG.into(),
         ..recipe_target(rpm(Some(1_200), Some(30)))
     };
-    core.grinder_apply(filled, 500);
+    pick(&mut core, filled, 500);
     core.set_shot_selections(selections("bean:plain", MOTTO));
     assert!(setting_writes(&feed(&mut core, &idle(900), 600)).is_empty());
     assert_eq!(core.grinder_apply_hold(), Some(ApplyHold::NothingWaiting));
@@ -1400,7 +1420,7 @@ fn a_recipe_set_and_its_undo_wait_for_the_shot() {
     };
     let mut core = recipe_ready();
     shot(&mut core, 4, 450);
-    let out = core.grinder_apply(recipe_target(rpm(Some(1_200), None)), 500);
+    let out = pick(&mut core, recipe_target(rpm(Some(1_200), None)), 500);
     assert_eq!(core.grinder_apply_hold(), Some(ApplyHold::Making));
     assert!(setting_writes(&out).is_empty());
     assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Pending);
@@ -1427,8 +1447,8 @@ fn a_recipe_set_for_a_grinder_that_isnt_connected_says_so_once() {
     let mut core = CremaCore::new();
     core.set_grinder_apply_enabled(true);
     core.set_shot_selections(selections(BAG, MOTTO));
-    core.set_brew_recipe(Some(RECIPE.into()));
-    let out = core.grinder_apply(recipe_target(rpm(Some(1_200), None)), 100);
+    select(&mut core, Some(RECIPE));
+    let out = pick(&mut core, recipe_target(rpm(Some(1_200), None)), 100);
     let [view] = applies(&out)[..] else {
         panic!("{out:?}")
     };
@@ -1438,13 +1458,21 @@ fn a_recipe_set_for_a_grinder_that_isnt_connected_says_so_once() {
         "Motto 80 isn't connected. It's set when it connects."
     );
     assert!(!view.can_undo);
+    assert_eq!(view.reason, Some(GrinderApplyReason::NotConnected));
     // It connects, grinding: then what it waits to write.
     core.connect_grinder(NAME, &[]);
     core.grinder_subscribed(20, 200);
     core.set_grinder_link(Some(MOTTO.into()));
     feed(&mut core, BASE, 300);
     let out = feed(&mut core, &reading("GRINDING", 900, 40, -1), 400);
-    assert_eq!(applies(&out)[0].message, "Setting Motto 80 to 1200 rpm");
+    assert_eq!(
+        applies(&out)[0].message,
+        "Motto 80 is busy. It's set to 1200 rpm when it's idle."
+    );
+    assert_eq!(
+        applies(&out)[0].reason,
+        Some(GrinderApplyReason::GrinderBusy)
+    );
     // Idle: the preset export is asked for first, then the settings go.
     let mut writes = Vec::new();
     for (t, message) in [
@@ -1460,21 +1488,14 @@ fn a_recipe_set_for_a_grinder_that_isnt_connected_says_so_once() {
     let mut core = CremaCore::new();
     core.set_grinder_apply_enabled(true);
     core.set_shot_selections(selections(BAG, MOTTO));
-    core.set_brew_recipe(Some(RECIPE.into()));
-    core.grinder_apply(recipe_target(rpm(Some(900), None)), 100);
+    select(&mut core, Some(RECIPE));
+    pick(&mut core, recipe_target(rpm(Some(900), None)), 100);
     core.connect_grinder(NAME, &[]);
     core.grinder_subscribed(20, 200);
     core.set_grinder_link(Some(MOTTO.into()));
     feed(&mut core, BASE, 300);
     let out = feed(&mut core, &idle(900), 400);
     assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Dropped);
-
-    // Switched off, or a mirror: nothing waits and nothing is said.
-    let mut core = CremaCore::new();
-    core.set_brew_recipe(Some(RECIPE.into()));
-    let out = core.grinder_apply(recipe_target(rpm(Some(1_200), None)), 100);
-    assert_eq!(out, CoreOutput::default());
-    assert_eq!(core.grinder_apply_hold(), Some(ApplyHold::NothingWaiting));
 }
 
 #[test]
@@ -1484,7 +1505,7 @@ fn a_recipe_whose_preset_is_gone_changes_nothing_and_says_why() {
     if let Some(p) = settings.preset.as_mut() {
         p.uid = Some("ffffffffffffffffffffffffffffffff".into());
     }
-    let out = core.grinder_apply(recipe_target(settings), 500);
+    let out = pick(&mut core, recipe_target(settings), 500);
     assert!(setting_writes(&out).is_empty());
     let [view] = applies(&out)[..] else {
         panic!("{out:?}")
@@ -1497,4 +1518,144 @@ fn a_recipe_whose_preset_is_gone_changes_nothing_and_says_why() {
     ));
     assert!(view.message.starts_with("Couldn't set Motto 80: "));
     assert!(!view.can_undo);
+}
+
+#[test]
+fn a_recipe_set_that_isnt_sent_says_why() {
+    let skipped = |out: &CoreOutput| {
+        let [view] = applies(out)[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(view.status, GrinderApplyStatus::Skipped);
+        assert!(!view.can_undo);
+        (view.reason, view.message.clone())
+    };
+    // The switch is off.
+    let mut core = recipe_ready();
+    core.set_grinder_apply_enabled(false);
+    let out = pick(&mut core, recipe_target(rpm(Some(1_200), None)), 500);
+    assert_eq!(
+        skipped(&out),
+        (
+            Some(GrinderApplyReason::SwitchedOff),
+            "Grinder settings not sent: they're switched off in Devices \u{203a} Grinder".into()
+        )
+    );
+    core.set_grinder_apply_enabled(true);
+    assert!(setting_writes(&feed(&mut core, &idle(900), 600)).is_empty());
+
+    // For another model.
+    let mut core = recipe_ready();
+    let other = RecipeGrinderPick {
+        target: None,
+        other_model: Some("BOOKOO Motto 80".into()),
+    };
+    let out = core.grinder_pick_recipe(other.clone(), 500);
+    assert_eq!(
+        skipped(&out),
+        (
+            Some(GrinderApplyReason::OtherModel),
+            "Grinder settings not sent: they're for BOOKOO Motto 80".into()
+        )
+    );
+    // No grinder settings: silent. A mirror: silent too.
+    let out = core.grinder_pick_recipe(RecipeGrinderPick::default(), 600);
+    assert_eq!(out, CoreOutput::default());
+    core.set_read_only(true);
+    assert_eq!(core.grinder_pick_recipe(other, 700), CoreOutput::default());
+    let out = pick(&mut core, recipe_target(rpm(Some(1_200), None)), 800);
+    assert_eq!(out, CoreOutput::default());
+}
+
+#[test]
+fn every_recipe_pick_cancels_the_one_before() {
+    // The same recipe again, its settings gone in the meantime.
+    let mut core = recipe_ready();
+    feed(&mut core, &reading("GRINDING", 900, 40, -1), 450);
+    pick(&mut core, recipe_target(rpm(Some(1_200), None)), 500);
+    let out = core.grinder_pick_recipe(RecipeGrinderPick::default(), 550);
+    assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Dropped);
+    assert!(setting_writes(&feed(&mut core, &idle(900), 600)).is_empty());
+
+    // After it went out: the note and its Undo end.
+    let mut core = recipe_ready();
+    pick(&mut core, recipe_target(rpm(Some(1_200), None)), 500);
+    feed(&mut core, &ok_reply("grindRpm", 1_200), 600);
+    let out = core.grinder_pick_recipe(RecipeGrinderPick::default(), 700);
+    assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Dropped);
+    assert_eq!(core.grinder_apply_undo(800), CoreOutput::default());
+}
+
+#[test]
+fn the_same_pick_twice_keeps_the_first_undo() {
+    for again in [550, 650, 750] {
+        let mut core = recipe_ready();
+        let target = recipe_target(rpm(Some(1_200), None));
+        let mut writes = setting_writes(&pick(&mut core, target.clone(), 500));
+        // While the write is in flight, after its reply, after a reading.
+        for (t, message) in [(600, ok_reply("grindRpm", 1_200)), (700, idle(1_200))] {
+            if again < t && again > t - 100 {
+                writes.extend(setting_writes(&pick(&mut core, target.clone(), again)));
+            }
+            writes.extend(setting_writes(&feed(&mut core, &message, t)));
+        }
+        if again == 750 {
+            writes.extend(setting_writes(&pick(&mut core, target, again)));
+        }
+        assert_eq!(writes.len(), 1, "again at {again}: {writes:?}");
+        let mut back = setting_writes(&core.grinder_apply_undo(800));
+        back.extend(setting_writes(&feed(&mut core, &idle(1_200), 900)));
+        assert_eq!(
+            back,
+            [r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":900}}}}"#],
+            "again at {again}"
+        );
+    }
+}
+
+#[test]
+fn a_recipe_set_needs_the_grinder_to_stay_its_model() {
+    // The record's model was changed while it waited.
+    let mut core = recipe_ready();
+    feed(&mut core, &reading("GRINDING", 900, 40, -1), 450);
+    pick(&mut core, recipe_target(rpm(Some(1_200), None)), 500);
+    core.set_brew_recipe(Some(RECIPE.into()), Some("niche-zero".into()));
+    let out = feed(&mut core, &idle(900), 600);
+    assert!(setting_writes(&out).is_empty());
+    assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Dropped);
+    select(&mut core, Some(RECIPE));
+    assert!(setting_writes(&feed(&mut core, &idle(900), 700)).is_empty());
+
+    // It was never that model as far as the core was told: nothing goes.
+    let mut core = ready();
+    core.set_brew_recipe(Some(RECIPE.into()), None);
+    pick(&mut core, recipe_target(rpm(Some(1_200), None)), 500);
+    assert!(setting_writes(&feed(&mut core, &idle(900), 600)).is_empty());
+    assert_eq!(core.grinder_apply_hold(), Some(ApplyHold::SelectionDiffers));
+}
+
+#[test]
+fn a_shot_that_is_starting_holds_a_recipe_set() {
+    let mut core = recipe_ready();
+    feed(&mut core, &reading("GRINDING", 900, 40, -1), 450);
+    pick(&mut core, recipe_target(rpm(Some(1_200), None)), 500);
+    // The app's start is accepted; the DE1 hasn't reported the shot.
+    core.on_notification(Source::De1State, &[2, 0], 510);
+    let profile = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
+    let started = core.start_shot(
+        &profile,
+        &de1_domain::CupChanges::default(),
+        std::time::Duration::from_millis(520),
+    );
+    assert!(started.accepted, "{:?}", started.refusal);
+    assert!(core.shot_starting());
+    assert_eq!(core.pick_lock(), None);
+    let out = feed(&mut core, &idle(900), 600);
+    assert!(setting_writes(&out).is_empty());
+    assert_eq!(core.grinder_apply_hold(), Some(ApplyHold::Making));
+    assert_eq!(
+        applies(&out)[0].message,
+        "Motto 80 is set to 1200 rpm after this brew."
+    );
+    assert_eq!(applies(&out)[0].reason, Some(GrinderApplyReason::Brewing));
 }

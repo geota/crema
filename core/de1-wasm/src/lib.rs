@@ -4913,11 +4913,12 @@ impl CremaBridge {
         self.state().core.set_shot_selections_json(selections_json)
     }
 
-    /// Brew's selected recipe (`undefined` in Espresso): call it whenever it
-    /// changes. A recipe pick's grinder settings go out only while it is
-    /// selected. See `CremaCore::set_brew_recipe`.
-    pub fn set_brew_recipe(&self, recipe_id: Option<String>) {
-        self.state().core.set_brew_recipe(recipe_id);
+    /// Brew's selected recipe (`undefined` in Espresso) and the active grinder's
+    /// catalogue id: call it whenever either changes. A recipe pick's grinder
+    /// settings go out only while both are the pick's. See
+    /// `CremaCore::set_brew_recipe`.
+    pub fn set_brew_recipe(&self, recipe_id: Option<String>, grinder_model: Option<String>) {
+        self.state().core.set_brew_recipe(recipe_id, grinder_model);
     }
 
     /// The last finished shot as a `StoredShot` JSON (or `null`), assembled by
@@ -5299,8 +5300,7 @@ impl CremaBridge {
         json(self.state().core.set_grinder_apply_enabled(enabled))
     }
 
-    /// A pick's grinder settings (`BagSelection.grinderApply`, or the
-    /// `recipe_grinder_apply` call's answer for a recipe; a
+    /// A bag pick's grinder settings (`BagSelection.grinderApply`, a
     /// `GrinderApplyTarget` JSON), sent automatically once every hold has
     /// cleared. Returns a `CoreOutput` JSON. See `CremaCore::grinder_apply`.
     ///
@@ -5311,6 +5311,21 @@ impl CremaBridge {
             .state()
             .core
             .grinder_apply_json(target_json, now_ms as u64)?;
+        Ok(json(out))
+    }
+
+    /// A recipe pick's one submission for the grinder: the
+    /// `recipe_grinder_apply` call's answer (a `RecipeGrinderPick` JSON), for
+    /// every recipe pick. Returns a `CoreOutput` JSON. See
+    /// `CremaCore::grinder_pick_recipe`.
+    ///
+    /// # Errors
+    /// Throws on a malformed pick.
+    pub fn grinder_pick_recipe(&self, pick_json: &str, now_ms: f64) -> Result<String, String> {
+        let out = self
+            .state()
+            .core
+            .grinder_pick_recipe_json(pick_json, now_ms as u64)?;
         Ok(json(out))
     }
 

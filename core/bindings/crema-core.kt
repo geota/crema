@@ -921,6 +921,9 @@ data class GrinderApplyTarget (
 	/// The recipe picked ([`crate::recipe_grinder`]), or `None` for a bag
 	/// pick.
 	val recipeId: String? = null,
+	/// For a recipe pick, the catalogue model the settings are for: the
+	/// grinder must still be one when they go out.
+	val model: String? = null,
 	/// What to set.
 	val settings: GrinderSyncSettings
 )
@@ -6861,6 +6864,31 @@ sealed class GrinderApplyStatus {
 	@Serializable
 	@SerialName("Dropped")
 	object Dropped: GrinderApplyStatus()
+	/// A recipe pick's settings aren't sent, now or later (`reason` says
+	/// why).
+	@Serializable
+	@SerialName("Skipped")
+	object Skipped: GrinderApplyStatus()
+}
+
+/// Why a recipe pick's settings wait, or aren't sent.
+@Serializable
+enum class GrinderApplyReason(val string: String) {
+	/// Skipped: they are for another grinder model than the active one.
+	@SerialName("otherModel")
+	OtherModel("otherModel"),
+	/// Skipped: the Off switch is off.
+	@SerialName("switchedOff")
+	SwitchedOff("switchedOff"),
+	/// Waiting: the grinder isn't connected.
+	@SerialName("notConnected")
+	NotConnected("notConnected"),
+	/// Waiting: it is grinding, or not idle for another reason.
+	@SerialName("grinderBusy")
+	GrinderBusy("grinderBusy"),
+	/// Waiting: a shot or another part of a cup is under way.
+	@SerialName("brewing")
+	Brewing("brewing"),
 }
 
 /// One apply's state, for Brew's grind chip.
@@ -6874,7 +6902,10 @@ data class GrinderApplyView (
 	/// This is an Undo's run.
 	val undo: Boolean,
 	/// Undo is offered (something was written, and this isn't an Undo).
-	val canUndo: Boolean
+	val canUndo: Boolean,
+	/// Why a recipe pick's settings wait or aren't sent; the message says it
+	/// too. Never set for a bag pick.
+	val reason: GrinderApplyReason? = null
 )
 
 /// What [`archive_grinder`] answers.
@@ -9572,6 +9603,17 @@ data class RecipeFileLimits (
 	val maxBytes: UInt,
 	/// What to say of a larger one.
 	val tooLarge: String
+)
+
+/// What a recipe pick does to the grinder: at most one of the two is set.
+/// Neither: the recipe has no grinder settings, so there is nothing to say.
+@Serializable
+data class RecipeGrinderPick (
+	/// What to send.
+	val target: GrinderApplyTarget? = null,
+	/// Its settings are for this grinder model (its name), not for the
+	/// active grinder: nothing is sent.
+	val otherModel: String? = null
 )
 
 /// A run's phase.

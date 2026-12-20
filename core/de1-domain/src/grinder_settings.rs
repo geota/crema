@@ -312,6 +312,10 @@ pub struct GrinderApplyTarget {
     /// pick.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<String>,
+    /// For a recipe pick, the catalogue model the settings are for: the
+    /// grinder must still be one when they go out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// What to set.
     pub settings: GrinderSyncSettings,
 }

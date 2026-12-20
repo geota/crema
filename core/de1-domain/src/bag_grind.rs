@@ -822,6 +822,7 @@ pub fn resolve_bag_selection(input: &BagSelectInput) -> BagSelection {
             grinder_name: a.name.clone(),
             family: grind_family(input.family.as_deref()),
             recipe_id: None,
+            model: None,
             settings: crate::resolve_grinder_settings(None, Some(&settings)),
         })
     });

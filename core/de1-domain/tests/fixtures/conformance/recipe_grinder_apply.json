@@ -2,17 +2,20 @@
 	"cases": [
 		{
 			"expected": {
-				"beanId": "bean:placeholder",
-				"grinderId": "grinder:motto",
-				"grinderName": "Motto 80",
-				"recipeId": "recipe:placeholder",
-				"settings": {
-					"feedRpm": 30,
-					"grindRpm": 1200,
-					"preset": {
-						"index": 2,
-						"name": "Espresso",
-						"uid": "0123456789abcdef0123456789abcdef"
+				"target": {
+					"beanId": "bean:placeholder",
+					"grinderId": "grinder:motto",
+					"grinderName": "Motto 80",
+					"model": "bookoo-motto-80",
+					"recipeId": "recipe:placeholder",
+					"settings": {
+						"feedRpm": 30,
+						"grindRpm": 1200,
+						"preset": {
+							"index": 2,
+							"name": "Espresso",
+							"uid": "0123456789abcdef0123456789abcdef"
+						}
 					}
 				}
 			},
@@ -95,16 +98,19 @@
 		},
 		{
 			"expected": {
-				"beanId": "",
-				"grinderId": "grinder:motto",
-				"grinderName": "Motto 80",
-				"recipeId": "recipe:placeholder",
-				"settings": {
-					"grindRpm": 1200,
-					"preset": {
-						"index": 2,
-						"name": "Espresso",
-						"uid": "0123456789abcdef0123456789abcdef"
+				"target": {
+					"beanId": "",
+					"grinderId": "grinder:motto",
+					"grinderName": "Motto 80",
+					"model": "bookoo-motto-80",
+					"recipeId": "recipe:placeholder",
+					"settings": {
+						"grindRpm": 1200,
+						"preset": {
+							"index": 2,
+							"name": "Espresso",
+							"uid": "0123456789abcdef0123456789abcdef"
+						}
 					}
 				}
 			},
@@ -163,18 +169,21 @@
 		},
 		{
 			"expected": {
-				"beanId": "bean:placeholder",
-				"family": "v60",
-				"grinderId": "grinder:motto",
-				"grinderName": "Motto 80",
-				"recipeId": "recipe:placeholder",
-				"settings": {
-					"feedRpm": 50,
-					"grindRpm": 1200,
-					"preset": {
-						"index": 2,
-						"name": "Espresso",
-						"uid": "0123456789abcdef0123456789abcdef"
+				"target": {
+					"beanId": "bean:placeholder",
+					"family": "v60",
+					"grinderId": "grinder:motto",
+					"grinderName": "Motto 80",
+					"model": "bookoo-motto-80",
+					"recipeId": "recipe:placeholder",
+					"settings": {
+						"feedRpm": 50,
+						"grindRpm": 1200,
+						"preset": {
+							"index": 2,
+							"name": "Espresso",
+							"uid": "0123456789abcdef0123456789abcdef"
+						}
 					}
 				}
 			},
@@ -269,7 +278,9 @@
 			"name": "A hand brew takes the bag's settings of its own method"
 		},
 		{
-			"expected": null,
+			"expected": {
+				"otherModel": "BOOKOO Motto 80"
+			},
 			"input": {
 				"activeGrinderId": "grinder:niche",
 				"bag": {
@@ -345,10 +356,12 @@
 					"kind": "picker"
 				}
 			},
-			"name": "An active grinder Crema can't set gets nothing"
+			"name": "Settings for another model than the active grinder: which one"
 		},
 		{
-			"expected": null,
+			"expected": {
+				"otherModel": "BOOKOO Motto 80"
+			},
 			"input": {
 				"activeGrinderId": null,
 				"bag": {
@@ -427,7 +440,68 @@
 			"name": "No active grinder"
 		},
 		{
-			"expected": null,
+			"expected": {},
+			"input": {
+				"activeGrinderId": "grinder:motto",
+				"bag": {
+					"createdAt": 1,
+					"grinds": [
+						{
+							"grind": "480",
+							"grinderId": "grinder:motto",
+							"settings": {
+								"feedRpm": 30,
+								"grindRpm": 900
+							}
+						},
+						{
+							"family": "v60",
+							"grind": "700",
+							"grinderId": "grinder:motto",
+							"settings": {
+								"feedRpm": 50
+							}
+						}
+					],
+					"id": "bean:placeholder",
+					"metadata": null,
+					"name": "Placeholder Blend",
+					"updatedAt": 1
+				},
+				"doc": {
+					"createdAt": 1,
+					"grinderSettings": [],
+					"id": "recipe:placeholder",
+					"name": "Placeholder",
+					"steps": [
+						{
+							"id": "s_shot0001",
+							"kind": "shot"
+						}
+					],
+					"updatedAt": 1,
+					"v": 1
+				},
+				"grinders": [
+					{
+						"id": "grinder:motto",
+						"name": "Motto 80",
+						"presetId": "bookoo-motto-80"
+					},
+					{
+						"id": "grinder:niche",
+						"name": "Niche Zero",
+						"presetId": "niche-zero"
+					}
+				],
+				"origin": {
+					"kind": "picker"
+				}
+			},
+			"name": "No grinder settings"
+		},
+		{
+			"expected": {},
 			"input": {
 				"activeGrinderId": "grinder:motto",
 				"bag": {
@@ -507,7 +581,24 @@
 			"name": "A headless pick sends nothing"
 		},
 		{
-			"expected": null,
+			"expected": {
+				"target": {
+					"beanId": "bean:placeholder",
+					"grinderId": "grinder:motto",
+					"grinderName": "Motto 80",
+					"model": "bookoo-motto-80",
+					"recipeId": "recipe:placeholder",
+					"settings": {
+						"feedRpm": 30,
+						"grindRpm": 1200,
+						"preset": {
+							"index": 2,
+							"name": "Espresso",
+							"uid": "0123456789abcdef0123456789abcdef"
+						}
+					}
+				}
+			},
 			"input": {
 				"activeGrinderId": "grinder:motto",
 				"bag": {
@@ -584,7 +675,7 @@
 					"kind": "relay"
 				}
 			},
-			"name": "A remote's pick sends nothing"
+			"name": "A remote's pick sets the hub's grinder"
 		}
 	],
 	"fn": "recipe_grinder_apply"

@@ -5377,11 +5377,12 @@ impl CremaBridge {
             .map_err(crema_err)
     }
 
-    /// Brew's selected recipe (`None` in Espresso): call it whenever it
-    /// changes. A recipe pick's grinder settings go out only while it is
-    /// selected. See [`de1_app::CremaCore::set_brew_recipe`].
-    pub fn set_brew_recipe(&self, recipe_id: Option<String>) {
-        self.core().set_brew_recipe(recipe_id);
+    /// Brew's selected recipe (`None` in Espresso) and the active grinder's
+    /// catalogue id: call it whenever either changes. A recipe pick's grinder
+    /// settings go out only while both are the pick's. See
+    /// [`de1_app::CremaCore::set_brew_recipe`].
+    pub fn set_brew_recipe(&self, recipe_id: Option<String>, grinder_model: Option<String>) {
+        self.core().set_brew_recipe(recipe_id, grinder_model);
     }
 
     /// The last finished shot as a `StoredShot` JSON (or `null`), assembled by
@@ -5743,8 +5744,7 @@ impl CremaBridge {
         self.emit(out)
     }
 
-    /// A pick's grinder settings (`BagSelection.grinderApply`, or the
-    /// `recipe_grinder_apply` call's answer for a recipe; a
+    /// A bag pick's grinder settings (`BagSelection.grinderApply`, a
     /// `GrinderApplyTarget` JSON), sent automatically once every hold has
     /// cleared. Returns a `CoreOutput` JSON. See
     /// [`de1_app::CremaCore::grinder_apply`].
@@ -5755,6 +5755,25 @@ impl CremaBridge {
         let out = self
             .core()
             .grinder_apply_json(&target_json, now_ms)
+            .map_err(crema_err)?;
+        Ok(self.emit(out))
+    }
+
+    /// A recipe pick's one submission for the grinder: the
+    /// `recipe_grinder_apply` call's answer (a `RecipeGrinderPick` JSON), for
+    /// every recipe pick. Returns a `CoreOutput` JSON. See
+    /// [`de1_app::CremaCore::grinder_pick_recipe`].
+    ///
+    /// # Errors
+    /// On a malformed pick.
+    pub fn grinder_pick_recipe(
+        &self,
+        pick_json: String,
+        now_ms: u64,
+    ) -> Result<String, CremaError> {
+        let out = self
+            .core()
+            .grinder_pick_recipe_json(&pick_json, now_ms)
             .map_err(crema_err)?;
         Ok(self.emit(out))
     }
