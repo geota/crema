@@ -42,7 +42,11 @@ fun MainUiState.hotWaterDose(): HotWaterDose = HotWaterDose(
 )
 
 /** These settings holding [dose]. */
-fun MainUiState.withHotWaterDose(dose: HotWaterDose): MainUiState = copy(
+fun MainUiState.withHotWaterDose(dose: HotWaterDose): MainUiState =
+    copy(machineSettings = machineSettings.withHotWaterDose(dose))
+
+/** These settings holding [dose]. */
+internal fun MachineSettingsUi.withHotWaterDose(dose: HotWaterDose): MachineSettingsUi = copy(
     qcHotWaterMode = dose.mode,
     qcHotWaterTimeS = dose.timeS,
     qcHotWaterTimeNoLimit = dose.timeNoLimit,

@@ -93,7 +93,10 @@ class CommonSettingsMappingTest {
         // This device's own settings ride in theirs (#880), under the same names.
         val device = DeviceSettingsUi::class.primaryConstructor!!
         val deviceSettings = ctor.parameters.first { it.name == "deviceSettings" } to device.callBy(args(device))
-        val ui = ctor.callBy(args(ctor) + webhooks + scales + grinderDevice + deviceSettings)
+        // As do the machine's and the shot's (#880).
+        val machine = MachineSettingsUi::class.primaryConstructor!!
+        val machineSettings = ctor.parameters.first { it.name == "machineSettings" } to machine.callBy(args(machine))
+        val ui = ctor.callBy(args(ctor) + webhooks + scales + grinderDevice + deviceSettings + machineSettings)
         assertEquals(nonDefault, ui.commonSettings())
     }
 }

@@ -387,7 +387,7 @@ internal class MachineConfigController(
                 appendLog("Set max shot duration failed: ${it.message}")
             }
             if (seconds != null) {
-                updateUi { it.copy(maxShotDurationS = seconds) }
+                updateUi { it.copy(machineSettings = it.machineSettings.copy(maxShotDurationS = seconds)) }
                 persistPrefs() // also pushes the hub's snapshot (§6.1)
             }
             refreshStopTargetProjection()
@@ -419,7 +419,7 @@ internal class MachineConfigController(
      *  Persisted; re-arms the once-per-dip warning so a raised threshold can
      *  fire on the very next level report. */
     fun setWaterWarnMl(ml: Float) {
-        updateUi { it.copy(waterWarnMl = ml) }
+        updateUi { it.copy(machineSettings = it.machineSettings.copy(waterWarnMl = ml)) }
         persistPrefs()
         // The core's monitor re-arms on a threshold change.
         lane.post { runCatching { bridge.setWaterWarnMl(ml) } }
@@ -431,7 +431,7 @@ internal class MachineConfigController(
     fun setWaterRefillPointMm(mm: Float) {
         editOwnSetting(Setting.WATER_REFILL_POINT) {
             val clamped = mm.coerceIn(REFILL_POINT_MIN_MM, REFILL_POINT_MAX_MM)
-            updateUi { it.copy(waterRefillPointMm = clamped) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(waterRefillPointMm = clamped)) }
             persistPrefs()
             lane.route("Set refill point") { bridge.setRefillThreshold(clamped) }
         }
@@ -441,7 +441,7 @@ internal class MachineConfigController(
      *  machine immediately; re-seeded on every connect. */
     fun setFanThreshold(tempC: Float) {
         editOwnSetting(Setting.FAN_THRESHOLD) {
-            updateUi { it.copy(fanThresholdC = tempC) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(fanThresholdC = tempC)) }
             persistPrefs()
             lane.route("Set fan threshold") {
                 bridge.setFanThreshold(tempC.roundToInt().coerceIn(0, 60).toUByte())
@@ -452,7 +452,7 @@ internal class MachineConfigController(
     /** Opt-in "require scale to start" block (geota/crema#29). Persisted. */
     fun setRequireScale(on: Boolean) {
         editOwnSetting(Setting.REQUIRE_SCALE) {
-            updateUi { it.copy(requireScale = on) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(requireScale = on)) }
             persistPrefs()
             pushStartSettings()
         }
@@ -462,7 +462,7 @@ internal class MachineConfigController(
      *  immediately; re-seeded on every connect. */
     fun setSteamTwoTap(enabled: Boolean) {
         editOwnSetting(Setting.STEAM_TWO_TAP) {
-            updateUi { it.copy(steamTwoTap = enabled) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(steamTwoTap = enabled)) }
             persistPrefs()
             lane.route("Set steam two-tap stop") {
                 bridge.setSteamTwoTapStop(if (enabled) 1u else 0u)
@@ -474,7 +474,7 @@ internal class MachineConfigController(
      *  which runs the start (F16). */
     fun setPreFlush(enabled: Boolean) {
         editOwnSetting(Setting.PRE_FLUSH) {
-            updateUi { it.copy(preFlush = enabled) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(preFlush = enabled)) }
             persistPrefs()
             pushStartSettings()
         }
@@ -484,7 +484,7 @@ internal class MachineConfigController(
      *  which runs the purge (F16). */
     fun setSteamPurge(enabled: Boolean) {
         editOwnSetting(Setting.STEAM_PURGE) {
-            updateUi { it.copy(steamPurge = enabled) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(steamPurge = enabled)) }
             persistPrefs()
             pushStartSettings()
         }

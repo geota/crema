@@ -71,41 +71,13 @@ internal class SettingsController(
         devicesHeld = p
         // The load stored the migrated dose; read it through the core's rule.
         val hwDose = p.hotWaterDose()
-        updateUi { it.withHotWaterDose(hwDose).copy(
-            maxShotDurationS = p.maxShotDurationS,
-            autoTare = p.autoTare,
-            stopOnWeight = p.stopOnWeight,
-            volumeStopWithScale = p.volumeStopWithScale,
-            flowEstimateStop = p.flowEstimateStop,
-            steamFromMilk = p.steamFromMilk,
-            steamLearnFromStops = p.steamLearnFromStops,
-            requireScale = p.requireScale,
-            steamEco = p.steamEco,
-            steamTwoTap = p.steamTwoTap,
-            fanThresholdC = p.fanThresholdC,
-            usbChargingMode = p.usbChargingMode,
-            preFlush = p.preFlush,
-            steamPurge = p.steamPurge,
-            idleSleepMin = p.idleSleepMin ?: DEFAULT_IDLE_SLEEP_MIN,
-            machineSchedule = p.machineSchedule,
+        updateUi { it.copy(
             displayIdle = DisplayIdleUi(
                 screensaverAfterMin = (p.screensaverAfterMin ?: defaultScreensaverAfterMin(isTablet)).coerceAtLeast(0),
                 keepScreenAwake = p.keepScreenAwake ?: defaultKeepScreenAwake(isTablet),
                 wakeMachineWithSaver = p.wakeMachineWithSaver,
             ),
             grinderModel = p.grinderModel,
-            defaultDoseG = p.defaultDoseG,
-            defaultRatio = p.defaultRatio,
-            defaultBrewTempC = p.defaultBrewTempC,
-            defaultPreinfuseS = p.defaultPreinfuseS,
-            waterWarnMl = p.waterWarnMl,
-            waterRefillPointMm = p.waterRefillPointMm,
-            qcSteamTimeS = p.qcSteamTimeS,
-            qcSteamFlowMlS = p.qcSteamFlowMlS,
-            qcSteamTempC = p.qcSteamTempC,
-            qcHotWaterTempC = p.qcHotWaterTempC,
-            qcFlushTimeS = p.qcFlushTimeS,
-            qcFlushTempC = p.qcFlushTempC,
             qcGrind = p.qcGrind,
             lineFreqOverride = p.lineFrequencyOverride.takeIf { it == 50f || it == 60f } ?: 0f,
             // Restore the last session's profile selection; refreshProfiles
@@ -169,6 +141,36 @@ internal class SettingsController(
                 waterLevelUnit = p.waterLevelUnit,
                 smoothPressure = p.smoothPressure,
             ),
+            machineSettings = it.machineSettings.withHotWaterDose(hwDose).copy(
+                maxShotDurationS = p.maxShotDurationS,
+                autoTare = p.autoTare,
+                stopOnWeight = p.stopOnWeight,
+                volumeStopWithScale = p.volumeStopWithScale,
+                flowEstimateStop = p.flowEstimateStop,
+                steamFromMilk = p.steamFromMilk,
+                steamLearnFromStops = p.steamLearnFromStops,
+                requireScale = p.requireScale,
+                steamEco = p.steamEco,
+                steamTwoTap = p.steamTwoTap,
+                fanThresholdC = p.fanThresholdC,
+                usbChargingMode = p.usbChargingMode,
+                preFlush = p.preFlush,
+                steamPurge = p.steamPurge,
+                idleSleepMin = p.idleSleepMin ?: DEFAULT_IDLE_SLEEP_MIN,
+                machineSchedule = p.machineSchedule,
+                defaultDoseG = p.defaultDoseG,
+                defaultRatio = p.defaultRatio,
+                defaultBrewTempC = p.defaultBrewTempC,
+                defaultPreinfuseS = p.defaultPreinfuseS,
+                waterWarnMl = p.waterWarnMl,
+                waterRefillPointMm = p.waterRefillPointMm,
+                qcSteamTimeS = p.qcSteamTimeS,
+                qcSteamFlowMlS = p.qcSteamFlowMlS,
+                qcSteamTempC = p.qcSteamTempC,
+                qcHotWaterTempC = p.qcHotWaterTempC,
+                qcFlushTimeS = p.qcFlushTimeS,
+                qcFlushTempC = p.qcFlushTempC,
+            ),
         ) }
     }
 
@@ -191,23 +193,7 @@ internal class SettingsController(
         // A backup with no hot-water mode goes through the core's rule — its
         // own fields, never this device's marker.
         val hwDose = p.hotWaterDose()
-        updateUi { it.withHotWaterDose(hwDose).copy(
-            idleSleepMin = p.idleSleepMin ?: it.idleSleepMin,
-            machineSchedule = p.machineSchedule,
-            maxShotDurationS = p.maxShotDurationS,
-            autoTare = p.autoTare,
-            stopOnWeight = p.stopOnWeight,
-            volumeStopWithScale = p.volumeStopWithScale,
-            flowEstimateStop = p.flowEstimateStop,
-            steamFromMilk = p.steamFromMilk,
-            steamLearnFromStops = p.steamLearnFromStops,
-            requireScale = p.requireScale,
-            steamEco = p.steamEco,
-            steamTwoTap = p.steamTwoTap,
-            fanThresholdC = p.fanThresholdC,
-            usbChargingMode = p.usbChargingMode,
-            preFlush = p.preFlush,
-            steamPurge = p.steamPurge,
+        updateUi { it.copy(
             grinderDevice = it.grinderDevice.copy(
                 grinderInDevices = p.grinderInDevices,
                 grinderApplySettings = p.grinderApplySettings,
@@ -218,18 +204,6 @@ internal class SettingsController(
             ),
             webhooks = WebhookSettingsUi(p.webhookEnabled, p.webhookUrl, p.webhookEvents),
             grinderModel = p.grinderModel,
-            defaultDoseG = p.defaultDoseG,
-            defaultRatio = p.defaultRatio,
-            defaultBrewTempC = p.defaultBrewTempC,
-            defaultPreinfuseS = p.defaultPreinfuseS,
-            waterWarnMl = p.waterWarnMl,
-            waterRefillPointMm = p.waterRefillPointMm,
-            qcSteamTimeS = p.qcSteamTimeS,
-            qcSteamFlowMlS = p.qcSteamFlowMlS,
-            qcSteamTempC = p.qcSteamTempC,
-            qcHotWaterTempC = p.qcHotWaterTempC,
-            qcFlushTimeS = p.qcFlushTimeS,
-            qcFlushTempC = p.qcFlushTempC,
             qcGrind = p.qcGrind,
             lineFreqOverride = p.lineFrequencyOverride.takeIf { it == 50f || it == 60f } ?: 0f,
             deviceSettings = it.deviceSettings.copy(
@@ -247,6 +221,36 @@ internal class SettingsController(
                 pressureUnit = p.pressureUnit,
                 volumeUnit = p.volumeUnit,
                 waterLevelUnit = p.waterLevelUnit,
+            ),
+            machineSettings = it.machineSettings.withHotWaterDose(hwDose).copy(
+                idleSleepMin = p.idleSleepMin ?: it.idleSleepMin,
+                machineSchedule = p.machineSchedule,
+                maxShotDurationS = p.maxShotDurationS,
+                autoTare = p.autoTare,
+                stopOnWeight = p.stopOnWeight,
+                volumeStopWithScale = p.volumeStopWithScale,
+                flowEstimateStop = p.flowEstimateStop,
+                steamFromMilk = p.steamFromMilk,
+                steamLearnFromStops = p.steamLearnFromStops,
+                requireScale = p.requireScale,
+                steamEco = p.steamEco,
+                steamTwoTap = p.steamTwoTap,
+                fanThresholdC = p.fanThresholdC,
+                usbChargingMode = p.usbChargingMode,
+                preFlush = p.preFlush,
+                steamPurge = p.steamPurge,
+                defaultDoseG = p.defaultDoseG,
+                defaultRatio = p.defaultRatio,
+                defaultBrewTempC = p.defaultBrewTempC,
+                defaultPreinfuseS = p.defaultPreinfuseS,
+                waterWarnMl = p.waterWarnMl,
+                waterRefillPointMm = p.waterRefillPointMm,
+                qcSteamTimeS = p.qcSteamTimeS,
+                qcSteamFlowMlS = p.qcSteamFlowMlS,
+                qcSteamTempC = p.qcSteamTempC,
+                qcHotWaterTempC = p.qcHotWaterTempC,
+                qcFlushTimeS = p.qcFlushTimeS,
+                qcFlushTempC = p.qcFlushTempC,
             ),
         ) }
     }
@@ -549,12 +553,12 @@ internal class SettingsController(
     /** Settings → Brew defaults: the dose / ratio / temp / pre-infusion a NEW
      *  profile seeds from ([startNewProfile] → brewDefaultsJson). Persisted. */
     fun setBrewDefaults(doseG: Float, ratio: Float, brewTempC: Float, preinfuseS: Float) {
-        updateUi { it.copy(
+        updateUi { it.copy(machineSettings = it.machineSettings.copy(
             defaultDoseG = doseG,
             defaultRatio = ratio,
             defaultBrewTempC = brewTempC,
             defaultPreinfuseS = preinfuseS,
-        ) }
+        )) }
         persistPrefs()
     }
 

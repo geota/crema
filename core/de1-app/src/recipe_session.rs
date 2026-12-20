@@ -1140,7 +1140,7 @@ impl CremaCore {
         action: &RunAction,
         shot_id: &str,
         now_ms: u64,
-    ) -> Result<RecipeSessionChange, String> {
+    ) -> Result<RecipeSessionChange, RecipeActionError> {
         if !self.user_session.recipe_attribution
             || self.read_only
             || action.action != RunActionKind::Detach
@@ -1148,23 +1148,26 @@ impl CremaCore {
             return Err("Not a live recipe detach".into());
         }
         if !self.pending_recipe_handoffs.is_empty() {
-            return Err("Drain the earlier recipe capture first".into());
+            return Err(RecipeActionError::refused(
+                "Drain the earlier recipe capture first",
+            ));
         }
-        if self
+        // A flow on the DE1 says which ("Finish steaming first").
+        if let Some(lock) = self
             .pick_lock()
-            .is_some_and(|lock| lock.reason != PickLockReason::Brew)
+            .filter(|lock| lock.reason != PickLockReason::Brew)
         {
-            return Err("Finish the current physical flow first".into());
+            return Err(RecipeActionError::refused(lock.note));
         }
         let run = self
             .user_session
             .recipe_run
             .as_ref()
-            .ok_or("No active recipe")?;
+            .ok_or_else(|| RecipeActionError::refused("No active recipe"))?;
         let open = run
             .open_projection()
             .filter(|open| open.run_id == action.run_id)
-            .ok_or("That run has ended")?;
+            .ok_or_else(|| RecipeActionError::refused("That run has ended"))?;
         let owner = open
             .shots
             .into_iter()
@@ -1172,7 +1175,9 @@ impl CremaCore {
                 owner.id == shot_id
                     && Some(owner.link.step_id.as_str()) == action.step_id.as_deref()
             })
-            .ok_or("No matching positive shot owner at that step")?;
+            .ok_or_else(|| {
+                RecipeActionError::refused("No matching positive shot owner at that step")
+            })?;
         let now = self.clock.max(ms_to_duration(now_ms));
         let at = self.recipe_now(now);
         let recipe_name = run.doc().name.clone();
@@ -1189,7 +1194,7 @@ impl CremaCore {
                     _ => None,
                 })
                 .unwrap_or("That shot is no longer detachable");
-            return Err(message.to_owned());
+            return Err(RecipeActionError::refused(message));
         }
         let open_run = candidate.open_projection();
         self.set_recipe_run(Some(candidate));
@@ -4542,14 +4547,22 @@ mod tests {
         };
         let mut stale = action.clone();
         stale.run_id = "run:stale-example".into();
-        assert!(
-            core.recipe_detach_active_shot(&stale, &owner.id, 13_100)
-                .is_err()
-        );
-        assert!(
-            core.recipe_detach_active_shot(&action, "shot:stale-result", 13_100)
-                .is_err()
-        );
+        // Expected, and only a message.
+        assert!(matches!(
+            core.recipe_detach_active_shot(&stale, &owner.id, 13_100),
+            Err(RecipeActionError::Refused(_))
+        ));
+        assert!(matches!(
+            core.recipe_detach_active_shot(&action, "shot:stale-result", 13_100),
+            Err(RecipeActionError::Refused(_))
+        ));
+        // A role change between the tap and the core is a failure, not one.
+        core.read_only = true;
+        assert!(matches!(
+            core.recipe_detach_active_shot(&action, &owner.id, 13_100),
+            Err(RecipeActionError::Failed(_))
+        ));
+        core.read_only = false;
         let change = core
             .recipe_detach_active_shot(&action, &owner.id, 13_100)
             .unwrap();

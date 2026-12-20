@@ -590,9 +590,6 @@ class LibraryController(
         captureOf: (JsonObject) -> JsonObject?,
         request: (RecipeCaptureCut) -> String,
         apply: (RecipeCaptureCut, String) -> String,
-        /** An exception the core raises only before it changes anything (a
-         * refusal): reported as `{"refused": message}`, the route goes on. */
-        refused: (Exception) -> Boolean = { false },
     ): JsonObject {
         return recipeCut(preflight = {
             check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && !recipeTransitionUncertain)
@@ -603,7 +600,6 @@ class LibraryController(
                 check(recovered == null) { "An earlier recipe capture must be reconciled first" }
                 val input = request(cut) // a failed authoritative read has not taken native input yet
                 val raw = try { apply(cut, input) } catch (e: Exception) {
-                    if (refused(e)) return@recipeCut buildJsonObject { put("refused", e.message ?: "Refused") }
                     recipeTransitionUncertain = true
                     throw e
                 }
@@ -626,11 +622,13 @@ class LibraryController(
     /** The runner's own actions (Back, Redo, Mark done); no physical command
      * is sent. Terminal MarkDone uses native proof from the exact held
      * authority, not the display cache, visible row count, or an inferred
-     * open group. */
+     * open group. The core's refusal ("Finish steaming first") comes back as
+     * `{"refused": message}`: it changed nothing, and the route goes on. */
     internal suspend fun recipeRunnerAction(runId: String, stepId: String, action: String, monoMs: Long, atMs: Long): JsonObject {
         check(action in setOf("back", "redo", "markDone"))
         val key = "runner:$runId:$stepId:$action"
-        return recipeTransition(key, atMs, { result ->
+        return recipeTransition(key, atMs, captureOf@{ result ->
+            if (result["refused"] != null) return@captureOf null
             check(result.getValue("output").jsonObject.getValue("commands").jsonArray.isEmpty()) { "Runner action emitted a physical command" }
             result.getValue("capture").jsonObject
         }, request = { cut ->
@@ -640,7 +638,7 @@ class LibraryController(
                 put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", action) })
                 if (action == "markDone") put("groupEvidence", cut.groupEvidence())
             }.toString()
-        }, apply = { _, input -> bridge.recipeRunnerActionJson(input) })
+        }, apply = { _, input -> bridge.recipeActionOutcomeJson(input) })
     }
 
     /**
@@ -704,23 +702,24 @@ class LibraryController(
                 put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
                 put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "startMachine") })
             }.toString()
-        }, apply = { _, input -> bridge.recipeActionJson(input) },
             // Start changes no checkpoint (the run moves when the machine
             // reports the flow): a refusal ("Finish the current shot first")
             // is only a message.
-            refused = { it is coffee.crema.core.CremaException })
+        }, apply = { _, input -> bridge.recipeActionOutcomeJson(input) })
 
     /** "↺ Not part of this recipe" (§3.9): take [shotId], the flow of the
-     * offered machine step, out of the run. Its row stays; its run link goes. */
+     * offered machine step, out of the run. Its row stays; its run link goes.
+     * The core refuses before it changes anything ("Finish steaming first"):
+     * `{"refused": message}`, and the route goes on. */
     internal suspend fun recipeDetach(runId: String, stepId: String, shotId: String, monoMs: Long, atMs: Long): JsonObject =
-        recipeTransition("detach:$runId:$stepId", atMs, { it }, request = { cut ->
+        recipeTransition("detach:$runId:$stepId", atMs, { it.takeUnless { r -> "refused" in r } }, request = { cut ->
             buildJsonObject {
                 put("facts", cut.facts())
                 put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
                 put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "detach") })
                 put("shotId", shotId)
             }.toString()
-        }, apply = { _, input -> bridge.recipeDetachLocalJson(input) })
+        }, apply = { _, input -> bridge.recipeDetachLocalOutcomeJson(input) })
 
     /** Checkpoint the live native session (the cup and the run) in history:
      * after a cup change on an attributed run, and after a genuine reset/lost

@@ -220,6 +220,8 @@ class RecipeShotPageTest {
         start()
         pour()
         de1(2, 0)
+        // End is refused as busy while the shot is still being saved.
+        VmHarness.idleUntil("the shot is saved") { VmHarness.library(vm).recipeInputSettled }
         VmHarness.onMain("ended") { vm.recipeRun.act(RunActionKind.End) }
         VmHarness.idleUntil("the recipe ended") { !run.armedOrLive }
         val own = assertNotNull(ui.activeProfile()).yieldOut
