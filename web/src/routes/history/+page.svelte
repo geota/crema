@@ -73,6 +73,7 @@
 		historyDroppedNotice,
 		selectedShot,
 		shotStamp,
+		shotTime,
 		filterScopeKey,
 		type SelectionPin
 	} from '#lib/history/index.js';
@@ -119,6 +120,8 @@
 	import SplitButton from '#lib/components/shared/SplitButton.svelte';
 	import { getBeanStore } from '#lib/bean/index.js';
 	import { promptBagEmpty } from '#lib/bean/bag-empty-prompt.js';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { onMount, tick, untrack } from 'svelte';
 	import { appendSyncLog, readSyncConfig } from '#lib/visualizer/index.js';
 	import { uploadPending } from '#lib/history/store.svelte.js';
@@ -149,7 +152,8 @@
 	import { RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 	import SaveAsRecipeSheet from '#lib/components/recipes/SaveAsRecipeSheet.svelte';
 	import UpdateRecipeSheet from '#lib/components/recipes/UpdateRecipeSheet.svelte';
-	import { mintRecipeId, recipeFromPlan, runShotIds, saveAsRecipePlan, type RecipeDocJson, type RunRecordJson, type SaveSource } from '#lib/brew/recipe-doc.js';
+	import { mintRecipeId, recipeFromPlan, runDetailView, runShotIds, saveAsRecipePlan, type RecipeDocJson, type RunRecordJson, type SaveSource } from '#lib/brew/recipe-doc.js';
+	import { brewRecipe, mayBrewRecipe } from '#lib/brew/load-verdict.js';
 	import { getRecipeStore, isBuiltinRecipe } from '#lib/brew/recipes.svelte.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import { passesChip, type HistoryChip } from '#lib/history/list-filter.js';
@@ -727,6 +731,8 @@
 	let saveFrom = $state<{ source: SaveSource; from: string } | null>(null);
 	/** A recipe made from one part, open unsaved in the editor. */
 	let saveEditing = $state<RecipeDocJson | null>(null);
+	/** The recipe opened from the Recipe section's Edit (§4.6). */
+	let recipeEditing = $state.raw<RecipeDocJson | null>(null);
 	/**
 	 * Save row `id` as a recipe: the Includes sheet for a shot, or a hand brew
 	 * with its marks. With one part only (a lone shot) there is nothing to
@@ -737,7 +743,7 @@
 		const shot = await store.loadShot(id);
 		if (!shot) return;
 		const brew = methodOf(shot) != null;
-		const time = new Date(shot.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		const time = shotTime(shot.completedAt);
 		let source: SaveSource = brew ? { kind: 'handBrew', shot } : { kind: 'shot', shot };
 		const run = shot.run ? await store.loadRun(shot.run.runId) : null;
 		if (run && recipes.isGone(run.recipeId)) {
@@ -779,7 +785,7 @@
 				run,
 				// The numbers, not the curves.
 				shots: shots.map(({ id, yieldTarget, preinfuseTarget, metadata }) => ({ id, yieldTarget, preinfuseTarget, metadata })),
-				from: new Date(row.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+				from: shotTime(row.completedAt)
 			};
 		} catch (e) {
 			toast.error(e instanceof Error ? e.message : String(e));
@@ -1375,6 +1381,63 @@
 		const doc = recipes.doc(run.recipeId);
 		return doc ? { name: String(doc.name || run.recipeName || 'recipe') } : null;
 	});
+	/** A guided brew from before recipes (§4.5): its stage marks, once read. */
+	let legacyRow = $state.raw<{ id: string; row: unknown } | null>(null);
+	const legacyId = $derived(
+		RECIPE_BOOT_ENABLED && selected && !selected.run && selected.recipeName?.trim() ? selected.id : null
+	);
+	$effect(() => {
+		const id = legacyId;
+		if (!id) return;
+		let stale = false;
+		void store
+			.loadShot(id)
+			.then((s) => {
+				if (stale || !s) return;
+				const { recipeName, brewSeries, record } = s;
+				const row = { recipeName, brewSeries: { stageMarks: brewSeries?.stageMarks ?? [] }, record: { duration: record.duration } };
+				legacyRow = { id, row };
+			})
+			.catch(() => undefined);
+		return () => (stale = true);
+	});
+	/** The selected row's Recipe section (§4.6); null = it has none, or its run can't be read. */
+	const runView = $derived.by(() => {
+		try {
+			if (legacyId) return legacyRow?.id === legacyId ? runDetailView({ row: legacyRow.row }, recipes.detailRows) : null;
+			const run = runOfRow && runOfRow.runId === selectedRunId ? runOfRow.run : null;
+			if (!run) return null;
+			const shots = runShotIds(run).flatMap((id) => {
+				const s = liveShot(store.get(id));
+				return s ? [{ id, profileName: s.profileName, yieldTarget: s.yieldTarget, metadata: s.metadata, duration: s.record.duration }] : [];
+			});
+			return runDetailView({ run, shots }, recipes.detailRows);
+		} catch {
+			return null;
+		}
+	});
+	const recipeRun = $derived.by(() => {
+		const view = runView;
+		if (!view) return null;
+		const recipeId = runOfRow && runOfRow.runId === selectedRunId ? runOfRow.run?.recipeId : undefined;
+		return {
+			view,
+			shotTime: (id: string): string | null => {
+				const s = liveShot(store.get(id));
+				return s ? shotTime(s.completedAt) : null;
+			},
+			openShot: openRunShot,
+			mayMakeAgain: (): boolean => view.makeAgain != null && mayBrewRecipe(view.makeAgain, { kind: 'makeAgain' }),
+			// Only picks: Brew's foot arms and starts it (§3.4).
+			makeAgain: (): void => {
+				if (view.makeAgain && brewRecipe(view.makeAgain, { kind: 'makeAgain' })) void goto(resolve('/'));
+			},
+			edit:
+				updatable && recipeId
+					? { name: updatable.name, open: () => void (recipeEditing = recipes.doc(recipeId)) }
+					: null
+		};
+	});
 	// Another row (or Back on a phone) closes the sheet: nothing was written.
 	$effect(() => {
 		if (updateFrom && selected?.id !== updateFrom.rowId) updateFrom = null;
@@ -1499,6 +1562,15 @@
 	/** The open shot's detail: the phone bar's Save calls into its draft. */
 	let shotDetail = $state<ReturnType<typeof ShotDetail>>();
 	const afterDiscard = (go: () => void): Promise<boolean> => hold.afterDiscard(go);
+
+	/** Open another shot of the selected row's run, also when the filters hide it. */
+	function openRunShot(id: string): void {
+		void afterDiscard(() => {
+			selectedId = id;
+			pin = { id, scope: filterScope };
+			openShot(id);
+		});
+	}
 
 	/** Tap a row: select it and, at phone width, open its detail screen. */
 	function showShot(id: string): void {
@@ -2260,6 +2332,7 @@
 						onLogAgain={logAgainById}
 						onSaveAsRecipe={RECIPE_BOOT_ENABLED ? (id) => void saveAsRecipeById(id) : null}
 						updateRecipe={updatable && { name: updatable.name, open: () => selected && void openUpdate(selected) }}
+						{recipeRun}
 						onUnsavedChange={(unsaved, id, saveable) => hold.report(unsaved, id, saveable)}
 					/>
 				{/key}
@@ -2334,6 +2407,11 @@
 {/if}
 {#if updateFrom}
 	<UpdateRecipeSheet run={updateFrom.run} shots={updateFrom.shots} from={updateFrom.from} onClose={() => (updateFrom = null)} />
+{/if}
+{#if recipeEditing}
+	{#key recipeEditing.id}
+		<RecipeDocEditor doc={recipeEditing} backLabel="History" onClose={() => (recipeEditing = null)} />
+	{/key}
 {/if}
 {#if saveEditing}
 	{#key saveEditing.id}
