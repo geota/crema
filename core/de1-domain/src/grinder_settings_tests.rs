@@ -710,9 +710,9 @@ fn the_editor_merges_settings_a_part_at_a_time() {
     );
 }
 
-/// #1100: with the presets unread, Brew's Save keeps the bag's own preset
-/// when it is in the selected slot, and never stores a slot alone, which
-/// would refuse every later pick.
+/// #1100: with the presets unread, Brew's Save leaves the settings of a bag
+/// that has a preset whole, and never stores a slot alone, which would
+/// refuse every later pick.
 #[test]
 fn brews_save_never_stores_a_slot_with_no_id() {
     let slot = |index, uid: Option<&str>| PresetRef {
@@ -730,25 +730,25 @@ fn brews_save_never_stores_a_slot_with_no_id() {
     let live = with(slot(2, None), Some(1_200));
     let settings = |out: crate::bag_grind::GrindSave| out.bean.grinds.unwrap()[0].settings.clone();
 
-    let same_slot = row(Some(with(slot(2, Some("u-2")), Some(900))));
-    let out = settings(save(vec![same_slot], &live));
-    assert_eq!(out, Some(with(slot(2, Some("u-2")), Some(1_200))));
     let other_slot = row(Some(with(slot(3, Some("u-3")), Some(900))));
-    // Another preset is stored: the row's settings stay whole, and a new
-    // grind is still saved.
-    let kept = other_slot.settings.clone();
-    assert!(!save(vec![other_slot.clone()], &live).changed);
-    let regrind = save_bag_grind_with_settings(
-        &bag(vec![other_slot.clone()]),
-        Some(&motto()),
-        None,
-        "500",
-        Some(&live),
-        NOW,
-    );
-    assert!(regrind.changed);
-    assert_eq!(regrind.bean.grinds.as_ref().unwrap()[0].grind, "500");
-    assert_eq!(settings(regrind), kept);
+    // Any preset stored, the selected slot's included (it may have moved),
+    // manual mode, or one this build can't read: the row's settings stay
+    // whole, and a new grind is still saved.
+    let unreadable = serde_json::from_str(r#"{"preset":"Espresso","grindRpm":900}"#).unwrap();
+    for stored in [
+        with(slot(3, Some("u-3")), Some(900)),
+        with(slot(2, Some("u-2")), Some(900)),
+        with(slot(MANUAL_PRESET, None), Some(900)),
+        unreadable,
+    ] {
+        let rows = vec![row(Some(stored.clone()))];
+        assert!(!save(rows.clone(), &live).changed, "{stored:?}");
+        let out =
+            save_bag_grind_with_settings(&bag(rows), Some(&motto()), None, "500", Some(&live), NOW);
+        assert!(out.changed);
+        assert_eq!(out.bean.grinds.as_ref().unwrap()[0].grind, "500");
+        assert_eq!(settings(out), Some(stored));
+    }
     // Once the slot has its id, or in manual mode, the new preset is saved.
     for known in [
         with(slot(2, Some("u-2")), Some(1_200)),

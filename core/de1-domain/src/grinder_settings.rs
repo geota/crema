@@ -121,18 +121,20 @@ pub(crate) fn settings_to_keep(
     out
 }
 
-/// Saving `live` would take the preset off a bag whose `stored` settings have
-/// one, only because the selected slot has no id now (see
-/// [`settings_to_keep`]): the speeds would then go to whatever preset is
-/// selected at the next pick. Brew's Save leaves the stored settings as they
-/// are instead (#1100).
-pub(crate) fn would_lose_preset(
+/// Brew's Save leaves a bag's `stored` grinder settings whole: the selected
+/// slot has no id now (see [`settings_to_keep`]) and the bag has a preset of
+/// its own, manual mode and one this build can't read included. Which preset
+/// the live speeds belong to isn't known, even in the stored one's slot (it
+/// may have moved), so they never replace it or go with it (#1100).
+pub(crate) fn keeps_stored_settings(
     live: &GrinderSyncSettings,
     stored: Option<&GrinderSyncSettings>,
 ) -> bool {
-    live.preset.is_some()
-        && stored.is_some_and(|s| s.preset.as_ref().is_some_and(|p| p.uid.is_some()))
-        && settings_to_keep(live, stored).preset.is_none()
+    let unidentified = live
+        .preset
+        .as_ref()
+        .is_some_and(|p| p.uid.is_none() && p.index != MANUAL_PRESET);
+    unidentified && stored.is_some_and(|s| s.preset.is_some() || s.extra.contains_key("preset"))
 }
 
 /// The bag editor's settings (`edited` against `base`, what it opened on)
