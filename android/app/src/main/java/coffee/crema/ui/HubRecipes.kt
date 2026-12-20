@@ -7,10 +7,13 @@ import coffee.crema.core.PickLockReason
 import coffee.crema.core.RecipeRelayFields
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RelayRecipePick
+import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunEffect
 import coffee.crema.core.RunHolds
 import coffee.crema.core.RunPhase
 import coffee.crema.core.StepKindName
+import coffee.crema.core.RelayRecipeStepAction
+import coffee.crema.machine.MachineCommand
 import coffee.crema.core.recipeCall
 import coffee.crema.settings.ConfigSnapshot
 import kotlinx.serialization.json.Json
@@ -71,6 +74,22 @@ internal fun hubPickRefusal(
     }
 }
 
+/**
+ * What this hub announces for a remote's tap on its [run] ("<who> started
+ * steam"): a flow on the DE1, as for a plain start, or the end of the recipe.
+ * Null for the rest, which the run shows by itself.
+ */
+internal fun relayedTapSaid(tap: MachineCommand.Control, run: RecipeRunView?): String? = when (tap) {
+    is MachineCommand.EndRecipe -> "ended the recipe"
+    is MachineCommand.RecipeStep -> when (run?.steps?.firstOrNull { it.id == tap.step }?.kind.takeIf { tap.action == RelayRecipeStepAction.START_MACHINE }) {
+        StepKindName.Shot -> "started a shot"
+        StepKindName.Steam -> "started steam"
+        StepKindName.Water -> "started hot water"
+        else -> null
+    }
+    else -> null
+}
+
 /** What the picker says while a recipe is in progress. */
 private fun runInProgressNote(): String =
     BrewSelectionRules.lock(shotRunning = false, guidedBrewRunning = true)?.note ?: HUB_RECIPE_BUSY
@@ -93,6 +112,32 @@ internal fun MainUiState.pickerDocRecipes(): List<DocRecipe> = if (mirror != nul
 
 /** The link to the hub is down: its run stands still here, and nothing sent arrives. */
 internal fun MainUiState.hubLinkDown(): Boolean = mirror?.reconnecting == true
+
+/** The hub takes this remote's taps on its run: the link is up, and it isn't view-only. */
+internal fun MainUiState.hubTakesTaps(): Boolean = !hubLinkDown() && !multiDevice.mirrorViewOnly
+
+/**
+ * [kind] on the hub's run, for the run and step [at] a button showed, tapped
+ * at [tappedMs] on the hub's clock. Null for what a remote can't ask: Pause,
+ * Resume and "Not part of this recipe" are the hub's own.
+ */
+internal fun hubTap(kind: RunActionKind, at: RunPress, tappedMs: Long): MachineCommand.Control? {
+    val run = at.runId ?: return null
+    val step = at.stepId ?: return null
+    val ms = tappedMs.coerceAtLeast(0).toULong()
+    val action = when (kind) {
+        RunActionKind.Next -> RelayRecipeStepAction.NEXT
+        RunActionKind.Skip -> RelayRecipeStepAction.SKIP
+        RunActionKind.Back -> RelayRecipeStepAction.BACK
+        RunActionKind.Redo -> RelayRecipeStepAction.REDO
+        RunActionKind.MarkDone -> RelayRecipeStepAction.DONE
+        RunActionKind.Start -> RelayRecipeStepAction.START
+        RunActionKind.StartMachine -> RelayRecipeStepAction.START_MACHINE
+        RunActionKind.End -> return MachineCommand.EndRecipe(run, step, ms)
+        RunActionKind.Pause, RunActionKind.Resume, RunActionKind.Detach -> return null
+    }
+    return MachineCommand.RecipeStep(run, step, action, ms)
+}
 
 /** The hub's recipes this remote lists, in the hub's order; empty off a remote. */
 fun MainUiState.hubRecipeRows(): List<DocRecipe> = mirror?.recipes?.recipeMenu.orEmpty().map { r ->

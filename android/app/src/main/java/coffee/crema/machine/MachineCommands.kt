@@ -113,14 +113,23 @@ interface MachineActions {
      */
     fun applyRecipePick(id: String, remote: String): RecipePick =
         RecipePick.refused("This device can’t take a recipe from a remote")
+
+    /**
+     * A peer's tap [tap] on this device's recipe run (§7.1): a
+     * [MachineCommand.RecipeStep] or [MachineCommand.EndRecipe], whose frame
+     * the core decodes, checks and applies (`hub_apply_relay_command`).
+     */
+    fun applyRecipeTap(tap: MachineCommand.Control): RecipePick =
+        RecipePick.refused("This device can’t take a recipe from a remote")
 }
 
 /**
- * A peer's recipe pick on its way to being armed. [giveUp] ends the wait for
- * [answer]: true when the recipe wasn't being armed yet, and now never will
- * be; false when it is too late to take back.
+ * A peer's recipe pick, or its tap on the run, on its way to the core.
+ * [giveUp] ends the wait for [answer]: true when the core hadn't been asked
+ * yet, and now never will be; false when it is too late to take back. [said]
+ * is what to announce once it is accepted ("started steam"), if anything.
  */
-class RecipePick(val answer: Deferred<CommandOutcome>, val giveUp: () -> Boolean) {
+class RecipePick(val answer: Deferred<CommandOutcome>, val said: String? = null, val giveUp: () -> Boolean) {
     companion object {
         fun refused(why: String) = RecipePick(CompletableDeferred(CommandOutcome.Refused(why))) { true }
     }
@@ -162,8 +171,7 @@ class LocalMachine(
         }
         // Only a peer sends it, and its answer takes a moment: [pickRecipe].
         is MachineCommand.SetActiveRecipe -> CommandOutcome.Refused("Pick it in Brew")
-        // The hub's core applies the frame itself, once the remote's screens
-        // send one (#860): never a command run here.
+        // The hub's core applies a peer's frame itself: [tapRecipe].
         is MachineCommand.RecipeStep, is MachineCommand.EndRecipe -> CommandOutcome.Refused("Do this on the device running the recipe")
         // A peer's config edit before this device loaded its config would be
         // overwritten by the load after its reply (review 17).
@@ -194,6 +202,11 @@ class LocalMachine(
     fun pickRecipe(cmd: MachineCommand.SetActiveRecipe, origin: CommandOrigin): RecipePick =
         if (!actions.configReady()) RecipePick.refused("${hostName()} is starting up")
         else actions.applyRecipePick(cmd.id, origin.id.orEmpty())
+
+    /** A peer's tap on the recipe run: checked and applied by the core. */
+    fun tapRecipe(tap: MachineCommand.Control): RecipePick =
+        if (!actions.configReady()) RecipePick.refused("${hostName()} is starting up")
+        else actions.applyRecipeTap(tap)
 
     /** Why a peer's [cmd] names something this device doesn't have (a profile
      *  or bean from the peer's own library), or null. [hostName] words it. */

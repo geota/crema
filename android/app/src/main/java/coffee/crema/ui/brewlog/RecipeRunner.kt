@@ -82,6 +82,8 @@ import coffee.crema.ui.activeStep
 import coffee.crema.ui.milkOnDose
 import coffee.crema.ui.recipeShot
 import coffee.crema.ui.hubLinkDown
+import coffee.crema.ui.hubTakesTaps
+import coffee.crema.ui.hubTap
 import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.remoteStatus
 import coffee.crema.ui.rememberModeTargets
@@ -320,11 +322,12 @@ internal fun RecipeRunnerBody(
 }
 
 /** [this] with the hub's [run] in place of this remote's own, for the cards that draw a run. */
-internal fun MainUiState.showing(run: RecipeRunView): MainUiState = copy(recipeRun = RecipeRunUi(view = run))
+internal fun MainUiState.showing(run: RecipeRunView): MainUiState = copy(recipeRun = RecipeRunUi(view = run, busy = mirror?.recipeTapping == true))
 
 /**
- * The hub's run on a remote (#859, designs/recipes/runner.html, Remote): the
- * runner's own cards over the hub's view, with nothing to tap.
+ * The hub's run on a remote (#859, #860, designs/recipes/runner.html,
+ * Remote): the runner's own cards over the hub's view. Their buttons go to
+ * the hub, for the run and step shown.
  */
 @Composable
 internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, wide: Boolean, modifier: Modifier = Modifier) {
@@ -358,7 +361,7 @@ internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
     }
 }
 
-/** "Kitchen tablet is making this.", or why this remote can't tell any more. */
+/** "Kitchen tablet is making this. Taps here go to it.", or why this remote can't tell any more. */
 @Composable
 internal fun HubRunBanner(ui: MainUiState) {
     Row(
@@ -371,7 +374,8 @@ internal fun HubRunBanner(ui: MainUiState) {
         val lost = ui.hubLinkDown()
         Column {
             Text(
-                ui.remoteStatus().takeIf { lost } ?: "${ui.remoteHubLabel()} is making this.",
+                ui.remoteStatus().takeIf { lost }
+                    ?: ("${ui.remoteHubLabel()} is making this." + if (ui.hubTakesTaps()) " Taps here go to it." else ""),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface,
             )
             // Nothing sent from here arrives now.
@@ -391,11 +395,11 @@ internal fun hubRunWaitsFor(run: RecipeRunView): String? =
 
 /**
  * In Coffee's place under the hub's run, what to do next: the button to press
- * at the machine, or, on a DE1 the app starts, the start to make on the hub.
- * Anything else goes on at the hub: a remote has no step buttons yet (#860).
+ * at the machine, or the runner's own big button, which goes to the hub
+ * (#860). A view-only remote reads where to go on instead.
  */
 @Composable
-internal fun HubRunFoot(ui: MainUiState, run: RecipeRunView, modifier: Modifier = Modifier) {
+internal fun HubRunFoot(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, modifier: Modifier = Modifier) {
     // The banner says what to do while the link is down.
     if (ui.hubLinkDown()) return
     // Already running: the mode's own Stop is what there is to do.
@@ -403,6 +407,11 @@ internal fun HubRunFoot(ui: MainUiState, run: RecipeRunView, modifier: Modifier 
     val flow = hubRunWaitsFor(run)
     val hub = ui.remoteHubLabel()
     val atMachine = flow != null && ui.startPolicy == StartPolicy.GroupHeadOnly
+    val foot = runFoot(ui.showing(run).recipeRun, run.recipeId)
+    // An armed recipe that begins with steam starts here, and steams at the machine.
+    if (ui.hubTakesTaps() && foot != RunFoot.Arm && (!atMachine || foot == RunFoot.Start)) {
+        return HubRunButton(vm, ui, run, foot, modifier)
+    }
     Row(
         modifier.clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
             .padding(horizontal = 18.dp, vertical = 9.dp).testTag("hub-run-foot"),
@@ -425,6 +434,25 @@ internal fun HubRunFoot(ui: MainUiState, run: RecipeRunView, modifier: Modifier 
                 color = MaterialTheme.colorScheme.onSurface,
             )
             if (atMachine) Text("At the machine · $hub’s DE1", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** The runner's big button for the hub's [run], on its run and step: the next step's is another button. */
+@Composable
+private fun HubRunButton(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, foot: RunFoot, modifier: Modifier) {
+    val waiting = ui.showing(run).recipeRun.busy
+    Row(modifier, horizontalArrangement = Arrangement.Center) {
+        key(foot, run.press) {
+            if (foot == RunFoot.End) PillAction("stop", "End", tag = "hub-run-main") { if (!waiting) vm.hubRecipeAct(RunActionKind.End, run.press) }
+            else StartBrewButton(
+                icon = if (foot == RunFoot.StartSteam) "cloud" else "play",
+                enabled = !waiting,
+                modifier = Modifier,
+                label = if (foot == RunFoot.StartSteam) "Start steam" else "Start",
+                tag = "hub-run-main",
+                onClick = { vm.hubRecipeAct(if (foot == RunFoot.Start) RunActionKind.Start else RunActionKind.StartMachine, run.press) },
+            )
         }
     }
 }
@@ -728,7 +756,7 @@ private fun RunStepRow(s: StepView, current: Boolean, milk: String? = null) {
 }
 
 @Composable
-private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier: Modifier, /** The hub's run on a remote (#859): shown, with nothing to tap. */ remote: Boolean = false) {
+private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier: Modifier, /** The hub's run on a remote (#859): its buttons go to the hub. */ remote: Boolean = false) {
     val run = ui.recipeRun
     val view = run.view
     val current = run.current
@@ -764,13 +792,17 @@ private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
                     }
                     if (!blind || timed) current.progress?.let { ProgressTrack(it.coerceIn(0f, 1f)) }
                     // A steam on its step has its own buttons.
-                    val actions = if (steaming || remote) emptyList() else stepActions(run)
+                    val actions = when {
+                        steaming || remote && !ui.hubTakesTaps() -> emptyList()
+                        remote -> stepActions(run).filter { (kind) -> view?.press?.let { hubTap(kind, it, 0) } != null }
+                        else -> stepActions(run)
+                    }
                     if (actions.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             // The next step's button is another one, as the foot's.
                             actions.forEach { (kind, label) -> key(kind, view?.press) {
                                 CremaButton(
-                                    onClick = { vm.recipeAct(kind, pressed = view?.press) },
+                                    onClick = { if (remote) view?.press?.let { vm.hubRecipeAct(kind, it) } else vm.recipeAct(kind, pressed = view?.press) },
                                     variant = CremaButtonVariant.Text,
                                     // The core takes neither while the machine runs (web's runner).
                                     enabled = !run.busy && !(kind in FLOW_WAITS && ui.flowRunning()),

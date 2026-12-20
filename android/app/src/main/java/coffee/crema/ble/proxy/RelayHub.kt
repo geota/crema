@@ -83,6 +83,9 @@ class RelayHub(
      * primary's heap. Tests that need a tiny or unlimited outbox pass one.
      */
     private val clientCapacity: Int = DEFAULT_CLIENT_CAPACITY,
+    /** This hub's clock, the one its notifications are stamped with: in each
+     *  Welcome, so a remote knows it before the DE1 sends anything. */
+    private val uptimeMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
     /**
      * Dispatch a relayed user-intent [Frame.Control] from a secondary to the
      * primary's command router (the machine command seam in production):
@@ -310,7 +313,7 @@ class RelayHub(
             runCatching { link.revoke() }
             return@coroutineScope
         }
-        deliver(session, Frame.Welcome(primaryName, AUTHORITY_PRIMARY, rosterNow(), if (peer.canControl) SCOPE_CONTROL else SCOPE_MIRROR))
+        deliver(session, Frame.Welcome(primaryName, AUTHORITY_PRIMARY, rosterNow(), if (peer.canControl) SCOPE_CONTROL else SCOPE_MIRROR, t = uptimeMs()))
         onClientsChanged() // the hub's Remotes list shows it
         val reader = launch { readFrames(session, link) }
         // One writer drains the outbox to the link, so the primary's notification

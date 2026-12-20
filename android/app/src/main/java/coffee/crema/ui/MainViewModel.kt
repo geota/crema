@@ -1056,6 +1056,20 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch { recipeRun.act(kind, stepId, pressed) }
     }
 
+    /**
+     * Take [kind] on the hub's run from this remote (#860), for the run and
+     * step the button [pressed] showed. The hub's core decides; its run shows
+     * what came of it, and a refusal is a message.
+     */
+    fun hubRecipeAct(kind: coffee.crema.core.RunActionKind, pressed: RunPress) {
+        if (_ui.value.mirror?.recipeTapping != false) return
+        val tappedMs = proxy.hubNowMs() ?: return notifyUser(coffee.crema.machine.RelayMachine.UNREACHABLE)
+        val tap = hubTap(kind, pressed, tappedMs) ?: return
+        val waiting = { on: Boolean -> _ui.update { it.copy(mirror = it.mirror?.copy(recipeTapping = on)) } }
+        waiting(true)
+        machine.execute(tap) { waiting(false) }
+    }
+
     /** "↺ Not part of this recipe" on the offered machine step. */
     fun recipeDetach() {
         viewModelScope.launch { recipeRun.detach() }
@@ -1219,6 +1233,7 @@ class MainViewModel @JvmOverloads constructor(
         // A peer's profile pick asks the same verdict as a local load (#650).
         override fun profilePickLock(): String? = _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
         override fun applyRecipePick(id: String, remote: String) = pickRecipeFor(id, remote)
+        override fun applyRecipeTap(tap: MachineCommand.Control) = tapRecipeFor(tap)
     }
 
     /**
@@ -2895,19 +2910,36 @@ class MainViewModel @JvmOverloads constructor(
             locked = _ui.value.brewPickLock()?.takeIf { it.recipesLocked }?.note,
             pick = bridge::relayRecipePickJson,
         )?.let { return RecipePick.refused(it) }
-        // Armed or given up, whichever comes first; never one after the other.
-        val arming = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
-        val begin = { arming.compareAndSet(null, true) || arming.get() == true }
+        return askedByRemote { tell, begin ->
+            // Never by the cup on the scale: whoever picked isn't at it.
+            (recipeRun.arm(id, startOnPour = false, tell = tell, begin = begin) && begin()).also { armed ->
+                if (armed) selectRecipe(id, _ui.value.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null })
+            }
+        }
+    }
+
+    /** A remote's tap on this hub's run ([MachineActions.applyRecipeTap]). */
+    private fun tapRecipeFor(tap: MachineCommand.Control): RecipePick {
+        val wire = coffee.crema.machine.MachineCommandCodec.encode(tap)
+        if (wire == null || !_ui.value.recipeRun.onRecipes) return RecipePick.refused("${deviceLabel()} can’t take a recipe from a remote")
+        return askedByRemote(said = relayedTapSaid(tap, _ui.value.recipeRun.view)) { tell, begin ->
+            recipeRun.relayedTap(wire.method, wire.args, tell, begin)
+        }
+    }
+
+    /**
+     * Run what a remote asked of the recipe route ([ask], whether it was
+     * done): begun or given up, whichever comes first, and never one after
+     * the other.
+     */
+    private fun askedByRemote(said: String? = null, ask: suspend (tell: (String) -> Unit, begin: () -> Boolean) -> Boolean): RecipePick {
+        val begun = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
         val answer = viewModelScope.async {
             var why: String? = null
-            // Never by the cup on the scale: whoever picked isn't at it.
-            if (!recipeRun.arm(id, startOnPour = false, tell = { why = it }, begin = begin) || !begin()) {
-                return@async CommandOutcome.Refused(why ?: HUB_RECIPE_BUSY)
-            }
-            selectRecipe(id, _ui.value.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null })
-            CommandOutcome.Accepted
+            if (ask({ why = it }) { begun.compareAndSet(null, true) || begun.get() == true }) CommandOutcome.Accepted
+            else CommandOutcome.Refused(why ?: HUB_RECIPE_BUSY)
         }
-        return RecipePick(answer) { arming.compareAndSet(null, false) }
+        return RecipePick(answer, said) { begun.compareAndSet(null, false) }
     }
 
     /** Make [id] Brew's recipe; [recipe] is it as the guided engine brews it, when it can. */

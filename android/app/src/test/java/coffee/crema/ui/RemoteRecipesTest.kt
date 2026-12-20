@@ -40,7 +40,7 @@ import kotlin.test.assertTrue
  * The hub's recipes on a remote (#859; designs/recipes picker.html and
  * runner.html, Remote): a real remote against a test hub, whose fields are the
  * core's own golden. Brew lists the hub's recipes and never this device's,
- * picks by id and shows the hub's run with nothing to tap.
+ * picks by id, shows the hub's run and sends its taps there (#860).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35], qualifiers = "w1280dp-h800dp-land")
@@ -162,7 +162,7 @@ class RemoteRecipesTest {
         fixture.push(snapshot(hubRun("running", "s_steam001")))
         show(phone = false, vm)
         assertTrue(vm.ui.value.runHoldsSaver() && vm.ui.value.runHoldsScreen())
-        compose.onNodeWithTag("hub-run-foot").assertExists()
+        compose.onNodeWithTag("hub-run-main").assertExists()
         val ticking = clock()
         Thread.sleep(1_100)
         compose.mainClock.advanceTimeBy(500)
@@ -173,9 +173,10 @@ class RemoteRecipesTest {
         VmHarness.idleUntil("the remote to notice") { VmHarness.ownState(vm).mirror?.reconnecting == true }
         compose.waitForIdle()
         assertFalse(vm.ui.value.runHoldsSaver() || vm.ui.value.runHoldsScreen())
-        compose.onNodeWithText("$hub is making this.", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("$hub is making this.", substring = true, useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("To stop, use the DE1.", useUnmergedTree = true).assertExists()
-        compose.onNodeWithTag("hub-run-foot").assertDoesNotExist()
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithTag("recipe-act-skip").assertDoesNotExist()
         val still = clock()
         Thread.sleep(1_100)
         compose.mainClock.advanceTimeBy(500)
@@ -243,7 +244,81 @@ class RemoteRecipesTest {
         VmHarness.idleUntil("the pick at the hub") { ("setActiveRecipe" to "recipe:white") in fixture.handled }
     }
 
+    /** The run's taps the hub was sent, each with how long ago it was made on the hub's clock. */
+    private fun taps(): List<Triple<String, String, Long>> = fixture.handled.toList()
+        .filter { it.first == "recipeStep" || it.first == "endRecipe" }
+        .map { (method, args) -> Triple(method, args.substringBeforeLast(','), android.os.SystemClock.elapsedRealtime() - args.substringAfterLast(',').toLong()) }
+
+    /** Tap [tag] and check the hub gets [method] with [args], made just now on the hub's clock. */
+    private fun tap(tag: String, method: String, args: String) {
+        val before = taps().size
+        compose.onNodeWithTag(tag).performClick()
+        VmHarness.idleUntil("$method at the hub") { taps().size > before }
+        val (m, a, age) = taps().last()
+        assertEquals(method to args, m to a)
+        assertTrue(age in 0..2_000, "tapped $age ms ago")
+        VmHarness.idleUntil("the answer") { VmHarness.ownState(fixture.vm).mirror?.recipeTapping == false }
+        compose.waitForIdle()
+    }
+
+    private fun tapsGoToTheHub(phone: Boolean) {
+        val (vm, _) = remote()
+        val runId = "run:two"
+        fixture.push(snapshot(hubRun("running", "s_wait0001")))
+        show(phone, vm)
+        edit(vm) { it.copy(startPolicy = StartPolicy.AppStart) }
+        compose.onNodeWithText("$hub is making this. Taps here go to it.", useUnmergedTree = true).assertExists()
+        // A remote can't pause: that has no wire form.
+        compose.onNodeWithTag("recipe-act-pause").assertDoesNotExist()
+        tap("recipe-act-next", "recipeStep", "$runId,s_wait0001,next")
+        tap("recipe-act-skip", "recipeStep", "$runId,s_wait0001,skip")
+        tap("hub-run-main", "endRecipe", "$runId,s_wait0001")
+
+        // A machine step: its own flow, named, and never a plain start.
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        compose.waitForIdle()
+        compose.onNodeWithText("Start steam", useUnmergedTree = true).assertExists()
+        tap("hub-run-main", "recipeStep", "$runId,s_steam001,startMachine")
+        assertTrue(fixture.handled.none { it.first == "machineState" || it.first == "startShot" }, "${fixture.handled}")
+
+        // Only the group head starts it: the button to press there, and Skip stays here.
+        edit(vm) { it.copy(startPolicy = StartPolicy.GroupHeadOnly) }
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithText("Press Steam on the group head", useUnmergedTree = true).assertExists()
+
+        // Refused there: why, and nothing is left waiting.
+        edit(vm) { it.copy(startPolicy = StartPolicy.AppStart) }
+        fixture.dispatch = { _, _ -> Result.failure(IllegalStateException("That has already moved on")) }
+        compose.onNodeWithTag("hub-run-main").performClick()
+        VmHarness.idleUntil("the refusal") { vm.ui.value.userMessages.any { it == "That has already moved on" } }
+        VmHarness.idleUntil("the buttons back") { VmHarness.ownState(vm).mirror?.recipeTapping == false }
+    }
+
+    /** A second tap waits for the first one's answer. */
+    @Test
+    fun `a tap still on its way isn't sent twice`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("running", "s_wait0001")))
+        fixture.holdReplies = true
+        val at = assertNotNull(vm.ui.value.hubRunShown()).press
+        vm.hubRecipeAct(coffee.crema.core.RunActionKind.Next, at)
+        vm.hubRecipeAct(coffee.crema.core.RunActionKind.Next, at)
+        VmHarness.idleUntil("the tap at the hub") { taps().isNotEmpty() }
+        VmHarness.idle()
+        assertEquals(1, taps().size)
+        fixture.holdReplies = false
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `the phone's taps go to the hub, for the step shown`() = tapsGoToTheHub(phone = true)
+
+    @Test
+    fun `the tablet's taps go to the hub, for the step shown`() = tapsGoToTheHub(phone = false)
+
+    /** A view-only remote: the same page, with nothing to tap. */
     private fun showsTheHubsRun(phone: Boolean) {
+        fixture.viewOnly = true
         val (vm, _) = remote()
         fixture.push(snapshot(hubRun("running", "s_wait0001")))
         show(phone, vm)
@@ -252,8 +327,8 @@ class RemoteRecipesTest {
         compose.onNodeWithTag("recipe-run-steps").assertExists()
         for (action in listOf("skip", "next", "pause", "back")) compose.onNodeWithTag("recipe-act-$action").assertDoesNotExist()
         compose.onNodeWithTag("recipe-main").assertDoesNotExist()
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
         compose.onNodeWithText("Coffee").assertDoesNotExist()
-        // A hand step: no buttons for it here yet (#860).
         compose.onNodeWithText("Go on at $hub", useUnmergedTree = true).assertExists()
 
         // On a machine step, where to start it.
@@ -290,8 +365,8 @@ class RemoteRecipesTest {
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun `the phone shows the hub's run with nothing to tap`() = showsTheHubsRun(phone = true)
+    fun `a view-only phone shows the hub's run with nothing to tap`() = showsTheHubsRun(phone = true)
 
     @Test
-    fun `the tablet shows the hub's run with nothing to tap`() = showsTheHubsRun(phone = false)
+    fun `a view-only tablet shows the hub's run with nothing to tap`() = showsTheHubsRun(phone = false)
 }

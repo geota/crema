@@ -290,6 +290,10 @@ class ProxyController(
     /** A secondary's relay to its primary; null in the other roles. */
     @Volatile private var relayMachine: RelayMachine? = null
 
+    /** On a remote, the hub's clock now ([ProxyTransport.hubNowMs]); null before the hub sent a time. */
+    fun hubNowMs(): Long? = hubClock?.invoke()
+    @Volatile private var hubClock: (() -> Long?)? = null
+
     /** Runs commands on this device: this device's UI, and a primary's relayed
      *  controls. */
     private val localMachine = LocalMachine(
@@ -1508,6 +1512,7 @@ class ProxyController(
             onEvent = { text -> notify(text) },
         )
         // The VM's commands now go to this primary.
+        hubClock = proxy::hubNowMs
         relayMachine = RelayMachine(
             send = { method, args -> proxy.sendControl(method, args) },
             showConfig = { showPending(it) },
@@ -1703,6 +1708,7 @@ class ProxyController(
         // releasing the link, so nothing leaks across the switch (issue 10).
         secondaryScope?.cancel(); secondaryScope = null
         relayMachine = null
+        hubClock = null
         proxyLink?.dispose(); proxyLink = null
         session = null
         onRoleStarting(role, refind != null)

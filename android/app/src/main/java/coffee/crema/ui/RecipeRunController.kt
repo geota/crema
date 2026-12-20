@@ -504,6 +504,22 @@ internal class RecipeRunController(
         return applyOrRefuse(library.recipeHandInput("hand:$runId:${target.id}:${kind.string}", input, mono(), wallClock()))
     }
 
+    /**
+     * A remote's tap on this hub's run (§7.1), as its frame: the core checks
+     * its run, step and age, and applies it. [tell] gets why not, and
+     * [begin] is as [arm]'s.
+     */
+    suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit, begin: () -> Boolean): Boolean = userOp(tell) {
+        val send = suspend { library.recipeRelayedTap(method, args, mono(), wallClock(), begin) }
+        val result = try { send() } catch (e: LibraryController.RecipeStillSaving) {
+            library.awaitRecipeSaved(SAVE_WAIT_MS)
+            send()
+        }
+        (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it, tell) }
+        applyResult(result)
+        true
+    }
+
     /** Start the step's machine flow (§3.7): the core's own start, as the Coffee button. */
     private suspend fun startMachine(stepId: String?, pressed: RunPress?): Boolean = userOp {
         val s = uiFlow.value

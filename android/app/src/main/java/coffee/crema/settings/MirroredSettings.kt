@@ -66,6 +66,8 @@ data class MirroredSettings(
     /** The hub recipe picked on this remote, once the hub took it: while the
      *  hub has it armed, Brew shows it. A profile pick here clears it. */
     val pickedRecipe: String? = null,
+    /** A tap on the hub's run waits for its answer (#860): its buttons wait too. */
+    val recipeTapping: Boolean = false,
     /** The last pending edit's generation. */
     val generation: Long = 0L,
 ) {

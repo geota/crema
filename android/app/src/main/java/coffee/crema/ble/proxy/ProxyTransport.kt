@@ -118,6 +118,9 @@ class ProxyTransport(
     /** Moves the hub's notification times onto [now]'s clock (#319). */
     private val clock = MirrorClock(now)
 
+    /** The hub's clock now, for a tap that says when it was made (#860); null before the hub sent a time. */
+    fun hubNowMs(): Long? = clock.remoteNow()
+
     /** Devices the primary holds, from [Frame.Welcome] / [Frame.Roster]; drives [scan]. */
     private val roster = MutableStateFlow<List<DeviceInfo>>(emptyList())
 
@@ -224,6 +227,7 @@ class ProxyTransport(
                 if (state !is Handshake.Pending) return
                 // A new session: the hub may have restarted, its clock with it.
                 clock.reset()
+                frame.t?.let(clock::rebase)
                 applyRoster(frame.roster)
                 // Only "control" grants control; anything else is view-only (R6).
                 onWelcome(if (frame.grantsControl) SCOPE_CONTROL else SCOPE_MIRROR, frame.primaryName)

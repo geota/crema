@@ -51,29 +51,36 @@ class RelayedCommandDispatcher(
             is MachineCommandCodec.Decoded.Invalid -> return refused(method, decoded.reason)
             is MachineCommandCodec.Decoded.Valid -> decoded.command
         }
-        if (cmd is MachineCommand.SetActiveRecipe) return pickRecipe(method, cmd, origin)
+        when (cmd) {
+            is MachineCommand.SetActiveRecipe ->
+                return recipe(method, origin, "See if the recipe is ready on ${hostName()}") { machine.pickRecipe(cmd, origin) }
+            is MachineCommand.RecipeStep, is MachineCommand.EndRecipe ->
+                return recipe(method, origin, "Check the recipe on ${hostName()}") { machine.tapRecipe(cmd) }
+            else -> Unit
+        }
         return order.withLock { withContext(lane) { run(method, cmd, origin) } }
     }
 
     /**
-     * A recipe pick is checked in its turn and answered once it is armed,
-     * which waits for the store. Other peers' commands don't wait for that,
-     * and this peer's next one (a Stop) for at most [PICK_ANSWER_MS]: a pick
-     * still waiting then is given up, and never armed later.
+     * A recipe pick, or a tap on the run ([ask]), is taken in its turn and
+     * answered once the core has it, which waits for the store. Other peers'
+     * commands don't wait for that, and this peer's next one (a Stop) for at
+     * most [RECIPE_ANSWER_MS]: one still waiting then is given up, and never
+     * acts later. [unsure] is what to do when it was too late to give up.
      */
-    private suspend fun pickRecipe(method: String, cmd: MachineCommand.SetActiveRecipe, origin: CommandOrigin): CommandOutcome = try {
+    private suspend fun recipe(method: String, origin: CommandOrigin, unsure: String, ask: () -> RecipePick): CommandOutcome = try {
         val pick = order.withLock {
             withContext(lane) {
                 machine.notePeerActivity()
-                machine.pickRecipe(cmd, origin)
+                ask()
             }
         }
-        when (val outcome = withTimeoutOrNull(PICK_ANSWER_MS) { pick.answer.await() }) {
+        when (val outcome = withTimeoutOrNull(RECIPE_ANSWER_MS) { pick.answer.await() }) {
             null ->
                 if (pick.giveUp()) refused(method, HUB_RECIPE_BUSY)
-                else CommandOutcome.Unknown("No answer yet. See if the recipe is ready on ${hostName()}").also { log("Relayed $method: ${it.detail}") }
+                else CommandOutcome.Unknown("No answer yet. $unsure").also { log("Relayed $method: ${it.detail}") }
             is CommandOutcome.Refused -> refused(method, outcome.reason)
-            else -> outcome
+            else -> outcome.also { pick.said?.let { said -> announced(method, said, origin) } }
         }
     } catch (e: CancellationException) {
         throw e
@@ -105,15 +112,19 @@ class RelayedCommandDispatcher(
             // The command ran: a failed announcement is logged, never a refusal
             // (the remote would undo a change the hub kept).
             CommandOutcome.Accepted, is CommandOutcome.BagPicked -> {
-                if (phrase != null && origin.id != null) {
-                    runCatching { announce("${origin.name ?: "A remote"} $phrase", origin) }
-                        .onFailure { log("Relayed $method ran, but announcing it failed: ${it.message}") }
-                }
+                if (phrase != null) announced(method, phrase, origin)
             }
             is CommandOutcome.Refused -> log("Relayed $method refused: ${outcome.reason}")
             is CommandOutcome.Unknown -> log("Relayed $method: ${outcome.detail}")
         }
         return outcome
+    }
+
+    /** Say what [origin] did ("<who> started steam"). */
+    private fun announced(method: String, phrase: String, origin: CommandOrigin) {
+        if (origin.id == null) return
+        runCatching { announce("${origin.name ?: "A remote"} $phrase", origin) }
+            .onFailure { log("Relayed $method ran, but announcing it failed: ${it.message}") }
     }
 
     private fun refused(method: String, reason: String): CommandOutcome.Refused {
@@ -139,7 +150,7 @@ class RelayedCommandDispatcher(
     }
 
     private companion object {
-        /** How long a recipe pick's answer waits for the arm. */
-        const val PICK_ANSWER_MS = 400L
+        /** How long a recipe pick's or tap's answer waits for the store. */
+        const val RECIPE_ANSWER_MS = 400L
     }
 }

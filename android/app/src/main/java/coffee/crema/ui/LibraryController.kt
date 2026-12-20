@@ -611,12 +611,15 @@ class LibraryController(
 
     /** Discrete non-physical transitions use the same UI/history/library cut
      * as captured shots. Retain the full native reply before parsing or I/O;
-     * only the original action may retry an uncertain delivery. */
+     * only the original action may retry an uncertain delivery. [begin] is
+     * asked right before the core is: false gives it up, as a refusal. Never
+     * by a throw: one inside the cut holds the library until a restart. */
     private suspend fun recipeTransition(
         key: String,
         atMs: Long,
         captureOf: (JsonObject) -> JsonObject?,
         request: (RecipeCaptureCut) -> String,
+        begin: () -> Boolean = { true },
         apply: (RecipeCaptureCut, String) -> String,
     ): JsonObject {
         return try { recipeCut(preflight = {
@@ -627,6 +630,7 @@ class LibraryController(
             val held = pendingRecipeTransition ?: run {
                 check(recovered == null) { "An earlier recipe capture must be reconciled first" }
                 val input = request(cut) // a failed authoritative read has not taken native input yet
+                if (!begin()) return@recipeCut JsonObject(mapOf("refused" to JsonPrimitive(HUB_RECIPE_BUSY)))
                 val raw = try { apply(cut, input) } catch (e: Exception) {
                     recipeTransitionUncertain = true
                     throw e
@@ -743,6 +747,24 @@ class LibraryController(
             // reports the flow): a refusal ("Finish the current shot first")
             // is only a message.
         }, apply = { _, input -> bridge.recipeActionOutcomeJson(input) })
+
+    /**
+     * A remote's tap on the run (`hub_apply_relay_command`, §7.1): its frame,
+     * for the core to decode, check and apply. The key leaves out the time it
+     * was tapped, its last field, so the same tap made again retries a
+     * delivery whose save failed. [begin] is asked once the store
+     * is this tap's, right before the core gets it: false gives it up.
+     */
+    internal suspend fun recipeRelayedTap(method: String, args: String, monoMs: Long, atMs: Long, begin: () -> Boolean): JsonObject =
+        recipeTransition("relay:$method:${args.substringBeforeLast(',')}", atMs, { it["capture"] as? JsonObject }, request = { cut ->
+            buildJsonObject {
+                put("facts", cut.facts())
+                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+                put("method", method)
+                put("args", args)
+                put("groupEvidence", cut.groupEvidence())
+            }.toString()
+        }, begin = begin, apply = { _, input -> bridge.hubApplyRelayCommandJson(input) })
 
     /** "↺ Not part of this recipe" (§3.9): take [shotId], the flow of the
      * offered machine step, out of the run. Its row stays; its run link goes.
