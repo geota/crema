@@ -570,6 +570,33 @@ fn five_seconds_less_stops_now_when_the_milk_is_there() {
     assert_eq!(stop.stop_sooner(FIVE, 37_200), None, "once");
 }
 
+/// A probe that froze still has a rise in its fit. Those readings no longer
+/// say where the milk is, so the target waits for two that rise again.
+#[test]
+fn five_seconds_less_waits_while_the_readings_stand_still() {
+    let mut stop = bengle_app();
+    assert_eq!(run(&mut stop, 500, 10_000, ramp(5.0, 1.0)), None);
+    for (c, at) in [
+        (45.0, 10_500),
+        (47.0, 11_000),
+        (49.0, 11_500),
+        (51.0, 12_000),
+        (51.0, 12_500),
+    ] {
+        assert_eq!(rd(&mut stop, c, at), None);
+    }
+    assert!(stop.rate_c_per_s().unwrap() > 3.0);
+    assert_eq!(stop.stop_sooner(FIVE, 12_600), None);
+    for at in [13_000, 13_500] {
+        assert_eq!(rd(&mut stop, 51.0, at), None, "still frozen");
+    }
+    assert_eq!((stop.target_c(), stop.sooner()), (Some(TARGET), None));
+    // It reads again: the 5 s still owed come off.
+    assert_eq!(rd(&mut stop, 52.0, 14_000), None);
+    assert!(stop.target_c().unwrap() < TARGET);
+    assert_eq!(stop.sooner().unwrap().seconds, 5.0);
+}
+
 /// A spike in the fit takes no more off than the fastest milk could gain.
 #[test]
 fn one_bad_rate_is_held_to_the_fastest_rise() {
