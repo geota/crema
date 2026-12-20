@@ -249,9 +249,11 @@ private fun PartRow(part: RunDetailPart, rowId: String, actions: RunSectionActio
     }
 }
 
+private fun dayMonth(ms: Long): String = SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(ms))
+
 @Composable
 private fun DeletedNotice(view: RunDetailView, phone: Boolean) {
-    val on = view.deletedAt?.let { " on " + SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(it)) }.orEmpty()
+    val on = view.deletedAt?.let { " on ${dayMonth(it)}" }.orEmpty()
     val made = view.madeAs?.takeUnless { phone }?.let { " of the recipe as it was made: $it" }.orEmpty()
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp).testTag("run-deleted"),
