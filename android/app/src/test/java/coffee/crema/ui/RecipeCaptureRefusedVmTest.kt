@@ -138,6 +138,38 @@ class RecipeCaptureRefusedVmTest {
         assertEquals(3, VmHarness.rows(vm).size)
     }
 
+    /** The app dies at each step in turn: from then on nothing reaches the disk or the store. */
+    @Test fun `a refused capture's shot is kept once, wherever the app is killed while it becomes a plain one`() {
+        stuck()
+        val files = VmHarness.app().filesDir
+        val left = File(files.parentFile, "stuck-copy").also { it.deleteRecursively(); files.copyRecursively(it) }
+        var at = 1
+        while (true) {
+            files.listFiles()?.forEach { it.deleteRecursively() }
+            left.copyRecursively(files, true)
+            var step = 0
+            val dead = { if (++step >= at) throw java.io.IOException("Example kill at $at") }
+            SafeFile.beforeRename = { dead() }
+            RecipeCaptureCut.refuseForTest = { dead(); "Example refusal" }
+            runCatching { session() }
+            VmHarness.end(stores.last())
+            val reached = step >= at
+            SafeFile.beforeRename = {}
+            RecipeCaptureCut.refuseForTest = { "Example refusal" }
+            val vm = session(); settle(vm, 0.0, 1000)
+            assertEquals("after a kill at step $at", 2, VmHarness.rows(vm).size)
+            assertEquals("each its own shot, at $at", 2, VmHarness.rows(vm).map { it.completedAtMs }.distinct().size)
+            assertTrue("plain, at $at", VmHarness.rows(vm).all { it.run == null })
+            assertFalse(run(vm).stopped)
+            assertFalse(journal.exists())
+            assertEquals("both captures are set aside once, at $at", 2, Json.parseToJsonElement(aside.readText()).jsonArray.count { "\"rows\":[{" in it.toString() })
+            VmHarness.end(stores.last())
+            if (!reached) break
+            at++
+        }
+        left.deleteRecursively()
+    }
+
     @Test fun `what the core answered reaches the app once, even when its save fails`() {
         val vm = session()
         armed(vm, next = false)

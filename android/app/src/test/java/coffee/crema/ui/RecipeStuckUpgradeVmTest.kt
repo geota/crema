@@ -146,9 +146,9 @@ class RecipeStuckUpgradeVmTest {
     @Test fun `without an edited yield the shots held back come back too`() = upgrade("main-yield-unedited", 2, 1)
 
     /** The app dies at [at]: from then on nothing reaches the disk or the store. */
-    private fun killed(name: String, landedBefore: Int, at: Int): Boolean {
-        landed = landedBefore
-        val waiting = plant(name)
+    private fun killed(at: Int): Boolean {
+        landed = 0
+        val waiting = plant("main-yield-edited")
         var step = 0
         val dead = { if (++step >= at) throw java.io.IOException("Example kill at $at") }
         SafeFile.beforeRename = { dead() }
@@ -164,7 +164,7 @@ class RecipeStuckUpgradeVmTest {
 
     @Test fun `an update killed at any step loses nothing and keeps each shot once`() {
         var at = 1
-        while (killed("main-yield-edited", 0, at)) at++
+        while (killed(at)) at++
         assertTrue("the kills reached the delivery ($at)", at > 6)
     }
 }
