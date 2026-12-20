@@ -1354,6 +1354,7 @@ impl CremaCore {
         self.user_session.recipe_run.as_ref().map(|r| {
             let view = RecipeRunView {
                 armed_by: self.recipe_armed_by(r.run_id()),
+                scale_note: self.run_scale_state().map(|s| r.dose_scale_note(s)),
                 ..r.view(self.recipe_now(self.clock))
             };
             if !self.recipe_close_waits() {

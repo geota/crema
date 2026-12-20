@@ -132,9 +132,9 @@ fun MainUiState.runHoldsScreen(): Boolean =
  * - **Inputs that would be refused are not sent:** a refusal of a hand
  *   input can't be told from a lost reply, which stops the route until a
  *   restart. Start's refusal is only a message (it changes no checkpoint).
- * - **Readings and ticks** ([onReading], [pump]): the weigh scale's readings
- *   ([RecipeScale]) while a hand step is armed on a pour or running, at most
- *   every [FEED_INTERVAL_MS]; a tick when the core asks (`nextWakeMs`), on
+ * - **Readings and ticks** ([onReading], [pump]): the readings of the scale
+ *   the run weighs on (the view's `weighsOn`, #877) while a hand step is
+ *   armed on a pour or running, at most every [FEED_INTERVAL_MS]; a tick when the core asks (`nextWakeMs`), on
  *   any step, so a run left on a machine step times out too.
  * - **Holds** ([refresh]): the screen hold and its timed end, and the
  *   keep-alive leg with its bounded wake lock (session-holder §7.8). The
@@ -153,6 +153,8 @@ internal class RecipeRunController(
      * when it can't run here ([coffee.crema.brew.RecipeLibraryStore.docJson]).
      */
     @Volatile var recipeDocJson: (String) -> String?,
+    /** The scale a recipe weighs on, by its id. */
+    private val recipeWeighsOn: (String) -> DeviceRole,
     /** Whether a scale role is connected now (for [RecipeScale.armScales]). */
     private val scaleConnected: (DeviceRole) -> Boolean,
     /** The keep-alive leg and its wake-lock end (monotonic ms; null: none). Main thread. */
@@ -306,7 +308,7 @@ internal class RecipeRunController(
         blockingIssue(doc)?.let { return@userOp refuse(it) }
         val mono = mono()
         val wall = wallClock()
-        val arm = armJson(s, startOnPour)
+        val arm = armJson(s, startOnPour, recipeWeighsOn(recipeId))
         // A flow on the DE1: the core refuses the arm with a message ("Finish
         // steaming first"), and the route goes on (#1064).
         val refusal = library.armRecipe({ facts ->
@@ -351,10 +353,10 @@ internal class RecipeRunController(
         }
     }
 
-    /** The arm's plan: the scales the seam reports, the units, start on the first pour. */
-    internal fun armJson(s: MainUiState, startOnPour: Boolean): JsonObject = buildJsonObject {
+    /** The arm's plan: the recipe's scale when it is connected, the units, start on the first pour. */
+    internal fun armJson(s: MainUiState, startOnPour: Boolean, weighsOn: DeviceRole): JsonObject = buildJsonObject {
         putJsonObject("cup") {
-            putJsonArray("scales") { RecipeScale.armScales(scaleConnected).forEach { add(JsonPrimitive(it.string)) } }
+            putJsonArray("scales") { RecipeScale.armScales(weighsOn, scaleConnected).forEach { add(JsonPrimitive(it.string)) } }
         }
         putJsonObject("units") { put("weight", s.weightUnit); put("temp", s.tempUnit) }
         put("startOnPour", startOnPour)
@@ -519,7 +521,7 @@ internal class RecipeRunController(
 
     // ── Readings and ticks ───────────────────────────────────────────────
 
-    private data class Reading(val weightG: Float, val flowGS: Float?)
+    private data class Reading(val role: DeviceRole, val weightG: Float, val flowGS: Float?)
 
     private val pendingReading = AtomicReference<Reading?>(null)
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -528,10 +530,13 @@ internal class RecipeRunController(
     /** Readings over the pour threshold fed in a row while armed. */
     private var armedOverFed = 0
 
-    /** A scale reading (the lane): kept for the pump when it is the role the recipe weighs on. */
+    /** The scale the run weighs on; the brew scale with no run. */
+    private fun weighsOn(view: RecipeRunView?): DeviceRole = view?.weighsOn ?: DeviceRole.CupScale
+
+    /** A scale reading (the lane): kept for the pump when it is the scale the run weighs on. */
     fun onReading(role: DeviceRole, weightG: Float, flowGS: Float?) {
-        if (!state().onRecipes || role != RecipeScale.handWeighRole()) return
-        pendingReading.set(Reading(weightG, flowGS))
+        if (!state().onRecipes || role != weighsOn(state().view)) return
+        pendingReading.set(Reading(role, weightG, flowGS))
         wake.trySend(Unit)
     }
 
@@ -559,11 +564,11 @@ internal class RecipeRunController(
         // both, changing nothing (#1064).
         if (!ready() || !library.recipeInputSettled) return false
         val mono = mono()
-        val reading = pendingReading.getAndSet(null)?.takeIf { step.group == StepGroup.Hand }
+        val reading = pendingReading.getAndSet(null)?.takeIf { step.group == StepGroup.Hand && it.role == weighsOn(view) }
         val input = when {
             reading != null && wantsReading(view, reading) -> buildJsonObject {
                 put("kind", "reading")
-                put("role", RecipeScale.handWeighRole().string)
+                put("role", reading.role.string)
                 put("weightG", reading.weightG)
                 reading.flowGS?.let { put("flowGS", it) }
             }
@@ -595,11 +600,12 @@ internal class RecipeRunController(
      * Running, every reading counts (the core records at 4 Hz). Armed to
      * start on the first pour: a reading that moved, or the second over the
      * pour threshold in a row (the core starts on two); a cup sitting on the
-     * scale takes no cut.
+     * scale takes no cut. On the dose scale only Start starts it (#877), so
+     * an armed run takes none.
      */
     private fun wantsReading(view: RecipeRunView, r: Reading): Boolean = when (view.phase) {
         RunPhase.Running -> true
-        RunPhase.Armed -> view.holds.screenUntilMs != null && (
+        RunPhase.Armed -> weighsOn(view) == DeviceRole.CupScale && view.holds.screenUntilMs != null && (
             lastFedWeight.let { it == null || kotlin.math.abs(it - r.weightG) >= ARMED_MOVE_G } ||
                 (r.weightG >= POUR_THRESHOLD_G && armedOverFed < 2)
             )

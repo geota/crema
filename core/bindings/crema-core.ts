@@ -9162,6 +9162,25 @@ export enum RunPhase {
 	Parked = "parked",
 }
 
+/** What a [`RunScaleNote`] says of the run's scale. */
+export enum RunScaleNoteKind {
+	/** Its link is gone: the weight's end of a step waits for it, or for Next. */
+	Lost = "lost",
+	/** It reads on where it was. */
+	Back = "back",
+	/** It came back with another zero, so its weights are off for this run. */
+	Rezeroed = "rezeroed",
+}
+
+/** The runner's note on a scale that dropped mid-run (#877). */
+export interface RunScaleNote {
+	kind: RunScaleNoteKind;
+	/** "Dose scale lost at 96 g." */
+	title: string;
+	/** What it means for the brew; `None` once it is back. */
+	body?: string;
+}
+
 /**
  * A clock as an anchor (§3.2): the shell's only arithmetic is
  * `elapsed_ms + (now − at_ms)` while `running`.
@@ -9230,6 +9249,11 @@ export interface RecipeRunView {
 	 * takes, whose weight the runner shows and whose loss it speaks of.
 	 */
 	weighsOn?: DeviceRole;
+	/**
+	 * What became of that scale mid-run, when it is the dose scale: lost,
+	 * back, or back with another zero (#877). `None` otherwise.
+	 */
+	scaleNote?: RunScaleNote;
 	/** The current step's id. */
 	current?: string;
 	steps: StepView[];
