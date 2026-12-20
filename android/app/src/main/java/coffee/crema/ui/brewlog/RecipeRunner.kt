@@ -81,6 +81,9 @@ import coffee.crema.ui.SteamStepFacts
 import coffee.crema.ui.activeStep
 import coffee.crema.ui.milkOnDose
 import coffee.crema.ui.recipeShot
+import coffee.crema.ui.hubLinkDown
+import coffee.crema.ui.remoteHubLabel
+import coffee.crema.ui.remoteStatus
 import coffee.crema.ui.rememberModeTargets
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.startsWithRun
@@ -141,11 +144,11 @@ import coffee.crema.ui.theme.JetBrainsMono
  * - The foot: one big button, Start (one tap arms and starts) → End.
  */
 
-/** The wall clock, ticking while the run moves or a card waits to fade. */
+/** The wall clock, ticking while the run moves or a card waits to fade; [stoppedAtMs] when it stands still. */
 @Composable
-internal fun rememberRunNow(run: RecipeRunUi): Long {
+internal fun rememberRunNow(run: RecipeRunUi, stoppedAtMs: Long? = null): Long {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val ticking = run.armedOrLive || run.view?.done != null || run.view?.detachOffer != null
+    val ticking = stoppedAtMs == null && (run.armedOrLive || run.view?.done != null || run.view?.detachOffer != null)
     LaunchedEffect(ticking) {
         now = System.currentTimeMillis()
         while (ticking) {
@@ -153,7 +156,7 @@ internal fun rememberRunNow(run: RecipeRunUi): Long {
             now = System.currentTimeMillis()
         }
     }
-    return now
+    return stoppedAtMs ?: now
 }
 
 /**
@@ -312,6 +315,116 @@ internal fun RecipeRunnerBody(
             RunStepCard(vm, ui, now, Modifier.fillMaxWidth())
             StoppedLine(run)
             RunStepsCard(ui, Modifier.fillMaxWidth(), scroll = false)
+        }
+    }
+}
+
+/** [this] with the hub's [run] in place of this remote's own, for the cards that draw a run. */
+internal fun MainUiState.showing(run: RecipeRunView): MainUiState = copy(recipeRun = RecipeRunUi(view = run))
+
+/**
+ * The hub's run on a remote (#859, designs/recipes/runner.html, Remote): the
+ * runner's own cards over the hub's view, with nothing to tap.
+ */
+@Composable
+internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, wide: Boolean, modifier: Modifier = Modifier) {
+    val shown = ui.showing(run)
+    val state = shown.recipeRun
+    val now = rememberRunNow(state, stoppedAtMs = ui.mirror?.lostAtMs)
+    val page = modifier.testTag("hub-run").verticalScroll(rememberScrollState())
+    when {
+        run.phase == RunPhase.Armed -> Column(page, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (ui.hubLinkDown()) HubRunBanner(ui)
+            RunStepsCard(shown, Modifier.fillMaxWidth(), scroll = false)
+        }
+        wide -> Row(modifier.testTag("hub-run"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.width(248.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RunClockCard(state, now)
+                RunStepsCard(shown, Modifier.weight(1f, fill = false).fillMaxWidth(), scroll = true)
+            }
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                HubRunBanner(ui)
+                RunWeightTile(vm, shown, Modifier.fillMaxWidth())
+                RunStepCard(vm, shown, now, Modifier.fillMaxWidth(), remote = true)
+            }
+        }
+        else -> Column(page, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            HubRunBanner(ui)
+            RunClockCard(state, now)
+            RunWeightTile(vm, shown, Modifier.fillMaxWidth())
+            RunStepCard(vm, shown, now, Modifier.fillMaxWidth(), remote = true)
+            RunStepsCard(shown, Modifier.fillMaxWidth(), scroll = false)
+        }
+    }
+}
+
+/** "Kitchen tablet is making this.", or why this remote can't tell any more. */
+@Composable
+internal fun HubRunBanner(ui: MainUiState) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(horizontal = 12.dp, vertical = 10.dp).testTag("hub-run-banner"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PhIcon("devices", sizeDp = 16, tint = MaterialTheme.colorScheme.onSurfaceVariant, contentDescription = null)
+        val lost = ui.hubLinkDown()
+        Column {
+            Text(
+                ui.remoteStatus().takeIf { lost } ?: "${ui.remoteHubLabel()} is making this.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface,
+            )
+            // Nothing sent from here arrives now.
+            if (lost) Text("To stop, use the DE1.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+/** The flow the hub's run waits for at the machine, by the group head's name for it; null for a hand step or a paused run. */
+internal fun hubRunWaitsFor(run: RecipeRunView): String? =
+    when (run.activeStep()?.takeIf { it.group == StepGroup.Machine && run.phase != RunPhase.Paused }?.kind) {
+        StepKindName.Shot -> "Espresso"
+        StepKindName.Steam -> "Steam"
+        StepKindName.Water -> "Hot water"
+        else -> null
+    }
+
+/**
+ * In Coffee's place under the hub's run, what to do next: the button to press
+ * at the machine, or, on a DE1 the app starts, the start to make on the hub.
+ * Anything else goes on at the hub: a remote has no step buttons yet (#860).
+ */
+@Composable
+internal fun HubRunFoot(ui: MainUiState, run: RecipeRunView, modifier: Modifier = Modifier) {
+    // The banner says what to do while the link is down.
+    if (ui.hubLinkDown()) return
+    // Already running: the mode's own Stop is what there is to do.
+    if (ui.machineStateName in setOf(MachineState.Espresso, MachineState.Steam, MachineState.HotWater)) return
+    val flow = hubRunWaitsFor(run)
+    val hub = ui.remoteHubLabel()
+    val atMachine = flow != null && ui.startPolicy == StartPolicy.GroupHeadOnly
+    Row(
+        modifier.clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(horizontal = 18.dp, vertical = 9.dp).testTag("hub-run-foot"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        val icon = when (flow) { "Espresso" -> "coffee"; "Steam" -> "cloud"; null -> "devices"; else -> "drop" }
+        PhIcon(icon, sizeDp = 22, tint = MaterialTheme.colorScheme.primary, contentDescription = null)
+        Column {
+            Text(
+                buildAnnotatedString {
+                    if (flow == null) append("Go on at $hub")
+                    else {
+                        append(if (atMachine) "Press " else "Start ")
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(flow) }
+                        append(if (atMachine) " on the group head" else " on $hub")
+                    }
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (atMachine) Text("At the machine · $hub’s DE1", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -615,7 +728,7 @@ private fun RunStepRow(s: StepView, current: Boolean, milk: String? = null) {
 }
 
 @Composable
-private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier: Modifier) {
+private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier: Modifier, /** The hub's run on a remote (#859): shown, with nothing to tap. */ remote: Boolean = false) {
     val run = ui.recipeRun
     val view = run.view
     val current = run.current
@@ -651,7 +764,7 @@ private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
                     }
                     if (!blind || timed) current.progress?.let { ProgressTrack(it.coerceIn(0f, 1f)) }
                     // A steam on its step has its own buttons.
-                    val actions = if (steaming) emptyList() else stepActions(run)
+                    val actions = if (steaming || remote) emptyList() else stepActions(run)
                     if (actions.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             // The next step's button is another one, as the foot's.
@@ -673,11 +786,11 @@ private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
                     Note(runCaption(run))
                 }
             }
-            RunSteamAfter(vm, ui)
+            RunSteamAfter(vm, ui, remote)
             // "↺ Not part of this recipe" (§3.9): a machine flow the run took,
             // for a moment after it ends.
             val offer = view?.detachOffer
-            if (offer != null && now < offer.untilMs && coffee.crema.ui.RecipeRunController.detachTakes(view)) {
+            if (!remote && offer != null && now < offer.untilMs && coffee.crema.ui.RecipeRunController.detachTakes(view)) {
                 CremaButton(
                     onClick = vm::recipeDetach,
                     variant = CremaButtonVariant.Text,
@@ -737,9 +850,10 @@ private fun RunSteaming(vm: MainViewModel, ui: MainUiState) {
  * only while the DE1 is at rest.
  */
 @Composable
-private fun RunSteamAfter(vm: MainViewModel, ui: MainUiState) {
+private fun RunSteamAfter(vm: MainViewModel, ui: MainUiState, remote: Boolean = false) {
     val running = ui.steamRun() != null && ui.recipeRun.steamStep == null
-    val done = ui.steamDone()?.takeIf { ui.steamAtRest() }
+    // Its buttons act on the run, so a remote has none.
+    val done = ui.steamDone()?.takeIf { !remote && ui.steamAtRest() }
     if (!running && done == null) return
     HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
     if (running) RunSteaming(vm, ui)

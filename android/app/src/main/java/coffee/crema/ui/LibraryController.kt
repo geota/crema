@@ -576,7 +576,7 @@ class LibraryController(
      * running) changed nothing: its message is returned, and the route goes
      * on (#1064). Null once armed.
      */
-    internal suspend fun armRecipe(request: (JsonObject) -> String, atMs: Long): String? {
+    internal suspend fun armRecipe(request: (JsonObject) -> String, atMs: Long, begin: () -> Boolean = { true }): String? {
         var refusal: String? = null
         recipeCut(preflight = {
             check(recipeRouteReady && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
@@ -584,6 +584,10 @@ class LibraryController(
         }) { cut, recovered ->
             val arm = pendingRecipeArm ?: run {
                 check(recovered == null)
+                if (!begin()) {
+                    refusal = HUB_RECIPE_BUSY
+                    return@recipeCut
+                }
                 val input = request(cut.facts())
                 val raw = try { bridge.recipeArmLocalOutcomeJson(input) } catch (e: Exception) {
                     recipeArmUncertain = true
@@ -1685,6 +1689,9 @@ class LibraryController(
     /** [loadShot], or null (and a line in the log) when it can't be read: for what can only show it. */
     /** The run record [id] as stored, or null. */
     suspend fun runJson(id: String): String? = historyStore.runJson(id)
+
+    /** The run records of [ids] as stored; a missing one is left out. */
+    suspend fun runsJson(ids: List<String>): List<String> = historyStore.runsJson(ids)
 
     /** Shot [id]'s row in the core's shape, or null when it isn't in the history any more. Throws when it can't be read. */
     suspend fun coreShotRow(id: String): String? =

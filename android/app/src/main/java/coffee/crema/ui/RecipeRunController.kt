@@ -155,17 +155,19 @@ data class RunPress(val runId: String?, val stepId: String?)
 /** What a button shown now acts on. */
 internal val RecipeRunView.press: RunPress get() = RunPress(runId, activeStep()?.id)
 
-/** The run holds the saver back: `holds.saver` on the recipe boot, else the guided brew. */
+/** The run holds the saver back: the hub's on a remote (§3.15), `holds.saver` on the recipe boot, else the guided brew. */
 fun MainUiState.runHoldsSaver(): Boolean =
-    if (recipeRun.onRecipes) recipeRun.view?.holds?.saver == true else guidedBrew.live
+    if (hubRunHolds()?.saver == true) true
+    else if (recipeRun.onRecipes) recipeRun.view?.holds?.saver == true else guidedBrew.live
 
 /** A firmware flash waits: `holds.flashBlocked` on the recipe boot, else the guided brew. */
 fun MainUiState.runBlocksFlash(): Boolean =
     if (recipeRun.onRecipes) recipeRun.view?.holds?.flashBlocked == true else guidedBrew.live
 
-/** The run holds the screen on: the core's answer on the recipe boot, else the guided brew's (#636). */
+/** The run holds the screen on: the hub's on a remote, the core's answer on the recipe boot, else the guided brew's (#636). */
 fun MainUiState.runHoldsScreen(): Boolean =
-    if (recipeRun.onRecipes) recipeRun.holdsScreen
+    if (hubRunHolds()?.screen == true) true
+    else if (recipeRun.onRecipes) recipeRun.holdsScreen
     else guidedBrew.live && coffee.crema.ui.brewlog.GuidedSetupRules.holdsScreenOn(guidedBrew.recipe, guidedBrew.stepIndex)
 
 /**
@@ -353,13 +355,20 @@ internal class RecipeRunController(
     /**
      * Arm [recipeId] for this cup from the doc-JSON seam. False when it can't
      * run here (no doc, a blocking issue, a run in progress, a flow on the
-     * machine), with a message.
+     * machine), with a message, which [tell] shows: here, or on the remote
+     * that picked it (#859). [begin] is asked once the store is this arm's,
+     * right before the core arms: false gives it up.
      */
-    suspend fun arm(recipeId: String, startOnPour: Boolean = true): Boolean = userOp {
+    suspend fun arm(
+        recipeId: String,
+        startOnPour: Boolean = true,
+        tell: (String) -> Unit = notify,
+        begin: () -> Boolean = { true },
+    ): Boolean = userOp(tell) {
         val s = uiFlow.value
-        if (s.recipeRun.live) return@userOp refuse("Finish the current recipe first")
-        val doc = recipeDocJson(recipeId) ?: return@userOp refuse("This recipe can't run here.")
-        blockingIssue(doc)?.let { return@userOp refuse(it) }
+        if (s.recipeRun.live) return@userOp refuse("Finish the current recipe first", tell)
+        val doc = recipeDocJson(recipeId) ?: return@userOp refuse("This recipe can't run here.", tell)
+        blockingIssue(doc)?.let { return@userOp refuse(it, tell) }
         val mono = mono()
         val wall = wallClock()
         val arm = armJson(s, startOnPour, recipeWeighsOn(recipeId))
@@ -374,8 +383,8 @@ internal class RecipeRunController(
                 putJsonObject("validation") {}
                 put("shotProfiles", shotProfiles(doc))
             }.toString()
-        }, wall)
-        refusal?.let { return@userOp refuse(it) }
+        }, wall, begin)
+        refusal?.let { return@userOp refuse(it, tell) }
         true
     }
 
@@ -549,13 +558,13 @@ internal class RecipeRunController(
 
     private val checkpointQueued = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private fun refuse(message: String): Boolean {
-        notify(message)
+    private fun refuse(message: String, tell: (String) -> Unit = notify): Boolean {
+        tell(message)
         return false
     }
 
     /** Run one user action under [ops], with the buttons waiting. */
-    private suspend fun userOp(block: suspend () -> Boolean): Boolean {
+    private suspend fun userOp(tell: (String) -> Unit = notify, block: suspend () -> Boolean): Boolean {
         if (!ready()) return false
         return ops.withLock {
             update { it.copy(busy = true) }
@@ -564,7 +573,7 @@ internal class RecipeRunController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                failed(e)
+                failed(e, tell)
                 false
             } finally {
                 update { it.copy(busy = false) }
@@ -573,12 +582,12 @@ internal class RecipeRunController(
         }
     }
 
-    private fun failed(e: Exception) {
+    private fun failed(e: Exception, tell: (String) -> Unit) {
         log("Recipe input failed: ${e.message}")
         if (library.recipeRouteStopped || library.recipeLibraryHeld) {
-            notify("The recipe stopped and is waiting to be saved. Restart Crema to finish it.")
+            tell("The recipe stopped and is waiting to be saved. Restart Crema to finish it.")
         } else {
-            notify("The recipe is busy. Try again in a moment.")
+            tell(HUB_RECIPE_BUSY)
         }
     }
 
