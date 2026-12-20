@@ -3,6 +3,7 @@ import { RunActionKind, ShotDisposition } from '#lib/core/crema-core.js';
 import type { CoreOutput, DeviceRole, RecipeFacts, RecipeRunView, RunAction, RunNow, ShotCaptureContext, ShotEffects } from '#lib/core/crema-core.js';
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
+import type { Applied } from '#lib/history-db/protocol.js';
 import {
 	recipeBacklog, recipeInbox, recipeJournal, journalSourceId, RECIPE_CAPTURE_LOCK, UNOWNED_JOURNAL_TAB, enterLocalRecipeWriter, isUnownedItem, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission, withOrdinaryRecipeWriter,
 	type RecipeInbox, type RecipeInboxEntry,
@@ -18,7 +19,7 @@ function sameRevision(a: CaptureRevision | null, b: CaptureRevision | null): boo
 		a.authority.generation === b.authority.generation && a.authority.epoch === b.authority.epoch;
 }
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_run_view_json' |
-	'recipe_arm_local_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_head_entry_json' | 'recipe_ack_entry_json' |
+	'recipe_arm_local_outcome_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_head_entry_json' | 'recipe_ack_entry_json' |
 	'recipe_head_companion_json' | 'recipe_ack_pair_json' | 'recipe_pending_head_id' | 'recipe_hand_input_outcome_json' | 'recipe_runner_action_json' | 'recipe_action_outcome_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
 	'recipe_set_local_capture'>;
 /** The core's refusal of a terminal transition that needs group evidence
@@ -28,6 +29,17 @@ export type RecipeHandInput = { kind: 'action'; action: RunAction } | { kind: 'r
 export interface RecipeHandResult { capture: CaptureCommit | null; output: CoreOutput; events: unknown[] };
 /** The core's typed, expected refusal of an action (`RecipeActionError::Refused`): it changed nothing, so it is only a message. */
 export interface RecipeRefusal { refused: string }
+/** The history store refused this capture: a definite answer, in which it
+ * changed nothing, unlike a lost reply. `reason` is the store's own. */
+export class RecipeCaptureRefused extends Error {
+	constructor(readonly reason: string) { super(`Recipe capture refused: ${reason}`); }
+}
+/** Only the session's state, for a restart: no shot, run record, debit or
+ * Undo. A refused one is let go; anything else stays in the journal. */
+function sessionStateOnly(c: CaptureCommit): boolean {
+	return c.session_only === true && !c.rows.length && !c.replaced_shots?.length && !c.released_shots?.length &&
+		[c.closed_run_json, c.brew_debit, c.component_debit, c.aborted_ground, c.prior_abort].every((part) => part == null);
+}
 
 export class DiscardUndo {
 	constructor(public handle: RecipeShotHandoff | null, readonly proof: CaptureMarker) {}
@@ -52,7 +64,8 @@ export type KeptCapture = {
 	undo: DiscardUndo | null;
 	emptied: string[];
 };
-type Acknowledged = { marker: CaptureMarker | null; updates: BagUpdate[] };
+/** `refused`: a session checkpoint the store refused, let go. It never landed. */
+type Acknowledged = { marker: CaptureMarker | null; updates: BagUpdate[]; refused?: RecipeCaptureRefused };
 
 type Journal = typeof recipeJournal;
 type Library = Pick<BeanLibraryStore, 'recipeCaptureFacts' | 'saveRecipeCaptureEffects' | 'unownedDebitPlan' | 'applyUnownedDebit'>;
@@ -71,7 +84,9 @@ type Retained = {
 };
 type History = Pick<HistoryDbClient, 'once' | 'capture'>;
 
-type PreparedInput<T> = { capture: CaptureCommit | null; output: T | Promise<T> };
+/** `readsOnly`: the capture only reads the core, so the store's refusal of it
+ * leaves the two as they were and input goes on. */
+type PreparedInput<T> = { capture: CaptureCommit | null; output: T | Promise<T>; readsOnly?: boolean };
 
 export interface RecipeCaptureLease {
 	libraryEffect(effect: () => void): void;
@@ -142,7 +157,9 @@ export class RecipeCaptureCoordinator {
 		private readonly history: History,
 		private readonly library: Library,
 		private readonly journal: Journal = recipeJournal,
-		private readonly inbox: RecipeInbox = recipeInbox
+		private readonly inbox: RecipeInbox = recipeInbox,
+		/** A refused session checkpoint was let go: say so, nothing waits on it. */
+		private readonly onRefused: (e: RecipeCaptureRefused) => void = (e) => console.error('[Crema]', e.message)
 	) { requireLocalRecipeWriterAdmission(); }
 
 	get attributed(): boolean { return this.core.recipe_attributed_active(); }
@@ -152,16 +169,17 @@ export class RecipeCaptureCoordinator {
 	get settled(): boolean { return !this.#halted && !this.#blocked && !this.#retained && !this.core.recipe_pending_kind(); }
 	get view(): RecipeRunView | null { return JSON.parse(this.core.recipe_run_view_json()) as RecipeRunView | null; }
 
-	/** `shotProfiles`: each Shot step's profile body by step id, frozen at arm (§3.5); a Start on a Shot step without one is refused. */
-	async arm(lease: RecipeCaptureLease, at: At, recipeJson: string, arm: unknown, validation: RecipeFacts, fallbackDoseG: number | null, shotProfiles: Record<string, unknown> = {}): Promise<CaptureCommit> {
-		return lease.input(fallbackDoseG, (facts) => {
-			const capture = JSON.parse(this.core.recipe_arm_local_json(JSON.stringify({ facts, at, recipe: JSON.parse(recipeJson), arm, validation, shotProfiles }))) as CaptureCommit;
-			return { capture, output: capture };
+	/** `shotProfiles`: each Shot step's profile body by step id, frozen at arm (§3.5); a Start on a Shot step without one is refused.
+	 * The core's expected refusal (a shot still settling, a recipe already running) changed nothing: it is only a message. */
+	async arm(lease: RecipeCaptureLease, at: At, recipeJson: string, arm: unknown, validation: RecipeFacts, fallbackDoseG: number | null, shotProfiles: Record<string, unknown> = {}): Promise<CaptureCommit | RecipeRefusal> {
+		return lease.input<CaptureCommit | RecipeRefusal>(fallbackDoseG, (facts) => {
+			const result = JSON.parse(this.core.recipe_arm_local_outcome_json(JSON.stringify({ facts, at, recipe: JSON.parse(recipeJson), arm, validation, shotProfiles }))) as CaptureCommit | RecipeRefusal;
+			return { capture: 'refused' in result ? null : result, output: result };
 		});
 	}
 
 	async checkpoint(lease: RecipeCaptureLease, at: At, fallbackDoseG: number | null): Promise<void> {
-		await lease.input(fallbackDoseG, (facts) => ({ capture: JSON.parse(this.core.recipe_checkpoint_local_json(JSON.stringify({ facts, at }))), output: null }));
+		await lease.input(fallbackDoseG, (facts) => ({ capture: JSON.parse(this.core.recipe_checkpoint_local_json(JSON.stringify({ facts, at }))), output: null, readsOnly: true }));
 	}
 
 	/** A hand input that closes a shot-step recipe with no positive owner
@@ -468,20 +486,35 @@ export class RecipeCaptureCoordinator {
 		}
 		// Its inbox entry goes before its journal does: never both absent.
 		await this.inbox.remove(journalSourceId(item));
-		const { marker } = await this.#deliver(item);
+		const { marker, refused } = await this.#deliver(item);
 		// This coordinator's own capture moves the revision it knows, as a
 		// redelivery does; another coordinator's never does.
-		if (own && !isUnownedItem(item)) this.#known = item.capture.checkpoint.stamp;
+		if (own && !refused && !isUnownedItem(item)) this.#known = item.capture.checkpoint.stamp;
 		return marker;
 	}
 
 	async #deliver(item: RecipeJournalItem): Promise<Acknowledged> {
 		if (isUnownedItem(item)) return this.#deliverUnowned(item);
 		let delivery = await this.history.once<Delivery>('recipeCaptureDelivery', item);
+		// Refused before, perhaps by an older version (#1187): the store gives
+		// its sequence back only when its receipt proves the item never landed.
+		if (delivery.state === 'blocked' && await this.history.once<boolean>('recipeCaptureGiveBack', item)) {
+			delivery = await this.history.once<Delivery>('recipeCaptureDelivery', item);
+		}
 		if (delivery.state === 'ready') {
 			// Even an AlreadyApplied reply isn't receipt evidence. Re-read the
 			// exact original delivery; an uncertain reply leaves the journal.
-			await this.history.once('recipeCaptureApply', item);
+			const applied = await this.history.once<Applied>('recipeCaptureApply', item);
+			if (applied.outcome === 'refused') {
+				const refused = new RecipeCaptureRefused(applied.reason);
+				if (!sessionStateOnly(item.capture)) throw refused;
+				// Its old checkpoint stands. Kept, it would refuse every later
+				// shot and the next start too.
+				await this.journal.retire(item);
+				this.#staged = null;
+				this.onRefused(refused);
+				return { marker: this.library.recipeCaptureFacts().marker, updates: [], refused };
+			}
 			delivery = await this.history.once<Delivery>('recipeCaptureDelivery', item);
 		}
 		if (delivery.state !== 'committed') throw new Error(delivery.state === 'blocked' ? delivery.reason : 'Recipe capture not committed');
@@ -523,7 +556,7 @@ export class RecipeCaptureCoordinator {
 		this.#staged.durable = true;
 		await this.inbox.remove(source);
 		const acknowledged = await this.#deliver(item);
-		this.#known = capture.checkpoint.stamp;
+		if (!acknowledged.refused) this.#known = capture.checkpoint.stamp;
 		return acknowledged;
 	}
 
@@ -554,7 +587,7 @@ export class RecipeCaptureCoordinator {
 		} else if (JSON.stringify(item) !== JSON.stringify(staged.item)) throw new Error('Local recipe journal changed; reload');
 		staged.durable = true;
 		const acknowledged = await this.#deliver(staged.item);
-		if (!isUnownedItem(staged.item)) this.#known = staged.item.capture.checkpoint.stamp;
+		if (!acknowledged.refused && !isUnownedItem(staged.item)) this.#known = staged.item.capture.checkpoint.stamp;
 		return acknowledged;
 	}
 
@@ -607,8 +640,9 @@ export class RecipeCaptureCoordinator {
 		try {
 			if (checkpoint) {
 				const capture = JSON.parse(this.core.recipe_resume_local_json(JSON.stringify({ facts, checkpoint, at }))) as CaptureCommit | null;
-				if (capture) await this.#commit(capture);
-				else this.#known = checkpoint.stamp;
+				const refused = capture ? (await this.#commit(capture)).refused : undefined;
+				if (refused) throw refused;
+				if (!capture) this.#known = checkpoint.stamp;
 			} else {
 				if (this.core.recipe_attributed_active()) throw new Error('Local recipe authority lost; restore requires a fresh local session');
 				this.#known = null;
@@ -638,8 +672,9 @@ export class RecipeCaptureCoordinator {
 		}
 		const { facts } = await this.#facts(fallbackDoseG);
 		try {
-			const { capture, output } = await perform(facts);
-			if (capture) await this.#commit(capture);
+			const { capture, output, readsOnly } = await perform(facts);
+			const refused = capture ? (await this.#commit(capture)).refused : undefined;
+			if (refused && !readsOnly) throw refused;
 			return await output;
 		} catch (e) {
 			// Uncertain core mutation must not be rerun; reload from durable state.

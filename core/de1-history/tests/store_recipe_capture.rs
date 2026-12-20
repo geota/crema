@@ -696,6 +696,67 @@ fn journal_recovery_distinguishes_an_exact_receipt_from_a_consumed_or_stale_sequ
     ));
 }
 
+/// #1187: a capture an older version refused, whose sequence is consumed,
+/// was never sent again: the app stayed closed. Its sequence is given back
+/// only while the receipt is still exactly its predecessor, so never for a
+/// capture that landed, and the receipt check itself doesn't change.
+#[test]
+fn a_refused_captures_sequence_is_given_back_only_when_it_never_landed() {
+    use RecipeCaptureDelivery::{Blocked, Committed, Ready};
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let item = RecipeCaptureJournalItem {
+        tab: "recipe:example".into(),
+        seq: 1,
+        at_ms: 100,
+        capture: bind(&mut s, active()),
+    };
+    // Nothing consumed: nothing to give back.
+    assert!(!s.give_back_refused_recipe_capture(&item).unwrap());
+    let consume = |s: &Store, tab: &str, at_ms: i64| {
+        s.raw()
+            .execute(
+                "INSERT INTO rpc_applied (tab, seq, at_ms) VALUES (?1, 1, ?2)",
+                (tab, at_ms),
+            )
+            .unwrap();
+    };
+    consume(&s, &item.tab, item.at_ms);
+    assert!(matches!(
+        s.recipe_capture_delivery(&item).unwrap(),
+        Blocked { .. }
+    ));
+    // Another delivery's sequence is not this item's refusal.
+    let mut other_time = item.clone();
+    other_time.at_ms += 1;
+    assert!(!s.give_back_refused_recipe_capture(&other_time).unwrap());
+    // Nor is it given back against another predecessor or authority.
+    let mut other_stamp = item.clone();
+    other_stamp.capture.checkpoint.stamp.revision += 1;
+    assert!(!s.give_back_refused_recipe_capture(&other_stamp).unwrap());
+    let mut other_epoch = item.clone();
+    other_epoch.capture.checkpoint.stamp.authority.epoch = "other-example-epoch".into();
+    assert!(!s.give_back_refused_recipe_capture(&other_epoch).unwrap());
+    assert!(matches!(
+        s.recipe_capture_delivery(&item).unwrap(),
+        Blocked { .. }
+    ));
+
+    assert!(s.give_back_refused_recipe_capture(&item).unwrap());
+    assert_eq!(s.recipe_capture_delivery(&item).unwrap(), Ready);
+    assert!(matches!(
+        s.apply_recipe_capture_journal(&item).unwrap(),
+        Applied::Done(_)
+    ));
+    assert_eq!(s.recipe_capture_delivery(&item).unwrap(), Committed);
+    // Landed: never given back, so never applied twice.
+    assert!(!s.give_back_refused_recipe_capture(&item).unwrap());
+    assert!(matches!(
+        s.apply_recipe_capture_journal(&item).unwrap(),
+        Applied::AlreadyApplied { .. }
+    ));
+}
+
 #[test]
 fn older_payload_receipt_without_original_rpc_cannot_acknowledge_journal() {
     let d = dir();

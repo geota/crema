@@ -1546,6 +1546,14 @@ impl HistoryDb {
         })
     }
 
+    /// Recovery only: give back the sequence a refusal of this exact envelope
+    /// consumed, so it can be sent once more (#1187). False when nothing
+    /// proves that it never landed.
+    pub fn recipe_capture_give_back(&self, item_json: String) -> HResult<bool> {
+        let item: RecipeCaptureJournalItem = capture_input(&item_json)?;
+        self.with(|s| s.give_back_refused_recipe_capture(&item))
+    }
+
     /// Exact library effects JSON, under the shell's exclusive local gate.
     pub fn recipe_capture_effects(&self, input_json: String) -> HResult<String> {
         let a: RecipeCaptureEffectsInput = capture_input(&input_json)?;
@@ -2368,6 +2376,85 @@ mod tests {
         assert_eq!(row["id"], id);
         assert_eq!(row["bagDebit"], 18.0);
         assert_eq!(row["run"]["runId"], arm["run_id"]);
+    }
+
+    /// A shot after a recipe ended early (#1187). The core still holds the
+    /// ended run, so the next session checkpoints name it: they change no
+    /// history and land, and the shot after it keeps its own row.
+    #[test]
+    fn a_session_checkpoint_after_an_early_end_lands_through_native_bindings() {
+        use crate::{CremaBridge, NotificationSource};
+        use serde_json::{Value, json};
+
+        let decode = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(&dir, "ended.db");
+        let db = HistoryDb::create_recovery(
+            file,
+            opts(HistoryRole::Authority, false),
+            HistoryRecovery {
+                migration_source: vec![],
+                late_baseline: "{}".into(),
+            },
+        )
+        .unwrap();
+        let bridge = CremaBridge::new();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 0);
+        bridge.set_wall_clock(0, 100000);
+        bridge.recipe_set_local_capture(true);
+        let mut facts = json!({"authority":decode(db.recipe_capture_authority().unwrap()),"expected":null,"marker":null,"bags":[],"fallbackDoseG":18});
+        let commit = |tab: &str, capture: &Value, facts: &mut Value| {
+            let item = json!({"tab":tab,"seq":1,"atMs":100000,"capture":capture});
+            let applied = db.recipe_capture_apply(item.to_string()).unwrap();
+            assert!(
+                matches!(applied, HistoryApplied::Done { .. }),
+                "{tab}: {applied:?}"
+            );
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "committed"
+            );
+            facts["expected"] = capture["checkpoint"]["stamp"].clone();
+        };
+        let at = |t: u64| json!({"monoMs":t,"wallMs":100000+t});
+        let steps = json!([
+            {"id":"s_setup001","kind":"instruction","body":"Warm the cup"},
+            {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}
+        ]);
+        let arm = decode(bridge.recipe_arm_local_json(json!({"facts":facts,"at":at(0),"recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":steps,"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}).to_string()).unwrap());
+        commit("arm", &arm, &mut facts);
+        for (t, action, step) in [(100, "start", None), (200, "next", Some("s_setup001"))] {
+            let moved = decode(bridge.recipe_hand_input_json(json!({"facts":facts,"at":at(t),"input":{"kind":"action","action":{"runId":arm["run_id"],"stepId":step,"action":action}}}).to_string()).unwrap());
+            commit(action, &moved["capture"], &mut facts);
+        }
+        let end = decode(bridge.recipe_action_outcome_json(json!({"facts":facts,"at":at(300),"action":{"runId":arm["run_id"],"action":"end"},"groupEvidence":decode(db.recipe_capture_group_evidence().unwrap())}).to_string()).unwrap());
+        assert!(end["capture"]["closed_run_json"].is_string(), "{end}");
+        commit("end", &end["capture"], &mut facts);
+
+        // What web sends as the next shot starts.
+        bridge.on_notification(NotificationSource::De1State, vec![4, 5], 1000);
+        let started = decode(
+            bridge
+                .recipe_checkpoint_local_json(json!({"facts":facts,"at":at(1000)}).to_string())
+                .unwrap(),
+        );
+        assert_eq!(started["session_only"], true);
+        assert_eq!(started["run_id"], arm["run_id"]);
+        assert!(started["checkpoint"]["openRun"].is_null());
+        commit("shot started", &started, &mut facts);
+
+        // Reopening the closed run is still refused: that is a record.
+        let mut reopened = started.clone();
+        reopened["checkpoint"]["stamp"]["revision"] =
+            json!(facts["expected"]["revision"].as_u64().unwrap() + 1);
+        reopened["expected"] = facts["expected"].clone();
+        reopened["checkpoint"]["openRun"] = json!({"runId":arm["run_id"],"shots":[]});
+        let item = json!({"tab":"reopen","seq":1,"atMs":100000,"capture":reopened});
+        let applied = db.recipe_capture_apply(item.to_string()).unwrap();
+        assert!(
+            matches!(applied, HistoryApplied::Refused { .. }),
+            "{applied:?}"
+        );
     }
 
     #[test]

@@ -41,11 +41,23 @@ async function fixture(capacity?: number) {
 	} }, capacity);
 	let failAfter: OnceName | null = null;
 	let failBefore: OnceName | null = null;
+	let refuse: string | null = null;
+	const consume = async ({ tab, seq, atMs }: CaptureItem) => {
+		const applied = JSON.parse(await db.apply(JSON.stringify({ tab, seq, atMs, write: { kind: 'upsert', rows: [{ rowJson: '[]' }] } }))) as { outcome: string };
+		expect(applied.outcome).toBe('refused');
+	};
 	const history = {
 		async capture(rowJson: string): Promise<'written'> { await db.upsert(JSON.stringify([{ rowJson }])); return 'written'; },
 		async once<T>(name: OnceName, arg?: unknown): Promise<T> {
 			names.push(name);
 			if (name === failBefore) { failBefore = null; throw new Error('lost request'); }
+			if (name === 'recipeCaptureApply' && refuse) {
+				// The store's refusal: rolled back, its sequence consumed.
+				const reason = refuse;
+				refuse = null;
+				await consume(arg as CaptureItem);
+				return { outcome: 'refused', reason } as T;
+			}
 			if (name === 'recipeUnownedRow') {
 				// The owner's delivery: the envelope's own tab and sequence.
 				const item = arg as UnownedItem;
@@ -67,6 +79,10 @@ async function fixture(capacity?: number) {
 	return { history, journal, inbox, rows: (ids: string[]) => JSON.parse(db.get(JSON.stringify(ids))) as { rowJson: string }[], get core() { return core; }, get library() { return library; }, get coordinator() { return coordinator; },
 		failAfter(name: OnceName) { failAfter = name; },
 		failBefore(name: OnceName) { failBefore = name; },
+		/** The store refuses the next capture, with this reason. */
+		refuseApply(reason: string) { refuse = reason; },
+		/** What an older version's refusal left: the item's sequence consumed. */
+		consume,
 		/** The next inbox file write fails: the process died before it landed. */
 		failInboxWrite() { inboxDown = true; },
 		async replaceAuthority() {
@@ -832,5 +848,66 @@ test('an unowned envelope whose delivery reply was lost lands once after reopen'
 		expect(f.library.getBean('bean:example')?.remaining).toBe(22);
 		const id = String(JSON.parse(envelope.unowned.rowJson!).id);
 		expect(JSON.parse(f.rows([id])[0].rowJson).bagDebit).toBe(18);
+	} finally { f.close(); }
+});
+
+const checkpoint = (f: Awaited<ReturnType<typeof fixture>>, monoMs: number) =>
+	f.coordinator.exclusive((lease) => f.coordinator.checkpoint(lease, { monoMs, wallMs: 100_000 + monoMs }, null));
+
+test('a capture an older version had refused is sent again after a restart (#1187)', async () => {
+	const f = await fixture();
+	try {
+		f.failBefore('recipeCaptureApply');
+		await expect(f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)))).rejects.toThrow('lost request');
+		const stuck = (await f.journal.read())!;
+		await f.consume(stuck);
+		expect(await f.history.once('recipeCaptureDelivery', stuck)).toMatchObject({ state: 'blocked', reason: 'Capture RPC sequence consumed without exact receipt' });
+		await f.reopen();
+		await f.coordinator.exclusive((lease) => lease.recover());
+		expect(await f.journal.read()).toBeNull();
+		expect(await f.history.once('recipeCaptureDelivery', stuck)).toEqual({ state: 'committed' });
+	} finally { f.close(); }
+});
+
+test('a refused session checkpoint is let go, and input goes on from the old one (#1187)', async () => {
+	const f = await fixture();
+	const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+	try {
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		const before = await f.history.once('recipeCaptureCheckpoint');
+		f.refuseApply('Example refusal');
+		await checkpoint(f, 100);
+		expect(said).toHaveBeenCalledWith('[Crema]', 'Recipe capture refused: Example refusal');
+		expect(f.coordinator.halted).toBe(false);
+		expect(f.coordinator.settled).toBe(true);
+		expect(await f.journal.read()).toBeNull();
+		expect(await f.history.once('recipeCaptureCheckpoint')).toEqual(before);
+		await checkpoint(f, 200);
+		expect(await f.history.once('recipeCaptureCheckpoint')).not.toEqual(before);
+	} finally { said.mockRestore(); f.close(); }
+});
+
+test('a refused shot stays in the journal, with the reason, and lands after a restart (#1187)', async () => {
+	const f = await fixture();
+	try {
+		f.core.recipe_set_local_capture(true);
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 1000);
+		f.core.on_notification(NotificationSource.De1ShotSample, sample, 1250);
+		const capture = completion(f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 14_000));
+		expect(capture).not.toBeNull();
+		f.refuseApply('Example refusal');
+		const drained = f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 114_000 }, capture, content: { duration: 13_000, disposition: 'Record' } }, 18, () => {}));
+		await expect(drained).rejects.toThrow('Recipe capture refused: Example refusal');
+		expect(f.coordinator.halted).toBe(false);
+		const held = (await f.journal.read())!;
+		expect(held.capture.rows).toHaveLength(1);
+		const shotId = (JSON.parse(held.capture.rows[0].row_json) as { id: string }).id;
+		expect(f.rows([shotId])).toHaveLength(0);
+		await f.reopen();
+		await f.coordinator.exclusive((lease) => lease.recover());
+		expect(await f.journal.read()).toBeNull();
+		expect(f.rows([shotId])).toHaveLength(1);
 	} finally { f.close(); }
 });

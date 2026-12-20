@@ -1,0 +1,1 @@
+Fixed shots missing from History around recipes: one pulled at the group head after a recipe was ended early, and, on the web, one still settling when Start was tapped. A web app stuck on "Failed to load the core" after this opens again.

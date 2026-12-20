@@ -126,7 +126,7 @@ export type ReadName = (typeof READS)[number];
  * hold's release (`releaseHolds`, `deleteHeld`) goes with them.
  */
 export const ONCE = ['exportBegin', 'portableExportBegin', 'portableExportRunsAfter', 'exportNext', 'exportRewind', 'exportEnd', 'releaseHolds', 'deleteHeld',
-	'recipeCaptureAuthority', 'recipeCaptureCheckpoint', 'recipeCaptureApply', 'recipeCaptureDelivery',
+	'recipeCaptureAuthority', 'recipeCaptureCheckpoint', 'recipeCaptureApply', 'recipeCaptureDelivery', 'recipeCaptureGiveBack',
 	'recipeCaptureEffects', 'recipeCaptureAckGround', 'recipeCaptureGroupEvidence', 'recipeUnownedRow'] as const;
 export type OnceName = (typeof ONCE)[number];
 

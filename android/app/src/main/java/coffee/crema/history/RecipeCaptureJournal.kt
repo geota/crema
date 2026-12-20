@@ -1,6 +1,7 @@
 package coffee.crema.history
 
 import coffee.crema.beans.LibraryStore
+import coffee.crema.core.HistoryApplied
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.core.shotSummary
 import coffee.crema.persist.SafeFile
@@ -316,10 +317,14 @@ internal class RecipeCaptureCut(
         if (item.unowned) return finishUnowned(item)
         fun delivery() = state(db.now { it.recipeCaptureDelivery(item.raw) })
         var result = delivery()
+        // Refused before, perhaps by an older version (#1187): the store gives
+        // its sequence back only when its receipt proves the item never landed.
+        if (result.kind() == "blocked" && db.now { it.recipeCaptureGiveBack(item.raw) }) result = delivery()
         if (result.kind() == "ready") {
             // A lost reply or a refusal is not evidence of commit. Leave the
             // item intact on exception; recovery queries delivery again.
-            db.now { it.recipeCaptureApply(item.raw) }
+            val applied = db.now { it.recipeCaptureApply(item.raw) }
+            if (applied is HistoryApplied.Refused) error("Recipe capture refused: ${applied.reason}")
             result = delivery()
         }
         if (result.kind() != "committed") blocked(result)

@@ -16,7 +16,14 @@ export interface LocalFacts extends LibraryFacts {
 export interface CaptureCommit {
 	checkpoint: CaptureCheckpoint;
 	rows: { row_json: string }[];
+	closed_run_json?: string | null;
+	replaced_shots?: unknown[];
+	released_shots?: unknown[];
+	brew_debit?: unknown;
+	component_debit?: unknown;
 	aborted_ground?: unknown;
+	prior_abort?: unknown;
+	session_only?: boolean;
 }
 export interface CaptureItem { tab: string; seq: number; atMs: number; capture: CaptureCommit }
 /** An unowned shot's exact bag update: the bag was at `before` when frozen. */

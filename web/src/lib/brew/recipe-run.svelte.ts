@@ -328,7 +328,14 @@ export class RecipeRun {
 			startOnPour,
 			sensorLagMs: 0
 		};
-		await this.#do(() => app.armLocalRecipe(doc, arm, {}, shotProfiles(doc)));
+		let refused: string | null = null;
+		await this.#do(async () => {
+			refused = await app.armLocalRecipe(doc, arm, {}, shotProfiles(doc));
+		});
+		if (refused) {
+			toast.info(refused);
+			return false;
+		}
 		return true;
 	}
 

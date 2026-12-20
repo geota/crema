@@ -1141,7 +1141,12 @@ pub(super) fn capture_in(
         [&c.run_id],
         |r| r.get(0),
     )?;
-    if run_exists {
+    // A session-only checkpoint with no open run records nothing about the
+    // run it names (validate_session_only): after an early End the session
+    // still holds the ended run, and its next checkpoints name it (#1187).
+    let names_only =
+        c.session_only && c.checkpoint.open_run.is_none() && c.aborted_ground.is_none();
+    if run_exists && !names_only {
         return Err(refused("Capture run already closed or imported"));
     }
     let closed = c
@@ -1301,6 +1306,47 @@ impl Store {
             item.at_ms,
             &super::Write::RecipeCapture(Box::new(item.capture.clone())),
         )
+    }
+
+    /// Give back the sequence a refusal of `item` consumed, so recovery can
+    /// send the same envelope once more (#1187). [`Store::apply`] consumes a
+    /// refused write's sequence so its tab's later writes don't wait on it;
+    /// a capture is its own tab's only write, so the refused one could never
+    /// be sent again, even by a version that takes it.
+    ///
+    /// Only a capture proven never to have landed: landing moves the receipt
+    /// in the same transaction, and the receipt is still exactly the item's
+    /// predecessor. The consumed sequence must be this very delivery's. It is
+    /// no receipt: [`Self::recipe_capture_delivery`] judges the item as before.
+    ///
+    /// # Errors
+    /// Invalid identity, incompatible authority or store failure.
+    pub fn give_back_refused_recipe_capture(
+        &mut self,
+        item: &RecipeCaptureJournalItem,
+    ) -> Result<bool> {
+        self.require_recipe_capture_compatibility()?;
+        if !item.valid_identity() {
+            return Ok(false);
+        }
+        self.write("apply.commit", "apply.committed", |tx, _, _| {
+            let c = &item.capture;
+            if read_authority(tx)?.as_ref() != Some(&c.checkpoint.stamp.authority) {
+                return Ok(false);
+            }
+            match validate_stamp(c, read_receipt(tx)?.as_ref()) {
+                Ok(()) => {}
+                Err(Fail::Store(StoreError::Refused(_))) => return Ok(false),
+                Err(other) => return Err(other),
+            }
+            let seq = i64::try_from(item.seq).map_err(|_| refused("seq out of range"))?;
+            let n = tx.execute(
+                "UPDATE rpc_applied SET seq = seq - 1 WHERE tab = ?1 AND seq = ?2 AND at_ms = ?3",
+                (&item.tab, seq, item.at_ms),
+            )?;
+            Ok(n == 1)
+        })
+        .map(|(given_back, _)| given_back)
     }
 
     /// Obtain the authority epoch before constructing a pending commit.

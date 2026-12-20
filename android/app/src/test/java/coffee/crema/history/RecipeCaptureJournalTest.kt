@@ -6,8 +6,11 @@ import coffee.crema.beans.BeanLibrary
 import coffee.crema.beans.LibraryStore
 import coffee.crema.core.Bean
 import coffee.crema.core.CremaBridge
+import coffee.crema.core.HistoryApplied
 import coffee.crema.core.HistoryRecovery
 import coffee.crema.core.HistoryRole
+import coffee.crema.core.HistoryRowIn
+import coffee.crema.core.HistoryWrite
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.ShotCaptureContext
 import coffee.crema.persist.SafeFile
@@ -177,6 +180,37 @@ class RecipeCaptureJournalTest {
             }
         } finally {
             SafeFile.beforeRename = {}
+            db.closeAll()
+            core.close()
+        }
+    }
+
+    /** #1187: an older version's refusal left the item's sequence consumed.
+     * The next start sends the item again, once the store proves it never landed. */
+    @Test
+    fun `a capture refused before is sent again at the next start`() = runBlocking<Unit> {
+        seed()
+        val path = File(app.filesDir, "recipe-refused.db")
+        val db = HistoryDbBridge.createRecovery(path, HistoryDbBridge.options(HistoryRole.AUTHORITY), HistoryRecovery(emptyList(), "{}"))
+        val core = CremaBridge()
+        try {
+            core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
+            core.setWallClock(0uL, 100_000uL)
+            val item = lib.withRecipeCut { library, journal ->
+                val arm = core.recipeArmLocalJson("""{"facts":${RecipeCaptureCut(db, journal, library).facts(18f)},"at":{"monoMs":0,"wallMs":100000},
+                    "recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
+                    {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}""")
+                journal.persist(journal.prepare(obj(arm), 100_000))
+            }
+            // The older version's refusal: rolled back, the sequence consumed.
+            val envelope = item.envelope
+            val refused = db.now { it.apply(envelope.getValue("tab").jsonPrimitive.content, 1uL, 100_000L, HistoryWrite.Upsert(listOf(HistoryRowIn("[]", null, false)))) }
+            assertTrue(refused is HistoryApplied.Refused)
+            assertEquals("blocked", obj(db.now { it.recipeCaptureDelivery(item.raw) }).getValue("state").jsonPrimitive.content)
+            cut(db) { c -> assertEquals(item.raw, assertNotNull(c.recover()).item.raw) }
+            assertFalse(journalFile.exists())
+            assertEquals("committed", obj(db.now { it.recipeCaptureDelivery(item.raw) }).getValue("state").jsonPrimitive.content)
+        } finally {
             db.closeAll()
             core.close()
         }
