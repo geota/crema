@@ -1697,22 +1697,6 @@ class LibraryController(
     suspend fun coreShotRow(id: String): String? =
         historyStore.nativeRowJson(id) ?: loadShot(id)?.let { coffee.crema.visualizer.wireShotJson(it, forBackup = true).toString() }
 
-    /** What the core's pick gate (recipes-unified §3.4) says against Make again on recipe [id]; null = it may pick. */
-    fun makeAgainRefusal(id: String): String? = runCatching {
-        // `PickRequest` and `PickVerdict` are tagged `kind`, which their generated classes don't read.
-        val request = buildJsonObject {
-            put("target", coffee.crema.core.PickTarget.Recipe.string)
-            put("id", id)
-            putJsonObject("origin") { put("kind", "makeAgain") }
-        }
-        val verdict = json.parseToJsonElement(bridge.pickJson(request.toString())).jsonObject
-        val refused = when (verdict.getValue("kind").jsonPrimitive.content) {
-            "allowed" -> null
-            else -> verdict.getValue("content").jsonObject.getValue("message").jsonPrimitive.content
-        }
-        refused
-    }.getOrElse { "Couldn’t check what’s running" }
-
     suspend fun loadShotOrNull(id: String): StoredShot? =
         runCatching { loadShot(id) }.onFailure { appendLog("Couldn't read shot $id: ${it.message}") }.getOrNull()
 

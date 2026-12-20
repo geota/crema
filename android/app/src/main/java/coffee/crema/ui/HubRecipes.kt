@@ -45,10 +45,9 @@ internal fun hubRecipeFields(records: List<JsonElement>, fields: (String) -> Str
 
 /**
  * Why this hub refuses [remote]'s pick of recipe [id], or null: the core's
- * gate ([pick] is its `relayRecipePickJson`), then this hub's own picker,
- * which locks every recipe while one is in progress ([locked], its note). So
- * a pick never ends a partial run: there is no Undo for that here, whoever
- * picks.
+ * gate ([pick] is its `relayRecipePickJson`), then a recipe in progress here,
+ * between its steps too ([locked], the note). So a remote's pick never ends a
+ * partial run: it has no Undo for that, as a pick on this hub has.
  */
 internal fun hubPickRefusal(
     id: String,
