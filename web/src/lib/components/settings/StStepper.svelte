@@ -36,6 +36,7 @@
 		unit = '',
 		decimals = 0,
 		label,
+		labelHidden = false,
 		size = 'sm',
 		dimension,
 		dot = false,
@@ -61,6 +62,8 @@
 		decimals?: number;
 		/** Optional eyebrow label above the row. */
 		label?: string;
+		/** The row already shows the name: keep `label` for the controls' names only. */
+		labelHidden?: boolean;
 		/**
 		 * Visual size. `sm` (settings rows) is the default. `md` and `lg` are
 		 * exposed so future surfaces can match QuickStepper / PeNumber sizing
@@ -108,7 +111,7 @@
 </script>
 
 <div class={`st-stepper st-stepper-${size}`}>
-	{#if label || dot}
+	{#if (label && !labelHidden) || dot}
 		<div class="st-stepper-label">
 			{#if dot}
 				<button
@@ -120,7 +123,7 @@
 					aria-label={dotOn ? `${label ?? 'value'}: on (click to disable)` : `${label ?? 'value'}: off (click to enable)`}
 				></button>
 			{/if}
-			{#if label}
+			{#if label && !labelHidden}
 				<div class="t-eyebrow">{label}</div>
 			{/if}
 		</div>

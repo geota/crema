@@ -3,32 +3,38 @@
 	 * One step's sheet in the one editor (recipes-unified §6.2). A hand step
 	 * shows Kind, Say, Target (Add or Total, grams), Time, Ends and More; a
 	 * Shot its profile, dose, yield and temperature; Hot water its amount and
-	 * temperature. Steam waits for release 2 and a step from a newer Crema
-	 * can only move or be removed, so both read only. Every change is one
+	 * temperature; Steam its milk and time ([SteamStepRows]). A step from a
+	 * newer Crema can only move or be removed. Every change is one
 	 * `recipe_edit` op, applied to the draft at once (nothing saves here).
 	 *
 	 * A Shot's Profile opens the profile chooser in the sheet's place
 	 * ([ProfileChooser]), with a back arrow; on a wide screen the sheet widens
-	 * for its preview. A read-only recipe's Profile doesn't open it.
+	 * for its preview. A Steam step's Jug opens the same way. A read-only recipe's Profile doesn't open it.
 	 */
 	import { MediaQuery } from 'svelte/reactivity';
 	import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeftIcon';
+	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
 	import CaretRightIcon from 'phosphor-svelte/lib/CaretRightIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
-	import type { StepField, StepView } from '#lib/core/crema-core.js';
+	import type { Container, StepField, SteamStepTime, StepView } from '#lib/core/crema-core.js';
 	import { ManualKind, StepAdvance, TargetMode, WaterMode } from '#lib/core/crema-core.js';
 	import StStepper from '#lib/components/settings/StStepper.svelte';
 	import StSegment from '#lib/components/settings/StSegment.svelte';
 	import StSelect from '#lib/components/settings/StSelect.svelte';
 	import StToggle from '#lib/components/settings/StToggle.svelte';
 	import type { CremaProfile } from '#lib/profiles/index.js';
+	import { getSettingsStore } from '#lib/settings/index.js';
 	import { profileSubline } from '#lib/profiles/library-view.js';
+	import { jugSub } from '#lib/steam/jug.js';
 	import ProfileChooser from './ProfileChooser.svelte';
+	import SteamStepRows from './SteamStepRows.svelte';
 	import { stepIcon } from './step-glyph.js';
 
 	let {
 		step,
 		profiles,
+		jugs = [],
+		steamTime = null,
 		readOnly = false,
 		wide: wideProp,
 		onField,
@@ -39,6 +45,10 @@
 		step: StepView;
 		/** The profiles a Shot can pin (the library, `store.all`). */
 		profiles: readonly CremaProfile[];
+		/** The containers a Steam step can name. */
+		jugs?: readonly Container[];
+		/** What a Steam step would steam for on this DE1, when known. */
+		steamTime?: SteamStepTime | null;
 		/** The recipe is read only: the Profile doesn't open the chooser. */
 		readOnly?: boolean;
 		/** Two-pane chooser; defaults to the window being wide (tests set it). */
@@ -48,10 +58,11 @@
 		onClose: () => void;
 	} = $props();
 
+	const unit = $derived(getSettingsStore().current.weightUnit);
 	const Icon = $derived(stepIcon(step.kind));
 	const detail = $derived(step.detail);
 
-	/** The profile chooser is open in the sheet's place. */
+	/** The profile or jug chooser is open in the sheet's place. */
 	let choosing = $state(false);
 	const wideQuery = new MediaQuery('(min-width: 960px)', false);
 	const wide = $derived(wideProp ?? wideQuery.current);
@@ -61,6 +72,11 @@
 
 	function choose(p: CremaProfile): void {
 		if (shot) onField({ type: 'profile', content: { profile: { id: p.id, name: p.name, beanProfile: shot.beanProfile } } });
+		choosing = false;
+	}
+
+	function chooseJug(id: string | undefined): void {
+		onField({ type: 'vesselId', content: { id } });
 		choosing = false;
 	}
 
@@ -84,7 +100,7 @@
 	}
 
 	function onKey(e: KeyboardEvent): void {
-		if (e.key === 'Escape') {
+		if (e.key === 'Escape' && !e.defaultPrevented) {
 			e.preventDefault();
 			// Escape backs out of the chooser first, then closes the sheet.
 			if (choosing) choosing = false;
@@ -96,8 +112,24 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="ss-scrim" onclick={onClose} onkeydown={onKey} role="button" tabindex="-1" aria-label="Close step"></div>
-<div class="ss" class:is-choosing={choosing} class:is-wide={choosing && wide} role="dialog" aria-modal="true" aria-labelledby="ss-title" tabindex="-1" data-testid="recipe-step-sheet">
-	{#if choosing && shot}
+<div class="ss" class:is-choosing={choosing} class:is-wide={choosing && shot && wide} role="dialog" aria-modal="true" aria-labelledby="ss-title" tabindex="-1" data-testid="recipe-step-sheet">
+	{#if choosing && detail?.type === 'steam'}
+		{@const jugId = detail.content.vesselId}
+		<header class="ss-head">
+			<button class="ss-x ss-back" onclick={() => (choosing = false)} aria-label="Back to the step"><ArrowLeftIcon aria-hidden="true" /></button>
+			<h3 id="ss-title" class="ss-title"><span class="ss-crumb">Step {step.number} · {step.label}</span>Choose a jug</h3>
+			<button class="ss-x" onclick={onClose} aria-label="Done"><XIcon aria-hidden="true" /></button>
+		</header>
+		<div class="ss-body" data-testid="recipe-step-jugs">
+			{#each [undefined, ...jugs] as jug (jug?.id)}
+				{@const on = jug ? jug.id === jugId : !jugs.some((j) => j.id === jugId)}
+				<button type="button" class="ss-pick ss-jug" aria-pressed={on} onclick={() => chooseJug(jug?.id)}>
+					<span class="ss-pick-tx"><span class="ss-pick-nm">{jug?.name ?? 'Any jug'}</span><span class="ss-pick-sub">{jugSub(jug, unit)}</span></span>
+					{#if on}<CheckIcon aria-hidden="true" />{/if}
+				</button>
+			{/each}
+		</div>
+	{:else if choosing && shot}
 		<header class="ss-head">
 			<button class="ss-x ss-back" onclick={() => (choosing = false)} aria-label="Back to the step"><ArrowLeftIcon aria-hidden="true" /></button>
 			<h3 id="ss-title" class="ss-title"><span class="ss-crumb">Step {step.number} · {step.label}</span>Choose a profile</h3>
@@ -258,7 +290,7 @@
 					{#if d.tempC != null}<button class="ss-clear" onclick={() => onField({ type: 'waterTempC', content: {} })}>Machine's</button>{/if}
 				</div>
 			{:else}
-				<p class="ss-note">Steam steps arrive with release 2. This one stays in the recipe as it is.</p>
+				<SteamStepRows d={detail.content} time={steamTime} {jugs} {readOnly} {onField} onChooseJug={() => (choosing = true)} />
 			{/if}
 			<label class="ss-row ss-col">
 				<span class="ss-l">Before it</span>
@@ -325,6 +357,12 @@
 		border: 1px solid rgba(var(--tint-rgb), 0.14);
 		border-radius: var(--radius-sm);
 		cursor: pointer;
+	}
+	.ss-jug {
+		flex: none;
+	}
+	.ss-jug[aria-pressed='true'] {
+		background: rgba(var(--copper-rgb), 0.18);
 	}
 	.ss-pick:disabled {
 		cursor: default;

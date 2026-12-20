@@ -36,7 +36,7 @@ import type {
 } from './crema-core';
 import type { CalTarget, MmrRegister } from './crema-core';
 import type { Container, ScaleRole } from './crema-core';
-import type { CalibrationPoint, SteamCalibration, SteamCalibrationSummary, SteamMilkView } from './crema-core';
+import type { CalibrationPoint, SteamCalibration, SteamCalibrationSummary, SteamMilkView, SteamStepTime } from './crema-core';
 import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine, RetentionView } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
 import type {
@@ -1233,6 +1233,8 @@ export interface CremaCore {
 	setSteamCalibrating(open: boolean): Promise<CoreOutput>;
 	/** Seconds `milkG` would steam with `point` saved, or null when it gives no time. */
 	steamCalibrationPreview(point: CalibrationPoint, milkG: number): Promise<number | null>;
+	/** What a recipe's Steam step (as stored) would steam for with no milk weighed yet (#856); null for another kind. */
+	steamStepPreview(stepJson: string): Promise<SteamStepTime | null>;
 	/** Every DE1's steam calibration and stops, saved on `SteamCalibrationChanged`. */
 	steamCalibrationJson(): Promise<string>;
 	/** Seed the steam calibration from its stored document (null: none). */
@@ -2143,6 +2145,10 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async steamCalibrationPreview(point, milkG) {
 			return bridge.steam_calibration_preview(JSON.stringify(point), milkG) ?? null;
+		},
+		async steamStepPreview(stepJson) {
+			const time = bridge.steam_step_preview(stepJson);
+			return time ? (JSON.parse(time) as SteamStepTime) : null;
 		},
 		async steamCalibrationJson() {
 			return bridge.steam_calibration_json();

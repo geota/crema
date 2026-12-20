@@ -632,10 +632,10 @@ pub use recipe_validate::{
 pub use recipe_view::{
     AddStepView, ChainLink, ClockCounts, DetachOffer, DetailsView, DoneCard, HandBrewView,
     RecipeEditorView, RecipePage, RecipeRunView, RunClock, RunHolds, RunPhase, RunScaleNote,
-    RunScaleNoteKind, STEAM_STEPS_OFFERED, StepActions, StepClock, StepDetail, StepStatus,
-    StepView, UsuallyView, ViewUnits, WaterMode, recipe_armed_view, recipe_armed_view_json,
-    recipe_chain, recipe_doc_summary, recipe_doc_summary_json, recipe_editor_view, recipe_needs,
-    recipe_page, recipe_weighs_on, step_views,
+    RunScaleNoteKind, StepActions, StepClock, StepDetail, StepStatus, StepView, UsuallyView,
+    ViewUnits, WaterMode, recipe_armed_view, recipe_armed_view_json, recipe_chain,
+    recipe_doc_summary, recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page,
+    recipe_weighs_on, step_views,
 };
 pub use replay::{
     ReplayMeta, ReplayMetaBean, ShotStartContext, fold_meta_jsonl, fold_meta_jsonl_json,

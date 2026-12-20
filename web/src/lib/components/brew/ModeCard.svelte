@@ -31,6 +31,7 @@
 		pct,
 		targetValue,
 		targetUnit,
+		bare = false,
 		children
 	}: {
 		/** Mode noun — "Steam" | "Hot water" | "Flush", matching the foot chips. */
@@ -49,13 +50,15 @@
 		targetValue?: string;
 		/** Unit suffix for [targetValue], e.g. `°C`, `ml`. */
 		targetUnit?: string;
+		/** Only its row and what is under it, inside another card (a recipe's Steam step, #856). */
+		bare?: boolean;
 		/** Under the bar, in place of the target (steam's lines and buttons, #848). */
 		children?: Snippet;
 	} = $props();
 </script>
 
-<div class="crema-target crema-stopcond">
-	<div class="crema-stopcond-head"><span class="t-eyebrow">Mode</span></div>
+<div class={bare ? undefined : 'crema-target crema-stopcond'}>
+	{#if !bare}<div class="crema-stopcond-head"><span class="t-eyebrow">Mode</span></div>{/if}
 	<div class="crema-stopcond-row">
 		<div class="crema-stopcond-top">
 			<span class="crema-stopcond-label">

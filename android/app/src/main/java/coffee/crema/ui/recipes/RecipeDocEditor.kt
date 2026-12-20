@@ -361,7 +361,8 @@ private fun AddStepGroups(view: RecipeEditorView, onAdd: (StepKindName) -> Unit)
                 }
             }
         }
-        group("The machine", add.machine)
+        // Steam waits for its rows in the step sheet and its card on Brew (#856).
+        group("The machine", add.machine.filter { it.kind != StepKindName.Steam })
         group("By hand", add.hand)
     }
 }

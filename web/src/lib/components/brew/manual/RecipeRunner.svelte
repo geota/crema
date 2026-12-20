@@ -21,6 +21,9 @@
 	 *   scale's live weight and a Tare button (Crema never tares it by itself),
 	 *   the tile its weight and flow, and the step card the core's note when it
 	 *   drops or comes back.
+	 * - A Steam step (#856): the milk to pour, the time set for it, then the
+	 *   steam itself; the minute after it, the wand and Top up 5 s wait under
+	 *   the next step or on the Done card. The weight tile is the jug's milk.
 	 * - A finished run's Done card in place of the runner: its recipe, total
 	 *   time, step lines, the History row's rating and Notes in History, with
 	 *   a close button. The next cup the core arms under it isn't shown; the
@@ -33,7 +36,7 @@
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
-	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, StepStatus, type StepView } from '#lib/core/crema-core.js';
+	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
 	import { previewSteps, recipeWeighsOn, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
@@ -46,6 +49,13 @@
 	import ChannelReadout from '../ChannelReadout.svelte';
 	import ManualSteps from './ManualSteps.svelte';
 	import { currentRow, stepRows } from './step-rows.js';
+	import SteamAfter from '#lib/components/steam/SteamAfter.svelte';
+	import SteamRunCard from '#lib/components/steam/SteamRunCard.svelte';
+	import SteamStepCard from '#lib/components/steam/SteamStepCard.svelte';
+	import type { VesselReadout } from '#lib/scale/vessel.js';
+	import { stepCard } from '#lib/steam/copy.js';
+	import { jugName } from '#lib/steam/jug.js';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 
 	let {
 		run,
@@ -59,6 +69,7 @@
 		onTare,
 		tareFlash = false,
 		dose = null,
+		steam = null,
 		chart
 	}: {
 		run: RecipeRun;
@@ -77,6 +88,24 @@
 		tareFlash?: boolean;
 		/** The dose scale, for a recipe that weighs on it. */
 		dose?: { connected: boolean; weightG: number | null; flowGs: number | null; onTare: () => void } | null;
+		/** Brew's side of a Steam step. */
+		steam?: {
+			/** The steam running now, and for how long. */
+			run: SteamRunView | null;
+			elapsedSec: number;
+			/** Nothing flows: the DE1 could steam again (Brew's steam card shows then). */
+			rest: boolean;
+			/** The steam heater while it is still warming, °C. */
+			heater: { c: number; targetC: number } | null;
+			/** This DE1 starts steam only at its group head. */
+			groupHead: boolean;
+			/** The milk is on the dose scale, so the tile is that scale's. */
+			onDose: boolean;
+			/** The jug on that scale, as Brew's weight tile reads it. */
+			vessel: VesselReadout | null;
+			onStart: () => void;
+			onStop: () => void;
+		} | null;
 		/** The curve of the shot this run has made. */
 		chart?: Snippet;
 	} = $props();
@@ -84,13 +113,33 @@
 	const prefs = $derived(getSettingsStore().current);
 	const view = $derived(run.view);
 	const current = $derived(run.current);
+	/** The current step, when it is a Steam step. */
+	const steamDetail = $derived(run.live && current?.detail?.type === 'steam' ? current.detail.content : null);
 	/** The run weighs on the dose scale: the tile is that scale's. */
 	const runOnDose = $derived(runWeighsOn(view) === DeviceRole.DoseScale);
 	const doseG = $derived(dose?.connected && dose.weightG != null ? Math.max(0, dose.weightG) : null);
 	const doseM = $derived(convertWeight(doseG, prefs.weightUnit));
-	const weightM = $derived(runOnDose ? doseM : convertWeight(connected ? weightG : null, prefs.weightUnit));
-	const targetM = $derived(convertWeight(current?.target?.g ?? null, prefs.weightUnit));
-	const liveFlow = $derived(runOnDose ? (dose?.connected ? dose.flowGs : null) : connected ? flowGs : null);
+	/** The scale the tile shows: on a Steam step the one the milk is on. */
+	const tileOnDose = $derived(steamDetail && steam ? steam.onDose : runOnDose);
+	const weightM = $derived(tileOnDose ? doseM : convertWeight(connected ? weightG : null, prefs.weightUnit));
+	const targetM = $derived(convertWeight(current?.target?.g ?? steamDetail?.milkG ?? null, prefs.weightUnit));
+	const steamMilk = getSteamMilkStore();
+	const steamCard = $derived.by(() => {
+		const step = steamMilk.view?.step;
+		if (!steamDetail || !step || step.stepId !== current?.id) return null;
+		return stepCard(step, steamDetail, {
+			jug: jugName(step.containerId ?? steamDetail.vesselId),
+			scale: connected || dose?.connected === true,
+			fromMilk: prefs.steamFromMilk,
+			heater: steam?.heater ?? null,
+			flowMlS: steamMilk.view?.flowMlS,
+			weight: prefs.weightUnit,
+			temp: prefs.tempUnit
+		});
+	});
+	/** The weight tile on a Steam step: the milk in the jug, against the step's. */
+	const jugTile = $derived(steamDetail ? (steam?.vessel ?? null) : null);
+	const liveFlow = $derived(tileOnDose ? (dose?.connected ? dose.flowGs : null) : connected ? flowGs : null);
 	const flowVal = $derived(liveFlow != null && Number.isFinite(liveFlow) ? liveFlow.toFixed(1) : '—');
 
 	/** The run that just finished, in place of the runner. */
@@ -147,12 +196,13 @@
 	/** The current step's actions, as the core allows them. */
 	const stepActions = $derived.by(() => {
 		const a = current?.actions;
-		if (!a || !run.live) return [];
+		// A steam on its step has its own buttons.
+		if (!a || !run.live || (steamDetail && steam?.run)) return [];
 		// While the machine pours, steams or pulls, the core takes no Pause or
 		// Skip: they wait for the flow (#1057).
 		const flowing = recipeFlowRunning();
 		return [
-			run.phase === RunPhase.Running && { kind: RunActionKind.Pause, label: 'Pause', waits: flowing },
+			run.phase === RunPhase.Running && !steamDetail && { kind: RunActionKind.Pause, label: 'Pause', waits: flowing },
 			run.phase === RunPhase.Paused && { kind: RunActionKind.Resume, label: 'Resume' },
 			a.back && { kind: RunActionKind.Back, label: 'Back' },
 			a.redo && { kind: RunActionKind.Redo, label: 'Redo' },
@@ -162,6 +212,20 @@
 		].filter((x): x is { kind: RunActionKind; label: string; waits?: boolean } => !!x);
 	});
 </script>
+
+{#snippet steaming()}
+	{#if steam?.run}
+		<SteamRunCard bare run={steam.run} elapsedSec={steam.elapsedSec} unit={prefs.weightUnit} onSooner={steamMilk.stopSooner} onStop={steam.onStop} />
+	{/if}
+{/snippet}
+<!-- A steam off its step (a top up, the group head), and the minute after one. -->
+{#snippet steamAfter()}
+	{#if steam?.run && !steamDetail}
+		<div class="rr-after">{@render steaming()}</div>
+	{:else if steam?.rest && steamMilk.view?.topUp}
+		<div class="rr-after"><SteamAfter topUp={steamMilk.view.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} /></div>
+	{/if}
+{/snippet}
 
 {#if !run.live}
 	<!-- The dashboard's frame (its padding), one column. -->
@@ -182,6 +246,7 @@
 				<ul class="rr-done">
 					{#each f.card.lines as line, i (i)}<li>{line}</li>{/each}
 				</ul>
+				{@render steamAfter()}
 				{#if f.card.resetLine}<p class="rr-note">{f.card.resetLine}</p>{/if}
 				{#if f.card.grindLine}<p class="rr-note">{f.card.grindLine}</p>{/if}
 				{#if doneRow}
@@ -238,11 +303,13 @@
 		<div class="crema-readouts mb-tiles">
 			<ChannelReadout
 				icon="scales"
-				label={runOnDose ? 'DOSE SCALE' : 'WEIGHT'}
-				value={weightM.value}
+				label={tileOnDose ? 'DOSE SCALE' : 'WEIGHT'}
+				value={jugTile?.number ?? weightM.value}
 				unit={weightM.unit}
 				color="var(--tel-weight)"
-				target={current?.target && run.live ? targetM.value : undefined}
+				dimmed={jugTile?.muted ?? false}
+				note={jugTile?.muted ? jugTile.line : null}
+				target={(current?.target || steamDetail?.milkG != null) && run.live ? targetM.value : undefined}
 				secondaryLabel="FLOW"
 				secondaryValue={flowVal}
 				secondaryUnit="g/s"
@@ -264,7 +331,11 @@
 								<span><b>{scaleNote.title}</b>{#if scaleNote.body}{' '}{scaleNote.body}{/if}</span>
 							</p>
 						{/if}
-						{#if stepCountsDown && run.stepClockMs != null}
+						{#if steamDetail && steam?.run}
+							{@render steaming()}
+						{:else if steamCard && steam}
+							<SteamStepCard card={steamCard} poured={(steamMilk.view?.milkG ?? 0) / (steamDetail?.milkG || 1)} groupHead={steam.groupHead} onCalibrate={steamMilk.openSheet} />
+						{:else if stepCountsDown && run.stepClockMs != null}
 							<div class="rr-clock">{countdown(run.stepClockMs)} <span class="rr-clock-unit">left</span></div>
 						{:else if current.primary && !blind}
 							<div class="rr-clock">{current.primary}</div>
@@ -281,6 +352,7 @@
 								{/each}
 							</div>
 						{/if}
+						{@render steamAfter()}
 					{/if}
 				</div>
 			</div>
@@ -319,6 +391,11 @@
 		border-radius: var(--radius-md);
 		background: rgba(var(--tint-rgb), 0.04);
 		font-family: var(--font-sans);
+	}
+	.rr-after {
+		margin: 8px 0;
+		padding-top: 10px;
+		border-top: 1px solid rgba(var(--tint-rgb), 0.1);
 	}
 	.rr-clock {
 		font-family: var(--font-mono);

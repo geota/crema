@@ -1,8 +1,6 @@
 //! The drink templates (`recipes-unified.md` §5.3): `recipes/templates.json`,
-//! embedded at compile time, never a shell asset. Release 1 ships Espresso,
-//! Americano, Long black, Iced latte and Tea; release 2's seven milk drinks
-//! show once the shells have their Steam step ([`TEMPLATES_RELEASE`]). Their
-//! grams are starting points a barista has still to check.
+//! embedded at compile time, never a shell asset. Their grams are starting
+//! points a barista has still to check.
 //!
 //! A template isn't runnable, unlike a built-in: it needs a profile from
 //! this household. [`recipe_from_template`] makes a recipe of one, pinning
@@ -20,15 +18,11 @@ use crate::recipe_edit::ShotProfile;
 
 const TEMPLATES_JSON: &str = include_str!("../recipes/templates.json");
 
-/// The release the editor and picker offer templates from.
-pub const TEMPLATES_RELEASE: u32 = 1;
-
 /// One template as stored.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Template {
     slug: String,
-    release: u32,
     checked: bool,
     name: String,
     icon: Option<String>,
@@ -64,17 +58,11 @@ pub struct RecipeTemplateInfo {
     pub checked: bool,
 }
 
-/// The templates offered in this release, in the sheet's order.
+/// The templates, in the sheet's order.
 #[must_use]
 pub fn recipe_templates() -> Vec<RecipeTemplateInfo> {
-    templates_to(TEMPLATES_RELEASE)
-}
-
-/// The templates up to `release`, in the sheet's order.
-fn templates_to(release: u32) -> Vec<RecipeTemplateInfo> {
     templates()
         .iter()
-        .filter(|t| t.release <= release)
         .map(|t| RecipeTemplateInfo {
             slug: t.slug.clone(),
             name: t.name.clone(),
@@ -103,12 +91,14 @@ pub struct TemplateCtx {
     /// The active bag links a profile: the Shot takes "the bean's profile",
     /// with Brew's current profile as its fallback.
     pub bag_profile_link: bool,
-    /// Brew's current profile.
-    pub current_profile: ShotProfile,
+    /// Brew's current profile; `None` with no profile at all, which only a
+    /// drink with no Shot (a hot chocolate) does without.
+    #[serde(default)]
+    pub current_profile: Option<ShotProfile>,
 }
 
 /// A new recipe from the template `slug`, with id `id`, made at `now_ms`.
-/// `None` for a slug this build doesn't have.
+/// `None` for a slug this build doesn't have, or a Shot with no profile.
 #[must_use]
 pub fn recipe_from_template(
     slug: &str,
@@ -117,12 +107,14 @@ pub fn recipe_from_template(
     now_ms: i64,
 ) -> Option<RecipeDoc> {
     let t = templates().iter().find(|t| t.slug == slug)?;
-    let profile = if ctx.bag_profile_link {
-        json!({"type": "beanProfile", "fallbackId": ctx.current_profile.id, "fallbackName": ctx.current_profile.name})
-    } else {
-        json!({"type": "profile", "id": ctx.current_profile.id, "name": ctx.current_profile.name})
-    };
-    let steps: Vec<Value> = t
+    let profile = ctx.current_profile.as_ref().map(|p| {
+        if ctx.bag_profile_link {
+            json!({"type": "beanProfile", "fallbackId": p.id, "fallbackName": p.name})
+        } else {
+            json!({"type": "profile", "id": p.id, "name": p.name})
+        }
+    });
+    let steps: Option<Vec<Value>> = t
         .steps
         .iter()
         .enumerate()
@@ -130,13 +122,13 @@ pub fn recipe_from_template(
             let mut s = s.as_object().cloned().unwrap_or_else(Map::new);
             s.insert("id".into(), json!(migrated_step_id(id, i)));
             if s.get("kind").and_then(Value::as_str) == Some("shot") {
-                s.insert("profile".into(), profile.clone());
+                s.insert("profile".into(), profile.clone()?);
             }
-            Value::Object(s)
+            Some(Value::Object(s))
         })
         .collect();
     let doc = json!({
-        "v": RECIPE_DOC_V, "requires": [], "id": id, "name": t.name, "steps": steps,
+        "v": RECIPE_DOC_V, "requires": [], "id": id, "name": t.name, "steps": steps?,
         "brew": null, "usually": {"coffee": null, "grinderId": null}, "grinderSettings": [],
         "icon": t.icon.as_ref().map(|g| json!({"type": "glyph", "name": g})),
         "pinRank": null, "drinker": null, "notes": null, "credit": null, "sourceUrl": null,
@@ -159,11 +151,11 @@ struct FromTemplateInput {
 /// recipe document out.
 ///
 /// # Errors
-/// On malformed input or an unknown slug.
+/// On malformed input, an unknown slug, or a Shot with no profile.
 pub fn recipe_from_template_json(input_json: &str) -> Result<String, String> {
     let input: FromTemplateInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
     let doc = recipe_from_template(&input.slug, &input.ctx, &input.id, input.now_ms)
-        .ok_or_else(|| format!("no template {:?}", input.slug))?;
+        .ok_or_else(|| format!("no recipe from template {:?}", input.slug))?;
     serde_json::to_string(&doc).map_err(|e| e.to_string())
 }
 
@@ -176,33 +168,36 @@ mod tests {
     fn ctx(link: bool) -> TemplateCtx {
         TemplateCtx {
             bag_profile_link: link,
-            current_profile: ShotProfile {
+            current_profile: Some(ShotProfile {
                 id: "p-1".into(),
                 name: "Adaptive".into(),
                 bean_profile: false,
-            },
+            }),
         }
     }
 
+    /// Only a drink with a Shot needs a profile.
     #[test]
-    fn release_one_has_five_templates_none_checked_yet() {
-        let t = recipe_templates();
-        let slugs: Vec<&str> = t.iter().map(|t| t.slug.as_str()).collect();
-        assert_eq!(
-            slugs,
-            ["espresso", "americano", "long-black", "iced-latte", "tea"]
-        );
-        assert!(
-            t.iter().all(|t| !t.checked),
-            "checked with a barista before shipping"
-        );
+    fn a_drink_with_no_shot_needs_no_profile() {
+        let none = TemplateCtx {
+            bag_profile_link: true,
+            current_profile: None,
+        };
+        for t in recipe_templates() {
+            assert_eq!(
+                recipe_from_template(&t.slug, &none, "recipe:x", 1).is_some(),
+                !t.kinds.iter().any(|k| k == "shot"),
+                "{}",
+                t.slug
+            );
+        }
     }
 
-    /// The seven milk drinks with Steam (#856), as the owner approved them:
-    /// by milk, dairy, no jug, and no seconds of their own.
+    /// The sheet's drinks, and the seven with Steam (#856) as the owner
+    /// approved them: by milk, dairy, no jug, and no seconds of their own.
     #[test]
-    fn release_two_adds_the_seven_milk_drinks() {
-        let names: Vec<String> = templates_to(2).into_iter().map(|t| t.name).collect();
+    fn the_twelve_drinks_and_what_the_milk_ones_steam() {
+        let names: Vec<String> = recipe_templates().into_iter().map(|t| t.name).collect();
         assert_eq!(
             names,
             [
@@ -220,7 +215,10 @@ mod tests {
                 "Babyccino"
             ]
         );
-        assert!(templates_to(2).iter().all(|t| !t.checked));
+        assert!(
+            recipe_templates().iter().all(|t| !t.checked),
+            "checked with a barista before shipping"
+        );
         for (slug, kinds, grams, finish_c) in [
             ("white-americano", "shot water steam", 80.0, None),
             ("cortado", "shot steam", 60.0, None),
@@ -230,7 +228,7 @@ mod tests {
             ("hot-chocolate", "steam instruction", 200.0, None),
             ("babyccino", "steam", 80.0, Some(50.0)),
         ] {
-            let info = templates_to(2).into_iter().find(|t| t.slug == slug);
+            let info = recipe_templates().into_iter().find(|t| t.slug == slug);
             assert_eq!(info.unwrap().kinds.join(" "), kinds, "{slug}");
             let doc = recipe_from_template(slug, &ctx(false), "recipe:t", 5).unwrap();
             let steam = doc.steps.iter().find_map(|s| match &s.kind {
@@ -248,7 +246,7 @@ mod tests {
 
     #[test]
     fn every_template_makes_a_runnable_recipe_with_every_step_known() {
-        for t in templates_to(u32::MAX) {
+        for t in recipe_templates() {
             let doc = recipe_from_template(&t.slug, &ctx(false), "recipe:t", 5).unwrap();
             assert!(
                 doc.steps
