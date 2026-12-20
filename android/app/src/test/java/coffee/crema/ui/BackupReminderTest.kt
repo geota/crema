@@ -24,9 +24,9 @@ class BackupReminderTest {
 
     @Test
     fun `the last backup is the newer of a file and a Drive copy`() {
-        val ui = MainUiState(fileBackupAtMs = now - 20 * day, drive = DriveSync.UiState(lastBackupAtMs = now - 3 * day))
+        val ui = MainUiState(storedData = StoredDataUi(fileBackupAtMs = now - 20 * day), drive = DriveSync.UiState(lastBackupAtMs = now - 3 * day))
         assertEquals(now - 3 * day, ui.backupReminderInput(now).lastBackupAtMs)
-        assertEquals(now - 20 * day, MainUiState(fileBackupAtMs = now - 20 * day).backupReminderInput(now).lastBackupAtMs)
+        assertEquals(now - 20 * day, MainUiState(storedData = StoredDataUi(fileBackupAtMs = now - 20 * day)).backupReminderInput(now).lastBackupAtMs)
         assertNull(MainUiState().backupReminderInput(now).lastBackupAtMs)
     }
 
@@ -41,10 +41,10 @@ class BackupReminderTest {
         assertFalse(backupReminderDue(MainUiState().backupReminderInput(now)), "no shots")
         assertTrue(backupReminderDue(MainUiState(history = history(0, 14)).backupReminderInput(now)), "never backed up")
         assertFalse(backupReminderDue(MainUiState(history = history(0, 13)).backupReminderInput(now)))
-        val stale = MainUiState(history = history(1, 60), fileBackupAtMs = now - 14 * day)
+        val stale = MainUiState(history = history(1, 60), storedData = StoredDataUi(fileBackupAtMs = now - 14 * day))
         assertTrue(backupReminderDue(stale.backupReminderInput(now)))
         assertFalse(backupReminderDue(stale.copy(drive = DriveSync.UiState(lastBackupAtMs = now - day)).backupReminderInput(now)), "a recent Drive copy")
-        assertFalse(backupReminderDue(stale.copy(backupReminderDismissedAtMs = now - 13 * day).backupReminderInput(now)), "dismissed")
+        assertFalse(backupReminderDue(stale.copy(storedData = stale.storedData.copy(backupReminderDismissedAtMs = now - 13 * day)).backupReminderInput(now)), "dismissed")
     }
 
     @Test
