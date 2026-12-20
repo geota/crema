@@ -236,6 +236,27 @@ internal class SettingsController(
     /** Erase all data: the prefs file and its copies. */
     suspend fun erase() = store.erase()
 
+    /**
+     * Erase's half of the per-device values [restoreValues] keeps (#1152):
+     * the dose scale's "Fill Brew's dose" back to its default, the grinder's
+     * link to its record gone (the record is erased too), and nothing
+     * remembered as already asked. The remembered devices themselves are
+     * their controllers' to forget.
+     */
+    fun eraseDeviceValues() {
+        val fresh = AppPrefs()
+        updateUi {
+            it.copy(
+                doseScale = it.doseScale.copy(fillBrew = fresh.doseScaleFillBrew),
+                grinderLinkedAddress = fresh.grinderLinkedAddress,
+                grinderLinkedId = fresh.grinderLinkedId,
+                scaleButtonsNudged = fresh.scaleButtonsNudged,
+                companionDeclined = fresh.companionDeclined,
+            )
+        }
+        persistPrefs()
+    }
+
     /** Build a full AppPrefs from the current UI state so each setter persists
      *  without clobbering the other fields. Until the remembered devices are
      *  restored, theirs are the loaded ones ([devicesHeld]). */

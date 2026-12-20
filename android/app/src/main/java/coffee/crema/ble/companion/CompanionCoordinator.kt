@@ -63,6 +63,10 @@ class CompanionCoordinator(
         CompanionPresence.forget(a)
     }
 
+    /** [remove] every association this app holds, read fresh from the system:
+     *  one left by a device no longer remembered goes too. */
+    fun removeAll() = refresh(emptyList()).keys.forEach(::remove)
+
     /** Last presence report for [address]: true / false / null (none yet). */
     fun presenceOf(address: String?): Boolean? = address?.let { presence.value[normalizeAddress(it)] }
 

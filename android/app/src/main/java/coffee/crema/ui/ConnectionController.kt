@@ -389,6 +389,9 @@ class ConnectionController(
 
     fun disconnectScale() = cupLink.disconnect(forget = false)
 
+    /** Disconnect the cup scale and clear the remembered one, its name too. */
+    fun forgetScale() = cupLink.disconnect(forget = true)
+
     /** Seed a remembered assignment without opening the link. */
     internal fun seedRememberedScale(address: String?, name: String?) = cupLink.seedRemembered(address, name)
 

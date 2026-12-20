@@ -5328,9 +5328,12 @@ class MainViewModel @JvmOverloads constructor(
      * history, custom profiles, recipes, preferences, maintenance counters,
      * the learned stop-at-weight model, BLE session captures, and the
      * Visualizer / Decent / Google Drive stores (sign-ins, sharing settings,
-     * sync cursors and activity logs). Built-in profiles remain (they aren't
+     * sync cursors and activity logs), and the paired devices, as the web's
+     * factory reset does (#1152). Built-in profiles remain (they aren't
      * user data); the active profile reseeds to the first built-in via
      * [refreshProfiles]. Irreversible.
+     *
+     * Refused, with nothing erased, while [eraseRefusal] has a reason.
      *
      * Memory first, so nothing can save the old values again; then, in one
      * coroutine, every store file is DELETED with all its copies (`.bak`,
@@ -5340,8 +5343,15 @@ class MainViewModel @JvmOverloads constructor(
      * after their tokens are gone from disk.
      */
     fun eraseAll(): Job {
+        eraseRefusal()?.let { why ->
+            notifyUser(why)
+            return kotlinx.coroutines.CompletableDeferred(Unit)
+        }
         _ui.requireLibraryWritable()
         saver.beginErase()
+        // Before the settings go back to their defaults: none of those are
+        // written to a DE1 this device is leaving.
+        forgetAllDevices()
         coffee.crema.MachineNotices.clearShotDone(getApplication())
         // Reset the maintenance counters too (a fresh-install state).
         val freshMaintenance = maintenance.erase()
@@ -5367,6 +5377,35 @@ class MainViewModel @JvmOverloads constructor(
         return viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { eraseStored(freshMaintenance) }
         }
+    }
+
+    /**
+     * Why Erase can't run now, or null (#1152). It disconnects the DE1:
+     * Crema's stops need that link while espresso, steam, water or a flush
+     * runs, and a firmware update is written over it.
+     */
+    private fun eraseRefusal(): String? = when {
+        firmwareHolds() -> ERASE_WHILE_UPDATING
+        _ui.value.machineStateName?.isAppStartedFlow() == true ||
+            runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(false) -> ERASE_WHILE_RUNNING
+        else -> null
+    }
+
+    /**
+     * Erase's share of the paired devices (#1152): the DE1, both scales and
+     * the grinder are forgotten and disconnected, every companion association
+     * goes, and so does what Crema remembers having asked about them.
+     */
+    private fun forgetAllDevices() {
+        settings.eraseDeviceValues()
+        lane.route("Dose fill") { bridge.setDoseFillEnabled(_ui.value.doseScale.fillBrew) }
+        scalePairing.cancel()
+        connection.forgetScale()
+        doseConnection.disconnect(forget = true)
+        grinderController.forget()
+        forgetDe1Now()
+        companion.removeAll()
+        refreshCompanion()
     }
 
     /** Test seam: runs between Erase's history erase and the rest of its disk half (#760). */
@@ -5724,6 +5763,12 @@ class MainViewModel @JvmOverloads constructor(
             }
 
         const val ERASED = "Erased all Crema data on this device"
+
+        /** Erase refused while the DE1 runs (#1152). */
+        const val ERASE_WHILE_RUNNING = "The DE1 is running, so nothing was erased. Try again when it's done."
+
+        /** Erase refused while a firmware update holds the DE1's link (#1152). */
+        const val ERASE_WHILE_UPDATING = "A firmware update is running, so nothing was erased. Try again when it's done."
 
         /** An older pick's restore found the device changed after a newer pick (#413). */
         const val PICK_AGAIN = "That backup changed while restoring; pick it again."

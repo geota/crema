@@ -65,6 +65,8 @@ class WeightUnitPushTest {
 
         vm.eraseAll()
         VmHarness.idle()
+        // The erase forgot the scale (#1152): the next one paired gets the default.
+        assertNotNull(bridge.connectScale("Decent Scale", emptyList()), "paired again")
         assertEquals("g", lcdUnit(bridge), "erase-all's default reaches the core")
     }
 }
