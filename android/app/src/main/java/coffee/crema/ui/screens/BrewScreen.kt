@@ -185,6 +185,7 @@ import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.components.RoasterMarkAvatar
 import coffee.crema.ui.theme.CremaTheme
+import coffee.crema.ui.steamTimeShownS
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -655,7 +656,7 @@ fun BrewScreen(
                     preFlush = ui.preFlush,
                     steamPurge = ui.steamPurge,
                     channels = ui.chartChannels,
-                    qcSteamTimeS = ui.qcSteamTimeS.toDouble(),
+                    qcSteamTimeS = ui.steamTimeShownS().toDouble(),
                     qcSteamFlowMlS = ui.qcSteamFlowMlS.toDouble(),
                     qcSteamTempC = ui.qcSteamTempC.toDouble(),
                     qcHotWaterTempC = ui.qcHotWaterTempC.toDouble(),
@@ -680,6 +681,7 @@ fun BrewScreen(
                     onSteamEco = vm::setSteamEco,
                     onPreFlush = vm::setPreFlush,
                     onSteamPurge = vm::setSteamPurge,
+                    steamLine = { coffee.crema.ui.components.SteamCardLine(ui, onCalibrate = { quickOpen = false; vm.steamMilk.openCalibration() }) },
                     onSteamTime = { vm.setQcSteamTime(it.toFloat()) },
                     onSteamFlow = { vm.setQcSteamFlow(it.toFloat()) },
                     onSteamTemp = { vm.setQcSteamTemp(it.toFloat()) },

@@ -18,4 +18,12 @@ data class SteamMilkUi(
     val points: List<CalibrationPoint> = emptyList(),
     /** The last steam this app session recorded, for the calibration sheet. */
     val lastStop: SteamStopRecord? = null,
-)
+    /** The calibration sheet is open. */
+    val sheetOpen: Boolean = false,
+) {
+    /** The milk an example time is for: the last one set for, else the newest point's. */
+    val exampleMilkG: Float? get() = view?.appliedMilkG ?: points.maxByOrNull { it.atMs }?.milkG
+}
+
+/** The steam time Quick Controls shows: the one set from milk, else the user's own. */
+fun MainUiState.steamTimeShownS(): Float = steamMilk.view?.appliedS ?: qcSteamTimeS

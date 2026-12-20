@@ -88,6 +88,14 @@ internal class SteamMilkController(
         refreshPoints()
     }
 
+    fun openCalibration() {
+        if (remote()) return
+        refreshPoints()
+        update { it.copy(sheetOpen = true) }
+    }
+
+    fun closeCalibration() = update { it.copy(sheetOpen = false) }
+
     /** Erase all data, the memory half: an empty document in the core. */
     fun eraseInMemory() {
         lane.route("Clear steam calibration") { bridge.loadSteamCalibrationJson(null) }
