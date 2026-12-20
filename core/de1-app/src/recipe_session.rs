@@ -9,6 +9,7 @@ mod cup_dose;
 #[cfg(test)]
 mod cup_dose_tests;
 mod origins;
+mod relayed;
 mod rowless_flow;
 mod run_slot;
 mod shot_prepare;
@@ -17,6 +18,7 @@ pub use capture_wire::{
     RecipeShotHandoff, recipe_entry_session_capture_json, recipe_entry_unowned_json,
 };
 pub(crate) use origins::ArmedBy;
+pub(crate) use origins::StartBinding;
 pub use origins::{ActionOrigin, HeadlessArm, RelayToken};
 pub(crate) use run_slot::RunSlot;
 pub(crate) use shot_prepare::PreparedShot;
@@ -1560,7 +1562,8 @@ impl CremaCore {
 
     /// Skip, End, Pause or Resume on a machine step (Shot, Water, Steam):
     /// the runner's, with the runner's contract (a close needs the group's
-    /// evidence).
+    /// evidence). Also a remote's Start, which begins the recipe and nothing
+    /// else.
     pub(crate) fn recipe_live_machine_step_action(
         &mut self,
         action: RunAction,
@@ -1570,9 +1573,13 @@ impl CremaCore {
     ) -> Result<RecipeHandChange, RecipeActionError> {
         if !matches!(
             action.action,
-            RunActionKind::Skip | RunActionKind::End | RunActionKind::Pause | RunActionKind::Resume
+            RunActionKind::Start
+                | RunActionKind::Skip
+                | RunActionKind::End
+                | RunActionKind::Pause
+                | RunActionKind::Resume
         ) {
-            return Err("Not a machine step's Skip, End, Pause or Resume".into());
+            return Err("Not a machine step's Start, Skip, End, Pause or Resume".into());
         }
         self.recipe_action_is_current(&action)?;
         if group_evidence.is_some_and(|g| g.run_id != action.run_id) {

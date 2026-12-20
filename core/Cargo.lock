@@ -387,6 +387,7 @@ dependencies = [
  "de1-grinder",
  "de1-history",
  "de1-protocol",
+ "de1-relay-app",
  "de1-scale",
  "de1-thermometer",
  "serde",

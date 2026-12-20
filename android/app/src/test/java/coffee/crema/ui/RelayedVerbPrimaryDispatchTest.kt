@@ -97,6 +97,9 @@ class RelayedVerbPrimaryDispatchTest {
         "quickSave.asNew" to Effect(prime = { it.setCupValue(coffee.crema.core.CupField.Dose, 20.5); VmHarness.settleCup(it) }) { s -> s.profiles.count { it.name == "Blooming 2" } == 2 },
     )
 
+    /** Every recipe tap: the hub's shell doesn't run them yet (#860). */
+    private val recipeTaps = RELAYED_VERB_SAMPLES.map { it.fixture }.filter { it.startsWith("recipeStep.") || it == "endRecipe" }
+
     /** Fixtures the primary refuses in this setup, with the reason's text.
      *  `bean-1` is a bean from the secondary's own library, which this
      *  primary doesn't have. */
@@ -107,10 +110,11 @@ class RelayedVerbPrimaryDispatchTest {
         // This hub is on the facade, which runs no recipes; one that does is
         // HubRecipePickTest's (#859).
         "setActiveRecipe" to "can\u2019t take a recipe from a remote",
-    )
+    ) + recipeTaps.associateWith { "Do this on the device running the recipe" }
 
     /** What a refused fixture must leave as it was. */
-    private val unchanged: Map<String, (MainUiState) -> Any?> = mapOf("setActiveBean" to { it.activeBeanId }, "setActiveRecipe" to { it.activeRecipeId })
+    private val unchanged = mapOf<String, (MainUiState) -> Any?>("setActiveBean" to { it.activeBeanId }, "setActiveRecipe" to { it.activeRecipeId }) +
+        recipeTaps.associateWith { { s: MainUiState -> s.recipeRun } }
 
     @Before
     fun pairWithThePrimary() {

@@ -162,6 +162,9 @@ class LocalMachine(
         }
         // Only a peer sends it, and its answer takes a moment: [pickRecipe].
         is MachineCommand.SetActiveRecipe -> CommandOutcome.Refused("Pick it in Brew")
+        // The hub's core applies the frame itself, once the remote's screens
+        // send one (#860): never a command run here.
+        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe -> CommandOutcome.Refused("Do this on the device running the recipe")
         // A peer's config edit before this device loaded its config would be
         // overwritten by the load after its reply (review 17).
         is MachineCommand.Config -> {
@@ -211,7 +214,8 @@ class LocalMachine(
             }
         }
         MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.CancelMaintenance,
-        MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe, is MachineCommand.SetStopOnWeight,
+        MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe,
+        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetStopOnWeight,
         is MachineCommand.SetAutoTare, is MachineCommand.SetQc, is MachineCommand.SetGrind, is MachineCommand.AdjustCup,
         is MachineCommand.ResetCup -> null
     }

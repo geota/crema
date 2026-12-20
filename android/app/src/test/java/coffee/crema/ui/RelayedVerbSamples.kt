@@ -55,6 +55,11 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     // #859: one of the hub's recipes. No screen sends it yet: the remote's
     // picker comes with the shell half.
     RelayedVerbSample("setActiveRecipe", "setActiveRecipe", "recipe:0190a1b2-0000-7000-8000-000000000001", send = null),
+    // #860: taps on the hub's recipe run. No screen sends one yet.
+    *listOf("next", "skip", "back", "redo", "done", "start", "startMachine").map {
+        RelayedVerbSample("recipeStep.$it", "recipeStep", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,$it,123456", send = null)
+    }.toTypedArray(),
+    RelayedVerbSample("endRecipe", "endRecipe", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,123456", send = null),
     RelayedVerbSample("setActiveBean", "setActiveBean", "bean-1") { it.setActiveBean("bean-1") },
     RelayedVerbSample("setActiveBean.none", "setActiveBean", "") { it.setActiveBean(null) },
     // #488: the grinder pick, relayed like the bag pick.

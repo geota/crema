@@ -1233,9 +1233,9 @@ pub struct CremaCore {
     /// A runner shot Start whose Espresso hasn't gone out (waiting on its
     /// upload or flush, or held behind the guard), bound to the run and step
     /// it was admitted for and checked again before it goes (`origins`).
-    recipe_shot_binding: Option<de1_domain::RunAction>,
+    recipe_shot_binding: Option<recipe_session::StartBinding>,
     /// The same for a runner pour or steam Start held behind the guard.
-    recipe_pour_binding: Option<de1_domain::RunAction>,
+    recipe_pour_binding: Option<recipe_session::StartBinding>,
     /// Set only while a recipe's machine Start writes its flow request, so
     /// that attempt's [`Event::FlowNotEntered`] offers no Try again.
     recipe_flow_request: bool,
