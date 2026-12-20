@@ -15,7 +15,6 @@ import { followOtherTabs, isJsonObject, readStore, writeStore } from '#lib/utils
 /** localStorage key for the persisted document. */
 export const STEAM_CALIBRATION_KEY = 'crema.steam-calibration.v1';
 /** The store's name in the storage notices. */
-const WHAT = 'steam calibration';
 
 /** The core calls the store needs. */
 export interface SteamCalibrationCore {
@@ -44,7 +43,7 @@ async function load(core: SteamCalibrationCore, value: unknown): Promise<void> {
 
 /** Seed the core from the stored document: at boot, and after a panic reset. */
 export async function seedSteamCalibration(core: SteamCalibrationCore): Promise<void> {
-	const stored = readStore<Record<string, unknown>>(STEAM_CALIBRATION_KEY, { what: WHAT, valid: isJsonObject });
+	const stored = readStore<Record<string, unknown>>(STEAM_CALIBRATION_KEY, { what: 'steam calibration', valid: isJsonObject });
 	// Another tab saved: this tab's core takes it, so a tab that gets the DE1
 	// later never saves an older document over the other's points.
 	unfollow?.();
