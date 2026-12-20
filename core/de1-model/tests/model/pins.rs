@@ -3727,7 +3727,7 @@ fn a_request_after_a_reset_holds_flow_writes_its_whole_hold() {
 /// apart. The long gap restarted the stop's estimate, so the window held only
 /// the backlog: two readings about 70 ms apart, 1.6 g of pour between them,
 /// read as a flow of over 20 g/s, and the lead stopped the shot at 29.97 g of
-/// 36. The backlog now counts as its newest reading alone. Swept over the
+/// 36. The backlog is now spaced at the scale's own interval. Swept over the
 /// stall's start and the backlog's spacing around the case.
 #[test]
 fn a_backlog_after_a_long_stall_never_stops_the_shot_early() {

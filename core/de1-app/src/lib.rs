@@ -13570,6 +13570,39 @@ mod tests {
         );
     }
 
+    /// #1111: the scale goes quiet just before the pump stops and sends its
+    /// queued readings while the cup still drips. Each one counts, so the
+    /// settle follows the cup to 36 g: dropped, they left 34 g saved.
+    #[test]
+    fn a_backlog_during_the_drip_settle_still_counts() {
+        let mut core = CremaCore::new();
+        core.connect_scale("BOOKOO_SC", &[]);
+        core.on_notification(Source::De1State, &[2, 0], 0);
+        core.on_notification(Source::De1State, &[4, 5], 1_000);
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 1_050);
+        let mut t = 1_050;
+        // Up to 34 g, held there for 2 s.
+        for cg in (40..=3_400).step_by(40).chain([3_400; 20]) {
+            t += 100;
+            core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), t);
+        }
+        core.on_notification(Source::De1State, &[2, 0], t + 900);
+        // Ten readings, weighed through the second of silence, 30 ms apart,
+        // then live ones.
+        let drips = (1..=10_u32).map(|n| (t + 970 + u64::from(n) * 30, 3_400 + 20 * n));
+        let live = (0..30).map(|n| (t + 1_370 + n * 100, 3_600));
+        let mut saved = None;
+        for (at, cg) in drips.chain(live) {
+            let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), at);
+            saved = saved.or(out.events.iter().find_map(|e| match e {
+                Event::ShotCompleted { final_weight, .. } => *final_weight,
+                _ => None,
+            }));
+        }
+        let saved = saved.expect("the settle ended");
+        assert!((saved - 36.0).abs() < 0.2, "{saved} g");
+    }
+
     #[test]
     fn a_new_shot_flushes_a_pending_drip_settle() {
         // A new shot before the previous shot's drip settle locks must flush the
