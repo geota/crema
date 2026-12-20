@@ -86,8 +86,9 @@ class SpaceReserveTest {
         var released = false
         val capture = Thread { released = reserve.release() }.apply { start() }
         // Unserialised, the release finishes mid-write instead of blocking.
-        val deadline = System.nanoTime() + 5_000_000_000L
-        while (capture.state != Thread.State.BLOCKED && capture.state != Thread.State.TERMINATED && System.nanoTime() < deadline) Thread.sleep(1)
+        coffee.crema.waitUntil("the release to block or finish", timeoutMs = 5_000) {
+            capture.state == Thread.State.BLOCKED || capture.state == Thread.State.TERMINATED
+        }
         assertEquals(Thread.State.BLOCKED, capture.state, "the release waits for the write")
         proceed.countDown()
         refill.join(5_000)
