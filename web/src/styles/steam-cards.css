@@ -49,6 +49,11 @@
 	background: rgba(var(--tint-rgb), 0.12);
 	box-shadow: none;
 }
+/* In a Settings row. */
+.sm-btn.is-set {
+	flex: none;
+	min-height: 40px;
+}
 .sm-btn:disabled {
 	opacity: 0.45;
 	cursor: default;

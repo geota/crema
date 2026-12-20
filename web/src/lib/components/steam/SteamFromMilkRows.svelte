@@ -50,12 +50,12 @@
 	{#each flows as flow (flow.flowMlS)}
 		<StRow title={flowText(flow.flowMlS)} sub={flowSub(flow.points.length, flow.seconds, exampleG, unit)}>
 			{#snippet control()}
-				<button type="button" class="st-btn" aria-label="Edit {flowText(flow.flowMlS)}" onclick={() => (editing = flow.flowMlS)}>Edit</button>
+				<button type="button" class="sm-btn is-set" aria-label="Edit {flowText(flow.flowMlS)}" onclick={() => (editing = flow.flowMlS)}>Edit</button>
 			{/snippet}
 		</StRow>
 	{/each}
 	<StRow title="Add a flow" sub={addFlowSub(flows.map((f) => f.flowMlS))}>
-		{#snippet control()}<button type="button" class="st-btn" onclick={onCalibrate}>Calibrate</button>{/snippet}
+		{#snippet control()}<button type="button" class="sm-btn is-set" onclick={onCalibrate}>Calibrate</button>{/snippet}
 	</StRow>
 	<StRow title="Learn from my stops" sub="When you stop steam before the timer, add that time at a quarter weight.">
 		{#snippet control()}<StToggle on={learn} onChange={onLearn} label="Learn from my stops" />{/snippet}
