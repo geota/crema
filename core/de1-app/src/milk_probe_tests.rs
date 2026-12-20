@@ -434,7 +434,8 @@ fn a_lost_probe_leaves_the_timer() {
             silent,
             out.events
                 .iter()
-                .any(|e| matches!(e, Event::ThermometerLinkDead { .. }))
+                .any(|e| matches!(e, Event::ThermometerLinkDead { device_id, .. }
+                    if device_id == PROBE_ID))
         );
         let _ = core.disconnect_thermometer();
         let _ = with_ble(&mut core, PROBE_ID, 14_000);
@@ -667,6 +668,19 @@ fn a_bengle_is_told_the_target_while_idle_and_read_back() {
         add(&mut gone, wired(&mut core, 0.0, t));
     }
     assert_eq!(targets(&gone), [0]);
+}
+
+/// The Bengle takes no target over 85 °C: the app stops there too, so the
+/// two never differ (#1095).
+#[test]
+fn a_target_past_the_bengles_own_limit_is_85() {
+    let (mut core, _) = bengle(0);
+    let _ = mmr(&mut core, MmrRegister::TargetMilkTemp, 0, 600);
+    let out = core.set_milk_stop_target(Some(95.0));
+    assert_eq!(targets(&out).last(), Some(&850));
+    assert_eq!(core.milk_probe_view().target_c, Some(85.0));
+    let _ = core.set_milk_stop_target(Some(f32::NAN));
+    assert_eq!(core.milk_probe_view().target_c, None, "still off");
 }
 
 #[test]
@@ -1083,6 +1097,16 @@ fn only_an_honoured_probe_stop_teaches() {
     let _ = state(&mut core, STEAM, 1_000);
     let _ = heat(&mut core, ble, (5.0, 0.5), (1_500, 60_500));
     assert_eq!(finish(&mut core, 61_000), MilkStopCause::Timer);
+
+    // The stop went out, and the DE1 ignored it until its own timer (#1095).
+    let mut core = ready();
+    let _ = steam_to_stop(&mut core, ble);
+    assert_eq!(finish(&mut core, 61_000), MilkStopCause::Timer);
+    let doc = de1_domain::SteamCalibrationDoc::load_json(Some(&core.steam_calibration_json()));
+    assert_eq!(
+        doc.machines[&SERIAL.to_string()].stops[0].by,
+        de1_domain::SteamStopBy::Machine
+    );
 
     let mut core = ready();
     let at = steam_to_stop(&mut core, ble);

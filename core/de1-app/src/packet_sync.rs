@@ -32,7 +32,9 @@
 //!   the DE1 is still idle when it leaves the queue, and reports the outcome
 //!   ([`CremaCore::shot_settings_write_result`]); one not delivered is
 //!   written again at the next drive. With the timeout unknown (the seed read
-//!   failed), any packet for an idle DE1 may change it, so it goes there too.
+//!   failed), any packet for an idle DE1 may change it, so it goes there too,
+//!   and a DE1 in any other state gets none until it is idle, but one that
+//!   turns the heater off or a pour's.
 //! - **Foreign changes.** A cuuid_0B notification that differs from the
 //!   recorded write clears the record once per generation, so the next drive
 //!   restores Crema's packet; a second one is reported and left alone. The
@@ -488,7 +490,9 @@ impl CremaCore {
     /// The hot-water request's packet, between its Idle bounce and the pour:
     /// it goes even while an idle-only packet is unreported, so the pour
     /// gets its dose (#1095). Its timeout is the one Crema believes the DE1
-    /// holds; if that raced a new one, the next idle DE1 is sent it again.
+    /// holds, or the wanted one while that is in doubt: the steam has ended by
+    /// then, and the old one could undo a write that landed. If it raced a new
+    /// one, the next idle DE1 is sent the packet again.
     pub(crate) fn drive_shot_settings_for_pour(&mut self, out: &mut CoreOutput) -> bool {
         self.drive_packet(out, true, true)
     }
@@ -507,17 +511,15 @@ impl CremaCore {
             .last_state
             .is_some_and(|s| s.state == MachineState::Idle);
         if !idle {
-            if let Some(held) = self.steam_timeout_on_de1 {
+            if pour && self.timeout_in_doubt {
+                // The wanted one stands.
+            } else if let Some(held) = self.steam_timeout_on_de1 {
                 packet.steam_timeout_s = f32::from(held);
-            } else if !pour
-                && steam_heats(packet.steam_temp_c)
-                && self
-                    .last_state
-                    .is_some_and(|s| s.state == MachineState::Steam)
-            {
-                // Not known (the seed read failed): no packet can keep it, so
-                // none goes mid-steam, except one that turns the heater off.
-                // The next idle DE1 gets it (#1095).
+            } else if !pour && steam_heats(packet.steam_temp_c) {
+                // Not known (the seed read failed): no packet can keep it.
+                // None goes mid-steam, nor to a sleeping DE1, where it could
+                // land on a steam started right after the wake; one that
+                // turns the heater off may. The next idle DE1 gets it (#1095).
                 return false;
             }
         }
@@ -534,12 +536,10 @@ impl CremaCore {
         let unsure = self.timeout_in_doubt || !self.idle_settings_pending.is_empty();
         // On an idle DE1 a packet whose timeout may race another goes
         // idle-only too: the DE1 takes it as it is, in order (#1095).
-        let changes_timeout = ((self.timeout_in_doubt || (pour && unsure)) && idle)
-            || match self.steam_timeout_on_de1 {
-                Some(held) => held != bytes[TIMEOUT_BYTE],
-                // The seed read failed (#1095): the packet may change it.
-                None => idle,
-            };
+        let changes_timeout = idle
+            && (unsure && (pour || self.timeout_in_doubt)
+                // Unknown, the seed read failed (#1095): the packet may change it.
+                || self.steam_timeout_on_de1 != Some(bytes[TIMEOUT_BYTE]));
         if !changes_timeout && unsure && !pour {
             // The DE1 holds the old timeout or the new one: this packet goes
             // once Crema knows which (#1095).
@@ -770,13 +770,16 @@ impl CremaCore {
         self.steam_milk_update(&mut out);
         // A packet held for this outcome goes now, on what the DE1 holds.
         // Refused in Steam, the packet's other fields go too: an eco lift's
-        // steam target must reach a DE1 that is steaming (#1095).
-        if delivered == Some(false)
-            && self
-                .last_state
-                .is_some_and(|s| s.state == MachineState::Steam)
-        {
-            self.settings_deferred = Some(true);
+        // steam target must reach a DE1 that is steaming (#1095). Refused in
+        // Hot Water, the pour still needs its dose.
+        if delivered == Some(false) {
+            match self.last_state.map(|s| s.state) {
+                Some(MachineState::Steam) => self.settings_deferred = Some(true),
+                Some(MachineState::HotWater) => {
+                    self.drive_shot_settings_for_pour(&mut out);
+                }
+                _ => {}
+            }
         }
         self.drive_deferred(&mut out);
         out

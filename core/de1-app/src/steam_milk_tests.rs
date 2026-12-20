@@ -1416,3 +1416,27 @@ mod steam_step {
         assert_eq!(core.clock, Duration::from_secs(1));
     }
 }
+
+/// #1095: a thermometer connects after the time from milk is set, and the DE1
+/// refuses the longer backstop as a steam has begun. It still holds the time
+/// from milk, so that stays set.
+#[test]
+fn a_refused_backstop_keeps_the_time_the_de1_holds() {
+    let mut core = ready();
+    let _ = weigh(&mut core, 142.0, 1_000);
+    assert_eq!(core.steam_milk.override_s(), Some(32.0));
+    let _ = core.set_milk_stop_target(Some(60.0));
+    let services = [de1_thermometer::decent_temp::SERVICE.to_owned()];
+    assert!(
+        core.connect_thermometer("thermometer-a", &services)
+            .is_some()
+    );
+    core.thermometer_subscribed(6_000);
+    let cold = 500i16.to_le_bytes();
+    let stretched = core.on_notification(Source::ThermometerNotify, &cold, 6_000);
+    let queued = idle_only(&stretched);
+    assert_eq!(queued.len(), 1, "the backstop");
+    let _ = state(&mut core, 5, 7, 6_100);
+    let _ = core.shot_settings_write_result(&queued[0], false);
+    assert_eq!(core.steam_milk.override_s(), Some(32.0));
+}

@@ -437,10 +437,23 @@ describe('the milk thermometer over Web Bluetooth', () => {
 		for (let i = 0; i < 3; i++) {
 			probe.recover();
 			await settle();
-			t.internals.thermometer.presumeDead(ThermometerLinkDeadReason.NoFirstReading);
+			t.internals.thermometer.presumeDead(probe.device.id, ThermometerLinkDeadReason.NoFirstReading);
 		}
 		expect(t.ui().thermometer).toMatchObject({ state: 'failed', problem: { kind: 'no-data' } });
 		expect(await wouldReconnect(t)).toBe(false);
+	});
+
+	it("a replaced thermometer's dead link drops nothing (#1095)", async () => {
+		const t = await harness();
+		const first = await t.attach();
+		first.send(reading(20), performance.now());
+		await settle();
+		const dead = await t.core.onTick(performance.now() + 6_000);
+		expect(dead.events.map((e) => e.type)).toContain('ThermometerLinkDead');
+		const second = await t.attach(fakeThermometer(DECENT, 'thermo-2'));
+		await t.apply(Promise.resolve(dead));
+		expect(second.device.recycle).not.toHaveBeenCalled();
+		expect(second.device.disconnect).not.toHaveBeenCalled();
 	});
 
 	it('a Disconnect holds for the session; a launch brings a paired one back', async () => {

@@ -2,6 +2,7 @@ package coffee.crema.ble
 
 import android.content.ContextWrapper
 import coffee.crema.core.CremaBridge
+import coffee.crema.core.NotificationSource
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,9 +50,9 @@ class BleManagerCloseTest {
         override suspend fun read(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): ByteArray = ByteArray(0)
     }
 
-    private fun de1(transport: BleTransport) = De1BleManager(
+    private fun de1(transport: BleTransport, bridge: CremaBridge = CremaBridge()) = De1BleManager(
         transport = transport,
-        bridge = CremaBridge(), // the host build of the core (cargoBuildHostCore)
+        bridge = bridge, // the host build of the core (cargoBuildHostCore)
         recorder = BleSessionRecorder(ContextWrapper(null)),
         onCoreOutput = {},
         onStatus = {},
@@ -70,6 +71,25 @@ class BleManagerCloseTest {
         val t = RecordingTransport()
         de1(t).connect(Handle("AA:BB:CC:DD:EE:01"))
         assertTrue(t.connectAttempted.await(5, TimeUnit.SECONDS), "control: connect reaches the transport")
+    }
+
+    /** #1095: a steam survives a drop, for the DE1 it runs on. Connecting
+     *  another DE1 ends it, so that one's steam is its own. */
+    @Test
+    fun connectingAnotherDe1EndsTheLastOnesSession() {
+        val bridge = CremaBridge()
+        val m = de1(RecordingTransport(), bridge)
+        fun steaming(atMs: ULong) =
+            "SteamSessionStarted" in bridge.onNotification(NotificationSource.DE1_STATE, byteArrayOf(5, 7), atMs)
+        m.connect(Handle("AA:BB:CC:DD:EE:01"))
+        assertTrue(steaming(1_000u), "control: a steam starts")
+        bridge.de1LinkLost()
+        m.connect(Handle("aa:bb:cc:dd:ee:01"))
+        assertFalse(steaming(2_000u), "the same DE1's goes on")
+        bridge.de1LinkLost()
+        m.connect(Handle("AA:BB:CC:DD:EE:02"))
+        assertTrue(steaming(3_000u), "another's is its own")
+        m.close()
     }
 
     @Test

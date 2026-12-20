@@ -3309,6 +3309,9 @@ data class EventThermometerReadyInner (
 /// Generated type representing the anonymous struct variant `ThermometerLinkDead` of the `Event` Rust enum
 @Serializable
 data class EventThermometerLinkDeadInner (
+	/// The shell's id for it, as it connected it: one queued from a
+	/// thermometer since replaced is not the new one's (#1095).
+	val device_id: String,
 	val reason: ThermometerLinkDeadReason
 )
 
