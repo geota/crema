@@ -108,7 +108,7 @@ describe('the Recipe section (§4.6)', () => {
 		expect(parts[1]).toContain('18:04');
 		expect(parts[2]).toContain('Not run');
 		expect(parts[2]).toContain('The run was ended before this step');
-		expect(text(document.querySelector('.rsec-sub'))).toBe('Partial ended early · 3 min 10 s');
+		expect(text(document.querySelector('.rsec-head'))).toBe('Recipe Flat white· Partial ended early · 3 min 10 s');
 		document.querySelector<HTMLButtonElement>('[aria-label="Open the shot at 18:04"]')!.click();
 		expect(openShot).toHaveBeenCalledExactlyOnceWith('shot:b');
 	});
@@ -150,10 +150,12 @@ describe('the Recipe section (§4.6)', () => {
 		expect(onSaveAsRecipe).toHaveBeenCalledExactlyOnceWith('shot:a');
 	});
 
-	it("a run of a built-in isn't called deleted, and can be made again", () => {
+	it("a run of a built-in is named, isn't called deleted, and can be made again", () => {
 		const library = getRecipeStore().detailRows;
 		const { id, name } = builtinRecipes()[0];
-		const view = runSection({ ...run, recipeId: id, recipeName: name }, row, library)!;
+		const view = runSection({ ...run, recipeId: id, recipeName: name, status: 'complete', endReason: undefined }, row, library)!;
+		show(view, null);
+		expect(text(document.querySelector('.rsec-head'))).toBe(`Recipe ${name}· Complete · 3 min 10 s`);
 		expect(view.deleted).toBe(false);
 		expect(view.makeAgain).toBe(id);
 	});

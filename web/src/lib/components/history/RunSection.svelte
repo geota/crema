@@ -44,6 +44,7 @@
 	/** A number stays on its unit's line: "29 s". */
 	const unbroken = (text: string): string => text.replace(/(\d) (?=\S)/g, '$1\u00a0');
 	const name = $derived(view.name || 'This recipe');
+	const sub = $derived([view.partial ? null : view.status, ...view.facts].filter(Boolean).join(' · '));
 	const deletedOn = $derived(
 		view.deletedAt != null
 			? ` on ${new Date(view.deletedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`
@@ -56,9 +57,14 @@
 <section class={['rsec', { 'is-phone': phone }]} aria-label="Recipe" data-testid="run-section">
 	<div class="rsec-head">
 		<span class="t-eyebrow">Recipe</span>
+		{#if view.name}
+			<span class="rsec-name">
+				<span class="rsec-name-text" title={view.name}>{view.name}</span>{#if view.status || sub}<span class="rsec-sub">·</span>{/if}
+			</span>
+		{/if}
 		<span class="rsec-sub">
 			{#if view.status && view.partial}<span class="rsec-partial">{view.status}</span>{/if}
-			{[view.partial ? null : view.status, ...view.facts].filter(Boolean).join(' · ')}
+			{sub}
 		</span>
 	</div>
 	<div class="rsec-card">
@@ -155,7 +161,27 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: baseline;
-		gap: 4px 12px;
+		gap: 4px 5px;
+	}
+	.rsec-head .t-eyebrow {
+		margin-right: 7px;
+	}
+	/* The dot stays on the name's line when the status wraps. */
+	.rsec-name {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 5px;
+		min-width: 0;
+		max-width: 100%;
+		font-size: 13.5px;
+		font-weight: 600;
+		color: var(--fg-1);
+	}
+	.rsec-name-text {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.rsec-sub,
 	.rsec-src {
