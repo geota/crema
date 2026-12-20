@@ -142,6 +142,7 @@ pub mod quick_save;
 pub mod recipe;
 pub mod recipe_call;
 pub mod recipe_edit;
+pub mod recipe_grinder;
 pub mod recipe_import;
 pub mod recipe_legacy;
 pub mod recipe_lists;
@@ -590,6 +591,7 @@ pub use recipe_edit::{
     BrewChange, EditRefusal, RecipeEditOp, RecipeEditResult, ShotProfile, StepField, UsualCoffee,
     recipe_dirty, recipe_dirty_json, recipe_edit, recipe_edit_json, recipe_editor_view_json,
 };
+pub use recipe_grinder::{RecipeGrinderPick, recipe_grinder_apply, recipe_grinder_apply_json};
 pub use recipe_import::{
     ImportChoice, ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts,
     ImportMatch, ImportOption, ImportPreview, ImportResult, ImportRow, ImportRowKind, ImportWrite,

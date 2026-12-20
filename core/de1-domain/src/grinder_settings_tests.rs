@@ -894,6 +894,8 @@ fn a_bag_pick_names_the_settings_for_the_grinder_active_after_it() {
             grinder_id: "grinder:motto".into(),
             grinder_name: "Motto 80".into(),
             family: None,
+            recipe_id: None,
+            model: None,
             settings: s.clone(),
         })
     );

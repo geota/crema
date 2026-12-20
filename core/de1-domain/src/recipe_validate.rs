@@ -217,10 +217,12 @@ pub fn validate_recipe(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeIssue>
                     T::Info,
                     C::GrinderSettingsOtherModel,
                     None,
-                    format!(
-                        "Grinder settings for {}, which isn't in Devices",
-                        gs.grinder_model
-                    ),
+                    match crate::catalogue_entry(&gs.grinder_model) {
+                        Some(g) => {
+                            format!("Grinder settings for {}, which isn't in Devices", g.name())
+                        }
+                        None => "Grinder settings for a grinder that isn't in Devices".to_owned(),
+                    },
                 ));
             }
         }

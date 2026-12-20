@@ -17,6 +17,7 @@
 
 use crate::mirror_run::{mirror_run_record_json, mirror_shot_ref_json};
 use crate::recipe_edit::{recipe_dirty_json, recipe_edit_json, recipe_editor_view_json};
+use crate::recipe_grinder::recipe_grinder_apply_json;
 use crate::recipe_import::{
     recipe_file_limits_json, recipe_import_apply_json, recipe_import_preview_json,
 };
@@ -54,6 +55,7 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_file_limits",
     "recipe_import_preview",
     "recipe_import_apply",
+    "recipe_grinder_apply",
     "recipe_summary",
     "recipe_armed_view",
     "validate_recipe",
@@ -96,6 +98,7 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_file_limits" => no_input(input_json, recipe_file_limits_json),
         "recipe_import_preview" => recipe_import_preview_json(input_json),
         "recipe_import_apply" => recipe_import_apply_json(input_json),
+        "recipe_grinder_apply" => recipe_grinder_apply_json(input_json),
 
         "recipe_summary" => recipe_doc_summary_json(input_json),
         "recipe_armed_view" => recipe_armed_view_json(input_json),
