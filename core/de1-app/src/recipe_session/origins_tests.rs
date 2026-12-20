@@ -983,6 +983,39 @@ fn an_armed_start_begins_the_first_runnable_step() {
     assert_eq!(view.current.as_deref(), Some("s_pour0001"));
 }
 
+/// A recipe that begins with steam (#856): Start begins it and asks the DE1
+/// for nothing; its steam is the next tap. A water step first still takes
+/// the machine's Start only.
+#[test]
+fn start_begins_a_recipe_whose_first_step_is_steam() {
+    let latte = profile("profile:latte");
+    for (first, starts) in [(steam(), true), (water(), false)] {
+        let mut core = synced(&profile("profile:daily"));
+        arm_local(&mut core, json!([first, shot()]), &latte);
+        let action = RunAction {
+            run_id: run_id(&core),
+            step_id: None,
+            action: RunActionKind::Start,
+        };
+        let begun = core.recipe_action(action, &ActionOrigin::LocalTap, now(2_000), None, None);
+        assert_eq!(begun.is_ok(), starts, "{begun:?}");
+        let view = core.recipe_run_view().unwrap();
+        let phase = if starts {
+            RunPhase::Running
+        } else {
+            RunPhase::Armed
+        };
+        assert_eq!(view.phase, phase);
+        if let Ok(change) = begun {
+            let crate::RecipeHandChange::Checkpoint { output, .. } = change else {
+                panic!("not a change of the run: {change:?}");
+            };
+            assert!(flow_requests(&output).is_empty());
+            assert_eq!(view.current, Some(view.steps[0].id.clone()));
+        }
+    }
+}
+
 /// Only an expected refusal is `Refused`; a change that can't be captured
 /// is `Failed`, which the shell halts on rather than showing as a message.
 #[test]
