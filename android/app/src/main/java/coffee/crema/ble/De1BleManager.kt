@@ -210,6 +210,8 @@ class De1BleManager(
      * manager owns the connection and the notification observation from here.
      */
     fun connect(device: BleTransport.DeviceHandle) {
+        val another = sessionAddress?.let { !it.equals(device.address, ignoreCase = true) } == true
+        sessionAddress = device.address
         this.device = device
         reportedState = null
         userInitiated = false
@@ -220,7 +222,25 @@ class De1BleManager(
         // lifecycle; a user-initiated disconnect() cancels it.
         sessionJob?.cancel()
         val gen = ++sessionGen
+        if (another) {
+            // The last DE1's streams and core session end here, as on Disconnect.
+            observeJob?.cancel()
+            observeJob = null
+            endModelSubscriptions()
+            resetCore()
+        }
         sessionJob = scope.launch { session(device, gen) }
+    }
+
+    /** The DE1 the core's session belongs to. The core keeps it across a drop,
+     *  so a steam or shot resumes on that DE1; another one starts afresh (#1095). */
+    private var sessionAddress: String? = null
+
+    /** The reset's output carries a scale-timer stop when the DE1 went away
+     *  mid-shot (Decenza 29878266): the scale link usually survives. */
+    private fun resetCore() {
+        runCatching { onCoreOutput(bridge.reset()) }
+            .onFailure { Log.e(TAG, "core reset output failed", it) }
     }
 
     /**
@@ -463,10 +483,8 @@ class De1BleManager(
         if (d != null) {
             scope.launch { transport.disconnect(d) }
         }
-        // The reset's output carries a scale-timer stop when the DE1 went away
-        // mid-shot (Decenza 29878266) — the scale link usually survives.
-        runCatching { onCoreOutput(bridge.reset()) }
-            .onFailure { Log.e(TAG, "core reset output failed", it) }
+        sessionAddress = null
+        resetCore()
         _state.value = State.DISCONNECTED
         onStatus("Disconnected")
     }
@@ -942,11 +960,13 @@ class De1BleManager(
         if (firmwareExclusive) {
             nonFlashWritesInFlight.decrementAndGet()
             onStatus("DE1 $target write skipped — firmware update in progress")
+            order?.refused()
             return false
         }
         val d = device ?: run {
             nonFlashWritesInFlight.decrementAndGet()
             onStatus("Write ignored — DE1 not connected")
+            order?.refused()
             return false
         }
         var sent = true
@@ -980,6 +1000,9 @@ class De1BleManager(
                                     onStatus("DE1 $target write skipped — ${drop.why}")
                                     sent = false
                                 } else if (device !== d || firmwareExclusive || notIdle || !runCatching { beforeWrite() }.getOrDefault(false)) {
+                                    // The caller's own guard may not have been
+                                    // asked: say that nothing went (#1095).
+                                    order?.refused()
                                     sent = false
                                 } else {
                                     recordingDelivery(order) {

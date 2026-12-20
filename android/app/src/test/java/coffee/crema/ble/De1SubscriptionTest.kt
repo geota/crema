@@ -1,9 +1,19 @@
 package coffee.crema.ble
 
 import android.content.ContextWrapper
+import coffee.crema.core.Command
+import coffee.crema.core.CommandWriteCharacteristicInner
+import coffee.crema.core.CoreOutput
 import coffee.crema.core.CremaBridge
+import coffee.crema.core.Event
+import coffee.crema.core.EventMachineStateChangedInner
+import coffee.crema.core.MachineState
+import coffee.crema.core.SubState
 import coffee.crema.core.WriteTarget
+import coffee.crema.ui.CoreLane
+import coffee.crema.ui.coreJson
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
@@ -223,6 +233,51 @@ class De1SubscriptionTest {
         } finally { m.close() }
     }
 
+    /** #1095: the manager holds such a write without asking the lane's guard.
+     *  Nothing was sent, so the core hears "not delivered", not "unknown":
+     *  only then does a pour started at the group head get its dose. */
+    @Test
+    fun `an idle-only write the manager held is reported as not delivered`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = manager(t, Collections.synchronizedList(mutableListOf()))
+        m.connect(Handle())
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        try {
+            assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
+            val reported = kotlinx.coroutines.channels.Channel<Boolean?>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val lane = CoreLane(
+                scope = scope,
+                json = coreJson,
+                log = {},
+                writeDe1 = { target, bytes, urgent, ack, guard, place ->
+                    m.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ack, beforeWrite = guard, order = place)
+                },
+                writeScale = {},
+                profileWriteFailed = { emptyOutput },
+                shotSettingsWriteResult = { _, delivered -> reported.trySend(delivered); emptyOutput },
+            )
+            val idle = Event.MachineStateChanged(EventMachineStateChangedInner(MachineState.Idle, SubState.Ready))
+            val packet = Command.WriteCharacteristic(
+                CommandWriteCharacteristicInner(WriteTarget.De1ShotSettingsWhenIdle, List(9) { 32.toUByte() }),
+            )
+            runBlocking {
+                for ((state, delivered) in listOf<Pair<Byte, Boolean>>(6.toByte() to false, 2.toByte() to true)) {
+                    // Hot Water at the group head, then Idle: only the manager
+                    // has heard it.
+                    t.stateByte = state
+                    m.readState()
+                    lane.applyOutput(CoreOutput(listOf(idle), listOf(packet)))
+                    assertEquals(delivered, kotlinx.coroutines.withTimeout(5_000) { reported.receive() }, "state $state")
+                }
+            }
+            assertEquals(1, t.settingsWrites.size)
+        } finally {
+            scope.cancel()
+            m.close()
+        }
+    }
+
+    private val emptyOutput = """{"events":[],"commands":[]}"""
     private val old = ByteArray(9) { 60 }
     private val new = ByteArray(9) { 32 }
     private val order = SettingWriteOrder()

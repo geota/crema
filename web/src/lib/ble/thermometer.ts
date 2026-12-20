@@ -312,11 +312,12 @@ export class ThermometerManager {
 	/**
 	 * The core presumed the link dead (`ThermometerLinkDead`): back to the
 	 * reconnect ladder, or the end of it when it isn't sending at all. A link
-	 * already reconnecting is left to its loop.
+	 * already reconnecting is left to its loop, and one still queued from a
+	 * thermometer since replaced (`deviceId`) drops nothing (#1095).
 	 */
-	presumeDead(reason: ThermometerLinkDeadReason): void {
+	presumeDead(deviceId: string, reason: ThermometerLinkDeadReason): void {
 		const device = this.device;
-		if (device === null || (this.state !== 'ready' && this.state !== 'subscribing')) return;
+		if (device === null || device.id !== deviceId || (this.state !== 'ready' && this.state !== 'subscribing')) return;
 		if (reason === ThermometerLinkDeadReason.NoFirstReading) {
 			if (!this.everReady) {
 				this.#end({ kind: 'no-answer' }, "Thermometer didn't answer — disconnected");

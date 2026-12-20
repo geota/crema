@@ -5,6 +5,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,8 +58,10 @@ class FakeThermometer(
     private fun state(address: String) = states.getOrPut(address) { MutableStateFlow(BleTransport.ConnState.DISCONNECTED) }
 
     override fun scan(matches: (name: String) -> Boolean): Flow<BleTransport.ScanMatch> = kotlinx.coroutines.flow.flow {
-        for (h in advertising) if (matches(h.name)) emit(BleTransport.ScanMatch(h, h.name))
-        awaitCancellation()
+        while (true) {
+            for (h in advertising) if (matches(h.name)) emit(BleTransport.ScanMatch(h, h.name))
+            delay(100)
+        }
     }
     override fun resolveByAddress(address: String, name: String?): BleTransport.DeviceHandle? =
         if (resolvesByAddress) listOf(DECENT, DECENT_2, MEATER).firstOrNull { it.address == address } else null

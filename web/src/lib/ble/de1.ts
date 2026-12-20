@@ -148,6 +148,8 @@ export const STOP_BYTE = 0x02;
 
 export class De1Manager {
 	private device: De1Transport | null = null;
+	/** The DE1 the core's session belongs to; null after a Disconnect. */
+	private sessionId: string | null = null;
 
 	/**
 	 * The live connection-diagnostics snapshot. Mutated through {@link patchDiagnostics}
@@ -301,6 +303,15 @@ export class De1Manager {
 	/** Wire a chosen device and run the connect program (both connect paths). */
 	private async attach(device: De1Transport): Promise<void> {
 		this.device = device;
+		// The core keeps its session across a drop, so a steam or shot resumes
+		// on the same DE1. Another one starts afresh, as after Disconnect (#1095).
+		if (this.sessionId !== null && this.sessionId !== device.id) {
+			void this.core
+				.reset()
+				.then(this.callbacks.onCoreOutput)
+				.catch(() => undefined);
+		}
+		this.sessionId = device.id;
 		this.modelTried = new Set();
 		if (device instanceof BleDevice) device.prioritizeConnect();
 		// Reconnect episodes are recorded as "DE1"; READY waits for the
@@ -888,6 +899,7 @@ export class De1Manager {
 	/** Disconnect the DE1 and discard the core's session state. */
 	async disconnect(): Promise<void> {
 		this.dropDevice();
+		this.sessionId = null;
 		// The reset's output is the scale-timer stop for a mid-shot teardown.
 		this.callbacks.onCoreOutput(await this.core.reset());
 		// Clear the diagnostics — the device is gone, so its name / id / GATT
