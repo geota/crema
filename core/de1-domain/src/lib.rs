@@ -125,6 +125,7 @@ pub mod load_verdict;
 pub mod maintenance;
 pub mod milk_lead;
 pub mod milk_stop;
+mod mirror_run;
 pub mod mode_targets;
 pub mod oauth_callback;
 pub mod pour_averages;
@@ -530,6 +531,10 @@ pub use milk_stop::{
     BENGLE_WIRED_LEAD, MilkDisarm, MilkDisarmReason, MilkProbeRecord, MilkReading, MilkStop,
     MilkStopCause, MilkStopConfig, MilkStopFire, MilkStopPath, MilkStopState, MilkStopWait,
     MilkTarget, ProbeBinding, ProbeSource, SteamEnd, StopOutcome, choose_path, probe_backstop_s,
+};
+pub use mirror_run::{
+    MirrorShot, is_mirror_run_id, mirror_run_id, mirror_run_record, mirror_run_record_json,
+    mirror_shot_ref, mirror_shot_ref_json,
 };
 pub use mode_targets::{
     ModeTargetInputs, ModeTargets, READY_TOLERANCE_C, group_at_temperature, resolve_mode_targets,

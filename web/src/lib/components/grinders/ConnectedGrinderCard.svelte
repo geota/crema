@@ -214,9 +214,9 @@
 		</div>
 		<div class="cgc-toggle">
 			<span class="cgc-toggle-text">
-				<span class="cgc-toggle-title" id="{uid}-apply">Apply bag settings to the grinder</span>
+				<span class="cgc-toggle-title" id="{uid}-apply">Apply bag and recipe settings to the grinder</span>
 				<span class="cgc-muted" id="{uid}-apply-help">
-					Sets the preset and speeds when you pick a bag. Undo on Brew.
+					Sets the preset and speeds when you pick a bag or a recipe. Undo on Brew.
 				</span>
 			</span>
 			<button

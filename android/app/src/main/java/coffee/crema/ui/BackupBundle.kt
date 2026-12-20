@@ -350,6 +350,12 @@ data class ParsedBackup(
     val deletedShots: List<coffee.crema.core.DeletedShot>? = null,
     /** Run records keep even their original JSON bytes. */
     val runs: List<String> = emptyList(),
+    /**
+     * Each shot's row as the core read it, by id, the first of a repeated id:
+     * what a restore writes over a row this device holds in the core's shape,
+     * which a flat [StoredShot] may never replace (#1035, #1262).
+     */
+    val shotRows: Map<String, JsonObject> = emptyMap(),
 )
 
 /**
@@ -408,6 +414,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
         containers = typed("containers", coffee.crema.core.Container.serializer()),
         shots = array("shots").map { row -> storedShotFromBackupJson(row, json) ?: throw BackupDecodeError("shot", idOf(row)) },
         runs = (plan["runs"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content },
+        shotRows = LinkedHashMap<String, JsonObject>().apply { for (row in array("shots")) idOf(row)?.let { putIfAbsent(it, row) } },
         prefs = prefs,
         common = common,
         commonRaw = commonRaw,

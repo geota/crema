@@ -98,9 +98,13 @@ class RestoreEngineTest {
             return true
         }
         override suspend fun applyProfiles(plan: RestorePlan, records: RestoreRecords) = true.also { calls += "profiles" }
+        var shotsRefusal: String? = null
+        var shotsRefused: String? = null
+        override suspend fun shotsRefusal(plan: RestorePlan, records: RestoreRecords) = shotsRefusal
         override suspend fun applyShots(plan: RestorePlan, records: RestoreRecords): Int? = 0.also {
             calls += "shots"
             if (paused > 0) pausedAt += "shots"
+            shotsRefused?.let { throw RestoreRefusal(it) }
         }
         override suspend fun applyDeletedShots(plan: RestorePlan, records: RestoreRecords) = ledgerOk.also { calls += "ledger" }
         override suspend fun applySingletons(plan: RestorePlan, records: RestoreRecords) = singletonResult.also { calls += "settings" }
@@ -243,6 +247,32 @@ class RestoreEngineTest {
                 assertEquals(RestoreMarkerStore.PHASE_APPLYING, marker.read()?.phase)
             }
         }
+    }
+
+    /** #1262: shots step 7 can't write stop the run before step 1, and the message says why, not storage. */
+    @Test
+    fun shotsTheStoreCantTakeStopTheRunBeforeAnythingChanges() = runBlocking<Unit> {
+        val sink = FakeSink(local(beans = emptyList())).apply { shotsRefusal = "a recipe shot is still being saved" }
+        val e = engine(sink)
+        val p = prepared()
+        val out = assertIs<RestoreOutcome.Stopped>(e.run(p, RestoreKind.REPLACE, records(p), expected = e.plan(p, RestoreKind.REPLACE)))
+        assertEquals(emptyList(), sink.calls, "no step ran")
+        assertEquals(emptyList(), out.landed)
+        assertNull(marker.read(), "no marker: nothing to finish")
+        assertEquals("Restore stopped at shots: a recipe shot is still being saved. Nothing was changed.", outcomeMessage(out))
+    }
+
+    /** #1262: a step that refuses for a reason says it, with what landed, and doesn't blame storage. */
+    @Test
+    fun aStepThatRefusesSaysWhy() = runBlocking<Unit> {
+        val sink = FakeSink(local(beans = emptyList())).apply { shotsRefused = "the backup's copy of a recipe shot can't be read here (shot:x)" }
+        val e = engine(sink)
+        val p = prepared()
+        val out = assertIs<RestoreOutcome.Stopped>(e.run(p, RestoreKind.REPLACE, records(p), expected = e.plan(p, RestoreKind.REPLACE)))
+        assertEquals(RestoreStep.SHOTS, out.at)
+        val text = outcomeMessage(out)
+        assertTrue(text.startsWith("Restore stopped at shots: the backup's copy of a recipe shot can't be read here (shot:x)."), text)
+        assertTrue("storage" !in text, text)
     }
 
     @Test

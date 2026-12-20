@@ -124,7 +124,13 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
             Note("A built-in recipe. Duplicate it to make it yours.")
         }
         // ── The recipe's own issues, and whether it can run.
-        issuesOn(view, null).forEach { IssueLine(it) }
+        // The group below says itself that a grinder isn't in Devices; the note
+        // stays for a model it doesn't show.
+        val shownGrinders = if (ro) emptyList() else view.grinders
+        val allGrindersShown = d.grinderModels().all { m -> shownGrinders.any { it.model == m } }
+        issuesOn(view, null)
+            .filterNot { allGrindersShown && it.code == coffee.crema.core.IssueCode.GrinderSettingsOtherModel }
+            .forEach { IssueLine(it) }
         if (view.blocksRun > 0u) {
             Note(if (view.blocksRun == 1u) "1 thing to fix before it can run" else "${view.blocksRun} things to fix before it can run")
         }
@@ -243,6 +249,12 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
                 },
             )
         }
+        // ── Grinder settings (#861).
+        if (shownGrinders.isNotEmpty()) {
+            Eyebrow("Grinder settings")
+            Note("Sent to the grinder when you pick this recipe. An empty field uses the bag's.")
+            shownGrinders.forEach { g -> RecipeGrinderRow(vm, ui, g) }
+        }
         // ── Details.
         Eyebrow("Details")
         CoreTextField(
@@ -291,6 +303,37 @@ internal fun rememberSteamStepTimes(vm: MainViewModel, ui: MainUiState): Map<Str
     // The calibration, the flow, the jugs and the machine's own time change it.
     return remember(draft?.doc, ui.steamMilk.view, ui.steamMilk.calibration, ui.containers, ui.qcSteamTimeS) {
         draft?.steamSteps().orEmpty().mapNotNull { (id, json) -> vm.steamMilk.stepPreview(json)?.let { id to it } }.toMap()
+    }
+}
+
+/** One grinder model's settings in this recipe: its state, and the bag editor's fields. */
+@Composable
+private fun RecipeGrinderRow(vm: MainViewModel, ui: MainUiState, g: coffee.crema.core.RecipeGrinderView) {
+    val linked = ui.grinders.firstOrNull { it.presetId == g.model && it.deletedAt == null && vm.connectedGrinderRecordId() == it.id }
+    Column(Modifier.fillMaxWidth().testTag("recipe-grinder-settings"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(g.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+        Note(
+            when {
+                linked != null -> "Connected"
+                g.onDevices -> "Not connected"
+                else -> "Not on Devices · sent only to a grinder of this model"
+            },
+        )
+        coffee.crema.ui.beans.BagGrindSettings(
+            settings = g.settings.takeUnless { it is kotlinx.serialization.json.JsonNull },
+            settable = g.settable,
+            presetId = g.model,
+            label = g.name,
+            onChange = { next ->
+                vm.recipeDocEdits.apply(
+                    RecipeEditOp.SetGrinderSettings(coffee.crema.core.RecipeEditOpSetGrinderSettingsInner(g.model, next?.toString())),
+                )
+            },
+            presets = linked?.let { vm.grinderPresetsFor(it.id) },
+            canUseLive = linked != null,
+            live = { vm.grinderSettingsFor(linked?.id) },
+            indent = 0.dp,
+        )
     }
 }
 

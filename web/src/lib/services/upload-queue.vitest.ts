@@ -313,7 +313,7 @@ describe('UploadQueue.drain — a remote delete outlives its attempts (#331)', (
 	});
 
 	it('a terminal failure stops the delete and leaves the tombstone', async () => {
-		const notice = vi.spyOn(toast, 'error').mockImplementation(() => {});
+		const notice = vi.spyOn(toast, 'error').mockImplementation(() => 0);
 		enqueueEntry({ entity: 'shot', id: 's1', op: 'delete', visualizerId: 'viz-9' });
 		const result = await drainWith({
 			deleteShot: () => Effect.fail(new HttpStatusError({ status: 403, url: '/d', body: '{"error":"You are not authorized to perform this action."}' }))

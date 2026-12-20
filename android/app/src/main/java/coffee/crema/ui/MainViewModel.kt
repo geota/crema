@@ -86,6 +86,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
@@ -219,6 +220,8 @@ class MainViewModel @JvmOverloads constructor(
         },
         writeScale = { bytes -> scale.writeCommand(bytes) },
         writeGrinder = { bytes -> grinder.writeCommand(bytes) },
+        mayWriteGrinderSettings = { _ui.value.mayWriteGrinderSettings() },
+        grinderWriteWithheld = { bridge.grinderWriteWithheld() },
         writeDoseScale = { bytes -> doseScale.writeCommand(bytes) },
         readState = { ble.readState() },
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
@@ -1185,7 +1188,7 @@ class MainViewModel @JvmOverloads constructor(
         if (_ui.value.mirror != null) return
         // A brew started anywhere selects its
         // recipe, so Brew shows it in Manual on either layout (brew-modes §2).
-        if (_ui.value.activeRecipeId != recipe.id) pickRecipe(recipe.id)
+        if (_ui.value.activeRecipeId != recipe.id) pickRecipe(recipe.id, origin = null)
         guided.brewSessionArm(recipe, startOnPour)
     }
 
@@ -1230,7 +1233,7 @@ class MainViewModel @JvmOverloads constructor(
         val saved = guided.saveRecipeEdit() ?: return
         // Brew's editor (Duplicate to edit, + New recipe) comes back on the
         // saved recipe: Manual brews what was just saved.
-        if (owner == coffee.crema.ui.brewlog.RecipeEditOwner.BREW && _ui.value.mirror == null) pickRecipe(saved.id)
+        if (owner == coffee.crema.ui.brewlog.RecipeEditOwner.BREW && _ui.value.mirror == null) pickRecipe(saved.id, origin = null)
     }
 
     // Your own brewing methods.
@@ -1804,6 +1807,10 @@ class MainViewModel @JvmOverloads constructor(
             lane.deliver(bridge.grinderApply(json.encodeToString(coffee.crema.core.GrinderApplyTarget.serializer(), target), now.toULong()))
         },
         undoApply = { now -> lane.deliver(bridge.grinderApplyUndo(now.toULong())) },
+        applyRecipe = { pick, now ->
+            lane.deliver(bridge.grinderPickRecipe(coreJson.encodeToString(coffee.crema.core.RecipeGrinderPick.serializer(), pick), now.toULong()))
+        },
+        setCoreRecipe = { id, model -> bridge.setBrewRecipe(id, model) },
         coreLiveSettings = { bridge.grinderLiveSettings() },
         // The collar sets Brew's grind: the typed-grind path, persisted and mirrored.
         applyFollowGrind = { grind -> machine.execute(MachineCommand.SetGrind(grind)) },
@@ -2176,13 +2183,19 @@ class MainViewModel @JvmOverloads constructor(
                 .distinctUntilChanged()
                 .collect { library.pushShotSelections(it) }
         }
-        // Devices → Grinder "Apply bag settings to the grinder" goes to the
+        // Devices → Grinder "Apply bag and recipe settings to the grinder" goes to the
         // core as it changes (and once at start): off, a bag pick writes
         // nothing to the grinder (grind-by-weight GW3).
         viewModelScope.launch {
             _ui.state.map { it.grinderApplySettings }
                 .distinctUntilChanged()
                 .collect { on -> lane.deliver(bridge.setGrinderApplyEnabled(on)) }
+        }
+        // Brew's recipe and the active grinder's model (#861): a recipe's
+        // grinder settings go out only while both are the pick's.
+        viewModelScope.launch {
+            _ui.state.distinctUntilChangedBy { it.selectedRecipeId() to it.activeGrinderModel() }
+                .collect { grinderController.pushBrewRecipe(it) }
         }
         // The stored containers (#670): the core recognises a vessel by them.
         viewModelScope.launch {
@@ -2945,17 +2958,22 @@ class MainViewModel @JvmOverloads constructor(
      * brews (a machine step, a tea) is picked too. On the facade it is refused
      * while the lock (§4) covers recipe rows. Whether it was picked.
      */
-    fun pickRecipe(id: String): Boolean = pickRecipe(id, coffee.crema.core.PickOrigin.Picker)
-
-    private fun pickRecipe(id: String, origin: coffee.crema.core.PickOrigin): Boolean {
+    fun pickRecipe(id: String, origin: coffee.crema.core.PickOrigin? = coffee.crema.core.PickOrigin.Picker): Boolean {
         val st = _ui.value
         if (st.mirror != null) return pickHubRecipe(id)
         val recipe = guidedRecipe(id)
         val doc = st.runnableDocRecipes().firstOrNull { it.id == id }
         if (recipe == null && doc == null) return false
-        if (recipePicks.decides) return recipePicks.pick(recipeRequest(id, origin), recipe?.name ?: doc?.name.orEmpty()) { selectRecipe(id, recipe) }
+        // A person's pick also sets the grinder; a select-only one (origin null) doesn't.
+        val make = {
+            selectRecipe(id, recipe)
+            origin?.let { grinderController.applyRecipeSettings(id, guided.recipeDocJson(id), it) }
+        }
+        if (recipePicks.decides) {
+            return recipePicks.pick(recipeRequest(id, origin ?: coffee.crema.core.PickOrigin.Picker), recipe?.name ?: doc?.name.orEmpty()) { make() }
+        }
         effectiveState().brewPickLock()?.takeIf { it.recipesLocked }?.let { notifyUser(it.note); return false }
-        selectRecipe(id, recipe)
+        make()
         return true
     }
 
@@ -3003,6 +3021,8 @@ class MainViewModel @JvmOverloads constructor(
                 return@async CommandOutcome.Refused(why ?: HUB_RECIPE_BUSY)
             }
             selectRecipe(id, _ui.value.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null })
+            // A remote is the hub's remote control: its pick sets this grinder.
+            grinderController.applyRecipeSettings(id, guided.recipeDocJson(id), coffee.crema.core.PickOrigin.Relay(remote))
             CommandOutcome.Accepted
         }
         return RecipePick(answer) { arming.compareAndSet(null, false) }
@@ -5183,11 +5203,14 @@ class MainViewModel @JvmOverloads constructor(
     /** Devices → Grinder "Show in Devices and the rail" (off by default). */
     fun setGrinderInDevices(enabled: Boolean) = settings.setGrinderInDevices(enabled)
 
-    /** Devices → Grinder "Apply bag settings to the grinder" (on by default, GW3). */
+    /** Devices → Grinder "Apply bag and recipe settings to the grinder" (on by default, GW3). */
     fun setGrinderApplySettings(enabled: Boolean) = settings.setGrinderApplySettings(enabled)
 
     /** Brew's grind note's Undo: put back what the last apply changed (GW3). */
     fun undoGrinderApply() = grinderController.undoApply()
+
+    /** The recipe's grinder message [seq] left Brew (#861). */
+    fun consumeRecipeGrinderNote(seq: Long) = grinderController.consumeRecipeNote(seq)
 
     /** What grinder record [grinderId]'s grinder is set to now: the live
      *  settings while the connected grinder is linked to it, else null (GW3). */

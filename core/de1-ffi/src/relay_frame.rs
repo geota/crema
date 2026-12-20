@@ -356,6 +356,7 @@ mod tests {
             last_run: Some(de1_domain::RecipeLastRun {
                 id: "run:zero".into(),
                 view,
+                ended_at_ms: Some(1_790_000_000_000),
             }),
             pick_lock: None,
         };

@@ -17,6 +17,8 @@ use crate::brew::StepAdvance;
 use crate::brew_selection::RecipeSummary;
 use crate::container::{Contents, DeviceRole, Target, TargetMode};
 use crate::cup_lines::{num, temp, weight};
+use crate::grinder_catalogue::catalogue_entry;
+use crate::grinder_settings::{GrinderSettable, grinder_settable_for};
 use crate::recipe::{
     HandWaterTarget, ManualKind, ProfileChoice, RecipeDoc, RecipeIcon, RecipeStep, StepGroup,
     StepKind, StepKindInfo, StepKindName, Texture, WaterAmountKind, step_kind_info,
@@ -580,6 +582,60 @@ pub struct UsuallyView {
     pub grinder_id: Option<String>,
 }
 
+/// One grinder model of the editor's Grinder settings group (#861).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeGrinderView {
+    /// The catalogue id the recipe keys its settings by.
+    pub model: String,
+    /// The model's name ("BOOKOO Motto 80").
+    pub name: String,
+    /// What it can be set to.
+    pub settable: GrinderSettable,
+    /// The recipe's settings for it, as stored; `null` = none.
+    #[typeshare(serialized_as = "Json")]
+    pub settings: serde_json::Value,
+    /// A grinder of this model is in Devices.
+    pub on_devices: bool,
+}
+
+/// The models the group shows: those in Devices, then the others the recipe
+/// has settings for, each only when Crema can set it. Empty: no group.
+fn recipe_grinders(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeGrinderView> {
+    let devices: &[String] = facts
+        .library
+        .as_ref()
+        .map(|l| l.grinder_models.as_slice())
+        .unwrap_or_default();
+    let stored = doc.grinder_settings.iter().map(|g| &g.grinder_model);
+    let mut out: Vec<RecipeGrinderView> = Vec::new();
+    for model in devices.iter().chain(stored) {
+        if out.iter().any(|g| &g.model == model) {
+            continue;
+        }
+        let (Some(settable), Some(entry)) =
+            (grinder_settable_for(Some(model)), catalogue_entry(model))
+        else {
+            continue;
+        };
+        out.push(RecipeGrinderView {
+            model: model.clone(),
+            name: entry.name(),
+            settable,
+            settings: doc
+                .grinder_settings
+                .iter()
+                .find(|g| &g.grinder_model == model)
+                .map_or(serde_json::Value::Null, |g| {
+                    serde_json::Value::Object(g.settings.clone())
+                }),
+            on_devices: devices.contains(model),
+        });
+    }
+    out
+}
+
 /// The Details group.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -616,8 +672,8 @@ pub struct RecipeEditorView {
     pub steps: Vec<StepView>,
     pub add_step: AddStepView,
     pub usually: UsuallyView,
-    /// The models the recipe holds grinder settings for.
-    pub grinder_models: Vec<String>,
+    /// The Grinder settings group; empty = no group.
+    pub grinders: Vec<RecipeGrinderView>,
     pub details: DetailsView,
     /// Every issue, recipe-level first.
     pub issues: Vec<RecipeIssue>,
@@ -689,11 +745,7 @@ pub fn recipe_editor_view(
             roaster: coffee.and_then(|c| c.roaster.clone()),
             grinder_id: doc.usually.grinder_id.clone(),
         },
-        grinder_models: doc
-            .grinder_settings
-            .iter()
-            .map(|g| g.grinder_model.clone())
-            .collect(),
+        grinders: recipe_grinders(doc, facts),
         details: DetailsView {
             drinker: doc.drinker.clone(),
             notes: doc.notes.clone(),
@@ -1167,5 +1219,60 @@ mod tests {
         assert_eq!(s.chain[0].text.as_deref(), Some("to 50 g · 0:45"));
         assert_eq!(s.needs, [DeviceRole::CupScale]);
         assert_eq!(s.icon, None);
+    }
+
+    #[test]
+    fn the_grinder_group_lists_what_crema_can_set_and_an_edit_keeps_the_rest() {
+        const MOTTO: &str = "bookoo-motto-80";
+        let doc = |settings: serde_json::Value| {
+            serde_json::json!({"v": 1, "id": "recipe:placeholder", "name": "Placeholder",
+                   "steps": [{"id": "s_shot0001", "kind": "shot"}],
+                   "grinderSettings": settings, "createdAt": 1, "updatedAt": 1})
+        };
+        let view = |doc: &serde_json::Value, models: serde_json::Value| -> serde_json::Value {
+            let input =
+                serde_json::json!({"doc": doc, "facts": {"library": {"grinderModels": models}}});
+            serde_json::from_str(
+                &crate::recipe_edit::recipe_editor_view_json(&input.to_string()).unwrap(),
+            )
+            .unwrap()
+        };
+        // Nothing Crema can set: no group.
+        let plain = doc(serde_json::json!([]));
+        assert_eq!(
+            view(&plain, serde_json::json!(["niche-zero"]))["grinders"],
+            serde_json::json!([])
+        );
+        // In Devices twice: one row, empty.
+        let got = view(&plain, serde_json::json!(["niche-zero", MOTTO, MOTTO]));
+        assert_eq!(got["grinders"].as_array().unwrap().len(), 1);
+        assert_eq!(got["grinders"][0]["name"], "BOOKOO Motto 80");
+        assert_eq!(got["grinders"][0]["settings"], serde_json::Value::Null);
+        assert_eq!(got["grinders"][0]["onDevices"], true);
+        // Only in the recipe: shown, so it can be cleared.
+        let theirs = doc(serde_json::json!([
+            {"grinderModel": "niche-zero", "settings": {"grindRpm": 600}},
+            {"grinderModel": MOTTO, "settings": {"grindRpm": 1200, "later": 1}}
+        ]));
+        let got = view(&theirs, serde_json::json!(["niche-zero"]));
+        assert_eq!(got["grinders"].as_array().unwrap().len(), 1);
+        assert_eq!(got["grinders"][0]["onDevices"], false);
+        assert_eq!(
+            got["grinders"][0]["settings"],
+            serde_json::json!({"grindRpm": 1200, "later": 1})
+        );
+        // Cleared: the other model's entry stays, and the row goes.
+        let input = serde_json::json!({"doc": theirs, "op": {"type": "setGrinderSettings",
+            "content": {"model": MOTTO, "settingsJson": null}},
+            "facts": {"library": {"grinderModels": ["niche-zero"]}}});
+        let out: serde_json::Value = serde_json::from_str(
+            &crate::recipe_edit::recipe_edit_json(&input.to_string()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out["view"]["grinders"], serde_json::json!([]));
+        assert_eq!(
+            out["doc"]["grinderSettings"][0]["grinderModel"],
+            "niche-zero"
+        );
     }
 }

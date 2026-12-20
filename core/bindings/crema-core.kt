@@ -9593,6 +9593,21 @@ data class UsuallyView (
 	val grinderId: String? = null
 )
 
+/// One grinder model of the editor's Grinder settings group (#861).
+@Serializable
+data class RecipeGrinderView (
+	/// The catalogue id the recipe keys its settings by.
+	val model: String,
+	/// The model's name ("BOOKOO Motto 80").
+	val name: String,
+	/// What it can be set to.
+	val settable: GrinderSettable,
+	/// The recipe's settings for it, as stored; `null` = none.
+	val settings: kotlinx.serialization.json.JsonElement,
+	/// A grinder of this model is in Devices.
+	val onDevices: Boolean
+)
+
 /// The editor page (§6.2): every row the shell draws, with its values,
 /// issues and enabled actions.
 @Serializable
@@ -9614,8 +9629,8 @@ data class RecipeEditorView (
 	val steps: List<StepView>,
 	val addStep: AddStepView,
 	val usually: UsuallyView,
-	/// The models the recipe holds grinder settings for.
-	val grinderModels: List<String>,
+	/// The Grinder settings group; empty = no group.
+	val grinders: List<RecipeGrinderView>,
 	val details: DetailsView,
 	/// Every issue, recipe-level first.
 	val issues: List<RecipeIssue>,
@@ -9861,7 +9876,11 @@ data class RecipeLastRun (
 	/// `run:<uuid-v7>`.
 	val id: String,
 	/// Its view as it closed: phase `Done`, or `Ended` for a partial run.
-	val view: RecipeRunView
+	val view: RecipeRunView,
+	/// When it closed, the hub's wall-clock ms: a relayed clock that stands
+	/// still has no anchor. `None` from a hub before it, or one that doesn't
+	/// know the time or sends none a date can name.
+	val endedAtMs: Long? = null
 )
 
 /// A shell's stored recipe library: its recipes plus the per-method
@@ -11574,7 +11593,12 @@ data class ShotCaptureContext (
 	/// copy of it: the row gets the mirror-copy mark
 	/// ([`StoredShot::mirror_copy`]). `false` (or absent) for a shot this
 	/// device recorded.
-	val mirrorCopy: Boolean? = null
+	val mirrorCopy: Boolean? = null,
+	/// For a mirror copy: the hub's run and step the shot was pulled for
+	/// ([`mirror_shot_ref`](crate::mirror_shot_ref)). Not read for a shot
+	/// this device recorded: its own run links it. Nor is one that names a
+	/// run of this device's own.
+	val mirrorRun: RunRef? = null
 )
 
 /// What a completed shot does to its bag, and what its row records.

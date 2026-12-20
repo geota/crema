@@ -604,14 +604,16 @@ pub(crate) fn run_time(run: &RunRecord) -> Option<String> {
     (!timed_out).then(|| long_time(ms / 1000))
 }
 
-/// The library doesn't hold `recipe_id`, or holds it deleted. A library that
-/// can't be read says nothing.
-pub(crate) fn gone(recipe_id: &str, library: Option<&[RunDetailRecipe]>) -> bool {
-    library.is_some_and(|l| {
-        l.iter()
-            .find(|r| r.id == recipe_id)
-            .is_none_or(|r| r.deleted_at.is_some())
-    })
+/// The library doesn't hold the recipe of `run`, or holds it deleted. A
+/// library that can't be read says nothing, and nor does this device's about
+/// a copy of the hub's run: the recipe is the hub's.
+pub(crate) fn gone(run: &RunRecord, library: Option<&[RunDetailRecipe]>) -> bool {
+    !run.mirror
+        && library.is_some_and(|l| {
+            l.iter()
+                .find(|r| r.id == run.recipe_id)
+                .is_none_or(|r| r.deleted_at.is_some())
+        })
 }
 
 /// "ratio 1:16.7 of a 16.2 g dose": the water as weighed over the dose used.
@@ -699,7 +701,7 @@ pub fn run_detail_view(
     facts.extend(ratio_fact(run, frozen.as_ref(), units));
 
     let entry = library.map(|l| l.iter().find(|r| r.id == run.recipe_id));
-    let deleted = gone(&run.recipe_id, library);
+    let deleted = gone(run, library);
     RunDetailView {
         name: run.recipe_name.trim().to_owned(),
         status: match run.status {

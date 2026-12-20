@@ -200,7 +200,7 @@ class SteamSheetButtonTest {
             { copy(guidedBrew = guidedBrew.copy(phase = "running")) },
             { copy(recipeRun = RecipeRunUi(boot = AppBootKind.Recipes, view = liveRun)) },
         )) {
-            over = { link().busy() }
+            over = { busy(link()) }
             settle(vm)
             button.assertTextEquals("Steam").assertIsNotEnabled()
         }
