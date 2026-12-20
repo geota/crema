@@ -1553,6 +1553,8 @@
 	const onRecipes = $derived(recipeRun.enabled);
 	/** The big button stops a flow now, where the recipe hides Brew's own Stop. */
 	const footStops = $derived(onRecipes && (recipeRun.foot === 'stop' || recipeRun.foot === 'purge'));
+	/** It ends something: red, with a square. A machine step's Start in a running recipe doesn't. */
+	const footEnds = $derived(footStops || recipeRun.foot === 'end');
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
 	/**
@@ -2728,7 +2730,7 @@
 	<!-- Manual's Coffee: Start brew, then Start now / Finish / Save brew…. -->
 	<button
 		class="crema-bigbtn"
-		class:running={onRecipes ? recipeRun.live || footStops : run.phase === 'running' || run.phase === 'paused'}
+		class:running={onRecipes ? footEnds : run.phase === 'running' || run.phase === 'paused'}
 		disabled={footStops ? stoppable && !modeReady : onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && !selection.recipe}
 		onpointerdown={() => (footPressed = onRecipes ? recipeRun.press : null)}
 		onpointercancel={() => (footPressed = null)}
@@ -2739,8 +2741,8 @@
 		onclick={footClick}
 	>
 		{#if onRecipes}
-			{#if recipeRun.live || footStops}<StopIcon weight="fill" aria-hidden="true" />
-			{:else if recipeRun.view?.runId && recipeRun.phase === RunPhase.Armed}<PlayIcon weight="fill" aria-hidden="true" />
+			{#if footEnds}<StopIcon weight="fill" aria-hidden="true" />
+			{:else if recipeRun.foot !== 'arm'}<PlayIcon weight="fill" aria-hidden="true" />
 			{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
 		{:else if run.phase === 'armed'}<PlayIcon weight="fill" aria-hidden="true" />
 		{:else if run.phase === 'running' || run.phase === 'paused'}<StopIcon weight="fill" aria-hidden="true" />

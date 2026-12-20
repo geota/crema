@@ -311,7 +311,7 @@
 				icon="scales"
 				label={runOnDose ? 'DOSE SCALE' : 'WEIGHT'}
 				value={jugTile?.number ?? weightM.value}
-				unit={jugTile?.unit ?? weightM.unit}
+				unit={weightM.unit}
 				color="var(--tel-weight)"
 				dimmed={jugTile?.muted ?? false}
 				note={jugTile?.muted ? jugTile.line : null}
