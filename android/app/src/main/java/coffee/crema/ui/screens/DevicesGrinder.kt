@@ -111,12 +111,12 @@ fun DevicesGrinderContent(vm: MainViewModel, ui: MainUiState, wide: Boolean, mod
                     }
                     CremaSwitch(ui.grinderInDevices, vm::setGrinderInDevices)
                 }
-                // Grind-by-weight GW3: a bag pick sets the grinder's preset and speeds.
+                // Grind-by-weight GW3, #861: a bag or recipe pick sets the grinder's preset and speeds.
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Text("Apply bag settings to the grinder", style = MaterialTheme.typography.bodyMedium)
+                        Text("Apply bag and recipe settings to the grinder", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Sets the preset and speeds when you pick a bag. Undo on Brew.",
+                            "Sets the preset and speeds when you pick a bag or a recipe. Undo on Brew.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

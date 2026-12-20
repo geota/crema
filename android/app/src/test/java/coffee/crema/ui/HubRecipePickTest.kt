@@ -71,12 +71,12 @@ class HubRecipePickTest {
     private val pour = """{"id":"s_pour0000","kind":"pour","target":{"mode":"total","g":50}}"""
 
     /** Store a pinned recipe `recipe:‹slug›` of [steps], with a shot on a profile the library holds last unless [byHand]. */
-    private fun recipe(vm: MainViewModel, slug: String, steps: List<String> = emptyList(), byHand: Boolean = false): String {
+    private fun recipe(vm: MainViewModel, slug: String, steps: List<String> = emptyList(), byHand: Boolean = false, extra: String = ""): String {
         val held = VmHarness.ownState(vm).profiles.first().id
         val shot = """{"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"$held","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}"""
         val brew = if (byHand) """"brew":{"method":"v60","doseG":15,"water":{"mode":"grams","value":250}},""" else ""
         val all = if (byHand) steps else steps + shot
-        val doc = """{"v":1,"id":"recipe:$slug","name":"Example $slug","pinRank":0,$brew"steps":[${all.joinToString(",")}],"createdAt":1,"updatedAt":1}"""
+        val doc = """{"v":1,"id":"recipe:$slug","name":"Example $slug","pinRank":0,$extra$brew"steps":[${all.joinToString(",")}],"createdAt":1,"updatedAt":1}"""
         return assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc)).also { VmHarness.idle() }
     }
 
@@ -111,6 +111,20 @@ class HubRecipePickTest {
         assertTrue("only be picked on" in assertIs<CommandOutcome.Refused>(pick(vm, byHand)).reason)
         assertTrue("isn\u2019t on" in assertIs<CommandOutcome.Refused>(pick(vm, "recipe:other")).reason)
         assertEquals(id to armed, VmHarness.ownState(vm).activeRecipeId to run(vm)?.runId)
+    }
+
+    /** #861: a remote is the hub's remote control, so its pick sets the hub's grinder, with the message here. */
+    @Test
+    fun `a remote's pick submits the recipe's grinder settings here`() {
+        val vm = hub()
+        val motto = assertNotNull(vm.addGrinder("", "bookoo-motto-80"))
+        VmHarness.onMain("the grinder") { vm.setActiveGrinder(motto.id) }
+        val id = recipe(vm, "turbo", extra = """"grinderSettings":[{"grinderModel":"bookoo-motto-80","settings":{"grindRpm":1200}}],""")
+        assertEquals(CommandOutcome.Accepted, pick(vm, id))
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idleUntil("the message") { VmHarness.ownState(vm).recipeGrinderNote() != null }
+        assertEquals("BOOKOO Motto 80 isn't connected. It's set when it connects.", VmHarness.ownState(vm).recipeGrinderNote()?.message)
+        assertEquals(id, VmHarness.ownState(vm).grinderApplyFor?.recipeId)
     }
 
     /** A paired remote gets a snapshot for each change it shows, and none for a run that only goes on. */
@@ -161,12 +175,13 @@ class HubRecipePickTest {
         assertIs<CommandOutcome.Refused>(pick(vm, second))
 
         // The hand step is done and the shot waits: the core alone would end
-        // the partial run here, and this app has no Undo for that.
+        // the partial run here, and a remote has no Undo for that.
         act(vm, RunActionKind.Next)
         assertEquals("s_shot0000", run(vm)?.current)
         assertNull(sent(vm)?.pickLock, "the core's gate is open here")
         val refused = assertIs<CommandOutcome.Refused>(pick(vm, second))
-        assertEquals(VmHarness.ownState(vm).brewPickLock()?.note, refused.reason, "the note of the hub's own picker")
+        assertEquals("Finish the current brew first", refused.reason)
+        assertNull(VmHarness.ownState(vm).brewPickLock(), "the hub's own picker may: it has an Undo (#1226)")
         assertEquals(runId to RunPhase.Running, run(vm)?.let { it.runId to it.phase })
         assertEquals(first, VmHarness.ownState(vm).activeRecipeId)
     }

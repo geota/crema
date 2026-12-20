@@ -177,7 +177,12 @@ fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
     is RestoreOutcome.Unconfirmed -> "Nothing was changed: this restore needs your yes first."
     is RestoreOutcome.Stopped -> {
         val landed = outcome.landed.mapNotNull { STEP_NAMES[it] }
-        "Restore stopped: storage may be full." +
+        val reason = outcome.reason
+        if (reason != null) {
+            // It said why: not storage (#1262).
+            "Restore stopped at ${STEP_NAMES[outcome.at] ?: "a step"}: $reason." +
+                (if (landed.isNotEmpty()) " ${landed.joinToString(", ")} were restored; the rest weren't." else " Nothing was changed.")
+        } else "Restore stopped: storage may be full." +
             (if (landed.isNotEmpty()) " ${landed.joinToString(", ")} were restored; the rest weren't." else "") +
             " Free up space and run it again."
     }

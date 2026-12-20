@@ -74,7 +74,7 @@ import java.util.Locale
 data class RunSection(val rowId: String, val view: RunDetailView, val recipeId: String?)
 
 internal object RunSections {
-    private val SHOT_KEYS = setOf("id", "profileName", "yieldTarget", "metadata")
+    private val SHOT_KEYS = setOf("id", "profileName", "yieldTarget", "metadata", "run", "recipeName", "brewMethod", "runOnly")
 
     /** Every recipe, deleted ones and built-ins too; null when the library couldn't be read. */
     fun libraryOf(store: RecipeLibraryStore): List<RunDetailRecipe>? = if (store.frozen) null else
@@ -146,6 +146,8 @@ class RunSectionActions(
     val onUpdateRecipe: () -> Unit,
     val onEditRecipe: (recipeId: String) -> Unit,
     val onSaveAsRecipe: () -> Unit,
+    /** "Not part of a recipe"; `said` is the core's line for the message. */
+    val onTakeOut: (said: String) -> Unit,
 )
 
 /** Shot [id]'s time of day as History's rows show it, "18:04"; null = not in the history. */
@@ -324,10 +326,13 @@ private fun Actions(section: RunSection, actions: RunSectionActions, phone: Bool
     }
 }
 
-/** The section's ⋯: Edit, and Save as a new recipe while Make again has the button. */
+/** The section's ⋯: Edit, Save as a new recipe while Make again has the button, and Not part of a recipe. */
 internal fun recipeMenu(section: RunSection, actions: RunSectionActions): List<OverflowItem> = buildList {
     val id = section.recipeId
     val name = actions.updateRecipe
     if (id != null && name != null) add(OverflowItem("pencil-simple", "Edit $name", { actions.onEditRecipe(id) }))
     if (section.view.makeAgain != null) add(OverflowItem("copy", "Save as a new recipe…", actions.onSaveAsRecipe))
+    section.view.parts.firstOrNull { it.shotId == section.rowId }?.takeOut?.let { said ->
+        add(OverflowItem("x", "Not part of a recipe", { actions.onTakeOut(said) }))
+    }
 }

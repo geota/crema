@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GrinderApplyTarget, GrinderApplyView } from '#lib/core/crema-core.js';
-import { grinderApplyNote, requestGrinderApply, setGrinderApplySink } from './apply';
+import { grinderApplyNote, ownedByBrew, requestGrinderApply, requestRecipeGrinder, setGrinderApplySink } from './apply';
 
 const target: GrinderApplyTarget = {
 	beanId: 'bean:placeholder',
@@ -19,7 +19,7 @@ const view = (over: Partial<GrinderApplyView> = {}): GrinderApplyView => ({
 	canUndo: true,
 	...over
 } as GrinderApplyView);
-const active = { beanId: 'bean:placeholder', grinderId: 'grinder:motto' };
+const active = { beanId: 'bean:placeholder', grinderId: 'grinder:motto', recipeId: null };
 
 afterEach(() => setGrinderApplySink(null));
 
@@ -27,12 +27,34 @@ describe('the pick hands its target to the app', () => {
 	it('sends a target, and nothing without one or without an app', () => {
 		requestGrinderApply(target);
 		const sink = vi.fn();
-		setGrinderApplySink(sink);
+		const recipe = vi.fn();
+		setGrinderApplySink({ bag: sink, recipe });
 		requestGrinderApply(undefined);
 		requestGrinderApply(null);
 		expect(sink).not.toHaveBeenCalled();
 		requestGrinderApply(target);
 		expect(sink).toHaveBeenCalledWith(target);
+		requestRecipeGrinder('recipe:placeholder', { kind: 'picker' });
+		expect(recipe).toHaveBeenCalledWith('recipe:placeholder', { kind: 'picker' });
+	});
+});
+
+describe('a pick is still what Brew has', () => {
+	const pick = { beanId: '', grinderId: 'grinder:motto', recipeId: 'recipe:placeholder' };
+	const brew = { ...active, recipeId: 'recipe:placeholder' };
+
+	it("goes by recipe and grinder, and by the bag only when it filled something in", () => {
+		expect(ownedByBrew(pick, brew)).toBe(true);
+		expect(ownedByBrew(pick, { ...brew, beanId: 'bean:other' })).toBe(true);
+		expect(ownedByBrew({ ...pick, beanId: 'bean:placeholder' }, brew)).toBe(true);
+		expect(ownedByBrew({ ...pick, beanId: 'bean:placeholder' }, { ...brew, beanId: 'bean:other' })).toBe(false);
+		expect(ownedByBrew(pick, { ...brew, grinderId: null })).toBe(false);
+		expect(ownedByBrew(pick, { ...brew, recipeId: 'recipe:other' })).toBe(false);
+		expect(ownedByBrew(pick, active)).toBe(false);
+	});
+
+	it("leaves a recipe's message to the bottom of Brew", () => {
+		expect(grinderApplyNote(view(), { ...target, recipeId: 'recipe:placeholder' }, brew, vi.fn())).toBeNull();
 	});
 });
 

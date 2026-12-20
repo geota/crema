@@ -1441,6 +1441,90 @@ class HistoryStore(
     /** A view hint only; the actual writer below checks durable native shape. */
     internal fun isNativeCaptureRow(id: String) = id in inlineRows
 
+    /**
+     * Why a restore can't write [rows], the backup's own rows by id, over the
+     * rows this store holds in the core's shape, or null when it can (#1262).
+     * Asked before the restore changes anything; [restoreCoreRows] asks again.
+     */
+    internal fun coreRowsRefusal(rows: Map<String, JsonObject?>): String? {
+        if (rows.isEmpty()) return null
+        if (auth == null || mode != Mode.AUTH) return "this device's history can't take recipe shots now"
+        if (recipeBacklog()) return "a recipe shot is still being saved; try again in a moment"
+        for ((id, raw) in rows) {
+            if (raw == null) return "the backup has no copy of a recipe shot recorded here ($id)"
+            if (!isNativeRow(raw)) return "the backup's copy of a recipe shot recorded here is an older kind of row ($id)"
+            if (runCatching { tables.decodeRow(raw.toString()) }.isFailure) return "the backup's copy of a recipe shot can't be read here ($id)"
+        }
+        return null
+    }
+
+    /** Why nothing may write rows now: a recipe capture still on its way in (#1047 R2), or null. */
+    internal fun recipeBacklogRefusal(): String? =
+        if (usesSql && recipeBacklog()) "a recipe shot is still being saved; try again in a moment" else null
+
+    /**
+     * One row a restore writes in the core's shape (#1262): the backup's own
+     * [row], or with [curveOnly] only its curve, into the row stored here (a
+     * Merge's fill, which keeps this device's row).
+     */
+    internal class CoreWrite(val row: JsonObject, val curveOnly: Boolean = false)
+
+    /**
+     * A restore's write of [rows], the backup's own rows by id, over rows this
+     * store holds in the core's shape (#1262): each as the core read it from
+     * the backup, never a flat row (#1035), and then memory from what landed.
+     * Throws [coffee.crema.restore.RestoreRefusal] when it can't.
+     */
+    internal suspend fun restoreCoreRows(rows: Map<String, CoreWrite>) {
+        if (rows.isEmpty()) return
+        lockedOnIo {
+            coreRowsRefusal(rows.mapValues { it.value.row })?.let { throw coffee.crema.restore.RestoreRefusal(it) }
+            val a = checkNotNull(auth)
+            val landed = mutableListOf<String>()
+            try {
+                a.source.lock.withThreadLock {
+                    val here = a.db.now { it.get(rows.keys.toList()) }.associate { r ->
+                        val o = Json.parseToJsonElement(r.rowJson).jsonObject
+                        o.idOrNull() to o
+                    }
+                    val ins = rows.mapNotNull { (id, w) -> rowToWrite(here[id], w)?.let { id to HistoryRowIn(it.toString(), null, false) } }
+                    if (ins.isNotEmpty()) a.db.now { it.restoreBatch(ins.map { it.second }) }
+                    ins.mapTo(landed) { it.first }
+                }
+            } catch (e: Exception) {
+                throw coffee.crema.restore.RestoreRefusal("the history didn’t take the backup’s recipe shots (${e.message ?: e::class.simpleName})")
+            }
+            for (id in landed) staged.remove(id)
+            if (landed.isNotEmpty()) landNativeRows(a, landed)
+        }
+    }
+
+    /**
+     * What [w] writes over [here], the row stored now, or null when it changes
+     * nothing. A curve here is never replaced by none: the backup's row with
+     * no samples keeps this row's (the backfill rule). A curve-only write
+     * needs a row here in the core's shape, and a curve to bring.
+     */
+    private fun rowToWrite(here: JsonObject?, w: CoreWrite): JsonObject? {
+        val ours = here?.samples() ?: JsonArray(emptyList())
+        val theirs = w.row.samples() ?: JsonArray(emptyList())
+        val next = when {
+            w.curveOnly -> if (here == null || !isNativeRow(here) || ours.isNotEmpty() || theirs.isEmpty()) return null else here.withSamples(theirs)
+            theirs.isEmpty() && ours.isNotEmpty() -> w.row.withSamples(ours)
+            else -> w.row
+        }
+        return next.takeUnless { it == here }
+    }
+
+    private fun JsonObject.samples(): JsonArray? = (this["record"] as? JsonObject)?.get("samples") as? JsonArray
+
+    private fun JsonObject.withSamples(samples: JsonArray): JsonObject {
+        val record = this["record"] as? JsonObject ?: return this
+        return JsonObject(this + ("record" to JsonObject(record + ("samples" to samples))))
+    }
+
+    private fun JsonObject.idOrNull(): String? = (this["id"] as? JsonPrimitive)?.content
+
     /** Whether [after] changes [before] only where the native patch
      * ([editNativeMetadata]) has a writer: the annotations and sync ids. A
      * new field must be explicitly reviewed before it gets a writer. */
@@ -1539,32 +1623,64 @@ class HistoryStore(
         a.db.now { it.get(listOf(id)) }.firstOrNull()?.rowJson?.takeIf { isNativeRow(it) }
     }
 
-    /** Restore runs before any incoming shots; the core reconciles exact detach links. */
-    suspend fun restoreRuns(records: List<String>): Boolean = lockedOnIo {
+    /** Restore runs before any incoming shots; the core reconciles exact detach links.
+     * [onDeleted] gets the runs' own rows that went, as a shot of theirs is linked again. */
+    suspend fun restoreRuns(records: List<String>, onDeleted: (List<String>) -> Unit = {}): Boolean = lockedOnIo {
         if (records.isEmpty()) return@lockedOnIo true
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo false
         landed {
             val changed = a.source.lock.withThreadLock {
                 a.db.now { it.mergeRuns(records) }
             }.change
+            onDeleted(changed.deleted)
             // The merge committed even if a post-commit read or checkpoint
             // fails. A run-only restore is a history write, too.
             checkpointed { a.db.now { it.checkpoint() } }
-            refreshRunOwnership(a, changed.upserted)
+            landRunChange(a, changed.upserted, changed.deleted)
             a.send(changed)
             maybeSnapshot()
         }
     }
 
-    /** A run merge or stale shot write can remove ownership in the core.
-     * Mirror only the two ownership fields in memory; keep pending unrelated
-     * edits and staged details. Do not decode opaque rows or turn a committed
-     * write into a failed restore because a cache refresh failed. */
-    private fun refreshRunOwnership(a: HistoryAuthority, ids: List<String>) {
-        val cached = ids.filter { stored[it]?.run != null }
-        if (cached.isEmpty()) return
+    /** "Not part of a recipe" (recipes-unified §4.3, #1225): shot [id] out of
+     * its closed run. The core changes the row and the run together; it throws
+     * with neither changed. */
+    suspend fun takeOutOfRun(id: String) = editRun(id) { it.detachFromRun(id, now()) }
+
+    /** The Undo of [takeOutOfRun], against the shot and the run as they are now. */
+    suspend fun putBackInRun(runId: String, id: String) = editRun(id) { it.reattachToRun(runId, id, now()) }
+
+    private suspend fun editRun(id: String, write: (coffee.crema.core.HistoryDb) -> coffee.crema.core.HistoryWritten) = lockedOnIo {
+        ensureOpenLocked()
+        val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No recipe history here" }
+        check(!recipeBacklog()) { "Recipe capture is pending" }
+        // An edit of the shot still in memory lands first: the core works on the stored row.
+        row(id)?.let { check(upsertLocked(listOf(it))) { "The shot's edits didn't land" } }
+        val change = a.source.lock.withThreadLock { a.db.now(write) }.change
+        checkpointed { a.db.now { it.checkpoint() } }
+        landRunChange(a, change.upserted, change.deleted)
+        a.send(change)
+        maybeSnapshot()
+        refreshReads()
+    }
+
+    /** A run edit, a run merge or a shot write can take a row's link away or
+     * give it back, and add or remove a run's own row, in the core. Mirror
+     * only the two ownership fields in memory; keep pending unrelated edits
+     * and staged details. Do not decode opaque rows or turn a committed write
+     * into a failed one because a cache refresh failed. */
+    private fun landRunChange(a: HistoryAuthority, ids: List<String>, gone: List<String>) {
+        val had = gone.filter { stored.containsKey(it) }
+        for (id in had) forgetMemory(id)
+        if (had.isNotEmpty()) bumpVersion()
+        if (ids.isEmpty()) return
+        val made = ids.filterNot { stored.containsKey(it) }
+        // One at a time: a row that can't be read hides only itself.
+        for (id in made) {
+            runCatching { landNativeRows(a, listOf(id)) }.onFailure { persistLine("run row refresh: ${it.message}; the write landed") }
+        }
         val rows = try {
-            a.db.now { it.get(cached) }
+            a.db.now { it.get(ids - made.toSet()) }
         } catch (e: Exception) {
             persistLine("run ownership refresh: ${e.message}; the write landed")
             return
@@ -1574,13 +1690,14 @@ class HistoryStore(
             for (actual in rows) {
                 val old = stored[actual.id] ?: continue
                 val raw = runCatching { json.parseToJsonElement(actual.rowJson).jsonObject }.getOrNull() ?: continue
-                if (old.run == null || raw["run"]?.let { it != JsonNull } == true) continue
+                val run = raw["run"]?.takeIf { it != JsonNull }
+                if (old.run == run) continue
                 val name = (raw["recipeName"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                val next = old.copy(run = null, recipeName = name)
+                val next = old.copy(run = run, recipeName = name)
                 stored[actual.id] = next
                 val pending = latest[actual.id]
                 if (pending != null && pending.run == old.run) {
-                    latest.replace(actual.id, pending, pending.copy(run = null, recipeName = if (pending.recipeName == old.recipeName) name else pending.recipeName))
+                    latest.replace(actual.id, pending, pending.copy(run = run, recipeName = if (pending.recipeName == old.recipeName) name else pending.recipeName))
                 }
                 seen[actual.id] = next
                 changed = true
@@ -1911,7 +2028,10 @@ class HistoryStore(
 
     /** Until a lossless ordinary writer exists, protect exact native bytes.
      * The source checks current durable rows, not the UI's cached shape. */
-    internal fun ordinaryRowsWritable(ids: Collection<String>): Boolean = runCatching {
+    internal fun ordinaryRowsWritable(ids: Collection<String>): Boolean = ordinaryRowsRefusal(ids) == null
+
+    /** Why [ordinaryRowsWritable] is false for [ids], or null. */
+    internal fun ordinaryRowsRefusal(ids: Collection<String>): String? = runCatching {
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@runCatching
         // No ordinary change to a row the store holds while a recipe capture
         // waits (#1047 R2). A new row (an ordinary shot) still lands.
@@ -1921,7 +2041,7 @@ class HistoryStore(
         if (ids.isNotEmpty() && !HistoryAuthority.requireCurrentOrdinary(a.db.path, ids)) {
             check(ids.none { it in inlineRows }) { "Unable to verify native recipe ownership" }
         }
-    }.isSuccess
+    }.exceptionOrNull()?.let { it.message ?: it::class.simpleName ?: "refused" }
 
     /** Edits of the rows in memory ([update], [put], [edit], [drop]) run one at a time, each on the rows as they stand. Reads take no lock. */
     private val edits = Any()
@@ -1933,16 +2053,19 @@ class HistoryStore(
      * (REVIEW-467 N1). Rows being deleted aren't taken. True: kept for the
      * callers that pass it on to [save].
      */
-    fun accept(rows: List<ShotRow>): Boolean {
+    fun accept(rows: List<ShotRow>): Boolean = acceptOrWhy(rows) == null
+
+    /** [accept], or why the store refused [rows] (and took none). */
+    private fun acceptOrWhy(rows: List<ShotRow>): String? {
         val changing = rows.filter { seen[it.id] !== it && stored[it.id] != it && it.id !in deleting }
-        if (!ordinaryRowsWritable(changing.map { it.id })) return false
+        ordinaryRowsRefusal(changing.map { it.id })?.let { return it }
         var any = false
         for (r in rows) {
             if (seen[r.id] === r || r.id in deleting || (r.id in inlineRows && stored[r.id] == r)) continue
             if (latest.put(r.id, r) !== r) any = true
         }
         if (any) bumpVersion()
-        return true
+        return null
     }
 
     /**
@@ -1978,15 +2101,21 @@ class HistoryStore(
      * deleted, or rows never written (REVIEW-470 N2). Returns the list it made.
      */
     fun edit(edit: (List<ShotRow>) -> List<ShotRow>): List<ShotRow> = synchronized(edits) {
+        var after: List<ShotRow> = emptyList()
+        if (editOrWhy { edit(it).also { a -> after = a } } != null) rows() else after
+    }
+
+    /** [edit], or why the store refused it: then nothing changed. */
+    fun editOrWhy(edit: (List<ShotRow>) -> List<ShotRow>): String? = synchronized(edits) {
         val before = rows()
         val after = edit(before)
         val was = HashMap<String, ShotRow>(before.size * 2).apply { for (r in before) put(r.id, r) }
         val changed = after.filter { was[it.id] !== it }
-        if (!accept(changed)) return before
+        acceptOrWhy(changed)?.let { return it }
         val kept = after.mapTo(HashSet(after.size * 2)) { it.id }
         val gone = before.filter { it.id !in kept }.map { it.id }
         if (gone.isNotEmpty()) dropLocked(gone)
-        after
+        null
     }
 
     /**
@@ -2563,7 +2692,10 @@ class HistoryStore(
         if (mode == Mode.AUTH) {
             // history.db: the rows and their heavy parts in one transaction, under the source's lock (M10, #310 A5).
             val a = checkNotNull(auth) { "the shot history's database is closed" }
-            val dups = a.write(writes.map { it.shot to it.summary }, profiles, pulled = writes.mapNotNullTo(HashSet()) { w -> w.row.id.takeIf { it in pulled } })
+            val written = a.write(writes.map { it.shot to it.summary }, profiles, pulled = writes.mapNotNullTo(HashSet()) { w -> w.row.id.takeIf { it in pulled } })
+            val dups = written.duplicates.mapTo(HashSet()) { it.id }
+            // The core may link or unlink a row that is new, or linked before or after the write.
+            val linked = writes.filter { it.row.id !in dups && (it.row.run != null || stored[it.row.id].let { s -> s == null || s.run != null }) }.map { it.row.id }
             checkpointed { a.db.now { it.checkpoint() } }
             if (dups.isNotEmpty()) {
                 // Another row already holds its Visualizer id: not stored, so not in memory either (N8).
@@ -2574,11 +2706,9 @@ class HistoryStore(
                     pulled.remove(id)
                 }
                 bumpVersion()
-                val accepted = writes.filterNot { it.row.id in dups }
-                writeRowsLanded(accepted, curveless, profiles.keys)
-                refreshRunOwnership(a, accepted.filter { it.row.run != null }.map { it.row.id })
-                return
             }
+            writeRowsLanded(writes.filterNot { it.row.id in dups }, curveless, profiles.keys)
+            landRunChange(a, linked, written.change.deleted)
         } else {
             val shotsDb = db().writableDatabase
             tables.write(shotsDb) {
@@ -2587,10 +2717,7 @@ class HistoryStore(
                 for ((id, profile) in profiles) tables.putProfile(this, id, profile)
             }
             checkpointed { shotsDb.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null).use { it.moveToFirst() } }
-        }
-        writeRowsLanded(writes, curveless, profiles.keys)
-        auth?.takeIf { mode == Mode.AUTH }?.let { a ->
-            refreshRunOwnership(a, writes.filter { it.row.run != null }.map { it.row.id })
+            writeRowsLanded(writes, curveless, profiles.keys)
         }
     }
 

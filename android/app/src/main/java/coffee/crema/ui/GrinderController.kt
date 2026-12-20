@@ -73,6 +73,10 @@ class GrinderController internal constructor(
     private val applyBag: (GrinderApplyTarget, Long) -> Unit = { _, _ -> },
     /** Brew's grind note's Undo: `CremaBridge.grinderApplyUndo`, delivered. */
     private val undoApply: (Long) -> Unit = {},
+    /** A recipe pick's one submission: `CremaBridge.grinderPickRecipe`, delivered. */
+    private val applyRecipe: (coffee.crema.core.RecipeGrinderPick, Long) -> Unit = { _, _ -> },
+    /** Brew's recipe and the active grinder's model: `CremaBridge.setBrewRecipe`. */
+    private val setCoreRecipe: (String?, String?) -> Unit = { _, _ -> },
     /** `CremaBridge.grinderLiveSettings`: the JSON, or null. */
     private val coreLiveSettings: () -> String? = { null },
 ) {
@@ -253,7 +257,7 @@ class GrinderController internal constructor(
         // A bag pick's grinder apply, as the core words it: Brew's grind note.
         lane.on<Event.GrinderApply> { e ->
             val view = e.content.apply.takeIf { it.status !is GrinderApplyStatus.Dropped }
-            updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(grinderApply = view)) }
+            updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(grinderApply = view, grinderApplySeq = s.grinderApplySeq + 1)) }
         }
         // A refused write, as the core words it.
         lane.on<Event.GrinderWriteFailed> { e -> appendLog(e.content.message) }
@@ -492,8 +496,40 @@ class GrinderController internal constructor(
      * connection, Brew's selection still the pick's, the grinder idle).
      */
     fun applyBagSettings(target: GrinderApplyTarget) {
-        updateUi { it.copy(grinderDevice = it.grinderDevice.copy(grinderApplyFor = target)) }
+        ownApply(target.owner())
         runCatching { applyBag(target, nowMs()) }.onFailure { appendLog("Grinder settings not handed to the core: ${it.message}") }
+    }
+
+    /**
+     * Recipe [id] ([doc], as stored) was picked by [origin], here or on a
+     * paired remote (#861): the pick's one submission to the core, which
+     * sends its settings, says why not, or has nothing to say, and cancels
+     * what the pick before left waiting.
+     */
+    fun applyRecipeSettings(id: String, doc: String?, origin: coffee.crema.core.PickOrigin) {
+        val s = uiState()
+        runCatching {
+            val pick = doc?.let { recipeGrinderPick(it, origin, s) } ?: coffee.crema.core.RecipeGrinderPick()
+            ownApply(pick.target?.owner() ?: GrinderApplyOwner("", s.activeGrinderId, id))
+            // Before the pick, so it goes out now and not a reading later.
+            pushBrewRecipe(s)
+            applyRecipe(pick, nowMs())
+        }.onFailure { appendLog("Recipe's grinder settings not handed to the core: ${it.message}") }
+    }
+
+    /** Tell the core what Brew has selected: a recipe's settings go out only while it's the pick's. */
+    fun pushBrewRecipe(s: MainUiState) = setCoreRecipe(s.selectedRecipeId(), s.activeGrinderModel())
+
+    /** The next apply is [owner]'s; another pick's message ends here. */
+    private fun ownApply(owner: GrinderApplyOwner) = updateUi {
+        val g = it.grinderDevice
+        it.copy(grinderDevice = g.copy(grinderApplyFor = owner, grinderApply = g.grinderApply.takeIf { g.grinderApplyFor == owner }))
+    }
+
+    /** The recipe's message [seq] went: not shown again (a rotation would). */
+    fun consumeRecipeNote(seq: Long) = updateUi {
+        val g = it.grinderDevice
+        if (g.grinderApplySeq != seq || g.grinderApplyFor?.recipeId == null) it else it.copy(grinderDevice = g.copy(grinderApply = null))
     }
 
     /** Brew's grind note's Undo. */
