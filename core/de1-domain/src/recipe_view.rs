@@ -447,6 +447,29 @@ pub fn recipe_chain(doc: &RecipeDoc, units: &ViewUnits) -> Vec<ChainLink> {
 /// offers it to a phone that can't run it.
 #[must_use]
 pub fn recipe_needs(doc: &RecipeDoc) -> Vec<DeviceRole> {
+    let mut needs = step_needs(doc);
+    if recipe_weighs_on(doc) == DeviceRole::DoseScale {
+        needs.retain(|r| *r != DeviceRole::CupScale);
+        if !needs.contains(&DeviceRole::DoseScale) {
+            needs.push(DeviceRole::DoseScale);
+        }
+    }
+    needs
+}
+
+/// The scale a recipe's run weighs on (DECISIONS X48): the one it remembers
+/// ([`RecipeDoc::weigh_on`]) when no step needs the machine, else the cup
+/// scale, whose weight a shot needs.
+#[must_use]
+pub fn recipe_weighs_on(doc: &RecipeDoc) -> DeviceRole {
+    if step_needs(doc).contains(&DeviceRole::De1) {
+        DeviceRole::CupScale
+    } else {
+        doc.weigh_on
+    }
+}
+
+fn step_needs(doc: &RecipeDoc) -> Vec<DeviceRole> {
     let mut needs = Vec::new();
     for s in &doc.steps {
         let roles = match s.kind.name() {
@@ -585,6 +608,10 @@ pub struct RecipeEditorView {
     pub icon: Option<String>,
     pub chain: Vec<ChainLink>,
     pub needs: Vec<DeviceRole>,
+    /// The scale it weighs on, when the recipe may choose one: no step needs
+    /// the machine. `None` = no choice, the cup scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weigh_on: Option<DeviceRole>,
     pub page: RecipePage,
     pub brew: Option<HandBrewView>,
     pub steps: Vec<StepView>,
@@ -648,6 +675,7 @@ pub fn recipe_editor_view(
             })
             .collect(),
         needs: recipe_needs(doc),
+        weigh_on: (!step_needs(doc).contains(&DeviceRole::De1)).then_some(doc.weigh_on),
         page: recipe_page(doc),
         brew,
         steps,
@@ -803,6 +831,10 @@ pub struct RecipeRunView {
     pub recipe_name: String,
     pub phase: RunPhase,
     pub page: RecipePage,
+    /// The scale the run weighs on ([`recipe_weighs_on`]): whose readings it
+    /// takes, whose weight the runner shows and whose loss it speaks of.
+    #[serde(default)]
+    pub weighs_on: DeviceRole,
     /// The current step's id.
     pub current: Option<String>,
     pub steps: Vec<StepView>,
@@ -863,6 +895,7 @@ pub fn recipe_armed_view(
         recipe_name: doc.name.trim().to_owned(),
         phase: RunPhase::Armed,
         page: recipe_page(doc),
+        weighs_on: recipe_weighs_on(doc),
         current: steps.first().map(|s| s.id.clone()),
         steps,
         clock: RunClock::default(),

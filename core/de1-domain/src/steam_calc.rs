@@ -294,6 +294,11 @@ pub struct SteamStopRecord {
     /// The timeout was Crema's, from the milk weight.
     pub from_milk: bool,
     pub by: SteamStopBy,
+    /// What the milk probe measured and did, when one was selected
+    /// (milk-probes spec §3.6). Filled in once the peak after the stop is
+    /// known, [`PEAK_WINDOW`](crate::milk_stop::PEAK_WINDOW) after the stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub milk_probe: Option<crate::milk_stop::MilkProbeRecord>,
 }
 
 /// One machine's steam data.
@@ -609,6 +614,7 @@ mod tests {
                     timeout_s: Some(34.0),
                     from_milk: true,
                     by: SteamStopBy::Machine,
+                    milk_probe: None,
                 },
             );
         }

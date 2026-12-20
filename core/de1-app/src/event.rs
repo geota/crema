@@ -101,6 +101,15 @@ pub enum Source {
     /// The dose scale's button characteristic (as
     /// [`ScaleButton`](Self::ScaleButton), for the dose slot).
     DoseScaleButton,
+    /// The Bengle's high-resolution sample (`0xA013`): only its wired milk
+    /// probe is used (#852).
+    De1BengleSample,
+    /// The connected milk thermometer's notify characteristic
+    /// (`de1_thermometer::ThermometerUuids::notify`).
+    ThermometerNotify,
+    /// Its battery characteristic, read or notified
+    /// (`de1_thermometer::ThermometerUuids::battery`, MEATER).
+    ThermometerBattery,
 }
 
 /// Something the core observed that the UI may want to react to.
@@ -569,6 +578,32 @@ pub enum Event {
     /// A steam session ended (A11, #847): its stop, for the Done card's
     /// "Use 24 s for 128 g as a calibration point?".
     SteamStopRecorded { record: de1_domain::SteamStopRecord },
+    /// The milk probe changed: its reading, the target, or where its steam
+    /// stop stands (milk-probes spec §3.5, #852).
+    MilkProbe {
+        view: crate::milk_probe::MilkProbeView,
+    },
+    /// What the milk probe measured for the steam that ended at `at_ms`
+    /// ([`SteamStopRecord::at_ms`](de1_domain::SteamStopRecord::at_ms)), ten
+    /// seconds after it stopped. Already filed on that stop.
+    MilkProbeRecorded {
+        #[typeshare(serialized_as = "I64")]
+        at_ms: i64,
+        record: de1_domain::MilkProbeRecord,
+    },
+    /// A thermometer's learned lead changed: the shell replaces its saved
+    /// [`CremaCore::milk_lead_json`](crate::CremaCore::milk_lead_json) as one
+    /// document (device-local, never in a backup).
+    MilkLeadChanged,
+    /// The connected milk thermometer answered: its first valid reading.
+    ThermometerReady {
+        info: de1_thermometer::ThermometerInfo,
+    },
+    /// The thermometer link looks dead. The shell drops the link and
+    /// reconnects (a fresh driver); steam stops on its timer.
+    ThermometerLinkDead {
+        reason: de1_thermometer::ThermometerLinkDeadReason,
+    },
     /// Steam eco mode engaged or disengaged. When it changes, an accompanying
     /// [`Command`] rewrites the DE1's steam target temperature.
     SteamEcoModeChanged {
@@ -604,6 +639,11 @@ pub enum Event {
         /// with no vessel on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<f32>,
+        /// Grams per second, while a recipe run under way weighs on this
+        /// scale (#877); `None` otherwise. The runner's flow, as
+        /// `ScaleReading`'s is on the cup scale.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flow: Option<f32>,
     },
     /// The vessel on a scale changed (#669): recognised, picked, put back,
     /// gone, or one that matches nothing went on.

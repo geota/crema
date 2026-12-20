@@ -1036,6 +1036,47 @@ fn a_preset_undo_never_carries_a_speed_onto_the_old_preset() {
     );
 }
 
+/// #1100: the link drops after the preset's write and before the speeds'.
+/// What the apply left is the preset's own speeds, from the export of the
+/// connection that ended, so the Undo gives the old ones back too.
+#[test]
+fn a_drop_after_the_preset_write_still_undoes_the_speeds() {
+    let mut core = ready();
+    core.grinder_apply(target(espresso(Some(1_100), None)), 500);
+    feed(&mut core, BASE, 550);
+    feed(&mut core, &ok_reply("selectPreset", 2), 600);
+    core.disconnect_grinder();
+    core.connect_grinder(NAME, &[]);
+    core.grinder_subscribed(20, 1_000);
+    core.set_grinder_link(Some(MOTTO.into()));
+    let on_espresso = reading("IDLE", 1_200, 30, 2);
+    run(
+        &mut core,
+        &[BASE, &on_espresso, PRESETS, &on_espresso],
+        1_100,
+    );
+    let mut writes = setting_writes(&core.grinder_apply_undo(1_600));
+    writes.extend(run(
+        &mut core,
+        &[
+            &ok_reply("selectPreset", -1),
+            &reading("IDLE", 1_000, 45, -1),
+            &ok_reply("grindRpm", 900),
+            &reading("IDLE", 900, 45, -1),
+            &ok_reply("feedingRpm", 40),
+        ],
+        1_700,
+    ));
+    assert_eq!(
+        writes,
+        [
+            r#"{"request":{"geneSetting":{"op":"set","data":{"selectPreset":-1}}}}"#,
+            r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":900}}}}"#,
+            r#"{"request":{"geneSetting":{"op":"set","data":{"feedingRpm":40}}}}"#,
+        ]
+    );
+}
+
 #[test]
 fn a_change_on_the_grinder_mid_apply_drops_the_steps_left() {
     let mut core = ready();

@@ -117,6 +117,8 @@ pub enum RelayFrame {
     Grinder { json: String },
     /// The hub's dose follow on its own (#667).
     DoseFollow { json: String },
+    /// The hub's milk probe on its own (#852).
+    MilkProbe { json: String },
     /// A who-drove-it notice.
     Event { text: String },
 }
@@ -192,6 +194,7 @@ impl From<RelayFrame> for app::Frame {
             RelayFrame::Config { json } => Self::Config { json },
             RelayFrame::Grinder { json } => Self::Grinder { json },
             RelayFrame::DoseFollow { json } => Self::DoseFollow { json },
+            RelayFrame::MilkProbe { json } => Self::MilkProbe { json },
             RelayFrame::Event { text } => Self::Event { text },
         }
     }
@@ -268,6 +271,7 @@ impl From<app::Frame> for RelayFrame {
             app::Frame::Config { json } => Self::Config { json },
             app::Frame::Grinder { json } => Self::Grinder { json },
             app::Frame::DoseFollow { json } => Self::DoseFollow { json },
+            app::Frame::MilkProbe { json } => Self::MilkProbe { json },
             app::Frame::Event { text } => Self::Event { text },
         }
     }
@@ -351,6 +355,6 @@ mod tests {
                 type_name: "x".into()
             }
         );
-        assert_eq!(relay_frame_types().len(), 21);
+        assert_eq!(relay_frame_types().len(), 22);
     }
 }

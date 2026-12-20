@@ -141,6 +141,7 @@ dependencies = [
  "de1-history",
  "de1-protocol",
  "de1-scale",
+ "de1-thermometer",
  "serde",
  "serde_json",
  "thiserror",
@@ -216,6 +217,15 @@ dependencies = [
 name = "de1-scale"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "typeshare-annotation",
+]
+
+[[package]]
+name = "de1-thermometer"
+version = "0.1.0"
+dependencies = [
+ "de1-device",
  "serde",
  "typeshare-annotation",
 ]

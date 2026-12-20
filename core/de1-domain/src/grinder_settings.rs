@@ -99,6 +99,61 @@ pub(crate) fn is_settings_key(key: &str) -> bool {
     SETTINGS_KEYS.contains(&key)
 }
 
+/// What the grinder is set to now (`live`), as a bag may keep it over its
+/// `stored` settings. A slot with no id (the export failed, or hasn't
+/// answered yet) is never stored: no later pick could select it, so the pick
+/// would be refused whole, speeds included (#1100). The stored preset stays
+/// when it is in that slot; else no preset is kept.
+pub(crate) fn settings_to_keep(
+    live: &GrinderSyncSettings,
+    stored: Option<&GrinderSyncSettings>,
+) -> GrinderSyncSettings {
+    let mut out = live.clone();
+    if let Some(p) = live
+        .preset
+        .as_ref()
+        .filter(|p| p.uid.is_none() && p.index != MANUAL_PRESET)
+    {
+        out.preset = stored
+            .and_then(|s| s.preset.clone())
+            .filter(|s| s.uid.is_some() && s.index == p.index);
+    }
+    out
+}
+
+/// The bag editor's settings (`edited` against `base`, what it opened on)
+/// onto `current`, the row's now: each part the editor changed, so a speed
+/// saved meanwhile stays (#1100). A changed preset brings the editor's
+/// speeds with it: they override that preset's own. When another preset was
+/// stored meanwhile, the editor's settings are taken whole: a speed typed
+/// for one preset never lands on another.
+pub(crate) fn merge_grinder_settings(
+    base: Option<&GrinderSyncSettings>,
+    edited: Option<&GrinderSyncSettings>,
+    current: Option<&GrinderSyncSettings>,
+) -> Option<GrinderSyncSettings> {
+    // As stored, so a part this build can't read merges like the rest.
+    let parts = |s: Option<&GrinderSyncSettings>| match s.map(serde_json::to_value) {
+        Some(Ok(Value::Object(m))) => m,
+        _ => Map::new(),
+    };
+    let whole = edited;
+    let (base, edited, mut out) = (parts(base), parts(edited), parts(current));
+    if base.get("preset") != out.get("preset") {
+        return whole.cloned();
+    }
+    let preset_changed = base.get("preset") != edited.get("preset");
+    let changed = |k: &str| base.get(k) != edited.get(k) || (preset_changed && is_settings_key(k));
+    out.retain(|k, _| edited.contains_key(k) || !changed(k));
+    for (k, v) in edited.iter().filter(|(k, _)| changed(k)) {
+        out.insert(k.clone(), v.clone());
+    }
+    if out.is_empty() {
+        return None;
+    }
+    coerce_grinder_settings(&Value::Object(out))
+}
+
 fn read_rpm(v: &Value) -> Option<u32> {
     v.as_u64().and_then(|n| u32::try_from(n).ok())
 }

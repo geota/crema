@@ -3603,6 +3603,39 @@ export type Event =
 	record: SteamStopRecord;
 }}
 	/**
+	 * The milk probe changed: its reading, the target, or where its steam
+	 * stop stands (milk-probes spec §3.5, #852).
+	 */
+	| { type: "MilkProbe", content: {
+	view: MilkProbeView;
+}}
+	/**
+	 * What the milk probe measured for the steam that ended at `at_ms`
+	 * ([`SteamStopRecord::at_ms`](de1_domain::SteamStopRecord::at_ms)), ten
+	 * seconds after it stopped. Already filed on that stop.
+	 */
+	| { type: "MilkProbeRecorded", content: {
+	at_ms: number;
+	record: MilkProbeRecord;
+}}
+	/**
+	 * A thermometer's learned lead changed: the shell replaces its saved
+	 * [`CremaCore::milk_lead_json`](crate::CremaCore::milk_lead_json) as one
+	 * document (device-local, never in a backup).
+	 */
+	| { type: "MilkLeadChanged", content?: undefined }
+	/** The connected milk thermometer answered: its first valid reading. */
+	| { type: "ThermometerReady", content: {
+	info: ThermometerInfo;
+}}
+	/**
+	 * The thermometer link looks dead. The shell drops the link and
+	 * reconnects (a fresh driver); steam stops on its timer.
+	 */
+	| { type: "ThermometerLinkDead", content: {
+	reason: ThermometerLinkDeadReason;
+}}
+	/**
 	 * Steam eco mode engaged or disengaged. When it changes, an accompanying
 	 * [`Command`] rewrites the DE1's steam target temperature.
 	 */
@@ -3648,6 +3681,12 @@ export type Event =
 	 * with no vessel on.
 	 */
 	net?: number;
+	/**
+	 * Grams per second, while a recipe run under way weighs on this
+	 * scale (#877); `None` otherwise. The runner's flow, as
+	 * `ScaleReading`'s is on the cup scale.
+	 */
+	flow?: number;
 }}
 	/**
 	 * The vessel on a scale changed (#669): recognised, picked, put back,
@@ -7615,6 +7654,162 @@ export interface MigrationGate {
 	settingsQuarantined?: boolean;
 }
 
+/** Why the probe stop gave up for the rest of the session. */
+export enum MilkDisarmReason {
+	/** The probe's link was lost: "Probe lost · stopping on the timer" (P4). */
+	ProbeLost = "ProbeLost",
+	/**
+	 * The reading fell [`DROP_DISARM_C`] below its peak while steam flowed:
+	 * "Probe reading dropped · check it's in the milk".
+	 */
+	ReadingDropped = "ReadingDropped",
+}
+
+/** When and why the probe stop disarmed. */
+export interface MilkDisarm {
+	/** Why. */
+	reason: MilkDisarmReason;
+	/** On the flowing clock, seconds. */
+	at_s: number;
+}
+
+/** Where the reading comes from (spec §3.1). */
+export enum ProbeSource {
+	/** The Bengle's wired probe, read from the `0xA013` sample. */
+	BengleWired = "BengleWired",
+	/** A Decent Temp BLE thermometer. */
+	DecentTemp = "DecentTemp",
+	/** A MEATER BLE thermometer. */
+	Meater = "Meater",
+}
+
+/** Who stops steam on temperature this session (spec §3.2's table). */
+export enum MilkStopPath {
+	/** No probe stop: no probe, or no target. The DE1 timer stops. */
+	Off = "Off",
+	/**
+	 * The Bengle stops by itself on `TargetMilkTemp`; the app only backs it
+	 * up at `target + 2 °C` held 1 s.
+	 */
+	Firmware = "Firmware",
+	/** Crema requests Idle when the probe reaches the target. */
+	App = "App",
+	/**
+	 * The app stop isn't verified on this machine (a GHC DE1, P7): Crema
+	 * shows the reading and a Stop now cue, and the timer stops.
+	 */
+	ObserveOnly = "ObserveOnly",
+}
+
+/** Why steam stopped, for the record (spec §3.6). */
+export enum MilkStopCause {
+	/** Crema's probe stop (app path). */
+	Probe = "Probe",
+	/** Crema's backup on the firmware path. */
+	ProbeBackup = "ProbeBackup",
+	/**
+	 * Inferred: the session ended by itself on the firmware path with the
+	 * reading within [`FIRMWARE_INFER_C`] of the target, before the timer.
+	 */
+	Firmware = "Firmware",
+	/** The DE1 timer. */
+	Timer = "Timer",
+	/** The user's Stop. */
+	User = "User",
+	/** The machine, for another reason (its own button, an error). */
+	Machine = "Machine",
+}
+
+/** The probe part of a steam record (spec §3.6). */
+export interface MilkProbeRecord {
+	/** The probe. */
+	source: ProbeSource;
+	/**
+	 * The battery, percent, when the thermometer reports one (MEATER). The
+	 * caller fills it.
+	 */
+	battery_pct?: number;
+	/** The Bengle firmware version, when known. The caller fills it. */
+	firmware_version?: string;
+	/** The path the session took. */
+	path: MilkStopPath;
+	/** The target, °C. */
+	target_c?: number;
+	/** The lead the app path used, seconds. */
+	lead_s: number;
+	/** Why steam stopped. */
+	stop: MilkStopCause;
+	/**
+	 * What the probe read when steam stopped flowing: the session's Finish
+	 * (P6). Interpolated between the readings around the stop.
+	 */
+	reading_at_stop_c?: number;
+	/**
+	 * The highest reading in the [`PEAK_WINDOW`] after the stop: the
+	 * carryover (P6).
+	 */
+	peak_after_stop_c?: number;
+	/** Whether and when the probe stop disarmed. */
+	disarmed?: MilkDisarm;
+}
+
+/** Where the milk probe stands, for the Steam card (spec §3.5). */
+export enum MilkProbeStatus {
+	/** No probe connected, or it hasn't read anything yet. */
+	NoProbe = "NoProbe",
+	/** A probe reads, and no steam session is running. */
+	Ready = "Ready",
+	/**
+	 * A steam session runs with no probe stop: no target, or a probe that
+	 * came without one.
+	 */
+	Off = "Off",
+	/** Steam isn't flowing yet, or paused. */
+	Waiting = "Waiting",
+	/** No two fresh readings agree yet. */
+	NoReading = "NoReading",
+	/** "Probe reading stale". */
+	Stale = "Stale",
+	/** "Probe already at 58 °C · stopping on the timer". */
+	ProbeHot = "ProbeHot",
+	/** Steam has just begun. */
+	Settling = "Settling",
+	/** The stop is armed. */
+	Armed = "Armed",
+	/** The probe reached the target and Crema asked the DE1 to stop. */
+	Stopping = "Stopping",
+	/** The target is reached and Crema may not stop this machine: "Stop now". */
+	StopNow = "StopNow",
+	/** "Probe lost · stopping on the timer". */
+	ProbeLost = "ProbeLost",
+	/** "Probe reading dropped · check it's in the milk". */
+	ReadingDropped = "ReadingDropped",
+}
+
+/** The milk probe as the Steam card shows it. A remote shows the hub's. */
+export interface MilkProbeView {
+	/** Where it stands. */
+	status: MilkProbeStatus;
+	/** The selected probe. */
+	source?: ProbeSource;
+	/** Its battery, percent, when it reports one (MEATER). */
+	batteryPct?: number;
+	/** What it reads now, °C; absent once the reading is old. */
+	milkC?: number;
+	/** Where steam stops, °C: the running session's, else the next one's. */
+	targetC?: number;
+	/**
+	 * Who stops steam: the running session's path, else what the next one
+	 * would take now.
+	 */
+	path: MilkStopPath;
+	/**
+	 * The Bengle doesn't hold the target yet: "Bengle stops at 60 °C from
+	 * the next steam".
+	 */
+	firmwarePending: boolean;
+}
+
 /**
  * One selectable display/behaviour mode a scale exposes.
  * 
@@ -8568,12 +8763,16 @@ export interface ResolvedTarget {
 	storedG: number;
 	/** Whether it follows this cup's dose (ratio mode, a Bloom or Pour total). */
 	scaled: boolean;
-	/** The scale's role, as the step names it. */
+	/**
+	 * The scale's role, as the step names it. Every target of a recipe that
+	 * weighs on the dose scale ([`recipe_weighs_on`]) is on the dose scale.
+	 */
 	on: DeviceRole;
 	/**
 	 * The scale it is weighed on now: its role, else the cup scale; `None`
 	 * = no scale, so the step waits for a tap. Its role when the scales
-	 * aren't known.
+	 * aren't known, or when the recipe weighs on the dose scale: such a run
+	 * waits for that scale and never takes the other one instead.
 	 */
 	weighedOn?: DeviceRole;
 }
@@ -8809,6 +9008,11 @@ export interface RecipeEditorView {
 	icon?: string;
 	chain: ChainLink[];
 	needs: DeviceRole[];
+	/**
+	 * The scale it weighs on, when the recipe may choose one: no step needs
+	 * the machine. `None` = no choice, the cup scale.
+	 */
+	weighOn?: DeviceRole;
 	page: RecipePage;
 	brew?: HandBrewView;
 	steps: StepView[];
@@ -8999,6 +9203,11 @@ export interface RecipeRunView {
 	recipeName: string;
 	phase: RunPhase;
 	page: RecipePage;
+	/**
+	 * The scale the run weighs on ([`recipe_weighs_on`]): whose readings it
+	 * takes, whose weight the runner shows and whose loss it speaks of.
+	 */
+	weighsOn?: DeviceRole;
 	/** The current step's id. */
 	current?: string;
 	steps: StepView[];
@@ -11287,6 +11496,12 @@ export interface SteamStopRecord {
 	/** The timeout was Crema's, from the milk weight. */
 	fromMilk: boolean;
 	by: SteamStopBy;
+	/**
+	 * What the milk probe measured and did, when one was selected
+	 * (milk-probes spec §3.6). Filled in once the peak after the stop is
+	 * known, [`PEAK_WINDOW`](crate::milk_stop::PEAK_WINDOW) after the stop.
+	 */
+	milkProbe?: MilkProbeRecord;
 }
 
 /** What a load did, for the "Your 3 guided brews are recipes now" notice. */
@@ -12341,7 +12556,8 @@ export enum EditRefusal {
 	NeedsProfile = "needsProfile",
 	/**
 	 * A number that isn't finite, or below zero; a target of 0 g; settings
-	 * that aren't an object; fields that don't make a recipe.
+	 * that aren't an object; a device that isn't a scale; fields that don't
+	 * make a recipe.
 	 */
 	BadValue = "badValue",
 }
@@ -13102,6 +13318,13 @@ export type RecipeEditOp =
 	| { type: "setUsually", content: {
 	coffee?: UsualCoffee;
 	grinderId?: string;
+}}
+	/**
+	 * The scale a recipe with no machine step weighs on (DECISIONS X48):
+	 * the cup scale or the dose scale.
+	 */
+	| { type: "setWeighOn", content: {
+	on: DeviceRole;
 }}
 	/** One grinder model's settings, a JSON object; `None` removes them. */
 	| { type: "setGrinderSettings", content: {
