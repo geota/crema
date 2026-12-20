@@ -206,22 +206,37 @@ fn the_first_pour_locks_it_too_and_done_spends_it() {
     assert!(core.user_session.cup.dose_reading.unwrap().spent);
 }
 
+/// The scale gave the number, whatever its age, so the record never says the
+/// person typed it ("Update … from this" ticks a typed dose).
 #[test]
-fn a_weigh_past_its_window_is_a_typed_dose_unless_a_run_holds_it() {
-    let half_hour = 31 * 60_000;
-    let mut core = core();
-    weigh(&mut core, 16.5, 1_000);
-    arm(&mut core, v60("ratio"), 2_000);
-    let _ = core.on_tick(half_hour);
-    assert_eq!(dose(&core), (16.5, CupDoseFrom::Typed));
-
-    let mut core = self::core();
-    weigh(&mut core, 16.5, 1_000);
-    arm(&mut core, v60("ratio"), 2_000);
-    act(&mut core, RunActionKind::Start, 2_100);
-    let _ = core.on_tick(half_hour);
-    assert_eq!(dose(&core), (16.5, CupDoseFrom::Scale));
-    assert_eq!(core.user_session.cup.changes.dose, None);
+fn a_weigh_past_its_window_is_still_weighed() {
+    let past = 31 * 60_000;
+    for started in [false, true] {
+        let mut core = core();
+        let daily = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
+        let _ = core.set_desired_profile(
+            Some(&daily),
+            &de1_domain::CupChanges::default(),
+            Duration::ZERO,
+        );
+        weigh(&mut core, 16.5, 1_000);
+        arm(&mut core, v60("ratio"), 2_000);
+        if started {
+            act(&mut core, RunActionKind::Start, 2_100);
+        }
+        let _ = core.on_tick(past);
+        assert_eq!(dose(&core), (16.5, CupDoseFrom::Scale), "started {started}");
+        // The window itself is as it was, but for a run that holds the weigh.
+        let typed = (!started).then_some(16.5);
+        assert_eq!(core.user_session.cup.changes.dose, typed);
+        // Armed after the window, or weighed again: still the scale's.
+        if !started {
+            arm(&mut core, v60("ratio"), past + 1_000);
+            assert_eq!(dose(&core), (16.5, CupDoseFrom::Scale));
+            weigh(&mut core, 15.5, past + 2_000);
+            assert_eq!(dose(&core), (15.5, CupDoseFrom::Scale));
+        }
+    }
 }
 
 #[test]
