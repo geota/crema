@@ -322,7 +322,7 @@ impl CremaCore {
     ) -> Option<bool> {
         self.invalidate_prepared_state();
         let issued = if state == MachineState::Idle || self.guard() == Guard::Clear {
-            self.request_guard.held = None;
+            self.clear_held_request();
             self.request_state(state, initiator, out).then_some(true)
         } else {
             // A runner Start binds the request it holds after this.
@@ -391,7 +391,7 @@ impl CremaCore {
                     // Espresso goes out: the start is the machine's now.
                     self.recipe_shot_binding = None;
                 }
-                self.request_guard.held = None;
+                self.clear_held_request();
                 // The release keeps the request's standing: the machine is
                 // still in the state it was tapped in (a change drops it, and
                 // the user hears), so the user's intent still stands. A power
@@ -531,7 +531,7 @@ impl CremaCore {
                 .held
                 .is_some_and(|held| held.intent == Some(intent))
         {
-            self.request_guard.held = None;
+            self.clear_held_request();
         }
     }
 
@@ -673,10 +673,17 @@ impl CremaCore {
         self.drop_left_shot_start();
     }
 
+    /// Nothing is held any more, so no runner's Start is bound to it either:
+    /// left behind, a remote's would ask for a tick in the past for good. The
+    /// only place that empties the slot.
+    fn clear_held_request(&mut self) -> Option<Held> {
+        self.recipe_pour_binding = None;
+        self.request_guard.held.take()
+    }
+
     /// Drop the held request, and the power intent it carries.
     fn take_held_request(&mut self) {
-        self.recipe_pour_binding = None;
-        if let Some(id) = self.request_guard.held.take().and_then(|held| held.intent) {
+        if let Some(id) = self.clear_held_request().and_then(|held| held.intent) {
             self.power_request_issued(id, None);
         }
     }

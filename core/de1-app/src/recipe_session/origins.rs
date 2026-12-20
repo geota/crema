@@ -409,11 +409,19 @@ impl CremaCore {
     }
 
     /// When a remote's waiting Start is to be dropped: just past its tap's
-    /// last fresh moment.
+    /// last fresh moment. Only while that Start does wait.
     pub(crate) fn remote_start_deadline(&self) -> Option<Duration> {
-        [&self.recipe_shot_binding, &self.recipe_pour_binding]
+        let shot = self
+            .recipe_shot_binding
+            .as_ref()
+            .filter(|_| self.start_running());
+        let pour = self
+            .recipe_pour_binding
+            .as_ref()
+            .filter(|_| self.request_held());
+        [shot, pour]
             .into_iter()
-            .filter_map(|binding| binding.as_ref()?.fresh_until())
+            .filter_map(|binding| binding?.fresh_until())
             .min()
             .map(|until| until + Duration::from_millis(1))
     }
