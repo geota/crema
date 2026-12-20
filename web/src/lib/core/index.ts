@@ -29,6 +29,7 @@ import type {
 	GrinderUuids,
 	ScaleCapabilities,
 	ScaleUuids,
+	ThermometerUuids,
 	DoseFollowView,
 	TimedSample,
 	WeightChipView
@@ -593,6 +594,25 @@ export interface CremaCore {
 	 * scale it follows. Synchronous.
 	 */
 	weightChip(nowMs: number, recipeRun: boolean): WeightChipView;
+	/**
+	 * Connect a BLE milk thermometer from its discovered GATT `serviceUuids`
+	 * (#854). Resolves to its model id, or `undefined` if Crema knows none.
+	 * `deviceId` is the browser's id for it: its learned lead is kept under
+	 * it. A fresh driver each call: every connect and reconnect makes one.
+	 */
+	connectThermometer(deviceId: string, serviceUuids: readonly string[]): Promise<string | undefined>;
+	/** Subscribed to its readings at `nowMs`: the first-reading deadline runs from here. */
+	thermometerSubscribed(nowMs: number): Promise<void>;
+	/** The thermometer link dropped: a running probe stop disarms. */
+	disconnectThermometer(): Promise<CoreOutput>;
+	/** The connected thermometer's GATT UUIDs, or `undefined` with none. */
+	thermometerUuids(): Promise<ThermometerUuids | undefined>;
+	/** The Steam card's "Stop at", °C; `null` turns the probe stop off. */
+	setMilkStopTarget(targetC: number | null): Promise<CoreOutput>;
+	/** Every thermometer's learned lead, one document to save whole. */
+	milkLeadJson(): Promise<string>;
+	/** Load the saved {@link milkLeadJson} document. */
+	loadMilkLeadJson(json: string | null): Promise<void>;
 	/**
 	 * Identify and connect a grinder from its BLE `advertisedName` and the
 	 * discovered GATT `serviceUuids`. Resolves to its model id (the grinder
@@ -1644,6 +1664,28 @@ async function createCore(): Promise<CremaCore> {
 		setWallClock(nowMs, wallMs) {
 			bridge.set_wall_clock(BigInt(Math.max(0, Math.round(nowMs))), BigInt(Math.max(0, Math.round(wallMs))));
 		},
+		async connectThermometer(deviceId, serviceUuids) {
+			return bridge.connect_thermometer(deviceId, [...serviceUuids]);
+		},
+		async thermometerSubscribed(nowMs) {
+			bridge.thermometer_subscribed(nowMs);
+		},
+		async disconnectThermometer() {
+			return parseOutput(bridge.disconnect_thermometer());
+		},
+		async thermometerUuids() {
+			const raw = bridge.thermometer_uuids();
+			return raw === undefined ? undefined : (JSON.parse(raw) as ThermometerUuids);
+		},
+		async setMilkStopTarget(targetC) {
+			return parseOutput(bridge.set_milk_stop_target(targetC ?? undefined));
+		},
+		async milkLeadJson() {
+			return bridge.milk_lead_json();
+		},
+		async loadMilkLeadJson(json) {
+			bridge.load_milk_lead_json(json ?? undefined);
+		},
 		async connectGrinder(advertisedName, serviceUuids) {
 			return bridge.connect_grinder(advertisedName, [...serviceUuids]);
 		},
@@ -2145,7 +2187,8 @@ export type {
 	GrinderUuids,
 	GrindSession
 } from './crema-core';
-export { FollowStatus, GrinderLinkDeadReason, GrinderState } from './crema-core';
+export { FollowStatus, GrinderLinkDeadReason, GrinderState, ThermometerLinkDeadReason } from './crema-core';
+export type { MilkProbeView, ThermometerUuids } from './crema-core';
 export type { GrinderFollowView } from './crema-core';
 export type { CupChanges, ProfileSyncStatus } from './crema-core';
 export type {

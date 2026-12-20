@@ -73,6 +73,7 @@ class NoSecretsInLogsTest {
         val remoteDir = Files.createTempDirectory("remote").toFile()
         val hub = controller("hub", store(hubDir))
         val remote = controller("remote", store(remoteDir))
+        saveFreeHubPort(ApplicationProvider.getApplicationContext<Application>().filesDir)
         hub.setHubMode(true)
         runBlocking { eventually(what = "the hub listening") { lines.any { "LAN relay listening" in it } } }
         val port = lines.first { "LAN relay listening" in it }.substringAfterLast(":").toInt()

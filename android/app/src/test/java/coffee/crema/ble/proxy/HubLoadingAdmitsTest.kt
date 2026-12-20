@@ -14,7 +14,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
-import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertEquals
@@ -44,12 +43,11 @@ class HubLoadingAdmitsTest {
     @Test
     fun `a restarting hub admits a paired remote that dials at once`() = VmHarness.holdingStartupLoad { release ->
         val files = VmHarness.app().filesDir
-        val port = ServerSocket(0).use { it.localPort }
         // The hub's last run: Hub mode, the relay on `port`, the remote pinned.
         val (hubStore, hubKeys) = VmHarness.relayStore()
         val remote = RelayKeys.generate()
         hubStore.pinRemote(RelayRemotePin(remote.deviceId(), RelayKeyStore.b64(remote.publicKey()), "Phone", SCOPE_CONTROL, pairedAtMs = 1))
-        File(files, "relayPort").writeText("$port")
+        val port = saveFreeHubPort(files)
         File(files, "prefs.json").writeText("""{"proxyRole":"primary"}""")
         VmHarness.build(store) // its startup load is held: the prefs haven't loaded
 
