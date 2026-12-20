@@ -41,6 +41,8 @@
 		menu?: SplitButtonItem[];
 	} = $props();
 
+	/** A number stays on its unit's line: "29 s". */
+	const unbroken = (text: string): string => text.replace(/(\d) (?=\S)/g, '$1\u00a0');
 	const name = $derived(view.name || 'This recipe');
 	const deletedOn = $derived(
 		view.deletedAt != null
@@ -70,7 +72,7 @@
 						<span class="rsec-ic"><Glyph aria-hidden="true" /></span>
 						<div class="rsec-text">
 							<div class="rsec-t">{p.title}</div>
-							<div class="rsec-v">{#each p.value as t, i (i)}<span class={{ quiet: t.quiet }}>{t.text}</span>{/each}</div>
+							<div class="rsec-v">{#each p.value as t, i (i)}<span class={{ quiet: t.quiet }}>{unbroken(t.text)}</span>{/each}</div>
 							{#if p.note}<div class="rsec-s">{p.note}</div>{/if}
 						</div>
 						{#if p.shotId === rowId}

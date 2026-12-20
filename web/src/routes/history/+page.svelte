@@ -152,7 +152,8 @@
 	import { RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 	import SaveAsRecipeSheet from '#lib/components/recipes/SaveAsRecipeSheet.svelte';
 	import UpdateRecipeSheet from '#lib/components/recipes/UpdateRecipeSheet.svelte';
-	import { mintRecipeId, recipeFromPlan, runDetailView, runShotIds, saveAsRecipePlan, type RecipeDocJson, type RunRecordJson, type SaveSource } from '#lib/brew/recipe-doc.js';
+	import { mintRecipeId, recipeFromPlan, runShotIds, saveAsRecipePlan, type RecipeDocJson, type RunRecordJson, type SaveSource } from '#lib/brew/recipe-doc.js';
+	import { legacyRunSection, runSection } from '#lib/history/run-detail.js';
 	import { brewRecipe, mayBrewRecipe } from '#lib/brew/load-verdict.js';
 	import { getRecipeStore, isBuiltinRecipe } from '#lib/brew/recipes.svelte.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
@@ -1382,7 +1383,7 @@
 		return doc ? { name: String(doc.name || run.recipeName || 'recipe') } : null;
 	});
 	/** A guided brew from before recipes (§4.5): its stage marks, once read. */
-	let legacyRow = $state.raw<{ id: string; row: unknown } | null>(null);
+	let legacyRow = $state.raw<StoredShot | null>(null);
 	const legacyId = $derived(
 		RECIPE_BOOT_ENABLED && selected && !selected.run && selected.recipeName?.trim() ? selected.id : null
 	);
@@ -1393,28 +1394,16 @@
 		void store
 			.loadShot(id)
 			.then((s) => {
-				if (stale || !s) return;
-				const { recipeName, brewSeries, record } = s;
-				const row = { recipeName, brewSeries: { stageMarks: brewSeries?.stageMarks ?? [] }, record: { duration: record.duration } };
-				legacyRow = { id, row };
+				if (!stale && s) legacyRow = s;
 			})
 			.catch(() => undefined);
 		return () => (stale = true);
 	});
 	/** The selected row's Recipe section (§4.6); null = it has none, or its run can't be read. */
 	const runView = $derived.by(() => {
-		try {
-			if (legacyId) return legacyRow?.id === legacyId ? runDetailView({ row: legacyRow.row }, recipes.detailRows) : null;
-			const run = runOfRow && runOfRow.runId === selectedRunId ? runOfRow.run : null;
-			if (!run) return null;
-			const shots = runShotIds(run).flatMap((id) => {
-				const s = liveShot(store.get(id));
-				return s ? [{ id, profileName: s.profileName, yieldTarget: s.yieldTarget, metadata: s.metadata, duration: s.record.duration }] : [];
-			});
-			return runDetailView({ run, shots }, recipes.detailRows);
-		} catch {
-			return null;
-		}
+		if (legacyId) return legacyRow?.id === legacyId ? legacyRunSection(legacyRow, recipes.detailRows) : null;
+		const run = runOfRow && runOfRow.runId === selectedRunId ? runOfRow.run : null;
+		return run && runSection(run, (id) => liveShot(store.get(id)), recipes.detailRows);
 	});
 	const recipeRun = $derived.by(() => {
 		const view = runView;
