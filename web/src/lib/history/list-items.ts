@@ -7,6 +7,7 @@
  * stands in until the first measurement.
  */
 
+import type { RunRowView } from '#lib/core/crema-core.js';
 import type { ShotRow } from './model';
 import { groupShots } from './phone-list';
 import { SPARK_POINTS } from './spark';
@@ -23,6 +24,8 @@ export type ListItem =
 			readonly note: boolean;
 			/** 1-based place among the rows, headings not counted. */
 			readonly pos: number;
+			/** A sample's recipe line, to measure; the list's own rows ask {@link RunRows}. */
+			readonly recipe?: RunRowView;
 	  }
 	/**
 	 * A row whose page hasn't loaded (#310 W2, SPEC §7 rule 2): drawn as a
@@ -36,10 +39,20 @@ export type ListItem =
 			readonly pos: number;
 	  };
 
+/** A row's height with neither extra line, with its note, with its recipe's parts line, and with both. */
+export interface LineHeights {
+	row: number;
+	note: number;
+	parts: number;
+	both: number;
+}
+
+const lineKey = (note: boolean, parts: boolean): keyof LineHeights => (note ? (parts ? 'both' : 'note') : parts ? 'parts' : 'row');
+
 /** An item's height in px for each kind and layout, the gap below it included. */
 export interface RowHeights {
-	wide: { row: number; note: number };
-	phone: { row: number; note: number; head: number };
+	wide: LineHeights;
+	phone: LineHeights & { head: number };
 }
 
 /**
@@ -47,8 +60,8 @@ export interface RowHeights {
  * (and where nothing can be measured).
  */
 export const ROW_HEIGHTS: Readonly<{ wide: Readonly<RowHeights['wide']>; phone: Readonly<RowHeights['phone']> }> = {
-	wide: { row: 60, note: 78 },
-	phone: { row: 78, note: 98, head: 34 }
+	wide: { row: 60, note: 78, parts: 78, both: 96 },
+	phone: { row: 78, note: 98, parts: 98, both: 118, head: 34 }
 };
 
 /** A fresh, writable copy of {@link ROW_HEIGHTS}, for a page to measure into. */
@@ -66,6 +79,12 @@ export const ROW_GAP = 2;
  * at 1280 px wide (462 px inside) stays on one line at the default size.
  */
 export const STACK_BELOW = 440;
+
+/**
+ * Below this, a recipe's row leaves its ratio out, so its name and steps get
+ * the room. The 480 px list at 1280 px wide is below it.
+ */
+export const RECIPE_RATIO_FROM = 600;
 
 /** The one-line note a row shows: the plan when set, else the tasting notes. */
 export function rowNote(shot: ShotRow): string {
@@ -97,18 +116,20 @@ export function listItems(
 	return out;
 }
 
-/** An item's height in the layout. */
-export function rowHeight(item: ListItem, phone: boolean, heights: RowHeights = ROW_HEIGHTS): number {
+/**
+ * An item's height in the layout. `parts`: room for its recipe's parts line,
+ * kept for every row in a run, so a row doesn't change height once its run is read.
+ */
+export function rowHeight(item: ListItem, phone: boolean, heights: RowHeights = ROW_HEIGHTS, parts = false): number {
 	if (item.kind === 'head') return heights.phone.head;
 	const h = phone ? heights.phone : heights.wide;
-	return item.note ? h.note : h.row;
+	return h[lineKey(item.note, parts)];
 }
 
 /** Record a measured sample: `px` becomes the height of every item of `sample`'s kind in the layout. */
 export function setRowHeight(heights: RowHeights, phone: boolean, sample: ListItem, px: number): void {
 	if (sample.kind === 'head') heights.phone.head = px;
-	else if (phone) heights.phone[sample.note ? 'note' : 'row'] = px;
-	else heights.wide[sample.note ? 'note' : 'row'] = px;
+	else heights[phone ? 'phone' : 'wide'][lineKey(sample.note, sample.kind === 'row' && !!sample.recipe)] = px;
 }
 
 /** A spark the sample rows draw: a flat line, since only the chart's box matters. */
@@ -131,16 +152,18 @@ function sampleRow(id: string, note: string | null): ShotRow {
 
 /**
  * One item of each kind the layout draws, to render hidden and measure:
- * a row, a row with its note, and at phone width a day heading. The keys
+ * a row, a row with its note, its recipe's parts line or both, and at phone
+ * width a day heading. The keys
  * name the layout, so a layout change draws (and measures) them afresh.
  */
 export function rowSamples(phone: boolean): ListItem[] {
 	const layout = phone ? 'phone' : 'wide';
-	const row = (note: boolean): ListItem => {
-		const key = `sample:${layout}:${note ? 'note' : 'row'}`;
-		return { kind: 'row', key, row: sampleRow(key, note ? 'A sample note' : null), note, pos: 0 };
+	const row = (note: boolean, parts: boolean): ListItem => {
+		const key = `sample:${layout}:${lineKey(note, parts)}`;
+		const recipe = parts ? { name: 'Sample recipe', tags: [], parts: '+ milk 100 g' } : undefined;
+		return { kind: 'row', key, row: sampleRow(key, note ? 'A sample note' : null), note, pos: 0, recipe };
 	};
-	const out = [row(false), row(true)];
+	const out = [row(false, false), row(true, false), row(false, true), row(true, true)];
 	if (phone) out.push({ kind: 'head', key: 'sample:phone:head', label: 'Today' });
 	return out;
 }

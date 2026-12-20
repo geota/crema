@@ -27,7 +27,7 @@ import type {
 	StoreLoadNotes
 } from '#lib/core/crema-core.js';
 import { BrewStepKind, PickerLayout, PickerRole, StepAdvance } from '#lib/core/crema-core.js';
-import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView } from '#lib/core/crema-core.js';
+import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView, RunDetailRecipe } from '#lib/core/crema-core.js';
 import {
 	followOtherTabs,
 	isJsonObject,
@@ -433,6 +433,21 @@ export class RecipeStore {
 	/** Whether no recipe has this id any more: deleted, and not a built-in. */
 	isGone(id: string): boolean {
 		return !isBuiltinRecipe(id) && !this.rows.some((r) => r.id === id && r.deletedAt == null);
+	}
+
+	/**
+	 * Every recipe, deleted ones and built-ins too, as History's Recipe
+	 * section asks (§4.6). Null when the library couldn't be read: that says
+	 * nothing about a recipe.
+	 */
+	get detailRows(): RunDetailRecipe[] | null {
+		if (this.frozen) return null;
+		return [
+			...this.views.flatMap((v) =>
+				v.id ? [{ id: v.id, name: v.name ?? '', deletedAt: v.deletedAt ?? undefined, unreadable: v.opaque }] : []
+			),
+			...builtinRecipes().map((r) => ({ id: r.id, name: r.name, unreadable: false }))
+		];
 	}
 
 	/**

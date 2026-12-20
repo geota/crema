@@ -1,6 +1,7 @@
 package coffee.crema.ui.phone
 
 import coffee.crema.core.ConfirmAction
+import coffee.crema.ui.recipes.historyShotTime
 import coffee.crema.ui.liveGrinders
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -237,6 +238,7 @@ fun PhoneHistoryScreen(
     coffee.crema.ui.recipes.SaveAsRecipeSheet(vm, onOpened = openRecipeEditor)
     coffee.crema.ui.recipes.UpdateRecipeSheet(vm.recipeUpdates)
     val updatable = coffee.crema.ui.recipes.rememberUpdatableRecipe(vm, detail, ui)
+    val runSection = coffee.crema.ui.recipes.rememberRunSection(vm, detail, ui)
     if (detail != null) {
         BackHandler { detailId = null }
         PhoneShotDetail(
@@ -262,8 +264,23 @@ fun PhoneHistoryScreen(
             onDownloadCapture = { exportScope.launch { vm.shotCaptureFile(detail.id)?.let { (name, text) -> launchSave(name, text) } } },
             onLogAgain = { openLogBrew(detail) },
             onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, detail.id, openRecipeEditor) }.takeIf { ui.recipeRun.onRecipes },
-            updateRecipe = updatable,
-            onUpdateRecipe = { vm.startRecipeUpdate(detail.id) },
+            runSection = runSection,
+            runActions = coffee.crema.ui.recipes.RunSectionActions(
+                shotTime = ui::historyShotTime,
+                onOpenShot = { id ->
+                    val go = { detailId = id }
+                    phoneLeaveGuard?.leaveThen(go) ?: go()
+                },
+                // Only picks; asked first, so a refusal costs no unsaved edits.
+                onMakeAgain = { id ->
+                    val go = { if (vm.makeAgain(id)) onNav("brew") }
+                    if (vm.mayMakeAgain(id)) phoneLeaveGuard?.leaveThen(go) ?: go()
+                },
+                updateRecipe = updatable,
+                onUpdateRecipe = { vm.startRecipeUpdate(detail.id) },
+                onEditRecipe = { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, it); openRecipeEditor() },
+                onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, detail.id, openRecipeEditor) },
+            ),
         )
         return
     }
@@ -837,9 +854,9 @@ private fun PhoneShotDetail(
     onLogAgain: (() -> Unit)? = null,
     /** Save as recipe (recipes-unified §6.1): the Includes sheet; null without the recipe boot. */
     onSaveAsRecipe: (() -> Unit)? = null,
-    /** "Update … from this" (recipes-unified §4.6): the name of the recipe this row's run can update; null = not offered. */
-    updateRecipe: String? = null,
-    onUpdateRecipe: () -> Unit = {},
+    /** The row's Recipe section (recipes-unified §4.6), and what its buttons do; null = not in a run. */
+    runSection: coffee.crema.ui.recipes.RunSection? = null,
+    runActions: coffee.crema.ui.recipes.RunSectionActions? = null,
 ) {
     val tel = CremaTheme.telemetry
     // Brew Log rows (issue #10).
@@ -998,6 +1015,8 @@ private fun PhoneShotDetail(
                     )
                 }
             }
+
+            if (runSection != null && runActions != null) coffee.crema.ui.recipes.RunSectionCard(runSection, runActions, phone = true)
 
             // Chart card + legend. Brew rows (issue #10): a guided session
             // draws its weight curve with stage bands; a manual log shows no
@@ -1328,6 +1347,12 @@ private fun PhoneShotDetail(
             sub = if (unsaved) "Back to the saved shot" else "Nothing to discard",
             disabled = !unsaved,
         ) { edits.discard(shot.id) }
+        // The Recipe section's ⋯, here on a phone.
+        val recipeItems = if (runSection != null && runActions != null) {
+            coffee.crema.ui.recipes.recipeMenu(runSection, runActions).map { SheetItem(it.icon, it.label) { it.onClick() } }
+        } else {
+            emptyList()
+        }
         CremaOverflowSheet(
             title = shotTitle(shot) + " · " + remember(shot.completedAtMs) {
                 java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(shot.completedAtMs))
@@ -1337,8 +1362,8 @@ private fun PhoneShotDetail(
                     // Brew rows (issue #10): the machine + Visualizer actions
                     // don't apply — logged brews are local-only.
                     add(SheetItem("download-simple", "Download brew", sub = "Community v2 (.shot.json)") { onExport() })
-                    updateRecipe?.let { add(SheetItem("arrow-right", "Update $it from this", sub = "Choose what this cup should change") { onUpdateRecipe() }) }
-                    onSaveAsRecipe?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its method, dose, water and pours") { it() }) }
+                    recipeItems.forEach(::add)
+                    onSaveAsRecipe?.takeIf { runSection == null }?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its method, dose, water and pours") { it() }) }
                     add(pinSheetItem(shot) { vm.setShotPinned(shot.id, it) })
                     add(SheetItem(divider = true))
                     add(discardItem)
@@ -1346,8 +1371,8 @@ private fun PhoneShotDetail(
                     return@buildList
                 }
                 add(SheetItem("arrow-counter-clockwise", "Load profile only", sub = "Just this shot’s recipe, nothing else") { onLoadOnBrew() })
-                updateRecipe?.let { add(SheetItem("arrow-right", "Update $it from this", sub = "Choose what this cup should change") { onUpdateRecipe() }) }
-                onSaveAsRecipe?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its profile, dose and yield") { it() }) }
+                recipeItems.forEach(::add)
+                onSaveAsRecipe?.takeIf { runSection == null }?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its profile, dose and yield") { it() }) }
                 add(SheetItem("download-simple", "Download shot", sub = "Community v2 (.shot.json)") { onExport() })
                 // #645: the shot's raw BLE bytes, as web offers; greyed out without one.
                 add(

@@ -2,8 +2,12 @@
 export function shotStamp(completedAt: number): string {
 	const d = new Date(completedAt);
 	const date = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-	const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-	return `${date} · ${time}`;
+	return `${date} · ${shotTime(completedAt)}`;
+}
+
+/** A shot's time of day as History's rows show it, e.g. `14:36`. */
+export function shotTime(completedAt: number): string {
+	return new Date(completedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
 
 /**

@@ -10585,7 +10585,10 @@ data class RunAction (
 	val runId: String,
 	/// The step the action means: the current one for Next, Skip, Back and
 	/// Mark done, the done (or Unconfirmed) step for Redo, the offer's step
-	/// for Detach. Run actions (Start, Pause, Resume, End) don't need one.
+	/// for Detach. Pause, Resume and End act on the run: they name the step
+	/// shown when pressed, so one pressed on a step since left is refused,
+	/// and none when no step was shown (a pick that ends the run). Start
+	/// names none.
 	val stepId: String? = null,
 	val action: RunActionKind
 )
@@ -10666,6 +10669,36 @@ data class RunRef (
 	/// 1-based position of the step in the run.
 	val stepNo: UInt,
 	val stepCount: UInt
+)
+
+/// A small label after a row's name.
+@Serializable
+data class RunRowTag (
+	val text: String,
+	/// Drawn as a warning.
+	val warn: Boolean
+)
+
+/// What a History row says about the recipe it came from.
+@Serializable
+data class RunRowView (
+	/// The recipe's name when it ran.
+	val name: String,
+	/// The recipe's picked glyph, as [`crate::RecipeSummary::icon`].
+	val icon: String? = null,
+	/// The hand brew's method, for a recipe without a glyph.
+	val method: String? = null,
+	/// Who it was for, as the row says now.
+	val drinker: String? = null,
+	/// "1 of 3", "partial", "recipe deleted".
+	val tags: List<RunRowTag>,
+	/// What the steps did that the row doesn't show itself.
+	val parts: String? = null,
+	/// "A recipe run · no shot", "guided, before recipes".
+	val note: String? = null,
+	/// How long a run with no shot and no hand brew took; the other rows
+	/// have their own time.
+	val time: String? = null
 )
 
 /// Where a save came from.

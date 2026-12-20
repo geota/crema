@@ -1436,6 +1436,14 @@ impl HistoryDb {
         self.with(|s| s.get_run(&id))
     }
 
+    /// The runs of a page of History rows, undecoded; a missing one is left
+    /// out.
+    /// # Errors
+    /// A store error class.
+    pub fn get_runs(&self, ids: Vec<String>) -> HResult<Vec<String>> {
+        self.with(|s| s.get_runs(&ids))
+    }
+
     /// Keyset page for backup, raw records.
     /// # Errors
     /// A store error class.
@@ -2548,7 +2556,6 @@ mod tests {
         // No bypass of the hand-only path or runner compare-and-set checks.
         assert!(bridge.recipe_hand_input_json(json!({"facts":facts,"at":{"monoMs":13100,"wallMs":113100},"input":{"kind":"action","action":request(&facts,13100,"s_shot0000","redo")["action"]}}).to_string()).is_err());
         for bad in [
-            request(&facts, 12999, "s_shot0000", "redo"),
             request(&facts, 13100, "s_shot0001", "redo"),
             request(&facts, 13100, "s_shot0001", "markDone"),
             request(&facts, 13100, "s_shot0001", "next"),
@@ -2564,9 +2571,10 @@ mod tests {
         );
         bridge.set_read_only(false);
         assert_eq!(bridge.recipe_run_view_json().unwrap(), before);
+        // Stamped just before the core's clock: a tap counts as now.
         let redo = decode(
             bridge
-                .recipe_runner_action_json(request(&facts, 13100, "s_shot0000", "redo").to_string())
+                .recipe_runner_action_json(request(&facts, 12999, "s_shot0000", "redo").to_string())
                 .unwrap(),
         );
         assert_eq!(redo["output"]["commands"], json!([]));

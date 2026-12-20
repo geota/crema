@@ -17,6 +17,7 @@ import {
 	PickTarget,
 	SaveOrigin,
 	type BrewPickLockInput,
+	type PickOrigin,
 	type ProfileLoadVerdict,
 	type SaveLoadPlan
 } from '#lib/core/crema-core.js';
@@ -94,25 +95,30 @@ export function loadProfile(id: string): boolean {
  * core's gate decides, as Brew's picker does; a pick it allows is Brew's
  * selection, and the foot's one Start arms and starts it. A pick between
  * steps ends that run first (§3.4). False, with what to finish, when the
- * gate refuses. On the facade the old pick lock decides.
+ * gate refuses. On the facade the old pick lock decides. `origin`: who
+ * asks (History's Make again, §4.6).
  */
-export function brewRecipe(id: string): boolean {
-	const gate = recipeBootGate({ target: PickTarget.Recipe, id, origin: { kind: 'picker' } });
-	const selection = getBrewSelectionStore();
+export function brewRecipe(id: string, origin: PickOrigin = { kind: 'picker' }): boolean {
+	const gate = askRecipePick(id, origin);
+	if (!gate.allowed) return false;
+	// An armed run is replaced by the next arm; only a live one is ended.
+	if (gate.endsRun && runLive(bootedRecipeApp()?.localRecipeView)) void endRunForPick();
+	getBrewSelectionStore().pickRecipe(id);
+	return true;
+}
+
+/** Whether {@link brewRecipe} would pick now; says what to finish when not. Picks nothing. */
+export const mayBrewRecipe = (id: string, origin: PickOrigin): boolean => askRecipePick(id, origin).allowed;
+
+function askRecipePick(id: string, origin: PickOrigin): { allowed: boolean; endsRun: boolean } {
+	const gate = recipeBootGate({ target: PickTarget.Recipe, id, origin });
 	if (gate === undefined) {
 		const lock = brewPickLock(currentPickLockInput());
-		if (lock?.recipesLocked) {
-			toast.info(lock.note);
-			return false;
-		}
-	} else if (!gate.allowed) {
-		toast.info(gate.message ?? "Couldn't check what's running");
-		return false;
+		if (lock?.recipesLocked) toast.info(lock.note);
+		return { allowed: !lock?.recipesLocked, endsRun: false };
 	}
-	// An armed run is replaced by the next arm; only a live one is ended.
-	if (gate?.endsRun && runLive(bootedRecipeApp()?.localRecipeView)) void endRunForPick();
-	selection.pickRecipe(id);
-	return true;
+	if (!gate.allowed) toast.info(gate.message ?? "Couldn't check what's running");
+	return gate;
 }
 
 /** "Saved “name”", with the lock's note when it held the load back. */

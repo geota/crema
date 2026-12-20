@@ -10118,7 +10118,10 @@ export interface RunAction {
 	/**
 	 * The step the action means: the current one for Next, Skip, Back and
 	 * Mark done, the done (or Unconfirmed) step for Redo, the offer's step
-	 * for Detach. Run actions (Start, Pause, Resume, End) don't need one.
+	 * for Detach. Pause, Resume and End act on the run: they name the step
+	 * shown when pressed, so one pressed on a step since left is refused,
+	 * and none when no step was shown (a pick that ends the run). Start
+	 * names none.
 	 */
 	stepId?: string;
 	action: RunActionKind;
@@ -10202,6 +10205,36 @@ export interface RunRef {
 	/** 1-based position of the step in the run. */
 	stepNo: number;
 	stepCount: number;
+}
+
+/** A small label after a row's name. */
+export interface RunRowTag {
+	text: string;
+	/** Drawn as a warning. */
+	warn: boolean;
+}
+
+/** What a History row says about the recipe it came from. */
+export interface RunRowView {
+	/** The recipe's name when it ran. */
+	name: string;
+	/** The recipe's picked glyph, as [`crate::RecipeSummary::icon`]. */
+	icon?: string;
+	/** The hand brew's method, for a recipe without a glyph. */
+	method?: string;
+	/** Who it was for, as the row says now. */
+	drinker?: string;
+	/** "1 of 3", "partial", "recipe deleted". */
+	tags: RunRowTag[];
+	/** What the steps did that the row doesn't show itself. */
+	parts?: string;
+	/** "A recipe run · no shot", "guided, before recipes". */
+	note?: string;
+	/**
+	 * How long a run with no shot and no hand brew took; the other rows
+	 * have their own time.
+	 */
+	time?: string;
 }
 
 /** Where a save came from. */
