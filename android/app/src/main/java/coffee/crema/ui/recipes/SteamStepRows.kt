@@ -83,6 +83,7 @@ internal fun SteamStepRows(
         options = listOf(SegOption("milk", "By milk"), SegOption("time", "For a time")),
         value = if (milkG != null) "milk" else "time",
         onChange = { how -> onField(StepField.MilkG(StepFieldMilkGInner(NEW_MILK_G.takeIf { how == "milk" }))) },
+        modifier = Modifier.fillMaxWidth(),
         compact = true,
         enabled = !readOnly,
     )
@@ -187,12 +188,14 @@ private fun RowLabel(text: String) = Text(text, style = MaterialTheme.typography
 @Composable
 private fun Stepper(label: String, value: Float, unit: String, min: Double, max: Double, readOnly: Boolean, step: Double = 1.0, about: Boolean = false, onChange: (Float) -> Unit) {
     RowLabel(label)
-    CremaStepper(
-        value = value.toDouble(), unit = unit, step = step, min = min, max = max, fmt = { fmt("%.0f", it) },
-        onChange = { onChange(it.toFloat()) }, compareSymbol = "≈".takeIf { about },
-        style = CremaStepperStyle.Boxed, enabled = !readOnly,
-        modifier = Modifier.testTag("recipe-step-${label.lowercase().replace(' ', '-')}"),
-    )
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (about) Text("≈", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        CremaStepper(
+            value = value.toDouble(), unit = unit, step = step, min = min, max = max, fmt = { fmt("%.0f", it) },
+            onChange = { onChange(it.toFloat()) }, style = CremaStepperStyle.Boxed, enabled = !readOnly,
+            modifier = Modifier.weight(1f).testTag("recipe-step-${label.lowercase().replace(' ', '-')}"),
+        )
+    }
 }
 
 /** Under a value the step can leave to the machine or the milk: [note], and [reset] to give its own up. */
