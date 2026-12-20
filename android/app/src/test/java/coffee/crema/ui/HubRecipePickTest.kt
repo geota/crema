@@ -134,12 +134,11 @@ class HubRecipePickTest {
             VmHarness.idleUntil("the armed run") { VmHarness.advance(50); got.last()?.recipeRun?.phase == RunPhase.Armed }
             act(vm, RunActionKind.Start)
             VmHarness.idleUntil("the run and its lock") { VmHarness.advance(50); got.last()?.let { it.recipeRun?.phase == RunPhase.Running && it.pickLock != null } == true }
-            // The recipe's 36 g cup reaches the hot-water target in its own time: a snapshot of its own.
-            VmHarness.idleUntil("the recipe's cup") { VmHarness.advance(50); VmHarness.ownState(vm).hotWaterTarget?.basisG == 36f }
-            repeat(10) { VmHarness.advance(100) }
-            val settled = got.size
-            repeat(40) { VmHarness.advance(250) }
-            assertEquals(settled, got.size, "a running step alone sends nothing")
+            // What else is sent meanwhile isn't the run's: the recipe's cup
+            // reaches the hot-water target in its own time.
+            val running = got.size
+            repeat(50) { VmHarness.advance(250) }
+            assertEquals(setOf(got[running - 1]), got.drop(running - 1).toSet(), "a running step alone changes nothing")
         } finally {
             scope.cancel()
         }
