@@ -9360,6 +9360,12 @@ export interface RecipeLastRun {
 	id: string;
 	/** Its view as it closed: phase `Done`, or `Ended` for a partial run. */
 	view: RecipeRunView;
+	/**
+	 * When it closed, the hub's wall-clock ms: a relayed clock that stands
+	 * still has no anchor. `None` from a hub before it, or one that doesn't
+	 * know the time or sends none a date can name.
+	 */
+	endedAtMs?: number;
 }
 
 /**
@@ -11056,6 +11062,13 @@ export interface ShotCaptureContext {
 	 * device recorded.
 	 */
 	mirrorCopy?: boolean;
+	/**
+	 * For a mirror copy: the hub's run and step the shot was pulled for
+	 * ([`mirror_shot_ref`](crate::mirror_shot_ref)). Not read for a shot
+	 * this device recorded: its own run links it. Nor is one that names a
+	 * run of this device's own.
+	 */
+	mirrorRun?: RunRef;
 }
 
 /** What a completed shot does to its bag, and what its row records. */
