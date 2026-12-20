@@ -7246,6 +7246,36 @@ export interface IdleDisplayInput {
 	saverShowing: boolean;
 }
 
+/** How a row turned out, for its icon and colour. */
+export enum ImportRowKind {
+	/** Found here, or carried as it is. */
+	Ok = "ok",
+	/** Added to the library. */
+	New = "new",
+	/** Needs a look. */
+	Warn = "warn",
+	/** Left out. */
+	Drop = "drop",
+	/** Kept or moved. */
+	Info = "info",
+}
+
+/** One row of "How it matched". */
+export interface ImportRow {
+	kind: ImportRowKind;
+	/** "Profile", "Step 4". */
+	what: string;
+	/** What the file has. */
+	theirs: string;
+	/** What becomes of it. */
+	ours: string;
+	/**
+	 * The [`ImportMatch::key`] of a row the person has to choose for;
+	 * `None` = there is nothing to choose.
+	 */
+	choose?: string;
+}
+
 /** Which imported shots land. */
 export interface ImportedShotPlan {
 	/** Indexes into `incoming`, in order. */

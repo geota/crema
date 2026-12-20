@@ -7565,6 +7565,41 @@ data class IdleDisplayInput (
 	val saverShowing: Boolean
 )
 
+/// How a row turned out, for its icon and colour.
+@Serializable
+enum class ImportRowKind(val string: String) {
+	/// Found here, or carried as it is.
+	@SerialName("ok")
+	Ok("ok"),
+	/// Added to the library.
+	@SerialName("new")
+	New("new"),
+	/// Needs a look.
+	@SerialName("warn")
+	Warn("warn"),
+	/// Left out.
+	@SerialName("drop")
+	Drop("drop"),
+	/// Kept or moved.
+	@SerialName("info")
+	Info("info"),
+}
+
+/// One row of "How it matched".
+@Serializable
+data class ImportRow (
+	val kind: ImportRowKind,
+	/// "Profile", "Step 4".
+	val what: String,
+	/// What the file has.
+	val theirs: String,
+	/// What becomes of it.
+	val ours: String,
+	/// The [`ImportMatch::key`] of a row the person has to choose for;
+	/// `None` = there is nothing to choose.
+	val choose: String? = null
+)
+
 /// Which imported shots land.
 @Serializable
 data class ImportedShotPlan (

@@ -122,7 +122,7 @@ internal class GuidedBrewController(
         return coffee.crema.core.RecipeFacts(
             library = coffee.crema.core.RecipeLibraryFacts(
                 profileIds = s.profiles.map { it.id },
-                openCoffeeKeys = emptyList(),
+                openCoffeeKeys = coffee.crema.ui.recipes.openCoffees(s).map { it.key },
                 grinderIds = s.grinders.filter { it.deletedAt == null }.map { it.id },
                 grinderModels = s.grinders.filter { it.deletedAt == null }.mapNotNull { it.presetId },
             ),

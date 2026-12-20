@@ -783,17 +783,27 @@ class MainViewModel @JvmOverloads constructor(
     /** Read a recipe file (Crema's, a DSx2 favourite, a Decenza recipe) into a preview. */
     fun previewRecipeImport(uri: android.net.Uri) {
         viewModelScope.launch {
-            val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching {
+            val (name, text) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                library.shownName(uri) to runCatching {
                     getApplication<Application>().contentResolver.openInputStream(uri)
                         ?.use { coffee.crema.ui.recipes.RecipeShare.readFile({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, it) }
                 }.getOrNull()
             }
             if (text.isNullOrBlank()) { notifyUser("Couldn’t read that file."); return@launch }
-            val lib = _ui.value.brewLibrary
-            val names = lib.brewRecipes.map { it.name } + lib.docRecipes.map { it.name }
-            val ids = lib.brewRecipes.map { it.id } + lib.docRecipes.map { it.id }
-            coffee.crema.ui.recipes.RecipeShare.preview({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, text, names, ids, library.customProfiles())
+            val s = _ui.value
+            // Every recipe here, one this build can't read included.
+            val recipes = guided.recipeDetailRows().orEmpty()
+            coffee.crema.ui.recipes.RecipeShare.preview(
+                { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, text,
+                recipeNames = recipes.filter { it.deletedAt == null }.mapNotNull { it.name },
+                recipeIds = recipes.map { it.id },
+                profilesJson = library.allProfiles(),
+                coffees = coffee.crema.ui.recipes.openCoffees(s),
+                grinders = s.liveGrinders,
+                containers = s.containers.toList(),
+                units = coffee.crema.core.ViewUnits(weight = s.weightUnit, temp = s.tempUnit),
+                fileName = name.orEmpty(),
+            )
                 .onSuccess { _recipeImport.value = it }
                 .onFailure { notifyUser("Couldn’t import that recipe — ${it.message}") }
         }

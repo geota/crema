@@ -405,7 +405,6 @@ fun PhoneProfilesScreen(
             onDismiss = { confirmDelete = null },
         )
     }
-    coffee.crema.ui.recipes.RecipeImportSheet(vm)
     if (newRecipe) coffee.crema.ui.recipes.NewRecipeSheet(
         vm, coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, onClose = { newRecipe = false }, onOpened = { onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE) },
     )

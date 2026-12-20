@@ -22,6 +22,9 @@ import coffee.crema.core.newRecipeId
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.VmHarness
 import coffee.crema.ui.theme.CremaTheme
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -125,6 +128,59 @@ class RecipeShareSheetTest {
         vm.closeRecipeShare()
         compose.waitForIdle()
         compose.onNodeWithTag("recipe-share").assertDoesNotExist()
+    }
+
+    /** A file the system's picker handed over, by name. */
+    private fun picked(vm: MainViewModel, name: String, text: String) {
+        val file = java.io.File(app.cacheDir, name).apply { writeText(text) }
+        vm.previewRecipeImport(android.net.Uri.fromFile(file))
+        VmHarness.idleUntil("the preview") { vm.recipeImport.value != null }
+        compose.setContent { CremaTheme { RecipeImportSheet(vm, wide = true) } }
+        compose.waitForIdle()
+    }
+
+    private val MainViewModel.importRows get() = recipeImport.value!!.rows.map { "${it.kind.string} ${it.what} | ${it.theirs} | ${it.ours}" }
+
+    @Test
+    fun `an import is matched against this library, and only Import writes it`() {
+        val vm = vm()
+        val stored = flatWhite(vm)
+        val ui = vm.ui.value
+        vm.shareRecipe(assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(stored), "stored"))
+        val file = vm.recipeShare.value!!.sheet.formats.first().file!!
+        vm.closeRecipeShare()
+
+        picked(vm, "example.crema-recipe.json", file.text)
+        compose.onNodeWithTag("recipe-import-file", useUnmergedTree = true).assertTextEquals("example.crema-recipe.json · Crema recipe")
+        compose.onNodeWithTag("recipe-import-name", useUnmergedTree = true).assertTextEquals("Example flat white (2)")
+        assertEquals(
+            listOf(
+                "warn Name | Example flat white | you have one: imports as “Example flat white (2)”",
+                "ok Profile | ${ui.profiles.first().name} · built-in | yours, by id",
+                "ok Container | Example jug · 342 g | your Example jug · 342 g",
+            ),
+            vm.importRows,
+        )
+        assertEquals(3, compose.onAllNodesWithTag("recipe-import-row").fetchSemanticsNodes().size)
+        assertEquals(1, vm.ui.value.brewLibrary.docRecipes.size, "nothing is written by looking")
+        tap("recipe-import-apply")
+        VmHarness.idleUntil("the import") { vm.ui.value.brewLibrary.docRecipes.size == 2 }
+        assertEquals(setOf("Example flat white", "Example flat white (2)"), vm.ui.value.brewLibrary.docRecipes.map { it.name }.toSet())
+    }
+
+    /** decaid writes the profile out in full: one that ships with Crema isn't added again. */
+    @Test
+    fun `a built-in profile in another app's file is found by its content`() {
+        val vm = vm()
+        vm.shareRecipe(assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(flatWhite(vm)), "stored"))
+        val text = vm.recipeShare.value!!.sheet.formats.first { it.format == "decaid" }.file!!.text
+        val bare = Json.parseToJsonElement(text).jsonObject.toMutableMap().apply {
+            // As decaid's own file: without what Crema put in to read it back.
+            this["context"] = JsonObject(getValue("context").jsonObject - "extras")
+        }
+        vm.closeRecipeShare()
+        picked(vm, "example.workflow.json", JsonObject(bare).toString())
+        assertEquals("ok", vm.recipeImport.value!!.rows.first { it.what == "Profile" }.kind.string, vm.importRows.toString())
     }
 }
 

@@ -32,9 +32,8 @@ import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.Eyebrow
 
 /*
- * The two small sheets around the editor (R11): Save as recipe's Includes
- * (one tick per row the core offers) and a recipe file's import preview
- * (what it brings, what it matched, what this build can't read).
+ * The small sheet around the editor (R11): Save as recipe's Includes, one
+ * tick per row the core offers.
  */
 
 /** Save as recipe's Includes sheet; [onOpened] runs once the recipe is open in the editor. */
@@ -62,38 +61,6 @@ fun SaveAsRecipeSheet(vm: MainViewModel, onOpened: () -> Unit = {}) {
                 onClick = { if (vm.confirmSaveAsRecipe(ticks.toList())) onOpened() },
                 label = "Continue",
                 modifier = Modifier.testTag("recipe-save-as-continue"),
-            )
-        }
-    }
-}
-
-/** A read recipe file, before it's imported. */
-@Composable
-fun RecipeImportSheet(vm: MainViewModel) {
-    val preview by vm.recipeImport.collectAsStateWithLifecycle()
-    val p = preview ?: return
-    SmallSheet(onDismiss = vm::cancelRecipeImport, tag = "recipe-import") {
-        Eyebrow("Import recipe · ${p.format}")
-        Text(p.name.ifBlank { "Untitled recipe" }, style = MaterialTheme.typography.titleMedium)
-        if (p.needsNewerCrema) Note("This recipe needs a newer Crema.")
-        p.clashes.forEach { Note(it) }
-        p.matches.forEach { m ->
-            Note(
-                buildString {
-                    append(m.name ?: m.key)
-                    append(if (m.matched) " — found here" else if (m.required) " — not found; needed to run" else " — not found")
-                },
-            )
-        }
-        p.skipNote?.let { Note(it) }
-        if (p.unknownParts.isNotEmpty()) Note("Not used: " + p.unknownParts.joinToString(", ") + ".")
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-            CremaButton(onClick = vm::cancelRecipeImport, variant = CremaButtonVariant.Outlined, label = "Cancel")
-            CremaButton(
-                onClick = vm::applyRecipeImport,
-                label = "Import",
-                enabled = !p.needsNewerCrema,
-                modifier = Modifier.testTag("recipe-import-apply"),
             )
         }
     }

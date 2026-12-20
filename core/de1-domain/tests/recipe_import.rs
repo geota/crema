@@ -1,7 +1,7 @@
 //! Import fixtures use the real source serializers' shapes and invented
 //! names/values. No source file is executed and no machine state is loaded.
 use de1_domain::recipe_import::{
-    ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts,
+    ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts, ImportPreview,
     import_profile_fingerprint, recipe_import_apply, recipe_import_preview,
 };
 use de1_domain::{RecipeEntry, StepKind};
@@ -1003,10 +1003,9 @@ fn a_crema_file_with_a_step_from_a_newer_crema_imports_it_as_it_is() {
         json!({"id": "s_2", "kind": "flush", "group": "machine", "label": "Flush", "seconds": 5}),
     );
     let preview = recipe_import_preview(text.as_bytes(), &library).unwrap();
-    assert!(preview.unknown_parts.is_empty());
     assert_eq!(
-        preview.skip_note.as_deref(),
-        Some("Step 2 (Flush) is from a newer Crema, so it will be skipped.")
+        said(&preview),
+        ["Info | Step 2 | Flush · from a newer Crema | kept as it is, skipped when run here"]
     );
     assert!(!preview.needs_newer_crema, "the rest of it runs");
     let result = recipe_import_apply(&preview, &choices()).unwrap();
@@ -1088,4 +1087,131 @@ fn steps_are_counted_before_they_are_read() {
         let err = recipe_import_preview(file.as_bytes(), &ImportLibraryFacts::default());
         assert_eq!(err.unwrap_err(), TOO_MANY_STEPS);
     }
+}
+
+/// The rows as "kind | what | theirs | ours", with `?` on one to choose for.
+fn said(p: &ImportPreview) -> Vec<String> {
+    p.rows
+        .iter()
+        .map(|r| {
+            let ask = if r.choose.is_some() { "?" } else { "" };
+            format!("{:?}{ask} | {} | {} | {}", r.kind, r.what, r.theirs, r.ours)
+        })
+        .collect()
+}
+
+#[test]
+fn a_decenza_file_says_what_becomes_of_each_part() {
+    let file = json!({"id": 3, "name": "Example long black", "profileTitle": "Example profile",
+        "profileJson": profile().to_string(), "doseG": 19, "yieldMode": "ratio", "yieldValue": 2.1,
+        "coffeeName": "Example coffee", "roasterName": "Example roaster", "grindPinned": "4.5",
+        "hotWaterJson": json!({"hasWater": true, "vesselName": "Example cup", "volume": 110,
+            "mode": "weight", "flowRate": 65, "temperatureC": 88, "order": "before"}).to_string()});
+    let see = |library: &ImportLibraryFacts| {
+        said(&recipe_import_preview(file.to_string().as_bytes(), library).unwrap())
+    };
+    let rows = see(&ImportLibraryFacts::default());
+    for row in [
+        "New | Profile | Example profile · in the file | new: added to Profiles",
+        "Ok | Dose, yield | 19 g → 1:2.1 | in the Shot step",
+        "Ok | Water | 110 g · 88 °C · order: before | Hot water step first",
+        "Info | Coffee | Example coffee · Example roaster | no open bag: kept as Usually with",
+        "Info | Grind | “4.5” | moved to Notes: grind lives on the bag",
+        "Drop | Container | Example cup | not in your containers: none",
+    ] {
+        assert!(rows.iter().any(|r| r == row), "{row}\n{rows:#?}");
+    }
+    let library = ImportLibraryFacts {
+        recipe_names: vec!["Example long black".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        see(&library)[0],
+        "Warn | Name | Example long black | you have one: imports as “Example long black (2)”"
+    );
+}
+
+#[test]
+fn a_decaid_file_names_the_settings_it_leaves_out() {
+    let file = json!({"id": "w", "name": "Example", "description": "", "profile": profile(),
+        "steamSettings": {"targetTemperature": 150, "duration": 50, "flow": 0.8},
+        "hotWaterData": {"targetTemperature": 75, "duration": 30, "volume": 50, "flow": 10},
+        "rinseData": {"targetTemperature": 90, "duration": 10, "flow": 6},
+        "context": {"targetDoseWeight": 17, "targetYield": 34}});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    let rows = said(&p);
+    for row in [
+        "Drop | Steam | 50 s · 150 °C | not carried: decaid keeps this with every workflow",
+        "Drop | Hot water | 50 ml · 75 °C | not carried: decaid keeps this with every workflow",
+        "Drop | Rinse | 10 s · 90 °C | not carried: decaid keeps this with every workflow",
+    ] {
+        assert!(rows.iter().any(|r| r == row), "{row}\n{rows:#?}");
+    }
+    assert_eq!(p.steps.len(), 1, "the shot only");
+}
+
+#[test]
+fn an_xbloom_file_says_crema_cant_guide_it() {
+    let bytes = std::fs::read("fuzz/corpus/fuzz_recipe_import/xbloom.json").unwrap();
+    let p = recipe_import_preview(&bytes, &ImportLibraryFacts::default()).unwrap();
+    assert!(p.needs_newer_crema && p.summary.is_none());
+    assert_eq!(
+        said(&p).last().unwrap(),
+        "Warn | To make it | xBloom’s own pours | Crema can’t guide xBloom recipes yet: kept, but it can’t be made here"
+    );
+}
+
+/// A profile by title alone, or a container by name alone, is a question.
+#[test]
+fn only_what_the_file_leaves_open_asks_for_a_choice() {
+    let (library, _) = local_profile_choice();
+    let asks = |p: &ImportPreview| -> Vec<String> {
+        p.rows.iter().filter_map(|r| r.choose.clone()).collect()
+    };
+    let title = library.profiles[0].name.clone();
+    let by_title = json!({"id": 1, "name": "Example", "profileTitle": title});
+    let p = recipe_import_preview(by_title.to_string().as_bytes(), &library).unwrap();
+    assert_eq!(asks(&p), ["profile"], "{:#?}", p.rows);
+    // None of that name: nothing to choose from, so it is said instead.
+    let p = recipe_import_preview(
+        by_title.to_string().as_bytes(),
+        &ImportLibraryFacts::default(),
+    )
+    .unwrap();
+    assert!(asks(&p).is_empty());
+    assert!(said(&p)[0].ends_with("not in the file: choose one in the editor"));
+}
+
+/// Two jugs of one name are the same within 5 g, and not beyond.
+#[test]
+fn a_container_matches_within_five_grams() {
+    let mut file: Value = serde_json::from_str(&shared()).unwrap();
+    file["recipe"]["steps"] =
+        json!([{"id": "s_1", "kind": "steam", "steamS": 20, "vesselId": "vessel:1"}]);
+    file["refs"]["containers"] =
+        json!([{"id": "vessel:1", "name": "Small jug", "emptyWeightG": 340.0}]);
+    let see = |g: f32| {
+        let library = ImportLibraryFacts {
+            containers: vec![ImportContainer {
+                id: "jug".into(),
+                name: "Small jug".into(),
+                empty_weight_g: g,
+            }],
+            ..Default::default()
+        };
+        let p = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+        said(&p)
+            .into_iter()
+            .find(|r| r.contains("Container"))
+            .unwrap()
+    };
+    assert_eq!(
+        see(342.0),
+        "Ok | Container | Small jug · 340 g | your Small jug · 342 g"
+    );
+    assert_eq!(
+        see(346.0),
+        "Drop | Container | Small jug · 340 g | not in your containers: none"
+    );
 }
