@@ -1127,6 +1127,7 @@ impl CremaCore {
         if self.shot_running_for_dose()
             || f.claimed_seq == Some(r.seq)
             || f.expired_seq == Some(r.seq)
+            || self.recipe_run_holds_reading(r.seq)
         {
             return;
         }

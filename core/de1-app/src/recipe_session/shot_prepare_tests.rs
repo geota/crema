@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use de1_domain::{
-    BrewDefaults, ConnectSweepSettings, CremaProfile, CupChanges, FlowEnd, MachineSession,
-    RecipeDoc, RecipeFacts, RunArm, RunEvent, RunNow, RunPhase, StoredBrewSelection,
+    BrewDefaults, ConnectSweepSettings, CremaProfile, CupChanges, DoseSource, FlowEnd,
+    MachineSession, RecipeDoc, RecipeFacts, RunArm, RunEvent, RunNow, RunPhase,
+    StoredBrewSelection,
 };
 use serde_json::{Value, json};
 
@@ -867,12 +868,13 @@ fn a_resume_after_the_shells_send_restores_the_steps_values_for_the_next_start()
     assert_eq!(phase(&core), RunPhase::Armed);
 }
 
+const SAMPLE: [u8; 19] = [
+    0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00, 0x60,
+    0x40, 0x03, 0x96,
+];
+
 /// A shot through the real telemetry: a start, one sample, the stop.
 fn real_shot(core: &mut CremaCore, at: u64) -> CoreOutput {
-    const SAMPLE: [u8; 19] = [
-        0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00,
-        0x60, 0x40, 0x03, 0x96,
-    ];
     let _ = core.on_notification(Source::De1State, &[4, 5], at);
     let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, at + 250);
     core.on_notification(Source::De1State, &[2, 0], at + 12_000)
@@ -1506,4 +1508,145 @@ fn the_history_store_accepts_the_close() {
             "hand brew {hand_brew}: {applied:?}"
         );
     }
+}
+
+fn weigh(core: &mut CremaCore, g: f32, at: u64) {
+    let _ = core.set_cup_dose_reading(g, Duration::from_millis(at), WALL0 + at);
+}
+
+/// The dose the desired profile runs with.
+fn dose(core: &CremaCore) -> f32 {
+    let (p, qc) = core.profile_sync.desired_profile().unwrap();
+    de1_domain::effective_crema_profile(p, qc).dose
+}
+
+/// The last shot's capture, with everything queued after it taken.
+fn take_shot(core: &mut CremaCore) -> super::RecipeCapturedShot {
+    let row = core
+        .take_recipe_captured_shot(Default::default())
+        .expect("a capture");
+    while core.take_recipe_session_change().is_some() {}
+    row
+}
+
+/// Where the completed shot's dose came from, with its capture taken.
+fn dose_source(core: &mut CremaCore) -> Option<DoseSource> {
+    let source = core.completed_dose_source();
+    let _ = take_shot(core);
+    source
+}
+
+fn two_shots() -> CremaCore {
+    let a = profile("profile:a");
+    let mut core = synced(&profile("profile:daily"));
+    arm(
+        &mut core,
+        json!([
+            shot("s_shot0001", "profile:a", 45.0),
+            shot("s_shot0002", "profile:a", 50.0)
+        ]),
+        &[("s_shot0001", &a), ("s_shot0002", &a)],
+    );
+    let _ = core.on_tick(1_000);
+    core
+}
+
+/// #861: one weigh is one shot's. The next Shot step runs its own dose.
+#[test]
+fn a_weigh_is_the_first_shot_steps_and_the_next_runs_its_own_dose() {
+    let mut core = two_shots();
+    weigh(&mut core, 18.4, 1_500);
+    assert_eq!(dose(&core), 18.4);
+    let _ = real_shot(&mut core, 2_000);
+    assert_eq!(dose_source(&mut core), Some(DoseSource::Scale));
+    let _ = core.on_tick(15_000);
+    assert_eq!(desired(&core).1.yield_g, Some(50.0), "the second step");
+    assert_eq!(dose(&core), 20.0);
+    let _ = real_shot(&mut core, 20_000);
+    assert_ne!(dose_source(&mut core), Some(DoseSource::Scale));
+}
+
+#[test]
+fn a_weigh_between_or_during_the_shots_is_the_next_steps() {
+    for at in [8_000, 16_000] {
+        let mut core = two_shots();
+        weigh(&mut core, 18.4, 1_500);
+        if at == 8_000 {
+            // Held until the first shot completes.
+            let _ = core.on_notification(Source::De1State, &[4, 5], 2_000);
+            let _ = core.set_cup_held_reading(19.1, Duration::from_millis(at), WALL0 + at);
+        }
+        let _ = real_shot(&mut core, 2_000);
+        assert_eq!(dose_source(&mut core), Some(DoseSource::Scale));
+        let _ = core.on_tick(15_000);
+        if at == 16_000 {
+            weigh(&mut core, 19.1, at);
+        }
+        assert_eq!(dose(&core), 19.1, "weighed at {at}");
+        let _ = real_shot(&mut core, 20_000);
+        assert_eq!(dose_source(&mut core), Some(DoseSource::Scale));
+        // The run's end leaves the next cup with no weigh.
+        let _ = core.on_tick(34_000);
+        assert!(core.user_session.cup.dose_reading.unwrap().spent);
+        assert_eq!(dose(&core), 20.0);
+    }
+}
+
+#[test]
+fn a_discarded_shot_keeps_the_weigh_until_undo_keeps_the_shot() {
+    let mut core = two_shots();
+    weigh(&mut core, 18.4, 1_500);
+    let _ = core.on_notification(Source::De1State, &[4, 5], 2_000);
+    let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, 2_250);
+    let _ = core.on_notification(Source::De1State, &[2, 0], 4_000);
+    let mut discard = take_shot(&mut core);
+    assert_eq!(
+        discard.disposition,
+        de1_domain::ShotDisposition::DiscardAborted
+    );
+    assert_eq!(dose(&core), 18.4, "the beans are still this shot's");
+    discard.plan_aborted_ground(None, Some(18.4)).unwrap();
+    let _ = core.recipe_shot_kept(&mut discard, 5_000).unwrap();
+    let _ = core.on_tick(6_000);
+    assert_eq!(dose(&core), 20.0);
+}
+
+/// A hand brew, then a shot: the brew's beans aren't the shot's.
+#[test]
+fn a_shot_after_a_hand_brew_runs_its_own_dose() {
+    let a = profile("profile:a");
+    let mut core = synced(&profile("profile:daily"));
+    core.set_shot_selections(de1_domain::ShotSelections::default());
+    let recipe = RecipeDoc::from_value(json!({
+        "v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1,
+        "brew": {"method": "pourover", "doseG": 15, "water": {"mode": "ratio", "value": 16}},
+        "steps": [
+            {"id": "s_pour0001", "kind": "pour", "advance": "manual",
+             "target": {"mode": "total", "g": 240, "on": "cupScale"}},
+            shot("s_shot0001", "profile:a", 45.0)
+        ]
+    }))
+    .unwrap();
+    core.recipe_attributed_arm_with_profiles(
+        recipe,
+        RunArm::default(),
+        BTreeMap::from([("s_shot0001".to_owned(), a)]),
+        &RecipeFacts::default(),
+        &authority(),
+        now(100),
+    )
+    .unwrap();
+    weigh(&mut core, 16.5, 500);
+    let _ = core.on_tick(1_000);
+    let action = de1_domain::RunAction {
+        run_id: run_id(&core),
+        step_id: None,
+        action: de1_domain::RunActionKind::Start,
+    };
+    let _ = core
+        .recipe_live_hand_input(super::RecipeHandInput::Action(action), now(2_000), None)
+        .unwrap();
+    let brew = core.recipe_run_view().unwrap().brew.unwrap();
+    assert_eq!((brew.dose_g, brew.water_g), (16.5, 264.0));
+    assert_eq!(dose(&core), 20.0);
 }
