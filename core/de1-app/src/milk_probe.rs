@@ -352,7 +352,7 @@ impl CremaCore {
 
     /// An app Idle request is known to stop steam on this DE1: no Group Head
     /// Controller, and that has been read (P7, decision 15).
-    fn milk_app_stop_verified(&self) -> bool {
+    pub(crate) fn app_stops_steam(&self) -> bool {
         self.de1_ghc_info.is_some_and(|word| ghc_byte(word) == 0)
     }
 
@@ -377,7 +377,7 @@ impl CremaCore {
             probe,
             firmware_confirmed: self.milk_firmware_confirmed(target),
             lead: probe.map_or(Duration::ZERO, |p| self.milk_probe.device(p).1),
-            app_stop_verified: self.milk_app_stop_verified(),
+            app_stop_verified: self.app_stops_steam(),
         }
     }
 
@@ -843,7 +843,7 @@ impl CremaCore {
     /// session only cues from here, and a stop it owes is withdrawn, the write
     /// a shell may still hold included. Returns whether one was.
     pub(crate) fn milk_withdraw_unverified(&mut self, out: &mut CoreOutput) -> bool {
-        if self.milk_app_stop_verified() {
+        if self.app_stops_steam() {
             return false;
         }
         if let Some(session) = &mut self.milk_probe.session {

@@ -5482,6 +5482,36 @@ impl CremaBridge {
         self.state().core.steam_from_milk_view_json()
     }
 
+    /// −5 s on the running Steam card (#848): a stop request, never a timer
+    /// write. Does nothing unless `running.canStopSooner`. A JSON
+    /// [`CoreOutput`]. See `CremaCore::steam_stop_sooner`.
+    pub fn steam_stop_sooner(&self) -> String {
+        json(self.state().core.steam_stop_sooner())
+    }
+
+    /// "Top up 5 s" (#848): the next steam runs 5 s, then the user's time is
+    /// back. Does nothing unless `topUp` is `offered`. A JSON [`CoreOutput`].
+    /// See `CremaCore::steam_top_up`.
+    pub fn steam_top_up(&self) -> String {
+        json(self.state().core.steam_top_up())
+    }
+
+    /// The steam calibration sheet opened (`true`) or closed, whichever way
+    /// (#848): the DE1's timer is at 120 s while it is open. A JSON
+    /// [`CoreOutput`]. See `CremaCore::set_steam_calibrating`.
+    pub fn set_steam_calibrating(&self, open: bool) -> String {
+        json(self.state().core.set_steam_calibrating(open))
+    }
+
+    /// The seconds `milk_g` grams would steam for with this `CalibrationPoint`
+    /// JSON saved (#848), or none when it gives no time.
+    /// See `CremaCore::steam_calibration_preview`.
+    pub fn steam_calibration_preview(&self, point_json: &str, milk_g: f32) -> Option<f32> {
+        self.state()
+            .live_core()
+            .steam_calibration_preview_json(point_json, milk_g)
+    }
+
     /// Every DE1's steam calibration and stop records (#847) as a JSON
     /// blob: the shell saves it on each `SteamCalibrationChanged`
     /// (device-local, never in a backup) and re-seeds it at startup via
