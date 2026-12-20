@@ -611,7 +611,7 @@ pub use recipe_rules::{
 pub use recipe_run::{
     ARMED_SCREEN_HOLD_MS, AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, CaptureAuthority,
     CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, DETACH_WINDOW_MS, DONE_FADE_MS,
-    FlowClaim, FlowEnd, LiveBrewSummaryDraft, OpenRunProjection, OwnedShot, OwnerRelease,
+    FlowClaim, FlowEnd, LiveBrewSummaryDraft, MOVED_ON, OpenRunProjection, OwnedShot, OwnerRelease,
     PendingShot, PendingSteam, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction,
     RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading, RunScaleState,
     SCREEN_LONG_STEP_S, end_reason,

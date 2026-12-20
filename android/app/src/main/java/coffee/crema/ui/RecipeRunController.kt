@@ -439,35 +439,48 @@ internal class RecipeRunController(
         if (kind == RunActionKind.StartMachine || (kind == RunActionKind.Start && step?.startsWithRun == true)) {
             return startMachine(step?.id, pressed)
         }
+        val shown = pressed ?: view.press
         return userOp {
-            val s = uiFlow.value
-            val v = s.recipeRun.view ?: return@userOp false
-            if (pressed != null && pressed != v.press) return@userOp refuse(MOVED_ON)
-            val runId = v.runId ?: return@userOp false
-            val target = stepId?.let { id -> v.steps.firstOrNull { it.id == id } } ?: v.activeStep()
-            if (kind in RUNNER_ACTIONS) {
-                if (target == null || !runnerAllowed(target, kind)) return@userOp refuse("Not on this step")
-                return@userOp applyOrRefuse(library.recipeRunnerAction(runId, target.id, kind.string, mono(), wallClock()))
+            try {
+                take(kind, stepId, shown)
+            } catch (e: LibraryController.RecipeStillSaving) {
+                // A shot or a pour just ended: the tap waits for its save, as
+                // web's queue does, then acts only on what it showed.
+                library.awaitRecipeSaved(SAVE_WAIT_MS)
+                take(kind, stepId, shown)
             }
-            // A flow on the DE1: the core refuses these with a message ("Finish
-            // steaming first"), and the route goes on (#1064).
-            if (target == null || !handAllowed(v, target, kind)) return@userOp refuse("Not on this step")
-            // Skip, End, Pause and Resume on a machine step are the runner's
-            // (`recipe_action`); on a hand step, every one is a hand input.
-            if (target.group == StepGroup.Machine && kind in MACHINE_STEP_ACTIONS && runLive(v)) {
-                val step = target.id.takeIf { kind in STEP_ACTIONS }
-                return@userOp applyOrRefuse(library.recipeMachineStepAction(runId, step, kind.string, mono(), wallClock()))
-            }
-            // Start moves a recipe onto its first step, a Steam step too.
-            if (target.group != StepGroup.Hand && kind != RunActionKind.Start) return@userOp refuse("Not on this step")
-            val action = buildJsonObject {
-                put("runId", runId)
-                if (kind in STEP_ACTIONS) put("stepId", target.id)
-                put("action", kind.string)
-            }
-            val input = buildJsonObject { put("kind", "action"); put("action", action) }
-            applyOrRefuse(library.recipeHandInput("hand:$runId:${target.id}:${kind.string}", input, mono(), wallClock()))
         }
+    }
+
+    /** Send [kind] to the core, for the run and step [shown]. */
+    private suspend fun take(kind: RunActionKind, stepId: String?, shown: RunPress): Boolean {
+        val v = state().view ?: return false
+        if (shown != v.press) return refuse(MOVED_ON)
+        val runId = v.runId ?: return false
+        val target = stepId?.let { id -> v.steps.firstOrNull { it.id == id } } ?: v.activeStep()
+        if (kind in RUNNER_ACTIONS) {
+            if (target == null || !runnerAllowed(target, kind)) return refuse("Not on this step")
+            return applyOrRefuse(library.recipeRunnerAction(runId, target.id, kind.string, mono(), wallClock()))
+        }
+        // A flow on the DE1: the core refuses these with a message ("Finish
+        // steaming first"), and the route goes on (#1064).
+        if (target == null || !handAllowed(v, target, kind)) return refuse("Not on this step")
+        // Skip, End, Pause and Resume on a machine step are the runner's
+        // (`recipe_action`); on a hand step, every one is a hand input.
+        if (target.group == StepGroup.Machine && kind in MACHINE_STEP_ACTIONS && runLive(v)) {
+            return applyOrRefuse(library.recipeMachineStepAction(runId, target.id, kind.string, mono(), wallClock()))
+        }
+        // Start moves a recipe onto its first step, a Steam step too.
+        if (target.group != StepGroup.Hand && kind != RunActionKind.Start) return refuse("Not on this step")
+        val action = buildJsonObject {
+            put("runId", runId)
+            // The step shown: the core refuses the tap if the run left it
+            // while this waited for the store.
+            if (kind != RunActionKind.Start) put("stepId", target.id)
+            put("action", kind.string)
+        }
+        val input = buildJsonObject { put("kind", "action"); put("action", action) }
+        return applyOrRefuse(library.recipeHandInput("hand:$runId:${target.id}:${kind.string}", input, mono(), wallClock()))
     }
 
     /** Start the step's machine flow (§3.7): the core's own start, as the Coffee button. */
@@ -683,11 +696,11 @@ internal class RecipeRunController(
         /** The runner's actions on a machine step that's running or paused. */
         val MACHINE_STEP_ACTIONS = setOf(RunActionKind.Skip, RunActionKind.End, RunActionKind.Pause, RunActionKind.Resume)
 
-        /** The actions that name a step; the run's (Start, Pause, Resume, End) don't. */
-        val STEP_ACTIONS = setOf(RunActionKind.Next, RunActionKind.Skip, RunActionKind.Back, RunActionKind.Redo, RunActionKind.MarkDone)
-
         /** A press on a run or step since left, as web says it. */
         const val MOVED_ON = "That has already moved on"
+
+        /** The longest a tap waits for what just ended to be saved. */
+        const val SAVE_WAIT_MS = 3_000L
 
         /** Where Start may go to the machine. */
         val START_PHASES = setOf(RunPhase.Armed, RunPhase.Running)

@@ -22,14 +22,6 @@ import { getProfileStore } from '#lib/profiles/index.js';
 
 /** The actions the runner's own entry takes (`recipe_live_runner_action`). */
 const RUNNER_ACTIONS: ReadonlySet<RunActionKind> = new Set([RunActionKind.Back, RunActionKind.Redo, RunActionKind.MarkDone]);
-/** The actions that name a step. */
-const STEP_ACTIONS: ReadonlySet<RunActionKind> = new Set([
-	RunActionKind.Next,
-	RunActionKind.Skip,
-	RunActionKind.Back,
-	RunActionKind.Redo,
-	RunActionKind.MarkDone
-]);
 
 /** On a machine step these are the runner's, not the hand input's (§3.10). */
 const MACHINE_STEP_ACTIONS: ReadonlySet<RunActionKind> = new Set([RunActionKind.Pause, RunActionKind.Resume, RunActionKind.Skip, RunActionKind.End]);
@@ -372,18 +364,27 @@ export class RecipeRun {
 		return true;
 	}
 
-	/** Take `action` on the run (on `stepId`, or the current step). */
-	async act(action: RunActionKind, stepId?: string): Promise<void> {
+	/**
+	 * Take `action` on the run (on `stepId`, or the current step). With
+	 * `press`, what its button showed when pressed, only while the run is
+	 * still on that step.
+	 */
+	async act(action: RunActionKind, stepId?: string, press: FootPress | null = null): Promise<void> {
 		const app = this.#in.app();
 		const runId = this.view?.runId;
 		if (!app || !runId) return;
+		if (press && (press.runId !== runId || press.stepId !== this.press.stepId)) {
+			toast.info('That has already moved on');
+			return;
+		}
 		// Start on a machine step is the core's start for its flow (as Android).
 		if (action === RunActionKind.StartMachine || (action === RunActionKind.Start && startsMachine(activeStep(this.view)))) {
 			await this.startMachine(stepId);
 			return;
 		}
-		// A step's actions name their step; the run's (Start, Pause, Resume, End) don't.
-		const sid = STEP_ACTIONS.has(action) ? (stepId ?? this.view?.current) : undefined;
+		// The step shown: the core refuses the tap if the run left it while
+		// this waited its turn. Start names none.
+		const sid = action === RunActionKind.Start ? undefined : (stepId ?? this.view?.current);
 		const req = sid ? { runId, action, stepId: sid } : { runId, action };
 		const onMachine = runLive(this.view) && this.current?.group === StepGroup.Machine && MACHINE_STEP_ACTIONS.has(action);
 		let refused: string | null = null;

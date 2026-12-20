@@ -130,7 +130,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import coffee.crema.history.deleting
 import kotlinx.coroutines.sync.withLock
@@ -550,6 +553,22 @@ class LibraryController(
             !uiStore.recipeLibraryBlocked && recipeFifoDelegate.isInitialized() && recipeFifo.inputSettled &&
             synchronized(recipeRouteLock) { recipeContexts.isEmpty() }
 
+    /** A transition refused before it began: what just ended isn't saved yet ([awaitRecipeSaved]). */
+    internal class RecipeStillSaving : IllegalStateException("What just ended is still being saved")
+
+    /** Bumped after each delivery round, when [recipeSaving] may have changed. */
+    private val recipeRoundsDone = MutableStateFlow(0)
+
+    /** A flow that ended is on its way to History: an input now would be refused as busy. */
+    private val recipeSaving: Boolean
+        get() = recipeRouteReady && !recipeRouteStopped && recipeFifoDelegate.isInitialized() &&
+            (!recipeFifo.inputSettled || synchronized(recipeRouteLock) { recipeContexts.isNotEmpty() })
+
+    /** Wait until what just ended is saved, for at most [ms]; the input after it checks for itself. */
+    internal suspend fun awaitRecipeSaved(ms: Long) {
+        if (recipeSaving) kotlinx.coroutines.withTimeoutOrNull(ms) { recipeRoundsDone.first { !recipeSaving } }
+    }
+
     /**
      * Arm through the route: [request] builds the arm from this cut's facts.
      * The core's expected refusal (a flow on the DE1, a recipe already
@@ -597,7 +616,7 @@ class LibraryController(
     ): JsonObject {
         return try { recipeCut(preflight = {
             check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && !recipeTransitionUncertain)
-            check(recipeFifo.inputSettled && recipeContexts.isEmpty())
+            if (!recipeFifo.inputSettled || recipeContexts.isNotEmpty()) throw RecipeStillSaving()
             check(pendingRecipeTransition?.key.let { it == null || it == key }) { "An earlier recipe transition is awaiting acknowledgement" }
         }) { cut, recovered ->
             val held = pendingRecipeTransition ?: run {
@@ -935,6 +954,7 @@ class LibraryController(
             } finally {
                 recipeRounds--
                 afterRecipeRound()
+                recipeRoundsDone.update { it + 1 }
             }
         }
     }

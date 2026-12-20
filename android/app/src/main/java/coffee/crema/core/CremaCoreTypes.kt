@@ -10513,7 +10513,10 @@ data class RunAction (
 	val runId: String,
 	/// The step the action means: the current one for Next, Skip, Back and
 	/// Mark done, the done (or Unconfirmed) step for Redo, the offer's step
-	/// for Detach. Run actions (Start, Pause, Resume, End) don't need one.
+	/// for Detach. Pause, Resume and End act on the run: they name the step
+	/// shown when pressed, so one pressed on a step since left is refused,
+	/// and none when no step was shown (a pick that ends the run). Start
+	/// names none.
 	val stepId: String? = null,
 	val action: RunActionKind
 )

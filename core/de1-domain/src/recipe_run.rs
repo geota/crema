@@ -214,6 +214,9 @@ pub enum RunActionKind {
     StartMachine,
 }
 
+/// The refusal of an action on a run or step that is no longer current.
+pub const MOVED_ON: &str = "That has already moved on";
+
 /// A run action (§3.10): a compare-and-set on the run and, for a step
 /// action, on the step it names.
 #[typeshare]
@@ -223,7 +226,10 @@ pub struct RunAction {
     pub run_id: String,
     /// The step the action means: the current one for Next, Skip, Back and
     /// Mark done, the done (or Unconfirmed) step for Redo, the offer's step
-    /// for Detach. Run actions (Start, Pause, Resume, End) don't need one.
+    /// for Detach. Pause, Resume and End act on the run: they name the step
+    /// shown when pressed, so one pressed on a step since left is refused,
+    /// and none when no step was shown (a pick that ends the run). Start
+    /// names none.
     pub step_id: Option<String>,
     pub action: RunActionKind,
 }
@@ -1403,7 +1409,7 @@ impl RecipeRun {
             .ok_or("This step isn't one the machine runs")?;
         // The step the card shows, and the one its flow would count for.
         if i != self.cursor() || self.match_flow(kind) != Some(i) {
-            return Err("That has already moved on".to_owned());
+            return Err(MOVED_ON.to_owned());
         }
         // Steam has a tap of its own (the wand must be in the milk): never
         // the one that starts the recipe.
@@ -1441,7 +1447,7 @@ impl RecipeRun {
             return refuse("Nothing to take out of the recipe");
         };
         if a.run_id != d.offer.run_id || a.step_id.as_deref() != Some(d.offer.step_id.as_str()) {
-            return refuse("That has already moved on");
+            return refuse(MOVED_ON);
         }
         if now.mono_ms >= d.until_mono {
             self.detach = None;
@@ -1486,9 +1492,26 @@ impl RecipeRun {
         }
     }
 
+    /// The run or the step `a` was made on isn't the one it would land on now:
+    /// another run, a run that has closed, or a step since left. Redo may
+    /// name the step before instead (its own check says which).
+    #[must_use]
+    pub fn moved_on(&self, a: &RunAction) -> bool {
+        a.run_id != self.run_id
+            || !(self.in_progress() || matches!(self.phase, RunPhase::Armed | RunPhase::Parked))
+            || self.in_progress()
+                && !matches!(
+                    a.action,
+                    RunActionKind::Redo | RunActionKind::Detach | RunActionKind::StartMachine
+                )
+                && a.step_id
+                    .as_deref()
+                    .is_some_and(|id| id != self.doc.steps[self.current].id)
+    }
+
     fn check(&self, a: &RunAction) -> Result<(), String> {
-        if a.run_id != self.run_id {
-            return Err("That run has ended".to_owned());
+        if self.moved_on(a) {
+            return Err(MOVED_ON.to_owned());
         }
         let refuse = |m: &str| Err(m.to_owned());
         match a.action {
@@ -1571,7 +1594,7 @@ impl RecipeRun {
             return Err("Nothing has started".to_owned());
         }
         if a.step_id.as_deref() != Some(self.doc.steps[i].id.as_str()) {
-            return Err("That step has already moved on".to_owned());
+            return Err(MOVED_ON.to_owned());
         }
         Ok(())
     }
