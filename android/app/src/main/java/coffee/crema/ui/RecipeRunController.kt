@@ -356,9 +356,15 @@ internal class RecipeRunController(
      * Arm [recipeId] for this cup from the doc-JSON seam. False when it can't
      * run here (no doc, a blocking issue, a run in progress, a flow on the
      * machine), with a message, which [tell] shows: here, or on the remote
-     * that picked it (#859).
+     * that picked it (#859). [begin] is asked once the store is this arm's,
+     * right before the core arms: false gives it up.
      */
-    suspend fun arm(recipeId: String, startOnPour: Boolean = true, tell: (String) -> Unit = notify): Boolean = userOp(tell) {
+    suspend fun arm(
+        recipeId: String,
+        startOnPour: Boolean = true,
+        tell: (String) -> Unit = notify,
+        begin: () -> Boolean = { true },
+    ): Boolean = userOp(tell) {
         val s = uiFlow.value
         if (s.recipeRun.live) return@userOp refuse("Finish the current recipe first", tell)
         val doc = recipeDocJson(recipeId) ?: return@userOp refuse("This recipe can't run here.", tell)
@@ -377,7 +383,7 @@ internal class RecipeRunController(
                 putJsonObject("validation") {}
                 put("shotProfiles", shotProfiles(doc))
             }.toString()
-        }, wall)
+        }, wall, begin)
         refusal?.let { return@userOp refuse(it, tell) }
         true
     }

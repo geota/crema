@@ -67,6 +67,7 @@ import coffee.crema.ble.ScaleBleManager
 import coffee.crema.ble.De1Uuids
 import coffee.crema.ble.proxy.DeviceInfo
 import coffee.crema.machine.CommandOutcome
+import coffee.crema.machine.RecipePick
 import coffee.crema.machine.MachineActions
 import coffee.crema.machine.MachineCommand
 import coffee.crema.machine.MachineCommands
@@ -2871,24 +2872,27 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /** [remote]'s pick of this hub's recipe [id] ([MachineActions.applyRecipePick]). */
-    private fun pickRecipeFor(id: String, remote: String): kotlinx.coroutines.Deferred<CommandOutcome> {
-        fun refused(why: String) = kotlinx.coroutines.CompletableDeferred<CommandOutcome>(CommandOutcome.Refused(why))
+    private fun pickRecipeFor(id: String, remote: String): RecipePick {
         val hub = deviceLabel()
-        if (!_ui.value.recipeRun.onRecipes) return refused("$hub can’t take a recipe from a remote")
+        if (!_ui.value.recipeRun.onRecipes) return RecipePick.refused("$hub can’t take a recipe from a remote")
         hubPickRefusal(
             id, remote, hub, guided.recipes.libraryRows,
             locked = _ui.value.brewPickLock()?.takeIf { it.recipesLocked }?.note,
             pick = bridge::relayRecipePickJson,
-        )?.let { return refused(it) }
-        return viewModelScope.async {
+        )?.let { return RecipePick.refused(it) }
+        // Armed or given up, whichever comes first; never one after the other.
+        val arming = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
+        val begin = { arming.compareAndSet(null, true) || arming.get() == true }
+        val answer = viewModelScope.async {
             var why: String? = null
             // Never by the cup on the scale: whoever picked isn't at it.
-            if (!recipeRun.arm(id, startOnPour = false, tell = { why = it })) {
+            if (!recipeRun.arm(id, startOnPour = false, tell = { why = it }, begin = begin) || !begin()) {
                 return@async CommandOutcome.Refused(why ?: HUB_RECIPE_BUSY)
             }
             selectRecipe(id, _ui.value.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null })
             CommandOutcome.Accepted
         }
+        return RecipePick(answer) { arming.compareAndSet(null, false) }
     }
 
     /** Make [id] Brew's recipe; [recipe] is it as the guided engine brews it, when it can. */

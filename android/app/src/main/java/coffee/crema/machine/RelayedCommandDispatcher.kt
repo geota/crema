@@ -1,5 +1,6 @@
 package coffee.crema.machine
 
+import coffee.crema.ui.HUB_RECIPE_BUSY
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -57,18 +58,23 @@ class RelayedCommandDispatcher(
     /**
      * A recipe pick is checked in its turn and answered once it is armed,
      * which waits for the store. Other peers' commands don't wait for that,
-     * and this peer's next one (a Stop) for at most [PICK_ANSWER_MS].
+     * and this peer's next one (a Stop) for at most [PICK_ANSWER_MS]: a pick
+     * still waiting then is given up, and never armed later.
      */
     private suspend fun pickRecipe(method: String, cmd: MachineCommand.SetActiveRecipe, origin: CommandOrigin): CommandOutcome = try {
-        val answer = order.withLock {
+        val pick = order.withLock {
             withContext(lane) {
                 machine.notePeerActivity()
                 machine.pickRecipe(cmd, origin)
             }
         }
-        // Too slow to say: the next snapshot shows the armed recipe.
-        val outcome = withTimeoutOrNull(PICK_ANSWER_MS) { answer.await() } ?: CommandOutcome.Accepted
-        if (outcome is CommandOutcome.Refused) refused(method, outcome.reason) else outcome
+        when (val outcome = withTimeoutOrNull(PICK_ANSWER_MS) { pick.answer.await() }) {
+            null ->
+                if (pick.giveUp()) refused(method, HUB_RECIPE_BUSY)
+                else CommandOutcome.Unknown("No answer yet. See if the recipe is ready on ${hostName()}").also { log("Relayed $method: ${it.detail}") }
+            is CommandOutcome.Refused -> refused(method, outcome.reason)
+            else -> outcome
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
@@ -134,6 +140,6 @@ class RelayedCommandDispatcher(
 
     private companion object {
         /** How long a recipe pick's answer waits for the arm. */
-        const val PICK_ANSWER_MS = 2_000L
+        const val PICK_ANSWER_MS = 400L
     }
 }

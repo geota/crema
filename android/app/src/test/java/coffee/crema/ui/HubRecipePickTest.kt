@@ -13,6 +13,7 @@ import coffee.crema.core.RunPhase
 import coffee.crema.history.Stage2Rule
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.persist.SafeFile
+import coffee.crema.persist.StoreLock
 import coffee.crema.settings.ConfigSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -183,6 +184,46 @@ class HubRecipePickTest {
         assertEquals("Finish steaming first", sent(vm)?.pickLock?.note)
         assertNull(run(vm)?.runId)
         assertNull(VmHarness.ownState(vm).activeRecipeId)
+    }
+
+    /** The store is busy for longer than the pick may take: the same remote's Stop, sent right after it, isn't held up by it. */
+    @Test
+    fun `a pick held up by the store lets a Stop by and is never armed later`() {
+        val vm = hub()
+        val id = recipe(vm, "white")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val replies = CopyOnWriteArrayList<Frame>()
+        try {
+            val (client, server) = CodecFrameLink.pair(scope)
+            val relay = assertNotNull(VmHarness.proxyController(vm).relayHub)
+            scope.launch { relay.serve(server, TEST_PEER) }
+            scope.launch { client.incoming().collect { f -> if (f is Frame.ControlOk || f is Frame.ControlErr) replies += f } }
+            VmHarness.idle()
+            assertTrue(StoreLock.mutex.tryLock(), "the store is free to hold")
+            try {
+                scope.launch {
+                    client.send(Frame.Control(1, "setActiveRecipe", id))
+                    client.send(Frame.Control(2, "machineState", "IDLE"))
+                }
+                VmHarness.idle()
+                VmHarness.advance(300)
+                assertEquals(emptyList(), replies.toList(), "the pick still waits")
+                VmHarness.advance(150)
+                VmHarness.idleUntil("both answers, with the store still held") { replies.size == 2 }
+                assertEquals(HUB_RECIPE_BUSY, assertIs<Frame.ControlErr>(replies[0]).reason)
+                assertIs<Frame.ControlOk>(replies[1])
+            } finally {
+                StoreLock.mutex.unlock()
+            }
+            VmHarness.idleUntil("the given-up pick to end") { !VmHarness.ownState(vm).recipeRun.busy }
+            repeat(10) { VmHarness.advance(100); Thread.sleep(5) }
+            assertNull(run(vm)?.runId, "never armed later")
+            assertNull(VmHarness.ownState(vm).activeRecipeId)
+            // Nothing is stuck: the next pick is taken.
+            assertEquals(CommandOutcome.Accepted, pick(vm, id))
+        } finally {
+            scope.cancel()
+        }
     }
 
     /** A recipe this hub can't run answers the remote, not the hub's screen. */

@@ -153,20 +153,79 @@ class RemoteRecipesTest {
         compose.waitForIdle()
     }
 
-    /** The last snapshot's run may be long over: it keeps no screen on, and no start is asked for. */
+    private fun clock() = compose.onNodeWithTag("recipe-run-clock").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+
+    /** The last snapshot's run may be long over: its clock stands still, it keeps no screen on, and nothing says it goes on. */
     @Test
-    fun `a lost link releases the run's holds and says so`() {
+    fun `a lost link stops the run's clock, releases its holds and says what to do`() {
         val (vm, _) = remote()
         fixture.push(snapshot(hubRun("running", "s_steam001")))
         show(phone = false, vm)
         assertTrue(vm.ui.value.runHoldsSaver() && vm.ui.value.runHoldsScreen())
         compose.onNodeWithTag("hub-run-foot").assertExists()
+        val ticking = clock()
+        Thread.sleep(1_100)
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertTrue(clock() != ticking, "it ticks while linked")
+
         fixture.kill()
         VmHarness.idleUntil("the remote to notice") { VmHarness.ownState(vm).mirror?.reconnecting == true }
         compose.waitForIdle()
         assertFalse(vm.ui.value.runHoldsSaver() || vm.ui.value.runHoldsScreen())
         compose.onNodeWithText("$hub is making this.", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("To stop, use the DE1.", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("hub-run-foot").assertDoesNotExist()
+        val still = clock()
+        Thread.sleep(1_100)
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertEquals(still, clock())
+    }
+
+    private fun untilClock(what: String, done: () -> Boolean) {
+        val deadline = System.nanoTime() + 20_000_000_000L
+        while (!done()) {
+            check(System.nanoTime() < deadline) { "timed out waiting for $what" }
+            VmHarness.advance(250)
+            Thread.sleep(10)
+        }
+    }
+
+    /** A remote watching the hub's run as the link goes, back on a relay that sends [config] on attach. */
+    private fun backAfterALostLink(config: String): MainViewModel {
+        fixture.peers = kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("running", "s_wait0001"), lock = fields["pickLock"]))
+        assertNotNull(vm.ui.value.hubRunShown())
+        fixture.hubConfig = config
+        fixture.restart()
+        VmHarness.idleUntil("the remote to notice") { VmHarness.ownState(vm).mirror?.reconnecting == true }
+        assertNotNull(vm.ui.value.hubRunShown(), "still shown, standing still")
+        untilClock("the reattach") { fixture.hub.remotes().isNotEmpty() && VmHarness.ownState(vm).mirror?.reconnecting == false }
+        return vm
+    }
+
+    @Test
+    fun `a restarted hub shows nothing of the old run before its first snapshot`() {
+        // Welcomed, and no snapshot yet.
+        val vm = backAfterALostLink(config = "")
+        assertEquals(emptyList(), vm.ui.value.hubRecipeRows())
+        assertNull(vm.ui.value.hubRunShown())
+        assertNull(vm.ui.value.brewPickLock())
+        assertFalse(vm.ui.value.runHoldsSaver() || vm.ui.value.runHoldsScreen())
+        // The new session's own run shows again.
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        assertEquals("s_steam001", vm.ui.value.hubRunShown()?.current)
+    }
+
+    @Test
+    fun `a run that ended while the link was down is gone once it is back`() {
+        val vm = backAfterALostLink(coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot().copy(rev = 0)))
+        VmHarness.idleUntil("the attach snapshot") { VmHarness.ownState(vm).mirror?.lastRev != null }
+        assertEquals(listOf("recipe:white"), vm.ui.value.hubRecipeRows().map { it.id })
+        assertNull(vm.ui.value.hubRunShown())
+        assertNull(vm.ui.value.brewPickLock())
     }
 
     private fun picksFromTheHub(phone: Boolean) {
@@ -194,7 +253,8 @@ class RemoteRecipesTest {
         for (action in listOf("skip", "next", "pause", "back")) compose.onNodeWithTag("recipe-act-$action").assertDoesNotExist()
         compose.onNodeWithTag("recipe-main").assertDoesNotExist()
         compose.onNodeWithText("Coffee").assertDoesNotExist()
-        compose.onNodeWithTag("hub-run-foot").assertDoesNotExist()
+        // A hand step: no buttons for it here yet (#860).
+        compose.onNodeWithText("Go on at $hub", useUnmergedTree = true).assertExists()
 
         // On a machine step, where to start it.
         fixture.push(snapshot(hubRun("running", "s_steam001")))
@@ -202,6 +262,11 @@ class RemoteRecipesTest {
         compose.onNodeWithText("Press Steam on the group head", useUnmergedTree = true).assertExists()
         edit(vm) { it.copy(startPolicy = StartPolicy.AppStart) }
         compose.onNodeWithText("Start Steam on $hub", useUnmergedTree = true).assertExists()
+
+        // Steaming already: nothing left to press.
+        edit(vm) { it.copy(machineStateName = coffee.crema.core.MachineState.Steam) }
+        compose.onNodeWithTag("hub-run-foot").assertDoesNotExist()
+        edit(vm) { it.copy(machineStateName = coffee.crema.core.MachineState.Idle) }
 
         // A shot starting keeps the remote's Stop.
         edit(vm) { it.copy(shotStarting = true) }

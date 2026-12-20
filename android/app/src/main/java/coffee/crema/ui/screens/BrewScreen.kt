@@ -368,6 +368,8 @@ fun BrewScreen(
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp))
             // Manual's page (brew-modes §3), the guided-brew engine.
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
+            // The espresso page has no banner of its own for a lost hub.
+            if (hubRun != null && hubPage == null && ui.mirror?.reconnecting == true) Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) { coffee.crema.ui.brewlog.HubRunBanner(ui) }
             if (hubPage != null) coffee.crema.ui.brewlog.HubRunBody(
                 vm, ui, hubPage, wide = true, modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
             ) else if (runnerRecipe != null && !recipeShot) coffee.crema.ui.brewlog.RecipeRunnerBody(

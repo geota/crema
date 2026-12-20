@@ -111,8 +111,19 @@ interface MachineActions {
      * armed and selected here. Refused, nothing has changed. It never starts
      * the machine or a step, and never ends a run in progress.
      */
-    fun applyRecipePick(id: String, remote: String): Deferred<CommandOutcome> =
-        CompletableDeferred(CommandOutcome.Refused("This device can’t take a recipe from a remote"))
+    fun applyRecipePick(id: String, remote: String): RecipePick =
+        RecipePick.refused("This device can’t take a recipe from a remote")
+}
+
+/**
+ * A peer's recipe pick on its way to being armed. [giveUp] ends the wait for
+ * [answer]: true when the recipe wasn't being armed yet, and now never will
+ * be; false when it is too late to take back.
+ */
+class RecipePick(val answer: Deferred<CommandOutcome>, val giveUp: () -> Boolean) {
+    companion object {
+        fun refused(why: String) = RecipePick(CompletableDeferred(CommandOutcome.Refused(why))) { true }
+    }
 }
 
 /**
@@ -177,8 +188,8 @@ class LocalMachine(
     }
 
     /** A peer's recipe pick, and its answer once the recipe is armed here. */
-    fun pickRecipe(cmd: MachineCommand.SetActiveRecipe, origin: CommandOrigin): Deferred<CommandOutcome> =
-        if (!actions.configReady()) CompletableDeferred(CommandOutcome.Refused("${hostName()} is starting up"))
+    fun pickRecipe(cmd: MachineCommand.SetActiveRecipe, origin: CommandOrigin): RecipePick =
+        if (!actions.configReady()) RecipePick.refused("${hostName()} is starting up")
         else actions.applyRecipePick(cmd.id, origin.id.orEmpty())
 
     /** Why a peer's [cmd] names something this device doesn't have (a profile

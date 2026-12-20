@@ -143,11 +143,11 @@ import coffee.crema.ui.theme.JetBrainsMono
  * - The foot: one big button, Start (one tap arms and starts) → End.
  */
 
-/** The wall clock, ticking while the run moves or a card waits to fade. */
+/** The wall clock, ticking while the run moves or a card waits to fade; [stoppedAtMs] when it stands still. */
 @Composable
-internal fun rememberRunNow(run: RecipeRunUi): Long {
+internal fun rememberRunNow(run: RecipeRunUi, stoppedAtMs: Long? = null): Long {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val ticking = run.armedOrLive || run.view?.done != null || run.view?.detachOffer != null
+    val ticking = stoppedAtMs == null && (run.armedOrLive || run.view?.done != null || run.view?.detachOffer != null)
     LaunchedEffect(ticking) {
         now = System.currentTimeMillis()
         while (ticking) {
@@ -155,7 +155,7 @@ internal fun rememberRunNow(run: RecipeRunUi): Long {
             now = System.currentTimeMillis()
         }
     }
-    return now
+    return stoppedAtMs ?: now
 }
 
 /**
@@ -329,10 +329,13 @@ internal fun MainUiState.showing(run: RecipeRunView): MainUiState = copy(recipeR
 internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, wide: Boolean, modifier: Modifier = Modifier) {
     val shown = ui.showing(run)
     val state = shown.recipeRun
-    val now = rememberRunNow(state)
+    val now = rememberRunNow(state, stoppedAtMs = ui.mirror?.lostAtMs)
     val page = modifier.testTag("hub-run").verticalScroll(rememberScrollState())
     when {
-        run.phase == RunPhase.Armed -> Column(page, verticalArrangement = Arrangement.spacedBy(8.dp)) { RunStepsCard(shown, Modifier.fillMaxWidth(), scroll = false) }
+        run.phase == RunPhase.Armed -> Column(page, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (ui.mirror?.reconnecting == true) HubRunBanner(ui)
+            RunStepsCard(shown, Modifier.fillMaxWidth(), scroll = false)
+        }
         wide -> Row(modifier.testTag("hub-run"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.width(248.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 RunClockCard(state, now)
@@ -356,7 +359,7 @@ internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
 
 /** "Kitchen tablet is making this.", or why this remote can't tell any more. */
 @Composable
-private fun HubRunBanner(ui: MainUiState) {
+internal fun HubRunBanner(ui: MainUiState) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
             .padding(horizontal = 12.dp, vertical = 10.dp).testTag("hub-run-banner"),
@@ -364,46 +367,63 @@ private fun HubRunBanner(ui: MainUiState) {
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         PhIcon("devices", sizeDp = 16, tint = MaterialTheme.colorScheme.onSurfaceVariant, contentDescription = null)
-        Text(ui.remoteStatus().takeIf { ui.mirror?.reconnecting == true } ?: "${ui.remoteHubLabel()} is making this.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+        val lost = ui.mirror?.reconnecting == true
+        Column {
+            Text(
+                ui.remoteStatus().takeIf { lost } ?: "${ui.remoteHubLabel()} is making this.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface,
+            )
+            // Nothing sent from here arrives now.
+            if (lost) Text("To stop, use the DE1.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+        }
     }
 }
 
-/** The flow the hub's run waits for at the machine, by the group head's name for it, or null. */
-internal fun hubRunWaitsFor(run: RecipeRunView): String? = when (run.activeStep()?.takeIf { it.group == StepGroup.Machine }?.kind) {
-    StepKindName.Shot -> "Espresso"
-    StepKindName.Steam -> "Steam"
-    StepKindName.Water -> "Hot water"
-    else -> null
-}
+/** The flow the hub's run waits for at the machine, by the group head's name for it; null for a hand step or a paused run. */
+internal fun hubRunWaitsFor(run: RecipeRunView): String? =
+    when (run.activeStep()?.takeIf { it.group == StepGroup.Machine && run.phase != RunPhase.Paused }?.kind) {
+        StepKindName.Shot -> "Espresso"
+        StepKindName.Steam -> "Steam"
+        StepKindName.Water -> "Hot water"
+        else -> null
+    }
 
 /**
- * In Coffee's place under the hub's run while it waits for the machine: which
- * button to press there, or, on a DE1 the app starts, that the hub starts it.
+ * In Coffee's place under the hub's run, what to do next: the button to press
+ * at the machine, or, on a DE1 the app starts, the start to make on the hub.
+ * Anything else goes on at the hub: a remote has no step buttons yet (#860).
  */
 @Composable
 internal fun HubRunFoot(ui: MainUiState, run: RecipeRunView, modifier: Modifier = Modifier) {
+    // The banner says what to do while the link is down.
     if (ui.mirror?.reconnecting == true) return
-    val flow = hubRunWaitsFor(run) ?: return
+    // Already running: the mode's own Stop is what there is to do.
+    if (ui.machineStateName in setOf(MachineState.Espresso, MachineState.Steam, MachineState.HotWater)) return
+    val flow = hubRunWaitsFor(run)
     val hub = ui.remoteHubLabel()
-    val groupHead = ui.startPolicy == StartPolicy.GroupHeadOnly
+    val atMachine = flow != null && ui.startPolicy == StartPolicy.GroupHeadOnly
     Row(
         modifier.clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
             .padding(horizontal = 18.dp, vertical = 9.dp).testTag("hub-run-foot"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        PhIcon(if (flow == "Steam") "cloud" else if (flow == "Espresso") "coffee" else "drop", sizeDp = 22, tint = MaterialTheme.colorScheme.primary, contentDescription = null)
+        val icon = when (flow) { "Espresso" -> "coffee"; "Steam" -> "cloud"; null -> "devices"; else -> "drop" }
+        PhIcon(icon, sizeDp = 22, tint = MaterialTheme.colorScheme.primary, contentDescription = null)
         Column {
             Text(
                 buildAnnotatedString {
-                    append(if (groupHead) "Press " else "Start ")
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(flow) }
-                    append(if (groupHead) " on the group head" else " on $hub")
+                    if (flow == null) append("Go on at $hub")
+                    else {
+                        append(if (atMachine) "Press " else "Start ")
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(flow) }
+                        append(if (atMachine) " on the group head" else " on $hub")
+                    }
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            if (groupHead) Text("At the machine · $hub’s DE1", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (atMachine) Text("At the machine · $hub’s DE1", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

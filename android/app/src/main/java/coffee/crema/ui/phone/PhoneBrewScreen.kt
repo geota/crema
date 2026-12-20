@@ -318,6 +318,8 @@ fun PhoneBrewScreen(
             if (mode == null && !running && !recipeShot && !(recipeSteam && ui.steamDone() != null)) SteamRestingCard(ui, wide = false, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
 
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
+            // The espresso page has no banner of its own for a lost hub.
+            if (hubRun != null && hubPage == null && ui.mirror?.reconnecting == true) coffee.crema.ui.brewlog.HubRunBanner(ui)
             if (hubPage != null) {
                 coffee.crema.ui.brewlog.HubRunBody(vm, ui, hubPage, wide = false, modifier = Modifier.weight(1f))
             } else if (runnerRecipe != null && !recipeShot) {

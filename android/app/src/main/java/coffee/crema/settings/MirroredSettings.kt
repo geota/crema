@@ -37,6 +37,8 @@ data class MirroredSettings(
     val cupHeld: Boolean = false,
     /** The link to the hub is redialing. */
     val reconnecting: Boolean = false,
+    /** When the link dropped (wall clock), until the next Welcome: the hub's run stands still there. */
+    val lostAtMs: Long? = null,
     /** The hub's name, from its Welcome. */
     val hubName: String = "",
     /** Leaving the remote role (T6): frames and edits are dropped, the slice stays shown. */
@@ -59,7 +61,7 @@ data class MirroredSettings(
     /** The `rev` [milkProbe] came with; reset on each Welcome. */
     val milkProbeRev: Long? = null,
     /** The hub's recipes, run and pick lock (#859), read by the core from the
-     *  last snapshot; null from a hub that sends none. */
+     *  last snapshot of this session; null from a hub that sends none. */
     val recipes: coffee.crema.core.RecipeRelayFields? = null,
     /** The hub recipe picked on this remote, once the hub took it: while the
      *  hub has it armed, Brew shows it. A profile pick here clears it. */
@@ -115,12 +117,13 @@ data class MirroredSettings(
     fun isStale(rev: Long): Boolean = lastRev != null && rev <= lastRev
 
     /** The link dropped: pending edits become unconfirmed, never resent (§7.3). */
-    fun reconnectingNow(): MirroredSettings =
-        copy(reconnecting = true, unconfirmed = unconfirmed + pending.keys)
+    fun reconnectingNow(atMs: Long = System.currentTimeMillis()): MirroredSettings =
+        copy(reconnecting = true, lostAtMs = lostAtMs ?: atMs, unconfirmed = unconfirmed + pending.keys)
 
-    /** A new Welcome: the hub's `rev` counter may have started over. */
+    /** A new Welcome: the hub's `rev` counter may have started over, and its
+     *  run may be over, so its recipes wait for this session's first snapshot. */
     fun welcomed(hubName: String): MirroredSettings =
-        copy(reconnecting = false, lastRev = null, grinderRev = null, doseRev = null, hubName = hubName.ifBlank { this.hubName })
+        copy(reconnecting = false, lostAtMs = null, recipes = null, lastRev = null, grinderRev = null, doseRev = null, hubName = hubName.ifBlank { this.hubName })
 
     /** Show [cmd] until the hub answers; returns the slice and the edit's generation. */
     fun withPending(cmd: MachineCommand.Config): Pair<MirroredSettings, Long> {
