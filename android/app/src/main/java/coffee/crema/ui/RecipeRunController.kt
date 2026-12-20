@@ -133,8 +133,8 @@ fun MainUiState.runHoldsScreen(): Boolean =
  *   input can't be told from a lost reply, which stops the route until a
  *   restart. Start's refusal is only a message (it changes no checkpoint).
  * - **Readings and ticks** ([onReading], [pump]): the readings of the scale
- *   the run weighs on (the view's `weighsOn`, #877) while a hand step is armed on a pour or running, at most
- *   every [FEED_INTERVAL_MS]; a tick when the core asks (`nextWakeMs`), on
+ *   the run weighs on (the view's `weighsOn`, #877) while a hand step is
+ *   armed on a pour or running, at most every [FEED_INTERVAL_MS]; a tick when the core asks (`nextWakeMs`), on
  *   any step, so a run left on a machine step times out too.
  * - **Holds** ([refresh]): the screen hold and its timed end, and the
  *   keep-alive leg with its bounded wake lock (session-holder §7.8). The
