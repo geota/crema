@@ -7,7 +7,8 @@
 //!   steam is paused and resumed at the machine, and the steam then runs its
 //!   full time. It is there only where an app stop is known to end steam (no
 //!   Group Head Controller, and that has been read, P7) and with the DE1's
-//!   timer known ([`CremaCore::known_steam_timeout`]).
+//!   timer known ([`CremaCore::known_steam_timeout`]). With a milk probe in
+//!   charge its stop comes 5 s sooner too ([`crate::milk_probe`]).
 //! - **Top up 5 s** stands in for the steam time once a steam has ended, for a
 //!   minute. The user starts the steam as usual; after it, or when the minute
 //!   is over, their own time (or the milk's) comes back.
@@ -202,6 +203,7 @@ impl CremaCore {
         self.power_attended();
         self.steam_milk.timers.sooner = Some((stops_at - SOONER_S).max(0.0));
         self.steam_stop_when_due(self.clock, &mut out);
+        self.milk_stop_sooner(Duration::from_secs_f32(SOONER_S), self.clock, &mut out);
         self.steam_milk_update(&mut out);
         out
     }

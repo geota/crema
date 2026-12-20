@@ -18,6 +18,14 @@
 //! - **The Bengle's own target** (`TargetMilkTemp`) is written only on an idle
 //!   Bengle, read back, and 0 whenever no wired-probe stop is wanted (de1app
 //!   `de1_comms.tcl:1982-1986`), so an old target can't stop a later steam.
+//! - **Only once the person says yes** (X57). The shell sends
+//!   [`CremaCore::set_milk_stop_target`] its "Stop at" only then; with none, no
+//!   probe stops a steam, and taking it back drops a stop already owed.
+//! - **A recipe's step "for a time" keeps its time.** Only a step by milk is
+//!   stopped by the probe, at its own finish; the finish a timed step happens
+//!   to carry reaches neither the app's stop nor the Bengle's.
+//! - **Nothing makes a running steam longer.** A higher "Stop at" is for the
+//!   next one. −5 s takes 5 s off the probe's stop and off the timer's.
 //! - **The timer is always the backstop.** With a probe that will stop the
 //!   steam, the time from milk weight is stretched
 //!   ([`de1_domain::probe_backstop_s`], P3) on the packet's idle-only rule.
@@ -54,8 +62,8 @@ use de1_domain::session::ActiveMode;
 use de1_domain::start_policy::ghc_byte;
 use de1_domain::stop::{StopCause, StopState};
 use de1_domain::{
-    MilkDisarmReason, MilkLeadModel, STEAM_TIME_MAX_S, StopReason, probe_backstop_s,
-    steam_is_flowing,
+    MilkDisarmReason, MilkLeadModel, MilkProbeRecord, STEAM_TIME_MAX_S, StopReason,
+    probe_backstop_s, steam_is_flowing,
 };
 use de1_protocol::{
     BengleShotSample, MachineState, MmrRegister, StateInfo, TARGET_MILK_TEMP_MAX_RAW,
@@ -95,7 +103,8 @@ const VIEW_STEP_C: f32 = 0.1;
 pub enum MilkProbeStatus {
     /// No probe connected, or it hasn't read anything yet.
     NoProbe,
-    /// A probe reads, and no steam session is running.
+    /// A probe reads, and no steam session is running. One too hot for the
+    /// next steam's stop is [`ProbeHot`](Self::ProbeHot).
     Ready,
     /// A steam session runs with no probe stop: no target, or a probe that
     /// came without one.
@@ -106,7 +115,8 @@ pub enum MilkProbeStatus {
     NoReading,
     /// "Probe reading stale".
     Stale,
-    /// "Probe already at 58 °C · stopping on the timer".
+    /// "Probe already at 58 °C · stopping on the timer"; before a steam, "Put
+    /// the probe in cold milk first".
     ProbeHot,
     /// Steam has just begun.
     Settling,
@@ -147,6 +157,26 @@ pub struct MilkProbeView {
     /// The Bengle doesn't hold the target yet: "Bengle stops at 60 °C from
     /// the next steam".
     pub firmware_pending: bool,
+    /// The DE1's steam timer, whole seconds: the running steam's, else the
+    /// next one's. With a probe in charge it is the backstop behind it.
+    /// Absent with no probe, or while what the DE1 holds isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_s: Option<f32>,
+    /// That time was worked out from milk: else it is one somebody chose, and
+    /// "may stop first".
+    #[serde(default)]
+    pub timer_from_milk: bool,
+    /// The seconds −5 s took off the probe's stop: "5 s sooner than 60 °C,
+    /// this steam only".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sooner_s: Option<f32>,
+    /// What the target was before that, °C.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sooner_than_c: Option<f32>,
+    /// The last steam with a probe, until the next one starts: "Stopped at
+    /// 60 °C", with its peak some 10 s later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<MilkProbeRecord>,
 }
 
 impl MilkProbeView {
@@ -159,6 +189,11 @@ impl MilkProbeView {
             target_c: None,
             path: MilkStopPath::Off,
             firmware_pending: false,
+            timer_s: None,
+            timer_from_milk: false,
+            sooner_s: None,
+            sooner_than_c: None,
+            done: None,
         }
     }
 }
@@ -206,10 +241,24 @@ struct FirmwareTarget {
     writes: u8,
 }
 
+/// What a steam is for, as the probe's stop sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MilkAsk {
+    /// The Steam card's "Stop at".
+    Card,
+    /// A recipe's step by milk: its finish, °C.
+    Finish(f32),
+    /// A recipe's step "for a time": no probe stop.
+    Timed,
+}
+
 /// One steam session's probe stop.
 #[derive(Debug, Clone)]
 struct MilkSession {
     stop: MilkStop,
+    ask: MilkAsk,
+    /// Its timer was worked out from milk.
+    timer_from_milk: bool,
     /// The probe it is bound to and the lead model's key for it. Both stay as
     /// they were when the stop fired.
     probe: Option<ProbeBinding>,
@@ -258,6 +307,8 @@ pub(crate) struct MilkProbe {
     /// its steam.
     return_check: bool,
     finished: Option<FinishedMilk>,
+    /// The last steam's record, for the view.
+    done: Option<MilkProbeRecord>,
     leads: MilkLeadModel,
     view: Option<MilkProbeView>,
 }
@@ -325,6 +376,7 @@ impl MilkProbe {
         self.link_lost();
         self.target_c = None;
         self.session = None;
+        self.done = None;
         self.return_check = false;
         self.selected = self.choose();
     }
@@ -335,6 +387,16 @@ impl MilkProbe {
 fn stop_target(celsius: f32) -> Option<MilkTarget> {
     let most = target_milk_temp_from_raw(TARGET_MILK_TEMP_MAX_RAW)?;
     MilkTarget::new(MilkTarget::new(celsius)?.celsius().min(most))
+}
+
+/// The timer behind a probe that will stop the steam (P3): the 120 s cap holds
+/// for one worked out from milk; a longer one the user chose is theirs to keep.
+fn backstop_s(estimate_s: Option<f32>, user_s: f32) -> f32 {
+    let bound = match estimate_s {
+        Some(_) => STEAM_TIME_MAX_S,
+        None => STEAM_TIME_MAX_S.max(user_s).min(STEAM_TIMEOUT_MAX_S),
+    };
+    probe_backstop_s(estimate_s, user_s, bound).round()
 }
 
 fn ble_source(driver: &ThermometerDriver) -> ProbeSource {
@@ -348,13 +410,30 @@ fn ble_source(driver: &ThermometerDriver) -> ProbeSource {
 impl CremaCore {
     // ── What applies now ─────────────────────────────────────────────────
 
-    /// Where the next steam stops, °C: the pending recipe step's finish, else
-    /// the Steam card's "Stop at". With that off no probe stops a steam, a
-    /// step's included. It starts off, and is off again after a reset, until a
-    /// shell turns it on (the Alpha opt-in, #857).
-    fn milk_target(&self) -> Option<MilkTarget> {
+    /// What the next steam is for.
+    fn milk_ask(&self) -> MilkAsk {
+        match self.overlay_steam() {
+            None => MilkAsk::Card,
+            Some(step) if step.milk_g.is_some() => MilkAsk::Finish(step.finish_c),
+            Some(_) => MilkAsk::Timed,
+        }
+    }
+
+    /// Where a steam for `ask` stops, °C. With the Steam card's "Stop at" off
+    /// no probe stops a steam, a step's included. It starts off, and is off
+    /// again after a reset, until a shell turns it on (the opt-in, X57).
+    fn milk_target_for(&self, ask: MilkAsk) -> Option<MilkTarget> {
         let card_c = self.milk_probe.target_c?;
-        stop_target(self.overlay_steam().map_or(card_c, |step| step.finish_c))
+        match ask {
+            MilkAsk::Card => stop_target(card_c),
+            MilkAsk::Finish(finish_c) => stop_target(finish_c),
+            MilkAsk::Timed => None,
+        }
+    }
+
+    /// Where the next steam stops, °C.
+    fn milk_target(&self) -> Option<MilkTarget> {
+        self.milk_target_for(self.milk_ask())
     }
 
     /// An app Idle request is known to stop steam on this DE1: no Group Head
@@ -411,9 +490,21 @@ impl CremaCore {
         if self.read_only || !stops || hot {
             return estimate_s.unwrap_or(user_s);
         }
-        // A user time over the calibration's own bound is the user's to keep.
-        let bound = STEAM_TIME_MAX_S.max(user_s).min(STEAM_TIMEOUT_MAX_S);
-        probe_backstop_s(estimate_s, user_s, bound).round()
+        backstop_s(estimate_s, user_s)
+    }
+
+    /// The timer behind the probe for a recipe's step by milk, for its editor:
+    /// `None` when no probe would stop it. The step isn't the pending one, so
+    /// a Bengle counts by its wired probe, not by the target it holds now.
+    pub(crate) fn milk_backstop_preview(
+        &self,
+        estimate_s: Option<f32>,
+        user_s: f32,
+    ) -> Option<f32> {
+        let probe = self.milk_probe.selected?;
+        (self.milk_probe.target_c.is_some()
+            && (self.app_stops_steam() || probe.source == ProbeSource::BengleWired))
+            .then(|| backstop_s(estimate_s, user_s))
     }
 
     /// The selected probe last read within [`HOT_PROBE_MARGIN_C`] of the next
@@ -476,17 +567,30 @@ impl CremaCore {
         self.milk_probe.ble.as_ref().map(|b| b.driver.uuids())
     }
 
-    /// Set the Steam card's "Stop at", °C; `None` turns the probe stop off,
-    /// for a recipe's Steam step too. It is off until a shell sets one, and
-    /// again after [`reset`](Self::reset), so set it on every connect.
-    /// A running steam takes it at once; the Bengle and the timer get it on
-    /// the next Idle.
+    /// Set the Steam card's "Stop at", °C, once the person has said that the
+    /// probe may stop steam (X57); `None` until then, and when they take it
+    /// back: no probe stops a steam, a recipe step's included. It is off until
+    /// a shell sets one, and again after [`reset`](Self::reset), so set it on
+    /// every connect.
+    ///
+    /// A running steam takes `None` at once, with a stop it still owes, and a
+    /// lower target; a higher one is for the next steam. The Bengle and the
+    /// timer get theirs on the next Idle: a Bengle already told a target stops
+    /// this steam at it.
     pub fn set_milk_stop_target(&mut self, target_c: Option<f32>) -> CoreOutput {
         let mut out = CoreOutput::default();
         let target = target_c.and_then(stop_target);
         self.milk_probe.target_c = target.map(MilkTarget::celsius);
-        if let Some(session) = &mut self.milk_probe.session {
-            session.stop.set_target(target);
+        if target.is_none() {
+            let withdrawn = self.milk_withdraw(&mut out);
+            if let Some(session) = &mut self.milk_probe.session {
+                session.stop.turn_off(withdrawn);
+            }
+        } else if let Some(ask) = self.milk_probe.session.as_ref().map(|s| s.ask) {
+            let target = self.milk_target_for(ask);
+            if let Some(session) = &mut self.milk_probe.session {
+                session.stop.set_target(target);
+            }
         }
         self.milk_update(&mut out);
         self.steam_milk_update(&mut out);
@@ -698,6 +802,21 @@ impl CremaCore {
             .session
             .as_mut()
             .and_then(|s| s.stop.on_reading(probe, reading, at_ms));
+        self.milk_carry_out(fired, now, out);
+    }
+
+    /// −5 s: the probe's stop comes that much sooner too.
+    pub(crate) fn milk_stop_sooner(&mut self, by: Duration, now: Duration, out: &mut CoreOutput) {
+        let fired = self
+            .milk_probe
+            .session
+            .as_mut()
+            .and_then(|s| s.stop.stop_sooner(by, duration_to_ms(now)));
+        self.milk_carry_out(fired, now, out);
+        self.milk_show(out);
+    }
+
+    fn milk_carry_out(&mut self, fired: Option<MilkStopFire>, now: Duration, out: &mut CoreOutput) {
         if matches!(fired, Some(MilkStopFire::Probe | MilkStopFire::ProbeBackup))
             && self.steam_session_open()
         {
@@ -724,12 +843,17 @@ impl CremaCore {
             .probe
             .map_or((None, Duration::ZERO, None), |p| self.milk_probe.device(p));
         let began_hot = self.milk_probe_hot();
+        let ask = self.milk_ask();
+        let timer_from_milk = self.steam_time_from_milk();
         self.milk_probe.return_check = false;
+        self.milk_probe.done = None;
         self.milk_probe.session = Some(MilkSession {
             stop: MilkStop::new(MilkStopConfig {
                 app_stop_verified: config.app_stop_verified && seen,
                 ..config
             }),
+            ask,
+            timer_from_milk,
             probe: config.probe,
             device,
             battery_pct,
@@ -789,9 +913,13 @@ impl CremaCore {
             // that ran to its timer ignored it (#1095).
             stop_acknowledged: by_probe && !session.link_dropped && !timed_out,
         };
-        let finish_c = session
-            .stop
-            .record(outcome)
+        let record = session.stop.record(outcome);
+        // The peak is still to come.
+        self.milk_probe.done = record.clone().map(|r| MilkProbeRecord {
+            peak_after_stop_c: None,
+            ..r
+        });
+        let finish_c = record
             .filter(|_| !session.link_dropped)
             .and_then(|r| r.reading_at_stop_c);
         self.milk_probe.finished = Some(FinishedMilk {
@@ -824,6 +952,10 @@ impl CremaCore {
         record.firmware_version = firmware
             .filter(|_| record.source == ProbeSource::BengleWired)
             .map(|build| build.to_string());
+        // A new steam that cut the window short shows its own.
+        if self.milk_probe.done.is_some() {
+            self.milk_probe.done = Some(record.clone());
+        }
         if self.steam_milk.attach_probe(at_ms, &record) {
             out.events.push(Event::SteamCalibrationChanged);
         }
@@ -868,6 +1000,11 @@ impl CremaCore {
         if let Some(session) = &mut self.milk_probe.session {
             session.stop.observe_only();
         }
+        self.milk_withdraw(out)
+    }
+
+    /// Take back the probe's stop if it is still owed. Returns whether it was.
+    fn milk_withdraw(&mut self, out: &mut CoreOutput) -> bool {
         if !self.milk_stop_owed() {
             return false;
         }
@@ -1074,6 +1211,7 @@ impl CremaCore {
         let session = self.milk_probe.session.as_ref();
         let status = match session {
             None if probe.is_none() => MilkProbeStatus::NoProbe,
+            None if self.milk_probe_hot() => MilkProbeStatus::ProbeHot,
             None => MilkProbeStatus::Ready,
             Some(s) => match s.stop.state(now_ms) {
                 MilkStopState::Off if probe.is_none() => MilkProbeStatus::NoProbe,
@@ -1092,6 +1230,7 @@ impl CremaCore {
                 }
             },
         };
+        let sooner = session.and_then(|s| s.stop.sooner());
         let view = MilkProbeView {
             status,
             source: probe.map(|p| p.source),
@@ -1104,6 +1243,17 @@ impl CremaCore {
             firmware_pending: self.milk_probe.wired.is_some()
                 && config.target.is_some()
                 && !config.firmware_confirmed,
+            timer_s: probe.and_then(|_| match session {
+                Some(_) => self.known_steam_timeout(),
+                None => self
+                    .desired_shot_settings()
+                    .map(|p| p.steam_timeout_s.round()),
+            }),
+            timer_from_milk: session
+                .map_or_else(|| self.steam_time_from_milk(), |s| s.timer_from_milk),
+            sooner_s: sooner.map(|s| s.seconds),
+            sooner_than_c: sooner.map(|s| s.than_c),
+            done: self.milk_probe.done.clone(),
         };
         // Nothing to say before the first probe.
         if self.milk_probe.view.is_none() && status == MilkProbeStatus::NoProbe {
