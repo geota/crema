@@ -1855,3 +1855,24 @@ fn an_older_packet_landing_last_is_followed_by_the_wanted_one() {
     let b = core.shot_settings_write_result(&idle_only_bytes(&stepper)[0], true);
     assert!(idle_only_bytes(&a).is_empty() && idle_only_bytes(&b).is_empty());
 }
+
+/// #1143: Android skips an older packet once a newer one landed, and reports
+/// it as unknown. The core then sends the wanted packet once more, never the
+/// skipped one's values. "Not delivered" would put the steam time back to
+/// what the DE1 held before.
+#[test]
+fn a_packet_skipped_for_a_newer_one_is_not_sent_again() {
+    let mut core = connected(ratio(3.0));
+    let sweep = core.set_steam_time(30.0);
+    let stepper = core.set_steam_time(45.0);
+    let first = core.shot_settings_write_result(&idle_only_bytes(&stepper)[0], true);
+    assert!(idle_only_bytes(&first).is_empty());
+    let mut again = core.shot_settings_write_unknown(&idle_only_bytes(&sweep)[0]);
+    if idle_only_bytes(&again).is_empty() {
+        again = core.on_tick(1_000);
+    }
+    assert_eq!(idle_only_timeouts(&again), [45.0], "the wanted time");
+    let settled = core.shot_settings_write_result(&idle_only_bytes(&again)[0], true);
+    assert!(idle_only_bytes(&settled).is_empty());
+    assert!(idle_only_bytes(&core.on_tick(2_000)).is_empty(), "once");
+}

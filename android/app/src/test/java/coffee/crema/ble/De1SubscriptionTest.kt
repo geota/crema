@@ -52,9 +52,13 @@ class De1SubscriptionTest {
         var failRequested = false
         val settingsWrites = Collections.synchronizedList(mutableListOf<List<Byte>>())
         val mmrWrites = Collections.synchronizedList(mutableListOf<List<Byte>>())
+        /** Every write, whatever its characteristic. */
+        val allWrites = Collections.synchronizedList(mutableListOf<List<Byte>>())
         /** The next write of these bytes fails, once; [failed] then completes. */
         @Volatile var failOnce: List<Byte>? = null
         val failed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        /** The next write of these bytes never answers, once; [failed] then completes. */
+        @Volatile var hangOnce: List<Byte>? = null
         /** While set, a read waits on it: a slow read on the link. */
         @Volatile var readGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         val readStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -79,6 +83,7 @@ class De1SubscriptionTest {
             if (characteristic in failing) error("CCCD write failed")
         }
         override suspend fun write(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray, withoutResponse: Boolean) {
+            allWrites += data.toList()
             if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1RequestedState)) {
                 radio.withLock { requestedWrites += data.toList() }
                 if (failRequested) error("state write failed")
@@ -87,6 +92,11 @@ class De1SubscriptionTest {
                 settingsWrites += data.toList()
             }
             if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1MmrWrite)) mmrWrites += data.toList()
+            if (data.toList() == hangOnce) {
+                hangOnce = null
+                failed.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
             if (data.toList() == failOnce) {
                 failOnce = null
                 failed.complete(Unit)
@@ -215,6 +225,13 @@ class De1SubscriptionTest {
 
     private val old = ByteArray(9) { 60 }
     private val new = ByteArray(9) { 32 }
+    private val order = SettingWriteOrder()
+
+    /** A write of [bytes] as the core lane issues it: numbered now, sent when called. */
+    private fun De1BleManager.issue(target: WriteTarget, bytes: ByteArray, guard: (() -> Boolean)? = null): suspend () -> Boolean {
+        val place = order.place(target, bytes.map { it.toUByte() })
+        return { writeCharacteristic(target, bytes, beforeWrite = guard, order = place) }
+    }
 
     /** Write [old] to [target]; its first attempt fails, and [meanwhile] runs
      *  before the retry is due. Returns the write's own result. */
@@ -230,7 +247,8 @@ class De1SubscriptionTest {
             assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
             t.failOnce = old.toList()
             return runBlocking {
-                val write = async(kotlinx.coroutines.Dispatchers.Default) { m.writeCharacteristic(target, old) }
+                val send = m.issue(target, old)
+                val write = async(kotlinx.coroutines.Dispatchers.Default) { send() }
                 t.failed.await()
                 meanwhile(m, t)
                 write.await() to t
@@ -246,7 +264,7 @@ class De1SubscriptionTest {
             val status = Collections.synchronizedList(mutableListOf<String>())
             val (written, t) = failedWrite(WriteTarget.De1ShotSettings, status) { m, _ ->
                 val guard = if (newer == WriteTarget.De1ShotSettingsWhenIdle) ({ true }) else null
-                assertTrue(m.writeCharacteristic(newer, new, beforeWrite = guard))
+                assertTrue(m.issue(newer, new, guard)())
             }
             assertFalse(written, "the older packet wasn't written")
             assertEquals(listOf(old.toList(), new.toList()), t.settingsWrites.toList(), "$newer is the DE1's last packet")
@@ -262,7 +280,7 @@ class De1SubscriptionTest {
             t.readGate = gate
             launch(kotlinx.coroutines.Dispatchers.Default) { m.readState() }
             t.readStarted.await()
-            launch(kotlinx.coroutines.Dispatchers.Default) { m.writeCharacteristic(WriteTarget.De1ShotSettings, new) }
+            launch(kotlinx.coroutines.Dispatchers.Default) { m.issue(WriteTarget.De1ShotSettings, new)() }
             kotlinx.coroutines.delay(1_000) // past the retry's 500 ms
             assertEquals(1, t.settingsWrites.size, "both wait behind the read")
             t.readGate = null
@@ -279,7 +297,7 @@ class De1SubscriptionTest {
         assertEquals(listOf(old.toList(), old.toList()), t.settingsWrites.toList())
         // A newer idle-only packet that was held (the DE1 left Idle) replaces nothing.
         val (behindHeld, u) = failedWrite(WriteTarget.De1ShotSettings) { m, _ ->
-            assertFalse(m.writeCharacteristic(WriteTarget.De1ShotSettingsWhenIdle, new, beforeWrite = { false }))
+            assertFalse(m.issue(WriteTarget.De1ShotSettingsWhenIdle, new) { false }())
         }
         assertTrue(behindHeld)
         assertEquals(listOf(old.toList(), old.toList()), u.settingsWrites.toList())
@@ -288,11 +306,121 @@ class De1SubscriptionTest {
     @Test
     fun `any other failed write is still retried after a newer one`() {
         val (written, t) = failedWrite(WriteTarget.De1MmrWrite) { m, _ ->
-            assertTrue(m.writeCharacteristic(WriteTarget.De1MmrWrite, new))
-            assertTrue(m.writeCharacteristic(WriteTarget.De1ShotSettings, new))
+            assertTrue(m.issue(WriteTarget.De1MmrWrite, new)())
+            assertTrue(m.issue(WriteTarget.De1ShotSettings, new)())
         }
         assertTrue(written)
         assertEquals(listOf(old.toList(), new.toList(), old.toList()), t.mmrWrites.toList())
+    }
+
+    /** #1143: the newer packet reaches the link first and fails, the older one
+     *  lands, and the newer one's retry still goes out. Numbered as they
+     *  reached the link, that retry was dropped and the old settings stayed. */
+    @Test
+    fun `a newer packet's retry goes out after an older packet landed`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = manager(t, Collections.synchronizedList(mutableListOf()))
+        m.connect(Handle())
+        try {
+            assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
+            val older = m.issue(WriteTarget.De1ShotSettings, old)
+            val newer = m.issue(WriteTarget.De1ShotSettings, new)
+            t.failOnce = new.toList()
+            runBlocking {
+                val write = async(kotlinx.coroutines.Dispatchers.Default) { newer() }
+                t.failed.await()
+                assertTrue(older(), "the newer one isn't on the DE1 yet")
+                assertTrue(write.await())
+            }
+            assertEquals(listOf(new.toList(), old.toList(), new.toList()), t.settingsWrites.toList())
+        } finally { m.close() }
+    }
+
+    /** The addresses kept out of the ordering are the core's own registers,
+     *  as its frames carry them. */
+    @Test
+    fun `the wake table's addresses match the core's registers`() {
+        val bridge = CremaBridge()
+        val addresses = listOf(coffee.crema.core.MmrReg.SCHEDULE_ENTRY, coffee.crema.core.MmrReg.SCHEDULE_CONTROL).map { register ->
+            val out = coffee.crema.ui.coreJson.decodeFromString(coffee.crema.core.CoreOutput.serializer(), bridge.readMmr(register))
+            val frame = out.commands.filterIsInstance<coffee.crema.core.Command.WriteCharacteristic>().single().content.data
+            frame.drop(1).take(3)
+        }
+        assertEquals(addresses.toSet(), SettingWriteOrder.WAKE_TABLE)
+        assertEquals(2, addresses.toSet().size)
+    }
+
+    /** #1148 review 2: a write that timed out may have landed, so an older one
+     *  mustn't go on top of it. Its own retry still goes. */
+    @Test
+    fun `an older packet is skipped after a newer one timed out`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = manager(t, Collections.synchronizedList(mutableListOf()))
+        m.connect(Handle())
+        try {
+            assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
+            val older = m.issue(WriteTarget.De1ShotSettings, old)
+            val newer = m.issue(WriteTarget.De1ShotSettings, new)
+            t.hangOnce = new.toList()
+            runBlocking {
+                val write = async(kotlinx.coroutines.Dispatchers.Default) { newer() }
+                t.failed.await()
+                assertFalse(older(), "asked once the newer one timed out")
+                assertTrue(write.await())
+            }
+            assertEquals(listOf(new.toList(), new.toList()), t.settingsWrites.toList())
+        } finally { m.close() }
+    }
+
+    /** #1148 review 2: the transport's handle lives on over a reconnect, so a
+     *  retry would reach the next link. */
+    @Test
+    fun `a setting write's retry is dropped once its link has gone`() {
+        val status = Collections.synchronizedList(mutableListOf<String>())
+        val (written, t) = failedWrite(WriteTarget.De1ShotSettings, status) { _, _ -> order.linkLost() }
+        assertFalse(written)
+        assertEquals(listOf(old.toList()), t.settingsWrites.toList())
+        assertTrue(status.any { "retry dropped — its connection ended" in it }, "$status")
+    }
+
+    /** #1143: both wait for the link, the newer one first. The older one is
+     *  asked at its turn, right after the newer one landed. */
+    @Test
+    fun `an older setting write is skipped at its turn once a newer one landed`() {
+        val status = Collections.synchronizedList(mutableListOf<String>())
+        for ((target, guard) in listOf<Pair<WriteTarget, (() -> Boolean)?>>(
+            WriteTarget.De1ShotSettings to null,
+            WriteTarget.De1ShotSettingsWhenIdle to { true },
+            WriteTarget.De1MmrWrite to null,
+            WriteTarget.De1WaterLevels to null,
+        )) {
+            val t = FakeTransport(failing = emptySet())
+            val m = manager(t, status)
+            m.connect(Handle())
+            try {
+                assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
+                // The same register, another value.
+                val changed = old.copyOf().also { it[8] = 1 }
+                val older = m.issue(target, old, guard)
+                val newer = m.issue(target, changed)
+                runBlocking {
+                    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+                    t.readGate = gate
+                    launch(kotlinx.coroutines.Dispatchers.Default) { m.readState() }
+                    t.readStarted.await()
+                    val first = async(kotlinx.coroutines.Dispatchers.Default) { newer() }
+                    kotlinx.coroutines.delay(100) // queued ahead of the older one
+                    val second = async(kotlinx.coroutines.Dispatchers.Default) { older() }
+                    kotlinx.coroutines.delay(100)
+                    t.readGate = null
+                    gate.complete(Unit)
+                    assertTrue(first.await())
+                    assertFalse(second.await(), "$target")
+                }
+                assertEquals(listOf(changed.toList()), t.allWrites.toList(), "$target")
+            } finally { m.close() }
+        }
+        assertEquals(4, status.count { "write skipped — a newer one was delivered" in it }, "$status")
     }
 
     @Test
