@@ -114,7 +114,8 @@ internal class RelayRig(
     maxSessions: Int = SecureRelayAcceptor.MAX_SESSIONS,
     pingPeriodMs: Long = 15_000L,
     pingTimeoutMs: Long = 10_000L,
-    requestedPort: Int = 0,
+    /** The port to listen on; null takes a [freeHubPort]. */
+    requestedPort: Int? = null,
     val trust: TestHubTrust = TestHubTrust(hubKeys),
     pakeAWaitMs: Long = SecureRelayAcceptor.PAKE_A_WAIT_MS,
 ) {
@@ -122,9 +123,10 @@ internal class RelayRig(
         hub, trust, maxSessions = maxSessions, maxUnauth = maxUnauth, maxUnauthPerAddress = maxUnauthPerAddress,
         pakeAWaitMs = pakeAWaitMs,
     )
+    private val wantedPort = requestedPort ?: freeHubPort()
     val server = LanRelayServer(
         handler = { ws, address -> acceptor.accept(ws, address) },
-        requestedPort = requestedPort,
+        requestedPort = wantedPort,
         pingPeriodMs = pingPeriodMs,
         pingTimeoutMs = pingTimeoutMs,
     )
@@ -135,7 +137,7 @@ internal class RelayRig(
     val url: String get() = "ws://127.0.0.1:$port${LanRelayServer.PATH}"
 
     fun start(): RelayRig {
-        port = runBlocking { server.start() }
+        port = runBlocking { server.startOnOwnPort(wantedPort) }
         return this
     }
 
