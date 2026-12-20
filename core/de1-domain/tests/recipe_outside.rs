@@ -210,8 +210,11 @@ fn a_shot_changed_in_decaid_comes_back_as_decaid_has_it() {
         );
         let said = recipe_import_preview(v.to_string().as_bytes(), &ImportLibraryFacts::default())
             .unwrap()
-            .unknown_parts;
-        assert!(said[0].contains("other steps"), "{path}: {said:?}");
+            .rows;
+        assert!(
+            said.iter().any(|r| r.what == "Other steps"),
+            "{path}: {said:?}"
+        );
     }
     // A new name there is kept; it isn't the shot.
     let mut v = there;
@@ -711,7 +714,11 @@ fn what_else_was_changed_in_decaid_is_not_lost_silently() {
     let parts = |v: &Value| {
         recipe_import_preview(v.to_string().as_bytes(), &ImportLibraryFacts::default())
             .unwrap()
-            .unknown_parts
+            .rows
+            .into_iter()
+            .filter(|r| r.theirs == "changed in decaid")
+            .map(|r| r.what)
+            .collect::<Vec<_>>()
     };
     assert!(
         parts(&there).is_empty(),
@@ -720,7 +727,7 @@ fn what_else_was_changed_in_decaid_is_not_lost_silently() {
     let mut v = there;
     v["description"] = json!("Less sweet");
     v["steamSettings"]["duration"] = json!(35);
-    assert_eq!(parts(&v), ["the steam settings changed in decaid"]);
+    assert_eq!(parts(&v), ["Steam"]);
     let back = imported(&v);
     assert_eq!(back["notes"], "Less sweet");
     assert_eq!(back["steps"].as_array().unwrap().len(), 2);

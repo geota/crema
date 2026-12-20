@@ -443,7 +443,7 @@ fn a_remotes_held_start_goes_only_while_its_tap_is_fresh() {
 #[test]
 fn a_remotes_held_start_ends_with_its_tap() {
     for (first, is_shot, tapped, last) in [
-        (water(), false, 9_900, 12_900),
+        (water(), false, 9_900, 12_900_u32),
         // Read a little ahead: it counts from now at the latest.
         (shot(), true, 10_900, 13_200),
     ] {
@@ -456,10 +456,10 @@ fn a_remotes_held_start_ends_with_its_tap() {
                 _ => None,
             })
             .next_back();
-        assert_eq!(wake, Some((last + 1) as f64), "shot {is_shot}");
-        let _ = hub.on_tick(last);
+        assert_eq!(wake, Some(f64::from(last + 1)), "shot {is_shot}");
+        let _ = hub.on_tick(last.into());
         assert!(hub.shot_starting() || hub.request_held(), "shot {is_shot}");
-        let out = hub.on_tick(last + 1);
+        let out = hub.on_tick((last + 1).into());
         assert!(!hub.shot_starting() && !hub.request_held());
         if is_shot {
             assert_eq!(start_ends(&out), vec![crate::StartEnd::Cancelled]);

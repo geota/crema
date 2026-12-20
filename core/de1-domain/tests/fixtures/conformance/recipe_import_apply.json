@@ -189,9 +189,6 @@
 							"tempOffsetC": null,
 							"yieldTarget": null
 						}
-					],
-					"unknownParts": [
-						"DSx2 flush time is retained as maintenance metadata"
 					]
 				}
 			},
@@ -315,10 +312,6 @@
 							"steamS": 37.0,
 							"steamTempC": 155.0
 						}
-					],
-					"unknownParts": [
-						"steam",
-						"DSx2 flush time is retained as maintenance metadata"
 					]
 				}
 			},
@@ -443,11 +436,6 @@
 							"tempOffsetC": null,
 							"yieldTarget": null
 						}
-					],
-					"unknownParts": [
-						"water-volume",
-						"water-flow",
-						"DSx2 flush time is retained as maintenance metadata"
 					]
 				}
 			},
@@ -766,10 +754,6 @@
 							"steamS": 32.0,
 							"steamTempC": 150.0
 						}
-					],
-					"unknownParts": [
-						"water-flow",
-						"steam"
 					]
 				}
 			},
@@ -927,8 +911,7 @@
 							"tempOffsetC": null,
 							"yieldTarget": null
 						}
-					],
-					"unknownParts": []
+					]
 				}
 			},
 			"name": "Decenza embedded espresso saves a new profile"
@@ -1017,7 +1000,13 @@
 							}
 						],
 						"updatedAt": 1790000000000,
-						"usually": {},
+						"usually": {
+							"coffee": {
+								"coffeeKey": "example roaster|example coffee",
+								"name": "Example coffee",
+								"roaster": "Example roaster"
+							}
+						},
 						"v": 1
 					}
 				],
@@ -1116,9 +1105,6 @@
 								"value": 42.0
 							}
 						}
-					],
-					"unknownParts": [
-						"water-flow"
 					]
 				}
 			},
@@ -1372,8 +1358,7 @@
 								"value": 34.0
 							}
 						}
-					],
-					"unknownParts": []
+					]
 				}
 			},
 			"name": "decaid workflow defaults do not mean active flow steps"
@@ -1604,9 +1589,6 @@
 							"targetVolumeMl": 200.0,
 							"tempC": 90.0
 						}
-					],
-					"unknownParts": [
-						"xbloom-pour-settings"
 					]
 				}
 			},

@@ -144,12 +144,18 @@ describe('Crema share and import', () => {
 		return { text: plan.text, fileName: plan.fileName, doc };
 	}
 
+	const rowsOf = (root: HTMLElement): string[] =>
+		[...root.querySelectorAll<HTMLElement>('[data-testid="import-row"]')].map((r) => {
+			const [what, theirs, ours] = [...r.querySelectorAll('span')].slice(1).map((c) => c.textContent);
+			return `${r.dataset.kind} ${what} | ${theirs} | ${ours}`;
+		});
+
 	it('the share file imports as a new recipe with a fresh id, without loading anything', () => {
 		const { text, fileName, doc } = shared();
 		expect(fileName).toBe('Example V60.crema-recipe.json');
 		const onImported = vi.fn<(d: RecipeDocJson) => void>();
 		const root = render(RecipeImportSheet, { text, fileName, onImported });
-		expect(root.textContent).toContain('Crema format');
+		expect(root.textContent).toContain('Import never loads it on Brew');
 		root.querySelector<HTMLButtonElement>('[data-testid="import-apply"]')!.click();
 		flushSync();
 		const imported = onImported.mock.calls[0][0];
@@ -171,9 +177,9 @@ describe('Crema share and import', () => {
 		});
 		const onImported = vi.fn<(d: RecipeDocJson) => void>();
 		const root = render(RecipeImportSheet, { text, fileName: 'x.crema-recipe.json', onImported });
-		expect(root.querySelector('[data-testid="import-skips"]')?.textContent).toBe(
-			'Step 3 (Flush) is from a newer Crema, so it will be skipped.'
-		);
+		const said = rowsOf(root);
+		expect(said).toContain('new Profile | Import a · in the file | new: added to Profiles');
+		expect(said).toContain('info Step 3 | Flush · from a newer Crema | kept as it is, skipped when run here');
 		root.querySelector<HTMLButtonElement>('[data-testid="import-apply"]')!.click();
 		flushSync();
 		const steps = onImported.mock.calls[0][0].steps as { profile?: { id: string } }[];
@@ -181,11 +187,75 @@ describe('Crema share and import', () => {
 		expect(names).toEqual(['Import a', 'Import b']);
 	});
 
+	it('keeps a coffee with no open bag as what the recipe is usually made with', () => {
+		const file = JSON.parse(shared().text);
+		file.recipe.usually = { coffee: { coffeeKey: 'k', name: 'Example coffee', roaster: 'Example roaster' }, grinderId: null };
+		const onImported = vi.fn<(d: RecipeDocJson) => void>();
+		const root = render(RecipeImportSheet, { text: JSON.stringify(file), fileName: 'x.crema-recipe.json', onImported });
+		expect(rowsOf(root)).toContain('info Coffee | Example coffee · Example roaster | no open bag: kept as Usually with');
+		root.querySelector<HTMLButtonElement>('[data-testid="import-apply"]')!.click();
+		expect(onImported.mock.calls[0][0].usually).toMatchObject({ coffee: { name: 'Example coffee', roaster: 'Example roaster' } });
+	});
+
 	it('a clash gets "(2)"', () => {
 		const { text, fileName, doc } = shared();
 		getRecipeStore().putDoc(doc);
 		const root = render(RecipeImportSheet, { text, fileName });
-		expect(root.textContent).toContain('Example V60 (2)');
+		expect(root.querySelector('[data-testid="import-name"]')?.textContent).toBe('Example V60 (2)');
+		expect(rowsOf(root)).toContain('warn Name | Example V60 | you have one: imports as “Example V60 (2)”');
+	});
+
+	it('a library that cannot be written says so, and nothing claims it was imported', () => {
+		const { text, fileName } = shared();
+		const put = vi.spyOn(getRecipeStore(), 'putDoc').mockReturnValue(false);
+		const onImported = vi.fn<(d: RecipeDocJson) => void>();
+		const root = render(RecipeImportSheet, { text, fileName, onImported });
+		root.querySelector<HTMLButtonElement>('[data-testid="import-apply"]')!.click();
+		expect(getToasts().at(-1)?.message).toBe("Couldn't write the library");
+		expect(onImported).not.toHaveBeenCalled();
+		put.mockRestore();
+	});
+
+	it('a recipe this build cannot read is stored, and not opened in the editor', () => {
+		const text = JSON.stringify({
+			id: 'local-example', name: 'Example filter', dose_g: 15, ratio: '1:16', water_ratio: 240, pour_count: 1,
+			pours: [{ id: 0, volume_ml: 240, temperature_c: 93, pattern: 1, flow_rate: 3, pause_s: 0 }]
+		});
+		const onImported = vi.fn<(d: RecipeDocJson) => void>();
+		const put = vi.spyOn(getRecipeStore(), 'putDoc');
+		const root = render(RecipeImportSheet, { text, fileName: 'x.json', onImported });
+		expect(rowsOf(root).at(-1)).toContain('Crema can’t guide xBloom recipes yet');
+		root.querySelector<HTMLButtonElement>('[data-testid="import-apply"]')!.click();
+		expect(put).toHaveBeenCalledOnce();
+		expect(onImported).not.toHaveBeenCalled();
+		put.mockRestore();
+	});
+
+	it('asks which profile is meant, and waits for the answer', () => {
+		const text = JSON.stringify({ id: 1, name: 'Example', profileTitle: 'Nobody has this' });
+		getProfileStore().save({ ...blankProfile(), id: 'profile:example', name: 'Example', dose: 18, yieldOut: 36 });
+		const onImported = vi.fn<(d: RecipeDocJson) => void>();
+		const root = render(RecipeImportSheet, { text, fileName: 'x.json', onImported });
+		const selects = root.querySelectorAll<HTMLSelectElement>('[data-testid="import-choice"]');
+		expect(selects).toHaveLength(1);
+		const [select] = selects;
+		const button = root.querySelector<HTMLButtonElement>('[data-testid="import-apply"]')!;
+		const labels = [...select.options].map((o) => o.textContent);
+		expect(labels[0]).toBe('not in the file: choose one');
+		expect(labels.at(-1)).toBe('Import without it');
+		expect(select.selectedIndex).toBe(0);
+		expect(button.disabled).toBe(true);
+		const pick = (i: number) => {
+			select.selectedIndex = i;
+			select.dispatchEvent(new Event('change', { bubbles: true }));
+			flushSync();
+		};
+		pick(labels.length - 1);
+		expect(button.disabled).toBe(false);
+		pick(labels.indexOf('Example'));
+		button.click();
+		const [step] = onImported.mock.calls[0][0].steps as { profile: { id: string } }[];
+		expect(step.profile.id).toBe('profile:example');
 	});
 
 	it('a file from a newer Crema is refused whole', () => {

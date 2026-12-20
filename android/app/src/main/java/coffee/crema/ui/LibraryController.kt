@@ -1207,8 +1207,11 @@ class LibraryController(
     /** The complete profile JSON for [id] (built-in or custom), or null. */
     fun profileJson(id: String): String? = profileJsonById[id]
 
-    /** Every custom profile, as core JSON (a recipe import matches against them). */
+    /** Every custom profile, as core JSON (what a shared recipe embeds). */
     fun customProfiles(): List<String> = customProfilesJson
+
+    /** Every profile, as core JSON, built-ins too (a recipe import matches against them). */
+    fun allProfiles(): Collection<String> = profileJsonById.values
 
     /** Whether [id] resolves to any known profile (built-in or custom). */
     fun hasProfile(id: String): Boolean = profileJsonById.containsKey(id)
@@ -3865,14 +3868,14 @@ class LibraryController(
     }
 
     /** The picked file's name for the core's read plan ([pickedArchiveName]). */
-    private fun pickedName(uri: Uri, bytes: ByteArray): String {
-        val shown = runCatching {
-            app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }
-        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
-        return pickedArchiveName(shown, bytes)
-    }
+    private fun pickedName(uri: Uri, bytes: ByteArray): String = pickedArchiveName(shownName(uri), bytes)
+
+    /** The picked file's name as its provider gives it. */
+    fun shownName(uri: Uri): String? = runCatching {
+        app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
 
     /** Every stored shot as the import's dedupe sees it. */
     private fun shotKeys(): List<ShotKey> = allShots().map { ShotKey(it.completedAtMs, it.bean?.name) }
