@@ -13,6 +13,8 @@
 //! steam flow is hundredths of mL/s. Required foreign capabilities are
 //! retained in step fields and recipe-level `requires`, so a reader that
 //! cannot run them keeps the entire drink instead of dropping an ingredient.
+//! Steam is not one of them (#1241): it becomes a plain Steam step, and its
+//! flow, jug and heater-off choice are named in the preview as left out.
 //! In particular `volumeMl` is not grams. The full foreign document rides
 //! `importSource` (inactive settings and other foreign metadata included).
 
@@ -135,11 +137,32 @@ pub(super) fn dsx2(source: &str) -> Result<Draft, String> {
                 _ => return Err("DSx2: invalid steam_disabled flag".into()),
             };
             d.steps.push(shot);
-            d.steps.push(json!({"kind":"steam", "steamS":app.get_f32("steam_timeout").filter(|n| n.is_finite()),
-                "steamTempC":app.get_f32("steam_temperature").filter(|n| n.is_finite()),
-                "flowMlPerSec":app.get_f32("steam_flow").filter(|n| n.is_finite()).map(|n| n / 100.0),
-                "disabled":disabled, "jugSize":skin.get("jug_size"), "jugAuto":skin.get("jug_auto")}));
-            d.require("steam");
+            if disabled == Some(true) {
+                d.left_out.push(steam_off("steam off"));
+            } else {
+                d.steps.push(json!({"kind":"steam",
+                    "steamS":app.get_f32("steam_timeout").filter(|n| n.is_finite()),
+                    "steamTempC":app.get_f32("steam_temperature").filter(|n| n.is_finite())}));
+                d.left_out.extend(steam_flow(
+                    app.get_f32("steam_flow")
+                        .filter(|n| n.is_finite())
+                        .map(|n| n / 100.0),
+                ));
+                let jug = [
+                    skin.get("jug_size")
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| format!("size {s}")),
+                    (skin.get("jug_auto") == Some("1")).then(|| "auto".to_owned()),
+                ];
+                if jug.iter().any(Option::is_some) {
+                    d.left_out.push(ImportRow::new(
+                        ImportRowKind::Drop,
+                        "Jug",
+                        rows::dots(jug.into_iter().flatten()),
+                        "not carried: a Crema recipe has no jug setting",
+                    ));
+                }
+            }
         }
         _ => return Err(format!("DSx2: unsupported workflow {workflow:?}")),
     }
@@ -269,6 +292,27 @@ fn decenza_yield(v: &Value) -> Result<Value, String> {
     Ok(y)
 }
 
+/// A file's steam that is turned off: no Steam step.
+fn steam_off(theirs: &str) -> ImportRow {
+    ImportRow::new(
+        ImportRowKind::Drop,
+        "Steam",
+        theirs,
+        "not carried: no Steam step, the heater stays as it is",
+    )
+}
+
+/// A file's steam flow, ml/s: a Crema Steam step has none.
+fn steam_flow(flow: Option<f32>) -> Option<ImportRow> {
+    let flow = flow?;
+    Some(ImportRow::new(
+        ImportRowKind::Drop,
+        "Steam flow",
+        format!("{} ml/s", crate::cup_lines::num(flow, 1)),
+        "not carried: the machine\u{2019}s is used",
+    ))
+}
+
 /// Decenza's actual recipe JSON, not a drink type guessed from its name.
 /// See `src/network/shotserver_recipes.cpp`, `src/mcp/mcptools_recipes.cpp`,
 /// and `src/history/recipestorage.cpp`.
@@ -382,8 +426,13 @@ pub(super) fn decenza(v: &Value, units: &ViewUnits) -> Result<Draft, String> {
             d.containers.push(Reference::container(index, n, empty_g));
         }
     }
+    // Decenza's "Heater off" is a steam choice of its own: the drink keeps
+    // the heater cold, and it wins over a pitcher named beside it.
     let heater_off = optional_bool(&steam, "heaterOff")?;
-    if active(&steam, "hasMilk")? || heater_off == Some(true) {
+    let flow = optional_number(&steam, "flow")?.map(|n| n / 100.0);
+    if heater_off == Some(true) {
+        d.left_out.push(steam_off("Heater off"));
+    } else if active(&steam, "hasMilk")? {
         let name = text(&steam["pitcherName"]);
         let empty_g =
             positive(&steam["pitcherWeightG"]).or_else(|| positive(&steam["emptyWeightG"]));
@@ -391,13 +440,12 @@ pub(super) fn decenza(v: &Value, units: &ViewUnits) -> Result<Draft, String> {
         d.steps.push(
             json!({"kind":"steam", "milkG":positive(&steam["milkWeightG"]),
             "steamS":positive(&steam["durationSec"]), "steamTempC":number(&steam["temperatureC"]),
-            "flowMlPerSec":optional_number(&steam, "flow")?.map(|n| n / 100.0), "heaterOff":heater_off,
             "vesselSnapshot":vessel_snapshot(name, empty_g), "sourceVessel":steam}),
         );
         if let Some(n) = name {
             d.containers.push(Reference::container(index, n, empty_g));
         }
-        d.require("steam");
+        d.left_out.extend(steam_flow(flow.filter(|n| *n > 0.0)));
     }
     if d.steps.is_empty() {
         return Err("Decenza: no active steps".into());

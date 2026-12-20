@@ -69,24 +69,51 @@ fn dsx2_favorite_has_no_embedded_profile_and_does_not_resolve_by_title() {
     );
 }
 
+/// #1241: a DSx2 latte steams. The flow and the jug are named as left out;
+/// steam turned off in the file is no Steam step.
 #[test]
-fn milk_favorite_retains_steam_and_is_unarmable() {
+fn a_dsx2_latte_gets_a_plain_steam_step() {
     let source = DSX2.replace("workflow espresso", "workflow latte");
     let preview = recipe_import_preview(source.as_bytes(), &ImportLibraryFacts::default()).unwrap();
-    assert!(preview.needs_newer_crema);
-    let result = recipe_import_apply(&preview, &choices()).unwrap();
-    let RecipeEntry::Opaque(v) = &result.recipes[0] else {
-        panic!("milk drink must not arm")
-    };
-    assert_eq!(v["steps"][1]["kind"], "steam");
-    assert_eq!(v["steps"][1]["steamS"], 37.0);
-    assert_eq!(v["steps"][1]["flowMlPerSec"], 2.5);
-    assert_eq!(v["steps"][1]["disabled"], false);
-    let step = de1_domain::RecipeStep::from_value(v["steps"][1].clone(), "step-example");
-    assert!(
-        matches!(step.kind, StepKind::Steam(s) if s.disabled == Some(false) && s.flow_ml_per_sec == Some(2.5))
+    assert!(!preview.needs_newer_crema);
+    let left: Vec<_> = preview
+        .rows
+        .iter()
+        .filter(|r| r.what == "Steam flow" || r.what == "Jug")
+        .map(|r| (r.what.as_str(), r.theirs.as_str()))
+        .collect();
+    assert_eq!(
+        left,
+        [("Steam flow", "2.5 ml/s"), ("Jug", "size s \u{b7} auto")]
     );
-    assert_eq!(v["importSource"], source);
+    let result = recipe_import_apply(&preview, &choices()).unwrap();
+    let RecipeEntry::Doc(recipe) = &result.recipes[0] else {
+        panic!("a latte is a recipe Crema makes")
+    };
+    let StepKind::Steam(s) = &recipe.steps[1].kind else {
+        panic!("steam step")
+    };
+    assert_eq!((s.steam_s, s.steam_temp_c), (Some(37.0), Some(155.0)));
+    assert_eq!(
+        (s.flow_ml_per_sec, s.disabled, s.heater_off),
+        (None, None, None)
+    );
+    assert!(
+        recipe.steps[1].extra.is_empty(),
+        "{:?}",
+        recipe.steps[1].extra
+    );
+    assert_eq!(recipe.extra["importSource"], source);
+
+    let off = source.replace("steam_disabled 0", "steam_disabled 1");
+    let preview = recipe_import_preview(off.as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert_eq!(preview.steps.len(), 1);
+    assert!(
+        preview
+            .rows
+            .iter()
+            .any(|r| r.what == "Steam" && r.theirs == "steam off")
+    );
 }
 
 #[test]
@@ -386,34 +413,48 @@ fn xbloom_pours_keep_per_pour_settings_and_pause_after_pour() {
     assert_eq!(recipe["importSource"], source);
 }
 
+/// #1241: Decenza's milk becomes a plain Steam step; its "Heater off"
+/// choice, which wins over a pitcher, is no Steam step and is named.
 #[test]
-fn decenza_explicit_heater_off_is_not_an_absent_steam_setting() {
-    let file = json!({"id":1,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":false,"heaterOff":true}});
+fn decenza_milk_steams_and_heater_off_does_not() {
+    let file = json!({"id":2,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":true,"pitcherName":"Example pitcher","milkWeightG":130,"durationSec":30,"flow":150}});
     let p =
         recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
-    assert!(p.needs_newer_crema);
-    let r = recipe_import_apply(&p, &choices()).unwrap();
-    let RecipeEntry::Opaque(v) = &r.recipes[0] else {
-        panic!("explicit heater intent must gate cup")
-    };
-    let step = de1_domain::RecipeStep::from_value(v["steps"][1].clone(), "s_steam");
+    assert!(!p.needs_newer_crema);
     assert!(
-        matches!(step.kind, StepKind::Steam(s) if s.heater_off == Some(true) && s.steam_temp_c.is_none())
+        p.rows
+            .iter()
+            .any(|r| r.what == "Steam flow" && r.theirs == "1.5 ml/s")
     );
-    let file = json!({"id":2,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":true,"pitcherName":"Example pitcher","milkWeightG":130,"durationSec":30}});
-    let p =
-        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
     let r = recipe_import_apply(&p, &choices()).unwrap();
-    let RecipeEntry::Opaque(v) = &r.recipes[0] else {
-        panic!("steam gated")
+    let RecipeEntry::Doc(recipe) = &r.recipes[0] else {
+        panic!("a milk drink is a recipe Crema makes")
     };
-    let step = de1_domain::RecipeStep::from_value(v["steps"][1].clone(), "s_steam");
-    let StepKind::Steam(s) = step.kind else {
+    let StepKind::Steam(s) = &recipe.steps[1].kind else {
         panic!("typed steam")
     };
-    assert_eq!(s.heater_off, None);
+    assert_eq!((s.milk_g, s.steam_s), (Some(130.0), Some(30.0)));
+    assert_eq!((s.heater_off, s.flow_ml_per_sec), (None, None));
     assert!(s.vessel_id.is_none());
-    assert_eq!(s.vessel_snapshot.unwrap().empty_g, None);
+    assert_eq!(s.vessel_snapshot.as_ref().unwrap().empty_g, None);
+
+    for steam in [
+        json!({"hasMilk":false,"heaterOff":true}),
+        json!({"hasMilk":true,"heaterOff":true,"pitcherName":"Example pitcher"}),
+    ] {
+        let file =
+            json!({"id":1,"name":"Example drink","profileTitle":"Example profile","steam":steam});
+        let p = recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default())
+            .unwrap();
+        assert!(!p.needs_newer_crema);
+        assert_eq!(p.steps.len(), 1, "{steam}");
+        assert!(
+            p.rows
+                .iter()
+                .any(|r| r.what == "Steam" && r.theirs == "Heater off"),
+            "{steam}"
+        );
+    }
 }
 
 #[test]
@@ -514,10 +555,13 @@ fn imported_grind_writes_only_an_explicit_open_bag_and_selected_grinder() {
     assert!(recipe_import_apply(&preview, &chosen).is_err());
 }
 
+/// Apply reads the file again: a preview edited to drop a step that needs
+/// a newer Crema still saves a recipe that can't be made.
 #[test]
-fn edited_preview_does_not_make_a_milk_drink_armable() {
-    let source = DSX2.replace("workflow espresso", "workflow latte");
+fn an_edited_preview_does_not_make_a_gated_drink_armable() {
+    let source = DSX2.replace("workflow espresso", "workflow long");
     let preview = recipe_import_preview(source.as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert!(preview.needs_newer_crema);
     let mut saved = serde_json::to_value(preview).unwrap();
     saved["needsNewerCrema"] = json!(false);
     saved["steps"] = json!([]);

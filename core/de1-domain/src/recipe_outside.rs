@@ -36,7 +36,6 @@ use crate::effective_profile::effective_crema_profile;
 use crate::recipe::{ProfileChoice, RecipeDoc, ShotStep, SteamStep, StepKind, WaterStep};
 use crate::recipe_import::{
     ImportContainer, ImportGrinder, crema_file_profiles, crema_profile_id, read_profile,
-    recipe_import_preview,
 };
 use crate::recipe_rules::{ResolveCup, resolve_steps};
 use crate::recipe_share::{
@@ -795,18 +794,8 @@ impl<'a> Cup<'a> {
         let held = kept.len() + usize::from(self.shot.is_some());
         let all = self.doc.steps.len();
         dropped.extend(self.decenza_leaves_out());
-        let mut detail = self.detail(&kept, &dropped);
+        let detail = self.detail(&kept, &dropped);
         let plan = self.plan("decenza", "Decenza recipe", &file)?;
-        // True of its steam until this build can run it (and of nothing else
-        // it writes).
-        let gated =
-            recipe_import_preview(plan.text.as_bytes(), &crate::ImportLibraryFacts::default())
-                .is_ok_and(|p| p.needs_newer_crema);
-        if gated {
-            detail.push_str("; back in Crema, it says \u{201c}");
-            detail.push_str(NEEDS_NEWER_CREMA);
-            detail.push('\u{201d}');
-        }
         let contents = self.contents(
             if held == all {
                 steps(all)

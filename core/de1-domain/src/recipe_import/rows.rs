@@ -98,7 +98,7 @@ pub(super) fn format_label(format: &str) -> &'static str {
 }
 
 /// `parts` with a middle dot between.
-fn dots(parts: impl IntoIterator<Item = String>) -> String {
+pub(super) fn dots(parts: impl IntoIterator<Item = String>) -> String {
     parts.into_iter().collect::<Vec<_>>().join(" \u{b7} ")
 }
 
