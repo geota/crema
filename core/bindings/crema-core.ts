@@ -9363,7 +9363,7 @@ export interface RecipeLastRun {
 	/**
 	 * When it closed, the hub's wall-clock ms: a relayed clock that stands
 	 * still has no anchor. `None` from a hub before it, or one that doesn't
-	 * know the time.
+	 * know the time or sends none a date can name.
 	 */
 	endedAtMs?: number;
 }
@@ -11065,7 +11065,8 @@ export interface ShotCaptureContext {
 	/**
 	 * For a mirror copy: the hub's run and step the shot was pulled for
 	 * ([`mirror_shot_ref`](crate::mirror_shot_ref)). Not read for a shot
-	 * this device recorded: its own run links it.
+	 * this device recorded: its own run links it. Nor is one that names a
+	 * run of this device's own.
 	 */
 	mirrorRun?: RunRef;
 }
