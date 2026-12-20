@@ -933,4 +933,9 @@ data class DoseScaleUi(
     val model: String? = null,
     /** Its last button press, for press-to-find in its Buttons rows. */
     val lastPress: ScaleButtonPress? = null,
-)
+) {
+    val connected: Boolean get() = link == coffee.crema.ble.ScaleBleManager.State.READY
+
+    /** There is a dose scale: one remembered, or one connected. */
+    val setUp: Boolean get() = rememberedAddress != null || connected
+}

@@ -69,7 +69,7 @@ internal class ScaleController(
     init {
         // The dose scale's live weight (#665), for its Devices card and the role sheet.
         lane.on<Event.DoseScaleReading> { event ->
-            updateLive { it.copy(doseScaleWeightG = event.content.weight, doseScaleNetG = event.content.net) }
+            updateLive { it.copy(doseScaleWeightG = event.content.weight, doseScaleNetG = event.content.net, doseScaleFlowGPerS = event.content.flow) }
             // Its battery for the Devices card (#665 a4): only on a change.
             val battery = event.content.battery?.toInt()
             if (uiState().doseScale.battery != battery) updateUi { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(battery = battery))) }
@@ -157,10 +157,14 @@ internal class ScaleController(
                 scope.launch { presumeDead(event.content.reason.string) }
             }
         }
+        lane.on<Event.DoseScaleStale> {
+            updateLive { it.copy(doseScaleWeightG = null, doseScaleFlowGPerS = null) }
+            appendLog("Dose scale stale")
+        }
         lane.on<Event.DoseScaleLinkDead> { event ->
             // The dose slot's dead link (as ScaleLinkDead): tear it down so its
             // reconnect supervisor recovers it, only while it still claims READY.
-            updateLive { it.copy(doseScaleWeightG = null) }
+            updateLive { it.copy(doseScaleWeightG = null, doseScaleFlowGPerS = null) }
             appendLog("Dose scale link dead: ${event.content.reason.string}")
             if (uiState().doseScale.link == ScaleBleManager.State.READY) {
                 scope.launch { presumeDoseDead(event.content.reason.string) }
