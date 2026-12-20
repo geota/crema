@@ -4,7 +4,7 @@
  * (`SteamMilkCopy.kt`). "Not set" always means the user's own time stays on
  * the DE1.
  */
-import { CalibrationSource, SteamMilkStatus, SteamNotSet, type CalibrationPoint, type SteamMilkNote, type SteamMilkView, type SteamRunView } from '#lib/core/crema-core.js';
+import { CalibrationSource, SteamMilkStatus, SteamNotSet, SteamTimeSource, type CalibrationPoint, type StepDetail, type SteamMilkNote, type SteamMilkView, type SteamRunView, type SteamStepTime, type SteamStepView } from '#lib/core/crema-core.js';
 import { settingCopy } from '#lib/core/setting-copy.js';
 import { convertTemp, formatWeight, type TempUnit, type WeightUnit } from '#lib/settings/index.js';
 
@@ -103,6 +103,123 @@ export function noteText(note: SteamMilkNote, jug: string | null, flowMlS: numbe
 	}
 }
 
+/** A recipe's Steam step as it is stored (#856). */
+export type SteamStepDetail = Extract<StepDetail, { type: 'steam' }>['content'];
+
+/** The milks a Steam step can name, by wire name; the first is the default. */
+export const STEP_MILKS = [
+	{ value: 'dairy', label: 'Dairy' },
+	{ value: 'dairyLowFat', label: 'Low-fat' },
+	{ value: 'oat', label: 'Oat' },
+	{ value: 'soy', label: 'Soy' },
+	{ value: 'almond', label: 'Almond' },
+	{ value: 'coconut', label: 'Coconut' }
+];
+
+/** A milk's name: one this Crema doesn't know reads as it is stored. */
+export const milkName = (milk: string | null | undefined): string => STEP_MILKS.find((m) => m.value === (milk ?? 'dairy'))?.label ?? milk!;
+
+/** Whether the calibration gives a step its time, for its milk. */
+export const timedByMilk = (time: SteamStepTime): boolean => time.source === SteamTimeSource.Weighed || time.source === SteamTimeSource.Planned;
+
+/** "Oat · Small jug": the second line of a Steam step by milk. */
+export const stepMilkLine = (d: SteamStepDetail, jug: string | null): string | null =>
+	d.milkG == null ? null : [milkName(d.milk), jug].filter(Boolean).join(' · ');
+
+/** The editor's line under a Steam step: its milk, finish and jug, and where its time comes from. */
+export function stepEditLine(d: SteamStepDetail, time: SteamStepTime | null, jug: string | null, unit: TempUnit): string {
+	const seconds = time?.seconds == null ? null : secondsText(time.seconds);
+	const from =
+		!time || seconds === null ? null
+			: timedByMilk(time) ? `≈ ${seconds} from your calibration`
+			: time.source === SteamTimeSource.Machine ? `${seconds}, the machine’s`
+			: d.milkG == null ? null : seconds;
+	return [
+		d.milkG == null ? null : milkName(d.milk),
+		d.milkG == null || d.finishC == null ? null : `finish ${finishText(d.finishC, unit)}`,
+		d.milkG == null ? null : jug,
+		from,
+		d.steamTempC == null ? null : `heater ${tempText(d.steamTempC, unit)}`
+	]
+		.filter(Boolean)
+		.join(' · ');
+}
+
+/** Why a step's milk sets no time, for the editor; null when it does or that isn't known. */
+export function stepReason(d: SteamStepDetail, time: SteamStepTime, jug: string | null, flowMlS: number | null | undefined, unit: WeightUnit): SteamLine | null {
+	const milk = milkText(d.milkG, unit);
+	const instead = 'It steams for this time instead.';
+	switch (time.notSet) {
+		case undefined:
+		case null:
+		case SteamNotSet.SteamOff:
+			return time.neededS == null ? null : { text: `${milk} milk needs ${secondsText(time.neededS)}. 120 s is the most.`, tone: 'warn' };
+		case SteamNotSet.TooLittle:
+			return { text: `${milk} milk is too little to set a time. ${instead}`, tone: 'quiet' };
+		case SteamNotSet.OverCapacity:
+			return { text: `${milk} is more than ${jug ?? 'the jug'} holds, so the milk won’t set a time. ${instead}`, tone: 'warn' };
+		case SteamNotSet.NotCalibrated:
+			return { text: `Not calibrated, so the milk can’t set the time yet. ${instead}`, tone: 'quiet', calibrate: true };
+		case SteamNotSet.FlowNotCalibrated:
+			return { text: `${flowText(flowMlS)} isn’t calibrated. ${instead}`, tone: 'quiet', calibrate: true };
+	}
+}
+
+/** The runner's card for the Steam step that is current, before it steams. */
+export interface StepCard {
+	/** Pouring the milk, its time set, none set from the milk, or a step for a time. */
+	kind: 'weigh' | 'set' | 'notSet' | 'time';
+	title: string;
+	sub: string;
+	/** "Calibrate" follows the line. */
+	calibrate: boolean;
+	/** The milk is in: the wand next. */
+	ready: boolean;
+}
+
+/** What {@link stepCard} needs beside the step. */
+export interface StepCardFacts {
+	/** The jug the milk was weighed in, else the step's. */
+	jug: string | null;
+	scale: boolean;
+	/** "Steam from milk weight": off, no milk is weighed. */
+	fromMilk: boolean;
+	/** The steam heater while it is still warming, °C. */
+	heater: { c: number; targetC: number } | null;
+	flowMlS: number | null | undefined;
+	weight: WeightUnit;
+	temp: TempUnit;
+}
+
+export function stepCard(step: SteamStepView, d: SteamStepDetail, f: StepCardFacts): StepCard {
+	const { time } = step;
+	const planned = milkText(d.milkG, f.weight);
+	const seconds = time.seconds == null ? null : secondsText(time.seconds);
+	const whose = time.source === SteamTimeSource.Machine ? 'the machine’s time' : 'this recipe’s time';
+	if (time.notSet !== SteamNotSet.SteamOff && d.milkG != null && step.milkG == null && f.scale && f.fromMilk) {
+		const heater = f.heater ? `steam heater at ${degrees(f.heater.c, f.temp)} of ${tempText(f.heater.targetC, f.temp)}` : null;
+		return { kind: 'weigh', title: `Add ${planned} milk`, sub: [f.jug, heater].filter(Boolean).join(' · '), calibrate: false, ready: false };
+	}
+	if (time.notSet != null) {
+		const milkG = step.milkG ?? d.milkG ?? 0;
+		const note = noteText({ milkG, containerId: '', notSet: time.notSet }, f.jug, f.flowMlS, f.weight);
+		const stops = time.notSet === SteamNotSet.SteamOff || seconds === null ? null : `It stops at ${seconds}, ${whose}.`;
+		return { kind: 'notSet', title: note.title, sub: [note.reason, stops].filter(Boolean).join(' '), calibrate: note.calibrate, ready: note.calibrate };
+	}
+	if (!timedByMilk(time)) {
+		const sub = d.milkG == null && time.source === SteamTimeSource.Step ? 'The recipe’s time.' : `${whose[0].toUpperCase()}${whose.slice(1)}.`;
+		return { kind: 'time', title: seconds === null ? 'Steam' : `Steam for ${seconds}`, sub, calibrate: false, ready: true };
+	}
+	const milk = `${milkText(step.milkG ?? d.milkG, f.weight)} milk`;
+	const sub =
+		time.neededS != null ? `${milk} needs ${secondsText(time.neededS)}. 120 s is the most.`
+			: step.milkG != null ? (f.jug ? `${milk} in ${f.jug}` : milk)
+			: !f.scale ? `No scale, so it’s set for the recipe’s ${planned} milk.`
+			: `Steam from milk weight is off, so it’s set for the recipe’s ${planned} milk.`;
+	// "Set" only once the DE1 holds it.
+	return { kind: step.onDe1 ? 'set' : 'time', title: step.onDe1 ? `Steam set · ${seconds}` : `Steam for ${seconds}`, sub, calibrate: false, ready: true };
+}
+
 /** "142 g milk · stops at 34 s", without what isn't known. */
 export function runText(run: SteamRunView, unit: WeightUnit): string {
 	const milk = run.milkG == null ? null : `${milkText(run.milkG, unit)} milk`;
@@ -124,10 +241,14 @@ export function flowSub(points: number, seconds: number | null | undefined, milk
 	return milkG == null || seconds == null ? count : `${count} · ${milkText(milkG, unit)} steams for ${secondsText(seconds)}`;
 }
 
+/** Whole degrees, without the unit. */
+const degrees = (c: number, unit: TempUnit): number => Math.round(Number(convertTemp(c, unit).value));
+/** "148 °C". */
+const tempText = (c: number, unit: TempUnit): string => `${degrees(c, unit)} ${convertTemp(c, unit).unit}`;
+
 /** "≈ 60 °C": a finish is the user's guess, so it always reads as about. */
 export function finishText(finishC: number, unit: TempUnit): string {
-	const t = convertTemp(finishC, unit);
-	return `≈ ${Math.round(Number(t.value))} ${t.unit}`;
+	return `≈ ${tempText(finishC, unit)}`;
 }
 
 /** "Steamed 19 Dec · ≈ 60 °C" under a point in the Edit list. */

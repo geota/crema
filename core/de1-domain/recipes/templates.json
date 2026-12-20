@@ -1,9 +1,8 @@
 {
-	"note": "The drink templates (recipes-unified §5.3); the milk drinks are release 2's, with Steam. Starting points: each is checked with a barista before it ships (checked: false until then). A template isn't a recipe: recipe_from_template mints the id and step ids and pins the Shot's profile. Steps are in RecipeStep's stored shape, without id, and a Shot without profile.",
+	"note": "The drink templates (recipes-unified §5.3). Starting points: each is checked with a barista before it ships (checked: false until then). A template isn't a recipe: recipe_from_template mints the id and step ids and pins the Shot's profile. Steps are in RecipeStep's stored shape, without id, and a Shot without profile.",
 	"templates": [
 		{
 			"slug": "espresso",
-			"release": 1,
 			"checked": false,
 			"name": "Espresso",
 			"icon": "espresso",
@@ -13,7 +12,6 @@
 		},
 		{
 			"slug": "americano",
-			"release": 1,
 			"checked": false,
 			"name": "Americano",
 			"icon": "americano",
@@ -24,7 +22,6 @@
 		},
 		{
 			"slug": "long-black",
-			"release": 1,
 			"checked": false,
 			"name": "Long black",
 			"icon": "longblack",
@@ -35,7 +32,6 @@
 		},
 		{
 			"slug": "white-americano",
-			"release": 2,
 			"checked": false,
 			"name": "White Americano",
 			"icon": "whiteam",
@@ -47,7 +43,6 @@
 		},
 		{
 			"slug": "cortado",
-			"release": 2,
 			"checked": false,
 			"name": "Cortado",
 			"icon": "cortado",
@@ -58,7 +53,6 @@
 		},
 		{
 			"slug": "flat-white",
-			"release": 2,
 			"checked": false,
 			"name": "Flat white",
 			"icon": "flatwhite",
@@ -69,7 +63,6 @@
 		},
 		{
 			"slug": "cappuccino",
-			"release": 2,
 			"checked": false,
 			"name": "Cappuccino",
 			"icon": "cappuccino",
@@ -80,7 +73,6 @@
 		},
 		{
 			"slug": "latte",
-			"release": 2,
 			"checked": false,
 			"name": "Latte",
 			"icon": "latte",
@@ -91,7 +83,6 @@
 		},
 		{
 			"slug": "iced-latte",
-			"release": 1,
 			"checked": false,
 			"name": "Iced latte",
 			"icon": "iced",
@@ -103,7 +94,6 @@
 		},
 		{
 			"slug": "tea",
-			"release": 1,
 			"checked": false,
 			"name": "Tea",
 			"icon": "tea",
@@ -116,7 +106,6 @@
 		},
 		{
 			"slug": "hot-chocolate",
-			"release": 2,
 			"checked": false,
 			"name": "Hot chocolate",
 			"icon": "hotchoc",
@@ -127,7 +116,6 @@
 		},
 		{
 			"slug": "babyccino",
-			"release": 2,
 			"checked": false,
 			"name": "Babyccino",
 			"icon": "babyccino",

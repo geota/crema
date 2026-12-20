@@ -1,8 +1,6 @@
 //! The drink templates (`recipes-unified.md` §5.3): `recipes/templates.json`,
-//! embedded at compile time, never a shell asset. Release 1 ships Espresso,
-//! Americano, Long black, Iced latte and Tea; release 2's seven milk drinks
-//! show once the shells have their Steam step ([`TEMPLATES_RELEASE`]). Their
-//! grams are starting points a barista has still to check.
+//! embedded at compile time, never a shell asset. Their grams are starting
+//! points a barista has still to check.
 //!
 //! A template isn't runnable, unlike a built-in: it needs a profile from
 //! this household. [`recipe_from_template`] makes a recipe of one, pinning
@@ -20,15 +18,11 @@ use crate::recipe_edit::ShotProfile;
 
 const TEMPLATES_JSON: &str = include_str!("../recipes/templates.json");
 
-/// The release the editor and picker offer templates from.
-pub const TEMPLATES_RELEASE: u32 = 1;
-
 /// One template as stored.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Template {
     slug: String,
-    release: u32,
     checked: bool,
     name: String,
     icon: Option<String>,
@@ -64,17 +58,11 @@ pub struct RecipeTemplateInfo {
     pub checked: bool,
 }
 
-/// The templates offered in this release, in the sheet's order.
+/// The templates, in the sheet's order.
 #[must_use]
 pub fn recipe_templates() -> Vec<RecipeTemplateInfo> {
-    templates_to(TEMPLATES_RELEASE)
-}
-
-/// The templates up to `release`, in the sheet's order.
-fn templates_to(release: u32) -> Vec<RecipeTemplateInfo> {
     templates()
         .iter()
-        .filter(|t| t.release <= release)
         .map(|t| RecipeTemplateInfo {
             slug: t.slug.clone(),
             name: t.name.clone(),
@@ -184,25 +172,11 @@ mod tests {
         }
     }
 
+    /// The sheet's drinks, and the seven with Steam (#856) as the owner
+    /// approved them: by milk, dairy, no jug, and no seconds of their own.
     #[test]
-    fn release_one_has_five_templates_none_checked_yet() {
-        let t = recipe_templates();
-        let slugs: Vec<&str> = t.iter().map(|t| t.slug.as_str()).collect();
-        assert_eq!(
-            slugs,
-            ["espresso", "americano", "long-black", "iced-latte", "tea"]
-        );
-        assert!(
-            t.iter().all(|t| !t.checked),
-            "checked with a barista before shipping"
-        );
-    }
-
-    /// The seven milk drinks with Steam (#856), as the owner approved them:
-    /// by milk, dairy, no jug, and no seconds of their own.
-    #[test]
-    fn release_two_adds_the_seven_milk_drinks() {
-        let names: Vec<String> = templates_to(2).into_iter().map(|t| t.name).collect();
+    fn the_twelve_drinks_and_what_the_milk_ones_steam() {
+        let names: Vec<String> = recipe_templates().into_iter().map(|t| t.name).collect();
         assert_eq!(
             names,
             [
@@ -220,7 +194,10 @@ mod tests {
                 "Babyccino"
             ]
         );
-        assert!(templates_to(2).iter().all(|t| !t.checked));
+        assert!(
+            recipe_templates().iter().all(|t| !t.checked),
+            "checked with a barista before shipping"
+        );
         for (slug, kinds, grams, finish_c) in [
             ("white-americano", "shot water steam", 80.0, None),
             ("cortado", "shot steam", 60.0, None),
@@ -230,7 +207,7 @@ mod tests {
             ("hot-chocolate", "steam instruction", 200.0, None),
             ("babyccino", "steam", 80.0, Some(50.0)),
         ] {
-            let info = templates_to(2).into_iter().find(|t| t.slug == slug);
+            let info = recipe_templates().into_iter().find(|t| t.slug == slug);
             assert_eq!(info.unwrap().kinds.join(" "), kinds, "{slug}");
             let doc = recipe_from_template(slug, &ctx(false), "recipe:t", 5).unwrap();
             let steam = doc.steps.iter().find_map(|s| match &s.kind {
@@ -248,7 +225,7 @@ mod tests {
 
     #[test]
     fn every_template_makes_a_runnable_recipe_with_every_step_known() {
-        for t in templates_to(u32::MAX) {
+        for t in recipe_templates() {
             let doc = recipe_from_template(&t.slug, &ctx(false), "recipe:t", 5).unwrap();
             assert!(
                 doc.steps

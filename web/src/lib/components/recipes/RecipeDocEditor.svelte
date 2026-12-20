@@ -14,7 +14,7 @@
 	import CaretRightIcon from 'phosphor-svelte/lib/CaretRightIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
 	import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
-	import type { RecipeEditOp, StepField, StepKindInfo, StepView } from '#lib/core/crema-core.js';
+	import type { RecipeEditOp, StepField, StepKindInfo, SteamStepTime, StepView } from '#lib/core/crema-core.js';
 	import { DeviceRole, StepKindName, YieldMode } from '#lib/core/crema-core.js';
 	import {
 		editRecipe,
@@ -43,6 +43,10 @@
 	import StSelect from '#lib/components/settings/StSelect.svelte';
 	import StToggle from '#lib/components/settings/StToggle.svelte';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
+	import { getSettingsStore } from '#lib/settings/index.js';
+	import { stepEditLine } from '#lib/steam/copy.js';
+	import { jugName } from '#lib/steam/jug.js';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import RecipeStepSheet from './RecipeStepSheet.svelte';
 	import { stepIcon } from './step-glyph.js';
 
@@ -81,6 +85,25 @@
 	let openStep = $state<string | null>(null);
 	let adding = $state(false);
 	const openView = $derived(openStep ? view.steps.find((s) => s.id === openStep) : undefined);
+
+	/** Each Steam step's time on this DE1, by step id (#856); the calibration, the flow and the machine's own time change it. */
+	const steam = getSteamMilkStore();
+	let steamTimes = $state.raw<Record<string, SteamStepTime | null>>({});
+	$effect(() => {
+		void [steam.view, steam.points, beans.containers];
+		const steps = (draft.steps as { id: string; kind: string }[]).filter((s) => s.kind === 'steam');
+		let stale = false;
+		void Promise.all(steps.map(async (s) => [s.id, await steam.stepPreview(JSON.stringify(s))] as const)).then((times) => {
+			if (!stale) steamTimes = Object.fromEntries(times);
+		});
+		return () => (stale = true);
+	});
+	/** A step's second line: a Steam step's milk, jug and time, which the core's words leave to the shell. */
+	function secondLine(step: StepView): string | null {
+		if (step.detail?.type !== 'steam') return step.secondary ?? null;
+		const d = step.detail.content;
+		return stepEditLine(d, steamTimes[step.id] ?? null, jugName(d.vesselId), getSettingsStore().current.tempUnit) || null;
+	}
 
 	const guard = guardUnsavedChanges(() => dirty);
 
@@ -342,13 +365,14 @@
 				<ol class="rde-steps">
 					{#each view.steps as step, i (step.id)}
 						{@const Icon = stepIcon(step.kind)}
+						{@const second = secondLine(step)}
 						<li class="rde-step" data-testid="recipe-step">
 							<button class="rde-step-main" onclick={() => (openStep = step.id)} aria-label={`Edit ${step.label}`}>
 								<span class="rde-tile" data-group={step.group}><Icon aria-hidden="true" /><span class="rde-n">{step.number}</span></span>
 								<span class="rde-step-text">
 									<span class="rde-step-label" class:rde-suggested={step.labelIsDefault}>{step.label}</span>
 									{#if step.primary}<span class="rde-step-primary">{step.primary}</span>{/if}
-									{#if step.secondary}<span class="rde-step-secondary">{step.secondary}</span>{/if}
+									{#if second}<span class="rde-step-secondary">{second}</span>{/if}
 									{#if step.prep}<span class="rde-step-secondary">Before: {step.prep}</span>{/if}
 									{#each step.issues as issue (issue.code + issue.text)}
 										<span class="rde-step-issue" data-tier={issue.tier}>{issue.text}</span>
@@ -471,6 +495,8 @@
 	<RecipeStepSheet
 		step={openView}
 		profiles={profileStore.all}
+		jugs={beans.containers}
+		steamTime={steamTimes[openView.id] ?? null}
 		readOnly={view.readOnly}
 		onField={field(openView.id)}
 		onLabel={(label) => openView && apply({ type: 'setStepLabel', content: { id: openView.id, label } })}

@@ -160,7 +160,7 @@
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import { docPickerRow, docRecipeLine, RecipeRun, samePress, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
-	import { DeviceRole, RunActionKind, RunPhase } from '#lib/core/crema-core.js';
+	import { DeviceRole, RunActionKind, RunPhase, StartPolicy } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import LogBrewDialog from '#lib/components/brewlog/LogBrewDialog.svelte';
@@ -971,7 +971,8 @@
 	 */
 	const flowStop = $derived.by<FlowStop>(() => {
 		if (stoppable) return 'stop';
-		if (modeState === 'idle' || steamRun?.appStop === false) return null;
+		if (modeState === 'idle') return null;
+		if (steamRun?.appStop === false) return 'end';
 		return steamRun?.puffing ? 'purge' : 'stop';
 	});
 
@@ -1702,6 +1703,8 @@
 					return 'Stop';
 				case 'purge':
 					return 'Purge';
+				case 'startSteam':
+					return 'Start steam';
 				default:
 					return 'Start';
 			}
@@ -2516,6 +2519,16 @@
 		}
 		tapTare();
 	}
+	/** What the recipe runner needs of Brew for a Steam step (#856). */
+	const runnerSteam = $derived({
+		run: ui.shotInProgress ? null : steamRun,
+		elapsedSec: modeElapsedSec,
+		heater: ui.latestTelemetry && !steamHot ? { c: ui.latestTelemetry.steamTemp, targetC: modeTargets.steamTempC } : null,
+		groupHead: ui.startPolicy === StartPolicy.GroupHeadOnly,
+		vessel: cupTileVessel,
+		onStart: tapSteam,
+		onStop: cancelMode
+	});
 	/** The dose scale as the recipe runner shows it, for a recipe that weighs on it (#877). */
 	const runnerDose = $derived({
 		connected: doseScale.state === 'ready',
@@ -2861,6 +2874,7 @@
 							flowGs={ui.scaleFlow}
 							onTare={tapTareManual}
 							dose={runnerDose}
+							steam={runnerSteam}
 						/>
 					{:else}
 						<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
@@ -3108,6 +3122,7 @@
 					onTare={tapTareManual}
 					tareFlash={tarePulse}
 					dose={runnerDose}
+					steam={runnerSteam}
 				/>
 				{:else}
 				<ManualBrew

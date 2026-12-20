@@ -8945,6 +8945,8 @@ export type StepDetail =
 	/** The milk kind's wire name; `None` = dairy. */
 	milk?: string;
 	finishC?: number;
+	/** The milk's own finish, °C: the step's while it names none. */
+	milkFinishC: number;
 	texture?: Texture;
 	vesselId?: string;
 }}

@@ -4,8 +4,7 @@
 	 * first (a method starts a hand brew with one pour), then the drink
 	 * templates, then a blank recipe. A template opens the editor unsaved,
 	 * with "the bean's profile" when the active bag links one, else Brew's
-	 * profile. The milk drinks come with Steam in release 2, so they show
-	 * marked and can't be picked yet.
+	 * profile.
 	 */
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import { StepKindName } from '#lib/core/crema-core.js';
@@ -26,8 +25,6 @@
 
 	const methods = $derived(brewMethodPresets().filter((m) => !isEspressoMethod(m.id)));
 	const templates = recipeTemplates();
-	/** The milk drinks: they need Steam, from release 2. */
-	const LATER = ['Flat white', 'Cortado', 'Latte', 'Cappuccino'];
 
 	function byHand(method: string): void {
 		try {
@@ -92,9 +89,6 @@
 		<div class="nr-grid">
 			{#each templates as t (t.slug)}
 				<button class="nr-tile" onclick={() => fromTemplate(t.slug)}>{t.name}</button>
-			{/each}
-			{#each LATER as name (name)}
-				<button class="nr-tile" disabled title="Comes with Steam in release 2">{name}<span class="nr-later">Release 2</span></button>
 			{/each}
 		</div>
 		<div class="nr-eyebrow">Blank</div>
@@ -183,15 +177,5 @@
 		font-size: 14px;
 		text-align: left;
 		cursor: pointer;
-	}
-	.nr-tile:disabled {
-		color: var(--fg-3);
-		cursor: default;
-	}
-	.nr-later {
-		font-size: 10px;
-		padding: 1px 6px;
-		border-radius: 999px;
-		border: 1px solid rgba(var(--tint-rgb), 0.2);
 	}
 </style>

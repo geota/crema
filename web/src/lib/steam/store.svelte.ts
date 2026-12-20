@@ -8,7 +8,7 @@
  * and Settings open the one sheet.
  */
 import { MmrRegister } from '#lib/core/crema-core.js';
-import type { CalibrationPoint, CoreOutput, Event, SteamCalibration, SteamCalibrationSummary, SteamMilkView, SteamStopRecord } from '#lib/core/crema-core.js';
+import type { CalibrationPoint, CoreOutput, Event, SteamCalibration, SteamCalibrationSummary, SteamMilkView, SteamStepTime, SteamStopRecord } from '#lib/core/crema-core.js';
 import { saveSteamCalibration, type SteamCalibrationCore } from './calibration-store.js';
 import { newDraft, steamed, weighed, type SteamCalibrationDraft } from './draft.js';
 
@@ -20,6 +20,7 @@ export interface SteamMilkCore extends SteamCalibrationCore {
 	addSteamCalibrationPoint(point: CalibrationPoint): Promise<CoreOutput>;
 	removeSteamCalibrationPoint(atMs: number): Promise<CoreOutput>;
 	steamCalibrationPreview(point: CalibrationPoint, milkG: number): Promise<number | null>;
+	steamStepPreview(stepJson: string): Promise<SteamStepTime | null>;
 	steamStopSooner(): Promise<CoreOutput>;
 	steamTopUp(): Promise<CoreOutput>;
 	setSteamCalibrating(open: boolean): Promise<CoreOutput>;
@@ -143,6 +144,11 @@ export class SteamMilkStore {
 	/** Seconds `milkG` would steam with `point` saved, or null. */
 	async preview(point: CalibrationPoint, milkG: number): Promise<number | null> {
 		return (await this.#host?.core.steamCalibrationPreview(point, milkG)) ?? null;
+	}
+
+	/** What a recipe's Steam step (as stored) would steam for on this DE1, or null (#856). */
+	async stepPreview(stepJson: string): Promise<SteamStepTime | null> {
+		return (await this.#host?.core.steamStepPreview(stepJson).catch(() => null)) ?? null;
 	}
 }
 
