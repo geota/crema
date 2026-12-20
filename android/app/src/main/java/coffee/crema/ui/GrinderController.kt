@@ -106,8 +106,7 @@ class GrinderController internal constructor(
         }
 
         override fun standDown() {
-            bleScanner.cancel(SCAN_LABEL)
-            scanTimeout?.cancel()
+            endScan()
             manager.heldForFirmwareFlash = true
             val s = manager.state.value
             if ((s == GrinderBleManager.State.IDLE || s == GrinderBleManager.State.DISCONNECTED) &&
@@ -126,6 +125,10 @@ class GrinderController internal constructor(
     }, label = "Grinder", quietWhenUnwanted = true)
 
     private var scanTimeout: Job? = null
+
+    /** The scan under way. A match the scanner delivered just before a cancel
+     *  belongs to an older one, and is dropped. */
+    private var scanToken: Any? = null
     @Volatile private var readyAtMs: Long? = null
     /** It gave a reading since the user's last connect (lane-owned). */
     @Volatile private var everReady = false
@@ -447,14 +450,17 @@ class GrinderController internal constructor(
             return
         }
         updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(message = null, status = GrinderLinkStatus.SCANNING))) }
+        val token = Any().also { scanToken = it }
         manager.markScanning()
         scanSinceMs = nowMs()
         scanTimeout?.cancel()
         scanTimeout = scope.launch {
             delay(scanTimeoutMs)
-            if (manager.state.value == GrinderBleManager.State.SCANNING) {
-                bleScanner.cancel(SCAN_LABEL)
-                manager.markNotFound()
+            // Whatever the state: the old link dropping meanwhile moves it on.
+            endScan()
+            manager.markNotFound()
+            // A link that is back, or on its way back, keeps its own status.
+            if (manager.state.value == GrinderBleManager.State.DISCONNECTED && manager.reconnectPhase == ReconnectKicker.Phase.IDLE) {
                 updateUi { s ->
                     s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(
                         status = GrinderLinkStatus.NOT_FOUND,
@@ -464,9 +470,20 @@ class GrinderController internal constructor(
             }
         }
         bleScanner.scanFor(SCAN_LABEL, { name -> prefixes.any { name.startsWith(it, ignoreCase = true) } }) { device, name ->
-            scanTimeout?.cancel()
-            manager.connect(device, name)
+            scope.launch {
+                // A cancel can land between the scanner's delivery and here.
+                if (scanToken !== token || !allowed() || flashPause.paused) return@launch
+                endScan()
+                manager.connect(device, name)
+            }
         }
+    }
+
+    /** The scan under way is over: found, given up or no longer wanted. */
+    private fun endScan() {
+        scanToken = null
+        bleScanner.cancel(SCAN_LABEL)
+        scanTimeout?.cancel()
     }
 
     /**
@@ -502,8 +519,7 @@ class GrinderController internal constructor(
 
     /** Devices → Grinder → Disconnect: drop the link, keep the remembered grinder. */
     fun disconnect() {
-        bleScanner.cancel(SCAN_LABEL)
-        scanTimeout?.cancel()
+        endScan()
         manager.disconnect()
         updateLive { it.copy(grinderReading = null) }
         refreshLiveSettings()
@@ -591,7 +607,7 @@ class GrinderController internal constructor(
         val name = st.rememberedGrinderName
         val direct = if (addr != null && name != null) transport.resolveByAddress(addr, name) else null
         if (direct != null && name != null) {
-            bleScanner.cancel(SCAN_LABEL)
+            endScan()
             updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(message = null, status = GrinderLinkStatus.CONNECTING))) }
             manager.connect(direct, name)
         } else {

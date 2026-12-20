@@ -359,6 +359,54 @@ class GrinderControllerTest {
         assertEquals(GrinderBleManager.State.DISCONNECTED, m.state.value)
     }
 
+    /** A scan for another grinder, asked for while the remembered one is linked. */
+    private fun scanningForAnother(): Triple<GrinderController, GrinderBleManager, FakeGrinder> {
+        val fake = FakeGrinder()
+        val (c, m) = controller(fake)
+        ui.update { it.copy(grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME)) }
+        c.hydrate()
+        until("the link") { m.state.value == GrinderBleManager.State.READY }
+        c.connect()
+        pass(1_000)
+        return Triple(c, m, fake)
+    }
+
+    /** #1100: the old link dropping during the scan moves the state on; the
+     *  scan still ends at its timeout. */
+    @Test
+    fun aScanEndsAtItsTimeoutThoughTheOldLinkDropped() {
+        val (_, m, fake) = scanningForAnother()
+        fake.drop()
+        until("the old one back") { m.state.value == GrinderBleManager.State.READY }
+        pass(10_000)
+        fake.advertising += FakeGrinder.Other
+        pass(60_000)
+        assertFalse(FakeGrinder.Other.address in fake.connectedTo)
+        assertFalse(ui.value.connectedGrinder.status == GrinderLinkStatus.NOT_FOUND, "the old one is linked")
+    }
+
+    /** #1100: with no reconnect under way, the card says the scan found nothing. */
+    @Test
+    fun aScanWhoseOldLinkIsGoneStillSaysNotFound() {
+        val (_, m, fake) = scanningForAnother()
+        m.autoReconnectEnabled = false
+        fake.drop()
+        until("the drop") { m.state.value == GrinderBleManager.State.DISCONNECTED }
+        until("not found") { ui.value.connectedGrinder.status == GrinderLinkStatus.NOT_FOUND }
+        assertEquals(GrinderMessages.notFound("Motto 80"), ui.value.connectedGrinder.message)
+    }
+
+    @Test
+    fun aScanFindsAnotherThoughTheOldLinkDropped() {
+        val (_, m, fake) = scanningForAnother()
+        fake.drop()
+        pass(1_000)
+        fake.advertising += FakeGrinder.Other
+        until("the other") { m.state.value == GrinderBleManager.State.READY && m.connectedAddress == FakeGrinder.Other.address }
+        pass(60_000)
+        assertEquals(FakeGrinder.Other.address, m.connectedAddress)
+    }
+
     @Test
     fun oldFirmwareShowsUpdateAndStops() {
         val fake = FakeGrinder()
