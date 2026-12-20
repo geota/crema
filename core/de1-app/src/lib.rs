@@ -79,6 +79,7 @@ mod milk_probe_tests;
 pub mod shot_start;
 #[cfg(test)]
 mod start_policy_tests;
+mod steam_learn;
 pub mod steam_milk;
 #[cfg(test)]
 mod steam_milk_tests;

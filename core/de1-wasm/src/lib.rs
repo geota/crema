@@ -5476,6 +5476,12 @@ impl CremaBridge {
         json(self.state().core.set_steam_from_milk(enabled))
     }
 
+    /// Turn "Learn from my stops" on or off (#848, A10; off by default).
+    /// See `CremaCore::set_steam_learn_from_stops`.
+    pub fn set_steam_learn_from_stops(&self, enabled: bool) {
+        self.state().core.set_steam_learn_from_stops(enabled);
+    }
+
     /// The Steam card's "from milk weight" state now, a `SteamMilkView` JSON
     /// (#847); changes arrive as `SteamFromMilk` events.
     pub fn steam_from_milk_view_json(&self) -> String {
