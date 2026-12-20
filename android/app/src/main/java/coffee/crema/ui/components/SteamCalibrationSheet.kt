@@ -39,6 +39,7 @@ import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.SteamCalibrating
 import coffee.crema.core.SteamCalibrationFlow
 import coffee.crema.core.SteamMilkStatus
+import coffee.crema.core.steamFinishesC
 import coffee.crema.ui.CoreCopy
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
@@ -63,8 +64,6 @@ import kotlin.math.roundToInt
  * planning/designs/steam/steam.html sections 6 and 7: one sheet (a dialog on
  * the tablet), each flow's points, and the Settings rows that open them.
  */
-
-private val FINISHES_C = listOf(55f, 60f, 65f)
 
 /** A number and its unit never wrap apart. */
 private fun unbroken(text: String) = text.replace(' ', '\u00A0')
@@ -177,7 +176,7 @@ fun CalibrateSteamSheet(
             stacked = true, last = true,
         ) {
             CremaSegmentedButton(
-                options = FINISHES_C.map { SegOption(it.toString(), unbroken(finishText(it, tempUnit))) },
+                options = remember { steamFinishesC() }.map { SegOption(it.toString(), unbroken(finishText(it, tempUnit))) },
                 value = draft.finishC.toString(),
                 onChange = { picked -> edit { it.copy(finishC = picked.toFloat()) } },
                 uniform = true,
