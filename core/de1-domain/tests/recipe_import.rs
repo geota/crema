@@ -855,6 +855,15 @@ fn a_file_over_the_cap_is_refused_before_parsing() {
         recipe_import_preview(big.as_bytes(), &ImportLibraryFacts::default()).unwrap_err(),
         de1_domain::recipe_import::TOO_LARGE
     );
+    // What the shells ask before they read a file whole.
+    let limits: Value =
+        serde_json::from_str(&de1_domain::recipe_call("recipe_file_limits", "{}").unwrap())
+            .unwrap();
+    assert_eq!(
+        limits,
+        json!({"maxBytes": de1_domain::recipe_import::IMPORT_MAX_BYTES,
+            "tooLarge": de1_domain::recipe_import::TOO_LARGE})
+    );
     let at_cap = vec![b' '; de1_domain::recipe_import::IMPORT_MAX_BYTES];
     assert_ne!(
         recipe_import_preview(&at_cap, &ImportLibraryFacts::default()).unwrap_err(),

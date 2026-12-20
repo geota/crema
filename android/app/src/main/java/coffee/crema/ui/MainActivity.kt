@@ -501,6 +501,8 @@ class MainActivity : ComponentActivity() {
                 coffee.crema.ui.components.CalibrateSteamSheet(ui, viewModel, wide = windowContentDpSize().width.value >= 840)
                 // A milk probe's first reading (#857): may it stop steam?
                 coffee.crema.ui.components.ProbeFirstSheet(ui, wide = windowContentDpSize().width.value >= 840, onAllow = viewModel.milkStop::allow)
+                // Share a recipe (#862), opened from the editor and a recipe's menu.
+                coffee.crema.ui.recipes.RecipeShareSheet(ui, viewModel, wide = windowContentDpSize().width.value >= 840)
                 // The profile flow sheet and its confirms, opened from
                 // Settings, the Brew chip and shot detail.
                 coffee.crema.ui.components.FlowCalSheet(

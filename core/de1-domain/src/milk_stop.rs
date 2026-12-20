@@ -486,7 +486,7 @@ pub struct MilkStop {
     terminal: Option<Terminal>,
     /// The lowest target so far: the session never goes back above it.
     lowest: Option<MilkTarget>,
-    /// The seconds −5 s still has to take off, until the rate is known.
+    /// The seconds −5 s still has to take off, until the milk is seen rising.
     sooner_owed_s: f32,
     sooner: Option<MilkSooner>,
     readings: Vec<Reading>,
@@ -707,7 +707,7 @@ impl MilkStop {
 
     /// −5 s with the probe in charge: stop `by` sooner than the probe would.
     /// The target drops by what the milk gains in that time, once the rate is
-    /// known. Returns the stop when the milk is already there.
+    /// known and the last two readings rise. Returns the stop when the milk is already there.
     pub fn stop_sooner(&mut self, by: Duration, now_ms: u64) -> Option<MilkStopFire> {
         if self.path == MilkStopPath::Off || self.terminal.is_some() {
             return None;
@@ -726,7 +726,14 @@ impl MilkStop {
         let Some(target) = self.cfg.target.filter(|_| self.sooner_owed_s > 0.0) else {
             return;
         };
-        let Some(rate) = self.rate_c_per_s().filter(|r| *r > 0.0) else {
+        // A probe that froze keeps a rise in its fit for a while: wait for two
+        // readings that rise.
+        let mut newest = self.fit.iter().rev();
+        let rising = newest
+            .next()
+            .zip(newest.next())
+            .is_some_and(|(last, before)| last.c > before.c);
+        let Some(rate) = self.rate_c_per_s().filter(|r| rising && *r > 0.0) else {
             return;
         };
         let by_s = std::mem::take(&mut self.sooner_owed_s);

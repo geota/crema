@@ -160,6 +160,7 @@ import coffee.crema.history.isBrewLog
 import coffee.crema.ui.uploadPipFor
 import androidx.compose.ui.graphics.Color
 import coffee.crema.ui.shareUploadedLink
+import coffee.crema.ui.recipes.runRowRoom
 
 /*
  * History (shot log) — M4. A master-detail over the captured shots: the list on
@@ -670,6 +671,7 @@ fun HistoryScreen(
                     ) { k -> shots.indexOf(k)?.plus(lead) }
                     coffee.crema.ui.TrackVisibleRows(shots, listState) { (it - lead).coerceAtLeast(0) }
                     coffee.crema.ui.RevealRow(shots, listState, reveal, toItem = { it + lead }) { reveal = null }
+                    val runRows = coffee.crema.ui.recipes.rememberRunRows(vm, shots, listState, ui) { (it - lead).coerceAtLeast(0) }
                     LazyColumn(
                         state = listState,
                         // Narrow 7" tablet: a slimmer shot list leaves the detail
@@ -695,6 +697,8 @@ fun HistoryScreen(
                             }
                             ShotRow(
                                 shot = shot,
+                                recipe = runRows[shot.id],
+                                linesKept = coffee.crema.ui.recipes.linesKept(shot, ui.recipeRun.onRecipes),
                                 selected = if (sel.selecting) sel.isPicked(shot.id) else shot.id == selected?.id,
                                 syncing = shot.id in ui.sharing.uploadingShotIds,
                                 pip = uploadPipFor(ui.sharing.uploadTargets[shot.id].orEmpty()),
@@ -957,8 +961,12 @@ private fun StatTile(
 }
 
 @Composable
-private fun ShotRow(
+internal fun ShotRow(
     shot: HistoryRow,
+    /** What the row says about the recipe it came from; null = it came from none, or its run isn't read yet. */
+    recipe: coffee.crema.core.RunRowView?,
+    /** The lines it keeps room for under its name ([coffee.crema.ui.recipes.linesKept]). */
+    linesKept: Int,
     selected: Boolean,
     syncing: Boolean,
     /** Cloud status across every enabled destination. */
@@ -997,9 +1005,10 @@ private fun ShotRow(
         }
         // The sparkline slot: the row's stored spark (#310 P4a), drawn from the
         // DE1 telemetry or a guided brew's weight curve; else the bare method
-        // mark (issue #10).
+        // mark (issue #10). A recipe's row wears its recipe's mark instead, as
+        // drawn, which also leaves its lines the room.
         val spark = remember(shot.summary.spark) { coffee.crema.history.decodeSpark(shot.summary.spark) }
-        if (spark != null) {
+        if (spark != null && recipe == null) {
             coffee.crema.ui.components.ShotSparkChart(
                 spark = spark,
                 modifier = Modifier
@@ -1009,31 +1018,38 @@ private fun ShotRow(
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest),
             )
         } else {
-            RowMethodMark(shot.methodOf)
+            RowMethodMark(recipe?.method ?: shot.methodOf)
         }
         // Main — profile name over the bean (PWA .hi-row-main). Brew rows show
         // the recipe / method name with a quiet "logged" provenance tag.
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            val rowName = coffee.crema.history.shotTitle(shot)
-            Text(
-                (if (shot.isManualLog) "$rowName · logged" else rowName) +
-                    // A replay of a capture is marked (#488 batch 6): it never uploads.
-                    (if (shot.replay) " · $REPLAY_MARK" else "") + if (shot.pinned) " · pinned" else "",
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            // Bean + the grind it was pulled at (issue #16) — the reporter
-            // scans the list for "what did I grind last time". No line without either.
-            shot.beanGrindLine?.let {
+        val line = if (recipe != null) coffee.crema.ui.recipes.runRowLine(recipe, shot) else shot.beanGrindLine
+        Column(
+            Modifier.weight(1f).runRowRoom(linesKept, recipe?.parts, line, 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            val marks = (if (shot.isManualLog) " · logged" else "") +
+                // A replay of a capture is marked (#488 batch 6): it never uploads.
+                (if (shot.replay) " · $REPLAY_MARK" else "") + if (shot.pinned) " · pinned" else ""
+            val nameStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            if (recipe != null) {
+                coffee.crema.ui.recipes.RunRowTitle(recipe, marks, nameStyle)
+            } else {
                 Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                    coffee.crema.history.shotTitle(shot) + marks,
+                    style = nameStyle,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            // Bean + the grind it was pulled at (issue #16) — the reporter
+            // scans the list for "what did I grind last time". No line without either.
+            val lineStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp)
+            val lineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+            if (linesKept > 0) {
+                coffee.crema.ui.recipes.RunRowLines(recipe?.parts, line, lineStyle, lineColor)
+            } else if (line != null) {
+                Text(line, style = lineStyle, color = lineColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // One glance-able journal line: the forward-looking plan when
             // set (the most actionable thing a row can say), else the
@@ -1055,9 +1071,13 @@ private fun ShotRow(
         }
         // Ratio + Yield metrics, each value over a dimmed caps label (PWA
         // .hi-row-metric). Filter brews speak water-in (issue #10).
-        RowMetric(shotRatio(shot) ?: "—", null, "Ratio")
+        // A recipe's row leaves the ratio out, as drawn: its name and steps need the room.
+        if (recipe == null) RowMetric(shotRatio(shot) ?: "—", null, "Ratio")
         val isFilterBrew = shot.methodOf != null && shot.methodOf != "espresso" && (shot.waterG ?: 0f) > 0f
-        if (isFilterBrew) {
+        val runTime = recipe?.time
+        if (runTime != null) {
+            RowMetric(runTime, null, "Time")
+        } else if (isFilterBrew) {
             val rowWater = convertWeight(shot.waterG, weightUnit)
             RowMetric(rowWater.value, rowWater.unit, "Water")
         } else {

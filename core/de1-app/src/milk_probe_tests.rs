@@ -956,6 +956,50 @@ fn a_step_for_a_time_never_uses_the_probe() {
     }
 }
 
+/// The calibration sheet's steam runs until the person stops it: a probe
+/// neither stops it nor says "Stop now", and the Bengle holds no target.
+#[test]
+fn no_probe_stops_a_calibration_steam() {
+    for (over_ble, ghc) in [(true, 0), (false, 0), (true, 3)] {
+        let case = format!("ble={over_ble} ghc={ghc}");
+        let (mut core, feed): (CremaCore, Feed) = if over_ble {
+            let mut core = machine(Some(ghc));
+            let _ = with_ble(&mut core, PROBE_ID, 500);
+            (core, ble)
+        } else {
+            (bengle_confirmed(ghc), wired)
+        };
+        assert_ne!(core.milk_probe_view().path, MilkStopPath::Off, "{case}");
+        let all = core.set_steam_calibrating(true);
+        assert_eq!(targets(&all).last().copied(), (!over_ble).then_some(0));
+        assert_eq!(timeouts(&all), [120.0], "{case}");
+        let _ = mmr(&mut core, MmrRegister::TargetMilkTemp, 0, 950);
+        let _ = state(&mut core, STEAM, 1_000);
+        let (out, at) = heat(&mut core, feed, (5.0, 2.0), (1_500, 36_500));
+        assert_eq!(at, None, "{case}");
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| matches!(e, Event::StopTriggered { .. })),
+            "{case}"
+        );
+        let view = core.milk_probe_view();
+        assert_eq!(
+            (view.status, view.target_c, view.path),
+            (MilkProbeStatus::Off, None, MilkStopPath::Off),
+            "{case}"
+        );
+        // Closing the sheet mid-steam changes nothing for this one.
+        let _ = core.set_steam_calibrating(false);
+        assert_eq!(stops(&feed(&mut core, 76.0, 37_000)), 0, "{case}");
+        assert_eq!(status(&core), MilkProbeStatus::Off, "{case}");
+        // The next steam is the probe's again.
+        let _ = state(&mut core, IDLE, 38_000);
+        let _ = core.on_tick(49_000);
+        assert_eq!(core.milk_probe_view().target_c, Some(60.0), "{case}");
+    }
+}
+
 // ── The person's yes (X57) ───────────────────────────────────────────────
 
 /// Taken back while it steams: the timer stops this one, at once and for

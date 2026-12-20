@@ -241,6 +241,8 @@ impl CremaCore {
         if open {
             timers.top_up = None;
         }
+        // No probe stops a calibration steam.
+        self.milk_update(&mut out);
         self.drive_shot_settings(&mut out, false);
         self.steam_milk_update(&mut out);
         out

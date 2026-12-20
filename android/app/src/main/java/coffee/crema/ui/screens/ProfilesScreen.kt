@@ -380,6 +380,7 @@ fun ProfilesScreen(
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
                             onBrew = { vm.pickRecipe(r.id); onNav("brew") },
+                            onShare = { vm.shareRecipe(r.id) }.takeIf { ui.recipeRun.onRecipes },
                         )
                     }
                     // Recipes only the step editor can show (R11: made there, saved
@@ -391,6 +392,7 @@ fun ProfilesScreen(
                                 onBrew = { vm.pickRecipe(r.id); onNav("brew") },
                                 onDuplicate = { vm.duplicateStoredRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) },
                                 onDelete = { vm.deleteBrewRecipe(r.id) },
+                                onShare = { vm.shareRecipe(r.id) },
                             ) { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) }
                         }
                     }
