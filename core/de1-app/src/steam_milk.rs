@@ -901,13 +901,12 @@ impl CremaCore {
             }
             // The calibration sheet asks for the jug on the scale all the
             // same: its milk, and no time from it.
-            if self.steam_milk.timers.is_calibrating() {
-                if let Some(w) = &steady {
-                    milk_g = Some(w.milk_g);
-                    self.steam_milk.note_weigh(w.milk_g, now);
-                } else if weigh.is_none() {
-                    self.steam_milk.weigh_gone = true;
-                }
+            if let Some(w) = steady
+                .as_ref()
+                .filter(|_| self.steam_milk.timers.is_calibrating())
+            {
+                milk_g = Some(w.milk_g);
+                self.steam_milk.note_weigh(w.milk_g, now);
             }
             SteamMilkStatus::Off
         } else if recipe {

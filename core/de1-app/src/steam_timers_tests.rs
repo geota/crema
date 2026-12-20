@@ -426,12 +426,14 @@ fn the_calibration_sheet_weighs_the_milk_with_the_feature_off() {
     let _ = core.set_steam_from_milk(false);
     let _ = calibrating(&mut core, true);
     let _ = place_jug(&mut core, 1_000);
-    for t in (3_800..5_500).step_by(100) {
-        let _ = hold(&mut core, JUG_G + 0.3 + 142.0, t, t);
+    // Poured, then steady.
+    for t in (3_800..7_500).step_by(100) {
+        let poured = 142.0_f32.min((t - 3_700) as f32 / 10.0);
+        let _ = hold(&mut core, JUG_G + 0.3 + poured, t, t);
         let seen = milk(&core);
         assert!(
             seen.is_none() || seen == Some(142.0),
-            "only steady milk: {seen:?}"
+            "only steady milk: {seen:?} at {t}"
         );
     }
     let v = core.steam_from_milk_view();
@@ -440,7 +442,7 @@ fn the_calibration_sheet_weighs_the_milk_with_the_feature_off() {
     assert_eq!((v.seconds, v.applied_s, v.note), (None, None, None));
     assert_eq!(held(&core), Some(120));
 
-    let _ = hold(&mut core, 0.0, 5_600, 7_000);
+    let _ = hold(&mut core, 0.0, 7_500, 9_000);
     assert_eq!(milk(&core), None, "lifted");
     let _ = steam(&mut core, 10_000);
     let out = idle(&mut core, 46_000);
