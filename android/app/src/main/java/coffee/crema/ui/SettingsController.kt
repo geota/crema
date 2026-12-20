@@ -72,7 +72,6 @@ internal class SettingsController(
         // The load stored the migrated dose; read it through the core's rule.
         val hwDose = p.hotWaterDose()
         updateUi { it.withHotWaterDose(hwDose).copy(
-            themeMode = p.themeMode,
             maxShotDurationS = p.maxShotDurationS,
             autoTare = p.autoTare,
             stopOnWeight = p.stopOnWeight,
@@ -87,11 +86,6 @@ internal class SettingsController(
             usbChargingMode = p.usbChargingMode,
             preFlush = p.preFlush,
             steamPurge = p.steamPurge,
-            chartChannels = p.chartChannels,
-            keepScreenOnBrew = p.keepScreenOnBrew,
-            brewCueSound = p.brewCueSound,
-            brewCueHaptics = p.brewCueHaptics,
-            grindAutoSave = p.grindAutoSave,
             idleSleepMin = p.idleSleepMin ?: DEFAULT_IDLE_SLEEP_MIN,
             machineSchedule = p.machineSchedule,
             displayIdle = DisplayIdleUi(
@@ -99,28 +93,11 @@ internal class SettingsController(
                 keepScreenAwake = p.keepScreenAwake ?: defaultKeepScreenAwake(isTablet),
                 wakeMachineWithSaver = p.wakeMachineWithSaver,
             ),
-            sleepOnQuit = p.sleepOnQuit,
-            // Resolve the nullable pref against the form-factor default (#65).
-            keepConnectedScreenOff = p.keepConnectedScreenOff ?: isTablet,
-            autoDriveBackup = p.autoDriveBackup,
-            driveBackupWeekly = p.driveBackupWeekly,
-            driveBackupWifiOnly = p.driveBackupWifiOnly,
-            bleSessionsKeep = p.bleSessionsKeep,
-            autoUpdateCheck = p.autoUpdateCheck,
-            lastUpdateCheckAtMs = p.lastUpdateCheckAtMs,
-            lastSeenLatestVersion = p.lastSeenLatestVersion,
             grinderModel = p.grinderModel,
-            baristaName = p.baristaName,
-            showDebugPanel = p.showDebugPanel,
             defaultDoseG = p.defaultDoseG,
             defaultRatio = p.defaultRatio,
             defaultBrewTempC = p.defaultBrewTempC,
             defaultPreinfuseS = p.defaultPreinfuseS,
-            weightUnit = p.weightUnit,
-            tempUnit = p.tempUnit,
-            pressureUnit = p.pressureUnit,
-            volumeUnit = p.volumeUnit,
-            waterLevelUnit = p.waterLevelUnit,
             waterWarnMl = p.waterWarnMl,
             waterRefillPointMm = p.waterRefillPointMm,
             qcSteamTimeS = p.qcSteamTimeS,
@@ -165,8 +142,33 @@ internal class SettingsController(
                 showButtonFeedback = p.showButtonFeedback,
                 scaleButtonsNudged = p.scaleButtonsNudged,
             ),
-            smoothPressure = p.smoothPressure,
             webhooks = WebhookSettingsUi(p.webhookEnabled, p.webhookUrl, p.webhookEvents),
+            deviceSettings = it.deviceSettings.copy(
+                themeMode = p.themeMode,
+                chartChannels = p.chartChannels,
+                keepScreenOnBrew = p.keepScreenOnBrew,
+                brewCueSound = p.brewCueSound,
+                brewCueHaptics = p.brewCueHaptics,
+                grindAutoSave = p.grindAutoSave,
+                sleepOnQuit = p.sleepOnQuit,
+                // Resolve the nullable pref against the form-factor default (#65).
+                keepConnectedScreenOff = p.keepConnectedScreenOff ?: isTablet,
+                autoDriveBackup = p.autoDriveBackup,
+                driveBackupWeekly = p.driveBackupWeekly,
+                driveBackupWifiOnly = p.driveBackupWifiOnly,
+                bleSessionsKeep = p.bleSessionsKeep,
+                autoUpdateCheck = p.autoUpdateCheck,
+                lastUpdateCheckAtMs = p.lastUpdateCheckAtMs,
+                lastSeenLatestVersion = p.lastSeenLatestVersion,
+                baristaName = p.baristaName,
+                showDebugPanel = p.showDebugPanel,
+                weightUnit = p.weightUnit,
+                tempUnit = p.tempUnit,
+                pressureUnit = p.pressureUnit,
+                volumeUnit = p.volumeUnit,
+                waterLevelUnit = p.waterLevelUnit,
+                smoothPressure = p.smoothPressure,
+            ),
         ) }
     }
 
@@ -192,7 +194,6 @@ internal class SettingsController(
         updateUi { it.withHotWaterDose(hwDose).copy(
             idleSleepMin = p.idleSleepMin ?: it.idleSleepMin,
             machineSchedule = p.machineSchedule,
-            themeMode = p.themeMode,
             maxShotDurationS = p.maxShotDurationS,
             autoTare = p.autoTare,
             stopOnWeight = p.stopOnWeight,
@@ -207,11 +208,6 @@ internal class SettingsController(
             usbChargingMode = p.usbChargingMode,
             preFlush = p.preFlush,
             steamPurge = p.steamPurge,
-            chartChannels = p.chartChannels,
-            keepScreenOnBrew = p.keepScreenOnBrew,
-            brewCueSound = p.brewCueSound,
-            brewCueHaptics = p.brewCueHaptics,
-            grindAutoSave = p.grindAutoSave,
             grinderDevice = it.grinderDevice.copy(
                 grinderInDevices = p.grinderInDevices,
                 grinderApplySettings = p.grinderApplySettings,
@@ -220,20 +216,12 @@ internal class SettingsController(
                 scaleButtons = p.scaleButtons,
                 showButtonFeedback = p.showButtonFeedback,
             ),
-            smoothPressure = p.smoothPressure,
             webhooks = WebhookSettingsUi(p.webhookEnabled, p.webhookUrl, p.webhookEvents),
             grinderModel = p.grinderModel,
-            baristaName = p.baristaName,
-            showDebugPanel = p.showDebugPanel,
             defaultDoseG = p.defaultDoseG,
             defaultRatio = p.defaultRatio,
             defaultBrewTempC = p.defaultBrewTempC,
             defaultPreinfuseS = p.defaultPreinfuseS,
-            weightUnit = p.weightUnit,
-            tempUnit = p.tempUnit,
-            pressureUnit = p.pressureUnit,
-            volumeUnit = p.volumeUnit,
-            waterLevelUnit = p.waterLevelUnit,
             waterWarnMl = p.waterWarnMl,
             waterRefillPointMm = p.waterRefillPointMm,
             qcSteamTimeS = p.qcSteamTimeS,
@@ -244,6 +232,22 @@ internal class SettingsController(
             qcFlushTempC = p.qcFlushTempC,
             qcGrind = p.qcGrind,
             lineFreqOverride = p.lineFrequencyOverride.takeIf { it == 50f || it == 60f } ?: 0f,
+            deviceSettings = it.deviceSettings.copy(
+                themeMode = p.themeMode,
+                chartChannels = p.chartChannels,
+                keepScreenOnBrew = p.keepScreenOnBrew,
+                brewCueSound = p.brewCueSound,
+                brewCueHaptics = p.brewCueHaptics,
+                grindAutoSave = p.grindAutoSave,
+                smoothPressure = p.smoothPressure,
+                baristaName = p.baristaName,
+                showDebugPanel = p.showDebugPanel,
+                weightUnit = p.weightUnit,
+                tempUnit = p.tempUnit,
+                pressureUnit = p.pressureUnit,
+                volumeUnit = p.volumeUnit,
+                waterLevelUnit = p.waterLevelUnit,
+            ),
         ) }
     }
 
@@ -431,55 +435,55 @@ internal class SettingsController(
         val next = uiState().chartChannels.toMutableSet().apply {
             if (enabled) add(key) else remove(key)
         }
-        updateUi { it.copy(chartChannels = next) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(chartChannels = next)) }
         persistPrefs()
     }
 
     /** Temperature readout unit (`"C" | "F"`). Persisted display pref. */
     fun setTempUnit(unit: String) {
-        updateUi { it.copy(tempUnit = unit) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(tempUnit = unit)) }
         persistPrefs()
     }
 
     /** Pressure readout unit (`"bar" | "psi"`). Persisted display pref. */
     fun setPressureUnit(unit: String) {
-        updateUi { it.copy(pressureUnit = unit) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(pressureUnit = unit)) }
         persistPrefs()
     }
 
     /** Volume readout unit (`"ml" | "floz"`). Persisted display pref. */
     fun setVolumeUnit(unit: String) {
-        updateUi { it.copy(volumeUnit = unit) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(volumeUnit = unit)) }
         persistPrefs()
     }
 
     /** Water-tank readout style (`"ml" | "percent"`). Persisted display pref. */
     fun setWaterLevelUnit(unit: String) {
-        updateUi { it.copy(waterLevelUnit = unit) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(waterLevelUnit = unit)) }
         persistPrefs()
     }
 
     /** Keep the screen awake while a shot pulls (Settings → Display). Persisted. */
     fun setKeepScreenOnBrew(enabled: Boolean) {
-        updateUi { it.copy(keepScreenOnBrew = enabled) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(keepScreenOnBrew = enabled)) }
         persistPrefs()
     }
 
     /** Guided-brew cue sound (Settings → Display, the Brew setup bell). Persisted as an explicit choice. */
     fun setBrewCueSound(enabled: Boolean) {
-        updateUi { it.copy(brewCueSound = enabled) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(brewCueSound = enabled)) }
         persistPrefs()
     }
 
     /** Guided-brew cue vibration (Settings → Display). Persisted as an explicit choice. */
     fun setBrewCueHaptics(enabled: Boolean) {
-        updateUi { it.copy(brewCueHaptics = enabled) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(brewCueHaptics = enabled)) }
         persistPrefs()
     }
 
     /** Devices → Grinder "Save each shot's grind to its bag" (#488). Personal, per device. */
     fun setGrindAutoSave(enabled: Boolean) {
-        updateUi { it.copy(grindAutoSave = enabled) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(grindAutoSave = enabled)) }
         persistPrefs()
     }
 
@@ -538,7 +542,7 @@ internal class SettingsController(
 
     /** "Smooth pressure curve" on the live chart (X8, #630). Shared, backed up. */
     fun setSmoothPressure(on: Boolean) {
-        updateUi { it.copy(smoothPressure = on) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(smoothPressure = on)) }
         persistPrefs()
     }
 
@@ -556,14 +560,14 @@ internal class SettingsController(
 
     /** Default barista name (free text), stamped on each new shot and brew log. Persisted. */
     fun setBaristaName(name: String) {
-        updateUi { it.copy(baristaName = name) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(baristaName = name)) }
         persistPrefs()
     }
 
     /** Sleep the machine when Crema is quit (swiped from recents) — the
      *  [QuitSleep] handler consumes this at fire time. */
     fun setSleepOnQuit(on: Boolean) {
-        updateUi { it.copy(sleepOnQuit = on) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(sleepOnQuit = on)) }
         persistPrefs()
     }
 
@@ -589,7 +593,7 @@ internal class SettingsController(
 
     /** Show/hide the inline debug panel (Settings → Advanced). Persisted. */
     fun setShowDebugPanel(on: Boolean) {
-        updateUi { it.copy(showDebugPanel = on) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(showDebugPanel = on)) }
         persistPrefs()
     }
 
@@ -612,7 +616,7 @@ internal class SettingsController(
 
     /** Set the theme mode (`"system"` / `"light"` / `"dark"`) and persist. */
     fun setThemeMode(mode: String) {
-        updateUi { it.copy(themeMode = mode) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(themeMode = mode)) }
         persistPrefs()
     }
 }

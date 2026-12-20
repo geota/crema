@@ -168,6 +168,34 @@ class MainUiStateGroupsTest {
         checkGroup(StoredDataUi::class, defaults, values) { ui, g -> ui.copy(storedData = g) }
     }
 
+    @Test
+    fun `this device's settings getters keep the old flat values and defaults`() {
+        // The old fields' defaults.
+        val defaults = mapOf(
+            "themeMode" to DefaultPrefs.themeMode, "weightUnit" to DefaultPrefs.weightUnit, "tempUnit" to DefaultPrefs.tempUnit,
+            "pressureUnit" to DefaultPrefs.pressureUnit, "volumeUnit" to DefaultPrefs.volumeUnit,
+            "waterLevelUnit" to DefaultPrefs.waterLevelUnit, "chartChannels" to DefaultPrefs.chartChannels,
+            "smoothPressure" to null, "keepScreenOnBrew" to DefaultPrefs.keepScreenOnBrew,
+            "brewCueSound" to null, "brewCueHaptics" to null, "grindAutoSave" to null,
+            "baristaName" to DefaultPrefs.baristaName, "showDebugPanel" to DefaultPrefs.showDebugPanel,
+            "sleepOnQuit" to true, "keepConnectedScreenOff" to false,
+            "autoDriveBackup" to true, "driveBackupWeekly" to false, "driveBackupWifiOnly" to true,
+            "bleSessionsKeep" to coffee.crema.ble.BleSessionRecorder.NEW_INSTALL_SESSIONS_KEEP,
+            "autoUpdateCheck" to false, "lastUpdateCheckAtMs" to null, "lastSeenLatestVersion" to null,
+        )
+        val values = mapOf(
+            "themeMode" to "light", "weightUnit" to "oz", "tempUnit" to "F", "pressureUnit" to "psi", "volumeUnit" to "floz",
+            "waterLevelUnit" to "percent", "chartChannels" to setOf("resistance"),
+            "smoothPressure" to false, "keepScreenOnBrew" to !DefaultPrefs.keepScreenOnBrew,
+            "brewCueSound" to true, "brewCueHaptics" to false, "grindAutoSave" to true,
+            "baristaName" to "Example barista", "showDebugPanel" to !DefaultPrefs.showDebugPanel,
+            "sleepOnQuit" to false, "keepConnectedScreenOff" to true,
+            "autoDriveBackup" to false, "driveBackupWeekly" to true, "driveBackupWifiOnly" to false, "bleSessionsKeep" to 7,
+            "autoUpdateCheck" to true, "lastUpdateCheckAtMs" to 5L, "lastSeenLatestVersion" to "example",
+        )
+        checkGroup(DeviceSettingsUi::class, defaults, values) { ui, g -> ui.copy(deviceSettings = g) }
+    }
+
     private fun brewLibraryValues(ui: MainUiState): List<Any?> = listOf(
         ui.activeRecipeId, ui.lastBrewLogMethod, ui.brewRecipes, ui.lastRecipeByMethod,
         ui.builtinRecipes, ui.hiddenBuiltinRecipes, ui.customMethods, ui.saveMethodPrompt,

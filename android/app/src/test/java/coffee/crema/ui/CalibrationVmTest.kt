@@ -90,9 +90,9 @@ class CalibrationVmTest {
     @Test
     fun `the stepper's band in display units stays inside the core's`() {
         val vm = build()
-        val f = calUnit(CalTarget.Temperature, vm.ui.value.copy(tempUnit = "F"))
+        val f = calUnit(CalTarget.Temperature, vm.ui.value.let { it.copy(deviceSettings = it.deviceSettings.copy(tempUnit = "F")) })
         assertEquals(176.0 to 212.0, displayBand(80f, 100f, f))
-        val psi = calUnit(CalTarget.Pressure, vm.ui.value.copy(pressureUnit = "psi"))
+        val psi = calUnit(CalTarget.Pressure, vm.ui.value.let { it.copy(deviceSettings = it.deviceSettings.copy(pressureUnit = "psi")) })
         val (lo, hi) = displayBand(2f, 10f, psi)
         assertEquals(30.0 to 145.0, lo to hi)
         // Converted back, both ends pass the core's band.
