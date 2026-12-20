@@ -1049,7 +1049,7 @@ internal fun DdRow(active: Boolean, onClick: () -> Unit, enabled: Boolean = true
  * The active row tints everything primary (the proto's active treatment).
  */
 @Composable
-private fun MiniProfileSpark(profile: CremaProfile, active: Boolean, modifier: Modifier = Modifier) {
+internal fun MiniProfileSpark(profile: CremaProfile, active: Boolean, modifier: Modifier = Modifier) {
     val tel = CremaTheme.telemetry
     val primary = MaterialTheme.colorScheme.primary
     Canvas(modifier) {

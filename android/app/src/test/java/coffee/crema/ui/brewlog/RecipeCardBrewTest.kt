@@ -1,6 +1,9 @@
 package coffee.crema.ui.brewlog
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -69,16 +72,34 @@ class RecipeCardBrewTest {
         assertEquals(1, edited)
     }
 
+    /** #862: built-ins too. The boot without recipe documents has nothing to share. */
+    @Test fun `Share is in a built-in's menu, only where there is a document to share`() {
+        var shared = 0
+        var onShare by mutableStateOf<(() -> Unit)?>(null)
+        compose.setContent {
+            CremaTheme {
+                BrewRecipeCard(newRecipeFor("pourover", 1), false, {}, {}, {}, {}, isBuiltin = true, onShare = onShare)
+            }
+        }
+        compose.onNodeWithTag("recipe-menu").performClick()
+        compose.onNodeWithText("Share…").assertDoesNotExist()
+        onShare = { shared++ }
+        compose.onNodeWithText("Share…").performClick()
+        assertEquals(1, shared)
+    }
+
     @Test fun `a machine recipe's card has the same shape, its steps for a line and no method label`() {
         var brewed = 0
         var opened = 0
         var duplicated = 0
+        var shared = 0
         compose.setContent {
             CremaTheme {
                 coffee.crema.ui.recipes.DocRecipeCard(
                     coffee.crema.ui.DocRecipe("recipe:example", "Example shot", null, stepLabels = listOf("Shot", "Hot water")),
                     onBrew = { brewed++ },
                     onDuplicate = { duplicated++ },
+                    onShare = { shared++ },
                 ) { opened++ }
             }
         }
@@ -94,6 +115,9 @@ class RecipeCardBrewTest {
         compose.onNodeWithText("Duplicate").performClick()
         assertEquals(1, brewed)
         assertEquals(1, opened)
+        compose.onNodeWithTag("recipe-menu").performClick()
+        compose.onNodeWithText("Share…").performClick()
         assertEquals(1, duplicated)
+        assertEquals(1, shared)
     }
 }

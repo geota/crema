@@ -494,6 +494,8 @@ class MainActivity : ComponentActivity() {
                 // Calibrate steam (#848), opened from Quick Controls, Brew's
                 // note and Settings.
                 coffee.crema.ui.components.CalibrateSteamSheet(ui, viewModel, wide = windowContentDpSize().width.value >= 840)
+                // Share a recipe (#862), opened from the editor and a recipe's menu.
+                coffee.crema.ui.recipes.RecipeShareSheet(ui, viewModel, wide = windowContentDpSize().width.value >= 840)
                 // The profile flow sheet and its confirms, opened from
                 // Settings, the Brew chip and shot detail.
                 coffee.crema.ui.components.FlowCalSheet(
