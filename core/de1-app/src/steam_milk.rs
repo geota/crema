@@ -42,8 +42,8 @@
 //!   flowed, the milk (a fresh weigh only), the flow, the timeout the DE1
 //!   held and who stopped, from the stop itself: Crema's Stop, its milk
 //!   probe, or the machine (its timer or its button; the DE1 reports no
-//!   difference). The shells offer a learned point from it; the
-//!   `a + b × grams` model is fitted from them later.
+//!   difference). The shells offer a learned point from it, and the points
+//!   give the `a + b × grams` fit (#858).
 //!
 //! The calibration and the stops persist per DE1 (by serial) in one
 //! device-local blob, as the warm-up model does:

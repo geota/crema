@@ -10,15 +10,23 @@
 //!   gram, as DSx2 and the Auto Steam Calculator use.
 //! - Points at one flow average to one `k`; a [`CalibrationSource::Learned`]
 //!   point counts [`LEARNED_WEIGHT`] against a guided or typed one.
-//! - Between calibrated flows `k` is interpolated linearly. Outside them there
-//!   is no estimate (the Auto Steam Calculator's no-extrapolation rule).
+//! - With enough points at a flow, over a wide enough range of milk, a line
+//!   with a fixed part is fitted to them instead (A11, #858):
+//!   `seconds = a + k × milk_g × (finish_c − 5)`. `a` is the time that
+//!   doesn't grow with the milk, such as the steam getting going. Until then
+//!   `a` is 0, the model above. Crema's own: DSx2, Decenza and the Auto Steam
+//!   Calculator have no fixed part. The fit reads the calibration points, so
+//!   a recorded stop counts once it's a point: one the user saved, or one
+//!   learned with that turned on (A10).
+//! - Between calibrated flows `a` and `k` are interpolated linearly. Outside
+//!   them there is no estimate (the Auto Steam Calculator's no-extrapolation
+//!   rule).
 //! - The estimate is clamped to the steam time bounds (A13: up to
 //!   [`STEAM_TIME_MAX_S`]).
 //!
 //! The calibration is per DE1, keyed by serial like the warm-up model, in a
 //! [`SteamCalibrationDoc`] that also keeps every steam stop
-//! ([`SteamStopRecord`], A11) so the later `a + b × grams` model can be
-//! fitted from them.
+//! ([`SteamStopRecord`], A11), which points are made from.
 
 use std::collections::BTreeMap;
 
@@ -38,6 +46,16 @@ pub const MILK_MIN_G: f32 = 50.0;
 pub const MAX_FLOWS: usize = 4;
 /// A learned point's weight against a guided or typed one.
 pub const LEARNED_WEIGHT: f32 = 0.25;
+/// A flow's fixed part is fitted from points that together weigh this much:
+/// four of the user's own, or sixteen learned.
+pub const OFFSET_MIN_WEIGHT: f32 = 4.0;
+/// The fixed part is fitted only when the most milk among a flow's points
+/// (times its rise) is this many times the least. Over a narrower range the
+/// user's second or two of judgement moves the fixed part more than the milk
+/// does, and plain seconds per gram is the closer model.
+pub const OFFSET_MIN_SPREAD: f32 = 2.0;
+/// The longest fixed part believed, seconds. A fit past it is bad points.
+pub const OFFSET_MAX_S: f32 = 10.0;
 /// The shortest steam time Crema sets, seconds.
 pub const STEAM_TIME_MIN_S: f32 = 1.0;
 /// The longest steam time Crema sets, seconds (A13: raised from 60 s).
@@ -96,7 +114,12 @@ impl CalibrationPoint {
             && self.finish_c.is_finite()
             && self.finish_c > FRIDGE_C + 1.0
             && self.finish_c <= 100.0;
-        ok.then(|| self.seconds / (self.milk_g * (self.finish_c - FRIDGE_C)))
+        ok.then(|| self.seconds / self.heat())
+    }
+
+    /// What it heated: gram-degrees, the milk times its rise.
+    fn heat(&self) -> f32 {
+        self.milk_g * (self.finish_c - FRIDGE_C)
     }
 
     fn weight(&self) -> f32 {
@@ -112,6 +135,68 @@ impl CalibrationPoint {
 #[allow(clippy::cast_possible_truncation)]
 fn flow_key(flow_ml_s: f32) -> i32 {
     (flow_ml_s * 10.0).round() as i32
+}
+
+/// One flow's steam time: `offset_s + k × gram-degrees`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlowLine {
+    pub flow_ml_s: f32,
+    /// The fixed part, seconds: 0 until it can be fitted.
+    pub offset_s: f32,
+    /// Seconds per gram per degree of rise.
+    pub k: f32,
+}
+
+impl FlowLine {
+    /// The line through one flow's `points`, each with its own `k`: the fit
+    /// with a fixed part when they carry one ([`fit_offset`]), else their
+    /// weighted mean `k`.
+    fn of(flow_ml_s: f32, points: &[(&CalibrationPoint, f32)]) -> Self {
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for (p, k) in points {
+            sum += k * p.weight();
+            weight += p.weight();
+        }
+        let (offset_s, k) = fit_offset(points, weight).unwrap_or((0.0, sum / weight));
+        Self {
+            flow_ml_s,
+            offset_s,
+            k,
+        }
+    }
+}
+
+/// The weighted least-squares `(a, k)` of `seconds = a + k × gram-degrees`
+/// through `points`, `weight` in all.
+/// `None`, so no fixed part, when the points are too few
+/// ([`OFFSET_MIN_WEIGHT`]) or too alike ([`OFFSET_MIN_SPREAD`]), or when the
+/// line can't be steaming: a fixed part under 0 or past [`OFFSET_MAX_S`], or
+/// more milk taking no longer.
+fn fit_offset(points: &[(&CalibrationPoint, f32)], weight: f32) -> Option<(f32, f32)> {
+    let points = || points.iter().map(|(p, _)| p);
+    let least = points().map(|p| p.heat()).fold(f32::INFINITY, f32::min);
+    let most = points().map(|p| p.heat()).fold(0.0, f32::max);
+    if weight < OFFSET_MIN_WEIGHT || most < least * OFFSET_MIN_SPREAD {
+        return None;
+    }
+    let mean = |of: fn(&CalibrationPoint) -> f32| {
+        points()
+            .map(|p| f64::from(p.weight()) * f64::from(of(p)))
+            .sum::<f64>()
+            / f64::from(weight)
+    };
+    let (heat, seconds) = (mean(CalibrationPoint::heat), mean(|p| p.seconds));
+    let (mut across, mut along) = (0.0, 0.0);
+    for p in points() {
+        let off = f64::from(p.heat()) - heat;
+        across += f64::from(p.weight()) * off * off;
+        along += f64::from(p.weight()) * off * (f64::from(p.seconds) - seconds);
+    }
+    let k = along / across;
+    let offset_s = seconds - k * heat;
+    #[allow(clippy::cast_possible_truncation)]
+    let line = (offset_s as f32, k as f32);
+    (line.1 > 0.0 && (0.0..=OFFSET_MAX_S).contains(&line.0)).then_some(line)
 }
 
 /// Why a point can't be added.
@@ -138,24 +223,22 @@ pub struct SteamCalibration {
 }
 
 impl SteamCalibration {
-    /// One `(flow, k)` per calibrated flow, by flow: the weighted mean of
-    /// the points at that flow.
+    /// One line per calibrated flow, by flow.
     #[must_use]
-    pub fn flows(&self) -> Vec<(f32, f32)> {
-        let mut by_flow: BTreeMap<i32, (f32, f32)> = BTreeMap::new();
+    pub fn flows(&self) -> Vec<FlowLine> {
+        let mut by_flow: BTreeMap<i32, Vec<(&CalibrationPoint, f32)>> = BTreeMap::new();
         for p in &self.points {
             if let Some(k) = p.k() {
-                let w = p.weight();
-                let e = by_flow.entry(flow_key(p.flow_ml_s)).or_insert((0.0, 0.0));
-                e.0 += k * w;
-                e.1 += w;
+                by_flow
+                    .entry(flow_key(p.flow_ml_s))
+                    .or_default()
+                    .push((p, k));
             }
         }
         #[allow(clippy::cast_precision_loss)]
         by_flow
             .into_iter()
-            .filter(|(_, (_, w))| *w > 0.0)
-            .map(|(key, (sum, w))| (key as f32 / 10.0, sum / w))
+            .map(|(key, points)| FlowLine::of(key as f32 / 10.0, &points))
             .collect()
     }
 
@@ -174,7 +257,7 @@ impl SteamCalibration {
         }
         let key = flow_key(point.flow_ml_s);
         let flows = self.flows();
-        if flows.len() >= MAX_FLOWS && !flows.iter().any(|&(f, _)| flow_key(f) == key) {
+        if flows.len() >= MAX_FLOWS && !flows.iter().any(|l| flow_key(l.flow_ml_s) == key) {
             return Err(AddPointError::TooManyFlows);
         }
         if self.points.len() >= MAX_POINTS {
@@ -240,19 +323,26 @@ pub fn steam_seconds(
         DEFAULT_FINISH_C
     };
     let key = flow_key(flow_ml_s);
-    let k = if let Some(&(_, k)) = flows.iter().find(|&&(f, _)| flow_key(f) == key) {
-        k
+    let at = |l: &&FlowLine| flow_key(l.flow_ml_s);
+    let (offset_s, k) = if let Some(line) = flows.iter().find(|l| at(l) == key) {
+        (line.offset_s, line.k)
     } else {
-        let below = flows.iter().rev().find(|&&(f, _)| flow_key(f) < key);
-        let above = flows.iter().find(|&&(f, _)| flow_key(f) > key);
-        let (Some(&(f0, k0)), Some(&(f1, k1))) = (below, above) else {
+        let below = flows.iter().rev().find(|l| at(l) < key);
+        let above = flows.iter().find(|l| at(l) > key);
+        let (Some(below), Some(above)) = (below, above) else {
             return Err(SteamCalcError::OutOfRange);
         };
         #[allow(clippy::cast_precision_loss)]
         let flow = key as f32 / 10.0;
-        k0 + (k1 - k0) * (flow - f0) / (f1 - f0)
+        let between = |from: f32, to: f32| {
+            from + (to - from) * (flow - below.flow_ml_s) / (above.flow_ml_s - below.flow_ml_s)
+        };
+        (
+            between(below.offset_s, above.offset_s),
+            between(below.k, above.k),
+        )
     };
-    let seconds = k * milk_g * (finish_c - FRIDGE_C);
+    let seconds = offset_s + k * milk_g * (finish_c - FRIDGE_C);
     Ok(seconds.clamp(STEAM_TIME_MIN_S, STEAM_TIME_MAX_S))
 }
 
@@ -271,8 +361,8 @@ pub enum SteamStopBy {
     Machine,
 }
 
-/// One steam stop, recorded for the later `a + b × grams` model (A11), and
-/// what a guided or learned point is made from.
+/// One steam stop (A11): what a guided or learned point is made from, and so
+/// the `a + b × grams` fit.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -510,6 +600,122 @@ mod tests {
         // (0.20 × 1 + 0.30 × 0.25) / 1.25 = 0.22 s/g.
         let t = steam_seconds(200.0, 1.5, DEFAULT_FINISH_C, &s).unwrap();
         assert!(close(t, 44.0), "{t}");
+    }
+
+    /// `n` points at `flow`, the milk from `from` to `to` grams, on the line
+    /// `offset + 0.2 s/g`.
+    fn on_line(flow: f32, offset: f32, from: f32, to: f32, n: u8) -> Vec<CalibrationPoint> {
+        (0..n)
+            .map(|i| from + (to - from) * f32::from(i) / f32::from(n - 1))
+            .map(|g| point(flow, g, offset + 0.2 * g))
+            .collect()
+    }
+
+    /// The model without a fixed part: the points' mean seconds per gram.
+    fn without_offset(milk_g: f32, points: &[CalibrationPoint]) -> f32 {
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for p in points {
+            sum += p.k().unwrap() * p.weight();
+            weight += p.weight();
+        }
+        sum / weight * milk_g * (DEFAULT_FINISH_C - FRIDGE_C)
+    }
+
+    /// #858: four points over twice the milk give the fixed part.
+    #[test]
+    fn enough_points_give_the_fixed_part() {
+        let s = set(on_line(1.5, 5.0, 120.0, 260.0, 4));
+        for (milk_g, seconds) in [(60.0, 17.0), (120.0, 29.0), (200.0, 45.0), (300.0, 65.0)] {
+            let t = steam_seconds(milk_g, 1.5, DEFAULT_FINISH_C, &s).unwrap();
+            assert!(close(t, seconds), "{milk_g} g: {t}");
+        }
+        // The finish moves the part that grows with the milk, not the rest.
+        let t = steam_seconds(200.0, 1.5, 49.0, &s).unwrap();
+        assert!(close(t, 5.0 + 40.0 * 44.0 / 55.0), "{t}");
+    }
+
+    /// #858: anything short of that is the model without one, to the bit.
+    #[test]
+    fn until_then_the_time_has_no_fixed_part() {
+        let learned = |mut points: Vec<CalibrationPoint>| {
+            for p in &mut points {
+                p.source = CalibrationSource::Learned;
+            }
+            points
+        };
+        let negative = vec![
+            point(1.5, 100.0, 15.0),
+            point(1.5, 150.0, 27.5),
+            point(1.5, 200.0, 40.0),
+            point(1.5, 250.0, 52.5),
+        ];
+        let flat = vec![
+            point(1.5, 100.0, 9.0),
+            point(1.5, 150.0, 8.0),
+            point(1.5, 200.0, 7.0),
+            point(1.5, 250.0, 6.0),
+        ];
+        for (why, points) in [
+            ("three points", on_line(1.5, 5.0, 100.0, 300.0, 3)),
+            ("under twice the milk", on_line(1.5, 5.0, 130.0, 250.0, 10)),
+            ("one weight", on_line(1.5, 5.0, 150.0, 150.0, 10)),
+            ("15 learned", learned(on_line(1.5, 5.0, 100.0, 300.0, 15))),
+            ("a fixed part under 0", negative),
+            (
+                "a fixed part past 10 s",
+                on_line(1.5, 11.0, 100.0, 300.0, 6),
+            ),
+            ("more milk, less time", flat),
+        ] {
+            for milk_g in [50.0, 142.0, 260.0] {
+                let plain = without_offset(milk_g, &points);
+                let t = steam_seconds(milk_g, 1.5, DEFAULT_FINISH_C, &set(points.clone()));
+                assert_eq!(t, Ok(plain.min(STEAM_TIME_MAX_S)), "{why}, {milk_g} g");
+            }
+        }
+        // The sixteenth learned point is enough.
+        let s = set(learned(on_line(1.5, 5.0, 100.0, 300.0, 16)));
+        let t = steam_seconds(200.0, 1.5, DEFAULT_FINISH_C, &s).unwrap();
+        assert!(close(t, 45.0), "{t}");
+    }
+
+    /// #858: points at another flow don't count towards a flow's fit, and
+    /// between a fitted flow and one that isn't the time is interpolated.
+    #[test]
+    fn the_fixed_part_is_per_flow() {
+        let mut points = on_line(1.0, 6.0, 100.0, 300.0, 4);
+        points.push(point(2.0, 200.0, 20.0));
+        let s = set(points);
+        let at = |flow| steam_seconds(100.0, flow, DEFAULT_FINISH_C, &s).unwrap();
+        assert!(close(at(1.0), 26.0), "{}", at(1.0));
+        assert!(close(at(2.0), 10.0), "{}", at(2.0));
+        assert!(close(at(1.5), 18.0), "{}", at(1.5));
+        let mut split = on_line(1.0, 6.0, 100.0, 300.0, 2);
+        split.extend(on_line(1.2, 6.0, 100.0, 300.0, 2));
+        assert!(set(split).flows().iter().all(|l| l.offset_s == 0.0));
+    }
+
+    /// #858: whatever the points, a time stays inside the bounds, and more
+    /// milk never takes less time.
+    #[test]
+    fn no_points_take_the_time_past_the_bounds() {
+        let seconds = [0.1, 4.0, 30.0, 119.0, 600.0, f32::MAX];
+        let grams = [1.0, 60.0, 130.0, 400.0, 5_000.0, f32::MAX];
+        for code in 0..6_usize.pow(4) {
+            let mut points = Vec::new();
+            for (g, place) in [(60.0, 1), (130.0, 6), (260.0, 36)] {
+                points.push(point(1.5, g, seconds[code / place % 6]));
+            }
+            points.push(point(1.5, grams[code / 216], 30.0));
+            let s = set(points);
+            let mut last = 0.0;
+            for milk_g in [50.0, 51.0, 90.0, 200.0, 800.0, f32::MAX] {
+                let t = steam_seconds(milk_g, 1.5, DEFAULT_FINISH_C, &s).unwrap();
+                assert!((STEAM_TIME_MIN_S..=STEAM_TIME_MAX_S).contains(&t), "{t}");
+                assert!(t >= last, "{milk_g} g: {t} after {last}");
+                last = t;
+            }
+        }
     }
 
     #[test]

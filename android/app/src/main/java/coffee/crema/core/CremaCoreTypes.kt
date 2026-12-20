@@ -11785,8 +11785,8 @@ enum class SteamStopBy(val string: String) {
 	Machine("machine"),
 }
 
-/// One steam stop, recorded for the later `a + b × grams` model (A11), and
-/// what a guided or learned point is made from.
+/// One steam stop (A11): what a guided or learned point is made from, and so
+/// the `a + b × grams` fit.
 @Serializable
 data class SteamStopRecord (
 	/// When it ended, Unix ms (0 when unknown).
