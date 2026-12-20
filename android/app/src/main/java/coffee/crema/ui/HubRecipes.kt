@@ -11,6 +11,7 @@ import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunEffect
 import coffee.crema.core.RunHolds
 import coffee.crema.core.RunPhase
+import coffee.crema.core.StartPolicy
 import coffee.crema.core.StepKindName
 import coffee.crema.core.RelayRecipeStepAction
 import coffee.crema.machine.MachineCommand
@@ -112,6 +113,14 @@ internal fun MainUiState.pickerDocRecipes(): List<DocRecipe> = if (mirror != nul
 
 /** The link to the hub is down: its run stands still here, and nothing sent arrives. */
 internal fun MainUiState.hubLinkDown(): Boolean = mirror?.reconnecting == true
+
+/**
+ * Whether the DE1 the shown run is made on starts from the app: the hub's on a
+ * remote, whose own core never reads one, and unknown from an older hub. Only
+ * the runner asks: the rest of a remote doesn't know the hub's group head.
+ */
+internal fun MainUiState.runStartPolicy(): StartPolicy =
+    if (mirror != null) mirror.snapshot?.startPolicy ?: StartPolicy.Unknown else startPolicy
 
 /** The control methods that tap on the hub's run: none waits for a later session. */
 internal val RECIPE_TAPS = setOf("recipeStep", "endRecipe")

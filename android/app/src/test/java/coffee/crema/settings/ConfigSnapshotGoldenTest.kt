@@ -12,6 +12,8 @@ import coffee.crema.ui.GrinderDeviceUi
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.coreJson
 import coffee.crema.ui.knownOnRemote
+import coffee.crema.ui.runStartPolicy
+import coffee.crema.ui.sheetSteam
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -125,12 +127,16 @@ class ConfigSnapshotGoldenTest {
         fun shown(json: String) = MainUiState(
             startPolicy = coffee.crema.core.StartPolicy.AppStart,
             mirror = MirroredSettings().applied(coffee.crema.ui.coreJson.decodeFromString(ConfigSnapshot.serializer(), json), null, null),
-        ).effective().startPolicy
+        ).effective()
         val sent = coffee.crema.ui.coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot.copy(startPolicy = coffee.crema.core.StartPolicy.GroupHeadOnly))
-        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.GroupHeadOnly, shown(sent))
-        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.Unknown, shown(sent.replace("\"GroupHeadOnly\"", "\"Later\"")))
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.GroupHeadOnly, shown(sent).runStartPolicy())
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.Unknown, shown(sent.replace("\"GroupHeadOnly\"", "\"Later\"")).runStartPolicy())
         val older = coffee.crema.ui.coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot.copy(startPolicy = null))
-        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.Unknown, shown(older))
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.Unknown, shown(older).runStartPolicy())
+        // Only the runner: a remote never reads the hub's GhcInfo, so Settings and the Steam sheet keep to this device's own.
+        val paired = MainUiState(mirror = MirroredSettings().applied(snapshot.copy(startPolicy = coffee.crema.core.StartPolicy.AppStart), null, null)).effective()
+        kotlin.test.assertEquals("Not read", coffee.crema.ui.screens.ghcStatus(paired).first)
+        kotlin.test.assertNull(paired.sheetSteam())
     }
 
     /** #678 item 5: a remote shows the hub's schedule read-only; a hub

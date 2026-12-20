@@ -88,6 +88,7 @@ import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.remoteStatus
 import coffee.crema.ui.rememberModeTargets
 import coffee.crema.ui.rememberVessel
+import coffee.crema.ui.runStartPolicy
 import coffee.crema.ui.startsWithRun
 import coffee.crema.ui.steamAtRest
 import coffee.crema.core.steamAtTemperature
@@ -406,11 +407,11 @@ internal fun HubRunFoot(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
     if (ui.machineStateName in setOf(MachineState.Espresso, MachineState.Steam, MachineState.HotWater)) return
     val flow = hubRunWaitsFor(run)
     val hub = ui.remoteHubLabel()
-    val atMachine = flow != null && ui.startPolicy == StartPolicy.GroupHeadOnly
+    val atMachine = flow != null && ui.runStartPolicy() == StartPolicy.GroupHeadOnly
     // From here an armed recipe only begins; its first flow is the next tap.
     val foot = runFoot(ui.showing(run).recipeRun, run.recipeId).let { if (run.phase == RunPhase.Armed) RunFoot.Start else it }
     // The hub takes a machine start only for a DE1 known to start from the app.
-    val offered = (foot != RunFoot.StartMachine && foot != RunFoot.StartSteam) || ui.startPolicy == StartPolicy.AppStart
+    val offered = (foot != RunFoot.StartMachine && foot != RunFoot.StartSteam) || ui.runStartPolicy() == StartPolicy.AppStart
     if (ui.hubTakesTaps() && foot != RunFoot.Arm && offered) {
         return HubRunButton(vm, ui, run, foot, modifier)
     }
@@ -863,7 +864,7 @@ private fun RunSteamStep(vm: MainViewModel, ui: MainUiState, detail: StepDetailS
             ),
         )
         SteamStepBody(
-            card, poured = (ui.steamMilk.view?.milkG ?: 0f) / (detail.milkG ?: 1f), groupHead = ui.startPolicy == StartPolicy.GroupHeadOnly,
+            card, poured = (ui.steamMilk.view?.milkG ?: 0f) / (detail.milkG ?: 1f), groupHead = ui.runStartPolicy() == StartPolicy.GroupHeadOnly,
             onCalibrate = vm.steamMilk::openCalibration.takeIf { ui.mirror == null },
         )
     }

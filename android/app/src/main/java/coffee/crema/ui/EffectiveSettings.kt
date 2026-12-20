@@ -73,8 +73,6 @@ private fun MainUiState.withSnapshot(cfg: ConfigSnapshot, m: MirroredSettings): 
                 updatedAt = 0L,
             )
         },
-        // The hub's DE1 (#860): this device's own core never reads it on a remote.
-        startPolicy = cfg.startPolicy ?: coffee.crema.core.StartPolicy.Unknown,
         // The hub's own resolved target, for the readout and chips.
         hotWaterTarget = cfg.hotWaterTarget,
         // The hub's time to ready (#671): a remote's own core never runs it.
