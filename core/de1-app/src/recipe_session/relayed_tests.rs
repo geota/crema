@@ -478,6 +478,41 @@ fn a_remotes_held_start_ends_with_its_tap() {
     }
 }
 
+/// The ticks `out` asks for before `now`: each would be followed by another
+/// at once, for as long as it is asked for.
+fn overdue_wakes(out: &CoreOutput, now: u64) -> Vec<f64> {
+    let now = Duration::from_millis(now).as_secs_f64() * 1_000.0;
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::WakeAt { at_ms } if *at_ms < now => Some(*at_ms),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A Stop drops the waiting Start, and its tap's limit with it.
+fn a_stop_leaves_no_overdue_tick(step: &Value) {
+    let (mut hub, _, _) = held_start(step, 10_100, 10_200);
+    assert!(hub.shot_starting() || hub.request_held());
+    let _ = hub.request_machine_state(MachineState::Idle);
+    assert!(!hub.shot_starting() && !hub.request_held());
+    for at in [13_101, 13_200, 14_000, 20_000] {
+        let out = hub.on_tick(at);
+        assert_eq!(overdue_wakes(&out, at), Vec::<f64>::new(), "at {at}");
+    }
+}
+
+#[test]
+fn a_stop_ends_a_remotes_held_water_and_its_tick() {
+    a_stop_leaves_no_overdue_tick(&water());
+}
+
+#[test]
+fn a_stop_ends_a_remotes_held_shot_and_its_tick() {
+    a_stop_leaves_no_overdue_tick(&shot());
+}
+
 /// The policy is read again when the Start would go: a DE1 no longer known
 /// to start from the app gets nothing.
 #[test]
