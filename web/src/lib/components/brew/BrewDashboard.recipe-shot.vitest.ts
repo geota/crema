@@ -19,7 +19,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import BrewDashboard from './BrewDashboard.svelte';
-import { RunActionKind, StepStatus } from '#lib/core/crema-core.js';
+import { RunActionKind, RunPhase, StepStatus } from '#lib/core/crema-core.js';
 import type { CremaCore } from '#lib/core/index.js';
 import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
@@ -201,10 +201,35 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		expect(q('.crema-chart')).not.toBeNull();
 
 		// The recipe ends: its curve goes with it.
+		const last = view().runId;
 		await drive(app.localRecipeHandAction({ runId: view().runId!, action: RunActionKind.Next, stepId: 's_serve001' }));
 		await settle();
 		expect(q('[data-testid="recipe-run-done"]')).not.toBeNull();
 		expect(q('.crema-chart')).toBeNull();
+
+		// The same recipe again, its shot stopped before the machine pours: the
+		// samples are still the last run's, so there is no curve.
+		await tap();
+		await drive(app.localRecipeHandAction({ runId: view().runId!, action: RunActionKind.Next, stepId: 's_setup001' }));
+		await settle();
+		expect(view()).toMatchObject({ phase: RunPhase.Running, current: 's_shot0001' });
+		expect(view().runId).not.toBe(last);
+		await tap();
+		shotPage();
+		await drive(app.stopShot());
+		await settle();
+		expect(app.state.current.shotStarting).toBe(false);
+		expect(app.state.current.shotTelemetry.length).toBeGreaterThan(0);
+		expect(stepPage()).toBe(true);
+		expect(q('.crema-chart')).toBeNull();
+		// Poured after all, it has its own.
+		await tap();
+		await machine(4, 5);
+		await pour(8);
+		await machine(2, 0);
+		expect(curve()).toBe(true);
+		await drive(app.localRecipeMachineStepAction({ runId: view().runId!, action: RunActionKind.End }));
+		await settle();
 
 		// A recipe with no Shot step keeps its step page, also while a shot
 		// begun at the machine runs.
