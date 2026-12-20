@@ -118,7 +118,11 @@ fn a_redo_names_the_step_on_screen() {
     let before = state(&hub);
     for step in ["s_one00001", "s_two00001"] {
         let tap = redo(step, &hub);
-        assert_eq!(refusal(frame(&mut hub, STEP, &tap, 10_000)), MOVED, "{step}");
+        assert_eq!(
+            refusal(frame(&mut hub, STEP, &tap, 10_000)),
+            MOVED,
+            "{step}"
+        );
         assert_eq!(state(&hub), before, "{step}");
     }
 }
