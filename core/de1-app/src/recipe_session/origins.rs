@@ -19,7 +19,7 @@
 //!   app's own button for its flow, the same as Coffee (#808): espresso
 //!   through today's start sequence (`shot_start.rs`) with the step's
 //!   frozen profile and values (its layered body, never another profile),
-//!   hot water as the app's own button requests it, under every start
+//!   hot water and steam as the app's own buttons request them, under every start
 //!   policy (`GroupHeadOnly` and `Unknown` included, as the Coffee button
 //!   and a scale-button start send). This departs from §3.7, which refuses
 //!   Start on a group-head machine; the spec follows #808.
@@ -29,11 +29,12 @@
 //!     is stale, or on a mirror. The flow then counts for it as any press
 //!     does.
 //!   - **Bound to its run and step.** A Start that doesn't go at once (a
-//!     shot waiting on its upload or flush, a pour held behind the guard)
+//!     shot waiting on its upload or flush, a pour or steam held behind the guard)
 //!     is checked again before it is sent, and dropped if the run or step
 //!     was replaced or the run deactivated meanwhile.
-//!   - **Steam is refused** until its card ships with it (R14): the user
-//!     starts it on the machine, and it counts for its step (#855).
+//!   - **Steam is never chained.** It takes a tap of its own in a run that
+//!     has started, never the one that starts the recipe; the wand must be
+//!     in the milk. A shell sends it only from a Steam card (#856).
 //! - **Skip, End, Pause and Resume on a machine step** are the runner's,
 //!   with its contract (a close needs the group's evidence); on a hand step
 //!   they stay the hand input's. A tick reaches the run on any step, so the
@@ -250,17 +251,21 @@ impl CremaCore {
                 self.recipe_shot_binding = Some(action.clone());
                 Ok(started.output)
             }
-            MachineSession::Water => {
+            // A steam's time is already on the DE1, or on its way ahead of
+            // this ([`crate::packet_sync`]): Start only asks for the state.
+            MachineSession::Water | MachineSession::Steam => {
+                let state = match kind {
+                    MachineSession::Steam => MachineState::Steam,
+                    _ => MachineState::HotWater,
+                };
                 self.recipe_flow_request = true;
-                let out = self.request_machine_state(MachineState::HotWater);
+                let out = self.request_machine_state(state);
                 self.recipe_flow_request = false;
                 if self.request_held() {
                     self.recipe_pour_binding = Some(action.clone());
                 }
                 Ok(out)
             }
-            // R14 ships the Steam card, its Start with it.
-            MachineSession::Steam => Err("Start the steam on the machine for now".into()),
         }
     }
 

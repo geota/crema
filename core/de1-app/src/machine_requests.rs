@@ -373,14 +373,17 @@ impl CremaCore {
             } else if clear
                 && !self.recipe_start_binding_holds(
                     self.recipe_pour_binding.as_ref(),
-                    de1_domain::MachineSession::Water,
+                    match held.state {
+                        MachineState::Steam => de1_domain::MachineSession::Steam,
+                        _ => de1_domain::MachineSession::Water,
+                    },
                 )
             {
                 // A runner Start for a run or step since replaced: it goes
                 // no further (`origins`).
                 self.take_held_request();
             } else if clear {
-                // A runner Start's pour, if it is bound, retries as the
+                // A runner Start's pour or steam, if it is bound, retries as the
                 // runner's Start, never as this request.
                 self.recipe_flow_request = self.recipe_pour_binding.take().is_some();
                 self.request_guard.held = None;

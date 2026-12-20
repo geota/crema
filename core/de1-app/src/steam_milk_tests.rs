@@ -1445,9 +1445,11 @@ mod steam_step {
         assert_eq!(wanted(&core).0, 36.0);
     }
 
-    /// Too little milk, more than the jug holds, or a weigh with "Steam from
-    /// milk weight" off leaves the step's own grams; with no calibration its
-    /// seconds; with neither, the user's time.
+    /// Too little milk, or more than the jug holds, is never steamed for the
+    /// step's grams: the step's seconds, else the user's time, and the next
+    /// usable weigh sets it again. A weigh with "Steam from milk weight" off
+    /// leaves the step's own grams; with no calibration its seconds; with
+    /// neither, the user's time.
     #[test]
     fn what_cannot_be_computed_falls_back() {
         let mut core = ready();
@@ -1456,7 +1458,9 @@ mod steam_step {
         for milk in [30.0, 320.0] {
             let at = core.clock.as_secs() * 1_000 + 1_000;
             let _ = weigh(&mut core, milk, at);
-            assert_eq!(wanted(&core).0, 29.0, "{milk} g");
+            assert_eq!(wanted(&core).0, 25.0, "{milk} g");
+            let _ = weigh(&mut core, 200.0, at + 5_000);
+            assert_eq!(wanted(&core).0, 45.0, "after {milk} g");
         }
         let _ = core.set_steam_from_milk(false);
         let _ = weigh(&mut core, 200.0, 20_000);
@@ -1479,6 +1483,181 @@ mod steam_step {
             json!([{"id": STEP, "kind": "steam", "milkG": 130}]),
         );
         assert_eq!(wanted(&core).0, 60.0);
+    }
+
+    /// What the Steam card shows of its step: the milk weighed and its jug,
+    /// the time and what gave it, and why milk gives none (#856).
+    #[test]
+    fn the_card_hears_what_set_the_time_and_why_milk_didnt() {
+        use {SteamNotSet as N, SteamTimeSource as S};
+        let shown = |core: &CremaCore| {
+            let step = core.steam_from_milk_view().step.expect("a Steam step");
+            assert_eq!(step.step_id, STEP);
+            assert!(step.on_de1, "{step:?}");
+            assert_eq!(
+                step.time.seconds,
+                Some(wanted(core).0),
+                "what it steams for"
+            );
+            (
+                step.milk_g.map(f32::round),
+                step.time.source,
+                step.time.not_set,
+            )
+        };
+        let mut no_seconds = by_milk();
+        no_seconds["steamS"] = json!(null);
+        for (step, falls_to) in [(by_milk(), S::Step), (no_seconds, S::Machine)] {
+            let mut core = ready();
+            core.set_containers(vec![jug(Some(300.0))]);
+            assert!(core.steam_from_milk_view().step.is_none());
+            arm(&mut core, json!([step, pour()]));
+            let _ = tick(&mut core, 500);
+            assert_eq!(shown(&core), (None, S::Planned, None));
+            // An empty jug is no weigh: the milk is still to pour.
+            let _ = place_jug(&mut core, 1_000);
+            let _ = hold(&mut core, JUG_G + 2.0, 3_800, 7_000);
+            assert!(core.steam_from_milk_view().milk_g.is_some(), "on the scale");
+            assert_eq!(shown(&core), (None, S::Planned, None));
+            for (milk, source, not_set) in [
+                (40.0, falls_to, Some(N::TooLittle)),
+                (128.0, S::Weighed, None),
+                (320.0, falls_to, Some(N::OverCapacity)),
+            ] {
+                let at = crate::duration_to_ms(core.clock) + 1_000;
+                let _ = weigh(&mut core, milk, at);
+                assert_eq!(shown(&core), (Some(milk), source, not_set));
+                // The jug goes to the wand.
+                let _ = hold(&mut core, 0.0, at + 4_600, at + 7_000);
+                assert_eq!(shown(&core), (Some(milk), source, not_set), "lifted");
+            }
+            let jug_id = core.steam_from_milk_view().step.unwrap().container_id;
+            assert_eq!(jug_id.as_deref(), Some("container:jug"));
+            let at = crate::duration_to_ms(core.clock) + 1_000;
+            let _ = weigh(&mut core, 128.0, at);
+            let _ = core.set_steam_flow(2.5);
+            let _ = tick(&mut core, at + 5_000);
+            let flow = Some(N::FlowNotCalibrated);
+            assert_eq!(shown(&core), (Some(128.0), falls_to, flow));
+            let _ = core.remove_steam_calibration_point(1);
+            let _ = tick(&mut core, at + 6_000);
+            let none = Some(N::NotCalibrated);
+            assert_eq!(shown(&core), (Some(128.0), falls_to, none));
+            // Typed over: the machine's, and that is no fault of the milk.
+            let mut out = core.set_steam_time(40.0);
+            report(&mut core, &mut out, true);
+            assert_eq!(shown(&core), (None, S::Machine, None));
+            // Steamed: the step is done, and the card's line goes.
+            let _ = state(&mut core, 5, 7, at + 10_000);
+            let _ = state(&mut core, 2, 0, at + 50_000);
+            assert!(core.steam_from_milk_view().step.is_none());
+        }
+    }
+
+    /// Milk that needs more than the longest steam says so; a time still on
+    /// its way isn't on the DE1.
+    #[test]
+    fn the_card_hears_a_capped_time_and_one_on_its_way() {
+        let mut core = ready();
+        arm(&mut core, json!([by_milk()]));
+        let _ = tick(&mut core, 500);
+        let _ = weigh(&mut core, 560.0, 1_000);
+        let step = core.steam_from_milk_view().step.unwrap();
+        assert_eq!(step.time.seconds, Some(120.0));
+        assert_eq!(step.time.needed_s, Some(126.0));
+        let _ = weigh_queued(&mut core, 200.0, 10_000);
+        let step = core.steam_from_milk_view().step.unwrap();
+        assert_eq!((step.time.seconds, step.on_de1), (Some(45.0), false));
+    }
+
+    /// A step whose milk gives no time is never steamed for milk weighed
+    /// before the recipe.
+    #[test]
+    fn a_weigh_before_the_recipe_is_not_the_machines_time() {
+        let mut core = ready();
+        let _ = weigh(&mut core, 200.0, 1_000);
+        assert_eq!(wanted(&core).0, 45.0);
+        let _ = hold(&mut core, 0.0, 5_600, 8_000);
+        arm(
+            &mut core,
+            json!([{"id": STEP, "kind": "steam", "milkG": 40}]),
+        );
+        assert_eq!(timeouts(&tick(&mut core, 8_100)), [60.0]);
+        assert_eq!(wanted(&core).0, 60.0);
+    }
+
+    /// The editor's line under a step, before any recipe runs: its grams at
+    /// this DE1's calibration, in the jug it names.
+    #[test]
+    fn the_editor_previews_a_steps_time() {
+        use {SteamNotSet as N, SteamTimeSource as S};
+        let mut core = ready();
+        core.set_containers(vec![jug(Some(300.0))]);
+        let preview = |core: &CremaCore, step: Value| -> SteamStepTime {
+            let json = core.steam_step_preview_json(&step.to_string()).unwrap();
+            serde_json::from_str(&json).unwrap()
+        };
+        let step = |milk_g: f32, steam_s: Option<f32>, jug: Option<&str>| {
+            json!({"group": "machine", "kind": "steam", "milkG": milk_g,
+                   "steamS": steam_s, "vesselId": jug})
+        };
+        let jug_id = Some("container:jug");
+        for (step, want) in [
+            (step(130.0, None, jug_id), (Some(29.0), S::Planned, None)),
+            (
+                step(40.0, None, None),
+                (Some(60.0), S::Machine, Some(N::TooLittle)),
+            ),
+            (
+                step(40.0, Some(25.0), None),
+                (Some(25.0), S::Step, Some(N::TooLittle)),
+            ),
+            (step(320.0, None, None), (Some(72.0), S::Planned, None)),
+            (
+                step(320.0, None, jug_id),
+                (Some(60.0), S::Machine, Some(N::OverCapacity)),
+            ),
+            (for_a_time(STEP, 40.0), (Some(40.0), S::Step, None)),
+        ] {
+            let t = preview(&core, step.clone());
+            assert_eq!((t.seconds, t.source, t.not_set), want, "{step}");
+            assert_eq!(t.finish_c, 60.0);
+        }
+        let mut oat = step(130.0, None, None);
+        oat["milk"] = json!("oat");
+        assert_eq!(preview(&core, oat).finish_c, 55.0);
+        assert_eq!(wanted(&core).0, 60.0, "nothing is set");
+        assert!(core.steam_step_preview_json(&pour().to_string()).is_none());
+        // Before the DE1 has said which one it is, no reason is claimed.
+        core.steam_milk.new_link(None, false);
+        let t = preview(&core, step(130.0, None, None));
+        assert_eq!((t.source, t.not_set), (S::Machine, None));
+    }
+
+    /// The same in a run: the step's grams are more than its jug holds.
+    #[test]
+    fn a_steps_grams_over_its_jug_set_no_time() {
+        let mut core = ready();
+        core.set_containers(vec![jug(Some(100.0))]);
+        let mut step = by_milk();
+        step["vesselId"] = json!("container:jug");
+        arm(&mut core, json!([step]));
+        assert_eq!(wanted(&core).0, 25.0);
+    }
+
+    /// A link that drops in a purge, back with the DE1 idle: the gap is no
+    /// steam, so the step is still to do (#856).
+    #[test]
+    fn a_link_dropped_in_a_purge_leaves_the_step_pending() {
+        let mut core = ready();
+        arm(&mut core, json!([by_milk(), pour()]));
+        start(&mut core);
+        let _ = state(&mut core, 5, 7, 2_000);
+        let _ = core.on_tick(4_000);
+        let _ = core.de1_link_lost();
+        let _ = core.on_tick(30_000);
+        let _ = state(&mut core, 2, 0, 31_000);
+        assert_eq!(step_statuses(&core)[0], StepStatus::Current);
     }
 
     /// "Steam from milk weight" turned off after the weigh: the step's own

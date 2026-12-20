@@ -5518,6 +5518,13 @@ impl CremaBridge {
             .steam_calibration_preview_json(point_json, milk_g)
     }
 
+    /// What a recipe's Steam step (as stored, JSON) would steam for on this
+    /// DE1 with no milk weighed yet (#856): a `SteamStepTime` as JSON, or
+    /// none for another kind of step. See `CremaCore::steam_step_preview`.
+    pub fn steam_step_preview(&self, step_json: &str) -> Option<String> {
+        self.state().live_core().steam_step_preview_json(step_json)
+    }
+
     /// Every DE1's steam calibration and stop records (#847) as a JSON
     /// blob: the shell saves it on each `SteamCalibrationChanged`
     /// (device-local, never in a backup) and re-seeds it at startup via

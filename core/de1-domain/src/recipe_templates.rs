@@ -1,7 +1,8 @@
 //! The drink templates (`recipes-unified.md` §5.3): `recipes/templates.json`,
 //! embedded at compile time, never a shell asset. Release 1 ships Espresso,
-//! Americano, Long black, Iced latte and Tea; the milk drinks come with
-//! Steam.
+//! Americano, Long black, Iced latte and Tea; release 2's seven milk drinks
+//! show once the shells have their Steam step ([`TEMPLATES_RELEASE`]). Their
+//! grams are starting points a barista has still to check.
 //!
 //! A template isn't runnable, unlike a built-in: it needs a profile from
 //! this household. [`recipe_from_template`] makes a recipe of one, pinning
@@ -66,9 +67,14 @@ pub struct RecipeTemplateInfo {
 /// The templates offered in this release, in the sheet's order.
 #[must_use]
 pub fn recipe_templates() -> Vec<RecipeTemplateInfo> {
+    templates_to(TEMPLATES_RELEASE)
+}
+
+/// The templates up to `release`, in the sheet's order.
+fn templates_to(release: u32) -> Vec<RecipeTemplateInfo> {
     templates()
         .iter()
-        .filter(|t| t.release <= TEMPLATES_RELEASE)
+        .filter(|t| t.release <= release)
         .map(|t| RecipeTemplateInfo {
             slug: t.slug.clone(),
             name: t.name.clone(),
@@ -192,9 +198,57 @@ mod tests {
         );
     }
 
+    /// The seven milk drinks with Steam (#856), as the owner approved them:
+    /// by milk, dairy, no jug, and no seconds of their own.
+    #[test]
+    fn release_two_adds_the_seven_milk_drinks() {
+        let names: Vec<String> = templates_to(2).into_iter().map(|t| t.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Espresso",
+                "Americano",
+                "Long black",
+                "White Americano",
+                "Cortado",
+                "Flat white",
+                "Cappuccino",
+                "Latte",
+                "Iced latte",
+                "Tea",
+                "Hot chocolate",
+                "Babyccino"
+            ]
+        );
+        assert!(templates_to(2).iter().all(|t| !t.checked));
+        for (slug, kinds, grams, finish_c) in [
+            ("white-americano", "shot water steam", 80.0, None),
+            ("cortado", "shot steam", 60.0, None),
+            ("flat-white", "shot steam", 130.0, None),
+            ("cappuccino", "shot steam", 150.0, None),
+            ("latte", "shot steam", 200.0, None),
+            ("hot-chocolate", "steam instruction", 200.0, None),
+            ("babyccino", "steam", 80.0, Some(50.0)),
+        ] {
+            let info = templates_to(2).into_iter().find(|t| t.slug == slug);
+            assert_eq!(info.unwrap().kinds.join(" "), kinds, "{slug}");
+            let doc = recipe_from_template(slug, &ctx(false), "recipe:t", 5).unwrap();
+            let steam = doc.steps.iter().find_map(|s| match &s.kind {
+                StepKind::Steam(s) => Some(s.clone()),
+                _ => None,
+            });
+            let want = crate::recipe::SteamStep {
+                milk_g: Some(grams),
+                finish_c,
+                ..Default::default()
+            };
+            assert_eq!(steam, Some(want), "{slug}");
+        }
+    }
+
     #[test]
     fn every_template_makes_a_runnable_recipe_with_every_step_known() {
-        for t in recipe_templates() {
+        for t in templates_to(u32::MAX) {
             let doc = recipe_from_template(&t.slug, &ctx(false), "recipe:t", 5).unwrap();
             assert!(
                 doc.steps

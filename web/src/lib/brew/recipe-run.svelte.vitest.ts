@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
-import { ClockCounts, DeviceRole, PickTarget, RunActionKind, RunPhase, StepGroup, StepStatus, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, DeviceRole, PickTarget, RunActionKind, RunPhase, StepGroup, StepKindName, StepStatus, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
 import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
@@ -140,6 +140,8 @@ test('the main button follows Android: a machine step\'s Start, and who may take
 
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', true)).toBeNull();
 	expect(machineStartRefusal(view(RunPhase.Armed, [shot]), undefined, true)).toBeNull();
+	const steam = { ...shot, id: 's_steam', kind: StepKindName.Steam } as StepView;
+	expect(machineStartRefusal(view(RunPhase.Running, [pour, steam], 's_steam'), 's_steam', true)).toBe('Start the steam on the machine for now');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', false)).toBe('Start it on the device running the recipe');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_pour', true)).toBe('Not on this step');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_pour'), undefined, true)).toBe('Not on this step');

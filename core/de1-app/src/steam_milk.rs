@@ -40,9 +40,12 @@
 //!   time is set from the jug on its own. A pending Steam step's time stands
 //!   in instead ([`CremaCore::recipe_steam_time`]), through the same packet
 //!   path: by milk, the milk weighed for that step (else its grams) at its
-//!   finish; for a time, its seconds. A time the user types wins until the
-//!   next weigh. The weigh is kept by run and step, so it goes with them,
-//!   and a dropped link keeps it.
+//!   finish; for a time, its seconds. Milk that gives no time (too little,
+//!   more than its jug holds, not calibrated) is never steamed for other
+//!   milk: the step's own seconds, else the user's time. A time the user
+//!   types wins until the next weigh. The weigh is kept by run and step, so
+//!   it goes with them, and a dropped link keeps it. [`SteamStepView`] tells
+//!   the step's card which of these it is (#856).
 //! - **Every stop is recorded (A11)** on this DE1's document: how long steam
 //!   flowed, the milk (a fresh weigh only), the flow, the timeout the DE1
 //!   held and who stopped, from the stop itself: Crema's Stop, its milk
@@ -67,10 +70,10 @@ use std::time::Duration;
 use de1_domain::session::ActiveMode;
 use de1_domain::stop::{StopCause, StopState};
 use de1_domain::{
-    AddPointError, CalibrationPoint, DEFAULT_FINISH_C, MAX_STOPS, MILK_MIN_G, MachineSteam,
-    MilkProbeRecord, PendingSteam, STEAM_STEP_MIN_S, STEAM_TIME_MAX_S, SteamCalcError,
-    SteamCalibration, SteamCalibrationDoc, SteamStopBy, SteamStopRecord, SteamTime, SteamTimeModel,
-    StopReason, steam_time, steam_time_needed,
+    AddPointError, CalibrationPoint, DEFAULT_FINISH_C, MAX_STOPS, MachineSteam, MilkProbeRecord,
+    PendingSteam, RecipeStep, STEAM_STEP_MIN_S, STEAM_TIME_MAX_S, SteamCalcError, SteamCalibration,
+    SteamCalibrationDoc, SteamStep, SteamStopBy, SteamStopRecord, SteamTime, SteamTimeModel,
+    StepKind, StopReason, steam_time, steam_time_needed,
 };
 use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
@@ -86,6 +89,9 @@ use crate::{CoreOutput, CremaCore, Event};
 const WEIGH_FRESH: Duration = Duration::from_secs(300);
 /// A steady milk weight that moved this much, grams, is a new weigh.
 const NEW_WEIGH_G: f32 = 1.0;
+/// A jug with less in it than this, grams, is empty: the recipe's milk is
+/// still to pour.
+const EMPTY_JUG_G: f32 = 10.0;
 /// The serial a DE1 reports when it can't read its own (older machines).
 const UNREADABLE_SERIAL: u32 = 0;
 
@@ -158,6 +164,55 @@ pub struct SteamMilkNote {
     pub not_set: Option<SteamNotSet>,
 }
 
+/// What gave a recipe's Steam step its time (#856).
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SteamTimeSource {
+    /// The calibration, for the milk weighed for the step.
+    Weighed,
+    /// The calibration, for the grams the step names.
+    Planned,
+    /// The step's own seconds.
+    Step,
+    /// The machine's steam time: the step names none, or the user typed one.
+    Machine,
+}
+
+/// A recipe's Steam step's time, and why its milk sets none.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamStepTime {
+    /// What it steams for, whole seconds; `None` when that is the machine's
+    /// and Crema has no steam time yet.
+    pub seconds: Option<f32>,
+    pub source: SteamTimeSource,
+    /// Why the milk of a step by milk sets no time. `None` too while no DE1
+    /// has said which one it is.
+    pub not_set: Option<SteamNotSet>,
+    /// What the milk needs, whole seconds, when that is over the 120 s set.
+    pub needed_s: Option<f32>,
+    /// The finish the milk is timed for, °C: the step's, else its milk's.
+    pub finish_c: f32,
+}
+
+/// The run's pending Steam step, for its card: the first one still to do,
+/// even before the shot.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamStepView {
+    pub step_id: String,
+    /// The milk weighed for it, grams. It stays when the jug is lifted.
+    pub milk_g: Option<f32>,
+    /// The jug it was weighed in.
+    pub container_id: Option<String>,
+    pub time: SteamStepTime,
+    /// The DE1 holds that time.
+    pub on_de1: bool,
+}
+
 /// The Steam card's "from milk weight" state ([`Event::SteamFromMilk`]).
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,6 +248,8 @@ pub struct SteamMilkView {
     pub top_up: Option<SteamTopUp>,
     /// The calibration sheet's 120 s timer, while it is open.
     pub calibrating: Option<SteamCalibrating>,
+    /// A recipe's pending Steam step (#856).
+    pub step: Option<SteamStepView>,
 }
 
 impl SteamMilkView {
@@ -214,6 +271,7 @@ impl SteamMilkView {
             running: None,
             top_up: None,
             calibrating: None,
+            step: None,
         }
     }
 }
@@ -237,8 +295,8 @@ struct Applied {
 struct StepMilk {
     run_id: String,
     step_id: String,
-    /// The milk weighed for it, grams.
-    milk_g: Option<f32>,
+    /// The milk weighed for it.
+    weigh: Option<MilkWeigh>,
     /// Typed over: the user's time, until the next weigh.
     typed: bool,
 }
@@ -246,12 +304,32 @@ struct StepMilk {
 /// The time a recipe's pending Steam step asks for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct StepTime {
-    seconds: f32,
+    /// `None` leaves the machine's.
+    seconds: Option<f32>,
     /// What gave it when it's computed from milk (weighed or the step's
     /// grams); `None` for the step's own seconds.
     by_milk: Option<SteamTimeModel>,
-    /// From milk weighed for the step.
-    weighed: bool,
+    source: SteamTimeSource,
+    not_set: Option<SteamNotSet>,
+    needed_s: Option<f32>,
+}
+
+/// The milk a Steam step by milk steams.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AskMilk {
+    grams: f32,
+    /// More than its jug holds.
+    over_capacity: bool,
+    source: SteamTimeSource,
+}
+
+/// What a Steam step's time is worked out from.
+#[derive(Debug, Clone, PartialEq)]
+struct StepAsk {
+    /// `None` for a step "for a time".
+    milk: Option<AskMilk>,
+    finish_c: f32,
+    steam_s: Option<f32>,
 }
 
 /// A steam session's facts at its start, for its stop record.
@@ -501,37 +579,53 @@ impl SteamFromMilk {
             .filter(|s| s.run_id == pending.run_id && s.step_id == pending.step_id)
     }
 
-    /// The time `pending` asks for: the calibrated one for the milk weighed
-    /// for it (with the feature on), else for its grams; else its own
-    /// seconds. Never shorter than a steam that counts for the step. `None`
-    /// leaves the machine's: the step names no usable time, or the user
-    /// typed one.
-    fn step_time(&self, pending: &PendingSteam) -> Option<StepTime> {
-        let user = self.step_milk(pending);
-        if user.is_some_and(|u| u.typed) {
-            return None;
-        }
-        let weighed_g = user.and_then(|u| u.milk_g).filter(|_| self.enabled);
+    /// The time a Steam step asks for: the calibrated one for the milk
+    /// weighed for it, else for its grams. When that milk gives none (too
+    /// little, more than its jug holds, not calibrated) it is never timed
+    /// for other milk: the step's own seconds, else the machine's. Never
+    /// shorter than a steam that counts for the step.
+    fn step_time(&self, step: &StepAsk) -> StepTime {
         #[allow(clippy::cast_precision_loss)] // seconds
         let min_s = STEAM_STEP_MIN_S as f32;
         let held = |s: f32| whole(s.clamp(min_s, STEAM_TIME_MAX_S));
-        let by_milk = pending.milk_g.and_then(|planned_g| {
-            let set = &self.machine()?.calibration;
-            let milk_g = weighed_g.unwrap_or(planned_g);
-            steam_time(milk_g, self.flow_ml_s?, pending.finish_c, set).ok()
-        });
-        if let Some(time) = by_milk {
-            return Some(StepTime {
-                seconds: held(time.seconds),
+        let by_milk = step
+            .milk
+            .map(|milk| (milk.source, self.milk_needs(milk, step.finish_c)));
+        if let Some((source, Ok(time))) = by_milk {
+            return StepTime {
+                seconds: Some(held(time.seconds)),
                 by_milk: Some(time.model),
-                weighed: weighed_g.is_some(),
-            });
+                source,
+                not_set: None,
+                needed_s: Some(whole(time.seconds)).filter(|&s| s > STEAM_TIME_MAX_S),
+            };
         }
-        let seconds = pending.steam_s.filter(|s| s.is_finite() && *s > 0.0)?;
-        Some(StepTime {
-            seconds: held(seconds),
+        let seconds = step.steam_s.filter(|s| s.is_finite() && *s > 0.0);
+        StepTime {
+            seconds: seconds.map(held),
             by_milk: None,
-            weighed: false,
+            source: match seconds {
+                Some(_) => SteamTimeSource::Step,
+                None => SteamTimeSource::Machine,
+            },
+            not_set: by_milk.and_then(|(_, time)| time.err().flatten()),
+            needed_s: None,
+        }
+    }
+
+    /// What `milk` needs, before the bounds, or why that isn't known:
+    /// `Err(None)` until the DE1 has said which one it is.
+    fn milk_needs(&self, milk: AskMilk, finish_c: f32) -> Result<SteamTime, Option<SteamNotSet>> {
+        if milk.over_capacity {
+            return Err(Some(SteamNotSet::OverCapacity));
+        }
+        // No flow known is a flow that isn't calibrated.
+        let flow = self.flow_ml_s.unwrap_or(f32::NAN);
+        steam_time_needed(milk.grams, flow, finish_c, &self.calibration()).map_err(|e| match e {
+            SteamCalcError::TooLittle => Some(SteamNotSet::TooLittle),
+            _ if self.serial.is_none() => None,
+            SteamCalcError::NotCalibrated => Some(SteamNotSet::NotCalibrated),
+            SteamCalcError::OutOfRange => Some(SteamNotSet::FlowNotCalibrated),
         })
     }
 
@@ -664,8 +758,9 @@ impl CremaCore {
     /// stretched, never one somebody chose.
     pub(crate) fn own_steam_timeout(&self, user_s: f32) -> f32 {
         match self.recipe_steam_time() {
-            Some(step) if step.by_milk.is_some() => self.milk_backstop(Some(step.seconds), user_s),
-            Some(step) => self.milk_backstop(None, step.seconds),
+            Some(step) if step.by_milk.is_some() => self.milk_backstop(step.seconds, user_s),
+            // Never a time set from milk weighed before the recipe.
+            Some(step) => self.milk_backstop(None, step.seconds.unwrap_or(user_s)),
             None => self.milk_backstop(self.steam_milk.override_s(), user_s),
         }
     }
@@ -674,18 +769,124 @@ impl CremaCore {
     pub(crate) fn steam_time_override(&self) -> Option<f32> {
         self.steam_milk
             .stand_in_s()
-            .or_else(|| self.recipe_steam_time().map(|t| t.seconds))
-            .or_else(|| self.steam_milk.override_s())
+            .or_else(|| match self.recipe_steam_time() {
+                Some(step) => step.seconds,
+                None => self.steam_milk.override_s(),
+            })
     }
 
     /// The time a recipe's pending Steam step asks for.
     fn recipe_steam_time(&self) -> Option<StepTime> {
-        self.steam_milk.step_time(&self.overlay_steam()?)
+        Some(self.pending_step_time(&self.overlay_steam()?))
+    }
+
+    /// The time `pending` asks for, from what the user did to it.
+    fn pending_step_time(&self, pending: &PendingSteam) -> StepTime {
+        let user = self.steam_milk.step_milk(pending);
+        if user.is_some_and(|u| u.typed) {
+            return StepTime {
+                seconds: None,
+                by_milk: None,
+                source: SteamTimeSource::Machine,
+                not_set: None,
+                needed_s: None,
+            };
+        }
+        let weigh = user
+            .and_then(|u| u.weigh.as_ref())
+            .filter(|_| self.steam_milk.enabled);
+        self.steam_milk.step_time(&StepAsk {
+            milk: pending.milk_g.map(|planned_g| match weigh {
+                Some(w) => AskMilk {
+                    grams: w.milk_g,
+                    over_capacity: w.capacity_g.is_some_and(|c| w.milk_g > c),
+                    source: SteamTimeSource::Weighed,
+                },
+                None => self.planned_milk(planned_g, pending.vessel_id.as_deref()),
+            }),
+            finish_c: pending.finish_c,
+            steam_s: pending.steam_s,
+        })
+    }
+
+    /// The grams a step names, in the jug it names.
+    fn planned_milk(&self, grams: f32, vessel_id: Option<&str>) -> AskMilk {
+        let jug = self
+            .containers
+            .iter()
+            .find(|c| Some(c.id.as_str()) == vessel_id);
+        AskMilk {
+            grams,
+            over_capacity: jug
+                .and_then(|c| c.capacity_g)
+                .is_some_and(|holds| grams > holds),
+            source: SteamTimeSource::Planned,
+        }
+    }
+
+    /// `time` as the shells show it: the machine's own seconds where it
+    /// leaves them.
+    fn step_time_shown(&self, time: StepTime, finish_c: f32) -> SteamStepTime {
+        let machine = self.user_session.steam_hotwater_targets.as_ref();
+        SteamStepTime {
+            seconds: time.seconds.or(machine.map(|t| whole(t.steam_timeout_s))),
+            source: time.source,
+            not_set: time.not_set,
+            needed_s: time.needed_s,
+            finish_c,
+        }
+    }
+
+    /// The pending Steam step, for its card.
+    fn steam_step_view(&self) -> Option<SteamStepView> {
+        let pending = self.overlay_steam()?;
+        let weigh = self
+            .steam_milk
+            .step_milk(&pending)
+            .and_then(|s| s.weigh.as_ref())
+            .filter(|_| self.steam_milk.enabled);
+        Some(SteamStepView {
+            milk_g: weigh.map(|w| w.milk_g),
+            container_id: weigh.map(|w| w.container_id.clone()),
+            time: self.step_time_shown(self.pending_step_time(&pending), pending.finish_c),
+            on_de1: self.steam_milk.stand_in_s().is_none()
+                && self
+                    .desired_shot_settings()
+                    .is_some_and(|p| self.steam_timeout_held(whole(p.steam_timeout_s))),
+            step_id: pending.step_id,
+        })
+    }
+
+    /// The time a recipe's Steam step would steam for on this DE1 with no
+    /// milk weighed yet: the recipe editor's line under the step.
+    #[must_use]
+    pub fn steam_step_preview(&self, step: &SteamStep) -> SteamStepTime {
+        let finish_c = step.finish_or_default_c();
+        let time = self.steam_milk.step_time(&StepAsk {
+            milk: step
+                .milk_g
+                .map(|g| self.planned_milk(g, step.vessel_id.as_deref())),
+            finish_c,
+            steam_s: step.steam_s,
+        });
+        self.step_time_shown(time, finish_c)
+    }
+
+    /// [`steam_step_preview`](Self::steam_step_preview) of a step as a recipe
+    /// stores it, as JSON; `None` for one that isn't a Steam step.
+    #[must_use]
+    pub fn steam_step_preview_json(&self, step_json: &str) -> Option<String> {
+        let step = RecipeStep::from_value(serde_json::from_str(step_json).ok()?, "");
+        let StepKind::Steam(steam) = &step.kind else {
+            return None;
+        };
+        serde_json::to_string(&self.steam_step_preview(steam)).ok()
     }
 
     /// The pending Steam step's time is from the milk weighed for it.
     pub(crate) fn recipe_time_is_weighed(&self) -> bool {
-        self.recipe_steam_time().is_some_and(|t| t.weighed)
+        self.recipe_steam_time()
+            .is_some_and(|t| t.source == SteamTimeSource::Weighed)
     }
 
     /// The user typed a steam time ([`set_steam_time`](Self::set_steam_time)):
@@ -701,7 +902,7 @@ impl CremaCore {
             self.steam_milk.step = Some(StepMilk {
                 run_id: pending.run_id,
                 step_id: pending.step_id,
-                milk_g: None,
+                weigh: None,
                 typed: true,
             });
         }
@@ -710,9 +911,9 @@ impl CremaCore {
     /// The milk on the scales under a recipe: a new steady weigh is the
     /// pending Steam step's, by milk or for a time (it ends a typed-over
     /// one). So is milk already standing there when the run is armed, but not
-    /// the jug an earlier step of the run steamed. Too little milk, or more
-    /// than the jug holds, is not a weigh for it. Returns the milk and its
-    /// time, for the card.
+    /// the jug an earlier step of the run steamed, nor an empty jug. Too
+    /// little milk, or more than the jug holds, is a weigh that gives no time.
+    /// Returns the milk and its time, for the card.
     fn steam_milk_for_step(
         &mut self,
         weigh: Option<MilkWeigh>,
@@ -724,8 +925,7 @@ impl CremaCore {
         let pending = self.overlay_steam();
         if w.steady {
             let new = self.steam_milk.note_weigh(w.milk_g, self.clock);
-            let usable = w.milk_g >= MILK_MIN_G && w.capacity_g.is_none_or(|c| w.milk_g <= c);
-            if let Some(pending) = pending.as_ref().filter(|_| usable)
+            if let Some(pending) = pending.as_ref().filter(|_| w.milk_g >= EMPTY_JUG_G)
                 && (new
                     || self
                         .steam_milk
@@ -736,14 +936,14 @@ impl CremaCore {
                 self.steam_milk.step = Some(StepMilk {
                     run_id: pending.run_id.clone(),
                     step_id: pending.step_id.clone(),
-                    milk_g: Some(w.milk_g),
+                    weigh: Some(w.clone()),
                     typed: false,
                 });
             }
         }
         let time = self.recipe_steam_time().and_then(|t| {
             Some(SteamTime {
-                seconds: t.seconds,
+                seconds: t.seconds?,
                 model: t.by_milk?,
             })
         });
@@ -983,6 +1183,7 @@ impl CremaCore {
             running: self.steam_run_view(),
             top_up,
             calibrating,
+            step: self.steam_step_view(),
         };
         let v = self
             .steam_milk
@@ -1005,7 +1206,8 @@ impl CremaCore {
             || v.note != view.note
             || v.running != view.running
             || v.top_up != view.top_up
-            || v.calibrating != view.calibrating;
+            || v.calibrating != view.calibrating
+            || v.step != view.step;
         if moved {
             self.steam_milk.last_view = Some(view.clone());
             out.events.push(Event::SteamFromMilk { view });
@@ -1214,7 +1416,10 @@ impl CremaCore {
             flow_ml_s: t.flow_ml_s,
             applied_s: match self.recipe_steam_time() {
                 _ if t.stand_in_s().is_some() => None,
-                Some(step) => step.weighed.then(|| self.own_steam_timeout(step.seconds)),
+                Some(step) => step
+                    .seconds
+                    .filter(|_| step.source == SteamTimeSource::Weighed)
+                    .map(|s| self.own_steam_timeout(s)),
                 None => t.override_s().map(|s| self.own_steam_timeout(s)),
             },
             topped_up: t.timers.topping_up(),

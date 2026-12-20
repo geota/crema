@@ -163,6 +163,8 @@ pub struct PendingSteam {
     pub steam_temp_c: Option<f32>,
     /// The finish the milk is steamed to, °C: the step's, else its milk's.
     pub finish_c: f32,
+    /// The jug the step names; `None` = any.
+    pub vessel_id: Option<String>,
     /// The run has started and not ended. Only then does the step's heater
     /// temperature apply and eco stay off: an armed recipe is often just the
     /// machine's resting state (Decenza #1782).
@@ -1106,18 +1108,14 @@ impl RecipeRun {
         let StepKind::Steam(step) = &self.doc.steps[i].kind else {
             return None;
         };
-        let milk_finish_c = step
-            .milk
-            .as_ref()
-            .unwrap_or(&crate::MilkKind::Dairy)
-            .default_finish_c();
         Some(PendingSteam {
             run_id: self.run_id.clone(),
             step_id: self.step_id(i),
             milk_g: step.milk_g,
             steam_s: step.steam_s,
             steam_temp_c: step.steam_temp_c,
-            finish_c: step.finish_c.unwrap_or(milk_finish_c),
+            finish_c: step.finish_or_default_c(),
+            vessel_id: step.vessel_id.clone(),
             in_progress: self.in_progress(),
         })
     }
@@ -1339,7 +1337,7 @@ impl RecipeRun {
     /// The flow a Start on `action`'s step begins (§3.7): the step must be
     /// the current one (the first, while armed), a machine step its flow
     /// would count for (§3.9), with nothing flowing, in an armed or running
-    /// run. A compare-and-set like every
+    /// run (a steam only in a running one). A compare-and-set like every
     /// action: a stale Start is refused and starts nothing.
     ///
     /// # Errors
@@ -1361,6 +1359,11 @@ impl RecipeRun {
         // The step the card shows, and the one its flow would count for.
         if i != self.cursor() || self.match_flow(kind) != Some(i) {
             return Err("That has already moved on".to_owned());
+        }
+        // Steam has a tap of its own (the wand must be in the milk): never
+        // the one that starts the recipe.
+        if kind == MachineSession::Steam && self.phase == RunPhase::Armed {
+            return Err("Start the recipe first, then the steam".to_owned());
         }
         Ok(kind)
     }

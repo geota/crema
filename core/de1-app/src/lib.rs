@@ -153,7 +153,10 @@ pub use shot_start::{
     FLOW_ENTRY_TIMEOUT, GROUP_HEAD_PRESS_WAIT, StartCheck, StartEnd, StartNoticeLine, StartPhase,
     StartRefusal, StartShotResult,
 };
-pub use steam_milk::{SteamMilkNote, SteamMilkStatus, SteamMilkView, SteamNotSet};
+pub use steam_milk::{
+    SteamMilkNote, SteamMilkStatus, SteamMilkView, SteamNotSet, SteamStepTime, SteamStepView,
+    SteamTimeSource,
+};
 pub use steam_settings::{SteamCalibrationFlow, SteamCalibrationSummary};
 pub use steam_timers::{SteamCalibrating, SteamRunView, SteamTopUp};
 pub use stop_control::AutoStopView;
@@ -1220,7 +1223,7 @@ pub struct CremaCore {
     /// flush), bound to the run and step it was admitted for and checked
     /// again before it goes (`origins`).
     recipe_shot_binding: Option<de1_domain::RunAction>,
-    /// The same for a runner pour Start held behind the guard.
+    /// The same for a runner pour or steam Start held behind the guard.
     recipe_pour_binding: Option<de1_domain::RunAction>,
     /// Set only while a recipe's machine Start writes its flow request, so
     /// that attempt's [`Event::FlowNotEntered`] offers no Try again.
@@ -4534,6 +4537,7 @@ impl CremaCore {
             self.pre_flow_unwatched = true;
         }
         self.hidden_pour.forget();
+        self.steam.link_lost(self.clock);
         self.tank_level.reset();
         // The tank may be refilled while the link is down: warn afresh.
         self.low_water.rearm();

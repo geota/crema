@@ -471,6 +471,17 @@ class RecipeRunVmTest {
         assertEquals(RunPhase.Armed, run(vm).view?.phase)
     }
 
+    @Test fun `Start on a Steam step is refused until the runner has its Steam card`() {
+        val vm = session()
+        val steam = """{"id":"s_steam000","kind":"steam","milkG":130}"""
+        vm.recipeRun.recipeDocJson = { id -> """{"v":1,"id":"$id","name":"Example milk","steps":[$steam],"createdAt":1,"updatedAt":1}""" }
+        assertTrue(arm(vm, "recipe:example-milk"))
+        assertFalse(act(vm, RunActionKind.Start), "refused")
+        VmHarness.idleUntil("the refusal") { vm.ui.value.userMessages.any { "Start the steam on the machine for now" in it } }
+        assertFalse(run(vm).stopped, "a refusal doesn't stop the route")
+        assertEquals(RunPhase.Armed, run(vm).view?.phase)
+    }
+
     @Test fun `Start on a machine step goes to the machine, and its flow can be taken out of the recipe`() {
         val vm = session()
         val core = VmHarness.bridge(vm)
