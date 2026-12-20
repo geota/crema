@@ -139,7 +139,7 @@ internal object VmHarness {
                 }
                 return
             }
-            Thread.sleep(5)
+            Thread.sleep(5) // sleep-ok: the poll interval
         }
     }
 
@@ -223,7 +223,7 @@ internal object VmHarness {
             idle()
             if (done()) return
             check(System.nanoTime() < deadline) { "Timed out after ${timeoutMs}ms waiting for $what" }
-            Thread.sleep(5)
+            Thread.sleep(5) // sleep-ok: the poll interval
         }
     }
 
@@ -499,7 +499,7 @@ internal object VmHarness {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
         while (vms.any { it.restoreRunning } && System.nanoTime() < deadline) {
             idle()
-            Thread.sleep(5)
+            Thread.sleep(5) // sleep-ok: the poll interval
         }
         idle()
     }
