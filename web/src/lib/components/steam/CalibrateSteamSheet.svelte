@@ -6,13 +6,14 @@
 	 * open the core keeps the DE1's timer at 120 s. Open while the store holds a
 	 * draft; mounted once in the root layout.
 	 */
-	import { SteamCalibrating, SteamMilkStatus } from '#lib/core/crema-core.js';
+	import { MachineState, SteamCalibrating, SteamMilkStatus } from '#lib/core/crema-core.js';
 	import { settingCopy } from '#lib/core/setting-copy.js';
 	import PhoneSheet from '#lib/shell/PhoneSheet.svelte';
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import StSegment from '#lib/components/settings/StSegment.svelte';
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 	import type { CremaApp } from '#lib/state/index.js';
+	import { getMachineReadout } from '#lib/state/machine-readout.svelte.js';
 	import { finishText, flowText, milkText, secondsText } from '#lib/steam/copy.js';
 	import { draftPoint, type SteamCalibrationDraft } from '#lib/steam/draft.js';
 	import { jugName } from '#lib/steam/jug.js';
@@ -43,6 +44,17 @@
 		return () => window.clearInterval(id);
 	});
 	const liveS = $derived(steaming ? Math.floor((app?.steamSteamingElapsedMs(nowMs) ?? 0) / 1000) : null);
+
+	// Brew's Steam chip and Stop, which this sheet covers (X55): the same
+	// requests under the same rules. None where only the group head does it.
+	const machine = getMachineReadout();
+	const link = $derived(app?.state.current.de1State ?? 'idle');
+	const inSteam = $derived(app?.state.current.machineStateName === MachineState.Steam);
+	const control = $derived.by<'Steam' | 'Stop' | 'Purge' | null>(() => {
+		if (inSteam) return view?.running?.appStop ? (view.running.puffing ? 'Purge' : 'Stop') : null;
+		const linked = link !== 'idle' && link !== 'disconnected' && link !== 'failed';
+		return linked && machine.appStopsSteam ? 'Steam' : null;
+	});
 
 	const jug = $derived(jugName(view?.containerId));
 	const milkSub = $derived.by(() => {
@@ -137,6 +149,12 @@
 						value={timeShown}
 						oninput={(e) => change({ timeTyped: e.currentTarget.value })}
 					/>s
+					<!-- Two buttons: a press begun on Stop never lands on Steam. -->
+					{#if control === 'Steam'}
+						<button type="button" class="sf-btn go" disabled={link !== 'ready'} onclick={() => void app?.requestMachineState(MachineState.Steam)}>Steam</button>
+					{:else if control}
+						<button type="button" class="sf-btn go" onclick={() => void app?.requestMachineState(MachineState.Idle)}>{control}</button>
+					{/if}
 				</span>
 			</div>
 			<div class="sf-row is-stacked">
@@ -170,6 +188,11 @@
 	input.is-live {
 		border-color: var(--mc-steam);
 		color: var(--mc-steam);
+	}
+	/* One width for its three labels. */
+	.go {
+		width: 84px;
+		padding: 0;
 	}
 	.sf-btn:disabled {
 		opacity: 0.45;

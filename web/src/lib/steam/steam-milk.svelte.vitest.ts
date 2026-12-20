@@ -4,13 +4,15 @@
  * with no readable serial is never saved, and the taps reach the core. Only
  * the DE1's GATT write is replaced.
  */
+import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushSync } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
 import { CalibrationSource, ContainerShape, MachineState, SteamMilkStatus, SteamNotSet, SteamTopUp, UsualScale, type CalibrationPoint } from '#lib/core/crema-core.js';
 import { loadCore, type CremaCore } from '#lib/core/index.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { resetStorageStateForTest, storeHealth } from '#lib/utils/storage.js';
 import { resetSteamCalibrationStoreForTest, saveSteamCalibration, seedSteamCalibration, STEAM_CALIBRATION_KEY } from './calibration-store.js';
+import CalibrateSteamSheet from '#lib/components/steam/CalibrateSteamSheet.svelte';
 import { getSteamMilkStore } from './store.svelte.js';
 
 const SERIAL = 4242;
@@ -61,8 +63,8 @@ async function hold(grams: number, ms: number): Promise<void> {
 	await settle();
 }
 
-/** A page load: a fresh core and app, then the DE1 `serial` connects, Idle. */
-async function load(serial: number): Promise<void> {
+/** A page load: a fresh core and app, then the DE1 `serial` connects, Idle. Its GhcInfo reads `ghc`, or not at all. */
+async function load(serial: number, ghc: number | null = 0): Promise<void> {
 	const { CremaApp } = await import('#lib/state/app.svelte.js');
 	const { De1Manager } = await import('#lib/ble/index.js');
 	vi.spyOn(De1Manager.prototype, 'writeCharacteristic').mockImplementation((async () => true) as never);
@@ -78,7 +80,7 @@ async function load(serial: number): Promise<void> {
 	await de1(IDLE);
 	(app as unknown as { de1: { callbacks: { onState(s: string): void } } }).de1.callbacks.onState('ready');
 	await settle();
-	await feed('De1MmrRead', mmr(0x80381c, 0)); // No group-head controller.
+	if (ghc !== null) await feed('De1MmrRead', mmr(0x80381c, ghc));
 	await feed('De1MmrRead', mmr(0x803830, serial));
 	await (app as unknown as { setSteamFlow(v: number): Promise<void> }).setSteamFlow(1.5);
 	await core.connectScale('BOOKOO_SC', []);
@@ -357,5 +359,79 @@ describe('the calibration sheet', () => {
 	it('says why a point was refused', async () => {
 		await load(SERIAL);
 		expect(await steam.addPoint({ ...POINT, seconds: 0 })).toBe('Not a usable point');
+	});
+});
+
+describe("the calibration sheet's Steam button (X55)", () => {
+	Element.prototype.animate = vi.fn(() => ({ cancel: vi.fn(), finish: vi.fn() }) as unknown as Animation);
+	let sheet: ReturnType<typeof mount> | null = null;
+	afterEach(() => {
+		if (sheet) unmount(sheet);
+		sheet = null;
+		document.body.innerHTML = '';
+	});
+
+	/** The sheet, open, over the real app; every machine request it makes. */
+	async function open() {
+		const asked = vi.spyOn(app as unknown as { requestMachineState(s: MachineState): Promise<void> }, 'requestMachineState');
+		await steam.openSheet();
+		sheet = mount(CalibrateSteamSheet, { target: document.body, props: { app: app as never } });
+		flushSync();
+		return asked;
+	}
+	const button = () => {
+		flushSync();
+		const found = [...document.querySelectorAll('button')].filter((b) => ['Steam', 'Stop', 'Purge'].includes(b.textContent?.trim() ?? ''));
+		expect(found.length).toBeLessThanOrEqual(1);
+		return found[0] ?? null;
+	};
+	const label = () => button()?.textContent?.trim() ?? null;
+	const link = (s: string) => (app as unknown as { de1: { callbacks: { onState(s: string): void } } }).de1.callbacks.onState(s);
+
+	it('starts, stops and purges with the requests Brew sends', async () => {
+		await load(SERIAL);
+		const asked = await open();
+		expect(label()).toBe('Steam');
+		button()!.click();
+		expect(asked.mock.calls).toEqual([[MachineState.Steam]]);
+		await settle();
+		await de1(STEAMING);
+		expect(label()).toBe('Stop');
+		pass(36_000);
+		button()!.click();
+		expect(asked.mock.calls).toEqual([[MachineState.Steam], [MachineState.Idle]]);
+		await settle();
+		await de1(PUFFING);
+		expect(label()).toBe('Purge');
+		button()!.click();
+		expect(asked.mock.calls).toEqual([[MachineState.Steam], [MachineState.Idle], [MachineState.Idle]]);
+		await settle();
+		await de1(IDLE);
+		expect(label()).toBe('Steam');
+		expect(steam.draft?.timeSteamedS).toBe(36);
+	});
+
+	// 4: a controller the app can start past, but whose steam it isn't known to stop.
+	it.each([3, 4, null])('shows no button with GhcInfo %s, at rest, steaming or puffing', async (ghc) => {
+		await load(SERIAL, ghc);
+		const asked = await open();
+		for (const state of [IDLE, STEAMING, PUFFING, IDLE]) {
+			await de1(state);
+			expect(label()).toBeNull();
+		}
+		expect(asked).not.toHaveBeenCalled();
+	});
+
+	it('can’t start while the link is being recovered, and goes with the DE1', async () => {
+		await load(SERIAL);
+		await open();
+		expect(button()?.disabled).toBe(false);
+		link('reconnecting');
+		expect(label()).toBe('Steam');
+		expect(button()?.disabled).toBe(true);
+		link('ready');
+		expect(button()?.disabled).toBe(false);
+		link('disconnected');
+		expect(label()).toBeNull();
 	});
 });

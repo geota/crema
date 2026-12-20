@@ -17,7 +17,7 @@
  * four.
  */
 
-import { MmrRegister, type StartPolicy } from '#lib/core/crema-core.js';
+import { MmrRegister, StartPolicy } from '#lib/core/crema-core.js';
 import {
 	getCremaUiState,
 	type CremaUiState,
@@ -136,6 +136,15 @@ export class MachineReadout {
 	 */
 	get startPolicy(): StartPolicy {
 		return this.snapshot.startPolicy;
+	}
+
+	/**
+	 * The app starts steam on this DE1 and an app stop ends it: no group head
+	 * controller, and that has been read. The core's rule for
+	 * `SteamRunView.appStop`, for when no steam runs.
+	 */
+	get appStopsSteam(): boolean {
+		return this.startPolicy === StartPolicy.AppStart && !this.ghcPresent;
 	}
 
 	/**
