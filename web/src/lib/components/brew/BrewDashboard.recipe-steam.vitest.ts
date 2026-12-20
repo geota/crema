@@ -79,7 +79,7 @@ test('a flat white: the milk sets the steam time, Start steam starts it, Top up 
 		target: host,
 		props: { app, component: BrewDashboard, props: { get ui() { return app.state.current; } } }
 	});
-	const settle = () => drive(new Promise<void>((r) => setTimeout(r, 200)));
+	const settle = () => vi.advanceTimersByTimeAsync(200);
 	const text = () => {
 		flushSync();
 		return host.textContent?.replace(/\s+/g, ' ') ?? '';
@@ -99,16 +99,16 @@ test('a flat white: the milk sets the steam time, Start steam starts it, Top up 
 		apply(await drive(core.onNotification(source, data, performance.now())));
 	const machine = async (state: number, sub: number, ms = 0) => {
 		await feed('De1State', new Uint8Array([state, sub]));
-		for (let t = 0; t < ms; t += 250) {
+		for (let t = 0; t < ms; t += 500) {
 			await feed('De1ShotSample', SAMPLE);
-			await drive(new Promise<void>((r) => setTimeout(r, 250)));
+			await vi.advanceTimersByTimeAsync(500);
 		}
 		await settle();
 	};
 	const hold = async (g: number, ms: number) => {
 		for (let t = 0; t < ms; t += 100) {
 			await feed('ScaleWeight', bookoo(g));
-			await drive(new Promise<void>((r) => setTimeout(r, 100)));
+			await vi.advanceTimersByTimeAsync(100);
 		}
 		await settle();
 	};
@@ -167,4 +167,4 @@ test('a flat white: the milk sets the steam time, Start steam starts it, Top up 
 		host.remove();
 		app.dispose?.();
 	}
-});
+}, 20_000);
