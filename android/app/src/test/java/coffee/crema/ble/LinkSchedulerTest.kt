@@ -34,6 +34,7 @@ class LinkSchedulerTest {
     private val cup = Handle("CU:01")
     private val dose = Handle("DO:01")
     private val grinder = Handle("GR:01")
+    private val thermometer = Handle("TH:01")
     private val otherDose = Handle("DO:02")
 
     private class Rig(
@@ -127,7 +128,7 @@ class LinkSchedulerTest {
     fun `devices seen at once connect one at a time in role order, back to back`() = runTest {
         val r = rig()
         val order = mutableListOf<String>()
-        val gates = List(4) { CompletableDeferred<Unit>() }
+        val gates = List(5) { CompletableDeferred<Unit>() }
         fun go(role: LinkRole, device: BleTransport.DeviceHandle, i: Int) = async {
             r.scheduler.admit(sighted(role, device)) {
                 order += role.name
@@ -135,9 +136,12 @@ class LinkSchedulerTest {
             }
         }
         // Registered lowest first, so the order is the scheduler's.
-        val attempts = listOf(go(LinkRole.GRINDER, grinder, 0), go(LinkRole.DOSE_SCALE, dose, 1), go(LinkRole.CUP_SCALE, cup, 2), go(LinkRole.DE1, de1, 3))
+        val attempts = listOf(
+            go(LinkRole.THERMOMETER, thermometer, 4), go(LinkRole.GRINDER, grinder, 0),
+            go(LinkRole.DOSE_SCALE, dose, 1), go(LinkRole.CUP_SCALE, cup, 2), go(LinkRole.DE1, de1, 3),
+        )
         runCurrent()
-        for (d in listOf(grinder, dose, cup, de1)) r.scheduler.sighted(d.address)
+        for (d in listOf(thermometer, grinder, dose, cup, de1)) r.scheduler.sighted(d.address)
         advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
         assertEquals(listOf("DE1"), order, "only the DE1 holds the radio")
         // The DE1 takes 1 s: the others' sightings are still fresh at their
@@ -152,8 +156,10 @@ class LinkSchedulerTest {
         gates[1].complete(Unit)
         runCurrent()
         gates[0].complete(Unit)
+        runCurrent()
+        gates[4].complete(Unit)
         attempts.forEach { it.await() }
-        assertEquals(listOf("DE1", "CUP_SCALE", "DOSE_SCALE", "GRINDER"), order)
+        assertEquals(listOf("DE1", "CUP_SCALE", "DOSE_SCALE", "GRINDER", "THERMOMETER"), order)
         assertFalse(r.scheduler.scanPaused.value)
     }
 
@@ -542,7 +548,11 @@ class LinkSchedulerTest {
      *  with it. It is withdrawn, its link closed, and armed again after. */
     @Test
     fun `a background connect is withdrawn while another device holds the slot`() = runTest {
-        for ((role, device) in listOf(LinkRole.CUP_SCALE to cup, LinkRole.DOSE_SCALE to dose, LinkRole.GRINDER to grinder)) {
+        val accessories = listOf(
+            LinkRole.CUP_SCALE to cup, LinkRole.DOSE_SCALE to dose,
+            LinkRole.GRINDER to grinder, LinkRole.THERMOMETER to thermometer,
+        )
+        for ((role, device) in accessories) {
             val r = rig()
             val events = mutableListOf<String>()
             val linked = CompletableDeferred<Unit>()

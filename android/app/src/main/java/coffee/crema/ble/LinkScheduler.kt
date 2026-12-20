@@ -30,6 +30,7 @@ enum class LinkRole(
     CUP_SCALE(1, waitsDuringShot = false, isScale = true),
     DOSE_SCALE(2, waitsDuringShot = true, isScale = true),
     GRINDER(3, waitsDuringShot = true, isScale = false),
+    THERMOMETER(4, waitsDuringShot = true, isScale = false),
 }
 
 /** How a link attempt may start ([LinkRequest]). */
@@ -77,13 +78,13 @@ class AdmittedLink(
 
 /**
  * Hands the radio to one link attempt at a time (Decenza's single GATT queue;
- * decaid's scan pause), so the DE1 and up to three accessories don't connect
+ * decaid's scan pause), so the DE1 and up to four accessories don't connect
  * over each other or over a fast scan:
  *
  *  - **One slot.** Connect, discovery and the notification setup of one
  *    device run alone. Among the attempts that can go now, the DE1 always
- *    goes first, then the cup scale, the dose scale and the grinder; within a
- *    role a kick or the user's Retry goes first. An attempt that can't go yet
+ *    goes first, then the cup scale, the dose scale, the grinder and the milk
+ *    thermometer; within a role a kick or the user's Retry goes first. An attempt that can't go yet
  *    (its device unseen) never holds up one that can. Each holder is capped
  *    ([ATTEMPT_MS], or a [Admission.Direct]'s own cap), and a holder that
  *    fails after it started closes its link before the slot is handed on.
@@ -95,8 +96,8 @@ class AdmittedLink(
  *    connect waits [PAUSE_MS] after it, as decaid does (a fast scan starves
  *    the connection initiator). It starts again as soon as no one waiting
  *    can go.
- *  - **Shots.** While a shot runs (at most [SHOT_HOLD_MAX_MS]), the dose scale
- *    and the grinder wait, and their background connects are withdrawn until
+ *  - **Shots.** While a shot runs (at most [SHOT_HOLD_MAX_MS]), the dose scale,
+ *    the grinder and the thermometer wait, and their background connects are withdrawn until
  *    it ends.
  *  - **Background connects.** One that waits for its device ([Admission.Pending])
  *    is withdrawn while another attempt holds the slot, and armed again
@@ -238,7 +239,7 @@ internal class LinkScheduler<P : Any>(
         if (shotActive == on) return@synchronized
         shotActive = on
         shotSince = nowMs()
-        if (on) log("A shot runs: the dose scale and grinder wait to connect")
+        if (on) log("A shot runs: the dose scale, grinder and thermometer wait to connect")
         bumpLocked()
     }
 
@@ -314,9 +315,9 @@ internal class LinkScheduler<P : Any>(
      * The OS's background connect. Waiting for its device, it holds no slot;
      * when its link comes up it takes the slot if the DE1 doesn't want it
      * ([pendingLinkUp]). It is withdrawn, its link closed by [release], while
-     * another attempt holds the slot (#1067) and, for the dose scale and the
-     * grinder, during a shot; it is armed again after. From link-up it is
-     * capped like any attempt. One that fails or is cancelled (Cancel, the
+     * another attempt holds the slot (#1067) and, for the dose scale, the
+     * grinder and the thermometer, during a shot; it is armed again after.
+     * From link-up it is capped like any attempt. One that fails or is cancelled (Cancel, the
      * user's Retry) closes its link the same way: a pending GATT left open
      * would be rejoined, stalled, by the next connect.
      */
@@ -588,7 +589,7 @@ internal class LinkScheduler<P : Any>(
          *  withdrew to close; Nordic can take 500 ms. */
         const val CLOSE_WAIT_MS = 1_000L
 
-        /** The longest a shot holds the dose scale and grinder back. */
+        /** The longest a shot holds the dose scale, grinder and thermometer back. */
         const val SHOT_HOLD_MAX_MS = 3 * 60_000L
 
         /** How long a sighted attempt looks for its device. */

@@ -10,6 +10,7 @@ import coffee.crema.machine.MachineCommand
 import coffee.crema.profiles.CremaProfile
 import coffee.crema.settings.ConfigSnapshot
 import coffee.crema.settings.GrinderUpdate
+import coffee.crema.settings.MilkProbeUpdate
 import coffee.crema.settings.MirroredSettings
 import coffee.crema.settings.Setting
 import coffee.crema.settings.setting
@@ -144,6 +145,7 @@ internal class RemoteConfigController(
                 idleSleepMin = ui.idleSleepMin,
                 grinder = grinderSnapshot(ui, grinderReading()),
                 doseFollow = ui.doseFollow,
+                milkProbe = ui.milkProbe,
                 doseScale = doseScaleSnapshot(ui),
                 brewScale = brewScaleSnapshot(ui),
                 machineSchedule = ui.machineSchedule,
@@ -168,6 +170,13 @@ internal class RemoteConfigController(
             coffee.crema.settings.DoseFollowUpdate.serializer(),
             coffee.crema.settings.DoseFollowUpdate(rev = rev, doseFollow = ui.doseFollow, doseScale = doseScaleSnapshot(ui)),
         )
+    }.getOrDefault("")
+
+    /** The hub's milk probe on its own, for a `Frame.MilkProbe` (#853):
+     *  numbered from the snapshots' counter, on Main like them. */
+    fun milkProbeUpdateJson(): String = runCatching {
+        val rev = configRev++
+        json.encodeToString(MilkProbeUpdate.serializer(), MilkProbeUpdate(rev = rev, milkProbe = uiState().milkProbe))
     }.getOrDefault("")
 
     /** The next config snapshot's (or grinder update's) `rev`: a plain counter from 0 (Main only). */
@@ -249,6 +258,21 @@ internal class RemoteConfigController(
         updateUi { s ->
             val m = s.mirror?.takeUnless { it.frozen } ?: return@updateUi s
             s.copy(mirror = m.doseFollowApplied(update))
+        }
+    }
+
+    /** Apply a hub's milk probe sent between snapshots ([milkProbeUpdateJson],
+     *  #853), under [applyRemoteDoseFollow]'s rules. */
+    fun applyRemoteMilkProbe(jsonStr: String) {
+        val mirror = uiState().mirror
+        if (mirror == null || mirror.frozen) return
+        val update = runCatching { json.decodeFromString(MilkProbeUpdate.serializer(), jsonStr) }.getOrElse {
+            appendLog("Milk probe update parse failed: ${it.javaClass.simpleName}")
+            return
+        }
+        updateUi { s ->
+            val m = s.mirror?.takeUnless { it.frozen } ?: return@updateUi s
+            s.copy(mirror = m.milkProbeApplied(update))
         }
     }
 
