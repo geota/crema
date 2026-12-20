@@ -486,7 +486,7 @@ impl CremaCore {
         self.pending_recipe_handoffs.clear();
         self.capture_owner = CaptureOwner::Ordinary;
         if std::mem::take(&mut self.user_session.recipe_attribution) {
-            self.user_session.recipe_run = None;
+            self.set_recipe_run(None);
             self.user_session.recipe_reading_seq = None;
             self.user_session.recipe_brew_selections = None;
         }

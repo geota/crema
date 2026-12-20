@@ -370,14 +370,19 @@ impl CremaCore {
                         reason,
                     });
                 }
-            } else if clear && !self.held_start_holds(held.state) {
+            } else if clear && !self.held_start_holds(held) {
                 // A runner Start for a run or step since replaced: it goes
                 // no further (`origins`).
-                self.take_held_request();
+                self.drop_left_start();
+                self.report_left_start(out);
             } else if clear {
                 // A runner Start's pour or steam, if it is bound, retries as the
                 // runner's Start, never as this request.
                 self.recipe_flow_request = self.recipe_pour_binding.take().is_some();
+                if held.state == MachineState::Espresso {
+                    // Espresso goes out: the start is the machine's now.
+                    self.recipe_shot_binding = None;
+                }
                 self.request_guard.held = None;
                 // The release keeps the request's standing: the machine is
                 // still in the state it was tapped in (a change drops it, and
@@ -631,25 +636,33 @@ impl CremaCore {
         self.take_held_request();
     }
 
-    /// The held request for `state` still addresses its run and step, when a
-    /// runner's Start (a pour or a steam) is what is held.
-    fn held_start_holds(&self, state: MachineState) -> bool {
-        let kind = match state {
+    /// The held request still addresses its run and step, when a runner's
+    /// Start is what is held: a shot's Espresso or pre-shot flush, a pour or
+    /// a steam. A shot's goes no further than its start, either.
+    fn held_start_holds(&self, held: Held) -> bool {
+        if held.initiator == Initiator::Start {
+            return self.start_running() && self.shot_binding_holds();
+        }
+        let kind = match held.state {
             MachineState::Steam => de1_domain::MachineSession::Steam,
             _ => de1_domain::MachineSession::Water,
         };
         self.recipe_start_binding_holds(self.recipe_pour_binding.as_ref(), kind)
     }
 
-    /// The recipe run just changed: a runner's Start held for a step it left
-    /// (Skip, Back, Pause, End, another run) is dropped now, so coming back
-    /// to that step takes a new tap.
+    /// The recipe run just changed (`run_slot`): a runner's Start not yet
+    /// sent for a step it left (Skip, Back, Pause, End, another run) is
+    /// dropped now, so coming back to that step takes a new tap. A request
+    /// the machine itself moved on from is left to
+    /// [`drive_held_request`](Self::drive_held_request), which says why.
     pub(crate) fn drop_left_start(&mut self) {
         if let Some(held) = self.request_guard.held
-            && !self.held_start_holds(held.state)
+            && held.from == self.last_state.map(|info| info.state)
+            && !self.held_start_holds(held)
         {
             self.drop_held_request();
         }
+        self.drop_left_shot_start();
     }
 
     /// Drop the held request, and the power intent it carries.

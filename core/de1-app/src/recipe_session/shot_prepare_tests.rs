@@ -188,7 +188,7 @@ fn phase(core: &CremaCore) -> RunPhase {
 
 /// A shot counted for the run's Shot step, standing in for its telemetry.
 fn counted(core: &mut CremaCore, at: u64) {
-    let run = core.user_session.recipe_run.as_mut().unwrap();
+    let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
     let (claim, _) = run.flow_started(MachineSession::Shot, now(at));
     assert!(claim.is_some());
     let _ = run.flow_ended(
@@ -346,7 +346,7 @@ fn a_run_whose_shot_is_its_row_closes_on_it_and_a_lost_shot_only_holds_the_close
         );
         let _ = core.on_tick(1_000);
         if lost {
-            let run = core.user_session.recipe_run.as_mut().unwrap();
+            let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
             let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(2_000));
             run.flow_lost_claimed(&claim.unwrap(), MachineSession::Shot);
         } else {
@@ -460,7 +460,7 @@ fn a_flow_in_flight_holds_the_end_until_it_is_over() {
     let _ = core.on_tick(4_000);
     assert_eq!(phase(&core), RunPhase::Running);
     let claim = core.recipe_shot_claim.take().unwrap();
-    let run = core.user_session.recipe_run.as_mut().unwrap();
+    let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
     let _ = run.flow_ended_claimed(
         &claim,
         &FlowEnd {
@@ -608,14 +608,20 @@ fn the_values_stay_after_the_last_shot_and_go_when_the_run_ends() {
         .unwrap()
         .run_id()
         .to_owned();
-    let _ = core.user_session.recipe_run.as_mut().unwrap().action(
-        &de1_domain::RunAction {
-            run_id,
-            step_id: None,
-            action: de1_domain::RunActionKind::End,
-        },
-        at,
-    );
+    let _ = core
+        .user_session
+        .recipe_run
+        .for_test()
+        .as_mut()
+        .unwrap()
+        .action(
+            &de1_domain::RunAction {
+                run_id,
+                step_id: None,
+                action: de1_domain::RunActionKind::End,
+            },
+            at,
+        );
     let _ = core.on_tick(6_000);
     assert_eq!(
         desired(&core),
@@ -688,7 +694,7 @@ fn an_arm_refuses_a_profile_for_another_step_or_another_profile() {
             .unwrap_err();
         assert!(err.contains("profile"), "{err}");
     }
-    assert!(core.user_session.recipe_run.is_none());
+    assert!(core.user_session.recipe_run.as_ref().is_none());
     // Nor does a run in progress give way to a new arm.
     arm(&mut core, steps.clone(), &[("s_shot0001", &latte)]);
     counted(&mut core, 1_000);
