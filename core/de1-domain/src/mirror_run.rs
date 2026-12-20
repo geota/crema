@@ -8,6 +8,10 @@
 //!   hub relays once the run has closed. That view stays in the snapshot
 //!   until the next run closes, so a remote that was away still gets it.
 //!
+//! Both name the run by an id of this device's own ([`mirror_run_id`]), as a
+//! shot's copy has: the record says less than the hub's, so merging a
+//! remote's backup into the hub must never put it in the hub's place.
+//!
 //! The record is marked `mirror` and is history only: nothing here debits a
 //! bag, arms a recipe or reaches the hub. The recipe isn't relayed, so the
 //! record keeps its id and name in its place, and the history leaves out
@@ -34,7 +38,14 @@ pub struct MirrorShot {
     pub shot_id: String,
 }
 
-/// The run and step a shot starting now on the hub is for: the first Shot
+/// The id of a remote's copy of the hub's run `hub_run_id`: the same each
+/// time, and never the hub's.
+#[must_use]
+pub fn mirror_run_id(hub_run_id: &str) -> String {
+    format!("mirror:{hub_run_id}")
+}
+
+/// The run (by its copy's id) and step a shot starting now on the hub is for: the first Shot
 /// step still to do, as the hub counts it (§3.9). `None` when no run is open
 /// or it has no such step.
 #[must_use]
@@ -50,7 +61,7 @@ pub fn mirror_shot_ref(run: &RecipeRunView) -> Option<RunRef> {
             && matches!(s.status, StepStatus::Pending | StepStatus::Current)
     })?;
     Some(RunRef {
-        run_id: run.run_id.clone().filter(|id| !id.is_empty())?,
+        run_id: mirror_run_id(run.run_id.as_deref().filter(|id| !id.trim().is_empty())?),
         step_id: run.steps[i].id.clone(),
         step_no: u32::try_from(i + 1).ok()?,
         step_count: u32::try_from(run.steps.len()).ok()?,
@@ -90,7 +101,7 @@ pub fn mirror_run_record(
     let wall = |ms: u64| i64::try_from(ms).unwrap_or(i64::MAX);
     let parts: Vec<RunPart> = view.steps.iter().map(|s| part(s, shots)).collect();
     Some(RunRecord {
-        id: last.id.clone(),
+        id: mirror_run_id(&last.id),
         recipe_id: view.recipe_id.clone(),
         recipe_name: view.recipe_name.clone(),
         recipe: RecipeEntry::Opaque(json!({"id": view.recipe_id, "name": view.recipe_name})),
@@ -251,8 +262,9 @@ mod tests {
         (closed.expect("closed"), (*last).clone())
     }
 
-    /// What the remote can know is what the hub recorded: which run, when,
-    /// how it ended and what became of each step.
+    /// What the remote can know is what the hub recorded: which recipe, when,
+    /// how it ended and what became of each step. Under an id of its own: the
+    /// store keeps the later version of an id, and the hub's record must stay.
     #[test]
     fn the_copy_agrees_with_the_hubs_own_record() {
         for (then, status) in [
@@ -267,9 +279,11 @@ mod tests {
             let copy = RunRecord::from_value(serde_json::from_str(&text).unwrap()).unwrap();
             assert!(copy.mirror && !hub.mirror);
             assert_eq!(
-                (&copy.id, &copy.recipe_id, &copy.recipe_name, &copy.status),
-                (&hub.id, &hub.recipe_id, &hub.recipe_name, &hub.status)
+                (&copy.recipe_id, &copy.recipe_name, &copy.status),
+                (&hub.recipe_id, &hub.recipe_name, &hub.status)
             );
+            assert_eq!(copy.id, mirror_run_id(&hub.id));
+            assert_ne!(copy.id, hub.id);
             assert_eq!(
                 (copy.started_at, copy.ended_at),
                 (hub.started_at, hub.ended_at)

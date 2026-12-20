@@ -1,1599 +1,1599 @@
 {
-  "fn": "mirror_run_record",
-  "cases": [
-    {
-      "name": "A finished drink with this remote's copy of its shot",
-      "input": {
-        "lastRun": {
-          "id": "run:two",
-          "view": {
-            "runId": "run:two",
-            "recipeId": "recipe:white",
-            "recipeName": "Example white",
-            "phase": "done",
-            "page": "espresso",
-            "weighsOn": "cupScale",
-            "current": null,
-            "steps": [
-              {
-                "id": "s_shot0001",
-                "number": 1,
-                "group": "machine",
-                "kind": "shot",
-                "glyph": "shot",
-                "label": "Shot",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "18 → 36 g",
-                "secondary": "Example",
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "shot",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "shot",
-                  "content": {
-                    "profileId": "profile:example",
-                    "profileName": "Example",
-                    "beanProfile": false,
-                    "doseG": 18.0,
-                    "yieldTarget": {
-                      "mode": "grams",
-                      "value": 36.0
-                    },
-                    "tempOffsetC": null,
-                    "preinfS": null
-                  }
-                }
-              },
-              {
-                "id": "s_steam001",
-                "number": 2,
-                "group": "machine",
-                "kind": "steam",
-                "glyph": "steam",
-                "label": "Steam",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "130 g",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "steam",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": null
-              },
-              {
-                "id": "s_water001",
-                "number": 3,
-                "group": "machine",
-                "kind": "water",
-                "glyph": "water",
-                "label": "Hot water",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "100 g",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "steam",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "skipped",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": null
-              },
-              {
-                "id": "s_wait0001",
-                "number": 4,
-                "group": "hand",
-                "kind": "wait",
-                "glyph": "wait",
-                "label": "Let it cool",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "1:00",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "timer",
-                    "content": {
-                      "s": 60
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": true
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "hand",
-                  "content": {
-                    "kind": "wait",
-                    "target": null,
-                    "contents": null,
-                    "durationS": 60,
-                    "advance": "manual",
-                    "vesselId": null
-                  }
-                }
-              }
-            ],
-            "clock": {
-              "elapsedMs": 180000,
-              "atMs": 0,
-              "running": false
-            },
-            "stepClock": null,
-            "holds": {
-              "de1Awake": true,
-              "saver": true,
-              "screen": true,
-              "screenUntilMs": null,
-              "keepAlive": true,
-              "flashBlocked": true,
-              "reloadWaits": true
-            },
-            "nextWakeMs": null,
-            "done": null,
-            "detachOffer": null,
-            "startNote": null
-          },
-          "endedAtMs": 1796000300000
-        },
-        "shots": [
-          {
-            "stepId": "s_shot0001",
-            "shotId": "shot-a"
-          }
-        ],
-        "seenAtMs": 1796000300500
-      },
-      "expected": {
-        "id": "run:two",
-        "recipeId": "recipe:white",
-        "recipeName": "Example white",
-        "recipe": {
-          "id": "recipe:white",
-          "name": "Example white"
-        },
-        "drinker": null,
-        "startedAt": 1796000120000,
-        "endedAt": 1796000300000,
-        "status": "complete",
-        "endReason": "done",
-        "parts": [
-          {
-            "kind": "shot",
-            "stepId": "s_shot0001",
-            "status": "done",
-            "measured": [],
-            "shotId": "shot-a"
-          },
-          {
-            "kind": "steam",
-            "stepId": "s_steam001",
-            "status": "done",
-            "measured": [],
-            "targetG": null,
-            "weighedG": null,
-            "setS": null,
-            "ranS": null,
-            "timeSource": null,
-            "milk": null,
-            "finishC": null,
-            "finishMeasuredC": null,
-            "vesselId": null
-          },
-          {
-            "kind": "water",
-            "stepId": "s_water001",
-            "status": "skipped",
-            "measured": [],
-            "askedG": null,
-            "basis": null,
-            "measuredG": null,
-            "source": null,
-            "tempC": null
-          },
-          {
-            "kind": "manual",
-            "stepId": "s_wait0001",
-            "status": "done",
-            "measured": [],
-            "title": "Let it cool",
-            "target": null,
-            "reachedG": null,
-            "tookS": null
-          }
-        ],
-        "measured": [],
-        "mirror": true,
-        "updatedAt": 1796000300001
-      }
-    },
-    {
-      "name": "The remote was away: no copies, the same record but for its version",
-      "input": {
-        "lastRun": {
-          "id": "run:two",
-          "view": {
-            "runId": "run:two",
-            "recipeId": "recipe:white",
-            "recipeName": "Example white",
-            "phase": "done",
-            "page": "espresso",
-            "weighsOn": "cupScale",
-            "current": null,
-            "steps": [
-              {
-                "id": "s_shot0001",
-                "number": 1,
-                "group": "machine",
-                "kind": "shot",
-                "glyph": "shot",
-                "label": "Shot",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "18 → 36 g",
-                "secondary": "Example",
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "shot",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "shot",
-                  "content": {
-                    "profileId": "profile:example",
-                    "profileName": "Example",
-                    "beanProfile": false,
-                    "doseG": 18.0,
-                    "yieldTarget": {
-                      "mode": "grams",
-                      "value": 36.0
-                    },
-                    "tempOffsetC": null,
-                    "preinfS": null
-                  }
-                }
-              },
-              {
-                "id": "s_steam001",
-                "number": 2,
-                "group": "machine",
-                "kind": "steam",
-                "glyph": "steam",
-                "label": "Steam",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "130 g",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "steam",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": null
-              },
-              {
-                "id": "s_water001",
-                "number": 3,
-                "group": "machine",
-                "kind": "water",
-                "glyph": "water",
-                "label": "Hot water",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "100 g",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "steam",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "skipped",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": null
-              },
-              {
-                "id": "s_wait0001",
-                "number": 4,
-                "group": "hand",
-                "kind": "wait",
-                "glyph": "wait",
-                "label": "Let it cool",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "1:00",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "timer",
-                    "content": {
-                      "s": 60
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": true
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "hand",
-                  "content": {
-                    "kind": "wait",
-                    "target": null,
-                    "contents": null,
-                    "durationS": 60,
-                    "advance": "manual",
-                    "vesselId": null
-                  }
-                }
-              }
-            ],
-            "clock": {
-              "elapsedMs": 180000,
-              "atMs": 0,
-              "running": false
-            },
-            "stepClock": null,
-            "holds": {
-              "de1Awake": true,
-              "saver": true,
-              "screen": true,
-              "screenUntilMs": null,
-              "keepAlive": true,
-              "flashBlocked": true,
-              "reloadWaits": true
-            },
-            "nextWakeMs": null,
-            "done": null,
-            "detachOffer": null,
-            "startNote": null
-          },
-          "endedAtMs": 1796000300000
-        },
-        "shots": [],
-        "seenAtMs": 1796001200000
-      },
-      "expected": {
-        "id": "run:two",
-        "recipeId": "recipe:white",
-        "recipeName": "Example white",
-        "recipe": {
-          "id": "recipe:white",
-          "name": "Example white"
-        },
-        "drinker": null,
-        "startedAt": 1796000120000,
-        "endedAt": 1796000300000,
-        "status": "complete",
-        "endReason": "done",
-        "parts": [
-          {
-            "kind": "shot",
-            "stepId": "s_shot0001",
-            "status": "done",
-            "measured": [],
-            "shotId": null
-          },
-          {
-            "kind": "steam",
-            "stepId": "s_steam001",
-            "status": "done",
-            "measured": [],
-            "targetG": null,
-            "weighedG": null,
-            "setS": null,
-            "ranS": null,
-            "timeSource": null,
-            "milk": null,
-            "finishC": null,
-            "finishMeasuredC": null,
-            "vesselId": null
-          },
-          {
-            "kind": "water",
-            "stepId": "s_water001",
-            "status": "skipped",
-            "measured": [],
-            "askedG": null,
-            "basis": null,
-            "measuredG": null,
-            "source": null,
-            "tempC": null
-          },
-          {
-            "kind": "manual",
-            "stepId": "s_wait0001",
-            "status": "done",
-            "measured": [],
-            "title": "Let it cool",
-            "target": null,
-            "reachedG": null,
-            "tookS": null
-          }
-        ],
-        "measured": [],
-        "mirror": true,
-        "updatedAt": 1796000300000
-      }
-    },
-    {
-      "name": "Ended early: partial, with its steps as they were left",
-      "input": {
-        "lastRun": {
-          "id": "run:two",
-          "view": {
-            "runId": "run:two",
-            "recipeId": "recipe:white",
-            "recipeName": "Example white",
-            "phase": "ended",
-            "page": "espresso",
-            "weighsOn": "cupScale",
-            "current": null,
-            "steps": [
-              {
-                "id": "s_wait0001",
-                "number": 1,
-                "group": "hand",
-                "kind": "wait",
-                "glyph": "wait",
-                "label": "Wait",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "1:00",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "timer",
-                    "content": {
-                      "s": 60
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": true
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "hand",
-                  "content": {
-                    "kind": "wait",
-                    "target": null,
-                    "contents": null,
-                    "durationS": 60,
-                    "advance": "manual",
-                    "vesselId": null
-                  }
-                }
-              },
-              {
-                "id": "s_shot0001",
-                "number": 2,
-                "group": "machine",
-                "kind": "shot",
-                "glyph": "shot",
-                "label": "Shot",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "18 → 36 g",
-                "secondary": "Example",
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "shot",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "unconfirmed",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "shot",
-                  "content": {
-                    "profileId": "profile:example",
-                    "profileName": "Example",
-                    "beanProfile": false,
-                    "doseG": 18.0,
-                    "yieldTarget": {
-                      "mode": "grams",
-                      "value": 36.0
-                    },
-                    "tempOffsetC": null,
-                    "preinfS": null
-                  }
-                }
-              },
-              {
-                "id": "s_shot0002",
-                "number": 3,
-                "group": "machine",
-                "kind": "shot",
-                "glyph": "shot",
-                "label": "Shot",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "18 → 36 g",
-                "secondary": "Example",
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "shot",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "notRun",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "shot",
-                  "content": {
-                    "profileId": "profile:example",
-                    "profileName": "Example",
-                    "beanProfile": false,
-                    "doseG": 18.0,
-                    "yieldTarget": {
-                      "mode": "grams",
-                      "value": 36.0
-                    },
-                    "tempOffsetC": null,
-                    "preinfS": null
-                  }
-                }
-              }
-            ],
-            "clock": {
-              "elapsedMs": 60000,
-              "atMs": 0,
-              "running": false
-            },
-            "stepClock": null,
-            "holds": {
-              "de1Awake": true,
-              "saver": true,
-              "screen": true,
-              "screenUntilMs": null,
-              "keepAlive": true,
-              "flashBlocked": true,
-              "reloadWaits": true
-            },
-            "nextWakeMs": null,
-            "done": null,
-            "detachOffer": null,
-            "startNote": null
-          },
-          "endedAtMs": 1796000300000
-        },
-        "shots": [],
-        "seenAtMs": 1796000300000
-      },
-      "expected": {
-        "id": "run:two",
-        "recipeId": "recipe:white",
-        "recipeName": "Example white",
-        "recipe": {
-          "id": "recipe:white",
-          "name": "Example white"
-        },
-        "drinker": null,
-        "startedAt": 1796000240000,
-        "endedAt": 1796000300000,
-        "status": "partial",
-        "endReason": null,
-        "parts": [
-          {
-            "kind": "manual",
-            "stepId": "s_wait0001",
-            "status": "done",
-            "measured": [],
-            "title": "Wait",
-            "target": null,
-            "reachedG": null,
-            "tookS": null
-          },
-          {
-            "kind": "shot",
-            "stepId": "s_shot0001",
-            "status": "unconfirmed",
-            "measured": [],
-            "shotId": null
-          },
-          {
-            "kind": "shot",
-            "stepId": "s_shot0002",
-            "status": "notRun",
-            "measured": [],
-            "shotId": null
-          }
-        ],
-        "measured": [],
-        "mirror": true,
-        "updatedAt": 1796000300000
-      }
-    },
-    {
-      "name": "A redone step keeps its last shot; a shot of no step here is left out",
-      "input": {
-        "lastRun": {
-          "id": "run:two",
-          "view": {
-            "runId": "run:two",
-            "recipeId": "recipe:white",
-            "recipeName": "Example white",
-            "phase": "done",
-            "page": "espresso",
-            "weighsOn": "cupScale",
-            "current": null,
-            "steps": [
-              {
-                "id": "s_wait0001",
-                "number": 1,
-                "group": "hand",
-                "kind": "wait",
-                "glyph": "wait",
-                "label": "Wait",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "1:00",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "timer",
-                    "content": {
-                      "s": 60
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": true
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "hand",
-                  "content": {
-                    "kind": "wait",
-                    "target": null,
-                    "contents": null,
-                    "durationS": 60,
-                    "advance": "manual",
-                    "vesselId": null
-                  }
-                }
-              },
-              {
-                "id": "s_shot0001",
-                "number": 2,
-                "group": "machine",
-                "kind": "shot",
-                "glyph": "shot",
-                "label": "Shot",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "18 → 36 g",
-                "secondary": "Example",
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "shot",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "redone",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "shot",
-                  "content": {
-                    "profileId": "profile:example",
-                    "profileName": "Example",
-                    "beanProfile": false,
-                    "doseG": 18.0,
-                    "yieldTarget": {
-                      "mode": "grams",
-                      "value": 36.0
-                    },
-                    "tempOffsetC": null,
-                    "preinfS": null
-                  }
-                }
-              },
-              {
-                "id": "s_shot0002",
-                "number": 3,
-                "group": "machine",
-                "kind": "shot",
-                "glyph": "shot",
-                "label": "Shot",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "18 → 36 g",
-                "secondary": "Example",
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "shot",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "shot",
-                  "content": {
-                    "profileId": "profile:example",
-                    "profileName": "Example",
-                    "beanProfile": false,
-                    "doseG": 18.0,
-                    "yieldTarget": {
-                      "mode": "grams",
-                      "value": 36.0
-                    },
-                    "tempOffsetC": null,
-                    "preinfS": null
-                  }
-                }
-              }
-            ],
-            "clock": {
-              "elapsedMs": 240000,
-              "atMs": 0,
-              "running": false
-            },
-            "stepClock": null,
-            "holds": {
-              "de1Awake": true,
-              "saver": true,
-              "screen": true,
-              "screenUntilMs": null,
-              "keepAlive": true,
-              "flashBlocked": true,
-              "reloadWaits": true
-            },
-            "nextWakeMs": null,
-            "done": null,
-            "detachOffer": null,
-            "startNote": null
-          },
-          "endedAtMs": 1796000300000
-        },
-        "shots": [
-          {
-            "stepId": "s_shot0001",
-            "shotId": "shot-a"
-          },
-          {
-            "stepId": "s_shot0001",
-            "shotId": "shot-b"
-          },
-          {
-            "stepId": "s_shot0002",
-            "shotId": "shot-c"
-          },
-          {
-            "stepId": "s_gone0001",
-            "shotId": "shot-d"
-          }
-        ],
-        "seenAtMs": 1796000300000
-      },
-      "expected": {
-        "id": "run:two",
-        "recipeId": "recipe:white",
-        "recipeName": "Example white",
-        "recipe": {
-          "id": "recipe:white",
-          "name": "Example white"
-        },
-        "drinker": null,
-        "startedAt": 1796000060000,
-        "endedAt": 1796000300000,
-        "status": "complete",
-        "endReason": "done",
-        "parts": [
-          {
-            "kind": "manual",
-            "stepId": "s_wait0001",
-            "status": "done",
-            "measured": [],
-            "title": "Wait",
-            "target": null,
-            "reachedG": null,
-            "tookS": null
-          },
-          {
-            "kind": "shot",
-            "stepId": "s_shot0001",
-            "status": "redone",
-            "measured": [],
-            "shotId": "shot-b"
-          },
-          {
-            "kind": "shot",
-            "stepId": "s_shot0002",
-            "status": "done",
-            "measured": [],
-            "shotId": "shot-c"
-          }
-        ],
-        "measured": [],
-        "mirror": true,
-        "updatedAt": 1796000300004
-      }
-    },
-    {
-      "name": "A hub that doesn't say when it ended: when it was seen here",
-      "input": {
-        "lastRun": {
-          "id": "run:two",
-          "view": {
-            "runId": "run:two",
-            "recipeId": "recipe:white",
-            "recipeName": "Example white",
-            "phase": "done",
-            "page": "espresso",
-            "weighsOn": "cupScale",
-            "current": null,
-            "steps": [
-              {
-                "id": "s_shot0001",
-                "number": 1,
-                "group": "machine",
-                "kind": "shot",
-                "glyph": "shot",
-                "label": "Shot",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "18 → 36 g",
-                "secondary": "Example",
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "shot",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "shot",
-                  "content": {
-                    "profileId": "profile:example",
-                    "profileName": "Example",
-                    "beanProfile": false,
-                    "doseG": 18.0,
-                    "yieldTarget": {
-                      "mode": "grams",
-                      "value": 36.0
-                    },
-                    "tempOffsetC": null,
-                    "preinfS": null
-                  }
-                }
-              }
-            ],
-            "clock": {
-              "elapsedMs": 30000,
-              "atMs": 0,
-              "running": false
-            },
-            "stepClock": null,
-            "holds": {
-              "de1Awake": true,
-              "saver": true,
-              "screen": true,
-              "screenUntilMs": null,
-              "keepAlive": true,
-              "flashBlocked": true,
-              "reloadWaits": true
-            },
-            "nextWakeMs": null,
-            "done": null,
-            "detachOffer": null,
-            "startNote": null
-          }
-        },
-        "shots": [],
-        "seenAtMs": 1796000300500
-      },
-      "expected": {
-        "id": "run:two",
-        "recipeId": "recipe:white",
-        "recipeName": "Example white",
-        "recipe": {
-          "id": "recipe:white",
-          "name": "Example white"
-        },
-        "drinker": null,
-        "startedAt": 1796000270500,
-        "endedAt": 1796000300500,
-        "status": "complete",
-        "endReason": "done",
-        "parts": [
-          {
-            "kind": "shot",
-            "stepId": "s_shot0001",
-            "status": "done",
-            "measured": [],
-            "shotId": null
-          }
-        ],
-        "measured": [],
-        "mirror": true,
-        "updatedAt": 1796000300500
-      }
-    },
-    {
-      "name": "A step made on a newer Crema keeps its words",
-      "input": {
-        "lastRun": {
-          "id": "run:two",
-          "view": {
-            "runId": "run:two",
-            "recipeId": "recipe:white",
-            "recipeName": "Example white",
-            "phase": "done",
-            "page": "espresso",
-            "weighsOn": "cupScale",
-            "current": null,
-            "steps": [
-              {
-                "id": "s_shot0001",
-                "number": 1,
-                "group": "machine",
-                "kind": "shot",
-                "glyph": "shot",
-                "label": "Shot",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "18 → 36 g",
-                "secondary": "Example",
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "shot",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "shot",
-                  "content": {
-                    "profileId": "profile:example",
-                    "profileName": "Example",
-                    "beanProfile": false,
-                    "doseG": 18.0,
-                    "yieldTarget": {
-                      "mode": "grams",
-                      "value": 36.0
-                    },
-                    "tempOffsetC": null,
-                    "preinfS": null
-                  }
-                }
-              },
-              {
-                "id": "s_froth001",
-                "number": 2,
-                "group": "hand",
-                "kind": "froth",
-                "glyph": "wait",
-                "label": "Froth",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "1:00",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "froth"
-                  }
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "hand",
-                  "content": {
-                    "kind": "wait",
-                    "target": null,
-                    "contents": null,
-                    "durationS": 60,
-                    "advance": "manual",
-                    "vesselId": null
-                  }
-                }
-              }
-            ],
-            "clock": {
-              "elapsedMs": 90000,
-              "atMs": 0,
-              "running": false
-            },
-            "stepClock": null,
-            "holds": {
-              "de1Awake": true,
-              "saver": true,
-              "screen": true,
-              "screenUntilMs": null,
-              "keepAlive": true,
-              "flashBlocked": true,
-              "reloadWaits": true
-            },
-            "nextWakeMs": null,
-            "done": null,
-            "detachOffer": null,
-            "startNote": null
-          },
-          "endedAtMs": 1796000300000
-        },
-        "shots": [],
-        "seenAtMs": 1796000300000
-      },
-      "expected": {
-        "id": "run:two",
-        "recipeId": "recipe:white",
-        "recipeName": "Example white",
-        "recipe": {
-          "id": "recipe:white",
-          "name": "Example white"
-        },
-        "drinker": null,
-        "startedAt": 1796000210000,
-        "endedAt": 1796000300000,
-        "status": "complete",
-        "endReason": "done",
-        "parts": [
-          {
-            "kind": "shot",
-            "stepId": "s_shot0001",
-            "status": "done",
-            "measured": [],
-            "shotId": null
-          },
-          {
-            "kind": "manual",
-            "stepId": "s_froth001",
-            "status": "done",
-            "measured": [],
-            "title": "Froth",
-            "target": null,
-            "reachedG": null,
-            "tookS": null
-          }
-        ],
-        "measured": [],
-        "mirror": true,
-        "updatedAt": 1796000300000
-      }
-    },
-    {
-      "name": "A view that isn't a closed run's",
-      "input": {
-        "lastRun": {
-          "id": "run:two",
-          "view": {
-            "runId": "run:two",
-            "recipeId": "recipe:white",
-            "recipeName": "Example white",
-            "phase": "running",
-            "page": "espresso",
-            "weighsOn": "cupScale",
-            "current": null,
-            "steps": [
-              {
-                "id": "s_shot0001",
-                "number": 1,
-                "group": "machine",
-                "kind": "shot",
-                "glyph": "shot",
-                "label": "Shot",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "18 → 36 g",
-                "secondary": "Example",
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "shot",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "shot",
-                  "content": {
-                    "profileId": "profile:example",
-                    "profileName": "Example",
-                    "beanProfile": false,
-                    "doseG": 18.0,
-                    "yieldTarget": {
-                      "mode": "grams",
-                      "value": 36.0
-                    },
-                    "tempOffsetC": null,
-                    "preinfS": null
-                  }
-                }
-              },
-              {
-                "id": "s_steam001",
-                "number": 2,
-                "group": "machine",
-                "kind": "steam",
-                "glyph": "steam",
-                "label": "Steam",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "130 g",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "steam",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": null
-              },
-              {
-                "id": "s_water001",
-                "number": 3,
-                "group": "machine",
-                "kind": "water",
-                "glyph": "water",
-                "label": "Hot water",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "100 g",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "machineSession",
-                    "content": {
-                      "session": "steam",
-                      "minS": null
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": false
-                },
-                "progress": null,
-                "status": "skipped",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": null
-              },
-              {
-                "id": "s_wait0001",
-                "number": 4,
-                "group": "hand",
-                "kind": "wait",
-                "glyph": "wait",
-                "label": "Let it cool",
-                "labelIsDefault": true,
-                "prep": null,
-                "body": null,
-                "primary": "1:00",
-                "secondary": null,
-                "target": null,
-                "ends": {
-                  "rule": {
-                    "type": "timer",
-                    "content": {
-                      "s": 60
-                    }
-                  },
-                  "stopPouring": null,
-                  "expectedS": null,
-                  "holdsForTap": true
-                },
-                "progress": null,
-                "status": "done",
-                "actions": {
-                  "next": false,
-                  "skip": false,
-                  "back": false,
-                  "redo": false,
-                  "markDone": false
-                },
-                "refusalNote": null,
-                "note": null,
-                "issues": [],
-                "detail": {
-                  "type": "hand",
-                  "content": {
-                    "kind": "wait",
-                    "target": null,
-                    "contents": null,
-                    "durationS": 60,
-                    "advance": "manual",
-                    "vesselId": null
-                  }
-                }
-              }
-            ],
-            "clock": {
-              "elapsedMs": 1000,
-              "atMs": 0,
-              "running": false
-            },
-            "stepClock": null,
-            "holds": {
-              "de1Awake": true,
-              "saver": true,
-              "screen": true,
-              "screenUntilMs": null,
-              "keepAlive": true,
-              "flashBlocked": true,
-              "reloadWaits": true
-            },
-            "nextWakeMs": null,
-            "done": null,
-            "detachOffer": null,
-            "startNote": null
-          },
-          "endedAtMs": 1796000300000
-        },
-        "shots": [],
-        "seenAtMs": 1796000300000
-      },
-      "expected": null
-    },
-    {
-      "name": "A last run without its view",
-      "input": {
-        "lastRun": {
-          "id": "run:two"
-        },
-        "shots": [],
-        "seenAtMs": 1796000300000
-      },
-      "expected": null
-    },
-    {
-      "name": "No last run",
-      "input": {
-        "lastRun": null,
-        "shots": [],
-        "seenAtMs": 1796000300000
-      },
-      "expected": null
-    }
-  ]
+	"fn": "mirror_run_record",
+	"cases": [
+		{
+			"name": "A finished drink with this remote's copy of its shot",
+			"input": {
+				"lastRun": {
+					"id": "run:two",
+					"view": {
+						"runId": "run:two",
+						"recipeId": "recipe:white",
+						"recipeName": "Example white",
+						"phase": "done",
+						"page": "espresso",
+						"weighsOn": "cupScale",
+						"current": null,
+						"steps": [
+							{
+								"id": "s_shot0001",
+								"number": 1,
+								"group": "machine",
+								"kind": "shot",
+								"glyph": "shot",
+								"label": "Shot",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "18 → 36 g",
+								"secondary": "Example",
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "shot",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "shot",
+									"content": {
+										"profileId": "profile:example",
+										"profileName": "Example",
+										"beanProfile": false,
+										"doseG": 18.0,
+										"yieldTarget": {
+											"mode": "grams",
+											"value": 36.0
+										},
+										"tempOffsetC": null,
+										"preinfS": null
+									}
+								}
+							},
+							{
+								"id": "s_steam001",
+								"number": 2,
+								"group": "machine",
+								"kind": "steam",
+								"glyph": "steam",
+								"label": "Steam",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "130 g",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "steam",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": null
+							},
+							{
+								"id": "s_water001",
+								"number": 3,
+								"group": "machine",
+								"kind": "water",
+								"glyph": "water",
+								"label": "Hot water",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "100 g",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "steam",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "skipped",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": null
+							},
+							{
+								"id": "s_wait0001",
+								"number": 4,
+								"group": "hand",
+								"kind": "wait",
+								"glyph": "wait",
+								"label": "Let it cool",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "1:00",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "timer",
+										"content": {
+											"s": 60
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": true
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "hand",
+									"content": {
+										"kind": "wait",
+										"target": null,
+										"contents": null,
+										"durationS": 60,
+										"advance": "manual",
+										"vesselId": null
+									}
+								}
+							}
+						],
+						"clock": {
+							"elapsedMs": 180000,
+							"atMs": 0,
+							"running": false
+						},
+						"stepClock": null,
+						"holds": {
+							"de1Awake": true,
+							"saver": true,
+							"screen": true,
+							"screenUntilMs": null,
+							"keepAlive": true,
+							"flashBlocked": true,
+							"reloadWaits": true
+						},
+						"nextWakeMs": null,
+						"done": null,
+						"detachOffer": null,
+						"startNote": null
+					},
+					"endedAtMs": 1796000300000
+				},
+				"shots": [
+					{
+						"stepId": "s_shot0001",
+						"shotId": "shot-a"
+					}
+				],
+				"seenAtMs": 1796000300500
+			},
+			"expected": {
+				"id": "mirror:run:two",
+				"recipeId": "recipe:white",
+				"recipeName": "Example white",
+				"recipe": {
+					"id": "recipe:white",
+					"name": "Example white"
+				},
+				"drinker": null,
+				"startedAt": 1796000120000,
+				"endedAt": 1796000300000,
+				"status": "complete",
+				"endReason": "done",
+				"parts": [
+					{
+						"kind": "shot",
+						"stepId": "s_shot0001",
+						"status": "done",
+						"measured": [],
+						"shotId": "shot-a"
+					},
+					{
+						"kind": "steam",
+						"stepId": "s_steam001",
+						"status": "done",
+						"measured": [],
+						"targetG": null,
+						"weighedG": null,
+						"setS": null,
+						"ranS": null,
+						"timeSource": null,
+						"milk": null,
+						"finishC": null,
+						"finishMeasuredC": null,
+						"vesselId": null
+					},
+					{
+						"kind": "water",
+						"stepId": "s_water001",
+						"status": "skipped",
+						"measured": [],
+						"askedG": null,
+						"basis": null,
+						"measuredG": null,
+						"source": null,
+						"tempC": null
+					},
+					{
+						"kind": "manual",
+						"stepId": "s_wait0001",
+						"status": "done",
+						"measured": [],
+						"title": "Let it cool",
+						"target": null,
+						"reachedG": null,
+						"tookS": null
+					}
+				],
+				"measured": [],
+				"mirror": true,
+				"updatedAt": 1796000300001
+			}
+		},
+		{
+			"name": "The remote was away: no copies, the same record but for its version",
+			"input": {
+				"lastRun": {
+					"id": "run:two",
+					"view": {
+						"runId": "run:two",
+						"recipeId": "recipe:white",
+						"recipeName": "Example white",
+						"phase": "done",
+						"page": "espresso",
+						"weighsOn": "cupScale",
+						"current": null,
+						"steps": [
+							{
+								"id": "s_shot0001",
+								"number": 1,
+								"group": "machine",
+								"kind": "shot",
+								"glyph": "shot",
+								"label": "Shot",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "18 → 36 g",
+								"secondary": "Example",
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "shot",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "shot",
+									"content": {
+										"profileId": "profile:example",
+										"profileName": "Example",
+										"beanProfile": false,
+										"doseG": 18.0,
+										"yieldTarget": {
+											"mode": "grams",
+											"value": 36.0
+										},
+										"tempOffsetC": null,
+										"preinfS": null
+									}
+								}
+							},
+							{
+								"id": "s_steam001",
+								"number": 2,
+								"group": "machine",
+								"kind": "steam",
+								"glyph": "steam",
+								"label": "Steam",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "130 g",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "steam",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": null
+							},
+							{
+								"id": "s_water001",
+								"number": 3,
+								"group": "machine",
+								"kind": "water",
+								"glyph": "water",
+								"label": "Hot water",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "100 g",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "steam",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "skipped",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": null
+							},
+							{
+								"id": "s_wait0001",
+								"number": 4,
+								"group": "hand",
+								"kind": "wait",
+								"glyph": "wait",
+								"label": "Let it cool",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "1:00",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "timer",
+										"content": {
+											"s": 60
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": true
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "hand",
+									"content": {
+										"kind": "wait",
+										"target": null,
+										"contents": null,
+										"durationS": 60,
+										"advance": "manual",
+										"vesselId": null
+									}
+								}
+							}
+						],
+						"clock": {
+							"elapsedMs": 180000,
+							"atMs": 0,
+							"running": false
+						},
+						"stepClock": null,
+						"holds": {
+							"de1Awake": true,
+							"saver": true,
+							"screen": true,
+							"screenUntilMs": null,
+							"keepAlive": true,
+							"flashBlocked": true,
+							"reloadWaits": true
+						},
+						"nextWakeMs": null,
+						"done": null,
+						"detachOffer": null,
+						"startNote": null
+					},
+					"endedAtMs": 1796000300000
+				},
+				"shots": [],
+				"seenAtMs": 1796001200000
+			},
+			"expected": {
+				"id": "mirror:run:two",
+				"recipeId": "recipe:white",
+				"recipeName": "Example white",
+				"recipe": {
+					"id": "recipe:white",
+					"name": "Example white"
+				},
+				"drinker": null,
+				"startedAt": 1796000120000,
+				"endedAt": 1796000300000,
+				"status": "complete",
+				"endReason": "done",
+				"parts": [
+					{
+						"kind": "shot",
+						"stepId": "s_shot0001",
+						"status": "done",
+						"measured": [],
+						"shotId": null
+					},
+					{
+						"kind": "steam",
+						"stepId": "s_steam001",
+						"status": "done",
+						"measured": [],
+						"targetG": null,
+						"weighedG": null,
+						"setS": null,
+						"ranS": null,
+						"timeSource": null,
+						"milk": null,
+						"finishC": null,
+						"finishMeasuredC": null,
+						"vesselId": null
+					},
+					{
+						"kind": "water",
+						"stepId": "s_water001",
+						"status": "skipped",
+						"measured": [],
+						"askedG": null,
+						"basis": null,
+						"measuredG": null,
+						"source": null,
+						"tempC": null
+					},
+					{
+						"kind": "manual",
+						"stepId": "s_wait0001",
+						"status": "done",
+						"measured": [],
+						"title": "Let it cool",
+						"target": null,
+						"reachedG": null,
+						"tookS": null
+					}
+				],
+				"measured": [],
+				"mirror": true,
+				"updatedAt": 1796000300000
+			}
+		},
+		{
+			"name": "Ended early: partial, with its steps as they were left",
+			"input": {
+				"lastRun": {
+					"id": "run:two",
+					"view": {
+						"runId": "run:two",
+						"recipeId": "recipe:white",
+						"recipeName": "Example white",
+						"phase": "ended",
+						"page": "espresso",
+						"weighsOn": "cupScale",
+						"current": null,
+						"steps": [
+							{
+								"id": "s_wait0001",
+								"number": 1,
+								"group": "hand",
+								"kind": "wait",
+								"glyph": "wait",
+								"label": "Wait",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "1:00",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "timer",
+										"content": {
+											"s": 60
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": true
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "hand",
+									"content": {
+										"kind": "wait",
+										"target": null,
+										"contents": null,
+										"durationS": 60,
+										"advance": "manual",
+										"vesselId": null
+									}
+								}
+							},
+							{
+								"id": "s_shot0001",
+								"number": 2,
+								"group": "machine",
+								"kind": "shot",
+								"glyph": "shot",
+								"label": "Shot",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "18 → 36 g",
+								"secondary": "Example",
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "shot",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "unconfirmed",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "shot",
+									"content": {
+										"profileId": "profile:example",
+										"profileName": "Example",
+										"beanProfile": false,
+										"doseG": 18.0,
+										"yieldTarget": {
+											"mode": "grams",
+											"value": 36.0
+										},
+										"tempOffsetC": null,
+										"preinfS": null
+									}
+								}
+							},
+							{
+								"id": "s_shot0002",
+								"number": 3,
+								"group": "machine",
+								"kind": "shot",
+								"glyph": "shot",
+								"label": "Shot",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "18 → 36 g",
+								"secondary": "Example",
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "shot",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "notRun",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "shot",
+									"content": {
+										"profileId": "profile:example",
+										"profileName": "Example",
+										"beanProfile": false,
+										"doseG": 18.0,
+										"yieldTarget": {
+											"mode": "grams",
+											"value": 36.0
+										},
+										"tempOffsetC": null,
+										"preinfS": null
+									}
+								}
+							}
+						],
+						"clock": {
+							"elapsedMs": 60000,
+							"atMs": 0,
+							"running": false
+						},
+						"stepClock": null,
+						"holds": {
+							"de1Awake": true,
+							"saver": true,
+							"screen": true,
+							"screenUntilMs": null,
+							"keepAlive": true,
+							"flashBlocked": true,
+							"reloadWaits": true
+						},
+						"nextWakeMs": null,
+						"done": null,
+						"detachOffer": null,
+						"startNote": null
+					},
+					"endedAtMs": 1796000300000
+				},
+				"shots": [],
+				"seenAtMs": 1796000300000
+			},
+			"expected": {
+				"id": "mirror:run:two",
+				"recipeId": "recipe:white",
+				"recipeName": "Example white",
+				"recipe": {
+					"id": "recipe:white",
+					"name": "Example white"
+				},
+				"drinker": null,
+				"startedAt": 1796000240000,
+				"endedAt": 1796000300000,
+				"status": "partial",
+				"endReason": null,
+				"parts": [
+					{
+						"kind": "manual",
+						"stepId": "s_wait0001",
+						"status": "done",
+						"measured": [],
+						"title": "Wait",
+						"target": null,
+						"reachedG": null,
+						"tookS": null
+					},
+					{
+						"kind": "shot",
+						"stepId": "s_shot0001",
+						"status": "unconfirmed",
+						"measured": [],
+						"shotId": null
+					},
+					{
+						"kind": "shot",
+						"stepId": "s_shot0002",
+						"status": "notRun",
+						"measured": [],
+						"shotId": null
+					}
+				],
+				"measured": [],
+				"mirror": true,
+				"updatedAt": 1796000300000
+			}
+		},
+		{
+			"name": "A redone step keeps its last shot; a shot of no step here is left out",
+			"input": {
+				"lastRun": {
+					"id": "run:two",
+					"view": {
+						"runId": "run:two",
+						"recipeId": "recipe:white",
+						"recipeName": "Example white",
+						"phase": "done",
+						"page": "espresso",
+						"weighsOn": "cupScale",
+						"current": null,
+						"steps": [
+							{
+								"id": "s_wait0001",
+								"number": 1,
+								"group": "hand",
+								"kind": "wait",
+								"glyph": "wait",
+								"label": "Wait",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "1:00",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "timer",
+										"content": {
+											"s": 60
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": true
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "hand",
+									"content": {
+										"kind": "wait",
+										"target": null,
+										"contents": null,
+										"durationS": 60,
+										"advance": "manual",
+										"vesselId": null
+									}
+								}
+							},
+							{
+								"id": "s_shot0001",
+								"number": 2,
+								"group": "machine",
+								"kind": "shot",
+								"glyph": "shot",
+								"label": "Shot",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "18 → 36 g",
+								"secondary": "Example",
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "shot",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "redone",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "shot",
+									"content": {
+										"profileId": "profile:example",
+										"profileName": "Example",
+										"beanProfile": false,
+										"doseG": 18.0,
+										"yieldTarget": {
+											"mode": "grams",
+											"value": 36.0
+										},
+										"tempOffsetC": null,
+										"preinfS": null
+									}
+								}
+							},
+							{
+								"id": "s_shot0002",
+								"number": 3,
+								"group": "machine",
+								"kind": "shot",
+								"glyph": "shot",
+								"label": "Shot",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "18 → 36 g",
+								"secondary": "Example",
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "shot",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "shot",
+									"content": {
+										"profileId": "profile:example",
+										"profileName": "Example",
+										"beanProfile": false,
+										"doseG": 18.0,
+										"yieldTarget": {
+											"mode": "grams",
+											"value": 36.0
+										},
+										"tempOffsetC": null,
+										"preinfS": null
+									}
+								}
+							}
+						],
+						"clock": {
+							"elapsedMs": 240000,
+							"atMs": 0,
+							"running": false
+						},
+						"stepClock": null,
+						"holds": {
+							"de1Awake": true,
+							"saver": true,
+							"screen": true,
+							"screenUntilMs": null,
+							"keepAlive": true,
+							"flashBlocked": true,
+							"reloadWaits": true
+						},
+						"nextWakeMs": null,
+						"done": null,
+						"detachOffer": null,
+						"startNote": null
+					},
+					"endedAtMs": 1796000300000
+				},
+				"shots": [
+					{
+						"stepId": "s_shot0001",
+						"shotId": "shot-a"
+					},
+					{
+						"stepId": "s_shot0001",
+						"shotId": "shot-b"
+					},
+					{
+						"stepId": "s_shot0002",
+						"shotId": "shot-c"
+					},
+					{
+						"stepId": "s_gone0001",
+						"shotId": "shot-d"
+					}
+				],
+				"seenAtMs": 1796000300000
+			},
+			"expected": {
+				"id": "mirror:run:two",
+				"recipeId": "recipe:white",
+				"recipeName": "Example white",
+				"recipe": {
+					"id": "recipe:white",
+					"name": "Example white"
+				},
+				"drinker": null,
+				"startedAt": 1796000060000,
+				"endedAt": 1796000300000,
+				"status": "complete",
+				"endReason": "done",
+				"parts": [
+					{
+						"kind": "manual",
+						"stepId": "s_wait0001",
+						"status": "done",
+						"measured": [],
+						"title": "Wait",
+						"target": null,
+						"reachedG": null,
+						"tookS": null
+					},
+					{
+						"kind": "shot",
+						"stepId": "s_shot0001",
+						"status": "redone",
+						"measured": [],
+						"shotId": "shot-b"
+					},
+					{
+						"kind": "shot",
+						"stepId": "s_shot0002",
+						"status": "done",
+						"measured": [],
+						"shotId": "shot-c"
+					}
+				],
+				"measured": [],
+				"mirror": true,
+				"updatedAt": 1796000300004
+			}
+		},
+		{
+			"name": "A hub that doesn't say when it ended: when it was seen here",
+			"input": {
+				"lastRun": {
+					"id": "run:two",
+					"view": {
+						"runId": "run:two",
+						"recipeId": "recipe:white",
+						"recipeName": "Example white",
+						"phase": "done",
+						"page": "espresso",
+						"weighsOn": "cupScale",
+						"current": null,
+						"steps": [
+							{
+								"id": "s_shot0001",
+								"number": 1,
+								"group": "machine",
+								"kind": "shot",
+								"glyph": "shot",
+								"label": "Shot",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "18 → 36 g",
+								"secondary": "Example",
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "shot",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "shot",
+									"content": {
+										"profileId": "profile:example",
+										"profileName": "Example",
+										"beanProfile": false,
+										"doseG": 18.0,
+										"yieldTarget": {
+											"mode": "grams",
+											"value": 36.0
+										},
+										"tempOffsetC": null,
+										"preinfS": null
+									}
+								}
+							}
+						],
+						"clock": {
+							"elapsedMs": 30000,
+							"atMs": 0,
+							"running": false
+						},
+						"stepClock": null,
+						"holds": {
+							"de1Awake": true,
+							"saver": true,
+							"screen": true,
+							"screenUntilMs": null,
+							"keepAlive": true,
+							"flashBlocked": true,
+							"reloadWaits": true
+						},
+						"nextWakeMs": null,
+						"done": null,
+						"detachOffer": null,
+						"startNote": null
+					}
+				},
+				"shots": [],
+				"seenAtMs": 1796000300500
+			},
+			"expected": {
+				"id": "mirror:run:two",
+				"recipeId": "recipe:white",
+				"recipeName": "Example white",
+				"recipe": {
+					"id": "recipe:white",
+					"name": "Example white"
+				},
+				"drinker": null,
+				"startedAt": 1796000270500,
+				"endedAt": 1796000300500,
+				"status": "complete",
+				"endReason": "done",
+				"parts": [
+					{
+						"kind": "shot",
+						"stepId": "s_shot0001",
+						"status": "done",
+						"measured": [],
+						"shotId": null
+					}
+				],
+				"measured": [],
+				"mirror": true,
+				"updatedAt": 1796000300500
+			}
+		},
+		{
+			"name": "A step made on a newer Crema keeps its words",
+			"input": {
+				"lastRun": {
+					"id": "run:two",
+					"view": {
+						"runId": "run:two",
+						"recipeId": "recipe:white",
+						"recipeName": "Example white",
+						"phase": "done",
+						"page": "espresso",
+						"weighsOn": "cupScale",
+						"current": null,
+						"steps": [
+							{
+								"id": "s_shot0001",
+								"number": 1,
+								"group": "machine",
+								"kind": "shot",
+								"glyph": "shot",
+								"label": "Shot",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "18 → 36 g",
+								"secondary": "Example",
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "shot",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "shot",
+									"content": {
+										"profileId": "profile:example",
+										"profileName": "Example",
+										"beanProfile": false,
+										"doseG": 18.0,
+										"yieldTarget": {
+											"mode": "grams",
+											"value": 36.0
+										},
+										"tempOffsetC": null,
+										"preinfS": null
+									}
+								}
+							},
+							{
+								"id": "s_froth001",
+								"number": 2,
+								"group": "hand",
+								"kind": "froth",
+								"glyph": "wait",
+								"label": "Froth",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "1:00",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "froth"
+									}
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "hand",
+									"content": {
+										"kind": "wait",
+										"target": null,
+										"contents": null,
+										"durationS": 60,
+										"advance": "manual",
+										"vesselId": null
+									}
+								}
+							}
+						],
+						"clock": {
+							"elapsedMs": 90000,
+							"atMs": 0,
+							"running": false
+						},
+						"stepClock": null,
+						"holds": {
+							"de1Awake": true,
+							"saver": true,
+							"screen": true,
+							"screenUntilMs": null,
+							"keepAlive": true,
+							"flashBlocked": true,
+							"reloadWaits": true
+						},
+						"nextWakeMs": null,
+						"done": null,
+						"detachOffer": null,
+						"startNote": null
+					},
+					"endedAtMs": 1796000300000
+				},
+				"shots": [],
+				"seenAtMs": 1796000300000
+			},
+			"expected": {
+				"id": "mirror:run:two",
+				"recipeId": "recipe:white",
+				"recipeName": "Example white",
+				"recipe": {
+					"id": "recipe:white",
+					"name": "Example white"
+				},
+				"drinker": null,
+				"startedAt": 1796000210000,
+				"endedAt": 1796000300000,
+				"status": "complete",
+				"endReason": "done",
+				"parts": [
+					{
+						"kind": "shot",
+						"stepId": "s_shot0001",
+						"status": "done",
+						"measured": [],
+						"shotId": null
+					},
+					{
+						"kind": "manual",
+						"stepId": "s_froth001",
+						"status": "done",
+						"measured": [],
+						"title": "Froth",
+						"target": null,
+						"reachedG": null,
+						"tookS": null
+					}
+				],
+				"measured": [],
+				"mirror": true,
+				"updatedAt": 1796000300000
+			}
+		},
+		{
+			"name": "A view that isn't a closed run's",
+			"input": {
+				"lastRun": {
+					"id": "run:two",
+					"view": {
+						"runId": "run:two",
+						"recipeId": "recipe:white",
+						"recipeName": "Example white",
+						"phase": "running",
+						"page": "espresso",
+						"weighsOn": "cupScale",
+						"current": null,
+						"steps": [
+							{
+								"id": "s_shot0001",
+								"number": 1,
+								"group": "machine",
+								"kind": "shot",
+								"glyph": "shot",
+								"label": "Shot",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "18 → 36 g",
+								"secondary": "Example",
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "shot",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "shot",
+									"content": {
+										"profileId": "profile:example",
+										"profileName": "Example",
+										"beanProfile": false,
+										"doseG": 18.0,
+										"yieldTarget": {
+											"mode": "grams",
+											"value": 36.0
+										},
+										"tempOffsetC": null,
+										"preinfS": null
+									}
+								}
+							},
+							{
+								"id": "s_steam001",
+								"number": 2,
+								"group": "machine",
+								"kind": "steam",
+								"glyph": "steam",
+								"label": "Steam",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "130 g",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "steam",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": null
+							},
+							{
+								"id": "s_water001",
+								"number": 3,
+								"group": "machine",
+								"kind": "water",
+								"glyph": "water",
+								"label": "Hot water",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "100 g",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "machineSession",
+										"content": {
+											"session": "steam",
+											"minS": null
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": false
+								},
+								"progress": null,
+								"status": "skipped",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": null
+							},
+							{
+								"id": "s_wait0001",
+								"number": 4,
+								"group": "hand",
+								"kind": "wait",
+								"glyph": "wait",
+								"label": "Let it cool",
+								"labelIsDefault": true,
+								"prep": null,
+								"body": null,
+								"primary": "1:00",
+								"secondary": null,
+								"target": null,
+								"ends": {
+									"rule": {
+										"type": "timer",
+										"content": {
+											"s": 60
+										}
+									},
+									"stopPouring": null,
+									"expectedS": null,
+									"holdsForTap": true
+								},
+								"progress": null,
+								"status": "done",
+								"actions": {
+									"next": false,
+									"skip": false,
+									"back": false,
+									"redo": false,
+									"markDone": false
+								},
+								"refusalNote": null,
+								"note": null,
+								"issues": [],
+								"detail": {
+									"type": "hand",
+									"content": {
+										"kind": "wait",
+										"target": null,
+										"contents": null,
+										"durationS": 60,
+										"advance": "manual",
+										"vesselId": null
+									}
+								}
+							}
+						],
+						"clock": {
+							"elapsedMs": 1000,
+							"atMs": 0,
+							"running": false
+						},
+						"stepClock": null,
+						"holds": {
+							"de1Awake": true,
+							"saver": true,
+							"screen": true,
+							"screenUntilMs": null,
+							"keepAlive": true,
+							"flashBlocked": true,
+							"reloadWaits": true
+						},
+						"nextWakeMs": null,
+						"done": null,
+						"detachOffer": null,
+						"startNote": null
+					},
+					"endedAtMs": 1796000300000
+				},
+				"shots": [],
+				"seenAtMs": 1796000300000
+			},
+			"expected": null
+		},
+		{
+			"name": "A last run without its view",
+			"input": {
+				"lastRun": {
+					"id": "run:two"
+				},
+				"shots": [],
+				"seenAtMs": 1796000300000
+			},
+			"expected": null
+		},
+		{
+			"name": "No last run",
+			"input": {
+				"lastRun": null,
+				"shots": [],
+				"seenAtMs": 1796000300000
+			},
+			"expected": null
+		}
+	]
 }
