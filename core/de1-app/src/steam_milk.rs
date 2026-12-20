@@ -77,6 +77,7 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::milk_probe::TIMER_SLACK_S;
+use crate::steam_learn::SteamLearn;
 use crate::steam_timers::{SteamCalibrating, SteamRunView, SteamTimers, SteamTopUp};
 use crate::vessel::MilkWeigh;
 use crate::{CoreOutput, CremaCore, Event};
@@ -254,12 +255,29 @@ struct StepTime {
 }
 
 /// A steam session's facts at its start, for its stop record.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct SteamStart {
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct SteamStart {
     milk_g: Option<f32>,
     flow_ml_s: Option<f32>,
     /// The time set from milk then.
     applied_s: Option<f32>,
+    /// It is "Top up 5 s".
+    pub(crate) topped_up: bool,
+    /// [`CremaCore::steam_may_teach`] then.
+    pub(crate) may_teach: bool,
+    /// The DE1 itself stops it by its milk probe.
+    pub(crate) firmware_probe: bool,
+}
+
+/// A steam that ended on the link it started on, for [`crate::steam_learn`].
+#[derive(Debug)]
+pub(crate) struct EndedSteam {
+    pub(crate) record: SteamStopRecord,
+    /// The stop the supervisor held, `None` for an end at the machine.
+    pub(crate) cause: Option<StopCause>,
+    /// The steam timeout the DE1 is known to have held, seconds.
+    pub(crate) timer_s: Option<f32>,
+    pub(crate) start: SteamStart,
 }
 
 /// The link an open steam session lost: its DE1 gets the stop, whichever
@@ -320,6 +338,8 @@ pub(crate) struct SteamFromMilk {
     note_next: Option<SteamMilkNote>,
     /// −5 s, Top up 5 s and the calibration timer (#848).
     pub(crate) timers: SteamTimers,
+    /// "Learn from my stops" (#848).
+    pub(crate) learn: SteamLearn,
     /// The open steam session's stop, as last seen before it closed.
     steam_stop: Option<StopCause>,
     steam_start: Option<SteamStart>,
@@ -350,6 +370,7 @@ impl Default for SteamFromMilk {
             note_due: false,
             note_next: None,
             timers: SteamTimers::default(),
+            learn: SteamLearn::default(),
             steam_stop: None,
             steam_start: None,
             steam_link: None,
@@ -367,6 +388,11 @@ impl SteamFromMilk {
     /// The milk the open steam session steams, grams, from a fresh weigh.
     pub(crate) fn steam_milk_g(&self) -> Option<f32> {
         self.steam_start.and_then(|s| s.milk_g)
+    }
+
+    /// The steam flow Crema last set or read, ml/s.
+    pub(crate) fn steam_flow(&self) -> Option<f32> {
+        self.flow_ml_s
     }
 
     /// The steam timeout the packet carries in place of the user's, seconds.
@@ -402,6 +428,7 @@ impl SteamFromMilk {
         self.note_due = false;
         self.note_next = None;
         self.timers.new_link();
+        self.learn.new_milk();
     }
 
     /// [`CremaCore::reset`]: a new link, and no steam session either.
@@ -444,6 +471,12 @@ impl SteamFromMilk {
         }
     }
 
+    /// `milk_g` weighed at `now`, with no scale.
+    #[cfg(test)]
+    pub(crate) fn weighed_for_test(&mut self, milk_g: f32, now: Duration) {
+        let _ = self.note_weigh(milk_g, now);
+    }
+
     /// A steady weigh of `milk_g`, and whether it is a new one: the jug came
     /// back, or the milk moved. A new one ends a typed-over time.
     fn note_weigh(&mut self, milk_g: f32, now: Duration) -> bool {
@@ -456,6 +489,7 @@ impl SteamFromMilk {
         if new {
             self.manual = false;
             self.note_due = true;
+            self.learn.new_milk();
         }
         new
     }
@@ -508,7 +542,7 @@ impl SteamFromMilk {
     }
 
     /// The connected DE1's data to change, and whether it persists.
-    fn machine_mut(&mut self) -> Option<(&mut MachineSteam, bool)> {
+    pub(crate) fn machine_mut(&mut self) -> Option<(&mut MachineSteam, bool)> {
         match self.serial? {
             UNREADABLE_SERIAL => Some((
                 match &self.link_id {
@@ -647,6 +681,11 @@ impl CremaCore {
     /// The time a recipe's pending Steam step asks for.
     fn recipe_steam_time(&self) -> Option<StepTime> {
         self.steam_milk.step_time(&self.overlay_steam()?)
+    }
+
+    /// The pending Steam step's time is from the milk weighed for it.
+    pub(crate) fn recipe_time_is_weighed(&self) -> bool {
+        self.recipe_steam_time().is_some_and(|t| t.weighed)
     }
 
     /// The user typed a steam time ([`set_steam_time`](Self::set_steam_time)):
@@ -1178,6 +1217,9 @@ impl CremaCore {
                 Some(step) => step.weighed.then(|| self.own_steam_timeout(step.seconds)),
                 None => t.override_s().map(|s| self.own_steam_timeout(s)),
             },
+            topped_up: t.timers.topping_up(),
+            may_teach: self.steam_may_teach(),
+            firmware_probe: self.firmware_stops_milk(),
         };
         self.steam_milk.steam_stop = None;
         self.steam_milk.steam_link = None;
@@ -1214,7 +1256,8 @@ impl CremaCore {
             None => self.known_steam_timeout(),
         };
         let timed_out = known_s.is_some_and(|t| steaming_s >= t - TIMER_SLACK_S);
-        let by = match self.steam_milk.steam_stop.take() {
+        let cause = self.steam_milk.steam_stop.take();
+        let by = match cause {
             Some(StopCause::Auto(StopReason::MilkTemperature)) if timed_out => SteamStopBy::Machine,
             Some(StopCause::Auto(StopReason::MilkTemperature)) => SteamStopBy::Probe,
             Some(_) => SteamStopBy::App,
@@ -1234,7 +1277,16 @@ impl CremaCore {
         };
         let persisted = match lost {
             Some(link) => self.steam_milk.file_stop_of(link, record.clone()),
-            None => self.steam_milk.file_stop(record.clone()),
+            None => {
+                let filed = self.steam_milk.file_stop(record.clone());
+                let learned = self.steam_learn(&EndedSteam {
+                    record: record.clone(),
+                    cause,
+                    timer_s: known_s,
+                    start: start.unwrap_or_default(),
+                });
+                filed || learned
+            }
         };
         if persisted {
             out.events.push(Event::SteamCalibrationChanged);

@@ -10805,7 +10805,8 @@ data class SettingCopy (
 @Serializable
 data class SettingCopyInput (
 	/// The setting's key, as `CommonSettings` names it in JSON
-	/// (`flowEstimateStop`).
+	/// (`flowEstimateStop`), or the name of a steam text that is no setting's
+	/// (`steamOneFlow`).
 	val setting: String
 )
 

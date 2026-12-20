@@ -1158,6 +1158,41 @@ fn a_time_in_doubt_never_takes_the_probes_stop() {
     }
 }
 
+/// "Learn from my stops" (#848): a steam the probe ended, Crema's or the
+/// Bengle's own, teaches nothing. The user's Stop with a probe in the milk
+/// does, and so does the group head where no probe stops the steam.
+#[test]
+fn only_the_users_stop_teaches_the_calibration() {
+    let taught = |mut core: CremaCore, stop: fn(&mut CremaCore)| {
+        core.set_wall_clock(0, 1_700_000_000_000);
+        core.set_steam_learn_from_stops(true);
+        calibrate(&mut core);
+        core.steam_milk
+            .weighed_for_test(142.0, Duration::from_millis(900));
+        stop(&mut core);
+        core.steam_calibration().points.len() == 2
+    };
+    let probe: fn(&mut CremaCore) = |core| {
+        let at = steam_to_stop(core, ble);
+        let _ = state(core, IDLE, at + 500);
+    };
+    let user: fn(&mut CremaCore) = |core| {
+        let _ = state(core, STEAM, 1_000);
+        let _ = core.on_tick(25_000);
+        let _ = core.request_machine_state(de1_protocol::MachineState::Idle);
+        let _ = state(core, IDLE, 25_000);
+    };
+    let at_the_machine: fn(&mut CremaCore) = |core| {
+        let _ = state(core, STEAM, 1_000);
+        let _ = state(core, IDLE, 25_000);
+    };
+    assert!(!taught(ready(), probe));
+    assert!(taught(ready(), user));
+    assert!(!taught(bengle_confirmed(3), at_the_machine));
+    assert!(taught(bengle_confirmed(0), user));
+    assert!(taught(machine(Some(3)), at_the_machine));
+}
+
 /// The second tap of two-tap steam, after the probe's stop, only purges.
 #[test]
 fn a_purge_tap_is_not_the_users_stop() {

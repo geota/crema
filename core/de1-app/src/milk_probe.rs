@@ -375,6 +375,11 @@ impl CremaCore {
             .is_some_and(|(t, held)| (t.celsius() - held).abs() < 0.05)
     }
 
+    /// The Bengle itself would stop a steam starting now, by its own probe.
+    pub(crate) fn firmware_stops_milk(&self) -> bool {
+        choose_path(&self.milk_config()) == MilkStopPath::Firmware
+    }
+
     /// What a steam starting now would be given.
     fn milk_config(&self) -> MilkStopConfig {
         let target = self.milk_target();
