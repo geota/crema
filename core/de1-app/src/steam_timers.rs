@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use de1_domain::session::ActiveMode;
 use de1_domain::stop::StopState;
-use de1_domain::{CalibrationPoint, DEFAULT_FINISH_C, STEAM_TIME_MAX_S, steam_seconds};
+use de1_domain::{CalibrationPoint, DEFAULT_FINISH_C, STEAM_TIME_MAX_S, steam_time};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
@@ -252,9 +252,9 @@ impl CremaCore {
         let flow_ml_s = point.flow_ml_s;
         let mut set = self.steam_calibration();
         set.add(point).ok()?;
-        steam_seconds(milk_g, flow_ml_s, DEFAULT_FINISH_C, &set)
+        steam_time(milk_g, flow_ml_s, DEFAULT_FINISH_C, &set)
             .ok()
-            .map(f32::round)
+            .map(|t| t.seconds.round())
     }
 
     /// [`steam_calibration_preview`](Self::steam_calibration_preview) from a

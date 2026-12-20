@@ -63,6 +63,22 @@ class CompanionCoordinator(
         CompanionPresence.forget(a)
     }
 
+    /** Remove every association this app holds, as the system lists them: a
+     *  second one for an address, and one left by a device no longer
+     *  remembered, go too. */
+    fun removeAll() {
+        if (!isSupported) return
+        val known = _associated.value.keys + refresh(emptyList()).keys
+        runCatching { gateway.disassociateAll() }
+        known.forEach(CompanionPresence::forget)
+        refresh(emptyList())
+    }
+
+    /** Remove an association just made for a device no longer remembered. */
+    fun discard(address: String, id: Int?) {
+        runCatching { gateway.disassociate(normalizeAddress(address), id) }
+    }
+
     /** Last presence report for [address]: true / false / null (none yet). */
     fun presenceOf(address: String?): Boolean? = address?.let { presence.value[normalizeAddress(it)] }
 
