@@ -7255,6 +7255,51 @@ export interface IdleDisplayInput {
 	saverShowing: boolean;
 }
 
+/** One of this library's that may be meant. */
+export interface ImportOption {
+	id: string;
+	name: string;
+}
+
+/** A reference the file leaves open: nothing is picked for the person. */
+export interface ImportChoice {
+	/** The [`ImportMatch::key`] the choice is sent back under. */
+	key: string;
+	options: ImportOption[];
+	/** What choosing none of them does: the choice `null`. */
+	none: string;
+}
+
+/** How a row turned out, for its icon and colour. */
+export enum ImportRowKind {
+	/** Found here, or carried as it is. */
+	Ok = "ok",
+	/** Added to the library. */
+	New = "new",
+	/** Needs a look. */
+	Warn = "warn",
+	/** Left out. */
+	Drop = "drop",
+	/** Kept or moved. */
+	Info = "info",
+}
+
+/** One row of "How it matched". */
+export interface ImportRow {
+	kind: ImportRowKind;
+	/** "Profile", "Step 4". */
+	what: string;
+	/** What the file has. */
+	theirs: string;
+	/** What becomes of it. */
+	ours: string;
+	/**
+	 * What the person has to choose before the import, with `ours` as the
+	 * question; `None` = there is nothing to choose.
+	 */
+	choice?: ImportChoice;
+}
+
 /** Which imported shots land. */
 export interface ImportedShotPlan {
 	/** Indexes into `incoming`, in order. */
@@ -7805,7 +7850,10 @@ export interface MilkProbeRecord {
 export enum MilkProbeStatus {
 	/** No probe connected, or it hasn't read anything yet. */
 	NoProbe = "NoProbe",
-	/** A probe reads, and no steam session is running. */
+	/**
+	 * A probe reads, and no steam session is running. One too hot for the
+	 * next steam's stop is [`ProbeHot`](Self::ProbeHot).
+	 */
 	Ready = "Ready",
 	/**
 	 * A steam session runs with no probe stop: no target, or a probe that
@@ -7818,7 +7866,10 @@ export enum MilkProbeStatus {
 	NoReading = "NoReading",
 	/** "Probe reading stale". */
 	Stale = "Stale",
-	/** "Probe already at 58 °C · stopping on the timer". */
+	/**
+	 * "Probe already at 58 °C · stopping on the timer"; before a steam, "Put
+	 * the probe in cold milk first".
+	 */
 	ProbeHot = "ProbeHot",
 	/** Steam has just begun. */
 	Settling = "Settling",
@@ -7856,6 +7907,29 @@ export interface MilkProbeView {
 	 * the next steam".
 	 */
 	firmwarePending: boolean;
+	/**
+	 * The DE1's steam timer, whole seconds: the running steam's, else the
+	 * next one's. With a probe in charge it is the backstop behind it.
+	 * Absent with no probe, or while what the DE1 holds isn't known.
+	 */
+	timerS?: number;
+	/**
+	 * That time was worked out from milk: else it is one somebody chose, and
+	 * "may stop first".
+	 */
+	timerFromMilk?: boolean;
+	/**
+	 * The seconds −5 s took off the probe's stop: "5 s sooner than 60 °C,
+	 * this steam only".
+	 */
+	soonerS?: number;
+	/** What the target was before that, °C. */
+	soonerThanC?: number;
+	/**
+	 * The last steam with a probe, until the next one starts: "Stopped at
+	 * 60 °C", with its peak some 10 s later.
+	 */
+	done?: MilkProbeRecord;
 }
 
 /**
@@ -11941,6 +12015,12 @@ export interface SteamStepTime {
 	neededS?: number;
 	/** The finish the milk is timed for, °C: the step's, else its milk's. */
 	finishC: number;
+	/**
+	 * In a recipe's editor: the connected milk probe would stop this step at
+	 * `finish_c`, with the DE1's timer behind it at these whole seconds. A
+	 * pending step's is [`MilkProbeView::timer_s`](crate::MilkProbeView).
+	 */
+	backstopS?: number;
 }
 
 /**

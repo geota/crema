@@ -5,11 +5,13 @@
  * and gathers the library facts the views check against.
  */
 import type {
+	ImportRow,
 	RecipeEditOp,
 	RecipeEditorView,
 	RecipeFacts,
 	RecipeFileLimits,
 	RecipeShareSheet,
+	RecipeSummary,
 	RecipeTemplateInfo,
 	RecipeUpdateDiff,
 	RunDetailRecipe,
@@ -255,9 +257,12 @@ export interface ImportPreview {
 	name: string;
 	matches: ImportMatch[];
 	clashes: string[];
-	unknownParts: string[];
-	/** What to say of the steps Crema will skip; null = it knows every step. */
-	skipNote?: string | null;
+	/** "decaid workflow". */
+	formatLabel: string;
+	/** What becomes of each thing the file names, in the core's words. */
+	rows: ImportRow[];
+	/** The recipe as a library row shows it; null = this build can't make it. */
+	summary?: RecipeSummary | null;
 	needsNewerCrema: boolean;
 	grind?: string | null;
 	steps: Record<string, unknown>[];
@@ -301,7 +306,7 @@ export const isProfileMatch = (m: ImportMatch): boolean => m.key === 'profile' |
 export const recipeFileLimits = (): RecipeFileLimits => call<RecipeFileLimits>('recipe_file_limits', {});
 
 export function importPreview(text: string, library: unknown): ImportPreview {
-	return call<ImportPreview>('recipe_import_preview', { text, library });
+	return call<ImportPreview>('recipe_import_preview', { text, library, units: UNITS });
 }
 
 export function importApply(

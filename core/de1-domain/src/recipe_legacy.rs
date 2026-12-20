@@ -40,8 +40,11 @@ struct LegacyRow {
     last_used_at: Option<i64>,
     updated_at: Option<i64>,
     deleted_at: Option<i64>,
-    /// A row this build keeps opaque ("Needs a newer Crema").
+    /// A row this build keeps opaque.
     opaque: bool,
+    /// What its card says: "Needs a newer Crema". Only for an opaque row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unusable: Option<&'static str>,
 }
 
 /// Each row as today's screens read it, in order. `recipe` is `null` for a
@@ -67,6 +70,7 @@ pub fn recipe_legacy_views_json(input_json: &str) -> Result<String, String> {
                 updated_at: Some(doc.updated_at),
                 deleted_at: doc.deleted_at,
                 opaque: false,
+                unusable: None,
             },
             RecipeEntry::Opaque(v) => {
                 let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -81,6 +85,7 @@ pub fn recipe_legacy_views_json(input_json: &str) -> Result<String, String> {
                     updated_at: n("updatedAt"),
                     deleted_at: n("deletedAt"),
                     opaque: true,
+                    unusable: Some(crate::recipe_import::unusable_line(&v)),
                 }
             }
         })
@@ -326,5 +331,26 @@ mod tests {
         let err = call(recipe_row_set_json, json!({"row": opaque, "lastUsedAt": 6})).unwrap_err();
         assert!(err.contains("opaque"), "{err}");
         assert!(call(recipe_row_set_json, json!({"row": "text", "deletedAt": 6})).is_err());
+    }
+
+    /// The card names the reason; a newer Crema's own row never blames xBloom.
+    #[test]
+    fn an_opaque_row_says_why_it_cant_be_made() {
+        let of = |provenance: Value, v: u32| json!({"id": "recipe:z", "v": v, "requires": ["future"], "provenance": provenance});
+        let xbloom = json!({"type": "imported", "format": "xbloom"});
+        let rows = [
+            of(xbloom.clone(), 1),
+            of(json!({"type": "imported", "format": "dsx2"}), 1),
+            of(xbloom, 99),
+            json!({"id": "recipe:a", "v": 1, "name": "Example", "steps": [], "createdAt": 1, "updatedAt": 1}),
+        ];
+        let out = call(recipe_legacy_views_json, json!({"rows": rows})).unwrap();
+        assert_eq!(
+            out[0]["unusable"],
+            "Crema can\u{2019}t guide xBloom recipes yet"
+        );
+        assert_eq!(out[1]["unusable"], "Needs a newer Crema");
+        assert_eq!(out[2]["unusable"], "Needs a newer Crema");
+        assert_eq!(out[3].get("unusable"), None);
     }
 }

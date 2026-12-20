@@ -614,7 +614,13 @@ data class BrewLibraryUi(
      *  a tea): the Library lists them, the recipe editor opens them, and on
      *  the recipe boot Brew runs them (#1066). */
     val docRecipes: List<DocRecipe> = emptyList(),
+    /** Stored recipes this build can't read (from a newer Crema, or a kind it
+     *  can't guide yet): only the Library lists them, only to delete. */
+    val unusableRecipes: List<UnusableRecipe> = emptyList(),
 )
+
+/** A stored recipe this build can't read, and [why]: "Needs a newer Crema". */
+data class UnusableRecipe(val id: String, val name: String, val why: String)
 
 /**
  * A recipe by id, name and method: a [BrewLibraryUi.docRecipes] row (with
