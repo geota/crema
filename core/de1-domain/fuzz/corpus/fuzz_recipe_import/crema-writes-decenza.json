@@ -1,0 +1,18 @@
+{
+  "coffeeName": "Example coffee",
+  "doseG": 18.2,
+  "hotWater": {
+    "hasWater": true,
+    "mode": "weight",
+    "order": "after",
+    "vesselName": "Morning cup",
+    "volume": 73
+  },
+  "id": 0,
+  "name": "Morning cup",
+  "profileJson": "{\"author\":\"\",\"beverage_type\":\"espresso\",\"grinder_dose_weight\":18.0,\"hidden\":0,\"lang\":\"\",\"legacy_profile_type\":\"settings_2c\",\"notes\":\"\",\"steps\":[{\"exit\":{\"condition\":\"over\",\"type\":\"pressure\",\"value\":3.3},\"flow\":4.1,\"name\":\"Fill\",\"pressure\":0.0,\"pump\":\"flow\",\"seconds\":8.0,\"sensor\":\"coffee\",\"temperature\":92.0,\"transition\":\"fast\",\"volume\":100,\"weight\":null},{\"flow\":0.0,\"limiter\":{\"range\":0.6,\"value\":3.5},\"name\":\"Pull\",\"pressure\":8.6,\"pump\":\"pressure\",\"seconds\":25.0,\"sensor\":\"coffee\",\"temperature\":91.5,\"transition\":\"smooth\",\"volume\":0,\"weight\":30.5}],\"tank_temperature\":0.0,\"target_volume\":120.0,\"target_volume_count_start\":1,\"target_weight\":36.0,\"title\":\"Example profile\",\"type\":\"advanced\",\"version\":\"2\"}",
+  "profileTitle": "Example profile",
+  "roasterName": "Example roaster",
+  "tempOffsetC": 1.5,
+  "yieldRatio": 2.0
+}

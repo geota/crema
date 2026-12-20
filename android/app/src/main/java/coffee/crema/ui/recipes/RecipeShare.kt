@@ -38,8 +38,13 @@ data class RecipeImportPreview(
     val matches: List<ImportMatchLine>,
     val clashes: List<String>,
     val unknownParts: List<String>,
+    /** What to say of the steps Crema will skip; null = it knows every step. */
+    val skipNote: String?,
     val needsNewerCrema: Boolean,
-)
+) {
+    /** How many profiles the recipe uses: an import needs a fresh id for each. */
+    val profileCount: Int get() = matches.count { it.key == "profile" || it.key.startsWith("profile:") }
+}
 
 /** What an applied import writes: the recipe documents and the custom profiles (core JSON). */
 data class RecipeImportResult(val recipes: List<String>, val profiles: List<String>)
@@ -104,6 +109,7 @@ object RecipeShare {
             },
             clashes = o["clashes"]?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull },
             unknownParts = o["unknownParts"]?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull },
+            skipNote = o.str("skipNote"),
             needsNewerCrema = o["needsNewerCrema"]?.jsonPrimitive?.booleanOrNull == true,
         )
     }
@@ -111,13 +117,14 @@ object RecipeShare {
     /**
      * Apply [preview] with the defaults (each unique suggestion taken, an
      * embedded profile with no match added as a new copy): the recipes and
-     * profiles to write.
+     * profiles to write. [newProfileIds] has a fresh id per
+     * [RecipeImportPreview.profileCount].
      */
     fun apply(
         core: (String, String) -> String,
         preview: RecipeImportPreview,
         recipeId: String,
-        newProfileId: String,
+        newProfileIds: List<String>,
         nowMs: Long,
     ): Result<RecipeImportResult> = runCatching {
         val input = buildJsonObject {
@@ -127,7 +134,7 @@ object RecipeShare {
                 buildJsonObject {
                     put("recipeId", recipeId)
                     put("nowMs", nowMs)
-                    put("newProfileId", newProfileId)
+                    putJsonArray("newProfileIds") { newProfileIds.forEach { add(JsonPrimitive(it)) } }
                     put("grindBagId", JsonNull)
                     put("references", JsonObject(emptyMap()))
                 },

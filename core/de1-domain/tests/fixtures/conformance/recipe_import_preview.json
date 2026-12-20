@@ -99,6 +99,7 @@
 				],
 				"name": "Example profile (3)",
 				"needsNewerCrema": false,
+				"skipNote": null,
 				"source": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow espresso\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
 				"steps": [
 					{
@@ -222,6 +223,7 @@
 				],
 				"name": "Example profile",
 				"needsNewerCrema": true,
+				"skipNote": null,
 				"source": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow latte\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
 				"steps": [
 					{
@@ -287,6 +289,7 @@
 				],
 				"name": "Example profile",
 				"needsNewerCrema": true,
+				"skipNote": null,
 				"source": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow long\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
 				"steps": [
 					{
@@ -444,6 +447,7 @@
 				],
 				"name": "Example drink",
 				"needsNewerCrema": true,
+				"skipNote": null,
 				"source": "{\n  \"id\": 3,\n  \"name\": \"Example drink\",\n  \"profileTitle\": \"Example profile\",\n  \"profileJson\": \"{\\\"version\\\":\\\"2\\\",\\\"title\\\":\\\"Example profile\\\",\\\"notes\\\":\\\"\\\",\\\"author\\\":\\\"\\\",\\\"beverage_type\\\":\\\"espresso\\\",\\\"steps\\\":[{\\\"name\\\":\\\"Pull\\\",\\\"temperature\\\":92,\\\"sensor\\\":\\\"coffee\\\",\\\"pump\\\":\\\"pressure\\\",\\\"transition\\\":\\\"fast\\\",\\\"pressure\\\":9,\\\"seconds\\\":25,\\\"volume\\\":0}],\\\"target_volume\\\":0,\\\"target_weight\\\":36,\\\"target_volume_count_start\\\":0,\\\"tank_temperature\\\":0}\",\n  \"coffeeName\": \"Example coffee\",\n  \"roasterName\": \"Example roaster\",\n  \"doseG\": 19,\n  \"yieldMode\": \"ratio\",\n  \"yieldValue\": 2.1,\n  \"grindPinned\": \"4.5\",\n  \"rpmPinned\": 80,\n  \"steamJson\": \"{\\\"hasMilk\\\":true,\\\"milkWeightG\\\":125,\\\"pitcherName\\\":\\\"Example pitcher\\\",\\\"durationSec\\\":32,\\\"flow\\\":250,\\\"temperatureC\\\":150}\",\n  \"hotWaterJson\": \"{\\\"hasWater\\\":true,\\\"vesselName\\\":\\\"Example cup\\\",\\\"volume\\\":110,\\\"mode\\\":\\\"weight\\\",\\\"flowRate\\\":65,\\\"temperatureC\\\":88,\\\"order\\\":\\\"before\\\"}\"\n}\n",
 				"steps": [
 					{
@@ -606,6 +610,7 @@
 				],
 				"name": "Example espresso",
 				"needsNewerCrema": false,
+				"skipNote": null,
 				"source": "{\n  \"id\": 8,\n  \"name\": \"Example espresso\",\n  \"profileTitle\": \"Example profile\",\n  \"profileJson\": \"{\\\"version\\\":\\\"2\\\",\\\"title\\\":\\\"Example profile\\\",\\\"notes\\\":\\\"\\\",\\\"author\\\":\\\"\\\",\\\"beverage_type\\\":\\\"espresso\\\",\\\"steps\\\":[{\\\"name\\\":\\\"Pull\\\",\\\"temperature\\\":92,\\\"sensor\\\":\\\"coffee\\\",\\\"pump\\\":\\\"pressure\\\",\\\"transition\\\":\\\"fast\\\",\\\"pressure\\\":9,\\\"seconds\\\":25,\\\"volume\\\":0}],\\\"target_volume\\\":0,\\\"target_weight\\\":36,\\\"target_volume_count_start\\\":0,\\\"tank_temperature\\\":0,\\\"has_recommended_dose\\\":true,\\\"recommended_dose\\\":\\\"20.0\\\"}\",\n  \"doseG\": 0,\n  \"yieldMode\": \"none\",\n  \"yieldValue\": 0\n}\n",
 				"steps": [
 					{
@@ -673,6 +678,7 @@
 				],
 				"name": "Example long black",
 				"needsNewerCrema": true,
+				"skipNote": null,
 				"source": "{\n  \"id\": 7,\n  \"name\": \"Example long black\",\n  \"profileTitle\": \"Example profile\",\n  \"doseG\": 18,\n  \"yieldG\": 42,\n  \"bean\": {\n    \"coffeeName\": \"Example coffee\",\n    \"roasterName\": \"Example roaster\"\n  },\n  \"grind\": {\n    \"value\": \"4.5\",\n    \"rpm\": 80\n  },\n  \"hotWater\": {\n    \"hasWater\": true,\n    \"vesselName\": \"Example cup\",\n    \"volumeMl\": 100,\n    \"mode\": \"weight\",\n    \"flowMlPerSec\": 6.5,\n    \"temperatureC\": 88,\n    \"order\": \"before\"\n  }\n}\n",
 				"steps": [
 					{
@@ -828,6 +834,7 @@
 				],
 				"name": "Example workflow",
 				"needsNewerCrema": false,
+				"skipNote": null,
 				"source": "{\n  \"id\": \"example-workflow\",\n  \"name\": \"Example workflow\",\n  \"description\": \"Example description\",\n  \"profile\": {\n    \"version\": \"2\",\n    \"title\": \"Example profile\",\n    \"notes\": \"\",\n    \"author\": \"\",\n    \"beverage_type\": \"espresso\",\n    \"steps\": [\n      {\n        \"name\": \"Pull\",\n        \"temperature\": 92,\n        \"sensor\": \"coffee\",\n        \"pump\": \"pressure\",\n        \"transition\": \"fast\",\n        \"pressure\": 9,\n        \"seconds\": 25,\n        \"volume\": 0\n      }\n    ],\n    \"target_volume\": 0,\n    \"target_weight\": 36,\n    \"target_volume_count_start\": 0,\n    \"tank_temperature\": 0\n  },\n  \"steamSettings\": {\n    \"targetTemperature\": 150,\n    \"duration\": 50,\n    \"flow\": 0.8,\n    \"stopAtTemperature\": 0\n  },\n  \"hotWaterData\": {\n    \"targetTemperature\": 75,\n    \"duration\": 30,\n    \"volume\": 50,\n    \"flow\": 10\n  },\n  \"rinseData\": {\n    \"targetTemperature\": 90,\n    \"duration\": 10,\n    \"flow\": 6\n  },\n  \"context\": {\n    \"targetDoseWeight\": 17,\n    \"targetYield\": 34,\n    \"grinderModel\": \"Example grinder\",\n    \"grinderSetting\": \"4\",\n    \"coffeeName\": \"Example coffee\",\n    \"coffeeRoaster\": \"Example roaster\"\n  }\n}\n",
 				"steps": [
 					{
@@ -845,7 +852,9 @@
 						}
 					}
 				],
-				"unknownParts": []
+				"unknownParts": [
+					"decaid’s steam, hot water and rinse settings"
+				]
 			},
 			"input": {
 				"library": {
@@ -945,6 +954,7 @@
 				],
 				"name": "Example filter",
 				"needsNewerCrema": true,
+				"skipNote": null,
 				"source": "{\n  \"id\": \"local-example\",\n  \"name\": \"Example filter\",\n  \"dose_g\": 15,\n  \"ratio\": \"1:16\",\n  \"water_ratio\": 240,\n  \"grind_size\": 55,\n  \"grinder_size\": 55,\n  \"grinder_size_enabled\": 1,\n  \"grinder_speed_rpm\": 80,\n  \"rpm\": 80,\n  \"pour_count\": 2,\n  \"cup_type\": 1,\n  \"cup_type_name\": \"xPod\",\n  \"bypass_water_enabled\": 2,\n  \"pours\": [\n    {\n      \"id\": 0,\n      \"recipe_id\": 0,\n      \"name\": \"\",\n      \"volume_ml\": 40,\n      \"temperature_c\": 93,\n      \"pattern\": 1,\n      \"flow_rate\": 3,\n      \"pause_s\": 30,\n      \"agitate_before\": 2,\n      \"agitate_after\": 2\n    },\n    {\n      \"id\": 1,\n      \"recipe_id\": 0,\n      \"name\": \"\",\n      \"volume_ml\": 200,\n      \"temperature_c\": 90,\n      \"pattern\": 1,\n      \"flow_rate\": 3,\n      \"pause_s\": 0,\n      \"agitate_before\": 2,\n      \"agitate_after\": 2\n    }\n  ],\n  \"meta\": {\n    \"created_locally\": true\n  }\n}\n",
 				"steps": [
 					{
@@ -1010,6 +1020,49 @@
 				"text": "{\n  \"id\": \"local-example\",\n  \"name\": \"Example filter\",\n  \"dose_g\": 15,\n  \"ratio\": \"1:16\",\n  \"water_ratio\": 240,\n  \"grind_size\": 55,\n  \"grinder_size\": 55,\n  \"grinder_size_enabled\": 1,\n  \"grinder_speed_rpm\": 80,\n  \"rpm\": 80,\n  \"pour_count\": 2,\n  \"cup_type\": 1,\n  \"cup_type_name\": \"xPod\",\n  \"bypass_water_enabled\": 2,\n  \"pours\": [\n    {\n      \"id\": 0,\n      \"recipe_id\": 0,\n      \"name\": \"\",\n      \"volume_ml\": 40,\n      \"temperature_c\": 93,\n      \"pattern\": 1,\n      \"flow_rate\": 3,\n      \"pause_s\": 30,\n      \"agitate_before\": 2,\n      \"agitate_after\": 2\n    },\n    {\n      \"id\": 1,\n      \"recipe_id\": 0,\n      \"name\": \"\",\n      \"volume_ml\": 200,\n      \"temperature_c\": 90,\n      \"pattern\": 1,\n      \"flow_rate\": 3,\n      \"pause_s\": 0,\n      \"agitate_before\": 2,\n      \"agitate_after\": 2\n    }\n  ],\n  \"meta\": {\n    \"created_locally\": true\n  }\n}\n"
 			},
 			"name": "xBloom pour and trailing pause fixture"
+		},
+		{
+			"expected": {
+				"clashes": [],
+				"format": "crema",
+				"grind": null,
+				"library": {
+					"coffees": [],
+					"containers": [],
+					"grinders": [],
+					"profiles": [],
+					"recipeIds": [],
+					"recipeNames": []
+				},
+				"matches": [],
+				"name": "Example cup",
+				"needsNewerCrema": false,
+				"skipNote": "Steps 2 (Flush) and 3 (stir) are from a newer Crema, so they will be skipped.",
+				"source": "{\"format\": \"crema.recipe\", \"version\": 1, \"profiles\": [], \"refs\": {}, \"recipe\": {\"v\": 1, \"id\": \"recipe:x\", \"name\": \"Example cup\", \"steps\": [{\"kind\": \"stir\", \"advance\": \"manual\"}, {\"kind\": \"flush\", \"label\": \"Flush\"}, {\"kind\": \"stir\", \"advance\": \"manual\", \"requires\": [\"later\"]}]}}",
+				"steps": [
+					{
+						"advance": "manual",
+						"kind": "stir"
+					},
+					{
+						"kind": "flush",
+						"label": "Flush"
+					},
+					{
+						"advance": "manual",
+						"kind": "stir",
+						"requires": [
+							"later"
+						]
+					}
+				],
+				"unknownParts": []
+			},
+			"input": {
+				"library": {},
+				"text": "{\"format\": \"crema.recipe\", \"version\": 1, \"profiles\": [], \"refs\": {}, \"recipe\": {\"v\": 1, \"id\": \"recipe:x\", \"name\": \"Example cup\", \"steps\": [{\"kind\": \"stir\", \"advance\": \"manual\"}, {\"kind\": \"flush\", \"label\": \"Flush\"}, {\"kind\": \"stir\", \"advance\": \"manual\", \"requires\": [\"later\"]}]}}"
+			},
+			"name": "A Crema file with steps from a newer Crema says they are skipped"
 		}
 	],
 	"fn": "recipe_import_preview"
