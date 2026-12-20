@@ -144,9 +144,9 @@ internal fun MainUiState.recipeShotProfile(): coffee.crema.profiles.CremaProfile
  */
 internal val StepView.startsWithRun: Boolean get() = group == StepGroup.Machine && kind != StepKindName.Steam
 
-/** The step the next input lands on: the first while armed, else the current one. */
+/** The step the next input lands on: while armed the first that runs (the core's `current`), else the current one. */
 internal fun RecipeRunView.activeStep(): StepView? = when (phase) {
-    RunPhase.Armed -> steps.firstOrNull()
+    RunPhase.Armed -> current?.let { id -> steps.firstOrNull { it.id == id } } ?: steps.firstOrNull()
     RunPhase.Running, RunPhase.Paused -> current?.let { id -> steps.firstOrNull { it.id == id } }
     else -> null
 }
@@ -507,6 +507,22 @@ internal class RecipeRunController(
         }
         val input = buildJsonObject { put("kind", "action"); put("action", action) }
         return applyOrRefuse(library.recipeHandInput("hand:$runId:${target.id}:${kind.string}", input, mono(), wallClock()))
+    }
+
+    /**
+     * A remote's tap on this hub's run (§7.1), as its frame: the core checks
+     * its run, step and age, and applies it. [tell] gets why not, and
+     * [begin] is as [arm]'s.
+     */
+    suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit, begin: () -> Boolean): Boolean = userOp(tell) {
+        val send = suspend { library.recipeRelayedTap(method, args, wallClock(), { mono() to wallClock() }, begin) }
+        val result = try { send() } catch (e: LibraryController.RecipeStillSaving) {
+            library.awaitRecipeSaved(SAVE_WAIT_MS)
+            send()
+        }
+        (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it, tell) }
+        applyResult(result)
+        true
     }
 
     /** Start the step's machine flow (§3.7): the core's own start, as the Coffee button. */

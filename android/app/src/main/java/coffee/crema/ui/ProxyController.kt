@@ -227,6 +227,8 @@ class ProxyController(
         val mirrorReconnecting: Boolean = false,
         /** True when the hub's Welcome granted this mirror view-only. */
         val mirrorViewOnly: Boolean = false,
+        /** On a remote, the hub's clock is known ([hubNowMs]): a tap can say when it was made (#860). */
+        val hubClockKnown: Boolean = false,
         /** The hub's code-entry dialog: a remote asks to pair (spec §6.2). */
         val pendingPairing: PairingPrompt? = null,
         /** Remotes connected through this hub: its read-only Remotes list. */
@@ -289,6 +291,10 @@ class ProxyController(
 
     /** A secondary's relay to its primary; null in the other roles. */
     @Volatile private var relayMachine: RelayMachine? = null
+
+    /** On a remote, the hub's clock now ([ProxyTransport.hubNowMs]); null before the hub sent a time. */
+    fun hubNowMs(): Long? = hubClock?.invoke()
+    @Volatile private var hubClock: (() -> Long?)? = null
 
     /** Runs commands on this device: this device's UI, and a primary's relayed
      *  controls. */
@@ -1506,10 +1512,12 @@ class ProxyController(
             onRefused = { reason, authenticated, terminal -> handleSessionRefused(remote, reason, authenticated, terminal) },
             // "Who's driving" (issue 11): another mirror drove the machine → toast.
             onEvent = { text -> notify(text) },
+            onHubClock = { known -> _state.update { it.copy(hubClockKnown = known) } },
         )
         // The VM's commands now go to this primary.
+        hubClock = proxy::hubNowMs
         relayMachine = RelayMachine(
-            send = { method, args -> proxy.sendControl(method, args) },
+            send = { method, args -> proxy.sendControl(method, args, thisSession = method in RECIPE_TAPS) },
             showConfig = { showPending(it) },
             machineStateName = machineStateName,
             scope = scope,
@@ -1703,6 +1711,7 @@ class ProxyController(
         // releasing the link, so nothing leaks across the switch (issue 10).
         secondaryScope?.cancel(); secondaryScope = null
         relayMachine = null
+        hubClock = null
         proxyLink?.dispose(); proxyLink = null
         session = null
         onRoleStarting(role, refind != null)
@@ -1719,6 +1728,7 @@ class ProxyController(
                 // The granted scope only applies while secondary (issue 02);
                 // a fresh attach's Welcome repopulates it.
                 mirrorViewOnly = if (role == "secondary") it.mirrorViewOnly else false,
+                hubClockKnown = false,
                 // The Remotes list only applies while hub.
                 remotes = if (role == "primary") it.remotes else emptyList(),
                 // A new target's Welcome names the hub again. The re-find only
