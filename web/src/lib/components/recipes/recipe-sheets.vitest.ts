@@ -20,6 +20,8 @@ import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js'
 import { getRecipeStore, resetRecipeStoreForTest } from '#lib/brew/recipes.svelte.js';
 import { blankRecipeDoc, editRecipe, mintRecipeId, recipeExportPlan, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
 import { StepKindName } from '#lib/core/crema-core.js';
+import { getProfileStore } from '#lib/profiles/index.js';
+import { blankProfile } from '#lib/profiles/model.js';
 import SaveAsRecipeSheet from './SaveAsRecipeSheet.svelte';
 import RecipeImportSheet from './RecipeImportSheet.svelte';
 import NewRecipeSheet from './NewRecipeSheet.svelte';
@@ -104,11 +106,16 @@ describe('New recipe', () => {
 		expect(doc.steps).toHaveLength(1);
 	});
 
-	it('marks the milk drinks for release 2 and keeps them shut', () => {
-		const root = render(NewRecipeSheet, { onPick: vi.fn() });
-		const flat = [...root.querySelectorAll('button')].find((b) => b.textContent?.includes('Flat white'))!;
-		expect(flat.disabled).toBe(true);
-		expect(flat.textContent).toContain('Release 2');
+	it('a milk drink opens with its Steam step (#856)', () => {
+		getProfileStore().save({ ...blankProfile(), id: 'profile:example', name: 'Example', dose: 18, yieldOut: 36 });
+		const onPick = vi.fn<(d: RecipeDocJson) => void>();
+		const root = render(NewRecipeSheet, { onPick });
+		const tile = (name: string) => [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!;
+		tile('Flat white').click();
+		tile('Hot chocolate').click();
+		const steps = onPick.mock.calls.map(([d]) => (d as unknown as { steps: { kind: string; milkG?: number }[] }).steps);
+		expect(steps.map((all) => all.map((s) => s.kind))).toEqual([['shot', 'steam'], ['steam', 'instruction']]);
+		expect(steps[0][1].milkG).toBe(130);
 	});
 });
 

@@ -140,8 +140,18 @@ test('the main button follows Android: a machine step\'s Start, and who may take
 
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', true)).toBeNull();
 	expect(machineStartRefusal(view(RunPhase.Armed, [shot]), undefined, true)).toBeNull();
+	// Steam (#856): its own Start while it is current, and never by the recipe's Start.
 	const steam = { ...shot, id: 's_steam', kind: StepKindName.Steam } as StepView;
-	expect(machineStartRefusal(view(RunPhase.Running, [pour, steam], 's_steam'), 's_steam', true)).toBe('Start the steam on the machine for now');
+	const onSteam = view(RunPhase.Running, [pour, steam], 's_steam');
+	expect(runFoot(onSteam)).toBe('startSteam');
+	expect(runFoot(view(RunPhase.Armed, [steam, pour]))).toBe('start');
+	expect(runFoot(view(RunPhase.Running, [{ ...steam, status: StepStatus.Unconfirmed } as StepView], 's_steam'))).toBe('end');
+	// Steaming: Stop, or End where only the group head stops it.
+	expect(runFoot(onSteam, null, 'stop')).toBe('stop');
+	expect(runFoot(onSteam, null, 'end')).toBe('end');
+	expect(runFoot(view(RunPhase.Armed, [shot]), null, 'end')).toBe('startMachine');
+	expect(machineStartRefusal(onSteam, 's_steam', true)).toBeNull();
+	expect(machineStartRefusal(onSteam, 's_steam', false)).toBe('Start it on the device running the recipe');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', false)).toBe('Start it on the device running the recipe');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_pour', true)).toBe('Not on this step');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_pour'), undefined, true)).toBe('Not on this step');
