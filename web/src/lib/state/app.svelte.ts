@@ -1456,11 +1456,15 @@ export class CremaApp {
 		}
 	}
 
-	/** Explicit local recipe actions: the runner's (`RecipeRun`). */
-	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts, shotProfiles: Record<string, unknown> = {}): Promise<void> {
+	/** Explicit local recipe actions, the runner's (`RecipeRun`). Arm a recipe;
+	 * the core's refusal (it changed nothing) is returned as its message. */
+	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts, shotProfiles: Record<string, unknown> = {}): Promise<string | null> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
 		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-			await this.#adoptRecipe(await this.localRecipe!.arm(lease, this.#recipeNow(), recipeJson, arm, validation, null, shotProfiles));
+			const armed = await this.localRecipe!.arm(lease, this.#recipeNow(), recipeJson, arm, validation, null, shotProfiles);
+			if ('refused' in armed) return armed.refused;
+			await this.#adoptRecipe(armed);
+			return null;
 		}));
 	}
 
@@ -1500,10 +1504,14 @@ export class CremaApp {
 		}));
 	}
 
-	localRecipeRunnerAction(action: RunAction): Promise<void> {
+	/** Back, Redo or Mark done; the core's refusal (it changed nothing) is returned as its message. */
+	localRecipeRunnerAction(action: RunAction): Promise<string | null> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
 		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-			await this.#applyRecipeTransition(await this.localRecipe!.runnerAction(lease, this.#recipeNow(), action, null));
+			const result = await this.localRecipe!.runnerAction(lease, this.#recipeNow(), action, null);
+			if ('refused' in result) return result.refused;
+			await this.#applyRecipeTransition(result);
+			return null;
 		}));
 	}
 

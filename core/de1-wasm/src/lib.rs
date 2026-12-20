@@ -4958,6 +4958,14 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_arm_local_json(request)
     }
+    /// [`Self::recipe_arm_local_json`] with an expected refusal (a flow on
+    /// the DE1 or a shot still settling, a recipe already running) as an
+    /// ordinary result, `{"refused": message}`: it changed nothing.
+    pub fn recipe_arm_local_outcome_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_arm_local_outcome_json(request)
+    }
     pub fn recipe_checkpoint_local_json(&self, request: &str) -> Result<String, String> {
         self.state()
             .local_recipe_core()?

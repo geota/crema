@@ -263,6 +263,16 @@ class RecipeRunVmTest {
         state(2, 0)
         assertTrue(act(vm, RunActionKind.Next), "Next once the steam is done")
         assertNotEquals(first, run(vm).view?.current)
+
+        // Back is the runner's own action: refused the same way (#1187).
+        state(5, 5)
+        assertFalse(act(vm, RunActionKind.Back), "Back is refused")
+        VmHarness.idleUntil("Back's refusal") { steamRefusals() == 3 }
+        assertFalse(run(vm).stopped, "a refused Back doesn't stop the route")
+        assertNotEquals(first, run(vm).view?.current)
+        state(2, 0)
+        assertTrue(act(vm, RunActionKind.Back), "Back once the steam is done")
+        assertEquals(first, run(vm).view?.current)
     }
 
     // ── Holds ────────────────────────────────────────────────────────────

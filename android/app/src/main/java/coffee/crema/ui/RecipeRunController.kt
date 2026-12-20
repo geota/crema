@@ -391,9 +391,7 @@ internal class RecipeRunController(
             val target = stepId?.let { id -> v.steps.firstOrNull { it.id == id } } ?: v.activeStep()
             if (kind in RUNNER_ACTIONS) {
                 if (target == null || !runnerAllowed(target, kind)) return@userOp refuse("Not on this step")
-                val result = library.recipeRunnerAction(runId, target.id, kind.string, mono(), wallClock())
-                applyResult(result)
-                return@userOp true
+                return@userOp applyOrRefuse(library.recipeRunnerAction(runId, target.id, kind.string, mono(), wallClock()))
             }
             // A flow on the DE1: the core refuses these with a message ("Finish
             // steaming first"), and the route goes on (#1064).

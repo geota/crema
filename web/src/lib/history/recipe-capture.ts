@@ -18,8 +18,8 @@ function sameRevision(a: CaptureRevision | null, b: CaptureRevision | null): boo
 		a.authority.generation === b.authority.generation && a.authority.epoch === b.authority.epoch;
 }
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_run_view_json' |
-	'recipe_arm_local_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_head_entry_json' | 'recipe_ack_entry_json' |
-	'recipe_head_companion_json' | 'recipe_ack_pair_json' | 'recipe_pending_head_id' | 'recipe_hand_input_outcome_json' | 'recipe_runner_action_json' | 'recipe_action_outcome_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
+	'recipe_arm_local_outcome_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_head_entry_json' | 'recipe_ack_entry_json' |
+	'recipe_head_companion_json' | 'recipe_ack_pair_json' | 'recipe_pending_head_id' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'recipe_detach_local_json' | 'recipe_keep_discard_json' |
 	'recipe_set_local_capture'>;
 /** The core's refusal of a terminal transition that needs group evidence
  * (`GROUP_EVIDENCE_REQUIRED` in recipe_session.rs). */
@@ -152,11 +152,12 @@ export class RecipeCaptureCoordinator {
 	get settled(): boolean { return !this.#halted && !this.#blocked && !this.#retained && !this.core.recipe_pending_kind(); }
 	get view(): RecipeRunView | null { return JSON.parse(this.core.recipe_run_view_json()) as RecipeRunView | null; }
 
-	/** `shotProfiles`: each Shot step's profile body by step id, frozen at arm (§3.5); a Start on a Shot step without one is refused. */
-	async arm(lease: RecipeCaptureLease, at: At, recipeJson: string, arm: unknown, validation: RecipeFacts, fallbackDoseG: number | null, shotProfiles: Record<string, unknown> = {}): Promise<CaptureCommit> {
-		return lease.input(fallbackDoseG, (facts) => {
-			const capture = JSON.parse(this.core.recipe_arm_local_json(JSON.stringify({ facts, at, recipe: JSON.parse(recipeJson), arm, validation, shotProfiles }))) as CaptureCommit;
-			return { capture, output: capture };
+	/** `shotProfiles`: each Shot step's profile body by step id, frozen at arm (§3.5); a Start on a Shot step without one is refused.
+	 * The core's expected refusal (a shot still settling, a recipe already running) changed nothing: it is only a message. */
+	async arm(lease: RecipeCaptureLease, at: At, recipeJson: string, arm: unknown, validation: RecipeFacts, fallbackDoseG: number | null, shotProfiles: Record<string, unknown> = {}): Promise<CaptureCommit | RecipeRefusal> {
+		return lease.input<CaptureCommit | RecipeRefusal>(fallbackDoseG, (facts) => {
+			const result = JSON.parse(this.core.recipe_arm_local_outcome_json(JSON.stringify({ facts, at, recipe: JSON.parse(recipeJson), arm, validation, shotProfiles }))) as CaptureCommit | RecipeRefusal;
+			return { capture: 'refused' in result ? null : result, output: result };
 		});
 	}
 
@@ -229,12 +230,14 @@ export class RecipeCaptureCoordinator {
 	}
 
 	/** The group proof belongs to this exact cut: obtain it after recovery
-	 * and facts, before invoking MarkDone, without releasing the lease. */
-	async runnerAction(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult> {
-		return lease.input(fallbackDoseG, async (facts) => {
+	 * and facts, before invoking MarkDone, without releasing the lease. The
+	 * core's refusal (a flow on the DE1) changed nothing: `refused`. */
+	async runnerAction(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult | RecipeRefusal> {
+		return lease.input<RecipeHandResult | RecipeRefusal>(fallbackDoseG, async (facts) => {
 			const groupEvidence = action.action === RunActionKind.MarkDone
 				? await this.history.once<CaptureGroupEvidence | null>('recipeCaptureGroupEvidence') : null;
-			const result = JSON.parse(this.core.recipe_runner_action_json(JSON.stringify({ facts, at, action, groupEvidence }))) as RecipeHandResult;
+			const result = JSON.parse(this.core.recipe_action_outcome_json(JSON.stringify({ facts, at, action, groupEvidence }))) as RecipeHandResult | RecipeRefusal;
+			if ('refused' in result) return { capture: null, output: result };
 			if (!result.capture) throw new Error('Missing discrete recipe runner capture');
 			return { capture: result.capture, output: result };
 		});

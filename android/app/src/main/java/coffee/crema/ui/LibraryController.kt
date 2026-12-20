@@ -626,11 +626,13 @@ class LibraryController(
     /** The runner's own actions (Back, Redo, Mark done); no physical command
      * is sent. Terminal MarkDone uses native proof from the exact held
      * authority, not the display cache, visible row count, or an inferred
-     * open group. */
+     * open group. The core's refusal ("Finish steaming first") comes back as
+     * `{"refused": message}`: it changed nothing, and the route goes on. */
     internal suspend fun recipeRunnerAction(runId: String, stepId: String, action: String, monoMs: Long, atMs: Long): JsonObject {
         check(action in setOf("back", "redo", "markDone"))
         val key = "runner:$runId:$stepId:$action"
-        return recipeTransition(key, atMs, { result ->
+        return recipeTransition(key, atMs, captureOf@{ result ->
+            if (result["refused"] != null) return@captureOf null
             check(result.getValue("output").jsonObject.getValue("commands").jsonArray.isEmpty()) { "Runner action emitted a physical command" }
             result.getValue("capture").jsonObject
         }, request = { cut ->
@@ -640,7 +642,7 @@ class LibraryController(
                 put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", action) })
                 if (action == "markDone") put("groupEvidence", cut.groupEvidence())
             }.toString()
-        }, apply = { _, input -> bridge.recipeRunnerActionJson(input) })
+        }, apply = { _, input -> bridge.recipeActionOutcomeJson(input) })
     }
 
     /**
