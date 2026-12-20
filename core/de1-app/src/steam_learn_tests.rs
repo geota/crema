@@ -217,18 +217,47 @@ fn steaming_the_same_milk_again_takes_the_point_back() {
 }
 
 /// A false start, or more steam for a jug put back on the scale: 10 s isn't
-/// what 142 g takes. With nothing calibrated there is nothing to judge by.
+/// what 142 g takes.
 #[test]
 fn a_stop_under_half_the_usual_time_teaches_nothing() {
     let mut core = learning();
     let _ = stopped(&mut core, 10_000, 10_000);
     assert!(learned(&core).is_empty());
+}
 
-    let mut core = learning();
-    let mut removed = core.remove_steam_calibration_point(1);
-    report(&mut core, &mut removed, true);
-    let _ = stopped(&mut core, 10_000, 10_000);
-    assert_eq!(learned(&core).len(), 1);
+/// A quarter weighs against something: a point the user made at that flow.
+/// Not with no calibration, between two calibrated flows, or where only
+/// learned points are left. 1.46 ml/s is 1.5 to the stepper.
+#[test]
+fn only_a_flow_the_user_calibrated_learns() {
+    use CalibrationSource::{Guided, Learned, Typed};
+    for (points, teaches) in [
+        (&[][..], false),
+        (&[(1.2, Guided), (2.0, Guided)][..], false),
+        (&[(1.5, Learned)][..], false),
+        (&[(1.2, Guided), (1.5, Learned)][..], false),
+        (&[(1.5, Typed)][..], true),
+        (&[(1.46, Guided)][..], true),
+    ] {
+        let mut core = learning();
+        for (at_ms, &(flow_ml_s, source)) in (2..).zip(points) {
+            let p = CalibrationPoint {
+                flow_ml_s,
+                at_ms,
+                source,
+                ..point()
+            };
+            let mut added = core.add_steam_calibration_point(p).unwrap();
+            report(&mut core, &mut added, true);
+        }
+        let mut removed = core.remove_steam_calibration_point(1);
+        report(&mut core, &mut removed, true);
+        assert!(core.known_steam_timeout().is_some());
+        let before = core.steam_calibration().points.len();
+        let _ = stopped(&mut core, 10_000, 27_000);
+        let added = core.steam_calibration().points.len() - before;
+        assert_eq!(added, usize::from(teaches), "{points:?}");
+    }
 }
 
 /// The flow changed while it steamed: the time belongs to neither.
@@ -244,7 +273,7 @@ fn a_flow_changed_mid_steam_teaches_nothing() {
 }
 
 /// A full calibration drops its oldest learned point, never the user's own;
-/// one with only those, or at four other flows, takes no more.
+/// one with only those takes no more.
 #[test]
 fn a_full_calibration_drops_the_oldest_learned_point() {
     let fill = |source| {
@@ -266,22 +295,6 @@ fn a_full_calibration_drops_the_oldest_learned_point() {
     assert_eq!((points[0].at_ms, points[1].at_ms), (1, 3));
     assert_eq!(points[63].seconds, 27.0);
     assert!(learned(&fill(CalibrationSource::Typed)).is_empty());
-
-    let mut core = learning();
-    let mut removed = core.remove_steam_calibration_point(1);
-    report(&mut core, &mut removed, true);
-    for (i, flow_ml_s) in [(1, 0.6), (2, 0.9), (3, 1.2), (4, 2.0)] {
-        let p = CalibrationPoint {
-            flow_ml_s,
-            at_ms: i,
-            ..point()
-        };
-        let mut added = core.add_steam_calibration_point(p).unwrap();
-        report(&mut core, &mut added, true);
-    }
-    assert!(core.known_steam_timeout().is_some());
-    let _ = stopped(&mut core, 10_000, 27_000);
-    assert!(learned(&core).is_empty());
 }
 
 /// A point is deleted by its time, so a stop with no wall clock gives none.
