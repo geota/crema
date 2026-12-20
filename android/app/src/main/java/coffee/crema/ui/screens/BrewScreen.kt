@@ -154,6 +154,10 @@ import coffee.crema.core.steamAtTemperature
 import coffee.crema.core.groupAtTemperature
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.brewPickLock
+import coffee.crema.ui.hubRecipeRows
+import coffee.crema.ui.hubRunShown
+import coffee.crema.ui.hubShotSteps
+import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.estimateLabel
 import coffee.crema.ui.headerLine
 import coffee.crema.ui.manualRecipe
@@ -253,6 +257,9 @@ fun BrewScreen(
     // What shows only at rest goes as a recipe's shot starts.
     val shotPage = running || recipeShot
     val docPick = ui.selectedDocRecipe()
+    // On a remote, the hub's run (#859). Its shot keeps the espresso page.
+    val hubRun = ui.hubRunShown()
+    val hubPage = hubRun?.takeIf { manualRecipe == null && runnerRecipe == null && !running }
     val pickLock = ui.brewPickLock()
     val pickRecipes = remember(ui.brewRecipes, ui.builtinRecipes, ui.hiddenBuiltinRecipes) {
         coffee.crema.ui.brewlog.visibleBrewRecipes(ui.brewRecipes, "", ui.builtinRecipes, ui.hiddenBuiltinRecipes)
@@ -295,9 +302,13 @@ fun BrewScreen(
                 // Brew's picker: the one place a profile pick leaves Manual (§2).
                 onSelectProfile = vm::pickProfile,
                 recipe = manualRecipe,
-                recipes = pickRecipes,
+                // A remote picks the hub's recipes, never its own (O1).
+                recipes = if (ui.mirror != null) emptyList() else pickRecipes,
                 docRecipe = docPick,
-                docRecipes = ui.runnableDocRecipes(),
+                docRecipes = if (ui.mirror != null) ui.hubRecipeRows() else ui.runnableDocRecipes(),
+                hub = ui.remoteHubLabel().takeIf { ui.mirror != null },
+                hubRun = hubRun,
+                remoteCaption = { coffee.crema.ui.components.RemotePickerCaption(ui, Modifier.padding(start = 10.dp, top = 8.dp)) },
                 onPickRecipe = vm::pickRecipe,
                 pickLock = pickLock,
                 onOpenRecipes = { onNav(coffee.crema.ui.NavRestore.PROFILES_RECIPES) },
@@ -353,11 +364,13 @@ fun BrewScreen(
                 },
                 grinderBlock = { GrinderBlock(vm, ui, onNav) },
             )
-            if (manualRecipe == null && runnerRecipe == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
+            if (manualRecipe == null && runnerRecipe == null && hubPage == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp))
             // Manual's page (brew-modes §3), the guided-brew engine.
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
-            if (runnerRecipe != null && !recipeShot) coffee.crema.ui.brewlog.RecipeRunnerBody(
+            if (hubPage != null) coffee.crema.ui.brewlog.HubRunBody(
+                vm, ui, hubPage, wide = true, modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            ) else if (runnerRecipe != null && !recipeShot) coffee.crema.ui.brewlog.RecipeRunnerBody(
                 vm = vm,
                 ui = ui,
                 recipe = runnerRecipe,
@@ -438,9 +451,10 @@ fun BrewScreen(
                         }
                     } else null
                     val steamRun = ui.steamRun()
-                    if (shotSteps != null) {
+                    val hubSteps = if (running) ui.hubShotSteps() else null
+                    if (shotSteps != null || hubSteps != null) {
                         // As tall as its steps; Stop conditions stay at the column's foot.
-                        Box(Modifier.weight(1f)) { coffee.crema.ui.brewlog.RecipeShotSteps(ui, shotSteps, phone = false) }
+                        Box(Modifier.weight(1f)) { coffee.crema.ui.brewlog.RecipeShotSteps(ui, shotSteps ?: hubSteps!!, phone = false) }
                     } else if (mode != null && steamRun != null) {
                         // Steam from milk weight (#848): when it stops, −5 s and Stop.
                         LiveReadouts(vm.live) { live ->
@@ -659,6 +673,7 @@ fun BrewScreen(
                             )
                         }
                     },
+                    coffeePlace = hubPage?.takeIf { !espressoActive && !ui.shotStarting }?.let { run -> { coffee.crema.ui.brewlog.HubRunFoot(ui, run) } },
                     // A temporary message's strip sits on top of this bar.
                     modifier = Modifier.messageAnchor(MessageAnchorSlot.Controls),
                 )
@@ -841,6 +856,11 @@ private fun BrewHeader(
     docRecipe: coffee.crema.ui.DocRecipe? = null,
     /** The rows after [recipes]: the recipes only the runner brews. */
     docRecipes: List<coffee.crema.ui.DocRecipe> = emptyList(),
+    /** The hub's name on a remote (#859), whose recipes [docRecipes] then are, and its run Brew shows. */
+    hub: String? = null,
+    hubRun: coffee.crema.core.RecipeRunView? = null,
+    /** "Remote · ‹hub›", over the picker's sections. */
+    remoteCaption: @Composable () -> Unit = {},
     onPickRecipe: (String) -> Unit,
     /** The picker lock while a shot or guided brew runs (§4). */
     pickLock: coffee.crema.core.BrewPickLock?,
@@ -888,6 +908,9 @@ private fun BrewHeader(
             recipes = recipes,
             docRecipe = docRecipe,
             docRecipes = docRecipes,
+            hub = hub,
+            hubRun = hubRun,
+            remoteCaption = remoteCaption,
             onPickRecipe = onPickRecipe,
             pickLock = pickLock,
             onOpenRecipes = onOpenRecipes,
@@ -940,6 +963,9 @@ private fun ProfileBlock(
     recipes: List<coffee.crema.core.BrewRecipe>,
     docRecipe: coffee.crema.ui.DocRecipe?,
     docRecipes: List<coffee.crema.ui.DocRecipe>,
+    hub: String?,
+    hubRun: coffee.crema.core.RecipeRunView?,
+    remoteCaption: @Composable () -> Unit,
     onPickRecipe: (String) -> Unit,
     pickLock: coffee.crema.core.BrewPickLock?,
     onOpenRecipes: () -> Unit,
@@ -978,6 +1004,14 @@ private fun ProfileBlock(
                 onClick = { open = !open },
                 // Its hand brew's numbers, else its steps (the core's summary).
                 lines = listOfNotNull(docRecipe.brewLine ?: docRecipe.stepChain.ifBlank { null }).map { HeaderBlockLine(it) },
+            )
+        } else if (hubRun != null) {
+            CremaHeaderBlock(
+                eyebrow = "Recipe",
+                title = hubRun.recipeName.ifBlank { "Untitled recipe" },
+                openTint = open,
+                onClick = { open = !open },
+                lines = listOf(HeaderBlockLine(listOfNotNull("On $hub", active?.name).joinToString(" · "))),
             )
         } else CremaHeaderBlock(
             eyebrow = "Profile",
@@ -1066,10 +1100,11 @@ private fun ProfileBlock(
                     )
                 }
                 val summaries = remember(recipes) { recipes.associate { it.id to coffee.crema.ui.BrewSelectionRules.summary(it) } }
+                if (hub != null) remoteCaption()
                 PopList {
                     if (shownRecipes.isNotEmpty() || shownDocs.isNotEmpty()) {
-                        PickerSectionHead("Recipes", Modifier.testTag("pick-section-recipes"))
-                        if (q.isEmpty()) recipeNotice()
+                        PickerSectionHead(if (hub != null) "Recipes · on $hub" else "Recipes", Modifier.testTag("pick-section-recipes"))
+                        if (q.isEmpty() && hub == null) recipeNotice()
                     }
                     shownRecipes.forEach { r ->
                         RecipePickRow(
@@ -1083,7 +1118,7 @@ private fun ProfileBlock(
                     shownDocs.forEach { r ->
                         DocRecipePickRow(
                             recipe = r,
-                            active = r.id == docRecipe?.id,
+                            active = r.id == (docRecipe?.id ?: hubRun?.recipeId),
                             enabled = pickLock?.recipesLocked != true,
                             onClick = { open = false; onPickRecipe(r.id) },
                         )
@@ -1098,7 +1133,7 @@ private fun ProfileBlock(
                         val isActive = p.id == active?.id
                         PickRow(
                             // In Manual the profile waits for Espresso: no row is "loaded" here.
-                            active = isActive && recipe == null && docRecipe == null,
+                            active = isActive && recipe == null && docRecipe == null && hubRun == null,
                             onClick = { open = false; onSelect(p.id) },
                             enabled = pickLock == null,
                             leading = {
@@ -2580,6 +2615,8 @@ private fun BrewFoot(
     onCoffee: () -> Unit,
     /** Manual (brew-modes §3): its controls in place of Coffee, with Steam and Flush hidden. */
     manualControls: (@Composable () -> Unit)? = null,
+    /** In place of Coffee alone: what the hub's run waits for, on a remote (#859). */
+    coffeePlace: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier) {
@@ -2650,7 +2687,7 @@ private fun BrewFoot(
                 ModeChip("Hot water", waterSub, "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, onTap = onHotWater)
                 if (manualControls == null) {
                     ModeChip("Flush", flushSub, "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, onTap = onFlush)
-                    CoffeeButton(running = showStop, uploading = profileUploading, enabled = connected, onClick = onCoffee)
+                    if (coffeePlace != null) coffeePlace() else CoffeeButton(running = showStop, uploading = profileUploading, enabled = connected, onClick = onCoffee)
                 } else {
                     manualControls()
                 }

@@ -58,12 +58,23 @@ data class MirroredSettings(
     val milkProbe: coffee.crema.core.MilkProbeView? = null,
     /** The `rev` [milkProbe] came with; reset on each Welcome. */
     val milkProbeRev: Long? = null,
+    /** The hub's recipes, run and pick lock (#859), read by the core from the
+     *  last snapshot; null from a hub that sends none. */
+    val recipes: coffee.crema.core.RecipeRelayFields? = null,
+    /** The hub recipe picked on this remote, once the hub took it: while the
+     *  hub has it armed, Brew shows it. A profile pick here clears it. */
+    val pickedRecipe: String? = null,
     /** The last pending edit's generation. */
     val generation: Long = 0L,
 ) {
     /** Apply a decoded hub snapshot. Edits the hub never answered make way for
      *  its values now; edits still awaiting an answer stay on top. */
-    fun applied(cfg: ConfigSnapshot, overlay: CremaProfile?, overlayJson: String?): MirroredSettings = copy(
+    fun applied(
+        cfg: ConfigSnapshot,
+        overlay: CremaProfile?,
+        overlayJson: String?,
+        recipes: coffee.crema.core.RecipeRelayFields? = null,
+    ): MirroredSettings = copy(
         snapshot = cfg,
         profileOverlay = overlay,
         profileJson = overlay?.let { overlayJson },
@@ -71,6 +82,7 @@ data class MirroredSettings(
         pending = pending - unconfirmed,
         unconfirmed = emptySet(),
         cupHeld = false,
+        recipes = recipes,
         lastRev = cfg.rev,
     ).let { if (it.isGrinderStale(cfg.rev)) it else it.copy(grinder = cfg.grinder, grinderRev = cfg.rev) }
         .let { if (it.isDoseStale(cfg.rev)) it else it.copy(doseFollow = cfg.doseFollow, doseScale = cfg.doseScale, doseRev = cfg.rev) }

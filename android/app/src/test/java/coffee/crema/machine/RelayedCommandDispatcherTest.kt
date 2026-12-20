@@ -63,6 +63,34 @@ class RelayedCommandDispatcherTest {
         assertEquals(CommandOutcome.Accepted, dispatch("setActiveBean", "bean-1"), "nothing to say: a plain accept")
     }
 
+    /** #859: a recipe pick answers once the recipe is armed, and holds no other peer's command meanwhile. */
+    @Test
+    fun `a relayed recipe pick answers when the hub armed it, and a Stop doesn't wait for it`() {
+        assertEquals(CommandOutcome.Accepted, dispatch("setActiveRecipe", "recipe:r"))
+        assertEquals("recipePick(recipe:r, phone-1)", actions.applied.single())
+        assertEquals(1, actions.peerActivity)
+        actions.recipePick = kotlinx.coroutines.CompletableDeferred(CommandOutcome.Refused("Finish steaming first"))
+        assertEquals(CommandOutcome.Refused("Finish steaming first"), dispatch("setActiveRecipe", "recipe:r"))
+
+        actions.recipePick = kotlinx.coroutines.CompletableDeferred()
+        runBlocking {
+            var answered: CommandOutcome? = null
+            val pick = launch(start = CoroutineStart.UNDISPATCHED) { answered = dispatcher.dispatch("setActiveRecipe", "recipe:r", phone) }
+            assertEquals(CommandOutcome.Accepted, dispatcher.dispatch("machineState", "IDLE", CommandOrigin("phone-2", "Other phone")))
+            assertEquals(null, answered, "the pick still waits")
+            // It never answers: accepted, and the snapshot will show it.
+            pick.join()
+            assertEquals(CommandOutcome.Accepted, answered)
+        }
+    }
+
+    @Test
+    fun `a recipe pick before this hub has loaded is refused`() {
+        actions.configLoaded = false
+        assertEquals(CommandOutcome.Refused("Tablet is starting up"), dispatch("setActiveRecipe", "recipe:r"))
+        assertTrue(actions.applied.isEmpty())
+    }
+
     /** Brew modes §4: a peer's profile pick waits for this hub's shot or guided brew. */
     @Test
     fun `a relayed profile pick is refused while the hub's own shot or brew runs`() {

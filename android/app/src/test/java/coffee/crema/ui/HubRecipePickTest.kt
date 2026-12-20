@@ -1,0 +1,199 @@
+package coffee.crema.ui
+
+import android.app.Application
+import android.os.SystemClock
+import androidx.lifecycle.ViewModelStore
+import coffee.crema.ble.proxy.CodecFrameLink
+import coffee.crema.ble.proxy.Frame
+import coffee.crema.ble.proxy.TEST_PEER
+import coffee.crema.core.NotificationSource
+import coffee.crema.core.RecipeRelayFields
+import coffee.crema.core.RunActionKind
+import coffee.crema.core.RunPhase
+import coffee.crema.history.Stage2Rule
+import coffee.crema.machine.CommandOutcome
+import coffee.crema.persist.SafeFile
+import coffee.crema.settings.ConfigSnapshot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * A hub's recipes for its remotes (#859, recipes-unified §7.1), over a real VM
+ * on the recipe boot and the real core: what its snapshot carries, and what a
+ * remote's pick does here.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class HubRecipePickTest {
+    @get:Rule val stage2 = Stage2Rule(enabled = true)
+    private val store = ViewModelStore()
+
+    @Before fun open() = SafeFile.openAllForTest()
+
+    @After fun close() = VmHarness.end(store)
+
+    private fun hub(): MainViewModel {
+        VmHarness.persistRole("primary")
+        VmHarness.boot = AppBootKind.Recipes
+        val vm = VmHarness.build(store)
+        VmHarness.awaitStartupLoaded(vm)
+        VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
+        de1(vm, 2)
+        return vm
+    }
+
+    private fun de1(vm: MainViewModel, state: Int) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(
+            NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), 0), SystemClock.elapsedRealtime().toULong(),
+        ))
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+    }
+
+    private val instruction = """{"id":"s_cup00000","kind":"instruction","text":"Warm the cup"}"""
+    private val pour = """{"id":"s_pour0000","kind":"pour","target":{"mode":"total","g":50}}"""
+
+    /** Store a pinned recipe `recipe:‹slug›` of [steps], with a shot on a profile the library holds last unless [byHand]. */
+    private fun recipe(vm: MainViewModel, slug: String, steps: List<String> = emptyList(), byHand: Boolean = false): String {
+        val held = VmHarness.ownState(vm).profiles.first().id
+        val shot = """{"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"$held","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}"""
+        val brew = if (byHand) """"brew":{"method":"v60","doseG":15,"water":{"mode":"grams","value":250}},""" else ""
+        val all = if (byHand) steps else steps + shot
+        val doc = """{"v":1,"id":"recipe:$slug","name":"Example $slug","pinRank":0,$brew"steps":[${all.joinToString(",")}],"createdAt":1,"updatedAt":1}"""
+        return assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc)).also { VmHarness.idle() }
+    }
+
+    private fun pick(vm: MainViewModel, id: String): CommandOutcome =
+        VmHarness.onMain("the pick of $id") { VmHarness.proxyController(vm).handleRelayedControl("setActiveRecipe", id, "remote-1", "Example phone") }
+
+    /** What a remote reads from this hub's snapshot now. */
+    private fun sent(vm: MainViewModel): RecipeRelayFields? =
+        readHubRecipes(coreJson.decodeFromString(ConfigSnapshot.serializer(), VmHarness.remoteConfig(vm).configSnapshotJson()))
+
+    private fun act(vm: MainViewModel, kind: RunActionKind) =
+        assertTrue(VmHarness.onMain("$kind") { vm.recipeRun.act(kind) }, "$kind")
+
+    private fun run(vm: MainViewModel) = VmHarness.ownState(vm).recipeRun.view
+
+    @Test
+    fun `a remote's pick arms the recipe and selects it here, and starts nothing`() {
+        val vm = hub()
+        val id = recipe(vm, "white")
+        val byHand = recipe(vm, "v60", listOf(pour), byHand = true)
+        assertEquals(listOf(id), sent(vm)?.recipeMenu?.map { it.id }, "only the recipes that need the DE1")
+        assertNull(sent(vm)?.recipeRun)
+
+        assertEquals(CommandOutcome.Accepted, pick(vm, id))
+        assertEquals(id, VmHarness.ownState(vm).activeRecipeId)
+        assertEquals(id to RunPhase.Armed, run(vm)?.let { it.recipeId to it.phase })
+        assertEquals(id to RunPhase.Armed, sent(vm)?.recipeRun?.let { it.recipeId to it.phase })
+        assertEquals(false, VmHarness.ownState(vm).shotStarting, "a pick never starts the machine")
+
+        // What isn't on the hub's menu: the core's words, and nothing changes.
+        val armed = run(vm)?.runId
+        assertTrue("only be picked on" in assertIs<CommandOutcome.Refused>(pick(vm, byHand)).reason)
+        assertTrue("isn\u2019t on" in assertIs<CommandOutcome.Refused>(pick(vm, "recipe:other")).reason)
+        assertEquals(id to armed, VmHarness.ownState(vm).activeRecipeId to run(vm)?.runId)
+    }
+
+    /** A paired remote gets a snapshot for each change it shows, and none for a run that only goes on. */
+    @Test
+    fun `a change to the run or the lock is pushed to the remotes`() {
+        val vm = hub()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val got = CopyOnWriteArrayList<RecipeRelayFields?>()
+        try {
+            val (client, server) = CodecFrameLink.pair(scope)
+            val relay = assertNotNull(VmHarness.proxyController(vm).relayHub)
+            scope.launch { relay.serve(server, TEST_PEER) }
+            scope.launch {
+                client.incoming().collect { f ->
+                    if (f is Frame.Config) got += readHubRecipes(coreJson.decodeFromString(ConfigSnapshot.serializer(), f.json))
+                }
+            }
+            val id = recipe(vm, "white", listOf(instruction))
+            VmHarness.idleUntil("the menu") { VmHarness.advance(50); got.lastOrNull()?.recipeMenu?.map { it.id } == listOf(id) }
+            assertEquals(CommandOutcome.Accepted, pick(vm, id))
+            VmHarness.idleUntil("the armed run") { VmHarness.advance(50); got.last()?.recipeRun?.phase == RunPhase.Armed }
+            act(vm, RunActionKind.Start)
+            VmHarness.idleUntil("the run and its lock") { VmHarness.advance(50); got.last()?.let { it.recipeRun?.phase == RunPhase.Running && it.pickLock != null } == true }
+            repeat(10) { VmHarness.advance(100) }
+            val settled = got.size
+            repeat(40) { VmHarness.advance(250) }
+            assertEquals(settled, got.size, "a running step alone sends nothing")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a pick never ends a recipe in progress, between its steps either`() {
+        val vm = hub()
+        val first = recipe(vm, "first", listOf(instruction))
+        val second = recipe(vm, "second")
+        assertEquals(CommandOutcome.Accepted, pick(vm, first))
+        act(vm, RunActionKind.Start)
+        val runId = assertNotNull(run(vm)?.runId)
+        assertIs<CommandOutcome.Refused>(pick(vm, second))
+
+        // The hand step is done and the shot waits: the core alone would end
+        // the partial run here, and this app has no Undo for that.
+        act(vm, RunActionKind.Next)
+        assertEquals("s_shot0000", run(vm)?.current)
+        assertNull(sent(vm)?.pickLock, "the core's gate is open here")
+        val refused = assertIs<CommandOutcome.Refused>(pick(vm, second))
+        assertEquals(VmHarness.ownState(vm).brewPickLock()?.note, refused.reason, "the note of the hub's own picker")
+        assertEquals(runId to RunPhase.Running, run(vm)?.let { it.runId to it.phase })
+        assertEquals(first, VmHarness.ownState(vm).activeRecipeId)
+    }
+
+    /** The core's own run counts, not only the one this app last showed. */
+    @Test
+    fun `a partial run refuses a pick before the screens know of it`() {
+        val allowed = { partial: Boolean -> """{"kind":"allowed","content":{"runEffect":{"kind":"ended","content":{"partial":$partial}},"offerUndo":true}}""" }
+        fun refusal(partial: Boolean, locked: String? = null) =
+            hubPickRefusal("recipe:r", "remote-1", "Kitchen tablet", emptyList(), locked) { allowed(partial) }
+        assertNotNull(refusal(partial = true))
+        assertNull(refusal(partial = false), "an armed run is replaced, as the hub's own Start does")
+        assertEquals("Finish first", refusal(partial = false, locked = "Finish first"))
+    }
+
+    @Test
+    fun `a pick is refused while the machine runs`() {
+        val vm = hub()
+        val id = recipe(vm, "white")
+        de1(vm, 5)
+        assertEquals("Finish steaming first", assertIs<CommandOutcome.Refused>(pick(vm, id)).reason)
+        assertEquals("Finish steaming first", sent(vm)?.pickLock?.note)
+        assertNull(run(vm)?.runId)
+        assertNull(VmHarness.ownState(vm).activeRecipeId)
+    }
+
+    /** A recipe this hub can't run answers the remote, not the hub's screen. */
+    @Test
+    fun `a pick that can't be armed changes nothing and tells the remote`() {
+        val vm = hub()
+        val id = recipe(vm, "white")
+        VmHarness.onMain("stop the route") { vm.recipeRun.recipeDocJson = { null } }
+        val shown = VmHarness.ownState(vm).userMessages
+        assertEquals("This recipe can't run here.", assertIs<CommandOutcome.Refused>(pick(vm, id)).reason)
+        assertEquals(shown, VmHarness.ownState(vm).userMessages)
+        assertNull(VmHarness.ownState(vm).activeRecipeId)
+    }
+}

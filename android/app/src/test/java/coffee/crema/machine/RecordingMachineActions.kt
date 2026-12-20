@@ -34,6 +34,15 @@ internal class RecordingMachineActions(
     /** Hooks that throw instead of answering: `"notePeerActivity"`, `"hasProfile"`. */
     val throwing: MutableSet<String> = mutableSetOf()
 
+    /** What a peer's recipe pick answers, when it does. */
+    var recipePick: kotlinx.coroutines.CompletableDeferred<CommandOutcome> = kotlinx.coroutines.CompletableDeferred(CommandOutcome.Accepted)
+
+    override fun applyRecipePick(id: String, remote: String): kotlinx.coroutines.Deferred<CommandOutcome> {
+        applied += "recipePick($id, $remote)"
+        threads += Thread.currentThread().name
+        return recipePick
+    }
+
     private fun maybeThrow(hook: String) {
         if (hook in throwing) throw IllegalStateException("$hook failed")
     }
