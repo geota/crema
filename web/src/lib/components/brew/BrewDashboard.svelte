@@ -158,7 +158,7 @@
 	import RecipeRunner from './manual/RecipeRunner.svelte';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
-	import { docPickerRow, docRecipeLine, RecipeRun, samePress, type FootPress } from '#lib/brew/recipe-run.svelte.js';
+	import { docPickerRow, docRecipeLine, RecipeRun, samePress, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
 	import { DeviceRole, RunActionKind, RunPhase } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
@@ -964,6 +964,16 @@
 	 * start, so a stopped pre-flush never ends in a shot (05 F2).
 	 */
 	const stoppable = $derived(running || ui.shotStarting);
+	/**
+	 * What Brew's own Stop does now, for a recipe's machine step, which hides
+	 * it: a shot's, or a service mode's. None for a steam that an app stop
+	 * isn't known to end, as on the steam card.
+	 */
+	const flowStop = $derived.by<FlowStop>(() => {
+		if (stoppable) return 'stop';
+		if (modeState === 'idle' || steamRun?.appStop === false) return null;
+		return steamRun?.puffing ? 'purge' : 'stop';
+	});
 
 	const p = $derived(params.current);
 
@@ -1533,8 +1543,12 @@
 	const recipeRun = new RecipeRun({
 		app: () => app,
 		scaleConnected: (role) => (role === DeviceRole.DoseScale ? doseScale.state === 'ready' : scaleConnected),
-		recipeId: () => selection.runnerRecipe?.id ?? null
+		recipeId: () => selection.runnerRecipe?.id ?? null,
+		flow: () => flowStop,
+		stopFlow: async () => (stoppable ? await stopShot() : cancelMode())
 	});
+	/** The big button stops a flow now, where the recipe hides Brew's own Stop. */
+	const footStops = $derived(onRecipes && (recipeRun.foot === 'stop' || recipeRun.foot === 'purge'));
 	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
 	const recipeDoneRow = historyReads.watch(() => (recipeRun.finished ? runRow(recipeRun.finished.card.runId) : null), null);
 	const onRecipes = $derived(recipeRun.enabled);
@@ -1681,7 +1695,16 @@
 		if (onRecipes) {
 			// Android's RunFoot: one Start throughout (#1060): it arms and starts
 			// in one tap, starts an armed cup, or a machine step's flow (R9, #808).
-			return recipeRun.foot === 'end' ? 'End' : 'Start';
+			switch (recipeRun.foot) {
+				case 'end':
+					return 'End';
+				case 'stop':
+					return 'Stop';
+				case 'purge':
+					return 'Purge';
+				default:
+					return 'Start';
+			}
 		}
 		switch (run.phase) {
 			case 'armed':
@@ -2519,13 +2542,14 @@
 		tarePulseTimer = setTimeout(() => tarePulse = false, 600);
 	}
 
+	async function stopShot(): Promise<void> {
+		shotStartError = null;
+		await app?.stopShot();
+	}
+
 	async function toggleRun(): Promise<void> {
 		if (!app) return;
-		if (stoppable) {
-			shotStartError = null;
-			await app.stopShot();
-			return;
-		}
+		if (stoppable) return stopShot();
 		// `startShot` claims the start synchronously, so the button reads Stop
 		// before this returns; the orchestrator refuses a second start anyway.
 		shotStartError = null;
@@ -2691,8 +2715,8 @@
 	<!-- Manual's Coffee: Start brew, then Start now / Finish / Save brew…. -->
 	<button
 		class="crema-bigbtn"
-		class:running={onRecipes ? recipeRun.live : run.phase === 'running' || run.phase === 'paused'}
-		disabled={onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && !selection.recipe}
+		class:running={onRecipes ? recipeRun.live || footStops : run.phase === 'running' || run.phase === 'paused'}
+		disabled={footStops ? !modeReady : onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && !selection.recipe}
 		onpointerdown={() => (footPressed = onRecipes ? recipeRun.press : null)}
 		onpointercancel={() => (footPressed = null)}
 		onpointerleave={(e) => {
@@ -2702,7 +2726,7 @@
 		onclick={footClick}
 	>
 		{#if onRecipes}
-			{#if recipeRun.live}<StopIcon weight="fill" aria-hidden="true" />
+			{#if recipeRun.live || footStops}<StopIcon weight="fill" aria-hidden="true" />
 			{:else if recipeRun.view?.runId && recipeRun.phase === RunPhase.Armed}<PlayIcon weight="fill" aria-hidden="true" />
 			{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
 		{:else if run.phase === 'armed'}<PlayIcon weight="fill" aria-hidden="true" />

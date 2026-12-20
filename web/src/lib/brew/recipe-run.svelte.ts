@@ -37,8 +37,11 @@ const MACHINE_STEP_ACTIONS: ReadonlySet<RunActionKind> = new Set([RunActionKind.
 /** Phases a machine step's Start is taken in: never a paused or parked run (§3.7). */
 const START_PHASES: ReadonlySet<RunPhase> = new Set([RunPhase.Armed, RunPhase.Running]);
 
-/** The runner's main button (Android's `RunFoot`): arm, Start, a machine step's Start, End. */
-export type RunFoot = 'arm' | 'start' | 'startMachine' | 'end';
+/** The runner's main button (Android's `RunFoot`): arm, Start, a machine step's Start, its flow's Stop or Purge, End. */
+export type RunFoot = 'arm' | 'start' | 'startMachine' | 'stop' | 'purge' | 'end';
+
+/** What Brew's own Stop would do now: stop a flow, purge a puffing wand, or nothing to stop. */
+export type FlowStop = 'stop' | 'purge' | null;
 
 /** The step a Start is for: the current one, or the first while armed. */
 export function activeStep(view: RecipeRunView | null | undefined): StepView | undefined {
@@ -51,9 +54,18 @@ export function activeStep(view: RecipeRunView | null | undefined): StepView | u
  * step the core points at (`view.current`, the first runnable one), never
  * `steps[0]`: a run whose first step can't run here starts on the next.
  * An armed run of another recipe than `recipeId` (Brew's selection) is
- * re-armed: the button starts what Brew shows.
+ * re-armed: the button starts what Brew shows. On a machine step, a flow
+ * Brew could stop (`flow`) makes it that Stop: Brew's own is hidden.
  */
-export function runFoot(view: RecipeRunView | null | undefined, recipeId?: string | null): RunFoot {
+export function runFoot(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null): RunFoot {
+	const foot = restFoot(view, recipeId);
+	// Also once the step's flow ended and it waits for the person's word: a second shot can run.
+	const onMachine = foot === 'startMachine' || (foot === 'end' && activeStep(view)?.group === StepGroup.Machine);
+	return onMachine && flow ? flow : foot;
+}
+
+/** {@link runFoot} with no flow to stop. */
+function restFoot(view: RecipeRunView | null | undefined, recipeId?: string | null): RunFoot {
 	if (!view?.runId) return 'arm';
 	if (view.phase === RunPhase.Armed) {
 		if (recipeId != null && view.recipeId !== recipeId) return 'arm';
@@ -77,8 +89,8 @@ export interface FootPress {
 }
 
 /** The main button's identity for `view`: a change of any part is a new button. */
-export function footPress(view: RecipeRunView | null | undefined, recipeId?: string | null): FootPress {
-	return { foot: runFoot(view, recipeId), runId: view?.runId ?? null, stepId: activeStep(view)?.id ?? null };
+export function footPress(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null): FootPress {
+	return { foot: runFoot(view, recipeId, flow), runId: view?.runId ?? null, stepId: activeStep(view)?.id ?? null };
 }
 
 /** Recipe `id` as the core draws it, before a run is armed; null when it can't be read. */
@@ -222,6 +234,10 @@ export interface RecipeRunInputs {
 	app: () => CremaApp | null;
 	/** Brew's selected recipe: an armed run of another is re-armed by Start. */
 	recipeId?: () => string | null;
+	/** What Brew's own Stop would do now. */
+	flow?: () => FlowStop;
+	/** Brew's own Stop. */
+	stopFlow?: () => Promise<void>;
 	/** Whether the scale in a role is connected (see `recipe-scale.ts`). */
 	scaleConnected: (role: DeviceRole) => boolean;
 }
@@ -356,12 +372,12 @@ export class RecipeRun {
 
 	/** The main button now (Android's `RunFoot`). */
 	get foot(): RunFoot {
-		return runFoot(this.view, this.#recipeId);
+		return runFoot(this.view, this.#recipeId, this.#in.flow?.());
 	}
 
 	/** The main button's identity now. */
 	get press(): FootPress {
-		return footPress(this.view, this.#recipeId);
+		return footPress(this.view, this.#recipeId, this.#in.flow?.());
 	}
 
 	/**
@@ -376,7 +392,9 @@ export class RecipeRun {
 			toast.info('That has already moved on');
 			return;
 		}
-		if (press.foot === 'start') await this.act(RunActionKind.Start);
+		// Not an action on the run: it goes on when the flow ends, as for any end.
+		if (press.foot === 'stop' || press.foot === 'purge') await this.#in.stopFlow?.();
+		else if (press.foot === 'start') await this.act(RunActionKind.Start);
 		else if (press.foot === 'startMachine') await this.startMachine(press.stepId ?? undefined);
 		else await this.act(RunActionKind.End);
 	}
