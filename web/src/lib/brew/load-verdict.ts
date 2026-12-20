@@ -30,6 +30,7 @@ import { runLive } from './recipe-run.svelte';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import { endRunForPick, recipeBootGate } from './pick-gate';
+import { requestRecipeGrinder } from '#lib/grinder/apply.js';
 
 export { SaveOrigin };
 
@@ -103,8 +104,18 @@ export function brewRecipe(id: string, origin: PickOrigin = { kind: 'picker' }):
 	if (!gate.allowed) return false;
 	// An armed run is replaced by the next arm; only a live one is ended.
 	if (gate.endsRun && runLive(bootedRecipeApp()?.localRecipeView)) void endRunForPick();
-	getBrewSelectionStore().pickRecipe(id);
+	pickBrewRecipe(id, origin);
 	return true;
+}
+
+/**
+ * A person picked recipe `id` and may: select it on Brew and submit its
+ * grinder settings (#861). A save or a duplicate that selects its recipe
+ * isn't a pick and sets no grinder.
+ */
+export function pickBrewRecipe(id: string, origin: PickOrigin = { kind: 'picker' }): void {
+	getBrewSelectionStore().pickRecipe(id);
+	requestRecipeGrinder(id, origin);
 }
 
 /** Whether {@link brewRecipe} would pick now; says what to finish when not. Picks nothing. */
