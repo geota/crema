@@ -38,6 +38,10 @@ private fun MainUiState.project(m: MirroredSettings): MainUiState {
     var s = this
     m.snapshot?.let { s = s.withSnapshot(it, m) }
     for (edit in m.pending.values.sortedBy { it.generation }) s = edit.command.applyTo(s)
+    // A paired remote brews no recipe of its own (O1): the picked one waits
+    // in this device's settings until it is unpaired. A brew begun before
+    // pairing keeps its page until it ends.
+    if (!guidedBrewHolds()) s = s.copy(brewLibrary = s.brewLibrary.copy(activeRecipeId = null))
     return s
 }
 

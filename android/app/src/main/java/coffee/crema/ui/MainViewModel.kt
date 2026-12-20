@@ -67,6 +67,7 @@ import coffee.crema.ble.ScaleBleManager
 import coffee.crema.ble.De1Uuids
 import coffee.crema.ble.proxy.DeviceInfo
 import coffee.crema.machine.CommandOutcome
+import coffee.crema.machine.RecipePick
 import coffee.crema.machine.MachineActions
 import coffee.crema.machine.MachineCommand
 import coffee.crema.machine.MachineCommands
@@ -86,6 +87,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
@@ -124,6 +126,9 @@ import coffee.crema.ui.brewlog.brewStop
  */
 /** The least time between two grinder-driven snapshot pushes (§6.2: at most 2 Hz). */
 private const val GRINDER_SNAPSHOT_MIN_MS = 500L
+
+/** At most one read of the recipes a hub's remotes show (#859) per this long: a pour changes the run's view with every reading. */
+private const val HUB_RECIPES_MIN_MS = 150L
 
 /** How often a running headless window checks its deadlines. */
 private const val WINDOW_CHECK_MS = 15_000L
@@ -1101,6 +1106,8 @@ class MainViewModel @JvmOverloads constructor(
     fun brewSessionArm(recipe: coffee.crema.core.BrewRecipe, startOnPour: Boolean) {
         // The facade's runner never runs beside the recipe route.
         if (_ui.value.recipeRun.onRecipes) return
+        // A paired remote runs no recipe of its own (O1).
+        if (_ui.value.mirror != null) return
         // A brew started anywhere selects its
         // recipe, so Brew shows it in Manual on either layout (brew-modes §2).
         if (_ui.value.activeRecipeId != recipe.id) pickRecipe(recipe.id)
@@ -1148,7 +1155,7 @@ class MainViewModel @JvmOverloads constructor(
         val saved = guided.saveRecipeEdit() ?: return
         // Brew's editor (Duplicate to edit, + New recipe) comes back on the
         // saved recipe: Manual brews what was just saved.
-        if (owner == coffee.crema.ui.brewlog.RecipeEditOwner.BREW) pickRecipe(saved.id)
+        if (owner == coffee.crema.ui.brewlog.RecipeEditOwner.BREW && _ui.value.mirror == null) pickRecipe(saved.id)
     }
 
     // Your own brewing methods.
@@ -1196,6 +1203,7 @@ class MainViewModel @JvmOverloads constructor(
         // brew (brew-modes §4): the lock's note, else null.
         // A peer's profile pick asks the same verdict as a local load (#650).
         override fun profilePickLock(): String? = _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
+        override fun applyRecipePick(id: String, remote: String) = pickRecipeFor(id, remote)
     }
 
     /**
@@ -1379,6 +1387,7 @@ class MainViewModel @JvmOverloads constructor(
                 .onFailure { appendLog("Hub weight estimate model failed: ${it.message}") }
             flowCal.refresh()
         },
+        hubRecipeFields = ::ownRecipeFields,
     )
 
     /**
@@ -2098,6 +2107,22 @@ class MainViewModel @JvmOverloads constructor(
                 .distinctUntilChanged()
                 .collect { scaleController.syncVessels() }
         }
+        // The hub's recipes, run and pick lock ride the snapshot (#859): a
+        // change to what its remotes show of them re-sends it. The core's
+        // fields stay equal while a step only runs.
+        viewModelScope.launch {
+            _ui.state
+                .filter { it.multiDevice.proxyRole == "primary" && it.recipeRun.onRecipes }
+                .map { s -> listOf(s.recipeRun.view, s.brewLibrary.docRecipes, s.brewLibrary.brewRecipes, s.machineStateName, s.shotStarting, s.shotInProgress) }
+                .distinctUntilChanged()
+                .conflate()
+                .map {
+                    kotlinx.coroutines.delay(HUB_RECIPES_MIN_MS)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { ownRecipeFields() }
+                }
+                .distinctUntilChanged()
+                .collect { proxy.pushConfig() }
+        }
         // A hub's remotes hold no live copy of its stock or its bags: a change
         // to the active bag's weights, its name or its saved grind for the
         // active grinder re-sends the snapshot that carries them (#302, #488 S8).
@@ -2788,6 +2813,12 @@ class MainViewModel @JvmOverloads constructor(
     /** A profile pick took: store the core's pick, which clears the recipe. */
     private fun leaveManualFor(profileId: String) {
         val st = _ui.value
+        // On a remote the hub's recipe leaves Brew; this device's own waits
+        // for it to be unpaired (O1).
+        if (st.mirror != null) {
+            _ui.update { it.copy(mirror = it.mirror?.copy(pickedRecipe = null)) }
+            return
+        }
         if (st.activeRecipeId == null) return
         // A guided brew keeps its recipe (§4: no row changes during one): a
         // profile that changes under it (a linked bag, a Quick Save copy, a
@@ -2803,20 +2834,71 @@ class MainViewModel @JvmOverloads constructor(
 
     /**
      * Pick recipe [id] in Brew's picker (brew-modes §2): Brew turns to Manual.
-     * Local on every device (recipes are per device, §5), so nothing is
-     * relayed; the profile stays for Espresso. Refused while the lock (§4)
+     * Local to this device, except on a remote, which picks the hub's recipes
+     * ([pickHubRecipe]); the profile stays for Espresso. Refused while the lock (§4)
      * covers recipe rows: a guided brew runs here. On the recipe boot a
      * recipe only its runner brews (a machine step, a tea) is picked too.
      * Whether it was picked.
      */
     fun pickRecipe(id: String): Boolean {
         val st = _ui.value
+        if (st.mirror != null) return pickHubRecipe(id)
         val recipe = st.builtinRecipes.firstOrNull { it.id == id }
             ?: st.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null }
         if (recipe == null && st.runnableDocRecipes().none { it.id == id }) return false
         effectiveState().brewPickLock()?.takeIf { it.recipesLocked }?.let { notifyUser(it.note); return false }
+        selectRecipe(id, recipe)
+        return true
+    }
+
+    /**
+     * Pick the hub's recipe [id] on this remote (#859): the hub checks it,
+     * arms it and says why not. Brew shows it once the hub took it. Whether
+     * it was sent.
+     */
+    private fun pickHubRecipe(id: String): Boolean {
+        effectiveState().brewPickLock()?.let { notifyUser(it.note); return false }
+        machine.execute(MachineCommand.SetActiveRecipe(id)) { outcome ->
+            if (outcome is CommandOutcome.Accepted) _ui.update { it.copy(mirror = it.mirror?.copy(pickedRecipe = id)) }
+        }
+        return true
+    }
+
+    /** This hub's recipe fields for its remotes, or null when it runs no recipes. */
+    private fun ownRecipeFields(): kotlinx.serialization.json.JsonObject? {
+        if (!_ui.value.recipeRun.onRecipes) return null
+        return runCatching { hubRecipeFields(guided.recipes.libraryRows, bridge::recipeRelayFieldsJson) }
+            .getOrElse { appendLog("Recipes for remotes failed: ${it.message}"); null }
+    }
+
+    /** [remote]'s pick of this hub's recipe [id] ([MachineActions.applyRecipePick]). */
+    private fun pickRecipeFor(id: String, remote: String): RecipePick {
+        val hub = deviceLabel()
+        if (!_ui.value.recipeRun.onRecipes) return RecipePick.refused("$hub can’t take a recipe from a remote")
+        hubPickRefusal(
+            id, remote, hub, guided.recipes.libraryRows,
+            locked = _ui.value.brewPickLock()?.takeIf { it.recipesLocked }?.note,
+            pick = bridge::relayRecipePickJson,
+        )?.let { return RecipePick.refused(it) }
+        // Armed or given up, whichever comes first; never one after the other.
+        val arming = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
+        val begin = { arming.compareAndSet(null, true) || arming.get() == true }
+        val answer = viewModelScope.async {
+            var why: String? = null
+            // Never by the cup on the scale: whoever picked isn't at it.
+            if (!recipeRun.arm(id, startOnPour = false, tell = { why = it }, begin = begin) || !begin()) {
+                return@async CommandOutcome.Refused(why ?: HUB_RECIPE_BUSY)
+            }
+            selectRecipe(id, _ui.value.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null })
+            CommandOutcome.Accepted
+        }
+        return RecipePick(answer) { arming.compareAndSet(null, false) }
+    }
+
+    /** Make [id] Brew's recipe; [recipe] is it as the guided engine brews it, when it can. */
+    private fun selectRecipe(id: String, recipe: coffee.crema.core.BrewRecipe?) {
         val stored = BrewSelectionRules.pick(
-            st.storedBrewSelection(),
+            _ui.value.storedBrewSelection(),
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Recipe, id),
         )
         _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
@@ -2826,7 +2908,6 @@ class MainViewModel @JvmOverloads constructor(
             guided.setDefaultBrewRecipe(recipe)
         }
         persistPrefs()
-        return true
     }
 
     // ── Library delegates (see [LibraryController]) ──────────────────────────
