@@ -125,7 +125,8 @@ pub struct ShotCaptureContext {
     pub mirror_copy: bool,
     /// For a mirror copy: the hub's run and step the shot was pulled for
     /// ([`mirror_shot_ref`](crate::mirror_shot_ref)). Not read for a shot
-    /// this device recorded: its own run links it.
+    /// this device recorded: its own run links it. Nor is one that names a
+    /// run of this device's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_run: Option<RunRef>,
 }
@@ -329,7 +330,9 @@ fn assemble_with_minter(
     s.replay = ctx.replay;
     s.mirror_copy = ctx.mirror_copy;
     if ctx.mirror_copy {
-        s.run = ctx.mirror_run;
+        s.run = ctx
+            .mirror_run
+            .filter(|run| crate::is_mirror_run_id(&run.run_id));
     }
     Some(s)
 }
@@ -714,20 +717,27 @@ mod tests {
     /// recorded here never takes a run from the shell.
     #[test]
     fn only_a_mirror_copy_takes_its_run_from_the_context() {
-        let run = RunRef {
-            run_id: "run:one".into(),
+        let run = |id: &str| RunRef {
+            run_id: id.into(),
             step_id: "s_shot0001".into(),
             step_no: 2,
             step_count: 3,
         };
-        for mirror_copy in [true, false] {
+        for (mirror_copy, id, taken) in [
+            (true, "mirror:run:one", true),
+            (false, "mirror:run:one", false),
+            // A run of this device's own is never claimed this way.
+            (true, "run:one", false),
+            (true, "mirror:", false),
+        ] {
+            let run = run(id);
             let ctx = ShotCaptureContext {
                 mirror_copy,
                 mirror_run: Some(run.clone()),
                 ..ShotCaptureContext::default()
             };
             let shot = assemble_stored_shot(completed(None), ctx).unwrap();
-            assert_eq!(shot.run, mirror_copy.then(|| run.clone()));
+            assert_eq!(shot.run, taken.then_some(run), "{mirror_copy} {id}");
         }
     }
 

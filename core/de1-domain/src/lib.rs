@@ -531,8 +531,8 @@ pub use milk_stop::{
     MilkTarget, ProbeBinding, ProbeSource, SteamEnd, StopOutcome, choose_path, probe_backstop_s,
 };
 pub use mirror_run::{
-    MirrorShot, mirror_run_id, mirror_run_record, mirror_run_record_json, mirror_shot_ref,
-    mirror_shot_ref_json,
+    MirrorShot, is_mirror_run_id, mirror_run_id, mirror_run_record, mirror_run_record_json,
+    mirror_shot_ref, mirror_shot_ref_json,
 };
 pub use mode_targets::{
     ModeTargetInputs, ModeTargets, READY_TOLERANCE_C, group_at_temperature, resolve_mode_targets,

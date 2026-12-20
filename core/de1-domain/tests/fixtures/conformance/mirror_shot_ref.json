@@ -600,7 +600,7 @@
 			"expected": null
 		},
 		{
-			"name": "A shot step skipped or lost isn't still to do",
+			"name": "A skipped shot step isn't still to do; one whose shot was lost is, as on the hub",
 			"input": {
 				"recipeRun": {
 					"runId": "run:two",
@@ -787,7 +787,12 @@
 					"startNote": null
 				}
 			},
-			"expected": null
+			"expected": {
+				"runId": "mirror:run:two",
+				"stepId": "s_shot0002",
+				"stepNo": 3,
+				"stepCount": 3
+			}
 		},
 		{
 			"name": "The run has closed",

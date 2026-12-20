@@ -38,16 +38,27 @@ pub struct MirrorShot {
     pub shot_id: String,
 }
 
+const MIRROR_PREFIX: &str = "mirror:";
+
 /// The id of a remote's copy of the hub's run `hub_run_id`: the same each
 /// time, and never the hub's.
 #[must_use]
 pub fn mirror_run_id(hub_run_id: &str) -> String {
-    format!("mirror:{hub_run_id}")
+    format!("{MIRROR_PREFIX}{hub_run_id}")
 }
 
-/// The run (by its copy's id) and step a shot starting now on the hub is for: the first Shot
-/// step still to do, as the hub counts it (§3.9). `None` when no run is open
-/// or it has no such step.
+/// `run_id` is a copy's id ([`mirror_run_id`]), not a run's of this device.
+#[must_use]
+pub fn is_mirror_run_id(run_id: &str) -> bool {
+    run_id
+        .strip_prefix(MIRROR_PREFIX)
+        .is_some_and(|hub| !hub.trim().is_empty())
+}
+
+/// The run (by its copy's id) and step a shot starting now on the hub is
+/// for: the first Shot step still to do, as the hub counts it (§3.9). One
+/// whose flow was lost is still to do. `None` when no run is open or it has
+/// no such step.
 #[must_use]
 pub fn mirror_shot_ref(run: &RecipeRunView) -> Option<RunRef> {
     if !matches!(
@@ -58,7 +69,10 @@ pub fn mirror_shot_ref(run: &RecipeRunView) -> Option<RunRef> {
     }
     let i = run.steps.iter().position(|s| {
         s.kind == Some(StepKindName::Shot)
-            && matches!(s.status, StepStatus::Pending | StepStatus::Current)
+            && matches!(
+                s.status,
+                StepStatus::Pending | StepStatus::Current | StepStatus::Unconfirmed
+            )
     })?;
     Some(RunRef {
         run_id: mirror_run_id(run.run_id.as_deref().filter(|id| !id.trim().is_empty())?),
@@ -73,16 +87,23 @@ pub fn mirror_shot_ref(run: &RecipeRunView) -> Option<RunRef> {
 /// result, as after a Redo on the hub.
 ///
 /// `seen_at_ms` is this device's wall clock, for a hub that doesn't say when
-/// the run ended. A later call with another shot makes a newer version of
-/// the same record, and the same call makes the same record, so writing it
-/// again is safe.
+/// the run ended.
 ///
-/// `None` for a view that isn't a closed run's.
+/// The hub relays the same run again after every reconnect. With this
+/// device's copy of it in `stored`, the result is that copy with the shot
+/// links it lacked and the hub's step states, one version on: its times, and
+/// whatever the person added or took out here, stay. Pass it whenever there
+/// is one: a record made anew would drop them.
+///
+/// `None` when there is nothing to write: the view isn't a closed run's or
+/// is of another run than `last` names, `stored` already says all of it, or
+/// `stored` isn't this run's copy.
 #[must_use]
 pub fn mirror_run_record(
     last: &RecipeLastRun,
     shots: &[MirrorShot],
     seen_at_ms: u64,
+    stored: Option<&RunRecord>,
 ) -> Option<RunRecord> {
     let view = &last.view;
     let status = match view.phase {
@@ -94,8 +115,13 @@ pub fn mirror_run_record(
         | RunPhase::Parked
         | RunPhase::Unknown => return None,
     };
-    if last.id.trim().is_empty() {
+    if last.id.trim().is_empty() || view.run_id.as_ref() != Some(&last.id) {
         return None;
+    }
+    if let Some(stored) = stored {
+        return (stored.mirror && stored.id == mirror_run_id(&last.id))
+            .then(|| filled_in(stored, &view.steps, shots))
+            .flatten();
     }
     let ended = last.ended_at_ms.unwrap_or(seen_at_ms);
     let wall = |ms: u64| i64::try_from(ms).unwrap_or(i64::MAX);
@@ -123,14 +149,53 @@ pub fn mirror_run_record(
     })
 }
 
-fn part(step: &StepView, shots: &[MirrorShot]) -> RunPart {
-    let status = match step.status {
+/// `stored` with what the relay adds to it, or `None` when that is nothing.
+fn filled_in(stored: &RunRecord, steps: &[StepView], shots: &[MirrorShot]) -> Option<RunRecord> {
+    let mut record = stored.clone();
+    for part in &mut record.parts {
+        // A newer build's part is left as it is, and so is a step whose shot
+        // the person took out of the recipe here.
+        let RunPart::Known(part) = part else { continue };
+        if part
+            .extra
+            .get("detachedShotId")
+            .is_some_and(|v| !v.is_null())
+        {
+            continue;
+        }
+        let Some(step) = steps.iter().find(|s| s.id == part.step_id) else {
+            continue;
+        };
+        part.status = part_status(step.status);
+        if let PartDetail::Shot { shot_id, .. } = &mut part.detail {
+            let copies = || shots.iter().filter(|s| s.step_id == step.id);
+            // A link to a shot that isn't among them is not the relay's.
+            let ours = shot_id
+                .as_ref()
+                .is_none_or(|id| copies().any(|s| s.shot_id == *id));
+            if ours && let Some(result) = copies().next_back() {
+                *shot_id = Some(result.shot_id.clone());
+            }
+        }
+    }
+    if record == *stored {
+        return None;
+    }
+    record.updated_at = stored.updated_at.checked_add(1)?;
+    Some(record)
+}
+
+fn part_status(status: StepStatus) -> PartStatus {
+    match status {
         StepStatus::Done => PartStatus::Done,
         StepStatus::Redone => PartStatus::Redone,
         StepStatus::Skipped => PartStatus::Skipped,
         StepStatus::Unconfirmed => PartStatus::Unconfirmed,
         StepStatus::Pending | StepStatus::Current | StepStatus::NotRun => PartStatus::NotRun,
-    };
+    }
+}
+
+fn part(step: &StepView, shots: &[MirrorShot]) -> RunPart {
     let detail = match step.kind {
         Some(StepKindName::Shot) => PartDetail::Shot {
             shot_id: shots
@@ -167,7 +232,7 @@ fn part(step: &StepView, shots: &[MirrorShot]) -> RunPart {
     };
     RunPart::Known(PartRecord {
         step_id: step.id.clone(),
-        status,
+        status: part_status(step.status),
         measured: Vec::new(),
         detail,
         extra: Map::new(),
@@ -191,17 +256,26 @@ struct Input {
     last_run: Value,
     shots: Vec<MirrorShot>,
     seen_at_ms: u64,
+    #[serde(default)]
+    stored: Option<Value>,
 }
 
-/// [`mirror_run_record`] over JSON: `{ lastRun, shots, seenAtMs }`, `lastRun`
-/// as received, in; the record for the history store, or `null`, out.
+/// [`mirror_run_record`] over JSON: `{ lastRun, shots, seenAtMs, stored? }`,
+/// `lastRun` as received and `stored` as the store holds it, in; the record
+/// for the history store, or `null`, out.
 ///
 /// # Errors
-/// Malformed input. A `lastRun` this build can't read is a `null`.
+/// Malformed input. A `lastRun` or `stored` this build can't read is a
+/// `null`.
 pub fn mirror_run_record_json(input_json: &str) -> Result<String, String> {
     let i: Input = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let stored = match i.stored.map(RunRecord::from_value) {
+        None => None,
+        Some(Ok(record)) => Some(record),
+        Some(Err(_)) => return to_json(&None::<RunRecord>),
+    };
     let last = recipe_relay_read(&json!({ "lastRun": i.last_run })).last_run;
-    to_json(&last.and_then(|l| mirror_run_record(&l, &i.shots, i.seen_at_ms)))
+    to_json(&last.and_then(|l| mirror_run_record(&l, &i.shots, i.seen_at_ms, stored.as_ref())))
 }
 
 fn to_json(v: &impl Serialize) -> Result<String, String> {
@@ -310,7 +384,7 @@ mod tests {
             step_id: "s_shot0001".into(),
             shot_id: id.into(),
         };
-        let at = |shots: &[MirrorShot]| mirror_run_record(&last, shots, 5).unwrap();
+        let at = |shots: &[MirrorShot]| mirror_run_record(&last, shots, 5, None).unwrap();
         let (none, one, two) = (at(&[]), at(&[shot("a")]), at(&[shot("a"), shot("b")]));
         assert!(none.updated_at < one.updated_at && one.updated_at < two.updated_at);
         assert_eq!(at(&[shot("a")]), one);
@@ -321,7 +395,7 @@ mod tests {
     #[test]
     fn history_never_calls_the_hubs_recipe_deleted() {
         let (hub, last) = closed_on_the_hub(RunActionKind::Skip);
-        let copy = mirror_run_record(&last, &[], 5).unwrap();
+        let copy = mirror_run_record(&last, &[], 5, None).unwrap();
         let library: [RunDetailRecipe; 0] = [];
         let units = ViewUnits::default();
         let row = json!({"id": "shot-a"});
@@ -332,5 +406,170 @@ mod tests {
             let tags = run_row_view(&row, run, Some(&library), &units).tags;
             assert_eq!(tags.iter().any(|t| t.text == "recipe deleted"), says);
         }
+    }
+
+    fn shot(id: &str) -> MirrorShot {
+        MirrorShot {
+            step_id: "s_shot0001".into(),
+            shot_id: id.into(),
+        }
+    }
+
+    /// As the store keeps it: written out and read back.
+    fn stored(record: &RunRecord) -> RunRecord {
+        let text = serde_json::to_string(record).unwrap();
+        RunRecord::from_value(serde_json::from_str(&text).unwrap()).unwrap()
+    }
+
+    /// The hub relays its last run until the next one closes, so a remote
+    /// gets the same one again after every reconnect: it writes nothing,
+    /// whatever its clock says now and whether or not the hub said when the
+    /// run ended.
+    #[test]
+    fn the_same_run_again_changes_nothing() {
+        let (_, mut last) = closed_on_the_hub(RunActionKind::Skip);
+        for ended in [last.ended_at_ms, None] {
+            last.ended_at_ms = ended;
+            let copy = stored(&mirror_run_record(&last, &[shot("a")], 1_000, None).unwrap());
+            for seen in [0, 1_000, 2_000_000] {
+                for shots in [&[][..], &[shot("a")]] {
+                    let again = mirror_run_record(&last, shots, seen, Some(&copy));
+                    assert_eq!(again, None, "{ended:?} seen at {seen}");
+                }
+            }
+        }
+    }
+
+    /// A copy of the shot that comes after the record: only its link is new.
+    /// The times, and what the person added here, stay.
+    #[test]
+    fn a_shot_that_comes_late_adds_its_link_and_nothing_else() {
+        let (_, mut last) = closed_on_the_hub(RunActionKind::Skip);
+        last.ended_at_ms = None;
+        let mut copy = serde_json::to_value(mirror_run_record(&last, &[], 9_000, None)).unwrap();
+        copy["measured"] = json!([{"kind": "tds", "value": 9.1, "at": 1, "source": "manual"}]);
+        copy["rating"] = json!(4);
+        copy["parts"][0]["note"] = json!("Example note");
+        copy["updatedAt"] = json!(70_000);
+        let copy = RunRecord::from_value(copy).unwrap();
+        // The clock went back meanwhile.
+        let newer = mirror_run_record(&last, &[shot("a")], 10, Some(&copy)).unwrap();
+        let mut want = serde_json::to_value(&copy).unwrap();
+        want["parts"][2]["shotId"] = json!("a");
+        want["updatedAt"] = json!(70_001);
+        assert_eq!(serde_json::to_value(&newer).unwrap(), want);
+        // The step's redo, whose copy came later still.
+        let redone = mirror_run_record(&last, &[shot("a"), shot("b")], 10, Some(&newer)).unwrap();
+        want["parts"][2]["shotId"] = json!("b");
+        want["updatedAt"] = json!(70_002);
+        assert_eq!(serde_json::to_value(&redone).unwrap(), want);
+    }
+
+    /// "Not part of this recipe" on the copy stays: the shot doesn't come
+    /// back, nor does the step's state.
+    #[test]
+    fn a_detached_shot_stays_detached() {
+        let (_, mut last) = closed_on_the_hub(RunActionKind::Skip);
+        last.view.steps[2].status = StepStatus::Done;
+        let copy = mirror_run_record(&last, &[shot("a")], 5, None).unwrap();
+        let row = json!({"id": "a", "run": {
+            "runId": copy.id, "stepId": "s_shot0001", "stepNo": 3, "stepCount": 4
+        }});
+        let record = serde_json::to_value(&copy).unwrap();
+        let detached = crate::run_history::detach_run_shot(row, record, 50)
+            .unwrap()
+            .run;
+        let detached = RunRecord::from_value(detached).unwrap();
+        for shots in [&[shot("a")][..], &[shot("a"), shot("b")]] {
+            let again = mirror_run_record(&last, shots, 9_000, Some(&detached));
+            assert_eq!(again, None);
+        }
+    }
+
+    /// What isn't this run's copy is never written over.
+    #[test]
+    fn only_its_own_copy_is_filled_in() {
+        let (hub, last) = closed_on_the_hub(RunActionKind::Skip);
+        let copy = mirror_run_record(&last, &[], 5, None).unwrap();
+        let other = RunRecord {
+            id: "mirror:run:two".into(),
+            ..copy.clone()
+        };
+        let newest = RunRecord {
+            updated_at: i64::MAX,
+            ..copy
+        };
+        for record in [hub, other, newest] {
+            let shots = [shot("a")];
+            assert_eq!(mirror_run_record(&last, &shots, 5, Some(&record)), None);
+        }
+        // Nor is one this build can't read.
+        let input = json!({"lastRun": last, "shots": [], "seenAtMs": 5, "stored": {"id": 3}});
+        assert_eq!(mirror_run_record_json(&input.to_string()).unwrap(), "null");
+    }
+
+    /// The run in the view is the run the hub names.
+    #[test]
+    fn two_names_for_one_run_make_no_copy() {
+        let (_, last) = closed_on_the_hub(RunActionKind::Skip);
+        for id in [Some("run:two".to_owned()), None] {
+            let mut other = last.clone();
+            other.view.run_id = id;
+            assert_eq!(mirror_run_record(&other, &[], 5, None), None);
+        }
+    }
+
+    /// The copy's step is the one the hub itself counts the shot for, after
+    /// a lost flow too: on the same run, at each turn of a two-shot recipe.
+    #[test]
+    fn the_copy_names_the_step_the_hub_counts_it_for() {
+        let doc = RecipeDoc::from_value(json!({
+            "v": 1, "id": "recipe:d", "name": "Example drink", "createdAt": 1, "updatedAt": 1,
+            "steps": [
+                {"id": "s_shot0001", "kind": "shot", "profile": {"type": "profile", "id": "p", "name": "Example"}},
+                {"id": "s_grind001", "kind": "instruction", "text": "Grind"},
+                {"id": "s_shot0002", "kind": "shot", "profile": {"type": "profile", "id": "p", "name": "Example"}}
+            ]
+        }))
+        .unwrap();
+        let mut run = RecipeRun::arm(doc, RunArm::default(), "run:one".into(), now(1_000));
+        let mut steps = Vec::new();
+        // The first flow is lost, the next one is its shot, then the second;
+        // the fourth is the next cup's.
+        for (i, lost) in [true, false, false, false].into_iter().enumerate() {
+            let at = now(10_000 * (i as u64 + 1));
+            let copy = mirror_shot_ref(&run.view(at));
+            let (claim, _) = run.flow_started_claim(crate::MachineSession::Shot, at);
+            let hub = claim.as_ref().map(|c| RunRef {
+                run_id: mirror_run_id(&c.run_ref().run_id),
+                ..c.run_ref().clone()
+            });
+            assert_eq!(copy, hub, "flow {i}");
+            steps.push(hub.map(|r| r.step_id));
+            let Some(claim) = claim else { continue };
+            if lost {
+                run.flow_lost_claimed(&claim, crate::MachineSession::Shot);
+                assert_eq!(run.step_status(0), Some(StepStatus::Unconfirmed));
+            } else {
+                let end = crate::FlowEnd {
+                    kind: crate::MachineSession::Shot,
+                    id: format!("shot:{i}"),
+                    kept: true,
+                    ran_s: Some(30.0),
+                    weighed_g: Some(36.0),
+                    finish_measured_c: None,
+                    previous_profile: false,
+                    started_ms: at.wall_ms,
+                };
+                run.flow_ended_claimed(&claim, &end, now(10_000 * (i as u64 + 1) + 5_000));
+            }
+        }
+        let want = [
+            Some("s_shot0001"),
+            Some("s_shot0001"),
+            Some("s_shot0002"),
+            Some("s_shot0001"),
+        ];
+        assert_eq!(steps.iter().map(Option::as_deref).collect::<Vec<_>>(), want);
     }
 }
