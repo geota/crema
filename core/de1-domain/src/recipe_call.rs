@@ -16,7 +16,9 @@
 //! `tests/fixtures/conformance/<fn>.json`. No bridge or runner changes.
 
 use crate::recipe_edit::{recipe_dirty_json, recipe_edit_json, recipe_editor_view_json};
-use crate::recipe_import::{recipe_import_apply_json, recipe_import_preview_json};
+use crate::recipe_import::{
+    recipe_file_limits_json, recipe_import_apply_json, recipe_import_preview_json,
+};
 use crate::recipe_lists::{recipe_library_view_json, recipe_menu_json, recipe_picker_view_json};
 use crate::recipe_outside::recipe_share_formats_json;
 use crate::recipe_relay::recipe_relay_read_json;
@@ -48,6 +50,7 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_edit",
     "recipe_editor_view",
     "recipe_dirty",
+    "recipe_file_limits",
     "recipe_import_preview",
     "recipe_import_apply",
     "recipe_summary",
@@ -86,6 +89,7 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_edit" => recipe_edit_json(input_json),
         "recipe_editor_view" => recipe_editor_view_json(input_json),
         "recipe_dirty" => recipe_dirty_json(input_json),
+        "recipe_file_limits" => no_input(input_json, recipe_file_limits_json),
         "recipe_import_preview" => recipe_import_preview_json(input_json),
         "recipe_import_apply" => recipe_import_apply_json(input_json),
 

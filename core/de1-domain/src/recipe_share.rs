@@ -8,11 +8,15 @@
 //!   `{ id, profile }` with the profile in community v2 (the profile file's
 //!   encoding). Built-in profiles go by id.
 //! - **refs**: the grinder and vessels it names, `{ id, name, … }`, so the
-//!   reader can match its own by name.
+//!   reader can match its own by name. Those ids mean something in the file
+//!   only (`grinder`, `vessel:1`): this library's own stay home, and a
+//!   grinder or vessel that is no longer in it isn't named.
 //!
 //! The reader is `recipe_import_preview` (`recipe_import::sources::crema`).
 //! `version` changes only for a breaking change; a reader that sees a higher
 //! one refuses the file, "Needs a newer Crema" (Ext F7).
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -155,21 +159,38 @@ pub(crate) fn share_file(
             embedded.push(json!({"id": id, "profile": v2}));
         }
     }
-    let grinder = recipe.get("usually").and_then(|u| u["grinderId"].as_str());
-    let grinder_refs: Vec<Value> = grinders
-        .iter()
-        .filter(|g| Some(g.id.as_str()) == grinder)
-        .map(|g| json!({"id": g.id, "name": g.name, "presetId": g.preset_id}))
-        .collect();
-    let vessels: Vec<&str> = steps
-        .iter()
-        .filter_map(|s| s["vesselId"].as_str())
-        .collect();
-    let container_refs: Vec<Value> = containers
-        .iter()
-        .filter(|c| vessels.contains(&c.id.as_str()))
-        .map(|c| json!({"id": c.id, "name": c.name, "emptyWeightG": c.empty_weight_g}))
-        .collect();
+    let mut grinder_refs = Vec::new();
+    if let Some(Value::Object(usually)) = recipe.get_mut("usually")
+        && let Some(id) = usually.get_mut("grinderId")
+    {
+        let own = grinders.iter().find(|g| Some(g.id.as_str()) == id.as_str());
+        *id = own.map_or(Value::Null, |g| {
+            grinder_refs.push(json!({"id": "grinder", "name": g.name, "presetId": g.preset_id}));
+            json!("grinder")
+        });
+    }
+    let mut container_refs: Vec<Value> = Vec::new();
+    let mut vessels: BTreeMap<&str, String> = BTreeMap::new();
+    if let Some(Value::Array(steps)) = recipe.get_mut("steps") {
+        for step in steps.iter_mut().filter_map(Value::as_object_mut) {
+            let Some(id) = step.get_mut("vesselId") else {
+                continue;
+            };
+            let own = containers
+                .iter()
+                .find(|c| Some(c.id.as_str()) == id.as_str());
+            *id = own.map_or(Value::Null, |c| {
+                let at = vessels.len() + 1;
+                json!(vessels.entry(&c.id).or_insert_with(|| {
+                    let token = format!("vessel:{at}");
+                    container_refs.push(
+                        json!({"id": token, "name": c.name, "emptyWeightG": c.empty_weight_g}),
+                    );
+                    token
+                }))
+            });
+        }
+    }
     Ok(json!({
         "format": CREMA_RECIPE_FORMAT,
         "version": CREMA_RECIPE_VERSION,

@@ -5,10 +5,13 @@ mod sources;
 
 pub(crate) use sources::crema_profile_id;
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use typeshare::typeshare;
 
-use crate::crema_profile::{CremaProfile, ProfileSource, from_wire, to_wire};
+use crate::crema_profile::{CremaProfile, ProfileSource, to_wire};
 use crate::recipe::{RecipeEntry, StepKind, migrated_step_id};
 
 /// An imported profile reference with no content match or explicit local choice.
@@ -74,13 +77,18 @@ struct Draft {
     brew: Value,
     notes: Option<String>,
     drinker: Option<String>,
-    profile: Option<ProfileRef>,
+    /// In the order the steps use them. Only a Crema share file has several.
+    profiles: Vec<ProfileRef>,
     coffee: Option<Reference>,
     grinder: Option<Reference>,
     grind: Option<String>,
     containers: Vec<Reference>,
+    /// In the file's order, each tag once.
     requires: Vec<String>,
+    required: HashSet<String>,
     unknown_parts: Vec<String>,
+    /// The steps from a newer Crema: kept as they are, skipped when it runs.
+    newer_steps: Vec<String>,
     /// Grinder settings by model, carried as they are (a Crema share file).
     grinder_settings: Vec<Value>,
     /// Other top-level recipe fields, carried as they are (a Crema share file).
@@ -100,13 +108,15 @@ impl Draft {
             brew: Value::Null,
             notes: None,
             drinker: None,
-            profile: None,
+            profiles: Vec::new(),
             coffee: None,
             grinder: None,
             grind: None,
             containers: Vec::new(),
             requires: Vec::new(),
+            required: HashSet::new(),
             unknown_parts: Vec::new(),
+            newer_steps: Vec::new(),
             grinder_settings: Vec::new(),
             extra: serde_json::Map::new(),
             steps_may_be_newer: false,
@@ -128,8 +138,20 @@ impl Draft {
             format!("Grind: {grind} ({})", on.join(", "))
         })
     }
+    /// "Step 2 (Flush) is from a newer Crema, so it will be skipped."
+    fn skip_note(&self) -> Option<String> {
+        let (steps, rest) = match self.newer_steps.as_slice() {
+            [] => return None,
+            [one] => (format!("Step {one}"), "is from a newer Crema, so it"),
+            [most @ .., last] => (
+                format!("Steps {} and {last}", most.join(", ")),
+                "are from a newer Crema, so they",
+            ),
+        };
+        Some(format!("{steps} {rest} will be skipped."))
+    }
     fn require(&mut self, tag: &str) {
-        if !self.requires.iter().any(|s| s == tag) {
+        if self.required.insert(tag.to_owned()) {
             self.requires.push(tag.into());
             self.unknown_parts.push(tag.into());
         }
@@ -200,6 +222,10 @@ pub struct ImportPreview {
     pub matches: Vec<ImportMatch>,
     pub clashes: Vec<String>,
     pub unknown_parts: Vec<String>,
+    /// What to say of the steps Crema will skip, in full; `None` = it knows
+    /// every step.
+    #[serde(default)]
+    pub skip_note: Option<String>,
     pub needs_newer_crema: bool,
     pub grind: Option<String>,
     /// Normalized proposed steps for display only. Apply reconstructs them
@@ -219,7 +245,10 @@ pub struct ImportPreview {
 pub struct ImportChoices {
     pub recipe_id: String,
     pub now_ms: i64,
-    pub new_profile_id: Option<String>,
+    /// A fresh id for each `profile` match, in order; those matched to a
+    /// local profile leave theirs unused.
+    #[serde(default)]
+    pub new_profile_ids: Vec<String>,
     /// Opt-in, specific bag on which to save the source grind.
     pub grind_bag_id: Option<String>,
     #[serde(default)]
@@ -257,8 +286,8 @@ pub enum ImportWrite {
 }
 
 pub(crate) fn read_profile(source: &str) -> Result<CremaProfile, String> {
-    let wire = crate::profile_import::import_v2_json(source).map_err(|e| e.to_string())?;
-    let mut p = from_wire(&wire);
+    let obj = serde_json::from_str(source).map_err(|e| e.to_string())?;
+    let mut p = crate::profile_file::read_v2(obj).map_err(|e| e.to_string())?;
     p.source = ProfileSource::Custom;
     p.tags.retain(|s| s != "Built-in");
     Ok(p)
@@ -315,23 +344,40 @@ fn matches(
         key: key.into(),
         name,
         candidates,
-        required: key == "profile",
+        required: is_profile_key(key),
         suggested_id,
     }
 }
 
+/// The match key of the `i`th profile: `profile`, `profile:2`, …
+fn profile_key(i: usize) -> String {
+    if i == 0 {
+        "profile".into()
+    } else {
+        format!("profile:{}", i + 1)
+    }
+}
+
+fn is_profile_key(key: &str) -> bool {
+    key == "profile" || key.starts_with("profile:")
+}
+
 fn find_matches(d: &Draft, l: &ImportLibraryFacts) -> Vec<ImportMatch> {
     let mut out = Vec::new();
-    if let Some(p) = &d.profile {
-        let fp = p.embedded.as_ref().map(import_profile_fingerprint);
-        let mut candidates: Vec<String> = l
-            .profiles
+    let local: Vec<(String, &str)> = if d.profiles.iter().any(|p| p.embedded.is_some()) {
+        l.profiles
             .iter()
-            .filter(|local| {
-                fp.as_ref()
-                    .is_some_and(|fp| *fp == import_profile_fingerprint(local))
-            })
-            .map(|p| p.id.clone())
+            .map(|p| (import_profile_fingerprint(p), p.id.as_str()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for (i, p) in d.profiles.iter().enumerate() {
+        let fp = p.embedded.as_ref().map(import_profile_fingerprint);
+        let mut candidates: Vec<String> = local
+            .iter()
+            .filter(|(local, _)| fp.as_ref() == Some(local))
+            .map(|(_, id)| (*id).to_owned())
             .collect();
         let automatic = !candidates.is_empty();
         if fp.is_none() {
@@ -340,7 +386,7 @@ fn find_matches(d: &Draft, l: &ImportLibraryFacts) -> Vec<ImportMatch> {
             candidates = l.profiles.iter().map(|p| p.id.clone()).collect();
         }
         out.push(matches(
-            "profile",
+            &profile_key(i),
             Some(p.name.clone()),
             candidates,
             automatic,
@@ -432,8 +478,9 @@ fn parse_source(original: &str) -> Result<Draft, String> {
 
 /// Whether the recipe model holds `d`, so that a preview never shows a recipe
 /// the import then refuses. One that asks for a newer Crema is kept whole; a
-/// Crema file may have steps this build doesn't know (kept, and skipped when
-/// run); the outside formats are read in full or not at all.
+/// Crema file may have steps of a newer one (kept, and skipped when run), but
+/// a step of a known kind is read in full or the file is refused, as for
+/// every step of the outside formats.
 fn fits(d: &Draft) -> bool {
     if !d.requires.is_empty() {
         return true;
@@ -445,13 +492,9 @@ fn fits(d: &Draft) -> bool {
         raw.extend(own);
     }
     match RecipeEntry::from_value(Value::Object(raw)) {
-        RecipeEntry::Doc(doc) => {
-            d.steps_may_be_newer
-                || !doc
-                    .steps
-                    .iter()
-                    .any(|s| matches!(s.kind, StepKind::Unknown(_)))
-        }
+        RecipeEntry::Doc(doc) => doc.steps.iter().all(|s| {
+            !matches!(s.kind, StepKind::Unknown(_)) || (d.steps_may_be_newer && s.is_newer())
+        }),
         RecipeEntry::Opaque(_) => false,
     }
 }
@@ -481,11 +524,6 @@ fn read_source(original: &str) -> Result<Draft, String> {
     }
 }
 
-/// Parse one foreign file. Every error refuses the file, with no partial
-/// result and no write plan. Format discrimination uses the real source keys.
-///
-/// # Errors
-/// The file is malformed, unsupported or does not describe a complete recipe.
 /// The largest file a recipe import reads: one recipe, its profiles and
 /// refs fit in far less. It comes from outside, so it is capped before parsing.
 pub const IMPORT_MAX_BYTES: usize = 1024 * 1024;
@@ -493,6 +531,32 @@ pub const IMPORT_MAX_BYTES: usize = 1024 * 1024;
 /// What the import says of a file over [`IMPORT_MAX_BYTES`].
 pub const TOO_LARGE: &str = "This file is too large to be a recipe";
 
+/// What a shell needs to turn a file away before it reads it whole.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeFileLimits {
+    /// The largest file a recipe import reads, bytes.
+    pub max_bytes: u32,
+    /// What to say of a larger one.
+    pub too_large: String,
+}
+
+/// [`RecipeFileLimits`] as JSON.
+#[must_use]
+pub fn recipe_file_limits_json() -> String {
+    json!(RecipeFileLimits {
+        max_bytes: u32::try_from(IMPORT_MAX_BYTES).unwrap_or(u32::MAX),
+        too_large: TOO_LARGE.into(),
+    })
+    .to_string()
+}
+
+/// Parse one foreign file. Every error refuses the file, with no partial
+/// result and no write plan. Format discrimination uses the real source keys.
+///
+/// # Errors
+/// The file is malformed, unsupported or does not describe a complete recipe.
 pub fn recipe_import_preview(
     bytes: &[u8],
     library: &ImportLibraryFacts,
@@ -511,12 +575,27 @@ pub fn recipe_import_preview(
         matches: find_matches(&draft, library),
         clashes,
         unknown_parts: draft.unknown_parts.clone(),
+        skip_note: draft.skip_note(),
         needs_newer_crema: !draft.requires.is_empty(),
         grind: draft.grind,
         steps: draft.steps,
         source: original.into(),
         library: library.clone(),
     })
+}
+
+/// The profiles the Crema share file `text` embeds and uses, by the id its
+/// steps have for each, as an import reads them.
+///
+/// # Errors
+/// What the import would say: it refuses the file.
+pub(crate) fn crema_file_profiles(text: &str) -> Result<Vec<(String, CremaProfile)>, String> {
+    let draft = parse_source(text)?;
+    Ok(draft
+        .profiles
+        .into_iter()
+        .filter_map(|p| Some((p.source_id?, p.embedded?)))
+        .collect())
 }
 
 fn selected<'a>(
@@ -564,9 +643,13 @@ pub fn recipe_import_apply(
         return Err("Unknown reference choice".into());
     }
     let mut steps = d.steps.clone();
-    let mut profiles = Vec::new();
-    if let Some(p) = &d.profile {
-        let (profile_id, profile_name) = if let Some(id) = selected("profile", &matches, choices)? {
+    let mut profiles: Vec<CremaProfile> = Vec::new();
+    // The file's id of each profile, and the one here. Filled in after the
+    // loop, so an id from the file is never mistaken for one just written.
+    let mut relinked = Vec::new();
+    for (i, p) in d.profiles.iter().enumerate() {
+        let key = profile_key(i);
+        let (profile_id, profile_name) = if let Some(id) = selected(&key, &matches, choices)? {
             let local = library
                 .profiles
                 .iter()
@@ -574,61 +657,52 @@ pub fn recipe_import_apply(
                 .ok_or("Profile choice no longer exists")?;
             (id.to_owned(), local.name.clone())
         } else if let Some(embedded) = &p.embedded {
-            if !choices.references.contains_key("profile")
+            if !choices.references.contains_key(&key)
                 && matches
                     .iter()
-                    .any(|m| m.key == "profile" && !m.candidates.is_empty())
+                    .any(|m| m.key == key && !m.candidates.is_empty())
             {
                 return Err("Choose an existing or new profile".into());
             }
             let id = choices
-                .new_profile_id
-                .as_deref()
+                .new_profile_ids
+                .get(i)
                 .filter(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| u.get_version_num() == 7))
                 .ok_or("A fresh profile UUID v7 is needed")?;
-            if library.profiles.iter().any(|p| p.id == id) {
+            let taken = || library.profiles.iter().chain(&profiles);
+            if taken().any(|p| p.id == *id) {
                 return Err("Profile id already exists".into());
             }
             let mut p = embedded.clone();
-            p.id = id.into();
+            p.id.clone_from(id);
             p.name = unique_name(
                 &p.name,
-                &library
-                    .profiles
-                    .iter()
-                    .map(|p| p.name.clone())
-                    .collect::<Vec<_>>(),
+                &taken().map(|p| p.name.clone()).collect::<Vec<_>>(),
             );
             let name = p.name.clone();
             profiles.push(p);
-            (id.to_owned(), name)
+            (id.clone(), name)
         } else {
             (UNRESOLVED_PROFILE_ID.into(), p.name.clone())
         };
-        for step in &mut steps {
-            if step["kind"] != "shot" {
-                continue;
-            }
-            let choice = &mut step["profile"];
-            match &p.source_id {
-                None => {
-                    choice["id"] = json!(profile_id);
-                    choice["name"] = json!(profile_name);
-                }
-                Some(source) if choice["type"] == "beanProfile" => {
-                    if choice["fallbackId"] == source.as_str() {
-                        choice["fallbackId"] = json!(profile_id);
-                        choice["fallbackName"] = json!(profile_name);
-                    }
-                }
-                Some(source) => {
-                    if choice["id"] == source.as_str() {
-                        choice["id"] = json!(profile_id);
-                        choice["name"] = json!(profile_name);
-                    }
-                }
-            }
-        }
+        relinked.push((p.source_id.as_deref(), profile_id, profile_name));
+    }
+    for step in steps.iter_mut().filter(|s| s["kind"] == "shot") {
+        let from = sources::crema_profile_id(step).map(str::to_owned);
+        let Some((_, id, name)) = relinked
+            .iter()
+            .find(|(source, ..)| source.is_none() || *source == from.as_deref())
+        else {
+            continue;
+        };
+        let choice = &mut step["profile"];
+        let (id_key, name_key) = if choice["type"] == "beanProfile" {
+            ("fallbackId", "fallbackName")
+        } else {
+            ("id", "name")
+        };
+        choice[id_key] = json!(id);
+        choice[name_key] = json!(name);
     }
     let mut usually = json!({});
     if let Some(id) = selected("coffee", &matches, choices)?
@@ -746,7 +820,9 @@ pub fn fuzz_import(data: &[u8]) {
     };
     let choices = ImportChoices {
         recipe_id: "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00".into(),
-        new_profile_id: Some("01910f80-7a3b-7c54-b2d1-23a4f8e9cd01".into()),
+        new_profile_ids: (0..IMPORT_MAX_STEPS)
+            .map(|i| format!("01910f80-7a3b-7c54-b2d1-{i:012x}"))
+            .collect(),
         now_ms: 1790000000000,
         grind_bag_id: None,
         references: Default::default(),

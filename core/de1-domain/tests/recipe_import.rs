@@ -13,7 +13,7 @@ fn choices() -> ImportChoices {
     ImportChoices {
         recipe_id: "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00".into(),
         now_ms: 1790000000000,
-        new_profile_id: Some("01910f80-7a3b-7c54-b2d1-23a4f8e9cd01".into()),
+        new_profile_ids: vec!["01910f80-7a3b-7c54-b2d1-23a4f8e9cd01".into()],
         grind_bag_id: None,
         references: Default::default(),
     }
@@ -784,7 +784,7 @@ fn a_crema_share_file_matches_its_profile_already_here() {
     };
     let preview = recipe_import_preview(shared().as_bytes(), &library).unwrap();
     let mut c = choices();
-    c.new_profile_id = None;
+    c.new_profile_ids.clear();
     let result = recipe_import_apply(&preview, &c).unwrap();
     assert!(result.profiles.is_empty());
     let RecipeEntry::Doc(doc) = &result.recipes[0] else {
@@ -855,6 +855,15 @@ fn a_file_over_the_cap_is_refused_before_parsing() {
         recipe_import_preview(big.as_bytes(), &ImportLibraryFacts::default()).unwrap_err(),
         de1_domain::recipe_import::TOO_LARGE
     );
+    // What the shells ask before they read a file whole.
+    let limits: Value =
+        serde_json::from_str(&de1_domain::recipe_call("recipe_file_limits", "{}").unwrap())
+            .unwrap();
+    assert_eq!(
+        limits,
+        json!({"maxBytes": de1_domain::recipe_import::IMPORT_MAX_BYTES,
+            "tooLarge": de1_domain::recipe_import::TOO_LARGE})
+    );
     let at_cap = vec![b' '; de1_domain::recipe_import::IMPORT_MAX_BYTES];
     assert_ne!(
         recipe_import_preview(&at_cap, &ImportLibraryFacts::default()).unwrap_err(),
@@ -863,14 +872,44 @@ fn a_file_over_the_cap_is_refused_before_parsing() {
 }
 
 #[test]
-fn a_crema_share_file_with_two_custom_profiles_is_refused() {
+fn a_crema_share_file_with_several_custom_profiles_round_trips() {
     let doc = json!({"v": 1, "id": "recipe:two", "name": "Two shots", "steps": [
         {"id": "s_1", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"}},
-        {"id": "s_2", "kind": "shot", "profile": {"type": "beanProfile", "fallbackId": "p-b", "fallbackName": "B"}}
+        {"id": "s_2", "kind": "shot", "profile": {"type": "beanProfile", "fallbackId": "p-b", "fallbackName": "B"}},
+        {"id": "s_3", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"}}
     ]});
     let plan =
         de1_domain::recipe_export_plan(&doc, &[custom("p-a"), custom("p-b")], &[], &[]).unwrap();
-    assert!(recipe_import_preview(plan.text.as_bytes(), &ImportLibraryFacts::default()).is_err());
+    let keys = |library: &ImportLibraryFacts| {
+        let preview = recipe_import_preview(plan.text.as_bytes(), library).unwrap();
+        assert!(preview.matches.iter().all(|m| m.required));
+        preview
+            .matches
+            .into_iter()
+            .map(|m| m.key)
+            .collect::<Vec<_>>()
+    };
+    let empty = ImportLibraryFacts::default();
+    assert_eq!(keys(&empty), ["profile", "profile:2"]);
+    let preview = recipe_import_preview(plan.text.as_bytes(), &empty).unwrap();
+    let ids = |c: &ImportChoices| {
+        let result = recipe_import_apply(&preview, c)?;
+        let doc = serde_json::to_value(&result.recipes[0]).unwrap();
+        let of = |i: usize, key: &str| doc["steps"][i]["profile"][key].as_str().unwrap().to_owned();
+        assert_eq!(of(2, "id"), of(0, "id"), "a shared profile comes once");
+        let names: Vec<_> = result.profiles.iter().map(|p| p.name.clone()).collect();
+        assert_eq!(names, ["Example profile", "Example profile (2)"]);
+        assert_eq!(of(1, "fallbackName"), names[1]);
+        let own: Vec<_> = result.profiles.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(own, [of(0, "id"), of(1, "fallbackId")]);
+        Ok::<_, String>(own)
+    };
+    let mut c = choices();
+    assert!(ids(&c).is_err(), "each needs its own fresh id");
+    c.new_profile_ids.push(c.new_profile_ids[0].clone());
+    assert!(ids(&c).is_err(), "and not the same one");
+    c.new_profile_ids[1] = "01910f80-7a3b-7c54-b2d1-23a4f8e9cd09".into();
+    assert_eq!(ids(&c).unwrap(), c.new_profile_ids);
 }
 
 #[test]
@@ -964,7 +1003,11 @@ fn a_crema_file_with_a_step_from_a_newer_crema_imports_it_as_it_is() {
         json!({"id": "s_2", "kind": "flush", "group": "machine", "label": "Flush", "seconds": 5}),
     );
     let preview = recipe_import_preview(text.as_bytes(), &library).unwrap();
-    assert_eq!(preview.unknown_parts, ["step 2 (Flush)"]);
+    assert!(preview.unknown_parts.is_empty());
+    assert_eq!(
+        preview.skip_note.as_deref(),
+        Some("Step 2 (Flush) is from a newer Crema, so it will be skipped.")
+    );
     assert!(!preview.needs_newer_crema, "the rest of it runs");
     let result = recipe_import_apply(&preview, &choices()).unwrap();
     let RecipeEntry::Doc(doc) = &result.recipes[0] else {
@@ -981,4 +1024,68 @@ fn a_crema_file_with_a_step_from_a_newer_crema_imports_it_as_it_is() {
     let brew = text.replace("\"name\":\"Cup\"", "\"name\":\"Cup\",\"brew\":7");
     assert_ne!(brew, text);
     assert!(recipe_import_preview(brew.as_bytes(), &library).is_err());
+}
+
+fn crema_file(steps: Value) -> String {
+    json!({"format": "crema.recipe", "version": 1, "profiles": [], "refs": {},
+        "recipe": {"v": 1, "id": "recipe:x", "name": "Cup", "steps": steps}})
+    .to_string()
+}
+
+/// Review of #1227: a step this build knows but can't read was saved as one
+/// to skip, so the recipe would run without its shot.
+#[test]
+fn a_known_step_with_a_bad_value_is_refused() {
+    let library = ImportLibraryFacts::default();
+    let stir = json!({"id": "s_1", "kind": "stir", "advance": "manual"});
+    for bad in [
+        json!({"kind": "shot", "profile": {"type": "profile", "id": "p", "name": "P"}, "doseG": "18"}),
+        json!({"kind": "shot"}),
+        json!({"kind": "stir", "advance": "manual", "label": 5}),
+        json!({"kind": "stir", "advance": "manual", "requires": "later"}),
+        json!({"kind": 5}),
+        json!({"label": "No kind"}),
+    ] {
+        let file = crema_file(json!([stir, bad]));
+        assert!(
+            recipe_import_preview(file.as_bytes(), &library).is_err(),
+            "{bad}"
+        );
+    }
+    // A newer Crema's step says so with its kind or what it requires.
+    for newer in [
+        json!({"kind": "flush"}),
+        json!({"kind": "stir", "advance": "manual", "requires": ["later"]}),
+    ] {
+        let file = crema_file(json!([stir, newer]));
+        assert!(
+            recipe_import_preview(file.as_bytes(), &library).is_ok(),
+            "{newer}"
+        );
+    }
+}
+
+/// The count is checked before a step is read: the file's steps are all bad,
+/// and the answer is that there are too many.
+#[test]
+fn steps_are_counted_before_they_are_read() {
+    use de1_domain::recipe_import::{IMPORT_MAX_STEPS, TOO_MANY_STEPS};
+    let many = IMPORT_MAX_STEPS + 1;
+    let crema = crema_file(json!(vec![Value::Null; many]));
+    let pours = |pours: Value, bypass: u8| {
+        json!({"name": "Long", "dose_g": 10, "ratio": "1:15", "water_ratio": 150, "pours": pours,
+            "bypass_water_enabled": bypass})
+        .to_string()
+    };
+    let half = IMPORT_MAX_STEPS / 2;
+    for file in [
+        crema,
+        pours(json!(vec![Value::Null; many]), 2),
+        // A wait after each pour, and the bypass pour, count too.
+        pours(json!(vec![json!({"pause_s": 5}); half + 1]), 2),
+        pours(json!(vec![json!({"pause_s": 5}); half]), 1),
+    ] {
+        let err = recipe_import_preview(file.as_bytes(), &ImportLibraryFacts::default());
+        assert_eq!(err.unwrap_err(), TOO_MANY_STEPS);
+    }
 }

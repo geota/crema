@@ -85,7 +85,7 @@ fn choices() -> ImportChoices {
     ImportChoices {
         recipe_id: "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd01".into(),
         now_ms: 2,
-        new_profile_id: Some("01910f80-7a3b-7c54-b2d1-23a4f8e9cd02".into()),
+        new_profile_ids: vec!["01910f80-7a3b-7c54-b2d1-23a4f8e9cd02".into()],
         grind_bag_id: None,
         references: Default::default(),
     }
@@ -230,7 +230,10 @@ fn a_long_black_as_a_decenza_recipe_keeps_its_order_and_whole_numbers() {
         ),
     ]);
     let (detail, file) = made(&doc, "decenza");
-    assert_eq!(detail, "one shot, water before; pre-infusion time dropped");
+    assert_eq!(
+        detail,
+        "one shot, water before; pre-infusion time, notes, grinder and who it\u{2019}s for dropped"
+    );
     let file = file.unwrap();
     assert_eq!(file["profileTitle"], "Example profile");
     let embedded: Value = serde_json::from_str(file["profileJson"].as_str().unwrap()).unwrap();
@@ -284,7 +287,10 @@ fn water_as_a_multiple_of_the_shot_is_its_grams() {
     // Before the shot there is nothing to multiply.
     let doc = recipe(&[water, shot(&json!({}))]);
     let (detail, file) = made(&doc, "decenza");
-    assert_eq!(detail, "one shot; the water dropped");
+    assert_eq!(
+        detail,
+        "one shot; the water, notes, grinder and who it\u{2019}s for dropped"
+    );
     assert!(file.unwrap().get("hotWater").is_none());
 }
 
@@ -304,7 +310,7 @@ fn a_recipe_without_the_machine_has_only_cremas_format() {
         [
             (
                 "crema",
-                ".crema-recipe.json \u{b7} everything, read back exactly",
+                ".crema-recipe.json \u{b7} everything but who it\u{2019}s for, read back exactly",
                 true
             ),
             ("decaid", "Machine recipes only", false),
@@ -463,6 +469,7 @@ fn the_sheet_lists_what_each_file_holds() {
             "Coffee: Example coffee \u{b7} Example roaster | usually with, by name",
             "Container: Example cup \u{b7} 210 g empty | container ref",
             "Grinder: Example grinder | grinder ref (usually with)",
+            "LeftOut: Left out | who it\u{2019}s for",
         ]
     );
     assert_eq!(
@@ -472,6 +479,7 @@ fn the_sheet_lists_what_each_file_holds() {
             "Profile: Example profile | embedded in full",
             "Coffee: Example coffee \u{b7} Example roaster | by name",
             "Grinder: Example grinder | by name",
+            "LeftOut: Left out | order, shot 2 and who it\u{2019}s for",
         ]
     );
     assert_eq!(
@@ -481,7 +489,17 @@ fn the_sheet_lists_what_each_file_holds() {
             "Profile: Example profile | embedded in full",
             "Coffee: Example coffee \u{b7} Example roaster | by name",
             "Container: Example cup | by name",
+            "LeftOut: Left out | shot 2, notes, grinder and who it\u{2019}s for",
         ]
+    );
+    let cup = rows[0]
+        .contents
+        .iter()
+        .find(|i| i.kind == ShareItemKind::Container);
+    assert_eq!(
+        cup.unwrap().id.as_deref(),
+        Some("cup1"),
+        "the cup here, to draw it"
     );
     // Every title is in the file it is listed for, the drinker in none.
     for row in &rows {
@@ -490,7 +508,7 @@ fn the_sheet_lists_what_each_file_holds() {
         for item in row
             .contents
             .iter()
-            .filter(|i| i.kind != ShareItemKind::Coffee)
+            .filter(|i| !matches!(i.kind, ShareItemKind::Coffee | ShareItemKind::LeftOut))
         {
             let name = item.title.split(" \u{b7} ").next().unwrap();
             assert!(text.contains(name), "{}: {name}", row.format);
@@ -514,4 +532,267 @@ fn the_note_fits_the_recipe() {
     assert!(note(&hand).unwrap().starts_with("No other app"));
     let refused = &recipe_share_formats(&hand, &[], &[], &[]).unwrap().formats[1];
     assert!(refused.file.is_none() && refused.contents.is_empty());
+}
+
+/// What a person set on a profile, without what is this device's own: its id,
+/// pin, last use and its segments' ids.
+fn profile_facts(p: &CremaProfile) -> Value {
+    let mut v = serde_json::to_value(p).unwrap();
+    for key in ["id", "source", "pinned", "lastUsed"] {
+        v.as_object_mut().unwrap().remove(key);
+    }
+    for segment in v["segments"].as_array_mut().unwrap() {
+        segment.as_object_mut().unwrap().remove("id");
+    }
+    v
+}
+
+/// Review of #1227: a profile with "Stop on weight" off came back with it on.
+#[test]
+fn a_custom_profile_comes_back_from_a_crema_file_as_it_was() {
+    let mut plain = profile();
+    plain.notes = "Example notes".into();
+    plain.author = "Example author".into();
+    plain.tags.clear();
+    let mut off = plain.clone();
+    off.stop_on_weight = false;
+    off.auto_tare = false;
+    off.tags = vec!["Example tag".into()];
+    off.roast = Some(de1_domain::crema_profile::Roast::Dark);
+    let mut ratio = plain.clone();
+    ratio.dose = 18.0;
+    ratio.yield_mode = de1_domain::YieldMode::Ratio;
+    ratio.target_ratio = 2.5;
+    ratio.yield_out = 45.0;
+    for (what, p) in [("plain", plain), ("stops off", off), ("ratio", ratio)] {
+        let mut doc = recipe(&[shot(&json!({}))]);
+        doc["drinker"] = Value::Null;
+        let rows = recipe_share_formats(&doc, std::slice::from_ref(&p), &[], &[]);
+        let row = &rows.unwrap().formats[0];
+        assert!(
+            row.detail.contains("everything, read back exactly"),
+            "{what}: {}",
+            row.detail
+        );
+        let text = &row.file.as_ref().unwrap().text;
+        let preview = recipe_import_preview(text.as_bytes(), &ImportLibraryFacts::default());
+        let result = recipe_import_apply(&preview.unwrap(), &choices()).unwrap();
+        assert_eq!(
+            profile_facts(&result.profiles[0]),
+            profile_facts(&p),
+            "{what}"
+        );
+    }
+}
+
+/// Review of #1227: the Decenza row said "one shot, steam" of a recipe whose
+/// notes it left out, and which comes back as "Needs a newer Crema".
+#[test]
+fn the_decenza_row_names_what_it_leaves_out() {
+    let steam = json!({"id": "s_steam001", "kind": "steam", "steamS": 28});
+    let (detail, _) = made(&recipe(&[shot(&json!({})), steam]), "decenza");
+    assert!(detail.contains("notes"), "{detail}");
+    assert!(detail.contains("grinder"), "{detail}");
+    assert!(detail.contains("Needs a newer Crema"), "{detail}");
+    let (detail, _) = made(&recipe(&[shot(&json!({}))]), "decenza");
+    assert!(!detail.contains("newer"), "{detail}");
+}
+
+/// Crema steams for 120 s at most; a longer time can come from a file.
+#[test]
+fn no_file_steams_longer_than_crema_does() {
+    for steam_s in [120.4, 121.0, 600.0] {
+        let doc = recipe(&[
+            shot(&json!({})),
+            json!({"id": "s_steam001", "kind": "steam", "steamS": steam_s}),
+        ]);
+        let decaid = made(&doc, "decaid").1.unwrap();
+        assert_eq!(decaid["steamSettings"]["duration"], 120, "{steam_s}");
+        let decenza = made(&doc, "decenza").1.unwrap();
+        assert_eq!(decenza["steam"]["durationSec"], 120, "{steam_s}");
+    }
+}
+
+/// A file carries the recipe, not this household: the grinder goes by its
+/// model and name, the cup by its name.
+#[test]
+fn no_file_carries_a_local_grinder_or_vessel_id() {
+    let mut doc = recipe(&[
+        shot(&json!({})),
+        json!({"id": "s_water001", "kind": "water", "vesselId": "local-cup-7",
+            "amount": {"mode": "grams", "value": 100}}),
+    ]);
+    doc["usually"]["grinderId"] = json!("local-grinder-7");
+    let grinder = |id: &str| ImportGrinder {
+        id: id.into(),
+        name: "Example grinder".into(),
+        preset_id: Some("example-model".into()),
+    };
+    let cup = |id: &str| ImportContainer {
+        id: id.into(),
+        name: "Example cup".into(),
+        empty_weight_g: 210.0,
+    };
+    for (grinders, cups) in [
+        (vec![grinder("local-grinder-7")], vec![cup("local-cup-7")]),
+        // Neither is in the library any more.
+        (vec![], vec![]),
+    ] {
+        let listed = !grinders.is_empty();
+        for row in recipe_share_formats(&doc, &[profile()], &grinders, &cups)
+            .unwrap()
+            .formats
+        {
+            let text = row.file.unwrap().text;
+            assert!(!text.contains("local-"), "{} {listed}: {text}", row.format);
+            if row.format == "crema" {
+                let library = ImportLibraryFacts {
+                    grinders: vec![grinder("there-grinder")],
+                    containers: vec![cup("there-cup")],
+                    ..Default::default()
+                };
+                let preview = recipe_import_preview(text.as_bytes(), &library).unwrap();
+                let back = recipe_import_apply(&preview, &choices()).unwrap();
+                let back = serde_json::to_value(&back.recipes[0]).unwrap();
+                let found = |id: &str| if listed { json!(id) } else { Value::Null };
+                assert_eq!(back["usually"]["grinderId"], found("there-grinder"));
+                assert_eq!(back["steps"][1]["vesselId"], found("there-cup"));
+            }
+        }
+    }
+}
+
+/// "Read back exactly" is said of a file only when it is; one Crema itself
+/// would refuse isn't offered.
+#[test]
+fn the_crema_row_promises_what_the_importer_does() {
+    let row = |doc: &Value| made(doc, "crema");
+    let mut own = recipe(&[shot(&json!({}))]);
+    own["drinker"] = Value::Null;
+    assert!(row(&own).0.ends_with("everything, read back exactly"));
+
+    let mut gone = own.clone();
+    gone["steps"][0]["profile"]["id"] = json!("gone");
+    let (detail, file) = row(&gone);
+    assert!(
+        detail.contains("a profile that isn\u{2019}t on this device"),
+        "{detail}"
+    );
+    assert!(file.is_some());
+
+    let mut newer = own.clone();
+    newer["v"] = json!(2);
+    let (detail, file) = row(&newer);
+    assert!(detail.ends_with("read by a newer Crema only"), "{detail}");
+    assert!(file.is_some());
+
+    let stir = json!({"kind": "stir", "advance": "manual"});
+    let mut long = own.clone();
+    long["steps"] = json!(vec![stir; 101]);
+    let mut broken = own;
+    broken["steps"][0]["doseG"] = json!("18");
+    for (doc, why) in [
+        (long, "This recipe has too many steps to import"),
+        (broken, "This recipe has parts Crema can\u{2019}t read"),
+    ] {
+        assert_eq!(row(&doc), (why.to_owned(), None));
+    }
+}
+
+/// Notes and steam edited in decaid: the notes are taken over, the steam is
+/// named. Neither is lost without a word.
+#[test]
+fn what_else_was_changed_in_decaid_is_not_lost_silently() {
+    let doc = recipe(&[
+        shot(&json!({"doseG": 18})),
+        json!({"id": "s_steam001", "kind": "steam", "steamS": 28}),
+    ]);
+    let there = through_decaid(&made(&doc, "decaid").1.unwrap());
+    let parts = |v: &Value| {
+        recipe_import_preview(v.to_string().as_bytes(), &ImportLibraryFacts::default())
+            .unwrap()
+            .unknown_parts
+    };
+    assert!(
+        parts(&there).is_empty(),
+        "decaid's own defaults are no change"
+    );
+    let mut v = there;
+    v["description"] = json!("Less sweet");
+    v["steamSettings"]["duration"] = json!(35);
+    assert_eq!(parts(&v), ["the steam settings changed in decaid"]);
+    let back = imported(&v);
+    assert_eq!(back["notes"], "Less sweet");
+    assert_eq!(back["steps"].as_array().unwrap().len(), 2);
+    v["description"] = json!("");
+    assert_eq!(imported(&v)["notes"], Value::Null);
+}
+
+/// Every field Crema writes to a recipe, and whether a file carries it. A new
+/// one fails here until somebody has thought about what it says of the
+/// person, their devices or their account.
+#[test]
+fn no_field_crema_writes_carries_private_data_into_a_file() {
+    let travels = [
+        "v",
+        "requires",
+        "id",
+        "name",
+        "steps",
+        "brew",
+        "usually",
+        "weighOn",
+        "grinderSettings",
+        "icon",
+        "notes",
+        "credit",
+        "sourceUrl",
+        "provenance",
+        "createdAt",
+        "updatedAt",
+    ];
+    let home = ["pinRank", "drinker", "lastUsedAt", "deletedAt"];
+    let mut known: Vec<&str> = travels.into_iter().chain(home).collect();
+    let mut keys = de1_domain::RecipeDoc::KEYS.to_vec();
+    known.sort_unstable();
+    keys.sort_unstable();
+    assert_eq!(keys, known, "does the new field belong in a file?");
+
+    // Where a reference to this household can be, one is.
+    let secret = "PRIVATE-00:11:22:33:44:55";
+    let vessel = |mut step: Value| {
+        step["vesselId"] = json!(secret);
+        step
+    };
+    let mut doc = recipe(&[
+        shot(&json!({})),
+        vessel(json!({"id": "s_2", "kind": "steam", "steamS": 20})),
+        vessel(json!({"id": "s_3", "kind": "water", "amount": {"mode": "grams", "value": 90}})),
+        vessel(json!({"id": "s_4", "kind": "pour", "advance": "auto",
+            "target": {"mode": "total", "g": 250, "on": "cupScale"}})),
+    ]);
+    doc["usually"]["grinderId"] = json!(secret);
+    doc["drinker"] = json!(secret);
+    doc["provenance"] = json!({"type": "fromShot", "shotId": secret});
+    doc["importSource"] = json!({"machine": {"serialNumber": secret}, "account": secret});
+    doc["grinderSettings"] = json!([{"grinderModel": "example-model", "settings": {"rpm": 900}}]);
+    let library = (
+        [ImportGrinder {
+            id: secret.into(),
+            name: "Example grinder".into(),
+            preset_id: None,
+        }],
+        [ImportContainer {
+            id: secret.into(),
+            name: "Example cup".into(),
+            empty_weight_g: 210.0,
+        }],
+    );
+    for row in recipe_share_formats(&doc, &[profile()], &library.0, &library.1)
+        .unwrap()
+        .formats
+    {
+        let file = row.file.unwrap();
+        assert!(!file.text.contains(secret), "{}: {}", row.format, file.text);
+    }
 }

@@ -9491,6 +9491,15 @@ data class RecipeFacts (
 	val device: RecipeDeviceFacts? = null
 )
 
+/// What a shell needs to turn a file away before it reads it whole.
+@Serializable
+data class RecipeFileLimits (
+	/// The largest file a recipe import reads, bytes.
+	val maxBytes: UInt,
+	/// What to say of a larger one.
+	val tooLarge: String
+)
+
 /// A run's phase.
 @Serializable
 enum class RunPhase(val string: String) {
@@ -9820,9 +9829,12 @@ enum class ShareItemKind(val string: String) {
 	Container("container"),
 	@SerialName("grinder")
 	Grinder("grinder"),
+	/// What the file leaves out.
+	@SerialName("leftOut")
+	LeftOut("leftOut"),
 }
 
-/// One thing a share file holds.
+/// One thing a share file holds, or (last) what it leaves out.
 @Serializable
 data class ShareItem (
 	val kind: ShareItemKind,
