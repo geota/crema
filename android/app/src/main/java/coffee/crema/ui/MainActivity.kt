@@ -417,6 +417,11 @@ class MainActivity : ComponentActivity() {
                             if (ui.doseScale.link == ScaleBleManager.State.READY || ui.doseScale.link.isConnectingScale() || ui.doseScale.reconnecting) viewModel.disconnectDoseScale()
                             else withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Dose) }
                         "retry-dose-scale" -> viewModel.retryDoseScaleNow()
+                        "probe" ->
+                            if (ui.thermometer.link == coffee.crema.ble.ThermometerBleManager.State.READY || ui.thermometer.comingUp) viewModel.disconnectThermometer()
+                            else withBlePermission(viewModel::connectThermometer)
+                        "retry-probe" -> viewModel.retryThermometer()
+                        "forget-probe" -> viewModel.forgetThermometer()
                         "choose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Cup) }
                         "choose-dose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Dose) }
                     }
@@ -494,6 +499,8 @@ class MainActivity : ComponentActivity() {
                 // Calibrate steam (#848), opened from Quick Controls, Brew's
                 // note and Settings.
                 coffee.crema.ui.components.CalibrateSteamSheet(ui, viewModel, wide = windowContentDpSize().width.value >= 840)
+                // A milk probe's first reading (#857): may it stop steam?
+                coffee.crema.ui.components.ProbeFirstSheet(ui, wide = windowContentDpSize().width.value >= 840, onAllow = viewModel.milkStop::allow)
                 // The profile flow sheet and its confirms, opened from
                 // Settings, the Brew chip and shot detail.
                 coffee.crema.ui.components.FlowCalSheet(

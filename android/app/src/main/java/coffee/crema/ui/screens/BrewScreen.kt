@@ -11,6 +11,10 @@ import coffee.crema.ui.doseStepperLine
 import coffee.crema.ui.grinderApplyNote
 
 import coffee.crema.ui.grinderRailDot
+import coffee.crema.ui.probeButtonLine
+import coffee.crema.ui.probeRailDot
+import coffee.crema.ui.components.SteamProbeLine
+import coffee.crema.ui.components.steamProbeControls
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.LiveTelemetry
 import coffee.crema.ui.weightReadout
@@ -284,6 +288,7 @@ fun BrewScreen(
             devicesTab = ui.devicesTab,
             onOpenDevicesTab = vm::openDevicesTab,
             grinderDot = ui.grinderRailDot(),
+            probeDot = ui.probeRailDot(),
             doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
         Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -623,6 +628,7 @@ fun BrewScreen(
                     machineSubstate = ui.machineSubstate,
                     scaleName = ui.scaleName,
                     steamTemp = live.steamTemp,
+                    steamProbeSub = ui.probeButtonLine(phone = false),
                     waterLevelMm = live.waterLevelMm,
                     modeElapsedMs = live.modeElapsedMs,
                     profileUploading = ui.profileUploading,
@@ -707,7 +713,11 @@ fun BrewScreen(
                     onSteamEco = vm::setSteamEco,
                     onPreFlush = vm::setPreFlush,
                     onSteamPurge = vm::setSteamPurge,
-                    steamLine = { coffee.crema.ui.components.SteamCardLine(ui, onCalibrate = { quickOpen = false; vm.steamMilk.openCalibration() }) },
+                    probe = ui.steamProbeControls(vm),
+                    steamLine = { time, changing, onChange ->
+                        SteamProbeLine(ui, what = time, changing = changing, onChange = onChange)
+                        coffee.crema.ui.components.SteamCardLine(ui, time, onCalibrate = { quickOpen = false; vm.steamMilk.openCalibration() })
+                    },
                     onSteamTime = { vm.setQcSteamTime(it.toFloat()) },
                     onSteamFlow = { vm.setQcSteamFlow(it.toFloat()) },
                     onSteamTemp = { vm.setQcSteamTemp(it.toFloat()) },
@@ -2573,6 +2583,8 @@ private fun BrewFoot(
     scaleConnected: Boolean,
     /** The Coffee button reads Stop: a shot runs or a start is pending. */
     showStop: Boolean,
+    /** The Steam button's line while a milk probe is in charge (#857). */
+    steamProbeSub: String? = null,
     onPower: () -> Unit,
     onSteam: () -> Unit,
     onHotWater: () -> Unit,
@@ -2626,8 +2638,8 @@ private fun BrewFoot(
                 val steaming = machineStateName == MachineState.Steam
                 val dispensing = machineStateName == MachineState.HotWater
                 val flushing = machineStateName == MachineState.HotWaterRinse
-                val steamSub =
-                    if (steaming) modeRunningSub(modeElapsedMs, targets.steamTimeoutS)
+                val steamSub = steamProbeSub
+                    ?: if (steaming) modeRunningSub(modeElapsedMs, targets.steamTimeoutS)
                     else if (!targetsKnown) UNKNOWN_VALUE
                     else "${formatTempCompact(targets.steamTempC, tempUnit)} · ${targets.steamTimeoutS.toInt()} s"
                 val waterSub =

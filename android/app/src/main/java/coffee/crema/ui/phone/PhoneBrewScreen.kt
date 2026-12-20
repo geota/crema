@@ -109,6 +109,7 @@ import coffee.crema.ui.gate
 import coffee.crema.ui.liveGrinders
 import coffee.crema.ui.headerText
 import coffee.crema.ui.unsavedGrindExplanation
+import coffee.crema.ui.probeButtonLine
 import coffee.crema.ui.remoteBrewCue
 import coffee.crema.ui.activeProfile
 import coffee.crema.ui.MainViewModel
@@ -398,6 +399,7 @@ fun PhoneBrewScreen(
                     onWater = { if (ui.machineStateName == MachineState.HotWater) vm.stopShot() else vm.hotWater() },
                     onFlush = vm::flush,
                     steamTemp = live.steamTemp,
+                    steamProbeSub = ui.probeButtonLine(phone = true),
                     machineSubstate = ui.machineSubstate,
                 )
             }
@@ -1903,6 +1905,8 @@ private fun ModeCluster(
     steamTemp: Float?,
     machineSubstate: String?,
     modifier: Modifier = Modifier,
+    /** The Steam pill's line while a milk probe is in charge (#857). */
+    steamProbeSub: String? = null,
 ) {
     val tel = CremaTheme.telemetry
     // Live pill subs (were hardcoded): resting = the *target* the firmware
@@ -1919,7 +1923,7 @@ private fun ModeCluster(
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ModePill(
             "Steam",
-            if (steaming) modeRunningSub(modeElapsedMs, targets.steamTimeoutS)
+            steamProbeSub ?: if (steaming) modeRunningSub(modeElapsedMs, targets.steamTimeoutS)
             else if (!targetsKnown) UNKNOWN_VALUE
             else "${deg(targets.steamTempC)} · ${targets.steamTimeoutS.toInt()}s",
             "cloud", tel.modeSteam,

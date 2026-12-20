@@ -136,6 +136,11 @@ class ThermometerBleManager(
     /** True after a user [disconnect] (or [giveUp]) until the next [connect]. */
     val isUserDisconnected: Boolean get() = userInitiated
 
+    /** Why [giveUp] ended the last session; null once another starts or the user disconnects. */
+    @Volatile
+    var gaveUp: String? = null
+        private set
+
     /** The owner handed the hunt to the shared scanner. */
     fun markScanning() {
         _state.value = State.SCANNING
@@ -167,6 +172,7 @@ class ThermometerBleManager(
         this.device = device
         this.advertisedName = advertisedName
         userInitiated = false
+        gaveUp = null
         _state.value = State.CONNECTING
         sessionJob = scope.launch { session(device, gen) }
     }
@@ -346,8 +352,11 @@ class ThermometerBleManager(
     }
 
     /** The user disconnected: no reconnect. */
-    fun disconnect() {
+    fun disconnect() = end(null)
+
+    private fun end(reason: String?) {
         userInitiated = true
+        gaveUp = reason
         val d = device
         synchronized(linkLock) {
             sessionJob?.cancel()
@@ -370,7 +379,7 @@ class ThermometerBleManager(
     /** The thermometer can't be used: drop it and don't retry. */
     fun giveUp(reason: String) {
         onStatus("Thermometer disconnected: $reason")
-        disconnect()
+        end(reason)
     }
 
     /** End this manager for good (VM teardown, after [disconnect]). */

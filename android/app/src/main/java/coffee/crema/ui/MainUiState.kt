@@ -118,7 +118,7 @@ data class MainUiState(
      *  [de1BluetoothAddress], which is set only while actually connected. */
     val rememberedDe1Address: String? = null,
     /** The remembered milk thermometer (#853; the same rule), its advertised
-     *  name, and its link. No screen shows them yet. */
+     *  name, and its link, for Devices and the rail. */
     val rememberedThermometerAddress: String? = null,
     val rememberedThermometerName: String? = null,
     val thermometer: ThermometerUi = ThermometerUi(),
@@ -231,6 +231,8 @@ data class MainUiState(
     /** The milk probe (#853, alpha): this device's core's on the device
      *  holding the machine; the hub's on a remote. Null = none seen yet. */
     val milkProbe: coffee.crema.core.MilkProbeView? = null,
+    /** Whether that probe may stop steam on this device (#857); on a remote the hub's view says. */
+    val milkStop: MilkStopUi = MilkStopUi(),
     /** The next cup as the core resolves it (#659, #662): dose, yield, brew
      *  temperature and pre-infusion, each with its source. What Brew, Quick
      *  Controls and the Scale target show; null until the first read. */
@@ -817,12 +819,28 @@ data class CupScaleUi(
     val serial: String? = null,
 )
 
-/** The milk thermometer's slice of [MainUiState] (#853): its link, and what
- *  it is called ("Decent Temp") once it answered. */
+/** The milk thermometer's slice of [MainUiState] (#853): its link, what it is
+ *  called ("Decent Temp") once it answered, and why it ended without a retry. */
 data class ThermometerUi(
     val link: coffee.crema.ble.ThermometerBleManager.State = coffee.crema.ble.ThermometerBleManager.State.IDLE,
     val name: String? = null,
-)
+    /** It answered before and is being brought back. */
+    val reconnecting: Boolean = false,
+    val problem: ThermometerProblem? = null,
+) {
+    /** On its way to a connection. */
+    val comingUp: Boolean get() = reconnecting || link !in setOf(
+        coffee.crema.ble.ThermometerBleManager.State.IDLE, coffee.crema.ble.ThermometerBleManager.State.READY, coffee.crema.ble.ThermometerBleManager.State.DISCONNECTED,
+    )
+
+    val status: String get() = when {
+        link == coffee.crema.ble.ThermometerBleManager.State.READY -> "Connected"
+        reconnecting -> "Reconnecting…"
+        link == coffee.crema.ble.ThermometerBleManager.State.SCANNING -> "Scanning…"
+        comingUp -> "Connecting…"
+        else -> "Not connected"
+    }
+}
 
 /** The dose scale's slice of [MainUiState] (#665): its link, the remembered
  *  device, and "Fill Brew's dose". */

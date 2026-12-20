@@ -93,6 +93,8 @@ import coffee.crema.ui.stepMilkLine
 import coffee.crema.ui.tileVessel
 import coffee.crema.ui.components.SteamAfter
 import coffee.crema.ui.components.SteamRunCard
+import coffee.crema.ui.probePlan
+import coffee.crema.ui.probeRun
 import coffee.crema.ui.components.SteamStepBody
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
@@ -717,7 +719,7 @@ private fun RunSteamStep(vm: MainViewModel, ui: MainUiState, detail: StepDetailS
         )
         SteamStepBody(
             card, poured = (ui.steamMilk.view?.milkG ?: 0f) / (detail.milkG ?: 1f), groupHead = ui.startPolicy == StartPolicy.GroupHeadOnly,
-            onCalibrate = vm.steamMilk::openCalibration.takeIf { ui.mirror == null },
+            onCalibrate = vm.steamMilk::openCalibration.takeIf { ui.mirror == null }, probe = ui.probePlan(),
         )
     }
 }
@@ -727,7 +729,7 @@ private fun RunSteamStep(vm: MainViewModel, ui: MainUiState, detail: StepDetailS
 private fun RunSteaming(vm: MainViewModel, ui: MainUiState) {
     val steam = ui.steamRun() ?: return
     LiveReadouts(vm.live) { live ->
-        SteamRunCard(steam, live.modeElapsedMs, wide = true, ui.weightUnit, vm.steamMilk::stopSooner.takeIf { ui.mirror == null }, vm::stopShot, bare = true)
+        SteamRunCard(steam, live.modeElapsedMs, wide = true, ui.weightUnit, vm.steamMilk::stopSooner.takeIf { ui.mirror == null }, vm::stopShot, bare = true, probe = ui.probeRun())
     }
 }
 

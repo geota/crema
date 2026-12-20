@@ -76,7 +76,7 @@ private fun unbroken(text: String) = text.replace(' ', '\u00A0')
 /** A bottom sheet on the phone, a dialog of [title] and a close button on the tablet. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SteamSheetFrame(title: String, wide: Boolean, tag: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun SteamSheetFrame(title: String, wide: Boolean, tag: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val body: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).testTag(tag)) {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = if (wide) 12.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
