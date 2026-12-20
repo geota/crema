@@ -83,7 +83,7 @@ const TARGET_MAX_WRITES: u8 = 3;
 /// The DE1's timer counts as what stopped the steam from this much before
 /// its time: steam's start and end each reach the app up to a state report
 /// late.
-const TIMER_SLACK_S: f32 = 1.0;
+pub(crate) const TIMER_SLACK_S: f32 = 1.0;
 /// The lead model's key for the Bengle's wired probe.
 const WIRED_DEVICE: &str = "bengle-wired";
 /// The shown reading moves by this much before the view is sent again, °C.
@@ -330,6 +330,13 @@ impl MilkProbe {
     }
 }
 
+/// A target both the app and the Bengle can stop at: the Bengle takes none
+/// over 85 °C, and a higher one would end its steam before the app's (#1095).
+fn stop_target(celsius: f32) -> Option<MilkTarget> {
+    let most = target_milk_temp_from_raw(TARGET_MILK_TEMP_MAX_RAW)?;
+    MilkTarget::new(MilkTarget::new(celsius)?.celsius().min(most))
+}
+
 fn ble_source(driver: &ThermometerDriver) -> ProbeSource {
     if driver.model() == de1_thermometer::meater::MODEL {
         ProbeSource::Meater
@@ -347,7 +354,7 @@ impl CremaCore {
     /// shell turns it on (the Alpha opt-in, #857).
     fn milk_target(&self) -> Option<MilkTarget> {
         let card_c = self.milk_probe.target_c?;
-        MilkTarget::new(self.overlay_steam().map_or(card_c, |step| step.finish_c))
+        stop_target(self.overlay_steam().map_or(card_c, |step| step.finish_c))
     }
 
     /// An app Idle request is known to stop steam on this DE1: no Group Head
@@ -471,7 +478,7 @@ impl CremaCore {
     /// the next Idle.
     pub fn set_milk_stop_target(&mut self, target_c: Option<f32>) -> CoreOutput {
         let mut out = CoreOutput::default();
-        let target = target_c.and_then(MilkTarget::new);
+        let target = target_c.and_then(stop_target);
         self.milk_probe.target_c = target.map(MilkTarget::celsius);
         if let Some(session) = &mut self.milk_probe.session {
             session.stop.set_target(target);
@@ -560,11 +567,14 @@ impl CremaCore {
                     }
                 }
                 ThermometerEvent::LinkDead { reason } => {
-                    if let Some(ble) = &mut self.milk_probe.ble {
-                        ble.live = false;
-                    }
+                    let Some(ble) = &mut self.milk_probe.ble else {
+                        continue;
+                    };
+                    ble.live = false;
+                    let device_id = ble.device_id.clone();
                     self.milk_select(now);
-                    out.events.push(Event::ThermometerLinkDead { reason });
+                    out.events
+                        .push(Event::ThermometerLinkDead { device_id, reason });
                 }
                 _ => {}
             }
@@ -759,16 +769,20 @@ impl CremaCore {
         session.stop.set_flowing(false, duration_to_ms(now));
         let timeout_s = self.machine_timeout(ActiveMode::Steam).as_secs_f32();
         let by_probe = cause == Some(StopCause::Auto(StopReason::MilkTemperature));
+        let before_backstop = steaming.as_secs_f32() < timeout_s - TIMER_SLACK_S;
+        // Only a time the DE1 is known to hold can have ended it.
+        let timed_out = self
+            .known_steam_timeout()
+            .is_some_and(|t| steaming.as_secs_f32() >= t - TIMER_SLACK_S);
         let outcome = StopOutcome {
             end: if session.user_stopped || (cause.is_some() && !by_probe) {
                 SteamEnd::User
             } else {
-                SteamEnd::Machine {
-                    before_backstop: steaming.as_secs_f32() < timeout_s - TIMER_SLACK_S,
-                }
+                SteamEnd::Machine { before_backstop }
             },
-            // A dropped link hides whether the request arrived.
-            stop_acknowledged: by_probe && !session.link_dropped,
+            // A dropped link hides whether the request arrived, and a steam
+            // that ran to its timer ignored it (#1095).
+            stop_acknowledged: by_probe && !session.link_dropped && !timed_out,
         };
         let finish_c = session
             .stop

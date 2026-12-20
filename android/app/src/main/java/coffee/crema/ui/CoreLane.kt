@@ -411,8 +411,10 @@ internal class CoreLane(
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         // Skipped for a newer packet: null, so the core sends
                         // the settings it wants now once more, never these.
-                        // For a link that has gone: surely not written.
-                        val unwritten = held || place?.dropped == Drop.LINK_LOST
+                        // For a link that has gone, or refused by the BLE
+                        // layer (it heard the DE1 leave Idle first): surely
+                        // not written.
+                        val unwritten = held || place?.dropped == Drop.LINK_LOST || place?.dropped == Drop.REFUSED
                         val outcome = if (delivered || unwritten) delivered else null
                         shotSettingsWriteResult?.let { deliver(it(bytes, outcome)) }
                     }

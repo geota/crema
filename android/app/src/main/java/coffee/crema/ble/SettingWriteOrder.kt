@@ -33,6 +33,10 @@ class SettingWriteOrder {
 
         /** Surely not written: it was for a DE1 that has gone. */
         LINK_LOST("its connection ended"),
+
+        /** Surely not written: refused at its turn, or before it (no link, a
+         *  firmware update, a DE1 that isn't Idle for an idle-only packet). */
+        REFUSED("it was refused"),
     }
 
     /** One setting write's place. Ask and tell while holding the link, so no
@@ -53,6 +57,11 @@ class SettingWriteOrder {
                 else -> null
             }
             return dropped
+        }
+
+        /** Nothing was sent, whatever the order says. */
+        fun refused() {
+            dropped = Drop.REFUSED
         }
 
         /** The DE1 took the write, or may have: it timed out. An older write

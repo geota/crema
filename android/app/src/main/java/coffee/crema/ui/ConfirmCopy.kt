@@ -27,7 +27,7 @@ internal fun plural(n: Int, one: String, many: String = "${one}s"): String = "$n
 /** Settings › Erase all data. */
 internal val ERASE_ALL_TEXT = ConfirmText(
     title = "Erase all data on this device?",
-    body = "Every bag, roaster, shot, recipe and custom profile, bag photos, all preferences, Bluetooth captures, " +
+    body = "Every bag, roaster, shot, recipe and custom profile, bag photos, all preferences, your paired devices, Bluetooth captures, " +
         "and your Visualizer, Decent and Google Drive sign-ins are deleted from this device. Built-in profiles, " +
         "backups you saved, and your DE1’s own settings stay. $CANT_UNDO",
     confirmLabel = "Erase everything",
