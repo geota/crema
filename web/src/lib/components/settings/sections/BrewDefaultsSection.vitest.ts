@@ -5,6 +5,7 @@
  * profile eco mode never ran.
  */
 
+import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';

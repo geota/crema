@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	/**
 	 * `PhoneModeBanner` — the running service mode on the phone Brew screen
 	 * (Android `ModeStatusBanner`): its name, live counter and temperature, a
@@ -9,7 +10,10 @@
 		meta,
 		color,
 		pct,
-		onStop
+		onStop,
+		stopLabel = 'Stop',
+		sooner,
+		children
 	}: {
 		label: string;
 		/** `3.2 / 12 s · 148.0 °C`. */
@@ -18,8 +22,13 @@
 		color: string;
 		/** Progress 0–100; a pour with no time target stays at 0. */
 		pct: number;
-		/** Same action as tapping the active mode chip. */
-		onStop: () => void;
+		/** Same action as tapping the active mode chip; null where the app can't stop it. */
+		onStop: (() => void) | null;
+		stopLabel?: string;
+		/** Steam's −5 s (#848). */
+		sooner?: { enabled: boolean; onTap: () => void } | null;
+		/** Lines under the bar. */
+		children?: Snippet;
 	} = $props();
 </script>
 
@@ -28,9 +37,15 @@
 		<span class="pmode-dot"></span>
 		<span class="pmode-label">{label}</span>
 		<span class="pmode-meta">{meta}</span>
-		<button type="button" class="pmode-stop" onclick={onStop}>Stop</button>
+		{#if sooner}
+			<button type="button" class="pmode-stop" disabled={!sooner.enabled} onclick={sooner.onTap}>−5 s</button>
+		{/if}
+		{#if onStop}
+			<button type="button" class="pmode-stop" onclick={onStop}>{stopLabel}</button>
+		{/if}
 	</div>
 	<div class="pmode-bar"><span style:width="{pct}%"></span></div>
+	{@render children?.()}
 </section>
 
 <style>
@@ -86,6 +101,10 @@
 		font-size: 12px;
 		font-weight: 500;
 		cursor: pointer;
+	}
+	.pmode-stop:disabled {
+		opacity: 0.45;
+		cursor: default;
 	}
 	.pmode-stop::before {
 		content: '';

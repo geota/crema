@@ -1963,12 +1963,12 @@ class MainViewModel @JvmOverloads constructor(
                 keptAside = keptAside + KeptAsideNotices.drain()
                 val msg = KeptAsideNotices.message(keptAside)
                 appendLog(msg)
-                _ui.update { it.copy(keptAsideNotice = msg) }
+                _ui.update { it.copy(storedData = it.storedData.copy(keptAsideNotice = msg)) }
             }
         }
         // A store that couldn't be read refuses saves: the banner stays while it does.
         viewModelScope.launch {
-            Stores.refused.collect { refused -> _ui.update { it.copy(refusedStores = refused) } }
+            Stores.refused.collect { refused -> _ui.update { it.copy(storedData = it.storedData.copy(refusedStores = refused)) } }
         }
         // A save that came before its store loaded was refused: say so, once.
         viewModelScope.launch {
@@ -2075,13 +2075,13 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun freeUpSpace(plan: coffee.crema.history.FreeUpPlan, backup: coffee.crema.history.FreeUpBackup) {
         if (_ui.value.freeUpRunning) return
-        _ui.update { it.copy(freeUpRunning = true) }
+        _ui.update { it.copy(storedData = it.storedData.copy(freeUpRunning = true)) }
         viewModelScope.launch {
             try {
                 runFreeUp(plan, backup)
             } finally {
                 freeUpSaveReply = null
-                _ui.update { it.copy(freeUpRunning = false, freeUpSave = null) }
+                _ui.update { it.copy(storedData = it.storedData.copy(freeUpRunning = false, freeUpSave = null)) }
             }
         }
     }
@@ -2101,11 +2101,11 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.history.FreeUpBackup.FILE -> {
                 val zip = library.buildFreeUpBackup() ?: return nothing("The backup didn't finish")
                 val reply = kotlinx.coroutines.CompletableDeferred<Uri?>().also { freeUpSaveReply = it }
-                _ui.update { it.copy(freeUpSave = library.backupFileName()) }
+                _ui.update { it.copy(storedData = it.storedData.copy(freeUpSave = library.backupFileName())) }
                 val uri = try {
                     reply.await()
                 } finally {
-                    _ui.update { it.copy(freeUpSave = null) }
+                    _ui.update { it.copy(storedData = it.storedData.copy(freeUpSave = null)) }
                 }
                 if (uri == null) {
                     coffee.crema.ui.releaseBackupFile(zip.file)
@@ -2234,7 +2234,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The kept-aside snackbar was dismissed or timed out. */
     fun consumeKeptAsideNotice() {
-        _ui.update { it.copy(keptAsideNotice = null) }
+        _ui.update { it.copy(storedData = it.storedData.copy(keptAsideNotice = null)) }
     }
 
     /** Share the kept-aside copies (the snackbar's "Share") through the system
@@ -2598,7 +2598,7 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 // A restore a kill left part-way says so; one that finished runs its deletes.
                 restoreEngine.checkAtBoot()?.let { name ->
-                    _ui.update { it.copy(interruptedRestore = name) }
+                    _ui.update { it.copy(storedData = it.storedData.copy(interruptedRestore = name)) }
                     notifyUser("Your last restore from $name didn't finish. Run it again to complete it.")
                 }
                 // A local recipe capture a kill left in its journal or inbox is
@@ -3214,14 +3214,16 @@ class MainViewModel @JvmOverloads constructor(
         val (title, message) = coffee.crema.restore.confirmText(pending.plan)
         _ui.update {
             it.copy(
-                restoreReport = RestoreReportUi(
-                    title = title,
-                    message = listOfNotNull(lead, message, "Screensaver photos and folders are not part of backups; choose them again on another device.").joinToString(" "),
-                    confirm = pending.plan.confirm,
-                    bringBack = pending.deletedHere,
-                    reviving = pending.revive,
-                    offerBackUpFirst = pending.kind == coffee.crema.restore.RestoreKind.REPLACE,
-                    backingUp = backingUp,
+                storedData = it.storedData.copy(
+                    restoreReport = RestoreReportUi(
+                        title = title,
+                        message = listOfNotNull(lead, message, "Screensaver photos and folders are not part of backups; choose them again on another device.").joinToString(" "),
+                        confirm = pending.plan.confirm,
+                        bringBack = pending.deletedHere,
+                        reviving = pending.revive,
+                        offerBackUpFirst = pending.kind == coffee.crema.restore.RestoreKind.REPLACE,
+                        backingUp = backingUp,
+                    ),
                 ),
             )
         }
@@ -3242,7 +3244,7 @@ class MainViewModel @JvmOverloads constructor(
                 return
             }
         }
-        _ui.update { it.copy(restoreReport = null) }
+        _ui.update { it.copy(storedData = it.storedData.copy(restoreReport = null)) }
         viewModelScope.launch { runPending(pending) }
     }
 
@@ -3269,7 +3271,7 @@ class MainViewModel @JvmOverloads constructor(
     private fun backUpThen(toDrive: Boolean, replace: Boolean) {
         val pending = pendingRestore ?: return
         if (_ui.value.restoreReport?.backingUp != false) return
-        _ui.update { it.copy(restoreReport = it.restoreReport?.copy(backingUp = true)) }
+        _ui.update { it.copy(storedData = it.storedData.copy(restoreReport = it.restoreReport?.copy(backingUp = true))) }
         viewModelScope.launch {
             val (saved, line) = try {
                 backUpBeforeRestore(toDrive) { pendingRestore === pending && _ui.value.restoreReport != null }
@@ -3280,7 +3282,7 @@ class MainViewModel @JvmOverloads constructor(
                 false to "The backup failed, so nothing was saved."
             } finally {
                 restoreSaveReply = null
-                _ui.update { it.copy(restoreSave = null) }
+                _ui.update { it.copy(storedData = it.storedData.copy(restoreSave = null)) }
             }
             // Only the report still open says it; one dismissed or replaced has had its notices.
             if (pendingRestore !== pending || _ui.value.restoreReport == null) return@launch
@@ -3319,11 +3321,11 @@ class MainViewModel @JvmOverloads constructor(
         }
         restoreSavePickerFailed = false
         val reply = kotlinx.coroutines.CompletableDeferred<Uri?>().also { restoreSaveReply = it }
-        _ui.update { it.copy(restoreSave = library.backupFileName()) }
+        _ui.update { it.copy(storedData = it.storedData.copy(restoreSave = library.backupFileName())) }
         val uri = try {
             reply.await()
         } finally {
-            _ui.update { it.copy(restoreSave = null) }
+            _ui.update { it.copy(storedData = it.storedData.copy(restoreSave = null)) }
         }
         if (uri == null) {
             coffee.crema.ui.releaseBackupFile(zip.file)
@@ -3362,17 +3364,17 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The interrupted-restore notice's Dismiss: its marker finishes, so its deletes still run. */
     fun dismissInterruptedRestore() {
-        _ui.update { it.copy(interruptedRestore = null) }
+        _ui.update { it.copy(storedData = it.storedData.copy(interruptedRestore = null)) }
         viewModelScope.launch { restoreEngine.dismissLeftover() }
     }
 
     /** The notice's Later: hidden until the next launch, the marker kept. */
-    fun laterInterruptedRestore() = _ui.update { it.copy(interruptedRestore = null) }
+    fun laterInterruptedRestore() = _ui.update { it.copy(storedData = it.storedData.copy(interruptedRestore = null)) }
 
     /** The report was dismissed: nothing runs. */
     fun dismissRestore() {
         pendingRestore = null
-        _ui.update { it.copy(restoreReport = null) }
+        _ui.update { it.copy(storedData = it.storedData.copy(restoreReport = null)) }
     }
 
     /**
