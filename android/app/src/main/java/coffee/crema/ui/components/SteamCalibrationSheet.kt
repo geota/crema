@@ -122,8 +122,7 @@ fun CalibrateSteamSheet(ui: MainUiState, vm: MainViewModel, wide: Boolean) {
         onClose = vm.steamMilk::closeCalibration,
         button = ui.sheetSteam(),
         steamReady = ui.sheetSteamReady(),
-        // Brew's Steam chip and Stop.
-        onButton = { if (it == SheetSteam.Steam) vm.steam() else vm.stopShot() },
+        onButton = vm::tapSheetSteam,
     )
 }
 

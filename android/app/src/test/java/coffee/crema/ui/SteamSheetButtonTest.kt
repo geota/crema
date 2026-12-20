@@ -6,6 +6,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
@@ -27,6 +28,7 @@ import coffee.crema.core.RunHolds
 import coffee.crema.core.RunPhase
 import coffee.crema.core.StartPolicy
 import coffee.crema.core.SteamStopBy
+import coffee.crema.core.WriteTarget
 import coffee.crema.ui.components.CalibrateSteamSheet
 import coffee.crema.ui.theme.CremaTheme
 import org.junit.After
@@ -79,8 +81,10 @@ class SteamSheetButtonTest {
         it[4] = word.toByte(); it[5] = (word shr 8).toByte()
     })
 
-    /** What the test lays over the view model's state; the link is ready by default. */
-    private var over by mutableStateOf<MainUiState.() -> MainUiState>({ copy(bleState = De1BleManager.State.READY) })
+    /** What the test lays over the view model's state. */
+    private var over by mutableStateOf<MainUiState.() -> MainUiState>({ this })
+
+    private fun uiStore(vm: MainViewModel) = MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore
 
     /** An idle DE1 with this GhcInfo (null: not read), and the sheet open on it. */
     private fun open(ghc: Int?): MainViewModel {
@@ -90,6 +94,7 @@ class SteamSheetButtonTest {
         clock = SystemClock.elapsedRealtime().toULong() + 1_000uL
         state(vm, IDLE, 0)
         ghc?.let { ghcInfo(vm, it) }
+        uiStore(vm).update { it.copy(bleState = De1BleManager.State.READY) }
         vm.steamMilk.openCalibration()
         compose.setContent {
             val ui by vm.ui.collectAsState()
@@ -172,7 +177,7 @@ class SteamSheetButtonTest {
     @Test
     fun `a missing register is not a DE1 without group head controls`() {
         val vm = open(ghc = 0)
-        over = { copy(bleState = De1BleManager.State.READY, de1MachineInfo = emptyMap()) }
+        over = { copy(de1MachineInfo = emptyMap()) }
         settle(vm)
         assertEquals(StartPolicy.AppStart, vm.ui.value.startPolicy)
         button.assertDoesNotExist()
@@ -241,13 +246,48 @@ class SteamSheetButtonTest {
         // The link drops while it waits: the view model forgets the state, and the next link reports it anew.
         vm.hotWater()
         settle(vm)
-        val ui = MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).de1LinkLost())
-        ui.update { it.copy(machineStateName = null) }
+        uiStore(vm).update { it.copy(machineStateName = null) }
         settle(vm)
         button.assertTextEquals("Steam").assertIsNotEnabled()
         state(vm, IDLE, 0)
         button.assertIsEnabled()
+    }
+
+    /** A shot from the group head or a remote, between the button's drawing and the tap. */
+    @Test
+    fun `a tap on a button drawn before a shot began sends nothing`() {
+        val vm = open(ghc = 0)
+        var sent = 0
+        vm.de1WritesForTest = { target, _, _ -> if (target == WriteTarget.De1RequestedState) sent++ }
+        fun tapAsShotBegins(label: String) {
+            button.assertTextEquals(label).assertIsEnabled()
+            val drawn = assertNotNull(button.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            // No frame is drawn until the tap is handled.
+            compose.mainClock.autoAdvance = false
+            state(vm, ESPRESSO, 5)
+            sent = 0
+            drawn()
+            compose.mainClock.autoAdvance = true
+            settle(vm)
+            assertEquals(0, sent, "$label reached the shot")
+            state(vm, IDLE, 0)
+        }
+        tapAsShotBegins("Steam")
+        state(vm, STEAM, 7)
+        tapAsShotBegins("Stop")
+        state(vm, STEAM, 7)
+        state(vm, STEAM, PUFFING)
+        tapAsShotBegins("Purge")
+        // Nothing moved on: each still sends.
+        button.performScrollTo().performClick()
+        settle(vm)
+        assertEquals(1, sent, "Steam")
+        state(vm, STEAM, 7)
+        sent = 0
+        button.performClick()
+        settle(vm)
+        assertEquals(1, sent, "Stop")
     }
 
     private val liveRun = RecipeRunView(
