@@ -9,14 +9,14 @@
 //! can't read (a newer build's, or a damaged one) is written back exactly as
 //! it came (opaque run rows).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::Value;
 
 use super::error::{Fail, Result, StoreError};
 use super::faults::Faults;
-use super::write::{Outcome, RowIn, Written, upsert_in};
+use super::write::{Outcome, RowIn, Written, delete_in, upsert_in};
 use super::{Store, TxState};
 
 /// The index columns of one run row, read from its record.
@@ -137,7 +137,8 @@ pub(super) fn merge_runs_in(
             .into_iter()
             .flatten()
         {
-            let Some(shot_id) = p.get("detachedShotId").and_then(Value::as_str) else {
+            let named = |key| p.get(key).and_then(Value::as_str);
+            let Some(shot_id) = named("detachedShotId").or_else(|| named("shotId")) else {
                 continue;
             };
             // A held or deleted shot must not come back because a run was
@@ -149,7 +150,9 @@ pub(super) fn merge_runs_in(
             let Ok(mut shot) = serde_json::from_str::<Value>(&raw) else {
                 continue;
             };
-            if de1_domain::clear_detached_run_ref(&mut shot, &record) {
+            if de1_domain::clear_detached_run_ref(&mut shot, &record)
+                || de1_domain::link_owned_shot(&mut shot, &record)
+            {
                 patches.push(RowIn::new(shot.to_string()));
             }
         }
@@ -167,28 +170,182 @@ pub(super) fn guard_shot_ref(
     let Some(link) = shot.get("run").and_then(de1_domain::RunRef::from_value) else {
         return Ok(false);
     };
-    let record: Option<String> = tx
-        .prepare_cached("SELECT row_json FROM run WHERE id = ?1")?
-        .query_row([&link.run_id], |r| r.get(0))
-        .optional()?;
-    Ok(record
-        .and_then(|r| serde_json::from_str(&r).ok())
+    Ok(readable_run(tx, &link.run_id)?
         .is_some_and(|record| de1_domain::clear_detached_run_ref(shot, &record)))
+}
+
+fn readable_run(tx: &Transaction<'_>, id: &str) -> std::result::Result<Option<Value>, Fail> {
+    let raw: Option<String> = tx
+        .prepare_cached("SELECT row_json FROM run WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))
+        .optional()?;
+    Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
+}
+
+/// The run each stored record says owns a shot, by shot id.
+pub(super) type Owners = BTreeMap<String, String>;
+
+/// Reads only the ids: every record is walked, so none is decoded whole.
+fn owners(tx: &Transaction<'_>) -> std::result::Result<Owners, Fail> {
+    #[derive(serde::Deserialize)]
+    struct Parts {
+        id: String,
+        #[serde(default)]
+        parts: Vec<Part>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Part {
+        #[serde(rename = "shotId")]
+        shot_id: Option<String>,
+    }
+    let mut stmt = tx.prepare_cached("SELECT row_json FROM run")?;
+    let mut rows = stmt.query([])?;
+    let mut out = Owners::new();
+    while let Some(row) = rows.next()? {
+        // A record with other shapes here is one `link_owned_shot` refuses.
+        let Ok(run) = serde_json::from_str::<Parts>(&row.get::<_, String>(0)?) else {
+            continue;
+        };
+        for shot in run.parts.into_iter().filter_map(|p| p.shot_id) {
+            out.insert(shot, run.id.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// The other way round: a row with no link gets it back when its run still
+/// owns it, so a backup from while the shot was out doesn't split the pair.
+/// `stored` is the row it replaces; `known` is read once per batch, and only
+/// for a row that isn't here.
+pub(super) fn relink(
+    tx: &Transaction<'_>,
+    shot: &mut Value,
+    stored: Option<&str>,
+    known: &mut Option<Owners>,
+) -> std::result::Result<bool, Fail> {
+    if shot.get("run").is_some_and(|v| !v.is_null()) {
+        return Ok(false);
+    }
+    let run_id = if let Some(stored) = stored {
+        link_of(stored).map(|l| l.run_id)
+    } else {
+        if known.is_none() {
+            *known = Some(owners(tx)?);
+        }
+        crate::derive::row_id(shot)
+            .and_then(|id| known.as_ref()?.get(id))
+            .cloned()
+    };
+    let Some(run_id) = run_id else {
+        return Ok(false);
+    };
+    Ok(readable_run(tx, &run_id)?.is_some_and(|record| de1_domain::link_owned_shot(shot, &record)))
+}
+
+/// A stored row's link.
+pub(super) fn link_of(row_json: &str) -> Option<de1_domain::RunRef> {
+    if !row_json.contains("\"run\"") {
+        return None;
+    }
+    let row: Value = serde_json::from_str(row_json).ok()?;
+    row.get("run").and_then(de1_domain::RunRef::from_value)
+}
+
+/// A run's light "no shot" row goes once one of its shots is linked again,
+/// unless the person wrote on it.
+pub(super) fn drop_run_only_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    run_id: &str,
+) -> std::result::Result<Outcome, Fail> {
+    let Some(record) = readable_run(tx, run_id)? else {
+        return Ok(Outcome::default());
+    };
+    let Ok(run) = de1_domain::RunRecord::from_value(record.clone()) else {
+        return Ok(Outcome::default());
+    };
+    let mut stmt = tx.prepare_cached(
+        "SELECT row_json FROM shot WHERE completed_at = ?1 AND run_only = 1 \
+         AND hold_delete = 0 AND deleted_at IS NULL",
+    )?;
+    let rows = stmt
+        .query_map([run.light_row_at()], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|raw| link_of(raw).is_some_and(|l| l.run_id == run_id))
+        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter(|row| !written_on(row))
+        .filter_map(|row| crate::derive::row_id(&row).map(str::to_owned))
+        .collect();
+    if ids.is_empty() {
+        return Ok(Outcome::default());
+    }
+    for shot_id in record["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.get("shotId")?.as_str())
+    {
+        if live_row(tx, shot_id)?
+            .and_then(|raw| link_of(&raw))
+            .is_some_and(|l| l.run_id == run_id)
+        {
+            let walking = st.walking;
+            return delete_in(tx, st, f, &ids, walking);
+        }
+    }
+    Ok(Outcome::default())
+}
+
+/// Whether a run-only row holds anything the person put there.
+fn written_on(row: &Value) -> bool {
+    let said = |path: &str| {
+        row.pointer(path)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    said("/metadata/notes")
+        || said("/metadata/nextPlan")
+        || row
+            .pointer("/metadata/rating")
+            .is_some_and(|v| !v.is_null())
+        || row["tags"].as_array().is_some_and(|t| !t.is_empty())
+        || row["pinned"] == Value::Bool(true)
+}
+
+/// Whether History still lists a row of `run_id`: a shot, a hand brew, or
+/// the run's own.
+fn has_live_row(tx: &Transaction<'_>, run_id: &str) -> std::result::Result<bool, Fail> {
+    let mut stmt = tx.prepare(
+        "SELECT row_json FROM shot WHERE in_recipe = 1 AND hold_delete = 0 AND deleted_at IS NULL",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        if link_of(&row.get::<_, String>(0)?).is_some_and(|l| l.run_id == run_id) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn refused(why: impl Into<String>) -> Fail {
     StoreError::Refused(why.into()).into()
 }
 
-/// A live shot's row.
-fn live_shot(tx: &Transaction<'_>, shot_id: &str) -> std::result::Result<Value, Fail> {
-    let raw: Option<String> = tx
+fn live_row(tx: &Transaction<'_>, shot_id: &str) -> std::result::Result<Option<String>, Fail> {
+    Ok(tx
         .prepare_cached(
             "SELECT row_json FROM shot WHERE id = ?1 AND hold_delete = 0 AND deleted_at IS NULL",
         )?
         .query_row([shot_id], |r| r.get(0))
-        .optional()?;
-    serde_json::from_str(&raw.ok_or_else(|| refused("Shot not found"))?)
+        .optional()?)
+}
+
+/// A live shot's row.
+fn live_shot(tx: &Transaction<'_>, shot_id: &str) -> std::result::Result<Value, Fail> {
+    serde_json::from_str(&live_row(tx, shot_id)?.ok_or_else(|| refused("Shot not found"))?)
         .map_err(|e| refused(e.to_string()))
 }
 
@@ -231,7 +388,19 @@ pub(super) fn detach_in(
         .ok_or_else(|| refused("Shot has no recipe run"))?;
     let record = stored_run(tx, &link.run_id)?;
     let plan = de1_domain::detach_run_shot(shot, record, now_ms).map_err(refused)?;
-    write_pair(tx, st, f, &plan)
+    let mut out = write_pair(tx, st, f, &plan)?;
+    // That was the run's last row: what else ran gets one of its own.
+    if !has_live_row(tx, &link.run_id)?
+        && let Some(left) = de1_domain::RunRecord::from_value(plan.run)
+            .map_err(|e| refused(e.to_string()))?
+            .row_for_what_is_left(de1_domain::new_shot_id())
+    {
+        let raw = serde_json::to_string(&left).map_err(|e| refused(e.to_string()))?;
+        let added = upsert_in(tx, st, f, &[RowIn::new(raw)])?;
+        out.upserted.extend(added.upserted);
+        out.kinds = out.kinds.union(added.kinds);
+    }
+    Ok(out)
 }
 
 pub(super) fn reattach_in(
@@ -287,7 +456,9 @@ impl Store {
     }
 
     /// Detach a positively owned shot from its closed run. Read both truth
-    /// records and apply the domain plan inside the same transaction.
+    /// records and apply the domain plan inside the same transaction. When
+    /// that was the run's last row and something else ran, the run gets a
+    /// light row of its own, which the undo takes away again.
     ///
     /// # Errors
     /// Missing, deleted, held, unreadable or inconsistently linked row/run;

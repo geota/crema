@@ -14,6 +14,7 @@
 //!   row exists again (REVIEW-442 B1); the derive rewrite never touches
 //!   `hold_delete` (S6).
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use rusqlite::types::Value as Sql;
@@ -330,23 +331,14 @@ pub(super) fn upsert_with_active(
     active: Option<&de1_domain::OpenRunProjection>,
 ) -> std::result::Result<Outcome, Fail> {
     let mut out = Outcome::default();
+    let mut owners = None;
+    let mut linked = BTreeSet::new();
     for (i, row) in rows.iter().enumerate() {
         let mut value: Value = serde_json::from_str(&row.row_json)
             .map_err(|e| StoreError::Refused(format!("row {i}: not JSON: {e}")))?;
-        let row_json = if super::run::guard_shot_ref(tx, &mut value)?
-            || super::recipe_capture::clear_local_detach(tx, &mut value)?
-        {
-            std::borrow::Cow::Owned(value.to_string())
-        } else {
-            std::borrow::Cow::Borrowed(row.row_json.as_str())
-        };
-        super::recipe_capture::guard_active_row(active, &value)?;
         let id = row_id(&value)
             .ok_or_else(|| StoreError::Refused(format!("row {i}: no id")))?
             .to_owned();
-        let derived =
-            derive_value(&value).map_err(|e| StoreError::Refused(format!("row {i}: {e}")))?;
-        faults.hit("upsert.row")?;
         let existing = tx
             .prepare_cached("SELECT rid, row_json, hold_delete, derive_v FROM shot WHERE id = ?1")?
             .query_row([&id], |r| {
@@ -358,6 +350,29 @@ pub(super) fn upsert_with_active(
                 })
             })
             .optional()?;
+        let stored = existing.as_ref().map(|e| e.row_json.as_str());
+        let relinked = super::run::relink(tx, &mut value, stored, &mut owners)?;
+        let row_json = if super::run::guard_shot_ref(tx, &mut value)?
+            || super::recipe_capture::clear_local_detach(tx, &mut value)?
+            || relinked
+        {
+            std::borrow::Cow::Owned(value.to_string())
+        } else {
+            std::borrow::Cow::Borrowed(row.row_json.as_str())
+        };
+        super::recipe_capture::guard_active_row(active, &value)?;
+        let derived =
+            derive_value(&value).map_err(|e| StoreError::Refused(format!("row {i}: {e}")))?;
+        faults.hit("upsert.row")?;
+        if let Some(link) = value.get("run").and_then(de1_domain::RunRef::from_value)
+            && existing
+                .as_ref()
+                .filter(|e| !e.held)
+                .and_then(|e| super::run::link_of(&e.row_json))
+                .is_none_or(|old| old.run_id != link.run_id)
+        {
+            linked.insert(link.run_id);
+        }
         if existing.is_none()
             && row.pulled
             && let Some(vid) = &derived.visualizer_id
@@ -444,6 +459,12 @@ pub(super) fn upsert_with_active(
                 }
             }
         }
+    }
+    for run_id in linked {
+        let gone = super::run::drop_run_only_in(tx, st, faults, &run_id)?;
+        out.upserted.retain(|id| !gone.deleted.contains(id));
+        out.deleted.extend(gone.deleted);
+        out.kinds = out.kinds.union(gone.kinds);
     }
     Ok(out)
 }

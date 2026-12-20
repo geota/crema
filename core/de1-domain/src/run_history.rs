@@ -167,15 +167,21 @@ pub fn detach_run_shot(
     let status = detached_parts(&record)
         .find_map(|p| p.pointer("/detachedFrom/runStatus").cloned())
         .unwrap_or_else(|| record["status"].clone());
+    let steps = steps_as_run(&record);
     let row = shot.as_object_mut().ok_or("Shot isn't an object")?;
-    let link = row.remove("run");
-    let name = row.remove("recipeName");
-    record["parts"][i]["detachedFrom"] = json!({
-        "run": link,
-        "recipeName": name,
+    let mut from = json!({
+        "run": row.remove("run"),
         "status": record["parts"][i]["status"],
         "runStatus": status,
+        "steps": steps,
+        "endReason": record["endReason"],
+        "endedAt": record["endedAt"],
     });
+    // A row with no name key and one with a null are told apart.
+    if let Some(name) = row.remove("recipeName") {
+        from["recipeName"] = name;
+    }
+    record["parts"][i]["detachedFrom"] = from;
     record["parts"][i]["shotId"] = Value::Null;
     record["parts"][i]["detachedShotId"] = json!(detached_id);
     record["parts"][i]["status"] = json!("notRun");
@@ -193,15 +199,33 @@ fn detached_parts(record: &Value) -> impl Iterator<Item = &Value> {
         .filter(|p| p.get("detachedShotId").is_some_and(|v| !v.is_null()))
 }
 
+/// The run's steps in order, each as it went before any shot was taken out:
+/// taking another shot out, or putting it back, doesn't change them.
+fn steps_as_run(record: &Value) -> Value {
+    record["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let status = Some(p)
+                .filter(|p| p.get("detachedShotId").is_some_and(|v| !v.is_null()))
+                .and_then(|p| p.pointer("/detachedFrom/status"))
+                .unwrap_or(&p["status"]);
+            json!({"stepId": p["stepId"], "kind": p["kind"], "status": status})
+        })
+        .collect()
+}
+
 /// The way back from [`detach_run_shot`]: the shot is linked again and its
 /// part is as it was. Both are changed as they are now, so a note on the
 /// shot or a late reading on the run stays. The run ends as it did before
-/// once none of its shots is out.
+/// once none of its shots is out. A recipe name the shot was given meanwhile
+/// stays.
 ///
 /// # Errors
-/// A shot that has been given a run or another recipe name since, a part
-/// that no longer says it was detached, or one that doesn't say what it was
-/// (detached by an older build).
+/// A shot that has been given a run since, a part that no longer says it was
+/// detached, one that doesn't say what it was (detached by an older build),
+/// or a run whose steps or ending aren't what the detach left.
 pub fn reattach_run_shot(
     mut shot: Value,
     mut record: Value,
@@ -246,18 +270,21 @@ pub fn reattach_run_shot(
         .filter(|s| matches!(*s, "complete" | "partial"))
         .ok_or("Unreadable run status")?
         .to_owned();
-    let name = was.get("recipeName").and_then(Value::as_str);
-    let now = shot.get("recipeName").and_then(Value::as_str);
-    if now.is_some() && now != name {
-        return Err("Shot has a different recipe name".into());
+    if was["steps"] != steps_as_run(&record)
+        || was["endReason"] != record["endReason"]
+        || was["endedAt"] != record["endedAt"]
+    {
+        return Err("The run has changed since the shot was taken out".into());
     }
     let updated = bumped(&run, now_ms)?;
     let id = json!(shot_id);
-    let name = name.map(|n| json!(n));
     let row = shot.as_object_mut().ok_or("Shot isn't an object")?;
     row.insert("run".into(), link);
-    if let Some(name) = name {
-        row.insert("recipeName".into(), name);
+    if row.get("recipeName").is_none_or(Value::is_null) {
+        match was.get("recipeName") {
+            Some(name) => row.insert("recipeName".into(), name.clone()),
+            None => row.remove("recipeName"),
+        };
     }
     let part = record["parts"][i]
         .as_object_mut()
@@ -337,6 +364,67 @@ pub fn clear_detached_run_ref(shot: &mut Value, record: &Value) -> bool {
     row.remove("run");
     if row.get("recipeName").and_then(Value::as_str) == Some(&run.recipe_name) {
         row.remove("recipeName");
+    }
+    true
+}
+
+/// The other half of [`clear_detached_run_ref`], for a backup that has the
+/// shot as it was while it was out of the run: gives an unlinked shot its
+/// link back when the winning, readable run owns it at one step and nowhere
+/// says it was taken out. A missing recipe name comes back with the link, as
+/// a detach takes both; nothing else changes.
+#[must_use]
+pub fn link_owned_shot(shot: &mut Value, record: &Value) -> bool {
+    let Ok(run) = closed_record(record) else {
+        return false;
+    };
+    let Some(shot_id) = shot
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+    else {
+        return false;
+    };
+    if shot.get("run").is_some_and(|v| !v.is_null())
+        || shot.get("runOnly").and_then(Value::as_bool) == Some(true)
+        || shot.get("brewMethod").and_then(Value::as_str).is_some()
+    {
+        return false;
+    }
+    let Some(parts) = record["parts"].as_array() else {
+        return false;
+    };
+    let names = |p: &Value, key: &str| p.get(key).and_then(Value::as_str) == Some(shot_id);
+    let mut owners = parts.iter().enumerate().filter(|(_, p)| names(p, "shotId"));
+    let (Some((i, part)), None) = (owners.next(), owners.next()) else {
+        return false;
+    };
+    if parts.iter().any(|p| names(p, "detachedShotId"))
+        || !matches!(&run.parts[i], RunPart::Known(p) if matches!(p.detail, PartDetail::Shot { .. }))
+    {
+        return false;
+    }
+    let Some(step_id) = part["stepId"].as_str() else {
+        return false;
+    };
+    if part_index(record, step_id) != Ok(i) {
+        return false;
+    }
+    let (Ok(step_no), Ok(step_count)) = (u32::try_from(i + 1), u32::try_from(parts.len())) else {
+        return false;
+    };
+    let link = json!(RunRef {
+        run_id: run.id,
+        step_id: step_id.to_owned(),
+        step_no,
+        step_count,
+    });
+    let Some(row) = shot.as_object_mut() else {
+        return false;
+    };
+    row.insert("run".into(), link);
+    if row.get("recipeName").is_none_or(Value::is_null) && !run.recipe_name.trim().is_empty() {
+        row.insert("recipeName".into(), json!(run.recipe_name));
     }
     true
 }
