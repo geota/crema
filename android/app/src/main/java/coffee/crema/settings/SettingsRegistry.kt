@@ -395,6 +395,9 @@ val SNAPSHOT_META: Set<String> = setOf(
     // The hub's learned weight estimate (#747): a readout of its model,
     // not a setting, never adopted.
     "retention",
+    // The hub's recipes, run, last run and pick lock (#859): readouts of the
+    // hub, never adopted. A pick is a command, not a setting.
+    "recipeMenu", "recipeRun", "lastRun", "pickLock",
 )
 
 /** The setting a #203 [MachineCommand.Config] edits. Exhaustive, so a new
