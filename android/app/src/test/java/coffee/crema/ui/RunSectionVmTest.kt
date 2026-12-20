@@ -145,7 +145,7 @@ class RunSectionVmTest {
         val s = assertNotNull(section(vm, "shot-b"))
         assertFalse(s.view.deleted)
         assertEquals(builtin.id, s.view.makeAgain)
-        compose.setContent { coffee.crema.ui.theme.CremaTheme { RunSectionCard(s, RunSectionActions({ null }, {}, {}, null, {}, {}, {}), phone = true) } }
+        compose.setContent { coffee.crema.ui.theme.CremaTheme { RunSectionCard(s, RunSectionActions({ null }, {}, {}, null, {}, {}, {}, {}), phone = true) } }
         compose.onNodeWithTag("run-recipe-name").onChildren().assertAny(hasText(builtin.name))
         assertTrue(VmHarness.onMain("make again") { vm.makeAgain(builtin.id) })
         assertEquals(builtin.id, vm.ui.value.activeRecipeId)
@@ -198,6 +198,108 @@ class RunSectionVmTest {
         compose.waitForIdle()
         assertEquals(id, vm.ui.value.activeRecipeId)
         assertEquals(listOf("brew"), nav)
+    }
+
+    private val oneShot = """{"id":"run:3","recipeId":"$id","recipeName":"Flat white","recipe":$doc,"startedAt":1000,"endedAt":191000,"updatedAt":191000,"status":"complete","parts":[
+        {"kind":"shot","stepId":"s_shot0001","status":"done","shotId":"shot-9"},{"kind":"steam","stepId":"s_steam001","status":"done","weighedG":152,"ranS":33}]}"""
+    private val link = Json.parseToJsonElement("""{"runId":"run:3","stepId":"s_shot0001","stepNo":1,"stepCount":2}""")
+
+    /** A run of one shot and its steam. */
+    private fun oneShotSession(): MainViewModel = session().also { vm ->
+        val history = VmHarness.library(vm).historyStoreForTest
+        runBlocking {
+            assertTrue(history.restoreRuns(listOf(oneShot)))
+            assertTrue(history.save(listOf(shot(9).copy(run = link, recipeName = "Flat white", notes = "Sweet", rating = 4))))
+        }
+        VmHarness.idleUntil("the row") { vm.ui.value.history["shot-9"] != null }
+    }
+    private fun said(vm: MainViewModel, row: String) = section(vm, row)!!.view.parts.firstOrNull { it.shotId == row }?.takeOut
+    private fun own(vm: MainViewModel) = VmHarness.library(vm).historyStoreForTest.rows().filter { it.runOnly }
+    private fun takeOut(vm: MainViewModel, row: String): UndoNotice {
+        val before = vm.runTakeOut.undo.value?.seq
+        VmHarness.onMain("take out") { vm.runTakeOut.start(VmHarness.library(vm).findShot(row)!!, said(vm, row)!!) }
+        VmHarness.idleUntil("it is out") { vm.runTakeOut.undo.value.let { it != null && it.seq != before } }
+        return vm.runTakeOut.undo.value!!
+    }
+
+    @Test fun `a shot leaves its recipe, the steam keeps a row, and Undo puts both back`() {
+        val vm = oneShotSession()
+        val notice = takeOut(vm, "shot-9")
+        assertEquals("Removed from Flat white · the steam stays in the run", notice.message)
+        val out = VmHarness.library(vm).findShot("shot-9")!!
+        assertEquals(listOf(null, null, "Sweet", 4), listOf(out.run, out.recipeName, out.notes, out.rating))
+        assertNull(section(vm, "shot-9"))
+        val left = own(vm).single()
+        assertEquals("A recipe run · no shot", rows(vm, left.id).getValue(left.id).note)
+
+        // Edited while it is out.
+        VmHarness.onMain("note") { vm.setShotNextPlan("shot-9", "Finer") }
+        VmHarness.onMain("undo") { vm.runTakeOut.undo(notice.seq) }
+        VmHarness.idleUntil("it is back") { VmHarness.library(vm).findShot("shot-9")?.run != null }
+        val back = VmHarness.library(vm).findShot("shot-9")!!
+        assertEquals(listOf(link, "Flat white", "Sweet", "Finer"), listOf(back.run, back.recipeName, back.notes, back.nextPlan))
+        assertTrue(own(vm).isEmpty(), "the steam's own row goes again")
+        assertNotNull(said(vm, "shot-9"))
+        assertNull(vm.runTakeOut.undo.value)
+        // What memory says is what the file holds.
+        val stored = runBlocking { VmHarness.library(vm).historyStoreForTest.loadAll() }.view.first { it.id == "shot-9" }
+        assertEquals(listOf(link, "Finer"), listOf(stored.run, stored.nextPlan))
+    }
+
+    @Test fun `an Undo the history refuses says why and changes nothing`() {
+        val vm = oneShotSession()
+        val notice = takeOut(vm, "shot-9")
+        VmHarness.onMain("delete") { vm.deleteShot("shot-9", alsoOnVisualizer = false) }
+        VmHarness.idleUntil("it is gone") { VmHarness.library(vm).findShot("shot-9") == null }
+        runBlocking { VmHarness.library(vm).historyStoreForTest.flush() }
+        val before = vm.ui.value.userMessages.size
+        VmHarness.onMain("undo") { vm.runTakeOut.undo(notice.seq) }
+        VmHarness.idleUntil("it says so") { vm.ui.value.userMessages.size > before }
+        assertTrue(vm.ui.value.userMessages.last().startsWith("Couldn’t put the shot back in its recipe"))
+        assertEquals(1, own(vm).size)
+    }
+
+    @Test fun `a restored run that owns its shot again shows so at once`() {
+        val vm = oneShotSession()
+        takeOut(vm, "shot-9")
+        assertTrue(runBlocking { VmHarness.library(vm).historyStoreForTest.restoreRuns(listOf(oneShot.replace("\"updatedAt\":191000", "\"updatedAt\":9999999999999"))) })
+        assertEquals(link, VmHarness.library(vm).findShot("shot-9")!!.run)
+        assertTrue(own(vm).isEmpty())
+    }
+
+    private fun takeOutOnScreen(phone: Boolean) {
+        val vm = oneShotSession()
+        VmHarness.onMain("open it") { vm.openShotInHistory("shot-9") }
+        compose.setContent {
+            coffee.crema.ui.theme.CremaTheme {
+                if (phone) coffee.crema.ui.phone.PhoneHistoryScreen(vm, {}, {}) else coffee.crema.ui.screens.HistoryScreen(vm, {}, {})
+            }
+        }
+        compose.waitUntil(10_000) { VmHarness.idle(); compose.onAllNodesWithTag("run-update").fetchSemanticsNodes().isNotEmpty() }
+        if (!phone) {
+            compose.onNode(hasText("Recipes") and androidx.compose.ui.test.hasClickAction()).performClick()
+            VmHarness.onMain("open it") { vm.openShotInHistory("shot-9") }
+            compose.waitUntil(10_000) { VmHarness.idle(); compose.onAllNodesWithTag("run-update").fetchSemanticsNodes().isNotEmpty() }
+        }
+        // Typed, not saved.
+        VmHarness.onMain("type") { vm.editShot("shot-9", vm.shotEdits.generation) { it.copy(notes = "Typed") } }
+        val clickable = androidx.compose.ui.test.hasClickAction()
+        if (phone) {
+            // The bar's ⋮: the rightmost button of the top row.
+            val nodes = compose.onAllNodes(clickable)
+            val bounds = nodes.fetchSemanticsNodes().map { it.boundsInRoot }
+            val top = bounds.minOf { it.top }
+            nodes[bounds.indices.filter { bounds[it].top < top + 40 }.maxBy { bounds[it].right }].performClick()
+        } else {
+            val buttons = compose.onAllNodes(clickable and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("run-section")))
+            buttons[buttons.fetchSemanticsNodes().lastIndex].performScrollTo().performClick()
+        }
+        compose.onNode(hasText("Not part of a recipe")).performClick()
+        compose.waitUntil(10_000) { VmHarness.idle(); vm.runTakeOut.undo.value != null && compose.onAllNodesWithTag("run-section").fetchSemanticsNodes().isEmpty() }
+        assertEquals("Typed", vm.shotEdits.draft?.notes, "the shot stays open with what was typed")
+        VmHarness.onMain("undo") { vm.runTakeOut.undo(vm.runTakeOut.undo.value!!.seq) }
+        compose.waitUntil(10_000) { VmHarness.idle(); compose.onAllNodesWithTag("run-section").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("Typed", vm.shotEdits.draft?.notes)
     }
 
     private val tea = """{"id":"run:2","recipeId":"recipe:tea","recipeName":"Tea","recipe":{"v":1,"id":"recipe:tea","name":"Tea","createdAt":1,"updatedAt":1,"steps":[
@@ -291,4 +393,7 @@ class RunSectionVmTest {
 
     @Test @Config(qualifiers = "w411dp-h891dp-xhdpi") fun `on a phone the section opens the run's other shot and makes it again`() = walk(true)
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `on a tablet the section opens the run's other shot and makes it again`() = walk(false)
+
+    @Test @Config(qualifiers = "w411dp-h891dp-xhdpi") fun `on a phone the menu takes the shot out and Undo puts it back`() = takeOutOnScreen(true)
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `on a tablet the menu takes the shot out and Undo puts it back`() = takeOutOnScreen(false)
 }

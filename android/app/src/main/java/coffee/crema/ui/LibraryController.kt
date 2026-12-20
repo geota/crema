@@ -1690,6 +1690,18 @@ class LibraryController(
     /** The run record [id] as stored, or null. */
     suspend fun runJson(id: String): String? = historyStore.runJson(id)
 
+    /** Shot [id] out of its recipe run ([HistoryStore.takeOutOfRun]). Throws with nothing changed. */
+    suspend fun takeOutOfRun(id: String) {
+        check(!restoreRunning()) { "A restore is running" }
+        historyStore.takeOutOfRun(id)
+    }
+
+    /** Its Undo ([HistoryStore.putBackInRun]). */
+    suspend fun putBackInRun(runId: String, id: String) {
+        check(!restoreRunning()) { "A restore is running" }
+        historyStore.putBackInRun(runId, id)
+    }
+
     /** The run records of [ids] as stored; a missing one is left out. */
     suspend fun runsJson(ids: List<String>): List<String> = historyStore.runsJson(ids)
 

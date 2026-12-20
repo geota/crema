@@ -781,6 +781,8 @@ fun HistoryScreen(
                                 onUpdateRecipe = { vm.startRecipeUpdate(selected.id) },
                                 onEditRecipe = { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, it) },
                                 onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, selected.id) },
+                                // Held: under the Recipes chip its row goes, and the shot stays open.
+                                onTakeOut = { said -> selectedId = selected.id; heldShotId = selected.id; vm.runTakeOut.start(selected, said) },
                             ),
                             onLoadOnBrew = { vm.loadProfileOnBrew(selected.profileName) },
                             onExport = { exportScope.launch { vm.shotFile(selected.id)?.let { (name, text) -> launchSave(name, text) } } },
