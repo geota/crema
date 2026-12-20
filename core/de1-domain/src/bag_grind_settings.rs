@@ -14,7 +14,7 @@ use typeshare::typeshare;
 
 use crate::grinder_settings::{
     GrinderSettable, GrinderSyncSettings, MANUAL_PRESET, PresetRef, SettableRange,
-    coerce_grinder_settings,
+    coerce_grinder_settings, settings_to_keep,
 };
 
 /// A preset in the connected grinder's export, as the editor lists it (the
@@ -260,8 +260,10 @@ pub fn edit_bag_grind_settings(
             set_part(&mut obj, "feedRpm", v.map(Value::from));
         }
         BagGrindSettingsEdit::Live { settings: live } => {
-            if let Some(p) = live.preset.as_ref().filter(|_| settable.presets.is_some()) {
-                set_part(&mut obj, "preset", to_value(p));
+            if live.preset.is_some() && settable.presets.is_some() {
+                let stored = settings.and_then(coerce_grinder_settings);
+                let keep = settings_to_keep(live, stored.as_ref()).preset;
+                set_part(&mut obj, "preset", keep.as_ref().and_then(to_value));
             }
             if let Some(n) = live.grind_rpm.filter(|_| settable.grind_rpm.is_some()) {
                 set_part(&mut obj, "grindRpm", Some(Value::from(n)));
