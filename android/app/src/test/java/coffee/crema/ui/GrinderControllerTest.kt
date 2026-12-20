@@ -156,8 +156,10 @@ class GrinderControllerTest {
         val (c, _) = controller(fake)
         ui.update {
             it.copy(
-                rememberedGrinderAddress = FakeGrinder.Handle.address,
-                rememberedGrinderName = FakeGrinder.NAME,
+                grinderDevice = it.grinderDevice.copy(
+                    rememberedGrinderAddress = FakeGrinder.Handle.address,
+                    rememberedGrinderName = FakeGrinder.NAME,
+                ),
                 grinders = rowViewOf(listOf(motto())),
                 activeGrinderId = motto().id,
                 activeBeanId = "bean:placeholder",
@@ -266,7 +268,7 @@ class GrinderControllerTest {
         assertEquals(0, fake.connects)
         assertEquals(GrinderBleManager.State.IDLE, m.state.value)
         // The grinder the user paired: launch connects it, no setting to turn on.
-        ui.update { it.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
+        ui.update { it.copy(grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME)) }
         c.hydrate()
         until("the handshake") { fake.writes.size == 4 }
         assertEquals(1, fake.connects)
@@ -278,8 +280,10 @@ class GrinderControllerTest {
         val (c, _) = controller(fake)
         ui.update {
             it.copy(
-                rememberedGrinderAddress = FakeGrinder.Handle.address,
-                rememberedGrinderName = FakeGrinder.NAME,
+                grinderDevice = it.grinderDevice.copy(
+                    rememberedGrinderAddress = FakeGrinder.Handle.address,
+                    rememberedGrinderName = FakeGrinder.NAME,
+                ),
                 grinders = rowViewOf(listOf(motto())),
             )
         }
@@ -296,7 +300,7 @@ class GrinderControllerTest {
         until("linked") { ui.value.grinderLinkedId == "grinder:motto" }
         assertEquals(FakeGrinder.Handle.address, ui.value.grinderLinkedAddress)
         assertTrue(notices.any { it == "Linked to your Motto 80" }, "$notices")
-        assertEquals(motto().id, ui.value.copy(connectedGrinderAddress = FakeGrinder.Handle.address).linkedGrinder()?.id)
+        assertEquals(motto().id, ui.value.copy(grinderDevice = ui.value.grinderDevice.copy(connectedGrinderAddress = FakeGrinder.Handle.address)).linkedGrinder()?.id)
         assertTrue(saves.get() > 0)
         assertTrue(log.none { it.contains(FakeGrinder.SERIAL) || it.contains(FakeGrinder.SSID) }, "a log line holds the serial or SSID: $log")
         c.disconnect()
@@ -308,7 +312,7 @@ class GrinderControllerTest {
     fun theConfirmedFirmwareFillsTheWriteCommandsAndARefusedWriteIsLogged() {
         val fake = FakeGrinder()
         val (c, _) = controller(fake)
-        ui.update { it.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
+        ui.update { it.copy(grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME)) }
         c.hydrate()
         until("the handshake") { fake.writes.size == 4 }
         until("waiting") { ui.value.connectedGrinder.status == GrinderLinkStatus.WAITING }
@@ -335,7 +339,7 @@ class GrinderControllerTest {
     fun noRecordOffersToAddOneAndAddingLinksIt() {
         val fake = FakeGrinder()
         val (c, _) = controller(fake)
-        ui.update { it.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
+        ui.update { it.copy(grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME)) }
         c.hydrate()
         until("the handshake") { fake.writes.size == 4 }
         fake.send(FakeGrinder.period("IDLE", 3), seq = 2)
@@ -355,11 +359,59 @@ class GrinderControllerTest {
         assertEquals(GrinderBleManager.State.DISCONNECTED, m.state.value)
     }
 
+    /** A scan for another grinder, asked for while the remembered one is linked. */
+    private fun scanningForAnother(): Triple<GrinderController, GrinderBleManager, FakeGrinder> {
+        val fake = FakeGrinder()
+        val (c, m) = controller(fake)
+        ui.update { it.copy(grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME)) }
+        c.hydrate()
+        until("the link") { m.state.value == GrinderBleManager.State.READY }
+        c.connect()
+        pass(1_000)
+        return Triple(c, m, fake)
+    }
+
+    /** #1100: the old link dropping during the scan moves the state on; the
+     *  scan still ends at its timeout. */
+    @Test
+    fun aScanEndsAtItsTimeoutThoughTheOldLinkDropped() {
+        val (_, m, fake) = scanningForAnother()
+        fake.drop()
+        until("the old one back") { m.state.value == GrinderBleManager.State.READY }
+        pass(10_000)
+        fake.advertising += FakeGrinder.Other
+        pass(60_000)
+        assertFalse(FakeGrinder.Other.address in fake.connectedTo)
+        assertFalse(ui.value.connectedGrinder.status == GrinderLinkStatus.NOT_FOUND, "the old one is linked")
+    }
+
+    /** #1100: with no reconnect under way, the card says the scan found nothing. */
+    @Test
+    fun aScanWhoseOldLinkIsGoneStillSaysNotFound() {
+        val (_, m, fake) = scanningForAnother()
+        m.autoReconnectEnabled = false
+        fake.drop()
+        until("the drop") { m.state.value == GrinderBleManager.State.DISCONNECTED }
+        until("not found") { ui.value.connectedGrinder.status == GrinderLinkStatus.NOT_FOUND }
+        assertEquals(GrinderMessages.notFound("Motto 80"), ui.value.connectedGrinder.message)
+    }
+
+    @Test
+    fun aScanFindsAnotherThoughTheOldLinkDropped() {
+        val (_, m, fake) = scanningForAnother()
+        fake.drop()
+        pass(1_000)
+        fake.advertising += FakeGrinder.Other
+        until("the other") { m.state.value == GrinderBleManager.State.READY && m.connectedAddress == FakeGrinder.Other.address }
+        pass(60_000)
+        assertEquals(FakeGrinder.Other.address, m.connectedAddress)
+    }
+
     @Test
     fun oldFirmwareShowsUpdateAndStops() {
         val fake = FakeGrinder()
         val (c, m) = controller(fake)
-        ui.update { it.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
+        ui.update { it.copy(grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME)) }
         c.hydrate()
         until("the handshake") { fake.writes.size == 4 }
         fake.send(FakeGrinder.base(release = 102_040_416))
@@ -371,7 +423,7 @@ class GrinderControllerTest {
     fun aRemoteNeverConnects() {
         val fake = FakeGrinder()
         val (c, _) = controller(fake)
-        ui.update { it.copy(multiDevice = it.multiDevice.copy(proxyRole = "secondary"), rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
+        ui.update { it.copy(multiDevice = it.multiDevice.copy(proxyRole = "secondary"), grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME)) }
         c.hydrate()
         c.connect()
         pass(200)
@@ -392,7 +444,7 @@ class GrinderControllerTest {
         assertEquals(GrinderBleManager.State.IDLE, m.state.value)
         assertTrue(log.none { it.startsWith("Grinder:") }, "no pause lines for an unwanted grinder: $log")
         // A paired grinder: the same flash pauses it and brings it back.
-        ui.update { it.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
+        ui.update { it.copy(grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME)) }
         c.hydrate()
         until("connected") { fake.writes.size == 4 }
         c.onFirmwareFlash(true)
@@ -406,7 +458,7 @@ class GrinderControllerTest {
     fun aGrinderThatStopsSendingDataStopsReconnectingAfterThree() {
         val fake = FakeGrinder()
         val (c, m) = controller(fake)
-        ui.update { it.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
+        ui.update { it.copy(grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME)) }
         c.hydrate()
         until("the handshake") { fake.writes.size == 4 }
         fake.send(FakeGrinder.period("IDLE", 3), seq = 2)
@@ -436,7 +488,7 @@ class GrinderControllerTest {
     fun aFirstConnectThatNeverAnswersStops() {
         val fake = FakeGrinder()
         val (c, m) = controller(fake)
-        ui.update { it.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
+        ui.update { it.copy(grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME)) }
         c.hydrate()
         until("the handshake") { fake.writes.size == 4 }
         fake.clock.addAndGet(6_000)
@@ -454,10 +506,12 @@ class GrinderControllerTest {
         val (c, _) = controller(fake)
         ui.update {
             it.copy(
-                rememberedGrinderAddress = FakeGrinder.Handle.address,
-                rememberedGrinderName = FakeGrinder.NAME,
-                grinderLinkedAddress = FakeGrinder.Handle.address,
-                grinderLinkedId = "grinder:motto",
+                grinderDevice = it.grinderDevice.copy(
+                    rememberedGrinderAddress = FakeGrinder.Handle.address,
+                    rememberedGrinderName = FakeGrinder.NAME,
+                    grinderLinkedAddress = FakeGrinder.Handle.address,
+                    grinderLinkedId = "grinder:motto",
+                ),
                 grinders = rowViewOf(listOf(motto())),
                 activeGrinderId = "grinder:motto",
                 qcGrind = "500",
@@ -508,10 +562,12 @@ class GrinderControllerTest {
         val niche = Grinder(id = "grinder:niche", name = "Niche", scale = GrindScale(0f, 50f, 1f, ""), updatedAt = 1L)
         ui.update {
             it.copy(
-                rememberedGrinderAddress = FakeGrinder.Handle.address,
-                rememberedGrinderName = FakeGrinder.NAME,
-                grinderLinkedAddress = FakeGrinder.Handle.address,
-                grinderLinkedId = "grinder:motto",
+                grinderDevice = it.grinderDevice.copy(
+                    rememberedGrinderAddress = FakeGrinder.Handle.address,
+                    rememberedGrinderName = FakeGrinder.NAME,
+                    grinderLinkedAddress = FakeGrinder.Handle.address,
+                    grinderLinkedId = "grinder:motto",
+                ),
                 grinders = rowViewOf(listOf(motto(), niche)),
                 activeGrinderId = "grinder:niche",
                 qcGrind = "14",
