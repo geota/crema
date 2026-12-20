@@ -466,6 +466,14 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(ui.quickSaveUndo) {
                     quickSaveSlot.follow(ui.quickSaveUndo, onUndo = viewModel::undoQuickSave, onDrop = viewModel::consumeQuickSaveUndo)
                 }
+                // A recipe updated from a cup (#863): one Undo, the newest update's.
+                val recipeUpdateSlot = remember(snackbarScope, snackbarHostState) {
+                    coffee.crema.ui.components.UndoMessageSlot(snackbarScope, snackbarHostState)
+                }
+                val recipeUndo by viewModel.recipeUpdates.undo.collectAsStateWithLifecycle()
+                LaunchedEffect(recipeUndo) {
+                    recipeUpdateSlot.follow(recipeUndo, onUndo = viewModel.recipeUpdates::undo, onDrop = viewModel.recipeUpdates::dropUndo)
+                }
                 // Flow calibration (#674): a change with Undo (Fixed, Relearn,
                 // an Auto change between shots).
                 val flowCalUi by viewModel.flowCal.ui.collectAsStateWithLifecycle()
