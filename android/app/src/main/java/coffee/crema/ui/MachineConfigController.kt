@@ -400,7 +400,7 @@ internal class MachineConfigController(
      * on the next Idle entry or reconnect (as on web).
      */
     fun setWeightUnit(unit: String) {
-        updateUi { it.copy(weightUnit = unit) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(weightUnit = unit)) }
         persistPrefs()
         val wire = coreWeightUnit(unit)
         runCatching { bridge.setWeightUnitPref(wire) }.onFailure {

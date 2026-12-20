@@ -71,7 +71,7 @@ class CommonSettingsMappingTest {
     fun `every shared field survives the MainUiState mapping`() {
         val values = json.encodeToJsonElement(CommonSettings.serializer(), nonDefault).jsonObject
         val ctor = MainUiState::class.primaryConstructor!!
-        val args = ctor.parameters.filter { it.name in values }.associateWith { p ->
+        fun <T> args(of: kotlin.reflect.KFunction<T>) = of.parameters.filter { it.name in values }.associateWith { p ->
             val v: Any? = CommonSettings::class.members.first { it.name == p.name }.call(nonDefault)
             when {
                 p.name == "chartChannels" -> (v as List<*>).toSet()
@@ -90,7 +90,10 @@ class CommonSettingsMappingTest {
         val grinderDevice = ctor.parameters.first { it.name == "grinderDevice" } to GrinderDeviceUi(
             grinderInDevices = nonDefault.grinderInDevices!!, grinderApplySettings = nonDefault.grinderApplySettings!!,
         )
-        val ui = ctor.callBy(args + webhooks + scales + grinderDevice)
+        // This device's own settings ride in theirs (#880), under the same names.
+        val device = DeviceSettingsUi::class.primaryConstructor!!
+        val deviceSettings = ctor.parameters.first { it.name == "deviceSettings" } to device.callBy(args(device))
+        val ui = ctor.callBy(args(ctor) + webhooks + scales + grinderDevice + deviceSettings)
         assertEquals(nonDefault, ui.commonSettings())
     }
 }

@@ -4339,7 +4339,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Daily automatic release check toggle. Turning it on runs a check right
      *  away if one is due. */
     fun setAutoUpdateCheck(on: Boolean) {
-        _ui.update { it.copy(autoUpdateCheck = on) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(autoUpdateCheck = on)) }
         persistPrefs()
         if (on) maybeAutoUpdateCheck()
     }
@@ -4354,7 +4354,7 @@ class MainViewModel @JvmOverloads constructor(
         val now = System.currentTimeMillis()
         val last = s.lastUpdateCheckAtMs
         if (last != null && now - last < AUTO_UPDATE_CHECK_INTERVAL_MS) return
-        _ui.update { it.copy(lastUpdateCheckAtMs = now) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(lastUpdateCheckAtMs = now)) }
         persistPrefs()
         viewModelScope.launch {
             val info = coffee.crema.update.checkForUpdates(json)
@@ -4372,7 +4372,7 @@ class MainViewModel @JvmOverloads constructor(
                 candidate != _ui.value.lastSeenLatestVersion
             ) {
                 notifyUser("Update available — Crema $candidate (you’re on $current)")
-                _ui.update { it.copy(lastSeenLatestVersion = candidate) }
+                _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(lastSeenLatestVersion = candidate)) }
                 persistPrefs()
             }
         }
@@ -4749,20 +4749,20 @@ class MainViewModel @JvmOverloads constructor(
     /** Daily automatic Google Drive backup toggle (issue #36). Turning it on
      *  runs a backup right away if one is due. */
     fun setAutoDriveBackup(on: Boolean) {
-        _ui.update { it.copy(autoDriveBackup = on) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(autoDriveBackup = on)) }
         persistPrefs()
         if (on) drive.autoBackupIfDue(true, _ui.value.driveBackupWeekly, _ui.value.driveBackupWifiOnly)
     }
 
     /** Automatic Drive backup weekly rather than daily (#311). Persisted, device-local. */
     fun setDriveBackupWeekly(weekly: Boolean) {
-        _ui.update { it.copy(driveBackupWeekly = weekly) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(driveBackupWeekly = weekly)) }
         persistPrefs()
     }
 
     /** Automatic backups only on Wi-Fi (#311). Persisted, device-local. */
     fun setDriveBackupWifiOnly(on: Boolean) {
-        _ui.update { it.copy(driveBackupWifiOnly = on) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(driveBackupWifiOnly = on)) }
         persistPrefs()
         if (!on) drive.autoBackupIfDue(_ui.value.autoDriveBackup, _ui.value.driveBackupWeekly, false)
     }
@@ -4778,7 +4778,7 @@ class MainViewModel @JvmOverloads constructor(
      * the sessions past it go now, pinned shots' sessions spared.
      */
     fun setBleSessionsKeep(keep: Int) {
-        _ui.update { it.copy(bleSessionsKeep = keep) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(bleSessionsKeep = keep)) }
         persistPrefs()
         bleRecorder.pruneTo(keep)
     }
@@ -5168,7 +5168,7 @@ class MainViewModel @JvmOverloads constructor(
      *  Persisted as an explicit value (overriding the form-factor default); the
      *  keep-alive service still only engages while the device is charging. */
     fun setKeepConnectedScreenOff(on: Boolean) {
-        _ui.update { it.copy(keepConnectedScreenOff = on) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(keepConnectedScreenOff = on)) }
         persistPrefs()
         bgConnection.setEnabled(on)
         if (on) presence.setUpNearby(explicit = true)
