@@ -9148,6 +9148,20 @@ export interface UsuallyView {
 	grinderId?: string;
 }
 
+/** One grinder model of the editor's Grinder settings group (#861). */
+export interface RecipeGrinderView {
+	/** The catalogue id the recipe keys its settings by. */
+	model: string;
+	/** The model's name ("BOOKOO Motto 80"). */
+	name: string;
+	/** What it can be set to. */
+	settable: GrinderSettable;
+	/** The recipe's settings for it, as stored; `null` = none. */
+	settings: unknown;
+	/** A grinder of this model is in Devices. */
+	onDevices: boolean;
+}
+
 /**
  * The editor page (§6.2): every row the shell draws, with its values,
  * issues and enabled actions.
@@ -9172,8 +9186,8 @@ export interface RecipeEditorView {
 	steps: StepView[];
 	addStep: AddStepView;
 	usually: UsuallyView;
-	/** The models the recipe holds grinder settings for. */
-	grinderModels: string[];
+	/** The Grinder settings group; empty = no group. */
+	grinders: RecipeGrinderView[];
 	details: DetailsView;
 	/** Every issue, recipe-level first. */
 	issues: RecipeIssue[];

@@ -258,7 +258,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:example",
 					"issues": [],
@@ -813,7 +813,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:example",
 					"issues": [],
@@ -1447,7 +1447,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:example",
 					"issues": [],
@@ -1977,7 +1977,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:example",
 					"issues": [],

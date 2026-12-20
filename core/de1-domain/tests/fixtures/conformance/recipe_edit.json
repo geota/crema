@@ -218,7 +218,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
 					"issues": [],
@@ -541,7 +541,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
 					"issues": [],
@@ -910,7 +910,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
 					"issues": [],
@@ -1382,7 +1382,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
 					"issues": [],
@@ -1817,7 +1817,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e5",
 					"issues": [],
@@ -2206,7 +2206,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
 					"issues": [
@@ -2854,7 +2854,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e3",
 					"issues": [],
@@ -4673,7 +4673,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e3",
 					"issues": [
@@ -6289,7 +6289,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e4",
 					"issues": [],
@@ -6809,7 +6809,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-01",
 					"issues": [
@@ -7342,7 +7342,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-01",
 					"issues": [
@@ -7805,7 +7805,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
 					"issues": [],
@@ -8177,7 +8177,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
 					"issues": [],
@@ -8538,7 +8538,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
 					"issues": [],
