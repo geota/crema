@@ -11453,6 +11453,17 @@ export enum SteamMilkStatus {
 	Manual = "manual",
 }
 
+/** What gave a steam time. */
+export enum SteamTimeModel {
+	/** Seconds per gram. */
+	PerGram = "perGram",
+	/**
+	 * A fixed part and seconds per gram, fitted to the points at the flow,
+	 * or at one of the two it lies between.
+	 */
+	FixedPart = "fixedPart",
+}
+
 /** The Steam card's "from milk weight" state ([`Event::SteamFromMilk`]). */
 export interface SteamMilkView {
 	status: SteamMilkStatus;
@@ -11460,6 +11471,8 @@ export interface SteamMilkView {
 	milkG?: number;
 	/** The steam time for it, whole seconds. */
 	seconds?: number;
+	/** What gave it, when there is one. */
+	model?: SteamTimeModel;
 	/** The steam flow set, ml/s, when known. */
 	flowMlS?: number;
 	/** The time set from milk on the DE1, seconds. */

@@ -556,7 +556,15 @@ fn the_fixed_part_comes_from_the_users_points_not_from_stops() {
     assert_eq!(core.steam_from_milk_view().applied_s, Some(55.0));
 
     // The fourth point: the line's 53 s, written while idle.
+    assert_eq!(
+        core.steam_from_milk_view().model,
+        Some(de1_domain::SteamTimeModel::PerGram)
+    );
     assert_eq!(timeouts(&add(&mut core, 4, 160.0, 37.0)), [53.0]);
+    assert_eq!(
+        core.steam_from_milk_view().model,
+        Some(de1_domain::SteamTimeModel::FixedPart)
+    );
     // Taken back, the mean again.
     assert_eq!(timeouts(&core.remove_steam_calibration_point(4)), [55.0]);
 }
@@ -1276,6 +1284,7 @@ mod steam_step {
         let v = core.steam_from_milk_view();
         assert_eq!(v.status, SteamMilkStatus::Recipe);
         assert_eq!((v.seconds, v.applied_s), (Some(45.0), None));
+        assert_eq!(v.model, Some(de1_domain::SteamTimeModel::PerGram));
         assert!((v.milk_g.unwrap() - 200.0).abs() < 0.5);
         // The jug goes to the wand: the time stays, over a dropped link too.
         let _ = hold(&mut core, 0.0, 6_000, 8_000);
