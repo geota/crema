@@ -351,6 +351,10 @@ internal object VmHarness {
     /** The history's rows, newest first: the store's (#310 A3b). The UI state holds no list of them. */
     fun rows(vm: MainViewModel): List<coffee.crema.history.ShotRow> = library(vm).historyRows()
 
+    /** The run record [id] as the store holds it, or null. */
+    fun truthRun(vm: MainViewModel, id: String): String? =
+        kotlinx.coroutines.runBlocking { library(vm).historyStoreForTest.runJson(id) }
+
     /** Every id the VM's history store holds on its truth file: `history.db` on stage 2, `shots.db` on stage 1 (#482). */
     fun truthIds(vm: MainViewModel): Set<String> = library(vm).historyStoreForTest.truthIdsForTest()
 

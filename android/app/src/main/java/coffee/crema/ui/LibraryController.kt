@@ -5136,6 +5136,8 @@ class LibraryController(
         peakWeightG: Float? = null,
         sampleCount: UInt,
         recipeCapture: UInt? = null,
+        /** What the shot was as it started (#860): null when this device didn't see it start. */
+        atStart: ShotStartClaim? = null,
     ) {
         // What the completion does is the core's rule (REVIEW-CORE M4): only
         // the device that records the shot acts on it. A remote's mirror copy
@@ -5143,6 +5145,9 @@ class LibraryController(
         // debits its own copy of the hub's bag, uploads or auto-saves; a replay
         // touches nothing real but still uploads.
         val s = effectiveState()
+        // A remote's copy of the hub's shot, as it was when the shot started:
+        // a link that went or came back meanwhile changes neither (#860).
+        val mirrored = atStart?.mirrorCopy ?: (s.mirror != null)
         // Explicit synthetic route only: native allocated identity and exact
         // physical handoff replace the legacy assembly/debit, never both.
         // The event's own native identity decides: it names the handoff this
@@ -5153,7 +5158,7 @@ class LibraryController(
         // too, so none waits in the core's one-shot ordinary slot. No
         // identity: nothing recordable was queued (a cleaning run, no
         // telemetry, or no route), and the ordinary take below applies.
-        if (recipeCapture != null && recipeRouteOpen && s.mirror == null && !s.multiDevice.replayPrimary) {
+        if (recipeCapture != null && recipeRouteOpen && !mirrored && !s.multiDevice.replayPrimary) {
             val ctx = ShotCaptureContext(completedAt = now, id = shotId, barista = s.baristaName.trim().ifEmpty { null },
                 machine = liveMachine(), replay = false, mirrorCopy = false)
             val fallback = s.profiles.firstOrNull { it.id == s.activeProfileId }?.dose
@@ -5161,7 +5166,7 @@ class LibraryController(
             queueRecipeCompletion(recipeCapture, RecipePhysicalContext(ctx, fallback, facts))
             return
         }
-        val effects = shotEffects(disposition, recordedHere = s.mirror == null, replay = s.multiDevice.replayPrimary)
+        val effects = shotEffects(disposition, recordedHere = !mirrored, replay = s.multiDevice.replayPrimary)
         // SkipCleaning: machine maintenance runs in the DE1's Espresso state, so a
         // cleaning/backflush profile would be recorded as a shot — skip the
         // capture entirely (no history row, no Visualizer, no bean debit;
@@ -5198,13 +5203,49 @@ class LibraryController(
             replay = s.multiDevice.replayPrimary,
             // A remote's copy of the hub's shot carries the mirror-copy mark
             // (#488 follow-up 51): a History move of it then moves nothing.
-            mirrorCopy = s.mirror != null,
+            mirrorCopy = mirrored,
+            // And the hub's run and step it was pulled for (#860).
+            mirrorRun = atStart?.run?.takeIf { mirrored },
         )
         assembling()
         val assembled = runCatching {
             bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ctx))
         }.onFailure { appendLog("Shot assembly failed: ${it.message}") }.getOrNull()
         recordAssembledShot(assembled, s, effects, durationMs, yieldG, peakPressure, peakTemp, peakWeightG)
+        // A shot of a run the hub has closed already: its record gets the link.
+        if (ctx.mirrorRun != null) s.mirror?.snapshot?.lastRun?.let { last -> scope.launch { keepMirrorRun(last) } }
+    }
+
+    private val mirrorRunLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Keep this remote's copy of the hub's closed run [last] (#860, §7.1):
+     * the core's `mirror_run_record` over the copies of its shots here, and
+     * the copy stored already. Only once one of its shots is here: a run this
+     * device was away for gets no row. Nothing is written when the stored
+     * copy says it all, as after every reconnect.
+     */
+    suspend fun keepMirrorRun(last: JsonElement) = mirrorRunLock.withLock {
+        val hubId = ((last as? JsonObject)?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@withLock
+        // The copy's id, as the core's `mirror_run_id` makes it: the shots here name it.
+        val id = "mirror:$hubId"
+        val shots = historyRows()
+            .mapNotNull { row -> (row.run as? JsonObject)?.let { row to it } }
+            .filter { (_, run) -> (run["runId"] as? JsonPrimitive)?.content == id }
+            .sortedBy { (row, _) -> row.completedAtMs }
+            .map { (row, run) -> buildJsonObject { put("stepId", run["stepId"] ?: JsonPrimitive("")); put("shotId", row.id) } }
+        if (shots.isEmpty()) return@withLock
+        val stored = historyStore.runJson(id)
+        val input = buildJsonObject {
+            put("lastRun", last)
+            put("shots", JsonArray(shots))
+            put("seenAtMs", System.currentTimeMillis())
+            if (stored != null) put("stored", json.parseToJsonElement(stored))
+        }
+        val record = runCatching { coffee.crema.core.recipeCall("mirror_run_record", input.toString()) }
+            .onFailure { appendLog("Mirror run failed: ${it.message}") }.getOrNull() ?: return@withLock
+        if (json.parseToJsonElement(record) == JsonNull) return@withLock
+        if (!historyStore.putRun(record)) appendLog("Mirror run $id wasn't written")
     }
 
     /** Record a shot the core assembled ([captureCompletedShot]'s ordinary

@@ -13,6 +13,7 @@ import coffee.crema.core.RunPhase
 import coffee.crema.core.StepKindName
 import coffee.crema.core.recipeCall
 import coffee.crema.settings.ConfigSnapshot
+import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -139,4 +140,23 @@ internal fun MainUiState.hubPickLock(): BrewPickLock? {
         hubLiveRun() != null -> BrewSelectionRules.lock(shotRunning = false, guidedBrewRunning = true)
         else -> null
     }
+}
+
+/**
+ * What a shot starting now is, as it starts (#860): a remote's copy of the
+ * hub's shot, and then the hub's run and step it is for (the core's
+ * `mirror_shot_ref`, from the hub's run as relayed). Frozen at the start, so
+ * the hub moving on, or the link going, before the shot ends changes neither.
+ */
+data class ShotStartClaim(val mirrorCopy: Boolean, val run: coffee.crema.core.RunRef?)
+
+internal fun MainUiState.shotStartClaim(): ShotStartClaim {
+    val raw = mirror?.snapshot?.recipeRun ?: return ShotStartClaim(mirrorCopy = mirror != null, run = null)
+    val run = runCatching {
+        coreJson.decodeFromString(
+            coffee.crema.core.RunRef.serializer().nullable,
+            recipeCall("mirror_shot_ref", JsonObject(mapOf("recipeRun" to raw)).toString()),
+        )
+    }.getOrNull()
+    return ShotStartClaim(mirrorCopy = true, run = run)
 }
