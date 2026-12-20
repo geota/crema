@@ -4082,6 +4082,14 @@ class MainViewModel @JvmOverloads constructor(
      *  waits for the press. */
     fun steam() = machine.execute(MachineCommand.StartSteam)
 
+    /** The calibration sheet's button: Brew's Steam chip and Stop, only while
+     *  [button] is still what it does. A shot may have begun since it was drawn. */
+    fun tapSheetSteam(button: SheetSteam) {
+        val now = effectiveState()
+        if (now.sheetSteam() != button) return
+        if (button != SheetSteam.Steam) stopShot() else if (now.sheetSteamReady()) steam()
+    }
+
     /** Start hot water (see [steam]). */
     fun hotWater() = machine.execute(MachineCommand.StartHotWater)
 

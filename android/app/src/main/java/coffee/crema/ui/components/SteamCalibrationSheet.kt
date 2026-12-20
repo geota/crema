@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,6 +44,7 @@ import coffee.crema.core.steamFinishesC
 import coffee.crema.ui.CoreCopy
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
+import coffee.crema.ui.SheetSteam
 import coffee.crema.ui.SteamCalibrationDraft
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.addFlowSub
@@ -52,8 +54,11 @@ import coffee.crema.ui.finishText
 import coffee.crema.ui.fmt
 import coffee.crema.ui.milkText
 import coffee.crema.ui.pointSub
+import coffee.crema.ui.sheetSteam
+import coffee.crema.ui.sheetSteamReady
 import coffee.crema.ui.steamFlowSub
 import coffee.crema.ui.steamJug
+import coffee.crema.ui.steamRun
 import coffee.crema.ui.steamSeconds
 import coffee.crema.ui.theme.CremaTheme
 import java.util.Date
@@ -104,7 +109,7 @@ fun CalibrateSteamSheet(ui: MainUiState, vm: MainViewModel, wide: Boolean) {
         steam = ui.steamMilk,
         draft = draft,
         edit = vm.steamMilk::editCalibration,
-        liveS = if (ui.steamMilk.view?.running != null) (live.modeElapsedMs / 1000).toInt() else null,
+        liveS = if (ui.steamRun() != null) (live.modeElapsedMs / 1000).toInt() else null,
         jug = ui.steamJug(),
         unit = ui.weightUnit,
         tempUnit = ui.tempUnit,
@@ -114,6 +119,9 @@ fun CalibrateSteamSheet(ui: MainUiState, vm: MainViewModel, wide: Boolean) {
         preview = vm.steamMilk::preview,
         save = vm.steamMilk::addPoint,
         onClose = vm.steamMilk::closeCalibration,
+        button = ui.sheetSteam(),
+        steamReady = ui.sheetSteamReady(),
+        onButton = vm::tapSheetSteam,
     )
 }
 
@@ -140,6 +148,11 @@ fun CalibrateSteamSheet(
     preview: (CalibrationPoint, Float) -> Float?,
     save: (CalibrationPoint) -> String?,
     onClose: () -> Unit,
+    /** Starts and stops the steam, as the sheet covers Brew's own buttons (X55); null where the app can't. */
+    button: SheetSteam? = null,
+    /** Steam can start now; Stop and Purge always can be pressed. */
+    steamReady: Boolean = true,
+    onButton: (SheetSteam) -> Unit = {},
 ) {
     var refused by remember { mutableStateOf<String?>(null) }
     val view = steam.view
@@ -165,10 +178,19 @@ fun CalibrateSteamSheet(
             if (liveS == null && draft.timeSteamedS != null && draft.timeTyped == null) "From the steam you just stopped. Type over it, or steam again."
             else "Steam it, and stop when it’s right. Crema counts only while steam flows.",
         ) {
-            NumberField(
-                liveS?.toString() ?: draft.timeTyped ?: draft.timeSteamedS?.let { it.roundToInt().toString() }.orEmpty(),
-                "s", "Time", "steam-time", live = liveS != null,
-            ) { typed -> edit { it.copy(timeTyped = typed) }; refused = null }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                // One button per label: a press begun on Stop must not land as Purge, the jug still under the wand.
+                if (button != null) key(button) {
+                    CremaButton(
+                        { onButton(button) }, Modifier.widthIn(min = 96.dp).testTag("calibrate-steam-button"), CremaButtonVariant.Tonal,
+                        enabled = steamReady || button != SheetSteam.Steam, label = button.name,
+                    )
+                }
+                NumberField(
+                    liveS?.toString() ?: draft.timeTyped ?: draft.timeSteamedS?.let { it.roundToInt().toString() }.orEmpty(),
+                    "s", "Time", "steam-time", live = liveS != null,
+                ) { typed -> edit { it.copy(timeTyped = typed) }; refused = null }
+            }
         }
         CremaSettingsRow(
             "About how hot was it?",

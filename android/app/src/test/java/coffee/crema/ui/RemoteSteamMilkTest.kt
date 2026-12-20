@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
+import coffee.crema.core.MachineState
 import coffee.crema.core.SteamCalibrating
 import coffee.crema.core.SteamMilkNote
 import coffee.crema.core.SteamMilkStatus
@@ -58,6 +59,27 @@ class RemoteSteamMilkTest {
         // An older hub sends none.
         fixture.push(RemoteFixture.S)
         assertNull(vm.ui.value.steamNote())
+    }
+
+    /** A remote opens no sheet, but the tap must read what is on screen: the hub's steam, as Brew's Stop does. */
+    @Test
+    fun `the sheet's Stop goes by the hub's steam`() {
+        val vm = fixture.start()
+        val ui = MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore
+        ui.update { it.copy(machineStateName = MachineState.Steam) }
+        fun tap(run: SteamRunView): List<Pair<String, String>> {
+            fixture.push(RemoteFixture.S.copy(steamMilk = SteamMilkSnapshot(set.copy(running = run))))
+            fixture.handled.clear()
+            vm.tapSheetSteam(SheetSteam.Stop)
+            VmHarness.advance(500)
+            return fixture.handled.toList()
+        }
+        val run = SteamRunView(stopsAtS = 34f, milkG = 142f, appStop = true, canStopSooner = false, puffing = false)
+        assertEquals(emptyList(), tap(run.copy(puffing = true)), "it is Purge now")
+        assertEquals(emptyList(), tap(run.copy(appStop = false)), "the group head's")
+        tap(run)
+        VmHarness.idleUntil("the hub got the stop") { fixture.handled.isNotEmpty() }
+        assertEquals(listOf("machineState" to "IDLE"), fixture.handled.toList())
     }
 
     @Test
