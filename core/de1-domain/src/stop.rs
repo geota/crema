@@ -682,7 +682,9 @@ impl AutoStop {
             .is_some_and(|interval| gap > RESTART_GAP_MIN.max(interval * RESTART_GAP_INTERVALS));
         let off_trend = (step - self.last_flow * gap.as_secs_f32()).abs() > RESTART_OFF_TREND_G;
         if jump || (long && off_trend) {
-            self.restart_weight();
+            self.flow.reset_after_stall(now);
+            self.lead_window.reset_after_stall(now);
+            self.forget_trend();
         }
     }
 
@@ -693,6 +695,11 @@ impl AutoStop {
     pub fn restart_weight(&mut self) {
         self.flow.reset();
         self.lead_window.reset();
+        self.forget_trend();
+    }
+
+    /// The trend the next step is checked against, gone with its history.
+    fn forget_trend(&mut self) {
         self.lead_offset_g = 0.0;
         self.lead_trend = 0.0;
         self.last_flow = 0.0;
@@ -923,6 +930,60 @@ mod tests {
         ramp(&mut stop);
         stop.on_return(22.05 + 2.45, ms(1_000));
         assert!(stop.flow.newest().is_some(), "on the trend: kept");
+    }
+
+    /// #1111: a return that starts the estimate again can open on the gap's
+    /// backlog. Its readings, weighed over the whole gap and sent 1 to 60 ms
+    /// apart, read as a burst of flow on the empty window (1.6 g in 70 ms),
+    /// and the lead stopped the shot 8 g early. Whatever the pour's flow, the
+    /// gap and the spacing, the stop now comes at most 1.1 g before the
+    /// target less the pour's own lead.
+    #[test]
+    fn a_gaps_backlog_never_stops_the_shot_early() {
+        const LEAD_S: f32 = 0.75;
+        let config = StopConfig {
+            weight_lead: Duration::from_millis(750),
+            ..immediate_config()
+        };
+        for flow in [1.0_f32, 2.0, 2.5, 3.0, 4.0] {
+            // The cup at `t`: 28 g when the readings stop, at 10 s.
+            let cup = |t: u64| 28.0 + flow * (ms(t).as_secs_f32() - 10.0);
+            for spacing in [1, 5, 15, 20, 30, 45, 60] {
+                for gap in (300..=3_000).step_by(300) {
+                    for over in (1..40_u8).step_by(3) {
+                        let target = 28.2 + flow * LEAD_S + f32::from(over) * 0.3;
+                        let targets = StopTargets {
+                            weight: Some(target),
+                            volume: None,
+                            max_time: None,
+                        };
+                        let mut stop = AutoStop::new(targets, config, Duration::ZERO);
+                        let (mut last, mut stopped) = (8_000, None);
+                        for weighed in (8_100..26_000_u64).step_by(100) {
+                            // Sent as weighed, or when its turn in the
+                            // backlog comes.
+                            let sent = match weighed.checked_sub(10_100) {
+                                Some(after) => weighed.max(10_000 + gap + after / 100 * spacing),
+                                None => weighed,
+                            };
+                            if sent - last > 1_000 {
+                                stop.on_return(cup(weighed), ms(sent));
+                            }
+                            last = sent;
+                            if stop.on_weight(cup(weighed), ms(sent)).is_some() {
+                                stopped = Some(sent);
+                                break;
+                            }
+                        }
+                        let early = target - flow * LEAD_S - cup(stopped.expect("a stop"));
+                        assert!(
+                            early < 1.1,
+                            "{early} g early: {flow} g/s, a {gap} ms gap, {spacing} ms apart"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
