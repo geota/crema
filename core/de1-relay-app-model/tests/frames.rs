@@ -35,7 +35,7 @@ fn frame() -> impl Strategy<Value = Frame> {
             text(),
             prop::collection::vec(device(), 0..3),
             text(),
-            prop::option::of(id.clone())
+            prop::option::of(id)
         )
             .prop_map(
                 |(primary_name, authority, roster, scope, t)| Frame::Welcome {
