@@ -28,6 +28,7 @@
 	import ClockIcon from 'phosphor-svelte/lib/ClockIcon';
 	import CloudIcon from 'phosphor-svelte/lib/CloudIcon';
 	import CloudSlashIcon from 'phosphor-svelte/lib/CloudSlashIcon';
+	import CopyIcon from 'phosphor-svelte/lib/CopyIcon';
 	import CoffeeIcon from 'phosphor-svelte/lib/CoffeeIcon';
 	import CoffeeBeanIcon from 'phosphor-svelte/lib/CoffeeBeanIcon';
 	import DeviceMobileIcon from 'phosphor-svelte/lib/DeviceMobileIcon';
@@ -125,6 +126,7 @@
 		'cloud-slash': CloudSlashIcon,
 		coffee: CoffeeIcon,
 		'coffee-bean': CoffeeBeanIcon,
+		copy: CopyIcon,
 		'device-mobile': DeviceMobileIcon,
 		'download-simple': DownloadSimpleIcon,
 		drop: DropIcon,

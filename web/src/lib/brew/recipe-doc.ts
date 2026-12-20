@@ -12,6 +12,8 @@ import type {
 	RecipeShareSheet,
 	RecipeTemplateInfo,
 	RecipeUpdateDiff,
+	RunDetailRecipe,
+	RunDetailView,
 	ShotProfile,
 	SuggestedName
 } from '#lib/core/crema-core.js';
@@ -194,6 +196,16 @@ export function recipeUpdateDiff(doc: RecipeDocJson, run: RunRecordJson, shots: 
 /** `doc` with the ticked rows written in, as one edit with one undo. */
 export function applyRecipeUpdate(doc: RecipeDocJson, diff: RecipeUpdateDiff, ticked: readonly boolean[]): RecipeEditResult {
 	return call<RecipeEditResult>('apply_recipe_update', { doc, diff, ticked, facts: recipeFacts(), units: UNITS });
+}
+
+// ── History's Recipe section (§4.6) ────────────────────────────────────
+
+/** A history row's Recipe section; null = it has none. */
+export function runDetailView(
+	of: { run: RunRecordJson; shots: readonly unknown[] } | { row: unknown },
+	library: RunDetailRecipe[] | null
+): RunDetailView | null {
+	return call<RunDetailView | null>('run_detail_view', { ...of, library, units: UNITS });
 }
 
 // ── The share files (§7.3) ────────────────────────────────────────

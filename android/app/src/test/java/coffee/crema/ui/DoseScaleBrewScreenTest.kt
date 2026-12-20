@@ -182,6 +182,51 @@ class DoseScaleBrewScreenTest {
         brews(vm)
     }
 
+    /** Beans on the dose scale: the card's pours follow them, and Start runs those (#861). */
+    private fun weighsTheBeans(vm: MainViewModel) {
+        val pours = { listOf("to 49 g", "to 270 g") }
+        shown("recipe-brew-note").assertDoesNotExist()
+        inside("recipe-run-ready", "to 45 g").assertExists()
+        link(vm, up = true)
+        repeat(3) { weigh(vm, 16.2) }
+        compose.onNodeWithText("Coffee 16.2 g weighed for this cup. Targets \u00d7 1.08 from the recipe\u2019s 15 g: bloom 49 g, total 270 g.").assertExists()
+        pours().forEach { inside("recipe-run-ready", it).assertExists() }
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the run started") { VmHarness.ownState(vm).recipeRun.view?.phase == RunPhase.Running }
+        val view = VmHarness.ownState(vm).recipeRun.view!!
+        assertEquals(pours(), view.steps.map { it.primary })
+        assertEquals(coffee.crema.core.CupDoseFrom.Scale, view.brew?.doseFrom)
+    }
+
+    /** 15 g at 1:16.667, in a bloom and a pour. */
+    private fun ratioRecipe(vm: MainViewModel) {
+        val doc = """{"v":1,"id":"recipe:example-ratio","name":"Example V60","createdAt":1,"updatedAt":1,""" +
+            """"brew":{"method":"pourover","doseG":15,"water":{"mode":"ratio","value":16.667}},"steps":[""" +
+            """{"id":"s_bloom001","kind":"bloom","advance":"manual","target":{"mode":"total","g":45}},""" +
+            """{"id":"s_pour0001","kind":"pour","advance":"manual","target":{"mode":"total","g":250}}]}"""
+        vm.pickRecipe(assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc)))
+        VmHarness.idle()
+    }
+
+    @Test
+    fun `tablet Brew follows the beans weighed for a hand brew`() {
+        val vm = session()
+        ratioRecipe(vm)
+        compose.setContent { CremaTheme { BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        settle(vm)
+        weighsTheBeans(vm)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h1200dp")
+    fun `phone Brew follows the beans weighed for a hand brew`() {
+        val vm = session()
+        ratioRecipe(vm)
+        compose.setContent { CremaTheme { PhoneBrewScreen(vm, onNav = {}, onConnect = {}) } }
+        settle(vm)
+        weighsTheBeans(vm)
+    }
+
     /** The Weight tile is the brew scale's, whatever the dose scale does; nothing here speaks of that one. */
     private fun brewsOnTheBrewScale(vm: MainViewModel) {
         val bridge = VmHarness.bridge(vm)

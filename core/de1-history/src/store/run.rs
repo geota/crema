@@ -308,6 +308,22 @@ impl Store {
         })
     }
 
+    /// The records of `ids`, exactly as they were written, for a page of the
+    /// History list: one call, however many rows. A missing one is left out.
+    ///
+    /// # Errors
+    /// As any read.
+    pub fn get_runs(&mut self, ids: &[String]) -> Result<Vec<String>> {
+        self.read(|conn, _, _| {
+            let mut stmt = conn.prepare_cached("SELECT row_json FROM run WHERE id = ?1")?;
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                out.extend(stmt.query_row([id], |r| r.get::<_, String>(0)).optional()?);
+            }
+            Ok(out)
+        })
+    }
+
     /// The ids of every run of `recipe_id`, newest start first.
     ///
     /// # Errors

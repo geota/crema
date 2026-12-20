@@ -9,7 +9,8 @@ import { createBootedApp, resetAppBootForTest } from '#lib/state/app-boot.svelte
 import { getProfileStore } from '#lib/profiles/index.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
 import { gateAnswer, recipeBootGate, recipeBootPickLock } from './pick-gate';
-import { loadProfile } from './load-verdict';
+import { brewRecipe, loadProfile, mayBrewRecipe } from './load-verdict';
+import { getBrewSelectionStore } from './selection.svelte.js';
 
 const refused = (reason: PickRefusal, message: string): PickVerdict => ({ kind: 'refused', content: { reason, message } });
 const allowed = (ended: boolean): PickVerdict => ({
@@ -173,5 +174,29 @@ describe('bag and grinder picks on the recipe boot', () => {
 		await selectGrinder('grinder:new');
 		expect(library.activeGrinderId).toBe(before);
 		expect(pickVerdict.mock.calls[0][0]).toMatchObject({ target: PickTarget.Grinder, id: 'grinder:new' });
+	});
+});
+
+describe("History's Make again (§4.6)", () => {
+	const origin = { kind: 'makeAgain' } as const;
+	const selection = getBrewSelectionStore();
+	beforeEach(() => selection.pickRecipe('recipe:before'));
+
+	it('asks the gate as Make again and only picks: nothing is armed or ended with no run to end', async () => {
+		const { pickVerdict, localRecipeHandAction } = await bootRecipes(allowed(false));
+		expect(mayBrewRecipe('recipe:again', origin)).toBe(true);
+		expect(selection.recipeId, 'asking picks nothing').toBe('recipe:before');
+		expect(brewRecipe('recipe:again', origin)).toBe(true);
+		expect(pickVerdict).toHaveBeenLastCalledWith({ target: PickTarget.Recipe, id: 'recipe:again', origin });
+		expect(selection.recipeId).toBe('recipe:again');
+		expect(localRecipeHandAction).not.toHaveBeenCalled();
+	});
+
+	it('says what to finish and picks nothing while something is being made', async () => {
+		await bootRecipes(refused(PickRefusal.Steam, 'Finish steaming first'));
+		expect(mayBrewRecipe('recipe:again', origin)).toBe(false);
+		expect(brewRecipe('recipe:again', origin)).toBe(false);
+		expect(selection.recipeId).toBe('recipe:before');
+		expect(getToasts()[0]?.message).toBe('Finish steaming first');
 	});
 });

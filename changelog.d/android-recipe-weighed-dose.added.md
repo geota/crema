@@ -1,0 +1,1 @@
+- **Brew shows what your weighed beans change before you start, on Android too** — a hand brew's card says how much coffee you weighed, and lists the pours for that amount.

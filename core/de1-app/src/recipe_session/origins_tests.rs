@@ -11,7 +11,9 @@ use de1_protocol::{MachineState, requested_state};
 use serde_json::{Value, json};
 
 use super::{ActionOrigin, HeadlessArm, RelayToken};
-use crate::{Command, CoreOutput, CremaCore, Event, RecipeHandChange, Source, WriteTarget};
+use crate::{
+    Command, CoreOutput, CremaCore, Event, RecipeActionError, RecipeHandChange, Source, WriteTarget,
+};
 
 const WALL0: u64 = 1_790_000_000_000;
 
@@ -789,8 +791,8 @@ fn a_dropped_start_outlasts_a_tick_with_no_output() {
     assert!(start_ends(&core.on_tick(2_500)).is_empty(), "told once");
 }
 
-/// A shot pulled at the group head from `from` to `to`, as its capture.
-fn pull(core: &mut CremaCore, from: u64, to: u64) -> crate::RecipeCapturedShot {
+/// A shot pulled at the group head from `from` to `to`.
+fn shoot(core: &mut CremaCore, from: u64, to: u64) {
     const SAMPLE: [u8; 19] = [
         0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00,
         0x60, 0x40, 0x03, 0x96,
@@ -799,6 +801,11 @@ fn pull(core: &mut CremaCore, from: u64, to: u64) -> crate::RecipeCapturedShot {
     let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, from + 250);
     let _ = core.on_notification(Source::De1State, &[2, 0], to);
     let _ = core.on_tick(to + 1_000);
+}
+
+/// [`shoot`], as its capture.
+fn pull(core: &mut CremaCore, from: u64, to: u64) -> crate::RecipeCapturedShot {
+    shoot(core, from, to);
     let captured = core
         .take_recipe_captured_shot(crate::ShotCaptureContext::default())
         .expect("captured");
@@ -1523,7 +1530,6 @@ fn start_begins_a_recipe_whose_first_step_is_steam() {
 /// is `Failed`, which the shell halts on rather than showing as a message.
 #[test]
 fn only_an_expected_refusal_is_typed_refused() {
-    use crate::RecipeActionError;
     let latte = profile("profile:latte");
     let mut core = synced(&profile("profile:daily"));
     arm_local(&mut core, json!([water(), shot()]), &latte);
@@ -1670,4 +1676,203 @@ fn a_flow_on_the_de1_refuses_the_arm_and_a_hand_input_by_name() {
         .unwrap_err();
     assert_eq!(refused.message(), "Finish steaming first");
     assert_eq!(statuses(&core)[0], StepStatus::Current);
+}
+
+fn hand_step(id: &str) -> Value {
+    json!({"id": id, "kind": "instruction", "text": "Example"})
+}
+
+fn tap(core: &mut CremaCore, action: &RunAction, at: RunNow) -> Result<(), RecipeActionError> {
+    let evidence = de1_history::capture::RecipeCaptureGroupEvidence {
+        stamp: de1_domain::CaptureRevision {
+            authority: authority(),
+            lineage: "local-test".into(),
+            revision: 1,
+        },
+        run_id: run_id(core),
+        has_linked_rows: false,
+    };
+    core.recipe_action(
+        action.clone(),
+        &ActionOrigin::LocalTap,
+        at,
+        None,
+        Some(&evidence),
+    )
+    .map(|_| ())
+}
+
+fn naming(core: &CremaCore, action: RunActionKind) -> RunAction {
+    RunAction {
+        run_id: run_id(core),
+        step_id: core.recipe_run_view().unwrap().current,
+        action,
+    }
+}
+
+/// A started recipe on its `i`th step, its clock at 10 s.
+fn running_on(steps: &Value, i: usize) -> CremaCore {
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(&mut core, steps.clone(), &profile("profile:latte"));
+    let mut start = naming(&core, RunActionKind::Start);
+    start.step_id = None;
+    tap(&mut core, &start, now(2_000)).unwrap();
+    for _ in 0..i {
+        let skip = naming(&core, RunActionKind::Skip);
+        tap(&mut core, &skip, now(3_000)).unwrap();
+    }
+    let _ = core.on_tick(10_000);
+    core
+}
+
+/// A tap is stamped before it waits for the store, and a tick moves the
+/// core's clock on meanwhile: it counts as now, so it isn't lost, and the
+/// clock never goes back. A late reading or tick is still refused.
+#[test]
+fn a_tap_older_than_the_clock_is_taken_as_now_and_a_reading_or_tick_is_not() {
+    use crate::RecipeHandInput;
+    let steps = json!([hand_step("s_one00001"), water(), hand_step("s_two00001")]);
+    for (on, action, then) in [
+        (0, RunActionKind::Next, Some("s_water001")),
+        (0, RunActionKind::Skip, Some("s_water001")),
+        (0, RunActionKind::Pause, Some("s_one00001")),
+        (1, RunActionKind::Skip, Some("s_two00001")),
+        (1, RunActionKind::Back, Some("s_one00001")),
+        (1, RunActionKind::Pause, Some("s_water001")),
+        (2, RunActionKind::Back, Some("s_water001")),
+        (2, RunActionKind::End, None),
+    ] {
+        let mut core = running_on(&steps, on);
+        let action = naming(&core, action);
+        let mut on_time = running_on(&steps, on);
+        let same = naming(&on_time, action.action);
+        tap(&mut on_time, &same, now(10_000)).unwrap();
+
+        tap(&mut core, &action, now(9_985)).unwrap_or_else(|e| panic!("{action:?}: {e}"));
+        assert_eq!(core.clock, Duration::from_millis(10_000), "{action:?}");
+        assert_eq!(core.wall_ms_at(core.clock), WALL0 + 10_000, "{action:?}");
+        let (view, timely) = (
+            core.recipe_run_view().unwrap(),
+            on_time.recipe_run_view().unwrap(),
+        );
+        assert_eq!(view.clock, timely.clock, "{action:?}");
+        assert_eq!(view.phase, timely.phase, "{action:?}");
+        assert_eq!(view.current, timely.current, "{action:?}");
+        if then.is_some() {
+            assert_eq!(view.current.as_deref(), then, "{action:?}");
+        } else {
+            assert_eq!(view.phase, RunPhase::Ended);
+        }
+    }
+    let mut core = running_on(&steps, 0);
+    let before = core.session_state_json(10_000, WALL0 + 10_000);
+    let reading = de1_domain::RunReading {
+        role: de1_domain::DeviceRole::CupScale,
+        weight_g: 20.0,
+        flow_g_s: None,
+    };
+    for input in [RecipeHandInput::Tick, RecipeHandInput::Reading(reading)] {
+        assert!(matches!(
+            core.recipe_live_hand_input(input, now(9_985), None),
+            Err(RecipeActionError::Refused(_))
+        ));
+    }
+    assert_eq!(core.session_state_json(10_000, WALL0 + 10_000), before);
+}
+
+/// A step that ended by itself, a run that closed or another run while the
+/// tap waited: it is refused, whatever the tap, and changes nothing.
+#[test]
+fn a_tap_on_a_step_or_run_since_left_is_refused() {
+    let moved = || RecipeActionError::Refused("That has already moved on".into());
+    let all = [
+        RunActionKind::Next,
+        RunActionKind::Skip,
+        RunActionKind::Back,
+        RunActionKind::Redo,
+        RunActionKind::MarkDone,
+        RunActionKind::Pause,
+        RunActionKind::Resume,
+        RunActionKind::End,
+    ];
+    let timed = json!({"id": "s_wait0001", "kind": "wait", "durationS": 5, "advance": "auto"});
+    // The step after is a hand step, then the machine's.
+    for next in [hand_step("s_two00001"), water()] {
+        let steps = json!([
+            hand_step("s_one00001"),
+            timed,
+            next,
+            hand_step("s_end00001")
+        ]);
+        for action in all {
+            let mut core = running_on(&steps, 1);
+            // `running_on`'s tick reaches no hand step's timer.
+            let shown = naming(&core, action);
+            assert_eq!(shown.step_id.as_deref(), Some("s_wait0001"));
+            core.recipe_live_hand_input(crate::RecipeHandInput::Tick, now(10_100), None)
+                .unwrap();
+            let on = core.recipe_run_view().unwrap().current;
+            assert_eq!(on.as_deref(), next["id"].as_str());
+            let before = core.session_state_json(10_100, WALL0 + 10_100);
+            // Redo may name the done step before: that is its own button.
+            if action == RunActionKind::Redo {
+                continue;
+            }
+            assert_eq!(
+                tap(&mut core, &shown, now(10_050)),
+                Err(moved()),
+                "{action:?}"
+            );
+            assert_eq!(core.session_state_json(10_100, WALL0 + 10_100), before);
+        }
+    }
+    // Another run, and the same run closed.
+    let steps = json!([hand_step("s_one00001"), hand_step("s_two00001")]);
+    for action in all {
+        let mut core = running_on(&steps, 0);
+        let mut other = naming(&core, action);
+        other.run_id = "run:old".into();
+        assert_eq!(tap(&mut core, &other, now(11_000)), Err(moved()));
+        let shown = naming(&core, action);
+        let end = naming(&core, RunActionKind::End);
+        tap(&mut core, &end, now(11_000)).unwrap();
+        core.pending_recipe_handoffs.clear();
+        assert_eq!(
+            tap(&mut core, &shown, now(11_100)),
+            Err(moved()),
+            "{action:?}"
+        );
+    }
+    // End with no step named (a pick that ends the run) is for the run.
+    let mut core = running_on(&steps, 0);
+    let mut end = naming(&core, RunActionKind::End);
+    end.step_id = None;
+    tap(&mut core, &end, now(11_000)).unwrap();
+}
+
+/// What else holds a tap says something the person can act on.
+#[test]
+fn a_refused_tap_says_what_to_do() {
+    let steps = json!([hand_step("s_one00001"), hand_step("s_two00001")]);
+    let mut core = running_on(&steps, 0);
+    let next = naming(&core, RunActionKind::Next);
+    core.read_only = true;
+    let remote = tap(&mut core, &next, now(11_000)).unwrap_err();
+    assert_eq!(remote.message(), "Do this on the device running the recipe");
+    core.read_only = false;
+
+    // A shot just pulled, not saved yet.
+    let steps = json!([shot(), hand_step("s_two00001")]);
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(&mut core, steps, &profile("profile:latte"));
+    shoot(&mut core, 2_000, 20_000);
+    assert!(!core.pending_recipe_handoffs.is_empty());
+    let next = naming(&core, RunActionKind::Next);
+    let saving = tap(&mut core, &next, now(30_000)).unwrap_err();
+    assert_eq!(
+        saving.message(),
+        "Still saving what just finished \u{b7} Try again in a moment"
+    );
+    core.pending_recipe_handoffs.clear();
+    tap(&mut core, &next, now(30_000)).unwrap();
 }

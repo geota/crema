@@ -162,6 +162,7 @@ pub mod retention_fit;
 pub mod run_detail;
 pub mod run_history;
 pub mod run_record;
+pub mod run_row;
 pub mod saver;
 pub mod saver_presence;
 pub mod saw_learning;
@@ -617,7 +618,7 @@ pub use recipe_rules::{
 pub use recipe_run::{
     ARMED_SCREEN_HOLD_MS, AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, CaptureAuthority,
     CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, DETACH_WINDOW_MS, DONE_FADE_MS,
-    FlowClaim, FlowEnd, LiveBrewSummaryDraft, OpenRunProjection, OwnedShot, OwnerRelease,
+    FlowClaim, FlowEnd, LiveBrewSummaryDraft, MOVED_ON, OpenRunProjection, OwnedShot, OwnerRelease,
     PendingShot, PendingSteam, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction,
     RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading, RunScaleState,
     SCREEN_LONG_STEP_S, end_reason,
@@ -671,6 +672,7 @@ pub use run_record::{
     Measurement, MeasurementBasis, MeasurementEntry, MeasurementSource, PartDetail, PartRecord,
     PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterBasis, WaterSource,
 };
+pub use run_row::{RunRowTag, RunRowView, run_row_view, run_row_views_json};
 pub use saver::{
     SaverBeanLine, SaverFreshness, SaverLine, SaverSnapshot, SaverTone, saver_bean_line,
     saver_bean_line_json, saver_status_lines, saver_status_lines_json,

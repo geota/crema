@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -455,9 +457,11 @@ private fun RunDoneCard(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.F
 @Composable
 private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe) {
     val run = ui.recipeRun
-    val preview = remember(recipe.id, ui.brewLibrary) { vm.recipePreviewSteps(recipe.id) }
+    // The cup's dose is the core's: read again as the cup changes.
+    val ready = remember(recipe.id, ui.brewLibrary, ui.resolvedCup, ui.weightUnit, ui.tempUnit) { vm.recipeReadyView(recipe.id) }
     val onDose = remember(recipe.id, ui.brewLibrary) { vm.recipeWeighsOn(recipe.id) } == DeviceRole.DoseScale
-    val steps = readySteps(run, recipe.id) { preview }
+    val steps = readySteps(run, recipe.id) { ready?.steps }
+    val brewNote = (run.view?.takeIf { it.runId != null && it.recipeId == recipe.id && it.phase == RunPhase.Armed } ?: ready)?.brewNote
     CremaCard(Modifier.fillMaxWidth().testTag("recipe-run-ready")) {
         Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -465,6 +469,7 @@ private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crem
                 Text(recipe.name.ifBlank { "Untitled recipe" }, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 readyNote(run, recipe.id, onDose)?.let { Note(it) }
                 if (onDose) ReadyDoseScale(vm, ui)
+                brewNote?.let { BrewDoseNote(it) }
             }
             if (steps.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
@@ -472,6 +477,20 @@ private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crem
                 }
             }
         }
+    }
+}
+
+/** This cup's own dose, and what it does to the targets (designs/recipes/runner.html). */
+@Composable
+private fun BrewDoseNote(text: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp))
+            .background(warningColor().copy(alpha = 0.1f)).padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("recipe-brew-note"),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PhIcon("scales", sizeDp = 16, tint = warningColor(), contentDescription = null)
+        Text(text, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -635,16 +654,17 @@ private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
                     val actions = if (steaming) emptyList() else stepActions(run)
                     if (actions.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            actions.forEach { (kind, label) ->
+                            // The next step's button is another one, as the foot's.
+                            actions.forEach { (kind, label) -> key(kind, view?.press) {
                                 CremaButton(
-                                    onClick = { vm.recipeAct(kind) },
+                                    onClick = { vm.recipeAct(kind, pressed = view?.press) },
                                     variant = CremaButtonVariant.Text,
                                     // The core takes neither while the machine runs (web's runner).
                                     enabled = !run.busy && !(kind in FLOW_WAITS && ui.flowRunning()),
                                     label = label,
                                     modifier = Modifier.testTag("recipe-act-${kind.string}"),
                                 )
-                            }
+                            } }
                         }
                     }
                 }
@@ -806,7 +826,9 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                     onClick = { vm.tapRecipeStop(foot) },
                 )
             }
-            RunFoot.End -> PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End) }
+            RunFoot.End -> key(foot, run.view?.press) {
+                PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End, pressed = run.view?.press) }
+            }
             // Its run and step too: the next cup's Start, or the next step's, is another button.
             else -> key(foot, run.view?.press) { StartBrewButton(
                 icon = if (foot == RunFoot.StartSteam) "cloud" else methodIcon(recipe.method),

@@ -164,6 +164,11 @@ fn backup_merge_keeps_newer_run_and_roundtrips_opaque_bytes() {
             .0,
         1
     );
+    let page = ["run:future", "run:gone", "run:example"].map(str::to_owned);
+    assert_eq!(
+        store.get_runs(&page).unwrap(),
+        [opaque.clone(), newer.clone()]
+    );
     assert_eq!(store.runs_after("", 1).unwrap(), [newer]);
     assert_eq!(store.runs_after("run:example", 1).unwrap(), [opaque]);
     assert!(store.runs_after("run:future", 1).unwrap().is_empty());
