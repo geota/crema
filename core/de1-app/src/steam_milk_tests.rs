@@ -1427,6 +1427,30 @@ mod steam_step {
         assert_eq!(step_statuses(&core)[0], StepStatus::Done);
     }
 
+    /// The user's time, where a step's milk gives none and it names no
+    /// seconds, keeps to 120 s (A13); 0 is the DE1's 255 s otherwise. Outside
+    /// the recipe it is the user's again.
+    #[test]
+    fn the_users_time_for_a_steps_milk_keeps_to_the_cap() {
+        for (mine, want) in [(0.0, 120.0), (180.0, 120.0), (90.0, 90.0)] {
+            let mut core = ready();
+            let mut out = core.set_steam_hotwater_targets(&targets(148.0, mine));
+            report(&mut core, &mut out, true);
+            let user = users(&core);
+            let mut step = by_milk();
+            step["steamS"] = json!(null);
+            arm(&mut core, json!([step]));
+            let _ = weigh(&mut core, 40.0, 1_000);
+            let sent = core.desired_shot_settings().unwrap().steam_timeout_s;
+            assert_eq!(sent, want, "{mine}");
+            let time = core.steam_from_milk_view().step.unwrap().time;
+            assert_eq!(time.seconds, Some(want));
+            assert_eq!(time.source, SteamTimeSource::Machine);
+            assert_eq!(time.not_set, Some(SteamNotSet::TooLittle));
+            assert_eq!(users(&core), user, "the user's own is untouched");
+        }
+    }
+
     /// The finished run says what was steamed, and for how long: the milk
     /// weighed for the step, none without a weigh.
     #[test]

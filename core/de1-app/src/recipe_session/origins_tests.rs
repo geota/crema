@@ -369,6 +369,50 @@ fn a_held_steam_start_is_bound_to_its_run_and_step() {
     }
 }
 
+/// A Start held behind an upload goes with the step it was tapped on: after
+/// Skip, Back to the step takes a new tap, for a pour and a steam alike.
+#[test]
+fn a_held_start_does_not_outlive_a_skip_and_a_back() {
+    let latte = profile("profile:latte");
+    let hand = || json!({"id": "s_hand0001", "kind": "instruction", "body": "Wipe"});
+    for (steps, id) in [
+        (json!([hand(), steam(), water2()]), "s_milk0001"),
+        (json!([hand(), water(), water2()]), "s_water001"),
+    ] {
+        let mut core = synced(&profile("profile:daily"));
+        arm_local(&mut core, steps, &latte);
+        let act = |core: &mut CremaCore, action, step_id: Option<&str>, at| {
+            let action = RunAction {
+                run_id: run_id(core),
+                step_id: step_id.map(str::to_owned),
+                action,
+            };
+            core.recipe_action(action, &ActionOrigin::LocalTap, now(at), None, None)
+                .unwrap();
+            core.pending_recipe_handoffs.clear();
+        };
+        act(&mut core, RunActionKind::Start, None, 1_000);
+        act(&mut core, RunActionKind::Next, Some("s_hand0001"), 2_000);
+        let upload = core.set_desired_profile_settling(
+            Some(&profile("profile:other")),
+            &CupChanges::default(),
+            Duration::from_millis(21_000),
+            false,
+        );
+        let _ = start(&mut core, id, &ActionOrigin::LocalTap, 21_100).unwrap();
+        assert!(core.request_held(), "{id}");
+        act(&mut core, RunActionKind::Skip, Some(id), 21_200);
+        assert!(!core.request_held(), "{id}");
+        act(&mut core, RunActionKind::Back, Some("s_water002"), 21_300);
+        let run = core.user_session.recipe_run.as_ref().unwrap();
+        assert_eq!(run.view(now(21_300)).current.as_deref(), Some(id));
+        let mut outs = ack_out(&mut core, &upload, 21_500);
+        outs.push(core.on_tick(23_000));
+        let sent: Vec<u8> = outs.iter().flat_map(flow_requests).collect();
+        assert!(sent.is_empty(), "{id}: {sent:?}");
+    }
+}
+
 /// Start is the app's own button (#808): it goes on a group-head machine
 /// and before the start mode is known, as Coffee does. It is refused,
 /// sending nothing, for a step a flow wouldn't count for, while the
