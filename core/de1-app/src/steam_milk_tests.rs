@@ -1431,6 +1431,41 @@ mod steam_step {
         assert_eq!(time(&mut core, Some("dairy"), Some(55.0)), oat);
     }
 
+    /// "Learn from my stops" (A10): a step teaches when its time came from
+    /// the milk weighed for it and its finish is the one learned points are
+    /// for; never when the recipe or the user typed the time.
+    #[test]
+    fn only_a_step_timed_by_its_own_weigh_teaches() {
+        let oat = {
+            let mut step = by_milk();
+            step["milk"] = json!("oat");
+            step
+        };
+        for (step, typed, teaches) in [
+            (by_milk(), false, true),
+            (by_milk(), true, false),
+            (for_a_time(STEP, 40.0), false, false),
+            (oat, false, false),
+        ] {
+            let mut core = ready();
+            core.set_wall_clock(0, 1_700_000_000_000);
+            core.set_steam_learn_from_stops(true);
+            arm(&mut core, json!([step, pour()]));
+            let _ = tick(&mut core, 500);
+            let _ = weigh(&mut core, 142.0, 1_000);
+            if typed {
+                let mut out = core.set_steam_time(40.0);
+                report(&mut core, &mut out, true);
+            }
+            let _ = state(&mut core, 5, 7, 10_000);
+            let _ = core.on_tick(33_000);
+            let _ = core.request_machine_state(MachineState::Idle);
+            let _ = state(&mut core, 2, 0, 33_000);
+            let points = core.steam_calibration().points;
+            assert_eq!(points.len() == 2, teaches, "{step} typed: {typed}");
+        }
+    }
+
     /// A time the user types wins over the step's until the next weigh, for
     /// this step only.
     #[test]
@@ -1521,3 +1556,7 @@ fn a_refused_backstop_keeps_the_time_the_de1_holds() {
 /// −5 s, Top up 5 s, the calibration timer and Brew's note (#848).
 #[path = "steam_timers_tests.rs"]
 mod timers;
+
+/// "Learn from my stops" (A10).
+#[path = "steam_learn_tests.rs"]
+mod learn;
