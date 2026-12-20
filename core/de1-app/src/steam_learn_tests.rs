@@ -225,7 +225,8 @@ fn a_stop_under_half_the_usual_time_teaches_nothing() {
     assert!(learned(&core).is_empty());
 
     let mut core = learning();
-    let _ = core.remove_steam_calibration_point(1);
+    let mut removed = core.remove_steam_calibration_point(1);
+    report(&mut core, &mut removed, true);
     let _ = stopped(&mut core, 10_000, 10_000);
     assert_eq!(learned(&core).len(), 1);
 }
