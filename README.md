@@ -312,9 +312,11 @@ Issues and pull requests welcome. The codebase aims for:
 Before opening a PR:
 
 ```bash
-cd core && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings
+cd core && cargo test --workspace && cargo +1.95.0 clippy --workspace --all-targets -- -D warnings
 cd ../web && pnpm check && pnpm test && pnpm build
 ```
+
+CI runs clippy on Rust 1.95.0, the `rust-version` in `core/Cargo.toml`, and an older clippy can refuse code a newer one accepts. Install it once with `rustup toolchain install 1.95.0 --component clippy`. The pre-push hook uses your default toolchain, so it can pass where CI fails.
 
 Each user-visible change gets a [changelog](CHANGELOG.md) entry that says which shells it reaches: a fragment in [`changelog.d/`](changelog.d/README.md), which the release folds into `CHANGELOG.md`.
 
