@@ -734,8 +734,33 @@ fn brews_save_never_stores_a_slot_with_no_id() {
     let out = settings(save(vec![same_slot], &live));
     assert_eq!(out, Some(with(slot(2, Some("u-2")), Some(1_200))));
     let other_slot = row(Some(with(slot(3, Some("u-3")), Some(900))));
-    let out = settings(save(vec![other_slot.clone()], &live));
-    assert_eq!(out, Some(rpm(Some(1_200), None)), "the speeds only");
+    // Another preset is stored: the row's settings stay whole, and a new
+    // grind is still saved.
+    let kept = other_slot.settings.clone();
+    assert!(!save(vec![other_slot.clone()], &live).changed);
+    let regrind = save_bag_grind_with_settings(
+        &bag(vec![other_slot.clone()]),
+        Some(&motto()),
+        None,
+        "500",
+        Some(&live),
+        NOW,
+    );
+    assert!(regrind.changed);
+    assert_eq!(regrind.bean.grinds.as_ref().unwrap()[0].grind, "500");
+    assert_eq!(settings(regrind), kept);
+    // Once the slot has its id, or in manual mode, the new preset is saved.
+    for known in [
+        with(slot(2, Some("u-2")), Some(1_200)),
+        with(slot(MANUAL_PRESET, None), Some(1_200)),
+    ] {
+        let out = settings(save(vec![other_slot.clone()], &known));
+        assert_eq!(out, Some(known));
+    }
+    // No preset stored: the speeds only.
+    let speeds = row(Some(rpm(Some(900), None)));
+    let out = settings(save(vec![speeds], &live));
+    assert_eq!(out, Some(rpm(Some(1_200), None)));
     assert_eq!(settings(save(vec![], &live)), Some(rpm(Some(1_200), None)));
     // Nothing but the unnamed slot: nothing to save.
     let bare = with(slot(2, None), None);
