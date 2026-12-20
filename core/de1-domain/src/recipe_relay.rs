@@ -53,6 +53,12 @@ pub struct RecipeLastRun {
     pub id: String,
     /// Its view as it closed: phase `Done`, or `Ended` for a partial run.
     pub view: RecipeRunView,
+    /// When it closed, the hub's wall-clock ms: a relayed clock that stands
+    /// still has no anchor. `None` from a hub before it, or one that doesn't
+    /// know the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[typeshare(serialized_as = "Option<I64>")]
+    pub ended_at_ms: Option<u64>,
 }
 
 /// The recipe fields of the hub's config snapshot. The hub embeds them as
@@ -305,6 +311,7 @@ pub fn recipe_relay_read(fields: &Value) -> RecipeRelayFields {
             Some(RecipeLastRun {
                 id: text(l, "id")?,
                 view: read_run(l.get("view")?)?,
+                ended_at_ms: soft(l, "endedAtMs"),
             })
         }),
         pick_lock: fields

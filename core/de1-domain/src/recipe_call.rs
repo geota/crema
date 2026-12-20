@@ -15,6 +15,7 @@
 //! checks the two agree), and a vector file
 //! `tests/fixtures/conformance/<fn>.json`. No bridge or runner changes.
 
+use crate::mirror_run::{mirror_run_record_json, mirror_shot_ref_json};
 use crate::recipe_edit::{recipe_dirty_json, recipe_edit_json, recipe_editor_view_json};
 use crate::recipe_import::{recipe_import_apply_json, recipe_import_preview_json};
 use crate::recipe_lists::{recipe_library_view_json, recipe_menu_json, recipe_picker_view_json};
@@ -63,6 +64,8 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_picker_view",
     "recipe_menu",
     "recipe_relay_read",
+    "mirror_shot_ref",
+    "mirror_run_record",
     "save_as_recipe_plan",
     "recipe_from_plan",
     "recipe_export_plan",
@@ -103,6 +106,8 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_picker_view" => recipe_picker_view_json(input_json),
         "recipe_menu" => recipe_menu_json(input_json),
         "recipe_relay_read" => recipe_relay_read_json(input_json),
+        "mirror_shot_ref" => mirror_shot_ref_json(input_json),
+        "mirror_run_record" => mirror_run_record_json(input_json),
         "save_as_recipe_plan" => save_as_recipe_plan_json(input_json),
         "recipe_from_plan" => recipe_from_plan_json(input_json),
         "recipe_export_plan" => recipe_export_plan_json(input_json),

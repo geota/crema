@@ -332,7 +332,7 @@ pub fn run_row_view(
     if says_the_run && run.status == RunStatus::Partial {
         tags.push(tag("partial", true));
     }
-    if gone(&run.recipe_id, library) {
+    if gone(run, library) {
         tags.push(tag("recipe deleted", false));
     }
     let brew_ms = (place == Place::HandBrew)

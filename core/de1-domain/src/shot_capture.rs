@@ -47,6 +47,7 @@ use crate::bean::ShotBean;
 use crate::crema_profile::{CremaProfile, to_wire};
 use crate::effective_profile::{CupChanges, effective_crema_profile, preinfusion_seconds};
 use crate::history::{ShotMachine, StoredShot};
+use crate::run_record::RunRef;
 use crate::shot::ShotRecord;
 use crate::stop::StopReason;
 
@@ -122,6 +123,11 @@ pub struct ShotCaptureContext {
     /// device recorded.
     #[serde(default)]
     pub mirror_copy: bool,
+    /// For a mirror copy: the hub's run and step the shot was pulled for
+    /// ([`mirror_shot_ref`](crate::mirror_shot_ref)). Not read for a shot
+    /// this device recorded: its own run links it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_run: Option<RunRef>,
 }
 
 /// The profile and Quick Controls the DE1 held when the shot started.
@@ -322,6 +328,9 @@ fn assemble_with_minter(
     s.machine = ctx.machine;
     s.replay = ctx.replay;
     s.mirror_copy = ctx.mirror_copy;
+    if ctx.mirror_copy {
+        s.run = ctx.mirror_run;
+    }
     Some(s)
 }
 
@@ -699,6 +708,27 @@ mod tests {
         assert!(json.get("mirrorCopy").is_none(), "omitted when false");
         let ctx: ShotCaptureContext = serde_json::from_str(r#"{"completedAt":1}"#).unwrap();
         assert!(!ctx.mirror_copy, "absent = recorded here");
+    }
+
+    /// §7.1: a copy names the hub's run and step it was pulled for. A shot
+    /// recorded here never takes a run from the shell.
+    #[test]
+    fn only_a_mirror_copy_takes_its_run_from_the_context() {
+        let run = RunRef {
+            run_id: "run:one".into(),
+            step_id: "s_shot0001".into(),
+            step_no: 2,
+            step_count: 3,
+        };
+        for mirror_copy in [true, false] {
+            let ctx = ShotCaptureContext {
+                mirror_copy,
+                mirror_run: Some(run.clone()),
+                ..ShotCaptureContext::default()
+            };
+            let shot = assemble_stored_shot(completed(None), ctx).unwrap();
+            assert_eq!(shot.run, mirror_copy.then(|| run.clone()));
+        }
     }
 
     #[test]
