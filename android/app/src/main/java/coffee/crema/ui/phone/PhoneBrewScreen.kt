@@ -232,7 +232,6 @@ fun PhoneBrewScreen(
                     freshColor = freshnessColor(frozen, activeBean?.roastLevel?.toInt(), daysOff),
                     onClick = { swapOpen = true },
                 )
-                if (!manual) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                 if (swapOpen) {
                     val recentRecipes = remember(ui.brewRecipes, ui.builtinRecipes, ui.hiddenBuiltinRecipes, ui.lastRecipeByMethod, manualRecipe?.id) {
                         coffee.crema.ui.brewlog.recentBrewRecipes(ui, manualRecipe?.id)
@@ -266,6 +265,8 @@ fun PhoneBrewScreen(
                     )
                 }
             }
+            // Under the strip, as on the tablet: over it, it hid the profile's name.
+            if (!manual) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
 
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(vertical = 4.dp))
 
