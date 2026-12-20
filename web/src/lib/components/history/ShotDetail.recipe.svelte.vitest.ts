@@ -67,20 +67,22 @@ const openShot = vi.fn<(id: string) => void>();
 const onSaveAsRecipe = vi.fn<(id: string) => void>();
 const update = vi.fn<() => void>();
 const edit = vi.fn<() => void>();
+const takeOut = vi.fn<() => void>();
 let host: ReturnType<typeof mount> | null = null;
 
-function show(view: ReturnType<typeof runSection>, updateRecipe: { name: string; open: () => void } | null = { name: 'Flat white', open: update }): void {
+function show(view: ReturnType<typeof runSection>, updateRecipe: { name: string; open: () => void } | null = { name: 'Flat white', open: update }, out: (() => void) | null = null): void {
 	const recipeRun = view && {
 		view,
 		shotTime: () => '18:04',
 		openShot,
 		mayMakeAgain,
 		makeAgain,
-		edit: updateRecipe && { name: updateRecipe.name, open: edit }
+		edit: updateRecipe && { name: updateRecipe.name, open: edit },
+		takeOut: out
 	};
 	host = mount(WithAppContext, {
 		target: document.body,
-		props: { app: {} as unknown as CremaApp, component: ShotDetail, props: { shot: row('shot:a'), recipeRun, updateRecipe, onSaveAsRecipe } }
+		props: { app: {} as unknown as CremaApp, component: ShotDetail, props: { shot: row('shot:a'), recipeRun, updateRecipe, onSaveAsRecipe, phoneMenuOpen: layout.current } }
 	});
 	flushSync();
 }
@@ -171,6 +173,25 @@ describe('the Recipe section (§4.6)', () => {
 		show(section(gone), null);
 		expect(text(byTest('run-deleted'))).toBe('Flat white was deleted on 24 Nov. This run keeps a frozen copy.');
 		expect(document.querySelector('[aria-label="Recipe options"]')).toBeNull();
+	});
+
+	it.each([false, true])('its menu takes the shot out of the recipe, last (phone=%s)', (phone) => {
+		layout.current = phone;
+		show(section(live), undefined, takeOut);
+		if (!phone) document.querySelector<HTMLButtonElement>('[aria-label="Recipe options"]')!.click();
+		flushSync();
+		const names = ['Edit Flat white', 'Save as a new recipe…', 'Not part of a recipe'];
+		const items = [...document.querySelectorAll('button')].filter((b) => names.some((n) => text(b).startsWith(n)));
+		expect(items.map((b) => names.findIndex((n) => text(b).startsWith(n)))).toEqual([0, 1, 2]);
+		items[2].click();
+		expect(takeOut).toHaveBeenCalledOnce();
+	});
+
+	it("a shot that can't be taken out isn't offered it", () => {
+		show(section(live));
+		document.querySelector<HTMLButtonElement>('[aria-label="Recipe options"]')!.click();
+		flushSync();
+		expect(text(document.querySelector('.rsec-menu'))).not.toContain('Not part of a recipe');
 	});
 
 	it('a shot outside a recipe has no section, and keeps its own Save as recipe', () => {

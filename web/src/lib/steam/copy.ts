@@ -238,7 +238,7 @@ export function flowSub(points: number, seconds: number | null | undefined, milk
 /** Whole degrees, without the unit. */
 const degrees = (c: number, unit: TempUnit): number => Math.round(Number(convertTemp(c, unit).value));
 /** "148 °C". */
-const tempText = (c: number, unit: TempUnit): string => `${degrees(c, unit)} ${convertTemp(c, unit).unit}`;
+export const tempText = (c: number, unit: TempUnit): string => `${degrees(c, unit)} ${convertTemp(c, unit).unit}`;
 
 /** "≈ 60 °C": a finish is the user's guess, so it always reads as about. */
 export function finishText(finishC: number, unit: TempUnit): string {

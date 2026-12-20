@@ -141,7 +141,8 @@
 	import { recallView } from '#lib/state/view-memory.js';
 	import { persistView, useScrollMemory } from '#lib/state/use-view-memory.svelte.js';
 	import { historyDb } from '#lib/history-db/start.js';
-	import type { ClientStatus } from '#lib/history-db/client.js';
+	import { HistoryDbError, type ClientStatus } from '#lib/history-db/client.js';
+	import type { RunEdit } from '#lib/history-db/protocol.js';
 	import { maySearch, MIN_SEARCH_CHARS } from '#lib/history-db/window.svelte.js';
 	import { DevOracle, loadReference, ORACLE_ON } from '#lib/history-db/oracle.js';
 	import { IndexList } from '#lib/history/index-list.svelte.js';
@@ -1367,10 +1368,14 @@
 	});
 	/** {@link selectedRow} as it is now: the detail shows an edit at once. */
 	const selected = $derived(selectedRow ? current(selectedRow) : undefined);
+	/** Moves when anything in the history changed: the run is read again. */
+	let historyChanges = $state(0);
+	$effect(() => db?.onChange(() => historyChanges++));
 	const selectedRunId = $derived(RECIPE_BOOT_ENABLED ? (selected?.run?.runId ?? null) : null);
 	$effect(() => {
 		const runId = selectedRunId;
 		if (!runId) return;
+		void historyChanges;
 		let stale = false;
 		void store.loadRun(runId).then((run) => {
 			if (!stale) runOfRow = { runId, run };
@@ -1407,9 +1412,34 @@
 		const run = runOfRow && runOfRow.runId === selectedRunId ? runOfRow.run : null;
 		return run && runSection(run, (id) => liveShot(store.get(id)), recipes.detailRows);
 	});
+	/** "Not part of a recipe" (§4.3): the shot out of its run, with Undo. `said` is the core's line. */
+	async function takeOutOfRecipe(shotId: string, runId: string, said: string): Promise<void> {
+		// Under the Recipes chip its row goes: the shot stays open.
+		if (selected?.id === shotId) {
+			selectedId = shotId;
+			pin = { id: shotId, scope: filterScope };
+		}
+		await editRun({ kind: 'detachFromRun', shotId }, 'Couldn’t take the shot out of its recipe', () => {
+			toast.action(said, 'Undo', () => void editRun({ kind: 'reattachToRun', runId, shotId }, 'Couldn’t put the shot back in its recipe'));
+		});
+	}
+	/** One run edit. A failed one changed nothing: it says why, or can be tried again. */
+	async function editRun(edit: RunEdit, failed: string, done?: () => void): Promise<void> {
+		try {
+			await store.editRun(edit);
+		} catch (e) {
+			if (e instanceof HistoryDbError && e.code === 'refused') toast.error(`${failed}: ${e.message}`);
+			else toast.action(`${failed}.`, 'Try again', () => void editRun(edit, failed, done));
+			return;
+		}
+		done?.();
+	}
 	const recipeRun = $derived.by(() => {
 		const view = runView;
 		if (!view) return null;
+		const rowId = selected?.id;
+		const runId = selectedRunId;
+		const said = view.parts.find((p) => p.shotId != null && p.shotId === rowId)?.takeOut;
 		const recipeId = runOfRow && runOfRow.runId === selectedRunId ? runOfRow.run?.recipeId : undefined;
 		return {
 			view,
@@ -1426,7 +1456,8 @@
 			edit:
 				updatable && recipeId
 					? { name: updatable.name, open: () => void (recipeEditing = recipes.doc(recipeId)) }
-					: null
+					: null,
+			takeOut: rowId && runId && said ? () => void takeOutOfRecipe(rowId, runId, said) : null
 		};
 	});
 	// Another row (or Back on a phone) closes the sheet: nothing was written.

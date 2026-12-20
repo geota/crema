@@ -2,6 +2,8 @@ package coffee.crema.ui.screens
 
 import coffee.crema.ui.fmt
 import coffee.crema.settings.Setting
+import coffee.crema.settings.MilkStopAnswer
+import coffee.crema.ui.components.SteamProbeControls
 import coffee.crema.ui.components.GateNotes
 import coffee.crema.ui.components.RowGate
 import coffee.crema.ui.components.gated
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.horizontalScroll
@@ -152,7 +155,10 @@ fun QuickControlsSheet(
     onPreFlush: (Boolean) -> Unit,
     onSteamPurge: (Boolean) -> Unit,
     /** The Steam card's milk line, under its chips (#848). */
-    steamLine: @Composable () -> Unit = {},
+    /** The milk probe's part in the Steam stepper (#857); null with none. */
+    probe: SteamProbeControls? = null,
+    /** The lines under the Steam stepper: it shows the time (or Stop at), and "Change" was tapped. */
+    steamLine: @Composable ColumnScope.(time: Boolean, changing: Boolean, onChange: () -> Unit) -> Unit = { _, _, _ -> },
     onSteamTime: (Double) -> Unit,
     onSteamFlow: (Double) -> Unit,
     onSteamTemp: (Double) -> Unit,
@@ -206,6 +212,9 @@ fun QuickControlsSheet(
     // Steam / water / flush *values* are persisted props (issue 14); only which
     // sub-value each stepper edits ("mode") is local view state.
     var steamMode by remember { mutableStateOf(SteamMode.Time) }
+    // "Change" was tapped: the stepper shows the number the milk probe isn't using (#857).
+    var changing by remember { mutableStateOf(false) }
+    val stopAt = probe?.takeIf { steamMode == SteamMode.Time && it.stopAt(changing) }
     var waterMode by remember { mutableStateOf(WaterMode.Amount) }
     var flushMode by remember { mutableStateOf(FlushMode.Time) }
     val steamGate = gate(when (steamMode) { SteamMode.Flow -> Setting.QC_STEAM_FLOW; SteamMode.Temp -> Setting.QC_STEAM_TEMP; SteamMode.Time -> Setting.QC_STEAM_TIME })
@@ -444,14 +453,14 @@ fun QuickControlsSheet(
                 { m ->
                     Column(m, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     CremaStepper(
-                        value = when (steamMode) { SteamMode.Flow -> qcSteamFlowMlS; SteamMode.Temp -> qcSteamTempC; SteamMode.Time -> qcSteamTimeS },
-                        unit = when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
-                        min = when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
-                        max = when (steamMode) { SteamMode.Flow -> QcSteam.MAX_FLOW_ML_S; SteamMode.Temp -> QcSteam.MAX_TEMP_C; SteamMode.Time -> QcSteam.MAX_TIME_S },
+                        value = stopAt?.stopAtC?.toDouble() ?: when (steamMode) { SteamMode.Flow -> qcSteamFlowMlS; SteamMode.Temp -> qcSteamTempC; SteamMode.Time -> qcSteamTimeS },
+                        unit = if (stopAt != null) "°C" else when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
+                        min = if (stopAt != null) MilkStopAnswer.LEAST_C.toDouble() else when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
+                        max = if (stopAt != null) MilkStopAnswer.MOST_C.toDouble() else when (steamMode) { SteamMode.Flow -> QcSteam.MAX_FLOW_ML_S; SteamMode.Temp -> QcSteam.MAX_TEMP_C; SteamMode.Time -> QcSteam.MAX_TIME_S },
                         step = when (steamMode) { SteamMode.Flow -> 0.1; SteamMode.Temp -> 0.5; SteamMode.Time -> 1.0 },
                         fmt = niceFmt,
-                        chips = when (steamMode) { SteamMode.Flow -> listOf(0.6, 0.9, 1.2, 1.6, 2.0); SteamMode.Temp -> listOf(140.0, 145.0, 148.0, 150.0, 155.0); SteamMode.Time -> listOf(5.0, 10.0, 15.0, 20.0, 30.0) },
-                        onChange = { when (steamMode) { SteamMode.Flow -> onSteamFlow(it); SteamMode.Temp -> onSteamTemp(it); SteamMode.Time -> onSteamTime(it) } },
+                        chips = if (stopAt != null) SteamProbeControls.PRESETS else when (steamMode) { SteamMode.Flow -> listOf(0.6, 0.9, 1.2, 1.6, 2.0); SteamMode.Temp -> listOf(140.0, 145.0, 148.0, 150.0, 155.0); SteamMode.Time -> listOf(5.0, 10.0, 15.0, 20.0, 30.0) },
+                        onChange = { if (stopAt != null) stopAt.onStopAt(it.toFloat()) else when (steamMode) { SteamMode.Flow -> onSteamFlow(it); SteamMode.Temp -> onSteamTemp(it); SteamMode.Time -> onSteamTime(it) } },
                         style = CremaStepperStyle.Boxed,
                         // Steam temp 0 = heater off (DE1 firmware snaps <135 → 0). The dot on
                         // the Steam label arms/disarms it and greys the bar; the 135 floor
@@ -461,16 +470,21 @@ fun QuickControlsSheet(
                         header = {
                             CremaSplitLabel(
                                 prefix = "Steam",
-                                options = listOf(SplitOption("time", "Time"), SplitOption("flow", "Flow"), SplitOption("temp", "Temp")),
-                                value = steamMode.value, onChange = { steamMode = SteamMode.of(it) },
-                                dot = steamMode == SteamMode.Temp,
-                                dotOn = qcSteamTempC > 0,
-                                onDot = { onSteamTemp(if (qcSteamTempC > 0) 0.0 else QcSteam.DEFAULT_TEMP_C) },
-                                dotGate = gate(Setting.QC_STEAM_TEMP),
+                                // "Stop at" leaves the word no room beside the dot.
+                                icon = "cloud".takeIf { stopAt != null },
+                                options = listOf(SplitOption("time", if (stopAt != null) "Stop at" else "Time"), SplitOption("flow", "Flow"), SplitOption("temp", "Temp")),
+                                value = steamMode.value, onChange = { steamMode = SteamMode.of(it); changing = false },
+                                dot = steamMode == SteamMode.Temp || steamMode == SteamMode.Time && probe != null,
+                                dotOn = if (steamMode == SteamMode.Temp) qcSteamTempC > 0 else probe?.allowed == true,
+                                onDot = {
+                                    if (steamMode == SteamMode.Temp) onSteamTemp(if (qcSteamTempC > 0) 0.0 else QcSteam.DEFAULT_TEMP_C) else probe?.run { onAllow(!allowed) }
+                                    changing = false
+                                },
+                                dotGate = if (steamMode == SteamMode.Temp) gate(Setting.QC_STEAM_TEMP) else steamGate,
                             )
                         },
                     )
-                    steamLine()
+                    steamLine(steamMode == SteamMode.Time, changing) { changing = !changing }
                     }
                 },
                 // 5 — Hot water: temp | ‹mode› ▾ (spec §2.7). The mode lives in

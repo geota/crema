@@ -13,9 +13,11 @@
 				"partial": false,
 				"parts": [
 					{
+						"kind": "shot",
 						"note": null,
 						"number": 1,
 						"shotId": "shot:1",
+						"takeOut": "Removed from Flat white · the steam stays in the run",
 						"title": "Shot",
 						"value": [
 							{
@@ -46,13 +48,14 @@
 								"quiet": false,
 								"text": "29 s"
 							}
-						],
-						"kind": "shot"
+						]
 					},
 					{
+						"kind": "steam",
 						"note": "Oat",
 						"number": 2,
 						"shotId": null,
+						"takeOut": null,
 						"title": "Steam",
 						"value": [
 							{
@@ -75,8 +78,7 @@
 								"quiet": false,
 								"text": "ran 33 s"
 							}
-						],
-						"kind": "steam"
+						]
 					}
 				],
 				"status": "Complete"
@@ -150,9 +152,16 @@
 							"yieldOut": 36.4
 						},
 						"profileName": "Example profile",
+						"recipeName": "Flat white",
 						"record": {
 							"duration": 29400,
 							"samples": []
+						},
+						"run": {
+							"runId": "run:1",
+							"stepCount": 2,
+							"stepId": "s_shot0001",
+							"stepNo": 1
 						},
 						"yieldTarget": 36.0
 					}
@@ -173,9 +182,11 @@
 				"partial": false,
 				"parts": [
 					{
+						"kind": "shot",
 						"note": null,
 						"number": 1,
 						"shotId": "shot:1",
+						"takeOut": null,
 						"title": "Shot",
 						"value": [
 							{
@@ -206,13 +217,14 @@
 								"quiet": false,
 								"text": "29 s"
 							}
-						],
-						"kind": "shot"
+						]
 					},
 					{
+						"kind": "steam",
 						"note": "Oat",
 						"number": 2,
 						"shotId": null,
+						"takeOut": null,
 						"title": "Steam",
 						"value": [
 							{
@@ -235,8 +247,7 @@
 								"quiet": false,
 								"text": "ran 33 s"
 							}
-						],
-						"kind": "steam"
+						]
 					}
 				],
 				"status": "Complete"
@@ -338,9 +349,11 @@
 				"partial": true,
 				"parts": [
 					{
+						"kind": "shot",
 						"note": null,
 						"number": 1,
 						"shotId": "shot:1",
+						"takeOut": null,
 						"title": "Shot",
 						"value": [
 							{
@@ -371,21 +384,21 @@
 								"quiet": false,
 								"text": "29 s"
 							}
-						],
-						"kind": "shot"
+						]
 					},
 					{
+						"kind": "steam",
 						"note": "The run was ended before this step",
 						"number": 2,
 						"shotId": null,
+						"takeOut": null,
 						"title": "Steam",
 						"value": [
 							{
 								"quiet": true,
 								"text": "Not run"
 							}
-						],
-						"kind": "steam"
+						]
 					}
 				],
 				"status": "Partial"
@@ -480,22 +493,25 @@
 				"partial": false,
 				"parts": [
 					{
+						"kind": "shot",
 						"note": "Its shot isn’t in History any more",
 						"number": 1,
 						"shotId": null,
+						"takeOut": null,
 						"title": "Shot",
 						"value": [
 							{
 								"quiet": true,
 								"text": "Done"
 							}
-						],
-						"kind": "shot"
+						]
 					},
 					{
+						"kind": "steam",
 						"note": "Oat",
 						"number": 2,
 						"shotId": null,
+						"takeOut": null,
 						"title": "Steam",
 						"value": [
 							{
@@ -518,8 +534,7 @@
 								"quiet": false,
 								"text": "ran 33 s"
 							}
-						],
-						"kind": "steam"
+						]
 					}
 				],
 				"status": "Complete"
@@ -602,9 +617,11 @@
 				"partial": false,
 				"parts": [
 					{
+						"kind": "bloom",
 						"note": "Running total",
 						"number": 1,
 						"shotId": null,
+						"takeOut": null,
 						"title": "Bloom",
 						"value": [
 							{
@@ -627,13 +644,14 @@
 								"quiet": false,
 								"text": "0:45"
 							}
-						],
-						"kind": "bloom"
+						]
 					},
 					{
+						"kind": "pour",
 						"note": "Running total",
 						"number": 2,
 						"shotId": null,
+						"takeOut": null,
 						"title": "Pour",
 						"value": [
 							{
@@ -656,13 +674,14 @@
 								"quiet": false,
 								"text": "1:10"
 							}
-						],
-						"kind": "pour"
+						]
 					},
 					{
+						"kind": "drawdown",
 						"note": null,
 						"number": 3,
 						"shotId": null,
+						"takeOut": null,
 						"title": "Drawdown",
 						"value": [
 							{
@@ -677,8 +696,7 @@
 								"quiet": true,
 								"text": "(about 1:45)"
 							}
-						],
-						"kind": "drawdown"
+						]
 					}
 				],
 				"status": "Complete"
@@ -786,9 +804,11 @@
 				"partial": false,
 				"parts": [
 					{
+						"kind": "instruction",
 						"note": null,
 						"number": 1,
 						"shotId": null,
+						"takeOut": null,
 						"title": "Step 1",
 						"value": [
 							{
@@ -803,21 +823,21 @@
 								"quiet": false,
 								"text": "0:30"
 							}
-						],
-						"kind": "instruction"
+						]
 					},
 					{
+						"kind": "instruction",
 						"note": null,
 						"number": 2,
 						"shotId": null,
+						"takeOut": null,
 						"title": "Step 2",
 						"value": [
 							{
 								"quiet": false,
 								"text": "1:00"
 							}
-						],
-						"kind": "instruction"
+						]
 					}
 				],
 				"status": null

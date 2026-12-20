@@ -1,6 +1,7 @@
 package coffee.crema.ui.recipes
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,6 +47,10 @@ import coffee.crema.ui.components.SortKey
 import coffee.crema.ui.flowText
 import coffee.crema.ui.fmt
 import coffee.crema.ui.jugSub
+import coffee.crema.ui.probe
+import coffee.crema.ui.probeAllowed
+import coffee.crema.ui.probeName
+import coffee.crema.ui.components.AlphaPill
 import coffee.crema.ui.milkName
 import coffee.crema.ui.steamSeconds
 import coffee.crema.ui.steamStepOptions
@@ -57,7 +62,8 @@ import coffee.crema.ui.theme.JetBrainsMono
  * (grams, milk type, finish and jug, its time worked out from the
  * calibration) or for a time. While the milk can't set the time, the step's
  * own seconds do, and the row says why. [time] is what the step would steam
- * for on this DE1, when known.
+ * for on this DE1, when known. With a milk probe that stops steam (#857) the
+ * finish is measured and the time is its backstop.
  */
 @Composable
 internal fun SteamStepRows(
@@ -72,6 +78,7 @@ internal fun SteamStepRows(
     val milkG = d.milkG
     val jug = ui.containers.firstOrNull { it.id == d.vesselId }
     val flow = ui.steamMilk.view?.flowMlS
+    val measured = ui.probe.takeIf { ui.probeAllowed }
     RowLabel("How long")
     CremaSegmentedButton(
         options = listOf(SegOption("milk", "By milk"), SegOption("time", "For a time")),
@@ -94,10 +101,11 @@ internal fun SteamStepRows(
             onKeyChange = { onField(StepField.Milk(StepFieldMilkInner(it))) },
             modifier = Modifier.testTag("recipe-step-milk-type"),
         )
-        Stepper("Finish", d.finishC ?: d.milkFinishC, "°C", 40.0, 75.0, readOnly, about = true) { onField(StepField.FinishC(StepFieldFinishCInner(it))) }
+        Stepper("Finish", d.finishC ?: d.milkFinishC, "°C", 40.0, 75.0, readOnly, about = measured == null) { onField(StepField.FinishC(StepFieldFinishCInner(it))) }
         OwnOr(
             own = d.finishC != null,
-            note = if (d.finishC == null) "${milkName(milk)}’s. Estimated, not measured" else "Estimated, not measured",
+            note = if (measured != null) "Measured by ${probeName(measured.source)}" else if (d.finishC == null) "${milkName(milk)}’s. Estimated, not measured" else "Estimated, not measured",
+            alpha = measured != null,
             reset = fmt("${milkName(milk)}’s %.0f °C", d.milkFinishC), readOnly = readOnly,
         ) { onField(StepField.FinishC(StepFieldFinishCInner(null))) }
         RowLabel("Jug")
@@ -106,7 +114,12 @@ internal fun SteamStepRows(
         }
     }
     val worked = time?.takeIf { it.byMilk }?.seconds
-    if (worked != null) {
+    val backstopS = time?.backstopS.takeIf { measured != null }
+    if (worked != null && backstopS != null) {
+        RowLabel("Backstop")
+        Text(steamSeconds(backstopS), style = TextStyle(fontFamily = JetBrainsMono, fontSize = 16.sp, fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface)
+        Note("The timer, if the probe doesn’t stop it first")
+    } else if (worked != null) {
         RowLabel("Steam time")
         Text("≈ ${steamSeconds(worked)}", style = TextStyle(fontFamily = JetBrainsMono, fontSize = 16.sp, fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface)
         Note("From your calibration at ${flowText(flow)}")
@@ -194,10 +207,13 @@ private fun Stepper(label: String, value: Float, unit: String, min: Double, max:
 
 /** Under a value the step can leave to the machine or the milk: [note], and [reset] to give its own up. */
 @Composable
-private fun OwnOr(own: Boolean, note: String?, reset: String, readOnly: Boolean, onReset: () -> Unit) {
+private fun OwnOr(own: Boolean, note: String?, reset: String, readOnly: Boolean, alpha: Boolean = false, onReset: () -> Unit) {
     if (note == null && !own) return
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) { note?.let { Note(it) } }
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            note?.let { Box(Modifier.weight(1f, fill = false)) { Note(it) } }
+            if (alpha) AlphaPill()
+        }
         if (own && !readOnly) CremaButton(onReset, variant = CremaButtonVariant.Text, label = reset)
     }
 }

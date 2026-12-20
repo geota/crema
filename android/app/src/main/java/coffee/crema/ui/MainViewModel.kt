@@ -451,6 +451,7 @@ class MainViewModel @JvmOverloads constructor(
     private val warmupModelStore = coffee.crema.settings.WarmupModelStore(app)
     private val milkLeadStore = coffee.crema.settings.MilkLeadStore(app)
     private val steamCalibrationStore = coffee.crema.settings.SteamCalibrationStore(app)
+    private val milkStopStore = coffee.crema.settings.MilkStopStore(app)
     /** This cup (#662), saved until it ends; device-local, never in a backup. */
     private val cupStore = coffee.crema.settings.CupStore(app)
     /** Water accumulation and the maintenance readouts ([MaintenanceController]). */
@@ -1789,7 +1790,7 @@ class MainViewModel @JvmOverloads constructor(
     )
 
     /** The milk thermometer (#853, alpha): its BLE manager, and the controller
-     *  that owns its lifecycle. No screen shows it yet. */
+     *  that owns its lifecycle. */
     private val thermometer = coffee.crema.ble.ThermometerBleManager(
         transport = proxy.transport,
         bridge = bridge,
@@ -1807,6 +1808,18 @@ class MainViewModel @JvmOverloads constructor(
         uiState = { _ui.value },
         updateUi = { transform -> _ui.update(transform) },
         log = { appendLog(it) },
+    )
+
+    /** Whether a milk probe may stop steam (#857). */
+    internal val milkStop = MilkStopController(
+        scope = viewModelScope,
+        lane = lane,
+        bridge = bridge,
+        store = milkStopStore,
+        uiState = { _ui.value },
+        updateUi = { transform -> _ui.update(transform) },
+        log = { appendLog(it) },
+        cue = { guided.playBrewCue("boundary") },
     )
 
     private val thermometerController: ThermometerController = ThermometerController(
@@ -1910,6 +1923,8 @@ class MainViewModel @JvmOverloads constructor(
             // way (geota/crema#56). Pure core state, no BLE.
             session.pushStopTargets()
             steamMilk.onDe1Ready()
+            // A disconnect or another DE1 resets the core, milk stop and all.
+            milkStop.push()
             // "Keep connected in the background" sets up Android's "nearby"
             // association once — a few seconds in, once the machine state is
             // known (it only runs on an idle machine).
@@ -2736,6 +2751,9 @@ class MainViewModel @JvmOverloads constructor(
                 // starts the DE1's connect.
                 runCatching { steamMilk.seed() }
                     .onFailure { appendLog("Steam calibration load failed: ${it.message}") }
+                // And whether a milk probe may stop steam (#857), the same way.
+                runCatching { milkStop.seed() }
+                    .onFailure { appendLog("Milk probe answer load failed: ${it.message}") }
                 library.loadLibrary()
                 loadPrefs()
                 // Grinder records and bag grinds (#488): once the library and the
@@ -5767,6 +5785,7 @@ class MainViewModel @JvmOverloads constructor(
         lane.post { runCatching { bridge.loadMilkLeadJson(null) } }
         // Nor the steam calibration and its stops (#848).
         steamMilk.eraseInMemory()
+        milkStop.eraseInMemory()
         // This cup goes with the rest (#662): the core starts an empty one.
         lane.post { runCatching { lane.applyJson(bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong())) } }
         // Every preference back to its default in memory too (barista name,
@@ -5865,6 +5884,7 @@ class MainViewModel @JvmOverloads constructor(
         flowCalibrationStore.erase()
         warmupModelStore.erase()
         milkLeadStore.erase()
+        milkStopStore.erase()
         steamCalibrationStore.erase()
         cupStore.erase()
         // Sign-ins are personal data too (review 05 P2-1), and so are the
@@ -5957,11 +5977,14 @@ class MainViewModel @JvmOverloads constructor(
 
     // ── Milk thermometer — see [ThermometerController] ──────────────────────
 
-    /** Scan for a milk thermometer and connect it (#853). No screen calls these yet. */
+    /** Scan for a milk thermometer and connect it (#853). */
     fun connectThermometer() = thermometerController.connect()
 
     /** Drop the thermometer's link, keeping it remembered. */
     fun disconnectThermometer() = thermometerController.disconnect()
+
+    /** "Retry now" while it reconnects. */
+    fun retryThermometer() = thermometerController.kickReconnect(coffee.crema.ble.ReconnectTrigger.USER_RETRY)
 
     /** Forget the thermometer: it stops connecting by itself. */
     fun forgetThermometer() = thermometerController.forget()
