@@ -965,7 +965,7 @@
 	 */
 	const stoppable = $derived(running || ui.shotStarting);
 	/**
-	 * What Brew's own Stop does now, for a recipe's machine step, which hides
+	 * What Brew's own Stop does now, for a recipe, which hides
 	 * it: a shot's, or a service mode's. None for a steam that an app stop
 	 * isn't known to end, as on the steam card.
 	 */
@@ -2716,7 +2716,7 @@
 	<button
 		class="crema-bigbtn"
 		class:running={onRecipes ? recipeRun.live || footStops : run.phase === 'running' || run.phase === 'paused'}
-		disabled={footStops ? !modeReady : onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && !selection.recipe}
+		disabled={footStops ? stoppable && !modeReady : onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && !selection.recipe}
 		onpointerdown={() => (footPressed = onRecipes ? recipeRun.press : null)}
 		onpointercancel={() => (footPressed = null)}
 		onpointerleave={(e) => {

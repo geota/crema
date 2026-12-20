@@ -1,6 +1,6 @@
 /**
- * Stop on a recipe's machine step: Brew's big button stops the flow, as
- * Brew's own Stop, which the recipe hides. Each flow on the real core, the
+ * Stop during a recipe: Brew's big button stops whatever flows, as Brew's
+ * own Stop, which the recipe hides. Each flow on the real core, the
  * press rule both ways, and Stop while the runner is busy or has stopped.
  * Its own file: the local recipe session is one per module load.
  */
@@ -47,7 +47,7 @@ const RECIPE = { ...RECIPE_FIXTURE, id: 'recipe:stop', steps: [
 	{ id: 's_serve001', kind: 'instruction', body: 'Serve' }
 ] };
 
-test("a recipe's machine step: the big button stops each flow, and a press never crosses over", async () => {
+test("during a recipe the big button stops each flow, and a press never crosses over", async () => {
 	journalFile();
 	const disk = memoryDisk();
 	const env = new Env({ engine: (ctx) => disk.engine(ctx), onKill: (ctx) => disk.kill(ctx), recipeJournal: () => recipeJournal.read() });
@@ -106,11 +106,8 @@ test("a recipe's machine step: the big button stops each flow, and a press never
 		await drive(app.localRecipeHandAction({ runId: view().runId!, action, ...(action === RunActionKind.Next ? { stepId: view().current! } : {}) }));
 		await settle();
 	};
-	/** Arm and start, and go past the hand step to the shot. */
+	/** Past the hand step to the shot. */
 	const toShot = async () => {
-		await tap();
-		expect(view().current).toBe('s_setup001');
-		expect(label()).toBe('End');
 		await act(RunActionKind.Next);
 		expect(view().current).toBe('s_shot0001');
 		expect(label()).toBe('Start');
@@ -119,6 +116,22 @@ test("a recipe's machine step: the big button stops each flow, and a press never
 		app.state.patch({ de1State: 'ready' });
 		await drive(core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
 		await machine(2, 0);
+		// On a hand step, a steam begun at the machine: Stop, then End again.
+		await tap();
+		expect(view().current).toBe('s_setup001');
+		expect(label()).toBe('End');
+		const end = big();
+		down(end);
+		await machine(5, 5);
+		expect(label()).toBe('Stop');
+		await up(end);
+		expect(view().phase).toBe(RunPhase.Running);
+		await tap();
+		expect(asked.mock.calls).toEqual([[MachineState.Idle]]);
+		expect(view().phase).toBe(RunPhase.Running);
+		await machine(2, 0);
+		expect(label()).toBe('End');
+		asked.mockClear();
 		await toShot();
 
 		// Shot: a press begun on Start, the shot starting before its release,
@@ -229,10 +242,15 @@ test("a recipe's machine step: the big button stops each flow, and a press never
 		release();
 		await settle();
 
-		// Greyed only without the machine, as Brew's.
-		app.state.patch({ de1State: 'disconnected' });
+		// The link back but not all read yet: the water's Stop answers, as
+		// Brew's phone banner; a shot's is greyed, as Brew's button.
+		expect(label()).toBe('Stop');
+		app.state.patch({ de1State: 'subscribing' });
+		expect(big().disabled).toBe(false);
+		app.state.patch({ shotStarting: true });
+		expect(label()).toBe('Stop');
 		expect(big().disabled).toBe(true);
-		app.state.patch({ de1State: 'ready' });
+		app.state.patch({ shotStarting: false, de1State: 'ready' });
 		// Recipe input stopped (a capture waits to be saved): Stop still answers.
 		const stopped = vi.spyOn(app, 'localRecipeStopped', 'get').mockReturnValue(true);
 		await machine(6, 5);

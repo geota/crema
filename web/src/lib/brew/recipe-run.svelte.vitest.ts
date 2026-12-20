@@ -148,23 +148,23 @@ test('the main button follows Android: a machine step\'s Start, and who may take
 	}
 });
 
-test('a flow on a machine step makes the main button its Stop or Purge, another button than Start or End', async () => {
+test('a flow during a run makes the main button its Stop or Purge, another button than Start or End', async () => {
 	const { footPress, runFoot, samePress } = await import('./recipe-run.svelte');
 	const step = (id: string, group: StepGroup, status = StepStatus.Current) => ({ id, group, status }) as unknown as StepView;
 	const view = (phase: RunPhase, steps: StepView[], current?: string) =>
 		({ runId: 'run:1', recipeId: 'recipe:a', phase, steps, current, clock: { elapsedMs: 0, atMs: 0, running: false }, holds: {} }) as unknown as RecipeRunView;
 	const shot = step('s_shot', StepGroup.Machine);
 	const onShot = view(RunPhase.Running, [shot], 's_shot');
-	// Its first step starting, the run paused, and a second flow on a step that waits for the person's word.
-	for (const v of [onShot, view(RunPhase.Armed, [shot]), view(RunPhase.Paused, [shot], 's_shot'), view(RunPhase.Running, [step('s_shot', StepGroup.Machine, StepStatus.Unconfirmed)], 's_shot')]) {
+	// Its first step starting, the run paused, a second flow on a step that waits for
+	// the person's word, a hand step, and an armed run of another recipe.
+	for (const v of [onShot, view(RunPhase.Armed, [shot]), view(RunPhase.Paused, [shot], 's_shot'), view(RunPhase.Running, [step('s_shot', StepGroup.Machine, StepStatus.Unconfirmed)], 's_shot'), view(RunPhase.Running, [step('s_pour', StepGroup.Hand)], 's_pour'), { ...view(RunPhase.Armed, [shot]), recipeId: 'recipe:b' }]) {
 		expect(runFoot(v, 'recipe:a', 'stop')).toBe('stop');
 		expect(runFoot(v, 'recipe:a', 'purge')).toBe('purge');
 		expect(samePress(footPress(v, 'recipe:a', 'stop'), footPress(v, 'recipe:a'))).toBe(false);
 		expect(samePress(footPress(v, 'recipe:a', 'stop'), footPress(v, 'recipe:a', 'purge'))).toBe(false);
 	}
-	// A hand step's End, an armed run of another recipe and no run keep their button.
-	expect(runFoot(view(RunPhase.Running, [step('s_pour', StepGroup.Hand)], 's_pour'), 'recipe:a', 'stop')).toBe('end');
-	expect(runFoot(view(RunPhase.Armed, [shot]), 'recipe:b', 'stop')).toBe('arm');
+	// With no run, or a parked one, Brew's button is as it was.
+	expect(runFoot(view(RunPhase.Parked, [shot], 's_shot'), 'recipe:a', 'stop')).toBe('arm');
 	expect(runFoot(null, 'recipe:a', 'stop')).toBe('arm');
 });
 

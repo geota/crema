@@ -37,7 +37,7 @@ const MACHINE_STEP_ACTIONS: ReadonlySet<RunActionKind> = new Set([RunActionKind.
 /** Phases a machine step's Start is taken in: never a paused or parked run (§3.7). */
 const START_PHASES: ReadonlySet<RunPhase> = new Set([RunPhase.Armed, RunPhase.Running]);
 
-/** The runner's main button (Android's `RunFoot`): arm, Start, a machine step's Start, its flow's Stop or Purge, End. */
+/** The runner's main button (Android's `RunFoot`): arm, Start, a machine step's Start, a flow's Stop or Purge, End. */
 export type RunFoot = 'arm' | 'start' | 'startMachine' | 'stop' | 'purge' | 'end';
 
 /** What Brew's own Stop would do now: stop a flow, purge a puffing wand, or nothing to stop. */
@@ -54,14 +54,12 @@ export function activeStep(view: RecipeRunView | null | undefined): StepView | u
  * step the core points at (`view.current`, the first runnable one), never
  * `steps[0]`: a run whose first step can't run here starts on the next.
  * An armed run of another recipe than `recipeId` (Brew's selection) is
- * re-armed: the button starts what Brew shows. On a machine step, a flow
- * Brew could stop (`flow`) makes it that Stop: Brew's own is hidden.
+ * re-armed: the button starts what Brew shows. While a run is armed or live,
+ * a flow Brew could stop (`flow`) makes it that Stop, whatever the step (a
+ * steam begun at the group head on a hand step): Brew's own is hidden.
  */
 export function runFoot(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null): RunFoot {
-	const foot = restFoot(view, recipeId);
-	// Also once the step's flow ended and it waits for the person's word: a second shot can run.
-	const onMachine = foot === 'startMachine' || (foot === 'end' && activeStep(view)?.group === StepGroup.Machine);
-	return onMachine && flow ? flow : foot;
+	return flow && runArmedOrLive(view) ? flow : restFoot(view, recipeId);
 }
 
 /** {@link runFoot} with no flow to stop. */
