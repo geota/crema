@@ -154,14 +154,14 @@ import coffee.crema.core.steamAtTemperature
 import coffee.crema.core.groupAtTemperature
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.brewPickLock
-import coffee.crema.ui.hubRecipeRows
+import coffee.crema.ui.hubLinkDown
 import coffee.crema.ui.hubRunShown
 import coffee.crema.ui.hubShotSteps
-import coffee.crema.ui.remoteHubLabel
+import coffee.crema.ui.pickerDocRecipes
+import coffee.crema.ui.pickerHub
 import coffee.crema.ui.estimateLabel
 import coffee.crema.ui.headerLine
 import coffee.crema.ui.manualRecipe
-import coffee.crema.ui.runnableDocRecipes
 import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.selectedDocRecipe
 import androidx.compose.ui.platform.testTag
@@ -303,10 +303,10 @@ fun BrewScreen(
                 onSelectProfile = vm::pickProfile,
                 recipe = manualRecipe,
                 // A remote picks the hub's recipes, never its own (O1).
-                recipes = if (ui.mirror != null) emptyList() else pickRecipes,
+                recipes = if (ui.pickerHub() != null) emptyList() else pickRecipes,
                 docRecipe = docPick,
-                docRecipes = if (ui.mirror != null) ui.hubRecipeRows() else ui.runnableDocRecipes(),
-                hub = ui.remoteHubLabel().takeIf { ui.mirror != null },
+                docRecipes = ui.pickerDocRecipes(),
+                hub = ui.pickerHub(),
                 hubRun = hubRun,
                 remoteCaption = { coffee.crema.ui.components.RemotePickerCaption(ui, Modifier.padding(start = 10.dp, top = 8.dp)) },
                 onPickRecipe = vm::pickRecipe,
@@ -369,7 +369,7 @@ fun BrewScreen(
             // Manual's page (brew-modes §3), the guided-brew engine.
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
             // The espresso page has no banner of its own for a lost hub.
-            if (hubRun != null && hubPage == null && ui.mirror?.reconnecting == true) Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) { coffee.crema.ui.brewlog.HubRunBanner(ui) }
+            if (hubRun != null && hubPage == null && ui.hubLinkDown()) Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) { coffee.crema.ui.brewlog.HubRunBanner(ui) }
             if (hubPage != null) coffee.crema.ui.brewlog.HubRunBody(
                 vm, ui, hubPage, wide = true, modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
             ) else if (runnerRecipe != null && !recipeShot) coffee.crema.ui.brewlog.RecipeRunnerBody(

@@ -81,6 +81,7 @@ import coffee.crema.ui.SteamStepFacts
 import coffee.crema.ui.activeStep
 import coffee.crema.ui.milkOnDose
 import coffee.crema.ui.recipeShot
+import coffee.crema.ui.hubLinkDown
 import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.remoteStatus
 import coffee.crema.ui.rememberModeTargets
@@ -333,7 +334,7 @@ internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
     val page = modifier.testTag("hub-run").verticalScroll(rememberScrollState())
     when {
         run.phase == RunPhase.Armed -> Column(page, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (ui.mirror?.reconnecting == true) HubRunBanner(ui)
+            if (ui.hubLinkDown()) HubRunBanner(ui)
             RunStepsCard(shown, Modifier.fillMaxWidth(), scroll = false)
         }
         wide -> Row(modifier.testTag("hub-run"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -367,7 +368,7 @@ internal fun HubRunBanner(ui: MainUiState) {
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         PhIcon("devices", sizeDp = 16, tint = MaterialTheme.colorScheme.onSurfaceVariant, contentDescription = null)
-        val lost = ui.mirror?.reconnecting == true
+        val lost = ui.hubLinkDown()
         Column {
             Text(
                 ui.remoteStatus().takeIf { lost } ?: "${ui.remoteHubLabel()} is making this.",
@@ -396,7 +397,7 @@ internal fun hubRunWaitsFor(run: RecipeRunView): String? =
 @Composable
 internal fun HubRunFoot(ui: MainUiState, run: RecipeRunView, modifier: Modifier = Modifier) {
     // The banner says what to do while the link is down.
-    if (ui.mirror?.reconnecting == true) return
+    if (ui.hubLinkDown()) return
     // Already running: the mode's own Stop is what there is to do.
     if (ui.machineStateName in setOf(MachineState.Espresso, MachineState.Steam, MachineState.HotWater)) return
     val flow = hubRunWaitsFor(run)

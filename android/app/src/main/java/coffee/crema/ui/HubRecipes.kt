@@ -85,6 +85,15 @@ internal fun readHubRecipes(cfg: ConfigSnapshot): RecipeRelayFields? {
     return coreJson.decodeFromString(RecipeRelayFields.serializer(), recipeCall("recipe_relay_read", JsonObject(sent).toString()))
 }
 
+/** The hub whose recipes Brew's picker lists, by name; null when they are this device's own. */
+internal fun MainUiState.pickerHub(): String? = if (mirror != null) remoteHubLabel() else null
+
+/** The recipes Brew's picker lists that only the runner brews: the hub's on a remote, else this device's. */
+internal fun MainUiState.pickerDocRecipes(): List<DocRecipe> = if (mirror != null) hubRecipeRows() else runnableDocRecipes()
+
+/** The link to the hub is down: its run stands still here, and nothing sent arrives. */
+internal fun MainUiState.hubLinkDown(): Boolean = mirror?.reconnecting == true
+
 /** The hub's recipes this remote lists, in the hub's order; empty off a remote. */
 fun MainUiState.hubRecipeRows(): List<DocRecipe> = mirror?.recipes?.recipeMenu.orEmpty().map { r ->
     DocRecipe(
@@ -101,7 +110,7 @@ internal fun MainUiState.hubLiveRun(): RecipeRunView? =
  * What the hub's run holds on this remote (its screen on, its saver off), or
  * null. Nothing while the link is down: the hub may be done, or gone.
  */
-internal fun MainUiState.hubRunHolds(): RunHolds? = hubLiveRun()?.holds?.takeIf { mirror?.reconnecting != true }
+internal fun MainUiState.hubRunHolds(): RunHolds? = hubLiveRun()?.holds?.takeUnless { hubLinkDown() }
 
 /**
  * The hub's run Brew shows on this remote: the one in progress, else the

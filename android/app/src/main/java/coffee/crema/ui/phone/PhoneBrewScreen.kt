@@ -109,7 +109,9 @@ import coffee.crema.ui.gate
 import coffee.crema.ui.liveGrinders
 import coffee.crema.ui.headerText
 import coffee.crema.ui.unsavedGrindExplanation
-import coffee.crema.ui.hubRecipeRows
+import coffee.crema.ui.hubLinkDown
+import coffee.crema.ui.pickerDocRecipes
+import coffee.crema.ui.pickerHub
 import coffee.crema.ui.hubRunShown
 import coffee.crema.ui.hubShotSteps
 import coffee.crema.ui.runLive
@@ -118,7 +120,6 @@ import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.activeProfile
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.manualRecipe
-import coffee.crema.ui.runnableDocRecipes
 import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.brewPickLock
 import kotlin.math.roundToInt
@@ -249,8 +250,8 @@ fun PhoneBrewScreen(
                     SwapDropdown(
                         ui = ui,
                         // A remote picks the hub's recipes, never its own (O1).
-                        recipes = if (ui.mirror != null) emptyList() else recentRecipes,
-                        docRecipes = if (ui.mirror != null) ui.hubRecipeRows() else ui.runnableDocRecipes(),
+                        recipes = if (ui.pickerHub() != null) emptyList() else recentRecipes,
+                        docRecipes = ui.pickerDocRecipes(),
                         selectedRecipeId = runnerRecipe?.id ?: manualRecipe?.id ?: hubRun?.recipeId,
                         pickLock = ui.brewPickLock(),
                         onPickRecipe = { vm.pickRecipe(it); swapOpen = false },
@@ -319,7 +320,7 @@ fun PhoneBrewScreen(
 
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
             // The espresso page has no banner of its own for a lost hub.
-            if (hubRun != null && hubPage == null && ui.mirror?.reconnecting == true) coffee.crema.ui.brewlog.HubRunBanner(ui)
+            if (hubRun != null && hubPage == null && ui.hubLinkDown()) coffee.crema.ui.brewlog.HubRunBanner(ui)
             if (hubPage != null) {
                 coffee.crema.ui.brewlog.HubRunBody(vm, ui, hubPage, wide = false, modifier = Modifier.weight(1f))
             } else if (runnerRecipe != null && !recipeShot) {
@@ -719,10 +720,11 @@ private fun SwapDropdown(
                     if (q.isEmpty()) {
                         // Recipes, then Profiles (recipes-unified §5.2). On a
                         // remote the hub's, all it sends (#859).
-                        if (ui.mirror != null) {
+                        val hub = ui.pickerHub()
+                        if (hub != null) {
                             coffee.crema.ui.components.RemotePickerCaption(ui, Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                             if (docRecipes.isNotEmpty()) {
-                                Eyebrow("Recipes · on ${ui.remoteHubLabel()}", modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp))
+                                Eyebrow("Recipes · on $hub", modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp))
                                 docRecipes.forEach { docRow(it) }
                             }
                         } else {
@@ -733,7 +735,7 @@ private fun SwapDropdown(
                             docRecipes.sortedByDescending { it.id == selectedRecipeId }.take(DD_RECENT).forEach { docRow(it) }
                             if (recipes.isEmpty() && docRecipes.isEmpty()) DdEmpty("No recipes yet — add one in the Library.")
                         }
-                        if (ui.mirror == null || docRecipes.isNotEmpty()) DdDivider()
+                        if (hub == null || docRecipes.isNotEmpty()) DdDivider()
                         DdSectionHead("Profiles", "All profiles →", onAllProfiles)
                         visibleProfiles.take(DD_RECENT).forEach { profileRow(it) }
                         DdDivider()
