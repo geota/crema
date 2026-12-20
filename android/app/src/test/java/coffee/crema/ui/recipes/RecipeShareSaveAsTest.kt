@@ -97,12 +97,33 @@ class RecipeShareSaveAsTest {
         assertEquals("Sample share", preview.name)
         assertFalse(preview.needsNewerCrema)
 
-        val result = RecipeShare.apply(core, preview, newRecipeId(), newProfileId(), 9).getOrThrow()
+        val result = RecipeShare.apply(core, preview, newRecipeId(), List(preview.profileCount) { newProfileId() }, 9).getOrThrow()
         val back = Json.parseToJsonElement(result.recipes.single()).jsonObject
         assertEquals("Sample share", back["name"]!!.jsonPrimitive.content)
         assertEquals("pour", back["steps"]!!.jsonArray.single().jsonObject["kind"]!!.jsonPrimitive.content)
         assertTrue(result.profiles.isEmpty())
     }
+
+    @Test
+    fun `a recipe with two profiles brings both, and says which step is skipped`() {
+        val profiles = listOf("a", "b").map { Json.parseToJsonElement(customProfile(it)) }
+        val embedded = profiles.joinToString(",") { """{"id":${it.jsonObject["title"]},"profile":$it}""" }
+        val shots = listOf("a", "b").joinToString(",") { """{"kind":"shot","profile":{"type":"profile","id":"$it","name":"$it"}}""" }
+        val text = """{"format":"crema.recipe","version":1,"refs":{},"profiles":[$embedded],""" +
+            """"recipe":{"v":1,"id":"recipe:x","name":"Two shots","steps":[$shots,{"kind":"flush","label":"Flush"}]}}"""
+        val preview = RecipeShare.preview(core, text, emptyList(), emptyList(), emptyList()).getOrThrow()
+        assertEquals(2, preview.profileCount)
+        assertEquals("Step 3 (Flush) is from a newer Crema, so it will be skipped.", preview.skipNote)
+        val ids = List(preview.profileCount) { newProfileId() }
+        val result = RecipeShare.apply(core, preview, newRecipeId(), ids, 9).getOrThrow()
+        assertEquals(ids, result.profiles.map { Json.parseToJsonElement(it).jsonObject["id"]!!.jsonPrimitive.content })
+    }
+
+    /** A community v2 profile, as a share file embeds it. */
+    private fun customProfile(title: String) =
+        """{"version":"2","title":"$title","notes":"","author":"","beverage_type":"espresso","target_volume":0,"target_weight":36,""" +
+            """"target_volume_count_start":0,"tank_temperature":0,"steps":[{"name":"Pull","temperature":92,"sensor":"coffee",""" +
+            """"pump":"pressure","transition":"fast","pressure":9,"seconds":25,"volume":0}]}"""
 
     @Test
     fun `a file that isn't a recipe fails the preview with the core's reason`() {

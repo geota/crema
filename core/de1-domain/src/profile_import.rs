@@ -1255,22 +1255,28 @@ impl<'de> serde::Deserialize<'de> for Scalar {
             Str(String),
         }
 
-        match Raw::deserialize(deserializer)? {
+        let n = match Raw::deserialize(deserializer)? {
             // The profile model is `f32` throughout; narrowing a JSON `f64`
             // to it at the deserialization boundary is intentional.
             #[allow(clippy::cast_possible_truncation)]
-            Raw::Num(n) => Ok(Scalar(n as f32)),
+            Raw::Num(n) => n as f32,
             Raw::Str(s) => {
                 let trimmed = s.trim();
                 if trimmed.is_empty() {
-                    Ok(Scalar(0.0))
+                    0.0
                 } else {
                     trimmed
                         .parse::<f32>()
-                        .map(Scalar)
-                        .map_err(|_| D::Error::custom(format!("not a number: {s:?}")))
+                        .map_err(|_| D::Error::custom(format!("not a number: {s:?}")))?
                 }
             }
+        };
+        // "inf", or past what an `f32` holds: no machine value, and it would
+        // be stored and exported as `null`.
+        if n.is_finite() {
+            Ok(Scalar(n))
+        } else {
+            Err(D::Error::custom("number out of range"))
         }
     }
 }
@@ -1732,6 +1738,17 @@ mod tests {
     fn v2_json_defaults_dose_to_zero_when_absent() {
         let p = import_v2_json(V2_ADVANCED).unwrap();
         assert_eq!(p.dose, 0.0);
+    }
+
+    #[test]
+    fn a_number_no_f32_holds_is_refused() {
+        for n in ["1e60", "\"inf\"", "\"nan\""] {
+            let json = format!(
+                r#"{{"title": "T", "steps": [{{"name": "p", "temperature": {n}, "sensor": "coffee",
+                "pump": "pressure", "transition": "fast", "pressure": 9, "seconds": 25, "volume": 0}}]}}"#
+            );
+            assert!(import_v2_json(&json).is_err(), "{n}");
+        }
     }
 
     #[test]
