@@ -153,7 +153,7 @@ internal fun MainUiState.historyShotTime(id: String): String? =
     history[id]?.let { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it.completedAtMs)) }
 
 /** A step's tile; null = made on a newer Crema. */
-private fun stepIcon(kind: StepKindName?): String = when (kind) {
+internal fun stepIcon(kind: StepKindName?): String = when (kind) {
     StepKindName.Shot -> "coffee"
     StepKindName.Steam -> "wind"
     StepKindName.Water, StepKindName.Pour -> "drop"

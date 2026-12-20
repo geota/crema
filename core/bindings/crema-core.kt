@@ -7565,6 +7565,58 @@ data class IdleDisplayInput (
 	val saverShowing: Boolean
 )
 
+/// One of this library's that may be meant.
+@Serializable
+data class ImportOption (
+	val id: String,
+	val name: String
+)
+
+/// A reference the file leaves open: nothing is picked for the person.
+@Serializable
+data class ImportChoice (
+	/// The [`ImportMatch::key`] the choice is sent back under.
+	val key: String,
+	val options: List<ImportOption>,
+	/// What choosing none of them does: the choice `null`.
+	val none: String
+)
+
+/// How a row turned out, for its icon and colour.
+@Serializable
+enum class ImportRowKind(val string: String) {
+	/// Found here, or carried as it is.
+	@SerialName("ok")
+	Ok("ok"),
+	/// Added to the library.
+	@SerialName("new")
+	New("new"),
+	/// Needs a look.
+	@SerialName("warn")
+	Warn("warn"),
+	/// Left out.
+	@SerialName("drop")
+	Drop("drop"),
+	/// Kept or moved.
+	@SerialName("info")
+	Info("info"),
+}
+
+/// One row of "How it matched".
+@Serializable
+data class ImportRow (
+	val kind: ImportRowKind,
+	/// "Profile", "Step 4".
+	val what: String,
+	/// What the file has.
+	val theirs: String,
+	/// What becomes of it.
+	val ours: String,
+	/// What the person has to choose before the import, with `ours` as the
+	/// question; `None` = there is nothing to choose.
+	val choice: ImportChoice? = null
+)
+
 /// Which imported shots land.
 @Serializable
 data class ImportedShotPlan (

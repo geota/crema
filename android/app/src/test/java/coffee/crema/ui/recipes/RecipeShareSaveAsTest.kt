@@ -115,7 +115,12 @@ class RecipeShareSaveAsTest {
             """"recipe":{"v":1,"id":"recipe:x","name":"Two shots","steps":[$shots,{"kind":"flush","label":"Flush"}]}}"""
         val preview = RecipeShare.preview(core, text, emptyList(), emptyList(), emptyList()).getOrThrow()
         assertEquals(2, preview.profileCount)
-        assertEquals("Step 3 (Flush) is from a newer Crema, so it will be skipped.", preview.skipNote)
+        assertEquals(
+            coffee.crema.core.ImportRow(
+                coffee.crema.core.ImportRowKind.Info, "Step 3", "Flush · from a newer Crema", "kept as it is, skipped when run here",
+            ),
+            preview.rows.last(),
+        )
         val ids = List(preview.profileCount) { newProfileId() }
         val result = RecipeShare.apply(core, preview, newRecipeId(), ids, 9).getOrThrow()
         assertEquals(ids, result.profiles.map { Json.parseToJsonElement(it).jsonObject["id"]!!.jsonPrimitive.content })
@@ -145,6 +150,20 @@ class RecipeShareSaveAsTest {
         val refused = RecipeShare.preview(core, text, emptyList(), emptyList(), emptyList()).exceptionOrNull()
         assertTrue(refused!!.message!!.contains("This file is too large to be a recipe"), refused.message)
         assertEquals("{\"é\":1}", RecipeShare.readFile(core, "{\"é\":1}".byteInputStream()))
+    }
+
+    /** What an import matches and what the editor calls an open bag: never a finished or deleted one. */
+    @Test
+    fun `the open coffees are each coffee once, with its open bags`() {
+        fun bag(id: String, name: String, archived: Long? = null) = coffee.crema.core.Bean(
+            id = id, name = name, roasterId = "r", archivedAt = archived, metadata = kotlinx.serialization.json.JsonNull, createdAt = 0L, updatedAt = 0L,
+        )
+        val roaster = coffee.crema.core.Roaster(id = "r", name = "Example Roaster", notes = "", metadata = kotlinx.serialization.json.JsonNull, createdAt = 0L, updatedAt = 0L)
+        val s = coffee.crema.ui.MainUiState(
+            beans = coffee.crema.ui.beanViewOf(listOf(bag("1", "Example coffee"), bag("2", "Example  Coffee"), bag("3", "Finished", archived = 5L))),
+            roasters = coffee.crema.ui.roasterViewOf(listOf(roaster)),
+        )
+        assertEquals(listOf(ImportCoffee("example roaster|example coffee", "Example coffee", "Example Roaster", listOf("1", "2"))), openCoffees(s))
     }
 
     @Test

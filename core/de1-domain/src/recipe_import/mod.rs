@@ -1,7 +1,11 @@
 //! Pure preview/apply for foreign recipe files (§7.3). No command, selected
 //! recipe, or current machine setting is changed by an import.
 
+mod rows;
 mod sources;
+
+pub(crate) use rows::unusable_line;
+pub use rows::{ImportChoice, ImportOption, ImportRow, ImportRowKind};
 
 pub(crate) use sources::crema_profile_id;
 
@@ -12,7 +16,8 @@ use serde_json::{Value, json};
 use typeshare::typeshare;
 
 use crate::crema_profile::{CremaProfile, ProfileSource, to_wire};
-use crate::recipe::{RecipeEntry, StepKind, migrated_step_id};
+use crate::recipe::{RecipeDoc, RecipeEntry, StepKind, migrated_step_id};
+use crate::recipe_view::{ViewUnits, recipe_doc_summary};
 
 /// An imported profile reference with no content match or explicit local choice.
 /// Not a profile id; the editor can replace it with a real profile.
@@ -86,9 +91,13 @@ struct Draft {
     /// In the file's order, each tag once.
     requires: Vec<String>,
     required: HashSet<String>,
-    unknown_parts: Vec<String>,
-    /// The steps from a newer Crema: kept as they are, skipped when it runs.
-    newer_steps: Vec<String>,
+    /// What an outside file says of the drink, as the preview shows it.
+    facts: Vec<ImportRow>,
+    /// What doesn't come along.
+    left_out: Vec<ImportRow>,
+    /// The steps from a newer Crema, by number and name: kept as they are,
+    /// skipped when it runs.
+    newer_steps: Vec<(usize, Option<String>)>,
     /// Grinder settings by model, carried as they are (a Crema share file).
     grinder_settings: Vec<Value>,
     /// Other top-level recipe fields, carried as they are (a Crema share file).
@@ -115,7 +124,8 @@ impl Draft {
             containers: Vec::new(),
             requires: Vec::new(),
             required: HashSet::new(),
-            unknown_parts: Vec::new(),
+            facts: Vec::new(),
+            left_out: Vec::new(),
             newer_steps: Vec::new(),
             grinder_settings: Vec::new(),
             extra: serde_json::Map::new(),
@@ -138,22 +148,9 @@ impl Draft {
             format!("Grind: {grind} ({})", on.join(", "))
         })
     }
-    /// "Step 2 (Flush) is from a newer Crema, so it will be skipped."
-    fn skip_note(&self) -> Option<String> {
-        let (steps, rest) = match self.newer_steps.as_slice() {
-            [] => return None,
-            [one] => (format!("Step {one}"), "is from a newer Crema, so it"),
-            [most @ .., last] => (
-                format!("Steps {} and {last}", most.join(", ")),
-                "are from a newer Crema, so they",
-            ),
-        };
-        Some(format!("{steps} {rest} will be skipped."))
-    }
     fn require(&mut self, tag: &str) {
         if self.required.insert(tag.to_owned()) {
             self.requires.push(tag.into());
-            self.unknown_parts.push(tag.into());
         }
     }
 }
@@ -218,14 +215,20 @@ pub struct ImportMatch {
 #[serde(rename_all = "camelCase")]
 pub struct ImportPreview {
     pub format: String,
+    /// What kind of file it is, in words: "decaid workflow".
+    #[serde(default)]
+    pub format_label: String,
     pub name: String,
     pub matches: Vec<ImportMatch>,
     pub clashes: Vec<String>,
-    pub unknown_parts: Vec<String>,
-    /// What to say of the steps Crema will skip, in full; `None` = it knows
-    /// every step.
+    /// What becomes of each thing the file names, for the person to read.
+    /// For display only, like `steps`.
     #[serde(default)]
-    pub skip_note: Option<String>,
+    pub rows: Vec<ImportRow>,
+    /// The recipe as a library row shows it; `None` when this build can't
+    /// make it.
+    #[serde(default)]
+    pub summary: Option<crate::RecipeSummary>,
     pub needs_newer_crema: bool,
     pub grind: Option<String>,
     /// Normalized proposed steps for display only. Apply reconstructs them
@@ -362,6 +365,22 @@ fn is_profile_key(key: &str) -> bool {
     key == "profile" || key.starts_with("profile:")
 }
 
+/// Two containers of one name are the same when their empty weights are this
+/// close (the drawing's "within 5 g"): scales and wear differ.
+const CONTAINER_WITHIN_G: f32 = 5.0;
+
+/// The key a coffee goes by, as the shells make it: roaster and name, with
+/// case and spacing evened out.
+fn coffee_key(name: &str, roaster: Option<&str>) -> String {
+    let norm = |s: &str| {
+        s.to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    format!("{}|{}", norm(roaster.unwrap_or_default()), norm(name))
+}
+
 fn find_matches(d: &Draft, l: &ImportLibraryFacts) -> Vec<ImportMatch> {
     let mut out = Vec::new();
     let local: Vec<(String, &str)> = if d.profiles.iter().any(|p| p.embedded.is_some()) {
@@ -440,7 +459,7 @@ fn find_matches(d: &Draft, l: &ImportLibraryFacts) -> Vec<ImportMatch> {
             .filter(|c| {
                 r.name.as_ref().is_some_and(|n| same(n, &c.name))
                     && r.weight_g
-                        .is_none_or(|g| (g - c.empty_weight_g).abs() < 0.05)
+                        .is_none_or(|g| (g - c.empty_weight_g).abs() <= CONTAINER_WITHIN_G)
             })
             .map(|c| c.id.clone())
             .collect();
@@ -462,11 +481,11 @@ pub const IMPORT_MAX_STEPS: usize = 100;
 /// What the import says of a recipe over [`IMPORT_MAX_STEPS`].
 pub const TOO_MANY_STEPS: &str = "This recipe has too many steps to import";
 
-fn parse_source(original: &str) -> Result<Draft, String> {
+fn parse_source(original: &str, units: &ViewUnits) -> Result<Draft, String> {
     if original.len() > IMPORT_MAX_BYTES {
         return Err(TOO_LARGE.to_owned());
     }
-    let draft = read_source(original)?;
+    let draft = read_source(original, units)?;
     if draft.steps.len() > IMPORT_MAX_STEPS {
         return Err(TOO_MANY_STEPS.to_owned());
     }
@@ -482,8 +501,18 @@ fn parse_source(original: &str) -> Result<Draft, String> {
 /// a step of a known kind is read in full or the file is refused, as for
 /// every step of the outside formats.
 fn fits(d: &Draft) -> bool {
+    !d.requires.is_empty()
+        || typed(d).is_some_and(|doc| {
+            doc.steps.iter().all(|s| {
+                !matches!(s.kind, StepKind::Unknown(_)) || (d.steps_may_be_newer && s.is_newer())
+            })
+        })
+}
+
+/// `d` as the recipe model holds it, with no id or references of its own yet.
+fn typed(d: &Draft) -> Option<Box<RecipeDoc>> {
     if !d.requires.is_empty() {
-        return true;
+        return None;
     }
     let mut raw = d.extra.clone();
     if let Value::Object(own) = json!({"v":1,"id":"recipe:import","name":d.name,"steps":d.steps,
@@ -492,14 +521,12 @@ fn fits(d: &Draft) -> bool {
         raw.extend(own);
     }
     match RecipeEntry::from_value(Value::Object(raw)) {
-        RecipeEntry::Doc(doc) => doc.steps.iter().all(|s| {
-            !matches!(s.kind, StepKind::Unknown(_)) || (d.steps_may_be_newer && s.is_newer())
-        }),
-        RecipeEntry::Opaque(_) => false,
+        RecipeEntry::Doc(doc) => Some(doc),
+        RecipeEntry::Opaque(_) => None,
     }
 }
 
-fn read_source(original: &str) -> Result<Draft, String> {
+fn read_source(original: &str, units: &ViewUnits) -> Result<Draft, String> {
     let source = original.trim_start_matches('\u{feff}').trim();
     if source.starts_with('{') {
         let v: Value = serde_json::from_str(source).map_err(|e| e.to_string())?;
@@ -507,11 +534,11 @@ fn read_source(original: &str) -> Result<Draft, String> {
         {
             sources::crema(&v)
         } else if v.get("profileTitle").is_some() && v.get("id").is_some() {
-            sources::decenza(&v)
+            sources::decenza(&v, units)
         } else if v.get("profile").is_some()
             && (v.get("steamSettings").is_some() || v.get("context").is_some())
         {
-            sources::decaid(&v)
+            sources::decaid(&v, units)
         } else if v.get("pours").is_some() && v.get("dose_g").is_some() {
             sources::xbloom(&v)
         } else {
@@ -561,24 +588,38 @@ pub fn recipe_import_preview(
     bytes: &[u8],
     library: &ImportLibraryFacts,
 ) -> Result<ImportPreview, String> {
+    recipe_import_preview_in(bytes, library, &ViewUnits::default())
+}
+
+/// [`recipe_import_preview`] with its rows in the person's units.
+///
+/// # Errors
+/// As [`recipe_import_preview`].
+pub fn recipe_import_preview_in(
+    bytes: &[u8],
+    library: &ImportLibraryFacts,
+    units: &ViewUnits,
+) -> Result<ImportPreview, String> {
     let original = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
-    let draft = parse_source(original)?;
+    let draft = parse_source(original, units)?;
     let name = unique_name(&draft.name, &library.recipe_names);
     let clashes = if name == draft.name {
         Vec::new()
     } else {
         vec![draft.name.clone()]
     };
+    let matches = find_matches(&draft, library);
     Ok(ImportPreview {
         format: draft.format.clone(),
-        name,
-        matches: find_matches(&draft, library),
+        format_label: rows::format_label(&draft.format).to_owned(),
+        rows: rows::import_rows(&draft, &name, library, &matches, units),
+        summary: typed(&draft).map(|doc| recipe_doc_summary(&doc, units)),
+        matches,
         clashes,
-        unknown_parts: draft.unknown_parts.clone(),
-        skip_note: draft.skip_note(),
         needs_newer_crema: !draft.requires.is_empty(),
         grind: draft.grind,
         steps: draft.steps,
+        name,
         source: original.into(),
         library: library.clone(),
     })
@@ -590,7 +631,7 @@ pub fn recipe_import_preview(
 /// # Errors
 /// What the import would say: it refuses the file.
 pub(crate) fn crema_file_profiles(text: &str) -> Result<Vec<(String, CremaProfile)>, String> {
-    let draft = parse_source(text)?;
+    let draft = parse_source(text, &ViewUnits::default())?;
     Ok(draft
         .profiles
         .into_iter()
@@ -622,7 +663,7 @@ pub fn recipe_import_apply(
     preview: &ImportPreview,
     choices: &ImportChoices,
 ) -> Result<ImportResult, String> {
-    let d = parse_source(&preview.source)?;
+    let d = parse_source(&preview.source, &ViewUnits::default())?;
     let library = &preview.library;
     let matches = find_matches(&d, library);
     if !choices
@@ -709,6 +750,13 @@ pub fn recipe_import_apply(
         && let Some(c) = library.coffees.iter().find(|c| c.coffee_key == id)
     {
         usually["coffee"] = json!({"coffeeKey":id, "name":c.name, "roaster":c.roaster});
+    } else if !choices.references.contains_key("coffee")
+        && let Some((name, r)) = d.coffee.as_ref().and_then(|r| Some((r.name.as_ref()?, r)))
+    {
+        // No bag of it is open: it is still what the drink is usually made
+        // with, and matches when there is one.
+        usually["coffee"] = json!({"coffeeKey":coffee_key(name, r.qualifier.as_deref()),
+            "name":name, "roaster":r.qualifier});
     }
     let mut grinder_settings = d.grinder_settings.clone();
     let grinder_id = selected("grinder", &matches, choices)?;
@@ -789,10 +837,12 @@ pub fn recipe_import_preview_json(input: &str) -> Result<String, String> {
         text: String,
         #[serde(default)]
         library: ImportLibraryFacts,
+        #[serde(default)]
+        units: ViewUnits,
     }
     let i: Input = serde_json::from_str(input).map_err(|e| e.to_string())?;
-    serde_json::to_string(&recipe_import_preview(i.text.as_bytes(), &i.library)?)
-        .map_err(|e| e.to_string())
+    let preview = recipe_import_preview_in(i.text.as_bytes(), &i.library, &i.units)?;
+    serde_json::to_string(&preview).map_err(|e| e.to_string())
 }
 
 /// JSON bridge: preview and explicit choices in, pure write plan out.

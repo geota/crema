@@ -118,8 +118,10 @@ class RecipeLibraryStore(
         val lastUsedAt: Long? = null,
         val updatedAt: Long? = null,
         val deletedAt: Long? = null,
-        /** A row this build keeps opaque ("Needs a newer Crema"). */
+        /** A row this build keeps opaque. */
         val opaque: Boolean = false,
+        /** Why an opaque row can't be made, for its card. */
+        val unusable: String? = null,
     )
 
     /** The rows and their views, replaced together. */
@@ -524,6 +526,10 @@ class RecipeLibraryStore(
     fun docOnly(): List<LegacyRow> =
         lib.views.filter { it.recipe == null && !it.opaque && it.deletedAt == null && it.id != null }
             .sortedByDescending { it.updatedAt ?: 0 }
+
+    /** The live rows this build can't read: the Library lists them, and they can only be deleted. */
+    fun unusable(): List<LegacyRow> =
+        lib.views.filter { it.opaque && it.deletedAt == null && it.id != null }.sortedByDescending { it.updatedAt ?: 0 }
 
     /**
      * An editable copy of [id] (the core's `duplicate_recipe`: fresh id,

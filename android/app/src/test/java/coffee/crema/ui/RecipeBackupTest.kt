@@ -77,6 +77,29 @@ class RecipeBackupTest {
         userRecipes = store.backupRows(),
     )
 
+    /** A recipe imported from another app that this build can't make: kept whole on the new device too, and still listed. */
+    @Test
+    fun `an imported recipe Crema can't make yet survives a backup and a restore`() {
+        val core = { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }
+        val file = """{"id":"local-example","name":"Example filter","dose_g":15,"ratio":"1:16","water_ratio":240,"pour_count":1,""" +
+            """"pours":[{"id":0,"volume_ml":240,"temperature_c":93,"pattern":1,"flow_rate":3,"pause_s":0}]}"""
+        val preview = coffee.crema.ui.recipes.RecipeShare.preview(core, file, emptyList(), emptyList(), emptyList()).getOrThrow()
+        val doc = coffee.crema.ui.recipes.RecipeShare.apply(core, preview, coffee.crema.core.newRecipeId(), emptyList(), now).getOrThrow().recipes.single()
+        val jsonl = withStore(tmp.newFolder("here")) { s ->
+            s.load()
+            assertTrue(s.putDoc(doc))
+            backupBundleJsonl(snapshot(s), json, now, "test", "Android test").jsonl
+        }
+        val parsed = parseBackupBytes(jsonl.toByteArray(), json, now)
+        SafeFile.resetForTest()
+        withStore(tmp.newFolder("there")) { s ->
+            s.load()
+            assertTrue(s.restore(parsed.recipeRows, parsed.customMethods, emptyMap(), emptySet()))
+            assertEquals(listOf(Json.parseToJsonElement(doc)), s.backupRows(), "as imported")
+            assertEquals(listOf("Example filter" to "Crema can’t guide xBloom recipes yet"), s.unusable().map { it.name to it.unusable })
+        }
+    }
+
     @Test
     fun `every row rides a backup verbatim and restores as the same library`() {
         val here = tmp.newFolder("here")
