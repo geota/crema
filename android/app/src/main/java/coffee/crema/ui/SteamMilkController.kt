@@ -4,6 +4,7 @@ import android.os.SystemClock
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
+import coffee.crema.core.MmrRegister
 import coffee.crema.core.SteamCalibrationSummary
 import coffee.crema.settings.SteamCalibrationStore
 import kotlinx.coroutines.CoroutineScope
@@ -33,8 +34,12 @@ internal class SteamMilkController(
             val view = e.content.view
             val appliedAt = view.appliedAtMs?.let { wallMs() - (elapsedMs() - it) }
             update { it.copy(view = view, appliedAtWallMs = appliedAt) }
-            // The first view after a connect follows the DE1's serial.
             refreshPoints()
+        }
+        // The points are the connected DE1's. Its serial needn't change the
+        // view: with no milk weighed, the core sends none.
+        lane.on<Event.MmrValue> { e ->
+            if (e.content.register == MmrRegister.SerialNumber && !remote()) refreshPoints()
         }
         lane.on<Event.SteamStopRecorded> { e ->
             if (remote()) return@on
@@ -100,6 +105,11 @@ internal class SteamMilkController(
         refreshPoints()
         update { it.copy(sheetOpen = true) }
         lane.route("Calibration timer on") { bridge.setSteamCalibrating(true) }
+    }
+
+    /** The DE1 went away, and its points with it. */
+    fun onDe1Dropped() {
+        if (!remote()) refreshPoints()
     }
 
     /** A DE1 is ready. A disconnect ended the timer, and a sheet still open asks this DE1 for it. */

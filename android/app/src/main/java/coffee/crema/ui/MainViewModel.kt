@@ -1764,6 +1764,7 @@ class MainViewModel @JvmOverloads constructor(
             presence.linkIdleSleep(false)
             // A steam-timeout packet still queued was for this link (#847).
             lane.de1LinkLost()
+            steamMilk.onDe1Dropped()
             // The last state the DE1 reported is history once the link is
             // gone. Until the next connect's StateInfo seed read lands, the
             // Brew hero must say "syncing", not replay "Idle" from before the

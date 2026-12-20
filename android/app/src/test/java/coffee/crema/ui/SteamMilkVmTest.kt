@@ -68,8 +68,6 @@ class SteamMilkVmTest {
             for (i in 0..3) it[4 + i] = (serial shr (8 * i)).toByte()
         }
         feed(vm, NotificationSource.DE1_MMR_READ, reply, atMs)
-        vm.steamMilk.refreshPoints()
-        settle(vm)
     }
 
     private fun steam(vm: MainViewModel, fromMs: Int) {
@@ -197,6 +195,23 @@ class SteamMilkVmTest {
             assertNull(calibrating())
             assertFalse(vm.ui.value.steamMilk.sheetOpen)
         }
+    }
+
+    @Test
+    fun `the points shown are the connected DE1's, with no milk weighed`() {
+        val vm = launch()
+        serial(vm, SERIAL)
+        vm.steamMilk.addPoint(point)
+        fun shown() = settle(vm).let { vm.ui.value.steamMilk.points }
+        assertEquals(listOf(point), shown())
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).reset())
+        vm.steamMilk.onDe1Dropped()
+        assertEquals(emptyList(), shown(), "no DE1")
+        serial(vm, SERIAL + 1)
+        assertEquals(emptyList(), shown(), "another DE1 has none")
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).reset())
+        serial(vm, SERIAL)
+        assertEquals(listOf(point), shown(), "its own are back")
     }
 
     @Test
