@@ -485,7 +485,7 @@ fn step_needs(doc: &RecipeDoc) -> Vec<DeviceRole> {
     needs
 }
 
-fn icon_name(doc: &RecipeDoc) -> Option<String> {
+pub(crate) fn icon_name(doc: &RecipeDoc) -> Option<String> {
     match &doc.icon {
         Some(RecipeIcon::Glyph(g)) => Some(g.clone()),
         Some(RecipeIcon::Other(_)) | None => None,

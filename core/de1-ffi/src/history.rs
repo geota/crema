@@ -1436,6 +1436,14 @@ impl HistoryDb {
         self.with(|s| s.get_run(&id))
     }
 
+    /// The runs of a page of History rows, undecoded; a missing one is left
+    /// out.
+    /// # Errors
+    /// A store error class.
+    pub fn get_runs(&self, ids: Vec<String>) -> HResult<Vec<String>> {
+        self.with(|s| s.get_runs(&ids))
+    }
+
     /// Keyset page for backup, raw records.
     /// # Errors
     /// A store error class.
