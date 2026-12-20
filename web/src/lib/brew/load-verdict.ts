@@ -26,10 +26,12 @@ import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
 import { getGuidedBrewStore } from './session.svelte.js';
 import { brewPickLock, getBrewSelectionStore, guidedBrewRunning } from './selection.svelte.js';
 import { bootedRecipeApp, bootedRecipeView } from '#lib/state/app-boot.svelte.js';
+import { getRecipeStore } from './recipes.svelte.js';
 import { runLive } from './recipe-run.svelte';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
-import { endRunForPick, recipeBootGate } from './pick-gate';
+import { recipeBootGate } from './pick-gate';
+import { recipeBootPick } from './recipe-picks';
 import { requestRecipeGrinder } from '#lib/grinder/apply.js';
 
 export { SaveOrigin };
@@ -71,17 +73,13 @@ export function saveLoadPlan(origin: SaveOrigin, lock: BrewPickLockInput): SaveL
  * note is shown. Whether it loaded.
  */
 export function loadProfile(id: string): boolean {
-	// On the recipe boot the core's gate decides, and a load ends an armed run (§3.4).
-	const gate = recipeBootGate({ target: PickTarget.LibraryLoad, id, origin: { kind: 'profilesLoad' } });
-	if (gate) {
-		if (!gate.allowed) {
-			toast.info(gate.message ?? "Couldn't load the profile");
-			return false;
-		}
-		if (gate.endsRun) void endRunForPick();
-		getProfileStore().setActive(id);
-		return true;
-	}
+	// On the recipe boot the core's gate decides, and a load ends a run between steps, with Undo (§3.4).
+	const pick = recipeBootPick(
+		{ target: PickTarget.LibraryLoad, id, origin: { kind: 'profilesLoad' } },
+		getProfileStore().get(id)?.name ?? '',
+		() => getProfileStore().setActive(id)
+	);
+	if (pick) return pick.allowed;
 	const verdict = profileLoadVerdict(currentPickLockInput());
 	if (!verdict.load) {
 		toast.info(verdict.message ?? "Couldn't load the profile");
@@ -92,30 +90,55 @@ export function loadProfile(id: string): boolean {
 }
 
 /**
- * Brew recipe `id` (the Library card's Brew, recipes-unified §5.1): the
- * core's gate decides, as Brew's picker does; a pick it allows is Brew's
- * selection, and the foot's one Start arms and starts it. A pick between
- * steps ends that run first (§3.4). False, with what to finish, when the
- * gate refuses. On the facade the old pick lock decides. `origin`: who
- * asks (History's Make again, §4.6).
+ * Brew recipe `id` (the Library card's Brew, recipes-unified §5.1; History's
+ * Make again, §4.6): Brew's selection, as its picker makes it
+ * ({@link pickBrewRecipe}), and the foot's one Start arms and starts it.
+ * False, with what to finish, when the gate refuses. `origin`: who asks.
  */
 export function brewRecipe(id: string, origin: PickOrigin = { kind: 'picker' }): boolean {
-	const gate = askRecipePick(id, origin);
-	if (!gate.allowed) return false;
-	// An armed run is replaced by the next arm; only a live one is ended.
-	if (gate.endsRun && runLive(bootedRecipeApp()?.localRecipeView)) void endRunForPick();
-	pickBrewRecipe(id, origin);
+	// On the facade the old pick lock decides first; on the recipe boot the gate, in the pick.
+	if (!bootedRecipeApp() && !askRecipePick(id, origin).allowed) return false;
+	return pickBrewRecipe(id, origin);
+}
+
+/**
+ * A person picked recipe `id` in Brew's picker. On the recipe boot the core's
+ * gate decides (§3.4): refused while something is being made; a run armed or
+ * between steps is ended (or left, armed) first, with Undo. On the facade the
+ * picker's own lock decides. Whether it was picked.
+ */
+export function pickBrewRecipe(id: string, origin: PickOrigin = { kind: 'picker' }): boolean {
+	const pick = recipeBootPick({ target: PickTarget.Recipe, id, origin }, recipeName(id), () => selectRecipe(id, origin));
+	if (pick) return pick.allowed;
+	selectRecipe(id, origin);
 	return true;
 }
 
 /**
- * A person picked recipe `id` and may: select it on Brew and submit its
- * grinder settings (#861). A save or a duplicate that selects its recipe
- * isn't a pick and sets no grinder.
+ * A person picked profile `id` in Brew's picker: Espresso, the recipe cleared.
+ * The core's gate decides on the recipe boot, as for a recipe. Whether it was
+ * picked.
  */
-export function pickBrewRecipe(id: string, origin: PickOrigin = { kind: 'picker' }): void {
+export function pickBrewProfile(id: string): boolean {
+	const selection = getBrewSelectionStore();
+	const pick = recipeBootPick(
+		{ target: PickTarget.Profile, id, origin: { kind: 'picker' } },
+		getProfileStore().get(id)?.name ?? '',
+		() => selection.pickProfile(id)
+	);
+	if (pick) return pick.allowed;
+	selection.pickProfile(id);
+	return true;
+}
+
+/** Select recipe `id` on Brew and submit its grinder settings (#861). A save or a duplicate that selects its recipe isn't a pick and sets no grinder. */
+function selectRecipe(id: string, origin: PickOrigin): void {
 	getBrewSelectionStore().pickRecipe(id);
 	requestRecipeGrinder(id, origin);
+}
+
+function recipeName(id: string): string {
+	return getRecipeStore().get(id)?.name ?? getBrewSelectionStore().runnableDocRecipes.find((r) => r.id === id)?.name ?? '';
 }
 
 /** Whether {@link brewRecipe} would pick now; says what to finish when not. Picks nothing. */
