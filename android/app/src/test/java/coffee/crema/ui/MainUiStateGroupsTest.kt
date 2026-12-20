@@ -5,6 +5,7 @@ import coffee.crema.core.BrewRecipe
 import coffee.crema.core.ButtonAction
 import coffee.crema.core.ButtonContext
 import coffee.crema.core.ButtonMapEntry
+import coffee.crema.core.ConfirmLevel
 import coffee.crema.core.CustomBrewMethod
 import coffee.crema.core.FollowStatus
 import coffee.crema.core.GrinderApplyStatus
@@ -12,8 +13,13 @@ import coffee.crema.core.GrinderApplyTarget
 import coffee.crema.core.GrinderApplyView
 import coffee.crema.core.GrinderFollowView
 import coffee.crema.core.GrinderSyncSettings
+import coffee.crema.history.HistoryHealth
+import coffee.crema.history.LostChoices
+import coffee.crema.history.StorageLevel
+import coffee.crema.persist.RefusedStore
 import coffee.crema.settings.Setting
 import coffee.crema.ui.brewlog.SaveMethodPrompt
+import java.io.File
 import kotlin.reflect.KClass
 import kotlin.reflect.full.memberProperties
 import kotlin.reflect.full.primaryConstructor
@@ -133,6 +139,33 @@ class MainUiStateGroupsTest {
             "grinderFollow" to GrinderFollowView(status = FollowStatus.Following, grind = "480"), "grinderFollowStaleSince" to 7L,
         )
         checkGroup(GrinderDeviceUi::class, defaults, values) { ui, g -> ui.copy(grinderDevice = g) }
+    }
+
+    @Test
+    fun `the stored data's getters keep the old flat values and defaults`() {
+        // The old fields' defaults.
+        val defaults = mapOf(
+            "restoreReport" to null, "interruptedRestore" to null, "keptAsideNotice" to null,
+            "refusedStores" to emptyList<RefusedStore>(),
+            "historyLoaded" to false, "historyHealth" to HistoryHealth.LOADING, "historyLost" to null,
+            "historyError" to null, "historyFlipError" to null, "historyUnsaved" to emptySet<String>(),
+            "storageLevel" to StorageLevel.OK, "storageNoticeDismissed" to false,
+            "fileBackupAtMs" to null, "backupReminderDismissedAtMs" to null,
+            "freeUpSave" to null, "restoreSave" to null, "freeUpRunning" to false,
+            "backupProgress" to emptyMap<BackupKind, BackupProgress>(),
+        )
+        val values = mapOf(
+            "restoreReport" to RestoreReportUi("Example title", "Example message", ConfirmLevel.Undo, offerBackUpFirst = true),
+            "interruptedRestore" to "example-backup.jsonl", "keptAsideNotice" to "Example notice",
+            "refusedStores" to listOf(RefusedStore("example store", File("example.json"))),
+            "historyLoaded" to true, "historyHealth" to HistoryHealth.LOST, "historyLost" to LostChoices(1L, 2, 3L, 4),
+            "historyError" to "Example error", "historyFlipError" to "Example flip error", "historyUnsaved" to setOf("shot:example"),
+            "storageLevel" to StorageLevel.NEARLY_FULL, "storageNoticeDismissed" to true,
+            "fileBackupAtMs" to 5L, "backupReminderDismissedAtMs" to 6L,
+            "freeUpSave" to "example-free-up.jsonl", "restoreSave" to "example-restore.jsonl", "freeUpRunning" to true,
+            "backupProgress" to mapOf(BackupKind.FILE to BackupProgress(7, 8)),
+        )
+        checkGroup(StoredDataUi::class, defaults, values) { ui, g -> ui.copy(storedData = g) }
     }
 
     private fun brewLibraryValues(ui: MainUiState): List<Any?> = listOf(
