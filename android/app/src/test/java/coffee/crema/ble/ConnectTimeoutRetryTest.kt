@@ -7,8 +7,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
-import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -44,7 +44,7 @@ class ConnectTimeoutRetryTest {
         val advertWaits = AtomicInteger()
         val disconnects = AtomicInteger()
         /** Every attempt's request for the radio, in order. */
-        val requests: MutableList<LinkRequest> = Collections.synchronizedList(mutableListOf())
+        val requests: MutableList<LinkRequest> = CopyOnWriteArrayList()
         private val state = MutableStateFlow(BleTransport.ConnState.DISCONNECTED)
         override suspend fun <T> admit(request: LinkRequest, release: suspend () -> Unit, block: suspend () -> T): T {
             requests += request
@@ -94,7 +94,7 @@ class ConnectTimeoutRetryTest {
 
     @Test
     fun `the DE1 reconnects after its first connect times out`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         val t = FakeTransport(timeoutOn = setOf(1))
         val m = De1BleManager(
             transport = t,
@@ -116,7 +116,7 @@ class ConnectTimeoutRetryTest {
 
     @Test
     fun `a scale reconnects after its first connect times out, and waits for its advert every time`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         val t = FakeTransport(timeoutOn = setOf(1))
         val m = scale(t, status)
         try {
@@ -134,7 +134,7 @@ class ConnectTimeoutRetryTest {
 
     @Test
     fun `both scales recover from a timed-out connect on their own`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         val cupT = FakeTransport(timeoutOn = setOf(1))
         val doseT = FakeTransport(timeoutOn = setOf(1))
         val cup = scale(cupT, status, ScaleSlot.CUP)
@@ -155,7 +155,7 @@ class ConnectTimeoutRetryTest {
 
     @Test
     fun `a connect that never returns is bounded and retried`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         val t = FakeTransport(hangOn = setOf(1))
         val m = scale(t, status, attemptMs = 300)
         try {
@@ -170,7 +170,7 @@ class ConnectTimeoutRetryTest {
 
     @Test
     fun `a user retry abandons a stuck scale connect and connects directly`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         // Attempt 1 times out; attempt 2 (a re-connect) hangs until the retry.
         val t = FakeTransport(timeoutOn = setOf(1), hangOn = setOf(2))
         val m = scale(t, status)
@@ -195,7 +195,7 @@ class ConnectTimeoutRetryTest {
 
     @Test
     fun `a kick still waits for the scale to advertise, first in the radio's queue`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         // Attempt 1 hangs until its bound; the app comes back meanwhile.
         val t = FakeTransport(hangOn = setOf(1))
         val m = scale(t, status, attemptMs = 300)
@@ -217,7 +217,7 @@ class ConnectTimeoutRetryTest {
 
     @Test
     fun `a remembered scale not heard advertising gets one short direct connect at once`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         // Codex #1062: a Bookoo that advertises rarely (or a screen-off scan
         // that hears nothing) used to wait ~3 min for the autoConnect tier.
         val t = FakeTransport(unseenOn = setOf(1))
@@ -237,7 +237,7 @@ class ConnectTimeoutRetryTest {
 
     @Test
     fun `the user's Retry with no session connects directly on its first attempt`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         val t = FakeTransport()
         val m = scale(t, status)
         try {
@@ -252,7 +252,7 @@ class ConnectTimeoutRetryTest {
 
     @Test
     fun `the user's Retry during the backoff makes the attempt it wakes direct`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         val t = FakeTransport(timeoutOn = setOf(1))
         val m = scale(t, status)
         try {
@@ -272,7 +272,7 @@ class ConnectTimeoutRetryTest {
 
     @Test
     fun `a kick looks briefly and tries the address from a fresh miss count`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         // Unheard three times; the first direct try times out.
         val t = FakeTransport(unseenOn = setOf(1, 2, 3), timeoutOn = setOf(1))
         val m = scale(t, status)
