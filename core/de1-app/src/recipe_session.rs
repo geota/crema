@@ -1188,6 +1188,7 @@ impl CremaCore {
         }
         let open_run = candidate.open_projection();
         self.user_session.recipe_run = Some(candidate);
+        self.drop_left_start();
         self.clock = now;
         Ok(RecipeSessionChange {
             run_id: owner.link.run_id.clone(),
@@ -1496,6 +1497,7 @@ impl CremaCore {
             .map(|_| self.user_session.shot_selections.clone());
         self.user_session.recipe_run =
             Some(RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now)));
+        self.drop_left_start();
         // The last run's step layer comes off through its record first, a
         // recipe with no Shot step included.
         self.recipe_unprepare();
@@ -1645,11 +1647,17 @@ impl CremaCore {
         let index = run.active_index();
         // A tick drives the run's clocks on any step: the timeout, the Done
         // card's fade, the Detach offer's end. Only a hand step's timers move.
+        let step = index.and_then(|i| run.doc().steps.get(i));
+        // A recipe that begins with steam starts like one with a hand step:
+        // its steam has a tap of its own (#856).
+        let starts_before_steam = matches!(
+            &input,
+            RecipeHandInput::Action(a) if a.action == RunActionKind::Start
+        ) && step.is_some_and(|s| matches!(s.kind, StepKind::Steam(_)));
         if hand_only
             && !matches!(input, RecipeHandInput::Tick)
-            && !index
-                .and_then(|i| run.doc().steps.get(i))
-                .is_some_and(|s| s.group() == StepGroup::Hand)
+            && !starts_before_steam
+            && !step.is_some_and(|s| s.group() == StepGroup::Hand)
         {
             return Err(RecipeActionError::refused(
                 "This is not an active hand step",
@@ -1760,6 +1768,7 @@ impl CremaCore {
             self.recipe_take_dose_reading();
         }
         self.user_session.recipe_run = Some(candidate);
+        self.drop_left_start();
         if !session_only {
             // Closed: a close that was waiting has been made.
             self.user_session.recipe_close_pending = None;

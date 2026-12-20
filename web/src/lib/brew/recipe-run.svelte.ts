@@ -9,7 +9,7 @@
  * (`startMachine`, R9 §3.7, #808), Back, Redo and Mark done to the runner's,
  * everything else as a hand input.
  */
-import { ClockCounts, DeviceRole, RunActionKind, RunPhase, StepGroup, StepStatus, type DoneCard, type RecipeEditorView, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, DeviceRole, RunActionKind, RunPhase, StepGroup, StepKindName, StepStatus, type DoneCard, type RecipeEditorView, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
 import { untrack } from 'svelte';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
@@ -172,6 +172,8 @@ export function machineStartRefusal(view: RecipeRunView | null | undefined, step
 	if (!step || step.group !== StepGroup.Machine || (stepId != null && stepId !== step.id) || !START_PHASES.has(view.phase)) {
 		return 'Not on this step';
 	}
+	// Until the runner has its Steam card (#856).
+	if (step.kind === StepKindName.Steam) return 'Start the steam on the machine for now';
 	return null;
 }
 

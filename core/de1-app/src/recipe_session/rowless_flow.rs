@@ -93,6 +93,10 @@ impl CremaCore {
             MachineSession::Steam => "steam",
             MachineSession::Water => "water",
         };
+        // The milk weighed for a Steam step, or none (a cup's water isn't weighed).
+        let weighed_g = (kind == MachineSession::Steam)
+            .then(|| self.step_milk_g(&claim.run_ref().run_id, &claim.run_ref().step_id))
+            .flatten();
         let mut candidate = run.clone();
         let mut events = candidate.flow_ended_claimed(
             &claim,
@@ -101,7 +105,7 @@ impl CremaCore {
                 id: format!("{name}:{}", claim.started_ms()),
                 kept: true,
                 ran_s: Some(ran.as_secs_f32()),
-                weighed_g: None,
+                weighed_g,
                 finish_measured_c,
                 previous_profile: false,
                 started_ms: claim.started_ms(),

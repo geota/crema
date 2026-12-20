@@ -60,8 +60,8 @@
 //!   steam would count for ([`de1_domain::RecipeRun::pending_steam`]):
 //!   - Its **time** stands in from the arm on, on the idle rule above, so
 //!     the group head steams for it: by milk, the calibrated time for the
-//!     milk weighed (else the step's grams); else the step's seconds
-//!     ([`crate::steam_milk`]). A time the user types wins.
+//!     milk weighed (else the step's grams); else the step's seconds, else
+//!     the user's time ([`crate::steam_milk`]). A time the user types wins.
 //!   - Its **heater temperature** stands in only once the run has started,
 //!     and only over a heater the user has on: it never lights one set to 0.
 //!     It goes back to the user's after the run's 20 minutes without

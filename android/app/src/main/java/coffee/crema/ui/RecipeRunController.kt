@@ -10,6 +10,7 @@ import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunPhase
 import coffee.crema.core.StepGroup
+import coffee.crema.core.StepKindName
 import coffee.crema.core.StepView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -423,6 +424,8 @@ internal class RecipeRunController(
         if (step == null || step.group != StepGroup.Machine || step.id != v.activeStep()?.id || v.phase !in START_PHASES) {
             return@userOp refuse("Not on this step")
         }
+        // Until the runner has its Steam card (#856).
+        if (step.kind == StepKindName.Steam) return@userOp refuse("Start the steam on the machine for now")
         // A flow on the DE1 or a shot starting: the core refuses it ("Finish
         // steaming first", "A shot is already starting"), a message only.
         val result = library.recipeStartMachine(runId, step.id, mono(), wallClock())

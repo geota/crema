@@ -865,6 +865,13 @@ pub struct SteamStep {
 }
 
 impl SteamStep {
+    /// The finish the milk is steamed to, °C: the step's, else its milk's.
+    #[must_use]
+    pub fn finish_or_default_c(&self) -> f32 {
+        let milk = self.milk.as_ref().unwrap_or(&MilkKind::Dairy);
+        self.finish_c.unwrap_or(milk.default_finish_c())
+    }
+
     const KEYS: &[&str] = &[
         "milkG",
         "steamS",
