@@ -837,11 +837,11 @@ export class RecipeCaptureCoordinator {
 	async saveStopped(completionOf: (capture: number) => RecipeCompletion | undefined, save: (capture: number, shot: Record<string, unknown>) => void): Promise<void> {
 		const pending = () => recipeBacklog(() => this.journal.read(), () => this.inbox.entries());
 		this.#leases++;
-		this.#letIdleGo();
 		try {
 			while (this.core.recipe_pending_kind()) {
 				// It guards what only memory holds, which is what is saved here.
 				await this.#dropFence();
+				this.#letIdleGo();
 				const capture = this.core.recipe_pending_capture() ?? null;
 				const completion = capture === null ? null : completionOf(capture);
 				if (completion === undefined) throw new Error('Physical recipe handoff has no matching completion event');

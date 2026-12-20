@@ -844,7 +844,7 @@ test('a stale core\'s completion is refused at intake', async () => {
 });
 
 /** #1187: a shot that ends while an earlier capture is still undelivered. */
-test('a stopped page\'s shot waits behind an undelivered capture, and lands plain at the next start', async () => {
+test('a stopped page\'s shots wait behind an undelivered capture, and land plain at the next start', async () => {
 	const f = await fixture();
 	try {
 		await f.coordinator.ordinaryLibraryEffect(() => f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 }));
@@ -852,18 +852,22 @@ test('a stopped page\'s shot waits behind an undelivered capture, and lands plai
 		f.core.recipe_set_local_capture(true);
 		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
 		await f.coordinator.exclusive((lease) => lease.input(null, (facts) => arm(f.core, facts)));
+		expect(await f.coordinator.holdWhileIdle()).toBe(true);
 		f.failAfter('recipeCaptureApply');
 		await expect(checkpoint(f, 500)).rejects.toThrow('lost acknowledgement');
-		const capture = pull(f.core, 1_000, 3);
+		const captures = [pull(f.core, 1_000, 3), pull(f.core, 21_000, 4)];
 		const save = vi.fn();
-		await f.coordinator.saveStopped(() => ({ ctx: { completedAt: 113_000 }, capture, content: recordContent, fallbackDoseG: 18 }), save);
+		await f.coordinator.saveStopped((capture) => ({ ctx: { completedAt: 113_000 }, capture, content: recordContent, fallbackDoseG: 18 }), save);
+		expect(captures).not.toContain(null);
 		expect(save).not.toHaveBeenCalled();
-		expect(await f.inbox.entries()).toMatchObject([{ plain: true }]);
-		const { shot } = (JSON.parse((await f.inbox.entries())[0].core) as { capture: { shot: { id: string } } }).capture;
+		const waiting = await f.inbox.entries();
+		expect(waiting).toMatchObject([{ plain: true }, { plain: true }]);
+		const ids = waiting.map((e) => { const core = JSON.parse(e.core) as { shot?: { id: string }; capture?: { shot: { id: string } } }; return (core.shot ?? core.capture!.shot).id; });
 		await f.reopen();
 		await f.coordinator.exclusive((lease) => lease.resume(at, null));
-		expect(JSON.parse(f.rows([shot.id])[0].rowJson).run).toBeUndefined();
-		expect(f.library.getBean('bean:example')?.remaining).toBe(22);
+		const rows = f.rows(ids).map((r) => JSON.parse(r.rowJson) as Record<string, unknown>);
+		expect(rows.map((r) => r.run)).toEqual([undefined, undefined]);
+		expect(f.library.getBean('bean:example')?.remaining).toBe(4);
 		expect(await f.inbox.entries()).toEqual([]);
 	} finally { f.close(); }
 });
