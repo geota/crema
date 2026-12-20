@@ -327,6 +327,8 @@ struct Opened {
 pub(crate) struct TxState {
     seq: u64,
     dirty: bool,
+    /// An export walk is open, so a delete may have to hold its row.
+    walking: bool,
 }
 
 impl TxState {
@@ -573,6 +575,7 @@ impl Store {
                 let mut st = TxState {
                     seq: self.write_seq,
                     dirty: false,
+                    walking: self.walks.any(),
                 };
                 let mut run = || -> std::result::Result<T, Fail> {
                     let tx =

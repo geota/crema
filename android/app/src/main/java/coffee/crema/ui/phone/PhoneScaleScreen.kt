@@ -18,7 +18,7 @@ import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.phone.components.*
 
 /*
- * PhoneScaleScreen — Devices on the phone: Scale | Grinder tabs. The Scale tab
+ * PhoneScaleScreen — Devices on the phone: Scale | Grinder | Milk probe tabs. The Scale tab
  * is direction C of scale-page-redesign.md (#988), shared with the tablet in
  * [coffee.crema.ui.components.ScaleTabContent]: one table of the assigned
  * scales, each row the instrument (weight, status, Tare), one Connect that
@@ -42,10 +42,10 @@ fun PhoneScaleScreen(
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { outer ->
-      // Devices (#488): Scale | Grinder, underline tabs like Beans' Bags | Roasters.
+      // Devices (#488): Scale | Grinder | Milk probe, underline tabs like Beans' Bags | Roasters.
       Column(Modifier.padding(outer).fillMaxSize()) {
         PhoneTabs(
-            options = listOf("scale" to "Scale", "grinder" to "Grinder"),
+            options = listOf("scale" to "Scale", "grinder" to "Grinder", "probe" to "Milk probe"),
             value = ui.devicesTab,
             onChange = vm::openDevicesTab,
         )
@@ -56,6 +56,10 @@ fun PhoneScaleScreen(
                 coffee.crema.ui.screens.DevicesGrinderContent(vm, ui, wide = false)
                 Spacer(Modifier.height(24.dp))
             }
+            return@Scaffold
+        }
+        if (ui.devicesTab == "probe") {
+            coffee.crema.ui.components.MilkProbeCard(ui, onConnect, Modifier.padding(horizontal = CremaEdge, vertical = 12.dp))
             return@Scaffold
         }
         // Direction C (#988): the table of scales, each row the instrument.

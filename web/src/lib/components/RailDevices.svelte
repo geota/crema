@@ -4,16 +4,19 @@
 	 * wired to the shared `CremaApp`. Brew and Dose each have an independent
 	 * role menu, even when unassigned. The grinder sits under the
 	 * scale when "Show in Devices and the rail" is on and one of the user's
-	 * grinders connects over Bluetooth (`#lib/grinder/devices-entry`).
+	 * grinders connects over Bluetooth (`#lib/grinder/devices-entry`), and a
+	 * milk thermometer while it is connected or coming up (#857).
 	 */
 	import type { CremaApp } from '#lib/state/index.js';
-	import { NO_DOSE_SCALE, NO_GRINDER } from '#lib/state/ui-state.svelte.js';
+	import { NO_DOSE_SCALE, NO_GRINDER, NO_THERMOMETER } from '#lib/state/ui-state.svelte.js';
 	import {
 		grinderDeviceName,
 		grinderInDevices,
 		linkedGrinderRecords
 	} from '#lib/grinder/devices-entry.svelte.js';
 	import { getGrinderLinkStore } from '#lib/grinder/connected-link.svelte.js';
+	import { probeName } from '#lib/steam/probe.js';
+	import { railStatus } from './rail-status.js';
 	import RailDeviceButton from './RailDeviceButton.svelte';
 	import ScaleRoleControls from './scale/ScaleRoleControls.svelte';
 	import { getScaleButtonFeedback } from '#lib/scale/button-feedback.svelte.js';
@@ -28,6 +31,7 @@
 	const showGrinder = $derived(grinderInDevices());
 	const dose = $derived(ui?.doseScale ?? NO_DOSE_SCALE);
 	const grinder = $derived(ui?.grinder ?? NO_GRINDER);
+	const thermometer = $derived(ui?.thermometer ?? NO_THERMOMETER);
 	const grinderName = $derived(
 		showGrinder ? grinderDeviceName(grinder, getGrinderLinkStore().links, linkedGrinderRecords()) : null
 	);
@@ -94,5 +98,16 @@
 		onConnect={connectGrinder}
 		onRetry={() => app?.retryReconnect('grinder')}
 		onDisconnect={() => void app?.disconnectGrinder()}
+	/>
+{/if}
+{#if railStatus(thermometer.state) !== 'disconnected'}
+	<RailDeviceButton
+		device="thermometer"
+		linkState={thermometer.state}
+		deviceName={probeName(null, thermometer.model)}
+		disabled={!app}
+		onConnect={() => void app?.connectThermometer()}
+		onRetry={() => app?.retryReconnect('thermometer')}
+		onDisconnect={() => app?.disconnectThermometer()}
 	/>
 {/if}

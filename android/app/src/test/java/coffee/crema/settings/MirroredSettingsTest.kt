@@ -170,4 +170,16 @@ class MirroredSettingsTest {
         // A new Welcome: the hub's counter may start over.
         assertTrue(!updated.welcomed("Kitchen tablet").isGrinderStale(0))
     }
+
+    /** #857: a restarted hub numbers its milk probe from 0 again, and may have none. */
+    @Test
+    fun `a new Welcome forgets the hub's milk probe`() {
+        val probe = coffee.crema.core.MilkProbeView(
+            status = coffee.crema.core.MilkProbeStatus.Armed, path = coffee.crema.core.MilkStopPath.App, firmwarePending = false,
+        )
+        val before = MirroredSettings().milkProbeApplied(MilkProbeUpdate(rev = 9, milkProbe = probe))
+        val welcomed = before.welcomed("Kitchen tablet")
+        assertEquals(null, welcomed.milkProbe)
+        assertEquals(probe, welcomed.milkProbeApplied(MilkProbeUpdate(rev = 0, milkProbe = probe)).milkProbe)
+    }
 }

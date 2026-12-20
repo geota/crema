@@ -26,7 +26,7 @@ use crate::recipe_rules::{ResolveCup, ResolvedRecipe, ResolvedStep, resolve_step
 use crate::recipe_run::end_reason;
 use crate::recipe_update::{ShotNumbers, is_ratio_in_grams, same_yield, seconds, usable};
 use crate::recipe_view::{StepView, ViewUnits, mmss, step_views};
-use crate::run_history::{LegacyRunView, legacy_run_view};
+use crate::run_history::{LegacyRunView, detach_run_shot, legacy_run_view};
 use crate::run_record::{
     PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunStatus, WaterSource,
 };
@@ -58,6 +58,10 @@ pub struct RunDetailPart {
     pub note: Option<String>,
     /// The history row its shot wrote, when that row was given.
     pub shot_id: Option<String>,
+    /// Its shot can be taken out of the run ("Not part of a recipe"), and
+    /// what to say then: "Removed from Flat white \u{b7} the steam stays in
+    /// the run". `None` = it can't be.
+    pub take_out: Option<String>,
 }
 
 /// The Recipe section of one history row.
@@ -250,6 +254,7 @@ impl Writer<'_> {
             value,
             note,
             shot_id,
+            take_out: None,
         }
     }
 
@@ -511,6 +516,60 @@ pub(crate) fn name_of(part: &PartRecord) -> (String, Option<StepKindName>) {
     (label, Some(kind))
 }
 
+/// What to say once `row` is taken out of `run`, if the history would do it.
+fn take_out(run: &RunRecord, step_id: &str, row: &Value) -> Option<String> {
+    let keys = ["id", "run", "recipeName", "brewMethod", "runOnly"];
+    let row = keys
+        .iter()
+        .filter_map(|k| Some(((*k).to_owned(), row.get(k)?.clone())))
+        .collect();
+    let record = serde_json::to_value(run).ok()?;
+    detach_run_shot(Value::Object(row), record, run.updated_at).ok()?;
+
+    let mut steps: Vec<(&str, usize)> = Vec::new();
+    for part in &run.parts {
+        let RunPart::Known(p) = part else { continue };
+        if p.step_id == step_id || matches!(p.status, PartStatus::NotRun | PartStatus::Skipped) {
+            continue;
+        }
+        let word = match p.detail {
+            PartDetail::Shot { .. } => "shot",
+            PartDetail::Steam { .. } => "steam",
+            PartDetail::Water { .. } => "water",
+            PartDetail::Manual { .. } => "brew",
+        };
+        match steps.iter_mut().find(|(w, _)| *w == word) {
+            Some((_, n)) => *n += 1,
+            None => steps.push((word, 1)),
+        }
+    }
+    let one = matches!(steps[..], [("shot", 1) | ("steam" | "water" | "brew", _)]);
+    let words: Vec<String> = steps
+        .iter()
+        .map(|(word, n)| match (*word, *n) {
+            ("shot", 1) => "the other shot".to_owned(),
+            ("shot", n) => format!("the other {n} shots"),
+            (word, _) => format!("the {word}"),
+        })
+        .collect();
+    let name = match run.recipe_name.trim() {
+        "" => "the recipe",
+        name => name,
+    };
+    Some(match words.split_last() {
+        None => format!("Removed from {name}"),
+        Some((last, rest)) => format!(
+            "Removed from {name} \u{b7} {}{last} {} in the run",
+            if rest.is_empty() {
+                String::new()
+            } else {
+                format!("{} and ", rest.join(", "))
+            },
+            if one { "stays" } else { "stay" },
+        ),
+    })
+}
+
 /// How a partial run ended, and why its later steps didn't run.
 pub(crate) fn ended(reason: Option<&str>) -> (Option<&'static str>, Option<&'static str>) {
     match reason {
@@ -620,7 +679,15 @@ pub fn run_detail_view(
     let parts = (1u32..)
         .zip(&run.parts)
         .filter_map(|(n, p)| match p {
-            RunPart::Known(p) => Some(writer.part(n, p, frozen.as_ref())),
+            RunPart::Known(p) => {
+                let mut part = writer.part(n, p, frozen.as_ref());
+                part.take_out = part
+                    .shot_id
+                    .as_deref()
+                    .and_then(|id| writer.shots.get(id))
+                    .and_then(|row| take_out(run, &p.step_id, row));
+                Some(part)
+            }
             RunPart::Unknown(_) => None,
         })
         .collect();
@@ -698,6 +765,7 @@ fn legacy_detail_view(
                 value: joined(facts),
                 note: None,
                 shot_id: None,
+                take_out: None,
             }
         })
         .collect();

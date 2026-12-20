@@ -46,6 +46,7 @@
 	import ToastHost from '#lib/components/shared/ToastHost.svelte';
 	import FlowCalSheet from '#lib/components/flow-cal/FlowCalSheet.svelte';
 	import CalibrateSteamSheet from '#lib/components/steam/CalibrateSteamSheet.svelte';
+	import ProbeFirstSheet from '#lib/components/steam/ProbeFirstSheet.svelte';
 	import ScaleButtonPill from '#lib/components/scale/ScaleButtonPill.svelte';
 	import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 	import ConfirmDialog from '#lib/components/shared/ConfirmDialog.svelte';
@@ -525,6 +526,8 @@
 	<!-- Calibrate steam (#848): opened from Brew's note, Quick Controls and
 	     Settings. -->
 	<CalibrateSteamSheet {app} />
+	<!-- May a milk probe stop steam? Asked once (#857). -->
+	<ProbeFirstSheet {app} />
 	<!-- What a press of the scale's own button did (scale-buttons.md). -->
 	<ScaleButtonPill />
 	<!-- The firmware-update flow (alpha) — app-wide so a running flash or its
