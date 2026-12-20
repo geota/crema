@@ -253,10 +253,12 @@ internal class SettingsController(
         val fresh = AppPrefs()
         updateUi {
             it.copy(
-                doseScale = it.doseScale.copy(fillBrew = fresh.doseScaleFillBrew),
+                scales = it.scales.copy(
+                    doseScale = it.doseScale.copy(fillBrew = fresh.doseScaleFillBrew),
+                    scaleButtonsNudged = fresh.scaleButtonsNudged,
+                ),
                 grinderLinkedAddress = fresh.grinderLinkedAddress,
                 grinderLinkedId = fresh.grinderLinkedId,
-                scaleButtonsNudged = fresh.scaleButtonsNudged,
                 companionDeclined = fresh.companionDeclined,
             )
         }
