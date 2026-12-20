@@ -13,6 +13,9 @@
 //!   not (Decenza's startup grace).
 //! - **Dismiss on wake:** the machine waking while the saver shows dismisses
 //!   it, unless the schedule woke it (no one is at the machine).
+//! - **Dismiss on a shot or flow:** a shot, steam, hot water or a flush
+//!   beginning while the saver shows dismisses it, wherever it was started.
+//!   Nothing is sent to the DE1.
 //! - **Tap wakes only the idle timer's sleep (#1077):** with "Wake machine
 //!   with screensaver" on and the link up, a tap wakes a machine the app's
 //!   own idle timer put to sleep. A sleep someone chose (a GHC tap, the power
@@ -44,6 +47,12 @@ fn is_asleep(state: Option<MachineState>) -> bool {
     )
 }
 
+/// A shot, steam, hot water or a flush.
+fn is_flow(state: MachineState) -> bool {
+    use MachineState::{Espresso, HotWater, HotWaterRinse, Steam};
+    matches!(state, Espresso | Steam | HotWater | HotWaterRinse)
+}
+
 /// `at` (a mark, `None` = none) is within the attribution window before `now`.
 /// A clock that went backwards is not.
 fn fresh(at: Option<u64>, now_ms: u64) -> bool {
@@ -59,7 +68,7 @@ pub enum SaverChange {
     Keep,
     /// Show the saver.
     Raise,
-    /// Hide it: the machine woke by someone's hand.
+    /// Hide it: someone woke the machine, or a shot or flow began.
     Dismiss,
 }
 
@@ -136,9 +145,9 @@ impl SaverPresence {
             if !asked {
                 return SaverChange::Raise;
             }
-        } else if !asleep && was_asleep && saver_showing {
-            let scheduled = fresh(self.scheduled_wake_at.take(), now_ms);
-            if !scheduled {
+        } else if !asleep && saver_showing {
+            let woken = was_asleep && !fresh(self.scheduled_wake_at.take(), now_ms);
+            if woken || (is_flow(next) && prev != Some(next)) {
                 return SaverChange::Dismiss;
             }
         }
@@ -442,6 +451,32 @@ mod tests {
             p.machine_state(Some(Sleep), Idle, T, false, false),
             SaverChange::Keep
         );
+    }
+
+    #[test]
+    fn a_shot_steam_hot_water_or_a_flush_dismisses_a_showing_saver() {
+        use MachineState::{Espresso, HotWater, HotWaterRinse, Steam};
+        for flow in [Espresso, Steam, HotWater, HotWaterRinse] {
+            let mut p = SaverPresence::new();
+            let mut at = |prev, showing| p.machine_state(prev, flow, T, false, showing);
+            assert_eq!(at(Some(Idle), true), SaverChange::Dismiss, "{flow:?}");
+            // One already running as the link comes up.
+            assert_eq!(at(None, true), SaverChange::Dismiss, "{flow:?}");
+            assert_eq!(at(Some(Idle), false), SaverChange::Keep, "{flow:?}");
+            // A later report of the same flow begins nothing.
+            assert_eq!(at(Some(flow), true), SaverChange::Keep, "{flow:?}");
+            // Its end isn't someone at the machine.
+            assert_eq!(
+                p.machine_state(Some(flow), Idle, T, false, true),
+                SaverChange::Keep
+            );
+            // Straight from the schedule's wake, which alone would keep it up.
+            p.schedule_woke(T);
+            assert_eq!(
+                p.machine_state(Some(Sleep), flow, T, false, true),
+                SaverChange::Dismiss
+            );
+        }
     }
 
     #[test]
