@@ -18,6 +18,7 @@
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import type { Container, StepField, SteamStepTime, StepView } from '#lib/core/crema-core.js';
 	import { ManualKind, StepAdvance, TargetMode, WaterMode } from '#lib/core/crema-core.js';
+	import { recipeEditorBounds } from '#lib/core/bounds.js';
 	import StStepper from '#lib/components/settings/StStepper.svelte';
 	import StSegment from '#lib/components/settings/StSegment.svelte';
 	import StSelect from '#lib/components/settings/StSelect.svelte';
@@ -58,6 +59,8 @@
 		onClose: () => void;
 	} = $props();
 
+	// The core's recipe editor table (#1240), as Android's.
+	const rb = recipeEditorBounds();
 	const unit = $derived(getSettingsStore().current.weightUnit);
 	const Icon = $derived(stepIcon(step.kind));
 	const detail = $derived(step.detail);
@@ -181,12 +184,12 @@
 					/>
 					{#if d.target}
 						{@const t = d.target}
-						<StStepper value={t.g} unit="g" min={1} max={2000} onCommit={(g) => onField({ type: 'target', content: { target: { ...t, g } } })} label="Target grams" />
+						<StStepper value={t.g} unit="g" step={rb.pourG.step} min={rb.pourG.min} max={rb.pourG.max} onCommit={(g) => onField({ type: 'target', content: { target: { ...t, g } } })} label="Target grams" />
 					{/if}
 				</div>
 				<div class="ss-row">
 					<span class="ss-l">Time</span>
-					<StStepper value={d.durationS ?? 0} unit="s" step={5} min={0} max={3600} onCommit={(s) => onField({ type: 'durationS', content: { s: s > 0 ? s : undefined } })} label="Seconds" />
+					<StStepper value={d.durationS ?? 0} unit="s" step={rb.waitS.step} min={rb.waitS.min} max={rb.waitS.max} onCommit={(s) => onField({ type: 'durationS', content: { s: s > 0 ? s : undefined } })} label="Seconds" />
 				</div>
 				<div class="ss-row">
 					<span class="ss-l">Ends</span>
@@ -225,7 +228,7 @@
 				</div>
 				<div class="ss-row">
 					<span class="ss-l">Dose</span>
-					<StStepper value={d.doseG ?? 18} unit="g" step={0.1} decimals={1} min={1} max={40} onCommit={(g) => onField({ type: 'shotDoseG', content: { g } })} label="Dose" />
+					<StStepper value={d.doseG ?? 18} unit="g" step={rb.shotDoseG.step} decimals={1} min={rb.shotDoseG.min} max={rb.shotDoseG.max} onCommit={(g) => onField({ type: 'shotDoseG', content: { g } })} label="Dose" />
 					{#if d.doseG != null}<button class="ss-clear" onclick={() => onField({ type: 'shotDoseG', content: {} })}>Profile's</button>{/if}
 				</div>
 				<div class="ss-row">
@@ -248,10 +251,10 @@
 						<StStepper
 							value={y.value}
 							unit={y.mode === 'grams' ? 'g' : '×'}
-							step={y.mode === 'grams' ? 1 : 0.1}
+							step={y.mode === 'grams' ? rb.shotYieldG.step : rb.shotYieldRatio.step}
 							decimals={y.mode === 'grams' ? 0 : 1}
-							min={y.mode === 'grams' ? 1 : 0.5}
-							max={y.mode === 'grams' ? 500 : 20}
+							min={y.mode === 'grams' ? rb.shotYieldG.min : rb.shotYieldRatio.min}
+							max={y.mode === 'grams' ? rb.shotYieldG.max : rb.shotYieldRatio.max}
 							onCommit={(value) => onField({ type: 'shotYield', content: { yieldTarget: { mode: y.mode, value } as typeof y } })}
 							label="Yield"
 						/>
@@ -259,7 +262,7 @@
 				</div>
 				<div class="ss-row">
 					<span class="ss-l">Temperature</span>
-					<StStepper value={d.tempOffsetC ?? 0} unit="°C ±" step={0.5} decimals={1} min={-10} max={10} onCommit={(c) => onField({ type: 'tempOffsetC', content: { c: c === 0 ? undefined : c } })} label="Offset from the profile" />
+					<StStepper value={d.tempOffsetC ?? 0} unit="°C ±" step={rb.shotTempOffsetC.step} decimals={1} min={rb.shotTempOffsetC.min} max={rb.shotTempOffsetC.max} onCommit={(c) => onField({ type: 'tempOffsetC', content: { c: c === 0 ? undefined : c } })} label="Offset from the profile" />
 				</div>
 			{:else if detail.type === 'water'}
 				{@const d = detail.content}
@@ -276,17 +279,17 @@
 					<StStepper
 						value={d.value}
 						unit={d.mode === WaterMode.Grams ? 'g' : '×'}
-						step={d.mode === WaterMode.Grams ? 5 : 0.5}
+						step={d.mode === WaterMode.Grams ? rb.waterG.step : rb.waterTimesShot.step}
 						decimals={d.mode === WaterMode.Grams ? 0 : 1}
-						min={d.mode === WaterMode.Grams ? 5 : 0.5}
-						max={d.mode === WaterMode.Grams ? 500 : 20}
+						min={d.mode === WaterMode.Grams ? rb.waterG.min : rb.waterTimesShot.min}
+						max={d.mode === WaterMode.Grams ? rb.waterG.max : rb.waterTimesShot.max}
 						onCommit={(value) => onField({ type: 'waterAmount', content: { mode: d.mode, value } })}
 						label="Water"
 					/>
 				</div>
 				<div class="ss-row">
 					<span class="ss-l">Temperature</span>
-					<StStepper value={d.tempC ?? 90} unit="°C" min={40} max={100} onCommit={(c) => onField({ type: 'waterTempC', content: { c } })} label="Water temperature" />
+					<StStepper value={d.tempC ?? 90} unit="°C" step={rb.waterTempC.step} min={rb.waterTempC.min} max={rb.waterTempC.max} onCommit={(c) => onField({ type: 'waterTempC', content: { c } })} label="Water temperature" />
 					{#if d.tempC != null}<button class="ss-clear" onclick={() => onField({ type: 'waterTempC', content: {} })}>Machine's</button>{/if}
 				</div>
 			{:else}

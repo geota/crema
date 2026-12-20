@@ -9205,7 +9205,9 @@ data class RecipeDeviceFacts (
 /// The recipe editor's ranges, a step's fields and a hand brew's: what
 /// both shells' steppers take, and what a recipe import fits a file's
 /// values to (#1240). Each is the wider of the two shells' former ranges,
-/// so no recipe either one saved falls outside it.
+/// except where a field reaches the DE1: there it stops at what the core
+/// already sends or clamps for the machine (the shot's dose and yield, the
+/// Water step's amount, steam). A saved recipe is never rewritten to it.
 @Serializable
 data class RecipeEditorBounds (
 	/// A hand brew's coffee, g.

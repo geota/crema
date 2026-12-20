@@ -243,7 +243,12 @@ pub fn recipe_editor_bounds() -> RecipeEditorBounds {
             q.steam_time_s.max,
             1.0,
         ),
-        steam_temp_c: q.steam_temp_c,
+        // The heater's range is what the core clamps steam to; a recipe's
+        // step moves it in whole degrees, as both editors did.
+        steam_temp_c: StepRange {
+            step: 1.0,
+            ..q.steam_temp_c
+        },
     }
 }
 

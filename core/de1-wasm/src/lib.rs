@@ -4565,6 +4565,14 @@ pub fn profile_editor_bounds_json() -> String {
     de1_domain::profile_editor_bounds_json()
 }
 
+/// The recipe editor's ranges (`RecipeEditorBounds` JSON, #1240): both
+/// editors' steppers, and what an import fits a file to. Applied when the
+/// user edits a field, never to rewrite a saved recipe.
+#[wasm_bindgen(js_name = recipeEditorBoundsJson)]
+pub fn recipe_editor_bounds_json() -> String {
+    de1_domain::recipe_editor_bounds_json()
+}
+
 /// The settings registry (`SettingSpec` rows as JSON), for the web's
 /// registry test (#663).
 #[wasm_bindgen(js_name = settingsRegistryJson)]

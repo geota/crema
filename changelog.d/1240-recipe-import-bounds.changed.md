@@ -1,5 +1,9 @@
 - **A recipe file can't set what the editor wouldn't** — importing a recipe
   keeps its steps, and any profile it brings, inside the ranges the editors
-  take: a 121 s steam becomes 120 s, a 110 °C step 100 °C. The preview lists
-  each change with the old and the new value. A profile you already have is
-  found as the file has it and used as it is.
+  take: a 121 s steam becomes 120 s, a 110 °C profile step 105 °C. The preview
+  lists each change with the old and the new value. A profile you already have
+  is found as the file has it and used as it is.
+- **The recipe editors take the same ranges on web and Android** — and a value
+  sent to the machine stops where the machine's own controls do: a shot's dose
+  5–30 g, a Water step 20–250 g or up to 6 × the shot. A saved recipe outside
+  them keeps its values.
