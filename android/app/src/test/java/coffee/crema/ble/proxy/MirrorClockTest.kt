@@ -54,6 +54,20 @@ class MirrorClockTest {
         assertEquals(1_110L, clock.rebase(660L), "later frames use the lower offset")
     }
 
+    /** #860: a tap says when it was made on the primary's clock, never ahead of it. */
+    @Test
+    fun `the primary's clock now is what it sent plus the time since`() {
+        local = 1_000L
+        assertEquals(null, clock.remoteNow(), "nothing heard yet")
+        clock.rebase(70_000L) // sent 40 ms ago, say
+        local = 3_000L
+        assertEquals(72_000L, clock.remoteNow())
+        clock.rebase(72_040L) // this one took no time
+        assertEquals(72_040L, clock.remoteNow())
+        clock.reset()
+        assertEquals(null, clock.remoteNow(), "a new session hears it again")
+    }
+
     @Test
     fun `after a reset a restarted primary's clock is learnt again`() {
         local = 100_000L
