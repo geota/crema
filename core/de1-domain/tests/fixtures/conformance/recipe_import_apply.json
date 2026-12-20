@@ -68,7 +68,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": "bag:example",
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {
@@ -254,7 +256,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}
@@ -380,7 +384,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}
@@ -580,7 +586,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": "bag:example",
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {
@@ -876,7 +884,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}
@@ -1021,7 +1031,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}
@@ -1232,7 +1244,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}
@@ -1509,7 +1523,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}

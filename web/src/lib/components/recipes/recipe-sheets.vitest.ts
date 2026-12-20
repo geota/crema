@@ -157,6 +157,30 @@ describe('Crema share and import', () => {
 		expect(getRecipeStore().doc(imported.id)?.name).toBe('Example V60');
 	});
 
+	it('a recipe with two profiles brings both, and says which step is skipped', () => {
+		const v2 = (title: string) => ({
+			version: '2', title, notes: '', author: '', beverage_type: 'espresso', target_volume: 0, target_weight: 36,
+			target_volume_count_start: 0, tank_temperature: 0,
+			steps: [{ name: 'Pull', temperature: 92, sensor: 'coffee', pump: 'pressure', transition: 'fast', pressure: 9, seconds: 25, volume: 0 }]
+		});
+		const shot = (id: string) => ({ kind: 'shot', profile: { type: 'profile', id, name: id } });
+		const text = JSON.stringify({
+			format: 'crema.recipe', version: 1, refs: {},
+			profiles: ['a', 'b'].map((id) => ({ id, profile: v2(`Import ${id}`) })),
+			recipe: { v: 1, id: 'recipe:x', name: 'Two shots', steps: [shot('a'), shot('b'), { kind: 'flush', label: 'Flush' }] }
+		});
+		const onImported = vi.fn<(d: RecipeDocJson) => void>();
+		const root = render(RecipeImportSheet, { text, fileName: 'x.crema-recipe.json', onImported });
+		expect(root.querySelector('[data-testid="import-skips"]')?.textContent).toBe(
+			'Step 3 (Flush) is from a newer Crema, so it will be skipped.'
+		);
+		root.querySelector<HTMLButtonElement>('[data-testid="import-apply"]')!.click();
+		flushSync();
+		const steps = onImported.mock.calls[0][0].steps as { profile?: { id: string } }[];
+		const names = steps.slice(0, 2).map((s) => getProfileStore().get(s.profile!.id)?.name);
+		expect(names).toEqual(['Import a', 'Import b']);
+	});
+
 	it('a clash gets "(2)"', () => {
 		const { text, fileName, doc } = shared();
 		getRecipeStore().putDoc(doc);

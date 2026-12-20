@@ -3,7 +3,9 @@
 //!
 //! Both apps hold one drink state with no sequence, so a file keeps the
 //! first Shot, the first Steam and the first Water step, and
-//! [`ShareFormat::detail`] says what it leaves out. Neither app gets the
+//! [`ShareFormat::detail`] says what it leaves out. A row says "everything,
+//! read back exactly" only when this build's own importer does that with the
+//! file, and a file it would refuse isn't offered. Neither app gets the
 //! drinker, the grind or anything else that stays home
 //! ([`crate::recipe_share`]).
 //!
@@ -14,7 +16,8 @@
 //!   step takes decaid's own defaults for the rest. The whole Crema share
 //!   file rides in `context.extras["crema.recipe"]`, which decaid keeps as it
 //!   is; the importer reads it back unless the shot was changed in decaid
-//!   ([`decaid_shot_seal`]).
+//!   ([`decaid_shot_seal`]). Changed notes are taken over; changed steam or
+//!   water settings (against `sent`, the blocks as written) are named.
 //! - **Decenza** (f85c5921, `src/network/shotserver_recipes.cpp`
 //!   `recipeFieldsFromBody`): the body its `POST /api/recipes` takes. Its
 //!   whole-number fields must be integers (Qt reads `100.5` as 0). Water is
@@ -30,7 +33,10 @@ use serde_json::{Value, json};
 use crate::crema_profile::{CremaProfile, from_wire, to_wire};
 use crate::effective_profile::effective_crema_profile;
 use crate::recipe::{ProfileChoice, RecipeDoc, ShotStep, SteamStep, StepKind, WaterStep};
-use crate::recipe_import::{ImportContainer, ImportGrinder, read_profile};
+use crate::recipe_import::{
+    ImportContainer, ImportGrinder, crema_file_profiles, crema_profile_id, read_profile,
+    recipe_import_preview,
+};
 use crate::recipe_rules::{ResolveCup, resolve_steps};
 use crate::recipe_share::{
     ExportInput, ExportPlan, NEEDS_NEWER_CREMA, recipe_export_plan, share_file, stem,
@@ -96,9 +102,9 @@ pub fn recipe_share_formats(
             file,
         }
     };
-    let everything = ".crema-recipe.json \u{b7} everything, read back exactly";
+    let own = crema_detail(doc, &own, &share, profiles).map(|detail| (detail, own));
     Ok(vec![
-        row("crema", "Crema recipe", Ok((everything.into(), own))),
+        row("crema", "Crema recipe", own),
         row(
             "decaid",
             "decaid workflow",
@@ -106,6 +112,66 @@ pub fn recipe_share_formats(
         ),
         row("decenza", "Decenza recipe", cup.and_then(Cup::decenza)),
     ])
+}
+
+/// What the Crema row may say of its file: what the importer does with it.
+///
+/// # Errors
+/// The importer's reason to refuse it; then there is no file to offer.
+fn crema_detail(
+    doc: &Value,
+    file: &ExportPlan,
+    share: &Value,
+    profiles: &[CremaProfile],
+) -> Result<String, String> {
+    let words = match crema_file_profiles(&file.text) {
+        Err(why) if why == NEEDS_NEWER_CREMA => "everything; read by a newer Crema only",
+        Err(why) => return Err(why),
+        Ok(read) => {
+            let steps = share["recipe"]["steps"].as_array();
+            let lost = steps
+                .into_iter()
+                .flatten()
+                .filter(|s| s["kind"] == "shot")
+                .filter_map(crema_profile_id)
+                .any(|id| {
+                    !read.iter().any(|(own, _)| own == id)
+                        && !crate::builtin_profiles().iter().any(|p| p.id == id)
+                });
+            let exact = read.iter().all(|(id, back)| {
+                profiles
+                    .iter()
+                    .find(|p| p.id == *id)
+                    .is_some_and(|p| same_profile(p, back))
+            });
+            if lost {
+                "everything but a profile that isn\u{2019}t on this device"
+            } else if !exact {
+                "everything; some profile numbers are rounded"
+            } else if doc["drinker"].is_string() {
+                "everything but who it\u{2019}s for, read back exactly"
+            } else {
+                "everything, read back exactly"
+            }
+        }
+    };
+    Ok(format!(".crema-recipe.json \u{b7} {words}"))
+}
+
+/// Whether `back` is the user's profile `own` in all but what is each
+/// library's: the ids, the pin, the last use and the built-in tag.
+fn same_profile(own: &CremaProfile, back: &CremaProfile) -> bool {
+    let mut back = back.clone();
+    back.id.clone_from(&own.id);
+    back.source = own.source;
+    back.pinned = own.pinned;
+    back.last_used.clone_from(&own.last_used);
+    for (b, o) in back.segments.iter_mut().zip(&own.segments) {
+        b.id.clone_from(&o.id);
+    }
+    let mut own = own.clone();
+    own.tags.retain(|t| t != "Built-in");
+    back == own
 }
 
 /// [`recipe_share_formats`] over JSON: [`recipe_export_plan`]'s input in, a
@@ -154,6 +220,14 @@ fn number(g: f32) -> Value {
 /// elsewhere can hold and both apps read as "unset" or refuse.
 fn amount(v: Option<f32>) -> Option<f32> {
     v.filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// A steam time in whole seconds, at most what Crema steams for: a longer
+/// one can come from a file.
+fn steam_time(v: Option<f32>) -> Option<u32> {
+    amount(v)
+        .map(|s| s.min(crate::steam_calc::STEAM_TIME_MAX_S))
+        .and_then(whole)
 }
 
 /// `v` as a whole number from 1 to 10 000, or `None`.
@@ -356,7 +430,7 @@ impl<'a> Cup<'a> {
         let mut kept = Vec::new();
         let mut dropped = self.dropped.clone();
         if let Some(s) = self.steam {
-            let time = s.steam_s.and_then(whole);
+            let time = steam_time(s.steam_s);
             let temp = s.steam_temp_c.and_then(whole);
             if time.is_some() || temp.is_some() {
                 kept.push("steam");
@@ -385,6 +459,13 @@ impl<'a> Cup<'a> {
             dropped.insert(0, "order");
         }
         share["shotSeal"] = json!(decaid_shot_seal(&file));
+        let mut sent = json!({});
+        for block in ["steamSettings", "hotWaterData"] {
+            if let Some(written) = file.get(block) {
+                sent[block] = written.clone();
+            }
+        }
+        share["sent"] = sent;
         file["context"]["extras"] = json!({ DECAID_EXTRAS_KEY: share });
         Ok((
             self.detail(&kept, &dropped),
@@ -433,7 +514,7 @@ impl<'a> Cup<'a> {
             if let Some(g) = amount(s.milk_g) {
                 steam["milkWeightG"] = number(g);
             }
-            if let Some(s) = s.steam_s.and_then(whole) {
+            if let Some(s) = steam_time(s.steam_s) {
                 steam["durationSec"] = json!(s);
             }
             if let Some(c) = s.steam_temp_c.and_then(whole) {
@@ -462,10 +543,65 @@ impl<'a> Cup<'a> {
         if self.steam_early {
             dropped.insert(0, "steaming first");
         }
-        Ok((
-            self.detail(&kept, &dropped),
-            self.plan("decenza", "Decenza recipe", &file)?,
-        ))
+        dropped.extend(self.decenza_leaves_out());
+        let mut detail = self.detail(&kept, &dropped);
+        let plan = self.plan("decenza", "Decenza recipe", &file)?;
+        // True of its steam until this build can run it (and of nothing else
+        // it writes).
+        let gated =
+            recipe_import_preview(plan.text.as_bytes(), &crate::ImportLibraryFacts::default())
+                .is_ok_and(|p| p.needs_newer_crema);
+        if gated {
+            detail.push_str("; back in Crema, it says \u{201c}");
+            detail.push_str(NEEDS_NEWER_CREMA);
+            detail.push('\u{201d}');
+        }
+        Ok((detail, plan))
+    }
+
+    /// What a Decenza recipe has no field for, beside the steps.
+    fn decenza_leaves_out(&self) -> Vec<&'static str> {
+        let set = |s: &Option<String>| s.as_ref().is_some_and(|s| !s.trim().is_empty());
+        let doc = self.doc;
+        let kept_steps = || {
+            doc.steps.iter().filter(|s| match &s.kind {
+                StepKind::Shot(k) => self
+                    .shot
+                    .as_ref()
+                    .is_some_and(|own| std::ptr::eq(own.step, k)),
+                StepKind::Steam(k) => self.steam.is_some_and(|own| std::ptr::eq(own, k)),
+                StepKind::Water(k) => self.water.is_some_and(|(own, _)| std::ptr::eq(own, k)),
+                _ => false,
+            })
+        };
+        let bean_profile = self
+            .shot
+            .as_ref()
+            .is_some_and(|s| matches!(s.step.profile, ProfileChoice::BeanProfile { .. }));
+        let milk = self
+            .steam
+            .is_some_and(|s| s.milk.is_some() || s.finish_c.is_some() || s.texture.is_some());
+        let pitcher = self
+            .steam
+            .is_some_and(|s| s.vessel_id.is_some() || s.vessel_snapshot.is_some());
+        [
+            (set(&doc.notes), "notes"),
+            (
+                kept_steps().any(|s| set(&s.label) || set(&s.prep)),
+                "step names and tips",
+            ),
+            (bean_profile, "the bag\u{2019}s own profile"),
+            (milk, "milk type and finish"),
+            (pitcher, "pitcher"),
+            (self.grinder.is_some(), "grinder"),
+            (!doc.grinder_settings.is_empty(), "grinder settings"),
+            (set(&doc.credit) || set(&doc.source_url), "credit"),
+            (doc.icon.is_some(), "icon"),
+            (set(&doc.drinker), "who it\u{2019}s for"),
+        ]
+        .into_iter()
+        .filter_map(|(left_out, what)| left_out.then_some(what))
+        .collect()
     }
 }
 

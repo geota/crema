@@ -111,7 +111,7 @@
               "name": "Example coffee",
               "roaster": "Example roaster"
             },
-            "grinderId": "g1"
+            "grinderId": "grinder"
           },
           "v": 1
         },
@@ -119,11 +119,19 @@
           "containers": [],
           "grinders": [
             {
-              "id": "g1",
+              "id": "grinder",
               "name": "Example grinder",
               "presetId": null
             }
           ]
+        },
+        "sent": {
+          "hotWaterData": {
+            "duration": 30,
+            "flow": 10,
+            "targetTemperature": 75,
+            "volume": 73
+          }
         },
         "shotSeal": "c93affb8b9844a94fb2b973107126748666156e2a7253e2b68be7b49b17e6447",
         "version": 1

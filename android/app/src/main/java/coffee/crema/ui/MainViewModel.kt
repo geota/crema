@@ -802,7 +802,7 @@ class MainViewModel @JvmOverloads constructor(
             val result = coffee.crema.ui.recipes.RecipeShare.apply(
                 { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, preview,
                 recipeId = coffee.crema.core.newRecipeId(),
-                newProfileId = coffee.crema.core.newProfileId(),
+                newProfileIds = List(preview.profileCount) { coffee.crema.core.newProfileId() },
                 nowMs = System.currentTimeMillis(),
             ).getOrElse { notifyUser("Couldn’t import that recipe — ${it.message}"); return@launch }
             // Profiles first: a stored recipe never names a profile that isn't there yet.
