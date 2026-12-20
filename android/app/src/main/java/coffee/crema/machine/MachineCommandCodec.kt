@@ -26,9 +26,10 @@ import coffee.crema.core.wellFormed
  * more:
  * - `machineState IDLE` is both [MachineCommand.Stop] and [MachineCommand.Wake].
  *   It decodes as [MachineCommand.Stop], which applies the same write.
- * - `machineState ESPRESSO` (an older build's debug button) decodes as
- *   [MachineCommand.StartShot], so a relayed shot always goes through the start
- *   sequence. Nothing encodes to it any more.
+ *
+ * A remote's Coffee, Steam and Hot water carry the time they were tapped on
+ * the hub's clock (X61): [encode]'s `tappedMs`, and [Decoded.Valid.tappedMs]
+ * on the hub, which refuses one that is late or comes while its recipe runs.
  *
  * Strings cross to the core as UTF-8, which has no lone surrogates: one
  * (only a peer's escaped JSON can hold one) crosses as U+FFFD, the same
@@ -46,14 +47,21 @@ object MachineCommandCodec {
 
     /** What a primary makes of a relayed control. */
     sealed interface Decoded {
-        data class Valid(val command: MachineCommand.Relayable) : Decoded
+        /** [tappedMs]: when a start ([tapped]) was tapped, on the hub's clock; null for anything else. */
+        data class Valid(val command: MachineCommand.Relayable, val tappedMs: ULong? = null) : Decoded
         data class Invalid(val reason: String) : Decoded
     }
 
     /** [cmd]'s wire form, or null for a machine setting that isn't relayed
-     *  (a remote keeps it read-only, so it never reaches the wire). */
-    fun encode(cmd: MachineCommand.Relayable): Wire? =
-        relayEncodeCommand(cmd.toCore())?.let { Wire(it.method, it.args) }
+     *  (a remote keeps it read-only, so it never reaches the wire). A start
+     *  ([tapped]) says it was tapped at [tappedMs] on the hub's clock: a hub
+     *  refuses one at 0, so leaving it out never starts the machine late. */
+    fun encode(cmd: MachineCommand.Relayable, tappedMs: ULong = 0u): Wire? =
+        relayEncodeCommand(cmd.toCore(startTappedMs = tappedMs))?.let { Wire(it.method, it.args) }
+
+    /** The starts a remote stamps with the time they were tapped (X61). */
+    fun tapped(cmd: MachineCommand.Relayable): Boolean =
+        cmd == MachineCommand.StartShot || cmd == MachineCommand.StartSteam || cmd == MachineCommand.StartHotWater
 
     /**
      * What an accepted control's reply carries (`Frame.ControlOk.result`): a
@@ -82,7 +90,7 @@ object MachineCommandCodec {
      *  ([LocalMachine.unknownReference]) comes after. */
     fun decode(method: String, args: String): Decoded =
         when (val decoded = relayDecodeCommand(method.wellFormed(), args.wellFormed())) {
-            is RelayDecoded.Valid -> Decoded.Valid(decoded.command.toMachineCommand())
+            is RelayDecoded.Valid -> Decoded.Valid(decoded.command.toMachineCommand(), decoded.command.tappedMs())
             is RelayDecoded.Invalid -> Decoded.Invalid(decoded.reason)
         }
 
@@ -95,13 +103,21 @@ object MachineCommandCodec {
     /** The machine states a `machineState` control may carry. */
     val RELAYABLE_STATES: Set<String> by lazy { relayMachineStates().toSet() }
 
-    private fun MachineCommand.Relayable.toCore(): RelayCommand = when (this) {
-        MachineCommand.StartShot -> RelayCommand.StartShot
+    private fun RelayCommand.tappedMs(): ULong? = when (this) {
+        is RelayCommand.StartShot -> tappedMs
+        is RelayCommand.StartSteam -> tappedMs
+        is RelayCommand.StartHotWater -> tappedMs
+        else -> null
+    }
+
+    /** [startTappedMs] is a start's tapped time; a recipe tap carries its own. */
+    private fun MachineCommand.Relayable.toCore(startTappedMs: ULong = 0u): RelayCommand = when (this) {
+        MachineCommand.StartShot -> RelayCommand.StartShot(startTappedMs)
         MachineCommand.Stop -> RelayCommand.Stop
         MachineCommand.Wake -> RelayCommand.Wake
         MachineCommand.Sleep -> RelayCommand.Sleep
-        MachineCommand.StartSteam -> RelayCommand.StartSteam
-        MachineCommand.StartHotWater -> RelayCommand.StartHotWater
+        MachineCommand.StartSteam -> RelayCommand.StartSteam(startTappedMs)
+        MachineCommand.StartHotWater -> RelayCommand.StartHotWater(startTappedMs)
         MachineCommand.StartFlush -> RelayCommand.StartFlush
         MachineCommand.StartSteamRinse -> RelayCommand.StartSteamRinse
         MachineCommand.StartDescale -> RelayCommand.StartDescale
@@ -125,12 +141,12 @@ object MachineCommandCodec {
     }
 
     private fun RelayCommand.toMachineCommand(): MachineCommand.Relayable = when (this) {
-        RelayCommand.StartShot -> MachineCommand.StartShot
+        is RelayCommand.StartShot -> MachineCommand.StartShot
         RelayCommand.Stop -> MachineCommand.Stop
         RelayCommand.Wake -> MachineCommand.Wake
         RelayCommand.Sleep -> MachineCommand.Sleep
-        RelayCommand.StartSteam -> MachineCommand.StartSteam
-        RelayCommand.StartHotWater -> MachineCommand.StartHotWater
+        is RelayCommand.StartSteam -> MachineCommand.StartSteam
+        is RelayCommand.StartHotWater -> MachineCommand.StartHotWater
         RelayCommand.StartFlush -> MachineCommand.StartFlush
         RelayCommand.StartSteamRinse -> MachineCommand.StartSteamRinse
         RelayCommand.StartDescale -> MachineCommand.StartDescale

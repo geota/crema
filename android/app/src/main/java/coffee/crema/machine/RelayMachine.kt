@@ -55,6 +55,9 @@ class RelayMachine(
     private val viewOnly: () -> Boolean = { false },
     /** The hub's name, for "Change on <hub>". */
     private val hubName: () -> String = { "the hub" },
+    /** The hub's clock now (`ProxyTransport.hubNowMs`), null before it sent a
+     *  time: a start says when it was tapped on it (X61). */
+    private val hubNowMs: () -> Long?,
 ) : MachineCommands {
 
     override fun execute(cmd: MachineCommand, onOutcome: (CommandOutcome) -> Unit) {
@@ -77,8 +80,12 @@ class RelayMachine(
                     onOutcome(CommandOutcome.Refused(reason))
                     return
                 }
+                // A start says when it was tapped, read now, before the send waits (X61).
+                val tappedMs = if (MachineCommandCodec.tapped(cmd)) {
+                    hubNowMs()?.coerceAtLeast(0)?.toULong() ?: return refuse(cmd, UNREACHABLE, onOutcome)
+                } else 0uL
                 scope.launch {
-                    val outcome = forward(cmd)
+                    val outcome = forward(cmd, tappedMs)
                     report(cmd, outcome, config = false)
                     onOutcome(outcome)
                 }
@@ -105,10 +112,11 @@ class RelayMachine(
         onOutcome(CommandOutcome.Refused(reason))
     }
 
-    /** Send [cmd] to the primary and map its answer. Reports nothing. */
-    suspend fun forward(cmd: MachineCommand.Relayable): CommandOutcome {
+    /** Send [cmd], a start tapped at [tappedMs] on the hub's clock, to the
+     *  primary and map its answer. Reports nothing. */
+    suspend fun forward(cmd: MachineCommand.Relayable, tappedMs: ULong = 0u): CommandOutcome {
         // A machine setting has no wire form; execute() refuses it before this.
-        val wire = MachineCommandCodec.encode(cmd) ?: return CommandOutcome.Refused("Change on ${hubName()}")
+        val wire = MachineCommandCodec.encode(cmd, tappedMs) ?: return CommandOutcome.Refused("Change on ${hubName()}")
         return when (val reply = send(wire.method, wire.args)) {
             is ControlReply.Ok -> MachineCommandCodec.decodeReply(cmd, reply.result)
             is ControlReply.Err -> CommandOutcome.Refused(reply.reason)

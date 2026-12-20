@@ -10,9 +10,12 @@
 //! more:
 //! - `machineState IDLE` is both [`RelayCommand::Stop`] and
 //!   [`RelayCommand::Wake`]. It decodes as `Stop`, which applies the same write.
-//! - `machineState ESPRESSO` (an older build's debug button) decodes as
-//!   [`RelayCommand::StartShot`], so a relayed shot always goes through the
-//!   start sequence. Nothing encodes to it any more.
+//!
+//! A remote's Coffee, Steam and Hot water carry the time they were tapped,
+//! on the hub's clock (X61): `startShot <ms>`, `machineState STEAM,<ms>` and
+//! `machineState HOT_WATER,<ms>`. The hub refuses one that is late, or comes
+//! while its recipe runs (`CremaCore::hub_relay_start_refusal`); one with no
+//! time, from an older Crema, is refused here.
 //!
 //! [`RelayCommand::SetQc`] has no wire form (relay v4 R4: a remote doesn't
 //! send the Quick Controls machine settings); it is here for its range check,
@@ -31,7 +34,10 @@ use crate::jvm;
 #[derive(Debug, Clone, PartialEq)]
 pub enum RelayCommand {
     /// Start a shot through the hub's start sequence.
-    StartShot,
+    StartShot {
+        /// When it was tapped, on the hub's clock (ms).
+        tapped_ms: u64,
+    },
     /// End whatever the machine is doing.
     Stop,
     /// Wake a sleeping machine: the same request as [`RelayCommand::Stop`].
@@ -39,9 +45,15 @@ pub enum RelayCommand {
     /// Put the machine to sleep.
     Sleep,
     /// Start steam.
-    StartSteam,
+    StartSteam {
+        /// When it was tapped, on the hub's clock (ms).
+        tapped_ms: u64,
+    },
     /// Start hot water.
-    StartHotWater,
+    StartHotWater {
+        /// When it was tapped, on the hub's clock (ms).
+        tapped_ms: u64,
+    },
     /// Start a group flush.
     StartFlush,
     /// Start a steam rinse.
@@ -281,22 +293,46 @@ pub const METHODS: [&str; 17] = [
 
 /// The machine states a `machineState` control may carry (the shells'
 /// `MachineRequest` names), and the command each decodes as.
-const MACHINE_STATES: [(&str, RelayCommand); 9] = [
+const MACHINE_STATES: [(&str, RelayCommand); 6] = [
     ("IDLE", RelayCommand::Stop),
     ("SLEEP", RelayCommand::Sleep),
-    ("STEAM", RelayCommand::StartSteam),
-    ("HOT_WATER", RelayCommand::StartHotWater),
     ("FLUSH", RelayCommand::StartFlush),
     ("STEAM_RINSE", RelayCommand::StartSteamRinse),
     ("DESCALE", RelayCommand::StartDescale),
     ("CLEAN", RelayCommand::StartClean),
-    ("ESPRESSO", RelayCommand::StartShot),
 ];
+
+/// The machine states a `machineState` control may carry with the time it
+/// was tapped, `<state>,<tapped ms>`: the starts a hub refuses when late.
+const TAPPED_STATES: [&str; 2] = ["STEAM", "HOT_WATER"];
 
 /// The machine states a `machineState` control may carry.
 pub fn relayable_states() -> impl Iterator<Item = &'static str> {
-    MACHINE_STATES.iter().map(|(name, _)| *name)
+    MACHINE_STATES
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(TAPPED_STATES)
 }
+
+/// `machineState`'s argument: a state of [`MACHINE_STATES`], or one of
+/// [`TAPPED_STATES`] with its time.
+fn machine_state(args: &str) -> Option<RelayCommand> {
+    if let Some((state, tapped)) = args.split_once(TAP_FIELD) {
+        let tapped_ms = tapped_ms(tapped)?;
+        return match state {
+            "STEAM" => Some(RelayCommand::StartSteam { tapped_ms }),
+            "HOT_WATER" => Some(RelayCommand::StartHotWater { tapped_ms }),
+            _ => None,
+        };
+    }
+    MACHINE_STATES
+        .iter()
+        .find(|(name, _)| *name == args)
+        .map(|(_, cmd)| cmd.clone())
+}
+
+/// What a start with no time, from a Crema before X61, is told.
+const START_WITHOUT_TIME: &str = "Update Crema on this device to start the machine from it";
 
 fn wire(method: &str, args: impl Into<String>) -> Option<Wire> {
     Some(Wire {
@@ -311,11 +347,13 @@ fn wire(method: &str, args: impl Into<String>) -> Option<Wire> {
 #[must_use]
 pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
     match cmd {
-        RelayCommand::StartShot => wire(START_SHOT, ""),
+        RelayCommand::StartShot { tapped_ms } => wire(START_SHOT, tapped_ms.to_string()),
         RelayCommand::Stop | RelayCommand::Wake => wire(MACHINE_STATE, "IDLE"),
         RelayCommand::Sleep => wire(MACHINE_STATE, "SLEEP"),
-        RelayCommand::StartSteam => wire(MACHINE_STATE, "STEAM"),
-        RelayCommand::StartHotWater => wire(MACHINE_STATE, "HOT_WATER"),
+        RelayCommand::StartSteam { tapped_ms } => wire(MACHINE_STATE, format!("STEAM,{tapped_ms}")),
+        RelayCommand::StartHotWater { tapped_ms } => {
+            wire(MACHINE_STATE, format!("HOT_WATER,{tapped_ms}"))
+        }
         RelayCommand::StartFlush => wire(MACHINE_STATE, "FLUSH"),
         RelayCommand::StartSteamRinse => wire(MACHINE_STATE, "STEAM_RINSE"),
         RelayCommand::StartDescale => wire(MACHINE_STATE, "DESCALE"),
@@ -401,15 +439,12 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
         _ => None,
     };
     match method {
-        START_SHOT => no_args(RelayCommand::StartShot),
+        START_SHOT => tapped_ms(args).map(|tapped_ms| RelayCommand::StartShot { tapped_ms }),
         CANCEL_MAINTENANCE => no_args(RelayCommand::CancelMaintenance),
         TARE_SCALE => no_args(RelayCommand::TareScale),
         TARE_DOSE_SCALE => no_args(RelayCommand::TareDoseScale),
         RESET_CUP => reset_cup(args),
-        MACHINE_STATE => MACHINE_STATES
-            .iter()
-            .find(|(name, _)| *name == args)
-            .map(|(_, cmd)| cmd.clone()),
+        MACHINE_STATE => machine_state(args),
         SET_ACTIVE_PROFILE => Some(RelayCommand::SetActiveProfile {
             id: args.to_owned(),
         }),
@@ -436,6 +471,9 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
 /// Why [`parse`] found nothing to run.
 fn parse_refusal(method: &str, args: &str) -> String {
     match method {
+        START_SHOT if args.is_empty() => START_WITHOUT_TIME.to_owned(),
+        START_SHOT => "startShot takes <tapped ms>".to_owned(),
+        MACHINE_STATE if TAPPED_STATES.contains(&args) => START_WITHOUT_TIME.to_owned(),
         MACHINE_STATE => format!("machine state not relayable: {}", jvm::take_utf16(args, 32)),
         SET_STOP_ON_WEIGHT | SET_AUTO_TARE => format!("{method} needs true or false"),
         ADJUST_CUP => "adjustCup needs this cup's changes as JSON".to_owned(),
@@ -468,12 +506,16 @@ fn recipe_tap(args: &str) -> Option<RecipeTap> {
 /// The digits of the largest `u64`.
 const MAX_TAPPED_DIGITS: usize = 20;
 
+/// A tapped time: digits only, and no more than a `u64` has.
+fn tapped_ms(tapped: &str) -> Option<u64> {
+    (tapped.len() <= MAX_TAPPED_DIGITS && tapped.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| tapped.parse().ok())?
+}
+
 /// `<run>,<step>` and the time, in digits only and no more than a `u64` has.
 fn tap_at(place: &str, tapped: &str) -> Option<RecipeTap> {
     let (run, step) = place.split_once(TAP_FIELD)?;
-    let tapped_ms = (tapped.len() <= MAX_TAPPED_DIGITS
-        && tapped.bytes().all(|b| b.is_ascii_digit()))
-    .then(|| tapped.parse().ok())??;
+    let tapped_ms = tapped_ms(tapped)?;
     Some(RecipeTap {
         run: run.to_owned(),
         step: step.to_owned(),
@@ -604,12 +646,12 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
             }
             Some(_) => None,
         },
-        RelayCommand::StartShot
+        RelayCommand::StartShot { .. }
         | RelayCommand::Stop
         | RelayCommand::Wake
         | RelayCommand::Sleep
-        | RelayCommand::StartSteam
-        | RelayCommand::StartHotWater
+        | RelayCommand::StartSteam { .. }
+        | RelayCommand::StartHotWater { .. }
         | RelayCommand::StartFlush
         | RelayCommand::StartSteamRinse
         | RelayCommand::StartDescale

@@ -1525,6 +1525,7 @@ class ProxyController(
             log = appendLog,
             viewOnly = { _state.value.mirrorViewOnly },
             hubName = { _state.value.hubName.ifBlank { host } },
+            hubNowMs = proxy::hubNowMs,
         )
         // Mirror the primary's SCALE (issue 04), roster-driven: attach it only once
         // the primary actually advertises one — no blind scan, so a scaleless primary

@@ -1235,6 +1235,8 @@ class MainViewModel @JvmOverloads constructor(
      */
     private val machineActions = object : MachineActions {
         override fun applyStartShot(): CommandOutcome = session.applyStartShot()
+        override fun relayStartRefusal(tappedMs: ULong): String? =
+            bridge.hubRelayStartRefusal(tappedMs, android.os.SystemClock.elapsedRealtime().coerceAtLeast(0).toULong())
         override fun applyMachineState(request: MachineRequest) = session.applyMachineState(request)
         override fun applyCancelMaintenance() = session.applyCancelMaintenance()
         override fun applyTareScale() = scaleController.applyTareScale()
