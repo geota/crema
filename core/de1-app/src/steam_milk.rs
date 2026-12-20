@@ -780,6 +780,23 @@ impl CremaCore {
         Some(self.pending_step_time(&self.overlay_steam()?))
     }
 
+    /// [`SteamFromMilk::step_time`], with the machine's time held to the
+    /// 120 s cap (A13) where a step's milk gives none: a 0 there, which is
+    /// the machine's longest, is the cap too. The user's own time, for a
+    /// steam outside the recipe, stays as it is.
+    fn step_time(&self, step: &StepAsk) -> StepTime {
+        let mut time = self.steam_milk.step_time(step);
+        let targets = self.user_session.steam_hotwater_targets.as_ref();
+        if let Some(user_s) = targets.map(|t| t.steam_timeout_s)
+            && step.milk.is_some()
+            && time.seconds.is_none()
+            && !(user_s.round() >= 1.0 && user_s <= STEAM_TIME_MAX_S)
+        {
+            time.seconds = Some(STEAM_TIME_MAX_S);
+        }
+        time
+    }
+
     /// The time `pending` asks for, from what the user did to it.
     fn pending_step_time(&self, pending: &PendingSteam) -> StepTime {
         let user = self.steam_milk.step_milk(pending);
@@ -795,7 +812,7 @@ impl CremaCore {
         let weigh = user
             .and_then(|u| u.weigh.as_ref())
             .filter(|_| self.steam_milk.enabled);
-        self.steam_milk.step_time(&StepAsk {
+        self.step_time(&StepAsk {
             milk: pending.milk_g.map(|planned_g| match weigh {
                 Some(w) => AskMilk {
                     grams: w.milk_g,
@@ -872,7 +889,7 @@ impl CremaCore {
     #[must_use]
     pub fn steam_step_preview(&self, step: &SteamStep) -> SteamStepTime {
         let finish_c = step.finish_or_default_c();
-        let time = self.steam_milk.step_time(&StepAsk {
+        let time = self.step_time(&StepAsk {
             milk: step
                 .milk_g
                 .map(|g| self.planned_milk(g, step.vessel_id.as_deref())),

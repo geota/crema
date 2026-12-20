@@ -1188,6 +1188,7 @@ impl CremaCore {
         }
         let open_run = candidate.open_projection();
         self.user_session.recipe_run = Some(candidate);
+        self.drop_left_start();
         self.clock = now;
         Ok(RecipeSessionChange {
             run_id: owner.link.run_id.clone(),
@@ -1496,6 +1497,7 @@ impl CremaCore {
             .map(|_| self.user_session.shot_selections.clone());
         self.user_session.recipe_run =
             Some(RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now)));
+        self.drop_left_start();
         // The last run's step layer comes off through its record first, a
         // recipe with no Shot step included.
         self.recipe_unprepare();
@@ -1766,6 +1768,7 @@ impl CremaCore {
             self.recipe_take_dose_reading();
         }
         self.user_session.recipe_run = Some(candidate);
+        self.drop_left_start();
         if !session_only {
             // Closed: a close that was waiting has been made.
             self.user_session.recipe_close_pending = None;
