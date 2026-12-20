@@ -68,6 +68,9 @@
 //!     steam is hot by the time the shot is done. Arming a recipe warms
 //!     nothing: an armed recipe is often just the machine's resting state
 //!     (Decenza #1782).
+//! - **A top-up's 5 s and the calibration sheet's 120 s** (#848,
+//!   [`crate::steam_timers`]) stand in for all of these, on the same idle
+//!   rule, and give the time back after the steam or when they lapse.
 
 use std::time::Duration;
 
@@ -246,13 +249,16 @@ impl CremaCore {
         let same = |a: f32, b: f32| (a - b).abs() < 0.5;
         // What the read-back shows in the user's place: such a time, or the
         // backstop behind a milk probe (#852).
+        // Behind a top-up or the calibration timer (#848) the shells may still
+        // hold the time from before it, so that one is an echo too.
         let standing = prev.and_then(|p| {
-            let shown = self.effective_steam_timeout(p);
-            (self.steam_time_override().is_some() || !same(shown, p)).then_some(shown)
+            let (shown, under) = (self.effective_steam_timeout(p), self.own_steam_timeout(p));
+            (self.steam_time_override().is_some() || !same(shown, p)).then_some([shown, under])
         });
         let steam_timeout_s = match (prev, standing) {
             (Some(prev), Some(shown))
-                if same(targets.steam_timeout_s, prev) || same(targets.steam_timeout_s, shown) =>
+                if same(targets.steam_timeout_s, prev)
+                    || shown.iter().any(|&s| same(targets.steam_timeout_s, s)) =>
             {
                 prev
             }
@@ -414,8 +420,8 @@ impl CremaCore {
             .unwrap_or(targets.hot_water_temp_c);
         let packet = Self::clamp_shot_settings(ShotSettings {
             steam_temp_c: self.overlaid_steam_temp(targets.steam_temp_c),
-            // A Steam step's time, or one set from milk weight (#847),
-            // stands in for the user's.
+            // A Steam step's time, one set from milk weight (#847), a top-up
+            // or the calibration timer (#848) stands in for the user's.
             steam_timeout_s: self.effective_steam_timeout(targets.steam_timeout_s),
             hot_water_temp_c,
             hot_water_volume_ml: hot_water.wire_volume_ml,

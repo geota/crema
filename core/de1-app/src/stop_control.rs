@@ -462,8 +462,11 @@ impl CremaCore {
             self.emit_wake(out);
             return;
         }
-        if session.mode == ActiveMode::Steam && self.milk_on_return(now) {
-            return;
+        if session.mode == ActiveMode::Steam {
+            self.steam_sooner_on_return(outage, now);
+            if self.milk_on_return(now) {
+                return;
+            }
         }
         let limit = self.machine_timeout(session.mode);
         if outage.is_some_and(|o| o <= limit) {
@@ -654,6 +657,8 @@ impl CremaCore {
     /// and tick.
     pub(crate) fn enforce_owed_stop(&mut self, now: Duration, out: &mut CoreOutput) {
         self.settle_outage_on_time(now, out);
+        // A stop −5 s asked for becomes owed when its time comes (#848).
+        self.steam_stop_when_due(now, out);
         if self.read_only
             || !self.link.state_seen
             || self.outage_check.is_some()

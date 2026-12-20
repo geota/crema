@@ -1078,6 +1078,31 @@ mod steam_step {
         );
     }
 
+    /// A top-up, or a steam on the calibration sheet, counts for no step: the
+    /// next jug's is still to do (#848).
+    #[test]
+    fn a_top_up_and_a_calibration_steam_leave_the_step_pending() {
+        for sheet in [false, true] {
+            let mut core = ready();
+            let _ = state(&mut core, 5, 7, 1_000);
+            let _ = state(&mut core, 2, 0, 9_000);
+            arm(&mut core, json!([by_milk(), pour()]));
+            start(&mut core);
+            let mut out = if sheet {
+                core.set_steam_calibrating(true)
+            } else {
+                core.steam_top_up()
+            };
+            report(&mut core, &mut out, true);
+            assert_eq!(wanted(&core).0, if sheet { 120.0 } else { 5.0 });
+            let _ = state(&mut core, 5, 7, 10_000);
+            let _ = state(&mut core, 2, 0, 16_000);
+            assert_eq!(step_statuses(&core)[0], StepStatus::Current, "{sheet}");
+            let _ = core.set_steam_calibrating(false);
+            assert_eq!(wanted(&core).0, 29.0, "the step's time is back");
+        }
+    }
+
     /// Under 5 s of steam is a purge: the armed run stays armed, its step
     /// pending and its time on the DE1, and the next steam counts.
     #[test]
@@ -1416,3 +1441,7 @@ mod steam_step {
         assert_eq!(core.clock, Duration::from_secs(1));
     }
 }
+
+/// −5 s, Top up 5 s, the calibration timer and Brew's note (#848).
+#[path = "steam_timers_tests.rs"]
+mod timers;

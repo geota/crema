@@ -224,6 +224,21 @@ pub fn steam_seconds(
     finish_c: f32,
     set: &SteamCalibration,
 ) -> Result<f32, SteamCalcError> {
+    steam_seconds_needed(milk_g, flow_ml_s, finish_c, set)
+        .map(|s| s.clamp(STEAM_TIME_MIN_S, STEAM_TIME_MAX_S))
+}
+
+/// [`steam_seconds`] before the clamp: what the milk needs, for "520 g milk
+/// needs 125 s".
+///
+/// # Errors
+/// As [`steam_seconds`].
+pub fn steam_seconds_needed(
+    milk_g: f32,
+    flow_ml_s: f32,
+    finish_c: f32,
+    set: &SteamCalibration,
+) -> Result<f32, SteamCalcError> {
     if !milk_g.is_finite() || milk_g < MILK_MIN_G {
         return Err(SteamCalcError::TooLittle);
     }
@@ -252,8 +267,7 @@ pub fn steam_seconds(
         let flow = key as f32 / 10.0;
         k0 + (k1 - k0) * (flow - f0) / (f1 - f0)
     };
-    let seconds = k * milk_g * (finish_c - FRIDGE_C);
-    Ok(seconds.clamp(STEAM_TIME_MIN_S, STEAM_TIME_MAX_S))
+    Ok(k * milk_g * (finish_c - FRIDGE_C))
 }
 
 /// Who ended a steaming (A11).

@@ -108,8 +108,10 @@ pub struct MeasureView {
 }
 
 /// The milk a vessel holds for steam ([`VesselSlot::milk_weigh`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MilkWeigh {
+    /// The vessel.
+    pub container_id: String,
     /// Grams of milk.
     pub milk_g: f32,
     /// The scale's readings are steady (the 1 s rule).
@@ -1039,6 +1041,7 @@ impl VesselSlot {
             }
         };
         Some(MilkWeigh {
+            container_id: a.id.clone(),
             milk_g,
             steady: self.steady(now).is_some(),
             capacity_g: library
