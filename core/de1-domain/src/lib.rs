@@ -713,6 +713,7 @@ pub use steam_calc::{
     AddPointError, CalibrationPoint, CalibrationSource, DEFAULT_FINISH_C, MAX_STOPS, MILK_MIN_G,
     MachineSteam, STEAM_TIME_MAX_S, STEAM_TIME_MIN_S, SteamCalcError, SteamCalibration,
     SteamCalibrationDoc, SteamStopBy, SteamStopRecord, SteamTime, SteamTimeModel, steam_time,
+    steam_time_needed,
 };
 pub use step_weight::{SKIP_EVIDENCE_MAX_AGE, SKIP_RETRY_AFTER, SKIP_RETRY_MAX, StepWeightExit};
 pub use stolen_serials::{

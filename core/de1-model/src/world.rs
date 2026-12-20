@@ -223,6 +223,12 @@ pub enum Op {
     /// The user taps Start, Next, Skip, End, Pause or Resume on the run's
     /// current step; refused when it doesn't apply.
     RecipeAct(de1_domain::RunActionKind),
+    /// The user taps −5 s on the running Steam card (#848).
+    SteamStopSooner,
+    /// The user taps Top up 5 s (#848); nothing unless it is offered.
+    SteamTopUp,
+    /// The steam calibration sheet opens or closes (#848).
+    SteamCalibrating(bool),
 }
 
 /// The milk [`Op::ArmMilkDrink`]'s Steam step asks for, grams.
@@ -348,6 +354,8 @@ pub struct Coverage {
     /// Steam timeouts the core set that aren't the user's: from a milk weigh
     /// (#847) or a recipe's Steam step (#855).
     pub milk_times: u32,
+    /// Top-ups asked for while offered (#848).
+    pub top_ups: u32,
     /// Packets at a Steam step's heater temperature (#855).
     pub step_temps: u32,
     /// Steam steps a steam counted for (#855).
@@ -2109,6 +2117,24 @@ impl World {
             Op::FlowEstimateStop(on) => self.set_flow_estimate_stop(on),
             Op::MilkSetup => self.milk_setup(),
             Op::ArmMilkDrink => self.arm_milk_drink(),
+            Op::SteamStopSooner => {
+                let out = self.core.steam_stop_sooner();
+                self.ingest(out, Who::User);
+            }
+            Op::SteamTopUp => {
+                let out = self.core.steam_top_up();
+                self.coverage.top_ups += u32::from(
+                    self.core
+                        .steam_from_milk_view()
+                        .top_up
+                        .is_some_and(|t| t != de1_app::SteamTopUp::Offered),
+                );
+                self.ingest(out, Who::User);
+            }
+            Op::SteamCalibrating(open) => {
+                let out = self.core.set_steam_calibrating(open);
+                self.ingest(out, Who::User);
+            }
             Op::RecipeAct(action) => self.recipe_act(action),
             Op::DoseScaleConnect => {
                 if self.dose_pan.is_none() {

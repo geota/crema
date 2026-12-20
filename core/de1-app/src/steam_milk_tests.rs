@@ -504,6 +504,105 @@ fn too_little_over_capacity_or_uncalibrated_writes_nothing() {
     );
 }
 
+/// A DE1 with the time for 142 g set, and the jug lifted.
+fn set_for_142_g() -> CremaCore {
+    let mut core = ready();
+    let _ = weigh(&mut core, 142.0, 1_000);
+    let lifted = hold(&mut core, 0.0, 5_600, 8_000);
+    assert!(packets(&lifted).is_empty(), "a lifted jug keeps the time");
+    assert_eq!(core.steam_from_milk_view().applied_s, Some(32.0));
+    core
+}
+
+/// Milk that gives no time doesn't keep the time of the milk before it: the
+/// user's own 60 s goes back on, once the new milk is steady.
+#[test]
+fn a_weigh_that_gives_no_time_brings_the_users_back() {
+    type Change = fn(&mut CremaCore);
+    let cases: [(SteamMilkStatus, f32, Change); 4] = [
+        (SteamMilkStatus::TooLittle, 40.0, |_| {}),
+        (SteamMilkStatus::OverCapacity, 320.0, |c| {
+            c.set_containers(vec![jug(Some(300.0))]);
+        }),
+        (SteamMilkStatus::NotCalibrated, 142.0, |c| {
+            let _ = c.remove_steam_calibration_point(1);
+        }),
+        // Calibrated for other flows only.
+        (SteamMilkStatus::FlowNotCalibrated, 142.0, |c| {
+            let mut other = point();
+            (other.flow_ml_s, other.at_ms) = (2.5, 2);
+            let _ = c.add_steam_calibration_point(other).unwrap();
+            let _ = c.remove_steam_calibration_point(1);
+        }),
+    ];
+    for (want, milk_g, change) in cases {
+        let mut core = set_for_142_g();
+        change(&mut core);
+        assert_eq!(core.steam_from_milk_view().applied_s, Some(32.0));
+        let placed = place_jug(&mut core, 60_000);
+        let poured = JUG_G + 0.3 + milk_g;
+        let settling = hold(&mut core, poured, 62_800, 63_300);
+        for out in [placed, settling] {
+            assert!(packets(&out).is_empty(), "{want:?}: still settling");
+        }
+        assert_eq!(core.steam_from_milk_view().applied_s, Some(32.0));
+        let out = hold(&mut core, poured, 63_400, 66_000);
+        assert_eq!(status(&core), want);
+        assert_eq!(timeouts(&out), [60.0], "{want:?}");
+        assert!(plain_timeouts(&out).is_empty(), "idle-only");
+        assert_eq!(core.steam_from_milk_view().applied_s, None);
+    }
+}
+
+/// Weighed while the DE1 steams, and lifted again: the user's time goes back
+/// when it is idle, never mid-steam.
+#[test]
+fn the_users_time_comes_back_only_while_idle() {
+    let mut core = set_for_142_g();
+    // Steam starts before the milk is steady.
+    let _ = place_jug(&mut core, 60_000);
+    let _ = state(&mut core, 5, 7, 62_750);
+    let mut out = hold(&mut core, JUG_G + 40.3, 62_800, 66_000);
+    assert_eq!(status(&core), SteamMilkStatus::TooLittle);
+    out.commands
+        .extend(hold(&mut core, 0.0, 66_100, 68_000).commands);
+    assert!(packets(&out).is_empty(), "mid-steam");
+    let out = state(&mut core, 2, 0, 70_000);
+    assert_eq!(timeouts(&out), [60.0]);
+    assert!(stop_records(&out)[0].from_milk, "it ran on the milk's 32 s");
+}
+
+#[test]
+fn an_uncalibrated_flow_brings_the_users_time_back() {
+    // With the jug lifted, and its note gone with the time.
+    let mut core = set_for_142_g();
+    assert!(core.steam_from_milk_view().note.is_some());
+    let out = core.set_steam_flow(2.0);
+    assert_eq!(timeouts(&out), [60.0]);
+    let v = core.steam_from_milk_view();
+    assert_eq!((v.applied_s, v.note), (None, None));
+
+    // With the jug on: the note says why.
+    let mut core = ready();
+    let _ = weigh(&mut core, 142.0, 1_000);
+    let out = core.set_steam_flow(2.0);
+    assert_eq!(timeouts(&out), [60.0]);
+    assert_eq!(
+        core.steam_from_milk_view().note.unwrap().not_set,
+        Some(crate::SteamNotSet::FlowNotCalibrated)
+    );
+
+    // A flow that is calibrated keeps it.
+    let mut core = ready();
+    let mut fast = point();
+    (fast.flow_ml_s, fast.at_ms) = (2.5, 2);
+    let _ = core.add_steam_calibration_point(fast).unwrap();
+    let _ = weigh(&mut core, 142.0, 1_000);
+    let _ = hold(&mut core, 0.0, 5_600, 8_000);
+    assert!(packets(&core.set_steam_flow(2.0)).is_empty());
+    assert_eq!(core.steam_from_milk_view().applied_s, Some(32.0));
+}
+
 #[test]
 fn a_change_of_flow_recomputes() {
     let mut core = ready();
@@ -1129,6 +1228,31 @@ mod steam_step {
         );
     }
 
+    /// A top-up, or a steam on the calibration sheet, counts for no step: the
+    /// next jug's is still to do (#848).
+    #[test]
+    fn a_top_up_and_a_calibration_steam_leave_the_step_pending() {
+        for sheet in [false, true] {
+            let mut core = ready();
+            let _ = state(&mut core, 5, 7, 1_000);
+            let _ = state(&mut core, 2, 0, 9_000);
+            arm(&mut core, json!([by_milk(), pour()]));
+            start(&mut core);
+            let mut out = if sheet {
+                core.set_steam_calibrating(true)
+            } else {
+                core.steam_top_up()
+            };
+            report(&mut core, &mut out, true);
+            assert_eq!(wanted(&core).0, if sheet { 120.0 } else { 5.0 });
+            let _ = state(&mut core, 5, 7, 10_000);
+            let _ = state(&mut core, 2, 0, 16_000);
+            assert_eq!(step_statuses(&core)[0], StepStatus::Current, "{sheet}");
+            let _ = core.set_steam_calibrating(false);
+            assert_eq!(wanted(&core).0, 29.0, "the step's time is back");
+        }
+    }
+
     /// Under 5 s of steam is a purge: the armed run stays armed, its step
     /// pending and its time on the DE1, and the next steam counts.
     #[test]
@@ -1492,3 +1616,7 @@ fn a_refused_backstop_keeps_the_time_the_de1_holds() {
     let _ = core.shot_settings_write_result(&queued[0], false);
     assert_eq!(core.steam_milk.override_s(), Some(32.0));
 }
+
+/// −5 s, Top up 5 s, the calibration timer and Brew's note (#848).
+#[path = "steam_timers_tests.rs"]
+mod timers;

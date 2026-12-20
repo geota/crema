@@ -436,7 +436,12 @@ impl CremaCore {
                 self.flow_proof = 0;
                 self.request_state(MachineState::Idle, Initiator::Core, out);
             }
-            StopState::Honoured { .. } if flowing => session.stop = StopState::Armed,
+            StopState::Honoured { .. } if flowing => {
+                session.stop = StopState::Armed;
+                if steam {
+                    self.steam_milk.timers.resumed();
+                }
+            }
             _ => {}
         }
     }
@@ -654,6 +659,8 @@ impl CremaCore {
     /// and tick.
     pub(crate) fn enforce_owed_stop(&mut self, now: Duration, out: &mut CoreOutput) {
         self.settle_outage_on_time(now, out);
+        // A stop −5 s asked for becomes owed when its time comes (#848).
+        self.steam_stop_when_due(now, out);
         if self.read_only
             || !self.link.state_seen
             || self.outage_check.is_some()

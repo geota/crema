@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
@@ -316,7 +317,7 @@ class De1SubscriptionTest {
     @Test
     fun `a failed settings packet isn't retried after a newer one`() {
         for (newer in listOf(WriteTarget.De1ShotSettingsWhenIdle, WriteTarget.De1ShotSettings)) {
-            val status = Collections.synchronizedList(mutableListOf<String>())
+            val status = CopyOnWriteArrayList<String>()
             val (written, t) = failedWrite(WriteTarget.De1ShotSettings, status) { m, _ ->
                 val guard = if (newer == WriteTarget.De1ShotSettingsWhenIdle) ({ true }) else null
                 assertTrue(m.issue(newer, new, guard)())
@@ -431,7 +432,7 @@ class De1SubscriptionTest {
      *  retry would reach the next link. */
     @Test
     fun `a setting write's retry is dropped once its link has gone`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         val (written, t) = failedWrite(WriteTarget.De1ShotSettings, status) { _, _ -> order.linkLost() }
         assertFalse(written)
         assertEquals(listOf(old.toList()), t.settingsWrites.toList())
@@ -442,7 +443,7 @@ class De1SubscriptionTest {
      *  asked at its turn, right after the newer one landed. */
     @Test
     fun `an older setting write is skipped at its turn once a newer one landed`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         for ((target, guard) in listOf<Pair<WriteTarget, (() -> Boolean)?>>(
             WriteTarget.De1ShotSettings to null,
             WriteTarget.De1ShotSettingsWhenIdle to { true },
@@ -480,7 +481,7 @@ class De1SubscriptionTest {
 
     @Test
     fun `a failed required subscription fails the connect instead of sitting READY`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         val t = FakeTransport(failing = setOf(De1Uuids.SHOT_SAMPLE))
         val m = manager(t, status)
         m.connect(Handle())
@@ -492,7 +493,7 @@ class De1SubscriptionTest {
 
     @Test
     fun `a failed best-effort subscription is skipped`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         val calibration = De1Uuids.SUBSCRIPTIONS.single { !it.required }.characteristic
         val t = FakeTransport(failing = setOf(UUID.fromString(calibration)))
         val m = manager(t, status)
@@ -560,7 +561,7 @@ class De1SubscriptionTest {
     /** decaid and de1app both carry on without it: the probe is an extra. */
     @Test
     fun `a Bengle that refuses its sample keeps the link`() {
-        val status = Collections.synchronizedList(mutableListOf<String>())
+        val status = CopyOnWriteArrayList<String>()
         val t = FakeTransport(failing = setOf(De1Uuids.BENGLE_SAMPLE))
         val m = linked(t, status)
         m.onMachineModel(BENGLE)

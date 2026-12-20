@@ -84,6 +84,7 @@ pub mod steam_milk;
 mod steam_milk_tests;
 #[cfg(test)]
 mod steam_rinse_tests;
+mod steam_timers;
 mod stop_control;
 mod sweep;
 #[cfg(test)]
@@ -150,7 +151,8 @@ pub use shot_start::{
     FLOW_ENTRY_TIMEOUT, GROUP_HEAD_PRESS_WAIT, StartCheck, StartEnd, StartNoticeLine, StartPhase,
     StartRefusal, StartShotResult,
 };
-pub use steam_milk::{SteamMilkStatus, SteamMilkView};
+pub use steam_milk::{SteamMilkNote, SteamMilkStatus, SteamMilkView, SteamNotSet};
+pub use steam_timers::{SteamCalibrating, SteamRunView, SteamTopUp};
 pub use stop_control::AutoStopView;
 use stop_control::{FlowStop, NO_LEGS, StopLegs};
 
@@ -4432,6 +4434,8 @@ impl CremaCore {
         self.drive_profile_sync(&mut out);
         // An idle-only packet's overdue outcome stops holding the others.
         self.expire_idle_settings(&mut out);
+        // A forgotten top-up or calibration sheet gives the timer back.
+        self.expire_steam_timers(&mut out);
         // The packet's backstop: a stale scale, or an input change no
         // notification has carried yet.
         self.drive_shot_settings(&mut out, false);
@@ -4545,6 +4549,8 @@ impl CremaCore {
         // Flow calibration's link state: nothing may be written for, or
         // confirmed by, the link that went (#674).
         self.flow_cal.link_dropped();
+        // What the Steam card showed of that link goes (#848).
+        self.steam_milk_update(&mut out);
         self.gate_read_only(out)
     }
 
@@ -4753,6 +4759,8 @@ impl CremaCore {
         // The wired probe went with the link, and nothing may tick this core
         // again until the next one (#853).
         self.milk_show(&mut out);
+        // So did the calibration sheet's timer (#848).
+        self.steam_milk_update(&mut out);
         self.gate_read_only(out)
     }
 
@@ -4859,6 +4867,7 @@ impl CremaCore {
         let (session, change) = Session::on_state(self.session, info, first_on_link);
         self.session = session;
         if change != SessionChange::Kept {
+            self.steam_milk_session_changed();
             self.quiet_flow = None;
         }
         if info.state == MachineState::Espresso && is_pre_flow(info.substate) {
@@ -7206,6 +7215,8 @@ impl CremaCore {
             let policy_read = register == MmrRegister::GhcInfo;
             if policy_read {
                 self.de1_ghc_info = Some(value);
+                // Whether −5 s and Stop may show (#848).
+                self.steam_milk_update(out);
                 self.settle_ghc_read();
             }
             if register == MmrRegister::CalibrationFlowMultiplier {
@@ -7970,7 +7981,12 @@ impl CremaCore {
                 self.steam_milk_started();
                 self.milk_steam_started(out);
                 // The run claims the Steam step this counts for (§3.9).
-                self.recipe_rowless_started(de1_domain::MachineSession::Steam, self.clock);
+                // A top-up or a calibration steam counts for none (#848).
+                if self.steam_milk.stand_in_s().is_some() {
+                    self.recipe_rowless_lost();
+                } else {
+                    self.recipe_rowless_started(de1_domain::MachineSession::Steam, self.clock);
+                }
                 out.events.push(Event::SteamSessionStarted);
             }
             SteamEvent::Completed(record) => {
