@@ -538,6 +538,11 @@ pub struct RunRecord {
     pub extra: Map<String, Value>,
 }
 
+/// Whether a step with this status did something.
+fn ran(status: PartStatus) -> bool {
+    !matches!(status, PartStatus::Skipped | PartStatus::NotRun)
+}
+
 impl RunRecord {
     /// A recipe with no shot or hand-brew step can have a light summary.
     /// The history caller still checks its canonical linked group is empty.
@@ -593,6 +598,54 @@ impl RunRecord {
         let mut row = self.summary_row_at(duration, doc, 0)?;
         row.run_only = true;
         Some(row)
+    }
+
+    /// The light row of a closed run whose last shot was taken out of it
+    /// (#1225), under `id`: what else ran stays in History. `None` when
+    /// nothing else did. Unlike the rows a closing run gets, it needs no
+    /// readable recipe: the run's own parts say what ran.
+    #[must_use]
+    pub fn row_for_what_is_left(&self, id: String) -> Option<crate::StoredShot> {
+        if self.mirror || !matches!(self.status, RunStatus::Complete | RunStatus::Partial) {
+            return None;
+        }
+        // A shot that is still the run's has a row of its own, or had one
+        // the person deleted.
+        let (index, step_id) = self.parts.iter().enumerate().find_map(|(i, part)| {
+            let (ran, step_id) = match part {
+                RunPart::Known(p) => (
+                    ran(p.status)
+                        && !matches!(
+                            p.detail,
+                            PartDetail::Shot {
+                                shot_id: Some(_),
+                                ..
+                            }
+                        ),
+                    p.step_id.as_str(),
+                ),
+                RunPart::Unknown(v) => (
+                    v.get("status")
+                        .and_then(|s| PartStatus::deserialize(s).ok())
+                        .is_some_and(ran),
+                    v.get("stepId").and_then(Value::as_str).unwrap_or_default(),
+                ),
+            };
+            (ran && !step_id.trim().is_empty()).then_some((i, step_id))
+        })?;
+        let ended = self.light_row_at();
+        let duration = std::time::Duration::from_millis(
+            u64::try_from(ended.saturating_sub(self.started_at)).unwrap_or(0),
+        );
+        let mut row = self.light_row(id, ended, duration, index, step_id)?;
+        row.run_only = true;
+        Some(row)
+    }
+
+    /// When [`Self::row_for_what_is_left`]'s row is listed: where the run ended.
+    #[must_use]
+    pub fn light_row_at(&self) -> i64 {
+        self.ended_at.unwrap_or(self.started_at)
     }
 
     /// The whole-run hand-brew envelope is separate from machine owners.
@@ -798,27 +851,42 @@ impl RunRecord {
         if step.id.trim().is_empty() || doc.steps.iter().filter(|s| s.id == step.id).count() != 1 {
             return None;
         }
+        self.light_row(id.clone(), self.ended_at?, duration, index, &step.id)
+    }
+
+    /// A row with no samples for the whole run, linked at part `index`.
+    fn light_row(
+        &self,
+        id: String,
+        completed_at: i64,
+        duration: std::time::Duration,
+        index: usize,
+        step_id: &str,
+    ) -> Option<crate::StoredShot> {
         let mut row = crate::StoredShot::with_capture_id(
-            u64::try_from(self.ended_at?).ok()?,
+            u64::try_from(completed_at).ok()?,
             crate::ShotRecord {
                 duration,
                 samples: vec![],
             },
-            id.clone(),
+            id,
         );
         row.recipe_name = Some(self.recipe_name.clone());
-        row.recipe_icon = match &doc.icon {
-            Some(icon) => Some(serde_json::to_value(icon).ok()?),
-            None => None,
+        row.recipe_icon = match &self.recipe {
+            RecipeEntry::Doc(doc) => match &doc.icon {
+                Some(icon) => Some(serde_json::to_value(icon).ok()?),
+                None => None,
+            },
+            _ => None,
         };
         row.metadata.drinker = self.drinker.clone();
         // A whole-cup summary uses a real step only as a locator; its
         // reverse link is on the record, never on a fabricated shot part.
         row.run = Some(RunRef {
             run_id: self.id.clone(),
-            step_id: step.id.clone(),
+            step_id: step_id.to_owned(),
             step_no: u32::try_from(index + 1).ok()?,
-            step_count: u32::try_from(doc.steps.len()).ok()?,
+            step_count: u32::try_from(self.parts.len()).ok()?,
         });
         Some(row)
     }

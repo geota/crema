@@ -667,7 +667,7 @@ pub use run_detail::{
 };
 pub use run_history::{
     DetachRunShot, LegacyRunView, clear_detached_run_ref, detach_run_shot, legacy_run_view,
-    legacy_run_view_json, run_add_measurement,
+    legacy_run_view_json, link_owned_shot, reattach_run_shot, run_add_measurement,
 };
 pub use run_record::{
     Measurement, MeasurementBasis, MeasurementEntry, MeasurementSource, PartDetail, PartRecord,

@@ -9,14 +9,14 @@
 //! can't read (a newer build's, or a damaged one) is written back exactly as
 //! it came (opaque run rows).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
 use super::error::{Fail, Result, StoreError};
 use super::faults::Faults;
-use super::write::{Outcome, RowIn, Written, upsert_in};
+use super::write::{Outcome, RowIn, Written, delete_in, upsert_in};
 use super::{Store, TxState};
 
 /// The index columns of one run row, read from its record.
@@ -137,7 +137,8 @@ pub(super) fn merge_runs_in(
             .into_iter()
             .flatten()
         {
-            let Some(shot_id) = p.get("detachedShotId").and_then(Value::as_str) else {
+            let named = |key| p.get(key).and_then(Value::as_str);
+            let Some(shot_id) = named("detachedShotId").or_else(|| named("shotId")) else {
                 continue;
             };
             // A held or deleted shot must not come back because a run was
@@ -149,7 +150,9 @@ pub(super) fn merge_runs_in(
             let Ok(mut shot) = serde_json::from_str::<Value>(&raw) else {
                 continue;
             };
-            if de1_domain::clear_detached_run_ref(&mut shot, &record) {
+            if de1_domain::clear_detached_run_ref(&mut shot, &record)
+                || de1_domain::link_owned_shot(&mut shot, &record)
+            {
                 patches.push(RowIn::new(shot.to_string()));
             }
         }
@@ -167,13 +170,269 @@ pub(super) fn guard_shot_ref(
     let Some(link) = shot.get("run").and_then(de1_domain::RunRef::from_value) else {
         return Ok(false);
     };
-    let record: Option<String> = tx
-        .prepare_cached("SELECT row_json FROM run WHERE id = ?1")?
-        .query_row([&link.run_id], |r| r.get(0))
-        .optional()?;
-    Ok(record
-        .and_then(|r| serde_json::from_str(&r).ok())
+    Ok(readable_run(tx, &link.run_id)?
         .is_some_and(|record| de1_domain::clear_detached_run_ref(shot, &record)))
+}
+
+fn readable_run(conn: &Connection, id: &str) -> rusqlite::Result<Option<Value>> {
+    let raw: Option<String> = conn
+        .prepare_cached("SELECT row_json FROM run WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))
+        .optional()?;
+    Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
+}
+
+/// The run each stored record says owns a shot, by shot id.
+pub(super) type Owners = BTreeMap<String, String>;
+
+/// Reads only the ids: every record is walked, so none is decoded whole.
+fn owners(tx: &Transaction<'_>) -> std::result::Result<Owners, Fail> {
+    #[derive(serde::Deserialize)]
+    struct Parts {
+        id: String,
+        #[serde(default)]
+        parts: Vec<Part>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Part {
+        #[serde(rename = "shotId")]
+        shot_id: Option<String>,
+    }
+    let mut stmt = tx.prepare_cached("SELECT row_json FROM run")?;
+    let mut rows = stmt.query([])?;
+    let mut out = Owners::new();
+    while let Some(row) = rows.next()? {
+        // A record with other shapes here is one `link_owned_shot` refuses.
+        let Ok(run) = serde_json::from_str::<Parts>(&row.get::<_, String>(0)?) else {
+            continue;
+        };
+        for shot in run.parts.into_iter().filter_map(|p| p.shot_id) {
+            out.insert(shot, run.id.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// The other way round: a row with no link gets it back when its run still
+/// owns it, so a backup from while the shot was out doesn't split the pair.
+/// `stored` is the row it replaces; `known` is read once per batch, and only
+/// for a row that isn't here.
+pub(super) fn relink(
+    tx: &Transaction<'_>,
+    shot: &mut Value,
+    stored: Option<&str>,
+    known: &mut Option<Owners>,
+) -> std::result::Result<bool, Fail> {
+    if shot.get("run").is_some_and(|v| !v.is_null()) {
+        return Ok(false);
+    }
+    let run_id = if let Some(stored) = stored {
+        link_of(stored).map(|l| l.run_id)
+    } else {
+        if known.is_none() {
+            *known = Some(owners(tx)?);
+        }
+        crate::derive::row_id(shot)
+            .and_then(|id| known.as_ref()?.get(id))
+            .cloned()
+    };
+    let Some(run_id) = run_id else {
+        return Ok(false);
+    };
+    Ok(readable_run(tx, &run_id)?.is_some_and(|record| de1_domain::link_owned_shot(shot, &record)))
+}
+
+/// A stored row's link.
+pub(super) fn link_of(row_json: &str) -> Option<de1_domain::RunRef> {
+    if !row_json.contains("\"run\"") {
+        return None;
+    }
+    let row: Value = serde_json::from_str(row_json).ok()?;
+    row.get("run").and_then(de1_domain::RunRef::from_value)
+}
+
+/// A run's light "no shot" row goes once one of its shots is linked again,
+/// unless the person wrote on it.
+pub(super) fn drop_run_only_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    run_id: &str,
+) -> std::result::Result<Outcome, Fail> {
+    let Some(record) = readable_run(tx, run_id)? else {
+        return Ok(Outcome::default());
+    };
+    let Ok(run) = de1_domain::RunRecord::from_value(record.clone()) else {
+        return Ok(Outcome::default());
+    };
+    let mut stmt = tx.prepare_cached(
+        "SELECT row_json FROM shot WHERE completed_at = ?1 AND run_only = 1 \
+         AND hold_delete = 0 AND deleted_at IS NULL",
+    )?;
+    let rows = stmt
+        .query_map([run.light_row_at()], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|raw| link_of(raw).is_some_and(|l| l.run_id == run_id))
+        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter(|row| !crate::derive::written_on(row))
+        .filter_map(|row| crate::derive::row_id(&row).map(str::to_owned))
+        .collect();
+    if ids.is_empty() {
+        return Ok(Outcome::default());
+    }
+    for shot_id in record["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.get("shotId")?.as_str())
+    {
+        if live_row(tx, shot_id)?
+            .and_then(|raw| link_of(&raw))
+            .is_some_and(|l| l.run_id == run_id)
+        {
+            let walking = st.walking;
+            return delete_in(tx, st, f, &ids, walking);
+        }
+    }
+    Ok(Outcome::default())
+}
+
+/// Whether History still lists a row of `run_id`: a shot or a hand brew, or
+/// with `or_run_only` the run's own.
+fn has_live_row(conn: &Connection, run_id: &str, or_run_only: bool) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(
+        "SELECT row_json FROM shot WHERE in_recipe = 1 AND run_only <= ?1 \
+         AND hold_delete = 0 AND deleted_at IS NULL",
+    )?;
+    let mut rows = stmt.query([or_run_only])?;
+    while let Some(row) = rows.next()? {
+        if link_of(&row.get::<_, String>(0)?).is_some_and(|l| l.run_id == run_id) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The run-only rows a Replace leaves, by `rid`: a backup from before a run's
+/// last shot was taken out has no such row, but the newer run stays, and
+/// without it nothing in History would show what else ran.
+pub(super) fn kept_by_replace(conn: &Connection) -> rusqlite::Result<BTreeSet<i64>> {
+    let rows = conn
+        .prepare(
+            "SELECT rid, row_json FROM shot WHERE run_only = 1 \
+             AND hold_delete = 0 AND deleted_at IS NULL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    let mut out = BTreeSet::new();
+    for (rid, raw) in rows {
+        let Some(link) = link_of(&raw) else { continue };
+        let shot_out = readable_run(conn, &link.run_id)?.is_some_and(|run| {
+            run["parts"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|p| p["detachedShotId"].is_string()))
+        });
+        if shot_out && !has_live_row(conn, &link.run_id, false)? {
+            out.insert(rid);
+        }
+    }
+    Ok(out)
+}
+
+fn refused(why: impl Into<String>) -> Fail {
+    StoreError::Refused(why.into()).into()
+}
+
+fn live_row(tx: &Transaction<'_>, shot_id: &str) -> std::result::Result<Option<String>, Fail> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT row_json FROM shot WHERE id = ?1 AND hold_delete = 0 AND deleted_at IS NULL",
+        )?
+        .query_row([shot_id], |r| r.get(0))
+        .optional()?)
+}
+
+/// A live shot's row.
+fn live_shot(tx: &Transaction<'_>, shot_id: &str) -> std::result::Result<Value, Fail> {
+    serde_json::from_str(&live_row(tx, shot_id)?.ok_or_else(|| refused("Shot not found"))?)
+        .map_err(|e| refused(e.to_string()))
+}
+
+fn stored_run(tx: &Transaction<'_>, run_id: &str) -> std::result::Result<Value, Fail> {
+    let raw: Option<String> = tx
+        .prepare_cached("SELECT row_json FROM run WHERE id = ?1")?
+        .query_row([run_id], |r| r.get(0))
+        .optional()?;
+    serde_json::from_str(&raw.ok_or_else(|| refused("Run not found"))?)
+        .map_err(|e| refused(e.to_string()))
+}
+
+/// Both records of a detach or its undo.
+fn write_pair(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    plan: &de1_domain::DetachRunShot,
+) -> std::result::Result<Outcome, Fail> {
+    let updated = plan.run.to_string();
+    let c = cols(&updated).map_err(refused)?;
+    if !put_run_in(tx, st, f, &c, &updated)? {
+        return Err(refused("Run changed before this"));
+    }
+    f.hit("detach.run")?;
+    upsert_in(tx, st, f, &[RowIn::new(plan.shot.to_string())])
+}
+
+pub(super) fn detach_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    shot_id: &str,
+    now_ms: i64,
+) -> std::result::Result<Outcome, Fail> {
+    let shot = live_shot(tx, shot_id)?;
+    let link = shot
+        .get("run")
+        .and_then(de1_domain::RunRef::from_value)
+        .ok_or_else(|| refused("Shot has no recipe run"))?;
+    let record = stored_run(tx, &link.run_id)?;
+    let plan = de1_domain::detach_run_shot(shot, record, now_ms).map_err(refused)?;
+    let mut out = write_pair(tx, st, f, &plan)?;
+    // That was the run's last row: what else ran gets one of its own.
+    if !has_live_row(tx, &link.run_id, true)?
+        && let Some(left) = de1_domain::RunRecord::from_value(plan.run)
+            .map_err(|e| refused(e.to_string()))?
+            .row_for_what_is_left(de1_domain::new_shot_id())
+    {
+        let raw = serde_json::to_string(&left).map_err(|e| refused(e.to_string()))?;
+        let added = upsert_in(tx, st, f, &[RowIn::new(raw)])?;
+        out.upserted.extend(added.upserted);
+        out.kinds = out.kinds.union(added.kinds);
+    }
+    Ok(out)
+}
+
+pub(super) fn reattach_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    run_id: &str,
+    shot_id: &str,
+    now_ms: i64,
+) -> std::result::Result<Outcome, Fail> {
+    super::recipe_capture::guard_active_run(tx, run_id)?;
+    let shot = live_shot(tx, shot_id)?;
+    let record = stored_run(tx, run_id)?;
+    let plan = de1_domain::reattach_run_shot(shot, record, now_ms).map_err(refused)?;
+    let out = write_pair(tx, st, f, &plan)?;
+    // The row writer takes out a link that other evidence says is gone. Then
+    // the run must not say it owns the shot.
+    if live_shot(tx, shot_id)?.get("run") != plan.shot.get("run") {
+        return Err(refused("The shot can\u{2019}t be linked again"));
+    }
+    Ok(out)
 }
 
 impl Store {
@@ -208,30 +467,29 @@ impl Store {
     }
 
     /// Detach a positively owned shot from its closed run. Read both truth
-    /// records and apply the domain plan inside the same transaction.
+    /// records and apply the domain plan inside the same transaction. When
+    /// that was the run's last row and something else ran, the run gets a
+    /// light row of its own, which the undo takes away again.
     ///
     /// # Errors
     /// Missing, deleted, held, unreadable or inconsistently linked row/run;
     /// or a store error. Neither record changes on failure.
     pub fn detach_from_run(&mut self, shot_id: &str, now_ms: i64) -> Result<Written> {
         let (out, st) = self.write("detach.commit", "detach.committed", |tx, st, f| {
-            let read: Option<String> = tx.prepare_cached("SELECT row_json FROM shot WHERE id = ?1 AND hold_delete = 0 AND deleted_at IS NULL")?
-                .query_row([shot_id], |r| r.get(0)).optional()?;
-            let raw = read.ok_or_else(|| StoreError::Refused("Shot not found".into()))?;
-            let shot: Value = serde_json::from_str(&raw).map_err(|e| StoreError::Refused(e.to_string()))?;
-            let link = shot.get("run").and_then(de1_domain::RunRef::from_value)
-                .ok_or_else(|| StoreError::Refused("Shot has no recipe run".into()))?;
-            let raw: Option<String> = tx.prepare_cached("SELECT row_json FROM run WHERE id = ?1")?.query_row([&link.run_id], |r| r.get(0)).optional()?;
-            let raw = raw.ok_or_else(|| StoreError::Refused("Run not found".into()))?;
-            let record = serde_json::from_str(&raw).map_err(|e| StoreError::Refused(e.to_string()))?;
-            let plan = de1_domain::detach_run_shot(shot, record, now_ms).map_err(StoreError::Refused)?;
-            let updated = plan.run.to_string();
-            let c = cols(&updated).map_err(StoreError::Refused)?;
-            if !put_run_in(tx, st, f, &c, &updated)? {
-                return Err(StoreError::Refused("Run changed before detach".into()).into());
-            }
-            f.hit("detach.run")?;
-            upsert_in(tx, st, f, &[RowIn::new(plan.shot.to_string())])
+            detach_in(tx, st, f, shot_id, now_ms)
+        })?;
+        Ok(out.written(&st))
+    }
+
+    /// The way back from [`Store::detach_from_run`], against both records as
+    /// they are now, in one transaction.
+    ///
+    /// # Errors
+    /// As [`Store::detach_from_run`], and a shot or run that changed so that
+    /// the shot's place isn't free any more. Neither record changes.
+    pub fn reattach_to_run(&mut self, run_id: &str, shot_id: &str, now_ms: i64) -> Result<Written> {
+        let (out, st) = self.write("detach.commit", "detach.committed", |tx, st, f| {
+            reattach_in(tx, st, f, run_id, shot_id, now_ms)
         })?;
         Ok(out.written(&st))
     }

@@ -100,6 +100,20 @@ pub enum WriteJson {
     },
     /// `mergeRuns` (backup only).
     MergeRuns { records: Vec<String> },
+    /// `detachFromRun`: "Not part of a recipe".
+    #[serde(rename_all = "camelCase")]
+    DetachFromRun {
+        /// The shot.
+        shot_id: String,
+    },
+    /// `reattachToRun`: its Undo.
+    #[serde(rename_all = "camelCase")]
+    ReattachToRun {
+        /// The run the shot was taken out of.
+        run_id: String,
+        /// The shot.
+        shot_id: String,
+    },
     /// `delete`.
     Delete {
         /// The ids.
@@ -123,6 +137,10 @@ impl From<WriteJson> for Write {
         match w {
             WriteJson::Upsert { rows } => Write::Upsert(rows_in(rows)),
             WriteJson::MergeRuns { records } => Write::MergeRuns(records),
+            WriteJson::DetachFromRun { shot_id } => Write::DetachFromRun { shot_id },
+            WriteJson::ReattachToRun { run_id, shot_id } => {
+                Write::ReattachToRun { run_id, shot_id }
+            }
             WriteJson::Delete { ids } => Write::Delete(ids),
             WriteJson::SetLive { live } => Write::SetLive(live),
             WriteJson::P3Migration { text } => Write::P3Migration(text),
