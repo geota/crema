@@ -4549,6 +4549,8 @@ impl CremaCore {
         // Flow calibration's link state: nothing may be written for, or
         // confirmed by, the link that went (#674).
         self.flow_cal.link_dropped();
+        // What the Steam card showed of that link goes (#848).
+        self.steam_milk_update(&mut out);
         self.gate_read_only(out)
     }
 
@@ -4757,6 +4759,8 @@ impl CremaCore {
         // The wired probe went with the link, and nothing may tick this core
         // again until the next one (#853).
         self.milk_show(&mut out);
+        // So did the calibration sheet's timer (#848).
+        self.steam_milk_update(&mut out);
         self.gate_read_only(out)
     }
 

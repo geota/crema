@@ -24,6 +24,11 @@
 //!   user's edit comes through [`CremaCore::set_steam_time`] and always
 //!   wins, an equal time too: the card is manual until the next weigh (a
 //!   change of 1 g or more, or the jug lifted and set down again).
+//! - **No time, no leftover.** A steady weigh that gives no time (too little,
+//!   over capacity, not calibrated) lets go of the time set for the milk
+//!   before it, and the user's own goes back on the idle rule; so does a
+//!   change to a flow that isn't calibrated. Milk that is still settling, and
+//!   a jug lifted, keep it.
 //! - **Debounced** to the vessel's 1 s steady rule, and written only when the
 //!   whole-second time changes.
 //! - **Eco (A9).** A new steady weigh that gives a time from a real
@@ -100,9 +105,9 @@ pub enum SteamMilkStatus {
     NoMilk,
     /// Milk is on, not steady yet.
     Weighing,
-    /// Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G): the timer is left alone.
+    /// Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G): the user's own time.
     TooLittle,
-    /// More milk than the jug holds: no write.
+    /// More milk than the jug holds: the user's own time.
     OverCapacity,
     /// No calibration on this DE1 (or its serial isn't known yet).
     NotCalibrated,
@@ -217,6 +222,8 @@ impl SteamMilkView {
 struct Applied {
     seconds: f32,
     milk_g: f32,
+    /// The steam flow it was worked out for, ml/s.
+    flow_ml_s: f32,
     at: Duration,
     /// The DE1 took it. A change to the backstop behind it
     /// ([`crate::milk_probe`]) that the DE1 then refuses doesn't undo that.
@@ -391,7 +398,6 @@ impl SteamFromMilk {
         self.weigh_gone = false;
         self.lift_owed = false;
         self.steady_at = [None, None];
-        self.last_view = None;
         self.note = None;
         self.note_due = false;
         self.note_next = None;
@@ -401,7 +407,7 @@ impl SteamFromMilk {
     /// [`CremaCore::reset`]: a new link, and no steam session either.
     pub(crate) fn link_lost(&mut self) {
         self.new_link(None, false);
-        self.timers.session_gone();
+        self.timers.reset();
         self.steam_stop = None;
         self.steam_start = None;
         self.steam_link = None;
@@ -422,6 +428,19 @@ impl SteamFromMilk {
                 None => Some(&self.unnamed),
             },
             serial => self.doc.machines.get(&serial.to_string()),
+        }
+    }
+
+    /// With no steady milk to work it out again: the time set goes when the
+    /// flow has moved to one that isn't calibrated, and its note with it.
+    fn drop_at_uncalibrated_flow(&mut self) {
+        if let Some(a) = self.applied
+            && let Some(flow) = self.flow_ml_s.filter(|&f| f != a.flow_ml_s)
+            && steam_time(a.milk_g, flow, DEFAULT_FINISH_C, &self.calibration()).is_err()
+        {
+            self.applied = None;
+            self.note = None;
+            self.note_next = None;
         }
     }
 
@@ -861,6 +880,7 @@ impl CremaCore {
             self.steam_milk_on_weigh(&w, flow, can_write, &mut time)
         } else {
             self.steam_milk.weigh_gone = true;
+            self.steam_milk.drop_at_uncalibrated_flow();
             SteamMilkStatus::NoMilk
         };
         let seconds = time.map(|t| t.seconds);
@@ -876,11 +896,14 @@ impl CremaCore {
                 self.map_steam_event(event, out);
             }
         }
-        // A new time (or the user's back) goes out now, on the idle DE1: the
-        // tracker changes its own only when it can write. A Steam step's
-        // may change any time; the packet keeps the DE1's until it is idle.
-        if self.steam_milk.override_s() != before {
-            debug_assert!(can_write, "a steam-timeout change only while idle");
+        // A new time goes out now, on the idle DE1: the tracker sets one only
+        // when it can write. The user's back, and a Steam step's, may come any
+        // time; the packet keeps the DE1's until it is idle.
+        if let Some(set) = self.steam_milk.override_s() {
+            debug_assert!(
+                can_write || before == Some(set),
+                "a time from milk is set only while idle"
+            );
         }
         if self.steam_time_override() != before_any {
             self.drive_shot_settings(out, false);
@@ -1062,6 +1085,7 @@ impl CremaCore {
         time: &mut Option<SteamTime>,
     ) -> SteamMilkStatus {
         if !w.steady {
+            self.steam_milk.drop_at_uncalibrated_flow();
             return SteamMilkStatus::Weighing;
         }
         let now = self.clock;
@@ -1072,17 +1096,26 @@ impl CremaCore {
             // It owes an eco lift if it gives a time.
             t.lift_owed = true;
         }
-        if w.capacity_g.is_some_and(|c| w.milk_g > c) {
-            return SteamMilkStatus::OverCapacity;
-        }
-        let Some(flow) = flow else {
-            return SteamMilkStatus::FlowNotCalibrated;
+        let found = if w.capacity_g.is_some_and(|c| w.milk_g > c) {
+            Err(SteamMilkStatus::OverCapacity)
+        } else if let Some(flow) = flow {
+            steam_time(w.milk_g, flow, DEFAULT_FINISH_C, &calibration)
+                .map(|found| (flow, found))
+                .map_err(|e| match e {
+                    SteamCalcError::TooLittle => SteamMilkStatus::TooLittle,
+                    SteamCalcError::NotCalibrated => SteamMilkStatus::NotCalibrated,
+                    SteamCalcError::OutOfRange => SteamMilkStatus::FlowNotCalibrated,
+                })
+        } else {
+            Err(SteamMilkStatus::FlowNotCalibrated)
         };
-        let found = match steam_time(w.milk_g, flow, DEFAULT_FINISH_C, &calibration) {
+        let (flow_ml_s, found) = match found {
             Ok(found) => found,
-            Err(SteamCalcError::TooLittle) => return SteamMilkStatus::TooLittle,
-            Err(SteamCalcError::NotCalibrated) => return SteamMilkStatus::NotCalibrated,
-            Err(SteamCalcError::OutOfRange) => return SteamMilkStatus::FlowNotCalibrated,
+            Err(status) => {
+                // The time set was for other milk: the user's own goes back.
+                t.applied = None;
+                return status;
+            }
         };
         let s = whole(found.seconds);
         *time = Some(SteamTime {
@@ -1093,6 +1126,7 @@ impl CremaCore {
             return SteamMilkStatus::Manual;
         }
         if let Some(a) = t.applied.as_mut().filter(|a| a.seconds == s) {
+            a.flow_ml_s = flow_ml_s;
             if new {
                 // The same time, for this milk now.
                 (a.milk_g, a.at) = (w.milk_g, now);
@@ -1105,6 +1139,7 @@ impl CremaCore {
         t.applied = Some(Applied {
             seconds: s,
             milk_g: w.milk_g,
+            flow_ml_s,
             at: now,
             landed: false,
         });

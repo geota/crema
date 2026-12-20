@@ -436,7 +436,12 @@ impl CremaCore {
                 self.flow_proof = 0;
                 self.request_state(MachineState::Idle, Initiator::Core, out);
             }
-            StopState::Honoured { .. } if flowing => session.stop = StopState::Armed,
+            StopState::Honoured { .. } if flowing => {
+                session.stop = StopState::Armed;
+                if steam {
+                    self.steam_milk.timers.resumed();
+                }
+            }
             _ => {}
         }
     }
@@ -462,11 +467,8 @@ impl CremaCore {
             self.emit_wake(out);
             return;
         }
-        if session.mode == ActiveMode::Steam {
-            self.steam_sooner_on_return(outage, now);
-            if self.milk_on_return(now) {
-                return;
-            }
+        if session.mode == ActiveMode::Steam && self.milk_on_return(now) {
+            return;
         }
         let limit = self.machine_timeout(session.mode);
         if outage.is_some_and(|o| o <= limit) {
