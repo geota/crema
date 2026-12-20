@@ -557,13 +557,9 @@ fun PhoneHistoryScreen(
                     else -> filtered.indexOf(k)?.let(layout::itemOfRow)
                 }
             }
-            coffee.crema.ui.TrackVisibleRows(filtered, listState) { item ->
-                when (val it = layout.itemAt(item)) {
-                    is coffee.crema.history.DayLayout.Item.Row -> it.index
-                    else -> layout.itemAt((item + 1).coerceAtMost(layout.size - 1)).let { n -> (n as? coffee.crema.history.DayLayout.Item.Row)?.index ?: 0 }
-                }
-            }
+            coffee.crema.ui.TrackVisibleRows(filtered, listState, layout::nearestRow)
             coffee.crema.ui.RevealRow(filtered, listState, if (detail == null) reveal else null, toItem = layout::itemOfRow) { reveal = null }
+            val runRows = coffee.crema.ui.recipes.rememberRunRows(vm, filtered, listState, ui, layout::nearestRow)
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -595,6 +591,7 @@ fun PhoneHistoryScreen(
                             } else {
                                 PhoneShotRow(
                                     shot = shot,
+                                    recipe = runRows[shot.id],
                                     syncing = shot.id in ui.sharing.uploadingShotIds,
                                     pip = uploadPipFor(ui.sharing.uploadTargets[shot.id].orEmpty()),
                                     weightUnit = ui.weightUnit,
@@ -703,6 +700,8 @@ private fun PhoneStatTile(label: String, value: String, modifier: Modifier = Mod
 @Composable
 private fun PhoneShotRow(
     shot: HistoryRow,
+    /** What the row says about the recipe it came from; null = it came from none. */
+    recipe: coffee.crema.core.RunRowView?,
     syncing: Boolean,
     /** Cloud status across every enabled destination. */
     pip: UploadPip = UploadPip.Local,
@@ -728,14 +727,14 @@ private fun PhoneShotRow(
         if (selecting) RowCheck(picked)
         // The sparkline slot: the row's stored spark (#310 P4a), drawn from the
         // DE1 telemetry or a guided brew's weight curve; else the method mark
-        // tile (issue #10).
+        // tile (issue #10). A recipe's row wears its recipe's mark instead, as drawn.
         val spark = remember(shot.summary.spark) { coffee.crema.history.decodeSpark(shot.summary.spark) }
         val sparkModifier = Modifier
             .width(58.dp)
             .height(36.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceContainer)
-        if (spark != null) {
+        if (spark != null && recipe == null) {
             coffee.crema.ui.components.ShotSparkChart(
                 spark = spark,
                 insetDp = 3f,
@@ -744,17 +743,22 @@ private fun PhoneShotRow(
                 modifier = sparkModifier,
             )
         } else {
-            RowMethodMark(shot.methodOf)
+            RowMethodMark(recipe?.method ?: shot.methodOf)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                val rowName = coffee.crema.history.shotTitle(shot)
-                Text(
-                    (if (shot.isManualLog) "$rowName · logged" else rowName) + if (shot.pinned) " · pinned" else "",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                val marks = (if (shot.isManualLog) " · logged" else "") + if (shot.pinned) " · pinned" else ""
+                val nameStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                if (recipe != null) {
+                    coffee.crema.ui.recipes.RunRowTitle(recipe, marks, nameStyle, Modifier.weight(1f).padding(end = 8.dp))
+                } else {
+                    Text(
+                        coffee.crema.history.shotTitle(shot) + marks,
+                        style = nameStyle,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Text(
                     // Compact-relative per-row time (issue 43), replacing the HH:mm
                     // clock — matches tablet/web vocabulary. Day-section headers
@@ -765,7 +769,8 @@ private fun PhoneShotRow(
                 )
             }
             // Bean + the grind it was pulled at (issue #16); no line without either.
-            shot.beanGrindLine?.let {
+            recipe?.parts?.let { coffee.crema.ui.recipes.RunRowParts(it) }
+            (if (recipe != null) coffee.crema.ui.recipes.runRowLine(recipe, shot) else shot.beanGrindLine)?.let {
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,
@@ -793,16 +798,21 @@ private fun PhoneShotRow(
                     starDp = 11,
                     emptyTint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
                 )
-                RowMono(shotRatioLabel(shot) ?: "—")
-                // Filter brews speak water-in where espresso speaks yield
-                // (issue #10) — never a dash next to a 1:16 ratio.
-                val rowOut = if (shot.methodOf != null && shot.methodOf != "espresso") {
-                    shot.waterG ?: shot.yieldG
+                val runTime = recipe?.time
+                if (runTime != null) {
+                    RowMono(runTime)
                 } else {
-                    shot.yieldG
+                    RowMono(shotRatioLabel(shot) ?: "—")
+                    // Filter brews speak water-in where espresso speaks yield
+                    // (issue #10) — never a dash next to a 1:16 ratio.
+                    val rowOut = if (shot.methodOf != null && shot.methodOf != "espresso") {
+                        shot.waterG ?: shot.yieldG
+                    } else {
+                        shot.yieldG
+                    }
+                    RowMono(rowOut?.let { convertWeight(it, weightUnit).let { m -> "${m.value}${m.unit}" } } ?: shot.estimateLabel(weightUnit) ?: "—")
+                    RowMono(if (shot.durationMs > 0) formatShotDuration(shot.durationMs).replace(" ", "") else "—")
                 }
-                RowMono(rowOut?.let { convertWeight(it, weightUnit).let { m -> "${m.value}${m.unit}" } } ?: shot.estimateLabel(weightUnit) ?: "—")
-                RowMono(if (shot.durationMs > 0) formatShotDuration(shot.durationMs).replace(" ", "") else "—")
             }
         }
         when {

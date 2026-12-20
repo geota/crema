@@ -1,6 +1,7 @@
 package coffee.crema.ui
 
 import android.app.Application
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertAny
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
@@ -17,6 +18,7 @@ import coffee.crema.core.StageMark
 import coffee.crema.history.Stage2Rule
 import coffee.crema.history.StoredShot
 import coffee.crema.persist.SafeFile
+import coffee.crema.ui.recipes.RunRows
 import coffee.crema.ui.recipes.RunSection
 import coffee.crema.ui.recipes.RunSectionActions
 import coffee.crema.ui.recipes.RunSectionCard
@@ -194,6 +196,57 @@ class RunSectionVmTest {
         assertEquals(id, vm.ui.value.activeRecipeId)
         assertEquals(listOf("brew"), nav)
     }
+
+    private val tea = """{"id":"run:2","recipeId":"recipe:tea","recipeName":"Tea","recipe":{"v":1,"id":"recipe:tea","name":"Tea","createdAt":1,"updatedAt":1,"steps":[
+        {"id":"s_steep001","kind":"steep","seconds":180}]},"startedAt":1000,"endedAt":221000,"updatedAt":221000,"status":"complete","parts":[]}"""
+
+    private fun rows(vm: MainViewModel, vararg ids: String) =
+        runBlocking { vm.runRows(ids.map { VmHarness.library(vm).findShot(it)!! }) }
+
+    @Test fun `each row says which recipe made it, and the first shot what the milk did`() {
+        val vm = session()
+        val views = rows(vm, "shot-2", "shot-1", "shot-old")
+        assertEquals(listOf("Flat white", "Flat white", "Flat white"), listOf("shot-1", "shot-2", "shot-old").map { views.getValue(it).name })
+        assertEquals("+ milk 152 g · 33 s", views.getValue("shot-1").parts)
+        assertNull(views.getValue("shot-2").parts)
+        assertEquals(listOf("2 of 3"), views.getValue("shot-2").tags.map { it.text })
+        assertEquals("guided, before recipes", views.getValue("shot-old").note)
+        VmHarness.onMain("delete") { vm.deleteBrewRecipe(id) }
+        assertEquals(listOf("1 of 3", "recipe deleted"), rows(vm, "shot-1").getValue("shot-1").tags.map { it.text })
+    }
+
+    @Test fun `a row asks in whole blocks around the screen`() {
+        assertEquals(0 until 64, RunRows.range(0, 9, 500))
+        assertEquals(0 until 96, RunRows.range(40, 51, 500))
+        assertEquals(448 until 500, RunRows.range(481, 499, 500))
+        assertTrue(RunRows.range(0, 0, 0).isEmpty())
+    }
+
+    private fun list(phone: Boolean) {
+        val vm = session()
+        runBlocking {
+            val history = VmHarness.library(vm).historyStoreForTest
+            assertTrue(history.restoreRuns(listOf(tea)))
+            assertTrue(history.save(listOf(StoredShot(id = "shot-tea", completedAtMs = 1_700_003_000_000, durationMs = 0, profileId = null, profileName = null, recipeName = "Tea", runOnly = true, drinker = "Sam", run = Json.parseToJsonElement("""{"runId":"run:2","stepCount":1}""")))))
+        }
+        VmHarness.idleUntil("the tea") { vm.ui.value.history["shot-tea"] != null }
+        compose.setContent {
+            // Its own list memory: another test's open shot stays there.
+            androidx.compose.runtime.CompositionLocalProvider(LocalListMemory provides remember { ListMemory() }) {
+                coffee.crema.ui.theme.CremaTheme {
+                    if (phone) coffee.crema.ui.phone.PhoneHistoryScreen(vm, {}, {}) else coffee.crema.ui.screens.HistoryScreen(vm, {}, {})
+                }
+            }
+        }
+        compose.waitUntil(10_000) { VmHarness.idle(); compose.onAllNodesWithTag("run-row-parts", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodes(hasText("+ milk 152 g · 33 s")).assertAny(hasText("Example profile", substring = true))
+        compose.onAllNodes(hasText("Tea · Sam") and hasText("A recipe run · no shot")).assertCountEquals(1)
+        compose.onAllNodes(hasText("Tea · Sam") and hasText("3 min 40 s")).assertCountEquals(1)
+        compose.onAllNodes(hasText("Tea · Sam") and hasText("—")).assertCountEquals(0)
+    }
+
+    @Test @Config(qualifiers = "w411dp-h1600dp-xhdpi") fun `a phone's rows show the recipe`() = list(true)
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `a tablet's rows show the recipe`() = list(false)
 
     @Test @Config(qualifiers = "w411dp-h891dp-xhdpi") fun `on a phone the section opens the run's other shot and makes it again`() = walk(true)
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `on a tablet the section opens the run's other shot and makes it again`() = walk(false)

@@ -890,6 +890,21 @@ class MainViewModel @JvmOverloads constructor(
         null
     }
 
+    /** What [rows] say about the recipes they came from (§4.6, #1224), by row id. */
+    suspend fun runRows(rows: List<coffee.crema.history.ShotRow>): Map<String, coffee.crema.core.RunRowView> = try {
+        val units = coffee.crema.core.ViewUnits(weight = _ui.value.weightUnit, temp = _ui.value.tempUnit)
+        val recipes = guided.recipeDetailRows()
+        val ids = rows.mapNotNull { coffee.crema.ui.recipes.runIdOf(it.run) }.distinct()
+        val runs = if (ids.isEmpty()) emptyList() else library.runsJson(ids)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            coffee.crema.ui.recipes.RunRows.views({ f, j -> coffee.crema.core.recipeCall(f, j) }, rows, runs, recipes, units)
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyMap()
+    }
+
     private suspend fun coreShotRowOrNull(id: String): String? = try {
         library.coreShotRow(id)
     } catch (e: kotlinx.coroutines.CancellationException) {
