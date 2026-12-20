@@ -1777,6 +1777,17 @@ pub fn bag_prompt_arm_ms() -> u32 {
     de1_domain::PROMPT_ARM_MS
 }
 
+/// What a Brew Steam, Hot water or Flush tap does (X60): a `ModeTapInput`
+/// JSON in, a `ModeTap` JSON out. A Stop always goes; a start does nothing
+/// for a second after a run ends. See [`de1_domain::mode_tap`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn mode_tap_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::mode_tap_json(&input_json).map_err(crema_err)
+}
+
 /// The profile library as a view model (#623): `{ profiles: ProfileRow[],
 /// hiddenIds: string[], query: ProfileLibraryQuery }` JSON in, a
 /// `ProfileLibraryView` JSON (ids in display order, status and facet chips)

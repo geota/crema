@@ -14,6 +14,10 @@
 	 * The chip is a single button. The HANDOFF spec says "tap to start,
 	 * again to cancel" — the same click handler fires from any state, the
 	 * orchestrator decides whether to request the mode or return to Idle.
+	 *
+	 * A tap acts on what the chip showed when it was touched (X60): a run
+	 * can end, or start at the group head, between the touch and the
+	 * release. A keyboard click acts on what the focused chip shows.
 	 */
 	import Icon from '#lib/icons/Icon.svelte';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -50,9 +54,22 @@
 		label: string;
 		/** Sub-label (e.g. `'148 °C · 8 s'` or `'In progress'`). */
 		sub?: string;
-		/** Click handler. Caller decides start-vs-cancel from `active`. */
-		onTap?: () => void;
+		/**
+		 * Click handler, with whether the chip showed its run's Stop (`active`)
+		 * when it was touched. The caller decides start-vs-cancel from it.
+		 */
+		onTap?: (showedStop: boolean) => void;
 	} = $props();
+
+	/** What the chip showed at pointer-down; a pointer click acts on that alone. */
+	let pressedActive: boolean | null = null;
+
+	function click(e: MouseEvent): void {
+		const keyboard = e.detail === 0;
+		const showed = keyboard ? active : (pressedActive ?? active);
+		pressedActive = null;
+		onTap?.(showed);
+	}
 </script>
 
 <button
@@ -66,7 +83,13 @@
 	class:is-cold={!atTemperature}
 	disabled={!ready}
 	aria-label={active ? `Cancel ${label}` : `Start ${label}`}
-	onclick={() => onTap?.()}
+	onpointerdown={() => (pressedActive = active)}
+	onpointercancel={() => (pressedActive = null)}
+	onpointerleave={(e) => {
+		// Dragged off while held; a touch leaves only after its release.
+		if (e.buttons) pressedActive = null;
+	}}
+	onclick={click}
 >
 	<Icon name={icon} weight="duotone" aria-hidden="true" />
 	<span class="mc-chip-text">

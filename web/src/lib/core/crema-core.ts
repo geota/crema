@@ -7976,6 +7976,17 @@ export interface ModeInfo {
 	name: string;
 }
 
+/** [`mode_tap`]'s input. */
+export interface ModeTapInput {
+	/** The button showed its run's Stop when it was touched. */
+	showedStop: boolean;
+	/**
+	 * How long ago the machine last left a run, ms, on the shell's
+	 * monotonic clock; `null` when no run has ended since the app started.
+	 */
+	sinceRunEndMs?: number;
+}
+
 /**
  * Everything the resolution consumes, all optional — a shell fills in
  * what it has. `machine_*` fields come from the DE1 itself (`None`
@@ -13800,6 +13811,16 @@ export enum MmrRegister {
 	 * [`target_milk_temp_raw`] and [`target_milk_temp_from_raw`].
 	 */
 	TargetMilkTemp = "TargetMilkTemp",
+}
+
+/** What a Brew button's tap does. */
+export enum ModeTap {
+	/** Stop the run (an Idle request). */
+	Stop = "stop",
+	/** Start the button's run. */
+	Start = "start",
+	/** Nothing: a run ended too recently for a start. */
+	Nothing = "nothing",
 }
 
 /** Why a run stopped before the end of its work, with the rows it applied kept. */

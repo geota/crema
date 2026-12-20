@@ -4,8 +4,10 @@
 		resolveModeTargets as wasmResolveModeTargets,
 		steam_at_temperature as wasmSteamAtTemperature,
 		group_at_temperature as wasmGroupAtTemperature,
+		modeTapJson,
 	} from '#lib/wasm/de1_wasm.js';
-	import type { GrinderSyncSettings, ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
+	import type { GrinderSyncSettings, ModeTapInput, ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
+	import { ModeTap } from '#lib/core/crema-core.js';
 	import { onMount, tick, untrack } from 'svelte';
 	import Icon from '#lib/icons/Icon.svelte';
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
@@ -290,18 +292,30 @@
 	// head lights the matching button and waits for the press. Brew looks
 	// the same whatever the machine; the core words a slow start.
 
-	/** Tap handlers — write RequestedState; cancel returns to Idle. */
+	/** The recipe runner's Steam step: write RequestedState; cancel returns to Idle. */
 	function tapSteam(): void {
 		void appCtx().app?.requestMachineState(MachineState.Steam);
 	}
-	function tapWater(): void {
-		void appCtx().app?.requestMachineState(MachineState.HotWater);
-	}
-	function tapFlush(): void {
-		void appCtx().app?.requestMachineState(MachineState.HotWaterRinse);
-	}
 	function cancelMode(): void {
 		void appCtx().app?.requestMachineState(MachineState.Idle);
+	}
+	/**
+	 * A Steam, Hot water or Flush chip's tap (X60): it does what the chip
+	 * showed when touched, `showedStop` for its run's Stop. The core's
+	 * `mode_tap` decides: a Stop always goes at once, and a start does
+	 * nothing for a second after a run ends. `mode` is the chip's run.
+	 */
+	function modeTap(mode: MachineState, showedStop: boolean): void {
+		const ended = ui.runEndedAt;
+		const input: ModeTapInput = ended === null ? { showedStop } : { showedStop, sinceRunEndMs: performance.now() - ended };
+		let tap: ModeTap;
+		try {
+			tap = JSON.parse(modeTapJson(JSON.stringify(input))) as ModeTap;
+		} catch {
+			tap = showedStop ? ModeTap.Stop : ModeTap.Nothing;
+		}
+		if (tap === ModeTap.Stop) cancelMode();
+		else if (tap === ModeTap.Start) void appCtx().app?.requestMachineState(mode);
 	}
 
 	// ── Unit preferences (real — the lib/settings store) ─────────────────
@@ -2748,7 +2762,7 @@
 		icon="cloud"
 		label="Steam"
 		sub={probeChipSub ?? (phoneLayout.current ? phoneChipSubs.steam : steamChipSub)}
-		onTap={() => modeState === 'steaming' ? cancelMode() : tapSteam()}
+		onTap={(stop) => modeTap(MachineState.Steam, stop)}
 	/>
 	{/if}
 	{#if !manual || !phoneLayout.current}
@@ -2760,7 +2774,7 @@
 		icon="drop"
 		label={phoneLayout.current ? 'Water' : 'Hot water'}
 		sub={phoneLayout.current ? phoneChipSubs.water : waterChipSub}
-		onTap={() => modeState === 'dispensing' ? cancelMode() : tapWater()}
+		onTap={(stop) => modeTap(MachineState.HotWater, stop)}
 	/>
 	{/if}
 	{#if !manual}
@@ -2772,7 +2786,7 @@
 		icon="sparkle"
 		label="Flush"
 		sub={phoneLayout.current ? phoneChipSubs.flush : flushChipSub}
-		onTap={() => modeState === 'flushing' ? cancelMode() : tapFlush()}
+		onTap={(stop) => modeTap(MachineState.HotWaterRinse, stop)}
 	/>
 	{/if}
 {/snippet}

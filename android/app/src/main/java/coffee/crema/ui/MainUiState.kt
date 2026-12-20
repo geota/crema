@@ -102,6 +102,10 @@ data class MainUiState(
     /** Monotonic ms when the DE1 entered the current service mode (Steam /
      *  HotWater / HotWaterRinse), or null when no service mode is running. */
     val modeStartedAtMs: Long? = null,
+    /** Monotonic ms when the DE1 last left a run (a shot, steam, hot water or
+     *  a flush), or null when none has ended since the app started. Brew's
+     *  Steam, Hot water and Flush start nothing for a second after (X60). */
+    val runEndedAtMs: Long? = null,
     /**
      * The DE1's pre-formatted firmware label (e.g. `"v1.0.142 (API 4)"`), or
      * null until the machine's `Version` characteristic reply arrives.

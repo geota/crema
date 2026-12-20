@@ -125,6 +125,7 @@ pub mod load_verdict;
 pub mod maintenance;
 pub mod milk_lead;
 pub mod milk_stop;
+pub mod mode_tap;
 pub mod mode_targets;
 pub mod oauth_callback;
 pub mod pour_averages;
@@ -530,6 +531,7 @@ pub use milk_stop::{
     MilkStopCause, MilkStopConfig, MilkStopFire, MilkStopPath, MilkStopState, MilkStopWait,
     MilkTarget, ProbeBinding, ProbeSource, SteamEnd, StopOutcome, choose_path, probe_backstop_s,
 };
+pub use mode_tap::{MODE_START_HOLD_MS, ModeTap, ModeTapInput, mode_tap, mode_tap_json};
 pub use mode_targets::{
     ModeTargetInputs, ModeTargets, READY_TOLERANCE_C, group_at_temperature, resolve_mode_targets,
     steam_at_temperature,
