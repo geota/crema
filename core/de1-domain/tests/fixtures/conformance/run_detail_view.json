@@ -1,0 +1,866 @@
+{
+	"cases": [
+		{
+			"expected": {
+				"deleted": false,
+				"deletedAt": null,
+				"facts": [
+					"3 min 10 s"
+				],
+				"madeAs": null,
+				"makeAgain": "recipe:example",
+				"name": "Flat white",
+				"partial": false,
+				"parts": [
+					{
+						"note": null,
+						"number": 1,
+						"shotId": "shot:1",
+						"title": "Shot",
+						"value": [
+							{
+								"quiet": false,
+								"text": "Example profile"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "18.1 g weighed → 36.4 g"
+							},
+							{
+								"quiet": false,
+								"text": " "
+							},
+							{
+								"quiet": true,
+								"text": "(asked 1:2)"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "29 s"
+							}
+						],
+						"kind": "shot"
+					},
+					{
+						"note": "Oat",
+						"number": 2,
+						"shotId": null,
+						"title": "Steam",
+						"value": [
+							{
+								"quiet": false,
+								"text": "152 g weighed"
+							},
+							{
+								"quiet": false,
+								"text": " "
+							},
+							{
+								"quiet": true,
+								"text": "(asked 130 g)"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "ran 33 s"
+							}
+						],
+						"kind": "steam"
+					}
+				],
+				"status": "Complete"
+			},
+			"input": {
+				"library": [
+					{
+						"id": "recipe:example",
+						"name": "Flat white"
+					}
+				],
+				"run": {
+					"endReason": "done",
+					"endedAt": 191000,
+					"id": "run:1",
+					"parts": [
+						{
+							"kind": "shot",
+							"shotId": "shot:1",
+							"status": "done",
+							"stepId": "s_shot0001"
+						},
+						{
+							"kind": "steam",
+							"ranS": 33.2,
+							"status": "done",
+							"stepId": "s_steam001",
+							"weighedG": 151.6
+						}
+					],
+					"recipe": {
+						"createdAt": 1,
+						"id": "recipe:example",
+						"name": "Flat white",
+						"steps": [
+							{
+								"doseG": 18,
+								"id": "s_shot0001",
+								"kind": "shot",
+								"profile": {
+									"id": "p",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"yieldTarget": {
+									"mode": "ratio",
+									"value": 2
+								}
+							},
+							{
+								"id": "s_steam001",
+								"kind": "steam",
+								"milk": "oat",
+								"milkG": 130
+							}
+						],
+						"updatedAt": 1,
+						"v": 1
+					},
+					"recipeId": "recipe:example",
+					"recipeName": "Flat white",
+					"startedAt": 1000,
+					"status": "complete"
+				},
+				"shots": [
+					{
+						"id": "shot:1",
+						"metadata": {
+							"dose": 18.1,
+							"doseSource": "scale",
+							"yieldOut": 36.4
+						},
+						"profileName": "Example profile",
+						"record": {
+							"duration": 29400,
+							"samples": []
+						},
+						"yieldTarget": 36.0
+					}
+				]
+			},
+			"name": "A shot and its milk, asked against measured"
+		},
+		{
+			"expected": {
+				"deleted": false,
+				"deletedAt": null,
+				"facts": [
+					"3 min 10 s"
+				],
+				"madeAs": null,
+				"makeAgain": "recipe:example",
+				"name": "Flat white",
+				"partial": false,
+				"parts": [
+					{
+						"note": null,
+						"number": 1,
+						"shotId": "shot:1",
+						"title": "Shot",
+						"value": [
+							{
+								"quiet": false,
+								"text": "Example profile"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "0.64 oz weighed → 1.28 oz"
+							},
+							{
+								"quiet": false,
+								"text": " "
+							},
+							{
+								"quiet": true,
+								"text": "(asked 1:2 · this cup 1.59 oz)"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "29 s"
+							}
+						],
+						"kind": "shot"
+					},
+					{
+						"note": "Oat",
+						"number": 2,
+						"shotId": null,
+						"title": "Steam",
+						"value": [
+							{
+								"quiet": false,
+								"text": "5.36 oz weighed"
+							},
+							{
+								"quiet": false,
+								"text": " "
+							},
+							{
+								"quiet": true,
+								"text": "(asked 4.59 oz)"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "ran 33 s"
+							}
+						],
+						"kind": "steam"
+					}
+				],
+				"status": "Complete"
+			},
+			"input": {
+				"library": [
+					{
+						"id": "recipe:example",
+						"name": "Flat white"
+					}
+				],
+				"run": {
+					"endReason": "done",
+					"endedAt": 191000,
+					"id": "run:1",
+					"parts": [
+						{
+							"kind": "shot",
+							"shotId": "shot:1",
+							"status": "done",
+							"stepId": "s_shot0001"
+						},
+						{
+							"kind": "steam",
+							"ranS": 33.2,
+							"status": "done",
+							"stepId": "s_steam001",
+							"weighedG": 151.6
+						}
+					],
+					"recipe": {
+						"createdAt": 1,
+						"id": "recipe:example",
+						"name": "Flat white",
+						"steps": [
+							{
+								"doseG": 18,
+								"id": "s_shot0001",
+								"kind": "shot",
+								"profile": {
+									"id": "p",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"yieldTarget": {
+									"mode": "ratio",
+									"value": 2
+								}
+							},
+							{
+								"id": "s_steam001",
+								"kind": "steam",
+								"milk": "oat",
+								"milkG": 130
+							}
+						],
+						"updatedAt": 1,
+						"v": 1
+					},
+					"recipeId": "recipe:example",
+					"recipeName": "Flat white",
+					"startedAt": 1000,
+					"status": "complete"
+				},
+				"shots": [
+					{
+						"id": "shot:1",
+						"metadata": {
+							"dose": 18.1,
+							"doseSource": "scale",
+							"yieldOut": 36.4
+						},
+						"profileName": "Example profile",
+						"record": {
+							"duration": 29400,
+							"samples": []
+						},
+						"yieldTarget": 45.0
+					}
+				],
+				"units": {
+					"temp": "F",
+					"weight": "oz"
+				}
+			},
+			"name": "This cup's own yield, in ounces"
+		},
+		{
+			"expected": {
+				"deleted": false,
+				"deletedAt": null,
+				"facts": [
+					"ended early",
+					"3 min 10 s"
+				],
+				"madeAs": null,
+				"makeAgain": "recipe:example",
+				"name": "Flat white",
+				"partial": true,
+				"parts": [
+					{
+						"note": null,
+						"number": 1,
+						"shotId": "shot:1",
+						"title": "Shot",
+						"value": [
+							{
+								"quiet": false,
+								"text": "Example profile"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "18.1 g weighed → 36.4 g"
+							},
+							{
+								"quiet": false,
+								"text": " "
+							},
+							{
+								"quiet": true,
+								"text": "(asked 1:2)"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "29 s"
+							}
+						],
+						"kind": "shot"
+					},
+					{
+						"note": "The run was ended before this step",
+						"number": 2,
+						"shotId": null,
+						"title": "Steam",
+						"value": [
+							{
+								"quiet": true,
+								"text": "Not run"
+							}
+						],
+						"kind": "steam"
+					}
+				],
+				"status": "Partial"
+			},
+			"input": {
+				"library": [
+					{
+						"id": "recipe:example",
+						"name": "Flat white"
+					}
+				],
+				"run": {
+					"endReason": "ended",
+					"endedAt": 191000,
+					"id": "run:1",
+					"parts": [
+						{
+							"kind": "shot",
+							"shotId": "shot:1",
+							"status": "done",
+							"stepId": "s_shot0001"
+						},
+						{
+							"kind": "steam",
+							"status": "notRun",
+							"stepId": "s_steam001"
+						}
+					],
+					"recipe": {
+						"createdAt": 1,
+						"id": "recipe:example",
+						"name": "Flat white",
+						"steps": [
+							{
+								"doseG": 18,
+								"id": "s_shot0001",
+								"kind": "shot",
+								"profile": {
+									"id": "p",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"yieldTarget": {
+									"mode": "ratio",
+									"value": 2
+								}
+							},
+							{
+								"id": "s_steam001",
+								"kind": "steam",
+								"milk": "oat",
+								"milkG": 130
+							}
+						],
+						"updatedAt": 1,
+						"v": 1
+					},
+					"recipeId": "recipe:example",
+					"recipeName": "Flat white",
+					"startedAt": 1000,
+					"status": "partial"
+				},
+				"shots": [
+					{
+						"id": "shot:1",
+						"metadata": {
+							"dose": 18.1,
+							"doseSource": "scale",
+							"yieldOut": 36.4
+						},
+						"profileName": "Example profile",
+						"record": {
+							"duration": 29400,
+							"samples": []
+						},
+						"yieldTarget": 36.0
+					}
+				]
+			},
+			"name": "A partial run says why the milk didn't run"
+		},
+		{
+			"expected": {
+				"deleted": true,
+				"deletedAt": 1700000000000,
+				"facts": [
+					"3 min 10 s"
+				],
+				"madeAs": "Shot 18 → 36 g, then Steam 130 g milk",
+				"makeAgain": null,
+				"name": "Flat white",
+				"partial": false,
+				"parts": [
+					{
+						"note": "Its shot isn’t in History any more",
+						"number": 1,
+						"shotId": null,
+						"title": "Shot",
+						"value": [
+							{
+								"quiet": true,
+								"text": "Done"
+							}
+						],
+						"kind": "shot"
+					},
+					{
+						"note": "Oat",
+						"number": 2,
+						"shotId": null,
+						"title": "Steam",
+						"value": [
+							{
+								"quiet": false,
+								"text": "152 g weighed"
+							},
+							{
+								"quiet": false,
+								"text": " "
+							},
+							{
+								"quiet": true,
+								"text": "(asked 130 g)"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "ran 33 s"
+							}
+						],
+						"kind": "steam"
+					}
+				],
+				"status": "Complete"
+			},
+			"input": {
+				"library": [
+					{
+						"deletedAt": 1700000000000,
+						"id": "recipe:example",
+						"name": "Flat white"
+					}
+				],
+				"run": {
+					"endReason": "done",
+					"endedAt": 191000,
+					"id": "run:1",
+					"parts": [
+						{
+							"kind": "shot",
+							"shotId": "shot:1",
+							"status": "done",
+							"stepId": "s_shot0001"
+						},
+						{
+							"kind": "steam",
+							"ranS": 33.2,
+							"status": "done",
+							"stepId": "s_steam001",
+							"weighedG": 151.6
+						}
+					],
+					"recipe": {
+						"createdAt": 1,
+						"id": "recipe:example",
+						"name": "Flat white",
+						"steps": [
+							{
+								"doseG": 18,
+								"id": "s_shot0001",
+								"kind": "shot",
+								"profile": {
+									"id": "p",
+									"name": "Example profile",
+									"type": "profile"
+								},
+								"yieldTarget": {
+									"mode": "ratio",
+									"value": 2
+								}
+							},
+							{
+								"id": "s_steam001",
+								"kind": "steam",
+								"milk": "oat",
+								"milkG": 130
+							}
+						],
+						"updatedAt": 1,
+						"v": 1
+					},
+					"recipeId": "recipe:example",
+					"recipeName": "Flat white",
+					"startedAt": 1000,
+					"status": "complete"
+				}
+			},
+			"name": "A deleted recipe, and a shot that is gone"
+		},
+		{
+			"expected": {
+				"deleted": false,
+				"deletedAt": null,
+				"facts": [
+					"3 min 10 s",
+					"ratio 1:16.2 of a 16.5 g dose"
+				],
+				"madeAs": null,
+				"makeAgain": "recipe:example",
+				"name": "V60",
+				"partial": false,
+				"parts": [
+					{
+						"note": "Running total",
+						"number": 1,
+						"shotId": null,
+						"title": "Bloom",
+						"value": [
+							{
+								"quiet": false,
+								"text": "51 g"
+							},
+							{
+								"quiet": false,
+								"text": " "
+							},
+							{
+								"quiet": true,
+								"text": "(target 50 g)"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "0:45"
+							}
+						],
+						"kind": "bloom"
+					},
+					{
+						"note": "Running total",
+						"number": 2,
+						"shotId": null,
+						"title": "Pour",
+						"value": [
+							{
+								"quiet": false,
+								"text": "268 g"
+							},
+							{
+								"quiet": false,
+								"text": " "
+							},
+							{
+								"quiet": true,
+								"text": "(target 264 g)"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "1:10"
+							}
+						],
+						"kind": "pour"
+					},
+					{
+						"note": null,
+						"number": 3,
+						"shotId": null,
+						"title": "Drawdown",
+						"value": [
+							{
+								"quiet": false,
+								"text": "1:49"
+							},
+							{
+								"quiet": false,
+								"text": " "
+							},
+							{
+								"quiet": true,
+								"text": "(about 1:45)"
+							}
+						],
+						"kind": "drawdown"
+					}
+				],
+				"status": "Complete"
+			},
+			"input": {
+				"library": [
+					{
+						"id": "recipe:example",
+						"name": "Flat white"
+					}
+				],
+				"run": {
+					"endReason": "done",
+					"endedAt": 191000,
+					"id": "run:1",
+					"parts": [
+						{
+							"kind": "manual",
+							"reachedG": 51,
+							"status": "done",
+							"stepId": "s_bloom001",
+							"tookS": 45.4
+						},
+						{
+							"kind": "manual",
+							"reachedG": 268,
+							"status": "done",
+							"stepId": "s_pour0001",
+							"tookS": 70
+						},
+						{
+							"kind": "manual",
+							"status": "done",
+							"stepId": "s_draw0001",
+							"tookS": 109
+						}
+					],
+					"recipe": {
+						"brew": {
+							"doseG": 15,
+							"method": "pourover",
+							"water": {
+								"mode": "ratio",
+								"value": 16
+							}
+						},
+						"createdAt": 1,
+						"id": "recipe:example",
+						"name": "V60",
+						"steps": [
+							{
+								"durationS": 45,
+								"id": "s_bloom001",
+								"kind": "bloom",
+								"target": {
+									"g": 45,
+									"mode": "total"
+								}
+							},
+							{
+								"id": "s_pour0001",
+								"kind": "pour",
+								"target": {
+									"g": 240,
+									"mode": "total"
+								}
+							},
+							{
+								"advance": "manual",
+								"durationS": 105,
+								"id": "s_draw0001",
+								"kind": "drawdown"
+							}
+						],
+						"updatedAt": 1,
+						"v": 1
+					},
+					"recipeId": "recipe:example",
+					"recipeName": "V60",
+					"resolvedBrew": {
+						"doseFrom": "typed",
+						"doseG": 16.5,
+						"factor": 1.1,
+						"method": "pourover",
+						"ratio": 16,
+						"tempC": null,
+						"waterG": 264
+					},
+					"startedAt": 1000,
+					"status": "complete"
+				}
+			},
+			"name": "A hand brew at another dose"
+		},
+		{
+			"expected": {
+				"deleted": false,
+				"deletedAt": null,
+				"facts": [
+					"Guided, before recipes"
+				],
+				"madeAs": null,
+				"makeAgain": "recipe:office",
+				"name": "Office AeroPress",
+				"partial": false,
+				"parts": [
+					{
+						"note": null,
+						"number": 1,
+						"shotId": null,
+						"title": "Step 1",
+						"value": [
+							{
+								"quiet": true,
+								"text": "target 40 g"
+							},
+							{
+								"quiet": false,
+								"text": " · "
+							},
+							{
+								"quiet": false,
+								"text": "0:30"
+							}
+						],
+						"kind": "instruction"
+					},
+					{
+						"note": null,
+						"number": 2,
+						"shotId": null,
+						"title": "Step 2",
+						"value": [
+							{
+								"quiet": false,
+								"text": "1:00"
+							}
+						],
+						"kind": "instruction"
+					}
+				],
+				"status": null
+			},
+			"input": {
+				"library": [
+					{
+						"id": "recipe:office",
+						"name": "Office AeroPress"
+					}
+				],
+				"row": {
+					"brewSeries": {
+						"stageMarks": [
+							{
+								"elapsedMs": 0,
+								"stepIndex": 0,
+								"targetWaterG": 40
+							},
+							{
+								"elapsedMs": 30000,
+								"stepIndex": 1
+							}
+						]
+					},
+					"id": "shot:1",
+					"recipeName": "Office AeroPress",
+					"record": {
+						"duration": 90000
+					}
+				}
+			},
+			"name": "A guided brew from before recipes"
+		},
+		{
+			"expected": null,
+			"input": {
+				"row": {
+					"id": "shot:1"
+				}
+			},
+			"name": "A row with no recipe has no section"
+		}
+	],
+	"fn": "run_detail_view"
+}
