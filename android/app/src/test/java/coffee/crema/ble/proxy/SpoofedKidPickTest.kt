@@ -73,6 +73,7 @@ class SpoofedKidPickTest {
         val remote = controller("remote")
         val peers = MutableStateFlow<List<Peer>>(emptyList())
         remote.overridePeers(peers)
+        saveFreeHubPort(ApplicationProvider.getApplicationContext<Application>().filesDir)
         hub.setHubMode(true)
         runBlocking { eventually(what = "the hub listening") { lines.any { "LAN relay listening" in it } } }
         val port = lines.first { "LAN relay listening" in it }.substringAfterLast(":").toInt()

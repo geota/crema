@@ -98,7 +98,8 @@ class RelayCloseBoundsTest {
             RelayRig.defaultHub(), trust, closeTimeoutMs = closeTimeoutMs,
             serve = { l, _ -> served.complete(l); awaitCancellation() },
         )
-        val server = LanRelayServer(handler = { ws, address ->
+        private val wantedPort = freeHubPort()
+        val server = LanRelayServer(requestedPort = wantedPort, handler = { ws, address ->
             val s = StallableWs(ws)
             sockets += s
             acceptor.accept(s, address)
@@ -108,7 +109,7 @@ class RelayCloseBoundsTest {
 
         /** Admit one remote, then stall the hub's writes to it with one send in flight (holding the wire's lock). */
         fun start(): StallableWs = runBlocking {
-            port = server.start()
+            port = server.startOnOwnPort(wantedPort)
             val link = ReconnectingClientLink("ws://127.0.0.1:$port${LanRelayServer.PATH}", scope, remote, hubKeys.publicKey())
             link.events().filterIsInstance<LinkEvent.SessionStarted>().first()
             val hubLink = served.await()
