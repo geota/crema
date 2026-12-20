@@ -26,6 +26,11 @@ class RunTakeOut(
     /** The last one's message, with Undo. */
     val undo: StateFlow<UndoNotice?> = _undo.asStateFlow()
 
+    private val _failed = MutableStateFlow<UndoNotice?>(null)
+    /** An edit that failed without a reason to give, with Try again. */
+    val failed: StateFlow<UndoNotice?> = _failed.asStateFlow()
+    private var retry: (() -> Unit)? = null
+
     private class Out(val seq: Long, val runId: String, val shotId: String)
 
     private var last: Out? = null
@@ -52,6 +57,19 @@ class RunTakeOut(
         _undo.update { it?.takeIf { n -> n.seq != seq } }
     }
 
+    fun tryAgain(seq: Long) {
+        val again = retry?.takeIf { _failed.value?.seq == seq } ?: return
+        dropFailed(seq)
+        again()
+    }
+
+    /** The message for [seq] went without Try again. */
+    fun dropFailed(seq: Long) {
+        if (_failed.value?.seq != seq) return
+        _failed.value = null
+        retry = null
+    }
+
     private fun edit(failed: String, write: suspend () -> Unit, done: () -> Unit = {}) {
         scope.launch {
             try {
@@ -61,7 +79,12 @@ class RunTakeOut(
                 throw e
             } catch (e: Exception) {
                 log("$failed: ${e.message}")
-                notify(if (e is HistoryDbException.Refused) "$failed: ${e.detail}" else "$failed. Try again in a moment.")
+                if (e is HistoryDbException.Refused) {
+                    notify("$failed: ${e.detail}")
+                } else {
+                    retry = { edit(failed, write, done) }
+                    _failed.value = UndoNotice("$failed.", ++seq)
+                }
             }
         }
     }

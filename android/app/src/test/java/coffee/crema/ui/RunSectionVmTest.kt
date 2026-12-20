@@ -259,6 +259,25 @@ class RunSectionVmTest {
         assertEquals(1, own(vm).size)
     }
 
+    @Test fun `a take-out that can't be written now offers Try again`() {
+        val vm = oneShotSession()
+        val line = said(vm, "shot-9")!!
+        val history = VmHarness.library(vm).historyStoreForTest
+        val heads = history.recipeHeadPending
+        history.recipeHeadPending = { true }
+        VmHarness.onMain("take out") { vm.runTakeOut.start(VmHarness.library(vm).findShot("shot-9")!!, line) }
+        VmHarness.idleUntil("it failed") { vm.runTakeOut.failed.value != null }
+        val notice = vm.runTakeOut.failed.value!!
+        assertEquals("Couldn’t take the shot out of its recipe.", notice.message)
+        assertEquals(link, VmHarness.library(vm).findShot("shot-9")!!.run)
+        assertNull(vm.runTakeOut.undo.value)
+        history.recipeHeadPending = heads
+        VmHarness.onMain("try again") { vm.runTakeOut.tryAgain(notice.seq) }
+        VmHarness.idleUntil("it is out") { vm.runTakeOut.undo.value != null }
+        assertNull(vm.runTakeOut.failed.value)
+        assertNull(VmHarness.library(vm).findShot("shot-9")!!.run)
+    }
+
     @Test fun `a restored run that owns its shot again shows so at once`() {
         val vm = oneShotSession()
         takeOut(vm, "shot-9")
