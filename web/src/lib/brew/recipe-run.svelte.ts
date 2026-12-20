@@ -328,7 +328,10 @@ export class RecipeRun {
 	async arm(recipeId: string, startOnPour = true): Promise<boolean> {
 		const app = this.#in.app();
 		const doc = getRecipeStore().docJson(recipeId);
-		if (!app?.localRecipesEnabled || !doc) return false;
+		if (!app?.localRecipesEnabled || !doc) {
+			toast.info("This recipe can't run here.");
+			return false;
+		}
 		const prefs = getSettingsStore().current;
 		const arm = {
 			cup: { scales: armScales(recipeWeighsOn(recipeId), this.#in.scaleConnected) },
@@ -355,7 +358,10 @@ export class RecipeRun {
 	async armAndStart(recipeId: string): Promise<boolean> {
 		if (!(await this.arm(recipeId))) return false;
 		const v = this.view;
-		if (v?.phase !== RunPhase.Armed || v.recipeId !== recipeId) return false;
+		if (v?.phase !== RunPhase.Armed || v.recipeId !== recipeId) {
+			toast.info("This recipe can't run here.");
+			return false;
+		}
 		await this.act(RunActionKind.Start);
 		return true;
 	}

@@ -5081,10 +5081,12 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_action_outcome_json(request)
     }
-    pub fn recipe_detach_local_json(&self, request: &str) -> Result<String, String> {
+    /// Take a shot out of the live run. An expected refusal is an ordinary
+    /// result, `{"refused": message}`: it changed nothing.
+    pub fn recipe_detach_local_outcome_json(&self, request: &str) -> Result<String, String> {
         self.state()
             .local_recipe_core()?
-            .recipe_detach_local_json(request)
+            .recipe_detach_local_outcome_json(request)
     }
     pub fn recipe_keep_discard_json(
         &self,
