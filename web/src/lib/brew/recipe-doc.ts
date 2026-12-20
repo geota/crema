@@ -12,6 +12,7 @@ import type {
 	RecipeUpdateDiff,
 	RunDetailRecipe,
 	RunDetailView,
+	RunRowView,
 	ShotProfile,
 	SuggestedName
 } from '#lib/core/crema-core.js';
@@ -204,6 +205,15 @@ export function runDetailView(
 	library: RunDetailRecipe[] | null
 ): RunDetailView | null {
 	return call<RunDetailView | null>('run_detail_view', { ...of, library, units: UNITS });
+}
+
+/** What each of `rows` says about its recipe in the History list (#1224), in their order; null = nothing. */
+export function runRowViews(
+	rows: readonly unknown[],
+	runs: readonly RunRecordJson[],
+	library: RunDetailRecipe[] | null
+): (RunRowView | null)[] {
+	return call<(RunRowView | null)[]>('run_row_views', { rows, runs, library, units: UNITS });
 }
 
 // ── The Crema share file (§7.3) ────────────────────────────────────────

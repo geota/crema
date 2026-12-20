@@ -20,12 +20,15 @@
 	import StarRating from '#lib/components/common/StarRating.svelte';
 	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
 	import { getSettingsStore, convertWeight } from '#lib/settings/index.js';
+	import type { RunRowView } from '#lib/core/crema-core.js';
+	import RunRowTitle from './RunRowTitle.svelte';
 	import SparkChart from './SparkChart.svelte';
 	import Icon from '#lib/icons/Icon.svelte';
 	import { relativeAgo } from '#lib/utils/relative-time.js';
 
 	let {
 		shot,
+		recipe = null,
 		active = false,
 		selectable = false,
 		selected = false,
@@ -37,6 +40,8 @@
 	}: {
 		/** The history row this renders: its summary, no samples. */
 		shot: ShotRow;
+		/** What the row says about the recipe it came from; null = it came from none. */
+		recipe?: RunRowView | null;
 		/** Whether this row is the selected-detail one. */
 		active?: boolean;
 		/**
@@ -90,8 +95,11 @@
 	 */
 	/** Row method — `null` for machine espresso (issue #10). */
 	const method = $derived(methodOf(shot));
-	/** A curve to draw, from the row's stored spark (#310 P4w). */
-	const hasCurve = $derived(hasTelemetry(shot) && shot.summary.spark != null);
+	/**
+	 * A curve to draw, from the row's stored spark (#310 P4w). A recipe's row
+	 * wears its recipe's mark there instead, which also leaves its lines the room.
+	 */
+	const hasCurve = $derived(!recipe && hasTelemetry(shot) && shot.summary.spark != null);
 	/** Manually logged (no telemetry, no recipe run) → "logged" tag. */
 	const manual = $derived(isLoggedByHand(shot));
 
@@ -103,6 +111,8 @@
 	}
 
 	const rowBeanLine = $derived.by(() => {
+		// A run with no shot and no hand brew has nothing else to say here.
+		if (recipe?.time != null) return recipe.note ?? '';
 		const parts: string[] = [];
 		const b = shot.bean;
 		if (b) {
@@ -111,15 +121,18 @@
 			if (roaster && name) parts.push(`${roaster} · ${name}`);
 			else if (name || roaster) parts.push((name || roaster) as string);
 		}
+		// The recipe's name has the title's place.
+		if (recipe && shot.profileName?.trim()) parts.push(shot.profileName.trim());
 		const label = grindLabel(shot);
 		if (label) parts.push(label);
 		// Manual logs may have no recorded time — omit rather than "0 s".
 		if (shot.record.duration > 0) {
 			const secs = fmtTime(shot.record.duration);
 			// Filter brews aren't extractions in the espresso sense.
-			if (parts.length === 0) return `${secs} ${method && method !== 'espresso' ? 'brew' : 'extraction'}`;
+			if (parts.length === 0 && !recipe?.note) return `${secs} ${method && method !== 'espresso' ? 'brew' : 'extraction'}`;
 			parts.push(secs);
 		}
+		if (recipe?.note) parts.push(recipe.note);
 		return parts.join(' · ');
 	});
 
@@ -180,29 +193,35 @@
 		{#if hasCurve}
 			<SparkChart spark={shot.summary.spark} width={96} height={32} />
 		{:else}
-			<MethodMark {method} size={16} />
+			<MethodMark method={recipe?.method ?? method} size={16} />
 		{/if}
 	</div>
 	<div class="hi-row-main">
-		<div class="hi-row-name">
-			{shotTitle(shot)}
+		<div class="hi-row-name" class:has-recipe={recipe}>
+			{#if recipe}<RunRowTitle {recipe} />{:else}{shotTitle(shot)}{/if}
 			{#if manual}<span class="hi-row-logged">· logged</span>{/if}
 			{#if shot.replay}<span class="hi-row-logged" title="A replay of a capture: never uploaded">· replay</span>{/if}
 			{#if shot.pinned}<span class="hi-row-pin" title="Pinned"
 					><Icon cls="ph-fill ph-push-pin" aria-label="Pinned" /></span
 				>{/if}
 		</div>
+		{#if recipe?.parts}<div class="hi-row-parts">{recipe.parts}</div>{/if}
 		<div class="hi-row-bean">{rowBeanLine}</div>
 		{#if noteSnippet}
 			<div class="hi-row-note">{noteSnippet}</div>
 		{/if}
 	</div>
 	<div class="hi-row-metric hi-row-ratio">
-		<div class="hi-row-metric-val">{ratioLabel(shot)}</div>
-		<div class="hi-row-metric-l">ratio</div>
+		{#if recipe?.time == null}
+			<div class="hi-row-metric-val">{ratioLabel(shot)}</div>
+			<div class="hi-row-metric-l">ratio</div>
+		{/if}
 	</div>
 	<div class="hi-row-metric hi-row-out">
-		{#if method && method !== 'espresso' && (shot.metadata.waterG ?? 0) > 0}
+		{#if recipe?.time != null}
+			<div class="hi-row-metric-val">{recipe.time}</div>
+			<div class="hi-row-metric-l">time</div>
+		{:else if method && method !== 'espresso' && (shot.metadata.waterG ?? 0) > 0}
 			<div class="hi-row-metric-val">
 				{Math.round(shot.metadata.waterG ?? 0)}<em>g</em>
 			</div>
@@ -377,6 +396,21 @@
 		font-size: 13px;
 		font-weight: 500;
 		color: var(--fg-1);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	/* The recipe's name gives way to its tags. */
+	.hi-row-name.has-recipe {
+		display: flex;
+		align-items: baseline;
+		gap: 6px;
+	}
+	.hi-row-parts {
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
+		font-size: 12px;
+		color: var(--fg-2);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
