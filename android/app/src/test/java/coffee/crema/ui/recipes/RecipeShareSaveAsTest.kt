@@ -90,7 +90,9 @@ class RecipeShareSaveAsTest {
         val doc = """{"v":1,"id":"$id","name":"Sample share","brew":{"method":"v60","doseG":15.0,"water":{"mode":"grams","value":250.0}},""" +
             """"steps":[{"id":"s_a","kind":"pour","group":"hand","target":{"mode":"total","g":250.0,"on":"cupScale"},"advance":"auto"}],""" +
             """"createdAt":1,"updatedAt":2}"""
-        val export = RecipeShare.exportPlan(core, doc, emptyList())!!
+        val sharing = RecipeShare.formats(core, Json.parseToJsonElement(doc).jsonObject, emptyList())!!
+        assertEquals(listOf(true, false, false), sharing.sheet.formats.map { it.file != null }, "a hand brew has only Crema's file")
+        val export = sharing.sheet.formats.first().file!!
         assertTrue(export.fileName.endsWith(".crema-recipe.json"), export.fileName)
 
         val preview = RecipeShare.preview(core, export.text, recipeNames = emptyList(), recipeIds = emptyList(), profilesJson = emptyList()).getOrThrow()
@@ -124,6 +126,26 @@ class RecipeShareSaveAsTest {
         """{"version":"2","title":"$title","notes":"","author":"","beverage_type":"espresso","target_volume":0,"target_weight":36,""" +
             """"target_volume_count_start":0,"tank_temperature":0,"steps":[{"name":"Pull","temperature":92,"sensor":"coffee",""" +
             """"pump":"pressure","transition":"fast","pressure":9,"seconds":25,"volume":0}]}"""
+
+    @Test
+    fun `a file past the cap is read one byte further and refused as too large`() {
+        var read = 0L
+        val endless = object : java.io.InputStream() {
+            override fun read(): Int = ' '.code.also { read++ }
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                // As a content provider does: a piece at a time.
+                val n = minOf(len, 8192)
+                b.fill(' '.code.toByte(), off, off + n)
+                read += n
+                return n
+            }
+        }
+        val text = RecipeShare.readFile(core, endless)
+        assertEquals(1024L * 1024 + 1, read)
+        val refused = RecipeShare.preview(core, text, emptyList(), emptyList(), emptyList()).exceptionOrNull()
+        assertTrue(refused!!.message!!.contains("This file is too large to be a recipe"), refused.message)
+        assertEquals("{\"é\":1}", RecipeShare.readFile(core, "{\"é\":1}".byteInputStream()))
+    }
 
     @Test
     fun `a file that isn't a recipe fails the preview with the core's reason`() {

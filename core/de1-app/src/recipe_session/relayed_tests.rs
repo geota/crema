@@ -1,6 +1,6 @@
 //! A remote's recipe taps on the hub (§7.1, M6), through the real frame
 //! decode, arm, tick and state-report paths.
-use super::super::super::relayed::RELAY_TAP_MAX_AGE_MS;
+use super::super::super::relayed::{RELAY_TAP_MAX_AGE_MS, RELAY_TAP_MAX_AHEAD_MS};
 use super::*;
 
 const STEP: &str = "recipeStep";
@@ -173,8 +173,8 @@ fn a_tap_the_link_held_back_is_refused() {
             (20_000 - RELAY_TAP_MAX_AGE_MS - 1, false),
             (0, false),
             // Its reading of this hub's clock is off.
-            (20_000 + RELAY_TAP_MAX_AGE_MS, true),
-            (20_000 + RELAY_TAP_MAX_AGE_MS + 1, false),
+            (20_000 + RELAY_TAP_MAX_AHEAD_MS, true),
+            (20_000 + RELAY_TAP_MAX_AHEAD_MS + 1, false),
             (u64::MAX, false),
         ] {
             let mut hub = running_on(&three_steps(), on);
@@ -328,4 +328,259 @@ fn the_shells_json_carries_the_frame() {
     let done = send(STEP, &next).unwrap();
     assert!(done["capture"].is_object(), "{done}");
     assert!(send("startShot", "").is_err());
+}
+
+/// Every flow asked for in `outs`.
+fn sent(outs: &[CoreOutput]) -> Vec<u8> {
+    outs.iter().flat_map(flow_requests).collect()
+}
+
+/// On `step` after a hand step, with nothing uploaded for it yet.
+fn on_machine_step(step: &Value) -> CremaCore {
+    let mut hub = synced(&profile("profile:daily"));
+    arm_local(
+        &mut hub,
+        json!([hand_step("s_one00001"), step, hand_step("s_two00001")]),
+        &profile("profile:latte"),
+    );
+    act(&mut hub, RunActionKind::Start, None, 1_000);
+    act(&mut hub, RunActionKind::Next, Some("s_one00001"), 2_000);
+    hub
+}
+
+/// A remote's Start on `step`, tapped at `tapped` and applied at `at`, held
+/// behind an upload: the shot's own profile, or another one before a pour.
+fn held_start(step: &Value, tapped: u64, at: u64) -> (CremaCore, CoreOutput, CoreOutput) {
+    let mut hub = on_machine_step(step);
+    let other = (step["kind"] == "water").then(|| {
+        hub.set_desired_profile_settling(
+            Some(&profile("profile:other")),
+            &CupChanges::default(),
+            Duration::from_millis(at - 50),
+            false,
+        )
+    });
+    let start = args(&hub, "startMachine", tapped);
+    let out = output(frame(&mut hub, STEP, &start, at).unwrap());
+    assert!(flow_requests(&out).is_empty(), "held behind the upload");
+    (hub, other.unwrap_or_else(|| out.clone()), out)
+}
+
+/// A remote can't see the group head, so its Start never lights a button
+/// there: it goes only to a DE1 known to start from the app. The hub's own
+/// button keeps doing both (#808).
+#[test]
+fn a_remote_never_arms_the_group_head() {
+    for first in [shot(), water()] {
+        for ghc in [Some(3), None] {
+            let steps = json!([hand_step("s_one00001"), first, hand_step("s_two00001")]);
+            let mut hub = running_on(&steps, 1);
+            hub.set_ghc_info_for_test(ghc);
+            let start = args(&hub, "startMachine", 10_000);
+            let before = state(&hub);
+            assert_eq!(
+                refusal(frame(&mut hub, STEP, &start, 10_000)),
+                "Start this step at the DE1",
+                "{ghc:?}"
+            );
+            assert_eq!(state(&hub), before, "{ghc:?}");
+            assert!(!hub.shot_starting() && !hub.request_held());
+            let here = naming(&hub, RunActionKind::StartMachine);
+            hub.recipe_action(here, &ActionOrigin::LocalTap, now(10_000), None, None)
+                .unwrap_or_else(|e| panic!("{ghc:?}: {e:?}"));
+        }
+    }
+}
+
+/// The hub's runner has no Start on a step whose flow was lost, nor does a
+/// remote: Redo opens it again.
+#[test]
+fn a_remote_starts_no_unconfirmed_step() {
+    let steps = json!([hand_step("s_one00001"), shot(), hand_step("s_two00001")]);
+    let mut hub = running_on(&steps, 1);
+    // A shot with no telemetry.
+    let _ = hub.on_notification(Source::De1State, &[4, 5], 10_100);
+    let _ = hub.on_notification(Source::De1State, &[2, 0], 23_000);
+    hub.pending_recipe_handoffs.clear();
+    assert_eq!(statuses(&hub)[1], StepStatus::Unconfirmed);
+    let start = args(&hub, "startMachine", 23_100);
+    assert_eq!(
+        refusal(frame(&mut hub, STEP, &start, 23_100)),
+        "Redo this step first"
+    );
+    assert!(!hub.shot_starting());
+    let redo = args(&hub, "redo", 23_200);
+    frame(&mut hub, STEP, &redo, 23_200).unwrap();
+    let start = args(&hub, "startMachine", 23_300);
+    frame(&mut hub, STEP, &start, 23_300).unwrap();
+    assert!(hub.shot_starting());
+}
+
+/// A remote's Start waiting on an upload goes while its tap is fresh, and is
+/// dropped after that: the phone may be gone, and nobody by the machine
+/// expects it. The hub hears why. A tap here waits as long as it did.
+#[test]
+fn a_remotes_held_start_goes_only_while_its_tap_is_fresh() {
+    let tapped = 10_100;
+    let end = tapped + RELAY_TAP_MAX_AGE_MS;
+    for (first, flow) in [
+        (water(), MachineState::HotWater),
+        (shot(), MachineState::Espresso),
+    ] {
+        // The upload's last ack; the guard clears 500 ms later.
+        for (acked, goes) in [(end - 500, true), (end - 499, false)] {
+            let (mut hub, upload, _) = held_start(&first, tapped, 10_200);
+            let mut outs = ack_out(&mut hub, &upload, acked);
+            outs.push(hub.on_tick(acked + 500));
+            outs.extend((14..40).map(|s| hub.on_tick(s * 1_000)));
+            let want: &[u8] = if goes { &[requested_state(flow)] } else { &[] };
+            assert_eq!(sent(&outs), want, "{flow:?} acked at {acked}");
+        }
+    }
+}
+
+/// The wait ends by itself: no ack and no change of the run is needed.
+#[test]
+fn a_remotes_held_start_ends_with_its_tap() {
+    for (first, is_shot, tapped, last) in [
+        (water(), false, 9_900, 12_900),
+        // Read a little ahead: it counts from now at the latest.
+        (shot(), true, 10_900, 13_200),
+    ] {
+        let (mut hub, _, held) = held_start(&first, tapped, 10_200);
+        let wake = held
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::WakeAt { at_ms } => Some(*at_ms),
+                _ => None,
+            })
+            .next_back();
+        assert_eq!(wake, Some((last + 1) as f64), "shot {is_shot}");
+        let _ = hub.on_tick(last);
+        assert!(hub.shot_starting() || hub.request_held(), "shot {is_shot}");
+        let out = hub.on_tick(last + 1);
+        assert!(!hub.shot_starting() && !hub.request_held());
+        if is_shot {
+            assert_eq!(start_ends(&out), vec![crate::StartEnd::Cancelled]);
+        } else {
+            assert!(
+                out.events.iter().any(|e| matches!(
+                    e,
+                    Event::MachineRequestDropped {
+                        reason: crate::MachineRequestDrop::TookTooLong,
+                        ..
+                    }
+                )),
+                "{out:?}"
+            );
+        }
+    }
+}
+
+/// The policy is read again when the Start would go: a DE1 no longer known
+/// to start from the app gets nothing.
+#[test]
+fn a_remotes_held_start_reads_the_start_policy_again() {
+    for first in [water(), shot()] {
+        let (mut hub, upload, _) = held_start(&first, 10_100, 10_100);
+        hub.set_ghc_info_for_test(Some(3));
+        let mut outs = ack_out(&mut hub, &upload, 10_300);
+        outs.extend((11..40).map(|s| hub.on_tick(s * 1_000)));
+        assert!(sent(&outs).is_empty(), "{:?}", sent(&outs));
+    }
+}
+
+/// The pre-shot flush is the start's own first write: once it is out the
+/// tap has been acted on, and the shot follows it however long it takes.
+#[test]
+fn a_remotes_shot_follows_its_pre_shot_flush() {
+    let steps = json!([hand_step("s_one00001"), shot(), hand_step("s_two00001")]);
+    let mut hub = running_on(&steps, 1);
+    hub.set_start_settings(true, false, false);
+    let start = args(&hub, "startMachine", 10_000);
+    let upload = output(frame(&mut hub, STEP, &start, 10_000).unwrap());
+    let mut outs = vec![upload.clone()];
+    outs.extend(ack_out(&mut hub, &upload, 10_100));
+    outs.push(hub.on_tick(10_700));
+    let rinse = requested_state(MachineState::HotWaterRinse);
+    assert_eq!(sent(&outs), vec![rinse]);
+    let _ = hub.on_notification(Source::De1State, &[15, 5], 11_000);
+    let mut outs = vec![hub.on_notification(Source::De1State, &[2, 0], 17_000)];
+    outs.extend((18..22).map(|s| hub.on_tick(s * 1_000)));
+    assert_eq!(sent(&outs), vec![requested_state(MachineState::Espresso)]);
+}
+
+/// One Start at a time: while the first waits, or is out and the DE1 hasn't
+/// answered, another is refused and leaves the first as it was.
+#[test]
+fn a_second_remote_start_is_refused_while_one_is_under_way() {
+    for (first, flow) in [
+        (water(), MachineState::HotWater),
+        (shot(), MachineState::Espresso),
+    ] {
+        for waits in [true, false] {
+            let case = format!("{flow:?}, waits {waits}");
+            let (mut hub, upload, _) = held_start(&first, 10_100, 10_100);
+            let mut outs = Vec::new();
+            if !waits {
+                outs.extend(ack_out(&mut hub, &upload, 10_200));
+                outs.push(hub.on_tick(10_800));
+                assert_eq!(sent(&outs), vec![requested_state(flow)], "{case}");
+            }
+            let again = args(&hub, "startMachine", 11_000);
+            assert_eq!(
+                refusal(frame(&mut hub, STEP, &again, 11_000)),
+                "It\u{2019}s already starting",
+                "{case}"
+            );
+            if waits {
+                outs.extend(ack_out(&mut hub, &upload, 11_100));
+            }
+            outs.extend([12_000, 12_500, 13_000].map(|ms| hub.on_tick(ms)));
+            assert_eq!(sent(&outs), vec![requested_state(flow)], "{case}");
+        }
+    }
+}
+
+/// A remote's `start` begins any armed recipe and asks the DE1 for nothing,
+/// a first shot or water included; its `startMachine` is the next tap.
+#[test]
+fn a_remotes_start_begins_any_recipe() {
+    for (first, flow) in [
+        (water(), Some(MachineState::HotWater)),
+        (shot(), None),
+        (steam(), None),
+        (hand_step("s_one00001"), None),
+    ] {
+        let mut hub = synced(&profile("profile:daily"));
+        let id = first["id"].as_str().unwrap().to_owned();
+        arm_local(
+            &mut hub,
+            json!([first, water2()]),
+            &profile("profile:latte"),
+        );
+        let word = |hub: &CremaCore, word: &str| format!("{},{id},{word},2000", run_id(hub));
+        if id == "s_water001" {
+            // The hub's runner starts it with one tap; a remote's is two.
+            let flow = word(&hub, "startMachine");
+            assert_eq!(
+                refusal(frame(&mut hub, STEP, &flow, 2_000)),
+                "Start the recipe first"
+            );
+        }
+        let start = word(&hub, "start");
+        let begun =
+            output(frame(&mut hub, STEP, &start, 2_000).unwrap_or_else(|e| panic!("{id}: {e:?}")));
+        assert!(flow_requests(&begun).is_empty(), "{id}");
+        let view = hub.recipe_run_view().unwrap();
+        assert_eq!(view.phase, RunPhase::Running, "{id}");
+        assert_eq!(view.current.as_deref(), Some(id.as_str()));
+        assert_eq!(statuses(&hub)[0], StepStatus::Current, "{id}");
+        if let Some(flow) = flow {
+            let start = word(&hub, "startMachine");
+            let out = output(frame(&mut hub, STEP, &start, 2_100).unwrap());
+            assert_eq!(flow_requests(&out), vec![requested_state(flow)]);
+        }
+    }
 }

@@ -196,6 +196,11 @@ pub struct SteamStepTime {
     pub needed_s: Option<f32>,
     /// The finish the milk is timed for, °C: the step's, else its milk's.
     pub finish_c: f32,
+    /// In a recipe's editor: the connected milk probe would stop this step at
+    /// `finish_c`, with the DE1's timer behind it at these whole seconds. A
+    /// pending step's is [`MilkProbeView::timer_s`](crate::MilkProbeView).
+    #[serde(default)]
+    pub backstop_s: Option<f32>,
 }
 
 /// The run's pending Steam step, for its card: the first one still to do,
@@ -766,6 +771,15 @@ impl CremaCore {
         }
     }
 
+    /// The steam time the DE1 gets next was worked out from milk.
+    pub(crate) fn steam_time_from_milk(&self) -> bool {
+        self.steam_milk.stand_in_s().is_none()
+            && match self.recipe_steam_time() {
+                Some(step) => step.by_milk.is_some(),
+                None => self.steam_milk.override_s().is_some(),
+            }
+    }
+
     /// The steam time standing in for the user's, if any.
     pub(crate) fn steam_time_override(&self) -> Option<f32> {
         self.steam_milk
@@ -852,6 +866,7 @@ impl CremaCore {
             not_set: time.not_set,
             needed_s: time.needed_s,
             finish_c,
+            backstop_s: None,
         }
     }
 
@@ -897,7 +912,21 @@ impl CremaCore {
             finish_c,
             steam_s: step.steam_s,
         });
-        self.step_time_shown(time, finish_c)
+        let estimate_s = time.seconds.filter(|_| time.by_milk.is_some());
+        let backstop_s = step
+            .milk_g
+            .and(time.seconds.or(self.user_steam_s()))
+            .and_then(|chosen_s| self.milk_backstop_preview(estimate_s, chosen_s));
+        SteamStepTime {
+            backstop_s,
+            ..self.step_time_shown(time, finish_c)
+        }
+    }
+
+    /// The user's own steam time, seconds.
+    fn user_steam_s(&self) -> Option<f32> {
+        let targets = self.user_session.steam_hotwater_targets.as_ref();
+        targets.map(|t| t.steam_timeout_s)
     }
 
     /// [`steam_step_preview`](Self::steam_step_preview) of a step as a recipe
