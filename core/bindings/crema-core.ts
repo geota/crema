@@ -7695,6 +7695,13 @@ export interface MilkDisarm {
 	at_s: number;
 }
 
+/** A milk a Steam step can name. */
+export interface MilkOption {
+	/** Its wire name, the step's `milk`. */
+	id: string;
+	name: string;
+}
+
 /** Where the reading comes from (spec §3.1). */
 export enum ProbeSource {
 	/** The Bengle's wired probe, read from the `0xA013` sample. */
@@ -11779,6 +11786,22 @@ export interface SteamMilkView {
 	calibrating?: SteamCalibrating;
 	/** A recipe's pending Steam step (#856). */
 	step?: SteamStepView;
+}
+
+/** What the editor of a Steam step offers (#856). */
+export interface SteamStepOptions {
+	/** The milks; the first is the default. */
+	milks: MilkOption[];
+	/**
+	 * The milk a step gets when it is first set by milk, grams: the flat
+	 * white's.
+	 */
+	newMilkG: number;
+	/**
+	 * The shortest steam time, seconds: a shorter steam is a purge and never
+	 * counts for the step.
+	 */
+	minSteamS: number;
 }
 
 /** Who ended a steaming (A11). */

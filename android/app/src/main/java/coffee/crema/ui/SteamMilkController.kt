@@ -6,6 +6,7 @@ import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
 import coffee.crema.core.MmrRegister
 import coffee.crema.core.SteamCalibrationSummary
+import coffee.crema.core.SteamStepTime
 import coffee.crema.settings.SteamCalibrationStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -133,6 +134,11 @@ internal class SteamMilkController(
     /** How long [milkG] would steam with [point] saved, seconds. */
     fun preview(point: CalibrationPoint, milkG: Float): Float? =
         runCatching { bridge.steamCalibrationPreview(coreJson.encodeToString(CalibrationPoint.serializer(), point), milkG) }.getOrNull()
+
+    /** What a recipe's Steam step (as stored) would steam for on this DE1 (#856); null on a remote, whose own core has no DE1. */
+    fun stepPreview(stepJson: String): SteamStepTime? = if (remote()) null else runCatching {
+        bridge.steamStepPreview(stepJson)?.let { coreJson.decodeFromString(SteamStepTime.serializer(), it) }
+    }.onFailure { log("Steam step time failed: ${it.message}") }.getOrNull()
 
     /** Erase all data, the memory half: an empty document in the core. */
     fun eraseInMemory() {

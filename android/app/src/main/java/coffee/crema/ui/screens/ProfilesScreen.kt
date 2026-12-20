@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -172,10 +173,11 @@ fun ProfilesScreen(
         .mapNotNull { m -> vm.defaultBrewRecipeFor(m)?.id }.toSet()
     // The editor opens in place as a side sheet over a VM-held draft
     // (RecipeEditorSheet, below) — it survives a rotation to the phone shell.
+    var newRecipe by rememberSaveable { mutableStateOf(false) }
     val editRecipe: (BrewRecipe, Boolean) -> Unit = { r, isNew ->
         when {
             // The recipe boot (R11): the step editor over the stored document.
-            ui.recipeRun.onRecipes && isNew -> vm.newRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES)
+            ui.recipeRun.onRecipes && isNew -> newRecipe = true
             ui.recipeRun.onRecipes -> vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
             else -> vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES, r, isNew)
         }
@@ -458,6 +460,7 @@ fun ProfilesScreen(
     coffee.crema.ui.brewlog.RecipeEditorSheet(vm, owner = coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES)
     coffee.crema.ui.recipes.RecipeDocEditorSheet(vm, owner = coffee.crema.ui.recipes.RecipeDocOwner.PROFILES)
     coffee.crema.ui.recipes.RecipeImportSheet(vm)
+    if (newRecipe) coffee.crema.ui.recipes.NewRecipeSheet(vm, coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, onClose = { newRecipe = false })
 }
 
 @Composable

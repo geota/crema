@@ -1,11 +1,13 @@
 package coffee.crema.ui.recipes
 
 import android.app.Application
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -17,8 +19,17 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelStore
+import coffee.crema.core.ContainerDraft
+import coffee.crema.core.ContainerShape
 import coffee.crema.core.HistoryChip
+import coffee.crema.core.StepDetail
+import coffee.crema.core.StepDetailSteamInner
+import coffee.crema.core.StepKindName
+import coffee.crema.core.SteamNotSet
+import coffee.crema.core.SteamStepTime
+import coffee.crema.core.SteamTimeSource
 import coffee.crema.ui.HistoryChips
+import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.VmHarness
 import coffee.crema.ui.theme.CremaTheme
@@ -86,6 +97,63 @@ class RecipeDocEditorScreenTest {
         VmHarness.idle()
         assertNull(vm.recipeDocEdit.value, "Save closes the editor")
         assertEquals(listOf("Sample shot recipe"), vm.ui.value.brewLibrary.docRecipes.map { it.name })
+    }
+
+    /** #856: a milk drink opens with its Steam step, whose sheet sets its milk, jug and time. */
+    @Test
+    fun `New recipe starts a flat white, and its Steam step takes a jug, a milk and a time`() {
+        val vm = vm()
+        vm.setActiveProfile(VmHarness.ownState(vm).profiles.first().id)
+        vm.saveContainer(null, ContainerDraft("Example jug", 226f, 350f, ContainerShape.Jug))
+        VmHarness.idleUntil("the jug") { vm.ui.value.containers.isNotEmpty() }
+        val jug = vm.ui.value.containers.single()
+        var opened = 0
+        var open by mutableStateOf(true)
+        compose.setContent {
+            CremaTheme {
+                if (open) NewRecipeSheet(vm, RecipeDocOwner.PROFILES, onClose = { open = false }, onOpened = { opened++ })
+                RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES)
+            }
+        }
+        for (drink in listOf("White Americano", "Cortado", "Cappuccino", "Latte", "Hot chocolate", "Babyccino")) compose.onNodeWithText(drink).assertExists()
+        compose.onNodeWithText("Flat white").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(1, opened)
+        compose.onNodeWithTag("new-recipe-sheet").assertDoesNotExist()
+        val steam = { vm.recipeDocEdit.value!!.view.steps.single { it.kind == StepKindName.Steam } }
+        fun detail() = (steam().detail as StepDetail.Steam).content
+        fun tap(text: String) { compose.onNode(hasText(text) and hasAnyAncestor(hasTestTag("recipe-doc-step-sheet"))).performScrollTo().performClick(); compose.waitForIdle() }
+
+        compose.onNodeWithText("130 g milk · Dairy · 12 s, the machine’s", substring = false).assertExists()
+        compose.onNodeWithTag("recipe-doc-step-${steam().id}").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-step-jug").performScrollTo().performClick()
+        compose.waitForIdle()
+        tap("Example jug")
+        assertEquals(jug.id, detail().vesselId)
+        compose.onNodeWithTag("recipe-step-milk-type").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Oat").performClick()
+        compose.waitForIdle()
+        assertEquals("oat", detail().milk)
+        tap("For a time")
+        assertNull(detail().milkG)
+        compose.onNodeWithTag("recipe-step-jug").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a step by milk shows the calibration's time, or its own time and why`() {
+        val detail = StepDetailSteamInner(milkG = 130f, milkFinishC = 60f)
+        var time by mutableStateOf(SteamStepTime(seconds = 31f, source = SteamTimeSource.Planned, finishC = 60f))
+        var calibrate = 0
+        compose.setContent { CremaTheme { Column { SteamStepRows(detail, time, MainUiState(), readOnly = false, onField = {}, onChooseJug = {}, onCalibrate = { calibrate++ }) } } }
+        compose.onNodeWithText("≈ 31 s").assertExists()
+        compose.onNodeWithTag("recipe-step-steam-time").assertDoesNotExist()
+        time = SteamStepTime(seconds = 12f, source = SteamTimeSource.Machine, notSet = SteamNotSet.NotCalibrated, finishC = 60f)
+        compose.onNodeWithTag("recipe-step-steam-time").assertExists()
+        compose.onNodeWithTag("recipe-step-why").assertTextEquals("Not calibrated, so the milk can’t set the time yet. It steams for this time instead.")
+        compose.onNodeWithText("Calibrate").performClick()
+        assertEquals(1, calibrate)
     }
 
     @Test

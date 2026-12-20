@@ -106,9 +106,17 @@ fun MainUiState.sheetSteam(): SheetSteam? {
  * recipe brewing. (Old firmware reports Idle while a descale preheats.)
  * The sheet also opens from Settings, and Steam would end any of those.
  */
-fun MainUiState.sheetSteamReady(): Boolean = bleState == De1BleManager.State.READY &&
+fun MainUiState.sheetSteamReady(): Boolean = steamAtRest() && !guidedBrewHolds()
+
+/** The DE1 is connected and at rest, with nothing running or on its way that a steam would end. */
+fun MainUiState.steamAtRest(): Boolean = bleState == De1BleManager.State.READY &&
     machineStateName in setOf(MachineState.Idle, MachineState.SchedIdle, MachineState.Sleep) &&
-    !shotInProgress && !shotStarting && !flowStarting && maintenanceRun == null && !guidedBrewHolds()
+    !shotInProgress && !shotStarting && !flowStarting && maintenanceRun == null
+
+/** A shot, steam, hot water or a flush runs on the DE1. One only asked for doesn't count. */
+fun MainUiState.flowRunning(): Boolean = shotInProgress || machineStateName in setOf(
+    MachineState.Espresso, MachineState.Steam, MachineState.SteamRinse, MachineState.HotWater, MachineState.HotWaterRinse,
+)
 
 /** The steam time Quick Controls shows: the one set from milk, else the user's own. */
 fun MainUiState.steamTimeShownS(): Float = steamMilk.view?.appliedS ?: qcSteamTimeS

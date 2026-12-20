@@ -56,7 +56,8 @@ use crate::grinder::{
     grinders_for_names, restore_grinder, shot_names_grinder,
 };
 use crate::grinder_settings::{
-    GrinderApplyTarget, GrinderSyncSettings, merge_grinder_settings, settings_to_keep,
+    GrinderApplyTarget, GrinderSyncSettings, keeps_stored_settings, merge_grinder_settings,
+    settings_to_keep,
 };
 #[cfg(doc)]
 use crate::history::StoredShot;
@@ -247,8 +248,9 @@ pub fn save_bag_grind(
 /// (grind-by-weight GW2): Brew's Save passes what the connected grinder is
 /// set to now (the core's `grinder_live_settings`), auto-save what the shot
 /// ran at. `None`, or settings with no part set, leave the row's settings as
-/// they are; else they replace them, keeping the stored row's extras from a
-/// newer Crema. A blank grind still changes nothing.
+/// they are, and so does a selected preset that can't be identified now when
+/// the row has one; else they replace them, keeping the stored row's
+/// extras from a newer Crema. A blank grind still changes nothing.
 #[must_use]
 pub fn save_bag_grind_with_settings(
     bag: &Bean,
@@ -273,7 +275,8 @@ pub fn save_bag_grind_with_settings(
     match rows.iter_mut().find(|r| r.is_for(id, family)) {
         Some(row) => {
             let new_settings = settings
-                .map(|s| settings_to_keep(s, row.settings.as_ref()))
+                .filter(|s| !keeps_stored_settings(s, row.settings.as_ref()))
+                .map(|s| settings_to_keep(s, None))
                 .filter(|s| !s.is_empty())
                 .map(|s| with_kept_extras(&s, row.settings.as_ref()));
             let settings_same = new_settings.is_none() || new_settings == row.settings;
