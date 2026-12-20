@@ -417,6 +417,58 @@ fn the_calibration_sheet_holds_120_s_and_gives_the_time_back() {
     assert_eq!(core.steam_from_milk_view().calibrating, None);
 }
 
+/// With "Steam from milk weight" off the sheet still reads the jug, once it is
+/// steady, and the DE1 gets no time from it.
+#[test]
+fn the_calibration_sheet_weighs_the_milk_with_the_feature_off() {
+    let milk = |core: &CremaCore| core.steam_from_milk_view().milk_g.map(f32::round);
+    let mut core = ready();
+    let _ = core.set_steam_from_milk(false);
+    let _ = calibrating(&mut core, true);
+    let _ = place_jug(&mut core, 1_000);
+    // Poured, then steady.
+    for t in (3_800..7_500).step_by(100) {
+        let poured = 142.0_f32.min((t - 3_700) as f32 / 10.0);
+        let _ = hold(&mut core, JUG_G + 0.3 + poured, t, t);
+        let seen = milk(&core);
+        assert!(
+            seen.is_none() || seen == Some(142.0),
+            "only steady milk: {seen:?} at {t}"
+        );
+    }
+    let v = core.steam_from_milk_view();
+    assert_eq!((v.status, milk(&core)), (SteamMilkStatus::Off, Some(142.0)));
+    assert_eq!(v.container_id.as_deref(), Some("container:jug"));
+    assert_eq!((v.seconds, v.applied_s, v.note), (None, None, None));
+    assert_eq!(held(&core), Some(120));
+
+    let _ = hold(&mut core, 0.0, 7_500, 9_000);
+    assert_eq!(milk(&core), None, "lifted");
+    let _ = steam(&mut core, 10_000);
+    let out = idle(&mut core, 46_000);
+    assert_eq!(stop_records(&out)[0].milk_g.map(f32::round), Some(142.0));
+    let closed = calibrating(&mut core, false);
+    assert_eq!(timeouts(&closed), [60.0], "the user's own");
+}
+
+/// Off and with the sheet closed, nothing follows the scale: the sheet's milk
+/// leaves the view, and isn't the next steam's.
+#[test]
+fn the_sheets_milk_goes_with_the_sheet_when_the_feature_is_off() {
+    let mut core = ready();
+    let _ = core.set_steam_from_milk(false);
+    let _ = calibrating(&mut core, true);
+    let _ = weigh(&mut core, 142.0, 1_000);
+    assert!(core.steam_from_milk_view().milk_g.is_some());
+    let _ = calibrating(&mut core, false);
+    assert_eq!(core.steam_from_milk_view().milk_g, None);
+    let _ = hold(&mut core, JUG_G + 200.0, 5_600, 8_000);
+    assert_eq!(core.steam_from_milk_view().milk_g, None);
+    let _ = steam(&mut core, 10_000);
+    let out = idle(&mut core, 40_000);
+    assert_eq!(stop_records(&out)[0].milk_g, None);
+}
+
 /// With no calibration yet, it is the user's own time that comes back.
 #[test]
 fn a_cancelled_first_calibration_restores_the_users_time() {

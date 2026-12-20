@@ -4,13 +4,17 @@
  * with no readable serial is never saved, and the taps reach the core. Only
  * the DE1's GATT write is replaced.
  */
+import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushSync } from 'svelte';
-import { CalibrationSource, ContainerShape, MachineState, SteamMilkStatus, SteamNotSet, SteamTopUp, UsualScale, type CalibrationPoint } from '#lib/core/crema-core.js';
+import { flushSync, mount, unmount } from 'svelte';
+import { CalibrationSource, ContainerShape, MachineState, MmrRegister, RunPhase, SteamMilkStatus, SteamNotSet, SteamTopUp, UsualScale, type CalibrationPoint } from '#lib/core/crema-core.js';
 import { loadCore, type CremaCore } from '#lib/core/index.js';
 import { getSettingsStore } from '#lib/settings/index.js';
+import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
 import { resetStorageStateForTest, storeHealth } from '#lib/utils/storage.js';
 import { resetSteamCalibrationStoreForTest, saveSteamCalibration, seedSteamCalibration, STEAM_CALIBRATION_KEY } from './calibration-store.js';
+import CalibrateSteamSheet from '#lib/components/steam/CalibrateSteamSheet.svelte';
+import SteamRunCard from '#lib/components/steam/SteamRunCard.svelte';
 import { getSteamMilkStore } from './store.svelte.js';
 
 const SERIAL = 4242;
@@ -61,8 +65,8 @@ async function hold(grams: number, ms: number): Promise<void> {
 	await settle();
 }
 
-/** A page load: a fresh core and app, then the DE1 `serial` connects, Idle. */
-async function load(serial: number): Promise<void> {
+/** A page load: a fresh core and app, then the DE1 `serial` connects, Idle. Its GhcInfo reads `ghc`. */
+async function load(serial: number, ghc = 0): Promise<void> {
 	const { CremaApp } = await import('#lib/state/app.svelte.js');
 	const { De1Manager } = await import('#lib/ble/index.js');
 	vi.spyOn(De1Manager.prototype, 'writeCharacteristic').mockImplementation((async () => true) as never);
@@ -78,7 +82,7 @@ async function load(serial: number): Promise<void> {
 	await de1(IDLE);
 	(app as unknown as { de1: { callbacks: { onState(s: string): void } } }).de1.callbacks.onState('ready');
 	await settle();
-	await feed('De1MmrRead', mmr(0x80381c, 0)); // No group-head controller.
+	await feed('De1MmrRead', mmr(0x80381c, ghc));
 	await feed('De1MmrRead', mmr(0x803830, serial));
 	await (app as unknown as { setSteamFlow(v: number): Promise<void> }).setSteamFlow(1.5);
 	await core.connectScale('BOOKOO_SC', []);
@@ -317,6 +321,25 @@ describe('the calibration sheet', () => {
 		expect(steam.view?.calibrating ?? null).toBeNull();
 	});
 
+	it('weighs the milk with "Steam from milk weight" off, and sets no time from it', async () => {
+		await load(SERIAL);
+		await steam.addPoint(POINT);
+		getSettingsStore().set('steamFromMilk', false);
+		flushSync();
+		await settle();
+		await steam.openSheet();
+		await weigh(150);
+		expect(steam.view).toMatchObject({ status: SteamMilkStatus.Off, containerId: 'container:jug' });
+		expect(steam.view?.appliedS ?? null).toBeNull();
+		expect(steam.draft?.milkWeighedG).toBeCloseTo(150, 0);
+		// Lifted to steam it: the sheet keeps the milk.
+		await hold(0, 1_500);
+		await steamFor(36_000);
+		expect(steam.draft?.milkWeighedG).toBeCloseTo(150, 0);
+		expect(steam.draft?.timeSteamedS).toBe(36);
+		expect(steam.lastStop?.milkG).toBeCloseTo(150, 0);
+	});
+
 	it('asks the next DE1 for the 120 s again when it is still open', async () => {
 		await load(SERIAL);
 		await steam.openSheet();
@@ -339,4 +362,190 @@ describe('the calibration sheet', () => {
 		await load(SERIAL);
 		expect(await steam.addPoint({ ...POINT, seconds: 0 })).toBe('Not a usable point');
 	});
+});
+
+describe("the calibration sheet's Steam button (X55)", () => {
+	Element.prototype.animate = vi.fn(() => ({ cancel: vi.fn(), finish: vi.fn() }) as unknown as Animation);
+	let sheet: ReturnType<typeof mount> | null = null;
+	afterEach(() => {
+		if (sheet) unmount(sheet);
+		sheet = null;
+		document.body.innerHTML = '';
+	});
+
+	/** The sheet, open, over the real app; every machine request it makes. */
+	async function open() {
+		const asked = vi.spyOn(app as unknown as { requestMachineState(s: MachineState): Promise<void> }, 'requestMachineState');
+		await steam.openSheet();
+		sheet = mount(CalibrateSteamSheet, { target: document.body, props: { app: app as never } });
+		flushSync();
+		return asked;
+	}
+	const button = () => {
+		flushSync();
+		const found = [...document.querySelectorAll('button')].filter((b) => ['Steam', 'Stop', 'Purge'].includes(b.textContent?.trim() ?? ''));
+		expect(found.length).toBeLessThanOrEqual(1);
+		return found[0] ?? null;
+	};
+	const label = () => button()?.textContent?.trim() ?? null;
+	const link = (s: string) => (app as unknown as { de1: { callbacks: { onState(s: string): void } } }).de1.callbacks.onState(s);
+
+	it('starts, stops and purges with the requests Brew sends', async () => {
+		await load(SERIAL);
+		const asked = await open();
+		expect(label()).toBe('Steam');
+		button()!.click();
+		expect(asked.mock.calls).toEqual([[MachineState.Steam]]);
+		await settle();
+		await de1(STEAMING);
+		expect(label()).toBe('Stop');
+		pass(36_000);
+		const stop = button()!;
+		stop.click();
+		expect(asked.mock.calls).toEqual([[MachineState.Steam], [MachineState.Idle]]);
+		await settle();
+		await de1(PUFFING);
+		expect(label()).toBe('Purge');
+		// A press held on Stop since before the puff went with that button.
+		expect(stop.isConnected).toBe(false);
+		button()!.click();
+		expect(asked.mock.calls).toEqual([[MachineState.Steam], [MachineState.Idle], [MachineState.Idle]]);
+		await settle();
+		await de1(IDLE);
+		expect(label()).toBe('Steam');
+		expect(steam.draft?.timeSteamedS).toBe(36);
+	});
+
+	// 4: a controller the app can start past, but whose steam it isn't known to stop.
+	it.each([3, 4])('shows no button with GhcInfo %s, at rest, steaming or puffing', async (ghc) => {
+		await load(SERIAL, ghc);
+		const asked = await open();
+		for (const state of [IDLE, STEAMING, PUFFING, IDLE]) {
+			await de1(state);
+			expect(label()).toBeNull();
+		}
+		expect(asked).not.toHaveBeenCalled();
+	});
+
+	it('shows none on the next DE1 until that one says it has no group head controls', async () => {
+		await load(SERIAL);
+		await open();
+		expect(label()).toBe('Steam');
+		app.applyCoreOutput(await core.reset());
+		link('disconnected');
+		link('ready');
+		for (const state of [IDLE, STEAMING, IDLE]) {
+			await de1(state);
+			expect(label()).toBeNull();
+		}
+		await feed('De1MmrRead', mmr(0x80381c, 0));
+		expect(label()).toBe('Steam');
+	});
+
+	it('shows none on a reconnect that kept the policy, until GhcInfo is read again', async () => {
+		await load(SERIAL, 4);
+		await open();
+		const ui = getCremaUiState();
+		expect(ui.current.startPolicy).toBe('AppStart');
+		const { [MmrRegister.GhcInfo]: _, ...unread } = ui.current.de1MachineInfo;
+		ui.patch({ de1MachineInfo: unread });
+		expect(label()).toBeNull();
+		await feed('De1MmrRead', mmr(0x80381c, 4));
+		expect(label()).toBeNull();
+		await feed('De1MmrRead', mmr(0x80381c, 0));
+		expect(label()).toBe('Steam');
+	});
+
+	it('only starts a DE1 at rest', async () => {
+		await load(SERIAL);
+		const asked = await open();
+		const can = () => button()?.disabled === false;
+		// Asleep or on its schedule, the DE1 wakes for steam, as from Brew.
+		for (const rest of [0, 21, 2]) {
+			await de1([rest, 0]);
+			expect(can()).toBe(true);
+		}
+		// A shot, hot water, a flush, a descale, a clean, a refill.
+		for (const busy of [[4, 5], [6, 5], [15, 5], [10, 8], [18, 13], [17, 0]]) {
+			await de1(busy);
+			expect(label()).toBe('Steam');
+			expect(can()).toBe(false);
+			button()!.click();
+			await de1(IDLE);
+			await settle();
+			expect(can()).toBe(true);
+		}
+		const ui = getCremaUiState();
+		ui.patch({ shotStarting: true });
+		expect(can()).toBe(false);
+		ui.patch({ shotStarting: false });
+		expect(can()).toBe(true);
+		// A descale held while the DE1 preheats.
+		ui.patch({ maintenance: {} as never });
+		expect(can()).toBe(false);
+		ui.patch({ maintenance: null });
+		expect(asked).not.toHaveBeenCalled();
+	});
+
+	it('can’t start over a recipe run', async () => {
+		await load(SERIAL);
+		const phase = vi.spyOn(app as unknown as { localRecipeView: unknown }, 'localRecipeView', 'get');
+		for (const [p, can] of [[RunPhase.Running, false], [RunPhase.Paused, false], [RunPhase.Armed, true], [RunPhase.Done, true]] as const) {
+			phase.mockReturnValue({ runId: 'run', phase: p });
+			await open();
+			expect(button()?.disabled, p).toBe(!can);
+			unmount(sheet!);
+			sheet = null;
+		}
+	});
+
+	it.each([MachineState.HotWater, MachineState.HotWaterRinse, MachineState.Steam])('can’t start while %s is asked for and hasn’t begun', async (flow) => {
+		await load(SERIAL);
+		await open();
+		const ask = async (s: MachineState) => {
+			await (app as unknown as { requestMachineState(s: MachineState): Promise<void> }).requestMachineState(s);
+			await settle();
+		};
+		await ask(flow);
+		expect(button()?.disabled).toBe(true);
+		// Called off.
+		await ask(MachineState.Idle);
+		expect(button()?.disabled).toBe(false);
+		// Never begun: the core gives up after 5 s.
+		await ask(flow);
+		pass(5_100);
+		app.applyCoreOutput(await core.onTick(performance.now()));
+		expect(button()?.disabled).toBe(false);
+	});
+
+	it('can’t start while the link is being recovered, and goes with the DE1', async () => {
+		await load(SERIAL);
+		await open();
+		expect(button()?.disabled).toBe(false);
+		link('reconnecting');
+		expect(label()).toBe('Steam');
+		expect(button()?.disabled).toBe(true);
+		app.applyCoreOutput(await core.de1LinkLost());
+		link('ready');
+		// Until the DE1 says what it does.
+		expect(button()?.disabled ?? true).toBe(true);
+		await de1(IDLE);
+		expect(button()?.disabled).toBe(false);
+		link('disconnected');
+		expect(label()).toBeNull();
+	});
+});
+
+it.each([false, true])('Brew takes Stop away once the wand puffs, so a held press can’t purge (phone: %s)', (phone) => {
+	const run = { stopsAtS: 34, milkG: 142, appStop: true, canStopSooner: true, puffing: false };
+	const props = $state({ run, elapsedSec: 12, unit: 'g' as never, phone, onSooner: vi.fn(), onStop: vi.fn() });
+	const card = mount(SteamRunCard, { target: document.body, props });
+	flushSync();
+	const named = (name: string) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === name);
+	const stop = named('Stop')!;
+	props.run.puffing = true;
+	flushSync();
+	expect(named('Purge')).toBeTruthy();
+	expect(stop.isConnected).toBe(false);
+	unmount(card);
 });
