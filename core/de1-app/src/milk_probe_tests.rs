@@ -869,14 +869,31 @@ fn the_users_own_time_is_kept() {
     assert_eq!(timeouts(&core.disconnect_thermometer()), [255.0]);
 }
 
-/// A recipe's Steam step sets the target it stops at, and its measured
+/// The 120 s cap holds for a time worked out from milk, whatever longer time
+/// the user keeps for themselves.
+#[test]
+fn a_stretched_time_stays_under_the_cap() {
+    let mut core = ready();
+    calibrate(&mut core);
+    let _ = core.set_steam_time(200.0);
+    arm_step(
+        &mut core,
+        serde_json::json!({"id": "s_milk0001", "kind": "steam", "milkG": 450}),
+    );
+    // 101 s by milk, 132 s stretched.
+    assert_eq!(timeouts(&core.on_tick(1_000)), [120.0]);
+}
+
+/// A recipe's Steam step by milk sets the target it stops at, and its measured
 /// finish is recorded on the run.
 #[test]
 fn a_recipe_steps_finish_is_the_target_and_is_measured() {
     let mut core = ready();
     arm_step(
         &mut core,
-        serde_json::json!({"id": "s_milk0001", "kind": "steam", "steamS": 50, "finishC": 50}),
+        serde_json::json!({
+            "id": "s_milk0001", "kind": "steam", "milkG": 200, "steamS": 50, "finishC": 50
+        }),
     );
     let _ = core.on_tick(900);
     assert_eq!(core.milk_probe_view().target_c, Some(50.0));
@@ -890,6 +907,281 @@ fn a_recipe_steps_finish_is_the_target_and_is_measured() {
         .as_f64()
         .expect("measured");
     assert!((finish - 50.0).abs() < 2.0, "{finish}");
+}
+
+/// A step "for a time" keeps its time (X57): the finish it happens to carry
+/// reaches neither Crema's stop, nor "Stop now", nor a Bengle, and neither
+/// does the Steam card's, set while it steams.
+#[test]
+fn a_step_for_a_time_never_uses_the_probe() {
+    for finish in [serde_json::json!(60), serde_json::Value::Null] {
+        for (ghc, over_ble) in [(0, true), (3, true), (0, false), (3, false)] {
+            let case = format!("finish {finish}, ghc {ghc}, ble {over_ble}");
+            let mut core = if over_ble {
+                let mut core = machine(Some(ghc));
+                let _ = with_ble(&mut core, PROBE_ID, 500);
+                core
+            } else {
+                bengle_confirmed(ghc)
+            };
+            let feed: Feed = if over_ble { ble } else { wired };
+            arm_step(
+                &mut core,
+                serde_json::json!({
+                    "id": "s_milk0001", "kind": "steam", "steamS": 50, "finishC": finish
+                }),
+            );
+            let mut all = core.on_tick(900);
+            assert_eq!(timeouts(&all), [50.0], "{case}");
+            assert_eq!(targets(&all).last().copied(), (!over_ble).then_some(0));
+            let _ = mmr(&mut core, MmrRegister::TargetMilkTemp, 0, 950);
+            add(&mut all, state(&mut core, STEAM, 1_000));
+            let (out, at) = heat(&mut core, feed, (5.0, 2.0), (1_500, 20_000));
+            assert_eq!(at, None, "{case}");
+            add(&mut all, out);
+            add(&mut all, core.set_milk_stop_target(Some(50.0)));
+            let (out, at) = heat(&mut core, feed, (43.0, 1.0), (20_500, 48_000));
+            assert_eq!(at, None, "{case}");
+            add(&mut all, out);
+            let view = core.milk_probe_view();
+            assert_eq!(view.status, MilkProbeStatus::Off, "{case}");
+            assert_eq!((view.target_c, view.path), (None, MilkStopPath::Off));
+            assert!(
+                !all.events
+                    .iter()
+                    .any(|e| matches!(e, Event::StopTriggered { .. })),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// The calibration sheet's steam runs until the person stops it: a probe
+/// neither stops it nor says "Stop now", and the Bengle holds no target.
+#[test]
+fn no_probe_stops_a_calibration_steam() {
+    for (over_ble, ghc) in [(true, 0), (false, 0), (true, 3)] {
+        let case = format!("ble={over_ble} ghc={ghc}");
+        let (mut core, feed): (CremaCore, Feed) = if over_ble {
+            let mut core = machine(Some(ghc));
+            let _ = with_ble(&mut core, PROBE_ID, 500);
+            (core, ble)
+        } else {
+            (bengle_confirmed(ghc), wired)
+        };
+        assert_ne!(core.milk_probe_view().path, MilkStopPath::Off, "{case}");
+        let all = core.set_steam_calibrating(true);
+        assert_eq!(targets(&all).last().copied(), (!over_ble).then_some(0));
+        assert_eq!(timeouts(&all), [120.0], "{case}");
+        let _ = mmr(&mut core, MmrRegister::TargetMilkTemp, 0, 950);
+        let _ = state(&mut core, STEAM, 1_000);
+        let (out, at) = heat(&mut core, feed, (5.0, 2.0), (1_500, 36_500));
+        assert_eq!(at, None, "{case}");
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| matches!(e, Event::StopTriggered { .. })),
+            "{case}"
+        );
+        let view = core.milk_probe_view();
+        assert_eq!(
+            (view.status, view.target_c, view.path),
+            (MilkProbeStatus::Off, None, MilkStopPath::Off),
+            "{case}"
+        );
+        // Closing the sheet mid-steam changes nothing for this one.
+        let _ = core.set_steam_calibrating(false);
+        assert_eq!(stops(&feed(&mut core, 76.0, 37_000)), 0, "{case}");
+        assert_eq!(status(&core), MilkProbeStatus::Off, "{case}");
+        // The next steam is the probe's again.
+        let _ = state(&mut core, IDLE, 38_000);
+        let _ = core.on_tick(49_000);
+        assert_eq!(core.milk_probe_view().target_c, Some(60.0), "{case}");
+    }
+}
+
+// ── The person's yes (X57) ───────────────────────────────────────────────
+
+/// Taken back while it steams: the timer stops this one, at once and for
+/// good, and a cue goes too.
+#[test]
+fn taking_back_the_yes_leaves_the_steam_to_its_timer() {
+    for (ghc, until) in [(0, 20_000), (3, 40_000)] {
+        let mut core = machine(Some(ghc));
+        let _ = with_ble(&mut core, PROBE_ID, 500);
+        let _ = state(&mut core, STEAM, 1_000);
+        let _ = heat(&mut core, ble, (5.0, 2.0), (1_500, until));
+        let was = match ghc {
+            0 => MilkProbeStatus::Armed,
+            _ => MilkProbeStatus::StopNow,
+        };
+        assert_eq!(status(&core), was);
+        let out = core.set_milk_stop_target(None);
+        assert!(out.commands.is_empty(), "nothing to send mid-steam");
+        assert_eq!(status(&core), MilkProbeStatus::Off);
+        let (_, at) = heat(&mut core, ble, (45.0, 2.0), (until + 500, 58_000));
+        assert_eq!(at, None);
+    }
+}
+
+/// A stop the DE1 hasn't taken yet is withdrawn with it, the write a shell
+/// may still hold included, and never sent again.
+#[test]
+fn taking_back_the_yes_withdraws_a_stop_still_owed() {
+    let mut core = ready();
+    let at = steam_to_stop(&mut core, ble);
+    let out = core.set_milk_stop_target(None);
+    assert_eq!(out.commands, [Command::CancelStop]);
+    let mut all = CoreOutput::default();
+    for t in (at + 500..at + 15_000).step_by(500) {
+        add(&mut all, ble(&mut core, 70.0, t));
+        add(&mut all, core.on_tick(t + 100));
+    }
+    assert_eq!(stops(&all), 0);
+    assert_eq!(status(&core), MilkProbeStatus::Off);
+    // The user's own Stop is never withdrawn.
+    let mut core = ready();
+    let _ = state(&mut core, STEAM, 1_000);
+    let _ = core.request_machine_state(MachineState::Idle);
+    assert!(core.set_milk_stop_target(None).commands.is_empty());
+}
+
+/// Nothing makes a running steam longer: a higher "Stop at" is the next
+/// one's.
+#[test]
+fn a_higher_stop_at_waits_for_the_next_steam() {
+    let mut core = ready();
+    let _ = state(&mut core, STEAM, 1_000);
+    let _ = heat(&mut core, ble, (5.0, 2.0), (1_500, 10_000));
+    let _ = core.set_milk_stop_target(Some(75.0));
+    assert_eq!(core.milk_probe_view().target_c, Some(60.0));
+    let (_, at) = heat(&mut core, ble, (23.0, 2.0), (10_500, 50_000));
+    let at = at.expect("a stop");
+    assert!(at < 30_000, "{at}");
+    let _ = state(&mut core, IDLE, at + 1_000);
+    assert_eq!(core.milk_probe_view().target_c, Some(75.0));
+}
+
+// ── −5 s with the probe in charge ────────────────────────────────────────
+
+/// The probe's stop comes 5 s sooner: a lower temperature for this steam
+/// only, and the DE1's timer keeps its time.
+#[test]
+fn five_seconds_less_moves_the_probes_stop() {
+    let mut core = ready();
+    let usual = steam_to_stop(&mut core, ble);
+    let _ = state(&mut core, IDLE, usual + 1_000);
+    let _ = core.on_tick(usual + 15_000);
+
+    let mut core = ready();
+    let _ = state(&mut core, STEAM, 1_000);
+    let _ = heat(&mut core, ble, (5.0, 2.0), (1_500, 15_000));
+    let tap = core.steam_stop_sooner();
+    assert!(tap.commands.is_empty(), "{tap:?}");
+    let view = core.milk_probe_view();
+    assert!((view.target_c.unwrap() - 50.0).abs() < 0.1, "{view:?}");
+    assert_eq!((view.sooner_s, view.sooner_than_c), (Some(5.0), Some(60.0)));
+    assert_eq!(view.timer_s, Some(60.0), "the DE1's own");
+    let (_, at) = heat(&mut core, ble, (33.0, 2.0), (15_500, 50_000));
+    assert_eq!(at, Some(usual - 5_000));
+    let _ = state(&mut core, IDLE, usual);
+    let view = core.milk_probe_view();
+    assert_eq!((view.target_c, view.sooner_s), (Some(60.0), None));
+}
+
+/// With less than 5 s to go it stops now; and it still counts for the timer
+/// when the probe is lost after it.
+#[test]
+fn five_seconds_less_near_the_end_or_before_a_lost_probe() {
+    let mut core = ready();
+    let _ = state(&mut core, STEAM, 1_000);
+    let _ = heat(&mut core, ble, (5.0, 2.0), (1_500, 26_000));
+    assert_eq!(stops(&core.steam_stop_sooner()), 1);
+    assert_eq!(status(&core), MilkProbeStatus::Stopping);
+
+    let mut core = ready();
+    let _ = state(&mut core, STEAM, 1_000);
+    let _ = heat(&mut core, ble, (5.0, 1.0), (1_500, 10_000));
+    let _ = core.steam_stop_sooner();
+    let _ = core.disconnect_thermometer();
+    assert_eq!(status(&core), MilkProbeStatus::ProbeLost);
+    assert_eq!(stops(&core.on_tick(55_900)), 0);
+    assert_eq!(stops(&core.on_tick(56_000)), 1, "5 s before the 60 s");
+}
+
+// ── What the cards show ──────────────────────────────────────────────────
+
+#[test]
+fn the_view_says_the_timer_behind_the_probe() {
+    let mut core = ready();
+    let _ = core.on_tick(900);
+    let view = core.milk_probe_view();
+    assert_eq!((view.timer_s, view.timer_from_milk), (Some(60.0), false));
+    calibrate(&mut core);
+    arm_step(&mut core, by_milk());
+    let _ = core.on_tick(1_000);
+    let view = core.milk_probe_view();
+    assert_eq!((view.timer_s, view.timer_from_milk), (Some(58.0), true));
+    // Hot from the last jug: said before the steam, and no longer timer.
+    let _ = ble(&mut core, 58.0, 1_500);
+    let _ = core.on_tick(1_600);
+    let view = core.milk_probe_view();
+    assert_eq!(view.status, MilkProbeStatus::ProbeHot);
+    assert_eq!(view.timer_s, Some(45.0));
+}
+
+/// "Stopped at 60 °C", at once; its peak when that is known; gone with the
+/// next steam.
+#[test]
+fn the_view_keeps_the_last_steam() {
+    let mut core = ready();
+    let at = steam_to_stop(&mut core, ble);
+    let _ = ble(&mut core, 61.0, at + 500);
+    let _ = state(&mut core, IDLE, at + 1_000);
+    let done = core.milk_probe_view().done.expect("done");
+    assert_eq!(done.stop, MilkStopCause::Probe);
+    assert!(done.reading_at_stop_c.is_some_and(|c| c > 59.0));
+    assert_eq!(done.peak_after_stop_c, None);
+    let _ = ble(&mut core, 63.0, at + 4_000);
+    assert_eq!(
+        core.milk_probe_view().done.unwrap().peak_after_stop_c,
+        None,
+        "not while it may still rise"
+    );
+    let _ = core.on_tick(at + 12_000);
+    let done = core.milk_probe_view().done.unwrap();
+    assert_eq!(done.peak_after_stop_c, Some(63.0));
+    let _ = state(&mut core, STEAM, at + 20_000);
+    let _ = core.on_tick(at + 20_100);
+    assert_eq!(core.milk_probe_view().done, None);
+}
+
+/// The recipe editor's Backstop: only for a step by milk, and only where a
+/// probe would stop it.
+#[test]
+fn a_steps_preview_says_its_backstop() {
+    let step = |v| {
+        let step = de1_domain::RecipeStep::from_value(v, "");
+        let de1_domain::StepKind::Steam(steam) = step.kind else {
+            panic!("a steam step");
+        };
+        steam
+    };
+    let timed = serde_json::json!({"id": "s_milk0001", "kind": "steam", "steamS": 30});
+    let backstop = |core: &mut CremaCore, v| {
+        calibrate(core);
+        core.steam_step_preview(&step(v)).backstop_s
+    };
+    assert_eq!(backstop(&mut ready(), by_milk()), Some(58.0));
+    assert_eq!(backstop(&mut ready(), timed), None);
+    assert_eq!(backstop(&mut machine(Some(0)), by_milk()), None, "no probe");
+    assert_eq!(backstop(&mut bengle_confirmed(3), by_milk()), Some(58.0));
+    let mut ghc = machine(Some(3));
+    let _ = with_ble(&mut ghc, PROBE_ID, 500);
+    assert_eq!(backstop(&mut ghc, by_milk()), None, "only a cue");
+    let mut off = ready();
+    let _ = off.set_milk_stop_target(None);
+    assert_eq!(backstop(&mut off, by_milk()), None, "no yes");
 }
 
 /// Nothing a probe reads stops or changes a steam until a shell turns the

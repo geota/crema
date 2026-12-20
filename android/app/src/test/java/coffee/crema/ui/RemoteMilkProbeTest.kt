@@ -77,7 +77,7 @@ class RemoteMilkProbeTest {
     /**
      * Steam with the milk going from 5 to 75 °C: on a DE1 with a Decent Temp,
      * or a Bengle with its wired probe; with [recipe], for the Steam step of
-     * an armed recipe that finishes at 60 °C. Returns the stops sent, and the
+     * an armed recipe, by milk, that finishes at 60 °C. Returns the stops sent, and the
      * Bengle's milk targets written.
      */
     private fun steam(bridge: coffee.crema.core.CremaBridge, bengle: Boolean, recipe: Boolean): Pair<Int, List<Int>> {
@@ -107,7 +107,7 @@ class RemoteMilkProbeTest {
             bridge.recipeArmLocalJson(
                 """{"facts":{"authority":{"generation":1,"epoch":"epoch:example"},"expected":null,"marker":null,"bags":[],"fallbackDoseG":18},
                 "at":{"monoMs":0,"wallMs":100000},"recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
-                {"id":"s_milk0001","kind":"steam","steamS":50,"finishC":60},{"id":"s_pour0001","kind":"pour","targetWaterG":50}],
+                {"id":"s_milk0001","kind":"steam","milkG":200,"steamS":50,"finishC":60},{"id":"s_pour0001","kind":"pour","targetWaterG":50}],
                 "createdAt":1,"updatedAt":1},"arm":{},"validation":{}}""",
             )
         }
