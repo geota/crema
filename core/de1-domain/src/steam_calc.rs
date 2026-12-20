@@ -387,6 +387,23 @@ pub fn steam_time(
     finish_c: f32,
     set: &SteamCalibration,
 ) -> Result<SteamTime, SteamCalcError> {
+    steam_time_needed(milk_g, flow_ml_s, finish_c, set).map(|t| SteamTime {
+        seconds: t.seconds.clamp(STEAM_TIME_MIN_S, STEAM_TIME_MAX_S),
+        ..t
+    })
+}
+
+/// [`steam_time`] before the clamp: what the milk needs, for "520 g milk
+/// needs 125 s".
+///
+/// # Errors
+/// As [`steam_time`].
+pub fn steam_time_needed(
+    milk_g: f32,
+    flow_ml_s: f32,
+    finish_c: f32,
+    set: &SteamCalibration,
+) -> Result<SteamTime, SteamCalcError> {
     if !milk_g.is_finite() || milk_g < MILK_MIN_G {
         return Err(SteamCalcError::TooLittle);
     }
@@ -422,7 +439,7 @@ pub fn steam_time(
         )
     };
     Ok(SteamTime {
-        seconds: (k * milk_g * rise).clamp(STEAM_TIME_MIN_S, STEAM_TIME_MAX_S),
+        seconds: k * milk_g * rise,
         model: if fixed {
             SteamTimeModel::FixedPart
         } else {

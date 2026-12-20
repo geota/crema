@@ -11421,6 +11421,37 @@ export interface SteamHotWaterTargets {
 	hotWater: HotWaterDose;
 }
 
+/** Why no steam time is set from the milk on the scale. */
+export enum SteamNotSet {
+	/** The steam heater is off. */
+	SteamOff = "steamOff",
+	/** Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G). */
+	TooLittle = "tooLittle",
+	/** More milk than the jug holds. */
+	OverCapacity = "overCapacity",
+	/** No calibration on this DE1. */
+	NotCalibrated = "notCalibrated",
+	/** The steam flow set is outside the calibrated ones (or not known). */
+	FlowNotCalibrated = "flowNotCalibrated",
+}
+
+/**
+ * What became of the last milk weigh: Brew's "Steam set · 34 s", or "Steam
+ * time not set" and why (X52). It stays when the jug is lifted and goes when
+ * a steam or a shot starts, or a time is typed.
+ */
+export interface SteamMilkNote {
+	/** The milk weighed, grams. */
+	milkG: number;
+	/** The jug it was weighed in. */
+	containerId: string;
+	/** The time set, seconds; `None` with `not_set`. */
+	seconds?: number;
+	/** What the milk needs, seconds, when that is over the 120 s set. */
+	neededS?: number;
+	notSet?: SteamNotSet;
+}
+
 /** Where steam from milk weight stands, for the Steam card. */
 export enum SteamMilkStatus {
 	/** "Steam from milk weight" is off. */
@@ -11439,9 +11470,9 @@ export enum SteamMilkStatus {
 	NoMilk = "noMilk",
 	/** Milk is on, not steady yet. */
 	Weighing = "weighing",
-	/** Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G): the timer is left alone. */
+	/** Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G): the user's own time. */
 	TooLittle = "tooLittle",
-	/** More milk than the jug holds: no write. */
+	/** More milk than the jug holds: the user's own time. */
 	OverCapacity = "overCapacity",
 	/** No calibration on this DE1 (or its serial isn't known yet). */
 	NotCalibrated = "notCalibrated",
@@ -11469,13 +11500,59 @@ export enum SteamTimeModel {
 	FixedPart = "fixedPart",
 }
 
+/** The steam running now. */
+export interface SteamRunView {
+	/**
+	 * When it stops, seconds of flowing steam: the DE1's timer, or the
+	 * earlier stop −5 s asked for. `None` with the timer not known.
+	 */
+	stopsAtS?: number;
+	/** The milk it steams, grams, from a fresh weigh. */
+	milkG?: number;
+	/**
+	 * An app stop ends steam on this DE1: −5 s, Stop and Purge may show.
+	 * `false` on a group-head DE1, and until that is read (P7): "Stop at the
+	 * group head".
+	 */
+	appStop: boolean;
+	/** [`CremaCore::steam_stop_sooner`] would act now. */
+	canStopSooner: boolean;
+	/** The steam has ended and the wand puffs until it is purged. */
+	puffing: boolean;
+}
+
+/** Where "Top up 5 s" stands. */
+export enum SteamTopUp {
+	/** A steam has just ended: the button shows. */
+	Offered = "offered",
+	/** Asked for; the DE1 doesn't hold the 5 s yet. */
+	Waiting = "waiting",
+	/** The DE1 holds the 5 s: "Set to 5 s". */
+	Set = "set",
+}
+
+/** Where the calibration sheet's 120 s timer stands. */
+export enum SteamCalibrating {
+	/** The DE1 doesn't hold the 120 s yet. */
+	Waiting = "waiting",
+	/** The DE1 holds the 120 s. */
+	Set = "set",
+}
+
 /** The Steam card's "from milk weight" state ([`Event::SteamFromMilk`]). */
 export interface SteamMilkView {
 	status: SteamMilkStatus;
 	/** The milk weighed now, grams. */
 	milkG?: number;
+	/** The jug it is in. */
+	containerId?: string;
 	/** The steam time for it, whole seconds. */
 	seconds?: number;
+	/**
+	 * What the milk needs, whole seconds, when that is over the 120 s the
+	 * time stops at: "520 g milk needs 125 s".
+	 */
+	neededS?: number;
 	/** What gave it, when there is one. */
 	model?: SteamTimeModel;
 	/** The steam flow set, ml/s, when known. */
@@ -11486,6 +11563,14 @@ export interface SteamMilkView {
 	appliedMilkG?: number;
 	/** When it was set, core ms: "set for 142 g, 12 min ago". */
 	appliedAtMs?: number;
+	/** Brew's note on the last milk weigh. */
+	note?: SteamMilkNote;
+	/** The steam running now. */
+	running?: SteamRunView;
+	/** "Top up 5 s". */
+	topUp?: SteamTopUp;
+	/** The calibration sheet's 120 s timer, while it is open. */
+	calibrating?: SteamCalibrating;
 }
 
 /** Who ended a steaming (A11). */
