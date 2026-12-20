@@ -480,8 +480,8 @@ fun BrewScreen(
                         // Phase card's weight: a mode has three short lines, and
                         // stretched over the leftover height of a 10" column it
                         // read as a mostly-empty box. The slack goes here, so
-                        // Stop conditions and Last shot stay anchored to the
-                        // column's bottom edge exactly where Phase leaves them.
+                        // Last shot stays anchored to the column's bottom edge
+                        // exactly where Phase leaves it.
                         Spacer(Modifier.weight(1f))
                     } else if (!running && ui.hasSteamRestingCard()) {
                         // The phase preview yields its slot to the steam card.
@@ -500,7 +500,9 @@ fun BrewScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    LiveReadouts(vm.live) { live ->
+                    // These end a shot, never a steam, hot water or flush, whose water
+                    // would count toward the shot's volume here.
+                    if (mode == null) LiveReadouts(vm.live) { live ->
                         LimitsCard(
                             // The core's projection is the ONLY stop-condition
                             // source now — no scalePresent / volumeStopWithScale /

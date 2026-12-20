@@ -306,6 +306,27 @@ class VesselScreensTest {
         compose.onNodeWithText("452.0 / 36.0").assertExists()
     }
 
+    /** The card lists what ends a shot; a flow's water counted toward the shot's volume. */
+    @Test
+    fun `Stop conditions leave the page while steam, hot water or a flush runs`() {
+        val vm = build()
+        edit(vm) { it.copy(stopTargets = StopTargetsView(volumeMl = 36f)) }
+        show { BrewScreen(vm, onNav = {}, onConnect = {}) }
+        fun card() = compose.onAllNodesWithText("Stop conditions", ignoreCase = true).fetchSemanticsNodes().size
+        assertEquals(1, card(), "at rest")
+        for (flow in listOf(MachineState.Steam, MachineState.HotWater, MachineState.HotWaterRinse)) {
+            machine(vm, flow)
+            assertEquals(0, card(), "$flow")
+            // Nor the "None" warning: nothing of the shot's is at stake.
+            edit(vm) { it.copy(stopTargets = StopTargetsView()) }
+            compose.waitForIdle()
+            assertEquals(0, card(), "$flow with no stop set")
+            edit(vm) { it.copy(stopTargets = StopTargetsView(volumeMl = 36f)) }
+        }
+        machine(vm, MachineState.Espresso)
+        assertEquals(1, card(), "during a shot")
+    }
+
     @Test
     fun `the chip picks nothing while its scale is away`() {
         val vm = build()

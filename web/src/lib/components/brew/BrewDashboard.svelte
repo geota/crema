@@ -3194,8 +3194,12 @@
 						/>
 					{/if}
 					<div class="crema-dash-targets">
-						<!-- Stop-conditions (Yield / Volume / Time) — renders nothing when none apply. -->
-						<MaxStopConditionsCard rows={stopConditionRows} none={noStopCondition} />
+						<!-- Stop-conditions (Yield / Volume / Time) — renders nothing when none apply.
+						     They end a shot, never a steam, hot water or flush, whose water would
+						     count toward the shot's volume here. -->
+						{#if modeState === 'idle'}
+							<MaxStopConditionsCard rows={stopConditionRows} none={noStopCondition} />
+						{/if}
 						<!-- Brew ratio — live during a shot, then the last shot's, vs target. -->
 						<div class="crema-target">
 							<div class="t-eyebrow">Ratio</div>

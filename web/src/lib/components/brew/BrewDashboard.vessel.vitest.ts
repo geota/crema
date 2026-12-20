@@ -161,6 +161,21 @@ describe('Brew\'s weight tile with a container', () => {
 		expect(p.text(p.target.querySelector('.crema-stopcond-live'))).toBe('20.0');
 	});
 
+	it.each([
+		['a volume stop', { volumeMl: 36 }],
+		['no stop set', {}]
+	])('Stop conditions leave the page while steam, hot water or a flush runs (%s)', async (_n, stops) => {
+		const p = await render({ stopTargets: stops as UiSnapshot['stopTargets'], dispensedVolume: 28 });
+		const card = () => [...p.target.querySelectorAll('.crema-target')].find((c) => /^Stop conditions/.test(p.text(c))) ?? null;
+		expect(card(), 'at rest').not.toBeNull();
+		for (const flow of [MachineState.Steam, MachineState.HotWater, MachineState.HotWaterRinse]) {
+			p.set({ machineStateName: flow });
+			expect(card(), flow).toBeNull();
+		}
+		p.set({ machineStateName: MachineState.Espresso, shotInProgress: true });
+		expect(card(), 'during a shot').not.toBeNull();
+	});
+
 	it('a step counts to its target, and the line opens what went in', async () => {
 		const vessels = glassOn({
 			measure: measure({
