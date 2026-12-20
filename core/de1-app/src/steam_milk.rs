@@ -857,6 +857,16 @@ impl CremaCore {
         })
     }
 
+    /// The milk weighed for a run's Steam step, grams.
+    pub(crate) fn step_milk_g(&self, run_id: &str, step_id: &str) -> Option<f32> {
+        self.steam_milk
+            .step
+            .as_ref()
+            .filter(|s| self.steam_milk.enabled && s.run_id == run_id && s.step_id == step_id)
+            .and_then(|s| s.weigh.as_ref())
+            .map(|w| w.milk_g)
+    }
+
     /// The time a recipe's Steam step would steam for on this DE1 with no
     /// milk weighed yet: the recipe editor's line under the step.
     #[must_use]
