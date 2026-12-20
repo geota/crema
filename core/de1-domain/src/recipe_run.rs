@@ -1031,16 +1031,14 @@ impl RecipeRun {
         })
     }
 
-    /// Sets this cup's dose while [`Self::brew_dose_open`]; `None` = the
-    /// recipe's. The targets still to come follow.
-    pub fn set_brew_dose(&mut self, dose: Option<(f32, CupDoseFrom)>) {
+    /// Sets this cup's weighed dose while [`Self::brew_dose_open`]; `None` =
+    /// the recipe's. The targets still to come follow.
+    pub fn set_weighed_dose(&mut self, dose_g: Option<f32>) {
         if !self.brew_dose_open() {
             return;
         }
-        let (dose_g, dose_from) =
-            dose.map_or((None, CupDoseFrom::Recipe), |(g, from)| (Some(g), from));
         self.arm.cup.dose_g = dose_g;
-        self.arm.cup.dose_from = dose_from;
+        self.arm.cup.dose_from = dose_g.map_or(CupDoseFrom::Recipe, |_| CupDoseFrom::Scale);
         self.resolve();
     }
 

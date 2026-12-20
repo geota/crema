@@ -152,6 +152,7 @@ pub mod recipe_rules;
 pub mod recipe_run;
 pub mod recipe_store;
 pub mod recipe_templates;
+pub mod recipe_update;
 pub mod recipe_validate;
 pub mod recipe_view;
 pub mod replay;
@@ -624,6 +625,10 @@ pub use recipe_store::{
 pub use recipe_templates::{
     MilkOption, RecipeTemplateInfo, SteamStepOptions, TemplateCtx, recipe_from_template,
     recipe_from_template_json, recipe_templates, recipe_templates_json, steam_step_options,
+};
+pub use recipe_update::{
+    RecipeUpdateDiff, RecipeUpdateRow, apply_recipe_update, apply_recipe_update_json,
+    recipe_update_diff, recipe_update_diff_json,
 };
 pub use recipe_validate::{
     IssueCode, IssueTier, RecipeDeviceFacts, RecipeFacts, RecipeIssue, RecipeLibraryFacts,

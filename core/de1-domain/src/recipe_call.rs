@@ -29,6 +29,7 @@ use crate::recipe_store::recipe_store_load_json;
 use crate::recipe_templates::{
     recipe_from_template_json, recipe_templates_json, steam_step_options_json,
 };
+use crate::recipe_update::{apply_recipe_update_json, recipe_update_diff_json};
 use crate::recipe_validate::validate_recipe_json;
 use crate::recipe_view::{recipe_armed_view_json, recipe_doc_summary_json};
 
@@ -63,6 +64,8 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "save_as_recipe_plan",
     "recipe_from_plan",
     "recipe_export_plan",
+    "recipe_update_diff",
+    "apply_recipe_update",
 ];
 
 /// Call the recipe function `fn_name` with a JSON input; its JSON output.
@@ -98,6 +101,8 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "save_as_recipe_plan" => save_as_recipe_plan_json(input_json),
         "recipe_from_plan" => recipe_from_plan_json(input_json),
         "recipe_export_plan" => recipe_export_plan_json(input_json),
+        "recipe_update_diff" => recipe_update_diff_json(input_json),
+        "apply_recipe_update" => apply_recipe_update_json(input_json),
         _ => Err(format!("recipe_call: no function `{fn_name}`")),
     }
 }
