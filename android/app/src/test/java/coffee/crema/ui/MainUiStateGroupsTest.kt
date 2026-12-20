@@ -9,7 +9,6 @@ import coffee.crema.core.ConfirmLevel
 import coffee.crema.core.CustomBrewMethod
 import coffee.crema.core.FollowStatus
 import coffee.crema.core.GrinderApplyStatus
-import coffee.crema.core.GrinderApplyTarget
 import coffee.crema.core.GrinderApplyView
 import coffee.crema.core.GrinderFollowView
 import coffee.crema.core.GrinderSyncSettings
@@ -126,7 +125,7 @@ class MainUiStateGroupsTest {
             "grinderLinkedAddress" to null, "grinderLinkedId" to null,
             "connectedGrinderAddress" to null, "connectedGrinder" to ConnectedGrinderUi(),
             "grinderInDevices" to false, "grinderApplySettings" to true,
-            "grinderApply" to null, "grinderApplyFor" to null, "grinderLiveSettings" to null,
+            "grinderApply" to null, "grinderApplySeq" to 0L, "grinderApplyFor" to null, "grinderLiveSettings" to null,
             "grinderFollow" to GrinderFollowView(status = FollowStatus.Off), "grinderFollowStaleSince" to null,
         )
         val settings = GrinderSyncSettings(grindRpm = 1200u)
@@ -136,7 +135,7 @@ class MainUiStateGroupsTest {
             "connectedGrinderAddress" to "AA:BB:CC:DD:EE:03", "connectedGrinder" to ConnectedGrinderUi(status = GrinderLinkStatus.LIVE),
             "grinderInDevices" to true, "grinderApplySettings" to false,
             "grinderApply" to GrinderApplyView(GrinderApplyStatus.Applied, "Example set", undo = false, canUndo = true),
-            "grinderApplyFor" to GrinderApplyTarget("bean:example", "grinder:example", "Example grinder", settings = settings),
+            "grinderApplySeq" to 3L, "grinderApplyFor" to GrinderApplyOwner("bean:example", "grinder:example"),
             "grinderLiveSettings" to LinkedGrinderSettings("grinder:example", settings),
             "grinderFollow" to GrinderFollowView(status = FollowStatus.Following, grind = "480"), "grinderFollowStaleSince" to 7L,
         )

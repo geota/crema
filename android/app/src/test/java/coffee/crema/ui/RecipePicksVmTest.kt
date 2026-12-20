@@ -90,13 +90,22 @@ class RecipePicksVmTest {
     private fun act(vm: MainViewModel, kind: RunActionKind) =
         assertTrue(VmHarness.onMain("$kind") { vm.recipeRun.act(kind) }, "$kind")
 
-    private fun <T> tap(vm: MainViewModel, block: () -> T): T =
-        VmHarness.onMain("the pick") { block() }.also { VmHarness.drainCoreLane(vm); VmHarness.idle() }
+    /** An arm once the route takes input: what a run just ended may still be landing (a busy refusal). */
+    private fun arm(vm: MainViewModel, id: String, startOnPour: Boolean = true): Boolean {
+        VmHarness.idleUntil("the route takes input") { VmHarness.library(vm).recipeInputSettled }
+        return VmHarness.onMain("arm") { vm.recipeRun.arm(id, startOnPour) }
+    }
+
+    /** A pick, as a person makes it: after what the last action cut has landed in the library. */
+    private fun <T> tap(vm: MainViewModel, block: () -> T): T {
+        VmHarness.idleUntil("the library takes writes") { !VmHarness.library(vm).recipeLibraryBlockedForTest }
+        return VmHarness.onMain("the pick") { block() }.also { VmHarness.drainCoreLane(vm); VmHarness.idle() }
+    }
 
     /** Recipe "first" picked and armed: a hand step, then a shot. */
     private fun armed(vm: MainViewModel): String = store(vm, "first", instruction, shot(vm)).also { id ->
         tap(vm) { vm.pickRecipe(id) }
-        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(id, startOnPour = false) })
+        assertTrue(arm(vm, id, startOnPour = false))
         VmHarness.idle()
         assertEquals(RunPhase.Armed, run(vm)?.phase)
     }
@@ -215,7 +224,7 @@ class RecipePicksVmTest {
         undo(vm)
         assertEquals(third, state(vm).activeRecipeId)
 
-        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(third, startOnPour = false) })
+        assertTrue(arm(vm, third, startOnPour = false))
         tap(vm) { vm.pickRecipe(second) }
         de1(vm, 5)
         undo(vm)
@@ -234,7 +243,7 @@ class RecipePicksVmTest {
             VmHarness.idleUntil("fed") { VmHarness.library(vm).recipeInputSettled }
         }
         tap(vm) { vm.pickRecipe(left) }
-        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(left) })
+        assertTrue(arm(vm, left))
         assertTrue(tap(vm) { vm.pickRecipe(other) })
         assertEquals(other, state(vm).activeRecipeId)
         assertNotNull(state(vm).recipePickUndo)
@@ -284,7 +293,7 @@ class RecipePicksVmTest {
         assertNull(state(vm).recipePickUndo)
 
         tap(vm) { vm.setActiveBean("a") }
-        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm("recipe:first", startOnPour = false) })
+        assertTrue(arm(vm, "recipe:first", startOnPour = false))
         act(vm, RunActionKind.Start)
         act(vm, RunActionKind.Next)
         val live = run(vm)?.runId
@@ -302,7 +311,7 @@ class RecipePicksVmTest {
         val id = store(vm, "house", instruction,
             """{"id":"s_shot0000","kind":"shot","profile":{"type":"beanProfile","fallbackId":"${state(vm).profiles.first().id}","fallbackName":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}""")
         tap(vm) { vm.pickRecipe(id) }
-        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(id, startOnPour = false) })
+        assertTrue(arm(vm, id, startOnPour = false))
         act(vm, RunActionKind.Start)
         act(vm, RunActionKind.Next)
         val runId = run(vm)!!.runId!!
@@ -364,5 +373,40 @@ class RecipePicksVmTest {
         act(vm, RunActionKind.Pause)
         assertEquals(RunPhase.Paused, run(vm)?.phase)
         assertAllRefused(vm, "Finish the current brew first", second, bag, grinder)
+    }
+
+    // ── The recipe's grinder settings (#861) ─────────────────────────────
+
+    /** Recipe [slug], a shot with grinder settings for a Motto 80. */
+    private fun withGrinderSettings(vm: MainViewModel, slug: String): String {
+        val doc = """{"v":1,"id":"recipe:$slug","name":"Example $slug","steps":[${shot(vm)}],""" +
+            """"grinderSettings":[{"grinderModel":"bookoo-motto-80","settings":{"grindRpm":1200}}],"createdAt":1,"updatedAt":1}"""
+        return assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc)).also { VmHarness.idle() }
+    }
+
+    private fun motto(vm: MainViewModel) {
+        val g = assertNotNull(vm.addGrinder("", "bookoo-motto-80"))
+        VmHarness.onMain("the grinder") { vm.setActiveGrinder(g.id) }
+        VmHarness.idle()
+    }
+
+    @Test fun `a pick that ends a run sets the grinder once it has ended, and a select-only pick sends nothing`() {
+        val vm = session()
+        motto(vm)
+        val second = withGrinderSettings(vm, "second")
+        // Select only (a save, a duplicate, arming a session): nothing goes.
+        assertTrue(tap(vm) { vm.pickRecipe(second, origin = null) })
+        assertEquals(second, state(vm).activeRecipeId)
+        assertNull(state(vm).grinderApplyFor, "nothing submitted")
+        assertNull(state(vm).recipeGrinderNote())
+
+        between(vm)
+        val runId = run(vm)!!.runId!!
+        assertTrue(tap(vm) { vm.pickRecipe(second) })
+        awaitEnded(vm, runId)
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idleUntil("the grinder message") { state(vm).recipeGrinderNote() != null }
+        assertEquals(second, state(vm).grinderApplyFor?.recipeId)
+        assertEquals("BOOKOO Motto 80 isn't connected. It's set when it connects.", state(vm).recipeGrinderNote()?.message)
     }
 }

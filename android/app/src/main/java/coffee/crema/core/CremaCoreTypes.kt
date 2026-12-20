@@ -9832,7 +9832,11 @@ data class RecipeLastRun (
 	/// `run:<uuid-v7>`.
 	val id: String,
 	/// Its view as it closed: phase `Done`, or `Ended` for a partial run.
-	val view: RecipeRunView
+	val view: RecipeRunView,
+	/// When it closed, the hub's wall-clock ms: a relayed clock that stands
+	/// still has no anchor. `None` from a hub before it, or one that doesn't
+	/// know the time or sends none a date can name.
+	val endedAtMs: Long? = null
 )
 
 /// A shell's stored recipe library: its recipes plus the per-method
@@ -11545,7 +11549,12 @@ data class ShotCaptureContext (
 	/// copy of it: the row gets the mirror-copy mark
 	/// ([`StoredShot::mirror_copy`]). `false` (or absent) for a shot this
 	/// device recorded.
-	val mirrorCopy: Boolean? = null
+	val mirrorCopy: Boolean? = null,
+	/// For a mirror copy: the hub's run and step the shot was pulled for
+	/// ([`mirror_shot_ref`](crate::mirror_shot_ref)). Not read for a shot
+	/// this device recorded: its own run links it. Nor is one that names a
+	/// run of this device's own.
+	val mirrorRun: RunRef? = null
 )
 
 /// What a completed shot does to its bag, and what its row records.

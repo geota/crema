@@ -493,6 +493,7 @@ data class MainUiState(
     val grinderInDevices get() = grinderDevice.grinderInDevices
     val grinderApplySettings get() = grinderDevice.grinderApplySettings
     val grinderApply get() = grinderDevice.grinderApply
+    val grinderApplySeq get() = grinderDevice.grinderApplySeq
     val grinderApplyFor get() = grinderDevice.grinderApplyFor
     val grinderLiveSettings get() = grinderDevice.grinderLiveSettings
     val grinderFollow get() = grinderDevice.grinderFollow

@@ -212,6 +212,37 @@ class UndoMessageSlot(
     }
 }
 
+/**
+ * A recipe pick's grinder message (#861): one at a time, the newest. The next
+ * one, or Brew leaving the recipe, takes the older message down with its Undo.
+ */
+class RecipeGrinderMessage(private val scope: kotlinx.coroutines.CoroutineScope, private val host: SnackbarHostState) {
+    private var seq: Long? = null
+    private var shown: kotlinx.coroutines.Job? = null
+
+    /** Show [note]; [onDone] gets its seq when it goes by itself, by the ✕ or by Undo. */
+    fun follow(note: coffee.crema.ui.RecipeGrinderNote?, onUndo: () -> Unit, onDone: (Long) -> Unit) {
+        if (note?.seq == seq) return
+        seq = note?.seq
+        if (note?.onItsWay == true) return
+        shown?.cancel()
+        shown = note?.let {
+            scope.launch {
+                val result = host.showSnackbar(
+                    CremaMessageVisuals(
+                        it.message,
+                        actionLabel = if (it.canUndo) "Undo" else null,
+                        duration = SnackbarDuration.Long,
+                        kind = if (it.failed) MessageKind.Error else MessageKind.Info,
+                    ),
+                )
+                onDone(it.seq)
+                if (result == SnackbarResult.ActionPerformed) onUndo()
+            }
+        }
+    }
+}
+
 /** Show the kept-aside notice: it stays until Share or the ✕. */
 suspend fun SnackbarHostState.showKeptAsideMessage(
     message: String,

@@ -85,6 +85,7 @@ class GrinderControllerTest {
         )
     }
     private lateinit var lane: CoreLane
+    private val withheld = java.util.concurrent.atomic.AtomicInteger()
 
     private fun controller(fake: FakeGrinder, scanTimeoutMs: Long = 10_000): Pair<GrinderController, GrinderBleManager> {
         bridge = CremaBridge()
@@ -97,6 +98,8 @@ class GrinderControllerTest {
             writeDe1 = { _, _, _, _, _, _ -> false },
             writeScale = {},
             writeGrinder = { manager.writeCommand(it) },
+            mayWriteGrinderSettings = { ui.value.mayWriteGrinderSettings() },
+            grinderWriteWithheld = { withheld.incrementAndGet(); bridge.grinderWriteWithheld() },
             profileWriteFailed = { "{}" },
             dispatcher = dispatcher,
         )
@@ -138,6 +141,10 @@ class GrinderControllerTest {
             },
             undoApply = { now -> lane.deliver(bridge.grinderApplyUndo(now.toULong())) },
             coreLiveSettings = { bridge.grinderLiveSettings() },
+            applyRecipe = { p, now ->
+                lane.deliver(bridge.grinderPickRecipe(coreJson.encodeToString(coffee.crema.core.RecipeGrinderPick.serializer(), p), now.toULong()))
+            },
+            setCoreRecipe = { id, model -> bridge.setBrewRecipe(id, model) },
         )
         controller.start()
         return controller to manager
@@ -214,6 +221,94 @@ class GrinderControllerTest {
         fake.send(FakeGrinder.period("IDLE", 3, rpm = 1200), seq = 9)
         until("the Undo's write") { settingWrites(fake).size == 2 }
         assertEquals("grindRpm=900", settingWrites(fake).last())
+    }
+
+    /** Brew on recipe `recipe:‹slug›`, and what it stores: [rpm] for a [model], or no grinder settings. */
+    private fun onRecipe(slug: String, rpm: Int? = null, model: String = "bookoo-motto-80"): Pair<String, String> {
+        val id = "recipe:$slug"
+        ui.update {
+            it.copy(
+                recipeRun = it.recipeRun.copy(boot = AppBootKind.Recipes),
+                brewLibrary = it.brewLibrary.copy(docRecipes = listOf(DocRecipe(id, "Placeholder", null)), activeRecipeId = id),
+            )
+        }
+        val settings = rpm?.let { """{"grinderModel":"$model","settings":{"grindRpm":$it}}""" }.orEmpty()
+        return id to """{"v":1,"id":"$id","name":"Placeholder","steps":[],"grinderSettings":[$settings],"createdAt":1,"updatedAt":1}"""
+    }
+
+    private fun GrinderController.pick(r: Pair<String, String>) = applyRecipeSettings(r.first, r.second, coffee.crema.core.PickOrigin.Picker)
+
+    /** #861: one submission per pick, its message apart from the bag's note, and Undo. */
+    @Test
+    fun aRecipePicksSpeedGoesToTheGrinderWithAMessageAndAnUndo() {
+        val (c, fake) = linkedForApply(on = true)
+        val recipe = onRecipe("one", rpm = 1200)
+        c.pick(recipe)
+        // At once, not at the grinder's next reading.
+        until("the write") { settingWrites(fake).isNotEmpty() }
+        c.pick(recipe)
+        fake.send(FakeGrinder.ok("grindRpm", 1200), seq = 5)
+        for (i in 0 until 2) {
+            fake.clock.addAndGet(200)
+            fake.send(FakeGrinder.period("IDLE", 3, rpm = 1200), seq = 6 + i)
+            pass(50)
+        }
+        until("applied") { ui.value.grinderApply?.status is coffee.crema.core.GrinderApplyStatus.Applied }
+        assertEquals(listOf("grindRpm=1200"), settingWrites(fake))
+        val note = ui.value.recipeGrinderNote()!!
+        assertEquals("My Motto set to 1200 rpm", note.message)
+        assertTrue(note.canUndo)
+        assertNull(ui.value.grinderApplyNote(), "Quick Controls' note is a bag's")
+        // The bag filled nothing in: another one changes nothing here.
+        assertEquals(note, ui.value.copy(activeBeanId = "bean:other").recipeGrinderNote())
+        assertNull(ui.value.copy(activeGrinderId = "grinder:other").recipeGrinderNote())
+        assertNull(ui.value.copy(brewLibrary = ui.value.brewLibrary.copy(activeRecipeId = null)).recipeGrinderNote())
+
+        c.undoApply()
+        fake.clock.addAndGet(200)
+        fake.send(FakeGrinder.period("IDLE", 3, rpm = 1200), seq = 9)
+        until("the Undo's write") { settingWrites(fake).size == 2 }
+        assertEquals("grindRpm=900", settingWrites(fake).last())
+    }
+
+    @Test
+    fun aRecipesSettingsThatAreNotSentSayWhy() {
+        val (c, fake) = linkedForApply(on = true)
+        ui.update { it.copy(grinders = rowViewOf(listOf(motto(), motto().copy(id = "grinder:niche", presetId = "niche-zero"))), activeGrinderId = "grinder:niche") }
+        c.pick(onRecipe("other", rpm = 1200))
+        until("why") { ui.value.recipeGrinderNote() != null }
+        assertEquals("Grinder settings not sent: they're for BOOKOO Motto 80", ui.value.recipeGrinderNote()?.message)
+        // One without any ends that message and says nothing.
+        c.pick(onRecipe("silent"))
+        pass(50)
+        assertNull(ui.value.recipeGrinderNote())
+        assertEquals(emptyList(), settingWrites(fake))
+        // Shown once: gone by itself, a rotation doesn't bring it back.
+        c.pick(onRecipe("other", rpm = 1200))
+        until("again") { ui.value.recipeGrinderNote() != null }
+        c.consumeRecipeNote(ui.value.recipeGrinderNote()!!.seq)
+        assertNull(ui.value.recipeGrinderNote())
+    }
+
+    /** Asked again just before the first frame: the switch, and Brew still on the pick. */
+    @Test
+    fun aQueuedSettingIsHeldBackOnceTheSwitchIsOffOrTheRecipeLeft() {
+        val leave = listOf<(MainUiState) -> MainUiState>(
+            { it.copy(grinderDevice = it.grinderDevice.copy(grinderApplySettings = false)) },
+            { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = null)) },
+        )
+        val (c, fake) = linkedForApply(on = true)
+        leave.forEachIndexed { i, change ->
+            c.pick(onRecipe("held$i", rpm = 1200 + i))
+            val was = ui.value
+            ui.update(change)
+            until("held back") { withheld.get() == i + 1 }
+            assertEquals(emptyList(), settingWrites(fake))
+            ui.value = was
+        }
+        // The core freed the grinder's request slot: the next pick goes.
+        c.pick(onRecipe("next", rpm = 1300))
+        until("the write") { settingWrites(fake) == listOf("grindRpm=1300") }
     }
 
     /** #1099 review: Brew's Save plan sees a speed changed on the linked
