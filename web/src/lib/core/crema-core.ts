@@ -3644,6 +3644,11 @@ export type Event =
 	 * reconnects (a fresh driver); steam stops on its timer.
 	 */
 	| { type: "ThermometerLinkDead", content: {
+	/**
+	 * The shell's id for it, as it connected it: one queued from a
+	 * thermometer since replaced is not the new one's (#1095).
+	 */
+	device_id: string;
 	reason: ThermometerLinkDeadReason;
 }}
 	/**

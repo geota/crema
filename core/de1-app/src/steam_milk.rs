@@ -71,6 +71,7 @@ use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
+use crate::milk_probe::TIMER_SLACK_S;
 use crate::steam_timers::{SteamCalibrating, SteamRunView, SteamTimers, SteamTopUp};
 use crate::vessel::MilkWeigh;
 use crate::{CoreOutput, CremaCore, Event};
@@ -217,6 +218,9 @@ struct Applied {
     seconds: f32,
     milk_g: f32,
     at: Duration,
+    /// The DE1 took it. A change to the backstop behind it
+    /// ([`crate::milk_probe`]) that the DE1 then refuses doesn't undo that.
+    landed: bool,
 }
 
 /// What the user did to a recipe's pending Steam step: the milk they weighed
@@ -259,6 +263,8 @@ struct LostLink {
     link_id: Option<String>,
     /// The steam timeout that DE1 held.
     timeout_s: Option<f32>,
+    /// Crema knew it, and wasn't in doubt.
+    timeout_known: bool,
 }
 
 /// The tracker (see the module docs). The switch and the persisted
@@ -364,13 +370,14 @@ impl SteamFromMilk {
     /// A new link generation (a drop or a teardown): everything bound to the
     /// DE1 goes, so the next link, maybe another machine, starts clean. A
     /// steam session survives a drop, and its facts with it: whose it was,
-    /// and the steam timeout that DE1 `held`.
-    pub(crate) fn new_link(&mut self, held: Option<f32>) {
+    /// and the steam timeout that DE1 `held`, if Crema `known` it to.
+    pub(crate) fn new_link(&mut self, held: Option<f32>, known: bool) {
         if self.steam_start.is_some() && self.steam_link.is_none() {
             self.steam_link = Some(LostLink {
                 serial: self.serial,
                 link_id: self.link_id.clone(),
                 timeout_s: held,
+                timeout_known: known,
             });
         }
         self.serial = None;
@@ -393,7 +400,7 @@ impl SteamFromMilk {
 
     /// [`CremaCore::reset`]: a new link, and no steam session either.
     pub(crate) fn link_lost(&mut self) {
-        self.new_link(None);
+        self.new_link(None, false);
         self.timers.session_gone();
         self.steam_stop = None;
         self.steam_start = None;
@@ -691,6 +698,7 @@ impl CremaCore {
     pub(crate) fn steam_milk_write_refused(&mut self) {
         if let Some(a) = self.steam_milk.applied
             && self.steam_milk.stand_in_s().is_none()
+            && !a.landed
             && !self.steam_timeout_held(self.own_steam_timeout(a.seconds))
         {
             self.steam_milk.applied = None;
@@ -876,6 +884,11 @@ impl CremaCore {
         }
         if self.steam_time_override() != before_any {
             self.drive_shot_settings(out, false);
+        }
+        if let Some(a) = self.steam_milk.applied
+            && self.steam_timeout_held(self.own_steam_timeout(a.seconds))
+        {
+            self.steam_milk.applied = Some(Applied { landed: true, ..a });
         }
         // Set or not is the DE1's: after this call's write.
         let status = match status {
@@ -1093,6 +1106,7 @@ impl CremaCore {
             seconds: s,
             milk_g: w.milk_g,
             at: now,
+            landed: false,
         });
         SteamMilkStatus::Set
     }
@@ -1146,12 +1160,6 @@ impl CremaCore {
         self.steam_milk
             .timers
             .ended(!steaming.is_zero(), self.clock);
-        // Who stopped it, from the stop itself.
-        let by = match self.steam_milk.steam_stop.take() {
-            Some(StopCause::Auto(StopReason::MilkTemperature)) => SteamStopBy::Probe,
-            Some(_) => SteamStopBy::App,
-            None => SteamStopBy::Machine,
-        };
         let lost = self.steam_milk.steam_link.take();
         // The timeout the DE1 held: it never changes mid-steam.
         let timeout_s = match &lost {
@@ -1162,9 +1170,24 @@ impl CremaCore {
                     .map(|p| p.steam_timeout_s)
             }),
         };
+        // Who stopped it, from the stop itself. A probe's the DE1 ignored until
+        // its own timer ended the steam is the machine's (#1095), by a time
+        // the DE1 is known to have held.
+        let steaming_s = steaming.as_secs_f32();
+        let known_s = match &lost {
+            Some(link) => link.timeout_s.filter(|_| link.timeout_known),
+            None => self.known_steam_timeout(),
+        };
+        let timed_out = known_s.is_some_and(|t| steaming_s >= t - TIMER_SLACK_S);
+        let by = match self.steam_milk.steam_stop.take() {
+            Some(StopCause::Auto(StopReason::MilkTemperature)) if timed_out => SteamStopBy::Machine,
+            Some(StopCause::Auto(StopReason::MilkTemperature)) => SteamStopBy::Probe,
+            Some(_) => SteamStopBy::App,
+            None => SteamStopBy::Machine,
+        };
         let record = SteamStopRecord {
             at_ms: i64::try_from(self.wall_ms_at(self.clock)).unwrap_or(0),
-            steaming_s: steaming.as_secs_f32(),
+            steaming_s,
             milk_g: start.and_then(|s| s.milk_g),
             flow_ml_s: start.and_then(|s| s.flow_ml_s),
             timeout_s,

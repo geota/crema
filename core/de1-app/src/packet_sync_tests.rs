@@ -740,6 +740,46 @@ fn a_failed_seed_read_changes_no_timeout_mid_steam() {
     assert!(core.on_tick(31_000).commands.is_empty(), "once");
 }
 
+/// #1095: with the seed read failed, a DE1 found asleep gets no packet: one
+/// queued then could land on a steam started right after the wake. The idle
+/// DE1 gets it, idle-only. Turning the heater off doesn't wait, nor does a
+/// pour's dose.
+#[test]
+fn a_failed_seed_read_sends_a_sleeping_de1_nothing() {
+    let mut core = connected(volume(150.0));
+    let _ = core.de1_link_lost();
+    let _ = state(&mut core, 0, 0, 100);
+    let sweep = core.connect_sweep(&sweep_settings(), 200);
+    assert!(packets(&sweep).is_empty() && idle_only_bytes(&sweep).is_empty());
+    let woken = state(&mut core, 2, 0, 5_000);
+    assert!(packets(&woken).is_empty());
+    assert_eq!(idle_only_bytes(&woken).len(), 1);
+
+    let mut core = connected(volume(150.0));
+    let _ = core.de1_link_lost();
+    let _ = state(&mut core, 0, 0, 100);
+    let _ = core.connect_sweep(&sweep_settings(), 200);
+    let mut off = targets(volume(150.0));
+    off.steam_temp_c = 0.0;
+    let off = packets(&core.set_steam_hotwater_targets(&off));
+    assert_eq!(
+        off.iter().map(|p| p.steam_temp_c).collect::<Vec<_>>(),
+        [0.0]
+    );
+
+    let mut core = connected(volume(150.0));
+    let _ = core.de1_link_lost();
+    let _ = state(&mut core, 0, 0, 100);
+    let _ = core.connect_sweep(&sweep_settings(), 200);
+    let pour = packets(&core.request_machine_state(MachineState::HotWater));
+    assert_eq!(
+        pour.iter()
+            .map(|p| p.hot_water_volume_ml)
+            .collect::<Vec<_>>(),
+        [150.0]
+    );
+}
+
 /// #1130 review: with the seed read failed, the user turns the steam heater
 /// off just before steam starts at the group head. The guard holds the
 /// packets, the sweep's and the edit's; the heater still goes off during that
@@ -1767,6 +1807,63 @@ fn a_pour_gets_its_dose_behind_an_unreported_steam_time() {
     let _ = state(&mut core, 3, 0, 9_000);
     let idle = state(&mut core, 2, 0, 20_000);
     assert_eq!(idle_only_timeouts(&idle), [40.0], "sent again on Idle");
+}
+
+/// #1095: a new steam time's write timed out, and Hot Water is tapped in that
+/// steam. The pour's packet carries the new time, not the old one the write
+/// may have replaced, and the next idle DE1 settles it.
+#[test]
+fn a_pour_with_the_timeout_in_doubt_carries_the_wanted_time() {
+    let mut core = connected(volume(150.0));
+    let typed = core.set_steam_time(40.0);
+    let _ = state(&mut core, 5, 7, 1_000);
+    let _ = core.shot_settings_write_unknown(&idle_only_bytes(&typed)[0]);
+    let pour = core.request_machine_state(MachineState::HotWater);
+    assert!(idle_only_bytes(&pour).is_empty());
+    let sent: Vec<_> = packets(&pour)
+        .iter()
+        .map(|p| (p.hot_water_volume_ml, p.steam_timeout_s))
+        .collect();
+    assert_eq!(sent, [(150.0, 40.0)]);
+    let _ = state(&mut core, 6, 5, 2_000);
+    let idle = state(&mut core, 2, 0, 20_000);
+    assert_eq!(idle_only_timeouts(&idle), [40.0]);
+    let settled = core.shot_settings_write_result(&idle_only_bytes(&idle)[0], true);
+    assert!(idle_only_bytes(&settled).is_empty());
+    assert!(core.on_tick(21_000).commands.is_empty(), "once");
+}
+
+/// #1095: with the timeout in doubt, the pour's packet goes idle-only, and
+/// the shell drops it as the DE1 already pours. The dose still goes.
+#[test]
+fn a_dose_the_guard_held_still_reaches_the_pour() {
+    let mut core = connected(volume(150.0));
+    let typed = core.set_steam_time(40.0);
+    let _ = core.shot_settings_write_unknown(&idle_only_bytes(&typed)[0]);
+    let pour = {
+        let mut edit = targets(volume(200.0));
+        edit.steam_timeout_s = 40.0;
+        let mut out = core.set_steam_hotwater_targets(&edit);
+        out.commands
+            .extend(core.request_machine_state(MachineState::HotWater).commands);
+        out
+    };
+    assert!(packets(&pour).is_empty());
+    let queued = idle_only_bytes(&pour);
+    assert!(!queued.is_empty());
+    let _ = state(&mut core, 6, 5, 1_000);
+    let mut sent = Vec::new();
+    for data in &queued {
+        sent.extend(packets(&core.shot_settings_write_result(data, false)));
+    }
+    assert_eq!(
+        sent.iter()
+            .map(|p| p.hot_water_volume_ml)
+            .collect::<Vec<_>>(),
+        [200.0]
+    );
+    let idle = state(&mut core, 2, 0, 20_000);
+    assert_eq!(idle_only_timeouts(&idle), [40.0], "and the steam time");
 }
 
 /// From Idle, the pour's packet behind an unreported steam time goes

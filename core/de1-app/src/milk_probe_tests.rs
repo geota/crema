@@ -58,12 +58,18 @@ fn settle(core: &mut CremaCore, ghc: Option<u32>) {
     core.set_wall_clock(0, 1_700_000_000_000);
     core.link.settled = true;
     let _ = state(core, IDLE, 0);
-    let _ = core.set_steam_hotwater_targets(&SteamHotWaterTargets {
+    let out = core.set_steam_hotwater_targets(&SteamHotWaterTargets {
         steam_temp_c: 148.0,
         steam_timeout_s: 60.0,
         hot_water_temp_c: 80.0,
         hot_water: de1_domain::HotWaterDose::default(),
     });
+    // The DE1 takes it.
+    for c in &out.commands {
+        if let Command::WriteCharacteristic { data, .. } = c {
+            let _ = core.shot_settings_write_result(data, true);
+        }
+    }
     let _ = mmr(core, MmrRegister::SerialNumber, SERIAL, 0);
 }
 
@@ -434,7 +440,8 @@ fn a_lost_probe_leaves_the_timer() {
             silent,
             out.events
                 .iter()
-                .any(|e| matches!(e, Event::ThermometerLinkDead { .. }))
+                .any(|e| matches!(e, Event::ThermometerLinkDead { device_id, .. }
+                    if device_id == PROBE_ID))
         );
         let _ = core.disconnect_thermometer();
         let _ = with_ble(&mut core, PROBE_ID, 14_000);
@@ -667,6 +674,19 @@ fn a_bengle_is_told_the_target_while_idle_and_read_back() {
         add(&mut gone, wired(&mut core, 0.0, t));
     }
     assert_eq!(targets(&gone), [0]);
+}
+
+/// The Bengle takes no target over 85 °C: the app stops there too, so the
+/// two never differ (#1095).
+#[test]
+fn a_target_past_the_bengles_own_limit_is_85() {
+    let (mut core, _) = bengle(0);
+    let _ = mmr(&mut core, MmrRegister::TargetMilkTemp, 0, 600);
+    let out = core.set_milk_stop_target(Some(95.0));
+    assert_eq!(targets(&out).last(), Some(&850));
+    assert_eq!(core.milk_probe_view().target_c, Some(85.0));
+    let _ = core.set_milk_stop_target(Some(f32::NAN));
+    assert_eq!(core.milk_probe_view().target_c, None, "still off");
 }
 
 #[test]
@@ -1084,10 +1104,58 @@ fn only_an_honoured_probe_stop_teaches() {
     let _ = heat(&mut core, ble, (5.0, 0.5), (1_500, 60_500));
     assert_eq!(finish(&mut core, 61_000), MilkStopCause::Timer);
 
+    // The stop went out, and the DE1 ignored it until its own timer (#1095).
+    let mut core = ready();
+    let _ = steam_to_stop(&mut core, ble);
+    assert_eq!(finish(&mut core, 61_000), MilkStopCause::Timer);
+    let doc = de1_domain::SteamCalibrationDoc::load_json(Some(&core.steam_calibration_json()));
+    assert_eq!(
+        doc.machines[&SERIAL.to_string()].stops[0].by,
+        de1_domain::SteamStopBy::Machine
+    );
+
     let mut core = ready();
     let at = steam_to_stop(&mut core, ble);
     let _ = core.de1_link_lost();
     assert_ne!(finish(&mut core, at + 2_000), MilkStopCause::Probe);
+}
+
+/// #1095: a steam time whose write failed may not be on the DE1. A stop by the
+/// probe past it is the probe's: neither the time before the write nor the one
+/// in it can be said to have ended the steam.
+#[test]
+fn a_time_in_doubt_never_takes_the_probes_stop() {
+    for (before, after) in [(60.0, 20.0), (20.0, 60.0)] {
+        let mut core = ready();
+        let written = |out: &CoreOutput| {
+            out.commands.iter().find_map(|c| match c {
+                Command::WriteCharacteristic {
+                    target: WriteTarget::De1ShotSettingsWhenIdle,
+                    data,
+                } => Some(data.clone()),
+                _ => None,
+            })
+        };
+        if let Some(data) = written(&core.set_steam_time(before)) {
+            let _ = core.shot_settings_write_result(&data, true);
+        }
+        let data = written(&core.set_steam_time(after)).expect("a write");
+        let again = written(&core.shot_settings_write_unknown(&data));
+        let at = steam_to_stop(&mut core, ble);
+        if let Some(data) = again {
+            let _ = core.shot_settings_write_unknown(&data);
+        }
+        assert!(at > 22_000, "past 20 s of steam: {at}");
+        let mut out = state(&mut core, IDLE, at + 500);
+        add(&mut out, core.on_tick(at + 15_000));
+        assert_eq!(records(&out)[0].1.stop, MilkStopCause::Probe, "{before}");
+        let doc = de1_domain::SteamCalibrationDoc::load_json(Some(&core.steam_calibration_json()));
+        assert_eq!(
+            doc.machines[&SERIAL.to_string()].stops[0].by,
+            de1_domain::SteamStopBy::Probe,
+            "{before}"
+        );
+    }
 }
 
 /// The second tap of two-tap steam, after the probe's stop, only purges.

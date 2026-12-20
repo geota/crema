@@ -602,6 +602,9 @@ pub enum Event {
     /// The thermometer link looks dead. The shell drops the link and
     /// reconnects (a fresh driver); steam stops on its timer.
     ThermometerLinkDead {
+        /// The shell's id for it, as it connected it: one queued from a
+        /// thermometer since replaced is not the new one's (#1095).
+        device_id: String,
         reason: de1_thermometer::ThermometerLinkDeadReason,
     },
     /// Steam eco mode engaged or disengaged. When it changes, an accompanying

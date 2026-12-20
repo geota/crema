@@ -1610,7 +1610,9 @@ export class CremaApp {
 			}
 			if (event.type === 'GrinderLinkDead') this.grinder.presumeDead(event.content.reason);
 			if (event.type === 'ThermometerReady') this.thermometer.onReady();
-			if (event.type === 'ThermometerLinkDead') this.thermometer.presumeDead(event.content.reason);
+			if (event.type === 'ThermometerLinkDead') {
+				this.thermometer.presumeDead(event.content.device_id, event.content.reason);
+			}
 			if (event.type === 'MilkLeadChanged' && !this.#replaying) {
 				void this.core
 					.milkLeadJson()

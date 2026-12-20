@@ -101,6 +101,9 @@ class ThermometerController internal constructor(
             scope.launch { remember() }
         }
         lane.on<Event.ThermometerLinkDead> { e ->
+            // One queued from a thermometer since replaced drops nothing.
+            fun current() = e.content.device_id.equals(manager.connectedAddress, ignoreCase = true)
+            if (!current()) return@on
             val reason = e.content.reason
             appendLog("Thermometer link dead: ${reason.string}")
             if (reason == ThermometerLinkDeadReason.NoFirstReading) silentLinks += 1
@@ -108,6 +111,7 @@ class ThermometerController internal constructor(
             // that did stops after NO_DATA_GIVE_UP silent links in a row.
             val stop = reason == ThermometerLinkDeadReason.NoFirstReading && (!everReady || silentLinks >= NO_DATA_GIVE_UP)
             scope.launch {
+                if (!current()) return@launch
                 if (stop) manager.giveUp("not sending data") else manager.presumeDead(reason.string)
             }
         }
@@ -154,11 +158,10 @@ class ThermometerController internal constructor(
         scanTimeout?.cancel()
         scanTimeout = scope.launch {
             delay(scanTimeoutMs)
-            if (scanning()) {
-                bleScanner.cancel(SCAN_LABEL)
-                manager.markNotFound()
-                appendLog("No milk thermometer found")
-            }
+            // Whatever the state: the old link dropping meanwhile moves it on.
+            endScan()
+            manager.markNotFound()
+            appendLog("No milk thermometer found")
         }
         bleScanner.scanFor(
             SCAN_LABEL,
@@ -168,11 +171,18 @@ class ThermometerController internal constructor(
         ) { device, name ->
             scope.launch {
                 // A cancel can land between the scanner's delivery and here.
-                if (scanToken !== token || !scanning() || !allowed() || flashPause.paused) return@launch
-                scanTimeout?.cancel()
+                if (scanToken !== token || !allowed() || flashPause.paused) return@launch
+                endScan()
                 manager.connect(device, name)
             }
         }
+    }
+
+    /** The scan under way is over: found, given up or no longer wanted. */
+    private fun endScan() {
+        scanToken = null
+        bleScanner.cancel(SCAN_LABEL)
+        scanTimeout?.cancel()
     }
 
     /** Drop the link and keep the remembered thermometer. */
@@ -191,9 +201,7 @@ class ThermometerController internal constructor(
     }
 
     private fun drop() {
-        scanToken = null
-        bleScanner.cancel(SCAN_LABEL)
-        scanTimeout?.cancel()
+        endScan()
         if (manager.state.value == ThermometerBleManager.State.IDLE) return
         manager.disconnect()
         updateUi { it.copy(thermometer = it.thermometer.copy(name = null)) }
@@ -270,8 +278,7 @@ class ThermometerController internal constructor(
             scan(onlyAddress = address)
             return
         }
-        bleScanner.cancel(SCAN_LABEL)
-        scanTimeout?.cancel()
+        endScan()
         freshSession()
         manager.connect(direct, name)
     }

@@ -266,6 +266,58 @@ class ThermometerControllerTest {
         until("remembered") { ui.value.rememberedThermometerAddress == DECENT_2.address }
     }
 
+    /** #1095: the core's word on the first, still queued as another replaces
+     *  it, leaves the new link alone. */
+    @Test
+    fun `a replaced thermometer's dead link drops nothing`() {
+        val c = controller()
+        remembered()
+        c.hydrate()
+        until("the link") { linked() }
+        fake.reads(40.0)
+        until("the reading") { ready.size == 1 }
+        val dead = bridge.onTick(fake.clock.addAndGet(5_100).toULong())
+        assertTrue("ThermometerLinkDead" in dead, "control: $dead")
+        fake.advertising += DECENT_2
+        c.connect()
+        until("the second link") { linked() && manager.connectedAddress == DECENT_2.address }
+        lane.deliver(dead)
+        pass(5_000)
+        assertTrue(linked())
+        assertFalse(DECENT_2.address in fake.disconnects)
+    }
+
+    /** #1095: the old link dropping during a scan for another moves the state
+     *  on; the scan still ends at its timeout. */
+    @Test
+    fun `a scan for another ends at its timeout though the old link dropped`() {
+        val c = controller()
+        remembered()
+        c.hydrate()
+        until("the link") { linked() }
+        c.connect()
+        pass(1_000)
+        fake.drop()
+        pass(10_000)
+        assertTrue(log.any { it == "No milk thermometer found" }, "$log")
+        fake.advertising += DECENT_2
+        pass(60_000)
+        assertFalse(DECENT_2.address in fake.connects)
+    }
+
+    @Test
+    fun `a scan finds another though the old link dropped meanwhile`() {
+        val c = controller()
+        remembered()
+        c.hydrate()
+        until("the link") { linked() }
+        c.connect()
+        fake.drop()
+        pass(1_000)
+        fake.advertising += DECENT_2
+        until("the other") { linked() && manager.connectedAddress == DECENT_2.address }
+    }
+
     @Test
     fun `nothing connects at launch unless one is remembered`() {
         val c = controller()
