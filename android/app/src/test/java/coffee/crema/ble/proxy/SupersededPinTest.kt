@@ -105,8 +105,9 @@ class SupersededPinTest {
         val c = newController()
         c.start()
         runBlocking { eventually(what = "the remote role") { c.state.value.role == "secondary" } }
+        // The restored role's transport is set up inside start(): the dial it
+        // would have started is the one it says it isn't making.
         runBlocking { eventually(what = "not dialing") { lines.any { "Not dialing" in it } } }
-        Thread.sleep(500)
         assertTrue(r.trust.admitted.isEmpty(), "the superseded hub got no session")
         assertEquals(0, r.acceptor.sessionCount, "and no connection")
     }
