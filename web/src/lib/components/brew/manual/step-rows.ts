@@ -1,0 +1,30 @@
+/**
+ * A recipe run's steps as Manual's list draws them: the core's label, key
+ * numbers and outcome. The step page and the Shot step's page (#856) show
+ * the same list.
+ */
+import { StepStatus, type RecipeRunView } from '#lib/core/crema-core.js';
+import type { StepRow } from './ManualSteps.svelte';
+
+const STATUS_LABEL: Partial<Record<StepStatus, string>> = {
+	[StepStatus.Done]: 'Done',
+	[StepStatus.Skipped]: 'Skipped',
+	[StepStatus.Redone]: 'Redone',
+	[StepStatus.Unconfirmed]: 'Not confirmed',
+	[StepStatus.NotRun]: 'Not run'
+};
+
+export function stepRows(view: RecipeRunView | null | undefined): StepRow[] {
+	return (view?.steps ?? []).map((s) => ({
+		label: s.label,
+		spec: s.primary ?? '',
+		note: s.secondary ?? null,
+		tap: s.ends.holdsForTap,
+		status: STATUS_LABEL[s.status] ?? null
+	}));
+}
+
+/** The current step's row, -1 with none. */
+export function currentRow(view: RecipeRunView | null | undefined): number {
+	return view?.steps.findIndex((s) => s.id === view.current) ?? -1;
+}
