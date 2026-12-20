@@ -157,9 +157,10 @@
 	import ManualBrew from './manual/ManualBrew.svelte';
 	import RecipeRunner from './manual/RecipeRunner.svelte';
 	import RecipeShotSteps from './manual/RecipeShotSteps.svelte';
+	import type { StepList } from './manual/step-rows.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
-	import { docPickerRow, docRecipeLine, RecipeRun, samePress, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
+	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, samePress, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
 	import { DeviceRole, RunActionKind, RunPhase, StepKindName } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
@@ -1555,20 +1556,30 @@
 	const footStops = $derived(onRecipes && (recipeRun.foot === 'stop' || recipeRun.foot === 'purge'));
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
-	const recipeHasShot = $derived(!!recipeRun.view?.steps.some((s) => s.kind === StepKindName.Shot));
+	/** The run's steps, or with no run the selected recipe's, none of them current. */
+	const recipeSteps = $derived.by<StepList>(() => {
+		if (recipeRun.armedOrLive && recipeRun.view) return recipeRun.view;
+		const recipe = selection.runnerRecipe;
+		return { steps: recipe ? previewSteps(recipe.id) : [] };
+	});
 	/**
 	 * A recipe's shot runs or is starting (#856, X56): Brew shows it on the
-	 * espresso page, the recipe's steps in the Phase card's place. The foot
-	 * stays the recipe's. A tap never tares while it starts, as on the step page.
+	 * espresso page, the recipe's steps in the Phase card's place. So does a
+	 * shot begun at the group head before a run is armed. The foot stays the
+	 * recipe's. A tap never tares while it starts, as on the step page.
 	 */
-	const recipeShot = $derived(onRecipes && stoppable && recipeRun.armedOrLive && recipeHasShot);
+	const recipeShot = $derived(
+		onRecipes && stoppable && recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
+	);
 	/**
 	 * The live run's own shot, finished: its curve stays under the step card,
 	 * where there is room. After a start stopped before it poured there is none:
 	 * the samples are then an earlier shot's.
 	 */
 	const recipeCurve = $derived(
-		recipeHasShot && ui.shotTelemetry.length > 0 && recipeRun.view?.runId === app?.shotRecipeRun
+		recipeRun.view?.runId === app?.shotRecipeRun &&
+			ui.shotTelemetry.length > 0 &&
+			recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
 	);
 	/**
 	 * The picker lock. On the recipe boot, the core's gate: anything being
@@ -2912,7 +2923,7 @@
 						yieldText={yieldLine}
 						yieldPct={barPct}
 					/>
-					{#if recipeShot}<RecipeShotSteps view={recipeRun.view} phone />{/if}
+					{#if recipeShot}<RecipeShotSteps view={recipeSteps} phone />{/if}
 					<div class="pbrew-chips">
 						<PhoneDualChip
 							label="Pressure"
@@ -3164,7 +3175,7 @@
 						     closed; the open sheet would overlap them. The Phase card flex-grows
 						     to fill the column's remaining height. -->
 						{#if recipeShot}
-							<RecipeShotSteps view={recipeRun.view} />
+							<RecipeShotSteps view={recipeSteps} />
 						{:else if !quickSheetOpen}
 							{#if steamRun}
 								<SteamRunCard

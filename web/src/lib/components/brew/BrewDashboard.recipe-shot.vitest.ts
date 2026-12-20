@@ -113,6 +113,45 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		await drive(core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
 		await machine(2, 0);
 		show(false);
+
+		// A recipe with no Shot step keeps its step page while a shot begun at
+		// the group head runs, with no run armed and (below) in a run.
+		const water = { ...RECIPE, id: 'recipe:no-shot', steps: [setup, RECIPE.steps[2]] };
+		getRecipeStore().putDoc(water);
+		getBrewSelectionStore().pickRecipe(water.id);
+		const noShotPage = () => {
+			expect(text('.crema-bigbtn')).toBe('Stop');
+			expect(stepPage()).toBe(true);
+			expect(q('.crema-chart')).toBeNull();
+		};
+		await machine(4, 5);
+		await pour(2);
+		expect(app.localRecipeView?.runId ?? null).toBeNull();
+		noShotPage();
+		await machine(2, 0);
+		getBrewSelectionStore().pickRecipe(RECIPE.id);
+		await settle();
+
+		// A shot begun at the group head with the recipe selected and no run
+		// armed: the same page, with none of the recipe's steps current.
+		expect(app.localRecipeView?.runId ?? null).toBeNull();
+		expect(stepPage()).toBe(true);
+		await machine(4, 5);
+		await pour(8);
+		for (const onPhone of [true, false]) {
+			show(onPhone);
+			expect(app.localRecipeView?.runId ?? null).toBeNull();
+			expect(stepPage()).toBe(false);
+			expect(steps()).toEqual([expect.stringMatching(/^1 Instruction/), expect.stringMatching(/^2 Shot 18 → 36 g/), expect.stringMatching(/^3 Hot water 120 g/), expect.stringMatching(/^4 /)]);
+			expect(q('[data-testid="recipe-shot-steps"] [aria-current]')).toBeNull();
+			expect(text('[data-testid="recipe-shot-steps"]')).not.toContain('Now');
+			expect(q('.crema-chart')).not.toBeNull();
+			expect(text('.crema-bigbtn')).toBe('Stop');
+		}
+		await machine(2, 0);
+		expect(stepPage()).toBe(true);
+		expect(q('.crema-chart')).toBeNull();
+
 		await tap();
 		expect(view().current).toBe('s_setup001');
 		// A hand step keeps the step page, with no chart before the shot.
@@ -231,19 +270,14 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		await drive(app.localRecipeMachineStepAction({ runId: view().runId!, action: RunActionKind.End }));
 		await settle();
 
-		// A recipe with no Shot step keeps its step page, also while a shot
-		// begun at the machine runs.
-		const water = { ...RECIPE, id: 'recipe:no-shot', steps: [setup, RECIPE.steps[2]] };
-		getRecipeStore().putDoc(water);
+		// In a run, a recipe with no Shot step keeps its step page too.
 		getBrewSelectionStore().pickRecipe(water.id);
 		await settle();
 		await tap();
 		expect(view()).toMatchObject({ recipeId: water.id, current: 's_setup001' });
 		await machine(4, 5);
 		await pour(2);
-		expect(text('.crema-bigbtn')).toBe('Stop');
-		expect(stepPage()).toBe(true);
-		expect(q('.crema-chart')).toBeNull();
+		noShotPage();
 	} finally {
 		if (page) unmount(page);
 		host.remove();

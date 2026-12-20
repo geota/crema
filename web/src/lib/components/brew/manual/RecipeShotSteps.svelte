@@ -5,11 +5,10 @@
 	 * place. On a phone each step is one line and two show at a time, the
 	 * current one and the next, so the whole chart fits under them.
 	 */
-	import type { RecipeRunView } from '#lib/core/crema-core.js';
 	import ManualSteps from './ManualSteps.svelte';
-	import { currentRow, stepRows } from './step-rows.js';
+	import { currentRow, stepRows, type StepList } from './step-rows.js';
 
-	let { view, phone = false }: { view: RecipeRunView | null; phone?: boolean } = $props();
+	let { view, phone = false }: { view: StepList; phone?: boolean } = $props();
 </script>
 
 <div class={['rss', { 'is-phone': phone }]} data-testid="recipe-shot-steps">

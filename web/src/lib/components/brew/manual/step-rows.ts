@@ -14,7 +14,10 @@ const STATUS_LABEL: Partial<Record<StepStatus, string>> = {
 	[StepStatus.NotRun]: 'Not run'
 };
 
-export function stepRows(view: RecipeRunView | null | undefined): StepRow[] {
+/** The steps to list: a run's, or a recipe's own with none current. */
+export type StepList = Pick<RecipeRunView, 'steps' | 'current'>;
+
+export function stepRows(view: StepList | null | undefined): StepRow[] {
 	return (view?.steps ?? []).map((s) => ({
 		label: s.label,
 		spec: s.primary ?? '',
@@ -25,6 +28,6 @@ export function stepRows(view: RecipeRunView | null | undefined): StepRow[] {
 }
 
 /** The current step's row, -1 with none. */
-export function currentRow(view: RecipeRunView | null | undefined): number {
+export function currentRow(view: StepList | null | undefined): number {
 	return view?.steps.findIndex((s) => s.id === view.current) ?? -1;
 }
