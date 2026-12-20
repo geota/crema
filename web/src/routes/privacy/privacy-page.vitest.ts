@@ -63,7 +63,7 @@ describe('privacy policy page', () => {
 
 	it('lists what Android Erase all data removes', () => {
 		const t = text();
-		expect(t).toMatch(/Bluetooth captures/);
+		expect(t).toMatch(/your paired devices\s+and\s+Bluetooth captures/);
 		expect(t).toMatch(/sync settings and activity logs/);
 		expect(t).toMatch(/no backup copy left behind/);
 	});

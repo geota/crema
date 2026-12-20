@@ -21,7 +21,7 @@ const UNDONE = 'This can’t be undone.';
 export const ERASE_ALL: ConfirmOptions = {
 	title: 'Erase all data on this device?',
 	message:
-		'Every bag, roaster, shot, recipe and custom profile, bag photos, all preferences, Bluetooth captures, ' +
+		'Every bag, roaster, shot, recipe and custom profile, bag photos, all preferences, your paired devices, Bluetooth captures, ' +
 		'and your Visualizer, Decent and Google Drive sign-ins are deleted from this device. Built-in profiles, ' +
 		`backups you saved, and your DE1’s own settings stay. ${UNDONE} The page will reload.`,
 	confirmLabel: 'Erase everything'

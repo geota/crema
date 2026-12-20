@@ -12,7 +12,7 @@
 	 */
 	import pkg from '../../../package.json';
 	const version = pkg.version;
-	const lastUpdated = '2026-10-28';
+	const lastUpdated = '2026-12-19';
 </script>
 
 <!-- An article, not a <main>: the shell already renders the page's one
@@ -358,8 +358,8 @@
 				storage key in this browser, including the sign-in tokens, after
 				revoking the visualizer.coffee and Google Drive access. On Android,
 				Settings &rarr; Erase all data deletes your beans, photos, shots,
-				recipes, custom profiles, preferences, maintenance counters and
-				Bluetooth captures, and the Visualizer, Decent and Google Drive
+				recipes, custom profiles, preferences, maintenance counters,
+				your paired devices and Bluetooth captures, and the Visualizer, Decent and Google Drive
 				sign-ins together with their sync settings and activity logs, with
 				no backup copy left behind; it revokes the visualizer.coffee and
 				Google Drive access too. Clearing the
