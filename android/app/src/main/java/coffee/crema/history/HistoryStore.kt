@@ -1531,14 +1531,16 @@ class HistoryStore(
         a.db.now { it.get(listOf(id)) }.firstOrNull()?.rowJson?.takeIf { isNativeRow(it) }
     }
 
-    /** Restore runs before any incoming shots; the core reconciles exact detach links. */
-    suspend fun restoreRuns(records: List<String>): Boolean = lockedOnIo {
+    /** Restore runs before any incoming shots; the core reconciles exact detach links.
+     * [onDeleted] gets the runs' own rows that went, as a shot of theirs is linked again. */
+    suspend fun restoreRuns(records: List<String>, onDeleted: (List<String>) -> Unit = {}): Boolean = lockedOnIo {
         if (records.isEmpty()) return@lockedOnIo true
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo false
         landed {
             val changed = a.source.lock.withThreadLock {
                 a.db.now { it.mergeRuns(records) }
             }.change
+            onDeleted(changed.deleted)
             // The merge committed even if a post-commit read or checkpoint
             // fails. A run-only restore is a history write, too.
             checkpointed { a.db.now { it.checkpoint() } }

@@ -27,6 +27,8 @@ import coffee.crema.ui.recipes.linesKept
 import coffee.crema.ui.recipes.tagWidths
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -249,9 +251,9 @@ class RunSectionVmTest {
     @Test fun `an Undo the history refuses says why and changes nothing`() {
         val vm = oneShotSession()
         val notice = takeOut(vm, "shot-9")
-        VmHarness.onMain("delete") { vm.deleteShot("shot-9", alsoOnVisualizer = false) }
-        VmHarness.idleUntil("it is gone") { VmHarness.library(vm).findShot("shot-9") == null }
-        runBlocking { VmHarness.library(vm).historyStoreForTest.flush() }
+        // The job ends once the delete is on disk.
+        val deleted = assertNotNull(VmHarness.onMain("delete") { vm.deleteShot("shot-9", alsoOnVisualizer = false) })
+        VmHarness.idleUntil("it is gone") { deleted.isCompleted }
         val before = vm.ui.value.userMessages.size
         VmHarness.onMain("undo") { vm.runTakeOut.undo(notice.seq) }
         VmHarness.idleUntil("it says so") { vm.ui.value.userMessages.size > before }
@@ -284,6 +286,57 @@ class RunSectionVmTest {
         assertTrue(runBlocking { VmHarness.library(vm).historyStoreForTest.restoreRuns(listOf(oneShot.replace("\"updatedAt\":191000", "\"updatedAt\":9999999999999"))) })
         assertEquals(link, VmHarness.library(vm).findShot("shot-9")!!.run)
         assertTrue(own(vm).isEmpty())
+    }
+
+    /** #1255 review: the run merge takes the run's own row here away, as the shot is linked again. */
+    @Test fun `a Replace brings back the note the backup has on a run's own row`() {
+        val vm = oneShotSession()
+        val history = VmHarness.library(vm).historyStoreForTest
+        // As history.db holds it, in the core's row shape or this app's.
+        fun note(id: String) = assertNotNull(history.truthRowJsonForTest(id), "the row is there")
+            .let { Json.parseToJsonElement(it).jsonObject }.let { it["metadata"]?.jsonObject ?: it }["notes"]?.jsonPrimitive?.content
+        fun write(id: String, text: String) {
+            VmHarness.onMain("note") { VmHarness.library(vm).updateShot(id, 0, text) }
+            VmHarness.idleUntil("the note") { VmHarness.library(vm).findShot(id)!!.notes.orEmpty() == text }
+        }
+        val first = takeOut(vm, "shot-9")
+        val left = own(vm).single().id
+        // The backup: the shot put back, and a note on the steam's own row.
+        write(left, "Silky")
+        VmHarness.onMain("undo") { vm.runTakeOut.undo(first.seq) }
+        VmHarness.idleUntil("it is back") { VmHarness.library(vm).findShot("shot-9")?.run != null }
+        assertEquals("Silky", note(left))
+        val backup = newerRun(assertNotNull(VmHarness.backupBytes(vm)))
+        // Here: the shot out, and no note.
+        write(left, "")
+        takeOut(vm, "shot-9")
+        assertEquals(left, own(vm).single().id)
+
+        VmHarness.restore(vm, backup, MainViewModel.RestoreMode.WIPE)
+        assertEquals(link, VmHarness.library(vm).findShot("shot-9")!!.run, "the backup's run won")
+        assertEquals("Silky", note(left))
+        assertEquals("Silky", own(vm).single().notes)
+    }
+
+    /** The backup's run:3 written after this device's. */
+    private fun newerRun(zip: ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipInputStream(zip.inputStream()).use { from ->
+            java.util.zip.ZipOutputStream(out).use { to ->
+                while (true) {
+                    val e = from.nextEntry ?: break
+                    val bytes = from.readBytes()
+                    to.putNextEntry(java.util.zip.ZipEntry(e.name))
+                    to.write(
+                        if (!e.name.endsWith(".jsonl")) bytes else bytes.decodeToString().lines().joinToString("\n") { l ->
+                            // A record may be kept as text inside the line.
+                            if ("run:3" in l && "detached" !in l && "parts" in l) l.replace(Regex("""(updatedAt\\*":)\d{6,}""")) { it.groupValues[1] + "9999999999999" } else l
+                        }.toByteArray().also { if (e.name.endsWith(".jsonl")) assertTrue("9999999999999" in it.decodeToString(), "the run is newer") },
+                    )
+                }
+            }
+        }
+        return out.toByteArray()
     }
 
     private fun takeOutOnScreen(phone: Boolean) {
