@@ -237,6 +237,8 @@ fun BrewRecipeCard(
     onSetHidden: (Boolean) -> Unit = {},
     /** Pick this recipe and go to Brew: the card's primary action. */
     onBrew: () -> Unit = {},
+    /** Open the share sheet; null on the boot that has no recipe documents. */
+    onShare: (() -> Unit)? = null,
 ) {
     RecipeCardLayout(
         icon = methodIcon(recipe.method),
@@ -265,6 +267,7 @@ fun BrewRecipeCard(
                     add(OverflowItem("copy", "Duplicate", onDuplicate))
                 }
                 if (!isDefault) add(OverflowItem("star", "Make default", onMakeDefault))
+                onShare?.let { add(OverflowItem("share-network", "Share…", it)) }
                 when {
                     !isBuiltin -> add(OverflowItem("trash", "Delete recipe", askDelete, danger = true))
                     isHidden -> add(OverflowItem("arrow-counter-clockwise", "Unhide recipe", { onSetHidden(false) }))

@@ -5583,6 +5583,17 @@ data class DuplicateRoasterInput (
 	val nowMs: Long
 )
 
+/// What [`recipe_export_plan`] gives the shell to write.
+@Serializable
+data class ExportPlan (
+	/// `<name>.crema-recipe.json`.
+	val fileName: String,
+	/// The format's name for the share sheet.
+	val label: String,
+	/// The file's text, UTF-8 JSON.
+	val text: String
+)
+
 /// A preset in the connected grinder's export, as the editor lists it (the
 /// shells pass the `GrinderPreset`s their `GrinderPresets` event carried;
 /// the other fields are ignored).
@@ -8071,7 +8082,8 @@ enum class MilkProbeStatus(val string: String) {
 	/// No probe connected, or it hasn't read anything yet.
 	@SerialName("NoProbe")
 	NoProbe("NoProbe"),
-	/// A probe reads, and no steam session is running.
+	/// A probe reads, and no steam session is running. One too hot for the
+	/// next steam's stop is [`ProbeHot`](Self::ProbeHot).
 	@SerialName("Ready")
 	Ready("Ready"),
 	/// A steam session runs with no probe stop: no target, or a probe that
@@ -8087,7 +8099,8 @@ enum class MilkProbeStatus(val string: String) {
 	/// "Probe reading stale".
 	@SerialName("Stale")
 	Stale("Stale"),
-	/// "Probe already at 58 °C · stopping on the timer".
+	/// "Probe already at 58 °C · stopping on the timer"; before a steam, "Put
+	/// the probe in cold milk first".
 	@SerialName("ProbeHot")
 	ProbeHot("ProbeHot"),
 	/// Steam has just begun.
@@ -8128,7 +8141,22 @@ data class MilkProbeView (
 	val path: MilkStopPath,
 	/// The Bengle doesn't hold the target yet: "Bengle stops at 60 °C from
 	/// the next steam".
-	val firmwarePending: Boolean
+	val firmwarePending: Boolean,
+	/// The DE1's steam timer, whole seconds: the running steam's, else the
+	/// next one's. With a probe in charge it is the backstop behind it.
+	/// Absent with no probe, or while what the DE1 holds isn't known.
+	val timerS: Float? = null,
+	/// That time was worked out from milk: else it is one somebody chose, and
+	/// "may stop first".
+	val timerFromMilk: Boolean? = null,
+	/// The seconds −5 s took off the probe's stop: "5 s sooner than 60 °C,
+	/// this steam only".
+	val soonerS: Float? = null,
+	/// What the target was before that, °C.
+	val soonerThanC: Float? = null,
+	/// The last steam with a probe, until the next one starts: "Stopped at
+	/// 60 °C", with its peak some 10 s later.
+	val done: MilkProbeRecord? = null
 )
 
 /// One selectable display/behaviour mode a scale exposes.
@@ -9480,6 +9508,15 @@ data class RecipeFacts (
 	val device: RecipeDeviceFacts? = null
 )
 
+/// What a shell needs to turn a file away before it reads it whole.
+@Serializable
+data class RecipeFileLimits (
+	/// The largest file a recipe import reads, bytes.
+	val maxBytes: UInt,
+	/// What to say of a larger one.
+	val tooLarge: String
+)
+
 /// A run's phase.
 @Serializable
 enum class RunPhase(val string: String) {
@@ -9794,6 +9831,58 @@ data class RecipeRelayFields (
 	val lastRun: RecipeLastRun? = null,
 	/// Why the hub refuses every pick now.
 	val pickLock: PickLock? = null
+)
+
+/// What one row of "In the file" is, for its icon.
+@Serializable
+enum class ShareItemKind(val string: String) {
+	@SerialName("recipe")
+	Recipe("recipe"),
+	@SerialName("profile")
+	Profile("profile"),
+	@SerialName("coffee")
+	Coffee("coffee"),
+	@SerialName("container")
+	Container("container"),
+	@SerialName("grinder")
+	Grinder("grinder"),
+	/// What the file leaves out.
+	@SerialName("leftOut")
+	LeftOut("leftOut"),
+}
+
+/// One thing a share file holds, or (last) what it leaves out.
+@Serializable
+data class ShareItem (
+	val kind: ShareItemKind,
+	val title: String,
+	/// How it travels: "custom · embedded in full".
+	val detail: String,
+	/// The profile's or container's id on this device, to draw it.
+	val id: String? = null
+)
+
+/// One format of the share sheet.
+@Serializable
+data class ShareFormat (
+	/// `crema`, `decaid` or `decenza`, as the importer names them.
+	val format: String,
+	val label: String,
+	/// What the file keeps and leaves out, or why there is none.
+	val detail: String,
+	/// The file; `None` = this recipe has no such file.
+	val file: ExportPlan? = null,
+	/// What is in the file; empty when there is none.
+	val contents: List<ShareItem>
+)
+
+/// What [`recipe_share_formats`] returns: the share sheet.
+@Serializable
+data class RecipeShareSheet (
+	/// In the sheet's order, Crema's own first.
+	val formats: List<ShareFormat>,
+	/// The line under them.
+	val note: String? = null
 )
 
 /// A template in the New recipe sheet: its slug, name, cup and chain.
@@ -12252,7 +12341,11 @@ data class SteamStepTime (
 	/// What the milk needs, whole seconds, when that is over the 120 s set.
 	val neededS: Float? = null,
 	/// The finish the milk is timed for, °C: the step's, else its milk's.
-	val finishC: Float
+	val finishC: Float,
+	/// In a recipe's editor: the connected milk probe would stop this step at
+	/// `finish_c`, with the DE1's timer behind it at these whole seconds. A
+	/// pending step's is [`MilkProbeView::timer_s`](crate::MilkProbeView).
+	val backstopS: Float? = null
 )
 
 /// The run's pending Steam step, for its card: the first one still to do,

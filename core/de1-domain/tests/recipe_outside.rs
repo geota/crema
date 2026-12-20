@@ -6,8 +6,8 @@ use de1_domain::recipe_import::{
     recipe_import_preview,
 };
 use de1_domain::{
-    ShareFormat, ShotProfile, TemplateCtx, recipe_from_template, recipe_share_formats,
-    recipe_templates,
+    ShareFormat, ShareItemKind, ShotProfile, TemplateCtx, recipe_from_template,
+    recipe_share_formats, recipe_templates,
 };
 use serde_json::{Value, json};
 
@@ -60,6 +60,7 @@ fn formats(doc: &Value) -> Vec<ShareFormat> {
         }],
     )
     .unwrap()
+    .formats
 }
 
 /// The `format` row of `doc`: its words and its file.
@@ -302,7 +303,7 @@ fn a_recipe_without_the_machine_has_only_cremas_format() {
     let rows = formats(&hand);
     let shown: Vec<_> = rows
         .iter()
-        .map(|f| (f.format, f.detail.as_str(), f.file.is_some()))
+        .map(|f| (f.format.as_str(), f.detail.as_str(), f.file.is_some()))
         .collect();
     assert_eq!(
         shown,
@@ -391,7 +392,9 @@ fn an_unnamed_recipe_gets_a_name_outside() {
     doc["name"] = json!(" ");
     let mut unnamed = profile();
     unnamed.name = String::new();
-    let rows = recipe_share_formats(&doc, &[unnamed], &[], &[]).unwrap();
+    let rows = recipe_share_formats(&doc, &[unnamed], &[], &[])
+        .unwrap()
+        .formats;
     for (row, title) in rows[1..].iter().zip(["/profile/title", "/profileTitle"]) {
         let file: Value = serde_json::from_str(&row.file.as_ref().unwrap().text).unwrap();
         assert_eq!(file["name"], "Untitled recipe", "{}", row.format);
@@ -440,6 +443,97 @@ fn amounts_below_zero_are_left_out() {
     );
 }
 
+#[test]
+fn the_sheet_lists_what_each_file_holds() {
+    let doc = recipe(&[
+        json!({"id": "s_water001", "kind": "water", "vesselId": "cup1",
+            "amount": {"mode": "grams", "value": 100}}),
+        shot(&json!({"doseG": 18})),
+        json!({"id": "s_shot0002", "kind": "shot",
+            "profile": {"type": "profile", "id": "gone", "name": "Example lost profile"}}),
+    ]);
+    let rows = formats(&doc);
+    let list = |format: &str| -> Vec<String> {
+        let row = rows.iter().find(|f| f.format == format).unwrap();
+        row.contents
+            .iter()
+            .map(|i| format!("{:?}: {} | {}", i.kind, i.title, i.detail))
+            .collect()
+    };
+    assert_eq!(
+        list("crema"),
+        [
+            "Recipe: Morning cup | 3 steps",
+            "Profile: Example profile | custom \u{b7} embedded in full",
+            "Profile: Example lost profile | by id \u{b7} not on this device",
+            "Coffee: Example coffee \u{b7} Example roaster | usually with, by name",
+            "Container: Example cup \u{b7} 210 g empty | container ref",
+            "Grinder: Example grinder | grinder ref (usually with)",
+            "LeftOut: Left out | who it\u{2019}s for",
+        ]
+    );
+    assert_eq!(
+        list("decaid"),
+        [
+            "Recipe: Morning cup | with the whole Crema recipe inside",
+            "Profile: Example profile | embedded in full",
+            "Coffee: Example coffee \u{b7} Example roaster | by name",
+            "Grinder: Example grinder | by name",
+            "LeftOut: Left out | order, shot 2 and who it\u{2019}s for",
+        ]
+    );
+    assert_eq!(
+        list("decenza"),
+        [
+            "Recipe: Morning cup | 2 of 3 steps",
+            "Profile: Example profile | embedded in full",
+            "Coffee: Example coffee \u{b7} Example roaster | by name",
+            "Container: Example cup | by name",
+            "LeftOut: Left out | shot 2, notes, grinder and who it\u{2019}s for",
+        ]
+    );
+    let cup = rows[0]
+        .contents
+        .iter()
+        .find(|i| i.kind == ShareItemKind::Container);
+    assert_eq!(
+        cup.unwrap().id.as_deref(),
+        Some("cup1"),
+        "the cup here, to draw it"
+    );
+    // Every title is in the file it is listed for, the drinker in none.
+    for row in &rows {
+        let text = &row.file.as_ref().unwrap().text;
+        assert!(!text.contains("Example person"), "{}", row.format);
+        for item in row
+            .contents
+            .iter()
+            .filter(|i| !matches!(i.kind, ShareItemKind::Coffee | ShareItemKind::LeftOut))
+        {
+            let name = item.title.split(" \u{b7} ").next().unwrap();
+            assert!(text.contains(name), "{}: {name}", row.format);
+        }
+    }
+}
+
+#[test]
+fn the_note_fits_the_recipe() {
+    let note = |doc: &Value| {
+        recipe_share_formats(doc, &[profile()], &[], &[])
+            .unwrap()
+            .note
+    };
+    let mut doc = recipe(&[shot(&json!({}))]);
+    assert!(note(&doc).unwrap().starts_with("Your coffee goes by name"));
+    doc["usually"] = json!({});
+    assert_eq!(note(&doc), None);
+    let hand = recipe(&[json!({"id": "s_pour0001", "kind": "pour",
+        "target": {"mode": "total", "g": 250, "on": "cupScale"}, "advance": "auto"})]);
+    assert!(note(&hand).unwrap().starts_with("No other app"));
+    let refused = &recipe_share_formats(&hand, &[], &[], &[]).unwrap().formats[1];
+    assert!(refused.file.is_none() && refused.contents.is_empty());
+}
+
 /// What a person set on a profile, without what is this device's own: its id,
 /// pin, last use and its segments' ids.
 fn profile_facts(p: &CremaProfile) -> Value {
@@ -474,7 +568,7 @@ fn a_custom_profile_comes_back_from_a_crema_file_as_it_was() {
         let mut doc = recipe(&[shot(&json!({}))]);
         doc["drinker"] = Value::Null;
         let rows = recipe_share_formats(&doc, std::slice::from_ref(&p), &[], &[]);
-        let row = &rows.unwrap()[0];
+        let row = &rows.unwrap().formats[0];
         assert!(
             row.detail.contains("everything, read back exactly"),
             "{what}: {}",
@@ -545,7 +639,10 @@ fn no_file_carries_a_local_grinder_or_vessel_id() {
         (vec![], vec![]),
     ] {
         let listed = !grinders.is_empty();
-        for row in recipe_share_formats(&doc, &[profile()], &grinders, &cups).unwrap() {
+        for row in recipe_share_formats(&doc, &[profile()], &grinders, &cups)
+            .unwrap()
+            .formats
+        {
             let text = row.file.unwrap().text;
             assert!(!text.contains("local-"), "{} {listed}: {text}", row.format);
             if row.format == "crema" {
@@ -691,7 +788,10 @@ fn no_field_crema_writes_carries_private_data_into_a_file() {
             empty_weight_g: 210.0,
         }],
     );
-    for row in recipe_share_formats(&doc, &[profile()], &library.0, &library.1).unwrap() {
+    for row in recipe_share_formats(&doc, &[profile()], &library.0, &library.1)
+        .unwrap()
+        .formats
+    {
         let file = row.file.unwrap();
         assert!(!file.text.contains(secret), "{}: {}", row.format, file.text);
     }

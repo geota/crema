@@ -5457,6 +5457,16 @@ export interface DuplicateRoasterInput {
 	nowMs: number;
 }
 
+/** What [`recipe_export_plan`] gives the shell to write. */
+export interface ExportPlan {
+	/** `<name>.crema-recipe.json`. */
+	fileName: string;
+	/** The format's name for the share sheet. */
+	label: string;
+	/** The file's text, UTF-8 JSON. */
+	text: string;
+}
+
 /**
  * A preset in the connected grinder's export, as the editor lists it (the
  * shells pass the `GrinderPreset`s their `GrinderPresets` event carried;
@@ -7786,7 +7796,10 @@ export interface MilkProbeRecord {
 export enum MilkProbeStatus {
 	/** No probe connected, or it hasn't read anything yet. */
 	NoProbe = "NoProbe",
-	/** A probe reads, and no steam session is running. */
+	/**
+	 * A probe reads, and no steam session is running. One too hot for the
+	 * next steam's stop is [`ProbeHot`](Self::ProbeHot).
+	 */
 	Ready = "Ready",
 	/**
 	 * A steam session runs with no probe stop: no target, or a probe that
@@ -7799,7 +7812,10 @@ export enum MilkProbeStatus {
 	NoReading = "NoReading",
 	/** "Probe reading stale". */
 	Stale = "Stale",
-	/** "Probe already at 58 °C · stopping on the timer". */
+	/**
+	 * "Probe already at 58 °C · stopping on the timer"; before a steam, "Put
+	 * the probe in cold milk first".
+	 */
 	ProbeHot = "ProbeHot",
 	/** Steam has just begun. */
 	Settling = "Settling",
@@ -7837,6 +7853,29 @@ export interface MilkProbeView {
 	 * the next steam".
 	 */
 	firmwarePending: boolean;
+	/**
+	 * The DE1's steam timer, whole seconds: the running steam's, else the
+	 * next one's. With a probe in charge it is the backstop behind it.
+	 * Absent with no probe, or while what the DE1 holds isn't known.
+	 */
+	timerS?: number;
+	/**
+	 * That time was worked out from milk: else it is one somebody chose, and
+	 * "may stop first".
+	 */
+	timerFromMilk?: boolean;
+	/**
+	 * The seconds −5 s took off the probe's stop: "5 s sooner than 60 °C,
+	 * this steam only".
+	 */
+	soonerS?: number;
+	/** What the target was before that, °C. */
+	soonerThanC?: number;
+	/**
+	 * The last steam with a probe, until the next one starts: "Stopped at
+	 * 60 °C", with its peak some 10 s later.
+	 */
+	done?: MilkProbeRecord;
 }
 
 /**
@@ -9082,6 +9121,14 @@ export interface RecipeFacts {
 	device?: RecipeDeviceFacts;
 }
 
+/** What a shell needs to turn a file away before it reads it whole. */
+export interface RecipeFileLimits {
+	/** The largest file a recipe import reads, bytes. */
+	maxBytes: number;
+	/** What to say of a larger one. */
+	tooLarge: string;
+}
+
 /** A run's phase. */
 export enum RunPhase {
 	/** Selected and ready; nothing has run. */
@@ -9403,6 +9450,48 @@ export interface RecipeRelayFields {
 	lastRun?: RecipeLastRun;
 	/** Why the hub refuses every pick now. */
 	pickLock?: PickLock;
+}
+
+/** What one row of "In the file" is, for its icon. */
+export enum ShareItemKind {
+	Recipe = "recipe",
+	Profile = "profile",
+	Coffee = "coffee",
+	Container = "container",
+	Grinder = "grinder",
+	/** What the file leaves out. */
+	LeftOut = "leftOut",
+}
+
+/** One thing a share file holds, or (last) what it leaves out. */
+export interface ShareItem {
+	kind: ShareItemKind;
+	title: string;
+	/** How it travels: "custom · embedded in full". */
+	detail: string;
+	/** The profile's or container's id on this device, to draw it. */
+	id?: string;
+}
+
+/** One format of the share sheet. */
+export interface ShareFormat {
+	/** `crema`, `decaid` or `decenza`, as the importer names them. */
+	format: string;
+	label: string;
+	/** What the file keeps and leaves out, or why there is none. */
+	detail: string;
+	/** The file; `None` = this recipe has no such file. */
+	file?: ExportPlan;
+	/** What is in the file; empty when there is none. */
+	contents: ShareItem[];
+}
+
+/** What [`recipe_share_formats`] returns: the share sheet. */
+export interface RecipeShareSheet {
+	/** In the sheet's order, Crema's own first. */
+	formats: ShareFormat[];
+	/** The line under them. */
+	note?: string;
 }
 
 /** A template in the New recipe sheet: its slug, name, cup and chain. */
@@ -11872,6 +11961,12 @@ export interface SteamStepTime {
 	neededS?: number;
 	/** The finish the milk is timed for, °C: the step's, else its milk's. */
 	finishC: number;
+	/**
+	 * In a recipe's editor: the connected milk probe would stop this step at
+	 * `finish_c`, with the DE1's timer behind it at these whole seconds. A
+	 * pending step's is [`MilkProbeView::timer_s`](crate::MilkProbeView).
+	 */
+	backstopS?: number;
 }
 
 /**

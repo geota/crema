@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use typeshare::typeshare;
 
 use crate::crema_profile::{CremaProfile, ProfileSource};
 use crate::recipe_import::{ImportContainer, ImportGrinder};
@@ -56,7 +57,8 @@ const SHARED_PROVENANCE: &[&str] = &["template", "imported"];
 const STEM_MAX: usize = 60;
 
 /// What [`recipe_export_plan`] gives the shell to write.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportPlan {
     /// `<name>.crema-recipe.json`.

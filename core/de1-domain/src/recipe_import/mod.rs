@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use typeshare::typeshare;
 
 use crate::crema_profile::{CremaProfile, ProfileSource, to_wire};
 use crate::recipe::{RecipeEntry, StepKind, migrated_step_id};
@@ -523,11 +524,6 @@ fn read_source(original: &str) -> Result<Draft, String> {
     }
 }
 
-/// Parse one foreign file. Every error refuses the file, with no partial
-/// result and no write plan. Format discrimination uses the real source keys.
-///
-/// # Errors
-/// The file is malformed, unsupported or does not describe a complete recipe.
 /// The largest file a recipe import reads: one recipe, its profiles and
 /// refs fit in far less. It comes from outside, so it is capped before parsing.
 pub const IMPORT_MAX_BYTES: usize = 1024 * 1024;
@@ -535,6 +531,32 @@ pub const IMPORT_MAX_BYTES: usize = 1024 * 1024;
 /// What the import says of a file over [`IMPORT_MAX_BYTES`].
 pub const TOO_LARGE: &str = "This file is too large to be a recipe";
 
+/// What a shell needs to turn a file away before it reads it whole.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeFileLimits {
+    /// The largest file a recipe import reads, bytes.
+    pub max_bytes: u32,
+    /// What to say of a larger one.
+    pub too_large: String,
+}
+
+/// [`RecipeFileLimits`] as JSON.
+#[must_use]
+pub fn recipe_file_limits_json() -> String {
+    json!(RecipeFileLimits {
+        max_bytes: u32::try_from(IMPORT_MAX_BYTES).unwrap_or(u32::MAX),
+        too_large: TOO_LARGE.into(),
+    })
+    .to_string()
+}
+
+/// Parse one foreign file. Every error refuses the file, with no partial
+/// result and no write plan. Format discrimination uses the real source keys.
+///
+/// # Errors
+/// The file is malformed, unsupported or does not describe a complete recipe.
 pub fn recipe_import_preview(
     bytes: &[u8],
     library: &ImportLibraryFacts,
@@ -819,7 +841,7 @@ pub fn fuzz_import(data: &[u8]) {
     }
     let doc = serde_json::to_value(&result.recipes[0]).expect("serialize recipe");
     let shared = crate::recipe_share_formats(&doc, &result.profiles, &[], &[]);
-    for row in shared.expect("a stored recipe is shared") {
+    for row in shared.expect("a stored recipe is shared").formats {
         if let Some(file) = row.file.filter(|f| f.text.len() <= IMPORT_MAX_BYTES) {
             recipe_import_preview(file.text.as_bytes(), &library)
                 .unwrap_or_else(|e| panic!("{}: {e}", row.format));
