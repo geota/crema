@@ -34,6 +34,7 @@ import coffee.crema.core.GrinderSettings
 import coffee.crema.core.GrinderState
 import coffee.crema.core.ObservedSetting
 import coffee.crema.ui.ConnectedGrinderUi
+import coffee.crema.ui.GrinderDeviceUi
 import coffee.crema.ui.GrinderLinkStatus
 import coffee.crema.ui.LiveTelemetry
 import coffee.crema.ui.MainUiState
@@ -76,11 +77,13 @@ class GrinderDevicesSheetTest {
     )
 
     private fun state(on: Boolean, vararg grinders: Grinder, status: GrinderLinkStatus = GrinderLinkStatus.OFF, grind: String? = null) = MainUiState(
-        grinderInDevices = on,
         grinders = rowViewOf(grinders.toList()),
-        connectedGrinder = ConnectedGrinderUi(status = status),
-        connectedGrinderAddress = if (status == GrinderLinkStatus.LIVE) "AA:BB:CC:DD:EE:01" else null,
-        grinderFollow = GrinderFollowView(status = if (grind != null) FollowStatus.Following else FollowStatus.Off, grind = grind),
+        grinderDevice = GrinderDeviceUi(
+            grinderInDevices = on,
+            connectedGrinder = ConnectedGrinderUi(status = status),
+            connectedGrinderAddress = if (status == GrinderLinkStatus.LIVE) "AA:BB:CC:DD:EE:01" else null,
+            grinderFollow = GrinderFollowView(status = if (grind != null) FollowStatus.Following else FollowStatus.Off, grind = grind),
+        ),
     )
 
     private fun reading(dial: String) = GrinderReading(

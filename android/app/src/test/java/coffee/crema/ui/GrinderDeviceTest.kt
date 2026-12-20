@@ -19,9 +19,8 @@ class GrinderDeviceTest {
     private val niche = Grinder(id = "grinder:niche", name = "Niche Zero", scale = GrindScale(0f, 50f, 1f, ""), presetId = "niche-zero", updatedAt = 1L)
 
     private fun state(on: Boolean, vararg grinders: Grinder, status: GrinderLinkStatus = GrinderLinkStatus.OFF) = MainUiState(
-        grinderInDevices = on,
         grinders = rowViewOf(grinders.toList()),
-        connectedGrinder = ConnectedGrinderUi(status = status),
+        grinderDevice = GrinderDeviceUi(grinderInDevices = on, connectedGrinder = ConnectedGrinderUi(status = status)),
     )
 
     @Test
@@ -56,7 +55,7 @@ class GrinderDeviceTest {
     @Test
     fun `a record linked to a connected grinder counts, whatever its preset`() {
         val mine = niche.copy(id = "grinder:mine", name = "My grinder", presetId = null)
-        val s = state(true, mine).copy(grinderLinkedId = mine.id)
+        val s = state(true, mine).let { it.copy(grinderDevice = it.grinderDevice.copy(grinderLinkedId = mine.id)) }
         assertTrue(s.showGrinderDevice)
         assertEquals("My grinder", s.grinderDeviceName())
     }
