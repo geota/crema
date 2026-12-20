@@ -3,6 +3,7 @@ package coffee.crema.machine
 import coffee.crema.core.HotWaterDose
 import coffee.crema.core.HotWaterMode
 import coffee.crema.core.MachineRequest
+import coffee.crema.core.RelayRecipeStepAction
 import coffee.crema.ui.applyTo
 import kotlin.reflect.KClass
 import kotlin.test.Test
@@ -27,6 +28,7 @@ class MachineCommandCodecTest {
         MachineCommand.SetGrind("2.1.3"),
         MachineCommand.SetGrind("4⅓"),
         MachineCommand.SetActiveRecipe("recipe:r"),
+        MachineCommand.EndRecipe("run:r", "s_a", 42uL),
         MachineCommand.QuickSave(null, asNew = false),
         MachineCommand.QuickSave("Blooming 2", asNew = false),
         MachineCommand.QuickSave("Blooming 2", asNew = true),
@@ -39,7 +41,8 @@ class MachineCommandCodecTest {
         MachineCommand.ResetCup(),
         MachineCommand.ResetCup(coffee.crema.core.CupField.Yield),
         MachineCommand.SetHotWaterDose(HotWaterDose(HotWaterMode.Ratio, 30f, false, 150f, 3f)),
-    ) + QcField.entries.map { MachineCommand.SetQc(it, inRange(it)) } +
+    ) + RelayRecipeStepAction.entries.map { MachineCommand.RecipeStep("run:r", "s_a", it, 42uL) } +
+        QcField.entries.map { MachineCommand.SetQc(it, inRange(it)) } +
         MachineCommand::class.leaves().mapNotNull { it.objectInstance as MachineCommand? }
 
     private fun inRange(field: QcField): Float = when (field) {

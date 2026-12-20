@@ -1,6 +1,7 @@
 package coffee.crema.machine
 
 import coffee.crema.core.MachineRequest
+import coffee.crema.core.RelayRecipeStepAction
 import coffee.crema.profiles.ProfileBounds
 import coffee.crema.ui.CoreBounds
 import coffee.crema.ui.HotWaterUi
@@ -77,6 +78,9 @@ class RelayCommandCoreParityTest {
             "adjustCup" to """{"yield":36,"ratio":2}""", "adjustCup" to """{"preinf":-1}""", "quickAdjustBrew" to "18,36,93,8",
             "setStopOnWeight" to "yes", "setAutoTare" to "", "setActiveProfile" to "", "setActiveProfile" to "x".repeat(200),
             "setActiveRecipe" to "", "setActiveRecipe" to "recipe:a\nb", "setActiveRecipe" to "x".repeat(129), "setActiveRecipe" to "x".repeat(128),
+            "recipeStep" to "", "recipeStep" to "run:r,s_a,next", "recipeStep" to "run:r,s_a,next,+1", "recipeStep" to "run:r,s_a,pause,1",
+            "recipeStep" to "run:r,a,next,b,skip,007", "recipeStep" to "run:r,s_a,next,18446744073709551616", "recipeStep" to ",s_a,next,1",
+            "endRecipe" to "run:r,1", "endRecipe" to "run:r,s_a,1", "endRecipe" to "run:r,a\nb,1", "endRecipe" to "run:r,s_a,18446744073709551615",
             "setActiveBean" to "a\u0000b", "startShot" to "x", "handoff" to "", "writeMmr" to "0x803828",
             "quickSave" to "x", "quickSave" to "new: ", "quickSave" to "copy:" + "n".repeat(129), "m".repeat(40) to "",
         )
@@ -95,6 +99,13 @@ class RelayCommandCoreParityTest {
                     listOf("dose", "yield", "ratio", "brewTemp", "preinf", "steamS").filter { random.nextBoolean() }
                         .joinToString(",", "{", "}") { k -> "\"$k\":${random.nextDouble(-5.0, 120.0).toFloat()}" }
                 }
+                "recipeStep", "endRecipe" -> List(random.nextInt(2, 5)) {
+                    when (random.nextInt(3)) {
+                        0 -> random.nextLong(0, 1_000_000).toString()
+                        1 -> Oracle.STEP_ACTIONS.keys.random(random)
+                        else -> text(if (random.nextInt(20) == 0) 140 else 8)
+                    }
+                }.joinToString(",")
                 "machineState" -> if (random.nextBoolean()) MachineRequest.entries.random(random).name else text(40)
                 else -> text(if (random.nextInt(10) == 0) 140 else 40)
             }
@@ -105,7 +116,7 @@ class RelayCommandCoreParityTest {
     @Test
     fun `random commands are refused and encoded as they were`() {
         repeat(5_000) {
-            val cmd: MachineCommand.Relayable = when (random.nextInt(9)) {
+            val cmd: MachineCommand.Relayable = when (random.nextInt(11)) {
                 0 -> MachineCommand.SetActiveProfile(text())
                 1 -> MachineCommand.SetActiveBean(if (random.nextBoolean()) text() else null)
                 2 -> MachineCommand.SetActiveGrinder(if (random.nextBoolean()) text() else null, if (random.nextBoolean()) text(140) else null)
@@ -121,6 +132,8 @@ class RelayCommandCoreParityTest {
                     ),
                 )
                 7 -> MachineCommand.SetActiveRecipe(text(140))
+                8 -> MachineCommand.RecipeStep(text(), text(140), RelayRecipeStepAction.entries.random(random), random.nextLong().toULong())
+                9 -> MachineCommand.EndRecipe(text(), text(140), random.nextLong().toULong())
                 6 -> MachineCommand.QuickSave(if (random.nextBoolean()) text(140) else null, random.nextBoolean())
                 else -> listOf(MachineCommand.SetStopOnWeight(random.nextBoolean()), MachineCommand.SetAutoTare(random.nextBoolean()), MachineCommand.Wake).random(random)
             }
@@ -166,6 +179,13 @@ class RelayCommandCoreParityTest {
 
     /** This shell's codec and refusal rules before PLAN 65, verbatim but for names. */
     private object Oracle {
+        /** The recipe taps' words; they came with the core's codec (#860), the rest before it. */
+        val STEP_ACTIONS = mapOf(
+            "next" to RelayRecipeStepAction.NEXT, "skip" to RelayRecipeStepAction.SKIP, "back" to RelayRecipeStepAction.BACK,
+            "redo" to RelayRecipeStepAction.REDO, "done" to RelayRecipeStepAction.DONE, "start" to RelayRecipeStepAction.START,
+            "startMachine" to RelayRecipeStepAction.START_MACHINE,
+        )
+
         fun encode(cmd: MachineCommand.Relayable): MachineCommandCodec.Wire? = when (cmd) {
             MachineCommand.StartShot -> MachineCommandCodec.Wire(START_SHOT, "")
             is MachineCommand.StateRequest -> MachineCommandCodec.Wire(MACHINE_STATE, cmd.request.name)
@@ -174,6 +194,9 @@ class RelayCommandCoreParityTest {
             MachineCommand.TareDoseScale -> MachineCommandCodec.Wire(TARE_DOSE_SCALE, "")
             is MachineCommand.SetActiveProfile -> MachineCommandCodec.Wire(SET_ACTIVE_PROFILE, cmd.id)
             is MachineCommand.SetActiveRecipe -> MachineCommandCodec.Wire(SET_ACTIVE_RECIPE, cmd.id)
+            is MachineCommand.RecipeStep ->
+                MachineCommandCodec.Wire(RECIPE_STEP, "${cmd.run},${cmd.step},${STEP_ACTIONS.entries.single { it.value == cmd.action }.key},${cmd.tappedMs}")
+            is MachineCommand.EndRecipe -> MachineCommandCodec.Wire(END_RECIPE, "${cmd.run},${cmd.step},${cmd.tappedMs}")
             is MachineCommand.SetActiveBean -> MachineCommandCodec.Wire(SET_ACTIVE_BEAN, cmd.id.orEmpty())
             is MachineCommand.SetActiveGrinder ->
                 MachineCommandCodec.Wire(SET_ACTIVE_GRINDER, cmd.id?.let { id -> cmd.name?.let { "$id$GRINDER_NAME$it" } ?: id }.orEmpty())
@@ -199,7 +222,7 @@ class RelayCommandCoreParityTest {
         }
 
         val METHODS: Set<String> = setOf(
-            START_SHOT, MACHINE_STATE, CANCEL_MAINTENANCE, TARE_SCALE, TARE_DOSE_SCALE, SET_ACTIVE_PROFILE, SET_ACTIVE_RECIPE,
+            START_SHOT, MACHINE_STATE, CANCEL_MAINTENANCE, TARE_SCALE, TARE_DOSE_SCALE, SET_ACTIVE_PROFILE, SET_ACTIVE_RECIPE, RECIPE_STEP, END_RECIPE,
             SET_ACTIVE_BEAN, SET_STOP_ON_WEIGHT, SET_AUTO_TARE, ADJUST_CUP, RESET_CUP,
             SET_ACTIVE_GRINDER, QUICK_SAVE, SET_QC_GRIND,
         )
@@ -218,6 +241,8 @@ class RelayCommandCoreParityTest {
         fun refusal(cmd: MachineCommand.Relayable): String? = when (cmd) {
             is MachineCommand.SetActiveProfile -> idRefusal(cmd.id)
             is MachineCommand.SetActiveRecipe -> idRefusal(cmd.id)
+            is MachineCommand.RecipeStep -> tapRefusal(cmd.run, cmd.step)
+            is MachineCommand.EndRecipe -> tapRefusal(cmd.run, cmd.step)
             is MachineCommand.SetActiveBean -> cmd.id?.let(::idRefusal)
             is MachineCommand.SetActiveGrinder -> when {
                 cmd.id == null -> null
@@ -260,6 +285,20 @@ class RelayCommandCoreParityTest {
             else -> null
         }
 
+        private fun tapRefusal(run: String, step: String): String? =
+            if (',' in run) "malformed id" else idRefusal(run) ?: idRefusal(step)
+
+        /** The last fields from the right, the run from the left: the rest is the step. */
+        private fun recipeTap(method: String, args: String): MachineCommand.Relayable? {
+            val f = args.split(',')
+            val tail = if (method == RECIPE_STEP) 2 else 1
+            if (f.size < 2 + tail) return null
+            val at = f.last().takeIf { t -> t.isNotEmpty() && t.all { it in '0'..'9' } }?.toULongOrNull() ?: return null
+            val step = f.subList(1, f.size - tail).joinToString(",")
+            return if (method == END_RECIPE) MachineCommand.EndRecipe(f[0], step, at)
+            else STEP_ACTIONS[f[f.size - 2]]?.let { MachineCommand.RecipeStep(f[0], step, it, at) }
+        }
+
         fun qcRefusal(field: QcField, value: Float): String? {
             if (field == QcField.STEAM_TEMP && value == 0f) return null
             val (label, range) = when (field) {
@@ -287,6 +326,7 @@ class RelayCommandCoreParityTest {
             MACHINE_STATE -> stateRequests[args]
             SET_ACTIVE_PROFILE -> MachineCommand.SetActiveProfile(args)
             SET_ACTIVE_RECIPE -> MachineCommand.SetActiveRecipe(args)
+            RECIPE_STEP, END_RECIPE -> recipeTap(method, args)
             SET_ACTIVE_BEAN -> MachineCommand.SetActiveBean(args.ifEmpty { null })
             SET_ACTIVE_GRINDER -> {
                 val cut = args.indexOf(GRINDER_NAME)
@@ -314,6 +354,8 @@ class RelayCommandCoreParityTest {
             method == SET_STOP_ON_WEIGHT || method == SET_AUTO_TARE -> "$method needs true or false"
             method == ADJUST_CUP -> "adjustCup needs this cup's changes as JSON"
             method == RESET_CUP -> "resetCup takes nothing or a cup value"
+            method == RECIPE_STEP -> "recipeStep takes <run>,<step>,<action>,<tapped ms>"
+            method == END_RECIPE -> "endRecipe takes <run>,<step>,<tapped ms>"
             method == QUICK_SAVE -> "quickSave takes nothing, copy:<name> or new:<name>"
             method in METHODS -> "$method takes no arguments"
             else -> "unknown relayed control: ${method.take(32)}"
@@ -355,6 +397,8 @@ class RelayCommandCoreParityTest {
         private const val TARE_SCALE = "tareScale"
         private const val TARE_DOSE_SCALE = "tareDoseScale"
         private const val SET_ACTIVE_PROFILE = "setActiveProfile"
+        private const val RECIPE_STEP = "recipeStep"
+        private const val END_RECIPE = "endRecipe"
         private const val SET_ACTIVE_RECIPE = "setActiveRecipe"
         private const val SET_ACTIVE_BEAN = "setActiveBean"
         private const val SET_STOP_ON_WEIGHT = "setStopOnWeight"

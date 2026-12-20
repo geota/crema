@@ -255,6 +255,16 @@ struct RunnerActionRequest {
     action: RunAction,
     group_evidence: Option<RecipeCaptureGroupEvidence>,
 }
+/// A remote's `control` frame on the hub, as it came.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RelayedRequest {
+    facts: LocalFacts,
+    at: RunNow,
+    method: String,
+    args: String,
+    group_evidence: Option<RecipeCaptureGroupEvidence>,
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct KeepRequest {
@@ -764,6 +774,40 @@ impl CremaCore {
                 bag,
                 r.group_evidence.as_ref(),
             )?,
+            &r.facts,
+        )
+        .map_err(RecipeActionError::Failed)
+    }
+    /// A remote's `recipeStep` or `endRecipe` on this hub
+    /// ([`Self::hub_apply_relay_command`]) over JSON: the frame's method and
+    /// args with this cut's facts in, the transition out as for a tap here,
+    /// or `{"refused": message}` for the remote's user.
+    ///
+    /// # Errors
+    /// The message of a failed change; the shell halts recipe input on it.
+    pub fn hub_apply_relay_command_json(&mut self, request: &str) -> Result<String, String> {
+        refusal_as_result(self.hub_apply_relay_command_wire(request))
+    }
+    fn hub_apply_relay_command_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
+        let r: RelayedRequest = parse(request)?;
+        r.facts.validate()?;
+        // That the evidence is the current run's comes after the tap's own
+        // run check: a stale tap is a refusal, not a broken cut.
+        if r.group_evidence
+            .as_ref()
+            .is_some_and(|g| r.facts.expected.as_ref() != Some(&g.stamp))
+        {
+            return Err("Linked group evidence changed".into());
+        }
+        let bean = self
+            .user_session
+            .recipe_brew_selections
+            .as_ref()
+            .and_then(|s| s.bean.as_ref())
+            .and_then(|b| b.bean_id.as_deref());
+        let bag = r.facts.bag(bean);
+        transition_json(
+            self.hub_apply_relay_command(&r.method, &r.args, r.at, bag, r.group_evidence.as_ref())?,
             &r.facts,
         )
         .map_err(RecipeActionError::Failed)

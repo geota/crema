@@ -296,10 +296,14 @@ fn start_on_a_headless_machine_starts_the_steps_flow() {
         .unwrap();
     assert_eq!((id.as_str(), yield_g), ("profile:latte", 45.0));
 
-    // A pour, relayed from a remote: the same rule.
+    // A pour, relayed from a remote: the same rule, once the recipe runs.
     let mut core = synced(&profile("profile:daily"));
     arm_local(&mut core, json!([water(), shot()]), &latte);
-    let relayed = ActionOrigin::Relayed(RelayToken::mint());
+    let relayed = ActionOrigin::Relayed(RelayToken::mint(u64::MAX));
+    let begin = naming(&core, RunActionKind::Start);
+    core.recipe_action(begin, &relayed, now(1_500), None, None)
+        .unwrap();
+    core.pending_recipe_handoffs.clear();
     let out = start(&mut core, "s_water001", &relayed, 2_000).unwrap();
     assert_eq!(
         flow_requests(&out),
@@ -1785,7 +1789,7 @@ fn a_tap_older_than_the_clock_is_taken_as_now_and_a_reading_or_tick_is_not() {
 #[test]
 fn a_relayed_tap_older_than_the_clock_is_refused() {
     let steps = json!([hand_step("s_one00001"), water(), hand_step("s_two00001")]);
-    let relayed = ActionOrigin::Relayed(RelayToken::mint());
+    let relayed = ActionOrigin::Relayed(RelayToken::mint(u64::MAX));
     for (on, kind) in [
         (0, RunActionKind::Next),
         (0, RunActionKind::Pause),
@@ -1908,3 +1912,7 @@ fn a_refused_tap_says_what_to_do() {
     core.pending_recipe_handoffs.clear();
     tap(&mut core, &next, now(30_000)).unwrap();
 }
+
+/// A remote's taps ([`super::super::relayed`]), with the helpers above.
+#[path = "relayed_tests.rs"]
+mod relayed;

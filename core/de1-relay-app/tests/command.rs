@@ -4,7 +4,8 @@
 
 use de1_domain::CupChanges;
 use de1_relay_app::{
-    Decoded, QcField, RelayCommand as C, Wire, decode_command, encode_command, refusal,
+    Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, Wire, decode_command,
+    encode_command, refusal,
 };
 
 fn ok(method: &str, args: &str) -> C {
@@ -384,4 +385,104 @@ fn machine_settings_are_range_checked_and_never_sent() {
         Some("flush temperature out of range: NaN")
     );
     assert_eq!(qc(QcField::SteamFlow, 1.2), None);
+}
+
+fn tap(run: &str, step: &str, tapped_ms: u64) -> RecipeTap {
+    RecipeTap {
+        run: run.into(),
+        step: step.into(),
+        tapped_ms,
+    }
+}
+
+#[test]
+fn a_recipe_tap_names_its_run_its_step_and_its_time() {
+    use RecipeStepAction as A;
+    for (word, action) in [
+        ("next", A::Next),
+        ("skip", A::Skip),
+        ("back", A::Back),
+        ("redo", A::Redo),
+        ("done", A::Done),
+        ("start", A::Start),
+        ("startMachine", A::StartMachine),
+    ] {
+        let cmd = C::RecipeStep {
+            tap: tap("run:r", "s_a", 42),
+            action,
+        };
+        let args = format!("run:r,s_a,{word},42");
+        assert_eq!(ok("recipeStep", &args), cmd);
+        assert_eq!(encode_command(&cmd), w("recipeStep", &args));
+    }
+    assert_eq!(
+        ok("endRecipe", "run:r,s_a,42"),
+        C::EndRecipe {
+            tap: tap("run:r", "s_a", 42)
+        }
+    );
+    // A run id holds no comma; an imported step's id may.
+    assert_eq!(
+        ok("recipeStep", "run:r,a,next,b,skip,7"),
+        C::RecipeStep {
+            tap: tap("run:r", "a,next,b", 7),
+            action: A::Skip
+        }
+    );
+    assert_eq!(
+        refusal(&C::EndRecipe {
+            tap: tap("run:r,x", "s_a", 1)
+        })
+        .as_deref(),
+        Some("malformed id")
+    );
+}
+
+#[test]
+fn a_recipe_tap_with_anything_missing_is_refused() {
+    for bad in [
+        "",
+        "run:r",
+        "run:r,s_a",
+        "run:r,s_a,next",
+        "run:r,s_a,next,",
+        "run:r,s_a,next,-1",
+        "run:r,s_a,next,+1",
+        "run:r,s_a,next,1.5",
+        "run:r,s_a,next, 1",
+        "run:r,s_a,next,18446744073709551616",
+        // A time, but longer than any u64.
+        "run:r,s_a,next,000000000000000000042",
+        "run:r,s_a,Next,1",
+        "run:r,s_a,pause,1",
+        "run:r,s_a,end,1",
+        "run:r,next,1",
+    ] {
+        assert_eq!(
+            refused("recipeStep", bad),
+            "recipeStep takes <run>,<step>,<action>,<tapped ms>",
+            "{bad:?}"
+        );
+    }
+    for bad in [
+        "",
+        "run:r",
+        "run:r,1",
+        "run:r,s_a,",
+        "run:r,s_a,x",
+        "run:r,s_a,000000000000000000042",
+    ] {
+        assert_eq!(
+            refused("endRecipe", bad),
+            "endRecipe takes <run>,<step>,<tapped ms>",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(refused("recipeStep", ",s_a,next,1"), "an id is required");
+    assert_eq!(refused("recipeStep", "run:r,,next,1"), "an id is required");
+    assert_eq!(refused("endRecipe", "run:r,a\nb,1"), "malformed id");
+    assert_eq!(
+        refused("endRecipe", &format!("run:r,{},1", "x".repeat(129))),
+        "malformed id"
+    );
 }
