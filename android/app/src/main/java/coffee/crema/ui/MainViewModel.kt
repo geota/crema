@@ -736,7 +736,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The drink [template] in the editor (#856): the bag's own profile for its shot, else Brew's. Only a drink with a shot needs one. */
     fun newRecipeFromTemplate(owner: String, template: coffee.crema.core.RecipeTemplateInfo): Boolean {
-        val s = _ui.value
+        val s = effectiveState()
         val profile = s.activeProfile() ?: s.profiles.firstOrNull()
         if (profile == null && coffee.crema.core.StepKindName.Shot.string in template.kinds) {
             notifyUser("Add a profile first: a drink needs one for its shot")
