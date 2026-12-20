@@ -27,8 +27,9 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use typeshare::typeshare;
 
 use crate::crema_profile::{CremaProfile, from_wire, to_wire};
 use crate::effective_profile::effective_crema_profile;
@@ -58,21 +59,92 @@ const DECAID_WATER_FLOW: u32 = 10;
 /// Why a recipe made by hand has no outside format.
 const MACHINE_ONLY: &str = "Machine recipes only";
 
-/// One row of the share sheet.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// What a recipe without a name is called.
+const UNTITLED: &str = "Untitled recipe";
+
+/// What one row of "In the file" is, for its icon.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShareItemKind {
+    Recipe,
+    Profile,
+    Coffee,
+    Container,
+    Grinder,
+    /// What the file leaves out.
+    LeftOut,
+}
+
+/// One thing a share file holds, or (last) what it leaves out.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareItem {
+    pub kind: ShareItemKind,
+    pub title: String,
+    /// How it travels: "custom · embedded in full".
+    pub detail: String,
+    /// The profile's or container's id on this device, to draw it.
+    pub id: Option<String>,
+}
+
+impl ShareItem {
+    fn new(kind: ShareItemKind, title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            title: title.into(),
+            detail: detail.into(),
+            id: None,
+        }
+    }
+
+    /// The closing row, if anything is left out.
+    fn left_out(what: &[&str]) -> Option<Self> {
+        let words = and_list(what)?;
+        Some(Self::new(ShareItemKind::LeftOut, "Left out", words))
+    }
+
+    fn profile(id: &str, name: impl Into<String>, detail: &str) -> Self {
+        Self {
+            id: Some(id.into()),
+            ..Self::new(ShareItemKind::Profile, name, detail)
+        }
+    }
+}
+
+/// One format of the share sheet.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareFormat {
     /// `crema`, `decaid` or `decenza`, as the importer names them.
-    pub format: &'static str,
-    pub label: &'static str,
+    pub format: String,
+    pub label: String,
     /// What the file keeps and leaves out, or why there is none.
     pub detail: String,
     /// The file; `None` = this recipe has no such file.
     pub file: Option<ExportPlan>,
+    /// What is in the file; empty when there is none.
+    pub contents: Vec<ShareItem>,
 }
 
-/// The stored recipe `doc` in every share format, in the sheet's order. The
-/// lists are as for [`recipe_export_plan`]; built-in profiles are the core's.
+/// What [`recipe_share_formats`] returns: the share sheet.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeShareSheet {
+    /// In the sheet's order, Crema's own first.
+    pub formats: Vec<ShareFormat>,
+    /// The line under them.
+    pub note: Option<String>,
+}
+
+/// A format's words, file and contents.
+type Made = (String, ExportPlan, Vec<ShareItem>);
+
+/// The stored recipe `doc` in every share format. The lists are as for
+/// [`recipe_export_plan`]; built-in profiles are the core's.
 ///
 /// # Errors
 /// What [`recipe_export_plan`] refuses: there is nothing to share.
@@ -81,39 +153,178 @@ pub fn recipe_share_formats(
     profiles: &[CremaProfile],
     grinders: &[ImportGrinder],
     containers: &[ImportContainer],
-) -> Result<Vec<ShareFormat>, String> {
+) -> Result<RecipeShareSheet, String> {
     let own = recipe_export_plan(doc, profiles, grinders, containers)?;
     let share = share_file(doc, profiles, grinders, containers)?;
+    let contents = share_contents(doc, &share, profiles, containers);
     let typed = RecipeDoc::from_value(doc.clone()).map_err(|_| NEEDS_NEWER_CREMA.to_owned());
     let cup = typed
         .as_ref()
         .map_err(Clone::clone)
         .and_then(|doc| Cup::of(doc, profiles, grinders, containers));
+    let by_hand = matches!(&cup, Err(why) if why == MACHINE_ONLY);
+    let coffee = contents.iter().any(|i| i.kind == ShareItemKind::Coffee);
     let cup = cup.as_ref().map_err(Clone::clone);
-    let row = |format, label, made: Result<(String, ExportPlan), String>| {
-        let (detail, file) = match made {
-            Ok((detail, file)) => (detail, Some(file)),
-            Err(why) => (why, None),
+    let row = |format: &str, label: &str, made: Result<Made, String>| {
+        let (detail, file, contents) = match made {
+            Ok((detail, file, contents)) => (detail, Some(file), contents),
+            Err(why) => (why, None, Vec::new()),
         };
         ShareFormat {
-            format,
-            label,
+            format: format.into(),
+            label: label.into(),
             detail,
             file,
+            contents,
         }
     };
-    let own = crema_detail(doc, &own, &share, profiles).map(|detail| (detail, own));
-    Ok(vec![
-        row("crema", "Crema recipe", own),
-        row(
-            "decaid",
-            "decaid workflow",
-            cup.clone().and_then(|c| c.decaid(share)),
-        ),
-        row("decenza", "Decenza recipe", cup.and_then(Cup::decenza)),
-    ])
+    let own = crema_detail(doc, &own, &share, profiles).map(|detail| (detail, own, contents));
+    Ok(RecipeShareSheet {
+        formats: vec![
+            row("crema", "Crema recipe", own),
+            row(
+                "decaid",
+                "decaid workflow",
+                cup.clone().and_then(|c| c.decaid(share)),
+            ),
+            row("decenza", "Decenza recipe", cup.and_then(Cup::decenza)),
+        ],
+        note: if by_hand {
+            Some(NOTE_BY_HAND.into())
+        } else {
+            coffee.then(|| NOTE_COFFEE.into())
+        },
+    })
 }
 
+const NOTE_COFFEE: &str =
+    "Your coffee goes by name and roaster only; grind never travels (it belongs to the bag).";
+const NOTE_BY_HAND: &str =
+    "No other app has a format for hand-brew recipes, so Crema\u{2019}s is the only choice.";
+/// "order, shot 2 and hand steps"; `None` of nothing.
+fn and_list(words: &[&str]) -> Option<String> {
+    match words {
+        [] => None,
+        [one] => Some((*one).into()),
+        [most @ .., last] => Some(format!("{} and {last}", most.join(", "))),
+    }
+}
+
+/// "3 steps".
+fn steps(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "step" } else { "steps" })
+}
+/// "For", which no file carries, when it is set.
+fn drinker(name: Option<&str>) -> &'static [&'static str] {
+    if name.is_some_and(|n| !n.trim().is_empty()) {
+        &["who it\u{2019}s for"]
+    } else {
+        &[]
+    }
+}
+
+/// "Example coffee \u{b7} Example roaster".
+fn coffee_title(name: &str, roaster: Option<&str>) -> String {
+    match roaster.filter(|r| !r.trim().is_empty()) {
+        Some(roaster) => format!("{name} \u{b7} {roaster}"),
+        None => name.into(),
+    }
+}
+/// What Crema's own `share` file holds, read from the file itself.
+fn share_contents(
+    doc: &Value,
+    share: &Value,
+    profiles: &[CremaProfile],
+    containers: &[ImportContainer],
+) -> Vec<ShareItem> {
+    let recipe = &share["recipe"];
+    let named = |v: &Value| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+    };
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let all = list(&recipe["steps"]);
+    let count = steps(all.len());
+    let mut items = vec![ShareItem::new(
+        ShareItemKind::Recipe,
+        named(&recipe["name"]).unwrap_or_else(|| UNTITLED.into()),
+        if recipe["brew"].is_object() {
+            format!("hand brew \u{b7} {count}")
+        } else {
+            count
+        },
+    )];
+    let embedded = list(&share["profiles"]);
+    let mut seen: Vec<&str> = Vec::new();
+    for step in all.iter().filter(|s| s["kind"] == "shot") {
+        let Some(id) = crate::recipe_import::crema_profile_id(step) else {
+            continue;
+        };
+        if seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        let builtin = crate::builtin_profiles().iter().find(|p| p.id == id);
+        let own = profiles.iter().find(|p| p.id == id);
+        let name = own
+            .map(|p| p.name.clone())
+            .or_else(|| builtin.map(|p| p.title.clone()))
+            .or_else(|| named(&step["profile"]["name"]))
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "Untitled profile".into());
+        let detail = if embedded.iter().any(|p| p["id"] == id) {
+            "custom \u{b7} embedded in full"
+        } else if own.is_some() || builtin.is_some() {
+            "built-in \u{b7} by id"
+        } else {
+            "by id \u{b7} not on this device"
+        };
+        items.push(ShareItem::profile(id, name, detail));
+    }
+    let usually = &recipe["usually"];
+    if let Some(name) = named(&usually["coffee"]["name"]) {
+        items.push(ShareItem::new(
+            ShareItemKind::Coffee,
+            coffee_title(&name, usually["coffee"]["roaster"].as_str()),
+            "usually with, by name",
+        ));
+    }
+    // The file has its own vessel ids, in the order the steps first use them.
+    let mut vessels: Vec<String> = Vec::new();
+    for id in list(&doc["steps"])
+        .iter()
+        .filter_map(|s| s["vesselId"].as_str())
+    {
+        if containers.iter().any(|c| c.id == id) && !vessels.iter().any(|v| v == id) {
+            vessels.push(id.into());
+        }
+    }
+    for (c, id) in list(&share["refs"]["containers"]).iter().zip(vessels) {
+        if let (Some(name), Some(g)) = (named(&c["name"]), c["emptyWeightG"].as_f64()) {
+            items.push(ShareItem {
+                id: Some(id),
+                ..ShareItem::new(
+                    ShareItemKind::Container,
+                    format!("{name} \u{b7} {} g empty", (g * 10.0).round() / 10.0),
+                    "container ref",
+                )
+            });
+        }
+    }
+    for g in list(&share["refs"]["grinders"]) {
+        if let Some(name) = named(&g["name"]) {
+            items.push(ShareItem::new(
+                ShareItemKind::Grinder,
+                name,
+                "grinder ref (usually with)",
+            ));
+        }
+    }
+    items.extend(ShareItem::left_out(drinker(doc["drinker"].as_str())));
+    items
+}
 /// What the Crema row may say of its file: what the importer does with it.
 ///
 /// # Errors
@@ -148,7 +359,7 @@ fn crema_detail(
                 "everything but a profile that isn\u{2019}t on this device"
             } else if !exact {
                 "everything; some profile numbers are rounded"
-            } else if doc["drinker"].is_string() {
+            } else if !drinker(doc["drinker"].as_str()).is_empty() {
                 "everything but who it\u{2019}s for, read back exactly"
             } else {
                 "everything, read back exactly"
@@ -157,7 +368,6 @@ fn crema_detail(
     };
     Ok(format!(".crema-recipe.json \u{b7} {words}"))
 }
-
 /// Whether `back` is the user's profile `own` in all but what is each
 /// library's: the ids, the pin, the last use and the built-in tag.
 fn same_profile(own: &CremaProfile, back: &CremaProfile) -> bool {
@@ -175,7 +385,7 @@ fn same_profile(own: &CremaProfile, back: &CremaProfile) -> bool {
 }
 
 /// [`recipe_share_formats`] over JSON: [`recipe_export_plan`]'s input in, a
-/// list of [`ShareFormat`] out.
+/// [`RecipeShareSheet`] out.
 ///
 /// # Errors
 /// Malformed input, or what [`recipe_share_formats`] refuses.
@@ -366,7 +576,7 @@ impl<'a> Cup<'a> {
             doc,
             name: Some(doc.name.trim())
                 .filter(|n| !n.is_empty())
-                .unwrap_or("Untitled recipe"),
+                .unwrap_or(UNTITLED),
             shot,
             steam,
             water,
@@ -386,10 +596,9 @@ impl<'a> Cup<'a> {
         }
         words.extend(kept);
         let kept = words.join(", ");
-        match dropped {
-            [] => kept,
-            [one] => format!("{kept}; {one} dropped"),
-            [most @ .., last] => format!("{kept}; {} and {last} dropped", most.join(", ")),
+        match and_list(dropped) {
+            None => kept,
+            Some(dropped) => format!("{kept}; {dropped} dropped"),
         }
     }
 
@@ -401,7 +610,41 @@ impl<'a> Cup<'a> {
         })
     }
 
-    fn decaid(&self, mut share: Value) -> Result<(String, ExportPlan), String> {
+    /// What an outside file holds; `recipe` says how much of the recipe.
+    fn contents(
+        &self,
+        recipe: String,
+        grinder: Option<&str>,
+        vessel: Option<&str>,
+        dropped: &[&str],
+    ) -> Vec<ShareItem> {
+        let by_name = "by name";
+        let mut items = vec![ShareItem::new(ShareItemKind::Recipe, self.name, recipe)];
+        if let Some(shot) = &self.shot {
+            items.push(ShareItem::profile(
+                &shot.profile.id,
+                shot.profile.name.clone(),
+                "embedded in full",
+            ));
+        }
+        if let Some(c) = &self.doc.usually.coffee {
+            items.push(ShareItem::new(
+                ShareItemKind::Coffee,
+                coffee_title(&c.name, c.roaster.as_deref()),
+                by_name,
+            ));
+        }
+        if let Some(name) = vessel {
+            items.push(ShareItem::new(ShareItemKind::Container, name, by_name));
+        }
+        if let Some(name) = grinder {
+            items.push(ShareItem::new(ShareItemKind::Grinder, name, by_name));
+        }
+        items.extend(ShareItem::left_out(dropped));
+        items
+    }
+
+    fn decaid(&self, mut share: Value) -> Result<Made, String> {
         let shot = self.shot.as_ref().ok_or("Recipes with a shot only")?;
         let mut context = json!({});
         if let Some(g) = amount(shot.step.dose_g) {
@@ -470,10 +713,16 @@ impl<'a> Cup<'a> {
         Ok((
             self.detail(&kept, &dropped),
             self.plan("workflow", "decaid workflow", &file)?,
+            self.contents(
+                "with the whole Crema recipe inside".into(),
+                self.grinder,
+                None,
+                &[&dropped, drinker(self.doc.drinker.as_deref())].concat(),
+            ),
         ))
     }
 
-    fn decenza(&self) -> Result<(String, ExportPlan), String> {
+    fn decenza(&self) -> Result<Made, String> {
         if self.shot.is_none() && self.water.is_none() {
             return Err("Recipes with a shot or hot water only".into());
         }
@@ -543,6 +792,8 @@ impl<'a> Cup<'a> {
         if self.steam_early {
             dropped.insert(0, "steaming first");
         }
+        let held = kept.len() + usize::from(self.shot.is_some());
+        let all = self.doc.steps.len();
         dropped.extend(self.decenza_leaves_out());
         let mut detail = self.detail(&kept, &dropped);
         let plan = self.plan("decenza", "Decenza recipe", &file)?;
@@ -556,7 +807,17 @@ impl<'a> Cup<'a> {
             detail.push_str(NEEDS_NEWER_CREMA);
             detail.push('\u{201d}');
         }
-        Ok((detail, plan))
+        let contents = self.contents(
+            if held == all {
+                steps(all)
+            } else {
+                format!("{held} of {}", steps(all))
+            },
+            None,
+            self.vessel.filter(|_| self.water.is_some()),
+            &dropped,
+        );
+        Ok((detail, plan, contents))
     }
 
     /// What a Decenza recipe has no field for, beside the steps.
@@ -597,10 +858,10 @@ impl<'a> Cup<'a> {
             (!doc.grinder_settings.is_empty(), "grinder settings"),
             (set(&doc.credit) || set(&doc.source_url), "credit"),
             (doc.icon.is_some(), "icon"),
-            (set(&doc.drinker), "who it\u{2019}s for"),
         ]
         .into_iter()
         .filter_map(|(left_out, what)| left_out.then_some(what))
+        .chain(drinker(doc.drinker.as_deref()).iter().copied())
         .collect()
     }
 }

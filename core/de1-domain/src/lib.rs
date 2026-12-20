@@ -587,8 +587,9 @@ pub use recipe_edit::{
 };
 pub use recipe_import::{
     ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts, ImportMatch,
-    ImportPreview, ImportResult, ImportWrite, import_profile_fingerprint, recipe_import_apply,
-    recipe_import_apply_json, recipe_import_preview, recipe_import_preview_json,
+    ImportPreview, ImportResult, ImportWrite, RecipeFileLimits, import_profile_fingerprint,
+    recipe_file_limits_json, recipe_import_apply, recipe_import_apply_json, recipe_import_preview,
+    recipe_import_preview_json,
 };
 pub use recipe_lists::{
     PHONE_PICKER_ROWS, PickerLayout, PickerRole, RECIPE_MENU_MAX, RecipeChip, RecipeLibraryQuery,
@@ -596,7 +597,10 @@ pub use recipe_lists::{
     recipe_library_view_json, recipe_menu, recipe_menu_json, recipe_picker_view,
     recipe_picker_view_json,
 };
-pub use recipe_outside::{ShareFormat, recipe_share_formats, recipe_share_formats_json};
+pub use recipe_outside::{
+    RecipeShareSheet, ShareFormat, ShareItem, ShareItemKind, recipe_share_formats,
+    recipe_share_formats_json,
+};
 pub use recipe_pick::{
     HeadlessSource, PickFacts, PickLock, PickLockReason, PickOrigin, PickRefusal, PickRequest,
     PickRunFacts, PickTarget, PickVerdict, RunEffect, pick_verdict,
