@@ -324,6 +324,14 @@ impl SteamCalibration {
             .collect()
     }
 
+    /// Whether a guided or typed point was made at `flow_ml_s`, to 0.1 ml/s.
+    #[must_use]
+    pub fn has_own_point_at(&self, flow_ml_s: f32) -> bool {
+        self.points.iter().any(|p| {
+            p.source != CalibrationSource::Learned && flow_key(p.flow_ml_s) == flow_key(flow_ml_s)
+        })
+    }
+
     /// Add `point`. Past [`MAX_POINTS`] the oldest learned point goes: the
     /// guided and typed points are the user's and are never trimmed, so no
     /// flow loses its calibration to newer points.
