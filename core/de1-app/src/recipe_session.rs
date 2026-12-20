@@ -1583,6 +1583,7 @@ impl CremaCore {
         ) {
             return Err("Not a machine step's Skip, End, Pause or Resume".into());
         }
+        self.recipe_action_is_current(&action)?;
         if group_evidence.is_some_and(|g| g.run_id != action.run_id) {
             return Err("Linked group evidence addresses another run".into());
         }
@@ -1612,6 +1613,7 @@ impl CremaCore {
         ) {
             return Err("Not a recipe runner navigation or recovery action".into());
         }
+        self.recipe_action_is_current(&action)?;
         if group_evidence.is_some_and(|g| g.run_id != action.run_id) {
             return Err("Linked group evidence addresses another run".into());
         }
@@ -1624,6 +1626,27 @@ impl CremaCore {
         )
     }
 
+    /// A tap acts on the run and step it was made on. One that waited for the
+    /// store while those moved on by themselves (a timed step ended) is
+    /// refused, never taken by what came after.
+    fn recipe_action_is_current(&self, action: &RunAction) -> Result<(), RecipeActionError> {
+        self.recipe_input_is_local()?;
+        match self.user_session.recipe_run.as_ref() {
+            Some(run) if !run.moved_on(action) => Ok(()),
+            _ => Err(RecipeActionError::refused(de1_domain::MOVED_ON)),
+        }
+    }
+
+    /// Only the device that runs the recipe takes its input.
+    fn recipe_input_is_local(&self) -> Result<(), RecipeActionError> {
+        if self.read_only || !self.user_session.recipe_attribution {
+            return Err(RecipeActionError::refused(
+                "Do this on the device running the recipe",
+            ));
+        }
+        Ok(())
+    }
+
     fn recipe_live_input(
         &mut self,
         input: RecipeHandInput,
@@ -1632,6 +1655,24 @@ impl CremaCore {
         hand_only: bool,
         has_linked_rows: Option<bool>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
+        let clock_ms = duration_to_ms(self.clock);
+        let late_ms = clock_ms.saturating_sub(at.mono_ms);
+        let at = if let RecipeHandInput::Action(action) = &input {
+            self.recipe_action_is_current(action)?;
+            // A tap is stamped before it waits for the store, and a tick or a
+            // notification can move the clock on meanwhile: it counts as now.
+            RunNow {
+                mono_ms: at.mono_ms + late_ms,
+                // 0 is "unknown" ([`Self::wall_ms_at`]) and stays so.
+                wall_ms: if at.wall_ms == 0 {
+                    0
+                } else {
+                    at.wall_ms + late_ms
+                },
+            }
+        } else {
+            at
+        };
         // A flow on the DE1 says which ("Finish steaming first").
         if let Some(lock) = self
             .pick_lock()
@@ -1639,14 +1680,16 @@ impl CremaCore {
         {
             return Err(RecipeActionError::refused(lock.note));
         }
-        if self.read_only
-            || !self.user_session.recipe_attribution
-            || !self.pending_recipe_handoffs.is_empty()
-            || at.mono_ms < duration_to_ms(self.clock)
-        {
+        self.recipe_input_is_local()?;
+        if !self.pending_recipe_handoffs.is_empty() {
             return Err(RecipeActionError::refused(
-                "Recipe input requires a quiet ordered local run",
+                "Still saving what just finished \u{b7} Try again in a moment",
             ));
+        }
+        // A reading or a tick keeps its place: one from before the clock
+        // would feed the run out of order.
+        if at.mono_ms < clock_ms {
+            return Err(RecipeActionError::refused("That reading came too late"));
         }
         let run = self
             .user_session
@@ -1769,7 +1812,7 @@ impl CremaCore {
             || events
                 .iter()
                 .any(|event| matches!(event, RunEvent::Started | RunEvent::StepChanged { .. }));
-        let now = ms_to_duration(at.mono_ms);
+        let now = self.clock.max(ms_to_duration(at.mono_ms));
         self.note_wall_clock(now, at.wall_ms);
         self.clock = now;
         if events

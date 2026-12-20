@@ -38,7 +38,7 @@
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
 	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
-	import { previewSteps, recipeWeighsOn, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { previewSteps, recipeWeighsOn, type FootPress, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 	import { methodLabel } from '#lib/brew/methods.js';
 	import type { ShotRow } from '#lib/history/model.js';
@@ -189,6 +189,18 @@
 	/** While that scale's weight says nothing, neither does the step's target: only a time left is shown. */
 	const blind = $derived(scaleNote != null && scaleNote.kind !== RunScaleNoteKind.Back);
 	const stepCountsDown = $derived(view?.stepClock?.counts === ClockCounts.Down);
+
+	/**
+	 * What the step's buttons showed at pointer-down: a pointer click acts on
+	 * that alone, as the main button (#1057). A keyboard click acts on what
+	 * the focused button shows.
+	 */
+	let pressed: FootPress | null = null;
+	function stepClick(e: MouseEvent, kind: RunActionKind): void {
+		const press = e.detail ? pressed : null;
+		pressed = null;
+		void run.act(kind, undefined, press);
+	}
 
 	const rows = $derived(stepRows(view));
 	const currentIndex = $derived(currentRow(view));
@@ -348,7 +360,7 @@
 						{#if stepActions.length > 0}
 							<div class="rr-actions">
 								{#each stepActions as a (a.kind)}
-									<button type="button" class="rr-btn" disabled={run.busy || a.waits} onclick={() => void run.act(a.kind)}>{a.label}</button>
+									<button type="button" class="rr-btn" disabled={run.busy || a.waits} onpointerdown={() => (pressed = run.press)} onclick={(e) => stepClick(e, a.kind)}>{a.label}</button>
 								{/each}
 							</div>
 						{/if}

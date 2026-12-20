@@ -635,16 +635,17 @@ private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
                     val actions = if (steaming) emptyList() else stepActions(run)
                     if (actions.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            actions.forEach { (kind, label) ->
+                            // The next step's button is another one, as the foot's.
+                            actions.forEach { (kind, label) -> key(kind, view?.press) {
                                 CremaButton(
-                                    onClick = { vm.recipeAct(kind) },
+                                    onClick = { vm.recipeAct(kind, pressed = view?.press) },
                                     variant = CremaButtonVariant.Text,
                                     // The core takes neither while the machine runs (web's runner).
                                     enabled = !run.busy && !(kind in FLOW_WAITS && ui.flowRunning()),
                                     label = label,
                                     modifier = Modifier.testTag("recipe-act-${kind.string}"),
                                 )
-                            }
+                            } }
                         }
                     }
                 }
@@ -806,7 +807,9 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                     onClick = { vm.tapRecipeStop(foot) },
                 )
             }
-            RunFoot.End -> PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End) }
+            RunFoot.End -> key(foot, run.view?.press) {
+                PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End, pressed = run.view?.press) }
+            }
             // Its run and step too: the next cup's Start, or the next step's, is another button.
             else -> key(foot, run.view?.press) { StartBrewButton(
                 icon = if (foot == RunFoot.StartSteam) "cloud" else methodIcon(recipe.method),
