@@ -157,11 +157,13 @@
 	import { type PickerItem } from './HeaderPicker.svelte';
 	import ManualBrew from './manual/ManualBrew.svelte';
 	import RecipeRunner from './manual/RecipeRunner.svelte';
+	import RecipeShotSteps from './manual/RecipeShotSteps.svelte';
+	import type { StepList } from './manual/step-rows.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
-	import { docPickerRow, docRecipeLine, RecipeRun, samePress, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
+	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, samePress, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
-	import { DeviceRole, RunActionKind, RunPhase, StartPolicy } from '#lib/core/crema-core.js';
+	import { DeviceRole, RunActionKind, RunPhase, StartPolicy, StepKindName } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import LogBrewDialog from '#lib/components/brewlog/LogBrewDialog.svelte';
@@ -1558,6 +1560,31 @@
 	const footEnds = $derived(footStops || recipeRun.foot === 'end');
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
+	/** The run's steps, or with no run the selected recipe's, none of them current. */
+	const recipeSteps = $derived.by<StepList>(() => {
+		if (recipeRun.armedOrLive && recipeRun.view) return recipeRun.view;
+		const recipe = selection.runnerRecipe;
+		return { steps: recipe ? previewSteps(recipe.id) : [] };
+	});
+	/**
+	 * A recipe's shot runs or is starting (#856, X56): Brew shows it on the
+	 * espresso page, the recipe's steps in the Phase card's place. So does a
+	 * shot begun at the group head before a run is armed. The foot stays the
+	 * recipe's. A tap never tares while it starts, as on the step page.
+	 */
+	const recipeShot = $derived(
+		onRecipes && stoppable && recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
+	);
+	/**
+	 * The live run's own shot, finished: its curve stays under the step card,
+	 * where there is room. After a start stopped before it poured there is none:
+	 * the samples are then an earlier shot's.
+	 */
+	const recipeCurve = $derived(
+		recipeRun.view?.runId === app?.shotRecipeRun &&
+			ui.shotTelemetry.length > 0 &&
+			recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
+	);
 	/**
 	 * The picker lock. On the recipe boot, the core's gate: anything being
 	 * made locks every row (§3.4). On the facade, a shot locks the profile
@@ -2432,7 +2459,7 @@
 	$effect(() => () => clearTimeout(tarePulseTimer));
 	/** Tapping the weight card tares — only while a scale is connected and
 	 *  no shot is pulling (a mid-shot tare would corrupt stop-at-weight). */
-	const tareOnTap = $derived(scaleConnected && !running);
+	const tareOnTap = $derived(scaleConnected && !running && !recipeShot);
 	/** A tap during a shot: no tare goes out, and the tile says why. */
 	const tareRefused = $derived(scaleConnected && running);
 	// ── The dose scale on Brew (#666) ─────────────────────────────────────
@@ -2878,7 +2905,7 @@
 				onAllBeans={() => void goto(resolve('beans'))}
 			/>
 			{@render cupChip()}
-			{#if manual}
+			{#if manual && !recipeShot}
 				<div class="pbrew-body">
 					{#if onRecipes}
 						<RecipeRunner
@@ -2908,7 +2935,7 @@
 					onSooner={steam.stopSooner}
 					onStop={cancelMode}
 				/>
-			{:else if steamRest}
+			{:else if steamRest && !recipeShot}
 				{@render steamRestCard()}
 			{:else if modeBanner && !ui.shotInProgress}
 				<PhoneModeBanner
@@ -2920,7 +2947,7 @@
 				/>
 			{/if}
 			<div class="pbrew-body">
-				{#if ui.shotInProgress}
+				{#if ui.shotInProgress || recipeShot}
 					<PhoneShotTimer
 						seconds={elapsedSec}
 						phase={phaseLabel}
@@ -2928,6 +2955,7 @@
 						yieldText={yieldLine}
 						yieldPct={barPct}
 					/>
+					{#if recipeShot}<RecipeShotSteps view={recipeSteps} phone />{/if}
 					<div class="pbrew-chips">
 						<PhoneDualChip
 							label="Pressure"
@@ -3125,7 +3153,7 @@
 			/>
 			{@render cupChip()}
 
-			{#if manual}
+			{#if manual && !recipeShot}
 				<!-- Manual (brew modes §3): the guided brew in the dashboard's frame. -->
 				{#if onRecipes}
 				<RecipeRunner
@@ -3141,6 +3169,7 @@
 					tareFlash={tarePulse}
 					dose={runnerDose}
 					steam={runnerSteam}
+					chart={recipeCurve ? chartPanel : undefined}
 				/>
 				{:else}
 				<ManualBrew
@@ -3178,7 +3207,9 @@
 						<!-- Phase + Last-shot only fit the left column when the Quick Sheet is
 						     closed; the open sheet would overlap them. The Phase card flex-grows
 						     to fill the column's remaining height. -->
-						{#if !quickSheetOpen}
+						{#if recipeShot}
+							<RecipeShotSteps view={recipeSteps} />
+						{:else if !quickSheetOpen}
 							{#if steamRun}
 								<SteamRunCard
 									run={steamRun}
