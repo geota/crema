@@ -102,6 +102,14 @@ internal class SteamMilkController(
         lane.route("Calibration timer on") { bridge.setSteamCalibrating(true) }
     }
 
+    /** A DE1 is ready. A disconnect ended the timer, and a sheet still open asks this DE1 for it. */
+    fun onDe1Ready() {
+        val steam = uiState().steamMilk
+        if (!remote() && steam.sheetOpen && steam.view?.calibrating == null) {
+            lane.route("Calibration timer on") { bridge.setSteamCalibrating(true) }
+        }
+    }
+
     /** The sheet is gone, whichever way: the DE1's timer goes back to the user's time. */
     fun closeCalibration() {
         if (!uiState().steamMilk.sheetOpen) return

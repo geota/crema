@@ -1747,6 +1747,7 @@ class MainViewModel @JvmOverloads constructor(
             // and an unarmed auto-stop if the core is ever rebuilt some other
             // way (geota/crema#56). Pure core state, no BLE.
             session.pushStopTargets()
+            steamMilk.onDe1Ready()
             // "Keep connected in the background" sets up Android's "nearby"
             // association once — a few seconds in, once the machine state is
             // known (it only runs on an idle machine).

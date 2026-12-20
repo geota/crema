@@ -200,6 +200,25 @@ class SteamMilkVmTest {
     }
 
     @Test
+    fun `a disconnect ends the calibration timer, and a sheet still open asks the next DE1 for it`() {
+        val vm = launch()
+        serial(vm, SERIAL)
+        fun calibrating() = settle(vm).let { vm.ui.value.steamMilk.view?.calibrating }
+        fun reset() = VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).reset())
+        vm.steamMilk.openCalibration()
+        reset()
+        assertNull(calibrating())
+        assertTrue(vm.ui.value.steamMilk.sheetOpen)
+        vm.steamMilk.onDe1Ready()
+        assertEquals(SteamCalibrating.Waiting, calibrating())
+        // Closed, nothing is asked.
+        vm.steamMilk.closeCalibration()
+        reset()
+        vm.steamMilk.onDe1Ready()
+        assertNull(calibrating())
+    }
+
+    @Test
     fun `turned off, the core sets nothing, also after a relaunch`() {
         fun status(vm: MainViewModel) = coreJson.decodeFromString(SteamMilkView.serializer(), vm.bridgeForTest.steamFromMilkViewJson()).status
         val vm = launch()
