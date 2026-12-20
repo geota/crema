@@ -104,6 +104,7 @@ import type { ProfileSyncStatus } from '#lib/core/index.js';
 import { isSerialStolen } from '#lib/decent/stolen-serials.js';
 import { reseedSawModelAfterReset, saveSawModel, seedSawModel } from './saw-model-store';
 import { saveWarmupModel, seedWarmupModel } from './warmup-model-store';
+import { saveMilkLead, seedMilkLead } from './milk-lead-store';
 import { saveCup, seedCup } from './cup-store';
 import { becameReady, playReadyChime, readyTitle } from '#lib/brew/time-to-ready.js';
 import {
@@ -180,6 +181,7 @@ import { setFirmwareUnloadGuard } from '#lib/shell/wake-lock.js';
 import { getScreensaver } from '#lib/saver/saver.svelte.js';
 import type { FlashShellConditions } from '#lib/core/index.js';
 import {
+	DEVICE_KINDS,
 	LaunchReconnect,
 	SCALE_LAUNCH_RETRY_MS,
 	forgetDevice,
@@ -195,6 +197,7 @@ import { watchBluetoothAvailability } from '#lib/ble/availability.js';
 import { connectBlocker } from '#lib/ble/connect-blocker.js';
 import { readImportText } from '#lib/utils/import-limits.js';
 import { GrinderManager } from '#lib/ble/grinder.js';
+import { ThermometerManager } from '#lib/ble/thermometer.js';
 import { getGrinderFollow } from '#lib/grinder/follow.svelte.js';
 import { formatGrind, isLiveGrinder } from '#lib/bean/grinder.js';
 import { selectGrinder } from '#lib/bean/activate.js';
@@ -204,6 +207,7 @@ import {
 	NO_VESSEL,
 	NO_GRINDER,
 	type ConnectedGrinderView,
+	type ThermometerView,
 	type DoseScaleView
 } from './ui-state.svelte';
 
@@ -411,6 +415,8 @@ export class CremaApp {
 	private readonly doseScale: ScaleManager;
 	/** The connected grinder (Devices → Grinder). */
 	private readonly grinder: GrinderManager;
+	/** The BLE milk thermometer (alpha, #854). */
+	private readonly thermometer: ThermometerManager;
 	/** Reconnect the last DE1 / scale on launch; a user action cancels its wait. */
 	readonly #launch = new LaunchReconnect();
 	/** The scale a firmware flash dropped, to bring back when it ends. */
@@ -526,6 +532,39 @@ export class CremaApp {
 		'Grinder',
 		true
 	);
+	/** The thermometer a firmware flash dropped, to bring back when it ends. */
+	#thermometerBeforeFlash: BluetoothDevice | null = null;
+	/** The milk thermometer stands down during a DE1 firmware flash too. */
+	readonly #thermometerFlashPause = new ScaleFlashPause(
+		{
+			scaleWanted: () =>
+				linkWanted(this.state.current.thermometer.state) || this.#launch.isPending('thermometer'),
+			standDown: () => {
+				this.#launch.cancel('thermometer');
+				this.thermometer.heldForFirmwareFlash = true;
+				const live = this.thermometer.bluetoothDevice();
+				if (live === null) return;
+				this.#thermometerBeforeFlash = live;
+				// Not a user disconnect: it stays remembered.
+				this.thermometer.disconnect();
+			},
+			bringBack: () => {
+				const device = this.#thermometerBeforeFlash;
+				this.#thermometerBeforeFlash = null;
+				if (this.#disposed) return;
+				const reconnect =
+					device !== null
+						? this.thermometer.connectKnown(device)
+						: this.reconnectLastOnLaunch(currentBluetooth(), 'thermometer');
+				void reconnect.catch((e: unknown) => {
+					this.state.log(`Thermometer: reconnect after the firmware update failed: ${describeError(e)}`);
+				});
+			},
+			log: (line) => this.state.log(line)
+		},
+		'Thermometer',
+		true
+	);
 	/**
 	 * Notices a core reset after a panic (batch 03's bridge recovery) and
 	 * offers a reload: a fresh core has lost the shell's behaviour settings
@@ -550,7 +589,8 @@ export class CremaApp {
 		de1: false,
 		scale: false,
 		'dose-scale': false,
-		grinder: false
+		grinder: false,
+		thermometer: false
 	};
 
 	/**
@@ -732,6 +772,9 @@ export class CremaApp {
 			// model the same way (#697).
 			void reseedFlowCalibrationAfterReset(core).catch(() => undefined);
 			void reseedSawModelAfterReset(core).catch(() => undefined);
+			// The thermometer's driver and the learned leads went with it.
+			void seedMilkLead(core).catch(() => undefined);
+			this.thermometer.onCoreReset();
 			// No vessel on either scale, and no library to recognise one with.
 			this.#syncVessel(ScaleRole.Cup);
 			this.#syncVessel(ScaleRole.Dose);
@@ -788,6 +831,8 @@ export class CremaApp {
 				this.state.patch({ status: line });
 				this.state.log(line);
 			},
+			idleAndReady: () =>
+				this.state.current.de1State === 'ready' && this.state.current.machineStateName === 'Idle',
 			onState: (de1State) => {
 				const wasReady = this.state.current.de1State === 'ready';
 				this.state.patch({ de1State });
@@ -846,6 +891,7 @@ export class CremaApp {
 				// The core's watchdogs (upload acks, machine-model wait, re-upload
 				// repeat, lost scale, steam eco) run on this clock.
 				this.ticker.onDe1State(de1State);
+				if (de1State === 'ready') void this.de1.subscribeForModel();
 				// The connect sweep: every machine setting Crema owns a
 				// preference for, re-asserted because the DE1 forgets them
 				// across a power cycle. The list is core-owned
@@ -1018,6 +1064,28 @@ export class CremaApp {
 					.catch(() => undefined);
 			}
 		}, runtime);
+		this.thermometer = new ThermometerManager(
+			core,
+			{
+				onCoreOutput: (output) => this.applyCoreOutput(output),
+				// The event log only, as the grinder's.
+				onStatus: (line) => this.state.log(line),
+				onState: (state) => {
+					const was = this.state.current.thermometer.state;
+					this.#patchThermometer({ state });
+					this.ticker.onThermometerState(state);
+					if (state === 'ready' && was !== 'ready') this.#rememberConnected('thermometer');
+				},
+				onProblem: (problem) => {
+					// Auto-reconnect gave up: tab-return kicks leave it alone
+					// too this session, until the user reconnects.
+					if (problem?.kind === 'no-data') this.#userTookOver.thermometer = true;
+					this.#patchThermometer({ problem });
+				},
+				onIdentified: (model) => this.#patchThermometer({ model })
+			},
+			runtime
+		);
 		this.firmware = new FirmwareUpdateController({
 			core,
 			io: {
@@ -1042,6 +1110,8 @@ export class CremaApp {
 					this.#doseScaleFlashPause.onFlashActive(active);
 					if (!active) this.grinder.heldForFirmwareFlash = false;
 					this.#grinderFlashPause.onFlashActive(active);
+					if (!active) this.thermometer.heldForFirmwareFlash = false;
+					this.#thermometerFlashPause.onFlashActive(active);
 				}
 			},
 			onRelease: () => this.afterFirmwareRelease(),
@@ -1491,6 +1561,9 @@ export class CremaApp {
 					toast.info(event.content.message, 8000);
 				}
 			}
+			if (event.type === 'MachineStateChanged' && event.content.state === 'Idle' && !this.#replaying) {
+				void this.de1.subscribeForModel();
+			}
 			if (event.type === 'MachineStateChanged' && isAppStartedFlow(event.content.state)) {
 				// #653: a flow began (a late entry, or one at the group head):
 				// a Try again now would bounce it through Idle — take it down.
@@ -1512,6 +1585,22 @@ export class CremaApp {
 				this.#linkConnectedGrinder(event.content.info.model);
 			}
 			if (event.type === 'GrinderLinkDead') this.grinder.presumeDead(event.content.reason);
+			if (event.type === 'ThermometerReady') this.thermometer.onReady();
+			if (event.type === 'ThermometerLinkDead') this.thermometer.presumeDead(event.content.reason);
+			if (event.type === 'MilkLeadChanged' && !this.#replaying) {
+				void this.core
+					.milkLeadJson()
+					.then(saveMilkLead)
+					.catch(() => undefined);
+			}
+			if (
+				event.type === 'MmrValue' &&
+				event.content.register === MmrRegister.MachineModel &&
+				!this.#replaying
+			) {
+				// A Bengle's own sample, for its wired milk probe (#854).
+				this.de1.onMachineModel(event.content.value);
+			}
 			// The firmware is confirmed: what it accepts replaces what was read
 			// at identify, before the firmware was known (#687).
 			if (event.type === 'GrinderCapabilitiesChanged') {
@@ -2337,7 +2426,9 @@ export class CremaApp {
 					? this.scale.identity()
 					: kind === 'dose-scale'
 						? this.doseScale.identity()
-						: this.grinder.identity();
+						: kind === 'grinder'
+							? this.grinder.identity()
+							: this.thermometer.identity();
 		if (id === null) return;
 		rememberDevice(kind, id);
 		if (kind === 'scale' || kind === 'dose-scale') this.scaleAssignmentsVersion++;
@@ -2366,6 +2457,7 @@ export class CremaApp {
 				if (kind === 'scale' && this.#scaleFlashPause.holdConnect()) return false;
 				if (kind === 'dose-scale' && this.#doseScaleFlashPause.holdConnect()) return false;
 				if (kind === 'grinder' && this.#grinderFlashPause.holdConnect()) return false;
+				if (kind === 'thermometer' && this.#thermometerFlashPause.holdConnect()) return false;
 				const s =
 					kind === 'de1'
 						? this.state.current.de1State
@@ -2373,7 +2465,9 @@ export class CremaApp {
 							? this.state.current.scaleState
 							: kind === 'dose-scale'
 								? this.state.current.doseScale.state
-								: this.state.current.grinder.state;
+								: kind === 'grinder'
+									? this.state.current.grinder.state
+									: this.state.current.thermometer.state;
 				return s === 'idle' || s === 'disconnected' || s === 'failed';
 			},
 			connect: async (kind, device) => {
@@ -2384,8 +2478,10 @@ export class CremaApp {
 					await this.scale.connectKnown(device);
 				} else if (kind === 'dose-scale') {
 					await this.doseScale.connectKnown(device);
-				} else {
+				} else if (kind === 'grinder') {
 					await this.grinder.connectKnown(device);
+				} else {
+					await this.thermometer.connectKnown(device);
 				}
 			}
 		});
@@ -2450,10 +2546,12 @@ export class CremaApp {
 		const scale = this.scale.kick(trigger);
 		const doseScale = this.doseScale.kick(trigger);
 		const grinder = this.grinder.kick(trigger);
+		const thermometer = this.thermometer.kick(trigger);
 		if (de1 === 'kicked') this.state.log(`DE1: reconnecting now (${trigger})`);
 		if (scale === 'kicked') this.state.log(`Scale: reconnecting now (${trigger})`);
 		if (doseScale === 'kicked') this.state.log(`Dose scale: reconnecting now (${trigger})`);
 		if (grinder === 'kicked') this.state.log(`Grinder: reconnecting now (${trigger})`);
+		if (thermometer === 'kicked') this.state.log(`Thermometer: reconnecting now (${trigger})`);
 		// A launch reconnect that gave up (or whose advertisement watch the
 		// browser stopped while the page was hidden) gets another pass. It
 		// skips devices that are connected, connecting, or user-disconnected.
@@ -2510,7 +2608,9 @@ export class CremaApp {
 					? this.scale
 					: device === 'dose-scale'
 						? this.doseScale
-						: this.grinder;
+						: device === 'grinder'
+							? this.grinder
+							: this.thermometer;
 		if (manager.kick('user-retry') === 'kicked') {
 			const label =
 				device === 'de1'
@@ -2519,9 +2619,47 @@ export class CremaApp {
 						? 'Scale'
 						: device === 'dose-scale'
 							? 'Dose scale'
-							: 'Grinder';
+							: device === 'grinder'
+								? 'Grinder'
+								: 'Thermometer';
 			this.state.log(`${label}: reconnecting now (user-retry)`);
 		}
+	}
+
+	// ---- Milk thermometer (alpha, #854) --------------------------------------
+	//
+	// It is read and recorded only: the core's milk stop is off until the Steam
+	// card turns it on (#857).
+
+	#patchThermometer(patch: Partial<ThermometerView>): void {
+		this.state.patch({ thermometer: { ...this.state.current.thermometer, ...patch } });
+	}
+
+	/** Connect a milk thermometer — call from a button handler (#857 adds it). */
+	async connectThermometer(): Promise<void> {
+		if (refuseConnect()) return;
+		if (this.#thermometerFlashPause.holdConnect()) return;
+		this.#launch.cancel('thermometer');
+		this.#userTookOver.thermometer = true;
+		await this.thermometer.connect();
+	}
+
+	/** Disconnect it. A user action: no reconnect this session; the next launch reconnects it (X11). */
+	disconnectThermometer(): void {
+		this.#launch.cancel('thermometer');
+		this.#userTookOver.thermometer = true;
+		this.thermometer.disconnect();
+		this.#patchThermometer({ model: null, problem: null });
+	}
+
+	/** Forget it: disconnect, drop it from launch memory and revoke this site's permission where the browser can. */
+	async forgetThermometer(): Promise<void> {
+		const live = this.thermometer.bluetoothDevice();
+		this.disconnectThermometer();
+		const revoked = await forgetDevice('thermometer', live, currentBluetooth());
+		this.state.log(
+			revoked ? 'Thermometer forgotten and its Bluetooth permission revoked' : 'Thermometer forgotten'
+		);
 	}
 
 	// ---- Grinder actions ----------------------------------------------------
@@ -3768,7 +3906,9 @@ export class CremaApp {
 		// Retire the launch passes and their retries: a pass still waiting
 		// must not connect, or arm a new retry, for a page that is gone.
 		this.#disposed = true;
-		for (const kind of ['de1', 'scale', 'dose-scale', 'grinder'] as const) this.#launch.cancel(kind);
+		for (const kind of DEVICE_KINDS) this.#launch.cancel(kind);
+		// Its link and its clock go with the page's app.
+		this.thermometer.disconnect();
 		this.#clearScaleRetry('scale');
 		this.#clearScaleRetry('dose-scale');
 		this.localRecipe?.dispose();
@@ -4464,6 +4604,8 @@ async function createAppWithCore(core: CremaCore, runtime: AppRuntime | null, re
 		.catch(() => undefined);
 	// The learned warm-ups (#671, time to ready); device-local.
 	void seedWarmupModel(core).catch(() => undefined);
+	// The milk thermometers' learned leads (#854); device-local.
+	void seedMilkLead(core).catch(() => undefined);
 	// This cup (#662): persisted until it ends, device-local.
 	if (!recipe?.attributed) void app.seedCup().catch(() => undefined);
 	// The idle-sleep timer ("Sleep after", `idle-sleep.ts`): the core owns
