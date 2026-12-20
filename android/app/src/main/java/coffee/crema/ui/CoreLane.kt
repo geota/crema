@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import android.os.SystemClock
 import coffee.crema.ble.SettingWriteOrder
+import coffee.crema.ble.SettingWriteOrder.Drop
 import coffee.crema.core.Command
 import coffee.crema.core.CoreOutput
 import coffee.crema.core.Event
@@ -403,14 +404,16 @@ internal class CoreLane(
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         // Skipped for a newer write of the register: settled,
                         // not failed, or the core would send the old one again.
-                        val settled = delivered || place?.skipped == true
+                        val settled = delivered || place?.dropped == Drop.SUPERSEDED
                         mmrWriteResult?.let { deliver(it(bytes, settled)) }
                     }
                     if (idleOnly) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         // Skipped for a newer packet: null, so the core sends
                         // the settings it wants now once more, never these.
-                        val outcome = if (delivered || held) delivered else null
+                        // For a link that has gone: surely not written.
+                        val unwritten = held || place?.dropped == Drop.LINK_LOST
+                        val outcome = if (delivered || unwritten) delivered else null
                         shotSettingsWriteResult?.let { deliver(it(bytes, outcome)) }
                     }
                     return@executeInOrder

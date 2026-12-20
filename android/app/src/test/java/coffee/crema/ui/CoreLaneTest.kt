@@ -306,6 +306,8 @@ class CoreLaneTest {
         landed: MutableList<String>,
         mmrResults: MutableList<String> = mutableListOf(),
         packetResults: MutableList<Boolean?> = mutableListOf(),
+        /** Every write that reached the link, failed ones too. */
+        attempts: MutableList<String> = mutableListOf(),
         fails: (String) -> Boolean = { false },
     ): CoreLane {
         val link = kotlinx.coroutines.sync.Mutex()
@@ -316,7 +318,8 @@ class CoreLaneTest {
             writeDe1 = { target, bytes, _, _, guard, place ->
                 val name = "$target ${bytes.joinToString(" ")}"
                 suspend fun attempt(): Boolean = link.withLock {
-                    if (place?.skip() == true || guard?.invoke() == false) return@withLock false
+                    if (place?.drop() != null || guard?.invoke() == false) return@withLock false
+                    attempts += name
                     delay(100)
                     if (fails(name)) error("GATT failure")
                     place?.delivered()
@@ -385,21 +388,26 @@ class CoreLaneTest {
         assertEquals("De1ShotSettings 0 100", landed.last())
     }
 
-    /** A Bengle's wake table is several writes to one register: all go out,
-     *  and a newer table's entries replace the rest of the older one's. */
+    /** A Bengle's wake table is several writes to two registers: a clear, an
+     *  entry per window, an enable. Two tables that overlap both go out whole:
+     *  an entry skipped for the other table's would leave a window missing
+     *  from a table the core then counts as set. */
     @Test
-    fun `a wake table's entries all go out, and an older table's don't follow them`() = runTest {
+    fun `no write of a Bengle's wake table is skipped`() = runTest {
         val landed = mutableListOf<String>()
         val lane = queuedLane(landed)
-        fun table(day: Int) = writes(*(1..3).map { write(WriteTarget.De1MmrWrite, 4, 1, 1, 9, day, it) }.toTypedArray())
-        lane.applyOutput(table(1))
-        advanceTimeBy(101)
+        fun table(day: Int) = writes(
+            write(WriteTarget.De1MmrWrite, 4, 0x80, 0x38, 0xC8, 0, day),
+            write(WriteTarget.De1MmrWrite, 4, 0x80, 0x38, 0xC4, 1, day),
+            write(WriteTarget.De1MmrWrite, 4, 0x80, 0x38, 0xC4, 2, day),
+            write(WriteTarget.De1MmrWrite, 4, 0x80, 0x38, 0xC8, 1, day),
+        )
+        lane.applyOutput(writes(*(1..3).map { write(WriteTarget.De1MmrWrite, 4, 1, 1, it, it) }.toTypedArray(), *table(1).commands.toTypedArray()))
+        runCurrent()
         lane.applyOutput(table(2))
         advanceUntilIdle()
-        assertEquals(
-            listOf("1 1", "1 2", "2 1", "2 2", "2 3"),
-            landed.map { it.removePrefix("De1MmrWrite 4 1 1 9 ") },
-        )
+        assertEquals(4, landed.count { it.startsWith("De1MmrWrite 4 -128 56") && it.endsWith(" 1") })
+        assertEquals(4, landed.count { it.startsWith("De1MmrWrite 4 -128 56") && it.endsWith(" 2") })
     }
 
     /** The two settings-packet targets are one characteristic. A skipped
@@ -452,7 +460,8 @@ class CoreLaneTest {
     fun `a batch with a settings packet and a request waits for no older packet`() = runTest {
         for (packet in listOf(WriteTarget.De1ShotSettings, WriteTarget.De1ShotSettingsWhenIdle)) {
             val landed = mutableListOf<String>()
-            val lane = queuedLane(landed, fails = { it.endsWith(" 100") })
+            val attempts = mutableListOf<String>()
+            val lane = queuedLane(landed, attempts = attempts, fails = { it.endsWith(" 100") })
             lane.applyOutput(idle)
             lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 100)))
             advanceTimeBy(101) // failed, its retry 500 ms away
@@ -460,25 +469,38 @@ class CoreLaneTest {
             advanceTimeBy(201)
             assertEquals(listOf("$packet 0 120", "De1RequestedState 6"), landed)
             advanceUntilIdle()
-            assertEquals(2, landed.size, "the older packet's retry was skipped")
+            assertEquals(
+                listOf("De1ShotSettings 0 100", "$packet 0 120", "De1RequestedState 6"),
+                attempts,
+                "the older packet's retry was skipped",
+            )
         }
     }
 
-    /** #1148 review 1: the old link's writes hold nothing up on the next
-     *  one, and what that link's DE1 took skips nothing there. */
+    /** #1148 reviews: the old link's writes hold nothing up on the next one,
+     *  and one waiting for its retry is never written there. The core hears
+     *  "not written", not "settled". */
     @Test
-    fun `a new link's settings go out whatever the old link was doing`() = runTest {
+    fun `a setting write for a lost link is never written to the next one`() = runTest {
         val landed = mutableListOf<String>()
-        val lane = queuedLane(landed, fails = { it.endsWith(" 100") })
-        lane.applyOutput(writes(write(WriteTarget.De1WaterLevels, 5)))
-        advanceUntilIdle()
+        val attempts = mutableListOf<String>()
+        val mmr = mutableListOf<String>()
+        val packets = mutableListOf<Boolean?>()
+        val lane = queuedLane(landed, mmr, packets, attempts, fails = { name -> attempts.count { it == name } == 1 && name.endsWith(" 100") })
+        lane.applyOutput(idle)
         lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 100)))
-        advanceTimeBy(101) // waiting for its retry
+        lane.applyOutput(writes(write(WriteTarget.De1MmrWrite, 4, 1, 1, 1, 100)))
+        advanceTimeBy(201) // both wait for their retry
+        lane.applyOutput(writes(write(WriteTarget.De1WaterLevels, 5)))
+        runCurrent()
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 110)))
+        runCurrent() // in the queue, behind the water level
         lane.de1LinkLost()
-        lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 125), write(WriteTarget.De1WaterLevels, 5)))
-        advanceTimeBy(201)
-        assertEquals(listOf("De1WaterLevels 5", "De1ShotSettings 0 125", "De1WaterLevels 5"), landed)
+        lane.applyOutput(writes(write(WriteTarget.De1WaterLevels, 6)))
         advanceUntilIdle()
+        assertEquals(listOf("De1WaterLevels 5", "De1WaterLevels 6"), landed)
+        assertEquals(listOf("4 1 1 1 100 false"), mmr)
+        assertEquals(listOf<Boolean?>(false), packets)
     }
 
     /** B1-4 review 2: a wake or sleep the core prepared for admission goes

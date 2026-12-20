@@ -48,6 +48,8 @@ class De1SubscriptionTest {
         /** The next write of these bytes fails, once; [failed] then completes. */
         @Volatile var failOnce: List<Byte>? = null
         val failed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        /** The next write of these bytes never answers, once; [failed] then completes. */
+        @Volatile var hangOnce: List<Byte>? = null
         /** While set, a read waits on it: a slow read on the link. */
         @Volatile var readGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         val readStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -78,6 +80,11 @@ class De1SubscriptionTest {
                 settingsWrites += data.toList()
             }
             if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1MmrWrite)) mmrWrites += data.toList()
+            if (data.toList() == hangOnce) {
+                hangOnce = null
+                failed.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
             if (data.toList() == failOnce) {
                 failOnce = null
                 failed.complete(Unit)
@@ -315,6 +322,39 @@ class De1SubscriptionTest {
             }
             assertEquals(listOf(new.toList(), old.toList(), new.toList()), t.settingsWrites.toList())
         } finally { m.close() }
+    }
+
+    /** #1148 review 2: a write that timed out may have landed, so an older one
+     *  mustn't go on top of it. Its own retry still goes. */
+    @Test
+    fun `an older packet is skipped after a newer one timed out`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = manager(t, Collections.synchronizedList(mutableListOf()))
+        m.connect(Handle())
+        try {
+            assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
+            val older = m.issue(WriteTarget.De1ShotSettings, old)
+            val newer = m.issue(WriteTarget.De1ShotSettings, new)
+            t.hangOnce = new.toList()
+            runBlocking {
+                val write = async(kotlinx.coroutines.Dispatchers.Default) { newer() }
+                t.failed.await()
+                assertFalse(older(), "asked once the newer one timed out")
+                assertTrue(write.await())
+            }
+            assertEquals(listOf(new.toList(), new.toList()), t.settingsWrites.toList())
+        } finally { m.close() }
+    }
+
+    /** #1148 review 2: the transport's handle lives on over a reconnect, so a
+     *  retry would reach the next link. */
+    @Test
+    fun `a setting write's retry is dropped once its link has gone`() {
+        val status = Collections.synchronizedList(mutableListOf<String>())
+        val (written, t) = failedWrite(WriteTarget.De1ShotSettings, status) { _, _ -> order.linkLost() }
+        assertFalse(written)
+        assertEquals(listOf(old.toList()), t.settingsWrites.toList())
+        assertTrue(status.any { "retry dropped — its connection ended" in it }, "$status")
     }
 
     /** #1143: both wait for the link, the newer one first. The older one is

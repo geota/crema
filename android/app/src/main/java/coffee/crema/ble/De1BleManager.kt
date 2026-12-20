@@ -810,7 +810,7 @@ class De1BleManager(
      * `profileWriteAck`.
      *
      * Returns `true` once written, `false` when skipped (no link, firmware
-     * lock, a newer write of the setting was delivered); a failed, timed-out or preempted write throws
+     * lock, or a setting write's place says so: [SettingWriteOrder]); a failed, timed-out or preempted write throws
      * [De1WriteFailedException] or the transport's exception.
      */
     suspend fun writeCharacteristic(
@@ -832,7 +832,8 @@ class De1BleManager(
          * entry after the preemptible child starts, and never retry it. */
         beforeWrite: (() -> Boolean)? = null,
         /** A setting write's place: skipped at its turn on the link once a
-         *  newer write of that setting was delivered (#1143, #848). */
+         *  newer write of that setting was delivered, or its link is gone
+         *  (#1143, #848). */
         order: SettingWriteOrder.Place? = null,
     ): Boolean {
         // Count the write BEFORE checking the gate (audit r2 LOW 3): a write
@@ -875,14 +876,16 @@ class De1BleManager(
                             // asked at the write's turn on the link.
                             laned {
                                 val notIdle = target == WriteTarget.De1ShotSettingsWhenIdle && reportedState != DE1_IDLE
-                                if (order?.skip() == true) {
-                                    onStatus("DE1 $target write skipped — a newer one was delivered")
+                                val drop = order?.drop()
+                                if (drop != null) {
+                                    onStatus("DE1 $target write skipped — ${drop.why}")
                                     sent = false
                                 } else if (device !== d || firmwareExclusive || notIdle || !runCatching { beforeWrite() }.getOrDefault(false)) {
                                     sent = false
                                 } else {
-                                    withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, De1Uuids.forWriteTarget(target), bytes) }
-                                    order?.delivered()
+                                    recordingDelivery(order) {
+                                        withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, De1Uuids.forWriteTarget(target), bytes) }
+                                    }
                                 }
                             }
                         } else {
@@ -1025,7 +1028,8 @@ class De1BleManager(
      * A setting write, or its retry, is skipped once a newer write of that
      * setting was delivered ([SettingWriteOrder]): it would put the old
      * setting back, and the core would go on showing the new one (#848,
-     * #1143). Returns false for that, true once written.
+     * #1143). So is one whose link is gone. Returns false for both, true once
+     * written.
      */
     private suspend fun writeWithOneRetry(
         d: BleTransport.DeviceHandle,
@@ -1039,18 +1043,14 @@ class De1BleManager(
         suspend fun write() = withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, characteristic, bytes) }
         // In the lane, so no other write goes between the answer and the write,
         // or between the delivery and its record.
-        suspend fun writeUnlessOlder(): Boolean = laned {
-            if (order?.skip() == true) {
-                false
-            } else {
-                write()
-                order?.delivered()
-                true
-            }
+        suspend fun writeInOrder(): SettingWriteOrder.Drop? = laned {
+            order?.drop().also { if (it == null) recordingDelivery(order) { write() } }
         }
         val first = try {
             if (inLane) {
-                return writeUnlessOlder().also { if (!it) onStatus("DE1 $target write skipped — a newer one was delivered") }
+                val drop = writeInOrder() ?: return true
+                onStatus("DE1 $target write skipped — ${drop.why}")
+                return false
             }
             write()
             return true
@@ -1070,9 +1070,21 @@ class De1BleManager(
             write()
             return true
         }
-        val sent = writeUnlessOlder()
-        if (!sent) onStatus("DE1 $target retry dropped — a newer one was delivered")
-        return sent
+        val drop = writeInOrder() ?: return true
+        onStatus("DE1 $target retry dropped — ${drop.why}")
+        return false
+    }
+
+    /** Run [write] and record its delivery in [order]. One that timed out may
+     *  have landed, so it counts too; one that failed outright doesn't. */
+    private suspend fun recordingDelivery(order: SettingWriteOrder.Place?, write: suspend () -> Unit) {
+        try {
+            write()
+        } catch (t: TimeoutCancellationException) {
+            order?.delivered()
+            throw t
+        }
+        order?.delivered()
     }
 
     companion object {

@@ -15,9 +15,9 @@ import java.util.concurrent.atomic.AtomicLong
  * moved on to the new value, so nothing would put it right.
  *
  * Every setting write is numbered as the core issues it ([place]). At its turn
- * on the link, retry included, it is skipped if a newer write of that setting
- * was delivered on this link. Nothing waits, and an older write whose newer one
- * failed or was held still goes out.
+ * on the link, retry included, it is dropped if a newer write of that setting
+ * was delivered, or if the link it was issued for is gone. Nothing waits, and
+ * an older write whose newer one failed or was held still goes out.
  */
 class SettingWriteOrder {
     private val issued = AtomicLong()
@@ -26,29 +26,39 @@ class SettingWriteOrder {
     @Volatile
     private var delivered = ConcurrentHashMap<List<Any>, Long>()
 
+    /** Why a write was dropped. */
+    enum class Drop(val why: String) {
+        /** The DE1 holds a newer value. */
+        SUPERSEDED("a newer one was delivered"),
+
+        /** Surely not written: it was for a DE1 that has gone. */
+        LINK_LOST("its connection ended"),
+    }
+
     /** One setting write's place. Ask and tell while holding the link, so no
      *  other write goes between a delivery and its record. */
-    class Place internal constructor(
-        private val setting: List<Any>,
-        private val number: Long,
-        /** Its own link's: a write that ends after the link dropped says
-         *  nothing of the next DE1. */
-        private val onLink: ConcurrentHashMap<List<Any>, Long>,
-    ) {
-        /** The write was skipped: the DE1 holds a newer value. */
+    inner class Place internal constructor(private val setting: List<Any>, private val number: Long) {
+        private val link = delivered
+
+        /** Why the write was dropped, or null. */
         @Volatile
-        var skipped = false
+        var dropped: Drop? = null
             private set
 
-        /** At the write's turn: whether to skip it. */
-        fun skip(): Boolean {
-            skipped = (onLink[setting] ?: 0L) > number
-            return skipped
+        /** At the write's turn: why to drop it, or null to write it. */
+        fun drop(): Drop? {
+            dropped = when {
+                link !== delivered -> Drop.LINK_LOST
+                (link[setting] ?: 0L) > number -> Drop.SUPERSEDED
+                else -> null
+            }
+            return dropped
         }
 
-        /** The DE1 took the write. */
+        /** The DE1 took the write, or may have: it timed out. An older write
+         *  must not land on top of either. */
         fun delivered() {
-            onLink.merge(setting, number, ::maxOf)
+            link.merge(setting, number, ::maxOf)
         }
     }
 
@@ -59,18 +69,30 @@ class SettingWriteOrder {
             // One characteristic, and each packet carries every steam and
             // hot-water setting: a newer one replaces an older one whole.
             WriteTarget.De1ShotSettings, WriteTarget.De1ShotSettingsWhenIdle -> listOf(WriteTarget.De1ShotSettings)
-            // `[length, address × 3, value…]`: a setting per register. A
-            // Bengle's wake table sends all its entries to one register: they
-            // go in order, and a newer table's replace the rest of an older one's.
-            WriteTarget.De1MmrWrite -> listOf(target, data.drop(1).take(3))
+            // `[length, address × 3, value…]`: a setting per register.
+            WriteTarget.De1MmrWrite -> {
+                val address = data.drop(1).take(3)
+                if (address in WAKE_TABLE) return null
+                listOf(target, address)
+            }
             WriteTarget.De1WaterLevels -> listOf(target)
             else -> return null
         }
-        return Place(setting, issued.incrementAndGet(), delivered)
+        return Place(setting, issued.incrementAndGet())
     }
 
     /** The link dropped: the next DE1 holds none of it. */
     fun linkLost() {
         delivered = ConcurrentHashMap()
+    }
+
+    private companion object {
+        /** A Bengle's wake table, loaded by several writes to these two: every
+         *  entry to one register, and a clear then an enable to the other.
+         *  Dropping some of them would mix two tables. */
+        val WAKE_TABLE = setOf(
+            listOf<UByte>(0x80u, 0x38u, 0xC4u), // MmrRegister::ScheduleEntry
+            listOf<UByte>(0x80u, 0x38u, 0xC8u), // MmrRegister::ScheduleControl
+        )
     }
 }
