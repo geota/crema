@@ -1,10 +1,12 @@
 package coffee.crema.ui
 
 import android.app.Application
+import androidx.compose.ui.test.assertAny
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -16,6 +18,8 @@ import coffee.crema.history.Stage2Rule
 import coffee.crema.history.StoredShot
 import coffee.crema.persist.SafeFile
 import coffee.crema.ui.recipes.RunSection
+import coffee.crema.ui.recipes.RunSectionActions
+import coffee.crema.ui.recipes.RunSectionCard
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -121,10 +125,11 @@ class RunSectionVmTest {
         assertEquals("Shot → 36 g, then Shot → 36 g, then Steam 130 g milk", v.madeAs)
     }
 
-    @Test fun `a run of a built-in isn't called deleted, and can be made again`() {
+    @Test fun `a run of a built-in is named, isn't called deleted, and can be made again`() {
         val vm = session()
         val builtin = vm.ui.value.builtinRecipes.first()
-        val ofBuiltin = run.replace(""""recipeId":"$id"""", """"recipeId":"${builtin.id}"""").replace("run:1", "run:2")
+        val ofBuiltin = run.replace(""""recipeId":"$id"""", """"recipeId":"${builtin.id}"""")
+            .replace(""""recipeName":"Flat white"""", """"recipeName":"${builtin.name}"""").replace("run:1", "run:2")
         val row = shot(1).copy(id = "shot-b", run = Json.parseToJsonElement("""{"runId":"run:2","stepId":"s_shot0001","stepNo":1,"stepCount":3}"""))
         runBlocking {
             val history = VmHarness.library(vm).historyStoreForTest
@@ -132,9 +137,11 @@ class RunSectionVmTest {
             assertTrue(history.save(listOf(shot(1), shot(2), row)))
         }
         VmHarness.idleUntil("the row") { VmHarness.library(vm).findShot("shot-b") != null }
-        val v = assertNotNull(section(vm, "shot-b")).view
-        assertFalse(v.deleted)
-        assertEquals(builtin.id, v.makeAgain)
+        val s = assertNotNull(section(vm, "shot-b"))
+        assertFalse(s.view.deleted)
+        assertEquals(builtin.id, s.view.makeAgain)
+        compose.setContent { coffee.crema.ui.theme.CremaTheme { RunSectionCard(s, RunSectionActions({ null }, {}, {}, null, {}, {}, {}), phone = true) } }
+        compose.onNodeWithTag("run-recipe-name").onChildren().assertAny(hasText(builtin.name))
         assertTrue(VmHarness.onMain("make again") { vm.makeAgain(builtin.id) })
         assertEquals(builtin.id, vm.ui.value.activeRecipeId)
     }

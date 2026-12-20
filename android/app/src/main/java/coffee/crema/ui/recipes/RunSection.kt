@@ -33,6 +33,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coffee.crema.brew.CoreJson
 import coffee.crema.brew.RecipeLibraryStore
@@ -179,6 +180,16 @@ fun RunSectionCard(section: RunSection, actions: RunSectionActions, phone: Boole
     Column(modifier.fillMaxWidth().testTag("run-section"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Eyebrow("Recipe")
+            if (view.name.isNotBlank()) {
+                // The dot stays on the name's line when the status wraps.
+                Row(Modifier.testTag("run-recipe-name")) {
+                    Text(
+                        view.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (view.status != null || view.facts.isNotEmpty()) Text(" ·", style = MaterialTheme.typography.bodyMedium, color = quiet)
+                }
+            }
             view.status?.takeIf { view.partial }?.let { status ->
                 Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.tertiaryContainer) {
                     Text(
