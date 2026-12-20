@@ -229,7 +229,10 @@ internal class MachineSessionController(
                     machineSubstate = c.substate.string,
                     modeStartedAtMs = started,
                     flowRetryOffer = if (flowBegan) null else prev.flowRetryOffer,
-                    flowStarting = prev.flowStarting && prev.machineStateName == c.state,
+                    // Kept through the Idle a flow is bounced through (from Sleep, or
+                    // another flow). Any other state ends it, as does a new link's first.
+                    flowStarting = prev.flowStarting && (prev.machineStateName == c.state ||
+                        prev.machineStateName != null && (c.state == MachineState.Idle || c.state == MachineState.SchedIdle)),
                 )
             }
             // After the state: the mode's card leaves with it, so its timer
@@ -655,7 +658,7 @@ internal class MachineSessionController(
         lane.on<Event.WakeAt> { event -> armWake(event.content.at_ms.toLong()) }
         // F16: the core runs the shot start.
         lane.on<Event.ShotStartProgress> { event ->
-            updateUi { it.copy(shotStarting = true) }
+            updateUi { it.copy(shotStarting = true, flowStarting = false) }
             // Records whether this shot came from Crema or from the
             // machine's GHC — the distinction that hid geota/crema#56.
             if (event.content.phase == StartPhase.Requested) shotStartedByApp = true
@@ -736,6 +739,7 @@ internal class MachineSessionController(
         }
         // v1 stub never fires this in practice.
         lane.on<Event.FirmwareLockoutHit> { event ->
+            flowNotStarting()
             appendLog(
                 "Write refused (firmware update in progress): " +
                     event.content.method,
@@ -1306,9 +1310,14 @@ internal class MachineSessionController(
      *  another mode, during the sync or the pre-flush never ends in Espresso. */
     fun applyMachineState(state: MachineRequest) {
         if (state == MachineRequest.SLEEP) markAppSleepRequest()
-        val flow = state == MachineRequest.STEAM || state == MachineRequest.HOT_WATER || state == MachineRequest.FLUSH
+        val flow = when (state) {
+            MachineRequest.STEAM -> MachineState.Steam
+            MachineRequest.HOT_WATER -> MachineState.HotWater
+            MachineRequest.FLUSH -> MachineState.HotWaterRinse
+            else -> null
+        }
         // Before the write: its output may already end the wait. A remote's core watches none.
-        updateUi { it.copy(flowStarting = flow && it.mirror == null) }
+        updateUi { it.copy(flowStarting = flow != null && it.mirror == null && it.machineStateName != flow) }
         writeMachineState(state)
     }
 

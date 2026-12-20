@@ -102,12 +102,13 @@ fun MainUiState.sheetSteam(): SheetSteam? {
 
 /**
  * Steam may start from the calibration sheet: the DE1 is connected and at
- * rest, with no shot or flow running or on its way, and no recipe brewing.
+ * rest, with no shot, flow or cleaning cycle running or on its way, and no
+ * recipe brewing. (Old firmware reports Idle while a descale preheats.)
  * The sheet also opens from Settings, and Steam would end any of those.
  */
 fun MainUiState.sheetSteamReady(): Boolean = bleState == De1BleManager.State.READY &&
     machineStateName in setOf(MachineState.Idle, MachineState.SchedIdle, MachineState.Sleep) &&
-    !shotInProgress && !shotStarting && !flowStarting && !guidedBrewHolds()
+    !shotInProgress && !shotStarting && !flowStarting && maintenanceRun == null && !guidedBrewHolds()
 
 /** The steam time Quick Controls shows: the one set from milk, else the user's own. */
 fun MainUiState.steamTimeShownS(): Float = steamMilk.view?.appliedS ?: qcSteamTimeS

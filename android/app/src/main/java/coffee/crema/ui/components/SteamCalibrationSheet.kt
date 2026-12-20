@@ -184,7 +184,7 @@ fun CalibrateSteamSheet(
                 // One button per label: a press begun on Stop must not land as Purge, the jug still under the wand.
                 if (button != null) key(button) {
                     CremaButton(
-                        { onButton(button) }, Modifier.testTag("calibrate-steam-button"), CremaButtonVariant.Tonal,
+                        { onButton(button) }, Modifier.widthIn(min = 96.dp).testTag("calibrate-steam-button"), CremaButtonVariant.Tonal,
                         enabled = steamReady || button != SheetSteam.Steam, label = button.name,
                     )
                 }

@@ -15,6 +15,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.De1BleManager
+import coffee.crema.core.EventMaintenanceProgressInner
+import coffee.crema.core.MachineState
+import coffee.crema.core.MaintenancePhase
 import coffee.crema.core.MmrRegister
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.RecipePage
@@ -188,6 +191,7 @@ class SteamSheetButtonTest {
             { copy(bleState = De1BleManager.State.CONNECTING) },
             { copy(shotStarting = true) },
             { copy(shotInProgress = true) },
+            { copy(maintenanceRun = EventMaintenanceProgressInner(MachineState.Descale, MaintenancePhase.WaitingForPreheat, 0u, 5u, 0f, 0u, 1u, true)) },
             { copy(guidedBrew = guidedBrew.copy(phase = "running")) },
             { copy(recipeRun = RecipeRunUi(boot = AppBootKind.Recipes, view = liveRun)) },
         )) {
@@ -222,6 +226,18 @@ class SteamSheetButtonTest {
         state(vm, HOT_WATER, 5)
         state(vm, IDLE, 0)
         button.assertIsEnabled()
+        // From Sleep it goes out behind an Idle, which isn't the end of the wait.
+        state(vm, SLEEP, 0)
+        vm.hotWater()
+        settle(vm)
+        state(vm, IDLE, 0)
+        button.assertIsNotEnabled()
+        state(vm, HOT_WATER, 5)
+        // Asked for again while it runs: nothing new is on its way.
+        vm.hotWater()
+        settle(vm)
+        state(vm, IDLE, 0)
+        button.assertIsEnabled()
         // The link drops while it waits: the view model forgets the state, and the next link reports it anew.
         vm.hotWater()
         settle(vm)
@@ -242,7 +258,7 @@ class SteamSheetButtonTest {
     )
 
     private companion object {
-        const val IDLE = 2; const val STEAM = 5; const val PUFFING = 20
+        const val SLEEP = 0; const val IDLE = 2; const val STEAM = 5; const val PUFFING = 20
         const val ESPRESSO = 4; const val HOT_WATER = 6; const val DESCALE = 10; const val FLUSH = 15
     }
 }
