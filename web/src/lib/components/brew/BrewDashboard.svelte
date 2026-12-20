@@ -1188,6 +1188,9 @@
 		}
 	});
 
+	/** The big clock counts the steam, through the puff, while one runs (#848). */
+	const steamClock = $derived(modeState === 'steaming' && !ui.shotInProgress);
+
 	/** Format a channel value, or a dim dash when there is no reading. */
 	const fmt = (v: number | null | undefined, digits = 1): string =>
 		v == null ? '—' : v.toFixed(digits);
@@ -3091,7 +3094,10 @@
 					{#if ttrView && ttrCopy}
 						<TimeToReadyTimer view={ttrView} copy={ttrCopy} tempUnit={prefs.tempUnit} />
 					{:else}
-						<ExtractionTimer seconds={elapsedSec} step={phaseLabel} />
+						<ExtractionTimer
+							seconds={steamClock ? modeElapsedSec : elapsedSec}
+							step={steamClock ? 'Steaming' : phaseLabel}
+						/>
 					{/if}
 					<div class="crema-dash-targets">
 						<!-- Stop-conditions (Yield / Volume / Time) — renders nothing when none apply. -->
