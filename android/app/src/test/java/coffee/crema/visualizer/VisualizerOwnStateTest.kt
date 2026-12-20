@@ -7,7 +7,10 @@ import coffee.crema.history.rows
 import coffee.crema.history.StoredShot
 import coffee.crema.security.SecretBox
 import coffee.crema.security.SecretCipher
+import coffee.crema.TrackedDispatcher
+import coffee.crema.awaitChildren
 import coffee.crema.ui.TelemetrySample
+import coffee.crema.waitUntil
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
@@ -88,6 +91,8 @@ class VisualizerOwnStateTest {
     }
     private val client = VisualizerClient(json, engine, retryBaseDelayMs = 1)
     private val job = SupervisorJob()
+    /** The sync's dispatcher: idle once every call has run as far as it can. */
+    private val lane = TrackedDispatcher()
     private val notices = CopyOnWriteArrayList<String>()
     private val exchanged = CopyOnWriteArrayList<String>()
     private val issued = TokenSet("new-token", "new-refresh", expiresAt = Long.MAX_VALUE)
@@ -102,7 +107,7 @@ class VisualizerOwnStateTest {
     )
 
     private fun sync(
-        scope: CoroutineScope = CoroutineScope(job + Dispatchers.Default),
+        scope: CoroutineScope = CoroutineScope(job + lane),
         history: Map<String, StoredShot> = emptyMap(),
         shotsLoaded: () -> Boolean = { true },
         historyRefused: () -> Boolean = { false },
@@ -159,16 +164,13 @@ class VisualizerOwnStateTest {
 
     private fun stored(): VisualizerState = runBlocking { store.load() }
 
-    private fun waitFor(what: String, done: () -> Boolean) {
-        repeat(1000) {
-            if (done()) return
-            Thread.sleep(10)
-        }
-        throw AssertionError("timed out: $what")
-    }
+    private fun waitFor(what: String, done: () -> Boolean) = waitUntil(what, done = done)
 
-    /** Long enough for a write that shouldn't happen to have happened. */
-    private fun settle() = Thread.sleep(150)
+    /** The calls so far have run as far as they can: up to the load gate, or a wait on the rows. */
+    private fun parked() = lane.awaitIdle("the calls to reach their wait")
+
+    /** The calls so far have finished, and whatever they started. */
+    private fun finished() = job.awaitChildren("the calls to finish")
 
     @Test
     fun `cold_redirect_keeps_visualizer_state`() {
@@ -178,11 +180,11 @@ class VisualizerOwnStateTest {
 
         // The redirect lands in onCreate, before the load reaches this store.
         s.handleCallback("code", "some-state", null)
-        settle()
+        parked()
         assertArrayEquals("nothing is written before the load", before, file.readBytes())
 
         runBlocking { s.load() }
-        settle()
+        finished()
         assertArrayEquals("no handshake is pending: the redirect isn't ours", before, file.readBytes())
         assertEquals(emptyList<String>(), exchanged.toList())
         assertEquals(emptyList<String>(), notices.toList())
@@ -200,7 +202,7 @@ class VisualizerOwnStateTest {
         val s = sync()
 
         s.handleCallback("code", "csrf", null)
-        settle()
+        parked()
         assertEquals(emptyList<String>(), exchanged.toList())
         runBlocking { s.load() }
         waitFor("signed in") { s.state.value.signedIn && notices.any { "Signed in" in it } }
@@ -225,7 +227,7 @@ class VisualizerOwnStateTest {
 
         s.handleCallback("code", "anything", null)
         s.handleCallback(null, null, "access_denied")
-        settle()
+        finished()
 
         assertArrayEquals(before, file.readBytes())
         assertEquals(modified, file.lastModified())
@@ -239,7 +241,7 @@ class VisualizerOwnStateTest {
         runBlocking { s.load() }
 
         s.handleCallback("old-code", "old-state", null)
-        settle()
+        finished()
 
         assertEquals("csrf", stored().pendingState)
         assertEquals(emptyList<String>(), exchanged.toList())
@@ -288,7 +290,7 @@ class VisualizerOwnStateTest {
 
         s.drainSoon()
         s.refreshPremiumIfStale()
-        settle()
+        parked()
         assertEquals("nothing goes out before the load", emptyList<String>(), requests.toList())
 
         runBlocking { s.load() }
@@ -306,7 +308,7 @@ class VisualizerOwnStateTest {
             store = store,
             client = client,
             json = json,
-            scope = CoroutineScope(job + Dispatchers.Default),
+            scope = CoroutineScope(job + lane),
             clientId = "cid",
             appVersion = "t",
             notify = { notices += it },
@@ -321,7 +323,8 @@ class VisualizerOwnStateTest {
 
         // Own state is loaded, the history isn't: a network-back drain.
         s.drainSoon()
-        settle()
+        // Waiting on the rows; its read of the queue, had it gone on, would be on this dispatcher.
+        lane.awaitIdle("the drain to wait for the rows")
         assertEquals(1, stored().retryQueue.size)
 
         rows["q1"] = shot
@@ -361,7 +364,7 @@ class VisualizerOwnStateTest {
         s.handleCallback("code", "csrf", null)
         waitFor("signed in") { notices.any { "Signed in" in it } }
         waitFor("no longer busy") { !s.state.value.busy }
-        settle()
+        parked()
         assertEquals("the rows aren't there to count", 0, offers.get())
 
         series.complete(Unit)
@@ -377,7 +380,7 @@ class VisualizerOwnStateTest {
         s.syncNow(emptyList())
         s.resyncAllShots(emptyList())
         s.uploadAllUnsynced(emptyList())
-        settle()
+        finished()
 
         assertEquals(3, notices.count { "still loading" in it })
         assertEquals(emptyList<String>(), requests.toList())
@@ -393,7 +396,7 @@ class VisualizerOwnStateTest {
         s.syncNow(emptyList(), includeBeans = false)
         s.resyncAllShots(emptyList())
         s.uploadAllUnsynced(emptyList())
-        settle()
+        finished()
 
         assertEquals(3, notices.count { it == HISTORY_REFUSED_NOTICE })
         assertEquals(emptyList<String>(), requests.toList())
@@ -407,7 +410,7 @@ class VisualizerOwnStateTest {
         runBlocking { s.load() }
 
         s.syncNow(emptyList())
-        settle()
+        finished()
 
         assertEquals(1, notices.count { it == HISTORY_REFUSED_NOTICE })
         assertTrue("$requests", requests.any { "bean" in it || "roaster" in it })
@@ -421,7 +424,7 @@ class VisualizerOwnStateTest {
         val s = sync()
 
         s.signOut(quiet = true)
-        settle()
+        parked()
         assertNotNull("not before the load", stored().tokens)
         runBlocking { s.load() }
         // The raw file: a store load purges a save's temp file, so it can't poll mid-save.
@@ -439,7 +442,6 @@ class VisualizerOwnStateTest {
         runBlocking { s.load() }
         vm.cancel()
         runBlocking { s.eraseAll() }
-        settle()
         waitFor("the revoke") { revoked.isNotEmpty() }
         assertEquals(listOf("old-token"), revoked.toList())
     }
@@ -448,8 +450,8 @@ class VisualizerOwnStateTest {
     fun `erase waits for the load, and the file goes`() {
         seed(saved)
         val s = sync()
-        val erase = CoroutineScope(job + Dispatchers.Default).launch { s.eraseAll() }
-        settle()
+        val erase = CoroutineScope(job + lane).launch { s.eraseAll() }
+        parked()
         assertFalse(erase.isCompleted)
         assertTrue(file.exists())
 
@@ -466,7 +468,7 @@ class VisualizerOwnStateTest {
         val s = sync()
         var url = ""
         s.beginSignIn { url = it }
-        settle()
+        parked()
         assertEquals("", url)
 
         runBlocking { s.load() }

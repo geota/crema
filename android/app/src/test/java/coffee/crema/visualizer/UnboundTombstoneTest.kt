@@ -7,6 +7,7 @@ import coffee.crema.history.StoredShot
 import coffee.crema.security.SecretBox
 import coffee.crema.security.SecretCipher
 import coffee.crema.ui.TelemetrySample
+import coffee.crema.waitUntil
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
@@ -85,6 +86,8 @@ class UnboundTombstoneTest {
     private val pulled = CopyOnWriteArrayList<StoredShot>()
     private var clock = 1_800_000_000_000L
     private var series: suspend () -> Unit = {}
+    /** The shots an upload has started to read whole ([VisualizerSync]'s `loadShot`). */
+    private val loading = CopyOnWriteArrayList<String>()
 
     private val sample = TelemetrySample(
         elapsedMs = 0, pressure = 9f, flow = 2f, headTemp = 93f, mixTemp = 92f, weight = null, weightFlow = null,
@@ -137,7 +140,7 @@ class UnboundTombstoneTest {
         },
         currentShot = { history[it]?.row() },
         // As LibraryController.loadShot: it waits for the rows first.
-        loadShot = { series(); history[it] },
+        loadShot = { loading += it; series(); history[it] },
         now = { clock },
         revoke = {},
         retryTimers = false,
@@ -171,12 +174,11 @@ class UnboundTombstoneTest {
     private fun uploading(v: VisualizerSync, s: StoredShot) {
         uploadGate = CompletableDeferred()
         assertTrue(v.uploadShot(s.row(), silent = true))
-        repeat(200) {
-            if (posts.isNotEmpty()) return
-            Thread.sleep(10)
-        }
-        error("the POST never went")
+        waitUntil("the POST") { posts.isNotEmpty() }
     }
+
+    /** The delete's tombstone for [id] is stored (it is written on its own coroutine). */
+    private fun awaitUnbound(id: String) = waitUntil("the tombstone for $id") { stored().unboundTombstones.any { it.id == id } }
 
     @Test
     fun `delete_during_upload_stays_deleted - upload first`() {
@@ -184,7 +186,8 @@ class UnboundTombstoneTest {
         val v = sync()
         uploading(v, s)
         delete(v, s)
-        Thread.sleep(50)
+        // The POST is held, so the answer can't come before this.
+        awaitUnbound("s1")
         assertEquals("the intent is down before the answer", listOf("s1"), stored().unboundTombstones.map { it.id })
 
         uploadGate!!.complete(Unit)
@@ -205,7 +208,7 @@ class UnboundTombstoneTest {
         val v = sync()
         uploading(v, s)
         delete(v, s, remote = true)
-        Thread.sleep(50)
+        awaitUnbound("s1")
         uploadGate!!.complete(Unit)
         settle()
         runBlocking { v.drainRetryQueue() }
@@ -258,7 +261,7 @@ class UnboundTombstoneTest {
         runBlocking { fresh.load() }
         assertTrue(fresh.uploadPending(s.row()))
         fresh.tombstoneDeleted(s.row(), deleteRemote = false)
-        Thread.sleep(200)
+        awaitUnbound("s1")
         assertEquals(listOf("s1"), stored().unboundTombstones.map { it.id })
     }
 
@@ -323,15 +326,11 @@ class UnboundTombstoneTest {
         val v = sync()
         uploading(v, s)
         delete(v, s, remote = true)
-        Thread.sleep(50)
-        // Pull in another scope: settling here would wait for the held POST.
-        v.setShotsDirection("pull")
-        Thread.sleep(50)
+        awaitUnbound("s1")
+        // Not settle(): that would wait for the held POST.
+        runBlocking { v.setShotsDirection("pull").join() }
         v.syncNow(emptyList(), includeBeans = false)
-        for (tick in 1..200) {
-            if (stored().pullRun > 0L && !v.state.value.syncing) break
-            Thread.sleep(10)
-        }
+        waitUntil("the pull") { stored().pullRun > 0L && !v.state.value.syncing }
         assertFalse("the pull finished", v.state.value.syncing)
         assertEquals("kept", listOf("s1"), stored().unboundTombstones.map { it.id })
 
@@ -404,9 +403,10 @@ class UnboundTombstoneTest {
         series = { gate.await() }
         val v = sync()
         assertTrue(v.uploadShot(s.row(), silent = true))
-        Thread.sleep(50)
+        waitUntil("the upload to read its shot") { "s1" in loading }
         delete(v, s)
-        Thread.sleep(50)
+        // The upload holds its claim, so the delete leaves a tombstone: down before the read goes on.
+        awaitUnbound("s1")
         gate.complete(Unit)
         settle()
         assertTrue("nothing went: $posts", posts.isEmpty())
