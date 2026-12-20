@@ -168,7 +168,7 @@ class GrinderController internal constructor(
     private fun refreshLiveSettings() {
         val id = coreLink as? String
         val next = id?.let { liveSettingsFor(it) }?.let { LinkedGrinderSettings(id, it) }
-        if (uiState().grinderLiveSettings != next) updateUi { it.copy(grinderLiveSettings = next) }
+        if (uiState().grinderLiveSettings != next) updateUi { it.copy(grinderDevice = it.grinderDevice.copy(grinderLiveSettings = next)) }
     }
 
     init {
@@ -177,13 +177,15 @@ class GrinderController internal constructor(
             updateUi { s ->
                 val was = s.grinderFollow.status
                 s.copy(
-                    grinderFollow = f,
-                    // "Last seen 12:03" while the linked grinder is away.
-                    grinderFollowStaleSince = when {
-                        f.status != coffee.crema.core.FollowStatus.Stale -> null
-                        was == coffee.crema.core.FollowStatus.Stale -> s.grinderFollowStaleSince
-                        else -> wallMs()
-                    },
+                    grinderDevice = s.grinderDevice.copy(
+                        grinderFollow = f,
+                        // "Last seen 12:03" while the linked grinder is away.
+                        grinderFollowStaleSince = when {
+                            f.status != coffee.crema.core.FollowStatus.Stale -> null
+                            was == coffee.crema.core.FollowStatus.Stale -> s.grinderFollowStaleSince
+                            else -> wallMs()
+                        },
+                    ),
                 )
             }
         }
@@ -204,13 +206,13 @@ class GrinderController internal constructor(
             everReady = true
             appendLog("Grinder ready: ${grinderModelName(info.model)}" + (info.firmware?.let { ", firmware $it" } ?: ""))
             updateUi { s ->
-                s.copy(connectedGrinder = s.connectedGrinder.copy(
+                s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(
                     status = GrinderLinkStatus.LIVE,
                     model = info.model,
                     firmware = info.firmware,
                     serialTail = serialTail(info.serial),
                     message = null,
-                ))
+                )))
             }
             scope.launch { resolveLink(info.model) }
         }
@@ -219,17 +221,17 @@ class GrinderController internal constructor(
             updateLive { it.copy(grinderReading = e.content.reading) }
             refreshLiveSettings()
             if (uiState().connectedGrinder.status != GrinderLinkStatus.LIVE) {
-                updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(status = GrinderLinkStatus.LIVE, message = null)) }
+                updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(status = GrinderLinkStatus.LIVE, message = null))) }
             }
         }
         lane.on<Event.GrinderInfoChanged> { e ->
             val info = e.content.info
             info.firmware?.let { appendLog("Grinder firmware $it") }
             updateUi { s ->
-                s.copy(connectedGrinder = s.connectedGrinder.copy(
+                s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(
                     firmware = info.firmware,
                     serialTail = serialTail(info.serial),
-                ))
+                )))
             }
         }
         // The firmware is confirmed: what it accepts replaces what identify
@@ -237,18 +239,18 @@ class GrinderController internal constructor(
         lane.on<Event.GrinderCapabilitiesChanged> { e ->
             val caps = e.content.capabilities
             updateUi { s ->
-                s.copy(connectedGrinder = s.connectedGrinder.copy(unit = caps.setting?.unit, commands = caps.commands))
+                s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(unit = caps.setting?.unit, commands = caps.commands)))
             }
         }
         // The connected grinder's presets (its export on this connection):
         // the bag editor's Preset field lists them (GW3).
         lane.on<Event.GrinderPresets> { e ->
-            updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(presets = e.content.presets)) }
+            updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(presets = e.content.presets))) }
         }
         // A bag pick's grinder apply, as the core words it: Brew's grind note.
         lane.on<Event.GrinderApply> { e ->
             val view = e.content.apply.takeIf { it.status !is GrinderApplyStatus.Dropped }
-            updateUi { s -> s.copy(grinderApply = view) }
+            updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(grinderApply = view)) }
         }
         // A refused write, as the core words it.
         lane.on<Event.GrinderWriteFailed> { e -> appendLog(e.content.message) }
@@ -257,7 +259,7 @@ class GrinderController internal constructor(
             appendLog("Grinder link dead: ${reason.string}")
             updateLive { it.copy(grinderReading = null) }
             refreshLiveSettings()
-            updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(presets = null)) }
+            updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(presets = null))) }
             val noFirst = reason == coffee.crema.core.GrinderLinkDeadReason.NoFirstReading
             if (noFirst && everReady) silentReconnects += 1
             // As web #551: a first connect that never answers stops; one that
@@ -265,10 +267,10 @@ class GrinderController internal constructor(
             val stop = noFirst && (!everReady || silentReconnects >= NO_DATA_GIVE_UP)
             val noData = noFirst && everReady && stop
             updateUi { s ->
-                s.copy(connectedGrinder = s.connectedGrinder.copy(
+                s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(
                     status = if (noData) GrinderLinkStatus.NO_DATA else GrinderLinkStatus.NO_ANSWER,
                     message = if (noData) GrinderMessages.NO_DATA else GrinderMessages.noAnswer(reason, s.connectedGrinder.earlyDrops),
-                ))
+                )))
             }
             when {
                 stop -> {
@@ -285,11 +287,11 @@ class GrinderController internal constructor(
             updateLive { it.copy(grinderReading = null) }
             refreshLiveSettings()
             updateUi { s ->
-                s.copy(connectedGrinder = s.connectedGrinder.copy(
+                s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(
                     status = GrinderLinkStatus.UPDATE_FIRMWARE,
                     firmware = e.content.firmware,
                     message = GrinderMessages.updateFirmware(e.content.minimum),
-                ))
+                )))
             }
             scope.launch { manager.giveUp("firmware too old") }
         }
@@ -302,7 +304,7 @@ class GrinderController internal constructor(
                     (g.grind_rpm?.let { ", $it rpm" } ?: ""),
             )
             if (g.kind == RunKind.Grind) {
-                updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(lastGrind = g)) }
+                updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(lastGrind = g))) }
             }
         }
     }
@@ -350,11 +352,13 @@ class GrinderController internal constructor(
             }
             val drops = cur.earlyDrops + if (early) 1 else 0
             st.copy(
-                connectedGrinderAddress = manager.connectedAddress,
-                connectedGrinder = cur.copy(
-                    status = status,
-                    earlyDrops = drops,
-                    message = if (early && drops >= 2) GrinderMessages.withRestartHint(cur.message ?: "The grinder dropped right after connecting.", drops) else cur.message,
+                grinderDevice = st.grinderDevice.copy(
+                    connectedGrinderAddress = manager.connectedAddress,
+                    connectedGrinder = cur.copy(
+                        status = status,
+                        earlyDrops = drops,
+                        message = if (early && drops >= 2) GrinderMessages.withRestartHint(cur.message ?: "The grinder dropped right after connecting.", drops) else cur.message,
+                    ),
                 ),
             )
         }
@@ -372,7 +376,7 @@ class GrinderController internal constructor(
         manager.autoReconnectEnabled = true
         val st = uiState()
         if (st.rememberedGrinderAddress == addr && st.rememberedGrinderName == name) return
-        updateUi { it.copy(rememberedGrinderAddress = addr, rememberedGrinderName = name) }
+        updateUi { it.copy(grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = addr, rememberedGrinderName = name)) }
         persistPrefs()
     }
 
@@ -381,19 +385,19 @@ class GrinderController internal constructor(
         val st = uiState()
         val address = manager.connectedAddress ?: return
         when (val plan = planGrinderLink(model, address, st.grinderLinkedAddress, st.grinderLinkedId, st.grinders)) {
-            is GrinderLinkPlan.Keep -> updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(linkChoices = emptyList(), offerAdd = false)) }
+            is GrinderLinkPlan.Keep -> updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(linkChoices = emptyList(), offerAdd = false))) }
             is GrinderLinkPlan.LinkNew -> {
                 link(plan.id)
                 notify("Linked to your ${grinderModelName(model)}")
             }
             is GrinderLinkPlan.Choose -> updateUi { s ->
-                s.copy(connectedGrinder = s.connectedGrinder.copy(
+                s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(
                     linkChoices = plan.ids,
                     offerAdd = false,
                     message = if (plan.notYours) GrinderMessages.NOT_YOUR_LINKED else s.connectedGrinder.message,
-                ))
+                )))
             }
-            GrinderLinkPlan.OfferAdd -> updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(linkChoices = emptyList(), offerAdd = true)) }
+            GrinderLinkPlan.OfferAdd -> updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(linkChoices = emptyList(), offerAdd = true))) }
         }
     }
 
@@ -402,12 +406,14 @@ class GrinderController internal constructor(
         val address = manager.connectedAddress ?: uiState().rememberedGrinderAddress
         updateUi { s ->
             s.copy(
-                grinderLinkedAddress = if (id == null) null else address,
-                grinderLinkedId = id,
-                connectedGrinder = s.connectedGrinder.copy(
-                    linkChoices = emptyList(),
-                    offerAdd = id == null && s.connectedGrinder.model != null,
-                    message = if (s.connectedGrinder.message == GrinderMessages.NOT_YOUR_LINKED) null else s.connectedGrinder.message,
+                grinderDevice = s.grinderDevice.copy(
+                    grinderLinkedAddress = if (id == null) null else address,
+                    grinderLinkedId = id,
+                    connectedGrinder = s.connectedGrinder.copy(
+                        linkChoices = emptyList(),
+                        offerAdd = id == null && s.connectedGrinder.model != null,
+                        message = if (s.connectedGrinder.message == GrinderMessages.NOT_YOUR_LINKED) null else s.connectedGrinder.message,
+                    ),
                 ),
             )
         }
@@ -440,7 +446,7 @@ class GrinderController internal constructor(
             appendLog("No grinder scan filters from the core")
             return
         }
-        updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(message = null, status = GrinderLinkStatus.SCANNING)) }
+        updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(message = null, status = GrinderLinkStatus.SCANNING))) }
         manager.markScanning()
         scanSinceMs = nowMs()
         scanTimeout?.cancel()
@@ -450,10 +456,10 @@ class GrinderController internal constructor(
                 bleScanner.cancel(SCAN_LABEL)
                 manager.markNotFound()
                 updateUi { s ->
-                    s.copy(connectedGrinder = s.connectedGrinder.copy(
+                    s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(
                         status = GrinderLinkStatus.NOT_FOUND,
                         message = GrinderMessages.notFound(grinderModelName(GRINDER_MODEL_FALLBACK)),
-                    ))
+                    )))
                 }
             }
         }
@@ -469,7 +475,7 @@ class GrinderController internal constructor(
      * connection, Brew's selection still the pick's, the grinder idle).
      */
     fun applyBagSettings(target: GrinderApplyTarget) {
-        updateUi { it.copy(grinderApplyFor = target) }
+        updateUi { it.copy(grinderDevice = it.grinderDevice.copy(grinderApplyFor = target)) }
         runCatching { applyBag(target, nowMs()) }.onFailure { appendLog("Grinder settings not handed to the core: ${it.message}") }
     }
 
@@ -501,7 +507,7 @@ class GrinderController internal constructor(
         manager.disconnect()
         updateLive { it.copy(grinderReading = null) }
         refreshLiveSettings()
-        updateUi { s -> s.copy(connectedGrinder = ConnectedGrinderUi(lastGrind = s.connectedGrinder.lastGrind)) }
+        updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = ConnectedGrinderUi(lastGrind = s.connectedGrinder.lastGrind))) }
     }
 
     /** Devices → Grinder → Forget: disconnect and stop auto-connecting. The link
@@ -509,7 +515,7 @@ class GrinderController internal constructor(
     fun forget() {
         disconnect()
         manager.autoReconnectEnabled = false
-        updateUi { it.copy(rememberedGrinderAddress = null, rememberedGrinderName = null) }
+        updateUi { it.copy(grinderDevice = it.grinderDevice.copy(rememberedGrinderAddress = null, rememberedGrinderName = null)) }
         persistPrefs()
         syncCoreLink()
     }
@@ -586,7 +592,7 @@ class GrinderController internal constructor(
         val direct = if (addr != null && name != null) transport.resolveByAddress(addr, name) else null
         if (direct != null && name != null) {
             bleScanner.cancel(SCAN_LABEL)
-            updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(message = null, status = GrinderLinkStatus.CONNECTING)) }
+            updateUi { s -> s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(message = null, status = GrinderLinkStatus.CONNECTING))) }
             manager.connect(direct, name)
         } else {
             connect()
@@ -630,14 +636,14 @@ class GrinderController internal constructor(
             runCatching { json.decodeFromString(coffee.crema.core.GrinderCapabilities.serializer(), it) }.getOrNull()
         }
         updateUi { s ->
-            s.copy(connectedGrinder = s.connectedGrinder.copy(model = model, unit = caps?.setting?.unit, commands = caps?.commands))
+            s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(model = model, unit = caps?.setting?.unit, commands = caps?.commands)))
         }
     }
 
     /** The manager's mismatch callback. */
     internal fun onMismatch() {
         updateUi { s ->
-            s.copy(connectedGrinder = s.connectedGrinder.copy(status = GrinderLinkStatus.MISMATCH, message = GrinderMessages.MISMATCH))
+            s.copy(grinderDevice = s.grinderDevice.copy(connectedGrinder = s.connectedGrinder.copy(status = GrinderLinkStatus.MISMATCH, message = GrinderMessages.MISMATCH)))
         }
     }
 }
