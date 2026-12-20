@@ -246,6 +246,9 @@ class HeadlessWindow(private val port: WindowPort) {
     var wakeSent = false
         private set
 
+    /** A wake of this window went out, and the DE1 hasn't reported awake since. */
+    private var wakeOut = false
+
     /** The DE1 was awake on this window: a sleep that doesn't happen leaves
      *  the window Awake. */
     private var wasAwake = false
@@ -359,6 +362,7 @@ class HeadlessWindow(private val port: WindowPort) {
         windowId = nextWindowId++
         detached = false
         wakeSent = false
+        wakeOut = false
         wasAwake = false
         intent = null
         intentSent = false
@@ -436,6 +440,7 @@ class HeadlessWindow(private val port: WindowPort) {
     /** A machine state report: asleep (Sleep or GoingToSleep) or not. */
     fun onMachineState(asleep: Boolean) {
         machineAsleep = asleep
+        if (!asleep) wakeOut = false
         when (phase) {
             // A Sleep asked while the wake was in flight goes out from Awake
             // (drive): this report answered the wake.
@@ -641,7 +646,10 @@ class HeadlessWindow(private val port: WindowPort) {
      *  in the foreground). */
     private fun sent() {
         intentSent = true
-        if (!reason.sleep) wakeSent = true
+        if (!reason.sleep) {
+            wakeSent = true
+            wakeOut = true
+        }
         when (phase) {
             Phase.Starting, null -> Unit
             Phase.Connecting, Phase.Awake, Phase.Waking, Phase.Sleeping -> if (reason.sleep) {
@@ -695,20 +703,22 @@ class HeadlessWindow(private val port: WindowPort) {
     }
 
     /** An ask that won't happen ([why]): with the window's wake out, it
-     *  carries on as the wake window, Awake if the DE1 woke, else waiting for
-     *  the wake's answer, to see the core sleep it; else it ends. Returns
-     *  false once it ended the window. */
+     *  carries on as the wake window, Awake if the DE1 is, else waiting for
+     *  the wake's answer, to see the core sleep it; else it ends, as it does
+     *  with the DE1 asleep again and no wake on its way: that Sleep report
+     *  is past, so nothing else would end it. Returns false once it ended
+     *  the window. */
     private fun notDone(why: String): Boolean {
         intent?.let { port.cancel(it) }
         intent = null
-        if (!wasAwake && !wakeSent) {
+        if ((!wasAwake && !wakeSent) || (wasAwake && machineAsleep == true && !wakeOut)) {
             port.log("Headless window $windowId: $why")
             end()
             return false
         }
         port.log("Headless window $windowId: $why, the wake window carries on")
         reason = WindowReason.WidgetWake
-        if (wasAwake) {
+        if (wasAwake && machineAsleep != true) {
             phase = Phase.Awake
         } else if (phase != Phase.Waking && phase != Phase.Starting) {
             phase = Phase.Waking

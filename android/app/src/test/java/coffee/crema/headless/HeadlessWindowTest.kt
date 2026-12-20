@@ -244,6 +244,13 @@ class HeadlessWindowTest {
             writes += "sleep"
         }
 
+        /** A schedule's sleep time: the core's newest ask, whatever stood. */
+        fun scheduledSleep() {
+            if (intent != null) end(PowerEnd.Superseded)
+            intent = Intent(++seq, sleep = true, guarded = false)
+            admit(prepared = false)
+        }
+
         /** The core's side of the link: a drop ends a sleep bound to it; a
          *  wake waits for the next (a sent one goes out once more). */
         fun link(ready: Boolean) {
@@ -1207,6 +1214,44 @@ class HeadlessWindowTest {
         window.check()
         assertEquals(listOf("wake", "sleep", "wake"), port.writes)
         assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+    }
+
+    /** A scheduled Sleep supersedes a Keep awake not sent yet, the DE1
+     *  already asleep: the Sleep's report is past, so the window ends here
+     *  rather than wait for another until its ceiling. */
+    @Test
+    fun a_scheduled_sleep_over_a_waiting_keep_awake_ends_the_window() {
+        awake()
+        port.idleSleep()
+        window.keepAwake(window.windowId)
+        port.fence = HeadlessOutcome.NOT_READY
+        report(asleep = true)
+        assertEquals(HeadlessWindow.Phase.Connecting, window.phase)
+        port.scheduledSleep()
+        window.check()
+        assertNull(window.phase)
+        assertNull(port.backstop)
+        assertEquals(1, port.calls.count { it == "endSession" })
+        assertEquals(listOf("wake", "sleep"), port.writes)
+    }
+
+    /** The same with Keep awake's wake already out: the window sees the DE1
+     *  wake and the scheduled Sleep land, then ends. */
+    @Test
+    fun a_scheduled_sleep_over_a_sent_keep_awake_is_seen_through() {
+        awake()
+        port.idleSleep()
+        window.keepAwake(window.windowId)
+        report(asleep = true)
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        port.scheduledSleep()
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        report(asleep = false)
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+        report(asleep = true)
+        assertNull(window.phase)
+        assertEquals(listOf("wake", "sleep", "wake", "sleep"), port.writes)
     }
 
     /** Keep awake's wake went out, then Sleep now, all before the window
