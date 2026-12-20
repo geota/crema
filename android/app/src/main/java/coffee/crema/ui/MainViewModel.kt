@@ -814,15 +814,19 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Answer the previewed row that asks about [key]: [id], or null for none of them. */
+    fun chooseInRecipeImport(key: String, id: String?) {
+        _recipeImport.value = _recipeImport.value?.let { it.copy(picks = it.picks + (key to id)) }
+    }
+
     fun cancelRecipeImport() {
         _recipeImport.value = null
     }
 
     /** Import the previewed recipe: its new profiles, then the recipe; it shows in the Library. */
     fun applyRecipeImport() {
-        val preview = _recipeImport.value ?: return
+        val preview = _recipeImport.value?.takeIf { it.settled } ?: return
         _recipeImport.value = null
-        if (preview.needsNewerCrema) { notifyUser("Needs a newer Crema."); return }
         viewModelScope.launch {
             val result = coffee.crema.ui.recipes.RecipeShare.apply(
                 { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, preview,

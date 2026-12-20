@@ -102,28 +102,37 @@
 				"needsNewerCrema": false,
 				"rows": [
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "warn",
 						"ours": "you have one: imports as “Example profile (3)”",
 						"theirs": "Example profile",
 						"what": "Name"
 					},
 					{
-						"choose": "profile",
+						"choice": {
+							"key": "profile",
+							"none": "Import without it",
+							"options": [
+								{
+									"id": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd04",
+									"name": "Example local profile"
+								}
+							]
+						},
 						"kind": "warn",
-						"ours": "not in the file: choose one of yours",
+						"ours": "not in the file: choose one",
 						"theirs": "“Example profile” by title",
 						"what": "Profile"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "info",
 						"ours": "moved to Notes: grind lives on the bag",
 						"theirs": "“5.2”",
 						"what": "Grind"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "drop",
 						"ours": "not carried: it cleans the group",
 						"theirs": "3 s",
@@ -274,28 +283,28 @@
 				"needsNewerCrema": true,
 				"rows": [
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "warn",
 						"ours": "not in the file: choose one in the editor",
 						"theirs": "“Example profile” by title",
 						"what": "Profile"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "info",
 						"ours": "moved to Notes: grind lives on the bag",
 						"theirs": "“5.2”",
 						"what": "Grind"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "drop",
 						"ours": "not carried: it cleans the group",
 						"theirs": "3 s",
 						"what": "Flush"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "warn",
 						"ours": "needs a newer Crema: kept, but it can’t be made here",
 						"theirs": "steam",
@@ -367,28 +376,28 @@
 				"needsNewerCrema": true,
 				"rows": [
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "warn",
 						"ours": "not in the file: choose one in the editor",
 						"theirs": "“Example profile” by title",
 						"what": "Profile"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "info",
 						"ours": "moved to Notes: grind lives on the bag",
 						"theirs": "“5.2”",
 						"what": "Grind"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "drop",
 						"ours": "not carried: it cleans the group",
 						"theirs": "3 s",
 						"what": "Flush"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "warn",
 						"ours": "needs a newer Crema: kept, but it can’t be made here",
 						"theirs": "water by volume, its own water flow",
@@ -551,56 +560,65 @@
 				"needsNewerCrema": true,
 				"rows": [
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "your Example local profile, by fingerprint",
 						"theirs": "Example profile · in the file",
 						"what": "Profile"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "in the Shot step",
 						"theirs": "19 g → 1:2.1",
 						"what": "Dose, yield"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "Hot water step first",
 						"theirs": "110 g · 88 °C · order: before",
 						"what": "Water"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "yours, by name and roaster",
 						"theirs": "Example coffee · Example roaster",
 						"what": "Coffee"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "info",
 						"ours": "moved to Notes: grind lives on the bag",
 						"theirs": "“4.5”",
 						"what": "Grind"
 					},
 					{
-						"choose": "container:0",
+						"choice": {
+							"key": "container:0",
+							"none": "Import without it",
+							"options": [
+								{
+									"id": "container:example",
+									"name": "Example cup · 123.4 g"
+								}
+							]
+						},
 						"kind": "warn",
-						"ours": "one of yours has this name: is it the same?",
+						"ours": "the same one? choose",
 						"theirs": "Example cup",
 						"what": "Container"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "drop",
 						"ours": "not in your containers: none",
 						"theirs": "Example pitcher",
 						"what": "Container"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "warn",
 						"ours": "needs a newer Crema: kept, but it can’t be made here",
 						"theirs": "its own water flow, steam",
@@ -769,14 +787,14 @@
 				"needsNewerCrema": false,
 				"rows": [
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "new",
 						"ours": "new: added to Profiles",
 						"theirs": "Example profile · in the file",
 						"what": "Profile"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "both follow the profile",
 						"theirs": "not in the file",
@@ -873,49 +891,49 @@
 				"needsNewerCrema": true,
 				"rows": [
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "warn",
 						"ours": "not in the file: choose one in the editor",
 						"theirs": "“Example profile” by title",
 						"what": "Profile"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "in the Shot step",
 						"theirs": "18 g → 42 g",
 						"what": "Dose, yield"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "Hot water step first",
 						"theirs": "100 g · 88 °C · order: before",
 						"what": "Water"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "info",
 						"ours": "no open bag: kept as Usually with",
 						"theirs": "Example coffee · Example roaster",
 						"what": "Coffee"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "info",
 						"ours": "moved to Notes: grind lives on the bag",
 						"theirs": "“4.5”",
 						"what": "Grind"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "drop",
 						"ours": "not in your containers: none",
 						"theirs": "Example cup",
 						"what": "Container"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "warn",
 						"ours": "needs a newer Crema: kept, but it can’t be made here",
 						"theirs": "its own water flow",
@@ -1078,56 +1096,56 @@
 				"needsNewerCrema": false,
 				"rows": [
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "your Example local profile, by fingerprint",
 						"theirs": "Example profile · in the file",
 						"what": "Profile"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "in the Shot step",
 						"theirs": "17 g → 34 g",
 						"what": "Dose, yield"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "yours, by name and roaster",
 						"theirs": "Example coffee · Example roaster",
 						"what": "Coffee"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "your Example grinder",
 						"theirs": "Example grinder",
 						"what": "Grinder"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "info",
 						"ours": "moved to Notes: grind lives on the bag",
 						"theirs": "“4” on Example grinder",
 						"what": "Grind"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "drop",
 						"ours": "not carried: decaid keeps this with every workflow",
 						"theirs": "50 s · 150 °C",
 						"what": "Steam"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "drop",
 						"ours": "not carried: decaid keeps this with every workflow",
 						"theirs": "50 ml · 75 °C",
 						"what": "Hot water"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "drop",
 						"ours": "not carried: decaid keeps this with every workflow",
 						"theirs": "10 s · 90 °C",
@@ -1274,21 +1292,21 @@
 				"needsNewerCrema": true,
 				"rows": [
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "drop",
 						"ours": "not in your Devices: none",
 						"theirs": "xBloom",
 						"what": "Grinder"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "info",
 						"ours": "moved to Notes: grind lives on the bag",
 						"theirs": "“55” on xBloom",
 						"what": "Grind"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "warn",
 						"ours": "Crema can’t guide xBloom recipes yet: kept, but it can’t be made here",
 						"theirs": "xBloom’s own pours",
@@ -1378,14 +1396,14 @@
 				"needsNewerCrema": false,
 				"rows": [
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "info",
 						"ours": "kept as it is, skipped when run here",
 						"theirs": "Flush · from a newer Crema",
 						"what": "Step 2"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "info",
 						"ours": "kept as it is, skipped when run here",
 						"theirs": "stir · from a newer Crema",
@@ -1521,35 +1539,35 @@
 				"needsNewerCrema": false,
 				"rows": [
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "warn",
 						"ours": "you have one: imports as “Example cup (2)”",
 						"theirs": "Example cup",
 						"what": "Name"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "info",
 						"ours": "no open bag: kept as Usually with",
 						"theirs": "Example coffee · Example roaster",
 						"what": "Coffee"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "your Kitchen grinder",
 						"theirs": "Example grinder",
 						"what": "Grinder"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "ok",
 						"ours": "your Example cup · 12.06 oz",
 						"theirs": "Example cup · 11.99 oz",
 						"what": "Container"
 					},
 					{
-						"choose": null,
+						"choice": null,
 						"kind": "drop",
 						"ours": "not in your containers: none",
 						"theirs": "Example jug · 7.05 oz",

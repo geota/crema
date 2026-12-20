@@ -182,6 +182,40 @@ class RecipeShareSheetTest {
         picked(vm, "example.workflow.json", JsonObject(bare).toString())
         assertEquals("ok", vm.recipeImport.value!!.rows.first { it.what == "Profile" }.kind.string, vm.importRows.toString())
     }
+
+    @Test
+    fun `a profile the file only names is asked for, and Import waits`() {
+        val vm = vm()
+        picked(vm, "example.json", """{"id":1,"name":"Example","profileTitle":"Nobody has this"}""")
+        compose.onNodeWithTag("recipe-import-apply").assertIsNotEnabled()
+        compose.onNodeWithText("not in the file: choose one").assertIsDisplayed()
+        tap("recipe-import-choice")
+        compose.onNodeWithText(vm.recipeImport.value!!.rows.first().choice!!.options.first().name).performClick()
+        compose.waitForIdle()
+        tap("recipe-import-apply")
+        VmHarness.idleUntil("the import") { vm.ui.value.brewLibrary.docRecipes.size == 1 }
+        val step = VmHarness.guidedBrew(vm).docEdits.stored(vm.ui.value.brewLibrary.docRecipes.single().id)!!.toString()
+        assertTrue(vm.ui.value.profiles.any { "\"${it.id}\"" in step }, step)
+    }
+
+    /** xBloom: stored whole, listed with the reason, never offered to Brew, and only deletable. */
+    @Test
+    fun `a recipe Crema can't make yet is listed and can be deleted`() {
+        val vm = vm()
+        picked(
+            vm, "example.json",
+            """{"id":"local-example","name":"Example filter","dose_g":15,"ratio":"1:16","water_ratio":240,"pour_count":1,""" +
+                """"pours":[{"id":0,"volume_ml":240,"temperature_c":93,"pattern":1,"flow_rate":3,"pause_s":0}]}""",
+        )
+        tap("recipe-import-apply")
+        VmHarness.idleUntil("the import") { vm.ui.value.brewLibrary.unusableRecipes.isNotEmpty() }
+        val r = vm.ui.value.brewLibrary.unusableRecipes.single()
+        assertEquals("Example filter" to "Crema can’t guide xBloom recipes yet", r.name to r.why)
+        assertTrue(vm.ui.value.brewLibrary.docRecipes.isEmpty() && vm.ui.value.brewLibrary.brewRecipes.none { it.id == r.id })
+        assertNull(VmHarness.guidedBrew(vm).recipeDocJson(r.id))
+        vm.deleteBrewRecipe(r.id)
+        assertTrue(vm.ui.value.brewLibrary.unusableRecipes.isEmpty())
+    }
 }
 
 private fun coreCall(fn: String, input: String): String = coffee.crema.core.recipeCall(fn, input)

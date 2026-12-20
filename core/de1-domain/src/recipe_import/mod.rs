@@ -4,7 +4,8 @@
 mod rows;
 mod sources;
 
-pub use rows::{ImportRow, ImportRowKind};
+pub(crate) use rows::unusable_line;
+pub use rows::{ImportChoice, ImportOption, ImportRow, ImportRowKind};
 
 pub(crate) use sources::crema_profile_id;
 

@@ -231,6 +231,33 @@ describe('Crema share and import', () => {
 		put.mockRestore();
 	});
 
+	it('asks which profile is meant, and waits for the answer', () => {
+		const text = JSON.stringify({ id: 1, name: 'Example', profileTitle: 'Nobody has this' });
+		getProfileStore().save({ ...blankProfile(), id: 'profile:example', name: 'Example', dose: 18, yieldOut: 36 });
+		const onImported = vi.fn<(d: RecipeDocJson) => void>();
+		const root = render(RecipeImportSheet, { text, fileName: 'x.json', onImported });
+		const selects = root.querySelectorAll<HTMLSelectElement>('[data-testid="import-choice"]');
+		expect(selects).toHaveLength(1);
+		const [select] = selects;
+		const button = root.querySelector<HTMLButtonElement>('[data-testid="import-apply"]')!;
+		const labels = [...select.options].map((o) => o.textContent);
+		expect(labels[0]).toBe('not in the file: choose one');
+		expect(labels.at(-1)).toBe('Import without it');
+		expect(select.selectedIndex).toBe(0);
+		expect(button.disabled).toBe(true);
+		const pick = (i: number) => {
+			select.selectedIndex = i;
+			select.dispatchEvent(new Event('change', { bubbles: true }));
+			flushSync();
+		};
+		pick(labels.length - 1);
+		expect(button.disabled).toBe(false);
+		pick(labels.indexOf('Example'));
+		button.click();
+		const [step] = onImported.mock.calls[0][0].steps as { profile: { id: string } }[];
+		expect(step.profile.id).toBe('profile:example');
+	});
+
 	it('a file from a newer Crema is refused whole', () => {
 		const file = JSON.parse(shared().text);
 		file.version = 2;

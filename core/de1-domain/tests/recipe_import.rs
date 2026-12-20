@@ -1094,7 +1094,7 @@ fn said(p: &ImportPreview) -> Vec<String> {
     p.rows
         .iter()
         .map(|r| {
-            let ask = if r.choose.is_some() { "?" } else { "" };
+            let ask = if r.choice.is_some() { "?" } else { "" };
             format!("{:?}{ask} | {} | {} | {}", r.kind, r.what, r.theirs, r.ours)
         })
         .collect()
@@ -1162,12 +1162,52 @@ fn an_xbloom_file_says_crema_cant_guide_it() {
     );
 }
 
+/// Two of yours with the file's profile: neither is taken without asking, and
+/// the file's own can still be added.
+#[test]
+fn two_profiles_that_match_are_a_question() {
+    let (mut library, _) = local_profile_choice();
+    let mut twin = library.profiles[0].clone();
+    twin.id = "twin".into();
+    twin.name = "Example twin".into();
+    library.profiles.push(twin);
+    let file = json!({"id": "w", "name": "Example", "profile": profile(), "context": {"targetDoseWeight": 17}});
+    let p = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+    let choice = p.rows.iter().find_map(|r| r.choice.clone()).unwrap();
+    assert_eq!(choice.key, "profile");
+    assert_eq!(choice.options.len(), 2);
+    assert_eq!(choice.none, "Add the one in the file");
+    let apply = |pick: Option<&str>| {
+        let mut c = choices();
+        c.references.insert("profile".into(), pick.map(Into::into));
+        recipe_import_apply(&p, &c).unwrap()
+    };
+    assert!(apply(Some("twin")).profiles.is_empty());
+    assert_eq!(apply(None).profiles.len(), 1);
+}
+
+/// "Import without it": the recipe is stored, and says its profile is missing.
+#[test]
+fn a_recipe_can_come_in_without_its_profile() {
+    let (library, _) = local_profile_choice();
+    let file = json!({"id": 1, "name": "Example", "profileTitle": "Nobody has this"});
+    let p = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+    assert_eq!(p.rows[0].choice.as_ref().unwrap().none, "Import without it");
+    let mut c = choices();
+    c.references.insert("profile".into(), None);
+    let result = recipe_import_apply(&p, &c).unwrap();
+    assert!(matches!(result.recipes[0], RecipeEntry::Doc(_)));
+}
+
 /// A profile by title alone, or a container by name alone, is a question.
 #[test]
 fn only_what_the_file_leaves_open_asks_for_a_choice() {
     let (library, _) = local_profile_choice();
     let asks = |p: &ImportPreview| -> Vec<String> {
-        p.rows.iter().filter_map(|r| r.choose.clone()).collect()
+        p.rows
+            .iter()
+            .filter_map(|r| r.choice.as_ref().map(|c| c.key.clone()))
+            .collect()
     };
     let title = library.profiles[0].name.clone();
     let by_title = json!({"id": 1, "name": "Example", "profileTitle": title});

@@ -245,6 +245,7 @@ internal class GuidedBrewController(
                 customMethods = recipes.customMethods,
                 migrationNotice = recipes.migrationNotice,
                 docRecipes = recipes.docOnly().map { docEdits.card(it.id.orEmpty(), it.name.orEmpty(), it.method) },
+                unusableRecipes = recipes.unusable().map { UnusableRecipe(it.id.orEmpty(), it.name.orEmpty(), it.unusable.orEmpty()) },
             ))
         }
     }

@@ -58,7 +58,12 @@ data class RecipeImportPreview(
     /** How many profiles the recipe uses: an import needs a fresh id for each. */
     val profileCount: Int,
     val needsNewerCrema: Boolean,
-)
+    /** The person's choice per row that asks: an id, null for none of them. */
+    val picks: Map<String, String?> = emptyMap(),
+) {
+    /** Every row that asks has its answer. */
+    val settled: Boolean get() = rows.all { r -> r.choice?.let { it.key in picks } ?: true }
+}
 
 /** The coffees with an open bag, by the core's key, with their bags. */
 internal fun openCoffees(s: MainUiState): List<ImportCoffee> =
@@ -173,9 +178,8 @@ object RecipeShare {
     }
 
     /**
-     * Apply [preview] with the defaults (each unique suggestion taken, an
-     * embedded profile with no match added as a new copy): the recipes and
-     * profiles to write. [newProfileIds] has a fresh id per
+     * Apply [preview] with the person's [RecipeImportPreview.picks], and the
+     * rest as its rows say: the recipes and profiles to write. [newProfileIds] has a fresh id per
      * [RecipeImportPreview.profileCount].
      */
     fun apply(
@@ -194,7 +198,7 @@ object RecipeShare {
                     put("nowMs", nowMs)
                     putJsonArray("newProfileIds") { newProfileIds.forEach { add(JsonPrimitive(it)) } }
                     put("grindBagId", JsonNull)
-                    put("references", JsonObject(emptyMap()))
+                    put("references", JsonObject(preview.picks.mapValues { JsonPrimitive(it.value) }))
                 },
             )
         }

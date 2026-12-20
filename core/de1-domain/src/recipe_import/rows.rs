@@ -8,6 +8,7 @@ use typeshare::typeshare;
 
 use super::{Draft, ImportLibraryFacts, ImportMatch, profile_key, same, unique_name};
 use crate::cup_lines::{num, temp, weight};
+use crate::recipe::RECIPE_DOC_V;
 use crate::recipe_view::ViewUnits;
 
 /// How a row turned out, for its icon and colour.
@@ -39,9 +40,30 @@ pub struct ImportRow {
     pub theirs: String,
     /// What becomes of it.
     pub ours: String,
-    /// The [`ImportMatch::key`] of a row the person has to choose for;
-    /// `None` = there is nothing to choose.
-    pub choose: Option<String>,
+    /// What the person has to choose before the import, with `ours` as the
+    /// question; `None` = there is nothing to choose.
+    pub choice: Option<ImportChoice>,
+}
+
+/// A reference the file leaves open: nothing is picked for the person.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportChoice {
+    /// The [`ImportMatch::key`] the choice is sent back under.
+    pub key: String,
+    pub options: Vec<ImportOption>,
+    /// What choosing none of them does: the choice `null`.
+    pub none: String,
+}
+
+/// One of this library's that may be meant.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportOption {
+    pub id: String,
+    pub name: String,
 }
 
 impl ImportRow {
@@ -56,7 +78,7 @@ impl ImportRow {
             what: what.into(),
             theirs: theirs.into(),
             ours: ours.into(),
-            choose: None,
+            choice: None,
         }
     }
 }
@@ -175,16 +197,26 @@ fn required(tag: &str) -> &str {
     }
 }
 
+/// Why a stored recipe this build can't read can't be made, for its card in
+/// the library.
+pub(crate) fn unusable_line(row: &Value) -> &'static str {
+    let ours = row["v"].as_u64() == Some(u64::from(RECIPE_DOC_V));
+    if ours && row["provenance"]["format"] == "xbloom" {
+        NO_XBLOOM
+    } else {
+        "Needs a newer Crema"
+    }
+}
+
+const NO_XBLOOM: &str = "Crema can\u{2019}t guide xBloom recipes yet";
+
 /// The closing row of a recipe this build keeps but can't make.
 fn gate(d: &Draft) -> Option<ImportRow> {
     if d.requires.is_empty() {
         return None;
     }
     let (theirs, ours) = if d.format == "xbloom" {
-        (
-            "xBloom\u{2019}s own pours".to_owned(),
-            "Crema can\u{2019}t guide xBloom recipes yet",
-        )
+        ("xBloom\u{2019}s own pours".to_owned(), NO_XBLOOM)
     } else {
         // A file can list very many.
         let mut words: Vec<&str> = d.requires.iter().take(5).map(|t| required(t)).collect();
@@ -201,21 +233,33 @@ fn gate(d: &Draft) -> Option<ImportRow> {
     ))
 }
 
-fn found<'a>(matches: &'a [ImportMatch], key: &str) -> (Option<&'a str>, usize) {
+fn found<'a>(matches: &'a [ImportMatch], key: &str) -> (Option<&'a str>, &'a [String]) {
     matches
         .iter()
         .find(|m| m.key == key)
-        .map_or((None, 0), |m| {
-            (m.suggested_id.as_deref(), m.candidates.len())
-        })
+        .map_or((None, &[]), |m| (m.suggested_id.as_deref(), &m.candidates))
 }
 
-const CHOOSE: &str = "more than one of yours fits: choose one";
+const CHOOSE: &str = "more than one fits: choose";
+const WITHOUT: &str = "Import without it";
 
-fn choose(mut row: ImportRow, key: &str, ours: &str) -> ImportRow {
+/// `row` as a question: which of `options` is meant, or `none` of them.
+fn choose(
+    mut row: ImportRow,
+    key: &str,
+    ours: &str,
+    options: impl Iterator<Item = (String, String)>,
+    none: &str,
+) -> ImportRow {
     row.kind = Warn;
     row.ours = ours.into();
-    row.choose = Some(key.into());
+    row.choice = Some(ImportChoice {
+        key: key.into(),
+        options: options
+            .map(|(id, name)| ImportOption { id, name })
+            .collect(),
+        none: none.into(),
+    });
     row
 }
 
@@ -266,13 +310,23 @@ fn profile_rows(d: &Draft, l: &ImportLibraryFacts, matches: &[ImportMatch]) -> V
                 format!("\u{201c}{}\u{201d} by title", p.name),
                 "",
             );
-            rows.push(if candidates == 0 {
+            rows.push(if candidates.is_empty() {
                 ImportRow {
                     ours: "not in the file: choose one in the editor".into(),
                     ..row
                 }
             } else {
-                choose(row, &key, "not in the file: choose one of yours")
+                // The ones of that title lead: likely, but never certain.
+                let (same_title, others): (Vec<_>, Vec<_>) =
+                    l.profiles.iter().partition(|own| same(&own.name, &p.name));
+                let options = same_title.into_iter().chain(others);
+                choose(
+                    row,
+                    &key,
+                    "not in the file: choose one",
+                    options.map(|p| (p.id.clone(), p.name.clone())),
+                    WITHOUT,
+                )
             });
             continue;
         };
@@ -289,7 +343,11 @@ fn profile_rows(d: &Draft, l: &ImportLibraryFacts, matches: &[ImportMatch]) -> V
                     ..row
                 }
             }
-            None if candidates > 0 => choose(row, &key, CHOOSE),
+            None if !candidates.is_empty() => {
+                let options = l.profiles.iter().filter(|p| candidates.contains(&p.id));
+                let options = options.map(|p| (p.id.clone(), p.name.clone()));
+                choose(row, &key, CHOOSE, options, "Add the one in the file")
+            }
             None => {
                 let name = unique_name(&embedded.name, &names);
                 let ours = if name == embedded.name {
@@ -345,7 +403,11 @@ pub(super) fn import_rows(
                     ours: format!("your {}", own.name),
                     ..row
                 },
-                None if candidates > 1 => choose(row, "grinder", CHOOSE),
+                None if !candidates.is_empty() => {
+                    let options = l.grinders.iter().filter(|g| candidates.contains(&g.id));
+                    let options = options.map(|g| (g.id.clone(), g.name.clone()));
+                    choose(row, "grinder", CHOOSE, options, WITHOUT)
+                }
                 None => row,
             },
         );
@@ -375,15 +437,19 @@ pub(super) fn import_rows(
                     ours: format!("your {} \u{b7} {}", own.name, empty(own.empty_weight_g)),
                     ..row
                 },
-                None if candidates > 0 => choose(
-                    row,
-                    &key,
-                    if candidates > 1 {
+                None if !candidates.is_empty() => {
+                    let options = l.containers.iter().filter(|c| candidates.contains(&c.id));
+                    let options = options.map(|c| {
+                        let name = format!("{} \u{b7} {}", c.name, empty(c.empty_weight_g));
+                        (c.id.clone(), name)
+                    });
+                    let ask = if candidates.len() > 1 {
                         CHOOSE
                     } else {
-                        "one of yours has this name: is it the same?"
-                    },
-                ),
+                        "the same one? choose"
+                    };
+                    choose(row, &key, ask, options, WITHOUT)
+                }
                 None => row,
             },
         );

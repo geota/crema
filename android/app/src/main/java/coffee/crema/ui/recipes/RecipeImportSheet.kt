@@ -1,6 +1,8 @@
 package coffee.crema.ui.recipes
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,23 +10,31 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coffee.crema.brew.methodIcon
+import coffee.crema.core.ImportChoice
 import coffee.crema.core.ImportRow
 import coffee.crema.core.ImportRowKind
 import coffee.crema.ui.MainViewModel
@@ -62,7 +72,7 @@ fun RecipeImportSheet(vm: MainViewModel, wide: Boolean) {
                 CremaButton(
                     onClick = vm::applyRecipeImport,
                     label = "Import",
-                    enabled = !p.needsNewerCrema,
+                    enabled = p.settled,
                     modifier = Modifier.testTag("recipe-import-apply"),
                 )
             }
@@ -80,7 +90,7 @@ fun RecipeImportSheet(vm: MainViewModel, wide: Boolean) {
                 Eyebrow("How it matched")
                 Text("Nothing is written until you import", style = MaterialTheme.typography.bodySmall, color = quiet)
             }
-            Rows(Modifier, p.rows) { MatchRow(it, wide) }
+            Rows(Modifier, p.rows) { MatchRow(it, p.picks, wide, vm::chooseInRecipeImport) }
         }
     }
 }
@@ -110,7 +120,7 @@ private fun Top(p: RecipeImportPreview) {
 
 /** One row: what it is, what the file has, and what becomes of it; under each other where it's narrow. */
 @Composable
-private fun MatchRow(row: ImportRow, wide: Boolean) {
+private fun MatchRow(row: ImportRow, picks: Map<String, String?>, wide: Boolean, onPick: (String, String?) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val quiet = scheme.onSurfaceVariant
     val (icon, tint) = when (row.kind) {
@@ -123,17 +133,46 @@ private fun MatchRow(row: ImportRow, wide: Boolean) {
     val small = MaterialTheme.typography.bodySmall
     val ours = if (row.kind == ImportRowKind.Warn) warningColor() else quiet
     Row(
-        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.testTag("recipe-import-row").padding(horizontal = 14.dp, vertical = 11.dp),
+        Modifier.fillMaxWidth().semantics(mergeDescendants = row.choice == null) {}.testTag("recipe-import-row").padding(horizontal = 14.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         PhIcon(icon, sizeDp = 16, tint = tint)
         Text(row.what, Modifier.width(76.dp), style = small.copy(fontWeight = FontWeight.SemiBold), color = quiet)
         if (wide) {
             Text(row.theirs, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
-            Text(row.ours, Modifier.width(210.dp), style = small, color = ours, textAlign = TextAlign.End)
+            row.choice?.let { Choice(it, row.ours, picks, onPick, Modifier.width(210.dp)) }
+                ?: Text(row.ours, Modifier.width(210.dp), style = small, color = ours, textAlign = TextAlign.End)
         } else Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(row.theirs, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
-            Text(row.ours, style = small, color = ours)
+            row.choice?.let { Choice(it, row.ours, picks, onPick, Modifier.fillMaxWidth()) } ?: Text(row.ours, style = small, color = ours)
+        }
+    }
+}
+
+/** A row's question [ask] with this library's candidates, where its answer stands. */
+@Composable
+private fun Choice(choice: ImportChoice, ask: String, picks: Map<String, String?>, onPick: (String, String?) -> Unit, modifier: Modifier) {
+    var open by remember { mutableStateOf(false) }
+    val amber = warningColor()
+    val chosen = if (choice.key !in picks) ask else picks[choice.key].let { id -> choice.options.firstOrNull { it.id == id }?.name ?: choice.none }
+    Box(modifier) {
+        Row(
+            Modifier.fillMaxWidth()
+                .border(1.dp, amber, RoundedCornerShape(8.dp))
+                .clickable(role = Role.DropdownList) { open = true }
+                .testTag("recipe-import-choice")
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(chosen, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = amber)
+            PhIcon("caret-down", sizeDp = 14, tint = amber)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            (choice.options.map { it.id to it.name } + (null to choice.none)).forEach { (id, name) ->
+                DropdownMenuItem(text = { Text(name) }, onClick = { open = false; onPick(choice.key, id) })
+            }
         }
     }
 }

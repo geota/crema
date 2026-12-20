@@ -19,11 +19,9 @@
 		isProfileMatch,
 		mintProfileId,
 		mintRecipeId,
-		type ImportMatch,
 		type RecipeDocJson
 	} from '#lib/brew/recipe-doc.js';
 	import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
-	import { getBeanStore } from '#lib/bean/store.svelte.js';
 	import { getProfileStore } from '#lib/profiles/store.svelte.js';
 	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
 	import { ImportRowKind, StepKindName } from '#lib/core/crema-core.js';
@@ -47,7 +45,6 @@
 
 	const recipes = getRecipeStore();
 	const profiles = getProfileStore();
-	const beans = getBeanStore();
 
 	const ICONS: Record<ImportRowKind, Component> = {
 		[ImportRowKind.Ok]: CheckIcon,
@@ -79,41 +76,21 @@
 			}))
 		: [];
 
-	/** The user's pick per reference: an id, `''` for none, absent for the suggestion. */
-	let picks = $state<Record<string, string>>(
-		preview.ok ? Object.fromEntries(preview.preview.matches.map((m) => [m.key, m.suggestedId ?? ''])) : {}
+	/** The person's choice per row that asks: an id, null for none of them. */
+	const picks = $state<Record<string, string | null | undefined>>({});
+	const settled = $derived(
+		preview.ok && preview.preview.rows.every((r) => !r.choice || picks[r.choice.key] !== undefined)
 	);
 
-	function labelFor(m: ImportMatch): string {
-		if (isProfileMatch(m)) return 'Profile';
-		if (m.key === 'coffee') return 'Coffee';
-		if (m.key === 'grinder') return 'Grinder';
-		return 'Vessel';
-	}
-
-	function candidateName(m: ImportMatch, id: string): string {
-		if (isProfileMatch(m)) return profiles.get(id)?.name ?? id;
-		if (m.key === 'grinder') return beans.allGrinders.find((g) => g.id === id)?.name ?? id;
-		return beans.containers.find((c) => c.id === id)?.name ?? id;
-	}
-
-	function noneLabel(m: ImportMatch): string {
-		return isProfileMatch(m) ? 'Its own profile (a copy when the file has one)' : 'None';
-	}
-
 	function apply(): void {
-		if (!preview.ok) return;
+		if (!preview.ok || !settled) return;
 		try {
 			const result = importApply(preview.preview, {
 				recipeId: mintRecipeId(),
 				nowMs: Date.now(),
 				newProfileIds: preview.preview.matches.filter(isProfileMatch).map(() => mintProfileId()),
-				// Only what the person changed: the importer settles the rest as its rows say.
-				references: Object.fromEntries(
-					preview.preview.matches
-						.filter((m) => picks[m.key] !== (m.suggestedId ?? ''))
-						.map((m) => [m.key, picks[m.key] || null])
-				)
+				// The importer settles the rest as its rows say.
+				references: $state.snapshot(picks) as Record<string, string | null>
 			});
 			for (const p of result.profiles) profiles.save(p as CremaProfile);
 			for (const r of result.recipes) if (!recipes.putDoc(r)) throw new Error("Couldn't write the library");
@@ -132,7 +109,7 @@
 	<div class="im-foot">
 		<span class="im-never">Import never loads it on Brew</span>
 		<button type="button" class="st-btn st-btn-secondary" onclick={onClose}>Cancel</button>
-		<button type="button" class="st-btn st-btn-primary" onclick={apply} disabled={!preview.ok} data-testid="import-apply">Import</button>
+		<button type="button" class="st-btn st-btn-primary" onclick={apply} disabled={!settled} data-testid="import-apply">Import</button>
 	</div>
 {/snippet}
 
@@ -172,24 +149,24 @@
 						<span class="im-mark"><RowIcon aria-hidden="true" /></span>
 						<span class="im-what">{row.what}</span>
 						<span class="im-theirs">{row.theirs}</span>
-						<span class="im-ours">{row.ours}</span>
+						{#if row.choice}
+							{@const choice = row.choice}
+							<select
+								class="im-ours im-pick"
+								aria-label="{row.what}: {row.theirs}"
+								bind:value={picks[choice.key]}
+								data-testid="import-choice"
+							>
+								<option value={undefined} disabled>{row.ours}</option>
+								{#each choice.options as o (o.id)}<option value={o.id}>{o.name}</option>{/each}
+								<option value={null}>{choice.none}</option>
+							</select>
+						{:else}
+							<span class="im-ours">{row.ours}</span>
+						{/if}
 					</li>
 				{/each}
 			</ul>
-			{#if p.matches.length}
-				<div class="im-eyebrow">Match to yours</div>
-				{#each p.matches as m (m.key)}
-					<label class="im-pick">
-						<span class="im-l">{labelFor(m)}<span class="im-src">{m.name ?? ''}</span></span>
-						<select bind:value={picks[m.key]} data-testid={`import-pick-${m.key}`}>
-							<option value="">{noneLabel(m)}</option>
-							{#each m.candidates as id (id)}
-								<option value={id}>{candidateName(m, id)}{id === m.suggestedId ? ' (same)' : ''}</option>
-							{/each}
-						</select>
-					</label>
-				{/each}
-			{/if}
 		{/if}
 	</div>
 </PhoneSheet>
@@ -315,31 +292,17 @@
 			text-align: left;
 		}
 	}
-	.im-pick {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-	.im-l {
-		width: 140px;
-		flex: none;
-		display: flex;
-		flex-direction: column;
-		font-size: 14px;
-	}
-	.im-src {
-		font-size: 11px;
-		color: var(--fg-3);
-	}
-	.im-pick select {
-		flex: 1;
+	.im-ours.im-pick {
+		width: 100%;
 		min-width: 0;
+		min-height: 36px;
+		padding: 6px 8px;
 		font: inherit;
-		color: var(--fg-1);
-		background: rgba(var(--tint-rgb), 0.05);
-		border: 1px solid rgba(var(--tint-rgb), 0.14);
+		font-size: 12px;
+		text-align: left;
+		border: 1px solid var(--warning);
 		border-radius: var(--radius-sm);
-		padding: 8px;
+		background: rgba(var(--tint-rgb), 0.05);
 	}
 	.im-error {
 		margin: 0;

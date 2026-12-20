@@ -283,6 +283,9 @@ fun PhoneProfilesScreen(
                                 onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
                             }
                         }
+                        items(ui.brewLibrary.unusableRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
+                            coffee.crema.ui.recipes.UnusableRecipeCard(r, onDelete = { vm.deleteBrewRecipe(r.id) })
+                        }
                     }
                     if (hiddenRecipeCount > 0) {
                         item(key = "recipes-hidden-toggle") {

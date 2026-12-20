@@ -7565,6 +7565,23 @@ data class IdleDisplayInput (
 	val saverShowing: Boolean
 )
 
+/// One of this library's that may be meant.
+@Serializable
+data class ImportOption (
+	val id: String,
+	val name: String
+)
+
+/// A reference the file leaves open: nothing is picked for the person.
+@Serializable
+data class ImportChoice (
+	/// The [`ImportMatch::key`] the choice is sent back under.
+	val key: String,
+	val options: List<ImportOption>,
+	/// What choosing none of them does: the choice `null`.
+	val none: String
+)
+
 /// How a row turned out, for its icon and colour.
 @Serializable
 enum class ImportRowKind(val string: String) {
@@ -7595,9 +7612,9 @@ data class ImportRow (
 	val theirs: String,
 	/// What becomes of it.
 	val ours: String,
-	/// The [`ImportMatch::key`] of a row the person has to choose for;
-	/// `None` = there is nothing to choose.
-	val choose: String? = null
+	/// What the person has to choose before the import, with `ours` as the
+	/// question; `None` = there is nothing to choose.
+	val choice: ImportChoice? = null
 )
 
 /// Which imported shots land.

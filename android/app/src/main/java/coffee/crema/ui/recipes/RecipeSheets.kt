@@ -113,3 +113,18 @@ fun DocRecipeCard(
         onDelete = onDelete,
     )
 }
+
+/** The Library card of a recipe this build can't read: its name and why, and only Delete. */
+@Composable
+fun UnusableRecipeCard(r: coffee.crema.ui.UnusableRecipe, onDelete: () -> Unit) {
+    coffee.crema.ui.brewlog.RecipeCardLayout(
+        icon = coffee.crema.brew.methodIcon(null),
+        eyebrow = null,
+        name = r.name,
+        stepChain = r.why,
+        onBrew = null,
+        modifier = Modifier.testTag("unusable-recipe-card"),
+        menu = { askDelete -> listOf(coffee.crema.ui.components.OverflowItem("trash", "Delete recipe", askDelete, danger = true)) },
+        onDelete = onDelete,
+    )
+}

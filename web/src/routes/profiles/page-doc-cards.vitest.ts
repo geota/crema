@@ -84,3 +84,35 @@ it('a recipe file over the cap is turned away without being read', async () => {
 		'Example cup.crema-recipe.json: This file is too large to be a recipe'
 	);
 });
+
+it('a recipe this build cannot read is listed with the reason, and can only be deleted', async () => {
+	const { xbloom } = await import('#lib/testing/outside-recipe.js');
+	const store = getRecipeStore();
+	const row = xbloom();
+	store.putDoc(row);
+	expect(store.docOnlyRows.map((r) => r.id)).not.toContain(row.id);
+	// A backup carries it as it is, and a restore gives it back.
+	const saved = store.backupRecipes();
+	store.remove(row.id);
+	expect(store.unusableRows).toEqual([]);
+	const { RecipeStore } = await import('#lib/brew/recipes.svelte.js');
+	localStorage.clear();
+	const other = new RecipeStore();
+	expect(other.restore(saved, null)).toBe(true);
+	expect(other.backupRecipes()).toContainEqual(saved.find((r) => r.id === row.id));
+	expect(other.unusableRows).toEqual([{ id: row.id, name: 'Example filter', why: 'Crema can’t guide xBloom recipes yet' }]);
+
+	store.putDoc(xbloom());
+	page.url = new URL('http://localhost/profiles?filter=recipes');
+	const target = document.body.appendChild(document.createElement('div'));
+	component = mount(WithAppContext, { target, props: { app: null, component: ProfilesPage } });
+	flushSync();
+	await tick();
+	const card = target.querySelector<HTMLElement>('[data-testid="unusable-recipe-card"]')!;
+	expect(card.querySelector('.pp-recipe-name')?.textContent).toBe('Example filter');
+	expect(card.textContent).toContain('Crema can’t guide xBloom recipes yet');
+	expect(card.textContent).not.toContain('Make it now');
+	card.querySelector<HTMLButtonElement>('.pp-recipe-more-btn')!.click();
+	flushSync();
+	expect([...card.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent?.trim())).toEqual(['Delete recipe']);
+});

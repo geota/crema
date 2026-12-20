@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -292,7 +293,8 @@ fun RecipeCardLayout(
     eyebrow: String?,
     name: String,
     stepChain: String,
-    onBrew: () -> Unit,
+    /** Null = it can't be made here: no Make it now. */
+    onBrew: (() -> Unit)?,
     menu: (askDelete: () -> Unit) -> List<OverflowItem>,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
@@ -346,7 +348,7 @@ fun RecipeCardLayout(
             ) {
                 // Make it now is the card's one primary action, built-ins
                 // included; everything else is in ⋯.
-                CremaButton(
+                if (onBrew == null) Spacer(Modifier.weight(1f)) else CremaButton(
                     onClick = onBrew,
                     modifier = Modifier.weight(1f).testTag("recipe-brew"),
                     icon = icon,
