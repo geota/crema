@@ -22,7 +22,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,10 +34,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coffee.crema.core.CalibrationPoint
+import coffee.crema.core.SteamCalibrating
 import coffee.crema.core.SteamCalibrationFlow
 import coffee.crema.core.SteamMilkStatus
 import coffee.crema.ui.CoreCopy
+import coffee.crema.ui.MainUiState
+import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.SteamCalibrationDraft
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.addFlowSub
@@ -49,7 +52,9 @@ import coffee.crema.ui.fmt
 import coffee.crema.ui.milkText
 import coffee.crema.ui.pointSub
 import coffee.crema.ui.steamFlowSub
+import coffee.crema.ui.steamJug
 import coffee.crema.ui.steamSeconds
+import coffee.crema.ui.theme.CremaTheme
 import java.util.Date
 import kotlin.math.roundToInt
 
@@ -91,6 +96,28 @@ private fun SteamSheetFrame(title: String, wide: Boolean, tag: String, onClose: 
     ) { body() }
 }
 
+/** [CalibrateSteamSheet] over the app while it is open. */
+@Composable
+fun CalibrateSteamSheet(ui: MainUiState, vm: MainViewModel, wide: Boolean) {
+    val draft = ui.steamMilk.draft ?: return
+    val live by vm.live.collectAsStateWithLifecycle()
+    CalibrateSteamSheet(
+        steam = ui.steamMilk,
+        draft = draft,
+        edit = vm.steamMilk::editCalibration,
+        liveS = if (ui.steamMilk.view?.running != null) (live.modeElapsedMs / 1000).toInt() else null,
+        jug = ui.steamJug(),
+        unit = ui.weightUnit,
+        tempUnit = ui.tempUnit,
+        wide = wide,
+        timerHeld = ui.steamMilk.view?.calibrating == SteamCalibrating.Set,
+        exampleG = ui.steamMilk.exampleMilkG,
+        preview = vm.steamMilk::preview,
+        save = vm.steamMilk::addPoint,
+        onClose = vm.steamMilk::closeCalibration,
+    )
+}
+
 /**
  * Calibrate steam. Milk fills in from the scale and Time from the steam the
  * user stops; either can be typed. [preview] is how long [exampleG] would
@@ -100,6 +127,10 @@ private fun SteamSheetFrame(title: String, wide: Boolean, tag: String, onClose: 
 @Composable
 fun CalibrateSteamSheet(
     steam: SteamMilkUi,
+    draft: SteamCalibrationDraft,
+    edit: ((SteamCalibrationDraft) -> SteamCalibrationDraft) -> Unit,
+    /** The seconds steamed so far, while steam runs: Time shows them, and nothing can be saved. */
+    liveS: Int?,
     jug: String?,
     unit: String,
     tempUnit: String,
@@ -111,12 +142,9 @@ fun CalibrateSteamSheet(
     save: (CalibrationPoint) -> String?,
     onClose: () -> Unit,
 ) {
-    var draft by remember { mutableStateOf(SteamCalibrationDraft(openedAtMs = System.currentTimeMillis())) }
     var refused by remember { mutableStateOf<String?>(null) }
     val view = steam.view
-    LaunchedEffect(view?.milkG, view?.status) { view?.let { draft = draft.weighed(it.milkG, it.status) } }
-    LaunchedEffect(steam.lastStop) { draft = draft.steamed(steam.lastStop) }
-    val point = draft.point(view?.flowMlS, unit, nowMs = System.currentTimeMillis())
+    val point = if (liveS != null) null else draft.point(view?.flowMlS, unit, nowMs = System.currentTimeMillis())
     SteamSheetFrame("Calibrate steam", wide, "calibrate-steam", onClose) {
         CremaSettingsRow("Steam flow", "What the DE1 is set to now.") {
             CremaMonoReadout(view?.flowMlS?.let { fmt("%.1f ml/s", it) } ?: "—")
@@ -131,16 +159,17 @@ fun CalibrateSteamSheet(
             NumberField(
                 draft.milkTyped ?: draft.milkWeighedG?.let { convertWeight(it, unit).value }.orEmpty(),
                 unit, "Milk", "steam-milk",
-            ) { draft = draft.copy(milkTyped = it); refused = null }
+            ) { typed -> edit { it.copy(milkTyped = typed) }; refused = null }
         }
         CremaSettingsRow(
             "Time",
-            if (draft.timeSteamedS != null && draft.timeTyped == null) "From the steam you just stopped. Type over it, or steam again."
+            if (liveS == null && draft.timeSteamedS != null && draft.timeTyped == null) "From the steam you just stopped. Type over it, or steam again."
             else "Steam it, and stop when it’s right. Crema counts only while steam flows.",
         ) {
-            NumberField(draft.timeTyped ?: draft.timeSteamedS?.let { it.roundToInt().toString() }.orEmpty(), "s", "Time", "steam-time") {
-                draft = draft.copy(timeTyped = it); refused = null
-            }
+            NumberField(
+                liveS?.toString() ?: draft.timeTyped ?: draft.timeSteamedS?.let { it.roundToInt().toString() }.orEmpty(),
+                "s", "Time", "steam-time", live = liveS != null,
+            ) { typed -> edit { it.copy(timeTyped = typed) }; refused = null }
         }
         CremaSettingsRow(
             "About how hot was it?",
@@ -150,7 +179,7 @@ fun CalibrateSteamSheet(
             CremaSegmentedButton(
                 options = FINISHES_C.map { SegOption(it.toString(), unbroken(finishText(it, tempUnit))) },
                 value = draft.finishC.toString(),
-                onChange = { picked -> draft = draft.copy(finishC = picked.toFloat()) },
+                onChange = { picked -> edit { it.copy(finishC = picked.toFloat()) } },
                 uniform = true,
             )
         }
@@ -177,11 +206,12 @@ fun CalibrateSteamSheet(
 }
 
 @Composable
-private fun NumberField(value: String, unit: String, name: String, tag: String, onValue: (String) -> Unit) {
+private fun NumberField(value: String, unit: String, name: String, tag: String, live: Boolean = false, onValue: (String) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         CremaTextField(
             value, onValue, Modifier.width(96.dp).testTag(tag),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), fieldName = name,
+            liveColor = CremaTheme.telemetry.modeSteam.takeIf { live },
         )
         Text(unit, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Default), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

@@ -205,6 +205,28 @@ class SteamMilkVmTest {
         }
     }
 
+    /** A font-size change recreates the activity, and the sheet with it; the view model stays. */
+    @Test
+    fun `the open sheet's draft is kept outside the screen until it closes`() {
+        val vm = launch()
+        serial(vm, SERIAL)
+        runBlocking { vm.coreTick() }
+        vm.steamMilk.openCalibration()
+        settle(vm)
+        val opened = assertNotNull(vm.ui.value.steamMilk.draft)
+        vm.steamMilk.editCalibration { it.copy(milkTyped = "150", finishC = 65f) }
+        steam(vm, SystemClock.elapsedRealtime().toInt() + 1_000)
+        assertEquals(opened.copy(milkTyped = "150", finishC = 65f, timeSteamedS = 20f), vm.ui.value.steamMilk.draft)
+        // Asked for again, the open one stays.
+        vm.steamMilk.openCalibration()
+        settle(vm)
+        assertEquals("150", vm.ui.value.steamMilk.draft?.milkTyped)
+        vm.steamMilk.closeCalibration()
+        vm.steamMilk.openCalibration()
+        settle(vm)
+        assertEquals(null to null, vm.ui.value.steamMilk.draft?.run { milkTyped to timeSteamedS }, "a new one starts empty")
+    }
+
     @Test
     fun `the points shown are the connected DE1's, with no milk weighed`() {
         val vm = launch()

@@ -33,7 +33,7 @@ internal class SteamMilkController(
             if (remote()) return@on
             val view = e.content.view
             val appliedAt = view.appliedAtMs?.let { wallMs() - (elapsedMs() - it) }
-            update { it.copy(view = view, appliedAtWallMs = appliedAt) }
+            update { it.copy(view = view, appliedAtWallMs = appliedAt, draft = it.draft?.weighed(view)) }
             refreshPoints()
         }
         // The points are the connected DE1's. Its serial needn't change the
@@ -43,7 +43,7 @@ internal class SteamMilkController(
         }
         lane.on<Event.SteamStopRecorded> { e ->
             if (remote()) return@on
-            update { it.copy(lastStop = e.content.record) }
+            update { it.copy(lastStop = e.content.record, draft = it.draft?.steamed(e.content.record)) }
             refreshPoints()
         }
         lane.on<Event.SteamCalibrationChanged> {
@@ -101,11 +101,14 @@ internal class SteamMilkController(
     fun topUp() = lane.route("Top up steam", bridge::steamTopUp)
 
     fun openCalibration() {
-        if (remote()) return
+        if (remote() || uiState().steamMilk.sheetOpen) return
         refreshPoints()
-        update { it.copy(sheetOpen = true) }
+        update { it.copy(draft = SteamCalibrationDraft(openedAtMs = wallMs()).weighed(it.view)) }
         lane.route("Calibration timer on") { bridge.setSteamCalibrating(true) }
     }
+
+    /** The user typed in the sheet, or picked how hot the milk was. */
+    fun editCalibration(edit: (SteamCalibrationDraft) -> SteamCalibrationDraft) = update { it.copy(draft = it.draft?.let(edit)) }
 
     /** The DE1 went away, and its points with it. */
     fun onDe1Dropped() {
@@ -123,7 +126,7 @@ internal class SteamMilkController(
     /** The sheet is gone, whichever way: the DE1's timer goes back to the user's time. */
     fun closeCalibration() {
         if (!uiState().steamMilk.sheetOpen) return
-        update { it.copy(sheetOpen = false) }
+        update { it.copy(draft = null) }
         lane.route("Calibration timer off") { bridge.setSteamCalibrating(false) }
     }
 

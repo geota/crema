@@ -8,9 +8,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -23,19 +25,18 @@ import coffee.crema.core.SteamMilkStatus
 import coffee.crema.core.SteamMilkView
 import coffee.crema.core.SteamNotSet
 import coffee.crema.core.SteamRunView
-import coffee.crema.core.SteamStopBy
-import coffee.crema.core.SteamStopRecord
 import coffee.crema.core.SteamTopUp
+import coffee.crema.ui.SteamCalibrationDraft
 import coffee.crema.ui.SteamDone
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.SteamNote
 import coffee.crema.ui.theme.CremaTheme
+import kotlin.test.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import kotlin.test.assertEquals
 
 /** The steam cards and the calibration sheet (#848): what shows, and what each tap does. */
 @RunWith(RobolectricTestRunner::class)
@@ -153,19 +154,20 @@ class SteamMilkCardsTest {
 
     @Test
     fun `the sheet fills in from the scale and the steam, and saves the point`() {
-        var steam by mutableStateOf(SteamMilkUi(SteamMilkView(status = SteamMilkStatus.Set, milkG = 150f, flowMlS = 1.2f)))
+        val steam = SteamMilkUi(SteamMilkView(status = SteamMilkStatus.Set, milkG = 150f, flowMlS = 1.2f))
+        var draft by mutableStateOf(SteamCalibrationDraft(openedAtMs = 0, milkWeighedG = 150f))
+        var liveS by mutableStateOf<Int?>(null)
         val saved = mutableListOf<CalibrationPoint>()
         show {
             CalibrateSteamSheet(
-                steam, "Small jug", "g", "C", wide = true, timerHeld = true, exampleG = 142f,
+                steam, draft, { draft = it(draft) }, liveS, "Small jug", "g", "C", wide = true, timerHeld = true, exampleG = 142f,
                 preview = { _, g -> 34f.also { assertEquals(142f, g) } }, save = { saved += it; null }, onClose = { taps += "closed" },
             )
         }
         shown("Steady in Small jug. Start with it fridge-cold.")
         shown("The DE1’s timer is at 120 s while this is open, so it won’t stop first. Your own time comes back after.")
         compose.onNodeWithText("Save").assertIsNotEnabled()
-        val stop = SteamStopRecord(atMs = System.currentTimeMillis() + 60_000, steamingS = 36f, fromMilk = false, by = SteamStopBy.Machine)
-        steam = steam.copy(view = steam.view!!.copy(status = SteamMilkStatus.NoMilk, milkG = null), lastStop = stop)
+        draft = draft.copy(timeSteamedS = 36f)
         shown("150 g in 36 s at 1.2 ml/s, so 142 g would steam for 34 s.")
         compose.onNodeWithText("≈\u00A065\u00A0°C").performScrollTo().performClick()
         compose.onNodeWithText("Save").performScrollTo().performClick()
@@ -174,10 +176,37 @@ class SteamMilkCardsTest {
     }
 
     @Test
+    fun `while steam runs, Time counts it read-only and Save waits, also over an old time`() {
+        val steam = SteamMilkUi(SteamMilkView(status = SteamMilkStatus.NoMilk, flowMlS = 1.2f))
+        var draft by mutableStateOf(SteamCalibrationDraft(openedAtMs = 0, milkWeighedG = 150f, timeTyped = "48"))
+        var liveS by mutableStateOf<Int?>(null)
+        show {
+            CalibrateSteamSheet(
+                steam, draft, { draft = it(draft) }, liveS, null, "g", "C", wide = true, timerHeld = true, exampleG = null,
+                preview = { _, _ -> null }, save = { null }, onClose = {},
+            )
+        }
+        field("steam-time").assertTextEquals("48")
+        compose.onNodeWithText("Save").assertIsEnabled()
+        for (s in listOf(0, 21, 22)) {
+            liveS = s
+            compose.onNode(hasText("$s") and hasAnyAncestor(hasTestTag("steam-time"))).assertIsDisplayed()
+            compose.onNodeWithText("Save").assertIsNotEnabled()
+        }
+        compose.onNode(hasAnyAncestor(hasTestTag("steam-time")) and hasSetTextAction()).assertDoesNotExist()
+        shown("The DE1’s timer is at 120 s while this is open, so it won’t stop first. Your own time comes back after.")
+        liveS = null
+        draft = draft.copy(timeSteamedS = 36f, timeTyped = null)
+        field("steam-time").assertTextEquals("36")
+        compose.onNodeWithText("Save").assertIsEnabled()
+    }
+
+    @Test
     fun `a refused point stays open with the core's reason`() {
         val steam = SteamMilkUi(SteamMilkView(status = SteamMilkStatus.NoMilk, flowMlS = 2.4f))
+        var draft by mutableStateOf(SteamCalibrationDraft(openedAtMs = 0))
         show {
-            CalibrateSteamSheet(steam, null, "g", "C", wide = true, timerHeld = false, exampleG = null, preview = { _, _ -> null }, save = { "Calibrated at four flows already" }, onClose = { taps += "closed" })
+            CalibrateSteamSheet(steam, draft, { draft = it(draft) }, null, null, "g", "C", wide = true, timerHeld = false, exampleG = null, preview = { _, _ -> null }, save = { "Calibrated at four flows already" }, onClose = { taps += "closed" })
         }
         field("steam-milk").performTextReplacement("150")
         field("steam-time").performTextReplacement("36")

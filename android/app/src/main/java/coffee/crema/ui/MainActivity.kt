@@ -485,20 +485,7 @@ class MainActivity : ComponentActivity() {
                 }
                 // Calibrate steam (#848), opened from Quick Controls, Brew's
                 // note and Settings.
-                if (ui.steamMilk.sheetOpen) {
-                    coffee.crema.ui.components.CalibrateSteamSheet(
-                        steam = ui.steamMilk,
-                        jug = ui.steamJug(),
-                        unit = ui.weightUnit,
-                        tempUnit = ui.tempUnit,
-                        wide = windowContentDpSize().width.value >= 840,
-                        timerHeld = ui.steamMilk.view?.calibrating == coffee.crema.core.SteamCalibrating.Set,
-                        exampleG = ui.steamMilk.exampleMilkG,
-                        preview = viewModel.steamMilk::preview,
-                        save = viewModel.steamMilk::addPoint,
-                        onClose = viewModel.steamMilk::closeCalibration,
-                    )
-                }
+                coffee.crema.ui.components.CalibrateSteamSheet(ui, viewModel, wide = windowContentDpSize().width.value >= 840)
                 // The profile flow sheet and its confirms, opened from
                 // Settings, the Brew chip and shot detail.
                 coffee.crema.ui.components.FlowCalSheet(

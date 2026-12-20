@@ -4,6 +4,7 @@ import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.CalibrationSource
 import coffee.crema.core.SteamCalibrationFlow
 import coffee.crema.core.SteamMilkStatus
+import coffee.crema.core.SteamMilkView
 import coffee.crema.core.SteamStopRecord
 
 /**
@@ -21,8 +22,8 @@ data class SteamCalibrationDraft(
     val finishC: Float = 60f,
 ) {
     /** The milk on the scale now: a steady weigh replaces the last one. */
-    fun weighed(milkG: Float?, status: SteamMilkStatus): SteamCalibrationDraft =
-        if (milkG == null || status == SteamMilkStatus.Weighing) this else copy(milkWeighedG = milkG)
+    fun weighed(view: SteamMilkView?): SteamCalibrationDraft =
+        if (view?.milkG == null || view.status == SteamMilkStatus.Weighing) this else copy(milkWeighedG = view.milkG)
 
     /** A steam that ended while the sheet is open. */
     fun steamed(stop: SteamStopRecord?): SteamCalibrationDraft =

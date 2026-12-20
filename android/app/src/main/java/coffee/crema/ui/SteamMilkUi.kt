@@ -22,11 +22,14 @@ data class SteamMilkUi(
     val calibration: SteamCalibrationSummary = SteamCalibrationSummary(flows = emptyList(), stops = 0u),
     /** The last steam this app session recorded, for the calibration sheet. */
     val lastStop: SteamStopRecord? = null,
-    /** The calibration sheet is open. */
-    val sheetOpen: Boolean = false,
+    /** What the open calibration sheet holds; null while it is closed. Here, so it outlives the screen. */
+    val draft: SteamCalibrationDraft? = null,
     /** On a remote: the jug's name on the hub. */
     val hubJug: String? = null,
 ) {
+    /** The calibration sheet is open. */
+    val sheetOpen: Boolean get() = draft != null
+
     /** The connected DE1's calibration points, oldest first. */
     val points: List<CalibrationPoint> get() = calibration.flows.flatMap { it.points }.sortedBy { it.atMs }
 

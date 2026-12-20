@@ -84,9 +84,9 @@ class SteamMilkCopyTest {
 
     @Test
     fun `milk and time fill in from the scale and the steam`() {
-        val draft = open.weighed(148f, SteamMilkStatus.Weighing).also { assertNull(it.milkG("g"), "still moving") }
-            .weighed(150f, SteamMilkStatus.NotCalibrated)
-            .weighed(null, SteamMilkStatus.NoMilk) // Lifted to steam it.
+        val draft = open.weighed(SteamMilkView(status = SteamMilkStatus.Weighing, milkG = 148f)).also { assertNull(it.milkG("g"), "still moving") }
+            .weighed(SteamMilkView(status = SteamMilkStatus.NotCalibrated, milkG = 150f))
+            .weighed(SteamMilkView(status = SteamMilkStatus.NoMilk, milkG = null)) // Lifted to steam it.
             .also { assertNull(it.point(1.2f, "g", now), "no time yet") }
             .steamed(stop(now + 60_000))
         assertEquals(CalibrationPoint(1.2f, 150f, 36.2f, 60f, now + 61_000, CalibrationSource.Guided), draft.point(1.2f, "g", now + 61_000))
@@ -101,7 +101,7 @@ class SteamMilkCopyTest {
 
     @Test
     fun `a typed value wins and marks the point typed, and a new steam replaces a typed time`() {
-        val typed = open.weighed(150f, SteamMilkStatus.NotCalibrated).steamed(stop(now + 1)).copy(timeTyped = "48")
+        val typed = open.weighed(SteamMilkView(status = SteamMilkStatus.NotCalibrated, milkG = 150f)).steamed(stop(now + 1)).copy(timeTyped = "48")
         assertEquals(48f to CalibrationSource.Typed, typed.point(1.2f, "g", now)!!.let { it.seconds to it.source })
         assertEquals(36.2f, typed.steamed(stop(now + 2)).seconds)
         assertNull(typed.copy(milkTyped = "").point(1.2f, "g", now), "cleared: not the weighed milk")

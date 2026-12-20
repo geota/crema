@@ -1573,6 +1573,8 @@ fun CremaTextField(
     contentType: androidx.compose.ui.autofill.ContentType? = null,
     /** The field's name for TalkBack, when its title is in the host row and not in [label]. */
     fieldName: String? = null,
+    /** Set while the machine counts in this field: read-only, in this color. */
+    liveColor: Color? = null,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1580,7 +1582,7 @@ fun CremaTextField(
             Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                .border(1.dp, liveColor ?: MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                 .padding(horizontal = 12.dp, vertical = 11.dp),
         ) {
             if (value.isEmpty() && placeholder != null) {
@@ -1589,12 +1591,13 @@ fun CremaTextField(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
+                readOnly = liveColor != null,
                 singleLine = singleLine,
                 minLines = minLines,
                 keyboardOptions = keyboardOptions,
                 keyboardActions = keyboardActions,
                 visualTransformation = visualTransformation,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = liveColor ?: MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier.fillMaxWidth().then(
                     if (contentType != null || fieldName != null) {
