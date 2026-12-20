@@ -365,4 +365,39 @@ class RecipePicksVmTest {
         assertEquals(RunPhase.Paused, run(vm)?.phase)
         assertAllRefused(vm, "Finish the current brew first", second, bag, grinder)
     }
+
+    // ── The recipe's grinder settings (#861) ─────────────────────────────
+
+    /** Recipe [slug], a shot with grinder settings for a Motto 80. */
+    private fun withGrinderSettings(vm: MainViewModel, slug: String): String {
+        val doc = """{"v":1,"id":"recipe:$slug","name":"Example $slug","steps":[${shot(vm)}],""" +
+            """"grinderSettings":[{"grinderModel":"bookoo-motto-80","settings":{"grindRpm":1200}}],"createdAt":1,"updatedAt":1}"""
+        return assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc)).also { VmHarness.idle() }
+    }
+
+    private fun motto(vm: MainViewModel) {
+        val g = assertNotNull(vm.addGrinder("", "bookoo-motto-80"))
+        VmHarness.onMain("the grinder") { vm.setActiveGrinder(g.id) }
+        VmHarness.idle()
+    }
+
+    @Test fun `a pick that ends a run sets the grinder once it has ended, and a select-only pick sends nothing`() {
+        val vm = session()
+        motto(vm)
+        val second = withGrinderSettings(vm, "second")
+        // Select only (a save, a duplicate, arming a session): nothing goes.
+        assertTrue(tap(vm) { vm.pickRecipe(second, origin = null) })
+        assertEquals(second, state(vm).activeRecipeId)
+        assertNull(state(vm).grinderApplyFor, "nothing submitted")
+        assertNull(state(vm).recipeGrinderNote())
+
+        between(vm)
+        val runId = run(vm)!!.runId!!
+        assertTrue(tap(vm) { vm.pickRecipe(second) })
+        awaitEnded(vm, runId)
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idleUntil("the grinder message") { state(vm).recipeGrinderNote() != null }
+        assertEquals(second, state(vm).grinderApplyFor?.recipeId)
+        assertEquals("BOOKOO Motto 80 isn't connected. It's set when it connects.", state(vm).recipeGrinderNote()?.message)
+    }
 }

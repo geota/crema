@@ -497,7 +497,7 @@ internal class SettingsController(
         persistPrefs()
     }
 
-    /** Devices → Grinder "Apply bag settings to the grinder" (GW3). The
+    /** Devices → Grinder "Apply bag and recipe settings to the grinder" (GW3). The
      *  caller pushes it to the core. */
     fun setGrinderApplySettings(enabled: Boolean) {
         updateUi { it.copy(grinderDevice = it.grinderDevice.copy(grinderApplySettings = enabled)) }

@@ -72,6 +72,10 @@ data class RecipeDocDraft(
 ) {
     val id: String get() = view.id
 
+    /** The grinder models it keeps settings for, as stored. */
+    internal fun grinderModels(): List<String> = ((doc as? JsonObject)?.get("grinderSettings") as? JsonArray).orEmpty()
+        .mapNotNull { ((it as? JsonObject)?.get("grinderModel") as? JsonPrimitive)?.content }
+
     /** Its Steam steps as stored, by id. */
     internal fun steamSteps(): List<Pair<String, String>> = view.steps.filter { it.kind == StepKindName.Steam }.mapNotNull { s ->
         val step = ((doc as? JsonObject)?.get("steps") as? JsonArray)?.firstOrNull { ((it as? JsonObject)?.get("id") as? JsonPrimitive)?.content == s.id }
