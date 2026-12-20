@@ -1,6 +1,7 @@
 package coffee.crema.ui.components
 
 import android.app.Application
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -34,6 +36,7 @@ import coffee.crema.ui.SteamCalibrationDraft
 import coffee.crema.ui.SteamDone
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.SteamNote
+import coffee.crema.ui.SteamStepCard
 import coffee.crema.ui.theme.CremaTheme
 import kotlin.test.assertEquals
 import org.junit.Rule
@@ -56,6 +59,36 @@ class SteamMilkCardsTest {
     private val running = SteamRunView(stopsAtS = 34f, milkG = 142f, appStop = true, canStopSooner = true, puffing = false)
     private var run by mutableStateOf(running)
     private var wide by mutableStateOf(false)
+
+    /** #856: the runner's Steam card, before it steams and in the minute after. */
+    @Test
+    fun `a recipe's Steam step shows the milk, then the time and the wand, then Top up`() {
+        var card by mutableStateOf(SteamStepCard(SteamStepCard.Kind.Weigh, "Add 130 g milk", "Small jug"))
+        var groupHead by mutableStateOf(false)
+        var done by mutableStateOf<SteamDone?>(null)
+        show {
+            Column {
+                SteamStepBody(card, 0.7f, groupHead, onCalibrate = { taps += "calibrate" })
+                done?.let { SteamAfter(it, onTopUp = { taps += "topUp" }, onStart = { taps += "start" }) }
+            }
+        }
+        shown("Add 130 g milk")
+        compose.onNode(hasContentDescription("Milk in the jug")).assertIsDisplayed()
+        gone("Wand in the milk, then start steam.")
+        card = SteamStepCard(SteamStepCard.Kind.Set, "Steam set · 28 s", "128 g milk in Small jug", ready = true)
+        shown("Wand in the milk, then start steam.")
+        groupHead = true
+        shown("Press Steam on the group head.")
+        card = SteamStepCard(SteamStepCard.Kind.NotSet, "Steam time not set", "1.2 ml/s isn’t calibrated.", calibrate = true, ready = true)
+        compose.onNodeWithText("Calibrate").performClick()
+        done = SteamDone(steamedS = 28.4f)
+        shown("Steamed 28 s")
+        compose.onNodeWithText("Top up 5 s").performClick()
+        done = SteamDone(steamedS = 28.4f, topUp = SteamTopUp.Set)
+        gone("Top up 5 s")
+        compose.onNodeWithText("Start steam").performClick()
+        assertEquals(listOf("calibrate", "topUp", "start"), taps)
+    }
 
     @Test
     fun `steaming offers minus 5 s and Stop, then Purge while it puffs, on phone and tablet`() {

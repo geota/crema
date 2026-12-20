@@ -11,6 +11,7 @@ import coffee.crema.core.RecipeFacts
 import coffee.crema.core.RecipeLibraryFacts
 import coffee.crema.core.ShotProfile
 import coffee.crema.core.StepKindName
+import coffee.crema.core.TemplateCtx
 import coffee.crema.core.ViewUnits
 import coffee.crema.core.newRecipeId
 import coffee.crema.core.recipeCall
@@ -87,6 +88,28 @@ class RecipeDocEditsTest {
     private fun addShot(edits: RecipeDocEdits) = edits.apply(
         RecipeEditOp.AddStep(RecipeEditOpAddStepInner(kind = StepKindName.Shot, profile = ShotProfile(PROFILE, "Sample profile", false))),
     )
+
+    /** #856: only a drink with a Shot needs a profile; a hot chocolate opens with none in the library. */
+    @Test
+    fun `a drink opens from its template, and only one with a shot needs a profile`() = withEdits { edits, _ ->
+        val none = TemplateCtx(bagProfileLink = false)
+        for (drink in edits.templates()) {
+            val shot = StepKindName.Shot.string in drink.kinds
+            assertEquals(!shot, edits.openTemplate(RecipeDocOwner.PROFILES, drink.slug, none), drink.slug)
+            if (!shot) assertEquals(drink.name, edits.state.value!!.view.name)
+        }
+        assertTrue(edits.openTemplate(RecipeDocOwner.PROFILES, "latte", none.copy(currentProfile = ShotProfile(PROFILE, "Sample profile", false))))
+        assertEquals(listOf(StepKindName.Shot, StepKindName.Steam), edits.state.value!!.view.steps.map { it.kind })
+        assertTrue(edits.state.value!!.isNew && edits.state.value!!.dirty)
+    }
+
+    @Test
+    fun `a method starts a hand brew with one pour`() = withEdits { edits, _ ->
+        assertTrue(edits.openByHand(RecipeDocOwner.PROFILES, "v60"))
+        val view = edits.state.value!!.view
+        assertEquals("v60", view.brew?.method)
+        assertEquals(listOf(StepKindName.Pour), view.steps.map { it.kind })
+    }
 
     @Test
     fun `a new recipe is clean until it holds something, then each op is the core's`() = withEdits { edits, _ ->

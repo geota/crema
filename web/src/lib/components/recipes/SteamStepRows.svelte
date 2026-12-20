@@ -12,8 +12,9 @@
 	import StSelect from '#lib/components/settings/StSelect.svelte';
 	import StStepper from '#lib/components/settings/StStepper.svelte';
 	import { getSettingsStore } from '#lib/settings/index.js';
-	import { flowText, milkName, secondsText, STEP_MILKS, stepReason, timedByMilk, type SteamStepDetail } from '#lib/steam/copy.js';
+	import { flowText, milkName, secondsText, stepReason, timedByMilk, type SteamStepDetail } from '#lib/steam/copy.js';
 	import { jugSub } from '#lib/steam/jug.js';
+	import { steamStepOptions } from '#lib/steam/step-options.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 
 	let {
@@ -33,19 +34,14 @@
 		onChooseJug: () => void;
 	} = $props();
 
-	/** The milk a step gets when it is first set by milk: the flat white's. */
-	const NEW_MILK_G = 130;
-
-	/** A steam under 5 s is a purge: it would never count for the step. */
-	const MIN_STEAM_S = 5;
-
+	const { milks: offered, newMilkG, minSteamS } = steamStepOptions();
 	const steam = getSteamMilkStore();
 	const { steamTimeS, steamTempC } = quickControlBounds();
 	const prefs = $derived(getSettingsStore().current);
 	const byMilk = $derived(d.milkG != null);
-	const milk = $derived(d.milk ?? STEP_MILKS[0].value);
+	const milk = $derived(d.milk ?? offered[0].id);
 	/** A milk from a newer Crema stays in the list as it is. */
-	const milks = $derived(STEP_MILKS.some((m) => m.value === milk) ? STEP_MILKS : [...STEP_MILKS, { value: milk, label: milk }]);
+	const milks = $derived([...offered, ...(offered.some((m) => m.id === milk) ? [] : [{ id: milk, name: milk }])].map((m) => ({ value: m.id, label: m.name })));
 	const jug = $derived(jugs.find((j) => j.id === d.vesselId));
 	const worked = $derived(time !== null && timedByMilk(time) ? time : null);
 	const reason = $derived(byMilk && time ? stepReason(d, time, jug?.name ?? null, steam.view?.flowMlS, prefs.weightUnit) : null);
@@ -61,7 +57,7 @@
 			{ value: 'milk', label: 'By milk' },
 			{ value: 'time', label: 'For a time' }
 		]}
-		onChange={(how) => onField({ type: 'milkG', content: { g: how === 'milk' ? NEW_MILK_G : undefined } })}
+		onChange={(how) => onField({ type: 'milkG', content: { g: how === 'milk' ? newMilkG : undefined } })}
 	/>
 </div>
 {#if d.milkG != null}
@@ -94,7 +90,7 @@
 		<span class="ro">≈ {secondsText(worked.seconds ?? 0)}</span>
 		<span class="src long">From your calibration at {flowText(steam.view?.flowMlS)}</span>
 	{:else}
-		<StStepper value={d.steamS ?? machineS} unit="s" min={MIN_STEAM_S} max={steamTimeS.max} onCommit={(s) => onField({ type: 'steamS', content: { s } })} label="Steam time" labelHidden />
+		<StStepper value={d.steamS ?? machineS} unit="s" min={minSteamS} max={steamTimeS.max} onCommit={(s) => onField({ type: 'steamS', content: { s } })} label="Steam time" labelHidden />
 		{#if d.steamS != null}<button class="ss-clear" onclick={() => onField({ type: 'steamS', content: {} })}>Machine’s</button>{:else}<span class="src">Machine’s</span>{/if}
 		{#if !byMilk}<span class="src long">Up to 120 s</span>{/if}
 	{/if}

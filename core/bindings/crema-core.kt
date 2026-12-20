@@ -7972,6 +7972,14 @@ data class MilkDisarm (
 	val at_s: Float
 )
 
+/// A milk a Steam step can name.
+@Serializable
+data class MilkOption (
+	/// Its wire name, the step's `milk`.
+	val id: String,
+	val name: String
+)
+
 /// Where the reading comes from (spec §3.1).
 @Serializable
 enum class ProbeSource(val string: String) {
@@ -11985,6 +11993,19 @@ data class SteamMilkView (
 	val calibrating: SteamCalibrating? = null,
 	/// A recipe's pending Steam step (#856).
 	val step: SteamStepView? = null
+)
+
+/// What the editor of a Steam step offers (#856).
+@Serializable
+data class SteamStepOptions (
+	/// The milks; the first is the default.
+	val milks: List<MilkOption>,
+	/// The milk a step gets when it is first set by milk, grams: the flat
+	/// white's.
+	val newMilkG: Float,
+	/// The shortest steam time, seconds: a shorter steam is a purge and never
+	/// counts for the step.
+	val minSteamS: UInt
 )
 
 /// Who ended a steaming (A11).
