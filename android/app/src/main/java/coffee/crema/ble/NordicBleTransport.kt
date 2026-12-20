@@ -449,6 +449,8 @@ class NordicBleTransport(context: Context) : BleTransport {
             states[handle]?.value = BleTransport.ConnState.DISCONNECTED
             throw c
         }
+        // Discovery and what follows hold the radio alone (#1067).
+        currentCoroutineContext()[AdmittedLink]?.onLinkUp?.invoke()
         onLinkUp()
         awaitServices(handle, peripheral)
     }
