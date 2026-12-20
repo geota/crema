@@ -1488,6 +1488,22 @@ export class CremaApp {
 			return null;
 		}
 	}
+	/**
+	 * Recipe document `docJson` before Start arms it, with the dose this cup
+	 * would give it. Read again when the cup changes; `null` when the core
+	 * can't answer.
+	 */
+	recipeReadyView(docJson: string): RecipeRunView | null {
+		void this.resolvedCup;
+		const s = getSettingsStore().current;
+		try {
+			const request = { doc: JSON.parse(docJson), units: { weight: s.weightUnit, temp: s.tempUnit } };
+			const out = this.core.recipeReadyView?.(JSON.stringify(request));
+			return out ? (JSON.parse(out) as RecipeRunView) : null;
+		} catch {
+			return null;
+		}
+	}
 	/** Whether this app runs recipes on the core (the stage-2 boot), not the old facade. */
 	get localRecipesEnabled(): boolean { return this.localRecipe != null; }
 	/** Whether local recipe input stopped and needs a reload to recover. */

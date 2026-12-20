@@ -421,6 +421,11 @@ export interface CremaCore {
 	 * it reads, never writes. Optional so test fakes needn't carry it.
 	 */
 	pick?(requestJson: string): string;
+	/**
+	 * A recipe not armed yet with the dose this cup would give it: `{ doc,
+	 * units? }` JSON in, a `RecipeRunView` JSON out. Synchronous: it only reads.
+	 */
+	recipeReadyView?(requestJson: string): string;
 	/** Start an armed guided session's clock (the Start tap). */
 	brewSessionBegin(nowMs: number): Promise<CoreOutput>;
 	/** Freeze a running guided session's clock. */
@@ -1532,6 +1537,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		pick(requestJson) {
 			return bridge.pick_json(requestJson);
+		},
+		recipeReadyView(requestJson) {
+			return bridge.recipe_ready_view_json(requestJson);
 		},
 		async brewSessionArm(recipeJson, startOnPour) {
 			return parseOutput(bridge.brew_session_arm(recipeJson, startOnPour));
