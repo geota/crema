@@ -23,8 +23,8 @@ use crate::recipe::{
     step_kind_table,
 };
 use crate::recipe_rules::{
-    RECIPE_STEP_CAP, ResolveCup, ResolvedRecipe, ResolvedStep, ResolvedTarget, StepEnd,
-    resolve_steps,
+    RECIPE_STEP_CAP, ResolveCup, ResolvedBrew, ResolvedRecipe, ResolvedStep, ResolvedTarget,
+    StepEnd, resolve_steps,
 };
 use crate::recipe_validate::{
     IssueTier, RecipeFacts, RecipeIssue, SuggestedName, suggested_name, validate_recipe,
@@ -865,6 +865,10 @@ pub struct RecipeRunView {
     /// back, or back with another zero (#877). `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale_note: Option<RunScaleNote>,
+    /// The hand brew for this cup: its dose and where that came from, its
+    /// water. `None` for a recipe without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brew: Option<ResolvedBrew>,
     /// The current step's id.
     pub current: Option<String>,
     pub steps: Vec<StepView>,
@@ -927,6 +931,7 @@ pub fn recipe_armed_view(
         page: recipe_page(doc),
         weighs_on: recipe_weighs_on(doc),
         scale_note: None,
+        brew: resolved.brew,
         current: steps.first().map(|s| s.id.clone()),
         steps,
         clock: RunClock::default(),

@@ -1,0 +1,1 @@
+- **A hand brew uses the beans you weighed** — on the dose scale, the weight becomes this cup's dose for an armed recipe, and locks when the brew starts. When the recipe's water is a ratio, the water and the pours follow it. In a recipe with two shots, each shot runs its own dose unless you weigh again.

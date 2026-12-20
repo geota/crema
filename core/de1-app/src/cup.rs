@@ -299,6 +299,35 @@ impl CremaCore {
         out
     }
 
+    /// A use that ends no cup took the dose reading `seq` (#861): a recipe's
+    /// shot or hand brew with Shot steps still to come. They run their own
+    /// doses until the next weigh. A no-op for any other reading.
+    pub(crate) fn cup_spend_reading(&mut self, seq: u64, now: Duration) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        let was = self.cup_brew_dose();
+        if let Some(reading) = &mut self.user_session.cup.dose_reading
+            && reading.seq == seq
+            && !reading.spent
+        {
+            reading.spent = true;
+            self.recipe_follow_brew_dose(was);
+            out.events.push(Event::CupChanged);
+            self.refresh_cup_targets(now, &mut out);
+        }
+        out
+    }
+
+    /// The unspent reading the running shot began with, by its place in the
+    /// dose order: a weigh since its start is the next shot's.
+    pub(crate) fn recipe_shot_reading(&self) -> Option<u64> {
+        let shot = self.shot_cup.as_ref()?;
+        let reading = self.user_session.cup.dose_reading.filter(|r| !r.spent)?;
+        self.user_session
+            .cup_reading_at
+            .is_none_or(|at| at <= shot.started_at)
+            .then_some(reading.seq)
+    }
+
     /// The dose scale weighed `g` grams during a shot (#664): held for the
     /// next shot, its place in the dose order taken now.
     pub(crate) fn set_cup_held_reading(
@@ -570,6 +599,7 @@ impl CremaCore {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
         let before = persisted(&self.user_session.cup);
+        let brew_dose = self.cup_brew_dose();
         if let Some(ended) = self.user_session.cup.apply(event) {
             self.cup_ended_at = Some(self.clock);
             out.events.push(Event::CupEnded {
@@ -580,6 +610,7 @@ impl CremaCore {
         if let Some(profile) = self.profile_sync.desired_profile().map(|(p, _)| p.clone()) {
             self.normalize_cup(&profile);
         }
+        self.recipe_follow_brew_dose(brew_dose);
         if persisted(&self.user_session.cup) != before {
             self.cup_normalized_away = None;
             out.events.push(Event::CupChanged);
@@ -808,17 +839,23 @@ impl CremaCore {
         out.commands.extend(o.commands);
     }
 
-    /// A component shot of a recipe: only the run's actual close can end
-    /// its cup. Use the old shot's stop facts, not a change during settle,
+    /// A component shot of a recipe: a kept one uses up the weigh it began
+    /// with (`spent`), and only the run's actual close can end its cup. Use the old shot's stop facts, not a change during settle,
     /// and the reading owned by that run rather than a newer weigh.
     pub(crate) fn cup_recipe_shot_completed(
         &mut self,
         ended: bool,
+        spent: Option<u64>,
         now: Duration,
         out: &mut CoreOutput,
     ) {
         let at_end = self.recipe_cup_at_stop();
         self.shot_cup = None;
+        if let Some(seq) = spent {
+            let o = self.cup_spend_reading(seq, now);
+            out.events.extend(o.events);
+            out.commands.extend(o.commands);
+        }
         if ended {
             self.cup_recipe_end_at(at_end, now, out);
         }
