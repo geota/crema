@@ -55,11 +55,10 @@ describe('RunRows', () => {
 	it('reads the runs of the rows once, in one call, and gives each row its view', async () => {
 		const l = open(one.input.rows, one.input.library, byId(one.input.runs));
 		const id = one.input.rows[0].id;
-		expect(l.rows.hasParts(id)).toBe(false);
+		expect(l.rows.of(id)).toBeNull();
 		await l.settle();
 		expect(l.rows.of(id)?.name).toBe(one.expected[0]!.name);
 		expect(l.rows.of(id)?.parts).toBe(one.expected[0]!.parts);
-		expect(l.rows.hasParts(id)).toBe(true);
 		expect(l.rows.of('shot:none')).toBeNull();
 		// An edit of the row reads nothing again.
 		l.listed.rows = l.listed.rows.map((r) => ({ ...r, metadata: { ...r.metadata, rating: 4 } }) as ShotRow);
@@ -77,17 +76,6 @@ describe('RunRows', () => {
 		l.change();
 		await l.settle();
 		expect(l.rows.of(id)?.name).toBe(one.expected[0]!.name);
-	});
-
-	it('a row scrolled out of the block keeps its height', async () => {
-		const l = open(one.input.rows, one.input.library, byId(one.input.runs));
-		const id = one.input.rows[0].id;
-		await l.settle();
-		expect(l.rows.hasParts(id)).toBe(true);
-		l.listed.rows = [];
-		await l.settle();
-		expect(l.rows.of(id)).toBeNull();
-		expect(l.rows.hasParts(id)).toBe(true);
 	});
 
 	it('a list with no recipe rows asks for nothing', async () => {

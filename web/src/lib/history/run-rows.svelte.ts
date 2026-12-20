@@ -47,8 +47,6 @@ export class RunRows {
 	#runs = $state.raw<ReadonlyMap<string, RunRecordJson>>(new Map());
 	/** Moves when the history changed: every run on screen is read again. */
 	#gen = $state(0);
-	/** Which rows had a parts line, kept as they scroll away, so their height stays. */
-	readonly #tall = new Map<string, boolean>();
 
 	readonly #rows = $derived.by(() => this.#o.rows().filter((s) => s.run != null || !!s.recipeName?.trim()));
 	/** The runs of {@link #rows}, as one string: a row edit doesn't read them again. */
@@ -60,20 +58,12 @@ export class RunRows {
 		const runs = this.#wanted.split('\n').flatMap((id) => this.#runs.get(id) ?? []);
 		try {
 			runRowViews(rows.map(slim), runs, this.#o.library()).forEach((view, i) => {
-				if (!view) return;
-				out.set(rows[i].id, view);
-				this.#tall.set(rows[i].id, !!view.parts);
+				if (view) out.set(rows[i].id, view);
 			});
 		} catch {
 			// The core can't answer: the rows are drawn as they were before runs.
 		}
 		return out;
-	});
-
-	/** The rows with a parts line, as one string: the list places its rows again only when it changes. */
-	readonly #tallKey = $derived.by(() => {
-		void this.#views;
-		return [...this.#tall].flatMap(([id, tall]) => (tall ? [id] : [])).join('\n');
 	});
 
 	constructor(o: RunRowsOptions) {
@@ -110,11 +100,5 @@ export class RunRows {
 	/** What row `id` says about its recipe; null = nothing, or not read yet. */
 	of(id: string): RunRowView | null {
 		return this.#views.get(id) ?? null;
-	}
-
-	/** Row `id` has a parts line. */
-	hasParts(id: string): boolean {
-		void this.#tallKey;
-		return this.#tall.get(id) ?? false;
 	}
 }

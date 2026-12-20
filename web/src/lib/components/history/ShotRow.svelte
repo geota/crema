@@ -36,6 +36,7 @@
 		syncPip = 'local',
 		syncTitle,
 		stacked = false,
+		narrow = false,
 		onclick
 	}: {
 		/** The history row this renders: its summary, no samples. */
@@ -75,6 +76,8 @@
 		 * row has the same height.
 		 */
 		stacked?: boolean;
+		/** Too narrow for a recipe's ratio beside its name. */
+		narrow?: boolean;
 		/** Click handler — selects the shot in normal mode, or toggles its compare-selection in select mode. */
 		onclick: () => void;
 	} = $props();
@@ -212,7 +215,7 @@
 		{/if}
 	</div>
 	<div class="hi-row-metric hi-row-ratio">
-		{#if recipe?.time == null}
+		{#if recipe?.time == null && !(recipe && narrow)}
 			<div class="hi-row-metric-val">{ratioLabel(shot)}</div>
 			<div class="hi-row-metric-l">ratio</div>
 		{/if}

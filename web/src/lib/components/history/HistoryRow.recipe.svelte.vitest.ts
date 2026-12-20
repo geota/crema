@@ -103,3 +103,16 @@ it('a run with no shot says so, with its time in place of the figures', () => {
 		expect(r.textContent).not.toMatch(/yield|ratio/);
 	}
 });
+
+it("a narrow list leaves out a recipe's ratio, and no other row's", () => {
+	const wide = (recipe: RunRowView | null, narrow: boolean): string => {
+		const target = document.body.appendChild(document.createElement('div'));
+		mounted.push(mount(ShotRow, { target, props: { shot: row({ run: RUN }), recipe, narrow, onclick: () => {} } }));
+		flushSync();
+		return target.textContent ?? '';
+	};
+	const recipe = { name: 'Flat white', tags: [] };
+	expect(wide(recipe, true)).not.toContain('ratio');
+	expect(wide(recipe, false)).toContain('ratio');
+	expect(wide(null, true)).toContain('ratio');
+});

@@ -80,6 +80,12 @@ export const ROW_GAP = 2;
  */
 export const STACK_BELOW = 440;
 
+/**
+ * Below this, a recipe's row leaves its ratio out, so its name and steps get
+ * the room. The 480 px list at 1280 px wide is below it.
+ */
+export const RECIPE_RATIO_FROM = 600;
+
 /** The one-line note a row shows: the plan when set, else the tasting notes. */
 export function rowNote(shot: ShotRow): string {
 	return (shot.metadata.nextPlan?.trim() || shot.metadata.notes?.trim() || '').replace(/\s+/g, ' ');
@@ -110,7 +116,10 @@ export function listItems(
 	return out;
 }
 
-/** An item's height in the layout; `parts`: the row has its recipe's parts line. */
+/**
+ * An item's height in the layout. `parts`: room for its recipe's parts line,
+ * kept for every row in a run, so a row doesn't change height once its run is read.
+ */
 export function rowHeight(item: ListItem, phone: boolean, heights: RowHeights = ROW_HEIGHTS, parts = false): number {
 	if (item.kind === 'head') return heights.phone.head;
 	const h = phone ? heights.phone : heights.wide;

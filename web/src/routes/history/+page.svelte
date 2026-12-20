@@ -96,6 +96,7 @@
 		rowSamples,
 		ROW_GAP,
 		setRowHeight,
+		RECIPE_RATIO_FROM,
 		STACK_BELOW,
 		type ListItem
 	} from '#lib/history/list-items.js';
@@ -1812,6 +1813,8 @@
 	const rowSampleItems = $derived(rowSamples(phoneLayout.current));
 	/** The wide rows on two lines: large text for the list's width (#423). */
 	let rowsStacked = $state(false);
+	/** The wide rows are too narrow for a recipe's ratio beside its name. */
+	let rowsNarrow = $state(false);
 </script>
 
 <svelte:head>
@@ -2232,10 +2235,13 @@
 					items={listedItems}
 					keyOf={(it) => it.key}
 					heightOf={(it) =>
-						rowHeight(it, phoneLayout.current, rowHeights, it.kind === 'row' && (!!it.recipe || !!runRows?.hasParts(it.key)))}
+						rowHeight(it, phoneLayout.current, rowHeights, it.kind === 'row' && (!!it.recipe || (!!runRows && it.row.run != null)))}
 					samples={rowSampleItems}
 					onmeasure={(it, h) => setRowHeight(rowHeights, phoneLayout.current, it, h)}
-					ontextwidth={(w) => (rowsStacked = w < STACK_BELOW)}
+					ontextwidth={(w) => {
+						rowsStacked = w < STACK_BELOW;
+						rowsNarrow = w < RECIPE_RATIO_FROM;
+					}}
 					scroller={() => (phoneLayout.current ? pageEl : listEl)}
 					label={rowNoun === 'brew' ? 'Brews' : 'Shots'}
 					setSize={listCount ?? 0}
@@ -2277,6 +2283,7 @@
 									selected={selectedIdSet.has(s.id)}
 									selectionDisabled={selectedIds.length >= COMPARE_MAX}
 									stacked={rowsStacked}
+									narrow={rowsNarrow && !rowsStacked}
 									syncPip={pip.pip}
 									syncTitle={pip.title}
 									onclick={() => (selectMode ? toggleCompareSelection(s.id) : showShot(s.id))}
