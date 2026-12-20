@@ -217,6 +217,9 @@ enum class Setting(
     DOSE_SCALE_FILL_BREW(C, LOC, AP, "doseScaleFillBrew", NONE, null, false, listOf("$VM.setDoseScaleFillBrew(Boolean)"), uiField = "doseScale"),
     GRINDER_ADDRESS(C, LOC, AP, "grinderAddress", NONE, null, false, listOf("GrinderController.forget()"), uiField = "rememberedGrinderAddress"),
     GRINDER_NAME(C, LOC, AP, "grinderName", NONE, null, false, emptyList(), uiField = "rememberedGrinderName"),
+    /** The remembered milk thermometer (#853). */
+    THERMOMETER_ADDRESS(C, LOC, AP, "thermometerAddress", NONE, null, false, listOf("ThermometerController.forget()"), uiField = "rememberedThermometerAddress"),
+    THERMOMETER_NAME(C, LOC, AP, "thermometerName", NONE, null, false, emptyList(), uiField = "rememberedThermometerName"),
     GRINDER_LINKED_ADDRESS(C, LOC, AP, "grinderLinkedAddress", NONE, null, false, emptyList()),
     GRINDER_LINKED_ID(C, LOC, AP, "grinderLinkedId", NONE, null, false, listOf("$VM.linkConnectedGrinder(String?)")),
     DE1_COMPANION_ID(C, LOC, AP, "de1CompanionId", NONE, null, false, emptyList(), uiField = null),
@@ -381,6 +384,8 @@ val SNAPSHOT_META: Set<String> = setOf(
     // The hub's dose follow (#667) and scale role identities are device
     // readouts, never adopted as settings.
     "doseFollow", "doseScale", "brewScale",
+    // The hub's milk probe (#853): a readout, never adopted.
+    "milkProbe",
     // The hub's learned weight estimate (#747): a readout of its model,
     // not a setting, never adopted.
     "retention",

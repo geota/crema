@@ -54,6 +54,10 @@ data class MirroredSettings(
     val doseScale: DoseScaleSnapshot? = null,
     /** The `rev` [doseFollow] came with; reset on each Welcome. */
     val doseRev: Long? = null,
+    /** The hub's milk probe (#853): from a snapshot, or a `MilkProbeUpdate` between snapshots. */
+    val milkProbe: coffee.crema.core.MilkProbeView? = null,
+    /** The `rev` [milkProbe] came with; reset on each Welcome. */
+    val milkProbeRev: Long? = null,
     /** The last pending edit's generation. */
     val generation: Long = 0L,
 ) {
@@ -70,10 +74,15 @@ data class MirroredSettings(
         lastRev = cfg.rev,
     ).let { if (it.isGrinderStale(cfg.rev)) it else it.copy(grinder = cfg.grinder, grinderRev = cfg.rev) }
         .let { if (it.isDoseStale(cfg.rev)) it else it.copy(doseFollow = cfg.doseFollow, doseScale = cfg.doseScale, doseRev = cfg.rev) }
+        .milkProbeApplied(MilkProbeUpdate(cfg.rev, cfg.milkProbe))
 
     /** Apply a hub's dose follow sent on its own (#667), like [grinderApplied]. */
     fun doseFollowApplied(update: DoseFollowUpdate): MirroredSettings =
         if (isDoseStale(update.rev)) this else copy(doseFollow = update.doseFollow, doseScale = update.doseScale, doseRev = update.rev)
+
+    /** Apply a hub's milk probe (#853), from either frame, like [grinderApplied]. */
+    fun milkProbeApplied(update: MilkProbeUpdate): MirroredSettings =
+        if (milkProbeRev != null && update.rev <= milkProbeRev) this else copy(milkProbe = update.milkProbe, milkProbeRev = update.rev)
 
     /** Whether a dose follow numbered [rev] is older than, or the same as, the one shown. */
     fun isDoseStale(rev: Long): Boolean = doseRev != null && rev <= doseRev

@@ -102,6 +102,39 @@ class RelayGrinderPrivacyTest {
         }
     }
 
+    /** #853: a remote shows the hub's view of the milk probe, so the Bengle's
+     *  own sample never crosses; the classic sample beside it still does. */
+    @Test
+    fun `the Bengle's own sample never reaches a remote`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val bengleSample = coffee.crema.ble.De1Uuids.BENGLE_SAMPLE
+            val shotSample = coffee.crema.ble.De1Uuids.SHOT_SAMPLE
+            val (clientEnd, serverEnd) = InMemoryFrameLink.pair()
+            val hub = RelayHub(
+                primaryName = "Kitchen tablet",
+                roster = { listOf(DeviceInfo(de1, "DE1", "de1", "CONNECTED")) },
+                readSource = { _, _, _ -> byteArrayOf(0x42) },
+                isSnapshotChar = { _, _ -> true },
+            )
+            scope.launch { hub.serve(serverEnd, TEST_PEER) }
+            val proxy = ProxyTransport(clientEnd, scope)
+            val handle = withTimeout(2_000) { proxy.scan { it == "DE1" }.first() }.device
+            withTimeout(2_000) { proxy.connect(handle) }
+            val heard = CopyOnWriteArrayList<UUID>()
+            for (c in listOf(bengleSample, shotSample)) {
+                scope.launch { proxy.observe(handle, de1Service, c).collect { heard += c } }
+            }
+            delay(100)
+            hub.onInbound(de1, de1Service, bengleSample, ByteArray(28), atMs = 1)
+            hub.onInbound(de1, de1Service, shotSample, ByteArray(19), atMs = 2)
+            withTimeout(2_000) { while (shotSample !in heard) delay(5) }
+            assertEquals(listOf(shotSample), heard.toList())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     /** The tap neither tees the grinder nor serves a read of it. */
     @Test
     fun `the tap keeps the grinder to itself`() = runBlocking {

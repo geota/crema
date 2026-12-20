@@ -4,14 +4,18 @@ import coffee.crema.ble.De1WriteFailedException
 import coffee.crema.ble.UrgentWriteGate
 import coffee.crema.ble.asDe1WriteFailure
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -80,6 +84,31 @@ class De1WriteBatchTest {
         assertEquals(listOf(1, 2), landed, "the rest of the batch still goes out")
         assertEquals(listOf("De1WriteFailedException"), logged)
         assertTrue(batch.isCompleted && !batch.isCancelled, "the batch itself was not cancelled")
+    }
+
+    /** A stop can come the moment a write's coroutine starts, on another
+     *  thread: the write must be known to the gate by then. This dispatcher
+     *  runs the coroutine where it is started, which is that moment. */
+    @Test
+    fun `a stop arriving as the write starts still drops it`() = runTest {
+        val atOnce = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = block.run()
+        }
+        var dropped = emptyList<String>()
+        var landed = false
+        val result = runCatching {
+            withContext(atOnce) {
+                UrgentWriteGate.preemptible(currentCoroutineContext()[Job], "subscribe") {
+                    dropped = UrgentWriteGate.preempt("a stop")
+                    delay(1) // the GATT call
+                    landed = true
+                }
+            }
+        }
+        assertEquals(listOf("subscribe"), dropped)
+        assertTrue(result.exceptionOrNull() is UrgentWriteGate.WritePreempted, "$result")
+        assertEquals(false, landed)
+        assertEquals(emptyList(), UrgentWriteGate.preempt("a second stop"), "nothing is left registered")
     }
 
     @Test

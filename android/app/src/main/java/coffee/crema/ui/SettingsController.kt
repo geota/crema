@@ -150,6 +150,8 @@ internal class SettingsController(
             companionDeclined = p.companionDeclined,
             rememberedGrinderAddress = p.grinderAddress,
             rememberedGrinderName = p.grinderName,
+            rememberedThermometerAddress = p.thermometerAddress,
+            rememberedThermometerName = p.thermometerName,
             grinderLinkedAddress = p.grinderLinkedAddress,
             grinderLinkedId = p.grinderLinkedId,
             grinderInDevices = p.grinderInDevices,
@@ -315,6 +317,8 @@ internal class SettingsController(
         // The grinder's identity lives in the UI state (GrinderController).
         grinderAddress = uiState().rememberedGrinderAddress,
         grinderName = uiState().rememberedGrinderName,
+        thermometerAddress = uiState().rememberedThermometerAddress,
+        thermometerName = uiState().rememberedThermometerName,
         grinderLinkedAddress = uiState().grinderLinkedAddress,
         grinderLinkedId = uiState().grinderLinkedId,
         grinderInDevices = uiState().grinderInDevices,

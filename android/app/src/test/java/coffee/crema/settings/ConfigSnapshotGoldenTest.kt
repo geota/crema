@@ -65,6 +65,11 @@ class ConfigSnapshotGoldenTest {
             scaleName = "Lunar", capturedAtMs = 1_796_000_000_000L, aboveRange = false,
         ),
         doseScale = DoseScaleSnapshot(connected = true, name = "Lunar"),
+        // #853: the hub core's milk probe.
+        milkProbe = coffee.crema.core.MilkProbeView(
+            status = coffee.crema.core.MilkProbeStatus.Armed, source = coffee.crema.core.ProbeSource.DecentTemp,
+            milkC = 42f, targetC = 60f, path = coffee.crema.core.MilkStopPath.App, firmwarePending = false,
+        ),
         // #678 item 5: the hub's schedule, shown read-only on a remote.
         machineSchedule = coffee.crema.core.MachineSchedule(
             enabled = true,
@@ -253,6 +258,23 @@ class ConfigSnapshotGoldenTest {
         kotlin.test.assertEquals(update, coreJson.decodeFromString(DoseFollowUpdate.serializer(), fixture.toString()))
         // The rev is required, as a snapshot's is.
         assertFailsWith<SerializationException> { coreJson.decodeFromString(DoseFollowUpdate.serializer(), """{"doseFollow":null}""") }
+    }
+
+    /** #853: the milk probe on its own, in a `Frame.MilkProbe` between
+     *  snapshots, and a snapshot from a hub that has none. */
+    @Test
+    fun `the milk probe update is the snapshot's view and a rev`() {
+        val update = MilkProbeUpdate(rev = 10, milkProbe = snapshot.milkProbe)
+        val text = coreJson.encodeToString(MilkProbeUpdate.serializer(), update)
+        Golden.check("config-snapshot/milk-probe-update.json", text)
+        // The core's frame fixture carries the same document.
+        val frame = coreJson.parseToJsonElement(Golden.require("frames/milkProbe.json")).jsonObject
+        kotlin.test.assertEquals(text, (frame["json"] as kotlinx.serialization.json.JsonPrimitive).content)
+        val schema = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        kotlin.test.assertEquals(schema["milkProbe"], coreJson.parseToJsonElement(text).jsonObject["milkProbe"])
+        val old = coreJson.decodeFromString(ConfigSnapshot.serializer(), JsonObject(schema - "milkProbe").toString())
+        kotlin.test.assertNull(old.milkProbe)
+        assertFailsWith<SerializationException> { coreJson.decodeFromString(MilkProbeUpdate.serializer(), """{"milkProbe":null}""") }
     }
 
     companion object {

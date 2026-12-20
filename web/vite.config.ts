@@ -94,7 +94,8 @@ function pwaOptions(): PwaOptions {
 		// The wasm bundles exceed Workbox's 2 MiB default cache limit. In 2.x this
 		// is a top-level option (it is dropped from `generateSW`), and a file over
 		// it fails the build instead of silently missing from the precache.
-		maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+		// The core's wasm reached 8 MiB in December 2026 (2.7 MB gzipped).
+		maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
 		// Full web app manifest. `theme_color` / `background_color` match the
 		// daisyUI `coffee` theme's base so the splash and chrome blend in.
 		manifest: {
