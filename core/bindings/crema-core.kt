@@ -14911,7 +14911,7 @@ enum class SaverChange(val string: String) {
 	/// Show the saver.
 	@SerialName("raise")
 	Raise("raise"),
-	/// Hide it: the machine woke by someone's hand.
+	/// Hide it: someone woke the machine, or a shot or flow began.
 	@SerialName("dismiss")
 	Dismiss("dismiss"),
 }

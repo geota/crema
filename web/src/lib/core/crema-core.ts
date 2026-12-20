@@ -13816,7 +13816,7 @@ export enum SaverChange {
 	Keep = "keep",
 	/** Show the saver. */
 	Raise = "raise",
-	/** Hide it: the machine woke by someone's hand. */
+	/** Hide it: someone woke the machine, or a shot or flow began. */
 	Dismiss = "dismiss",
 }
 

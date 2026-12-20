@@ -3,6 +3,7 @@ package coffee.crema.ui
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.core.NotificationSource
+import coffee.crema.core.WriteTarget
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,6 +106,34 @@ class PresenceVmTest {
         assertFalse(vm.ui.value.saverVisible)
     }
 
+    /** [code] begins at the DE1 while the saver the idle clock raised shows. */
+    private fun dismissedBy(code: Int) {
+        val vm = build()
+        state(vm, IDLE)
+        vm.setScreensaverAfterMin(1)
+        VmHarness.idle()
+        VmHarness.advance(60_000)
+        assertTrue(vm.ui.value.saverVisible, "the idle clock raised it")
+        val asked = mutableListOf<String>()
+        vm.de1WritesForTest = { target, bytes, _ -> if (target == WriteTarget.De1RequestedState) asked += bytes.toList().toString() }
+        state(vm, code)
+        assertFalse(vm.ui.value.saverVisible, "it goes as the flow begins")
+        state(vm, IDLE)
+        assertFalse(vm.ui.value.saverVisible, "and stays away as it ends")
+        assertTrue(asked.isEmpty(), "no state is asked of the DE1: $asked")
+        // The idle clock counts from the flow, as it did.
+        VmHarness.advance(60_000)
+        assertTrue(vm.ui.value.saverVisible)
+    }
+
+    @Test fun `a shot begun at the DE1 dismisses the saver`() = dismissedBy(ESPRESSO)
+
+    @Test fun `steam begun at the DE1 dismisses the saver`() = dismissedBy(STEAM)
+
+    @Test fun `hot water begun at the DE1 dismisses the saver`() = dismissedBy(HOT_WATER)
+
+    @Test fun `a flush begun at the DE1 dismisses the saver`() = dismissedBy(FLUSH)
+
     @Test
     fun `the active display deadline follows new activity and shortened settings`() {
         val vm = build()
@@ -134,5 +163,9 @@ class PresenceVmTest {
     private companion object {
         const val SLEEP = 0
         const val IDLE = 2
+        const val ESPRESSO = 4
+        const val STEAM = 5
+        const val HOT_WATER = 6
+        const val FLUSH = 15
     }
 }
