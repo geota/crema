@@ -534,6 +534,14 @@ class RecipeRunVmTest {
         val row = VmHarness.rows(vm).first { it.run != null }
         assertEquals(offer.stepId, row.run!!.jsonObject.getValue("stepId").jsonPrimitive.content)
 
+        // While the DE1 steams it is refused, a message only (#1187).
+        val later = at + 13_000uL
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(5, 5), later)
+        assertFalse(VmHarness.onMain("detach while steaming") { vm.recipeRun.detach() }, "refused")
+        VmHarness.idleUntil("the refusal") { vm.ui.value.userMessages.any { "Finish steaming first" in it } }
+        assertFalse(run(vm).stopped, "a refused detach doesn't stop the route")
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), later + 1_000uL)
+
         assertTrue(VmHarness.onMain("detach") { vm.recipeRun.detach() })
         assertFalse(run(vm).stopped)
         VmHarness.idleUntil("detached") { VmHarness.rows(vm).firstOrNull { it.id == row.id }?.run == null }

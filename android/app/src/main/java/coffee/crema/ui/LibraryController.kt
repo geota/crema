@@ -713,7 +713,9 @@ class LibraryController(
             refused = { it is coffee.crema.core.CremaException })
 
     /** "↺ Not part of this recipe" (§3.9): take [shotId], the flow of the
-     * offered machine step, out of the run. Its row stays; its run link goes. */
+     * offered machine step, out of the run. Its row stays; its run link goes.
+     * The core refuses before it changes anything ("Finish steaming first"):
+     * `{"refused": message}`, and the route goes on. */
     internal suspend fun recipeDetach(runId: String, stepId: String, shotId: String, monoMs: Long, atMs: Long): JsonObject =
         recipeTransition("detach:$runId:$stepId", atMs, { it }, request = { cut ->
             buildJsonObject {
@@ -722,7 +724,8 @@ class LibraryController(
                 put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "detach") })
                 put("shotId", shotId)
             }.toString()
-        }, apply = { _, input -> bridge.recipeDetachLocalJson(input) })
+        }, apply = { _, input -> bridge.recipeDetachLocalJson(input) },
+            refused = { it is coffee.crema.core.CremaException })
 
     /** Checkpoint the live native session (the cup and the run) in history:
      * after a cup change on an attributed run, and after a genuine reset/lost

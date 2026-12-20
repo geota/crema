@@ -438,13 +438,14 @@ internal class RecipeRunController(
         val offer = view.detachOffer ?: return@userOp false
         if (wallClock() >= offer.untilMs) return@userOp refuse("Too late to take it out of this recipe")
         // The core takes it only on the run still open (a finished run's
-        // offer is refused, and a refusal here would stop the route).
+        // offer is refused).
         if (!detachTakes(view)) return@userOp refuse("That run has ended")
         val shotId = library.historyRows().firstOrNull { row ->
             val run = row.run as? JsonObject
             run?.get("runId")?.jsonPrimitive?.content == offer.runId && run["stepId"]?.jsonPrimitive?.content == offer.stepId
         }?.id ?: return@userOp refuse("Couldn't find that shot")
-        library.recipeDetach(offer.runId, offer.stepId, shotId, mono(), wallClock())
+        val result = library.recipeDetach(offer.runId, offer.stepId, shotId, mono(), wallClock())
+        (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it) }
         notify("Taken out of this recipe")
         true
     }
