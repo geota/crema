@@ -144,6 +144,28 @@ class EraseAllDataTest {
         VmHarness.end(store)
     }
 
+    /** #853's review: a paired thermometer is forgotten too, so no later save
+     *  writes its address back. */
+    @Test
+    fun eraseForgetsThePairedThermometer() {
+        RemoteFixture.writePrefs(coffee.crema.settings.AppPrefs(thermometerAddress = "AA:BB:CC:DD:EE:31", thermometerName = "Decent Temp 01"))
+        val store = ViewModelStore()
+        try {
+            val vm = VmHarness.build(store)
+            VmHarness.awaitStartupLoaded(vm)
+            assertEquals("AA:BB:CC:DD:EE:31", vm.ui.value.rememberedThermometerAddress, "control: paired")
+            val erased = vm.eraseAll()
+            VmHarness.onMain("the erase finished") { erased.join() }
+            assertEquals(null to null, vm.ui.value.rememberedThermometerAddress to vm.ui.value.rememberedThermometerName)
+            vm.setBaristaName("Sam Placeholder")
+            VmHarness.idleUntil("a later save") { RemoteFixture.savedPrefs().baristaName == "Sam Placeholder" }
+            val saved = RemoteFixture.savedPrefs()
+            assertEquals(null to null, saved.thermometerAddress to saved.thermometerName)
+        } finally {
+            VmHarness.end(store)
+        }
+    }
+
     /**
      * #760: memory is wiped and the user leaves before the disk half ends.
      * The ViewModel's scope ends with the stores still on disk; the erase

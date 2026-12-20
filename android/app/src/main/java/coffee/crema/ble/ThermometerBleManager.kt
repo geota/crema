@@ -8,7 +8,9 @@ import coffee.crema.core.ThermometerUuids
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -21,7 +23,9 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -93,8 +97,8 @@ class ThermometerBleManager(
     var answering: Pair<String, String>? = null
         private set
 
-    /** Orders a session's calls into the core and its [streams] against the
-     *  end of that session on another thread: none may land after it. */
+    /** Orders a session's calls into the core, its [streams] and [answering]
+     *  against the end of that session on another thread: none may land after it. */
     private val linkLock = Any()
 
     /** This link's notification streams (temperature, battery). */
@@ -300,9 +304,13 @@ class ThermometerBleManager(
     private fun stream(link: CoroutineScope, device: BleTransport.DeviceHandle, service: UUID, char: UUID, source: NotificationSource) {
         transport.observe(device, service, char)
             .onEach {
-                val name = advertisedName
-                if (source == NotificationSource.THERMOMETER_NOTIFY && this.device === device && name != null) {
-                    answering = device.address to name
+                if (source == NotificationSource.THERMOMETER_NOTIFY) {
+                    val answer = advertisedName?.let { name -> device.address to name }
+                    // With the end of the session under one lock: a reading
+                    // already here when the user forgets it sets nothing.
+                    synchronized(linkLock) {
+                        if (link.isActive && this.device === device) answering = answer
+                    }
                 }
                 feedCore(source, it.data, it.atMs)
             }
@@ -350,7 +358,12 @@ class ThermometerBleManager(
             dropCoreThermometer()
         }
         leaveRecording()
-        if (d != null) scope.launch { transport.disconnect(d) }
+        // Told even when [close] ends the scope right after.
+        if (d != null) {
+            scope.launch(start = CoroutineStart.ATOMIC) {
+                withContext(NonCancellable) { withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) { transport.disconnect(d) } }
+            }
+        }
         _state.value = State.DISCONNECTED
     }
 
@@ -390,6 +403,9 @@ class ThermometerBleManager(
         const val MISMATCH_MESSAGE = "This doesn't look like a milk thermometer"
 
         private const val BATTERY_READ_TIMEOUT_MS = 3_000L
+
+        /** A transport closed meanwhile may never answer the disconnect. */
+        private const val DISCONNECT_TIMEOUT_MS = 10_000L
 
         /** The capture `src` labels, as the core's own capture names them. */
         private fun captureSrc(source: NotificationSource): String =

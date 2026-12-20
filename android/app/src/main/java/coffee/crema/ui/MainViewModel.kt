@@ -5430,7 +5430,9 @@ class MainViewModel @JvmOverloads constructor(
         lane.post { runCatching { bridge.loadFlowCalibrationJson(null) } }
         // And no learned warm-ups (#671).
         lane.post { runCatching { bridge.loadWarmupModelJson(null) } }
-        // Nor learned thermometer leads (#853).
+        // Nor learned thermometer leads (#853), nor the thermometer itself: a
+        // later save would write its address back.
+        thermometerController.forget()
         lane.post { runCatching { bridge.loadMilkLeadJson(null) } }
         // This cup goes with the rest (#662): the core starts an empty one.
         lane.post { runCatching { lane.applyJson(bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong())) } }

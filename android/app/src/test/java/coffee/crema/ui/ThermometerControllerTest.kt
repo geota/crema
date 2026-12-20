@@ -374,6 +374,29 @@ class ThermometerControllerTest {
         assertNull(ui.value.rememberedThermometerAddress)
     }
 
+    /** Forget lands while the collector already handles the next reading, with
+     *  the core's answer to the first one still on its way. */
+    @Test
+    fun `a Forget between a reading's arrival and its bookkeeping sticks`() {
+        val c = controller()
+        fake.advertising += DECENT
+        c.connect()
+        until("the link") { linked() }
+        var forgot = false
+        fake.reads(20.0)
+        fake.reads(20.5)
+        var seen = 0
+        fake.onDelivered = {
+            // The collector has the second reading and looks at its device.
+            if (++seen == 2) DECENT.onNextAddressRead = { c.forget(); forgot = true }
+        }
+        pass(60_000)
+        assertTrue(forgot, "control: it ran in the collector")
+        assertTrue("Thermometer ready: Decent Temp" in log, "control: the first reading counted")
+        assertNull(manager.answering)
+        assertNull(ui.value.rememberedThermometerAddress)
+    }
+
     @Test
     fun `one ended during a firmware flash stays off after it`() {
         val c = controller()
@@ -417,8 +440,8 @@ class ThermometerControllerTest {
         c.close()
         dispatcher.scheduler.runCurrent()
         assertNull(views.last().milkC, "gone from the core")
+        assertEquals(listOf(DECENT.address), fake.disconnects.toList(), "the transport is told")
         views.clear()
-        fake.drop()
         fake.reads(50.0)
         fake.advertising += DECENT
         c.kickReconnect(ReconnectTrigger.FOREGROUND)

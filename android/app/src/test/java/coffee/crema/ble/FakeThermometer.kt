@@ -22,7 +22,15 @@ class FakeThermometer(
     /** The services discovery reports, by device address. */
     private val services: Map<String, List<String>> = mapOf(DECENT.address to listOf(DECENT_SERVICE), DECENT_2.address to listOf(DECENT_SERVICE), MEATER.address to listOf(MEATER_SERVICE)),
 ) : BleTransport {
-    class Handle(override val address: String, override val name: String) : BleTransport.DeviceHandle
+    class Handle(address: String, override val name: String) : BleTransport.DeviceHandle {
+        /** Runs once, when the address is next read. */
+        @Volatile var onNextAddressRead: (() -> Unit)? = null
+        override val address: String = address
+            get() {
+                onNextAddressRead?.also { onNextAddressRead = null }?.invoke()
+                return field
+            }
+    }
 
     val clock = AtomicLong(1_000)
     /** Connects made, in order, by address. */
@@ -38,6 +46,8 @@ class FakeThermometer(
     @Volatile var resolvesByAddress = true
     /** While set, a connect waits on it: a thermometer that is slow to answer. */
     @Volatile var connectGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    /** Runs as a notification is handed to its collector. */
+    @Volatile var onDelivered: () -> Unit = {}
     /** Who advertises, in order. */
     val advertising = CopyOnWriteArrayList<Handle>()
 
@@ -63,7 +73,7 @@ class FakeThermometer(
     }
     override fun connectionState(device: BleTransport.DeviceHandle): StateFlow<BleTransport.ConnState> = state(device.address)
     override fun observe(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): Flow<BleTransport.Notification> =
-        sent.filter { (address, n) -> address == device.address && n.characteristic == characteristic }.map { it.second }
+        sent.filter { (address, n) -> address == device.address && n.characteristic == characteristic }.map { it.second.also { onDelivered() } }
     override suspend fun enableNotifications(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID) {
         enabled += characteristic
     }
