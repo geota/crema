@@ -155,7 +155,9 @@ pub struct ProfileEditorBounds {
 /// The recipe editor's ranges, a step's fields and a hand brew's: what
 /// both shells' steppers take, and what a recipe import fits a file's
 /// values to (#1240). Each is the wider of the two shells' former ranges,
-/// so no recipe either one saved falls outside it.
+/// except where a field reaches the DE1: there it stops at what the core
+/// already sends or clamps for the machine (the shot's dose and yield, the
+/// Water step's amount, steam). A saved recipe is never rewritten to it.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -211,13 +213,27 @@ pub fn recipe_editor_bounds() -> RecipeEditorBounds {
         brew_temp_c: range(0.0, MAX_TEMPERATURE_C, 1.0),
         pour_g: range(1.0, 3000.0, 5.0),
         wait_s: range(0.0, 43_200.0, 5.0),
-        shot_dose_g: range(1.0, 40.0, 0.1),
-        shot_yield_g: range(1.0, 500.0, 1.0),
+        // A brew override's dose: the Quick Controls dose stepper's range
+        // (`effective_profile`).
+        shot_dose_g: q.dose_g.clone(),
+        // A brew override's yield floor; the top is the editors' own.
+        shot_yield_g: range(q.override_yield_g.min, 500.0, 1.0),
         shot_yield_ratio: range(0.5, 20.0, 0.1),
         shot_temp_offset_c: range(-10.0, 10.0, 0.5),
         shot_preinf_s: range(0.0, 60.0, 1.0),
-        water_g: range(5.0, 500.0, 5.0),
-        water_times_shot: range(0.5, 20.0, 0.5),
+        // What the hot water dose takes (one byte on the wire), as
+        // `hot_water` clamps it.
+        water_g: range(
+            crate::hot_water::HOT_WATER_MIN_ML,
+            crate::hot_water::HOT_WATER_MAX_ML,
+            5.0,
+        ),
+        // The hot water ratio's range.
+        water_times_shot: range(
+            crate::hot_water::HOT_WATER_RATIO_MIN,
+            crate::hot_water::HOT_WATER_RATIO_MAX,
+            0.5,
+        ),
         water_temp_c: range(40.0, MAX_TEMPERATURE_C, 1.0),
         milk_g: range(10.0, 1000.0, 5.0),
         finish_c: range(40.0, 75.0, 1.0),

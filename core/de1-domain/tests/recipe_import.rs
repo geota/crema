@@ -1337,7 +1337,7 @@ fn an_unreadable_grinder_setting_is_said() {
 fn changed(p: &ImportPreview) -> Vec<(String, String, String)> {
     p.rows
         .iter()
-        .filter(|r| r.ours.contains("the editor takes") || r.ours.starts_with("off: the heater"))
+        .filter(|r| r.ours.contains("Crema takes") || r.ours.starts_with("off: the heater"))
         .map(|r| (r.what.clone(), r.theirs.clone(), r.ours.clone()))
         .collect()
 }
@@ -1362,12 +1362,8 @@ fn an_import_keeps_steps_inside_the_editors_bounds_and_says_so() {
     assert_eq!(
         changed(&p),
         [
-            row("Step 1 milk", "5 g", "10 g: the least the editor takes"),
-            row(
-                "Step 1 steam time",
-                "121 s",
-                "120 s: the most the editor takes"
-            ),
+            row("Step 1 milk", "5 g", "10 g: the least Crema takes"),
+            row("Step 1 steam time", "121 s", "120 s: the most Crema takes"),
             row(
                 "Step 1 steam heater",
                 "130 \u{b0}C",
@@ -1376,14 +1372,10 @@ fn an_import_keeps_steps_inside_the_editors_bounds_and_says_so() {
             row(
                 "Step 2 temperature",
                 "30 \u{b0}C",
-                "40 \u{b0}C: the least the editor takes"
+                "40 \u{b0}C: the least Crema takes"
             ),
-            row("Step 2 water", "900 g", "500 g: the most the editor takes"),
-            row(
-                "Step 3 time",
-                "50000 s",
-                "43200 s: the most the editor takes"
-            ),
+            row("Step 2 water", "900 g", "250 g: the most Crema takes"),
+            row("Step 3 time", "50000 s", "43200 s: the most Crema takes"),
         ]
     );
     let r = serde_json::to_value(recipe_import_apply(&p, &choices()).unwrap()).unwrap();
@@ -1397,7 +1389,7 @@ fn an_import_keeps_steps_inside_the_editors_bounds_and_says_so() {
         ),
         (&json!(120.0), &json!(10.0), &json!(0.0), &json!(60.0))
     );
-    assert_eq!(s[1]["amount"]["value"], 500.0);
+    assert_eq!(s[1]["amount"]["value"], 250.0);
     assert_eq!(s[2]["durationS"], 43200);
     assert_eq!(
         (&s[3]["steamS"], &s[3]["steamTempC"]),
@@ -1418,7 +1410,7 @@ fn an_import_keeps_steps_inside_the_editors_bounds_and_says_so() {
         [row(
             "Step 2 steam time",
             "300 s",
-            "120 s: the most the editor takes"
+            "120 s: the most Crema takes"
         )]
     );
     assert_eq!(p.steps[1]["steamS"], 120.0);
@@ -1441,12 +1433,12 @@ fn an_import_keeps_its_profiles_inside_the_editors_bounds() {
             row(
                 "\u{201c}Example profile\u{201d} step 1 target",
                 "14 bar",
-                "12 bar: the most the editor takes"
+                "12 bar: the most Crema takes"
             ),
             row(
                 "\u{201c}Example profile\u{201d} step 1 temperature",
                 "110 \u{b0}C",
-                "100 \u{b0}C: the most the editor takes"
+                "105 \u{b0}C: the most Crema takes"
             ),
         ]
     );
@@ -1454,9 +1446,9 @@ fn an_import_keeps_its_profiles_inside_the_editors_bounds() {
     let saved = &r.profiles[0];
     assert_eq!(
         (saved.segments[0].target, saved.segments[0].temp),
-        (12.0, 100.0)
+        (12.0, 105.0)
     );
-    assert_eq!(saved.brew_temp, 100.0);
+    assert_eq!(saved.brew_temp, 105.0);
     assert_eq!(saved.tank_temperature_c, 0.0, "0 = keep the machine's");
 
     // Inside the ranges, or off by a file's rounding: nothing is said or
@@ -1470,9 +1462,9 @@ fn an_import_keeps_its_profiles_inside_the_editors_bounds() {
     assert!(changed(&p).is_empty(), "{:?}", p.rows);
 }
 
-/// #1240 with Decent's own tea profile (105 °C, above the editor's 100): a
-/// recipe that embeds it still finds the built-in, matched as the file has
-/// it, and says nothing of a change it doesn't make.
+/// #1240 with Decent's own tea profile (105 °C, above what the editor
+/// types): a recipe that embeds it still finds the built-in, matched as the
+/// file has it, and a copy of it keeps its 105 °C.
 #[test]
 fn a_profile_crema_has_matches_before_it_is_fitted() {
     let ours: Vec<de1_domain::crema_profile::CremaProfile> =
@@ -1497,14 +1489,35 @@ fn a_profile_crema_has_matches_before_it_is_fitted() {
     let r = recipe_import_apply(&p, &choices()).unwrap();
     assert!(r.profiles.is_empty(), "no copy is added");
 
-    // Without it here, the copy added is fitted, and the preview says so.
+    // Without it here, the copy added keeps its 105 °C: nothing to say.
     let p =
         recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
-    assert!(
-        changed(&p)
-            .iter()
-            .any(|(what, theirs, _)| what.ends_with("temperature") && theirs == "105 \u{b0}C"),
-        "{:#?}",
-        p.rows
-    );
+    assert!(changed(&p).is_empty(), "{:#?}", p.rows);
+    let r = recipe_import_apply(&p, &choices()).unwrap();
+    assert!(r.profiles[0].segments.iter().any(|s| s.temp == 105.0));
+
+    // A profile of yours past what an import keeps (110 °C) is still found as
+    // yours: matched as the file has it, before fitting, and nothing to say.
+    let mut hot = ours.clone();
+    hot.id = "profile:example-hot-tea".into();
+    hot.name = "Example hot tea".into();
+    for s in hot.segments.iter_mut().filter(|s| s.temp > 100.0) {
+        s.temp = 110.0;
+    }
+    let file = json!({"id": 1, "name": "Example tea", "profileTitle": "Example hot tea",
+        "profileJson": de1_domain::export_profile_file(std::slice::from_ref(&hot)).unwrap()});
+    let library = ImportLibraryFacts {
+        profiles: vec![hot.clone()],
+        ..Default::default()
+    };
+    let p = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+    let m = p.matches.iter().find(|m| m.key == "profile").unwrap();
+    assert_eq!(m.suggested_id.as_deref(), Some(hot.id.as_str()));
+    assert!(changed(&p).is_empty(), "{:#?}", p.rows);
+    // Without it here, the copy added is kept at 105 °C, and the preview says so.
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert!(!changed(&p).is_empty(), "{:#?}", p.rows);
+    let r = recipe_import_apply(&p, &choices()).unwrap();
+    assert!(r.profiles[0].segments.iter().all(|s| s.temp <= 105.0));
 }

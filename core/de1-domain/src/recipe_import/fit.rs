@@ -1,6 +1,7 @@
 //! An import keeps a file's values inside the editors' own ranges (#1240):
 //! the recipe's steps and hand brew ([`recipe_editor_bounds`]) and the
-//! profiles it brings ([`profile_editor_bounds`]). A value outside is moved
+//! profiles it brings ([`profile_editor_bounds`], with steps up to 105 °C as
+//! Decent's own profiles have). A value outside is moved
 //! to the nearest end, and the preview says so with the old and the new
 //! value, so an import never stores what the editor wouldn't let you type.
 //!
@@ -18,6 +19,10 @@ use crate::cup_lines::{num, temp, weight};
 use crate::hot_water::StepRange;
 use crate::profile::{ExitMetric, Pump};
 use crate::recipe_view::ViewUnits;
+
+/// The hottest profile step an import keeps, °C: Decent's own profiles'
+/// (#1240).
+const IMPORT_MAX_SEGMENT_TEMP_C: f32 = 105.0;
 
 /// How far outside a range a value may be and still be in it.
 const NOISE: f32 = 0.001;
@@ -64,11 +69,11 @@ impl Fitter<'_> {
     fn said(&mut self, what: &str, from: f32, to: f32, unit: Unit) {
         let to_shown = show(to, unit, self.units);
         let ours = if to > from {
-            format!("{to_shown}: the least the editor takes")
+            format!("{to_shown}: the least Crema takes")
         } else if to == 0.0 {
             "off: the heater doesn\u{2019}t go that low".to_owned()
         } else {
-            format!("{to_shown}: the most the editor takes")
+            format!("{to_shown}: the most Crema takes")
         };
         self.rows.push(ImportRow::new(
             ImportRowKind::Warn,
@@ -225,6 +230,12 @@ pub(super) fn fit_draft(d: &mut Draft, units: &ViewUnits) {
 /// The profile editor's ranges on `p`.
 fn fit_profile(f: &mut Fitter<'_>, p: &mut CremaProfile) {
     let b = profile_editor_bounds();
+    // Decent's own tea and cleaning profiles step at 105 °C, which the DE1
+    // takes: a profile keeps it, though the editor types up to 100.
+    let segment_temp = StepRange {
+        max: IMPORT_MAX_SEGMENT_TEMP_C,
+        ..b.segment_temp_c.clone()
+    };
     let said = f.rows.len();
     let name = p.name.clone();
     let what = |field: &str| format!("\u{201c}{name}\u{201d} {field}");
@@ -254,12 +265,7 @@ fn fit_profile(f: &mut Fitter<'_>, p: &mut CremaProfile) {
         };
         s.target = f.fit(&what("target"), s.target, target, unit);
         s.time = f.fit(&what("time"), s.time, &b.segment_time_s, Unit::Seconds);
-        s.temp = f.fit(
-            &what("temperature"),
-            s.temp,
-            &b.segment_temp_c,
-            Unit::Celsius,
-        );
+        s.temp = f.fit(&what("temperature"), s.temp, &segment_temp, Unit::Celsius);
         let volume = f32::from(s.volume_limit_ml);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         {
