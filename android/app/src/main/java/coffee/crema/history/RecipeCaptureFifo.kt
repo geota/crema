@@ -1,6 +1,7 @@
 package coffee.crema.history
 
 import coffee.crema.core.CremaBridge
+import coffee.crema.core.CremaException
 import coffee.crema.core.RecipeShotHandoff
 import coffee.crema.core.ShotCaptureContext
 import coffee.crema.core.recipeEntrySessionCaptureJson
@@ -73,7 +74,7 @@ internal class RecipeCaptureFifo(
 
     private fun acknowledge(receipt: RecipeCaptureCut.Receipt) {
         val held = pending ?: return // recovery after process death cannot synthesize Undo
-        check(held.item?.raw == receipt.item.raw) { "Recovered capture does not match the pending FIFO head" }
+        check(held.item?.sourceId == receipt.item.sourceId) { "Recovered capture does not match the pending FIFO head" }
         if (held is Pending.Shot) {
             val proof = receipt.abortProof
             if (proof == null) held.handle.close()
@@ -192,14 +193,30 @@ internal class RecipeCaptureFifo(
                     cut.prepareUnowned(Json.parseToJsonElement(raw).jsonObject, head.atMs, head.entry.id)
                 }
                 is Pending.Shot -> {
-                    val raw = head.frozen ?: head.handle.prepareCaptureJson(
-                        cut.facts(head.context.fallbackDoseG).toString(),
-                    ).also { head.frozen = it }
+                    val raw = head.frozen ?: run {
+                        val facts = cut.facts(head.context.fallbackDoseG).toString()
+                        try { head.handle.prepareCaptureJson(facts) } catch (e: CremaException) {
+                            // The core can't cut it and never will (#1187): set
+                            // aside, its shot kept as a plain one.
+                            val snapshot = Json.parseToJsonElement(head.handle.snapshotJson()).jsonObject.getValue("shot").jsonObject
+                            setAside(cut, head, e, stateOnly = false)
+                            head.handle.close()
+                            pending = Pending.Unowned(head.entry, RecipeOrdinaryShot(JsonObject(snapshot - "run" - "recipeName").toString(), head.context))
+                            continue
+                        }
+                    }.also { head.frozen = it }
                     cut.prepare(Json.parseToJsonElement(raw).jsonObject, head.atMs, head.entry.id)
                 }
                 is Pending.Session -> {
-                    val raw = head.frozen ?: recipeEntrySessionCaptureJson(head.entry.core, cut.facts().toString())
-                        .also { check(it != "null") { "Recipe session entry has no capture" }; head.frozen = it }
+                    val raw = head.frozen ?: run {
+                        val facts = cut.facts().toString()
+                        try { recipeEntrySessionCaptureJson(head.entry.core, facts) } catch (e: CremaException) {
+                            setAside(cut, head, e, stateOnly = true)
+                            inbox.remove(head.entry.id)
+                            pending = null
+                            continue
+                        }
+                    }.also { check(it != "null") { "Recipe session entry has no capture" }; head.frozen = it }
                     cut.prepare(Json.parseToJsonElement(raw).jsonObject, head.atMs, head.entry.id)
                 }
             }.also { head.item = it }
@@ -209,6 +226,9 @@ internal class RecipeCaptureFifo(
             done += receipt
         }
     }
+
+    private fun setAside(cut: RecipeCaptureCut, head: Pending, e: CremaException, stateOnly: Boolean) = cut.setAside(
+        head.entry.id, head.atMs, e.message ?: "Refused", Json.parseToJsonElement(head.entry.raw), stateOnly)
 
     /** The future UI owner uses the original proof, not a stored row or current bag lookup. */
     fun discardProof(): JsonObject? = undo?.proof.takeIf { canKeepDiscard }
@@ -231,7 +251,7 @@ internal class RecipeCaptureFifo(
         val capture = result.getValue("capture")
         val kept = if (capture != JsonNull) {
             val receipt = if (recovered != null) {
-                check(held.item?.raw == recovered.item.raw) { "Recovered Keep does not match the original result" }
+                check(held.item?.sourceId == recovered.item.sourceId) { "Recovered Keep does not match the original result" }
                 recovered
             } else {
                 val item = held.item ?: cut.prepare(capture.jsonObject, held.atMs).also { held.item = it }

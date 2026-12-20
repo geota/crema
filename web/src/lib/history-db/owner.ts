@@ -795,6 +795,7 @@ class Owner {
 					if (applied.outcome === 'done') this.#notify(applied.written.change);
 					return applied;
 				}
+				if (req.name === 'recipeCaptureGiveBack') await this.#requireRecipeJournal(req.arg as import('./recipe-capture.js').CaptureItem);
 				if (req.name === 'recipeUnownedRow') return this.#unownedRow(db, req.arg as import('./recipe-capture.js').UnownedItem);
 				if (req.name === 'recipeCaptureAckGround' || req.name === 'recipeCaptureEffects') {
 					await this.#requireRecipeJournal((req.arg as { item: import('./recipe-capture.js').CaptureItem }).item);

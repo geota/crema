@@ -579,6 +579,27 @@ impl HistoryDb {
         })
     }
 
+    /// Recovery only: give back the sequence a refusal of this exact envelope
+    /// consumed, so it can be sent once more (#1187). False when nothing
+    /// proves that it never landed.
+    #[wasm_bindgen(js_name = recipeCaptureGiveBack)]
+    pub fn recipe_capture_give_back(&self, item_json: &str) -> Promise {
+        let item = match parse::<RecipeCaptureJournalItem>(item_json) {
+            Ok(item) => item,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| s.give_back_refused_recipe_capture(&item))
+    }
+
+    /// What to keep of a capture the store refused, as JSON
+    /// (`{"rowJson","debit"}`, the unowned delivery's shape): its shot with no
+    /// recipe, so a refusal never costs a shot (#1187).
+    #[wasm_bindgen(js_name = recipeCapturePlain)]
+    pub fn recipe_capture_plain(&self, item_json: &str) -> Result<String, JsValue> {
+        let item: RecipeCaptureJournalItem = parse(item_json)?;
+        self.sync(|s| s.plain_recipe_capture(&item))
+    }
+
     /// Exact library CAS, called under the shell's exclusive local gate.
     #[wasm_bindgen(js_name = recipeCaptureEffects)]
     pub fn recipe_capture_effects(&self, input_json: &str) -> Result<String, JsValue> {

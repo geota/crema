@@ -25,6 +25,7 @@ use crate::capture::{
     CaptureAuthority, CaptureCheckpoint, OpenRunProjection, OwnedShot, OwnerRelease,
     RecipeCaptureBagUpdate, RecipeCaptureCommit, RecipeCaptureDelivery, RecipeCaptureEffectMarker,
     RecipeCaptureGroupEvidence, RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
+    RecipeCapturePlain, RecipePlainDebit, RecipePlainPart,
 };
 
 /// The RPC that actually landed the immutable payload. A later payload-only
@@ -660,6 +661,20 @@ fn active_release_rows(
     Ok(patches)
 }
 
+/// `debit` when it is for `shot`'s own bag, never another's.
+fn own_debit(
+    debit: Option<RecipePlainDebit>,
+    shot: &Value,
+    left_out: &mut Vec<String>,
+) -> Option<RecipePlainDebit> {
+    let debit = debit?;
+    if shot.pointer("/bean/beanId").and_then(Value::as_str) == Some(debit.bean_id.as_str()) {
+        return Some(debit);
+    }
+    left_out.push("A bag update was for another bag than its shot's; no bag was changed".into());
+    None
+}
+
 /// One exact independent whole-run summary, never a positive shot part.
 /// Mixed hand brews may also close actual machine owners in this transaction.
 fn validate_summary(
@@ -1141,7 +1156,12 @@ pub(super) fn capture_in(
         [&c.run_id],
         |r| r.get(0),
     )?;
-    if run_exists {
+    // A session-only checkpoint with no open run records nothing about the
+    // run it names (validate_session_only): after an early End the session
+    // still holds the ended run, and its next checkpoints name it (#1187).
+    let names_only =
+        c.session_only && c.checkpoint.open_run.is_none() && c.aborted_ground.is_none();
+    if run_exists && !names_only {
         return Err(refused("Capture run already closed or imported"));
     }
     let closed = c
@@ -1303,6 +1323,132 @@ impl Store {
         )
     }
 
+    /// Give back the sequence a refusal of `item` consumed, so recovery can
+    /// send the same envelope once more (#1187). [`Store::apply`] consumes a
+    /// refused write's sequence so its tab's later writes don't wait on it;
+    /// a capture is its own tab's only write, so the refused one could never
+    /// be sent again, even by a version that takes it.
+    ///
+    /// Only a capture proven never to have landed: landing moves the receipt
+    /// in the same transaction, and the receipt is still exactly the item's
+    /// predecessor. The consumed sequence must be this very delivery's. It is
+    /// no receipt: [`Self::recipe_capture_delivery`] judges the item as before.
+    ///
+    /// # Errors
+    /// Invalid identity, incompatible authority or store failure.
+    pub fn give_back_refused_recipe_capture(
+        &mut self,
+        item: &RecipeCaptureJournalItem,
+    ) -> Result<bool> {
+        self.require_recipe_capture_compatibility()?;
+        if !item.valid_identity() {
+            return Ok(false);
+        }
+        self.write("apply.commit", "apply.committed", |tx, _, _| {
+            let c = &item.capture;
+            if read_authority(tx)?.as_ref() != Some(&c.checkpoint.stamp.authority) {
+                return Ok(false);
+            }
+            match validate_stamp(c, read_receipt(tx)?.as_ref()) {
+                Ok(()) => {}
+                Err(Fail::Store(StoreError::Refused(_))) => return Ok(false),
+                Err(other) => return Err(other),
+            }
+            let seq = i64::try_from(item.seq).map_err(|_| refused("seq out of range"))?;
+            let n = tx.execute(
+                "UPDATE rpc_applied SET seq = seq - 1 WHERE tab = ?1 AND seq = ?2 AND at_ms = ?3",
+                (&item.tab, seq, item.at_ms),
+            )?;
+            Ok(n == 1)
+        })
+        .map(|(given_back, _)| given_back)
+    }
+
+    /// What to keep of a capture this store refuses (#1187): each new shot
+    /// without its recipe, so a refusal never costs a shot. A row already in
+    /// history is left as it is, a run's own summary says nothing without its
+    /// run, and a row that can't be read is skipped: the capture set aside
+    /// still has it.
+    ///
+    /// # Errors
+    /// The capture landed, or a store failure.
+    pub fn plain_recipe_capture(
+        &mut self,
+        item: &RecipeCaptureJournalItem,
+    ) -> Result<RecipeCapturePlain> {
+        self.require_recipe_capture_compatibility()?;
+        let c = &item.capture;
+        self.read(|conn, _, _| {
+            if read_receipt(conn)?.is_some_and(|r| r.checkpoint.stamp == c.checkpoint.stamp) {
+                return Err(refused("Capture already landed"));
+            }
+            let mut plain = RecipeCapturePlain::default();
+            if let Some(ground) = &c.aborted_ground {
+                let debit = RecipePlainDebit::new(ground.plan.bag.as_ref(), &ground.plan.debit);
+                let own = serde_json::from_str(&ground.shot_json).unwrap_or(Value::Null);
+                if let Some(debit) = own_debit(debit, &own, &mut plain.left_out) {
+                    plain.parts.push(RecipePlainPart {
+                        row_json: None,
+                        debit: Some(debit),
+                    });
+                }
+                return Ok(plain);
+            }
+            let mut brews = Vec::new();
+            for row in &c.rows {
+                let value = serde_json::from_str::<Value>(&row.row_json).ok();
+                let id = value.as_ref().and_then(crate::derive::row_id);
+                let known = conn
+                    .query_row("SELECT 1 FROM shot WHERE id = ?1", [id], |_| Ok(()))
+                    .optional()?
+                    .is_some();
+                if known {
+                    continue;
+                }
+                // What neither app could save would only block the others.
+                let readable = de1_domain::StoredShot::from_json(&row.row_json).is_ok();
+                let (Some(id), Some(mut row), true) = (id.map(str::to_owned), value, readable)
+                else {
+                    plain
+                        .left_out
+                        .push("A captured shot can't be read; it stays set aside".into());
+                    continue;
+                };
+                if row.get("runOnly").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                let component = c.component_debit.as_ref().filter(|d| d.row_id == id);
+                let brew = c.brew_debit.as_ref().filter(|d| d.row_id == id);
+                let planned = component
+                    .and_then(|d| RecipePlainDebit::new(d.bag.as_ref(), &d.debit))
+                    .or_else(|| brew.and_then(|d| RecipePlainDebit::new(d.bag.as_ref(), &d.debit)));
+                let had = planned.is_some();
+                let debit = own_debit(planned, &row, &mut plain.left_out);
+                let hand = row.get("brewMethod").is_some_and(|m| !m.is_null());
+                let has_bag = row.pointer("/bean/beanId").is_some_and(Value::is_string);
+                if let Some(obj) = row.as_object_mut() {
+                    obj.remove("run");
+                    obj.remove("recipeName");
+                    // Nothing taken from its bag, so nothing to give back.
+                    if had && debit.is_none() && has_bag {
+                        obj.insert("bagDebit".into(), 0.into());
+                    }
+                }
+                let part = RecipePlainPart {
+                    row_json: Some(row.to_string()),
+                    debit,
+                };
+                if hand {
+                    brews.push(part);
+                } else {
+                    plain.parts.push(part);
+                }
+            }
+            plain.parts.append(&mut brews);
+            Ok(plain)
+        })
+    }
+
     /// Obtain the authority epoch before constructing a pending commit.
     /// Lazily initialized, and renewed when the authority is rebuilt. An
     /// erased/recreated file has no epoch, even if its generation is reused.
@@ -1338,7 +1484,7 @@ impl Store {
         &mut self,
         item: &RecipeCaptureJournalItem,
     ) -> Result<RecipeCaptureDelivery> {
-        use RecipeCaptureDelivery::{Blocked, Committed, Ready};
+        use RecipeCaptureDelivery::{Blocked, Committed, Ready, Refused};
         let blocked = |reason: &str| Blocked {
             reason: reason.into(),
         };
@@ -1369,7 +1515,7 @@ impl Store {
             }
             if let Err(err) = validate_stamp(c, receipt.as_ref()) {
                 return match err {
-                    Fail::Store(StoreError::Refused(reason)) => Ok(Blocked { reason }),
+                    Fail::Store(StoreError::Refused(reason)) => Ok(Refused { reason }),
                     other => Err(other),
                 };
             }
