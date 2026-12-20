@@ -885,6 +885,11 @@ export class CremaApp {
 					// ends here (a no-op with no open episode).
 					reconnectTimelines.postConnectDone('DE1');
 				}
+				// The DE1 this link is to: a wake kept across a drop goes out
+				// only to the same one (#1029). Before the link is ready.
+				if (de1State === 'ready' && !wasReady) {
+					void this.core.setDe1LinkId(this.state.current.de1Diagnostics.deviceId ?? '');
+				}
 				// The idle-sleep timer learns the link state (a reconnect is not
 				// presence: no poke here — the core pokes on real activity only).
 				this.idleSleep.onDe1State(de1State);

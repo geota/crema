@@ -82,7 +82,10 @@ class CommonSettingsMappingTest {
         // The webhook settings ride in one MainUiState field (#661).
         val webhooks = ctor.parameters.first { it.name == "webhooks" } to
             WebhookSettingsUi(nonDefault.webhookEnabled!!, nonDefault.webhookUrl!!, nonDefault.webhookEvents!!)
-        val ui = ctor.callBy(args + webhooks)
+        // The scale-button settings ride in the scales group (#880).
+        val scales = ctor.parameters.first { it.name == "scales" } to
+            ScalesUi(scaleButtons = nonDefault.scaleButtons, showButtonFeedback = nonDefault.showButtonFeedback)
+        val ui = ctor.callBy(args + webhooks + scales)
         assertEquals(nonDefault, ui.commonSettings())
     }
 }

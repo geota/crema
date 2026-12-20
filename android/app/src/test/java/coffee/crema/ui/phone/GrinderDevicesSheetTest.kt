@@ -38,6 +38,7 @@ import coffee.crema.ui.GrinderLinkStatus
 import coffee.crema.ui.LiveTelemetry
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MultiDeviceUi
+import coffee.crema.ui.ScalesUi
 import coffee.crema.ui.components.CremaNavigationRail
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.rowViewOf
@@ -178,8 +179,8 @@ class GrinderDevicesSheetTest {
 
     @Test
     fun `phone devices offers exact reconnect and cancelling an in-flight connection`() {
-        val state = MainUiState(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "BOOKOO_SC")
-        show(state.copy(doseScale = state.doseScale.copy(link = ScaleBleManager.State.CONNECTING)), wide = false)
+        val state = MainUiState(scales = ScalesUi(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "BOOKOO_SC"))
+        show(state.copy(scales = state.scales.copy(doseScale = state.doseScale.copy(link = ScaleBleManager.State.CONNECTING))), wide = false)
         compose.onNodeWithText("BOOKOO_SC · …EE01").assertExists()
         compose.onNodeWithText("Connecting…").assertExists()
         compose.onNodeWithText("Reconnect").assertExists()
@@ -196,7 +197,7 @@ class GrinderDevicesSheetTest {
         val ui = MainUiState(
 multiDevice = MultiDeviceUi(
 proxyRole = "secondary",
-), rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "Local brew",
+), scales = ScalesUi(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "Local brew"),
             mirror = coffee.crema.settings.MirroredSettings(snapshot = coffee.crema.ui.RemoteFixture.S.copy(brewScale = brew, doseScale = hub), doseScale = hub))
         show(ui, wide = false)
         for (wide in listOf(false, true)) {
