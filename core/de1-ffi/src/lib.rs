@@ -5555,6 +5555,21 @@ impl CremaBridge {
     pub fn recipe_action_outcome_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_action_outcome_json(&request)))
     }
+    /// Start on a machine step from this app's UI with no history facts
+    /// (X62, `{at, action}`): the same answer as
+    /// [`Self::recipe_action_outcome_json`]'s, without the history cut.
+    pub fn recipe_start_machine_outcome_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_start_machine_outcome_json(&request)))
+    }
+    /// A remote's Start on a machine step with no history facts (X62,
+    /// `{at, method, args}`): the same answer as
+    /// [`Self::hub_apply_relay_command_json`]'s for that frame.
+    pub fn hub_relay_start_machine_outcome_json(
+        &self,
+        request: String,
+    ) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.hub_relay_start_machine_outcome_json(&request)))
+    }
     /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
     pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_arm_headless_json(&request))
