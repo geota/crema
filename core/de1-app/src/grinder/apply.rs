@@ -3,10 +3,12 @@
 //!
 //! **What starts an apply.** Only an explicit request:
 //! [`grinder_apply`](CremaCore::grinder_apply) with a pick's
-//! [`GrinderApplyTarget`] (`BagSelection::grinder_apply`), or
+//! [`GrinderApplyTarget`] (`BagSelection::grinder_apply`),
+//! [`grinder_pick_recipe`](CremaCore::grinder_pick_recipe) with a recipe
+//! pick's ([`de1_domain::recipe_grinder`]), or
 //! [`grinder_apply_undo`](CremaCore::grinder_apply_undo). App start, a
-//! reconnect, a reading or a selection restored at boot start nothing: with
-//! no request waiting, the queue sends nothing.
+//! reconnect, a reading, a selection restored at boot or arming a recipe
+//! (again) start nothing: with no request waiting, the queue sends nothing.
 //!
 //! **Before every write** — the first and each one after — every hold must
 //! have cleared ([`ApplyHold`], in the order checked), against the state
@@ -24,9 +26,15 @@
 //!    method of the hand-brew recipe armed or running); another family drops
 //!    the request;
 //! 6. Brew still has the target's bag and grinder selected; moving off
-//!    either drops the request;
+//!    either drops the request. A recipe's target asks instead for its
+//!    recipe ([`set_brew_recipe`](CremaCore::set_brew_recipe)), which also
+//!    stands for the family, its grinder still of the model the settings are
+//!    for, and the bag only when the bag filled something in;
 //! 7. a reading arrived after the last reply;
-//! 8. the one write gate (#687): no DE1 firmware flash, and the driver's
+//! 8. for a recipe's target, nothing is being made
+//!    ([`pick_lock`](CremaCore::pick_lock)) and no shot is starting: no
+//!    shot, steam or hand brew;
+//! 9. the one write gate (#687): no DE1 firmware flash, and the driver's
 //!    checks: confirmed firmware, a live session, nothing in flight, the
 //!    grinder idle (never while grinding);
 //!
@@ -40,7 +48,8 @@
 //! grinder meanwhile (another preset, a turned speed) stops the steps left.
 //! Nothing differs: nothing is sent and nothing is said.
 //!
-//! **What stops it.** A new request replaces a waiting one. A rejected
+//! **What stops it.** A new request replaces a waiting one; the same one
+//! again changes nothing, so its Undo still goes back to the start. A rejected
 //! write, an unanswered one (the link ends, and is never retried), a change
 //! on the grinder or a drop mid-apply ends it as failed; what was written
 //! stays, with its Undo. A request waiting for the grinder to connect
@@ -54,9 +63,9 @@ use std::collections::VecDeque;
 
 use de1_domain::{
     GrinderApplyTarget, GrinderSettable, GrinderSettingWrite, GrinderSyncSettings, KnownPreset,
-    LiveGrinderSettings, MANUAL_PRESET, PresetRef, SettableRange, SettingsRefusal, grind_family,
-    grinder_expected_after, grinder_reading_holds, grinder_settings_undo, grinder_settings_writes,
-    grinder_writes_summary,
+    LiveGrinderSettings, MANUAL_PRESET, PresetRef, RecipeGrinderPick, SettableRange,
+    SettingsRefusal, grind_family, grinder_expected_after, grinder_reading_holds,
+    grinder_settings_undo, grinder_settings_writes, grinder_writes_summary,
 };
 use de1_grinder::{
     GrinderLinkDeadReason, GrinderPreset, GrinderRange, GrinderReading, GrinderWrite,
@@ -88,6 +97,8 @@ pub enum ApplyHold {
     SelectionDiffers,
     /// No reading since the last reply.
     NoFreshReading,
+    /// A recipe's target, and a shot or another part of a cup is under way.
+    Making,
     /// The one write gate says no.
     Gate(GrinderWriteRefused),
 }
@@ -110,6 +121,26 @@ pub enum GrinderApplyStatus {
     /// It was dropped (another pick, the selection changed, the Off switch)
     /// or had nothing left to do: clear the chip.
     Dropped,
+    /// A recipe pick's settings aren't sent, now or later (`reason` says
+    /// why).
+    Skipped,
+}
+
+/// Why a recipe pick's settings wait, or aren't sent.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GrinderApplyReason {
+    /// Skipped: they are for another grinder model than the active one.
+    OtherModel,
+    /// Skipped: the Off switch is off.
+    SwitchedOff,
+    /// Waiting: the grinder isn't connected.
+    NotConnected,
+    /// Waiting: it is grinding, or not idle for another reason.
+    GrinderBusy,
+    /// Waiting: a shot or another part of a cup is under way.
+    Brewing,
 }
 
 /// Why an apply stopped.
@@ -159,6 +190,10 @@ pub struct GrinderApplyView {
     pub undo: bool,
     /// Undo is offered (something was written, and this isn't an Undo).
     pub can_undo: bool,
+    /// Why a recipe pick's settings wait or aren't sent; the message says it
+    /// too. Never set for a bag pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<GrinderApplyReason>,
 }
 
 /// What an apply changed, for its Undo.
@@ -205,12 +240,24 @@ enum Goal {
 struct Job {
     target: GrinderApplyTarget,
     goal: Goal,
-    /// `Pending` was reported.
-    announced: bool,
+    /// What was reported so far.
+    said: Said,
     plan: Option<Plan>,
 }
 
+/// What a job reported before it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Said {
+    Nothing,
+    /// `Pending`, with what it waits for.
+    Pending(Option<GrinderApplyReason>),
+}
+
 impl Job {
+    fn announced(&self) -> bool {
+        self.said != Said::Nothing
+    }
+
     fn is_undo(&self) -> bool {
         matches!(self.goal, Goal::Undo(_))
     }
@@ -255,6 +302,10 @@ pub(crate) struct ApplyQueue {
     device: Option<String>,
     /// This connection's preset export.
     pub(crate) export: PresetExport,
+    /// The recipe Brew has selected ([`CremaCore::set_brew_recipe`]).
+    recipe: Option<String>,
+    /// The active grinder's catalogue model, said with it.
+    model: Option<String>,
 }
 
 impl ApplyQueue {
@@ -362,6 +413,12 @@ fn needs_presets(settings: &GrinderSyncSettings) -> bool {
         .is_some_and(|p| p.index != MANUAL_PRESET)
 }
 
+/// The target goes only with its bag: always for a bag pick, for a recipe's
+/// when the bag filled something in.
+fn bound_to_bag(target: &GrinderApplyTarget) -> bool {
+    target.recipe_id.is_none() || !target.bean_id.is_empty()
+}
+
 fn grinder_name(target: &GrinderApplyTarget) -> &str {
     let name = target.grinder_name.trim();
     if name.is_empty() { "the grinder" } else { name }
@@ -416,10 +473,157 @@ impl CremaCore {
     /// later.
     pub fn grinder_apply(&mut self, target: GrinderApplyTarget, now_ms: u64) -> CoreOutput {
         let mut out = CoreOutput::default();
-        self.grinder.apply.last = None;
+        let q = &mut self.grinder.apply;
+        // The same pick again while it is under way changes nothing: its
+        // Undo keeps the reading it started from.
+        if q.job
+            .as_ref()
+            .is_some_and(|j| j.goal == Goal::Apply && j.target == target)
+        {
+            return out;
+        }
+        // Nor does it end the Undo of what it already wrote.
+        if q.last.as_ref().is_some_and(|w| w.target != target) {
+            q.last = None;
+        }
         self.replace_apply(target, Goal::Apply, &mut out);
         self.pump_grinder_apply(now_ms, &mut out);
+        self.say_not_connected(&mut out);
         out
+    }
+
+    /// A recipe pick's grinder settings ([`de1_domain::recipe_grinder_apply`]):
+    /// the pick's one submission, made for every recipe pick. It cancels
+    /// what the pick before left waiting, also when this one sends nothing,
+    /// and says why when it has settings that aren't sent. A read-only
+    /// mirror sends and says nothing.
+    pub fn grinder_pick_recipe(&mut self, pick: RecipeGrinderPick, now_ms: u64) -> CoreOutput {
+        let skipped = match (&pick.target, &pick.other_model) {
+            _ if self.is_read_only() => None,
+            (Some(_), _) if !self.grinder.apply.enabled => Some((
+                GrinderApplyReason::SwitchedOff,
+                "Grinder settings not sent: they're switched off in Devices \u{203a} Grinder"
+                    .to_owned(),
+            )),
+            (None, Some(model)) => Some((
+                GrinderApplyReason::OtherModel,
+                format!("Grinder settings not sent: they're for {model}"),
+            )),
+            _ => None,
+        };
+        if let Some(target) = pick.target
+            && skipped.is_none()
+        {
+            return self.grinder_apply(target, now_ms);
+        }
+        let mut out = CoreOutput::default();
+        // A note with an Undo may still show: it ends with this pick.
+        self.grinder.apply.dropped_unsaid |= self.grinder.apply.last.take().is_some();
+        self.drop_apply(&mut out);
+        if let Some((reason, message)) = skipped {
+            out.events.push(Event::GrinderApply {
+                apply: GrinderApplyView {
+                    status: GrinderApplyStatus::Skipped,
+                    message,
+                    undo: false,
+                    can_undo: false,
+                    reason: Some(reason),
+                },
+            });
+        }
+        out
+    }
+
+    /// [`grinder_pick_recipe`](Self::grinder_pick_recipe) over JSON (a
+    /// [`RecipeGrinderPick`]).
+    ///
+    /// # Errors
+    ///
+    /// The JSON error string on a malformed pick.
+    pub fn grinder_pick_recipe_json(
+        &mut self,
+        pick_json: &str,
+        now_ms: u64,
+    ) -> Result<CoreOutput, String> {
+        let pick: RecipeGrinderPick = serde_json::from_str(pick_json).map_err(|e| e.to_string())?;
+        Ok(self.grinder_pick_recipe(pick, now_ms))
+    }
+
+    /// Brew's selected recipe (`None` in Espresso) and the active grinder's
+    /// catalogue model, whenever either changes. A recipe pick's grinder
+    /// settings go out only while both are still the pick's, so a shell that
+    /// never calls this sends none. Selecting a recipe (a restore at start
+    /// too) sends nothing: only
+    /// [`grinder_pick_recipe`](Self::grinder_pick_recipe) does. Moving off
+    /// the recipe, or the model, drops its waiting settings and their Undo.
+    pub fn set_brew_recipe(&mut self, recipe_id: Option<String>, grinder_model: Option<String>) {
+        let q = &mut self.grinder.apply;
+        let recipe_moved = q.recipe != recipe_id;
+        let model_moved = q.model != grinder_model;
+        q.recipe = recipe_id;
+        q.model = grinder_model;
+        let left = |t: &GrinderApplyTarget| {
+            t.recipe_id.is_some()
+                && ((recipe_moved && t.recipe_id != q.recipe)
+                    || (model_moved && t.model != q.model))
+        };
+        if q.last.as_ref().is_some_and(|w| left(&w.target)) {
+            q.last = None;
+        }
+        if let Some(job) = q.job.take_if(|j| left(&j.target)) {
+            q.dropped_unsaid |= job.announced();
+        }
+    }
+
+    /// A recipe's settings that wait for the grinder to connect say so:
+    /// nothing else tells the person why the grinder doesn't change.
+    fn say_not_connected(&mut self, out: &mut CoreOutput) {
+        if self.grinder_apply_hold() != Some(ApplyHold::NotLinked) {
+            return;
+        }
+        if let Some(job) = self.grinder.apply.job.as_mut()
+            && job.goal == Goal::Apply
+            && job.target.recipe_id.is_some()
+        {
+            Self::say_pending(job, Some(GrinderApplyReason::NotConnected), &[], out);
+        }
+    }
+
+    /// Report that the job waits, or goes out (`reason` `None`), once per
+    /// change. A bag pick's never names a reason, and so says it once.
+    fn say_pending(
+        job: &mut Job,
+        reason: Option<GrinderApplyReason>,
+        writes: &[GrinderSettingWrite],
+        out: &mut CoreOutput,
+    ) {
+        let reason = reason.filter(|_| job.target.recipe_id.is_some());
+        if job.said == Said::Pending(reason) {
+            return;
+        }
+        job.said = Said::Pending(reason);
+        let mut view = Self::apply_view(job, GrinderApplyStatus::Pending, writes);
+        view.reason = reason;
+        let name = grinder_name(&job.target);
+        let to = format!(
+            "{} to {}",
+            if job.is_undo() { "put back" } else { "set" },
+            grinder_writes_summary(writes)
+        );
+        match reason {
+            Some(GrinderApplyReason::NotConnected) => {
+                view.message = format!("{name} isn't connected. It's set when it connects.");
+            }
+            Some(GrinderApplyReason::GrinderBusy) => {
+                view.message = format!("{name} is busy. It's {to} when it's idle.");
+            }
+            Some(GrinderApplyReason::Brewing) => {
+                view.message = format!("{name} is {to} after this brew.");
+            }
+            _ => {}
+        }
+        view.message = capitalised(&view.message);
+        out.events.push(Event::GrinderApply { apply: view });
     }
 
     /// [`grinder_apply`](Self::grinder_apply) over JSON (a
@@ -459,7 +663,7 @@ impl CremaCore {
             let job = Job {
                 target: last.target.clone(),
                 goal: Goal::Undo(Box::new(last.clone())),
-                announced: false,
+                said: Said::Nothing,
                 plan: None,
             };
             out.events.push(Event::GrinderApply {
@@ -562,7 +766,10 @@ impl CremaCore {
         {
             return Some(ApplyHold::NotLinked);
         }
-        if self.brew_family() != grind_family(job.target.family.as_deref()) {
+        // The selected recipe stands for its family: it needn't be armed.
+        if job.target.recipe_id.is_none()
+            && self.brew_family() != grind_family(job.target.family.as_deref())
+        {
             return Some(ApplyHold::FamilyDiffers);
         }
         if !self.selection_is(&job.target) {
@@ -570,6 +777,9 @@ impl CremaCore {
         }
         if self.fresh_live().is_none() {
             return Some(ApplyHold::NoFreshReading);
+        }
+        if job.target.recipe_id.is_some() && (self.pick_lock().is_some() || self.shot_starting()) {
+            return Some(ApplyHold::Making);
         }
         if let Err(e) = self.grinder_writes_allowed() {
             return Some(ApplyHold::Gate(e));
@@ -593,11 +803,15 @@ impl CremaCore {
             )
     }
 
-    /// Brew has the target's bag and grinder selected now.
+    /// Brew has the target's bag (or recipe) and grinder selected now.
     fn selection_is(&self, target: &GrinderApplyTarget) -> bool {
+        let q = &self.grinder.apply;
+        if target.recipe_id.is_some() && (target.recipe_id != q.recipe || target.model != q.model) {
+            return false;
+        }
         let sel = &self.user_session.shot_selections;
         let bean = sel.bean.as_ref().and_then(|b| b.bean_id.as_deref());
-        bean == Some(target.bean_id.as_str())
+        (!bound_to_bag(target) || bean == Some(target.bean_id.as_str()))
             && sel.grinder_id.as_deref() == Some(target.grinder_id.as_str())
     }
 
@@ -634,7 +848,7 @@ impl CremaCore {
             (GrinderApplyStatus::Failed { reason }, true) => {
                 format!("Couldn't put {name} back: {reason}")
             }
-            (GrinderApplyStatus::Dropped, _) => String::new(),
+            (GrinderApplyStatus::Dropped | GrinderApplyStatus::Skipped, _) => String::new(),
         };
         let wrote = matches!(
             status,
@@ -645,6 +859,7 @@ impl CremaCore {
             message,
             undo,
             can_undo: wrote && !undo,
+            reason: None,
         }
     }
 
@@ -653,7 +868,7 @@ impl CremaCore {
         self.grinder.apply.job = Some(Job {
             target,
             goal,
-            announced: false,
+            said: Said::Nothing,
             plan: None,
         });
     }
@@ -663,7 +878,7 @@ impl CremaCore {
     fn drop_apply(&mut self, out: &mut CoreOutput) {
         let said = std::mem::take(&mut self.grinder.apply.dropped_unsaid);
         if let Some(job) = self.grinder.apply.job.take()
-            && (job.announced || said)
+            && (job.announced() || said)
         {
             out.events.push(Event::GrinderApply {
                 apply: Self::apply_view(&job, GrinderApplyStatus::Dropped, &[]),
@@ -675,6 +890,7 @@ impl CremaCore {
                     message: String::new(),
                     undo: false,
                     can_undo: false,
+                    reason: None,
                 },
             });
         }
@@ -692,12 +908,13 @@ impl CremaCore {
         let bean_of =
             |s: &de1_domain::ShotSelections| s.bean.as_ref().and_then(|b| b.bean_id.clone());
         let (bean_before, bean_now) = (bean_of(before), bean_of(now));
-        let bean_moved_away =
-            bean_now != bean_before && bean_now.as_deref() != Some(job.target.bean_id.as_str());
+        let bean_moved_away = bound_to_bag(&job.target)
+            && bean_now != bean_before
+            && bean_now.as_deref() != Some(job.target.bean_id.as_str());
         let grinder_moved_away = now.grinder_id != before.grinder_id
             && now.grinder_id.as_deref() != Some(job.target.grinder_id.as_str());
         if bean_moved_away || grinder_moved_away {
-            let announced = job.announced;
+            let announced = job.announced();
             self.grinder.apply.job = None;
             self.grinder.apply.last = None;
             self.grinder.apply.dropped_unsaid |= announced;
@@ -743,6 +960,7 @@ impl CremaCore {
         {
             self.drop_apply(out);
         }
+        self.say_not_connected(out);
     }
 
     /// The grinder answered a write: the next step waits for a reading
@@ -861,15 +1079,22 @@ impl CremaCore {
                 self.drop_apply(out);
                 return;
             }
-            Some(ApplyHold::Gate(_)) => {
+            Some(hold @ (ApplyHold::Gate(_) | ApplyHold::Making)) => {
                 // Held by the gate (grinding, a request in flight, the
-                // firmware): say what waits, once.
-                self.plan_apply(out, false);
+                // firmware) or by the cup under way: say what waits.
+                let reason = match hold {
+                    ApplyHold::Making => Some(GrinderApplyReason::Brewing),
+                    ApplyHold::Gate(GrinderWriteRefused::NotIdle) => {
+                        Some(GrinderApplyReason::GrinderBusy)
+                    }
+                    _ => None,
+                };
+                self.plan_apply(out, Err(reason));
                 return;
             }
             Some(_) => return,
         }
-        if !self.plan_apply(out, true) {
+        if !self.plan_apply(out, Ok(())) {
             return;
         }
         let Some(live) = self.fresh_live() else {
@@ -944,16 +1169,27 @@ impl CremaCore {
 
     /// Plan the waiting job against the fresh reading if it hasn't started:
     /// a refusal fails it, nothing to write drops it quietly, else `Pending`
-    /// is reported once. With `start`, the plan is fixed (its first write
-    /// goes next, each later one checked against the reading). Returns
-    /// whether a started plan has a write left.
-    fn plan_apply(&mut self, out: &mut CoreOutput, start: bool) -> bool {
+    /// is reported. With `start` `Ok`, the plan is fixed (its first write
+    /// goes next, each later one checked against the reading); `Err` is what
+    /// it waits for. Returns whether a started plan has a write left.
+    fn plan_apply(
+        &mut self,
+        out: &mut CoreOutput,
+        start: Result<(), Option<GrinderApplyReason>>,
+    ) -> bool {
+        let reason = start.err().flatten();
+        if let Some(job) = self.grinder.apply.job.as_mut()
+            && let Some(plan) = &job.plan
+        {
+            let left: Vec<_> = plan.left.iter().cloned().collect();
+            if !left.is_empty() {
+                Self::say_pending(job, reason, &left, out);
+            }
+            return !left.is_empty();
+        }
         let Some(job) = &self.grinder.apply.job else {
             return false;
         };
-        if let Some(plan) = &job.plan {
-            return !plan.left.is_empty();
-        }
         if self.waits_for_presets(job) {
             return false;
         }
@@ -983,7 +1219,7 @@ impl CremaCore {
         };
         if writes.is_empty() {
             let job = self.grinder.apply.job.take();
-            if let Some(job) = job.filter(|j| j.announced || j.is_undo()) {
+            if let Some(job) = job.filter(|j| j.announced() || j.is_undo()) {
                 out.events.push(Event::GrinderApply {
                     apply: Self::apply_view(&job, GrinderApplyStatus::Dropped, &[]),
                 });
@@ -995,12 +1231,8 @@ impl CremaCore {
         let Some(job) = self.grinder.apply.job.as_mut() else {
             return false;
         };
-        if !job.announced {
-            job.announced = true;
-            out.events.push(Event::GrinderApply {
-                apply: Self::apply_view(job, GrinderApplyStatus::Pending, &writes),
-            });
-        }
+        Self::say_pending(job, reason, &writes, out);
+        let start = start.is_ok();
         if start {
             job.plan = Some(Plan {
                 device,

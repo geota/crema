@@ -944,10 +944,14 @@ export interface SelectionNotice {
  * What a pick asks the grinder to be set to (grind-by-weight GW2): the
  * resolved settings and the selection they belong to. The core's apply
  * queue sends them only to the grinder linked to `grinder_id` on this
- * connection, while Brew still has this bag, grinder and family selected.
+ * connection, while Brew still has this bag, grinder and family selected
+ * (a recipe pick's: this recipe, and the bag when it filled something in).
  */
 export interface GrinderApplyTarget {
-	/** The bag picked. */
+	/**
+	 * The bag picked. For a recipe pick, the bag that filled in what the
+	 * recipe leaves out; empty when none did.
+	 */
 	beanId: string;
 	/**
 	 * The grinder record the settings are for (the active grinder after the
@@ -962,6 +966,16 @@ export interface GrinderApplyTarget {
 	 * still brew in it when they go out.
 	 */
 	family?: string;
+	/**
+	 * The recipe picked ([`crate::recipe_grinder`]), or `None` for a bag
+	 * pick.
+	 */
+	recipeId?: string;
+	/**
+	 * For a recipe pick, the catalogue model the settings are for: the
+	 * grinder must still be one when they go out.
+	 */
+	model?: string;
 	/** What to set. */
 	settings: GrinderSyncSettings;
 }
@@ -6528,7 +6542,26 @@ export type GrinderApplyStatus =
 	 * It was dropped (another pick, the selection changed, the Off switch)
 	 * or had nothing left to do: clear the chip.
 	 */
-	| { type: "Dropped", content?: undefined };
+	| { type: "Dropped", content?: undefined }
+	/**
+	 * A recipe pick's settings aren't sent, now or later (`reason` says
+	 * why).
+	 */
+	| { type: "Skipped", content?: undefined };
+
+/** Why a recipe pick's settings wait, or aren't sent. */
+export enum GrinderApplyReason {
+	/** Skipped: they are for another grinder model than the active one. */
+	OtherModel = "otherModel",
+	/** Skipped: the Off switch is off. */
+	SwitchedOff = "switchedOff",
+	/** Waiting: the grinder isn't connected. */
+	NotConnected = "notConnected",
+	/** Waiting: it is grinding, or not idle for another reason. */
+	GrinderBusy = "grinderBusy",
+	/** Waiting: a shot or another part of a cup is under way. */
+	Brewing = "brewing",
+}
 
 /** One apply's state, for Brew's grind chip. */
 export interface GrinderApplyView {
@@ -6543,6 +6576,11 @@ export interface GrinderApplyView {
 	undo: boolean;
 	/** Undo is offered (something was written, and this isn't an Undo). */
 	canUndo: boolean;
+	/**
+	 * Why a recipe pick's settings wait or aren't sent; the message says it
+	 * too. Never set for a bag pick.
+	 */
+	reason?: GrinderApplyReason;
 }
 
 /** What [`archive_grinder`] answers. */
@@ -9172,6 +9210,20 @@ export interface RecipeFileLimits {
 	maxBytes: number;
 	/** What to say of a larger one. */
 	tooLarge: string;
+}
+
+/**
+ * What a recipe pick does to the grinder: at most one of the two is set.
+ * Neither: the recipe has no grinder settings, so there is nothing to say.
+ */
+export interface RecipeGrinderPick {
+	/** What to send. */
+	target?: GrinderApplyTarget;
+	/**
+	 * Its settings are for this grinder model (its name), not for the
+	 * active grinder: nothing is sent.
+	 */
+	otherModel?: string;
 }
 
 /** A run's phase. */
