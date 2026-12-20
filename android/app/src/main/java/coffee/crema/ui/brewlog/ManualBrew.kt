@@ -351,16 +351,28 @@ internal fun ManualControls(
     }
 }
 
+/** Brew's Stop, the one look for every foot. */
+internal val StopContainer = Color(0xFFD26456)
+internal val StopContent = Color(0xFF2A0B07)
+
 /** Start brew: the Coffee button's shape and size, in the recipe's method glyph. */
 @Composable
-internal fun StartBrewButton(icon: String, enabled: Boolean, modifier: Modifier, label: String = "Start brew", tag: String = "manual-start-brew", onClick: () -> Unit) {
-    val bg = MaterialTheme.colorScheme.primary
+internal fun StartBrewButton(
+    icon: String,
+    enabled: Boolean,
+    modifier: Modifier,
+    label: String = "Start brew",
+    tag: String = "manual-start-brew",
+    container: Color = MaterialTheme.colorScheme.primary,
+    content: Color = MaterialTheme.colorScheme.onPrimary,
+    onClick: () -> Unit,
+) {
     Surface(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(999.dp),
-        color = if (enabled) bg else bg.copy(alpha = 0.4f),
-        contentColor = MaterialTheme.colorScheme.onPrimary,
+        color = if (enabled) container else container.copy(alpha = 0.4f),
+        contentColor = content,
         modifier = modifier.height(56.dp).testTag(tag),
     ) {
         Row(
@@ -368,7 +380,7 @@ internal fun StartBrewButton(icon: String, enabled: Boolean, modifier: Modifier,
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         ) {
-            PhIcon(icon, sizeDp = 20, tint = MaterialTheme.colorScheme.onPrimary, contentDescription = null)
+            PhIcon(icon, sizeDp = 20, tint = content, contentDescription = null)
             Text(label, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
         }
     }

@@ -1,15 +1,25 @@
 package coffee.crema.ui
 
 import android.app.Application
+import android.os.SystemClock
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelStore
+import coffee.crema.ble.De1BleManager
 import coffee.crema.core.NotificationSource
+import coffee.crema.core.SteamStopBy
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
 import coffee.crema.ui.phone.PhoneBrewScreen
@@ -23,6 +33,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -108,6 +119,147 @@ class DocRecipeBrewScreenTest {
         compose.onNodeWithTag("recipe-run-ready").assertExists()
         compose.onNodeWithTag("manual-edit-recipe").assertExists()
         compose.onNodeWithTag("recipe-main").assertExists()
+    }
+
+    // ── The foot's Stop while the machine step's flow runs ───────────────
+
+    private fun edit(vm: MainViewModel, f: (MainUiState) -> MainUiState) {
+        (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore).update(f)
+        compose.waitForIdle()
+    }
+
+    private fun de1(vm: MainViewModel, state: Int, sub: Int) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(
+            NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), sub.toByte()), SystemClock.elapsedRealtime().toULong(),
+        ))
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        compose.waitForIdle()
+    }
+
+    /** [vm]'s Brew, with a DE1 without group head controls linked and the run on its first shot. */
+    private fun onTheShot(phone: Boolean): MainViewModel {
+        val (vm, id) = session()
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(
+            NotificationSource.DE1_MMR_READ, ByteArray(20).also { it[1] = 0x80.toByte(); it[2] = 0x38; it[3] = 0x1C }, SystemClock.elapsedRealtime().toULong(),
+        ))
+        vm.pickRecipe(id)
+        VmHarness.idle()
+        edit(vm) { it.copy(bleState = De1BleManager.State.READY) }
+        compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        assertTrue(VmHarness.onMain("armed") { vm.recipeRun.arm(id) })
+        compose.waitForIdle()
+        return vm
+    }
+
+    private fun foot(label: String) {
+        val stop = label == "Stop"
+        compose.onNodeWithTag("recipe-stop").run { if (stop) assertIsDisplayed().assertIsEnabled() else assertDoesNotExist() }
+        compose.onNodeWithTag("recipe-main").run { if (stop) assertDoesNotExist() else assertTextContains(label) }
+    }
+
+    /** The shot comes first: no record of it arrives here, so its step stays unconfirmed, as after a lost link. */
+    private fun stopsEveryFlow(phone: Boolean) {
+        val vm = onTheShot(phone)
+        foot("Start")
+        for ((name, state) in listOf("shot" to 4, "hot water" to 6, "flush" to 15, "steam" to 5)) {
+            de1(vm, state, 5)
+            foot("Stop")
+            // The runner waits for an action, or for a restart: Stop doesn't.
+            edit(vm) { it.copy(recipeRun = it.recipeRun.copy(busy = true, stopped = true)) }
+            foot("Stop")
+            edit(vm) { it.copy(recipeRun = it.recipeRun.copy(busy = false, stopped = false)) }
+            de1(vm, 2, 0)
+            assertTrue(compose.onAllNodesWithTag("recipe-stop").fetchSemanticsNodes().isEmpty(), "no Stop after the $name")
+        }
+    }
+
+    @Test
+    fun `on the tablet a machine step's foot is Stop while any flow runs`() = stopsEveryFlow(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone a machine step's foot is Stop while any flow runs`() = stopsEveryFlow(phone = true)
+
+    @Test
+    fun `a shot still starting can be stopped, and steam only the group head stops can't`() {
+        val vm = onTheShot(phone = false)
+        edit(vm) { it.copy(shotStarting = true) }
+        foot("Stop")
+        edit(vm) { it.copy(shotStarting = false) }
+        foot("Start")
+        de1(vm, 5, 5)
+        foot("Stop")
+        edit(vm) { it.copy(steamMilk = it.steamMilk.copy(view = it.steamMilk.view!!.let { v -> v.copy(running = v.running!!.copy(appStop = false)) })) }
+        foot("Start")
+        edit(vm) { it.copy(steamMilk = it.steamMilk.copy(view = it.steamMilk.view!!.let { v -> v.copy(running = v.running!!.copy(appStop = true)) }), bleState = De1BleManager.State.CONNECTING) }
+        compose.onNodeWithTag("recipe-stop").assertIsNotEnabled()
+    }
+
+    /** The steam now running ends at the DE1: whether the app had asked for that. */
+    private fun appStoppedSteam(vm: MainViewModel): Boolean {
+        VmHarness.advance(3_000)
+        de1(vm, 2, 0)
+        return assertNotNull(vm.ui.value.steamMilk.lastStop, "the core recorded the steam").by == SteamStopBy.App
+    }
+
+    /** The label a press began on is the only one it can land on, both ways. */
+    private fun pressesStayOnTheirLabel(phone: Boolean) {
+        val vm = onTheShot(phone)
+        /** Held on [tag] while the DE1 goes to [state], then let go. */
+        fun held(tag: String, state: Int, sub: Int) {
+            val at = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.center
+            compose.onRoot().performTouchInput { down(at) }
+            de1(vm, state, sub)
+            compose.onRoot().performTouchInput { up() }
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+            compose.waitForIdle()
+        }
+        // Start, held as steam begins at the machine: not a Stop.
+        held("recipe-main", 5, 7)
+        foot("Stop")
+        assertFalse(appStoppedSteam(vm), "Start landed on Stop")
+        // An ordinary press on Stop does stop it.
+        de1(vm, 5, 7)
+        VmHarness.advance(3_000)
+        compose.onNodeWithTag("recipe-stop").performClick()
+        assertTrue(appStoppedSteam(vm), "Stop stops")
+        // Stop, held as the shot ends by itself: not the End now under the finger.
+        de1(vm, 4, 5)
+        val messages = vm.ui.value.userMessages.size
+        held("recipe-stop", 2, 0)
+        foot("End")
+        assertTrue(VmHarness.ownState(vm).recipeRun.live, "Stop landed on End")
+        // End, held as steam begins: not a Stop, nor an End.
+        held("recipe-main", 5, 7)
+        foot("Stop")
+        assertTrue(VmHarness.ownState(vm).recipeRun.live)
+        assertFalse(appStoppedSteam(vm), "End landed on Stop")
+        assertEquals(messages, vm.ui.value.userMessages.size, "nothing was asked for, so nothing was refused")
+    }
+
+    @Test
+    fun `on the tablet a press lands only on the label it began on`() = pressesStayOnTheirLabel(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone a press lands only on the label it began on`() = pressesStayOnTheirLabel(phone = true)
+
+    /** What the foot does, by the requests and runner actions its taps cause. */
+    @Test
+    fun `Stop ends the shot as Brew's does, and the run goes on to its next step`() {
+        val vm = onTheShot(phone = false)
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the shot is starting") { VmHarness.ownState(vm).shotStarting }
+        compose.waitForIdle()
+        foot("Stop")
+        compose.onNodeWithTag("recipe-stop").performClick()
+        VmHarness.idleUntil("the start was cancelled") { !VmHarness.ownState(vm).shotStarting }
+        compose.waitForIdle()
+        foot("Start")
+        assertTrue(vm.live.value.eventLog.any { "Shot start ended: Cancelled" in it }, "Brew's Stop")
+        assertNotNull(VmHarness.ownState(vm).recipeRun.view?.runId, "the recipe stays")
     }
 
     @Test

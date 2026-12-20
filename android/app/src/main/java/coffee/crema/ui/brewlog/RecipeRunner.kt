@@ -41,9 +41,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coffee.crema.brew.formatClock
 import coffee.crema.brew.methodIcon
+import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.ClockCounts
 import coffee.crema.core.DeviceRole
+import coffee.crema.core.MachineState
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunClock
@@ -558,23 +560,38 @@ private fun StoppedLine(run: RecipeRunUi) {
 }
 
 /** What the foot's big button does now. */
-internal enum class RunFoot { Arm, Start, StartMachine, End }
+internal enum class RunFoot { Arm, Start, StartMachine, Stop, End }
 
 /**
  * The big button (web's foot), one label, Start, until the run moves: Arm
  * arms [recipe] and starts it in the same tap; an armed run's Start starts
  * it (a machine step's start goes to the machine); a running machine step
- * starts its flow; otherwise End.
+ * starts its flow; otherwise End. On a machine step while the DE1 already
+ * runs a flow ([stops]), Brew's Stop: the core refuses Start and End until it
+ * ends. Also on a step left unconfirmed by a link that came back mid-shot.
  */
-internal fun runFoot(run: RecipeRunUi, recipeId: String): RunFoot {
+internal fun runFoot(run: RecipeRunUi, recipeId: String, stops: Boolean): RunFoot {
     val view = run.view
+    val step = if (view?.phase == RunPhase.Armed) view.steps.firstOrNull() else run.current
+    val machine = step?.group == StepGroup.Machine
     return when {
         view?.runId == null || view.recipeId != recipeId && !run.live -> RunFoot.Arm
-        view.phase == RunPhase.Armed -> if (view.steps.firstOrNull()?.group == StepGroup.Machine) RunFoot.StartMachine else RunFoot.Start
-        run.live && run.current?.group == StepGroup.Machine && run.current?.status == StepStatus.Current -> RunFoot.StartMachine
+        machine && stops && (run.live || view.phase == RunPhase.Armed) -> RunFoot.Stop
+        view.phase == RunPhase.Armed -> if (machine) RunFoot.StartMachine else RunFoot.Start
+        run.live && machine && step?.status == StepStatus.Current -> RunFoot.StartMachine
         run.live -> RunFoot.End
         else -> RunFoot.Arm
     }
+}
+
+/**
+ * Brew offers its Stop now: a shot runs or is starting, or hot water, a flush
+ * or steam runs. Not for steam only the group head stops (the steam card's rule).
+ */
+internal fun MainUiState.brewStops(): Boolean = shotStarting || when (machineStateName) {
+    MachineState.Espresso, MachineState.HotWater, MachineState.HotWaterRinse -> true
+    MachineState.Steam -> steamMilk.view?.running?.appStop != false
+    else -> false
 }
 
 /** The foot's controls in place of Coffee, never taller than it (56dp). */
@@ -583,11 +600,21 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
     val run = ui.recipeRun
     val enabled = !run.busy && !run.stopped && run.onRecipes
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-        val foot = runFoot(run, recipe.id)
-        if (foot == RunFoot.End) {
-            PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End) }
-        } else {
-            StartBrewButton(
+        // Each label is its own button: a press never lands on one it didn't begin on.
+        when (val foot = runFoot(run, recipe.id, ui.brewStops())) {
+            // Brew's Stop, whatever the runner is busy with.
+            RunFoot.Stop -> StartBrewButton(
+                icon = "stop",
+                enabled = ui.bleState == De1BleManager.State.READY,
+                modifier = if (fill) Modifier.weight(1f) else Modifier,
+                label = "Stop",
+                tag = "recipe-stop",
+                container = StopContainer,
+                content = StopContent,
+                onClick = vm::stopShot,
+            )
+            RunFoot.End -> PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End) }
+            else -> StartBrewButton(
                 icon = methodIcon(recipe.method),
                 enabled = enabled,
                 modifier = if (fill) Modifier.weight(1f) else Modifier,
