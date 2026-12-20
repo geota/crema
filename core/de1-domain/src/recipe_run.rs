@@ -2541,6 +2541,7 @@ impl RecipeRun {
             Arc::new(RecipeLastRun {
                 id: self.run_id.clone(),
                 view: relayed_run_view(self.view_local(now), None),
+                ended_at_ms: (now.wall_ms > 0).then_some(now.wall_ms),
             })
         });
         if status == RunStatus::Complete && !self.rearm_held {

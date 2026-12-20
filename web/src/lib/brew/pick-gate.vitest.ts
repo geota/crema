@@ -3,7 +3,7 @@
  * picker lock and a library load there; the facade keeps its old rules.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BrewPickLockReason, PickRefusal, PickTarget, RunActionKind, type PickRequest, type PickVerdict } from '#lib/core/crema-core.js';
+import { BrewPickLockReason, PickRefusal, PickTarget, RunActionKind, RunPhase, StepGroup, type PickRequest, type PickVerdict } from '#lib/core/crema-core.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
 import { createBootedApp, resetAppBootForTest } from '#lib/state/app-boot.svelte.js';
 import { getProfileStore } from '#lib/profiles/index.js';
@@ -21,8 +21,10 @@ const allowed = (ended: boolean): PickVerdict => ({
 /** A recipe-boot app whose core answers `verdict`. */
 async function bootRecipes(verdict: PickVerdict | null) {
 	const pickVerdict = vi.fn((_: PickRequest) => verdict);
-	const localRecipeHandAction = vi.fn(async () => {});
-	const app = { pickVerdict, localRecipeHandAction, localRecipeView: { runId: 'run:1' } } as unknown as CremaApp;
+	const localRecipeHandAction = vi.fn(async () => null);
+	// A run between its steps, on a hand step.
+	const localRecipeView = { runId: 'run:1', recipeId: 'recipe:run', recipeName: 'Example', phase: RunPhase.Running, current: 's_hand', steps: [{ id: 's_hand', group: StepGroup.Hand }] };
+	const app = { pickVerdict, localRecipeHandAction, localRecipeView } as unknown as CremaApp;
 	await createBootedApp(null, {
 		enabled: true,
 		history: async () => ({ client: {}, choice: { stage: 2 } }),
@@ -106,11 +108,11 @@ describe('on the recipe boot', () => {
 		expect(localRecipeHandAction).not.toHaveBeenCalled();
 	});
 
-	it('a load the gate allows goes ahead, and ends the armed run when the gate says so', async () => {
+	it('a load the gate allows goes ahead, once the run it ends has ended', async () => {
 		const { localRecipeHandAction } = await bootRecipes(allowed(true));
 		expect(loadProfile(other)).toBe(true);
-		expect(profiles.activeId).toBe(other);
-		expect(localRecipeHandAction).toHaveBeenCalledWith({ runId: 'run:1', action: RunActionKind.End });
+		expect(localRecipeHandAction).toHaveBeenCalledWith({ runId: 'run:1', action: RunActionKind.End, stepId: 's_hand' });
+		await vi.waitFor(() => expect(profiles.activeId).toBe(other));
 
 		resetAppBootForTest();
 		const quiet = await bootRecipes(allowed(false));
@@ -157,7 +159,7 @@ describe('bag and grinder picks on the recipe boot', () => {
 		const { localRecipeHandAction } = await bootRecipes(allowed(true));
 		await activateBean('bean-b');
 		expect(library.activeBeanId).toBe('bean-b');
-		expect(localRecipeHandAction).toHaveBeenCalledWith({ runId: 'run:1', action: RunActionKind.End });
+		expect(localRecipeHandAction).toHaveBeenCalledWith({ runId: 'run:1', action: RunActionKind.End, stepId: 's_hand' });
 	});
 
 	it('re-picking the bag in use asks nothing', async () => {

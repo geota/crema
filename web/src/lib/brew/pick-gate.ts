@@ -12,14 +12,11 @@ import {
 	BrewPickLockReason,
 	PickRefusal,
 	PickTarget,
-	RunActionKind,
 	type BrewPickLock,
 	type PickRequest,
 	type PickVerdict
 } from '#lib/core/crema-core.js';
 import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
-import { toast } from '#lib/components/shared/toast.svelte.js';
-import { describeError } from '#lib/utils/error.js';
 
 /** The gate's answer, as a shell acts on it. */
 export interface GateAnswer {
@@ -71,20 +68,4 @@ export function recipeBootPickLock(): BrewPickLock | null | undefined {
 export function recipeFlowRunning(): boolean {
 	const a = recipeBootGate({ target: PickTarget.Recipe, id: '', origin: { kind: 'picker' } });
 	return a !== undefined && !a.allowed && a.refusal != null && a.refusal !== PickRefusal.Brew;
-}
-
-/**
- * End the recipe boot's run because a pick replaces it (§3.4), through the
- * runner, so its capture is journaled. No Undo yet.
- */
-export async function endRunForPick(): Promise<void> {
-	const app = bootedRecipeApp();
-	const runId = app?.localRecipeView?.runId;
-	if (!app || !runId) return;
-	try {
-		const refused = await app.localRecipeHandAction({ runId, action: RunActionKind.End });
-		if (refused) toast.info(refused);
-	} catch (e) {
-		toast.error(`Couldn't end the recipe: ${describeError(e)}`);
-	}
 }

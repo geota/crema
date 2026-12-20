@@ -479,6 +479,14 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(recipeUndo) {
                     recipeUpdateSlot.follow(recipeUndo, onUndo = viewModel.recipeUpdates::undo, onDrop = viewModel.recipeUpdates::dropUndo)
                 }
+                // What a recipe pick did to the grinder (#861), or why it waits.
+                val grinderMessage = remember(snackbarScope, snackbarHostState) {
+                    coffee.crema.ui.components.RecipeGrinderMessage(snackbarScope, snackbarHostState)
+                }
+                val grinderNote = ui.recipeGrinderNote()
+                LaunchedEffect(grinderNote) {
+                    grinderMessage.follow(grinderNote, onUndo = viewModel::undoGrinderApply, onDone = viewModel::consumeRecipeGrinderNote)
+                }
                 // A shot taken out of its recipe (#1225): one Undo, the newest one's.
                 val takeOutSlot = remember(snackbarScope, snackbarHostState) {
                     coffee.crema.ui.components.UndoMessageSlot(snackbarScope, snackbarHostState)
