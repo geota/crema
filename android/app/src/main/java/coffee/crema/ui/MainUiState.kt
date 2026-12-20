@@ -250,6 +250,8 @@ data class MainUiState(
      * Espresso. The Coffee button offers Stop meanwhile, which cancels it.
      */
     val shotStarting: Boolean = false,
+    /** A steam, hot water or flush was asked for and hasn't begun yet (the core's flow-entry watch, #653). */
+    val flowStarting: Boolean = false,
     /**
      * Whether this DE1 starts flows only from its group head (#653), as the
      * core reports it (`StartPolicyChanged`: each GhcInfo read, and a reset).

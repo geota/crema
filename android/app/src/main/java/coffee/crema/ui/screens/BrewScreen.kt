@@ -1,5 +1,6 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.ui.steamRun
 import coffee.crema.ui.brewlog.StopContainer
 import coffee.crema.ui.brewlog.StopContent
 import coffee.crema.ui.onRecipeShot
@@ -436,7 +437,7 @@ fun BrewScreen(
                             remember(ui.history.version, bid) { vm.lastMachineShotOf(bid) }
                         }
                     } else null
-                    val steamRun = ui.steamMilk.view?.running.takeIf { ui.machineStateName == MachineState.Steam }
+                    val steamRun = ui.steamRun()
                     if (recipeShot) {
                         // As tall as its steps; Stop conditions stay at the column's foot.
                         Box(Modifier.weight(1f)) { coffee.crema.ui.brewlog.RecipeShotSteps(ui.recipeRun, phone = false) }

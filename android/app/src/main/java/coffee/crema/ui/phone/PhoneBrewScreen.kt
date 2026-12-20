@@ -5,6 +5,7 @@ import coffee.crema.ui.brewlog.StopContent
 import coffee.crema.ui.onRecipeShot
 import coffee.crema.ui.recipeShot
 import coffee.crema.ui.rememberVessel
+import coffee.crema.ui.steamRun
 import coffee.crema.ui.tileVessel
 import coffee.crema.ui.components.rememberVesselSheet
 import coffee.crema.ui.vesselsHere
@@ -271,7 +272,7 @@ fun PhoneBrewScreen(
             // steaming timer the web head pill shows: live elapsed vs the
             // firmware timeout, measured temp, progress bar, and a Stop.
             val mode = if (running) null else modeLabel(ui.machineStateName)
-            val steamRun = ui.steamMilk.view?.running.takeIf { ui.machineStateName == MachineState.Steam }
+            val steamRun = ui.steamRun()
             if (mode != null && steamRun != null) {
                 // Steam from milk weight (#848): when it stops, −5 s and Stop.
                 LiveReadouts(vm.live) { live ->
