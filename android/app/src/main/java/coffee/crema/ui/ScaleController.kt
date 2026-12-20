@@ -157,10 +157,14 @@ internal class ScaleController(
                 scope.launch { presumeDead(event.content.reason.string) }
             }
         }
+        lane.on<Event.DoseScaleStale> {
+            updateLive { it.copy(doseScaleWeightG = null, doseScaleFlowGPerS = null) }
+            appendLog("Dose scale stale")
+        }
         lane.on<Event.DoseScaleLinkDead> { event ->
             // The dose slot's dead link (as ScaleLinkDead): tear it down so its
             // reconnect supervisor recovers it, only while it still claims READY.
-            updateLive { it.copy(doseScaleWeightG = null) }
+            updateLive { it.copy(doseScaleWeightG = null, doseScaleFlowGPerS = null) }
             appendLog("Dose scale link dead: ${event.content.reason.string}")
             if (uiState().doseScale.link == ScaleBleManager.State.READY) {
                 scope.launch { presumeDoseDead(event.content.reason.string) }

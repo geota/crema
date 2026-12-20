@@ -1,6 +1,7 @@
 package coffee.crema.ui
 
 import android.app.Application
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -114,6 +115,9 @@ class DoseScaleBrewScreenTest {
 
     private fun shown(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
 
+    /** How many of the tile's figures (weight, flow) read "no reading". */
+    private fun dashes(n: Int) = compose.onAllNodes(hasText("—") and hasAnyAncestor(hasTestTag("recipe-run-dose")), useUnmergedTree = true).assertCountEquals(n)
+
     /** The ready card, the pour, the drop, and both ways back. */
     private fun brews(vm: MainViewModel) {
         // Not connected: the card says so, and there is nothing to tare.
@@ -135,6 +139,12 @@ class DoseScaleBrewScreenTest {
         inside("recipe-run-dose", "30.0").assertExists()
         inside("recipe-run-dose", "target 50.0 g").assertExists()
         shown("recipe-scale-note").assertDoesNotExist()
+        // It goes quiet, still linked: neither its weight nor its flow is now.
+        dashes(0)
+        VmHarness.applyCoreOutput(vm, """{"events":[{"type":"DoseScaleStale"}],"commands":[]}""")
+        compose.waitForIdle()
+        dashes(2)
+        weigh(vm, 30.0)
 
         link(vm, up = false)
         inside("recipe-scale-note", "Dose scale lost at 30 g. The brew goes on, and Crema keeps trying to reconnect. If it isn\u2019t back by 50 g, tap Next.").assertExists()
