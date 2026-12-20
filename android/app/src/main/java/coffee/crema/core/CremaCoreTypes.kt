@@ -11773,6 +11773,42 @@ data class SteamMilkNote (
 	val notSet: SteamNotSet? = null
 )
 
+/// Why no steam time is set from the milk on the scale.
+@Serializable
+enum class SteamNotSet(val string: String) {
+	/// The steam heater is off.
+	@SerialName("steamOff")
+	SteamOff("steamOff"),
+	/// Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G).
+	@SerialName("tooLittle")
+	TooLittle("tooLittle"),
+	/// More milk than the jug holds.
+	@SerialName("overCapacity")
+	OverCapacity("overCapacity"),
+	/// No calibration on this DE1.
+	@SerialName("notCalibrated")
+	NotCalibrated("notCalibrated"),
+	/// The steam flow set is outside the calibrated ones (or not known).
+	@SerialName("flowNotCalibrated")
+	FlowNotCalibrated("flowNotCalibrated"),
+}
+
+/// What became of the last milk weigh: Brew's "Steam set · 34 s", or "Steam
+/// time not set" and why (X52). It stays when the jug is lifted and goes when
+/// a steam or a shot starts, or a time is typed.
+@Serializable
+data class SteamMilkNote (
+	/// The milk weighed, grams.
+	val milkG: Float,
+	/// The jug it was weighed in.
+	val containerId: String,
+	/// The time set, seconds; `None` with `not_set`.
+	val seconds: Float? = null,
+	/// What the milk needs, seconds, when that is over the 120 s set.
+	val neededS: Float? = null,
+	val notSet: SteamNotSet? = null
+)
+
 /// Where steam from milk weight stands, for the Steam card.
 @Serializable
 enum class SteamMilkStatus(val string: String) {

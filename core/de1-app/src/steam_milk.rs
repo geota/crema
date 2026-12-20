@@ -444,6 +444,19 @@ impl SteamFromMilk {
         }
     }
 
+    /// With no steady milk to work it out again: the time set goes when the
+    /// flow has moved to one that isn't calibrated, and its note with it.
+    fn drop_at_uncalibrated_flow(&mut self) {
+        if let Some(a) = self.applied
+            && let Some(flow) = self.flow_ml_s.filter(|&f| f != a.flow_ml_s)
+            && steam_time(a.milk_g, flow, DEFAULT_FINISH_C, &self.calibration()).is_err()
+        {
+            self.applied = None;
+            self.note = None;
+            self.note_next = None;
+        }
+    }
+
     /// A steady weigh of `milk_g`, and whether it is a new one: the jug came
     /// back, or the milk moved. A new one ends a typed-over time.
     fn note_weigh(&mut self, milk_g: f32, now: Duration) -> bool {
