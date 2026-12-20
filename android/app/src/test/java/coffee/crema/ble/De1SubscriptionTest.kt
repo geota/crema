@@ -6,6 +6,7 @@ import coffee.crema.core.WriteTarget
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,14 @@ class De1SubscriptionTest {
     private class FakeTransport(private val failing: Set<UUID>) : BleTransport {
         val enabled: MutableList<UUID> = Collections.synchronizedList(mutableListOf())
         val tornDown = CountDownLatch(1)
+        /** Each enable of `0xA013` waits here first, holding [radio]. */
+        @Volatile var bengleGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        /** One GATT operation at a time, as the Nordic stack's global mutex has it. */
+        private val radio = kotlinx.coroutines.sync.Mutex()
+        /** The characteristics observed, in order. */
+        val observed: MutableList<UUID> = Collections.synchronizedList(mutableListOf())
+        val samples = kotlinx.coroutines.flow.MutableSharedFlow<BleTransport.Notification>(extraBufferCapacity = 16)
+        fun drop() { state.value = BleTransport.ConnState.FAILED }
         val requestedWrites = Collections.synchronizedList(mutableListOf<List<Byte>>())
         var failRequested = false
         val settingsWrites = Collections.synchronizedList(mutableListOf<List<Byte>>())
@@ -60,15 +69,18 @@ class De1SubscriptionTest {
             tornDown.countDown()
         }
         override fun connectionState(device: BleTransport.DeviceHandle): StateFlow<BleTransport.ConnState> = state
-        override fun observe(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): Flow<BleTransport.Notification> =
-            emptyFlow()
+        override fun observe(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): Flow<BleTransport.Notification> {
+            observed += characteristic
+            return if (characteristic == De1Uuids.BENGLE_SAMPLE) samples else emptyFlow()
+        }
         override suspend fun enableNotifications(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID) {
             enabled += characteristic
+            if (characteristic == De1Uuids.BENGLE_SAMPLE) radio.withLock { bengleGate?.await() }
             if (characteristic in failing) error("CCCD write failed")
         }
         override suspend fun write(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray, withoutResponse: Boolean) {
             if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1RequestedState)) {
-                requestedWrites += data.toList()
+                radio.withLock { requestedWrites += data.toList() }
                 if (failRequested) error("state write failed")
             }
             if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1ShotSettingsWhenIdle)) {
@@ -305,5 +317,127 @@ class De1SubscriptionTest {
         assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
         assertTrue(status.any { "Calibration A012 subscribe skipped" in it })
         m.close()
+    }
+
+    // ── The Bengle's own sample (#853) ────────────────────────────────────
+
+    private val table = De1Uuids.SUBSCRIPTIONS.map { UUID.fromString(it.characteristic) }
+
+    private fun FakeTransport.bengleEnables() = enabled.toList().count { it == De1Uuids.BENGLE_SAMPLE }
+
+    private fun await(what: String, timeoutMs: Long = 10_000, ok: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!ok()) {
+            check(System.currentTimeMillis() < deadline) { "timed out waiting for $what" }
+            Thread.sleep(10)
+        }
+    }
+
+    private fun linked(t: FakeTransport, status: MutableList<String> = Collections.synchronizedList(mutableListOf())): De1BleManager {
+        val m = manager(t, status)
+        m.connect(Handle())
+        assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
+        return m
+    }
+
+    @Test
+    fun `a classic DE1 is never asked for the Bengle's sample`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = linked(t)
+        for (model in 0u..127u) m.onMachineModel(model)
+        Thread.sleep(200)
+        assertEquals(table, t.enabled.toList(), "the table, and nothing more")
+        assertFalse(De1Uuids.BENGLE_SAMPLE in t.observed)
+        m.close()
+    }
+
+    @Test
+    fun `a Bengle adds its sample once per link, beside the classic one`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = linked(t)
+        repeat(3) { m.onMachineModel(BENGLE) }
+        await("the subscription") { De1Uuids.BENGLE_SAMPLE in t.observed }
+        m.onMachineModel(BENGLE)
+        Thread.sleep(200)
+        assertEquals(table + De1Uuids.BENGLE_SAMPLE, t.enabled.toList())
+        assertTrue(De1Uuids.SHOT_SAMPLE in t.observed)
+
+        // The link drops: the next one starts with the table alone, and asks
+        // again only once its DE1 says it is a Bengle.
+        t.enabled.clear()
+        t.drop()
+        await("the reconnect", 30_000) { t.enabled.size == table.size && m.state.value == De1BleManager.State.READY }
+        Thread.sleep(200)
+        assertEquals(table, t.enabled.toList())
+        m.onMachineModel(BENGLE)
+        await("the second subscription") { t.bengleEnables() == 1 }
+        m.close()
+    }
+
+    /** decaid and de1app both carry on without it: the probe is an extra. */
+    @Test
+    fun `a Bengle that refuses its sample keeps the link`() {
+        val status = Collections.synchronizedList(mutableListOf<String>())
+        val t = FakeTransport(failing = setOf(De1Uuids.BENGLE_SAMPLE))
+        val m = linked(t, status)
+        m.onMachineModel(BENGLE)
+        await("the failure") { status.toList().any { "BengleShotSample" in it || "A013" in it } }
+        assertEquals(De1BleManager.State.READY, m.state.value)
+        assertEquals(1L, t.tornDown.count, "never torn down")
+        m.close()
+    }
+
+    /** #854's review: nothing shares the link with a steam or a shot. */
+    @Test
+    fun `the Bengle's subscribe waits until the DE1 is at rest`() {
+        val t = FakeTransport(failing = emptySet())
+        t.stateByte = 5 // Steam
+        val m = linked(t)
+        m.onMachineModel(BENGLE)
+        Thread.sleep(300)
+        assertEquals(0, t.bengleEnables())
+        t.stateByte = 2
+        runBlocking { m.readState() }
+        await("the subscription") { De1Uuids.BENGLE_SAMPLE in t.observed }
+        assertEquals(1, t.bengleEnables())
+        m.close()
+    }
+
+    /** One that never answers costs the link nothing: its drop reconnects as ever. */
+    @Test
+    fun `a Bengle's subscribe that hangs doesn't hold up a reconnect`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = linked(t)
+        t.bengleGate = kotlinx.coroutines.CompletableDeferred()
+        m.onMachineModel(BENGLE)
+        await("the try") { t.bengleEnables() == 1 }
+        t.enabled.clear()
+        t.drop()
+        await("the reconnect", 30_000) { t.enabled.toList() == table && m.state.value == De1BleManager.State.READY }
+        m.close()
+    }
+
+    /** A stop goes first: the waiting subscribe gives the link up and is tried again. */
+    @Test
+    fun `a stop preempts the Bengle's subscribe, which is retried`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = linked(t)
+        t.bengleGate = kotlinx.coroutines.CompletableDeferred()
+        m.onMachineModel(BENGLE)
+        await("the first try") { t.bengleEnables() == 1 }
+        runBlocking {
+            kotlinx.coroutines.withTimeout(3_000) {
+                m.writeCharacteristic(WriteTarget.De1RequestedState, byteArrayOf(0x02), urgent = true)
+            }
+        }
+        assertEquals(listOf(listOf<Byte>(0x02)), t.requestedWrites.toList())
+        t.bengleGate = null
+        await("the retry", 15_000) { t.bengleEnables() == 2 && De1Uuids.BENGLE_SAMPLE in t.observed }
+        m.close()
+    }
+
+    private companion object {
+        /** `MachineModel`'s Bengle value (the core's `is_bengle`). */
+        const val BENGLE = 128u
     }
 }

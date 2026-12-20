@@ -69,6 +69,7 @@ class PairingFlowTest {
 
     /** A hub listening, its window open; returns its relay port. */
     private fun openHub(h: ProxyController): Int {
+        coffee.crema.ble.proxy.saveFreeHubPort(VmHarness.app().filesDir)
         h.setHubMode(true)
         waitFor("the hub listening") { hubLines.any { "LAN relay listening" in it } }
         h.openPairingWindow()

@@ -2,6 +2,7 @@ package coffee.crema.ble.proxy
 
 import android.util.Log
 import coffee.crema.ble.BleTransport
+import coffee.crema.ble.De1Uuids
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -144,6 +145,9 @@ class RelayHub(
         src: String? = null,
     ) {
         if (!isRelayedService(service) || !isRelayedDevice(address)) return
+        // A remote's core ignores the Bengle's own sample and shows the hub's
+        // [Frame.MilkProbe] instead (#853).
+        if (char == De1Uuids.BENGLE_SAMPLE) return
         val frame = Frame.Notify(address, service.toString(), char.toString(), Hex.encode(data), atMs, src)
         val key = cacheKey(address, char)
         val seq = seqGen.incrementAndGet()
@@ -218,6 +222,15 @@ class RelayHub(
     fun pushDoseFollow(json: String) {
         if (json.isEmpty()) return
         val frame = Frame.DoseFollow(json)
+        for (c in clients) if (c.approved) deliver(c, frame)
+    }
+
+    /** Push [json], the hub's milk probe on its own (a `MilkProbeUpdate`), to
+     *  every admitted secondary: a warming jug without the rest of the
+     *  snapshot (#853). */
+    fun pushMilkProbe(json: String) {
+        if (json.isEmpty()) return
+        val frame = Frame.MilkProbe(json)
         for (c in clients) if (c.approved) deliver(c, frame)
     }
 

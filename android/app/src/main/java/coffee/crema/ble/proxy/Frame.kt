@@ -292,9 +292,8 @@ sealed class Frame {
     /**
      * Primary → secondary: the hub's **milk probe** on its own (its
      * `MilkProbeView` and a `rev` from the [Config] snapshots' counter), so a
-     * warming jug doesn't re-send the whole snapshot (#852). A remote that
-     * doesn't know this type skips it. The thermometer plumbing (#853) pushes
-     * and applies it.
+     * warming jug doesn't re-send the whole snapshot (#852). Every [Config]
+     * still carries the view. A remote that doesn't know this type skips it.
      */
     @Serializable
     @SerialName("milkProbe")

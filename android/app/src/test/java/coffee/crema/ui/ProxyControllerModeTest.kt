@@ -770,8 +770,7 @@ class ProxyControllerModeTest {
     @Test
     fun `the hub binds its last relay port again`() {
         val portFile = java.io.File(app.filesDir, "relayPort")
-        val wanted = java.net.ServerSocket(0).use { it.localPort }
-        portFile.writeText("$wanted")
+        val wanted = coffee.crema.ble.proxy.saveFreeHubPort(app.filesDir)
         controller.setHubMode(true)
         advance(1_000)
         runUntil("the relay") { log.any { "LAN relay listening" in it } }
@@ -797,8 +796,7 @@ class ProxyControllerModeTest {
      *  then resumes once the relay serves: no refusal at any point. */
     @Test
     fun `a loading hub doesn't refuse a paired remote`() {
-        val port = java.net.ServerSocket(0).use { it.localPort }
-        java.io.File(app.filesDir, "relayPort").writeText("$port")
+        val port = coffee.crema.ble.proxy.saveFreeHubPort(app.filesDir)
         val loaded = kotlinx.coroutines.CompletableDeferred<Unit>()
         val hub = newController(prefsReady = { loaded.await() })
         val hubKeys = (relayStore().load() as RelayKeyLoad.Ready).keys

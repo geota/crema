@@ -24,11 +24,12 @@ class SafeModeResetDevicesTest {
             AppPrefs(
                 themeMode = "light", de1Address = "AA:BB:CC:DD:EE:01", scaleAddress = "AA:BB:CC:DD:EE:02",
                 doseScaleAddress = "AA:BB:CC:DD:EE:03", doseScaleName = "Scale two", grinderAddress = "AA:BB:CC:DD:EE:04",
+                thermometerAddress = "AA:BB:CC:DD:EE:05", thermometerName = "Decent Temp 01",
             ),
         )
         runBlocking { SafeMode.resetDevices(ApplicationProvider.getApplicationContext()) }
         val p = savedPrefs()
-        assertEquals(listOf(null, null, null, null), listOf(p.de1Address, p.scaleAddress, p.doseScaleAddress, p.grinderAddress))
+        assertEquals(List(5) { null }, listOf(p.de1Address, p.scaleAddress, p.doseScaleAddress, p.grinderAddress, p.thermometerAddress))
         assertEquals("light", p.themeMode)
     }
 }

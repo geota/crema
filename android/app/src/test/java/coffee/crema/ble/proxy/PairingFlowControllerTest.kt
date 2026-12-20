@@ -66,6 +66,7 @@ class PairingFlowControllerTest {
     fun `a view-only pairing resumes view-only and a forget makes the remote normal`() {
         val hub = controller("hub")
         val remote = controller("remote")
+        saveFreeHubPort(ApplicationProvider.getApplicationContext<Application>().filesDir)
         hub.setHubMode(true)
         runBlocking { eventually(what = "the hub listening") { lines.any { "LAN relay listening" in it } } }
         val port = lines.first { "LAN relay listening" in it }.substringAfterLast(":").toInt()
@@ -107,6 +108,7 @@ class PairingFlowControllerTest {
         val remote = coffee.crema.core.RelayKeys.generate()
         store.pinRemote(RelayRemotePin(remote.deviceId(), RelayKeyStore.b64(remote.publicKey()), "Phone", SCOPE_CONTROL, pairedAtMs = 1))
         val hub = controller("hub", store)
+        saveFreeHubPort(ApplicationProvider.getApplicationContext<Application>().filesDir)
         hub.setHubMode(true)
         runBlocking { eventually(what = "the hub listening") { lines.any { "LAN relay listening" in it } } }
         val url = "ws://127.0.0.1:${lines.first { "LAN relay listening" in it }.substringAfterLast(":").toInt()}${LanRelayServer.PATH}"
