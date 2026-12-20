@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 mod capture_wire;
+mod cup_dose;
+#[cfg(test)]
+mod cup_dose_tests;
 mod origins;
 mod rowless_flow;
 mod run_slot;
@@ -457,6 +460,9 @@ struct DiscardedRecipeShot {
     id: String,
     run_id: String,
     at_stop: CupChanges,
+    /// The weigh the shot began with: keeping the shot uses it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reading_seq: Option<u64>,
 }
 
 const SESSION_VERSION: u32 = 1;
@@ -673,13 +679,13 @@ impl CremaCore {
                     )
                 });
             if owns_cup {
-                self.cup_recipe_shot_completed(false, now, out);
+                self.cup_recipe_shot_completed(false, None, now, out);
             }
             return owns_cup;
         };
         let Some(shot) = self.pending_shot.as_ref() else {
             self.recipe_lose_claim(&claim);
-            self.cup_recipe_shot_completed(false, now, out);
+            self.cup_recipe_shot_completed(false, None, now, out);
             return true;
         };
         let at = self.recipe_now(now);
@@ -688,7 +694,7 @@ impl CremaCore {
         };
         if shot.record.samples.is_empty() || disposition == ShotDisposition::SkipCleaning {
             self.recipe_lose_claim(&claim);
-            self.cup_recipe_shot_completed(false, now, out);
+            self.cup_recipe_shot_completed(false, None, now, out);
             return true;
         }
         let Some(shot) = self.pending_shot.take() else {
@@ -721,11 +727,13 @@ impl CremaCore {
             &mut events,
             self.user_session.recipe_brew_selections.as_ref(),
         );
+        let reading_seq = self.recipe_shot_reading();
         let discard_at_stop =
             (disposition == ShotDisposition::DiscardAborted).then(|| DiscardedRecipeShot {
                 id: id.clone(),
                 run_id: claim.run_ref().run_id.clone(),
                 at_stop: self.recipe_cup_at_stop(),
+                reading_seq,
             });
         let ended = events
             .iter()
@@ -743,7 +751,8 @@ impl CremaCore {
             out.events.extend(release.events);
             out.commands.extend(release.commands);
         }
-        self.cup_recipe_shot_completed(ended, now, out);
+        let spent = reading_seq.filter(|_| disposition == ShotDisposition::Record);
+        self.cup_recipe_shot_completed(ended, spent, now, out);
         self.refresh_armed_recipe_brew_selections();
         let flow_cal_draft = self.take_flow_cal_shot_draft();
         let capture_id = self.next_recipe_capture_id();
@@ -1249,7 +1258,7 @@ impl CremaCore {
             }
             _ => None,
         });
-        let at_stop = discard.at_stop;
+        let (at_stop, reading_seq) = (discard.at_stop, discard.reading_seq);
         capture.pending_brew_summary = live_brew_summary(
             &mut events,
             self.user_session.recipe_brew_selections.as_ref(),
@@ -1262,6 +1271,11 @@ impl CremaCore {
             capture.shot.run = Some(link);
             capture.shot.recipe_name = recipe_name;
             self.clock = now;
+            if let Some(seq) = reading_seq {
+                let o = self.cup_spend_reading(seq, now);
+                out.events.extend(o.events);
+                out.commands.extend(o.commands);
+            }
             if capture
                 .events
                 .iter()
@@ -1762,6 +1776,12 @@ impl CremaCore {
         }
         self.refresh_armed_recipe_brew_selections();
         let mut output = CoreOutput::default();
+        if events
+            .iter()
+            .any(|event| matches!(event, RunEvent::Started))
+        {
+            self.recipe_brew_began(&mut output);
+        }
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded))
@@ -5012,7 +5032,8 @@ mod tests {
         assert_eq!(first.shot.id, "shot:actual-first");
         assert!(first.events.iter().any(|e| matches!(e, RunEvent::FlowCounted { flow_id, run_ref } if flow_id == &first.shot.id && run_ref == first_link)));
         assert_eq!(core.user_session.cup.changes.yield_g, Some(40.0));
-        assert!(!core.user_session.cup.dose_reading.unwrap().spent);
+        // The weigh was the first shot's alone (#861).
+        assert!(core.user_session.cup.dose_reading.unwrap().spent);
         core.recipe_shot_mint = || "shot:actual-second".into();
         let second_end = kept_shot(&mut core, 14_000);
         assert_eq!(
