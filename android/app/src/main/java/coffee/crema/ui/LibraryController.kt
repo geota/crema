@@ -1662,6 +1662,10 @@ class LibraryController(
     /** The run record [id] as stored, or null. */
     suspend fun runJson(id: String): String? = historyStore.runJson(id)
 
+    /** Shot [id]'s row in the core's shape, or null when it isn't in the history any more. Throws when it can't be read. */
+    suspend fun coreShotRow(id: String): String? =
+        historyStore.nativeRowJson(id) ?: loadShot(id)?.let { coffee.crema.visualizer.wireShotJson(it, forBackup = true).toString() }
+
     suspend fun loadShotOrNull(id: String): StoredShot? =
         runCatching { loadShot(id) }.onFailure { appendLog("Couldn't read shot $id: ${it.message}") }.getOrNull()
 

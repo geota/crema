@@ -324,6 +324,12 @@ export class RecipeRun {
 		return this.#in.recipeId?.() ?? null;
 	}
 
+	/** Recipe `id` as it would start now, with this cup's dose; null when the core can't say. */
+	ready(id: string): RecipeRunView | null {
+		const doc = getRecipeStore().docJson(id);
+		return doc ? (this.#in.app()?.recipeReadyView(doc) ?? null) : null;
+	}
+
 	/** Arm `recipeId` for this cup. False when it can't be run here. */
 	async arm(recipeId: string, startOnPour = true): Promise<boolean> {
 		const app = this.#in.app();

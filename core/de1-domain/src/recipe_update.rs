@@ -87,7 +87,7 @@ const SET_BY_HAND: &str = "you set it for this cup";
 const PROFILES: &str = "the profile\u{2019}s";
 
 /// A weight or time of a recipe: finite and above zero.
-fn usable(v: Option<f32>) -> Option<f32> {
+pub(crate) fn usable(v: Option<f32>) -> Option<f32> {
     v.filter(|x| x.is_finite() && *x > 0.0)
 }
 
@@ -96,7 +96,7 @@ fn tenth(v: f32) -> f32 {
 }
 
 /// Whole seconds, or `None` past any recipe's.
-fn seconds(v: Option<f32>) -> Option<u32> {
+pub(crate) fn seconds(v: Option<f32>) -> Option<u32> {
     let s = usable(v)?.round();
     // In range and whole, checked here.
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -107,7 +107,7 @@ fn same(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.05
 }
 
-fn same_yield(a: YieldTarget, b: YieldTarget) -> bool {
+pub(crate) fn same_yield(a: YieldTarget, b: YieldTarget) -> bool {
     match (a, b) {
         (YieldTarget::Grams(a), YieldTarget::Grams(b))
         | (YieldTarget::Ratio(a), YieldTarget::Ratio(b)) => same(a, b),
@@ -115,20 +115,35 @@ fn same_yield(a: YieldTarget, b: YieldTarget) -> bool {
     }
 }
 
+/// Whether `cup` is only the grams of the recipe's ratio: a row from a build
+/// that doesn't keep the mode. The grams were set from the cup's dose or the
+/// recipe's; with neither known it can't be told, and isn't called a change.
+pub(crate) fn is_ratio_in_grams(
+    recipe: YieldTarget,
+    cup: YieldTarget,
+    doses: [Option<f32>; 2],
+) -> bool {
+    let (YieldTarget::Ratio(r), YieldTarget::Grams(g)) = (recipe, cup) else {
+        return false;
+    };
+    let known = || doses.into_iter().filter_map(usable);
+    known().next().is_none() || known().any(|d| (r * d - g).abs() < 0.5)
+}
+
 /// A linked shot row's numbers, read leniently: a row may be from any build.
-struct Shot {
+pub(crate) struct ShotNumbers {
     /// Grams in, and `scale`, `typed` or `profile`.
-    dose: Option<f32>,
-    dose_source: Option<String>,
+    pub(crate) dose: Option<f32>,
+    pub(crate) dose_source: Option<String>,
     /// What the cup asked for, in the mode it was set.
-    asked: Option<YieldTarget>,
+    pub(crate) asked: Option<YieldTarget>,
     /// Weighed in the cup; never the flow's estimate.
-    poured: Option<f32>,
+    pub(crate) poured: Option<f32>,
     preinf_s: Option<f32>,
 }
 
-impl Shot {
-    fn read(row: &Value) -> Self {
+impl ShotNumbers {
+    pub(crate) fn read(row: &Value) -> Self {
         // Recipe quantities are f32; past its range isn't finite.
         #[expect(clippy::cast_possible_truncation)]
         let n = |v: &Value| usable(v.as_f64().map(|x| x as f32));
@@ -197,7 +212,7 @@ impl Rows<'_> {
         }
     }
 
-    fn shot(&mut self, at: &At, now: &ShotStep, asked: &ShotStep, shot: &Shot) {
+    fn shot(&mut self, at: &At, now: &ShotStep, asked: &ShotStep, shot: &ShotNumbers) {
         if let Some(dose) = shot.dose.map(tenth)
             && let Some(note) = match shot.dose_source.as_deref() {
                 Some("scale") => Some("weighed"),
@@ -227,12 +242,13 @@ impl Rows<'_> {
         }
     }
 
-    fn shot_yield(&mut self, at: &At, now: &ShotStep, asked: &ShotStep, shot: &Shot) {
+    fn shot_yield(&mut self, at: &At, now: &ShotStep, asked: &ShotStep, shot: &ShotNumbers) {
         let now_y = now.yield_target.as_ref().map(|y| y.target);
         let recipe_y = asked.yield_target.as_ref().map(|y| y.target);
         // The recipe asked for one target and the cup ran with another.
         if let (Some(r), Some(cup)) = (recipe_y, shot.asked)
             && !same_yield(r, cup)
+            && !is_ratio_in_grams(r, cup, [shot.dose, asked.dose_g])
         {
             if now_y.is_some_and(|n| same_yield(n, cup)) {
                 return;
@@ -512,7 +528,7 @@ pub fn recipe_update_diff(
                 },
             ) => {
                 if let Some(row) = shots.get(id.as_str()) {
-                    out.shot(&at, now, asked, &Shot::read(row));
+                    out.shot(&at, now, asked, &ShotNumbers::read(row));
                 }
             }
             (

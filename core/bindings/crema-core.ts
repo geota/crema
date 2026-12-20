@@ -9123,6 +9123,37 @@ export interface RunScaleNote {
 	body?: string;
 }
 
+/** Where this cup's dose came from. */
+export enum CupDoseFrom {
+	/** The recipe's `brew.dose_g` (nothing weighed or typed). */
+	Recipe = "recipe",
+	/** Weighed on a scale this cup. */
+	Scale = "scale",
+	/** Typed for this cup. */
+	Typed = "typed",
+}
+
+/** The hand brew for this cup. */
+export interface ResolvedBrew {
+	method: string;
+	/** The dose this cup uses. */
+	doseG: number;
+	doseFrom: CupDoseFrom;
+	/**
+	 * The water for this cup, grams: as stored in grams mode, dose × ratio
+	 * rounded to the gram in ratio mode.
+	 */
+	waterG: number;
+	/** The ratio, in ratio mode. */
+	ratio?: number;
+	/**
+	 * What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
+	 * recipe's in ratio mode, else 1.
+	 */
+	factor: number;
+	tempC?: number;
+}
+
 /**
  * A clock as an anchor (§3.2): the shell's only arithmetic is
  * `elapsed_ms + (now − at_ms)` while `running`.
@@ -9196,6 +9227,16 @@ export interface RecipeRunView {
 	 * back, or back with another zero (#877). `None` otherwise.
 	 */
 	scaleNote?: RunScaleNote;
+	/**
+	 * The hand brew for this cup: its dose and where that came from, its
+	 * water. `None` for a recipe without one.
+	 */
+	brew?: ResolvedBrew;
+	/**
+	 * Before it starts, what this cup's own dose does to the hand brew
+	 * ([`recipe_brew_note`]).
+	 */
+	brewNote?: string;
 	/** The current step's id. */
 	current?: string;
 	steps: StepView[];
@@ -9602,37 +9643,6 @@ export interface ReplayMeta {
 	 * bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
 	 */
 	grind?: string;
-}
-
-/** Where this cup's dose came from. */
-export enum CupDoseFrom {
-	/** The recipe's `brew.dose_g` (nothing weighed or typed). */
-	Recipe = "recipe",
-	/** Weighed on a scale this cup. */
-	Scale = "scale",
-	/** Typed for this cup. */
-	Typed = "typed",
-}
-
-/** The hand brew for this cup. */
-export interface ResolvedBrew {
-	method: string;
-	/** The dose this cup uses. */
-	doseG: number;
-	doseFrom: CupDoseFrom;
-	/**
-	 * The water for this cup, grams: as stored in grams mode, dose × ratio
-	 * rounded to the gram in ratio mode.
-	 */
-	waterG: number;
-	/** The ratio, in ratio mode. */
-	ratio?: number;
-	/**
-	 * What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
-	 * recipe's in ratio mode, else 1.
-	 */
-	factor: number;
-	tempC?: number;
 }
 
 /** One step for this cup. */
@@ -10052,6 +10062,64 @@ export interface RunAction {
 	 */
 	stepId?: string;
 	action: RunActionKind;
+}
+
+/** Some words of a line. The shells join them as they are. */
+export interface RunDetailText {
+	text: string;
+	/** What was asked, or what is missing: drawn quieter. */
+	quiet: boolean;
+}
+
+/** One step of the run. */
+export interface RunDetailPart {
+	/** Its place in the run, from 1. */
+	number: number;
+	/** The step's kind, for its tile; `None` = made on a newer Crema. */
+	kind?: StepKindName;
+	title: string;
+	/** What it did, against what was asked. */
+	value: RunDetailText[];
+	/** The second line: where a number came from, or why there is none. */
+	note?: string;
+	/** The history row its shot wrote, when that row was given. */
+	shotId?: string;
+}
+
+/** A recipe of the library, as far as Make again needs it. */
+export interface RunDetailRecipe {
+	id: string;
+	name?: string;
+	deletedAt?: number;
+	/** It needs a newer Crema: there, but it can't be made here. */
+	unreadable?: boolean;
+}
+
+/** The Recipe section of one history row. */
+export interface RunDetailView {
+	/** The recipe's name when it ran. */
+	name: string;
+	/** "Complete", "Partial"; `None` when the run doesn't say. */
+	status?: string;
+	/** Drawn as a warning. */
+	partial: boolean;
+	/** What follows the status: "3 min 10 s", "ended early". */
+	facts: string[];
+	parts: RunDetailPart[];
+	/** The recipe Make again arms; `None` hides it. */
+	makeAgain?: string;
+	/**
+	 * The recipe was deleted: the section says so and offers Save as recipe
+	 * from the run's copy.
+	 */
+	deleted: boolean;
+	/** When it was deleted, Unix ms, if the library still says. */
+	deletedAt?: number;
+	/**
+	 * The recipe as it was made ("Shot 18 → 36 g, then Steam 60 g milk"),
+	 * with [`Self::deleted`].
+	 */
+	madeAs?: string;
 }
 
 /**

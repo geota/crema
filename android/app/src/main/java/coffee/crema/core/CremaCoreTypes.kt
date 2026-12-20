@@ -9530,6 +9530,38 @@ data class RunScaleNote (
 	val body: String? = null
 )
 
+/// Where this cup's dose came from.
+@Serializable
+enum class CupDoseFrom(val string: String) {
+	/// The recipe's `brew.dose_g` (nothing weighed or typed).
+	@SerialName("recipe")
+	Recipe("recipe"),
+	/// Weighed on a scale this cup.
+	@SerialName("scale")
+	Scale("scale"),
+	/// Typed for this cup.
+	@SerialName("typed")
+	Typed("typed"),
+}
+
+/// The hand brew for this cup.
+@Serializable
+data class ResolvedBrew (
+	val method: String,
+	/// The dose this cup uses.
+	val doseG: Float,
+	val doseFrom: CupDoseFrom,
+	/// The water for this cup, grams: as stored in grams mode, dose × ratio
+	/// rounded to the gram in ratio mode.
+	val waterG: Float,
+	/// The ratio, in ratio mode.
+	val ratio: Float? = null,
+	/// What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
+	/// recipe's in ratio mode, else 1.
+	val factor: Float,
+	val tempC: Float? = null
+)
+
 /// A clock as an anchor (§3.2): the shell's only arithmetic is
 /// `elapsed_ms + (now − at_ms)` while `running`.
 @Serializable
@@ -9606,6 +9638,12 @@ data class RecipeRunView (
 	/// What became of that scale mid-run, when it is the dose scale: lost,
 	/// back, or back with another zero (#877). `None` otherwise.
 	val scaleNote: RunScaleNote? = null,
+	/// The hand brew for this cup: its dose and where that came from, its
+	/// water. `None` for a recipe without one.
+	val brew: ResolvedBrew? = null,
+	/// Before it starts, what this cup's own dose does to the hand brew
+	/// ([`recipe_brew_note`]).
+	val brewNote: String? = null,
 	/// The current step's id.
 	val current: String? = null,
 	val steps: List<StepView>,
@@ -10078,38 +10116,6 @@ data class ReplayMeta (
 	val grind: String? = null
 )
 
-/// Where this cup's dose came from.
-@Serializable
-enum class CupDoseFrom(val string: String) {
-	/// The recipe's `brew.dose_g` (nothing weighed or typed).
-	@SerialName("recipe")
-	Recipe("recipe"),
-	/// Weighed on a scale this cup.
-	@SerialName("scale")
-	Scale("scale"),
-	/// Typed for this cup.
-	@SerialName("typed")
-	Typed("typed"),
-}
-
-/// The hand brew for this cup.
-@Serializable
-data class ResolvedBrew (
-	val method: String,
-	/// The dose this cup uses.
-	val doseG: Float,
-	val doseFrom: CupDoseFrom,
-	/// The water for this cup, grams: as stored in grams mode, dose × ratio
-	/// rounded to the gram in ratio mode.
-	val waterG: Float,
-	/// The ratio, in ratio mode.
-	val ratio: Float? = null,
-	/// What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
-	/// recipe's in ratio mode, else 1.
-	val factor: Float,
-	val tempC: Float? = null
-)
-
 /// One step for this cup.
 @Serializable
 data class ResolvedStep (
@@ -10510,6 +10516,64 @@ data class RunAction (
 	/// for Detach. Run actions (Start, Pause, Resume, End) don't need one.
 	val stepId: String? = null,
 	val action: RunActionKind
+)
+
+/// Some words of a line. The shells join them as they are.
+@Serializable
+data class RunDetailText (
+	val text: String,
+	/// What was asked, or what is missing: drawn quieter.
+	val quiet: Boolean
+)
+
+/// One step of the run.
+@Serializable
+data class RunDetailPart (
+	/// Its place in the run, from 1.
+	val number: UInt,
+	/// The step's kind, for its tile; `None` = made on a newer Crema.
+	val kind: StepKindName? = null,
+	val title: String,
+	/// What it did, against what was asked.
+	val value: List<RunDetailText>,
+	/// The second line: where a number came from, or why there is none.
+	val note: String? = null,
+	/// The history row its shot wrote, when that row was given.
+	val shotId: String? = null
+)
+
+/// A recipe of the library, as far as Make again needs it.
+@Serializable
+data class RunDetailRecipe (
+	val id: String,
+	val name: String? = null,
+	val deletedAt: Long? = null,
+	/// It needs a newer Crema: there, but it can't be made here.
+	val unreadable: Boolean? = null
+)
+
+/// The Recipe section of one history row.
+@Serializable
+data class RunDetailView (
+	/// The recipe's name when it ran.
+	val name: String,
+	/// "Complete", "Partial"; `None` when the run doesn't say.
+	val status: String? = null,
+	/// Drawn as a warning.
+	val partial: Boolean,
+	/// What follows the status: "3 min 10 s", "ended early".
+	val facts: List<String>,
+	val parts: List<RunDetailPart>,
+	/// The recipe Make again arms; `None` hides it.
+	val makeAgain: String? = null,
+	/// The recipe was deleted: the section says so and offers Save as recipe
+	/// from the run's copy.
+	val deleted: Boolean,
+	/// When it was deleted, Unix ms, if the library still says.
+	val deletedAt: Long? = null,
+	/// The recipe as it was made ("Shot 18 → 36 g, then Steam 60 g milk"),
+	/// with [`Self::deleted`].
+	val madeAs: String? = null
 )
 
 /// Now, on both clocks: the core's monotonic ms (deadlines, the session

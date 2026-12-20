@@ -35,6 +35,7 @@
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
+	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
 	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
@@ -158,7 +159,8 @@
 	});
 	/** The ready card's recipe weighs on the dose scale: only Start starts it, armed or not. */
 	const readyOnDose = $derived((recipe ? recipeWeighsOn(recipe.id) : runWeighsOn(view)) === DeviceRole.DoseScale);
-	const readySteps = $derived<StepView[]>(armedHere ? (view?.steps ?? []) : recipe ? previewSteps(recipe.id) : []);
+	const ready = $derived(armedHere ? view : recipe ? run.ready(recipe.id) : null);
+	const readySteps = $derived<StepView[]>(ready?.steps ?? (recipe ? previewSteps(recipe.id) : []));
 	const readyName = $derived(recipe?.name ?? view?.recipeName ?? 'Recipe');
 	// A recipe of mixed steps has no method: no label, never "Steps".
 	const readyMethod = $derived(recipe?.method ? methodLabel(recipe.method) : null);
@@ -277,6 +279,13 @@
 						{/if}
 					</div>
 				{:else if armedHere && startsOnPour}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
+				{#if ready?.brewNote}
+					<!-- This cup's own dose, and what it does to the targets (designs/recipes/runner.html). -->
+					<p class="rr-brew-note" role="status" data-testid="recipe-brew-note">
+						<ScalesIcon aria-hidden="true" />
+						<span>{ready.brewNote}</span>
+					</p>
+				{/if}
 				{#if readySteps.length > 0}
 					<ol class="rr-ready-steps">
 						{#each readySteps as s (s.id)}
@@ -546,6 +555,23 @@
 	}
 	.rr-scale-note[data-kind='back'] :global(svg) {
 		color: var(--success);
+	}
+	.rr-brew-note {
+		margin: 0;
+		display: flex;
+		gap: 10px;
+		padding: 10px 12px;
+		border-radius: 12px;
+		background: rgba(var(--warning-rgb), 0.1);
+		font-size: 13px;
+		line-height: 1.45;
+		color: var(--fg-2);
+	}
+	.rr-brew-note :global(svg) {
+		flex: none;
+		margin-top: 1px;
+		font-size: 16px;
+		color: var(--warning);
 	}
 	.rr-progress {
 		height: 4px;

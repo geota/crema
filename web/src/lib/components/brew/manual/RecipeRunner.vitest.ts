@@ -58,6 +58,7 @@ function fakeRun(view: Partial<RecipeRunView>, extra: Partial<Record<keyof Recip
 		busy: false,
 		stopped: false,
 		act,
+		ready: () => null,
 		...extra
 	} as unknown as RecipeRun;
 	return { run, act };
@@ -207,6 +208,28 @@ describe('RecipeRunner', () => {
 			expect(ready.querySelector('.rr-title')?.textContent).toBe('Sample brew');
 			expect(ready.querySelector('.rr-note')).toBeNull();
 			expect(ready.querySelector('.rr-ready-steps li')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Wet all the coffee to 200 g');
+		} finally {
+			preview.steps = [];
+		}
+	});
+
+	it("the ready card follows this cup's weighed dose, armed or not (#861)", () => {
+		const brewNote = 'Coffee 16.2 g weighed for this cup.';
+		const steps = [step('s1', 1, StepStatus.Pending, { label: 'Pour', primary: 'to 270 g', kind: StepKindName.Pour })];
+		const view = { phase: RunPhase.Armed, brewNote, steps };
+		const note = (t: HTMLElement) => t.querySelector('[data-testid="recipe-brew-note"]')?.textContent?.trim();
+		preview.steps = [step('s1', 1, StepStatus.Pending, { label: 'Pour', primary: 'to 250 g' })];
+		try {
+			const unarmed = fakeRun({}, { view: null, live: false, ready: () => ({ ...view, runId: null }) }).run;
+			const t = render(unarmed, { recipe: RECIPE });
+			expect(note(t)).toBe(brewNote);
+			expect(t.querySelector('.rr-ready-spec')?.textContent).toBe('to 270 g');
+			if (component) unmount(component);
+			expect(note(render(fakeRun(view, { live: false }).run, { recipe: RECIPE }))).toBe(brewNote);
+			if (component) unmount(component);
+			const own = render(fakeRun({}, { view: null, live: false }).run, { recipe: RECIPE });
+			expect(note(own)).toBeUndefined();
+			expect(own.querySelector('.rr-ready-spec')?.textContent).toBe('to 250 g');
 		} finally {
 			preview.steps = [];
 		}

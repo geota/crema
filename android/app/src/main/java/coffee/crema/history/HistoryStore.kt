@@ -1519,6 +1519,12 @@ class HistoryStore(
         runCatching { a.db.now { it.getRun(id) } }.getOrNull()
     }
 
+    /** Shot [id]'s row as the core wrote it, or null: no such row, deleted, or kept in this app's own shape. Throws when it can't be read. */
+    suspend fun nativeRowJson(id: String): String? = withContext(Dispatchers.IO) {
+        val a = auth?.takeIf { mode == Mode.AUTH } ?: return@withContext null
+        a.db.now { it.get(listOf(id)) }.firstOrNull()?.rowJson?.takeIf { isNativeRow(it) }
+    }
+
     /** Restore runs before any incoming shots; the core reconciles exact detach links. */
     suspend fun restoreRuns(records: List<String>): Boolean = lockedOnIo {
         if (records.isEmpty()) return@lockedOnIo true
