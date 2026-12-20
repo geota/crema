@@ -153,8 +153,8 @@ class DocRecipeBrewScreenTest {
     }
 
     private fun foot(label: String) {
-        val stop = label == "Stop"
-        compose.onNodeWithTag("recipe-stop").run { if (stop) assertIsDisplayed().assertIsEnabled() else assertDoesNotExist() }
+        val stop = label == "Stop" || label == "Purge"
+        compose.onNodeWithTag("recipe-stop").run { if (stop) assertIsDisplayed().assertIsEnabled().assertTextContains(label) else assertDoesNotExist() }
         compose.onNodeWithTag("recipe-main").run { if (stop) assertDoesNotExist() else assertTextContains(label) }
     }
 
@@ -225,6 +225,20 @@ class DocRecipeBrewScreenTest {
         VmHarness.advance(3_000)
         compose.onNodeWithTag("recipe-stop").performClick()
         assertTrue(appStoppedSteam(vm), "Stop stops")
+        // Stop, held as the wand starts to puff: not the Purge now under the finger.
+        de1(vm, 5, 7)
+        VmHarness.advance(3_000)
+        var stops = 0
+        vm.de1WritesForTest = { _, _, urgent -> if (urgent) stops++ }
+        held("recipe-stop", 5, 20)
+        foot("Purge")
+        assertEquals(0, stops, "Stop landed on Purge")
+        // An ordinary press on Purge sends the stop.
+        compose.onNodeWithTag("recipe-stop").performClick()
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertEquals(1, stops, "Purge purges")
+        de1(vm, 2, 0)
         // Stop, held as the shot ends by itself: not the End now under the finger.
         de1(vm, 4, 5)
         val messages = vm.ui.value.userMessages.size

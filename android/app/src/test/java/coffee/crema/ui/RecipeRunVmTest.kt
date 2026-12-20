@@ -188,7 +188,7 @@ class RecipeRunVmTest {
     @Test fun `one Start arms the recipe and starts it, and the foot keeps one label`() {
         val vm = session()
         val id = builtinId(vm)
-        assertEquals(coffee.crema.ui.brewlog.RunFoot.Arm, coffee.crema.ui.brewlog.runFoot(run(vm), id, stops = false))
+        assertEquals(coffee.crema.ui.brewlog.RunFoot.Arm, coffee.crema.ui.brewlog.runFoot(run(vm), id, stop = null))
         assertTrue(VmHarness.onMain("start $id") { vm.recipeRun.armAndStart(id) })
         assertEquals(RunPhase.Running, run(vm).view?.phase, "running after one tap")
         assertFalse(run(vm).stopped)
@@ -206,7 +206,7 @@ class RecipeRunVmTest {
         val finished = assertNotNull(run(vm).finished, "Done in place of the runner")
         assertNotNull(finished.totalMs, "the total time the run took")
         assertEquals(run(vm).view?.done?.runId, finished.card.runId)
-        assertEquals(coffee.crema.ui.brewlog.RunFoot.Start, coffee.crema.ui.brewlog.runFoot(run(vm), id, stops = false), "the next cup is one Start away")
+        assertEquals(coffee.crema.ui.brewlog.RunFoot.Start, coffee.crema.ui.brewlog.runFoot(run(vm), id, stop = null), "the next cup is one Start away")
         VmHarness.idleUntil("the run's row") { vm.recipeRunRow(finished.card.runId) != null }
         VmHarness.onMain("close") { vm.dismissRecipeDone(); true }
         assertNull(run(vm).finished)
