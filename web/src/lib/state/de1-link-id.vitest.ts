@@ -54,4 +54,40 @@ describe('the DE1 a link is to', () => {
 			'id ', 'ready'
 		]);
 	});
+
+	/** #1095: a steam that ends before the DE1's serial is read waits for it
+	 *  under the link's id, so a drop doesn't lose it, nor hand it to another. */
+	for (const [back, filed] of [['machine-a', true], ['machine-b', false]] as const) {
+		it(`a stop before the serial, then a drop: ${back} ${filed ? 'gets' : "doesn't get"} it`, async () => {
+			const { loadCore } = await import('#lib/core/index.js');
+			const { CremaApp } = await import('#lib/state/app.svelte.js');
+			const core = await loadCore();
+			await core.reset();
+			const app = new CremaApp(core, null);
+			const link = (app as unknown as { de1: { callbacks: { onState(s: string): void } } }).de1.callbacks;
+			const connect = async (id: string) => {
+				app.state.patch({ de1Diagnostics: { ...app.state.current.de1Diagnostics, deviceId: id } });
+				link.onState('ready');
+				await vi.advanceTimersByTimeAsync(0);
+			};
+			// The UI state outlives an app: the test before left it ready.
+			link.onState('disconnected');
+			let now = performance.now();
+			const de1State = (state: number, substate: number) =>
+				core.onNotification('De1State', new Uint8Array([state, substate]), (now += 5_000));
+			await connect('machine-a');
+			await de1State(5, 7);
+			const ended = await de1State(2, 0);
+			expect(ended.events.map((e) => e.type)).toContain('SteamStopRecorded');
+			expect(ended.events.map((e) => e.type)).not.toContain('SteamCalibrationChanged');
+			await core.de1LinkLost();
+			link.onState('reconnecting');
+			await connect(back);
+			await de1State(2, 0);
+			const serial = new Uint8Array(20);
+			serial.set([4, 0x80, 0x38, 0x30, 0x92, 0x10]); // SerialNumber (0x803830): 4242
+			const read = await core.onNotification('De1MmrRead', serial, (now += 1_000));
+			expect(read.events.some((e) => e.type === 'SteamCalibrationChanged')).toBe(filed);
+		});
+	}
 });
