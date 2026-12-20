@@ -11751,6 +11751,18 @@ enum class SteamMilkStatus(val string: String) {
 	Manual("manual"),
 }
 
+/// What gave a steam time.
+@Serializable
+enum class SteamTimeModel(val string: String) {
+	/// Seconds per gram.
+	@SerialName("perGram")
+	PerGram("perGram"),
+	/// A fixed part and seconds per gram, fitted to the points at the flow,
+	/// or at one of the two it lies between.
+	@SerialName("fixedPart")
+	FixedPart("fixedPart"),
+}
+
 /// The Steam card's "from milk weight" state ([`Event::SteamFromMilk`]).
 @Serializable
 data class SteamMilkView (
@@ -11759,6 +11771,8 @@ data class SteamMilkView (
 	val milkG: Float? = null,
 	/// The steam time for it, whole seconds.
 	val seconds: Float? = null,
+	/// What gave it, when there is one.
+	val model: SteamTimeModel? = null,
 	/// The steam flow set, ml/s, when known.
 	val flowMlS: Float? = null,
 	/// The time set from milk on the DE1, seconds.
@@ -11785,8 +11799,8 @@ enum class SteamStopBy(val string: String) {
 	Machine("machine"),
 }
 
-/// One steam stop, recorded for the later `a + b × grams` model (A11), and
-/// what a guided or learned point is made from.
+/// One steam stop (A11): what a guided or learned point is made from, and so
+/// the `a + b × grams` fit.
 @Serializable
 data class SteamStopRecord (
 	/// When it ended, Unix ms (0 when unknown).

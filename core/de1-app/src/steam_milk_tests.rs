@@ -518,6 +518,57 @@ fn a_change_of_flow_recomputes() {
     assert_eq!(timeouts(&out), [35.0]);
 }
 
+/// #858: the fourth of the user's points over twice the milk gives the fixed
+/// part, and the time set follows. Recorded stops alone never move it (A10).
+#[test]
+fn the_fixed_part_comes_from_the_users_points_not_from_stops() {
+    let mut core = ready();
+    let add = |core: &mut CremaCore, at_ms, milk_g, seconds| {
+        let p = CalibrationPoint {
+            milk_g,
+            seconds,
+            at_ms,
+            ..point()
+        };
+        let mut out = core.add_steam_calibration_point(p).unwrap();
+        report(core, &mut out, true);
+        out
+    };
+    // With the 200 g in 45 s: 5 s + 0.2 s/g.
+    let _ = add(&mut core, 2, 120.0, 29.0);
+    let _ = add(&mut core, 3, 260.0, 57.0);
+    // Three points: their mean seconds per gram, 55 s.
+    let mut out = weigh(&mut core, 240.0, 1_000);
+    assert_eq!(timeouts(&out), [55.0]);
+    report(&mut core, &mut out, true);
+
+    // Ten steams stopped early at the machine, all recorded.
+    for i in 0..10 {
+        let at = 10_000 + i * 30_000;
+        let _ = state(&mut core, 5, 7, at);
+        let out = state(&mut core, 2, 0, at + 20_000);
+        assert_eq!(stop_records(&out).len(), 1);
+        assert!(milk_times(&out).iter().all(|&t| t == 55.0));
+    }
+    // The jug still on the scale: the same milk, the same time.
+    let still = hold(&mut core, JUG_G + 240.3, 310_000, 312_000);
+    assert!(milk_times(&still).iter().all(|&t| t == 55.0));
+    assert_eq!(core.steam_from_milk_view().applied_s, Some(55.0));
+
+    // The fourth point: the line's 53 s, written while idle.
+    assert_eq!(
+        core.steam_from_milk_view().model,
+        Some(de1_domain::SteamTimeModel::PerGram)
+    );
+    assert_eq!(timeouts(&add(&mut core, 4, 160.0, 37.0)), [53.0]);
+    assert_eq!(
+        core.steam_from_milk_view().model,
+        Some(de1_domain::SteamTimeModel::FixedPart)
+    );
+    // Taken back, the mean again.
+    assert_eq!(timeouts(&core.remove_steam_calibration_point(4)), [55.0]);
+}
+
 /// The DE1 to `steam_temp_c` with eco engaged at 600 s.
 fn eco_engaged(steam_temp_c: f32) -> CremaCore {
     let mut core = ready();
@@ -1233,6 +1284,7 @@ mod steam_step {
         let v = core.steam_from_milk_view();
         assert_eq!(v.status, SteamMilkStatus::Recipe);
         assert_eq!((v.seconds, v.applied_s), (Some(45.0), None));
+        assert_eq!(v.model, Some(de1_domain::SteamTimeModel::PerGram));
         assert!((v.milk_g.unwrap() - 200.0).abs() < 0.5);
         // The jug goes to the wand: the time stays, over a dropped link too.
         let _ = hold(&mut core, 0.0, 6_000, 8_000);

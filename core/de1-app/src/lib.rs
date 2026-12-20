@@ -1418,7 +1418,8 @@ pub struct CremaCore {
     /// Survives [`reset`](Self::reset).
     power_auth: crate::power::PowerAuthority,
     /// The DE1 this link is to, upper case
-    /// ([`set_de1_link_id`](Self::set_de1_link_id)). A reset forgets it.
+    /// ([`set_de1_link_id`](Self::set_de1_link_id)). The link's end and a
+    /// reset forget it.
     de1_link_id: Option<String>,
     /// The last schedule tick found a Bengle inside its scheduled wake
     /// window: idle sleep holds off (X18, #678).
