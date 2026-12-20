@@ -11900,6 +11900,53 @@ enum class SteamCalibrating(val string: String) {
 	Set("set"),
 }
 
+/// What gave a recipe's Steam step its time (#856).
+@Serializable
+enum class SteamTimeSource(val string: String) {
+	/// The calibration, for the milk weighed for the step.
+	@SerialName("weighed")
+	Weighed("weighed"),
+	/// The calibration, for the grams the step names.
+	@SerialName("planned")
+	Planned("planned"),
+	/// The step's own seconds.
+	@SerialName("step")
+	Step("step"),
+	/// The machine's steam time: the step names none, or the user typed one.
+	@SerialName("machine")
+	Machine("machine"),
+}
+
+/// A recipe's Steam step's time, and why its milk sets none.
+@Serializable
+data class SteamStepTime (
+	/// What it steams for, whole seconds; `None` when that is the machine's
+	/// and Crema has no steam time yet.
+	val seconds: Float? = null,
+	val source: SteamTimeSource,
+	/// Why the milk of a step by milk sets no time. `None` too while no DE1
+	/// has said which one it is.
+	val notSet: SteamNotSet? = null,
+	/// What the milk needs, whole seconds, when that is over the 120 s set.
+	val neededS: Float? = null,
+	/// The finish the milk is timed for, °C: the step's, else its milk's.
+	val finishC: Float
+)
+
+/// The run's pending Steam step, for its card: the first one still to do,
+/// even before the shot.
+@Serializable
+data class SteamStepView (
+	val stepId: String,
+	/// The milk weighed for it, grams. It stays when the jug is lifted.
+	val milkG: Float? = null,
+	/// The jug it was weighed in.
+	val containerId: String? = null,
+	val time: SteamStepTime,
+	/// The DE1 holds that time.
+	val onDe1: Boolean
+)
+
 /// The Steam card's "from milk weight" state ([`Event::SteamFromMilk`]).
 @Serializable
 data class SteamMilkView (
@@ -11930,7 +11977,9 @@ data class SteamMilkView (
 	/// "Top up 5 s".
 	val topUp: SteamTopUp? = null,
 	/// The calibration sheet's 120 s timer, while it is open.
-	val calibrating: SteamCalibrating? = null
+	val calibrating: SteamCalibrating? = null,
+	/// A recipe's pending Steam step (#856).
+	val step: SteamStepView? = null
 )
 
 /// Who ended a steaming (A11).

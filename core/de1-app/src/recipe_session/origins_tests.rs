@@ -39,6 +39,10 @@ fn water() -> Value {
     json!({"id": "s_water001", "kind": "water", "amount": {"mode": "grams", "value": 120}})
 }
 
+fn water2() -> Value {
+    json!({"id": "s_water002", "kind": "water", "amount": {"mode": "grams", "value": 120}})
+}
+
 fn steam() -> Value {
     json!({"id": "s_milk0001", "kind": "steam", "milkG": 130})
 }
@@ -282,13 +286,131 @@ fn start_on_a_headless_machine_starts_the_steps_flow() {
     let _ = core.on_notification(Source::De1State, &[6, 5], 3_000);
     let _ = core.on_notification(Source::De1State, &[2, 0], 20_000);
     assert_eq!(statuses(&core)[0], StepStatus::Done);
+}
 
-    // Steam is refused until its card ships (R14): nothing is sent (Codex #1043 (6)).
+/// Steam takes a tap of its own (#856): never the Start that begins the
+/// recipe, nor the end of the step before it. Its Start asks for Steam once,
+/// and the steam counts for the step.
+#[test]
+fn a_steam_starts_only_on_its_own_tap() {
+    let latte = profile("profile:latte");
     let mut core = synced(&profile("profile:daily"));
-    arm_local(&mut core, json!([steam()]), &latte);
-    let r = start(&mut core, "s_milk0001", &ActionOrigin::LocalTap, 2_000);
-    assert_eq!(r.unwrap_err(), "Start the steam on the machine for now");
+    arm_local(&mut core, json!([steam(), water()]), &latte);
+    let armed = start(&mut core, "s_milk0001", &ActionOrigin::LocalTap, 2_000);
+    assert_eq!(armed.unwrap_err(), "Start the recipe first, then the steam");
     assert!(!core.request_held());
+
+    // The water before it ends by itself: no tick or report starts steam.
+    arm_local(&mut core, json!([water(), steam(), water2()]), &latte);
+    let _ = start(&mut core, "s_water001", &ActionOrigin::LocalTap, 3_000).unwrap();
+    let _ = core.on_notification(Source::De1State, &[6, 5], 4_000);
+    let mut outs = vec![core.on_notification(Source::De1State, &[2, 0], 20_000)];
+    outs.extend((21_000..60_000).step_by(1_000).map(|t| core.on_tick(t)));
+    assert!(outs.iter().all(|o| flow_requests(o).is_empty()));
+    assert_eq!(
+        statuses(&core)[..2],
+        [StepStatus::Done, StepStatus::Current]
+    );
+
+    let out = start(&mut core, "s_milk0001", &ActionOrigin::LocalTap, 61_000).unwrap();
+    assert_eq!(
+        flow_requests(&out),
+        vec![requested_state(MachineState::Steam)]
+    );
+    let _ = core.on_notification(Source::De1State, &[5, 7], 62_000);
+    let again = start(&mut core, "s_milk0001", &ActionOrigin::LocalTap, 63_000);
+    assert_eq!(again.unwrap_err(), "Finish steaming first");
+    let _ = core.on_notification(Source::De1State, &[2, 0], 90_000);
+    assert_eq!(statuses(&core)[1], StepStatus::Done);
+}
+
+/// A steam Start held behind an upload goes once that is over, for its own
+/// step only: not once that is skipped, nor with the recipe paused.
+#[test]
+fn a_held_steam_start_is_bound_to_its_run_and_step() {
+    let latte = profile("profile:latte");
+    for then in [None, Some(RunActionKind::Skip), Some(RunActionKind::Pause)] {
+        let mut core = synced(&profile("profile:daily"));
+        arm_local(&mut core, json!([water(), steam(), water2()]), &latte);
+        let _ = start(&mut core, "s_water001", &ActionOrigin::LocalTap, 1_000).unwrap();
+        let _ = core.on_notification(Source::De1State, &[6, 5], 1_100);
+        let _ = core.on_notification(Source::De1State, &[2, 0], 20_000);
+        // The shell has saved the water.
+        core.pending_recipe_handoffs.clear();
+        let upload = core.set_desired_profile_settling(
+            Some(&profile("profile:other")),
+            &CupChanges::default(),
+            Duration::from_millis(21_000),
+            false,
+        );
+        let out = start(&mut core, "s_milk0001", &ActionOrigin::LocalTap, 21_100).unwrap();
+        assert!(flow_requests(&out).is_empty(), "held behind the upload");
+        assert!(core.request_held());
+        if let Some(action) = then {
+            let step = start_action(&core, "s_milk0001");
+            let step_id = step.step_id.filter(|_| action == RunActionKind::Skip);
+            let act = RunAction {
+                step_id,
+                action,
+                run_id: step.run_id,
+            };
+            core.recipe_action(act, &ActionOrigin::LocalTap, now(21_200), None, None)
+                .unwrap();
+        }
+        let mut outs = ack_out(&mut core, &upload, 21_500);
+        outs.push(core.on_tick(22_000));
+        outs.push(core.on_tick(23_000));
+        let sent: Vec<u8> = outs.iter().flat_map(flow_requests).collect();
+        let want: &[u8] = match then {
+            None => &[requested_state(MachineState::Steam)],
+            Some(_) => &[],
+        };
+        assert_eq!(sent, want, "{then:?}");
+    }
+}
+
+/// A Start held behind an upload goes with the step it was tapped on: after
+/// Skip, Back to the step takes a new tap, for a pour and a steam alike.
+#[test]
+fn a_held_start_does_not_outlive_a_skip_and_a_back() {
+    let latte = profile("profile:latte");
+    let hand = || json!({"id": "s_hand0001", "kind": "instruction", "body": "Wipe"});
+    for (steps, id) in [
+        (json!([hand(), steam(), water2()]), "s_milk0001"),
+        (json!([hand(), water(), water2()]), "s_water001"),
+    ] {
+        let mut core = synced(&profile("profile:daily"));
+        arm_local(&mut core, steps, &latte);
+        let act = |core: &mut CremaCore, action, step_id: Option<&str>, at| {
+            let action = RunAction {
+                run_id: run_id(core),
+                step_id: step_id.map(str::to_owned),
+                action,
+            };
+            core.recipe_action(action, &ActionOrigin::LocalTap, now(at), None, None)
+                .unwrap();
+            core.pending_recipe_handoffs.clear();
+        };
+        act(&mut core, RunActionKind::Start, None, 1_000);
+        act(&mut core, RunActionKind::Next, Some("s_hand0001"), 2_000);
+        let upload = core.set_desired_profile_settling(
+            Some(&profile("profile:other")),
+            &CupChanges::default(),
+            Duration::from_millis(21_000),
+            false,
+        );
+        let _ = start(&mut core, id, &ActionOrigin::LocalTap, 21_100).unwrap();
+        assert!(core.request_held(), "{id}");
+        act(&mut core, RunActionKind::Skip, Some(id), 21_200);
+        assert!(!core.request_held(), "{id}");
+        act(&mut core, RunActionKind::Back, Some("s_water002"), 21_300);
+        let run = core.user_session.recipe_run.as_ref().unwrap();
+        assert_eq!(run.view(now(21_300)).current.as_deref(), Some(id));
+        let mut outs = ack_out(&mut core, &upload, 21_500);
+        outs.push(core.on_tick(23_000));
+        let sent: Vec<u8> = outs.iter().flat_map(flow_requests).collect();
+        assert!(sent.is_empty(), "{id}: {sent:?}");
+    }
 }
 
 /// Start is the app's own button (#808): it goes on a group-head machine
@@ -903,6 +1025,39 @@ fn an_armed_start_begins_the_first_runnable_step() {
     let view = core.recipe_run_view().unwrap();
     assert_eq!(view.phase, RunPhase::Running);
     assert_eq!(view.current.as_deref(), Some("s_pour0001"));
+}
+
+/// A recipe that begins with steam (#856): Start begins it and asks the DE1
+/// for nothing; its steam is the next tap. A water step first still takes
+/// the machine's Start only.
+#[test]
+fn start_begins_a_recipe_whose_first_step_is_steam() {
+    let latte = profile("profile:latte");
+    for (first, starts) in [(steam(), true), (water(), false)] {
+        let mut core = synced(&profile("profile:daily"));
+        arm_local(&mut core, json!([first, shot()]), &latte);
+        let action = RunAction {
+            run_id: run_id(&core),
+            step_id: None,
+            action: RunActionKind::Start,
+        };
+        let begun = core.recipe_action(action, &ActionOrigin::LocalTap, now(2_000), None, None);
+        assert_eq!(begun.is_ok(), starts, "{begun:?}");
+        let view = core.recipe_run_view().unwrap();
+        let phase = if starts {
+            RunPhase::Running
+        } else {
+            RunPhase::Armed
+        };
+        assert_eq!(view.phase, phase);
+        if let Ok(change) = begun {
+            let crate::RecipeHandChange::Checkpoint { output, .. } = change else {
+                panic!("not a change of the run: {change:?}");
+            };
+            assert!(flow_requests(&output).is_empty());
+            assert_eq!(view.current, Some(view.steps[0].id.clone()));
+        }
+    }
 }
 
 /// Only an expected refusal is `Refused`; a change that can't be captured

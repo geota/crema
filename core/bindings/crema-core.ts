@@ -11595,6 +11595,52 @@ export enum SteamCalibrating {
 	Set = "set",
 }
 
+/** What gave a recipe's Steam step its time (#856). */
+export enum SteamTimeSource {
+	/** The calibration, for the milk weighed for the step. */
+	Weighed = "weighed",
+	/** The calibration, for the grams the step names. */
+	Planned = "planned",
+	/** The step's own seconds. */
+	Step = "step",
+	/** The machine's steam time: the step names none, or the user typed one. */
+	Machine = "machine",
+}
+
+/** A recipe's Steam step's time, and why its milk sets none. */
+export interface SteamStepTime {
+	/**
+	 * What it steams for, whole seconds; `None` when that is the machine's
+	 * and Crema has no steam time yet.
+	 */
+	seconds?: number;
+	source: SteamTimeSource;
+	/**
+	 * Why the milk of a step by milk sets no time. `None` too while no DE1
+	 * has said which one it is.
+	 */
+	notSet?: SteamNotSet;
+	/** What the milk needs, whole seconds, when that is over the 120 s set. */
+	neededS?: number;
+	/** The finish the milk is timed for, °C: the step's, else its milk's. */
+	finishC: number;
+}
+
+/**
+ * The run's pending Steam step, for its card: the first one still to do,
+ * even before the shot.
+ */
+export interface SteamStepView {
+	stepId: string;
+	/** The milk weighed for it, grams. It stays when the jug is lifted. */
+	milkG?: number;
+	/** The jug it was weighed in. */
+	containerId?: string;
+	time: SteamStepTime;
+	/** The DE1 holds that time. */
+	onDe1: boolean;
+}
+
 /** The Steam card's "from milk weight" state ([`Event::SteamFromMilk`]). */
 export interface SteamMilkView {
 	status: SteamMilkStatus;
@@ -11627,6 +11673,8 @@ export interface SteamMilkView {
 	topUp?: SteamTopUp;
 	/** The calibration sheet's 120 s timer, while it is open. */
 	calibrating?: SteamCalibrating;
+	/** A recipe's pending Steam step (#856). */
+	step?: SteamStepView;
 }
 
 /** Who ended a steaming (A11). */

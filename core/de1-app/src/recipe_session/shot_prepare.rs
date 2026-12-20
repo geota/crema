@@ -323,6 +323,7 @@ impl CremaCore {
         };
         let closed_id = closed.record.id.clone();
         self.user_session.recipe_run = Some(candidate);
+        self.drop_left_start();
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded))
