@@ -690,7 +690,7 @@ fn journal_recovery_distinguishes_an_exact_receipt_from_a_consumed_or_stale_sequ
         RecipeCaptureDelivery::Refused { .. }
     ));
     let plain = s.plain_recipe_capture(&recovered).unwrap();
-    assert_eq!((plain.row_json, plain.debit), (None, None));
+    assert!(plain.parts.is_empty() && plain.left_out.is_empty());
     let mut other = close;
     other.capture.checkpoint.stamp.authority.epoch = "other-example-epoch".into();
     assert!(matches!(
@@ -773,33 +773,30 @@ fn a_refused_captures_shot_is_kept_without_its_recipe() {
         at_ms: 100,
         capture: c,
     };
-    let first = item(bind(&mut s, active()));
+    let shot = json!({"formatVersion":1,"id":SHOT,"completedAt":12,"record":{"duration":1000,"samples":[]},"future":{"keep":[1,2]}});
+    let mut first = item(bind(&mut s, active()));
+    let mut linked = shot.clone();
+    linked["run"] = json!(link());
+    linked["recipeName"] = "Example drink".into();
+    first.capture.rows[0].row_json = linked.to_string();
     let plain = s.plain_recipe_capture(&first).unwrap();
-    assert_eq!(plain.debit, None);
-    let row: Value = serde_json::from_str(plain.row_json.as_deref().unwrap()).unwrap();
-    assert_eq!(
-        row,
-        json!({"id":SHOT,"completedAt":12,"record":{"duration":1000},"future":{"keep":[1,2]}}),
-        "every other field stays"
-    );
-    // A whole-run row says nothing without its run; a hand brew does.
+    assert!(plain.left_out.is_empty());
+    let [part] = plain.parts.as_slice() else {
+        panic!("one shot")
+    };
+    assert_eq!(part.debit, None);
+    let row: Value = serde_json::from_str(part.row_json.as_deref().unwrap()).unwrap();
+    assert_eq!(row, shot, "every other field stays");
+    // A whole-run row says nothing without its run.
     let mut summary = first.clone();
-    summary.capture.rows[0].row_json =
-        json!({"id":SHOT,"runOnly":true,"record":{"duration":0}}).to_string();
-    assert_eq!(s.plain_recipe_capture(&summary).unwrap().row_json, None);
-    summary.capture.rows[0].row_json =
-        json!({"id":"brew:example","brewMethod":"v60","run":link(),"record":{"duration":0}})
-            .to_string();
-    let brew = s.plain_recipe_capture(&summary).unwrap().row_json.unwrap();
-    assert!(brew.contains("brew:example") && !brew.contains("run"));
-    // With a shot beside it, the shot is the one kept, whatever the order.
-    summary.capture.rows.push(capture_row());
-    let both = s.plain_recipe_capture(&summary).unwrap().row_json.unwrap();
-    assert!(both.contains(SHOT));
+    linked["runOnly"] = true.into();
+    summary.capture.rows[0].row_json = linked.to_string();
+    assert!(s.plain_recipe_capture(&summary).unwrap().parts.is_empty());
 
     // Already in history: left as it is.
-    s.upsert(&[RowIn::new(plain.row_json.unwrap())]).unwrap();
-    assert_eq!(s.plain_recipe_capture(&first).unwrap().row_json, None);
+    s.upsert(&[RowIn::new(part.row_json.clone().unwrap())])
+        .unwrap();
+    assert!(s.plain_recipe_capture(&first).unwrap().parts.is_empty());
 
     // Landed: never offered as a plain shot too.
     let mut s = create(&file(&d, "landed.db"));
@@ -809,6 +806,78 @@ fn a_refused_captures_shot_is_kept_without_its_recipe() {
         Applied::Done(_)
     ));
     assert!(s.plain_recipe_capture(&landed).is_err());
+}
+
+/// #1187: a refused close keeps its machine shot and its hand brew, each
+/// with its own debit: never another bag's, and never held up by a row
+/// that can't be read.
+#[test]
+fn a_refused_close_keeps_every_shot_with_its_own_debit() {
+    const BREW: &str = "brew:example";
+    let plan = |row: &str, bag: &str, before: f32, left: f32| {
+        json!({"rowId":row,"bag":{"beanId":bag,"weight":{"remaining":before,"bagSize":250.0}},"doseG":before - left,
+            "debit":{"remaining":left,"bagDebit":before - left,"emptied":false}})
+    };
+    let row = |id: &str, hand: bool| {
+        let mut row = json!({"formatVersion":1,"id":id,"completedAt":12,"run":link(),"bagDebit":18.0,
+            "bean":{"beanId":"bean:example","name":"Example bag"},"record":{"duration":1000,"samples":[]}});
+        if hand {
+            row["brewMethod"] = "v60".into();
+        }
+        RowIn::new(row.to_string())
+    };
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let mut close = bind(&mut s, active());
+    // The hand brew first: the shot's debit still comes before it.
+    close.rows = vec![row(BREW, true), row(SHOT, false)];
+    let debits = |c: &mut RecipeCaptureCommit, shot_bag: &str| {
+        c.component_debit =
+            serde_json::from_value(plan(SHOT, shot_bag, 250.0, 232.0)).expect("a component plan");
+        let mut brew = plan(BREW, "bean:example", 232.0, 212.0);
+        brew.as_object_mut().unwrap().remove("doseG");
+        c.brew_debit = serde_json::from_value(brew).expect("a brew plan");
+    };
+    debits(&mut close, "bean:example");
+    let mut item = RecipeCaptureJournalItem {
+        tab: "recipe:example".into(),
+        seq: 1,
+        at_ms: 100,
+        capture: close,
+    };
+    // Each part as (id, bagDebit, the bag before, the bag after).
+    let mut parts = |item: &RecipeCaptureJournalItem| {
+        let plain = s.plain_recipe_capture(item).unwrap();
+        let parts: Vec<_> = plain
+            .parts
+            .iter()
+            .map(|p| {
+                let row: Value = serde_json::from_str(p.row_json.as_deref().unwrap()).unwrap();
+                assert!(row.get("run").is_none());
+                (
+                    row["id"].as_str().unwrap().to_owned(),
+                    row["bagDebit"].as_f64().unwrap(),
+                    p.debit.as_ref().map(|d| (d.before, d.remaining)),
+                )
+            })
+            .collect();
+        (parts, plain.left_out.len())
+    };
+    let shot = (SHOT.to_owned(), 18.0, Some((250.0, 232.0)));
+    let brew = (BREW.to_owned(), 18.0, Some((232.0, 212.0)));
+    assert_eq!(parts(&item), (vec![shot.clone(), brew.clone()], 0));
+
+    // Planned for another bag: the shot is kept, and no bag pays for it.
+    debits(&mut item.capture, "bean:other");
+    let undebited = (SHOT.to_owned(), 0.0, None);
+    assert_eq!(parts(&item), (vec![undebited, brew], 1));
+
+    // An unreadable brew, and then one that isn't a shot at all.
+    debits(&mut item.capture, "bean:example");
+    for damaged in ["{", r#"{"id":"brew:example"}"#] {
+        item.capture.rows[0].row_json = damaged.into();
+        assert_eq!(parts(&item), (vec![shot.clone()], 1), "{damaged}");
+    }
 }
 
 #[test]

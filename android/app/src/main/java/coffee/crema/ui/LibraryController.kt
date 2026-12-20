@@ -3611,9 +3611,10 @@ class LibraryController(
     suspend fun eraseStoredData(): List<String> {
         // Every completion the recipe route stored ([eraseAll] closed it):
         // none outlives the data it would land in (#1033 D).
-        withContext(Dispatchers.IO) {
+        val refusedStayed = withContext(Dispatchers.IO) {
             recipeInbox.clear()
-            coffee.crema.persist.SafeFile.erase(java.io.File(app.filesDir, RecipeCaptureJournal.REFUSED_NAME))
+            val refused = java.io.File(app.filesDir, RecipeCaptureJournal.REFUSED_NAME)
+            if (coffee.crema.persist.SafeFile.erase(refused)) emptyList() else listOf(refused.name)
         }
         val libraryStayed = library.erase()
         if (libraryStayed.isEmpty()) uiStore.resetLibraryStamp(library.loadSnapshot())
@@ -3637,7 +3638,7 @@ class LibraryController(
             // The shots' replayable captures, the whole directory (#645).
             shotCaptures.erase()
         }
-        return libraryStayed + historyStayed
+        return refusedStayed + libraryStayed + historyStayed
     }
 
     // ── Visualizer sync hooks (pull/backfill/synced stamps) ──────────────────

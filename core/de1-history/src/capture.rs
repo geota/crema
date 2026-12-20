@@ -182,13 +182,24 @@ pub enum RecipeCaptureLibraryEffects {
     },
 }
 
-/// What is kept of a capture the store refuses (#1187): its new shot as a
-/// plain row with no recipe, and that shot's own bag debit. The shape of the
-/// shells' unowned delivery, which is how it lands.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// What is kept of a capture the store refuses (#1187): its new shots as
+/// plain rows with no recipe, each with its own bag debit. The shape of the
+/// shells' unowned delivery, which is how each lands, in this order.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecipeCapturePlain {
-    /// `None` when the capture brings no new shot, or an aborted one.
+    /// The machine's shot before a hand brew, as their debits follow each
+    /// other. Empty when the capture brings nothing new.
+    pub parts: Vec<RecipePlainPart>,
+    /// What was left out and why, for the app's log.
+    pub left_out: Vec<String>,
+}
+
+/// One new shot and its bag debit.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipePlainPart {
+    /// `None` for an aborted shot: only its ground coffee counts.
     pub row_json: Option<String>,
     pub debit: Option<RecipePlainDebit>,
 }

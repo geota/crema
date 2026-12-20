@@ -8,7 +8,7 @@ import {
 	recipeBacklog, recipeInbox, recipeJournal, recipeRefused, journalSourceId, RECIPE_CAPTURE_LOCK, UNOWNED_JOURNAL_TAB, enterLocalRecipeWriter, isUnownedItem, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission, withOrdinaryRecipeWriter,
 	type RecipeInbox, type RecipeInboxEntry, type RecipeRefused,
 	type CaptureAuthority, type CaptureCheckpoint, type CaptureCommit, type CaptureGroupEvidence, type CaptureItem, type CaptureMarker, type CaptureRevision, type Delivery,
-	type LibraryEffects, type LocalFacts, type BagUpdate, type RecipeJournalItem, type UnownedDebit, type UnownedDelivery, type UnownedItem
+	type LibraryEffects, type LocalFacts, type BagUpdate, type PlainPart, type RecipeJournalItem, type UnownedDelivery, type UnownedItem
 } from '#lib/history-db/recipe-capture.js';
 
 type At = RunNow;
@@ -46,6 +46,18 @@ export class RecipeInputUnsaved extends Error {
 function contentOf(shot: Record<string, unknown>, kept: boolean): RecipeCompletionContent {
 	const duration = (shot.record as { duration?: number } | undefined)?.duration ?? 0;
 	return { duration, disposition: kept ? 'Record' : 'DiscardAborted' };
+}
+
+/** An inbox entry's shot as a plain row: without its recipe. */
+function plainShot(core: string): Record<string, unknown> {
+	if ((JSON.parse(core) as { kind: string }).kind === 'unowned') return JSON.parse(recipeEntryUnownedJson(core)) as Record<string, unknown>;
+	const handle = RecipeShotHandoff.from_entry_json(core);
+	try {
+		const { shot } = JSON.parse(handle.snapshot_json()) as { shot: Record<string, unknown> };
+		delete shot.run;
+		delete shot.recipeName;
+		return shot;
+	} finally { handle.free(); }
 }
 
 export class DiscardUndo {
@@ -102,8 +114,6 @@ export interface RecipeCaptureLease {
 	exclusiveLibraryEffect(effect: () => void): Promise<void>;
 	stageOrdinary(rowJson: string): void;
 	recover(): Promise<CaptureMarker | null>;
-	/** Recipe input has stopped: keep this completion for the next start. */
-	store(completion: RecipeCompletion): Promise<void>;
 	retry(): Promise<void>;
 	resume(at: At, fallbackDoseG: number | null): Promise<void>;
 	/** Boot recovery on any page: deliver the journal and the inbox a
@@ -169,13 +179,14 @@ export class RecipeCaptureCoordinator {
 		private readonly refused: RecipeRefused = recipeRefused
 	) { requireLocalRecipeWriterAdmission(); }
 
-	/** The store refused a capture: say why. Nothing waits on it. */
-	onRefused: (e: RecipeCaptureRefused) => void = (e) => {
+	/** The store refused a capture, or what was kept of it isn't all of it:
+	 * say why. Nothing waits on it. */
+	onRefused: (e: Error) => void = (e) => {
 		console.error('[Crema]', e.message);
 		this.refusals.push(e);
 	};
 	/** Refused before the app was there to log it (at boot). */
-	readonly refusals: RecipeCaptureRefused[] = [];
+	readonly refusals: Error[] = [];
 
 	get attributed(): boolean { return this.core.recipe_attributed_active(); }
 	get halted(): boolean { return this.#halted; }
@@ -446,7 +457,6 @@ export class RecipeCaptureCoordinator {
 					}
 				}),
 				recover: () => run(() => this.#recover()),
-				store: (completion) => run(() => this.#store(completion)),
 				retry: () => run(() => this.#retry()),
 				resume: (...args) => run(() => this.#resume(...args)),
 				deliverBacklog: () => run(() => this.#deliverBacklog()),
@@ -548,28 +558,29 @@ export class RecipeCaptureCoordinator {
 	}
 
 	/** The store's definite no (#1187): the capture is set aside, never
-	 * deleted, and its shot lands as a plain one, through the unowned
-	 * envelope that replaces it in the journal. Waiting on it would keep
-	 * every later shot out of history, and the app from starting. */
+	 * deleted, and each shot it holds lands as a plain one, through the
+	 * unowned envelope that replaces it in the journal. Waiting on it would
+	 * keep every later shot out of history, and the app from starting. */
 	async #setAside(item: CaptureItem, refused: RecipeCaptureRefused): Promise<Acknowledged> {
-		const { rowJson, debit: planned } = await this.history.once<{ rowJson: string | null; debit: UnownedDebit | null }>('recipeCapturePlain', item);
-		// The journal fences the bag since the capture was frozen; one that
-		// changed all the same keeps its weight, and the shot still lands.
-		const debit = planned && this.library.takesUnownedDebit(planned) ? planned : null;
-		const stateOnly = rowJson === null && debit === null;
+		const { parts, leftOut } = await this.history.once<{ parts: PlainPart[]; leftOut: string[] }>('recipeCapturePlain', item);
+		const stateOnly = !parts.length && !leftOut.length;
 		await this.refused.keep({ id: item.tab, at: Date.now(), reason: refused.reason, entry: item, stateOnly });
 		this.onRefused(refused);
-		const { marker } = this.library.recipeCaptureFacts();
-		if (stateOnly && !this.#retained?.physical) {
+		for (const why of leftOut) this.onRefused(new Error(why));
+		const head = this.#retained;
+		if (!parts.length && !head?.physical) {
 			await this.journal.retire(item);
 			this.#staged = null;
-			return { marker, updates: [], refused };
+			return { marker: this.library.recipeCaptureFacts().marker, updates: [], refused };
 		}
-		const unowned: UnownedDelivery = { rowJson, debit, present: {} };
-		const head = this.#retained;
+		const [first, ...then] = parts;
+		const unowned: UnownedDelivery = { ...this.#ownDebit(first ?? { rowJson: null, debit: null }), present: {}, ...(then.length ? { then } : {}) };
 		if (head?.physical) {
-			const shot = rowJson === null ? head.physical : JSON.parse(rowJson) as Record<string, unknown>;
-			unowned.present = this.#presentation(shot, head.content ?? contentOf(shot, rowJson !== null), item.capture.component_debit?.doseG ?? null, debit !== null && debit.before > 0 && debit.remaining <= 0);
+			const row = unowned.rowJson === null ? null : JSON.parse(unowned.rowJson) as Record<string, unknown>;
+			const own = row?.id === head.physical.id;
+			const { debit } = unowned;
+			unowned.present = this.#presentation(own ? row! : head.physical, head.content ?? contentOf(head.physical, own), item.capture.component_debit?.doseG ?? null,
+				(own || !row) && debit !== null && debit.before > 0 && debit.remaining <= 0);
 		}
 		const plain: UnownedItem = { tab: `${UNOWNED_JOURNAL_TAB}${journalSourceId(item)}`, seq: 1, atMs: item.atMs, unowned };
 		await this.journal.replace(item, plain);
@@ -577,6 +588,17 @@ export class RecipeCaptureCoordinator {
 		// From here the head is an unowned shot: a retry delivers and presents it so.
 		if (head) Object.assign(head, { capture: null, unowned });
 		return { ...await this.#deliverUnowned(plain), refused };
+	}
+
+	/** A refused capture's shot with its debit, as long as its bag still
+	 * stands where the debit found it. The journal fences the bag since the
+	 * capture was frozen; one that changed all the same keeps its weight, and
+	 * the shot is kept as one nothing was taken for. */
+	#ownDebit({ rowJson, debit }: PlainPart): PlainPart {
+		this.library.recipeCaptureFacts();
+		if (!debit || this.library.takesUnownedDebit(debit)) return { rowJson, debit };
+		this.onRefused(new Error("Recipe shot saved without its bag update: the bag's weight had changed"));
+		return { rowJson: rowJson && JSON.stringify({ ...JSON.parse(rowJson) as object, bagDebit: 0 }), debit: null };
 	}
 
 	/** What presenting an unowned shot needs, frozen with its envelope. */
@@ -589,10 +611,20 @@ export class RecipeCaptureCoordinator {
 	}
 
 	/** An unowned shot: its debit, then its row, then retirement. Each step
-	 * is idempotent, so a retry or a reload replays the same envelope. */
+	 * is idempotent, so a retry or a reload replays the same envelope. A
+	 * refused capture's other shots follow one by one, each in the journal in
+	 * its turn: the next one's debit starts where this one's ends. */
 	async #deliverUnowned(item: UnownedItem): Promise<Acknowledged> {
-		if (item.unowned.debit) this.library.applyUnownedDebit(item.unowned.debit);
-		if (item.unowned.rowJson !== null) await this.history.once('recipeUnownedRow', item);
+		for (;;) {
+			const { debit, rowJson, present, then: [next, ...then] = [] } = item.unowned;
+			if (debit) this.library.applyUnownedDebit(debit);
+			if (rowJson !== null) await this.history.once('recipeUnownedRow', item);
+			if (!next) break;
+			const following: UnownedItem = { ...item, seq: item.seq + 1, unowned: { ...this.#ownDebit(next), present, ...(then.length ? { then } : {}) } };
+			await this.journal.replace(item, following);
+			this.#staged = { item: following, durable: true };
+			item = following;
+		}
 		await this.journal.retire(item);
 		this.#staged = null;
 		return { marker: null, updates: [] };
@@ -789,11 +821,56 @@ export class RecipeCaptureCoordinator {
 		}
 	}
 
-	/** A shot that ended after recipe input stopped: only stored, in the
-	 * inbox, so the next start delivers it. Nothing is delivered now. */
-	async #store(completion: RecipeCompletion): Promise<void> {
-		if (completion.capture !== null) this.#contexts.set(completion.capture, completion);
-		await this.#intake(completion.fallbackDoseG ?? null);
+	/**
+	 * Recipe input has stopped, and this core may be behind the stored
+	 * checkpoint (another tab moved it): every finished shot it still holds
+	 * goes in as a plain one, out of its recipe, with no checkpoint check
+	 * (#1187). `save` is the ordinary shot path, under ordinary admission.
+	 * While an earlier capture is still to be delivered, which the bags wait
+	 * for, the shot joins the inbox behind it instead and lands at the next
+	 * start. Heads that only hold the session's state are let go: the
+	 * stored checkpoint stands.
+	 *
+	 * Throws when a shot could be saved neither way. It stays with the core,
+	 * with every later one: ask again.
+	 */
+	async saveStopped(completionOf: (capture: number) => RecipeCompletion | undefined, save: (capture: number, shot: Record<string, unknown>) => void): Promise<void> {
+		const pending = () => recipeBacklog(() => this.journal.read(), () => this.inbox.entries());
+		this.#leases++;
+		this.#letIdleGo();
+		try {
+			while (this.core.recipe_pending_kind()) {
+				// It guards what only memory holds, which is what is saved here.
+				await this.#dropFence();
+				const capture = this.core.recipe_pending_capture() ?? null;
+				const completion = capture === null ? null : completionOf(capture);
+				if (completion === undefined) throw new Error('Physical recipe handoff has no matching completion event');
+				const entry = this.core.recipe_head_entry_json(capture ?? undefined, completion ? JSON.stringify(completion.ctx) : undefined);
+				if (entry === 'null') return; // not sealed yet
+				const id = this.core.recipe_pending_head_id();
+				if (capture === null || (await this.inbox.entries()).some((e) => e.id === id)) {
+					this.core.recipe_ack_entry_json(entry);
+				} else if (await pending()) {
+					await this.#exclusive(async () => {
+						// Delivered while this waited for the lease: ask again.
+						if (!await pending()) throw new RecipeLeaseUnavailable();
+						await this.inbox.append({ core: entry, fallbackDoseG: completion?.fallbackDoseG ?? null, content: completion?.content ?? null, plain: true });
+						this.core.recipe_ack_entry_json(entry);
+					});
+				} else {
+					await withOrdinaryRecipeWriter(pending, () => {
+						this.library.recipeCaptureFacts();
+						const shot = plainShot(entry);
+						// Once, as any ordinary shot: never a second debit.
+						this.core.recipe_ack_entry_json(entry);
+						save(capture, shot);
+					});
+				}
+			}
+		} finally {
+			this.#leases--;
+			if (!this.#leases) await this.#retakeIdle();
+		}
 	}
 
 	/** Store each sealed head under its native identity, then let the core
@@ -876,7 +953,7 @@ export class RecipeCaptureCoordinator {
 			}
 			return { ...head, capture };
 		}
-		if (kind === 'shot') {
+		if (kind === 'shot' && !entry.plain) {
 			const handle = RecipeShotHandoff.from_entry_json(entry.core);
 			this.#heldShot = handle;
 			try {
@@ -884,19 +961,18 @@ export class RecipeCaptureCoordinator {
 				const physical = JSON.parse(handle.snapshot_json()).shot as Record<string, unknown>;
 				return { ...head, capture, handle, physical };
 			} catch (e) {
-				const shot = JSON.parse(handle.snapshot_json()).shot as Record<string, unknown>;
 				handle.free();
 				this.#heldShot = null;
 				await this.#keepRefused(entry, e, false);
-				delete shot.run;
-				delete shot.recipeName;
+				const shot = plainShot(entry.core);
 				return { ...head, capture: null, unowned: this.#unownedDelivery(shot, content ?? contentOf(shot, true), entry.fallbackDoseG), physical: shot };
 			}
 		}
-		if (kind !== 'unowned') throw new Error('Unknown recipe handoff');
-		// A claimless completion: the native row the ordinary take would
-		// assemble, with its debit cut here and delivered in its envelope.
-		const shot = JSON.parse(recipeEntryUnownedJson(entry.core)) as Record<string, unknown>;
+		if (kind !== 'unowned' && kind !== 'shot') throw new Error('Unknown recipe handoff');
+		// A claimless completion, or one kept without its recipe: the native
+		// row the ordinary take would assemble, with its debit cut here and
+		// delivered in its envelope.
+		const shot = plainShot(entry.core);
 		return { ...head, capture: null, unowned: this.#unownedDelivery(shot, content, entry.fallbackDoseG), physical: shot };
 	}
 

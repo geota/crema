@@ -25,7 +25,7 @@ use crate::capture::{
     CaptureAuthority, CaptureCheckpoint, OpenRunProjection, OwnedShot, OwnerRelease,
     RecipeCaptureBagUpdate, RecipeCaptureCommit, RecipeCaptureDelivery, RecipeCaptureEffectMarker,
     RecipeCaptureGroupEvidence, RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
-    RecipeCapturePlain, RecipePlainDebit,
+    RecipeCapturePlain, RecipePlainDebit, RecipePlainPart,
 };
 
 /// The RPC that actually landed the immutable payload. A later payload-only
@@ -659,6 +659,20 @@ fn active_release_rows(
         return Err(refused("Release changed an unrelated positive owner"));
     }
     Ok(patches)
+}
+
+/// `debit` when it is for `shot`'s own bag, never another's.
+fn own_debit(
+    debit: Option<RecipePlainDebit>,
+    shot: &Value,
+    left_out: &mut Vec<String>,
+) -> Option<RecipePlainDebit> {
+    let debit = debit?;
+    if shot.pointer("/bean/beanId").and_then(Value::as_str) == Some(debit.bean_id.as_str()) {
+        return Some(debit);
+    }
+    left_out.push("A bag update was for another bag than its shot's; no bag was changed".into());
+    None
 }
 
 /// One exact independent whole-run summary, never a positive shot part.
@@ -1350,13 +1364,14 @@ impl Store {
         .map(|(given_back, _)| given_back)
     }
 
-    /// What to keep of a capture this store refuses (#1187): the new shot
+    /// What to keep of a capture this store refuses (#1187): each new shot
     /// without its recipe, so a refusal never costs a shot. A row already in
-    /// history is left as it is. A closing run's own summary is kept only
-    /// when the capture has no shot and it is a hand brew.
+    /// history is left as it is, a run's own summary says nothing without its
+    /// run, and a row that can't be read is skipped: the capture set aside
+    /// still has it.
     ///
     /// # Errors
-    /// The capture landed, an unreadable row, or a store failure.
+    /// The capture landed, or a store failure.
     pub fn plain_recipe_capture(
         &mut self,
         item: &RecipeCaptureJournalItem,
@@ -1367,51 +1382,70 @@ impl Store {
             if read_receipt(conn)?.is_some_and(|r| r.checkpoint.stamp == c.checkpoint.stamp) {
                 return Err(refused("Capture already landed"));
             }
+            let mut plain = RecipeCapturePlain::default();
             if let Some(ground) = &c.aborted_ground {
-                return Ok(RecipeCapturePlain {
-                    row_json: None,
-                    debit: RecipePlainDebit::new(ground.plan.bag.as_ref(), &ground.plan.debit),
-                });
+                let debit = RecipePlainDebit::new(ground.plan.bag.as_ref(), &ground.plan.debit);
+                let own = serde_json::from_str(&ground.shot_json).unwrap_or(Value::Null);
+                if let Some(debit) = own_debit(debit, &own, &mut plain.left_out) {
+                    plain.parts.push(RecipePlainPart {
+                        row_json: None,
+                        debit: Some(debit),
+                    });
+                }
+                return Ok(plain);
             }
-            let mut shot = None;
-            let mut brew = None;
+            let mut brews = Vec::new();
             for row in &c.rows {
-                let mut row: Value = serde_json::from_str(&row.row_json)
-                    .map_err(|_| refused("Unreadable captured shot"))?;
-                let id = crate::derive::row_id(&row)
-                    .ok_or_else(|| refused("Unreadable captured shot"))?
-                    .to_owned();
+                let value = serde_json::from_str::<Value>(&row.row_json).ok();
+                let id = value.as_ref().and_then(crate::derive::row_id);
                 let known = conn
-                    .query_row("SELECT 1 FROM shot WHERE id = ?1", [&id], |_| Ok(()))
+                    .query_row("SELECT 1 FROM shot WHERE id = ?1", [id], |_| Ok(()))
                     .optional()?
                     .is_some();
-                let run_only = row.get("runOnly").and_then(Value::as_bool) == Some(true);
-                if known || run_only {
+                if known {
                     continue;
                 }
+                // What neither app could save would only block the others.
+                let readable = de1_domain::StoredShot::from_json(&row.row_json).is_ok();
+                let (Some(id), Some(mut row), true) = (id.map(str::to_owned), value, readable)
+                else {
+                    plain
+                        .left_out
+                        .push("A captured shot can't be read; it stays set aside".into());
+                    continue;
+                };
+                if row.get("runOnly").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                let component = c.component_debit.as_ref().filter(|d| d.row_id == id);
+                let brew = c.brew_debit.as_ref().filter(|d| d.row_id == id);
+                let planned = component
+                    .and_then(|d| RecipePlainDebit::new(d.bag.as_ref(), &d.debit))
+                    .or_else(|| brew.and_then(|d| RecipePlainDebit::new(d.bag.as_ref(), &d.debit)));
+                let had = planned.is_some();
+                let debit = own_debit(planned, &row, &mut plain.left_out);
                 let hand = row.get("brewMethod").is_some_and(|m| !m.is_null());
+                let has_bag = row.pointer("/bean/beanId").is_some_and(Value::is_string);
                 if let Some(obj) = row.as_object_mut() {
                     obj.remove("run");
                     obj.remove("recipeName");
+                    // Nothing taken from its bag, so nothing to give back.
+                    if had && debit.is_none() && has_bag {
+                        obj.insert("bagDebit".into(), 0.into());
+                    }
                 }
-                let slot = if hand { &mut brew } else { &mut shot };
-                slot.get_or_insert((id, row.to_string()));
+                let part = RecipePlainPart {
+                    row_json: Some(row.to_string()),
+                    debit,
+                };
+                if hand {
+                    brews.push(part);
+                } else {
+                    plain.parts.push(part);
+                }
             }
-            let Some((id, row_json)) = shot.or(brew) else {
-                return Ok(RecipeCapturePlain {
-                    row_json: None,
-                    debit: None,
-                });
-            };
-            let component = c.component_debit.as_ref().filter(|d| d.row_id == id);
-            let hand = c.brew_debit.as_ref().filter(|d| d.row_id == id);
-            let debit = component
-                .and_then(|d| RecipePlainDebit::new(d.bag.as_ref(), &d.debit))
-                .or_else(|| hand.and_then(|d| RecipePlainDebit::new(d.bag.as_ref(), &d.debit)));
-            Ok(RecipeCapturePlain {
-                row_json: Some(row_json),
-                debit,
-            })
+            plain.parts.append(&mut brews);
+            Ok(plain)
         })
     }
 

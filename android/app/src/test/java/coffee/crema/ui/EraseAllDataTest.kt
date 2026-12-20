@@ -168,6 +168,26 @@ class EraseAllDataTest {
         }
     }
 
+    /** The refused recipe entries hold shots: if they stay, the erase says so (#1187). */
+    @Test
+    fun eraseReportsRefusedRecipeEntriesItCouldNotDelete() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        // A directory with a file in it can't be deleted as a file.
+        val stuck = File(app.filesDir, coffee.crema.history.RecipeCaptureJournal.REFUSED_NAME).apply { mkdirs() }
+        File(stuck, "entry").writeText(old)
+        val store = ViewModelStore()
+        try {
+            val vm = VmHarness.build(store)
+            VmHarness.awaitStartupLoaded(vm)
+            val erased = vm.eraseAll()
+            VmHarness.onMain("the erase finished") { erased.join() }
+            assertTrue(VmHarness.log(vm).any { "Erase: couldn't delete ${stuck.name}" in it }, "${VmHarness.log(vm)}")
+        } finally {
+            VmHarness.end(store)
+            stuck.deleteRecursively()
+        }
+    }
+
     /**
      * #760: memory is wiped and the user leaves before the disk half ends.
      * The ViewModel's scope ends with the stores still on disk; the erase

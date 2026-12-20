@@ -88,7 +88,7 @@ import {
 } from '#lib/history/index.js';
 import { coerceStoredShot } from '#lib/history/store.svelte.js';
 import { captureContext, commitAttributedShotCompletion, commitShotCompletion, prepareOrdinaryShot, type PreparedOrdinaryShot, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
-import { RecipeCaptureCoordinator, RecipeInputUnsaved, RecipeLeaseUnavailable, type RecipeCaptureLease, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal } from '#lib/history/recipe-capture.js';
+import { RecipeCaptureCoordinator, RecipeInputUnsaved, RecipeLeaseUnavailable, type RecipeCaptureLease, type RecipeCompletion, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal } from '#lib/history/recipe-capture.js';
 import type { CaptureCommit } from '#lib/history-db/recipe-capture.js';
 import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
 import { runWeighsOn } from '#lib/brew/recipe-scale.js';
@@ -696,6 +696,12 @@ export class CremaApp {
 	#recipeInput = Promise.resolve();
 	#disposeEffects: (() => void) | null = null;
 	#recipeFailed = false;
+	/** Each completion the core may still hold a shot for, by its native
+	 * identity, with the facts frozen then: {@link #saveStoppedShots}. */
+	#recipeCompletions = new Map<number, OrderedCompletion & { facts: RecipeCompletion }>();
+	#stoppedSave = Promise.resolve();
+	#stoppedRetry: ReturnType<typeof setTimeout> | null = null;
+	#lastStoppedSave: string | null = null;
 	/** Settles once {@link dispose} has run and this page's recipe input,
 	 * in flight or queued, has stopped (1c: the app owner goes then). */
 	readonly recipeStopped: Promise<void>;
@@ -1252,6 +1258,7 @@ export class CremaApp {
 				this.#recipeRev++;
 				this.stopBrewTick();
 				this.state.log(`Local recipe input stopped: ${describeError(e)}`);
+				this.#saveStoppedShots();
 				throw e;
 			}
 		});
@@ -1360,6 +1367,7 @@ export class CremaApp {
 				const completions: OrderedCompletion[] = [];
 				this.applyCoreOutput(output, completions);
 				this.#recipeOutputs.add(output); // the existing caller may fold it again
+				this.#holdCompletions(completions);
 				if (completions.length > 1) throw new Error('Multiple physical completions in one local recipe input');
 				let physical = false;
 				for (const completion of completions) {
@@ -1371,6 +1379,7 @@ export class CremaApp {
 				// physical metadata. A shot without its completion fails closed.
 				await lease.drain(null, null, async ({ capture }) => { if (capture) await this.#adoptRecipe(capture); }).catch((e) => this.#recipeOutage(e));
 				if (this.#recipeFailed) throw new Error('Local recipe engine stopped; reload');
+				if (recipe.settled) this.#recipeCompletions.clear();
 				if (recipe.settled && recipe.attributed && (discrete || output.events.some((e) => e.type === 'ShotStarted') ||
 					(!physical && output.events.some((e) => e.type === 'CupChanged' || e.type === 'CupEnded')))) {
 					await recipe.checkpoint(lease, at, null);
@@ -1413,7 +1422,7 @@ export class CremaApp {
 	/**
 	 * A DE1 or scale message after recipe input has stopped: only the core
 	 * and the screen take it, with no checkpoint or delivery. A shot that
-	 * ends now is stored in the inbox, and the next start delivers it.
+	 * ends now is saved as a plain one ({@link #saveStoppedShots}).
 	 */
 	async #stoppedRecipeInput<T>(perform: () => Promise<T>, outputOf: (result: T) => CoreOutput): Promise<T> {
 		const result = await perform();
@@ -1421,16 +1430,45 @@ export class CremaApp {
 		const completions: OrderedCompletion[] = [];
 		this.applyCoreOutput(output, completions);
 		this.#recipeOutputs.add(output); // the existing caller may fold it again
+		this.#holdCompletions(completions);
 		for (const { event, context, active } of completions) {
-			const capture = event.content.recipe_capture ?? null;
-			const completion = { ctx: captureContext(active), capture, content: event.content, fallbackDoseG: active?.dose ?? null };
 			// A core that was reset gives no identity: an ordinary shot.
-			const kept = capture === null ? this.localRecipe!.ordinaryLibraryEffect(() => commitShotCompletion(event, context, prepareOrdinaryShot(context, active))) :
-				this.localRecipe!.exclusive((lease) => lease.store(completion));
-			await kept.catch((e) => this.state.log(`Recipe shot not stored: ${describeError(e)}`));
+			if (event.content.recipe_capture != null) continue;
+			await this.localRecipe!.ordinaryLibraryEffect(() => commitShotCompletion(event, context, prepareOrdinaryShot(context, active)))
+				.catch((e) => this.state.log(`Recipe shot not stored: ${describeError(e)}`));
 		}
+		this.#saveStoppedShots();
 		if (completions.length && !this.state.current.shotInProgress) shotFinished();
 		return result;
+	}
+
+	#holdCompletions(completions: readonly OrderedCompletion[]): void {
+		for (const completion of completions) {
+			const { event, active } = completion;
+			const capture = event.content.recipe_capture ?? null;
+			if (capture === null) continue;
+			const facts = { ctx: captureContext(active), capture, content: event.content, fallbackDoseG: active?.dose ?? null };
+			this.#recipeCompletions.set(capture, { ...completion, facts });
+		}
+	}
+
+	/** Recipe input has stopped: save what shots the core still holds, beside
+	 * the input FIFO so the machine's messages never wait for it. One that
+	 * can't be saved yet is tried again. */
+	#saveStoppedShots(retryMs = 250): void {
+		const recipe = this.localRecipe;
+		if (!recipe) return;
+		if (this.#stoppedRetry) clearTimeout(this.#stoppedRetry);
+		this.#stoppedRetry = null;
+		this.#stoppedSave = this.#stoppedSave.then(() => recipe.saveStopped((capture) => this.#recipeCompletions.get(capture)?.facts, (capture, shot) => {
+			const { event, context, active } = this.#recipeCompletions.get(capture)!;
+			commitShotCompletion(event, context, { active, captured: shot });
+		})).catch((e) => {
+			const message = describeError(e);
+			if (message !== this.#lastStoppedSave) this.state.log(`Recipe shot not saved yet: ${message}`);
+			this.#lastStoppedSave = message;
+			if (!this.#disposed && !this.#stoppedRetry) this.#stoppedRetry = setTimeout(() => this.#saveStoppedShots(Math.min(retryMs * 2, 30_000)), retryMs);
+		});
 	}
 
 	get localRecipeView(): RecipeRunView | null {
@@ -4042,7 +4080,8 @@ export class CremaApp {
 		this.#clearScaleRetry('dose-scale');
 		this.localRecipe?.dispose();
 		// New input is refused from now on; what was queued finishes first.
-		void this.#recipeInput.then(() => this.#recipeStoppedNow());
+		if (this.#stoppedRetry) clearTimeout(this.#stoppedRetry);
+		void this.#recipeInput.then(() => this.#stoppedSave).then(() => this.#recipeStoppedNow());
 	}
 
 	/** Set by {@link dispose}: no launch pass or retry runs after it. */

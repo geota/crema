@@ -411,7 +411,8 @@ async function presentUnownedShot(
 	const shot = JSON.parse(present.shotJson) as Record<string, unknown>;
 	const effects = shotEffects({ disposition: ShotDisposition[present.content.disposition ?? 'Record'], recordedHere: true, replay: false });
 	const event: ShotCompletedEvent = { type: 'ShotCompleted', content: present.content };
-	if (unowned.rowJson !== null) await getHistoryStore().adoptRecipeCaptureRows([String(shot.id)]);
+	const landed = [unowned, ...(unowned.then ?? [])].flatMap(({ rowJson }) => rowJson === null ? [] : [String((JSON.parse(rowJson) as { id: unknown }).id)]);
+	if (landed.length) await getHistoryStore().adoptRecipeCaptureRows(landed);
 	if (present.emptied && present.beanId) void promptBagEmpty(present.beanId);
 	countShotUpkeep(shot, present.doseG, effects.debit);
 	if (effects.webhook) fireShotWebhook(event, null, present.doseG, ctx.snapshot, ctx.fireWebhook);
