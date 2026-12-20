@@ -100,4 +100,12 @@ fun SteamRunView.line(unit: String): String =
         .replaceFirstChar(Char::uppercase)
 
 /** After a steam, for a minute: what it was, and Top up. */
-data class SteamDone(val steamedS: Float, val milkG: Float? = null, val topUp: SteamTopUp = SteamTopUp.Offered)
+data class SteamDone(
+    val steamedS: Float,
+    val milkG: Float? = null,
+    val topUp: SteamTopUp = SteamTopUp.Offered,
+    /** What a milk probe made of it (#857). */
+    val probe: ProbeDone? = null,
+) {
+    val title: String get() = probe?.title ?: "Steamed ${steamSeconds(steamedS)}"
+}

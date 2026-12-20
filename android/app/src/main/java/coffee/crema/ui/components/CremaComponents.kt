@@ -1083,7 +1083,7 @@ fun CremaSegmentedButton(
 // page's Bags/Roasters toggle. A bordered pill groups the segments into one
 // unit; the active segment gets a neutral wash and its count pill turns copper,
 // the same treatment as CremaFilterChip. Shorter than the M3 SegmentedButton.
-data class TabOption(val id: String, val label: String, val count: Int? = null)
+data class TabOption(val id: String, val label: String, val count: Int? = null, /** A green dot: it is connected. */ val live: Boolean = false)
 
 @Composable
 fun CremaTabSwitch(
@@ -1116,6 +1116,7 @@ fun CremaTabSwitch(
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal),
                     color = fg,
                 )
+                if (o.live) Box(Modifier.size(7.dp).clip(CircleShape).background(CremaTheme.telemetry.success))
                 if (o.count != null) {
                     Box(
                         Modifier
@@ -2533,6 +2534,8 @@ fun CremaNavigationRail(
     onOpenDevicesTab: (String) -> Unit = {},
     /** The grinder's dot under Scale (`MainUiState.grinderRailDot`); null = none. */
     grinderDot: GrinderDot? = null,
+    /** The milk probe's dot (`MainUiState.probeRailDot`); null = none. */
+    probeDot: GrinderDot? = null,
     /** The dose scale's link: with it, the scale pips read BREW and DOSE
      *  (scale-page-redesign.md); null = the one Scale pip. */
     doseScaleConnected: Boolean? = null,
@@ -2550,8 +2553,8 @@ fun CremaNavigationRail(
             onNav(item.id)
         }
         when (density) {
-            RailDensity.Regular -> RegularRail(items, nav, machineConnected, scaleConnected, onConnect, layout.itemHeightDp, grinderDot, doseScaleConnected)
-            RailDensity.Compact -> CompactRail(items, nav, machineConnected, scaleConnected, onConnect, grinderDot, doseScaleConnected)
+            RailDensity.Regular -> RegularRail(items, nav, machineConnected, scaleConnected, onConnect, layout.itemHeightDp, grinderDot, doseScaleConnected, probeDot)
+            RailDensity.Compact -> CompactRail(items, nav, machineConnected, scaleConnected, onConnect, grinderDot, doseScaleConnected, probeDot)
         }
     }
 }
@@ -2576,6 +2579,7 @@ private fun RegularRail(
     itemHeightDp: Float? = null,
     grinderDot: GrinderDot? = null,
     doseScaleConnected: Boolean? = null,
+    probeDot: GrinderDot? = null,
 ) {
     val containerColor = NavigationRailDefaults.ContainerColor
     NavigationRail(
@@ -2621,7 +2625,8 @@ private fun RegularRail(
         ConnectionPip("DE1", machineConnected) { onConnect("machine") }
         ConnectionPip(if (doseScaleConnected != null) "Brew" else "Scale", scaleConnected, pulse = LocalScaleButtonPulse.current) { onConnect("scale") }
         doseScaleConnected?.let { ConnectionPip("Dose", it) { onConnect("dose-scale") } }
-        grinderDot?.let { GrinderPip(it, compact = false) { onConnect("grinder") } }
+        grinderDot?.let { LinkPip("Grinder", it, compact = false) { onConnect("grinder") } }
+        probeDot?.let { LinkPip("Probe", it, compact = false) { onConnect("probe") } }
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -2642,6 +2647,7 @@ private fun CompactRail(
     onConnect: (String) -> Unit,
     grinderDot: GrinderDot? = null,
     doseScaleConnected: Boolean? = null,
+    probeDot: GrinderDot? = null,
 ) {
     val containerColor = NavigationRailDefaults.ContainerColor
     // No fixed width: the rail wraps its content (the 96dp pip row) plus any start
@@ -2665,7 +2671,8 @@ private fun CompactRail(
             // The dose scale's pip on a row of its own, so the rail keeps its width.
             doseScaleConnected?.let { ConnectionPip("Dose", it, compact = true) { onConnect("dose-scale") } }
             // The grinder's dot goes on a row of its own, so the rail keeps its width.
-            grinderDot?.let { GrinderPip(it, compact = true) { onConnect("grinder") } }
+            grinderDot?.let { LinkPip("Grinder", it, compact = true) { onConnect("grinder") } }
+            probeDot?.let { LinkPip("Probe", it, compact = true) { onConnect("probe") } }
         }
     }
 }
@@ -2719,10 +2726,10 @@ private fun Modifier.railBottomFade(scroll: ScrollState, color: Color): Modifier
     }
 }
 
-/** The grinder's rail dot: green connected, amber connecting or reconnecting, grey off. */
+/** The grinder's or the milk probe's rail dot: green connected, amber connecting or reconnecting, grey off. */
 @Composable
-private fun GrinderPip(dot: GrinderDot, compact: Boolean, onClick: () -> Unit) =
-    ConnectionPip("Grinder", dot == GrinderDot.CONNECTED, compact = compact, connecting = dot == GrinderDot.CONNECTING, onClick = onClick)
+private fun LinkPip(label: String, dot: GrinderDot, compact: Boolean, onClick: () -> Unit) =
+    ConnectionPip(label, dot == GrinderDot.CONNECTED, compact = compact, connecting = dot == GrinderDot.CONNECTING, onClick = onClick)
 
 // Rail connection status (proto .m3-rail-status): a 56dp-wide VERTICAL column —
 // status dot ABOVE a 9sp uppercase label — that connects/disconnects on tap.

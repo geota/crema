@@ -55,6 +55,21 @@ class RemoteMilkProbeTest {
         assertNull(vm.ui.value.milkProbe)
     }
 
+    /** The hub asked; nothing here changes its answer, or this device's own (#857). */
+    @Test
+    fun `a remote asks nothing, changes nothing and gives no cue`() {
+        val vm = fixture.start()
+        fixture.push(RemoteFixture.S.copy(milkProbe = warming))
+        assertEquals(false to true, vm.ui.value.run { probeAsks to probeAllowed })
+        vm.milkStop.allow(true)
+        vm.milkStop.stopAt(50f)
+        VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"MilkProbe","content":{"view":{"status":"StopNow","path":"ObserveOnly","firmwarePending":false}}}],"commands":[]}""")
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertEquals(coffee.crema.settings.MilkStopAnswer(), VmHarness.ownState(vm).milkStop.answer)
+        assertNull(vm.ui.value.guidedBrew.cueKind)
+    }
+
     /** Both frames share the hub's counter: an older snapshot never undoes a newer update. */
     @Test
     fun `an older reading never replaces a newer one`() {

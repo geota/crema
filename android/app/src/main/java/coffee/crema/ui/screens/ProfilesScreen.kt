@@ -2,6 +2,7 @@ package coffee.crema.ui.screens
 
 import coffee.crema.core.ConfirmAction
 import coffee.crema.ui.grinderRailDot
+import coffee.crema.ui.probeRailDot
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -196,6 +197,7 @@ fun ProfilesScreen(
             devicesTab = ui.devicesTab,
             onOpenDevicesTab = vm::openDevicesTab,
             grinderDot = ui.grinderRailDot(),
+            probeDot = ui.probeRailDot(),
             doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
         Column(Modifier.weight(1f).fillMaxHeight()) {

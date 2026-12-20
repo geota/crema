@@ -172,6 +172,7 @@ class ThermometerControllerTest {
         assertEquals(1, odd.connects.size)
         assertTrue(odd.enabled.isEmpty())
         assertTrue(log.any { ThermometerBleManager.MISMATCH_MESSAGE in it }, "$log")
+        assertEquals(ThermometerProblem.WrongDevice, ui.value.thermometer.problem)
         assertNull(ui.value.rememberedThermometerAddress)
     }
 
@@ -222,6 +223,10 @@ class ThermometerControllerTest {
         pass(120_000)
         assertEquals(1, fake.connects.size)
         assertNull(ui.value.rememberedThermometerAddress)
+        assertEquals(ThermometerProblem.NoAnswer, ui.value.thermometer.problem)
+        // Asked again, or dropped: the old reason goes.
+        c.connect()
+        assertNull(ui.value.thermometer.problem)
     }
 
     @Test
@@ -236,10 +241,13 @@ class ThermometerControllerTest {
         for (n in 2..4) {
             until("link $n") { fake.connects.size == n && linked() }
             assertFalse(manager.isUserDisconnected, "link $n")
+            assertTrue(linked() || ui.value.thermometer.reconnecting, "link $n")
             tickAfter(5_100)
         }
         until("given up") { manager.isUserDisconnected }
         assertEquals(DECENT.address, ui.value.rememberedThermometerAddress, "still remembered for the next launch")
+        pass(10)
+        assertEquals(ThermometerUi(ThermometerBleManager.State.DISCONNECTED, "Decent Temp", problem = ThermometerProblem.NoData), ui.value.thermometer)
     }
 
     /** Owner decision P9, spec §3.1: one BLE thermometer at a time. A late
@@ -300,6 +308,7 @@ class ThermometerControllerTest {
         fake.drop()
         pass(10_000)
         assertTrue(log.any { it == "No milk thermometer found" }, "$log")
+        assertEquals(ThermometerProblem.NotFound, ui.value.thermometer.problem)
         fake.advertising += DECENT_2
         pass(60_000)
         assertFalse(DECENT_2.address in fake.connects)

@@ -45,6 +45,14 @@ import coffee.crema.ui.LiveTelemetry
 import coffee.crema.ui.grinderDeviceName
 import coffee.crema.ui.grinderDeviceStatus
 import coffee.crema.ui.grinderDot
+import coffee.crema.ui.probe
+import coffee.crema.ui.probeDeviceStat
+import coffee.crema.ui.probeRailDot
+import coffee.crema.ui.showProbeDevice
+import coffee.crema.settings.MilkStopAnswer
+import coffee.crema.ui.components.SteamProbeControls
+import coffee.crema.ui.components.SteamProbeLine
+import coffee.crema.ui.components.steamProbeControls
 import coffee.crema.ui.grinderLinkAction
 import coffee.crema.ui.showGrinderDevice
 import coffee.crema.ui.hasBluetoothGrinder
@@ -336,30 +344,43 @@ fun PhoneQuickSheet(
                         // the dot arms/disarms it and greys the bar; the 135 floor keeps
                         // the user out of the firmware's silent <135 → 0 snap band.
                         // Full-width so the 3-way label + dot never crowd (sheet scrolls).
+                        // While a milk probe reads (#857), Time is Stop at and its dot
+                        // turns the probe's stop on and off; Change shows the time behind it.
+                        val probe = ui.steamProbeControls(vm)
+                        var changing by remember { mutableStateOf(false) }
+                        val stopAt = probe?.takeIf { steamMode == SteamMode.Time && it.stopAt(changing) }
                         QcCell(
                             modifier = Modifier.fillMaxWidth(),
                             header = {
                                 CremaSplitLabel(
                                     prefix = "Steam",
-                                    options = listOf(SplitOption("time", "Time"), SplitOption("flow", "Flow"), SplitOption("temp", "Temp")),
-                                    value = steamMode.value, onChange = { steamMode = SteamMode.of(it) },
-                                    dot = steamMode == SteamMode.Temp,
-                                    dotOn = ui.qcSteamTempC > 0,
-                                    onDot = { vm.setQcSteamTemp(if (ui.qcSteamTempC > 0) 0f else QcSteam.DEFAULT_TEMP_C.toFloat()) },
-                                    dotGate = ui.gate(Setting.QC_STEAM_TEMP),
+                                    options = listOf(SplitOption("time", if (stopAt != null) "Stop at" else "Time"), SplitOption("flow", "Flow"), SplitOption("temp", "Temp")),
+                                    value = steamMode.value, onChange = { steamMode = SteamMode.of(it); changing = false },
+                                    dot = steamMode == SteamMode.Temp || steamMode == SteamMode.Time && probe != null,
+                                    dotOn = if (steamMode == SteamMode.Temp) ui.qcSteamTempC > 0 else probe?.allowed == true,
+                                    onDot = {
+                                        if (steamMode == SteamMode.Temp) vm.setQcSteamTemp(if (ui.qcSteamTempC > 0) 0f else QcSteam.DEFAULT_TEMP_C.toFloat()) else probe?.run { onAllow(!allowed) }
+                                        changing = false
+                                    },
+                                    dotGate = ui.gate(if (steamMode == SteamMode.Temp) Setting.QC_STEAM_TEMP else Setting.QC_STEAM_TIME),
                                 )
                             },
-                            value = when (steamMode) { SteamMode.Flow -> ui.qcSteamFlowMlS.toDouble(); SteamMode.Temp -> ui.qcSteamTempC.toDouble(); SteamMode.Time -> ui.steamTimeShownS().toDouble() },
-                            unit = when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
+                            value = stopAt?.stopAtC?.toDouble() ?: when (steamMode) { SteamMode.Flow -> ui.qcSteamFlowMlS.toDouble(); SteamMode.Temp -> ui.qcSteamTempC.toDouble(); SteamMode.Time -> ui.steamTimeShownS().toDouble() },
+                            unit = if (stopAt != null) "°C" else when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
                             step = when (steamMode) { SteamMode.Flow -> 0.1; SteamMode.Temp -> 0.5; SteamMode.Time -> 1.0 },
-                            min = when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
-                            max = when (steamMode) { SteamMode.Flow -> QcSteam.MAX_FLOW_ML_S; SteamMode.Temp -> QcSteam.MAX_TEMP_C; SteamMode.Time -> QcSteam.MAX_TIME_S },
-                            presets = when (steamMode) { SteamMode.Flow -> listOf(0.6, 0.9, 1.2, 1.6, 2.0); SteamMode.Temp -> listOf(140.0, 145.0, 148.0, 150.0, 155.0); SteamMode.Time -> listOf(5.0, 10.0, 15.0, 20.0, 30.0) },
+                            min = if (stopAt != null) MilkStopAnswer.LEAST_C.toDouble() else when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
+                            max = if (stopAt != null) MilkStopAnswer.MOST_C.toDouble() else when (steamMode) { SteamMode.Flow -> QcSteam.MAX_FLOW_ML_S; SteamMode.Temp -> QcSteam.MAX_TEMP_C; SteamMode.Time -> QcSteam.MAX_TIME_S },
+                            presets = if (stopAt != null) SteamProbeControls.PRESETS else when (steamMode) { SteamMode.Flow -> listOf(0.6, 0.9, 1.2, 1.6, 2.0); SteamMode.Temp -> listOf(140.0, 145.0, 148.0, 150.0, 155.0); SteamMode.Time -> listOf(5.0, 10.0, 15.0, 20.0, 30.0) },
                             fmt = { if (it % 1.0 == 0.0) fmt("%.0f", it) else fmt("%.1f", it) },
                             enabled = !(steamMode == SteamMode.Temp && ui.qcSteamTempC <= 0f),
-                            onChange = { when (steamMode) { SteamMode.Flow -> vm.setQcSteamFlow(it.toFloat()); SteamMode.Temp -> vm.setQcSteamTemp(it.toFloat()); SteamMode.Time -> vm.setQcSteamTime(it.toFloat()) } },
+                            onChange = { if (stopAt != null) stopAt.onStopAt(it.toFloat()) else when (steamMode) { SteamMode.Flow -> vm.setQcSteamFlow(it.toFloat()); SteamMode.Temp -> vm.setQcSteamTemp(it.toFloat()); SteamMode.Time -> vm.setQcSteamTime(it.toFloat()) } },
                             gate = ui.gate(when (steamMode) { SteamMode.Flow -> Setting.QC_STEAM_FLOW; SteamMode.Temp -> Setting.QC_STEAM_TEMP; SteamMode.Time -> Setting.QC_STEAM_TIME }),
-                            below = { coffee.crema.ui.components.SteamCardLine(ui, onCalibrate = { onDismiss(); vm.steamMilk.openCalibration() }) },
+                            below = {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    SteamProbeLine(ui, what = steamMode == SteamMode.Time, changing = changing, onChange = { changing = !changing })
+                                    coffee.crema.ui.components.SteamCardLine(ui, steamMode == SteamMode.Time, onCalibrate = { onDismiss(); vm.steamMilk.openCalibration() })
+                                }
+                            },
                         )
                         // Hot water — Temp | ‹mode› ▾ (spec §2.7), wired to the VM
                         // (tablet parity): the mode is a menu in the label and the
@@ -863,6 +884,18 @@ fun DevicesPanel(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 GrinderDeviceRow(ui, grinder)
             }
+            if (ui.showProbeDevice) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                val link = ui.thermometer
+                val up = link.link == coffee.crema.ble.ThermometerBleManager.State.READY || link.comingUp
+                DeviceRow(
+                    kind = "Milk probe", chip = "Alpha", name = coffee.crema.ui.probeName(ui.probe?.source, link.name), icon = "thermometer",
+                    stat = ui.probeDeviceStat(), on = ui.probeRailDot() == GrinderDot.CONNECTED, dotColor = grinderDotColor(ui.probeRailDot() ?: GrinderDot.OFF),
+                    actionLabel = if (up) "Disconnect" else "Connect", actionNeutral = up, onAction = { onConnect("probe") }, actionEnabled = ui.bluetoothOn,
+                    remembered = ui.rememberedThermometerAddress != null, onForget = { onConnect("forget-probe") },
+                    reconnecting = link.reconnecting, onRetry = { onConnect("retry-probe") },
+                )
+            }
             Spacer(Modifier.height(14.dp))
             MultiDeviceSection(ui, onMirrorFrom, onStopMirroring, onConnectDirectly, onPairAgain, onAllowLocalNetwork)
             Text(
@@ -1042,6 +1075,19 @@ fun DevicesPanelWide(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 machineTile(Modifier.fillMaxWidth())
                 grinderTile?.invoke(Modifier.fillMaxWidth())
+                if (ui.showProbeDevice) {
+                    val link = ui.thermometer
+                    val up = link.link == coffee.crema.ble.ThermometerBleManager.State.READY || link.comingUp
+                    WideDeviceTile(
+                        name = coffee.crema.ui.probeName(ui.probe?.source, link.name), chip = "Alpha", icon = "thermometer",
+                        stat = ui.probeDeviceStat(), on = ui.probeRailDot() == GrinderDot.CONNECTED, dotColor = grinderDotColor(ui.probeRailDot() ?: GrinderDot.OFF),
+                        actionLabel = if (up) "Disconnect" else "Connect", actionIcon = if (up) "sign-out" else "bluetooth", actionNeutral = up,
+                        onAction = { onConnect("probe") }, actionEnabled = ui.bluetoothOn,
+                        remembered = ui.rememberedThermometerAddress != null, onForget = { onConnect("forget-probe") },
+                        reconnecting = link.reconnecting, onRetry = { onConnect("retry-probe") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
             scaleTile(Modifier.weight(1.4f))
         }
@@ -1124,8 +1170,8 @@ private fun WideDeviceTile(
     /** Show a "Retry now" pill (the device is reconnecting). */
     reconnecting: Boolean = false,
     onRetry: () -> Unit = {},
-    /** A Beta tag beside the name (the grinder). */
-    beta: Boolean = false,
+    /** A "Beta" or "Alpha" tag beside the name. */
+    chip: String? = null,
     /** The status dot's colour, when it isn't simply green or grey by [on]. */
     dotColor: Color? = null,
     /** The action pill is the quiet (Disconnect) one rather than the copper one. */
@@ -1151,7 +1197,7 @@ private fun WideDeviceTile(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        if (beta) CremaSettingsPill("Beta")
+                        chip?.let { CremaSettingsPill(it) }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor ?: if (on) tel.success else MaterialTheme.colorScheme.outline))
@@ -1222,7 +1268,8 @@ private fun DeviceRow(
     reconnecting: Boolean = false,
     onRetry: () -> Unit = {},
     /** A Beta tag beside the kind label (the grinder). */
-    beta: Boolean = false,
+    /** A "Beta" or "Alpha" tag beside the kind. */
+    chip: String? = null,
     /** The action pill's words. */
     actionLabel: String = if (on) "Disconnect" else "Pair",
     /** The action pill is the quiet (Disconnect) one rather than the copper one. */
@@ -1253,7 +1300,7 @@ private fun DeviceRow(
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.6.sp, fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (beta) CremaSettingsPill("Beta")
+                chip?.let { CremaSettingsPill(it) }
             }
             Text(name, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1366,7 +1413,7 @@ private fun GrinderDeviceRow(ui: MainUiState, hooks: GrinderDeviceHooks) {
     val v = GrinderDeviceView(ui, liveDial(hooks.live))
     DeviceRow(
         kind = "Grinder",
-        beta = true,
+        chip = "Beta",
         name = v.name,
         icon = "funnel",
         stat = v.stat,
@@ -1397,7 +1444,7 @@ private fun GrinderDeviceTile(ui: MainUiState, hooks: GrinderDeviceHooks, modifi
         onForget = hooks.onForget,
         reconnecting = v.reconnecting,
         onRetry = hooks.onRetry,
-        beta = true,
+        chip = "Beta",
         dotColor = grinderDotColor(v.dot),
         actionNeutral = v.action == GrinderLinkAction.DISCONNECT,
         modifier = modifier,
