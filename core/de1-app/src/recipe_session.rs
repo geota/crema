@@ -1145,11 +1145,12 @@ impl CremaCore {
         if !self.pending_recipe_handoffs.is_empty() {
             return Err("Drain the earlier recipe capture first".into());
         }
-        if self
+        // A flow on the DE1 says which ("Finish steaming first").
+        if let Some(lock) = self
             .pick_lock()
-            .is_some_and(|lock| lock.reason != PickLockReason::Brew)
+            .filter(|lock| lock.reason != PickLockReason::Brew)
         {
-            return Err("Finish the current physical flow first".into());
+            return Err(lock.note);
         }
         let run = self
             .user_session

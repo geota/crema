@@ -370,7 +370,7 @@ export class RecipeRun {
 		const onMachine = runLive(this.view) && this.current?.group === StepGroup.Machine && MACHINE_STEP_ACTIONS.has(action);
 		let refused: string | null = null;
 		await this.#do(async () => {
-			if (RUNNER_ACTIONS.has(action)) await app.localRecipeRunnerAction(req);
+			if (RUNNER_ACTIONS.has(action)) refused = await app.localRecipeRunnerAction(req);
 			else refused = await (onMachine ? app.localRecipeMachineStepAction(req) : app.localRecipeHandAction(req));
 		});
 		// The core refused, changing nothing: only a message.
