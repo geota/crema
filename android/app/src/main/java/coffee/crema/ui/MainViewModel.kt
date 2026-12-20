@@ -5400,9 +5400,14 @@ class MainViewModel @JvmOverloads constructor(
      * history, custom profiles, recipes, preferences, maintenance counters,
      * the learned stop-at-weight model, BLE session captures, and the
      * Visualizer / Decent / Google Drive stores (sign-ins, sharing settings,
-     * sync cursors and activity logs). Built-in profiles remain (they aren't
+     * sync cursors and activity logs), and the paired devices, as the web's
+     * factory reset does (#1152). Built-in profiles remain (they aren't
      * user data); the active profile reseeds to the first built-in via
      * [refreshProfiles]. Irreversible.
+     *
+     * Refused, with nothing erased, while [eraseRefusal] has a reason. Waits
+     * for the startup load, which would otherwise put what it read before the
+     * erase back in memory, pairings included.
      *
      * Memory first, so nothing can save the old values again; then, in one
      * coroutine, every store file is DELETED with all its copies (`.bak`,
@@ -5412,8 +5417,16 @@ class MainViewModel @JvmOverloads constructor(
      * after their tokens are gone from disk.
      */
     fun eraseAll(): Job {
+        eraseRefusal()?.let { why ->
+            notifyUser(why)
+            return kotlinx.coroutines.CompletableDeferred(Unit)
+        }
+        if (!startupLoad.isCompleted) return eraseOnceLoaded()
         _ui.requireLibraryWritable()
         saver.beginErase()
+        // Before the settings go back to their defaults: none of those are
+        // written to a DE1 this device is leaving.
+        forgetAllDevices()
         coffee.crema.MachineNotices.clearShotDone(getApplication())
         // Reset the maintenance counters too (a fresh-install state).
         val freshMaintenance = maintenance.erase()
@@ -5424,9 +5437,7 @@ class MainViewModel @JvmOverloads constructor(
         lane.post { runCatching { bridge.loadFlowCalibrationJson(null) } }
         // And no learned warm-ups (#671).
         lane.post { runCatching { bridge.loadWarmupModelJson(null) } }
-        // Nor learned thermometer leads (#853), nor the thermometer itself: a
-        // later save would write its address back.
-        thermometerController.forget()
+        // Nor learned thermometer leads (#853).
         lane.post { runCatching { bridge.loadMilkLeadJson(null) } }
         // This cup goes with the rest (#662): the core starts an empty one.
         lane.post { runCatching { lane.applyJson(bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong())) } }
@@ -5443,6 +5454,60 @@ class MainViewModel @JvmOverloads constructor(
         return viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { eraseStored(freshMaintenance) }
         }
+    }
+
+    /** [eraseAll] once the startup load, and the capture recovery it starts,
+     *  are done. It runs though the user leaves meanwhile: the load ends with
+     *  the ViewModel, so only what is stored is left to erase. */
+    private fun eraseOnceLoaded(): Job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            startupLoad.join()
+            recipeBootRecovery?.join()
+            if (viewModelScope.coroutineContext[Job]?.isActive == true) {
+                eraseAll().join()
+            } else {
+                companion.removeAll()
+                eraseStored(maintenance.erase())
+            }
+        }
+    }
+
+    /**
+     * Why Erase can't run now, or null (#1152). It disconnects the DE1:
+     * Crema's stops need that link while espresso, steam, water or a flush
+     * runs, and a firmware update is written over it.
+     */
+    private fun eraseRefusal(): String? = when {
+        firmwareHolds() -> ERASE_WHILE_UPDATING
+        holdsDe1Link() && (_ui.value.machineStateName?.isAppStartedFlow() == true ||
+            runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(false)) -> ERASE_WHILE_RUNNING
+        else -> null
+    }
+
+    /** This device itself is linked to the DE1 now. Not after a drop (the core
+     *  keeps the shot open for a reconnect), nor on a remote, whose DE1 is its
+     *  hub's and stays connected there. */
+    private fun holdsDe1Link(): Boolean =
+        _ui.value.multiDevice.proxyRole != "secondary" && ble.state.value == De1BleManager.State.READY
+
+    /**
+     * Erase's share of the paired devices (#1152): the DE1, both scales, the
+     * grinder and the milk thermometer are forgotten and disconnected, or a
+     * later save would write their addresses back. Every companion
+     * association goes, and so does what Crema remembers having asked.
+     */
+    private fun forgetAllDevices() {
+        presence.cancelNearbySetup()
+        settings.eraseDeviceValues()
+        lane.route("Dose fill") { bridge.setDoseFillEnabled(_ui.value.doseScale.fillBrew) }
+        scalePairing.cancel()
+        connection.forgetScale()
+        doseConnection.disconnect(forget = true)
+        grinderController.forget()
+        thermometerController.forget()
+        forgetDe1Now()
+        companion.removeAll()
+        refreshCompanion()
     }
 
     /** Test seam: runs between Erase's history erase and the rest of its disk half (#760). */
@@ -5813,6 +5878,12 @@ class MainViewModel @JvmOverloads constructor(
             }
 
         const val ERASED = "Erased all Crema data on this device"
+
+        /** Erase refused while the DE1 runs (#1152). */
+        const val ERASE_WHILE_RUNNING = "The DE1 is running, so nothing was erased. Try again when it's done."
+
+        /** Erase refused while a firmware update holds the DE1's link (#1152). */
+        const val ERASE_WHILE_UPDATING = "A firmware update is running, so nothing was erased. Try again when it's done."
 
         /** An older pick's restore found the device changed after a newer pick (#413). */
         const val PICK_AGAIN = "That backup changed while restoring; pick it again."

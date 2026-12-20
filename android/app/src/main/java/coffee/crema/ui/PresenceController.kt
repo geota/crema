@@ -438,6 +438,15 @@ internal class PresenceController(
         updateUi { it.copy(companionRequest = coffee.crema.ble.companion.CompanionDevice.DE1) }
     }
 
+    /** Erase forgot the DE1: no "nearby" setup starts for it, and one already
+     *  open neither reconnects it nor keeps its association ([onCompanionAssociated]). */
+    fun cancelNearbySetup() {
+        nearbySetupJob?.cancel()
+        nearbySetupJob = null
+        nearbyPausedAddress = null
+        updateUi { it.copy(companionRequest = null) }
+    }
+
     /** Reconnect the DE1 link the setup paused, if it paused one. */
     private fun resumeAfterNearby() {
         val address = nearbyPausedAddress ?: return
@@ -456,6 +465,13 @@ internal class PresenceController(
 
     /** The system dialog created the association. */
     fun onCompanionAssociated(device: coffee.crema.ble.companion.CompanionDevice, address: String, id: Int?) {
+        if (companionTargetAddress(device) == null) {
+            // Forgotten while the system's dialog was open.
+            companion.discard(address, id)
+            updateUi { it.copy(companionRequest = null) }
+            appendLog("Companion setup: the device was forgotten meanwhile")
+            return
+        }
         val observing = companion.onAssociated(address, id)
         updateUi { it.copy(companionRequest = null) }
         refreshCompanion()

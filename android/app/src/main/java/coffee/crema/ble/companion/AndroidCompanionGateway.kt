@@ -91,6 +91,23 @@ class AndroidCompanionGateway(context: Context) : CompanionGateway {
         }.onFailure { Log.w(TAG, "disassociate($address) failed", it) }
     }
 
+    override fun disassociateAll() {
+        val m = cdm ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            for (info in m.myAssociations) {
+                info.deviceMacAddress?.let { stopObserving(normalizeAddress(it.toString()), info.id) }
+                runCatching { m.disassociate(info.id) }
+                    .onFailure { Log.w(TAG, "disassociate(${info.id}) failed", it) }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            for (address in m.associations) {
+                stopObserving(address, null)
+                disassociate(address, null)
+            }
+        }
+    }
+
     private companion object {
         const val TAG = "CompanionGateway"
     }

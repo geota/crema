@@ -316,7 +316,7 @@ class ConnectionController(
     fun close() {
         runCatching { app.unregisterReceiver(bluetoothReceiver) }
         runCatching { app.unregisterReceiver(userPresentReceiver) }
-        bleScanner.cancel(SCAN_LABEL_DE1)
+        cancelDe1Scan()
         ble.disconnect()
         // …and their scopes: no detached child outlives the VM (P3-3).
         ble.close()
@@ -351,7 +351,7 @@ class ConnectionController(
             scanForDe1()
             return
         }
-        bleScanner.cancel(SCAN_LABEL_DE1)
+        cancelDe1Scan()
         de1ScanSinceMs = null
         ble.markScanning()
         ble.connect(direct)
@@ -361,14 +361,33 @@ class ConnectionController(
     private fun scanForDe1() {
         ble.markScanning()
         de1ScanSinceMs = nowMs()
-        bleScanner.scanFor(SCAN_LABEL_DE1, De1BleManager::isDe1Name) { device, _ ->
-            ble.connect(device)
-        }
+        val scan = synchronized(de1ScanLock) { ++de1Scan }
+        bleScanner.scanFor(SCAN_LABEL_DE1, De1BleManager::isDe1Name) { device, _ -> onDe1Found(scan, device) }
+    }
+
+    /** The scanner's match, on its own thread. One taken just before its scan
+     *  was cancelled (a disconnect, an erase) must not connect after it. */
+    @androidx.annotation.VisibleForTesting
+    internal fun onDe1Found(scan: Long, device: BleTransport.DeviceHandle) = synchronized(de1ScanLock) {
+        if (scan == de1Scan) ble.connect(device)
+    }
+
+    private val de1ScanLock = Any()
+
+    /** Which DE1 scan is wanted; moved on by each new one and each cancel. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var de1Scan = 0L
+        private set
+
+    private fun cancelDe1Scan() {
+        synchronized(de1ScanLock) { ++de1Scan }
+        bleScanner.cancel(SCAN_LABEL_DE1)
     }
 
     fun disconnect() {
         // Drop any outstanding scan want too — the user may disconnect mid-scan.
-        bleScanner.cancel(SCAN_LABEL_DE1)
+        cancelDe1Scan()
         ble.disconnect()
         // Snap the coarse state immediately (the manager's own DISCONNECTED
         // emission follows) so the status UI doesn't lag the tap.
@@ -388,6 +407,9 @@ class ConnectionController(
     internal fun connectSelectedScale(match: BleTransport.ScanMatch): Boolean = cupLink.connectSelected(match)
 
     fun disconnectScale() = cupLink.disconnect(forget = false)
+
+    /** Disconnect the cup scale and clear the remembered one, its name too. */
+    fun forgetScale() = cupLink.disconnect(forget = true)
 
     /** Seed a remembered assignment without opening the link. */
     internal fun seedRememberedScale(address: String?, name: String?) = cupLink.seedRemembered(address, name)
@@ -523,7 +545,7 @@ class ConnectionController(
                     // Drop any parked cold-start scan want first: a scan that
                     // heals later must not deliver a match that fires a second,
                     // competing ble.connect() against this direct connect.
-                    bleScanner.cancel(SCAN_LABEL_DE1)
+                    cancelDe1Scan()
                     de1ScanSinceMs = null
                     ble.markScanning()
                     ble.connect(direct)
