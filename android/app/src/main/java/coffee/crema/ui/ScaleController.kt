@@ -72,7 +72,7 @@ internal class ScaleController(
             updateLive { it.copy(doseScaleWeightG = event.content.weight, doseScaleNetG = event.content.net) }
             // Its battery for the Devices card (#665 a4): only on a change.
             val battery = event.content.battery?.toInt()
-            if (uiState().doseScale.battery != battery) updateUi { it.copy(doseScale = it.doseScale.copy(battery = battery)) }
+            if (uiState().doseScale.battery != battery) updateUi { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(battery = battery))) }
         }
         lane.on<Event.ScaleReading> { event ->
             val r = event.content
@@ -94,16 +94,18 @@ internal class ScaleController(
             // scales that do not report a setting, in which case the
             // control keeps its last value.
             updateUi { it.copy(
-                scaleVolume = r.device_volume?.toInt() ?: it.scaleVolume,
-                scaleStandbyMinutes = r.device_standby?.toInt()
-                    ?: it.scaleStandbyMinutes,
-                cupScale = it.cupScale.copy(batteryPercent = r.device_battery?.toInt() ?: it.scaleBatteryPercent),
-                scaleFlowSmoothing = r.device_flow_smoothing
-                    ?: it.scaleFlowSmoothing,
-                scaleAutoStop = r.device_auto_stop?.toInt()
-                    ?: it.scaleAutoStop,
-                scaleEchoed = it.scaleEchoed.withEchoes(
-                    r.device_volume != null, r.device_standby != null, r.device_flow_smoothing != null, r.device_auto_stop != null,
+                scales = it.scales.copy(
+                    scaleVolume = r.device_volume?.toInt() ?: it.scaleVolume,
+                    scaleStandbyMinutes = r.device_standby?.toInt()
+                        ?: it.scaleStandbyMinutes,
+                    cupScale = it.cupScale.copy(batteryPercent = r.device_battery?.toInt() ?: it.scaleBatteryPercent),
+                    scaleFlowSmoothing = r.device_flow_smoothing
+                        ?: it.scaleFlowSmoothing,
+                    scaleAutoStop = r.device_auto_stop?.toInt()
+                        ?: it.scaleAutoStop,
+                    scaleEchoed = it.scaleEchoed.withEchoes(
+                        r.device_volume != null, r.device_standby != null, r.device_flow_smoothing != null, r.device_auto_stop != null,
+                    ),
                 ),
             ) }
             // Weight is high-rate; do not flood the log with every reading.
@@ -173,18 +175,18 @@ internal class ScaleController(
             // A Decent Scale reports its buttons only after its first press:
             // read the capabilities again so the Scale buttons section shows.
             if (uiState().scaleCapabilities != null && uiState().scaleCapabilities?.buttons == null) {
-                readScaleCapabilities()?.let { caps -> updateUi { it.copy(cupScale = it.cupScale.copy(capabilities = caps)) } }
+                readScaleCapabilities()?.let { caps -> updateUi { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(capabilities = caps))) } }
             }
             // Press-to-find and the rail dot's pulse.
             val press = ScaleButtonPress(button, ++pressSeq)
-            updateUi { it.copy(cupScale = it.cupScale.copy(buttonPress = press)) }
+            updateUi { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(buttonPress = press))) }
         }
         lane.on<Event.ScaleButtonAction> { event -> onButtonAction(event.content) }
         // The dose scale's presses: press-to-find in its Buttons rows (#665 a4).
         lane.on<Event.DoseScaleButtonPressed> { event ->
             appendLog("Dose scale button pressed: ${event.content.button}")
             val press = ScaleButtonPress(event.content.button.toInt(), ++pressSeq)
-            updateUi { it.copy(doseScale = it.doseScale.copy(lastPress = press)) }
+            updateUi { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(lastPress = press))) }
         }
         lane.on<Event.ScaleButtonNextStep> { skipBrewStep() }
         lane.on<Event.ScaleConfig> { event ->
@@ -197,18 +199,20 @@ internal class ScaleController(
             // the last value for the rest, the same two-way pattern the
             // weight-stream settings use.
             updateUi { it.copy(
-                scaleAntiMistouch = c.anti_mistouch ?: it.scaleAntiMistouch,
-                scaleActiveMode = c.active_mode?.toInt() ?: it.scaleActiveMode,
-                // The `03 0c` serial response carries firmware + serial;
-                // the `03 0e` settings response leaves both null — fold in
-                // whatever is present and keep the last value otherwise.
-                cupScale = it.cupScale.copy(firmware = c.firmware ?: it.scaleFirmware, serial = c.serial ?: it.scaleSerial),
+                scales = it.scales.copy(
+                    scaleAntiMistouch = c.anti_mistouch ?: it.scaleAntiMistouch,
+                    scaleActiveMode = c.active_mode?.toInt() ?: it.scaleActiveMode,
+                    // The `03 0c` serial response carries firmware + serial;
+                    // the `03 0e` settings response leaves both null — fold in
+                    // whatever is present and keep the last value otherwise.
+                    cupScale = it.cupScale.copy(firmware = c.firmware ?: it.scaleFirmware, serial = c.serial ?: it.scaleSerial),
+                ),
             ) }
             // Some capabilities (a Bookoo's auto-stop, power-off and
             // keep-awake) depend on the firmware just reported: read them
             // again. The heartbeat loop picks up a new cadence on its own.
             if (c.firmware != null && uiState().scaleCapabilities != null) {
-                readScaleCapabilities()?.let { caps -> updateUi { it.copy(cupScale = it.cupScale.copy(capabilities = caps)) } }
+                readScaleCapabilities()?.let { caps -> updateUi { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(capabilities = caps))) } }
             }
             when {
                 c.anti_mistouch != null ->
@@ -260,15 +264,17 @@ internal class ScaleController(
         pillSeq = pill.seq
         val nudge = pill.action == ScaleButtonPillAction.SetUp
         updateUi { it.copy(
-            cupScale = it.cupScale.copy(buttonPill = pill),
-            scaleButtonsNudged = if (nudge && pill.model != null) it.scaleButtonsNudged + pill.model else it.scaleButtonsNudged,
+            scales = it.scales.copy(
+                cupScale = it.cupScale.copy(buttonPill = pill),
+                scaleButtonsNudged = if (nudge && pill.model != null) it.scaleButtonsNudged + pill.model else it.scaleButtonsNudged,
+            ),
         ) }
         if (nudge) persistPrefs()
     }
 
     /** The pill [seq] went (its time ran out, or it was dismissed). */
     fun dismissScaleButtonPill(seq: Long) {
-        updateUi { if (it.scaleButtonPill?.seq == seq) it.copy(cupScale = it.cupScale.copy(buttonPill = null)) else it }
+        updateUi { if (it.scaleButtonPill?.seq == seq) it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(buttonPill = null))) else it }
     }
 
     /** Run [edit] unless this device is a remote ([refusesOwnEdit]). */
@@ -295,24 +301,26 @@ internal class ScaleController(
         lane.post { scaleLowBatteryWarned = false }
         refreshStopTargets()
         updateUi { it.copy(
-            scaleVolume = DEFAULT_SCALE_VOLUME,
-            scaleStandbyMinutes = DEFAULT_SCALE_STANDBY_MINUTES,
-            scaleFlowSmoothing = false,
-            scaleAutoStop = null,
-            scaleAutoStopFor = emptyMap(),
-            scaleAntiMistouch = false,
-            scaleActiveMode = null,
-            scaleEchoed = emptySet(),
-            // Drop the capabilities so the config UI hides until the next
-            // scale, and the scale's identity so the card clears for it.
-            cupScale = it.cupScale.copy(
-                capabilities = null,
-                batteryPercent = null,
-                name = null,
-                model = null,
-                buttonPress = null,
-                firmware = null,
-                serial = null,
+            scales = it.scales.copy(
+                scaleVolume = DEFAULT_SCALE_VOLUME,
+                scaleStandbyMinutes = DEFAULT_SCALE_STANDBY_MINUTES,
+                scaleFlowSmoothing = false,
+                scaleAutoStop = null,
+                scaleAutoStopFor = emptyMap(),
+                scaleAntiMistouch = false,
+                scaleActiveMode = null,
+                scaleEchoed = emptySet(),
+                // Drop the capabilities so the config UI hides until the next
+                // scale, and the scale's identity so the card clears for it.
+                cupScale = it.cupScale.copy(
+                    capabilities = null,
+                    batteryPercent = null,
+                    name = null,
+                    model = null,
+                    buttonPress = null,
+                    firmware = null,
+                    serial = null,
+                ),
             ),
         ) }
         updateLive { it.copy(
@@ -359,7 +367,7 @@ internal class ScaleController(
     private fun refreshScaleCapabilitiesOnCoreLane(advertisedName: String, model: String?) {
         val caps = readScaleCapabilities()
         updateUi { it.copy(
-            cupScale = it.cupScale.copy(capabilities = caps, name = advertisedName, model = model),
+            scales = it.scales.copy(cupScale = it.cupScale.copy(capabilities = caps, name = advertisedName, model = model)),
         ) }
 
         val queryRaw = runCatching { bridge.queryScaleSettings() }.getOrElse {
@@ -390,7 +398,7 @@ internal class ScaleController(
             } else {
                 level
             }
-            updateUi { it.copy(scaleVolume = clamped) }
+            updateUi { it.copy(scales = it.scales.copy(scaleVolume = clamped)) }
             val raw = runCatching {
                 bridge.setScaleVolume(clamped.toUByte())
             }.getOrElse {
@@ -421,7 +429,7 @@ internal class ScaleController(
             } else {
                 minutes
             }
-            updateUi { it.copy(scaleStandbyMinutes = clamped) }
+            updateUi { it.copy(scales = it.scales.copy(scaleStandbyMinutes = clamped)) }
             val raw = runCatching {
                 bridge.setScaleStandby(clamped.toUByte())
             }.getOrElse {
@@ -442,7 +450,7 @@ internal class ScaleController(
      */
     fun setScaleFlowSmoothing(enabled: Boolean) {
         editOwn(Setting.SCALE_FLOW_SMOOTHING) {
-            updateUi { it.copy(scaleFlowSmoothing = enabled) }
+            updateUi { it.copy(scales = it.scales.copy(scaleFlowSmoothing = enabled)) }
             val raw = runCatching {
                 bridge.setScaleFlowSmoothing(enabled)
             }.getOrElse {
@@ -462,7 +470,7 @@ internal class ScaleController(
      */
     fun setScaleAntiMistouch(enabled: Boolean) {
         editOwn(Setting.SCALE_ANTI_MISTOUCH) {
-            updateUi { it.copy(scaleAntiMistouch = enabled) }
+            updateUi { it.copy(scales = it.scales.copy(scaleAntiMistouch = enabled)) }
             val raw = runCatching {
                 bridge.setScaleAntiMistouch(enabled)
             }.getOrElse {
@@ -488,7 +496,7 @@ internal class ScaleController(
      */
     fun setScaleMode(modeId: Int) {
         editOwn(Setting.SCALE_MODE) {
-            updateUi { it.copy(scaleActiveMode = modeId) }
+            updateUi { it.copy(scales = it.scales.copy(scaleActiveMode = modeId)) }
             val raw = runCatching {
                 bridge.setScaleMode(modeId.toUByte())
             }.getOrElse {
@@ -511,7 +519,7 @@ internal class ScaleController(
      */
     fun setScaleAutoStop(modeId: Int) {
         editOwn(Setting.SCALE_AUTO_STOP) {
-            updateUi { it.copy(scaleAutoStop = modeId) }
+            updateUi { it.copy(scales = it.scales.copy(scaleAutoStop = modeId)) }
             val raw = runCatching {
                 bridge.setScaleAutoStop(modeId.toUByte())
             }.getOrElse {
@@ -536,7 +544,7 @@ internal class ScaleController(
                 return
             }
             if (!raw.contains("WriteScale")) return
-            updateUi { it.copy(scaleAutoStopFor = it.scaleAutoStopFor + (targetId to modeId)) }
+            updateUi { it.copy(scales = it.scales.copy(scaleAutoStopFor = it.scaleAutoStopFor + (targetId to modeId))) }
             lane.deliver(raw)
         }
     }
